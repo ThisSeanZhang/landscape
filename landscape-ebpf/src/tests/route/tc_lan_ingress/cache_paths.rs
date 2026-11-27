@@ -213,7 +213,7 @@ fn lan_ingress_lan_cache_zero_ifindex_default_flow_without_slot_drops() {
         MARK_B,
     );
     seed_wan_slots(&skel, 6, IFINDEX_B, false, None);
-    // rt4_slot_map intentionally left empty for default flow 0
+    // rt4_flow_target_map intentionally left empty for default flow 0
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let (ret, _out, mark, _forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());

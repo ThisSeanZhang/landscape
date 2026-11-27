@@ -25,7 +25,7 @@ use zerocopy::IntoBytes;
 use crate::{
     maps::{
         flow_dns::create_flow_dns_inner_map_v6, flow_wanip::create_inner_flow_match_map_v6,
-        route::replace_wan_route_slots_v6_with_map,
+        route::seed_flow_targets_v6,
     },
     tests::{
         TestSkb,
@@ -132,7 +132,7 @@ fn seed_wan_slots(
     info.is_docker = is_docker;
     info.gateway_ip = IpAddr::V6(gateway_addr());
     let targets = [(WanRouteTarget::link(chain, info), 1)];
-    replace_wan_route_slots_v6_with_map(&skel.maps.rt6_slot_map, flow_id, &targets);
+    seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, flow_id, &targets);
 }
 
 fn assert_no_route_cache(skel: &TcWanEgressRouteSkel<'_>) {
@@ -205,7 +205,7 @@ fn wan6_egress_flow_redirect_without_slot_target_drops() {
     load_skel!("tc-wan6-eg-flow-noslot", skel);
     assert_no_route_cache(&skel);
     seed_flow_rule(&skel, remote_addr(), FLOW_REDIRECT_MARK);
-    // rt6_slot_map intentionally left empty for flow 5
+    // rt6_flow_target_map intentionally left empty for flow 5
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, mark, forwarded, _chain_id) = run_wan6_egress(&skel, &pkt, &mut egress_ctx());

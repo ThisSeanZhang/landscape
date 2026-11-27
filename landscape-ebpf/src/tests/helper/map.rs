@@ -432,8 +432,8 @@ pub(crate) fn init_shared_maps_for_test(root: &Path) -> TestSharedMaps {
 pub(crate) struct TestSharedMaps {
     pub rt4_lan_map: libbpf_rs::MapHandle,
     pub rt6_lan_map: libbpf_rs::MapHandle,
-    pub rt4_slot_map: libbpf_rs::MapHandle,
-    pub rt6_slot_map: libbpf_rs::MapHandle,
+    pub rt4_flow_target_map: libbpf_rs::MapHandle,
+    pub rt6_flow_target_map: libbpf_rs::MapHandle,
     pub rt4_cache_map: libbpf_rs::MapHandle,
     pub rt6_cache_map: libbpf_rs::MapHandle,
 }
@@ -447,8 +447,8 @@ impl TestSharedMaps {
         Self {
             rt4_lan_map: pin(&paths.rt4_lan_map),
             rt6_lan_map: pin(&paths.rt6_lan_map),
-            rt4_slot_map: pin(&paths.rt4_slot_map),
-            rt6_slot_map: pin(&paths.rt6_slot_map),
+            rt4_flow_target_map: pin(&paths.rt4_flow_target_map),
+            rt6_flow_target_map: pin(&paths.rt6_flow_target_map),
             rt4_cache_map: pin(&paths.rt4_cache_map),
             rt6_cache_map: pin(&paths.rt6_cache_map),
         }

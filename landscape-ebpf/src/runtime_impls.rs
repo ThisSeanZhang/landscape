@@ -18,7 +18,9 @@ use landscape_common::lan_service::lan_ipv6::dataplane::Ip6DaoFilterDataplane;
 use landscape_common::lan_service::lan_route::dataplane::LanRouteDataplane;
 use landscape_common::lan_service::mac_binding::MacBindingDataplane;
 use landscape_common::net::MacAddr;
-use landscape_common::sys_service::route_service::dataplane::RouteTableDataplane;
+use landscape_common::sys_service::route_service::dataplane::{
+    PublishError, PublishOutcome, RouteTableDataplane, WanTargetBatch,
+};
 use landscape_common::wan_service::firewall::dataplane::FirewallDataplane;
 use landscape_common::wan_service::nat::dataplane::NatDataplane;
 use landscape_common::wan_service::wan_route::dataplane::WanRouteDataplane;
@@ -245,28 +247,11 @@ impl RouteTableDataplane for EbpfRouteTableDataplane {
         maps::route::del_lan_route(&self.rt.paths, info);
     }
 
-    fn replace_wan_slots_v4(
+    async fn replace_wan_targets(
         &self,
-        flow_id: u32,
-        targets: &[(landscape_common::sys_service::route_service::WanRouteTarget, u32)],
-    ) {
-        maps::route::replace_wan_route_slots_v4(&self.rt.paths, flow_id, targets);
-    }
-
-    fn replace_wan_slots_v6(
-        &self,
-        flow_id: u32,
-        targets: &[(landscape_common::sys_service::route_service::WanRouteTarget, u32)],
-    ) {
-        maps::route::replace_wan_route_slots_v6(&self.rt.paths, flow_id, targets);
-    }
-
-    fn del_wan_slots_v4(&self, flow_id: u32) {
-        maps::route::del_wan_route_slots_v4(&self.rt.paths, flow_id);
-    }
-
-    fn del_wan_slots_v6(&self, flow_id: u32) {
-        maps::route::del_wan_route_slots_v6(&self.rt.paths, flow_id);
+        batch: &WanTargetBatch,
+    ) -> Result<PublishOutcome, PublishError> {
+        maps::route::replace_wan_route_targets(&self.rt.paths, batch).await
     }
 
     async fn sync_kernel_default_ipv4(

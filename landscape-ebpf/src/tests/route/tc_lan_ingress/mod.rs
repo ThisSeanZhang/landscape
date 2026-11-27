@@ -54,7 +54,7 @@ use zerocopy::IntoBytes;
 use crate::{
     maps::{
         flow_dns::create_flow_dns_inner_map_v4, flow_wanip::create_inner_flow_match_map_v4,
-        route::replace_wan_route_slots_v4_with_map,
+        route::seed_flow_targets_v4,
     },
     tests::{
         TestSkb,
@@ -183,7 +183,7 @@ fn seed_wan_slots(
     info.is_docker = is_docker;
     info.gateway_ip = IpAddr::V4(wan_gateway());
     let targets = [(WanRouteTarget::link(0, info), 1)];
-    replace_wan_route_slots_v4_with_map(&skel.maps.rt4_slot_map, flow_id, &targets);
+    seed_flow_targets_v4(&skel.maps.rt4_flow_target_map, flow_id, &targets);
 }
 
 fn arp_frame() -> Vec<u8> {

@@ -8,13 +8,16 @@ use landscape_common::net::MacAddr;
 use libbpf_rs::{MapCore, MapFlags, MapHandle};
 use zerocopy::{FromBytes, IntoBytes};
 
-use super::{lookup_inner_map, route_slot, route_slot_v6, simple_ipv4_tcp, simple_ipv6_tcp_syn};
+use super::{lookup_inner_map, simple_ipv4_tcp, simple_ipv6_tcp_syn};
 use crate::maps::{
-    Route4CacheKey, Route4CacheValue, Route4SlotKey, Route4TargetInfo, Route6CacheKey,
-    Route6CacheValue, Route6SlotKey, Route6TargetInfo,
-    route::cache::{LAN_CACHE, WAN_CACHE},
+    Route4CacheKey, Route4CacheValue, Route6CacheKey, Route6CacheValue, RouteTargetBank,
+    route::{
+        cache::{LAN_CACHE, WAN_CACHE},
+        seed_flow_targets_v4, seed_flow_targets_v6,
+    },
 };
 use crate::tests::helper::map::{insert_ip_mac_v4, insert_ip_mac_v6};
+use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
 
 pub(super) const WAN4: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 pub(super) const GW4: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
@@ -37,7 +40,6 @@ pub(super) struct RouteCase {
     reverse_cache: MapHandle,
     cache_key: Vec<u8>,
     slots: MapHandle,
-    slot_key: Vec<u8>,
 }
 impl RouteCase {
     pub(super) fn cached_ifindex(&self) -> Option<u32> {
@@ -60,7 +62,8 @@ impl RouteCase {
 
     /// After removing the slot, only a cache hit can reach the WAN root.
     pub(super) fn remove_slot(&self) {
-        self.slots.delete(&self.slot_key).unwrap();
+        let bank = RouteTargetBank::default();
+        self.slots.update(&0u32.to_ne_bytes(), bank.as_bytes(), MapFlags::ANY).unwrap();
     }
 }
 
@@ -88,14 +91,11 @@ pub(super) fn seed_route(
         Family::V4 => {
             let src = Ipv4Addr::new(10, 0, 0, 1);
             let dst = Ipv4Addr::new(203, 0, 113, 9);
-            let slot = Route4SlotKey { flow_id: 0, slot: route_slot(dst.to_bits()) };
-            let target = Route4TargetInfo {
-                ifindex,
-                link_chain_id,
-                has_mac: 1,
-                ..Default::default()
-            };
-            maps.rt4_slot_map.update(slot.as_bytes(), target.as_bytes(), MapFlags::ANY).unwrap();
+            let mut info =
+                RouteTargetInfo::dummy(ifindex, "", std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+            info.mac = Some(MacAddr::from(NEIGH_MAC));
+            let target = WanRouteTarget::link(link_chain_id, info);
+            seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[(target, 1)]);
             insert_ip_mac_v4(
                 &MapHandle::from_pinned_path(&paths.ip_mac_v4).unwrap(),
                 GW4,
@@ -113,21 +113,17 @@ pub(super) fn seed_route(
                 cache: lookup_inner_map(&maps.rt4_cache_map, LAN_CACHE),
                 reverse_cache: lookup_inner_map(&maps.rt4_cache_map, WAN_CACHE),
                 cache_key: key.as_bytes().to_vec(),
-                slots: maps.rt4_slot_map,
-                slot_key: slot.as_bytes().to_vec(),
+                slots: maps.rt4_flow_target_map,
             }
         }
         Family::V6 => {
             let src = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
             let dst = Ipv6Addr::new(0x2001, 0xdb8, 0x113, 0, 0, 0, 0, 9);
-            let slot = Route6SlotKey { flow_id: 0, slot: route_slot_v6(&dst.octets()) };
-            let target = Route6TargetInfo {
-                ifindex,
-                link_chain_id,
-                has_mac: 1,
-                ..Default::default()
-            };
-            maps.rt6_slot_map.update(slot.as_bytes(), target.as_bytes(), MapFlags::ANY).unwrap();
+            let mut info =
+                RouteTargetInfo::dummy(ifindex, "", std::net::IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+            info.mac = Some(MacAddr::from(NEIGH_MAC));
+            let target = WanRouteTarget::link(link_chain_id, info);
+            seed_flow_targets_v6(&maps.rt6_flow_target_map, 0, &[(target, 1)]);
             insert_ip_mac_v6(
                 &MapHandle::from_pinned_path(&paths.ip_mac_v6).unwrap(),
                 GW6,
@@ -145,8 +141,7 @@ pub(super) fn seed_route(
                 cache: lookup_inner_map(&maps.rt6_cache_map, LAN_CACHE),
                 reverse_cache: lookup_inner_map(&maps.rt6_cache_map, WAN_CACHE),
                 cache_key: key.as_bytes().to_vec(),
-                slots: maps.rt6_slot_map,
-                slot_key: slot.as_bytes().to_vec(),
+                slots: maps.rt6_flow_target_map,
             }
         }
     }

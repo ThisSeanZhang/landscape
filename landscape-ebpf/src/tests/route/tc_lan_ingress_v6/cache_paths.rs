@@ -189,7 +189,7 @@ fn lan6_ingress_lan_cache_zero_ifindex_default_flow_without_slot_drops() {
         MARK_B,
     );
     seed_wan_slots(&skel, 6, IFINDEX_B, false, None);
-    // rt6_slot_map intentionally left empty for default flow 0
+    // rt6_flow_target_map intentionally left empty for default flow 0
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, _out, mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());

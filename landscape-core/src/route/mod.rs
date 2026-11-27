@@ -4,13 +4,13 @@
 //! This service owns route state only; it never reads flow rules from the
 //! database. Flow-side services push their configs in via
 //! [`IpRouteService::sync_flow_wan_targets`] and subscribe to
-//! [`WanRouteEvent`] to recompute per-flow WAN target slots.
+//! [`WanRouteEvent`] to recompute per-flow WAN target selectors.
 //!
 //! Module layout:
 //! - [`wan`]: WAN route state + change events
 //! - [`lan`]: LAN route state
 //! - [`local_addr`]: reachable-local-address snapshots ([`LocalAddrView`])
-//! - [`flow_target`]: flow-config → WAN target slot join
+//! - [`flow_target`]: flow-config → WAN target selector join
 
 mod flow_target;
 mod health;

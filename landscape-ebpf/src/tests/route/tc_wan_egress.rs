@@ -50,7 +50,7 @@ use zerocopy::IntoBytes;
 use crate::{
     maps::{
         flow_dns::create_flow_dns_inner_map_v4, flow_wanip::create_inner_flow_match_map_v4,
-        route::replace_wan_route_slots_v4_with_map,
+        route::seed_flow_targets_v4,
     },
     tests::{
         TestSkb,
@@ -172,7 +172,7 @@ fn seed_wan_slots(
     info.is_docker = is_docker;
     info.gateway_ip = IpAddr::V4(wan_gateway());
     let targets = [(WanRouteTarget::link(chain, info), 1)];
-    replace_wan_route_slots_v4_with_map(&skel.maps.rt4_slot_map, flow_id, &targets);
+    seed_flow_targets_v4(&skel.maps.rt4_flow_target_map, flow_id, &targets);
 }
 
 fn assert_no_route_cache(skel: &TcWanEgressRouteSkel<'_>) {
@@ -619,7 +619,7 @@ fn wan_egress_flow_redirect_without_slot_target_drops() {
     load_skel!("tc-wan-eg-flow-noslot", skel);
     assert_no_route_cache(&skel);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
-    // rt4_slot_map intentionally left empty for flow 5
+    // rt4_flow_target_map intentionally left empty for flow 5
 
     let pkt = simple_ipv4_tcp(local_addr(), remote_wan_addr());
     let (ret, out, mark, forwarded, _chain_id) = run_wan_egress(&skel, &pkt, &mut egress_ctx());

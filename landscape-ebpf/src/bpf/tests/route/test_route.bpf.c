@@ -89,21 +89,11 @@ int test_route6_pick_wan_by_flow_id_default(struct __sk_buff *skb) {
         return ret;
     }
 
-    struct route6_slot_key slot_key = {
-        .flow_id = 0,
-        .slot =
-            (((u32)context.saddr.in6_u.u6_addr32[0]) ^ ((u32)context.saddr.in6_u.u6_addr32[1]) ^
-             (((u32)context.daddr.in6_u.u6_addr32[0]) << 1) ^
-             (((u32)context.daddr.in6_u.u6_addr32[1]) << 2) ^
-             ((u32)context.daddr.in6_u.u6_addr32[2]) ^
-             (((u32)context.daddr.in6_u.u6_addr32[3]) << 1) ^ (((u32)context.l4_protocol) << 24)) &
-            0xF,
-    };
-    struct route6_target_info *target_info = bpf_map_lookup_elem(&rt6_slot_map, &slot_key);
-    if (target_info == NULL) {
+    struct route6_target_info target_info = {0};
+    if (!route6_pick_target(0, &context.daddr, &target_info)) {
         return TC_ACT_UNSPEC;
     }
-    return (int)target_info->ifindex;
+    return (int)target_info.ifindex;
 }
 
 SEC("tc")
@@ -114,21 +104,11 @@ int test_route6_pick_wan_by_flow_id_non_default(struct __sk_buff *skb) {
         return ret;
     }
 
-    struct route6_slot_key slot_key = {
-        .flow_id = 5,
-        .slot =
-            (((u32)context.saddr.in6_u.u6_addr32[0]) ^ ((u32)context.saddr.in6_u.u6_addr32[1]) ^
-             (((u32)context.daddr.in6_u.u6_addr32[0]) << 1) ^
-             (((u32)context.daddr.in6_u.u6_addr32[1]) << 2) ^
-             ((u32)context.daddr.in6_u.u6_addr32[2]) ^
-             (((u32)context.daddr.in6_u.u6_addr32[3]) << 1) ^ (((u32)context.l4_protocol) << 24)) &
-            0xF,
-    };
-    struct route6_target_info *target_info = bpf_map_lookup_elem(&rt6_slot_map, &slot_key);
-    if (target_info == NULL) {
+    struct route6_target_info target_info = {0};
+    if (!route6_pick_target(5, &context.daddr, &target_info)) {
         return TC_ACT_SHOT;
     }
-    return (int)target_info->ifindex;
+    return (int)target_info.ifindex;
 }
 
 SEC("tc")
@@ -229,7 +209,11 @@ int test_route4_set_cache_in_lan(struct __sk_buff *skb) {
         return ret;
     }
 
-    return route4_set_cache_in_lan(&context, skb->mark);
+    struct route4_target_info picked = {0};
+    if (!route4_pick_target(get_flow_id(skb->mark), context.daddr, &picked)) {
+        return TC_ACT_OK;
+    }
+    return route4_set_cache_in_lan(&context, skb->mark, &picked);
 }
 
 SEC("tc")
@@ -240,5 +224,9 @@ int test_route6_set_cache_in_lan(struct __sk_buff *skb) {
         return ret;
     }
 
-    return route6_set_cache_in_lan(&context, skb->mark);
+    struct route6_target_info picked = {0};
+    if (!route6_pick_target(get_flow_id(skb->mark), &context.daddr, &picked)) {
+        return TC_ACT_OK;
+    }
+    return route6_set_cache_in_lan(&context, skb->mark, &picked);
 }

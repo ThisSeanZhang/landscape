@@ -54,7 +54,7 @@ impl FlowRuleService {
             }
         });
 
-        // Recompute the per-flow WAN target slots whenever the route service
+        // Recompute the per-flow WAN target selectors whenever the route service
         // reports a WAN route change or an Unhealthy health transition; a
         // single observer serializes both streams against each other.
         let this = result.clone();
@@ -116,7 +116,7 @@ impl FlowRuleService {
         self.dataplane.sync_flow_matches(&runtime_configs);
     }
 
-    /// Recompute every flow's WAN target slots from the current store
+    /// Recompute every flow's WAN target selectors from the current store
     /// contents against the route service's WAN state.
     async fn sync_all_flow_wan_targets(&self) {
         let configs = self.store.list().await.unwrap_or_else(|error| {
@@ -185,7 +185,7 @@ impl ConfigStoreController for FlowRuleService {
 
     async fn notify_deleted(&self, old: Self::Config) {
         self.refresh_flow_matches().await;
-        self.route_service.clear_flow_wan_targets(old.flow_id);
+        self.route_service.clear_flow_wan_targets(old.flow_id).await;
     }
 }
 
@@ -204,6 +204,7 @@ mod tests {
     use landscape_common::sys_service::route_service::dataplane::RouteTableDataplane;
     use landscape_common::sys_service::route_service::{
         LanRouteInfo, RouteTargetInfo, WanRouteTarget,
+        dataplane::{PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate},
     };
     use landscape_common::wan_link::{WanLinkHealthInfo, WanLinkHealthState};
     use landscape_database::provider::LandscapeDBServiceProvider;
@@ -214,26 +215,26 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingRouteDataplane {
-        slots_v4: Mutex<HashMap<FlowId, Vec<(WanRouteTarget, u32)>>>,
-        slots_v6: Mutex<HashMap<FlowId, Vec<(WanRouteTarget, u32)>>>,
+        slots_v4: Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
+        slots_v6: Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
     }
 
     impl RecordingRouteDataplane {
-        fn target_ifaces_v4(&self, flow_id: FlowId) -> Vec<(String, u32)> {
+        fn target_ifaces_v4(&self, flow_id: FlowId) -> Vec<(u32, u32)> {
             self.slots_v4
                 .lock()
                 .unwrap()
                 .get(&flow_id)
-                .map(|v| v.iter().map(|(t, w)| (t.info.iface_name.clone(), *w)).collect())
+                .map(|v| v.iter().map(|t| (t.ifindex, t.weight)).collect())
                 .unwrap_or_default()
         }
 
-        fn target_ifaces_v6(&self, flow_id: FlowId) -> Vec<(String, u32)> {
+        fn target_ifaces_v6(&self, flow_id: FlowId) -> Vec<(u32, u32)> {
             self.slots_v6
                 .lock()
                 .unwrap()
                 .get(&flow_id)
-                .map(|v| v.iter().map(|(t, w)| (t.info.iface_name.clone(), *w)).collect())
+                .map(|v| v.iter().map(|t| (t.ifindex, t.weight)).collect())
                 .unwrap_or_default()
         }
     }
@@ -242,17 +243,21 @@ mod tests {
     impl RouteTableDataplane for RecordingRouteDataplane {
         fn add_lan_route(&self, _info: LanRouteInfo) {}
         fn del_lan_route(&self, _info: LanRouteInfo) {}
-        fn replace_wan_slots_v4(&self, flow_id: FlowId, targets: &[(WanRouteTarget, u32)]) {
-            self.slots_v4.lock().unwrap().insert(flow_id, targets.to_vec());
-        }
-        fn replace_wan_slots_v6(&self, flow_id: FlowId, targets: &[(WanRouteTarget, u32)]) {
-            self.slots_v6.lock().unwrap().insert(flow_id, targets.to_vec());
-        }
-        fn del_wan_slots_v4(&self, flow_id: FlowId) {
-            self.slots_v4.lock().unwrap().remove(&flow_id);
-        }
-        fn del_wan_slots_v6(&self, flow_id: FlowId) {
-            self.slots_v6.lock().unwrap().remove(&flow_id);
+        async fn replace_wan_targets(
+            &self,
+            batch: &WanTargetBatch,
+        ) -> Result<PublishOutcome, PublishError> {
+            for (updates, slots) in [(&batch.v4, &self.slots_v4), (&batch.v6, &self.slots_v6)] {
+                let mut slots = slots.lock().unwrap();
+                for update in updates {
+                    if update.candidates.is_empty() {
+                        slots.remove(&update.flow_id);
+                    } else {
+                        slots.insert(update.flow_id, update.candidates.clone());
+                    }
+                }
+            }
+            Ok(PublishOutcome::Changed)
         }
         async fn sync_kernel_default_ipv4(&self, _nexthops: &[RouteTargetInfo]) -> bool {
             true
@@ -425,10 +430,10 @@ mod tests {
             )
             .await;
 
-        let dual = vec![("wan1".to_string(), 2), ("wan2".to_string(), 3)];
-        let only_wan2_ecmp = vec![("wan2".to_string(), 3)];
-        let only_wan1_ecmp = vec![("wan1".to_string(), 2)];
-        let isolated_wan2 = vec![("wan2".to_string(), 1)];
+        let dual = vec![(10, 2), (11, 3)];
+        let only_wan2_ecmp = vec![(11, 3)];
+        let only_wan1_ecmp = vec![(10, 2)];
+        let isolated_wan2 = vec![(11, 1)];
 
         wait_until(|| {
             dataplane.target_ifaces_v4(5) == dual && dataplane.target_ifaces_v6(5) == dual

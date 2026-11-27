@@ -1,10 +1,112 @@
 //! System route table sync: push LAN prefixes and per-flow WAN target
-//! slots into the eBPF route maps, sync the kernel default route, and
+//! selectors into the eBPF route maps, sync the kernel default route, and
 //! invalidate verdict caches.
+
+use std::fmt;
 
 use crate::config::FlowId;
 
 use super::{LanRouteInfo, RouteTargetInfo, WanRouteTarget};
+
+/// Dataplane view of one weighted WAN candidate. The address family is
+/// carried by the containing [`WanTargetBatch`] list (v4 vs. v6); diagnostic
+/// fields such as the interface name stay in the control plane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WanTargetCandidate {
+    pub ifindex: u32,
+    pub link_chain_id: u16,
+    pub has_mac: bool,
+    pub is_docker: bool,
+    pub weight: u32,
+}
+
+impl WanTargetCandidate {
+    pub fn from_target(target: &WanRouteTarget, weight: u32) -> Self {
+        Self {
+            ifindex: target.info.ifindex,
+            link_chain_id: target.link_chain_id,
+            has_mac: target.info.mac.is_some(),
+            is_docker: target.info.is_docker,
+            weight,
+        }
+    }
+}
+
+/// All weighted candidates for one flow in a single address family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowWanTargets {
+    pub flow_id: FlowId,
+    pub candidates: Vec<WanTargetCandidate>,
+}
+
+impl FlowWanTargets {
+    pub fn new(flow_id: FlowId, candidates: Vec<WanTargetCandidate>) -> Self {
+        Self { flow_id, candidates }
+    }
+
+    pub fn clear(flow_id: FlowId) -> Self {
+        Self { flow_id, candidates: Vec::new() }
+    }
+}
+
+/// One publish request across both address families.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WanTargetBatch {
+    pub v4: Vec<FlowWanTargets>,
+    pub v6: Vec<FlowWanTargets>,
+}
+
+impl WanTargetBatch {
+    pub fn new(v4: Vec<FlowWanTargets>, v6: Vec<FlowWanTargets>) -> Self {
+        Self { v4, v6 }
+    }
+
+    pub fn clear(flow_id: FlowId) -> Self {
+        Self {
+            v4: vec![FlowWanTargets::clear(flow_id)],
+            v6: vec![FlowWanTargets::clear(flow_id)],
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.v4.is_empty() && self.v6.is_empty()
+    }
+}
+
+/// Result of publishing a [`WanTargetBatch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishOutcome {
+    Unchanged,
+    Changed,
+}
+
+impl PublishOutcome {
+    pub fn changed(self) -> bool {
+        matches!(self, Self::Changed)
+    }
+}
+
+/// Dataplane failure while opening maps or writing selectors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishError(String);
+
+impl PublishError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PublishError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PublishError {}
 
 /// eBPF capability for the IP route service.
 #[async_trait::async_trait]
@@ -16,18 +118,18 @@ pub trait RouteTableDataplane: Send + Sync {
     /// Remove a LAN route entry.
     fn del_lan_route(&self, info: LanRouteInfo);
 
-    /// Replace the IPv4 WAN target slots of `flow_id` with the weighted
-    /// `targets`.
-    fn replace_wan_slots_v4(&self, flow_id: FlowId, targets: &[(WanRouteTarget, u32)]);
+    /// Replace each listed flow's WAN target selector atomically. An empty
+    /// target list clears that flow; flows not listed are left unchanged.
+    /// The batch itself is not atomic across flows.
+    async fn replace_wan_targets(
+        &self,
+        batch: &WanTargetBatch,
+    ) -> Result<PublishOutcome, PublishError>;
 
-    /// Replace the IPv6 WAN target slots of `flow_id`.
-    fn replace_wan_slots_v6(&self, flow_id: FlowId, targets: &[(WanRouteTarget, u32)]);
-
-    /// Drop all IPv4 WAN target slots of `flow_id`.
-    fn del_wan_slots_v4(&self, flow_id: FlowId);
-
-    /// Drop all IPv6 WAN target slots of `flow_id`.
-    fn del_wan_slots_v6(&self, flow_id: FlowId);
+    /// Drop both WAN target selectors of `flow_id`.
+    async fn clear_wan_targets(&self, flow_id: FlowId) -> Result<PublishOutcome, PublishError> {
+        self.replace_wan_targets(&WanTargetBatch::clear(flow_id)).await
+    }
 
     /// Replace the kernel IPv4 default route with the weighted nexthops
     /// derived from the WAN route state; an empty slice leaves the kernel
@@ -65,13 +167,12 @@ impl RouteTableDataplane for NoopRouteTableDataplane {
 
     fn del_lan_route(&self, _info: LanRouteInfo) {}
 
-    fn replace_wan_slots_v4(&self, _flow_id: FlowId, _targets: &[(WanRouteTarget, u32)]) {}
-
-    fn replace_wan_slots_v6(&self, _flow_id: FlowId, _targets: &[(WanRouteTarget, u32)]) {}
-
-    fn del_wan_slots_v4(&self, _flow_id: FlowId) {}
-
-    fn del_wan_slots_v6(&self, _flow_id: FlowId) {}
+    async fn replace_wan_targets(
+        &self,
+        _batch: &WanTargetBatch,
+    ) -> Result<PublishOutcome, PublishError> {
+        Ok(PublishOutcome::Unchanged)
+    }
 
     async fn sync_kernel_default_ipv4(&self, _nexthops: &[RouteTargetInfo]) -> bool {
         true

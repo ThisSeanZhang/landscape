@@ -24,23 +24,18 @@ const volatile u32 current_l3_offset = 14;
 
 static __always_inline int tc_route4_pick_wan_in_lan(struct __sk_buff *skb, u32 current_l3_offset,
                                                      const struct route4_context *context,
-                                                     const u32 flow_id) {
+                                                     const u32 flow_id,
+                                                     struct route4_target_info *target_info) {
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    struct route4_slot_key slot_key = {
-        .flow_id = resolved_flow_id,
-        .slot = route4_target_slot(context->daddr),
-    };
-    struct route4_target_info *target_info = bpf_map_lookup_elem(&rt4_slot_map, &slot_key);
-
-    if (target_info == NULL) {
+    if (unlikely(!route4_pick_target(resolved_flow_id, context->daddr, target_info))) {
         if (resolved_flow_id == 0) {
-            ld_from_lan_log("DROP default flow v4, no target for: %pI4 -> %pI4 slot %u",
-                            &context->saddr, &context->daddr, slot_key.slot);
+            ld_from_lan_log("DROP default flow v4, no target for: %pI4 -> %pI4", &context->saddr,
+                            &context->daddr);
             return TC_ACT_SHOT;
         }
-        ld_from_lan_log("DROP flow_id v4: %d, ip: %pI4 -> %pI4 slot %u", resolved_flow_id,
-                        &context->saddr, &context->daddr, slot_key.slot);
+        ld_from_lan_log("DROP flow_id v4: %d, ip: %pI4 -> %pI4", resolved_flow_id, &context->saddr,
+                        &context->daddr);
         return TC_ACT_SHOT;
     }
 
@@ -68,16 +63,11 @@ static __always_inline int tc_route4_pick_wan_in_lan(struct __sk_buff *skb, u32 
 
 static __always_inline int tc_route6_pick_wan_in_lan(struct __sk_buff *skb, u32 current_l3_offset,
                                                      const struct route6_context *context,
-                                                     const u32 flow_id) {
+                                                     const u32 flow_id,
+                                                     struct route6_target_info *target_info) {
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    struct route6_slot_key slot_key = {
-        .flow_id = resolved_flow_id,
-        .slot = route6_target_slot(&context->daddr),
-    };
-    struct route6_target_info *target_info = bpf_map_lookup_elem(&rt6_slot_map, &slot_key);
-
-    if (target_info == NULL) {
+    if (unlikely(!route6_pick_target(resolved_flow_id, &context->daddr, target_info))) {
         if (resolved_flow_id == 0) {
             ld_from_lan_log("DROP default flow v6, no target");
             return TC_ACT_SHOT;
@@ -149,10 +139,11 @@ int tc_route4_lan_ingress(struct __sk_buff *skb) {
     }
     skb_set_mark(skb, flow_mark);
 
-    ret = tc_route4_pick_wan_in_lan(skb, current_l3_offset, &context, flow_mark);
+    struct route4_target_info picked = {0};
+    ret = tc_route4_pick_wan_in_lan(skb, current_l3_offset, &context, flow_mark, &picked);
 
     if (ret == TC_ACT_REDIRECT) {
-        route4_set_cache_in_lan(&context, flow_mark);
+        route4_set_cache_in_lan(&context, flow_mark, &picked);
     }
     return ret;
 }
@@ -200,10 +191,11 @@ int tc_route6_lan_ingress(struct __sk_buff *skb) {
     }
     skb_set_mark(skb, flow_mark);
 
-    ret = tc_route6_pick_wan_in_lan(skb, current_l3_offset, &context, flow_mark);
+    struct route6_target_info picked = {0};
+    ret = tc_route6_pick_wan_in_lan(skb, current_l3_offset, &context, flow_mark, &picked);
 
     if (ret == TC_ACT_REDIRECT) {
-        route6_set_cache_in_lan(&context, flow_mark);
+        route6_set_cache_in_lan(&context, flow_mark, &picked);
     }
     return ret;
 }

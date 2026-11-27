@@ -1,4 +1,4 @@
-//! `rt4`/`rt6_lan_map`, `rt4`/`rt6_cache_map`, `rt4`/`rt6_slot_map`
+//! `rt4`/`rt6_lan_map`, `rt4`/`rt6_cache_map`, `rt4`/`rt6_flow_target_map`
 //! C anchor: real program skels.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes};
@@ -81,20 +81,6 @@ pub(crate) struct Route6CacheValue {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct Route4SlotKey {
-    pub flow_id: u32,
-    pub slot: u32,
-}
-
-#[repr(C)]
-#[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct Route6SlotKey {
-    pub flow_id: u32,
-    pub slot: u32,
-}
-
-#[repr(C)]
-#[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
 pub(crate) struct Route4TargetInfo {
     pub ifindex: u32,
     pub has_mac: u8,
@@ -104,11 +90,38 @@ pub(crate) struct Route4TargetInfo {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(crate) struct Route6TargetInfo {
     pub ifindex: u32,
     pub has_mac: u8,
     pub is_docker: u8,
     pub link_chain_id: u16,
+}
+
+pub(crate) const ROUTE_MAX_TARGETS: usize = 16;
+
+/// One selector-bank entry per possible `flow_id` (the default flow 0 plus
+/// every mark-encoded flow id).
+pub(crate) const ROUTE_FLOW_TARGET_MAX_ENTRIES: u32 = landscape_common::flow::MAX_FLOW_ID + 1;
+
+/// Per-flow A/B selector zone: cumulative cut thresholds followed by the
+/// forwarding targets. 200 bytes, matching `struct route*_target_selector`.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
+pub(crate) struct RouteTargetSelector {
+    pub n: u32,
+    pub _pad: u32,
+    pub cut: [u32; ROUTE_MAX_TARGETS],
+    pub target: [Route4TargetInfo; ROUTE_MAX_TARGETS],
+}
+
+/// First u64: bit0 type, bits 1.. version. Active zone = `(header >> 1) & 1`.
+/// 408 bytes, matching `struct route*_target_bank`.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
+pub(crate) struct RouteTargetBank {
+    pub header: u64,
+    pub zone: [RouteTargetSelector; 2],
 }
 
 #[cfg(test)]
@@ -149,13 +162,13 @@ mod tests {
         assert_eq!(offset_of!(Route4CacheValue, link_chain_id), 12);
         assert_eq!(offset_of!(Route6CacheValue, link_chain_id), 12);
 
-        assert_size!(Route4SlotKey, share::route4_slot_key);
-        assert_field!(Route4SlotKey, share::route4_slot_key, flow_id);
-        assert_field!(Route4SlotKey, share::route4_slot_key, slot);
-
-        assert_size!(Route6SlotKey, share::route6_slot_key);
-        assert_field!(Route6SlotKey, share::route6_slot_key, flow_id);
-        assert_field!(Route6SlotKey, share::route6_slot_key, slot);
+        assert_eq!(size_of::<RouteTargetSelector>(), 200);
+        assert_eq!(size_of::<RouteTargetBank>(), 408);
+        assert_eq!(offset_of!(RouteTargetBank, header), 0);
+        assert_eq!(offset_of!(RouteTargetBank, zone), 8);
+        assert_eq!(offset_of!(RouteTargetSelector, n), 0);
+        assert_eq!(offset_of!(RouteTargetSelector, cut), 8);
+        assert_eq!(offset_of!(RouteTargetSelector, target), 72);
 
         assert_size!(Route4TargetInfo, share::route4_target_info);
         assert_field!(Route4TargetInfo, share::route4_target_info, ifindex);

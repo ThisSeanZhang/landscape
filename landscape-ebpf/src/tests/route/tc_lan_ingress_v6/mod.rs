@@ -29,7 +29,7 @@ use zerocopy::IntoBytes;
 use crate::{
     maps::{
         flow::types::FlowMatchKey, flow_dns::create_flow_dns_inner_map_v6,
-        flow_wanip::create_inner_flow_match_map_v6, route::replace_wan_route_slots_v6_with_map,
+        flow_wanip::create_inner_flow_match_map_v6, route::seed_flow_targets_v6,
     },
     tests::{
         TestSkb,
@@ -144,7 +144,7 @@ fn seed_wan_slots(
     info.is_docker = is_docker;
     info.gateway_ip = IpAddr::V6(gateway_addr());
     let targets = [(WanRouteTarget::link(0, info), 1)];
-    replace_wan_route_slots_v6_with_map(&skel.maps.rt6_slot_map, flow_id, &targets);
+    seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, flow_id, &targets);
 }
 
 fn arp_frame() -> Vec<u8> {

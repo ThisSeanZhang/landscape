@@ -333,7 +333,7 @@ fn tc_wan_root_neighbour_miss_delivers_via_selected_next_hop() {
 
     use crate::LandscapeMapPath;
     use crate::chain::wan_link::WanLinkDataplane;
-    use crate::maps::route::replace_wan_route_slots_v4_with_map;
+    use crate::maps::route::seed_flow_targets_v4;
     use crate::maps::wan_trie::dispatcher::WanTrieDispatcher;
     use crate::route_backbone::{RouteBackbone, pinned_map};
     use crate::skel::tc_wan_egress_route::TcWanEgressRouteSkelBuilder;
@@ -411,8 +411,8 @@ fn tc_wan_root_neighbour_miss_delivers_via_selected_next_hop() {
         gateway,
         true,
     );
-    replace_wan_route_slots_v4_with_map(
-        &entry.maps.rt4_slot_map,
+    seed_flow_targets_v4(
+        &entry.maps.rt4_flow_target_map,
         0,
         &[(WanRouteTarget::link(9, target), 1)],
     );

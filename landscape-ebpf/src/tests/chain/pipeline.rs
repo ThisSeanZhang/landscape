@@ -5,18 +5,17 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use crate::tests::helper::net::{
-    NetNsGuard, VethPair, build_tcp_pkt, build_tcp6_pkt, dummy_recv_count, dummy_reset, route_slot,
-    route_slot_v6, send_raw_packet, settle, wait_for,
+    NetNsGuard, VethPair, build_tcp_pkt, build_tcp6_pkt, dummy_recv_count, dummy_reset,
+    send_raw_packet, settle, wait_for,
 };
 use libbpf_rs::{
     MapCore, MapFlags,
     skel::{OpenSkel, SkelBuilder as _},
 };
-use zerocopy::IntoBytes;
 
+use crate::maps::route::{seed_flow_targets_v4, seed_flow_targets_v6};
 use crate::maps::wan_trie::arena::mapped_table;
 use crate::maps::wan_trie::builder::{v4_entry, v6_entry, wan_trie_publish};
-use crate::maps::{Route4SlotKey, Route4TargetInfo, Route6SlotKey, Route6TargetInfo};
 use crate::skel::xdp_firewall::XdpFirewallSkelBuilder;
 use crate::skel::xdp_lan_exit::XdpLanExitSkelBuilder;
 use crate::skel::xdp_lan_root::XdpLanRootSkelBuilder;
@@ -26,6 +25,7 @@ use crate::skel::xdp_wan_intro::XdpWanIntroSkelBuilder;
 use crate::skel::xdp_wan_root::XdpWanRootSkelBuilder;
 use crate::skel::xdp_wan_route::XdpWanRouteSkelBuilder;
 use crate::tests::test_xdp_dummy::TestXdpDummySkelBuilder;
+use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
 #[test]
 #[ignore = "requires root and veth pairs; run with --include-ignored"]
 fn xdp_firewall_pipeline() {
@@ -272,17 +272,18 @@ fn xdp_firewall_pipeline() {
 
     // ── routing table setup ──
     let lan_ip: u32 = u32::from_be_bytes([10, 0, 0, 1]);
-    let wan_ip: u32 = u32::from_be_bytes([203, 0, 113, 1]);
 
     // A→C: slot target → wan_h (chain-keyed tail)
     {
-        let key = Route4SlotKey { flow_id: 0, slot: route_slot(wan_ip) };
-        let target = Route4TargetInfo {
-            ifindex: wan_h_i,
-            link_chain_id: TEST_CHAIN as u16,
-            ..Default::default()
-        };
-        maps.rt4_slot_map.update(key.as_bytes(), target.as_bytes(), MapFlags::ANY).unwrap();
+        let target = WanRouteTarget::link(
+            TEST_CHAIN as u16,
+            RouteTargetInfo::dummy(
+                wan_h_i,
+                "",
+                std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            ),
+        );
+        seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[(target, 1)]);
     }
 
     // C→A: LAN route → lan_p
@@ -297,14 +298,15 @@ fn xdp_firewall_pipeline() {
 
     // route slot for 203.0.113.2
     {
-        let wan_ip2: u32 = u32::from_be_bytes([203, 0, 113, 2]);
-        let key = Route4SlotKey { flow_id: 0, slot: route_slot(wan_ip2) };
-        let target = Route4TargetInfo {
-            ifindex: wan_h_i,
-            link_chain_id: TEST_CHAIN as u16,
-            ..Default::default()
-        };
-        maps.rt4_slot_map.update(key.as_bytes(), target.as_bytes(), MapFlags::ANY).unwrap();
+        let target = WanRouteTarget::link(
+            TEST_CHAIN as u16,
+            RouteTargetInfo::dummy(
+                wan_h_i,
+                "",
+                std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            ),
+        );
+        seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[(target, 1)]);
     }
 
     // v6 LAN route: fd00::1 → lan_h
@@ -321,14 +323,11 @@ fn xdp_firewall_pipeline() {
 
     // v6 WAN target slot: fd00::2 → wan_h
     {
-        let v6_wan: [u8; 16] = [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
-        let key = Route6SlotKey { flow_id: 0, slot: route_slot_v6(&v6_wan) };
-        let target = Route6TargetInfo {
-            ifindex: wan_h_i,
-            link_chain_id: TEST_CHAIN as u16,
-            ..Default::default()
-        };
-        maps.rt6_slot_map.update(key.as_bytes(), target.as_bytes(), MapFlags::ANY).unwrap();
+        let target = WanRouteTarget::link(
+            TEST_CHAIN as u16,
+            RouteTargetInfo::dummy(wan_h_i, "", std::net::IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+        );
+        seed_flow_targets_v6(&maps.rt6_flow_target_map, 0, &[(target, 1)]);
     }
 
     // ── block map helpers ──

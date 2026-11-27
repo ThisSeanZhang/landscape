@@ -107,12 +107,10 @@ static __always_inline int bench_tc_route4_pick_wan(struct __sk_buff *skb, u32 l
                                                     const u32 flow_id) {
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    struct route4_slot_key slot_key = {
-        .flow_id = resolved_flow_id,
-        .slot = route4_target_slot(context->daddr),
-    };
-    struct route4_target_info *target_info = bpf_map_lookup_elem(&rt4_slot_map, &slot_key);
-    if (target_info == NULL) return TC_ACT_SHOT;
+    struct route4_target_info picked = {0};
+    if (unlikely(!route4_pick_target(resolved_flow_id, context->daddr, &picked)))
+        return TC_ACT_SHOT;
+    struct route4_target_info *target_info = &picked;
 
     if (target_info->ifindex != skb->ingress_ifindex) {
         if (l3_offset == 0 && target_info->has_mac) {
@@ -134,12 +132,10 @@ static __always_inline int bench_tc_route6_pick_wan(struct __sk_buff *skb, u32 l
                                                     const u32 flow_id) {
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    struct route6_slot_key slot_key = {
-        .flow_id = resolved_flow_id,
-        .slot = route6_target_slot(&context->daddr),
-    };
-    struct route6_target_info *target_info = bpf_map_lookup_elem(&rt6_slot_map, &slot_key);
-    if (target_info == NULL) return TC_ACT_SHOT;
+    struct route6_target_info picked = {0};
+    if (unlikely(!route6_pick_target(resolved_flow_id, &context->daddr, &picked)))
+        return TC_ACT_SHOT;
+    struct route6_target_info *target_info = &picked;
 
     if (target_info->ifindex != skb->ingress_ifindex) {
         if (l3_offset == 0 && target_info->has_mac) {

@@ -40,20 +40,14 @@ struct {
 
 // ── tc_pick_wan: adapted from pick_wan_and_send_by_flow_id, always tailcalls to target root ──
 
-static __always_inline int tc_route4_pick_wan_in_wan_egress(struct __sk_buff *skb,
-                                                            u32 current_l3_offset,
-                                                            const struct route4_context *context,
-                                                            const u32 flow_id) {
+static __always_inline int
+tc_route4_pick_wan_in_wan_egress(struct __sk_buff *skb, u32 current_l3_offset,
+                                 const struct route4_context *context, const u32 flow_id,
+                                 struct route4_target_info *target_info) {
     int ret;
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    struct route4_slot_key slot_key = {
-        .flow_id = resolved_flow_id,
-        .slot = route4_target_slot(context->daddr),
-    };
-    struct route4_target_info *target_info = bpf_map_lookup_elem(&rt4_slot_map, &slot_key);
-
-    if (target_info == NULL) {
+    if (unlikely(!route4_pick_target(resolved_flow_id, context->daddr, target_info))) {
         if (resolved_flow_id == 0) {
             ld_from_wan_log("DROP default flow v4, no target for: %pI4 -> %pI4", &context->saddr,
                             &context->daddr);
@@ -90,20 +84,14 @@ static __always_inline int tc_route4_pick_wan_in_wan_egress(struct __sk_buff *sk
     return TC_ACT_SHOT;
 }
 
-static __always_inline int tc_route6_pick_wan_in_wan_egress(struct __sk_buff *skb,
-                                                            u32 current_l3_offset,
-                                                            const struct route6_context *context,
-                                                            const u32 flow_id) {
+static __always_inline int
+tc_route6_pick_wan_in_wan_egress(struct __sk_buff *skb, u32 current_l3_offset,
+                                 const struct route6_context *context, const u32 flow_id,
+                                 struct route6_target_info *target_info) {
     int ret;
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    struct route6_slot_key slot_key = {
-        .flow_id = resolved_flow_id,
-        .slot = route6_target_slot(&context->daddr),
-    };
-    struct route6_target_info *target_info = bpf_map_lookup_elem(&rt6_slot_map, &slot_key);
-
-    if (target_info == NULL) {
+    if (unlikely(!route6_pick_target(resolved_flow_id, &context->daddr, target_info))) {
         if (resolved_flow_id == 0) {
             ld_from_wan_log("DROP default flow v6, no target");
             return TC_ACT_SHOT;
@@ -172,7 +160,8 @@ int tc_route4_wan_egress(struct __sk_buff *skb) {
     }
     skb_set_mark(skb, flow_mark);
 
-    ret = tc_route4_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark);
+    struct route4_target_info picked = {0};
+    ret = tc_route4_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark, &picked);
 
     return ret;
 }
@@ -206,7 +195,8 @@ int tc_route4_wan_direct_egress(struct __sk_buff *skb) {
         return ret;
     }
 
-    ret = tc_route4_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark);
+    struct route4_target_info picked = {0};
+    ret = tc_route4_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark, &picked);
 
     return ret;
 }
@@ -246,7 +236,8 @@ int tc_route6_wan_egress(struct __sk_buff *skb) {
     }
     skb_set_mark(skb, flow_mark);
 
-    ret = tc_route6_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark);
+    struct route6_target_info picked = {0};
+    ret = tc_route6_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark, &picked);
 
     return ret;
 }
@@ -280,7 +271,8 @@ int tc_route6_wan_direct_egress(struct __sk_buff *skb) {
         return ret;
     }
 
-    ret = tc_route6_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark);
+    struct route6_target_info picked = {0};
+    ret = tc_route6_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark, &picked);
 
     return ret;
 }

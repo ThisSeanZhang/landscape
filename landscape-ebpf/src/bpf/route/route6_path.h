@@ -495,7 +495,8 @@ static __always_inline int route6_set_cache_in_wan(const struct route6_context *
 }
 
 static __always_inline int route6_set_cache_in_lan(const struct route6_context *context,
-                                                   u32 flow_mark) {
+                                                   u32 flow_mark,
+                                                   const struct route6_target_info *picked) {
     struct route6_cache_key search_key = {0};
     struct route6_cache_value *target = NULL;
     u32 key = WAN_CACHE;
@@ -518,22 +519,16 @@ static __always_inline int route6_set_cache_in_lan(const struct route6_context *
         if (target && target->ifindex != 0) {
             target->mark_value = flow_mark;
         } else {
-            const u32 resolved_flow_id = get_flow_id(flow_mark);
-            struct route6_slot_key slot_key = {
-                .flow_id = resolved_flow_id,
-                .slot = route6_target_slot(&context->daddr),
-            };
-            struct route6_target_info *slot_target = bpf_map_lookup_elem(&rt6_slot_map, &slot_key);
-
-            // The slot can disappear after pick_wan. Do not cache an unresolved target.
-            if (slot_target == NULL || slot_target->ifindex == 0) return TC_ACT_OK;
+            // The selector can be cleared after pick_wan. Do not cache an
+            // unresolved target.
+            if (picked == NULL || picked->ifindex == 0) return TC_ACT_OK;
 
             struct route6_cache_value new_target_cache = {0};
             new_target_cache.mark_value = flow_mark;
-            new_target_cache.ifindex = slot_target->ifindex;
-            new_target_cache.has_mac = slot_target->has_mac;
-            new_target_cache.is_docker = slot_target->is_docker;
-            new_target_cache.link_chain_id = slot_target->link_chain_id;
+            new_target_cache.ifindex = picked->ifindex;
+            new_target_cache.has_mac = picked->has_mac;
+            new_target_cache.is_docker = picked->is_docker;
+            new_target_cache.link_chain_id = picked->link_chain_id;
             new_target_cache.xdp_redirect_able =
                 xdp_redirect_target_able(new_target_cache.ifindex) ? 1 : 0;
             bpf_map_update_elem(lan_cache, &search_key, &new_target_cache, BPF_ANY);

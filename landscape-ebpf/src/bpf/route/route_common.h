@@ -13,6 +13,10 @@
 #define ROUTE_TYPE_NEXTHOP 1
 #define ROUTE_TYPE_WAN 2
 
+/* Maximum forwarding targets in one per-flow selector. Must match the Rust
+ * `ROUTE_MAX_TARGETS` and the `MAX_FLOW_TARGETS` config bound. */
+#define ROUTE_MAX_TARGETS 16
+
 struct route_view {
     u32 l3_offset;
     u8 l3_protocol;
@@ -31,6 +35,16 @@ static __always_inline int scan_route_packet(struct __sk_buff *skb, u32 l3_offse
 
 static __always_inline u16 route_flow_mark_vlan_id(u32 mark_value) {
     return get_flow_vlan_id(get_flow_id(mark_value));
+}
+
+/* Murmur3-style 32-bit finalizer: spread the selection key across the whole
+ * [0, 2^32) range so the cumulative cut thresholds keep their exact weights. */
+static __always_inline u32 route_hash_mix32(u32 x) {
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    return x ^ (x >> 16);
 }
 
 #endif /* __LD_ROUTE_COMMON_H__ */

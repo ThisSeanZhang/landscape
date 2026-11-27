@@ -1,18 +1,20 @@
 use std::{mem::MaybeUninit, net::Ipv4Addr};
 
+use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
+
 use libbpf_rs::{
-    MapCore, MapFlags, ProgramInput, ProgramMut,
+    ProgramInput, ProgramMut,
     skel::{OpenSkel, SkelBuilder as _},
 };
 
 use crate::tests::{
     helper::map::{
-        LAN_CACHE, as_bytes, create_route4_cache_inner_map, create_route6_cache_inner_map,
-        local_addr, lookup_rt4_cache_value, lookup_rt6_cache_value, remote_addr,
+        LAN_CACHE, create_route4_cache_inner_map, create_route6_cache_inner_map, local_addr,
+        lookup_rt4_cache_value, lookup_rt6_cache_value, remote_addr,
     },
     isolated_pin_root,
     pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn},
-    route::test_route::{TestRouteSkel, TestRouteSkelBuilder, types},
+    route::test_route::{TestRouteSkel, TestRouteSkelBuilder},
 };
 
 fn with_route_skel(name: &str, test: impl FnOnce(&TestRouteSkel<'_>)) {
@@ -44,14 +46,11 @@ fn v4_set_cache_in_lan_skips_unresolved_slot() {
             assert!(lookup_rt4_cache_value(map, LAN_CACHE, local, remote).is_none());
         };
         check_no_entry(); // Slot disappeared before the cache write.
-        for slot in 0..16 {
-            let key = types::route4_slot_key { flow_id: 0, slot };
-            let target = types::route4_target_info::default(); // ifindex == 0
-            skel.maps
-                .rt4_slot_map
-                .update(as_bytes(&key), as_bytes(&target), MapFlags::ANY)
-                .unwrap();
-        }
+        let target = WanRouteTarget::link(
+            0,
+            RouteTargetInfo::dummy(0, "", std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+        );
+        crate::maps::route::seed_flow_targets_v4(&skel.maps.rt4_flow_target_map, 0, &[(target, 1)]);
         check_no_entry();
     });
 }
@@ -68,14 +67,11 @@ fn v6_set_cache_in_lan_skips_unresolved_slot() {
             assert!(lookup_rt6_cache_value(map, LAN_CACHE, local, remote).is_none());
         };
         check_no_entry();
-        for slot in 0..16 {
-            let key = types::route6_slot_key { flow_id: 0, slot };
-            let target = types::route6_target_info::default();
-            skel.maps
-                .rt6_slot_map
-                .update(as_bytes(&key), as_bytes(&target), MapFlags::ANY)
-                .unwrap();
-        }
+        let target = WanRouteTarget::link(
+            0,
+            RouteTargetInfo::dummy(0, "", std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)),
+        );
+        crate::maps::route::seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, 0, &[(target, 1)]);
         check_no_entry();
     });
 }

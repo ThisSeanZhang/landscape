@@ -140,23 +140,7 @@ pub(crate) fn build_tcp6_pkt(src: [u8; 16], dst: [u8; 16]) -> Vec<u8> {
 }
 
 /// Route target slot hash for an IPv4 destination (mirrors the BPF side).
-pub(crate) fn route_slot(daddr: u32) -> u32 {
-    let mut hash = daddr;
-    hash ^= hash >> 16;
-    hash ^= hash >> 8;
-    hash & 0xF
-}
-
 /// Route target slot hash for an IPv6 destination (mirrors the BPF side).
-pub(crate) fn route_slot_v6(daddr: &[u8; 16]) -> u32 {
-    let w0 = u32::from_be_bytes([daddr[0], daddr[1], daddr[2], daddr[3]]);
-    let w1 = u32::from_be_bytes([daddr[4], daddr[5], daddr[6], daddr[7]]);
-    let mut hash = w0 ^ w1;
-    hash ^= hash >> 16;
-    hash ^= hash >> 8;
-    hash & 0xF
-}
-
 /// A uniquely named veth pair (`{prefix}h{pid}` / `{prefix}p{pid}`) that is
 /// removed on drop, so tests neither collide nor leak interfaces on panic.
 pub(crate) struct VethPair {

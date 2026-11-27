@@ -12,12 +12,10 @@ use libbpf_rs::{
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::maps::route::cache::{LAN_CACHE, WAN_CACHE};
+use crate::maps::route::{seed_flow_targets_v4, seed_flow_targets_v6};
 use crate::maps::wan_trie::arena::mapped_table;
 use crate::maps::wan_trie::builder::{v4_entry, wan_trie_publish};
-use crate::maps::{
-    Route4CacheKey, Route4CacheValue, Route4SlotKey, Route4TargetInfo, Route6CacheKey,
-    Route6CacheValue, Route6SlotKey, Route6TargetInfo,
-};
+use crate::maps::{Route4CacheKey, Route4CacheValue, Route6CacheKey, Route6CacheValue};
 use crate::skel::xdp_lan_exit::XdpLanExitSkelBuilder;
 use crate::skel::xdp_lan_root::XdpLanRootSkelBuilder;
 use crate::skel::xdp_lan_route::XdpLanRouteSkelBuilder;
@@ -26,11 +24,11 @@ use crate::skel::xdp_wan_intro::XdpWanIntroSkelBuilder;
 use crate::skel::xdp_wan_root::XdpWanRootSkelBuilder;
 use crate::skel::xdp_wan_route::XdpWanRouteSkelBuilder;
 use crate::tests::helper::net::{
-    NetNsGuard, VethPair, dummy_recv_count, dummy_reset, route_slot, route_slot_v6,
-    send_raw_packet, settle, wait_for,
+    NetNsGuard, VethPair, dummy_recv_count, dummy_reset, send_raw_packet, settle, wait_for,
 };
 use crate::tests::pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn};
 use crate::tests::test_xdp_dummy::TestXdpDummySkelBuilder;
+use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
 
 mod l2_fixture;
 mod l2_handoff;
@@ -313,13 +311,11 @@ fn xdp_lan_route_wan_pipeline() {
     const TEST_CHAIN: u32 = 9;
     // A→C: slot target → wan_h
     {
-        let key = Route4SlotKey { flow_id: 0, slot: route_slot(0xCB007101) };
-        let target = Route4TargetInfo {
-            ifindex: wan_h_i,
-            link_chain_id: TEST_CHAIN as u16,
-            ..Default::default()
-        };
-        maps.rt4_slot_map.update(as_bytes(&key), as_bytes(&target), MapFlags::ANY).unwrap();
+        let target = WanRouteTarget::link(
+            TEST_CHAIN as u16,
+            RouteTargetInfo::dummy(wan_h_i, "", std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+        );
+        seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[(target, 1)]);
     }
     // C→A: lan route → lan_p
     {
@@ -575,16 +571,11 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting() {
     };
     lan_inner.update(as_bytes(&cache_key), as_bytes(&alt_cache), MapFlags::ANY).unwrap();
 
-    let slot_key = Route4SlotKey {
-        flow_id: 0,
-        slot: route_slot(u32::from_be_bytes(REMOTE.octets())),
-    };
-    let slot_value = Route4TargetInfo {
-        ifindex: ALT_WAN_IFINDEX,
-        link_chain_id: ALT_CHAIN as u16,
-        ..Default::default()
-    };
-    maps.rt4_slot_map.update(as_bytes(&slot_key), as_bytes(&slot_value), MapFlags::ANY).unwrap();
+    let target = WanRouteTarget::link(
+        ALT_CHAIN as u16,
+        RouteTargetInfo::dummy(ALT_WAN_IFINDEX, "", std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+    );
+    seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[(target, 1)]);
 
     let mut lr_b = XdpLanRouteSkelBuilder::default();
     lr_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
@@ -707,13 +698,11 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
     };
     lan_inner.update(as_bytes(&cache_key), as_bytes(&alt_cache), MapFlags::ANY).unwrap();
 
-    let slot_key = Route6SlotKey { flow_id: 0, slot: route_slot_v6(&REMOTE.octets()) };
-    let slot_value = Route6TargetInfo {
-        ifindex: ALT_WAN_IFINDEX,
-        link_chain_id: ALT_CHAIN as u16,
-        ..Default::default()
-    };
-    maps.rt6_slot_map.update(as_bytes(&slot_key), as_bytes(&slot_value), MapFlags::ANY).unwrap();
+    let target = WanRouteTarget::link(
+        ALT_CHAIN as u16,
+        RouteTargetInfo::dummy(ALT_WAN_IFINDEX, "", std::net::IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+    );
+    seed_flow_targets_v6(&maps.rt6_flow_target_map, 0, &[(target, 1)]);
 
     let mut lr_b = XdpLanRouteSkelBuilder::default();
     lr_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
@@ -865,11 +854,12 @@ fn xdp_lan_route_zero_ifindex_lan_cache_rebuilds_to_current_flow() {
     let maps = crate::tests::init_shared_maps_for_test(&pin);
     let local = Ipv4Addr::new(10, 0, 0, 1);
     let remote = Ipv4Addr::new(203, 0, 113, 1);
-    let slot = route_slot(remote.to_bits());
     for (flow_id, ifindex, link_chain_id) in [(0, 42, 9), (5, 43, 10)] {
-        let key = Route4SlotKey { flow_id, slot };
-        let target = Route4TargetInfo { ifindex, link_chain_id, ..Default::default() };
-        maps.rt4_slot_map.update(as_bytes(&key), as_bytes(&target), MapFlags::ANY).unwrap();
+        let target = WanRouteTarget::link(
+            link_chain_id,
+            RouteTargetInfo::dummy(ifindex, "", std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+        );
+        seed_flow_targets_v4(&maps.rt4_flow_target_map, flow_id, &[(target, 1)]);
     }
     let key = Route4CacheKey {
         local_addr: local.to_bits().to_be(),
@@ -898,11 +888,12 @@ fn xdp_lan_route_zero_ifindex_lan_cache_rebuilds_to_current_flow_v6() {
     let maps = crate::tests::init_shared_maps_for_test(&pin);
     let local = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
     let remote = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 2);
-    let slot = route_slot_v6(&remote.octets());
     for (flow_id, ifindex, link_chain_id) in [(0, 42, 9), (5, 43, 10)] {
-        let key = Route6SlotKey { flow_id, slot };
-        let target = Route6TargetInfo { ifindex, link_chain_id, ..Default::default() };
-        maps.rt6_slot_map.update(as_bytes(&key), as_bytes(&target), MapFlags::ANY).unwrap();
+        let target = WanRouteTarget::link(
+            link_chain_id,
+            RouteTargetInfo::dummy(ifindex, "", std::net::IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+        );
+        seed_flow_targets_v6(&maps.rt6_flow_target_map, flow_id, &[(target, 1)]);
     }
     let key = Route6CacheKey {
         local_addr: local.octets(),

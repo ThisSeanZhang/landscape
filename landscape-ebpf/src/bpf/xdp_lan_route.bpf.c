@@ -210,15 +210,12 @@ static __always_inline int xdp_route4_cache_pick_wan(struct xdp_md *ctx,
                                                      const u32 flow_id) {
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    struct route4_slot_key slot_key = {
-        .flow_id = resolved_flow_id,
-        .slot = route4_target_slot(context->daddr),
-    };
-    struct route4_target_info *info = bpf_map_lookup_elem(&rt4_slot_map, &slot_key);
-    if (info == NULL) {
+    struct route4_target_info picked = {0};
+    if (unlikely(!route4_pick_target(resolved_flow_id, context->daddr, &picked))) {
         if (resolved_flow_id == 0) return 0;
         return XDP_DROP;
     }
+    struct route4_target_info *info = &picked;
 
     if (info->ifindex == ctx->ingress_ifindex) return 0;
 
@@ -284,17 +281,14 @@ static __always_inline int xdp_route6_cache_pick_wan(struct xdp_md *ctx,
                                                      const u32 flow_id) {
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    struct route6_slot_key slot_key = {
-        .flow_id = resolved_flow_id,
-        .slot = route6_target_slot(&context->daddr),
-    };
-    struct route6_target_info *info = bpf_map_lookup_elem(&rt6_slot_map, &slot_key);
-    if (info == NULL) {
+    struct route6_target_info picked = {0};
+    if (unlikely(!route6_pick_target(resolved_flow_id, &context->daddr, &picked))) {
         if (resolved_flow_id == 0) {
             return 0;
         }
         return XDP_DROP;
     }
+    struct route6_target_info *info = &picked;
 
     if (info->ifindex == ctx->ingress_ifindex) {
         return 0;

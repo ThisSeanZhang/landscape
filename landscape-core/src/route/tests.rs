@@ -9,6 +9,7 @@ use landscape_common::{
     flow::{FlowTarget, WeightedFlowTarget, config::FlowConfig},
     sys_service::route_service::{
         LanIPv6RouteKey, LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, WanRouteTarget,
+        dataplane::{PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate},
     },
     wan_link::{WanLinkHealthInfo, WanLinkHealthState},
 };
@@ -19,11 +20,35 @@ use super::lan::{Ipv4LanBucketUpdate, Ipv6LanRouteUpdate, reconcile_ipv4_lan_buc
 use super::wan::{WanRouteEvent, WanRouteEventKind};
 use super::*;
 
+fn ifindex_for(iface_name: &str) -> u32 {
+    match iface_name {
+        "docker0" => 1000,
+        "ns0" => 1001,
+        "wan0" => 1002,
+        "wan1" => 1003,
+        "wan2" => 1004,
+        "wan3" => 1005,
+        "wan-a" => 1006,
+        "wan-b" => 1007,
+        "wan-c" => 1008,
+        "wan-m" => 1009,
+        "wan-z" => 1010,
+        other => {
+            let mut hash = 2166136261u32;
+            for byte in other.as_bytes() {
+                hash ^= u32::from(*byte);
+                hash = hash.wrapping_mul(16777619);
+            }
+            hash | 1
+        }
+    }
+}
+
 fn ipv4_wan_route(iface_name: &str, iface_ip: Ipv4Addr) -> WanRouteTarget {
     WanRouteTarget::link(
         0,
         RouteTargetInfo::new_gateway_v4(
-            1,
+            ifindex_for(iface_name),
             iface_name,
             None,
             iface_ip,
@@ -37,7 +62,7 @@ fn ipv6_wan_default_route(iface_name: &str) -> WanRouteTarget {
     WanRouteTarget::link(
         0,
         RouteTargetInfo::new_gateway_v6(
-            2,
+            ifindex_for(iface_name),
             iface_name,
             None,
             Ipv6Addr::LOCALHOST,
@@ -50,7 +75,14 @@ fn ipv6_wan_default_route(iface_name: &str) -> WanRouteTarget {
 fn ipv6_wan_route(iface_name: &str, gateway: Ipv6Addr) -> WanRouteTarget {
     WanRouteTarget::link(
         0,
-        RouteTargetInfo::new_gateway_v6(2, iface_name, None, Ipv6Addr::LOCALHOST, gateway, true),
+        RouteTargetInfo::new_gateway_v6(
+            ifindex_for(iface_name),
+            iface_name,
+            None,
+            Ipv6Addr::LOCALHOST,
+            gateway,
+            true,
+        ),
     )
 }
 
@@ -139,7 +171,7 @@ fn wan_route_events_fire_on_chain_change() {
 
         // Same route info but a different chain: the stored entry changed,
         // so subscribers (the flow-target join) must re-run and rewrite the
-        // eBPF slot values with the new chain.
+        // eBPF selector values with the new chain.
         let mut reanchored = ipv4_wan_route("wan0", Ipv4Addr::new(198, 51, 100, 10));
         reanchored.link_chain_id = 3;
         service.insert_ipv4_wan_route(&owner, reanchored.clone()).await;
@@ -672,10 +704,10 @@ fn collect_refresh_enabled_flow_with_matching_targets() {
 
     let targets = result.get(&5).expect("flow_id 5 should be present");
     assert_eq!(targets.len(), 2);
-    assert_eq!(targets[0].1, 3); // weight preserved
-    assert_eq!(targets[1].1, 1);
-    assert_eq!(targets[0].0.info.iface_name, "wan0");
-    assert_eq!(targets[1].0.info.iface_name, "wan1");
+    assert_eq!(targets[0].weight, 3); // weight preserved
+    assert_eq!(targets[1].weight, 1);
+    assert_eq!(targets[0].ifindex, ifindex_for("wan0"));
+    assert_eq!(targets[1].ifindex, ifindex_for("wan1"));
 }
 
 #[test]
@@ -691,7 +723,10 @@ fn collect_refresh_carries_chain_id() {
 
     let targets = result.get(&5).expect("flow_id 5 should be present");
     assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0].0.link_chain_id, 7, "the join must pass the chain into the slot targets");
+    assert_eq!(
+        targets[0].link_chain_id, 7,
+        "the join must pass the chain into the selector targets"
+    );
 }
 
 #[test]
@@ -731,8 +766,8 @@ fn collect_refresh_partial_match_keeps_only_resolved() {
 
     let targets = result.get(&5).expect("flow_id 5 should be present");
     assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0].0.info.iface_name, "wan0");
-    assert_eq!(targets[0].1, 3);
+    assert_eq!(targets[0].ifindex, ifindex_for("wan0"));
+    assert_eq!(targets[0].weight, 3);
 }
 
 #[test]
@@ -756,7 +791,8 @@ fn collect_refresh_resolves_by_link_id_with_stale_name() {
     let targets = result.get(&7).expect("flow_id 7 should be present");
     assert_eq!(targets.len(), 1, "a correct link_id must resolve regardless of its stale name");
     assert_eq!(
-        targets[0].0.info.iface_name, "wan0",
+        targets[0].ifindex,
+        ifindex_for("wan0"),
         "the resolved iface comes from the registered route"
     );
 }
@@ -794,8 +830,8 @@ fn collect_refresh_netns_target_resolves_by_container_name() {
 
     let targets = result.get(&3).expect("flow_id 3 should be present");
     assert_eq!(targets.len(), 1);
-    assert_eq!(targets[0].0.info.iface_name, "ns0");
-    assert_eq!(targets[0].1, 5);
+    assert_eq!(targets[0].ifindex, ifindex_for("ns0"));
+    assert_eq!(targets[0].weight, 5);
 }
 
 #[test]
@@ -842,8 +878,8 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
     let res = collect_target_refresh_result(&configs, &wan_infos, &healths);
     let flow5 = res.get(&5).unwrap();
     assert_eq!(flow5.len(), 1);
-    assert_eq!(flow5[0].0.info.iface_name, "wan2");
-    assert_eq!(flow5[0].1, 3);
+    assert_eq!(flow5[0].ifindex, ifindex_for("wan2"));
+    assert_eq!(flow5[0].weight, 3);
     assert_eq!(res.get(&4).unwrap().len(), 1);
 
     // WAN1 Unhealthy, WAN2 Unknown: Unknown is treated as available, so Flow 5 converges to WAN2.
@@ -851,7 +887,7 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
         .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthState::Unknown));
     let res = collect_target_refresh_result(&configs, &wan_infos, &healths);
     assert_eq!(res.get(&5).unwrap().len(), 1);
-    assert_eq!(res.get(&5).unwrap()[0].0.info.iface_name, "wan2");
+    assert_eq!(res.get(&5).unwrap()[0].ifindex, ifindex_for("wan2"));
 
     // Both Unhealthy: Flow 5 fails open (keeps both), and single-target Flow 4 keeps WAN2.
     healths
@@ -864,18 +900,18 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
     );
     let flow4 = res.get(&4).unwrap();
     assert_eq!(flow4.len(), 1, "single-target isolated flow must fail open and stay pinned");
-    assert_eq!(flow4[0].0.info.iface_name, "wan2");
+    assert_eq!(flow4[0].ifindex, ifindex_for("wan2"));
 
     // WAN1 Healthy, WAN2 Unhealthy: Flow 5 converges to WAN1, Flow 4 STILL stays pinned to WAN2.
     healths
         .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthState::Healthy));
     let res = collect_target_refresh_result(&configs, &wan_infos, &healths);
     assert_eq!(res.get(&5).unwrap().len(), 1);
-    assert_eq!(res.get(&5).unwrap()[0].0.info.iface_name, "wan1");
+    assert_eq!(res.get(&5).unwrap()[0].ifindex, ifindex_for("wan1"));
     assert_eq!(res.get(&4).unwrap().len(), 1);
     assert_eq!(
-        res.get(&4).unwrap()[0].0.info.iface_name,
-        "wan2",
+        res.get(&4).unwrap()[0].ifindex,
+        ifindex_for("wan2"),
         "single-target isolated flow must never leak to another WAN"
     );
 }
@@ -925,8 +961,8 @@ struct RecordingRouteDataplane {
     fail_next_v6: std::sync::atomic::AtomicBool,
     policy_calls: std::sync::Mutex<Vec<Vec<WanRouteTarget>>>,
     fail_next_policy: std::sync::atomic::AtomicBool,
-    wan_slots_v4: std::sync::Mutex<HashMap<FlowId, Vec<(WanRouteTarget, u32)>>>,
-    wan_slots_v6: std::sync::Mutex<HashMap<FlowId, Vec<(WanRouteTarget, u32)>>>,
+    wan_slots_v4: std::sync::Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
+    wan_slots_v6: std::sync::Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
     lan_cache_invalidations: std::sync::atomic::AtomicUsize,
 }
 
@@ -959,11 +995,11 @@ impl RecordingRouteDataplane {
         self.fail_next_policy.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn slots_v4(&self, flow_id: FlowId) -> Option<Vec<(WanRouteTarget, u32)>> {
+    fn slots_v4(&self, flow_id: FlowId) -> Option<Vec<WanTargetCandidate>> {
         self.wan_slots_v4.lock().unwrap().get(&flow_id).cloned()
     }
 
-    fn slots_v6(&self, flow_id: FlowId) -> Option<Vec<(WanRouteTarget, u32)>> {
+    fn slots_v6(&self, flow_id: FlowId) -> Option<Vec<WanTargetCandidate>> {
         self.wan_slots_v6.lock().unwrap().get(&flow_id).cloned()
     }
 
@@ -984,20 +1020,23 @@ impl landscape_common::sys_service::route_service::dataplane::RouteTableDataplan
         self.lan_ops.lock().unwrap().push(LanRouteOp::Del(info));
     }
 
-    fn replace_wan_slots_v4(&self, flow_id: FlowId, targets: &[(WanRouteTarget, u32)]) {
-        self.wan_slots_v4.lock().unwrap().insert(flow_id, targets.to_vec());
-    }
-
-    fn replace_wan_slots_v6(&self, flow_id: FlowId, targets: &[(WanRouteTarget, u32)]) {
-        self.wan_slots_v6.lock().unwrap().insert(flow_id, targets.to_vec());
-    }
-
-    fn del_wan_slots_v4(&self, flow_id: FlowId) {
-        self.wan_slots_v4.lock().unwrap().remove(&flow_id);
-    }
-
-    fn del_wan_slots_v6(&self, flow_id: FlowId) {
-        self.wan_slots_v6.lock().unwrap().remove(&flow_id);
+    async fn replace_wan_targets(
+        &self,
+        batch: &WanTargetBatch,
+    ) -> Result<PublishOutcome, PublishError> {
+        let mut changed = false;
+        for (updates, slots) in [(&batch.v4, &self.wan_slots_v4), (&batch.v6, &self.wan_slots_v6)] {
+            let mut slots = slots.lock().unwrap();
+            for update in updates {
+                if update.candidates.is_empty() {
+                    changed |= slots.remove(&update.flow_id).is_some();
+                } else {
+                    changed |= slots.get(&update.flow_id) != Some(&update.candidates);
+                    slots.insert(update.flow_id, update.candidates.clone());
+                }
+            }
+        }
+        Ok(if changed { PublishOutcome::Changed } else { PublishOutcome::Unchanged })
     }
 
     async fn sync_kernel_default_ipv4(&self, nexthops: &[RouteTargetInfo]) -> bool {
@@ -1662,12 +1701,12 @@ fn dual_wan_ipv6_default_selects_primary_only_while_secondary_serves_custom_flow
         service.insert_ipv6_wan_route(&wan1_owner, wan1_v6.clone()).await;
         let flow0_v6 = dataplane.slots_v6(0).expect("flow 0 v6 default must be populated");
         assert_eq!(flow0_v6.len(), 1);
-        assert_eq!(flow0_v6[0].0.info.iface_name, "enp1s0.105");
+        assert_eq!(flow0_v6[0].ifindex, 10);
 
         // Re-updating WAN2 keeps WAN1 pinned on Flow 0.
         wan1_v6.info.gateway_ip = IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1));
         service.insert_ipv6_wan_route(&wan2_owner, wan2_v6.clone()).await;
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "enp1s0.105");
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, 10);
 
         // Meanwhile WAN2 participates in Flow 4 (single) and Flow 5 (ECMP).
         let flows = vec![
@@ -1682,14 +1721,14 @@ fn dual_wan_ipv6_default_selects_primary_only_while_secondary_serves_custom_flow
 
         let flow4_v6 = dataplane.slots_v6(4).expect("flow 4 v6 targets");
         assert_eq!(flow4_v6.len(), 1);
-        assert_eq!(flow4_v6[0].0.info.iface_name, "enp1s0.101");
+        assert_eq!(flow4_v6[0].ifindex, 11);
 
         let flow5_v6 = dataplane.slots_v6(5).expect("flow 5 v6 targets");
         assert_eq!(flow5_v6.len(), 2);
-        assert_eq!(flow5_v6[0].0.info.iface_name, "enp1s0.105");
-        assert_eq!(flow5_v6[0].1, 2);
-        assert_eq!(flow5_v6[1].0.info.iface_name, "enp1s0.101");
-        assert_eq!(flow5_v6[1].1, 3);
+        assert_eq!(flow5_v6[0].ifindex, 10);
+        assert_eq!(flow5_v6[0].weight, 2);
+        assert_eq!(flow5_v6[1].ifindex, 11);
+        assert_eq!(flow5_v6[1].weight, 3);
     });
 }
 
@@ -1797,8 +1836,8 @@ fn default_router_dual_stack_failover_recovery_and_fail_open() {
 
         service.reconcile_kernel_default_ipv4().await;
         service.reconcile_kernel_default_ipv6().await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "enp1s0.105");
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "enp1s0.105");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, 10);
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, 10);
         assert_eq!(dataplane.calls().last().unwrap()[0].iface_name, "enp1s0.105");
         assert_eq!(dataplane.v6_calls().last().unwrap()[0].iface_name, "enp1s0.105");
 
@@ -1812,8 +1851,8 @@ fn default_router_dual_stack_failover_recovery_and_fail_open() {
         service.update_link_health(health_info(wan1_id, WanLinkHealthState::Unhealthy)).await;
         service.reconcile_kernel_default_ipv4().await;
         service.reconcile_kernel_default_ipv6().await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "enp1s0.101");
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "enp1s0.101");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, 11);
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, 11);
         assert_eq!(dataplane.calls().last().unwrap()[0].iface_name, "enp1s0.101");
         assert_eq!(dataplane.v6_calls().last().unwrap()[0].iface_name, "enp1s0.101");
         assert!(dataplane.lan_cache_invalidations() > invalidations_before);
@@ -1822,8 +1861,8 @@ fn default_router_dual_stack_failover_recovery_and_fail_open() {
         service.update_link_health(health_info(wan2_id, WanLinkHealthState::Unhealthy)).await;
         service.reconcile_kernel_default_ipv4().await;
         service.reconcile_kernel_default_ipv6().await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "enp1s0.105");
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "enp1s0.105");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, 10);
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, 10);
         assert_eq!(dataplane.calls().last().unwrap()[0].iface_name, "enp1s0.105");
         assert_eq!(dataplane.v6_calls().last().unwrap()[0].iface_name, "enp1s0.105");
 
@@ -1831,8 +1870,8 @@ fn default_router_dual_stack_failover_recovery_and_fail_open() {
         service.update_link_health(health_info(wan2_id, WanLinkHealthState::Healthy)).await;
         service.reconcile_kernel_default_ipv4().await;
         service.reconcile_kernel_default_ipv6().await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "enp1s0.101");
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "enp1s0.101");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, 11);
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, 11);
         assert_eq!(dataplane.calls().last().unwrap()[0].iface_name, "enp1s0.101");
         assert_eq!(dataplane.v6_calls().last().unwrap()[0].iface_name, "enp1s0.101");
 
@@ -1840,8 +1879,8 @@ fn default_router_dual_stack_failover_recovery_and_fail_open() {
         service.update_link_health(health_info(wan1_id, WanLinkHealthState::Healthy)).await;
         service.reconcile_kernel_default_ipv4().await;
         service.reconcile_kernel_default_ipv6().await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "enp1s0.105");
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "enp1s0.105");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, 10);
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, 10);
         assert_eq!(dataplane.calls().last().unwrap()[0].iface_name, "enp1s0.105");
         assert_eq!(dataplane.v6_calls().last().unwrap()[0].iface_name, "enp1s0.105");
     });
@@ -1907,16 +1946,16 @@ fn default_router_fails_over_when_primary_route_drops_with_active_intent_and_res
         service
             .insert_ipv6_link_route(wan1_id, ipv6_wan_route("wan1", "2001:db8::1".parse().unwrap()))
             .await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "wan1");
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "wan1");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, ifindex_for("wan1"));
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, ifindex_for("wan1"));
 
         // Primary PPPoE session drops (routes removed while redialing): Flow 0 & kernel routes fail over to WAN2.
         service.remove_ipv4_link_route(wan1_id).await;
         service.remove_ipv6_link_route(wan1_id).await;
         service.reconcile_kernel_default_ipv4().await;
         service.reconcile_kernel_default_ipv6().await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "wan2");
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "wan2");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, ifindex_for("wan2"));
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, ifindex_for("wan2"));
         assert_eq!(dataplane.calls().last().unwrap()[0].iface_name, "wan2");
         assert_eq!(dataplane.v6_calls().last().unwrap()[0].iface_name, "wan2");
 
@@ -1929,8 +1968,8 @@ fn default_router_fails_over_when_primary_route_drops_with_active_intent_and_res
             .await;
         service.reconcile_kernel_default_ipv4().await;
         service.reconcile_kernel_default_ipv6().await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "wan1");
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "wan1");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, ifindex_for("wan1"));
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, ifindex_for("wan1"));
         assert_eq!(dataplane.calls().last().unwrap()[0].iface_name, "wan1");
         assert_eq!(dataplane.v6_calls().last().unwrap()[0].iface_name, "wan1");
 
@@ -1969,8 +2008,8 @@ fn default_router_never_fails_over_to_docker_netns() {
             .await;
 
         service.update_link_health(health_info(wan1_id, WanLinkHealthState::Unhealthy)).await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "wan1");
-        assert_eq!(dataplane.slots_v6(0).unwrap()[0].0.info.iface_name, "wan1");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, ifindex_for("wan1"));
+        assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, ifindex_for("wan1"));
     });
 }
 
@@ -2025,10 +2064,10 @@ fn concurrent_route_and_health_updates_converge_without_deadlock() {
 
         // Final settle sync confirms exact convergence to healthy WAN2.
         service.sync_flow_wan_targets(&flows).await;
-        assert_eq!(dataplane.slots_v4(0).unwrap()[0].0.info.iface_name, "wan2");
+        assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, ifindex_for("wan2"));
         let flow5 = dataplane.slots_v4(5).unwrap();
         assert_eq!(flow5.len(), 1);
-        assert_eq!(flow5[0].0.info.iface_name, "wan2");
+        assert_eq!(flow5[0].ifindex, ifindex_for("wan2"));
     });
 }
 

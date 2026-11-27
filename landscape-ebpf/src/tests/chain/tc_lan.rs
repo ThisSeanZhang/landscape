@@ -21,7 +21,7 @@ mod tests {
     use crate::{
         maps::{
             flow_wanip::create_inner_flow_match_map_v4, flow_wanip::create_inner_flow_match_map_v6,
-            route::replace_wan_route_slots_v4_with_map, route::replace_wan_route_slots_v6_with_map,
+            route::seed_flow_targets_v4, route::seed_flow_targets_v6,
         },
         tests::{
             TestSkb,
@@ -77,7 +77,7 @@ mod tests {
             ),
             1,
         )];
-        replace_wan_route_slots_v6_with_map(&skel.maps.rt6_slot_map, 5, &targets);
+        seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, 5, &targets);
 
         let packet = simple_ipv6_tcp_syn(local_addr(), remote_addr());
         let mut ctx = TestSkb { ifindex: 6, ..Default::default() };
@@ -143,7 +143,7 @@ mod tests {
             ),
             1,
         )];
-        replace_wan_route_slots_v4_with_map(&skel.maps.rt4_slot_map, 5, &targets);
+        seed_flow_targets_v4(&skel.maps.rt4_flow_target_map, 5, &targets);
 
         let packet = simple_ipv4_tcp(local_v4_addr(), remote_v4_addr());
         let mut ctx = TestSkb { ifindex: 6, ..Default::default() };

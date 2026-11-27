@@ -1,47 +1,32 @@
 use std::{mem::MaybeUninit, net::Ipv6Addr};
 
 use libbpf_rs::{
-    MapCore, MapFlags, ProgramInput,
+    ProgramInput,
     skel::{OpenSkel, SkelBuilder as _},
 };
 
+use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
+
 use crate::tests::{
-    helper::map::as_bytes,
     isolated_pin_root,
     pkt::simple_ipv6_tcp_syn,
     route::test_route::{self, TestRouteSkelBuilder},
 };
 
-fn put_rt6_target_slot(
-    skel: &test_route::TestRouteSkel<'_>,
-    flow_id: u32,
-    slot: u32,
-    ifindex: u32,
-) {
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct Route6SlotKey {
-        flow_id: u32,
-        slot: u32,
-    }
-
-    let key = Route6SlotKey { flow_id, slot };
-
-    let value = test_route::types::route6_target_info {
-        ifindex,
-        has_mac: 0,
-        is_docker: 0,
-        ..Default::default()
-    };
-
-    skel.maps
-        .rt6_slot_map
-        .update(as_bytes(&key), as_bytes(&value), MapFlags::ANY)
-        .expect("insert rt6 target slot");
+fn put_rt6_target(skel: &test_route::TestRouteSkel<'_>, flow_id: u32, ifindex: u32) {
+    let target = WanRouteTarget::link(
+        0,
+        RouteTargetInfo::dummy(ifindex, "", std::net::IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+    );
+    crate::maps::route::seed_flow_targets_v6(
+        &skel.maps.rt6_flow_target_map,
+        flow_id,
+        &[(target, 1)],
+    );
 }
 
 #[test]
-fn default_flow_reads_target_from_slot_map() {
+fn default_flow_reads_target_from_selector() {
     let mut builder = TestRouteSkelBuilder::default();
     let pin_root = isolated_pin_root("route-helper-v6-slot-priority");
     builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
@@ -50,7 +35,7 @@ fn default_flow_reads_target_from_slot_map() {
     let open = builder.open(&mut open_object).unwrap();
     let skel = open.load().unwrap();
 
-    put_rt6_target_slot(&skel, 0, 0, 21);
+    put_rt6_target(&skel, 0, 21);
 
     let packet = simple_ipv6_tcp_syn(Ipv6Addr::UNSPECIFIED, Ipv6Addr::UNSPECIFIED);
     let result = skel
@@ -63,7 +48,7 @@ fn default_flow_reads_target_from_slot_map() {
 }
 
 #[test]
-fn non_default_flow_reads_target_from_slot_map() {
+fn non_default_flow_reads_target_from_selector() {
     let mut builder = TestRouteSkelBuilder::default();
     let pin_root = isolated_pin_root("route-helper-v6-slot-non-default");
     builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
@@ -72,7 +57,7 @@ fn non_default_flow_reads_target_from_slot_map() {
     let open = builder.open(&mut open_object).unwrap();
     let skel = open.load().unwrap();
 
-    put_rt6_target_slot(&skel, 5, 0, 21);
+    put_rt6_target(&skel, 5, 21);
 
     let packet = simple_ipv6_tcp_syn(Ipv6Addr::UNSPECIFIED, Ipv6Addr::UNSPECIFIED);
     let result = skel
@@ -85,7 +70,7 @@ fn non_default_flow_reads_target_from_slot_map() {
 }
 
 #[test]
-fn default_flow_without_slots_passes() {
+fn default_flow_without_selector_passes() {
     let mut builder = TestRouteSkelBuilder::default();
     let pin_root = isolated_pin_root("route-helper-v6-slot-default-miss");
     builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
@@ -105,7 +90,7 @@ fn default_flow_without_slots_passes() {
 }
 
 #[test]
-fn non_default_flow_without_slots_drops() {
+fn non_default_flow_without_selector_drops() {
     let mut builder = TestRouteSkelBuilder::default();
     let pin_root = isolated_pin_root("route-helper-v6-slot-non-default-miss");
     builder.object_builder_mut().pin_root_path(&pin_root).unwrap();

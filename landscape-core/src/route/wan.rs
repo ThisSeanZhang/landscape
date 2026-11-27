@@ -7,7 +7,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use landscape_common::{
     ddns::IpFamily,
     sys_service::route_service::{
-        RouteOwner, RouteTargetInfo, WanRouteTarget, dataplane::RouteTableDataplane,
+        RouteOwner, RouteTargetInfo, WanRouteTarget,
+        dataplane::{FlowWanTargets, RouteTableDataplane, WanTargetBatch, WanTargetCandidate},
     },
 };
 use tokio::sync::broadcast;
@@ -64,7 +65,7 @@ fn reconcile_wan_route(
     match routes.get(owner) {
         // The whole entry (info + link_chain_id) participates in the
         // comparison: a chain change must re-trigger the flow-target join
-        // so the eBPF slot values pick up the new chain.
+        // so the eBPF selector values pick up the new chain.
         Some(old) if old == &target => WanRouteUpdate::Noop,
         _ => {
             let mut refresh_default_router = affects_default_router(owner, &target);
@@ -154,27 +155,41 @@ pub(crate) fn select_default_wan_route(
     None
 }
 
-fn sync_default_ipv4_wan_route(
+async fn sync_default_ipv4_wan_route(
     dataplane: &dyn RouteTableDataplane,
     default_route: Option<&WanRouteTarget>,
-) {
-    if let Some(route) = default_route {
-        let default_target = [(route.clone(), 1)];
-        dataplane.replace_wan_slots_v4(0, &default_target);
-    } else {
-        dataplane.del_wan_slots_v4(0);
+) -> Option<bool> {
+    let v4 = match default_route {
+        Some(route) => {
+            vec![FlowWanTargets::new(0, vec![WanTargetCandidate::from_target(route, 1)])]
+        }
+        None => vec![FlowWanTargets::clear(0)],
+    };
+    match dataplane.replace_wan_targets(&WanTargetBatch::new(v4, Vec::new())).await {
+        Ok(outcome) => Some(outcome.changed()),
+        Err(error) => {
+            tracing::error!(family = "ipv4", error = %error, "sync default WAN target failed");
+            None
+        }
     }
 }
 
-fn sync_default_ipv6_wan_route(
+async fn sync_default_ipv6_wan_route(
     dataplane: &dyn RouteTableDataplane,
     default_route: Option<&WanRouteTarget>,
-) {
-    if let Some(route) = default_route {
-        let default_target = [(route.clone(), 1)];
-        dataplane.replace_wan_slots_v6(0, &default_target);
-    } else {
-        dataplane.del_wan_slots_v6(0);
+) -> Option<bool> {
+    let v6 = match default_route {
+        Some(route) => {
+            vec![FlowWanTargets::new(0, vec![WanTargetCandidate::from_target(route, 1)])]
+        }
+        None => vec![FlowWanTargets::clear(0)],
+    };
+    match dataplane.replace_wan_targets(&WanTargetBatch::new(Vec::new(), v6)).await {
+        Ok(outcome) => Some(outcome.changed()),
+        Err(error) => {
+            tracing::error!(family = "ipv6", error = %error, "sync default WAN target failed");
+            None
+        }
     }
 }
 
@@ -591,14 +606,19 @@ impl IpRouteService {
         let v4_changed = sync.last_v4.as_ref() != Some(&ipv4_default);
         let v6_changed = sync.last_v6.as_ref() != Some(&ipv6_default);
 
+        let mut applied = false;
         if v4_changed {
             log_default_route_transition(
                 "ipv4",
                 sync.last_v4.as_ref().and_then(|v| v.as_ref()),
                 ipv4_default.as_ref(),
             );
-            sync_default_ipv4_wan_route(&*self.dataplane, ipv4_default.as_ref());
-            sync.last_v4 = Some(ipv4_default);
+            if let Some(changed) =
+                sync_default_ipv4_wan_route(&*self.dataplane, ipv4_default.as_ref()).await
+            {
+                sync.last_v4 = Some(ipv4_default);
+                applied |= changed;
+            }
         }
 
         if v6_changed {
@@ -607,11 +627,15 @@ impl IpRouteService {
                 sync.last_v6.as_ref().and_then(|v| v.as_ref()),
                 ipv6_default.as_ref(),
             );
-            sync_default_ipv6_wan_route(&*self.dataplane, ipv6_default.as_ref());
-            sync.last_v6 = Some(ipv6_default);
+            if let Some(changed) =
+                sync_default_ipv6_wan_route(&*self.dataplane, ipv6_default.as_ref()).await
+            {
+                sync.last_v6 = Some(ipv6_default);
+                applied |= changed;
+            }
         }
 
-        if v4_changed || v6_changed {
+        if applied {
             self.dataplane.invalidate_lan_cache();
         }
         drop(sync);

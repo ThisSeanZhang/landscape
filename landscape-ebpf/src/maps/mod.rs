@@ -287,7 +287,7 @@ fn map_create_opts(map_flags: u32, inner_map_fd: Option<i32>) -> libbpf_sys::bpf
 
 /// Create the kernel map (and its transient inner-map template, if any)
 /// without loading any skeleton.
-fn create_map_handle(spec: &MapCreateSpec) -> LdEbpfResult<MapHandle> {
+pub(crate) fn create_map_handle(spec: &MapCreateSpec) -> LdEbpfResult<MapHandle> {
     // Keep the template map alive until `bpf_map_create` has bound the inner
     // type (the kernel resolves `inner_map_fd` while creating the outer map).
     let mut inner_template: Option<MapHandle> = None;
@@ -558,8 +558,10 @@ pub(crate) fn init_path(paths: &LandscapeMapPath) {
     // content is re-synced from user space anyway).
     route::init_rt4_lan_map(&paths.rt4_lan_map).expect("init rt4_lan_map failed");
     route::init_rt6_lan_map(&paths.rt6_lan_map).expect("init rt6_lan_map failed");
-    route::init_rt4_slot_map(&paths.rt4_slot_map).expect("init rt4_slot_map failed");
-    route::init_rt6_slot_map(&paths.rt6_slot_map).expect("init rt6_slot_map failed");
+    route::init_rt4_flow_target_map(&paths.rt4_flow_target_map)
+        .expect("init rt4_flow_target_map failed");
+    route::init_rt6_flow_target_map(&paths.rt6_flow_target_map)
+        .expect("init rt6_flow_target_map failed");
 
     // per-flow rule outers
     flow_dns::init_flow4_dns_map(&paths.flow4_dns_map).expect("init flow4_dns_map failed");
@@ -607,8 +609,10 @@ pub(crate) fn init_maps_for_test(paths: &LandscapeMapPath) {
 
     route::init_rt4_lan_map(&paths.rt4_lan_map).expect("test init rt4_lan_map");
     route::init_rt6_lan_map(&paths.rt6_lan_map).expect("test init rt6_lan_map");
-    route::init_rt4_slot_map(&paths.rt4_slot_map).expect("test init rt4_slot_map");
-    route::init_rt6_slot_map(&paths.rt6_slot_map).expect("test init rt6_slot_map");
+    route::init_rt4_flow_target_map(&paths.rt4_flow_target_map)
+        .expect("test init rt4_flow_target_map");
+    route::init_rt6_flow_target_map(&paths.rt6_flow_target_map)
+        .expect("test init rt6_flow_target_map");
     flow_dns::init_flow4_dns_map(&paths.flow4_dns_map).expect("test init flow4_dns_map");
     flow_dns::init_flow6_dns_map(&paths.flow6_dns_map).expect("test init flow6_dns_map");
     flow_wanip::init_flow4_ip_map(&paths.flow4_ip_map).expect("test init flow4_ip_map");
@@ -674,8 +678,6 @@ mod tests {
             Route6LanKey,
             Route4CacheKey,
             Route6CacheKey,
-            Route4SlotKey,
-            Route6SlotKey,
             StaticNat6MappingKey,
             Nat6MappingKey,
             Nat6TimerKey,
@@ -1117,8 +1119,8 @@ mod tests {
                 frag::FRAG6_CACHE_WAN_PIN,
                 route::RT4_LAN_MAP_PIN,
                 route::RT6_LAN_MAP_PIN,
-                route::RT4_SLOT_MAP_PIN,
-                route::RT6_SLOT_MAP_PIN,
+                route::RT4_FLOW_TARGET_MAP_PIN,
+                route::RT6_FLOW_TARGET_MAP_PIN,
                 flow_dns::FLOW4_DNS_MAP_PIN,
                 flow_wanip::FLOW4_IP_MAP_PIN,
                 flow_dns::FLOW6_DNS_MAP_PIN,

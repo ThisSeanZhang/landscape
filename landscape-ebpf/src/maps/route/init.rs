@@ -4,7 +4,7 @@
 //! Creation parameters mirror the C `SEC(".maps")` definitions in
 //! `src/bpf/route/route4_lan.h`, `route6_lan.h`, `route4_slot.h`,
 //! `route6_slot.h`, `route4_cache.h` and `route6_cache.h`. The LAN route
-//! maps / target slots / cache outers are
+//! maps / target selectors / cache outers are
 //! rebuilt on every boot (their entries are re-synced from user space), while
 //! the per-flow rule outers (`flow4/6_dns_map`, `flow4/6_ip_map`) live in the
 //! `flow_dns` / `flow_wanip` init modules. Passing the pin paths explicitly
@@ -20,12 +20,12 @@ use crate::maps::{InnerMapSpec, MapCreateSpec, recreate_pinned_map};
 
 use super::cache;
 use super::types::{
-    Route4CacheKey, Route4CacheValue, Route4LanInfo, Route4LanKey, Route4SlotKey, Route4TargetInfo,
-    Route6CacheKey, Route6CacheValue, Route6LanInfo, Route6LanKey, Route6SlotKey, Route6TargetInfo,
+    ROUTE_FLOW_TARGET_MAX_ENTRIES, Route4CacheKey, Route4CacheValue, Route4LanInfo, Route4LanKey,
+    Route6CacheKey, Route6CacheValue, Route6LanInfo, Route6LanKey, RouteTargetBank,
 };
 
 const LAN_ROUTE_MAX_ENTRIES: u32 = 1024;
-const TARGET_SLOT_MAX_ENTRIES: u32 = 4096;
+const FLOW_TARGET_MAX_ENTRIES: u32 = ROUTE_FLOW_TARGET_MAX_ENTRIES;
 const ROUTE_CACHE_MAX_ENTRIES: u32 = 65536;
 /// Outer ARRAY_OF_MAPS capacity (indexed by cache type WAN/LAN).
 const ROUTE_CACHE_OUTER_ENTRIES: u32 = 2;
@@ -33,8 +33,8 @@ const ROUTE_CACHE_OUTER_ENTRIES: u32 = 2;
 /// Pin 文件名 = C map 符号名（见 `route4_lan.h` / `route4_slot.h` 等）。
 pub(crate) const RT4_LAN_MAP_PIN: &str = "rt4_lan_map";
 pub(crate) const RT6_LAN_MAP_PIN: &str = "rt6_lan_map";
-pub(crate) const RT4_SLOT_MAP_PIN: &str = "rt4_slot_map";
-pub(crate) const RT6_SLOT_MAP_PIN: &str = "rt6_slot_map";
+pub(crate) const RT4_FLOW_TARGET_MAP_PIN: &str = "rt4_flow_target_map";
+pub(crate) const RT6_FLOW_TARGET_MAP_PIN: &str = "rt6_flow_target_map";
 pub(crate) const RT4_CACHE_MAP_PIN: &str = "rt4_cache_map";
 pub(crate) const RT6_CACHE_MAP_PIN: &str = "rt6_cache_map";
 
@@ -62,29 +62,26 @@ pub(crate) const RT6_LAN_MAP_SPEC: MapCreateSpec = MapCreateSpec {
     inner: None,
 };
 
-/// `rt4_slot_map`: `BPF_MAP_TYPE_HASH`, key
-/// `route4_slot_key` (8), value `route4_target_info` (8), 4096
-/// entries, `BPF_F_NO_PREALLOC`.
-pub(crate) const RT4_SLOT_MAP_SPEC: MapCreateSpec = MapCreateSpec {
-    map_type: MapType::Hash,
-    name: RT4_SLOT_MAP_PIN,
-    key_size: size_of::<Route4SlotKey>() as u32,
-    value_size: size_of::<Route4TargetInfo>() as u32,
-    max_entries: TARGET_SLOT_MAX_ENTRIES,
-    map_flags: libbpf_sys::BPF_F_NO_PREALLOC,
+/// `rt4_flow_target_map`: `BPF_MAP_TYPE_ARRAY`, key `flow_id` (4), value
+/// `route4_target_bank` (408), 256 entries, `BPF_F_MMAPABLE`.
+pub(crate) const RT4_FLOW_TARGET_MAP_SPEC: MapCreateSpec = MapCreateSpec {
+    map_type: MapType::Array,
+    name: RT4_FLOW_TARGET_MAP_PIN,
+    key_size: 4,
+    value_size: size_of::<RouteTargetBank>() as u32,
+    max_entries: FLOW_TARGET_MAX_ENTRIES,
+    map_flags: libbpf_sys::BPF_F_MMAPABLE,
     inner: None,
 };
 
-/// `rt6_slot_map`: `BPF_MAP_TYPE_HASH`, key
-/// `route6_slot_key` (8), value `route6_target_info` (8), 4096
-/// entries, `BPF_F_NO_PREALLOC`.
-pub(crate) const RT6_SLOT_MAP_SPEC: MapCreateSpec = MapCreateSpec {
-    map_type: MapType::Hash,
-    name: RT6_SLOT_MAP_PIN,
-    key_size: size_of::<Route6SlotKey>() as u32,
-    value_size: size_of::<Route6TargetInfo>() as u32,
-    max_entries: TARGET_SLOT_MAX_ENTRIES,
-    map_flags: libbpf_sys::BPF_F_NO_PREALLOC,
+/// `rt6_flow_target_map`: same layout as the IPv4 map.
+pub(crate) const RT6_FLOW_TARGET_MAP_SPEC: MapCreateSpec = MapCreateSpec {
+    map_type: MapType::Array,
+    name: RT6_FLOW_TARGET_MAP_PIN,
+    key_size: 4,
+    value_size: size_of::<RouteTargetBank>() as u32,
+    max_entries: FLOW_TARGET_MAX_ENTRIES,
+    map_flags: libbpf_sys::BPF_F_MMAPABLE,
     inner: None,
 };
 
@@ -144,16 +141,15 @@ pub fn init_rt6_lan_map(path: &Path) -> LdEbpfResult<MapHandle> {
     recreate_pinned_map(&RT6_LAN_MAP_SPEC, path)
 }
 
-/// Recreate the pinned `rt4_slot_map` at `path` (slots are re-synced
-/// on every boot).
-pub fn init_rt4_slot_map(path: &Path) -> LdEbpfResult<MapHandle> {
-    recreate_pinned_map(&RT4_SLOT_MAP_SPEC, path)
+/// Recreate the pinned `rt4_flow_target_map` at `path` (selectors are
+/// re-synced from user space on every boot).
+pub fn init_rt4_flow_target_map(path: &Path) -> LdEbpfResult<MapHandle> {
+    recreate_pinned_map(&RT4_FLOW_TARGET_MAP_SPEC, path)
 }
 
-/// Recreate the pinned `rt6_slot_map` at `path` (slots are re-synced
-/// on every boot).
-pub fn init_rt6_slot_map(path: &Path) -> LdEbpfResult<MapHandle> {
-    recreate_pinned_map(&RT6_SLOT_MAP_SPEC, path)
+/// Recreate the pinned `rt6_flow_target_map` at `path`.
+pub fn init_rt6_flow_target_map(path: &Path) -> LdEbpfResult<MapHandle> {
+    recreate_pinned_map(&RT6_FLOW_TARGET_MAP_SPEC, path)
 }
 
 /// Recreate the pinned `rt4_cache_map` outer map at `path`, then repopulate
@@ -209,8 +205,14 @@ mod tests {
         let open = XdpWanRouteSkelBuilder::default().open(&mut obj).expect("open anchor skel");
         crate::maps::assert_skel_map_matches(&open.maps.rt4_lan_map, &RT4_LAN_MAP_SPEC);
         crate::maps::assert_skel_map_matches(&open.maps.rt6_lan_map, &RT6_LAN_MAP_SPEC);
-        crate::maps::assert_skel_map_matches(&open.maps.rt4_slot_map, &RT4_SLOT_MAP_SPEC);
-        crate::maps::assert_skel_map_matches(&open.maps.rt6_slot_map, &RT6_SLOT_MAP_SPEC);
+        crate::maps::assert_skel_map_matches(
+            &open.maps.rt4_flow_target_map,
+            &RT4_FLOW_TARGET_MAP_SPEC,
+        );
+        crate::maps::assert_skel_map_matches(
+            &open.maps.rt6_flow_target_map,
+            &RT6_FLOW_TARGET_MAP_SPEC,
+        );
         crate::maps::assert_skel_map_matches(&open.maps.rt4_cache_map, &RT4_CACHE_MAP_SPEC);
         crate::maps::assert_skel_map_matches(&open.maps.rt6_cache_map, &RT6_CACHE_MAP_SPEC);
     }

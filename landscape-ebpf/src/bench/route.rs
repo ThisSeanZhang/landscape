@@ -55,7 +55,7 @@ use crate::{
         flow::types::FlowMatchKey,
         flow_dns::{create_flow_dns_inner_map_v4, create_flow_dns_inner_map_v6},
         flow_wanip::{create_inner_flow_match_map_v4, create_inner_flow_match_map_v6},
-        route::{replace_wan_route_slots_v4_with_map, replace_wan_route_slots_v6_with_map},
+        route::{seed_flow_targets_v4, seed_flow_targets_v6},
     },
     tests::{
         TestSkb,
@@ -556,14 +556,14 @@ fn seed_ecmp_slots_v4(skel: &BenchRouteSkel<'_>) {
 
     for flow_id in [0u32, 2, 3, 4] {
         let single = [(WanRouteTarget::link(WAN1_LINK_CHAIN_ID, wan1.clone()), 1u32)];
-        replace_wan_route_slots_v4_with_map(&skel.maps.rt4_slot_map, flow_id, &single);
+        seed_flow_targets_v4(&skel.maps.rt4_flow_target_map, flow_id, &single);
     }
     // Dual-WAN ECMP 1:1 across 16 slots on Flow 5.
     let dual = [
         (WanRouteTarget::link(WAN1_LINK_CHAIN_ID, wan1), 1u32),
         (WanRouteTarget::link(WAN2_LINK_CHAIN_ID, wan2), 1u32),
     ];
-    replace_wan_route_slots_v4_with_map(&skel.maps.rt4_slot_map, 5, &dual);
+    seed_flow_targets_v4(&skel.maps.rt4_flow_target_map, 5, &dual);
 }
 
 fn seed_ecmp_slots_v6(skel: &BenchRouteSkel<'_>) {
@@ -579,13 +579,13 @@ fn seed_ecmp_slots_v6(skel: &BenchRouteSkel<'_>) {
 
     for flow_id in [0u32, 2, 3, 4] {
         let single = [(WanRouteTarget::link(WAN1_LINK_CHAIN_ID, wan1.clone()), 1u32)];
-        replace_wan_route_slots_v6_with_map(&skel.maps.rt6_slot_map, flow_id, &single);
+        seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, flow_id, &single);
     }
     let dual = [
         (WanRouteTarget::link(WAN1_LINK_CHAIN_ID, wan1), 1u32),
         (WanRouteTarget::link(WAN2_LINK_CHAIN_ID, wan2), 1u32),
     ];
-    replace_wan_route_slots_v6_with_map(&skel.maps.rt6_slot_map, 5, &dual);
+    seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, 5, &dual);
 }
 
 #[test]
@@ -709,7 +709,7 @@ fn route_v4_lookup_cost() {
         );
     }
 
-    // 4. Seed 16-slot ECMP `rt4_slot_map`.
+    // 4. Seed 16-target ECMP `rt4_flow_target_map`.
     seed_ecmp_slots_v4(&skel);
 
     let hot_pppoe_pkt = simple_ipv4_tcp(CLIENT_V4, HOT_PPPOE_DST_V4);
@@ -970,7 +970,7 @@ fn route_v6_lookup_cost() {
         );
     }
 
-    // 4. Seed 16-slot ECMP `rt6_slot_map`.
+    // 4. Seed 16-target ECMP `rt6_flow_target_map`.
     seed_ecmp_slots_v6(&skel);
 
     let hot_pppoe_pkt = simple_ipv6_tcp_syn(client, hot_pppoe);
