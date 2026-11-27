@@ -392,14 +392,19 @@ fn xdp_wan_v6_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
     let remote = Ipv6Addr::from_str("2001:db8:1::7").unwrap();
     let dst1 = Ipv6Addr::from_str("2001:db8:200::20").unwrap();
     let dst2 = Ipv6Addr::from_str("2001:db8:200::21").unwrap();
-    let nexthop = Ipv6Addr::from_str("fe80::50").unwrap();
+    // bpf_ipv6_fib_lookup() rejects link-local dst/src (rt6_need_strict), so the
+    // FIB-cache path is only reachable with a global nexthop. Link-local nexthops
+    // are covered by xdp_wan_v6_nexthop_cold_neigh_hands_off_to_tc_neigh.
+    let nexthop = Ipv6Addr::from_str("2001:db8:50::1").unwrap();
 
-    // Seed kernel route + static NDP ONLY for link-local nexthop (DHCPv6-PD pattern).
-    // Passing context->daddr into bpf_fib_lookup would fail, and writing under mac_key
-    // would miss on packet 2.
+    // bpf_ipv6_fib_lookup() also requires IPv6 forwarding on the egress device.
+    std::fs::write("/proc/sys/net/ipv6/conf/all/forwarding", "1").expect("enable ipv6 forwarding");
+
+    // Seed kernel route + static NDP ONLY for the nexthop. Passing context->daddr
+    // into bpf_fib_lookup would fail, and writing under mac_key would miss on packet 2.
     assert!(
         Command::new("ip")
-            .args(["-6", "route", "add", "fe80::50/128", "dev", out_pair.host()])
+            .args(["-6", "route", "add", "2001:db8:50::1/128", "dev", out_pair.host()])
             .status()
             .unwrap()
             .success()
@@ -410,7 +415,7 @@ fn xdp_wan_v6_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
                 "-6",
                 "neigh",
                 "add",
-                "fe80::50",
+                "2001:db8:50::1",
                 "lladdr",
                 "02:55:66:77:88:99",
                 "dev",
@@ -434,14 +439,14 @@ fn xdp_wan_v6_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
     );
     seed_xdp_redirect_able(&skel, out_ifindex);
 
-    // First packet: ip_mac_v6 miss -> bpf_fib_lookup(hop_key = fe80::50) -> XDP_REDIRECT
+    // First packet: ip_mac_v6 miss -> bpf_fib_lookup(hop_key = 2001:db8:50::1) -> XDP_REDIRECT
     let pkt1 = build_v6_tcp(remote, dst1);
     let (ret1, out1) = run_xdp(&skel, &pkt1);
     assert_eq!(ret1, XDP_REDIRECT, "FIB hit on IPv6 nexthop must XDP_REDIRECT");
     assert_eq!(&out1[0..6], &NEXTHOP_MAC, "dst MAC must be rewritten to nexthop MAC");
     assert_eq!(&out1[6..12], &LAN_DEV_MAC, "src MAC must be rewritten to LAN dev MAC");
 
-    // Verify cache was populated under hop_key (fe80::50), NOT dst1
+    // Verify cache was populated under hop_key (2001:db8:50::1), NOT dst1
     let cached = lookup_ip_mac_v6(&skel.maps.ip_mac_v6, nexthop)
         .expect("FIB hit must populate ip_mac_v6 under hop_key");
     assert_eq!(cached, (NEXTHOP_MAC, LAN_DEV_MAC, out_ifindex));
@@ -452,10 +457,10 @@ fn xdp_wan_v6_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
 
     // Remove kernel route & NDP so bpf_fib_lookup cannot succeed on packet 2.
     let _ = Command::new("ip")
-        .args(["-6", "neigh", "del", "fe80::50", "dev", out_pair.host()])
+        .args(["-6", "neigh", "del", "2001:db8:50::1", "dev", out_pair.host()])
         .status();
     let _ = Command::new("ip")
-        .args(["-6", "route", "del", "fe80::50/128", "dev", out_pair.host()])
+        .args(["-6", "route", "del", "2001:db8:50::1/128", "dev", out_pair.host()])
         .status();
 
     // Second packet to another host in the same delegated /64 must hit ip_mac_v6[hop_key].
