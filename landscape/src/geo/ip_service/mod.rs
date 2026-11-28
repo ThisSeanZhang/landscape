@@ -362,6 +362,23 @@ impl GeoIpService {
 
         match &config.source {
             GeoIpSource::Url { .. } => {
+                // A manual refresh can be the first action after an upgrade.
+                // Prefer the pre-0.25 cache over a download here as well, so
+                // the same upgrade path is covered from both entry points.
+                if !geo_snapshot_path("ip", config.id).exists()
+                    && !raw_dat_path("ip", config.id).exists()
+                {
+                    let legacy = legacy::LegacyIpCache::load();
+                    if legacy.has_name(&config.name) {
+                        tracing::info!(
+                            "geo ip source '{}' has only legacy cache; migrating before manual download",
+                            config.name
+                        );
+                        self.spawn_restore_task(&config, Arc::new(legacy));
+                        return Ok(());
+                    }
+                }
+
                 if !self.try_spawn_download_task(config) {
                     return Err(GeoError::TaskAlreadyRunning);
                 }
