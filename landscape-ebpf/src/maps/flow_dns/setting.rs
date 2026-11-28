@@ -190,8 +190,16 @@ where
     Ok(())
 }
 
-/// 只更新部分 DNS 指定的规则
-pub fn update_flow_dns_rule(paths: &LandscapeMapPath, flow_id: u32, data: Vec<FlowMarkInfo>) {
+/// 只更新部分 DNS 指定的规则。
+///
+/// Returns the IPv4/IPv6 addresses whose mark or priority actually changed.
+/// The caller uses this to invalidate only matching LAN route-cache entries.
+pub fn update_flow_dns_rule(
+    paths: &LandscapeMapPath,
+    flow_id: u32,
+    data: Vec<FlowMarkInfo>,
+) -> Vec<std::net::IpAddr> {
+    let mut changed = Vec::new();
     let flow_dns_match_map = libbpf_rs::MapHandle::from_pinned_path(&paths.flow4_dns_map).unwrap();
 
     let key_value = flow_id.as_bytes();
@@ -199,9 +207,11 @@ pub fn update_flow_dns_rule(paths: &LandscapeMapPath, flow_id: u32, data: Vec<Fl
         if let Ok(fd) = i32::read_from_bytes(&fd_id_arr) {
             // Note: Sometimes it crashes
             let map = libbpf_rs::MapHandle::from_map_id(fd as u32).unwrap();
+            changed.extend(changed_flow_dns_ips_v4(&map, &data));
             update_flow_dns_rules_v4(&map, &data).unwrap();
         }
     } else {
+        changed.extend(v4_ips(&data));
         create_flow_dns_inner_map_v4(&flow_dns_match_map, flow_id, &data);
     }
 
@@ -212,9 +222,75 @@ pub fn update_flow_dns_rule(paths: &LandscapeMapPath, flow_id: u32, data: Vec<Fl
         if let Ok(fd) = i32::read_from_bytes(&fd_id_arr) {
             // Note: Sometimes it crashes
             let map = libbpf_rs::MapHandle::from_map_id(fd as u32).unwrap();
+            changed.extend(changed_flow_dns_ips_v6(&map, &data));
             update_flow_dns_rules_v6(&map, &data).unwrap();
         }
     } else {
+        changed.extend(v6_ips(&data));
         create_flow_dns_inner_map_v6(&flow_dns_match_map, flow_id, &data);
     }
+
+    changed
+}
+
+fn v4_ips(data: &[FlowMarkInfo]) -> Vec<std::net::IpAddr> {
+    data.iter()
+        .filter(|mark| matches!(mark.ip, std::net::IpAddr::V4(_)))
+        .map(|mark| mark.ip)
+        .collect()
+}
+
+fn v6_ips(data: &[FlowMarkInfo]) -> Vec<std::net::IpAddr> {
+    data.iter()
+        .filter(|mark| matches!(mark.ip, std::net::IpAddr::V6(_)))
+        .map(|mark| mark.ip)
+        .collect()
+}
+
+fn changed_flow_dns_ips_v4<T>(map: &T, data: &[FlowMarkInfo]) -> Vec<std::net::IpAddr>
+where
+    T: MapCore,
+{
+    let mut changed = Vec::new();
+    for mark in data {
+        let std::net::IpAddr::V4(ip) = mark.ip else {
+            continue;
+        };
+        let key = FlowDnsMatchKeyV4 { addr: ip.to_bits().to_be() };
+        let is_changed = match map.lookup(key.as_bytes(), MapFlags::ANY) {
+            Ok(Some(value)) => match FlowDnsMatchValueV4::read_from_bytes(&value) {
+                Ok(current) => current.mark != mark.mark || current.priority != mark.priority,
+                Err(_) => true,
+            },
+            _ => true,
+        };
+        if is_changed {
+            changed.push(mark.ip);
+        }
+    }
+    changed
+}
+
+fn changed_flow_dns_ips_v6<T>(map: &T, data: &[FlowMarkInfo]) -> Vec<std::net::IpAddr>
+where
+    T: MapCore,
+{
+    let mut changed = Vec::new();
+    for mark in data {
+        let std::net::IpAddr::V6(ip) = mark.ip else {
+            continue;
+        };
+        let key = FlowDnsMatchKeyV6 { addr: ip.to_bits().to_be_bytes() };
+        let is_changed = match map.lookup(key.as_bytes(), MapFlags::ANY) {
+            Ok(Some(value)) => match FlowDnsMatchValueV6::read_from_bytes(&value) {
+                Ok(current) => current.mark != mark.mark || current.priority != mark.priority,
+                Err(_) => true,
+            },
+            _ => true,
+        };
+        if is_changed {
+            changed.push(mark.ip);
+        }
+    }
+    changed
 }

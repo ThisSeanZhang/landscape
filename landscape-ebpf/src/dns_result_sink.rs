@@ -18,11 +18,17 @@ impl EbpfDnsResultSink {
 
 impl DnsResultSink for EbpfDnsResultSink {
     fn record_dns_answer(&self, flow_id: u32, marks: Vec<FlowMarkInfo>) {
-        flow_dns::update_flow_dns_rule(&self.paths, flow_id, marks);
+        let changed_ips = flow_dns::update_flow_dns_rule(&self.paths, flow_id, marks);
+        if !changed_ips.is_empty() {
+            route::cache::invalidate_lan_route_cache_for_remote_ips(&self.paths, &changed_ips);
+        }
     }
 
     fn refresh_dns_marks(&self, flow_id: u32, marks: Vec<FlowMarkInfo>) {
         flow_dns::refreash_flow_dns_inner_map(&self.paths, flow_id, marks);
+        // This replaces the whole mark table, so marks that disappeared
+        // cannot be derived from `marks` alone. Callers already pair this
+        // with `rebuild_route_cache()`, which clears all verdicts.
     }
 
     fn rebuild_route_cache(&self) {

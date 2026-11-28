@@ -1,8 +1,12 @@
-use std::os::fd::{AsFd, AsRawFd};
-use std::path::Path;
+use std::{
+    collections::HashSet,
+    net::IpAddr,
+    os::fd::{AsFd, AsRawFd},
+    path::Path,
+};
 
 use libbpf_rs::{MapCore, MapFlags, MapHandle, MapType, libbpf_sys};
-use zerocopy::IntoBytes;
+use zerocopy::{FromBytes, IntoBytes};
 
 use crate::maps::LandscapeMapPath;
 use crate::maps::route::types::{
@@ -140,4 +144,153 @@ pub fn recreate_route_lan_cache_inner_map(paths: &LandscapeMapPath) {
     };
 
     recreate_route_lan_cache_inner_map_impl(&rt4_cache_map, &rt6_cache_map);
+}
+
+/// Drop only the LAN verdict-cache entries whose remote address received a
+/// new DNS mark. A full cache rebuild on every DNS answer would be correct but
+/// would throw away unrelated verdicts; this keeps the invalidation precise.
+pub(crate) fn invalidate_lan_route_cache_for_remote_ips(paths: &LandscapeMapPath, ips: &[IpAddr]) {
+    let (remotes_v4, remotes_v6) = remote_ip_sets(ips);
+
+    if !remotes_v4.is_empty() {
+        invalidate_lan_cache_v4(&paths.rt4_cache_map, &remotes_v4);
+    }
+    if !remotes_v6.is_empty() {
+        invalidate_lan_cache_v6(&paths.rt6_cache_map, &remotes_v6);
+    }
+}
+
+/// Convert the DNS result addresses into the byte layout used by the cached
+/// route keys: `__be32` for IPv4 and raw network bytes for IPv6.
+fn remote_ip_sets(ips: &[IpAddr]) -> (HashSet<u32>, HashSet<[u8; 16]>) {
+    let mut remotes_v4 = HashSet::new();
+    let mut remotes_v6 = HashSet::new();
+    for ip in ips {
+        match ip {
+            IpAddr::V4(ip) => {
+                remotes_v4.insert(ip.to_bits().to_be());
+            }
+            IpAddr::V6(ip) => {
+                remotes_v6.insert(ip.to_bits().to_be_bytes());
+            }
+        }
+    }
+    (remotes_v4, remotes_v6)
+}
+
+fn open_lan_cache(path: &Path) -> Option<MapHandle> {
+    let outer = match MapHandle::from_pinned_path(path) {
+        Ok(map) => map,
+        Err(e) => {
+            tracing::warn!("open pinned route cache map {} failed: {e:?}", path.display());
+            return None;
+        }
+    };
+
+    match outer.lookup(LAN_CACHE.as_bytes(), MapFlags::ANY) {
+        Ok(Some(fd_bytes)) => {
+            let Ok(fd) = i32::read_from_bytes(&fd_bytes) else {
+                tracing::warn!("route cache inner map id is malformed for {}", path.display());
+                return None;
+            };
+            match MapHandle::from_map_id(fd as u32) {
+                Ok(map) => Some(map),
+                Err(e) => {
+                    tracing::warn!(
+                        "open LAN route cache inner map {} failed: {e:?}",
+                        path.display()
+                    );
+                    None
+                }
+            }
+        }
+        Ok(None) => {
+            tracing::warn!("LAN route cache inner map missing for {}", path.display());
+            None
+        }
+        Err(e) => {
+            tracing::warn!("lookup LAN route cache inner map {} failed: {e:?}", path.display());
+            None
+        }
+    }
+}
+
+fn invalidate_lan_cache_v4(path: &Path, remotes: &HashSet<u32>) {
+    let Some(map) = open_lan_cache(path) else {
+        return;
+    };
+
+    let mut stale_keys = Vec::new();
+    for raw_key in map.keys() {
+        match Route4CacheKey::read_from_bytes(&raw_key) {
+            Ok(key) if remotes.contains(&key.remote_addr) => stale_keys.push(key),
+            Ok(_) => {}
+            Err(_) => {
+                tracing::warn!("invalid route4 cache key size {}", raw_key.len());
+            }
+        }
+    }
+
+    for key in &stale_keys {
+        match map.delete(key.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == libbpf_rs::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!("delete route4 LAN cache entry failed: {e:?}");
+            }
+        }
+    }
+    tracing::debug!("invalidated {} IPv4 LAN route cache entries", stale_keys.len());
+}
+
+fn invalidate_lan_cache_v6(path: &Path, remotes: &HashSet<[u8; 16]>) {
+    let Some(map) = open_lan_cache(path) else {
+        return;
+    };
+
+    let mut stale_keys = Vec::new();
+    for raw_key in map.keys() {
+        match Route6CacheKey::read_from_bytes(&raw_key) {
+            Ok(key) if remotes.contains(&key.remote_addr) => stale_keys.push(key),
+            Ok(_) => {}
+            Err(_) => {
+                tracing::warn!("invalid route6 cache key size {}", raw_key.len());
+            }
+        }
+    }
+
+    for key in &stale_keys {
+        match map.delete(key.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == libbpf_rs::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!("delete route6 LAN cache entry failed: {e:?}");
+            }
+        }
+    }
+    tracing::debug!("invalidated {} IPv6 LAN route cache entries", stale_keys.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn remote_ip_sets_match_route_cache_key_byte_order() {
+        let v4 = Ipv4Addr::new(198, 18, 1, 2);
+        let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let (remotes_v4, remotes_v6) =
+            remote_ip_sets(&[IpAddr::V4(v4), IpAddr::V6(v6), IpAddr::V4(v4)]);
+
+        assert_eq!(remotes_v4.len(), 1);
+        assert_eq!(remotes_v6.len(), 1);
+        assert!(remotes_v4.contains(&v4.to_bits().to_be()));
+
+        let key = Route6CacheKey {
+            local_addr: [0; 16],
+            remote_addr: v6.to_bits().to_be_bytes(),
+        };
+        assert!(remotes_v6.contains(&key.remote_addr));
+    }
 }
