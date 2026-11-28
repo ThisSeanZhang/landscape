@@ -240,7 +240,7 @@ impl EbpfRouteTableDataplane {
 #[async_trait::async_trait]
 impl RouteTableDataplane for EbpfRouteTableDataplane {
     fn add_lan_route(&self, info: landscape_common::sys_service::route_service::LanRouteInfo) {
-        maps::route::add_lan_route(&self.rt.paths, info);
+        maps::route::add_lan_route(&self.rt.paths, self.rt.route_cache(), info);
     }
 
     fn del_lan_route(&self, info: landscape_common::sys_service::route_service::LanRouteInfo) {
@@ -289,7 +289,7 @@ impl RouteTableDataplane for EbpfRouteTableDataplane {
     }
 
     fn invalidate_lan_cache(&self) {
-        maps::route::cache::recreate_route_lan_cache_inner_map(&self.rt.paths);
+        self.rt.route_cache().invalidate_lan();
     }
 }
 
@@ -368,7 +368,9 @@ impl EbpfFlowRuleDataplane {
 
 impl FlowRuleDataplane for EbpfFlowRuleDataplane {
     fn sync_flow_matches(&self, configs: &[landscape_common::flow::RuntimeFlowConfig]) {
-        if let Err(e) = maps::flow::reconcile_flow_match_map(&self.rt.paths, configs) {
+        if let Err(e) =
+            maps::flow::reconcile_flow_match_map(&self.rt.paths, self.rt.route_cache(), configs)
+        {
             tracing::error!("reconcile flow match map error: {e:?}");
         }
     }
@@ -382,7 +384,7 @@ impl FlowRuleDataplane for EbpfFlowRuleDataplane {
     }
 
     fn invalidate_lan_cache(&self) {
-        maps::route::cache::recreate_route_lan_cache_inner_map(&self.rt.paths);
+        self.rt.route_cache().invalidate_lan();
     }
 }
 

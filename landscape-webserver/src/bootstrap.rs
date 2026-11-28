@@ -355,6 +355,7 @@ pub(crate) async fn build_app(
     let app = LandscapeApp {
         home_path,
         ebpf_paths: ebpf_paths.clone(),
+        route_cache: ebpf_rt.route_cache().clone(),
         route_service,
         lan_device_directory,
         docker_service,

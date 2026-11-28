@@ -13,19 +13,19 @@ use landscape_common::{
 use libbpf_rs::{MapCore, MapFlags};
 use zerocopy::{FromBytes, IntoBytes};
 
+use super::cache::{LAN_CACHE, RouteCache};
 use crate::{
     LANDSCAPE_IPV4_TYPE, LANDSCAPE_IPV6_TYPE,
     maps::{
         FlowDnsMatchKeyV4, FlowDnsMatchKeyV6, FlowDnsMatchValueV4, FlowDnsMatchValueV6,
         FlowIpTrieKeyV4, FlowIpTrieKeyV6, FlowIpTrieValueV4, FlowIpTrieValueV6, FlowMatchKey,
-        LandscapeMapPath, Route4CacheKey, Route4CacheValue, Route6CacheKey, Route6CacheValue,
+        LandscapeMapPath,
     },
 };
 const FLOW_ENTRY_MODE_MAC: u8 = 0;
 const FLOW_ENTRY_MODE_IP: u8 = 1;
 const FLOW_ID_MASK: u32 = 0x000000FF;
 const FLOW_ACTION_MASK: u32 = 0x00007F00;
-const LAN_CACHE: u32 = 1;
 pub(crate) fn pick_effective_flow(
     flow_id_by_mac: Option<u32>,
     flow_id_by_ip: Option<u32>,
@@ -143,7 +143,11 @@ pub fn trace_flow_match(paths: &LandscapeMapPath, req: FlowMatchRequest) -> Flow
 }
 
 /// Step 2: Flow verdict on multiple dst_ips (supports both IPv4 and IPv6)
-pub fn trace_flow_verdict(paths: &LandscapeMapPath, req: FlowVerdictRequest) -> FlowVerdictResult {
+pub fn trace_flow_verdict(
+    paths: &LandscapeMapPath,
+    route_cache: &RouteCache,
+    req: FlowVerdictRequest,
+) -> FlowVerdictResult {
     let verdicts = req
         .dst_ips
         .iter()
@@ -153,7 +157,7 @@ pub fn trace_flow_verdict(paths: &LandscapeMapPath, req: FlowVerdictRequest) -> 
                     trace_flow_verdict_single_v4(paths, req.flow_id, *v4);
                 let expected_cache_mark = expected_cache_mark_value(req.flow_id, &effective_mark);
                 let (has_cache, cached_mark, cache_consistent) = if let Some(src) = req.src_ipv4 {
-                    trace_cache_check_v4(paths, src, *v4, expected_cache_mark)
+                    trace_cache_check_v4(route_cache, src, *v4, expected_cache_mark)
                 } else {
                     (false, None, true)
                 };
@@ -175,7 +179,7 @@ pub fn trace_flow_verdict(paths: &LandscapeMapPath, req: FlowVerdictRequest) -> 
                     trace_flow_verdict_single_v6(paths, req.flow_id, *v6);
                 let expected_cache_mark = expected_cache_mark_value(req.flow_id, &effective_mark);
                 let (has_cache, cached_mark, cache_consistent) = if let Some(src) = req.src_ipv6 {
-                    trace_cache_check_v6(paths, src, *v6, expected_cache_mark)
+                    trace_cache_check_v6(route_cache, src, *v6, expected_cache_mark)
                 } else {
                     (false, None, true)
                 };
@@ -348,72 +352,34 @@ fn trace_flow_verdict_single_v6(
     (ip_rule_match, dns_rule_match, effective_rule_source, effective_mark)
 }
 
-#[allow(clippy::field_reassign_with_default)]
 fn trace_cache_check_v4(
-    paths: &LandscapeMapPath,
+    route_cache: &RouteCache,
     src_ip: Ipv4Addr,
     dst_ip: Ipv4Addr,
     expected_cache_mark: u32,
 ) -> (bool, Option<u32>, bool) {
-    let result = (|| -> Option<(bool, Option<u32>, bool)> {
-        let outer = libbpf_rs::MapHandle::from_pinned_path(&paths.rt4_cache_map).ok()?;
-
-        let cache_index = LAN_CACHE;
-        let index_key = cache_index.as_bytes();
-        let inner = lookup_inner_map(&outer, index_key)?;
-
-        let mut cache_key = Route4CacheKey::default();
-        cache_key.local_addr = src_ip.to_bits().to_be();
-        cache_key.remote_addr = dst_ip.to_bits().to_be();
-
-        match inner.lookup(cache_key.as_bytes(), MapFlags::ANY) {
-            Ok(Some(val_bytes)) => {
-                if val_bytes.len() < size_of::<Route4CacheValue>() {
-                    return Some((false, None, true));
-                }
-                let val = Route4CacheValue::read_from_bytes(&val_bytes).ok()?;
-                let cached_mark_value = val.mark_value;
-                let consistent = cached_mark_value == expected_cache_mark;
-                Some((true, Some(cached_mark_value), consistent))
-            }
-            _ => Some((false, None, true)),
+    match route_cache.lookup_v4(Some(LAN_CACHE), src_ip, dst_ip) {
+        Some(val) if val.ifindex != 0 => {
+            let cached_mark_value = val.mark_value;
+            let consistent = cached_mark_value == expected_cache_mark;
+            (true, Some(cached_mark_value), consistent)
         }
-    })();
-
-    result.unwrap_or((false, None, true))
+        _ => (false, None, true),
+    }
 }
 
-#[allow(clippy::field_reassign_with_default)]
 fn trace_cache_check_v6(
-    paths: &LandscapeMapPath,
+    route_cache: &RouteCache,
     src_ip: Ipv6Addr,
     dst_ip: Ipv6Addr,
     expected_cache_mark: u32,
 ) -> (bool, Option<u32>, bool) {
-    let result = (|| -> Option<(bool, Option<u32>, bool)> {
-        let outer = libbpf_rs::MapHandle::from_pinned_path(&paths.rt6_cache_map).ok()?;
-
-        let cache_index = LAN_CACHE;
-        let index_key = cache_index.as_bytes();
-        let inner = lookup_inner_map(&outer, index_key)?;
-
-        let mut cache_key = Route6CacheKey::default();
-        cache_key.local_addr = src_ip.to_bits().to_be_bytes();
-        cache_key.remote_addr = dst_ip.to_bits().to_be_bytes();
-
-        match inner.lookup(cache_key.as_bytes(), MapFlags::ANY) {
-            Ok(Some(val_bytes)) => {
-                if val_bytes.len() < size_of::<Route6CacheValue>() {
-                    return Some((false, None, true));
-                }
-                let val = Route6CacheValue::read_from_bytes(&val_bytes).ok()?;
-                let cached_mark_value = val.mark_value;
-                let consistent = cached_mark_value == expected_cache_mark;
-                Some((true, Some(cached_mark_value), consistent))
-            }
-            _ => Some((false, None, true)),
+    match route_cache.lookup_v6(Some(LAN_CACHE), src_ip, dst_ip) {
+        Some(val) if val.ifindex != 0 => {
+            let cached_mark_value = val.mark_value;
+            let consistent = cached_mark_value == expected_cache_mark;
+            (true, Some(cached_mark_value), consistent)
         }
-    })();
-
-    result.unwrap_or((false, None, true))
+        _ => (false, None, true),
+    }
 }

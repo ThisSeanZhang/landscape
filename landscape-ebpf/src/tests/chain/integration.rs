@@ -153,6 +153,16 @@ fn tc_handoff_bridge() {
     let mut tobj = MaybeUninit::uninit();
     let mut topen = tb.open(&mut tobj).unwrap();
     topen.maps.rodata_data.as_deref_mut().unwrap().xdp_handoff_enabled = true;
+    topen
+        .maps
+        .rt_cache_ctrl_map
+        .reuse_fd(std::os::fd::AsFd::as_fd(&xskel.maps.rt_cache_ctrl_map))
+        .unwrap();
+    topen
+        .maps
+        .rt_cache_arena
+        .reuse_fd(std::os::fd::AsFd::as_fd(&xskel.maps.rt_cache_arena))
+        .unwrap();
     let tskel = topen.load().unwrap();
 
     // LAN route → out-pair host veth; xdp_redirect_able stays EMPTY so the
@@ -392,8 +402,9 @@ fn tc_wan_root_neighbour_miss_delivers_via_selected_next_hop() {
     let pins = crate::tests::isolated_pin_root("tc-wan-root-neigh");
     let paths = Arc::new(LandscapeMapPath::from_root(&pins));
     crate::maps::init_maps_for_test(&paths);
-    let backbone = RouteBackbone::new(paths.clone(), Arc::new(WanTrieDispatcher::new())).unwrap();
-    let link = WanLinkDataplane::new(Arc::new(backbone), 9, Some(env.h_i), true).unwrap();
+    let backbone =
+        Arc::new(RouteBackbone::new(paths.clone(), Arc::new(WanTrieDispatcher::new())).unwrap());
+    let link = WanLinkDataplane::new(backbone.clone(), 9, Some(env.h_i), true).unwrap();
     link.bind_wan_ipv4(env.h_i, wan, Some(gateway), 24, Some(src_mac));
     let firewall = link.attach_firewall(env.h_i, true).unwrap();
     let mut entry_builder = TcWanEgressRouteSkelBuilder::default();
@@ -402,6 +413,9 @@ fn tc_wan_root_neighbour_miss_delivers_via_selected_next_hop() {
     let mut open = entry_builder.open(&mut entry_obj).unwrap();
     let roots = pinned_map(&paths.tc_wan_egress_roots_path()).unwrap();
     open.maps.tc_wan_egress_roots.reuse_fd(roots.as_fd()).unwrap();
+    backbone
+        .reuse_route_cache(&mut open.maps.rt_cache_ctrl_map, &mut open.maps.rt_cache_arena)
+        .unwrap();
     let entry = open.load().unwrap();
     let target = RouteTargetInfo::new_gateway_v4(
         env.h_i,

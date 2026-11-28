@@ -120,7 +120,7 @@ fn seed_lan_entry(skel: &TcWanIngressRouteSkel<'_>, has_mac: bool) {
 #[test]
 fn wan6_ingress_own_address_goes_to_stack_without_cache() {
     load_skel!("tc-wan6-self", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_wan_self_host_route(&skel);
 
     let pkt = simple_ipv6_tcp_syn(public_src(), wan_self_addr());
@@ -129,8 +129,7 @@ fn wan6_ingress_own_address_goes_to_stack_without_cache() {
     assert_eq!(ret, RET_UNSPEC, "daddr matching WAN /128 host route must go to the stack");
     assert_eq!(out, pkt);
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, wan_self_addr(), public_src())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, WAN_CACHE, wan_self_addr(), public_src()).is_none(),
         "self-addressed traffic must never be cached"
     );
 }
@@ -138,15 +137,14 @@ fn wan6_ingress_own_address_goes_to_stack_without_cache() {
 #[test]
 fn wan6_ingress_lan_redirect_without_static_mark_skips_cache() {
     load_skel!("tc-wan6-nomark", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_lan_entry(&skel, false);
 
     let (ret, _out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(0));
 
     assert_eq!(ret, RET_REDIRECT);
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src()).is_none(),
         "cache write is gated on INGRESS_STATIC_MARK"
     );
 }
@@ -154,20 +152,18 @@ fn wan6_ingress_lan_redirect_without_static_mark_skips_cache() {
 #[test]
 fn wan6_ingress_lan_redirect_with_static_mark_writes_reverse_wan_cache() {
     load_skel!("tc-wan6-static", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_lan_entry(&skel, false);
 
     let (ret, _out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("reverse WAN-cache entry must be written");
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src())
+        .expect("reverse WAN-cache entry must be written");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
     assert_eq!(cache.has_mac, 1);
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, public_src(), lan_client())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, WAN_CACHE, public_src(), lan_client()).is_none(),
         "forward-direction key must not exist"
     );
 }
@@ -175,15 +171,14 @@ fn wan6_ingress_lan_redirect_with_static_mark_writes_reverse_wan_cache() {
 #[test]
 fn wan6_ingress_no_lan_entry_passes_with_static_mark() {
     load_skel!("tc-wan6-miss", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_wan_self_host_route(&skel);
 
     let (ret, _out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_OK, "no lan entry → continue through the wan pipe");
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src()).is_none(),
         "no redirect → no cache write"
     );
 }
@@ -191,7 +186,7 @@ fn wan6_ingress_no_lan_entry_passes_with_static_mark() {
 #[test]
 fn wan6_ingress_wan_typed_self_entry_hands_to_stack() {
     load_skel!("tc-wan6-wan-self", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
         128,
@@ -207,8 +202,7 @@ fn wan6_ingress_wan_typed_self_entry_hands_to_stack() {
 
     assert_eq!(ret, RET_UNSPEC, "WAN-typed entry whose addr is the daddr itself");
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src()).is_none(),
         "no redirect → no cache write"
     );
 }
@@ -237,7 +231,7 @@ fn wan6_ingress_wan_typed_other_entry_falls_through_to_redirect() {
 #[test]
 fn wan6_ingress_has_mac_entry_rewrites_header_then_redirects() {
     load_skel!("tc-wan6-mac", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_lan_entry(&skel, true);
     let host_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
@@ -250,9 +244,8 @@ fn wan6_ingress_has_mac_entry_rewrites_header_then_redirects() {
     assert_eq!(&out[6..12], &[0x02, 0xee, 0xdd, 0xcc, 0xbb, 0xaa]);
     assert_eq!(&out[12..14], &[0x86, 0xdd]);
 
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("static mark must still cache the reverse path");
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src())
+        .expect("static mark must still cache the reverse path");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
 }
 
@@ -260,7 +253,7 @@ fn wan6_ingress_has_mac_entry_rewrites_header_then_redirects() {
 fn wan6_ingress_lan_entry_same_iface_hands_to_stack() {
     // F1 same-ifindex guard (compares skb->ifindex).
     load_skel!("tc-wan6-sameif", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
         128,
@@ -276,16 +269,13 @@ fn wan6_ingress_lan_entry_same_iface_hands_to_stack() {
 
     assert_eq!(ret, RET_UNSPEC, "entry pointing at the incoming device itself");
     assert_eq!(out, reply_pkt());
-    assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none()
-    );
+    assert!(lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src()).is_none());
 }
 
 #[test]
 fn wan6_ingress_has_mac_entry_without_ip_mac_falls_to_neigh() {
     load_skel!("tc-wan6-macmiss", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_lan_entry(&skel, true);
     // no ip_mac_v6 entry for daddr
 
@@ -301,7 +291,7 @@ fn wan6_ingress_raw_l3_frame_prepends_mac_and_redirects() {
     // cb[1] == 0: raw L3 frame. F1 prepends a 14-byte eth header (86dd) and
     // the reverse cache entry records has_mac = 0.
     load_skel!("tc-wan6-rawl3", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_lan_entry(&skel, true);
     let host_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
@@ -336,9 +326,8 @@ fn wan6_ingress_raw_l3_frame_prepends_mac_and_redirects() {
     assert_eq!(&written[12..14], &[0x86, 0xdd]);
     assert_eq!(&written[14..], raw, "L3 payload must be untouched");
 
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("static mark must cache the reverse path");
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src())
+        .expect("static mark must cache the reverse path");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
     assert_eq!(cache.has_mac, 0, "l3_offset == 0 must record has_mac = 0");
 }
@@ -346,16 +335,15 @@ fn wan6_ingress_raw_l3_frame_prepends_mac_and_redirects() {
 #[test]
 fn wan6_ingress_non_matching_wan_host_route_continues_to_lan_redirect() {
     load_skel!("tc-wan6-bindmiss", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_wan_self_host_route(&skel);
     seed_lan_entry(&skel, false);
 
     let (ret, _out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT, "non-matching WAN host route must not swallow the packet");
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("redirect under static mark must still cache the reverse path");
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src())
+        .expect("redirect under static mark must still cache the reverse path");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
 }
 
@@ -363,7 +351,7 @@ fn wan6_ingress_non_matching_wan_host_route_continues_to_lan_redirect() {
 fn wan6_ingress_static_mark_insert_sets_xdp_flag() {
     // set_cache_in_wan insert row (TRUE row of the xdp flag, key = skb->ifindex).
     load_skel!("tc-wan6-xdp-able", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_lan_entry(&skel, false);
     let able: u32 = 1;
     skel.maps
@@ -374,9 +362,8 @@ fn wan6_ingress_static_mark_insert_sets_xdp_flag() {
     let (ret, _out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("reverse WAN-cache entry must be written");
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src())
+        .expect("reverse WAN-cache entry must be written");
     assert_eq!(cache.xdp_redirect_able, 1);
 }
 
@@ -433,7 +420,7 @@ fn wan6_ingress_lan_typed_own_addr_hands_to_stack() {
     // F1 row (route6_path.h:70-73): a LAN-typed entry whose addr equals the
     // daddr → UNSPEC before the redirect tail (and no cache write).
     load_skel!("tc-wan6-lan-self", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
         128,
@@ -450,8 +437,7 @@ fn wan6_ingress_lan_typed_own_addr_hands_to_stack() {
     assert_eq!(ret, RET_UNSPEC, "LAN-typed entry for the daddr itself");
     assert_eq!(out, reply_pkt());
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src()).is_none(),
         "no redirect → no cache write"
     );
 }
@@ -461,7 +447,7 @@ fn wan6_ingress_nexthop_entry_resolves_mac_by_nh_addr() {
     // F1 NEXTHOP rows: the mac key comes from lan_info->addr (the nexthop),
     // not from the daddr.
     load_skel!("tc-wan6-nexthop", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     let entry_mac = [0x02, 0xee, 0xdd, 0xcc, 0xbb, 0xaa];
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
@@ -497,7 +483,7 @@ fn wan6_ingress_nexthop_without_mac_falls_to_neigh() {
     // F1 NEXTHOP + has_mac but no ip_mac_v6[nexthop]: falls into
     // bpf_redirect_neigh with the nexthop address as parameter.
     load_skel!("tc-wan6-nexthop-miss", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
         128,
@@ -526,7 +512,7 @@ fn wan6_ingress_raw_l3_no_mac_entry_redirects_bare() {
     // cb[1] == 0 with a mac-less entry: the eth-header prepend is gated on
     // has_mac, so the bare L3 skb is redirected as-is.
     load_skel!("tc-wan6-rawl3-nomac", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_lan_entry(&skel, false);
 
     let raw = &simple_ipv6_tcp_syn(public_src(), lan_client())[14..]; // strip eth
@@ -574,15 +560,14 @@ fn wan6_ingress_static_mark_with_flow_bits_still_writes_cache() {
     // get_cache_mask only looks at the low 8 bits: flow-id/action bits above
     // the mask do not close the gate.
     load_skel!("tc-wan6-mask-hi", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_lan_entry(&skel, false);
 
     let (ret, _out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(0x0305_0001));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("low mask byte 1 must satisfy the cache gate");
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src())
+        .expect("low mask byte 1 must satisfy the cache gate");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
 }
 
@@ -596,9 +581,9 @@ fn wan6_ingress_existing_wan_cache_entry_updated_in_place() {
     // reverse entry gets its ifindex / has_mac / xdp flag refreshed while the
     // mark stays untouched.
     load_skel!("tc-wan6-cacheupd", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     put_rt6_cache_value(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         WAN_CACHE,
         lan_client(),
         public_src(),
@@ -611,9 +596,8 @@ fn wan6_ingress_existing_wan_cache_entry_updated_in_place() {
     let (ret, _out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("reverse entry must survive");
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src())
+        .expect("reverse entry must survive");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX, "ifindex refreshed to skb->ifindex");
     assert_eq!(cache.has_mac, 1, "l3_offset 14 must flip has_mac to 1");
     assert_eq!(cache.xdp_redirect_able, 0, "no xdp target in the harness");
@@ -625,16 +609,8 @@ fn wan6_ingress_existing_wan_cache_entry_xdp_flag_refreshed() {
     // set_cache_in_wan update row: the xdp flag is refreshed from the
     // xdp_redirect_able map keyed by skb->ifindex (TRUE row).
     load_skel!("tc-wan6-cacheupd-xdp", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
-    put_rt6_cache_value(
-        &skel.maps.rt6_cache_map,
-        WAN_CACHE,
-        lan_client(),
-        public_src(),
-        99,
-        false,
-        0x1234,
-    );
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
+    put_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src(), 99, false, 0x1234);
     seed_lan_entry(&skel, false);
     let able: u32 = 1;
     skel.maps
@@ -645,9 +621,8 @@ fn wan6_ingress_existing_wan_cache_entry_xdp_flag_refreshed() {
     let (ret, _out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("reverse entry must survive");
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src())
+        .expect("reverse entry must survive");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
     assert_eq!(cache.xdp_redirect_able, 1, "update row must refresh the xdp flag to 1");
 }
@@ -657,10 +632,10 @@ fn wan6_ingress_reverse_entry_in_lan_cache_blocks_wan_write() {
     // set_cache_in_wan checks the LAN cache first: if the reverse entry is
     // already there, the wan cache write is skipped entirely.
     load_skel!("tc-wan6-lancache", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     put_rt6_cache_value(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         LAN_CACHE,
         lan_client(),
         public_src(),
@@ -674,8 +649,7 @@ fn wan6_ingress_reverse_entry_in_lan_cache_blocks_wan_write() {
 
     assert_eq!(ret, RET_REDIRECT);
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src()).is_none(),
         "lan-cache hit must suppress the wan cache write"
     );
 }
@@ -687,7 +661,7 @@ fn wan6_ingress_pd_wan_host_128_coexists_with_covering_lan_prefix() {
     // stack via LPM longest-prefix match, while both the delegated prefix base
     // itself and other addresses in the same /64 still redirect to LAN.
     load_skel!("tc-wan6-pd128-coexist", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
 
     let pd_prefix = Ipv6Addr::from_str("2001:db8:42::").unwrap();
     let pd_lan_gw = Ipv6Addr::from_str("2001:db8:42::1").unwrap();
@@ -723,8 +697,7 @@ fn wan6_ingress_pd_wan_host_128_coexists_with_covering_lan_prefix() {
     assert_eq!(host_ret, RET_UNSPEC, "WAN /128 under covering LAN /64 must go to local stack");
     assert_eq!(host_out, host_pkt);
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, wan_pd_host, public_src())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, WAN_CACHE, wan_pd_host, public_src()).is_none(),
         "local-stack /128 must not populate WAN reverse cache"
     );
 
@@ -738,15 +711,14 @@ fn wan6_ingress_pd_wan_host_128_coexists_with_covering_lan_prefix() {
         base_ret, RET_REDIRECT,
         "IPv6 PD base without /128 WanReachable must not be treated as local"
     );
-    let base_cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, pd_prefix, public_src())
-            .expect("PD base LAN redirect under static mark must populate WAN reverse cache");
+    let base_cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, pd_prefix, public_src())
+        .expect("PD base LAN redirect under static mark must populate WAN reverse cache");
     assert_eq!(base_cache.ifindex, LOOPBACK_IFINDEX);
 
     let lan_pkt = simple_ipv6_tcp_syn(public_src(), lan_peer);
     let (lan_ret, _lan_out) = run_wan6_ingress(&skel, &lan_pkt, &mut wan_ctx(INGRESS_STATIC_MARK));
     assert_eq!(lan_ret, RET_REDIRECT, "other LAN address in same /64 must still redirect to LAN");
-    let cache = lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, lan_peer, public_src())
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_peer, public_src())
         .expect("LAN redirect under static mark must populate WAN reverse cache");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
 }
@@ -756,7 +728,7 @@ fn wan6_ingress_pd_base_without_host_route_is_not_automatically_local() {
     // Even without a covering LAN /64, publishing a WAN /128 host route under
     // a delegated prefix must not make the PD base address itself local.
     load_skel!("tc-wan6-pd-base-nonlocal", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
 
     let pd_base = Ipv6Addr::from_str("2001:db8:42::").unwrap();
     let wan_pd_host = Ipv6Addr::from_str("2001:db8:42::10").unwrap();

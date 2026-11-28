@@ -219,40 +219,8 @@ static __always_inline int xdp_route4_cache_pick_wan(struct xdp_md *ctx,
 
     if (info->ifindex == ctx->ingress_ifindex) return 0;
 
-    bool already_cached = false;
-    struct route4_cache_key cache_key = {.local_addr = context->saddr,
-                                         .remote_addr = context->daddr};
-
-    u32 wan_key = WAN_CACHE;
-    void *wan_cache = bpf_map_lookup_elem(&rt4_cache_map, &wan_key);
-    if (wan_cache) {
-        if (bpf_map_lookup_elem(wan_cache, &cache_key) != NULL) already_cached = true;
-    }
-
-    if (!already_cached) {
-        u32 lan_key = LAN_CACHE;
-        void *lan_cache = bpf_map_lookup_elem(&rt4_cache_map, &lan_key);
-        if (lan_cache) {
-            struct route4_cache_value *entry = bpf_map_lookup_elem(lan_cache, &cache_key);
-            if (entry) {
-                entry->mark_value = flow_id;
-                entry->ifindex = info->ifindex;
-                entry->has_mac = info->has_mac;
-                entry->is_docker = info->is_docker;
-                entry->xdp_redirect_able = xdp_redirect_target_able(info->ifindex) ? 1 : 0;
-                entry->link_chain_id = info->link_chain_id;
-            } else {
-                struct route4_cache_value new_entry = {};
-                new_entry.mark_value = flow_id;
-                new_entry.ifindex = info->ifindex;
-                new_entry.has_mac = info->has_mac;
-                new_entry.is_docker = info->is_docker;
-                new_entry.xdp_redirect_able = xdp_redirect_target_able(info->ifindex) ? 1 : 0;
-                new_entry.link_chain_id = info->link_chain_id;
-                bpf_map_update_elem(lan_cache, &cache_key, &new_entry, BPF_ANY);
-            }
-        }
-    }
+    rt4_write_entry(context->saddr, context->daddr, 0, 0, 0, false, false, flow_id, info->ifindex,
+                    info->has_mac, info->is_docker, info->link_chain_id, true);
 
     if (info->is_docker) {
         xdp_set_docker_meta(ctx, flow_id, info->ifindex);
@@ -294,41 +262,8 @@ static __always_inline int xdp_route6_cache_pick_wan(struct xdp_md *ctx,
         return 0;
     }
 
-    bool already_cached = false;
-    struct route6_cache_key cache_key = {};
-    __builtin_memcpy(cache_key.local_addr.in6_u.u6_addr8, context->saddr.in6_u.u6_addr8, 16);
-    __builtin_memcpy(cache_key.remote_addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8, 16);
-
-    u32 wan_key = WAN_CACHE;
-    void *wan_cache = bpf_map_lookup_elem(&rt6_cache_map, &wan_key);
-    if (wan_cache) {
-        if (bpf_map_lookup_elem(wan_cache, &cache_key) != NULL) already_cached = true;
-    }
-
-    if (!already_cached) {
-        u32 lan_key = LAN_CACHE;
-        void *lan_cache = bpf_map_lookup_elem(&rt6_cache_map, &lan_key);
-        if (lan_cache) {
-            struct route6_cache_value *entry = bpf_map_lookup_elem(lan_cache, &cache_key);
-            if (entry) {
-                entry->mark_value = flow_id;
-                entry->ifindex = info->ifindex;
-                entry->has_mac = info->has_mac;
-                entry->is_docker = info->is_docker;
-                entry->xdp_redirect_able = xdp_redirect_target_able(info->ifindex) ? 1 : 0;
-                entry->link_chain_id = info->link_chain_id;
-            } else {
-                struct route6_cache_value new_entry = {};
-                new_entry.mark_value = flow_id;
-                new_entry.ifindex = info->ifindex;
-                new_entry.has_mac = info->has_mac;
-                new_entry.is_docker = info->is_docker;
-                new_entry.xdp_redirect_able = xdp_redirect_target_able(info->ifindex) ? 1 : 0;
-                new_entry.link_chain_id = info->link_chain_id;
-                bpf_map_update_elem(lan_cache, &cache_key, &new_entry, BPF_ANY);
-            }
-        }
-    }
+    rt6_write_entry(&context->saddr, &context->daddr, 0, 0, 0, false, false, flow_id, info->ifindex,
+                    info->has_mac, info->is_docker, info->link_chain_id, true);
 
     if (info->is_docker) {
         xdp_set_docker_meta(ctx, flow_id, info->ifindex);
@@ -489,138 +424,108 @@ static __always_inline int xdp_route6_lan_redirect_check_in_lan(struct xdp_md *c
 
 static __always_inline int xdp_route4_search_cache_in_lan(struct xdp_md *ctx,
                                                           const struct route4_context *context) {
-    struct route4_cache_key search_key = {.local_addr = context->saddr,
-                                          .remote_addr = context->daddr};
-    u32 key = WAN_CACHE;
-    void *wan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (wan_cache) {
-        struct route4_cache_value *target = bpf_map_lookup_elem(wan_cache, &search_key);
-        if (target) {
-            if (!target->ifindex) return XDP_DROP;
-            // bpf_printk("[wan_cache_r] v4 HIT src=%pI4 dst=%pI4 ifindex=%u has_mac=%u",
-            //            &context->saddr, &context->daddr, target->ifindex, target->has_mac);
-            if (target->is_docker) {
-                xdp_set_docker_meta(ctx, target->mark_value, target->ifindex);
-                return XDP_PASS;
-            }
-            if (!target->xdp_redirect_able) {
-                int ret = xdp_set_tc_redirect_meta(ctx, target->mark_value, target->ifindex,
-                                                   target->link_chain_id);
-                if (ret) return XDP_DROP;
-                return XDP_PASS;
-            }
-            struct xdp_pipe_meta meta = {};
-            xdp_get_meta(ctx, &meta);
-            meta.target_ifindex = target->ifindex;
-            meta.mark = target->mark_value;
-            xdp_set_meta(ctx, &meta);
-            // bpf_printk("[lan_route] search_lan_v4 WAN-hit tailcall to chain=%u",
-            //            target->link_chain_id);
-            bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, target->link_chain_id);
-            bpf_printk("[lan_route] search_lan_v4 WAN-hit tailcall FAILED chain=%u",
-                       target->link_chain_id);
-            // WAN_CACHE pins return traffic to the original WAN link; drop when
-            // its chain is unavailable rather than rerouting to another WAN.
-            return XDP_DROP;
-        }
+    struct route4_cache_value target = {};
+    if (!rt_cache_lookup_v4(context->saddr, context->daddr, 0, 0, 0, &target)) {
+        return 0;
     }
 
-    key = LAN_CACHE;
-    void *lan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (lan_cache) {
-        struct route4_cache_value *target = bpf_map_lookup_elem(lan_cache, &search_key);
-        if (target && target->ifindex != 0) {
-            if (target->is_docker) {
-                xdp_set_docker_meta(ctx, target->mark_value, target->ifindex);
-                return XDP_PASS;
-            }
-            // As on a slot hit, the selected WAN root owns the Ethernet header.
-            if (!target->xdp_redirect_able) {
-                int ret = xdp_set_tc_redirect_meta(ctx, target->mark_value, target->ifindex,
-                                                   target->link_chain_id);
-                if (ret) return XDP_DROP;
-                return XDP_PASS;
-            }
-            struct xdp_pipe_meta meta = {};
-            xdp_get_meta(ctx, &meta);
-            meta.target_ifindex = target->ifindex;
-            meta.mark = target->mark_value;
-            xdp_set_meta(ctx, &meta);
-            // bpf_printk("[lan_route] search_lan_v4 LAN-hit tailcall to chain=%u",
-            //            target->link_chain_id);
-            bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, target->link_chain_id);
-            bpf_printk("[lan_route] search_lan_v4 LAN-hit tailcall FAILED chain=%u",
-                       target->link_chain_id);
-            return XDP_DROP;
+    if (target.is_pinned) {
+        if (!target.ifindex) return XDP_DROP;
+        if (target.is_docker) {
+            xdp_set_docker_meta(ctx, target.mark_value, target.ifindex);
+            return XDP_PASS;
         }
+        if (!target.xdp_redirect_able) {
+            int ret = xdp_set_tc_redirect_meta(ctx, target.mark_value, target.ifindex,
+                                               target.link_chain_id);
+            if (ret) return XDP_DROP;
+            return XDP_PASS;
+        }
+        struct xdp_pipe_meta meta = {};
+        xdp_get_meta(ctx, &meta);
+        meta.target_ifindex = target.ifindex;
+        meta.mark = target.mark_value;
+        xdp_set_meta(ctx, &meta);
+        bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, target.link_chain_id);
+        bpf_printk("[lan_route] search_lan_v4 WAN-hit tailcall FAILED chain=%u",
+                   target.link_chain_id);
+        return XDP_DROP;
+    }
+
+    if (target.ifindex != 0) {
+        if (target.is_docker) {
+            xdp_set_docker_meta(ctx, target.mark_value, target.ifindex);
+            return XDP_PASS;
+        }
+        if (!target.xdp_redirect_able) {
+            int ret = xdp_set_tc_redirect_meta(ctx, target.mark_value, target.ifindex,
+                                               target.link_chain_id);
+            if (ret) return XDP_DROP;
+            return XDP_PASS;
+        }
+        struct xdp_pipe_meta meta = {};
+        xdp_get_meta(ctx, &meta);
+        meta.target_ifindex = target.ifindex;
+        meta.mark = target.mark_value;
+        xdp_set_meta(ctx, &meta);
+        bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, target.link_chain_id);
+        bpf_printk("[lan_route] search_lan_v4 LAN-hit tailcall FAILED chain=%u",
+                   target.link_chain_id);
+        return XDP_DROP;
     }
     return 0;
 }
 
 static __always_inline int xdp_route6_search_cache_in_lan(struct xdp_md *ctx,
                                                           const struct route6_context *context) {
-    struct route6_cache_key search_key = {};
-    __builtin_memcpy(search_key.local_addr.in6_u.u6_addr8, context->saddr.in6_u.u6_addr8, 16);
-    __builtin_memcpy(search_key.remote_addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8, 16);
-
-    u32 key = WAN_CACHE;
-    void *wan_cache = bpf_map_lookup_elem(&rt6_cache_map, &key);
-    if (wan_cache) {
-        struct route6_cache_value *target = bpf_map_lookup_elem(wan_cache, &search_key);
-        if (target) {
-            if (!target->ifindex) return XDP_DROP;
-            if (target->is_docker) {
-                xdp_set_docker_meta(ctx, target->mark_value, target->ifindex);
-                return XDP_PASS;
-            }
-            // bpf_printk("[wan_cache_r] v6 HIT src=%pI6c dst=%pI6c ifindex=%u has_mac=%u",
-            //            &context->saddr, &context->daddr, target->ifindex, target->has_mac);
-            if (!target->xdp_redirect_able) {
-                int ret = xdp_set_tc_redirect_meta(ctx, target->mark_value, target->ifindex,
-                                                   target->link_chain_id);
-                if (ret) return XDP_DROP;
-                return XDP_PASS;
-            }
-            struct xdp_pipe_meta meta = {};
-            xdp_get_meta(ctx, &meta);
-            meta.target_ifindex = target->ifindex;
-            meta.mark = target->mark_value;
-            xdp_set_meta(ctx, &meta);
-            bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, target->link_chain_id);
-            bpf_printk("[lan_route] search_lan_v6 WAN-hit tailcall FAILED chain=%u",
-                       target->link_chain_id);
-            // See the v4 path: WAN_CACHE pins return traffic to the original
-            // WAN link and drops when its chain is unavailable.
-            return XDP_DROP;
-        }
+    struct route6_cache_value target = {};
+    if (!rt_cache_lookup_v6(&context->saddr, &context->daddr, 0, 0, 0, &target)) {
+        return 0;
     }
 
-    key = LAN_CACHE;
-    void *lan_cache = bpf_map_lookup_elem(&rt6_cache_map, &key);
-    if (lan_cache) {
-        struct route6_cache_value *target = bpf_map_lookup_elem(lan_cache, &search_key);
-        if (target && target->ifindex != 0) {
-            if (target->is_docker) {
-                xdp_set_docker_meta(ctx, target->mark_value, target->ifindex);
-                return XDP_PASS;
-            }
-            // As on a slot hit, the selected WAN root owns the Ethernet header.
-            if (!target->xdp_redirect_able) {
-                int ret = xdp_set_tc_redirect_meta(ctx, target->mark_value, target->ifindex,
-                                                   target->link_chain_id);
-                if (ret) return XDP_DROP;
-                return XDP_PASS;
-            }
-            struct xdp_pipe_meta meta = {};
-            xdp_get_meta(ctx, &meta);
-            meta.target_ifindex = target->ifindex;
-            meta.mark = target->mark_value;
-            xdp_set_meta(ctx, &meta);
-            bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, target->link_chain_id);
-            bpf_printk("[lan_route] search_lan_v6 LAN-hit tailcall FAILED chain=%u",
-                       target->link_chain_id);
-            return XDP_DROP;
+    if (target.is_pinned) {
+        if (!target.ifindex) return XDP_DROP;
+        if (target.is_docker) {
+            xdp_set_docker_meta(ctx, target.mark_value, target.ifindex);
+            return XDP_PASS;
         }
+        if (!target.xdp_redirect_able) {
+            int ret = xdp_set_tc_redirect_meta(ctx, target.mark_value, target.ifindex,
+                                               target.link_chain_id);
+            if (ret) return XDP_DROP;
+            return XDP_PASS;
+        }
+        struct xdp_pipe_meta meta = {};
+        xdp_get_meta(ctx, &meta);
+        meta.target_ifindex = target.ifindex;
+        meta.mark = target.mark_value;
+        xdp_set_meta(ctx, &meta);
+        bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, target.link_chain_id);
+        bpf_printk("[lan_route] search_lan_v6 WAN-hit tailcall FAILED chain=%u",
+                   target.link_chain_id);
+        return XDP_DROP;
+    }
+
+    if (target.ifindex != 0) {
+        if (target.is_docker) {
+            xdp_set_docker_meta(ctx, target.mark_value, target.ifindex);
+            return XDP_PASS;
+        }
+        if (!target.xdp_redirect_able) {
+            int ret = xdp_set_tc_redirect_meta(ctx, target.mark_value, target.ifindex,
+                                               target.link_chain_id);
+            if (ret) return XDP_DROP;
+            return XDP_PASS;
+        }
+        struct xdp_pipe_meta meta = {};
+        xdp_get_meta(ctx, &meta);
+        meta.target_ifindex = target.ifindex;
+        meta.mark = target.mark_value;
+        xdp_set_meta(ctx, &meta);
+        bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, target.link_chain_id);
+        bpf_printk("[lan_route] search_lan_v6 LAN-hit tailcall FAILED chain=%u",
+                   target.link_chain_id);
+        return XDP_DROP;
     }
     return 0;
 }

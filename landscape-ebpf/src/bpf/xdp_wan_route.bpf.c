@@ -191,86 +191,15 @@ static __always_inline int xdp_route6_lan_redirect_check_in_wan(struct xdp_md *c
 static __always_inline void xdp_route4_set_cache_in_wan(struct xdp_md *ctx,
                                                         const struct route4_context *context,
                                                         u32 link_chain_id) {
-    struct route4_cache_key cache_key = {
-        .local_addr = context->daddr,
-        .remote_addr = context->saddr,
-    };
-
-    u32 key = LAN_CACHE;
-    void *lan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (lan_cache) {
-        if (bpf_map_lookup_elem(lan_cache, &cache_key) != NULL) {
-            // bpf_printk("[wan_cache_w] v4 SKIP already in lan_cache local=%pI4 remote=%pI4",
-            //            &cache_key.local_addr, &cache_key.remote_addr);
-            return;
-        }
-    }
-
-    key = WAN_CACHE;
-    void *wan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (wan_cache) {
-        struct route4_cache_value *target = bpf_map_lookup_elem(wan_cache, &cache_key);
-        if (target) {
-            // bpf_printk("[wan_cache_w] v4 UPDATE local=%pI4 remote=%pI4 ifindex=%u old_if=%u",
-            //            &cache_key.local_addr, &cache_key.remote_addr, ctx->ingress_ifindex,
-            //            target->ifindex);
-            target->ifindex = ctx->ingress_ifindex;
-            target->has_mac = 1;
-            target->xdp_redirect_able = xdp_redirect_target_able(ctx->ingress_ifindex) ? 1 : 0;
-            target->link_chain_id = link_chain_id;
-        } else {
-            // bpf_printk("[wan_cache_w] v4 NEW local=%pI4 remote=%pI4 ifindex=%u has_mac=1",
-            //            &cache_key.local_addr, &cache_key.remote_addr, ctx->ingress_ifindex);
-            struct route4_cache_value new_target = {};
-            new_target.has_mac = 1;
-            new_target.ifindex = ctx->ingress_ifindex;
-            new_target.xdp_redirect_able = xdp_redirect_target_able(ctx->ingress_ifindex) ? 1 : 0;
-            new_target.link_chain_id = link_chain_id;
-            bpf_map_update_elem(wan_cache, &cache_key, &new_target, BPF_ANY);
-        }
-    }
+    rt4_write_entry(context->daddr, context->saddr, 0, 0, 0, false, true, 0, ctx->ingress_ifindex,
+                    1U, 0U, (u16)link_chain_id, true);
 }
 
 static __always_inline void xdp_route6_set_cache_in_wan(struct xdp_md *ctx,
                                                         const struct route6_context *context,
                                                         u32 link_chain_id) {
-    struct route6_cache_key cache_key = {};
-    __builtin_memcpy(cache_key.local_addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8, 16);
-    __builtin_memcpy(cache_key.remote_addr.in6_u.u6_addr8, context->saddr.in6_u.u6_addr8, 16);
-
-    u32 key = LAN_CACHE;
-    void *lan_cache = bpf_map_lookup_elem(&rt6_cache_map, &key);
-    if (lan_cache) {
-        if (bpf_map_lookup_elem(lan_cache, &cache_key) != NULL) {
-            // bpf_printk("[wan_cache_w] v6 SKIP already in lan_cache local=%pI6c remote=%pI6c",
-            //            &cache_key.local_addr, &cache_key.remote_addr);
-            return;
-        }
-    }
-
-    key = WAN_CACHE;
-    void *wan_cache = bpf_map_lookup_elem(&rt6_cache_map, &key);
-    if (wan_cache) {
-        struct route6_cache_value *target = bpf_map_lookup_elem(wan_cache, &cache_key);
-        if (target) {
-            // bpf_printk("[wan_cache_w] v6 UPDATE local=%pI6c remote=%pI6c ifindex=%u old_if=%u",
-            //            &cache_key.local_addr, &cache_key.remote_addr, ctx->ingress_ifindex,
-            //            target->ifindex);
-            target->ifindex = ctx->ingress_ifindex;
-            target->has_mac = 1;
-            target->xdp_redirect_able = xdp_redirect_target_able(ctx->ingress_ifindex) ? 1 : 0;
-            target->link_chain_id = link_chain_id;
-        } else {
-            // bpf_printk("[wan_cache_w] v6 NEW local=%pI6c remote=%pI6c ifindex=%u has_mac=1",
-            //            &cache_key.local_addr, &cache_key.remote_addr, ctx->ingress_ifindex);
-            struct route6_cache_value new_target = {};
-            new_target.has_mac = 1;
-            new_target.ifindex = ctx->ingress_ifindex;
-            new_target.xdp_redirect_able = xdp_redirect_target_able(ctx->ingress_ifindex) ? 1 : 0;
-            new_target.link_chain_id = link_chain_id;
-            bpf_map_update_elem(wan_cache, &cache_key, &new_target, BPF_ANY);
-        }
-    }
+    rt6_write_entry(&context->daddr, &context->saddr, 0, 0, 0, false, true, 0, ctx->ingress_ifindex,
+                    1U, 0U, (u16)link_chain_id, true);
 }
 
 SEC("xdp")

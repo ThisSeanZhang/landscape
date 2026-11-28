@@ -24,15 +24,16 @@ use zerocopy::IntoBytes;
 
 use crate::{
     maps::{
-        flow_dns::create_flow_dns_inner_map_v6, flow_wanip::create_inner_flow_match_map_v6,
-        route::seed_flow_targets_v6,
+        Route6CacheValue, flow_dns::create_flow_dns_inner_map_v6,
+        flow_wanip::create_inner_flow_match_map_v6, route::seed_flow_targets_v6,
     },
     tests::{
         TestSkb,
         helper::map::{
             LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE,
             WAN_ROUTE_TYPE, create_route6_cache_inner_map, gateway_addr, insert_ip_mac_v6,
-            insert_route6_lan_entry, local_addr, lookup_rt6_cache_value, normal_mark, remote_addr,
+            insert_route6_lan_entry, local_addr, lookup_rt6_cache_value, normal_mark,
+            put_rt6_cache_entry, remote_addr,
         },
         isolated_pin_root,
         pkt::simple_ipv6_tcp_syn,
@@ -68,6 +69,7 @@ macro_rules! load_skel {
         builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
         let mut open_object = std::mem::MaybeUninit::uninit();
         let $skel = builder.open(&mut open_object).unwrap().load().unwrap();
+        create_route6_cache_inner_map(&$skel.maps, LAN_CACHE);
     };
     ($pin:expr, $skel:ident, $l3_offset:expr) => {
         let pin_root = isolated_pin_root($pin);
@@ -77,6 +79,7 @@ macro_rules! load_skel {
         let mut open_skel = builder.open(&mut open_object).unwrap();
         open_skel.maps.rodata_data.as_deref_mut().unwrap().current_l3_offset = $l3_offset;
         let $skel = open_skel.load().unwrap();
+        create_route6_cache_inner_map(&$skel.maps, LAN_CACHE);
     };
 }
 
@@ -136,16 +139,8 @@ fn seed_wan_slots(
 }
 
 fn assert_no_route_cache(skel: &TcWanEgressRouteSkel<'_>) {
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
-    assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .is_none()
-    );
-    assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, local_addr(), remote_addr())
-            .is_none()
-    );
+    assert!(lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr()).is_none());
+    assert!(lookup_rt6_cache_value(&skel.maps, WAN_CACHE, local_addr(), remote_addr()).is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -184,7 +179,11 @@ fn wan6_egress_flow_redirect_sets_forwarded_cb() {
     assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false), "mark = rule flow mark");
     assert_eq!(forwarded, 1, "pick_wan must set the forwarded cb flag");
     assert_eq!(chain_id, 11, "pick_wan must stash the target chain id in cb");
-    assert_no_route_cache(&skel);
+    let cached = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+        .expect("v6 egress pick_wan must populate LAN route cache");
+    assert_eq!(cached.ifindex, TARGET_IFINDEX);
+    assert_eq!(cached.link_chain_id, 11);
+    assert_eq!(cached.mark_value, normal_mark(FlowMarkAction::Redirect, 5, false));
 }
 
 #[test]
@@ -735,4 +734,76 @@ fn wan6_egress_truncated_ip6_header_passes_to_stack() {
     assert_eq!(ret, RET_OK, "truncated ip6 header must pass, not drop");
     assert_eq!(out, pkt);
     assert_eq!(mark, 0);
+}
+
+#[test]
+fn wan6_egress_cache_pins_local_flow_across_cross_and_same_wan() {
+    load_skel!("tc-wan6-eg-cache-pin", skel);
+    seed_flow_rule(&skel, remote_addr(), FLOW_REDIRECT_MARK);
+    seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None, 11);
+
+    let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
+
+    let (ret1, _out1, mark1, fwd1, chain1) = run_wan6_egress(&skel, &pkt, &mut egress_ctx());
+    assert_eq!(ret1, RET_REDIRECT);
+    assert_eq!(mark1, normal_mark(FlowMarkAction::Redirect, 5, false));
+    assert_eq!(fwd1, 1);
+    assert_eq!(chain1, 11);
+
+    // Replace rule with FLOW_DROP and clear flow-5 target bank.
+    seed_flow_rule(&skel, remote_addr(), 0x0200);
+    seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, 5, &[]);
+
+    let (ret2, _out2, mark2, fwd2, chain2) = run_wan6_egress(&skel, &pkt, &mut egress_ctx());
+    assert_eq!(ret2, RET_REDIRECT, "warm cross-WAN v6 packet must redirect from cache");
+    assert_eq!(mark2, normal_mark(FlowMarkAction::Redirect, 5, false));
+    assert_eq!(fwd2, 1);
+    assert_eq!(chain2, 11);
+
+    let mut same_wan_ctx = TestSkb {
+        ifindex: TARGET_IFINDEX,
+        ingress_ifindex: 0,
+        ..Default::default()
+    };
+    let (ret3, _out3, mark3, fwd3, _chain3) = run_wan6_egress(&skel, &pkt, &mut same_wan_ctx);
+    assert_eq!(ret3, RET_SHOT, "same-WAN v6 cache hit must tail-call tc_wan_egress_roots[11]");
+    assert_eq!(mark3, normal_mark(FlowMarkAction::Redirect, 5, false));
+    assert_eq!(fwd3, 0, "same-WAN v6 cache hit must not self-redirect");
+}
+
+#[test]
+fn wan6_egress_honors_wan_pin_and_drops_when_pinned_ifindex_zero() {
+    load_skel!("tc-wan6-eg-wan-pin", skel);
+    seed_flow_rule(&skel, remote_addr(), 0x0200);
+    put_rt6_cache_entry(
+        &skel.maps,
+        WAN_CACHE,
+        local_addr(),
+        remote_addr(),
+        Route6CacheValue {
+            ifindex: TARGET_IFINDEX,
+            link_chain_id: 14,
+            ..Default::default()
+        },
+    );
+
+    let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
+    let (ret, _out, _mark, fwd, chain) = run_wan6_egress(&skel, &pkt, &mut egress_ctx());
+    assert_eq!(ret, RET_REDIRECT, "v6 WAN_PIN must steer egress before flow_verdict");
+    assert_eq!(fwd, 1);
+    assert_eq!(chain, 14);
+
+    put_rt6_cache_entry(
+        &skel.maps,
+        WAN_CACHE,
+        local_addr(),
+        remote_addr(),
+        Route6CacheValue {
+            ifindex: 0,
+            link_chain_id: 14,
+            ..Default::default()
+        },
+    );
+    let (ret_drop, _, _, _, _) = run_wan6_egress(&skel, &pkt, &mut egress_ctx());
+    assert_eq!(ret_drop, RET_SHOT, "v6 WAN_PIN with ifindex==0 must drop");
 }

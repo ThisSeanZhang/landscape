@@ -98,12 +98,11 @@ pub fn init_xdp_lan_route(
         "xdp_lan_route pin flow6_ip_map"
     )?;
     crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.rt4_cache_map, &paths.rt4_cache_map),
-        "xdp_lan_route pin rt4_cache_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.rt6_cache_map, &paths.rt6_cache_map),
-        "xdp_lan_route pin rt6_cache_map"
+        rt.backbone().reuse_route_cache(
+            &mut open_skel.maps.rt_cache_ctrl_map,
+            &mut open_skel.maps.rt_cache_arena,
+        ),
+        "xdp_lan_route reuse route_cache"
     )?;
     crate::bpf_ctx!(
         pin_and_reuse_map(&mut open_skel.maps.ip_mac_v4, &paths.ip_mac_v4),
@@ -178,12 +177,11 @@ pub fn init_xdp_lan_route(
         "tc_lan_ingress_route pin flow6_ip_map"
     )?;
     crate::bpf_ctx!(
-        pin_and_reuse_map(&mut intro_open_skel.maps.rt4_cache_map, &paths.rt4_cache_map),
-        "tc_lan_ingress_route pin rt4_cache_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut intro_open_skel.maps.rt6_cache_map, &paths.rt6_cache_map),
-        "tc_lan_ingress_route pin rt6_cache_map"
+        rt.backbone().reuse_route_cache(
+            &mut intro_open_skel.maps.rt_cache_ctrl_map,
+            &mut intro_open_skel.maps.rt_cache_arena,
+        ),
+        "tc_lan_ingress_route reuse route_cache"
     )?;
     crate::bpf_ctx!(
         pin_and_reuse_map(&mut intro_open_skel.maps.ip_mac_v4, &paths.ip_mac_v4),

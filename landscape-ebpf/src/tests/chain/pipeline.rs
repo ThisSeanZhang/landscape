@@ -54,12 +54,16 @@ fn xdp_firewall_pipeline() {
     let mut lr_b = XdpLanRouteSkelBuilder::default();
     lr_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
     let mut lr_obj = std::mem::MaybeUninit::uninit();
-    let lr = lr_b.open(&mut lr_obj).unwrap().load().unwrap();
+    let mut lr_open = lr_b.open(&mut lr_obj).unwrap();
+    maps.reuse_route_cache(&mut lr_open.maps.rt_cache_ctrl_map, &mut lr_open.maps.rt_cache_arena);
+    let lr = lr_open.load().unwrap();
 
     let mut wr_b = XdpWanRouteSkelBuilder::default();
     wr_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
     let mut wr_obj = std::mem::MaybeUninit::uninit();
-    let wr = wr_b.open(&mut wr_obj).unwrap().load().unwrap();
+    let mut wr_open = wr_b.open(&mut wr_obj).unwrap();
+    maps.reuse_route_cache(&mut wr_open.maps.rt_cache_ctrl_map, &mut wr_open.maps.rt_cache_arena);
+    let wr = wr_open.load().unwrap();
 
     let d1_b = TestXdpDummySkelBuilder::default();
     let mut d1_obj = std::mem::MaybeUninit::uninit();

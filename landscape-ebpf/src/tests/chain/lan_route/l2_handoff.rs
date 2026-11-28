@@ -321,6 +321,7 @@ fn run_live_veth(ingress: LanIngress) {
         xb.object_builder_mut().pin_root_path(&pin_root).unwrap();
         let mut xopen = xb.open(&mut xobj).expect("open xdp_lan_route");
         reuse_route_neighbours(&mut xopen, &pin_root);
+        case.reuse_cache(&mut xopen.maps.rt_cache_ctrl_map, &mut xopen.maps.rt_cache_arena);
         pin_and_reuse_map(&mut xopen.maps.xdp_redirect_able, &paths.xdp_redirect_able).unwrap();
         let xskel = xopen.load().expect("load xdp_lan_route");
         xskel.progs.xdp_lan_route.attach_xdp(lan_ifindex as i32).unwrap()
@@ -337,6 +338,7 @@ fn run_live_veth(ingress: LanIngress) {
             rodata.current_l3_offset = 0;
         }
     }
+    case.reuse_cache(&mut topen.maps.rt_cache_ctrl_map, &mut topen.maps.rt_cache_arena);
     pin_and_reuse_map(&mut topen.maps.ip_mac_v4, &paths.ip_mac_v4).unwrap();
     pin_and_reuse_map(&mut topen.maps.ip_mac_v6, &paths.ip_mac_v6).unwrap();
     pin_and_reuse_map(&mut topen.maps.xdp_redirect_able, &paths.xdp_redirect_able).unwrap();
@@ -533,6 +535,7 @@ fn run_staged_test_run(family: Family) {
     xb.object_builder_mut().pin_root_path(&pin_root).unwrap();
     let mut xopen = xb.open(&mut xobj).expect("open xdp_lan_route");
     reuse_route_neighbours(&mut xopen, &pin_root);
+    case.reuse_cache(&mut xopen.maps.rt_cache_ctrl_map, &mut xopen.maps.rt_cache_arena);
     pin_and_reuse_map(&mut xopen.maps.xdp_redirect_able, &paths.xdp_redirect_able).unwrap();
     let xskel = xopen.load().expect("load xdp_lan_route");
 

@@ -117,6 +117,11 @@ impl EbpfRuntime {
         &self.paths
     }
 
+    /// Shared unpinned route verdict cache (`rt_cache_ctrl_map` + `rt_cache_arena`).
+    pub fn route_cache(&self) -> &Arc<crate::maps::route::cache::RouteCache> {
+        self.backbone.route_cache()
+    }
+
     /// Subscribe to static NAT4 configuration update notifications. The
     /// receiver is expected to re-read the repository before restarting NAT.
     pub fn subscribe_static_nat4(&self) -> broadcast::Receiver<()> {
@@ -136,7 +141,7 @@ impl EbpfRuntime {
     /// eBPF-backed [`DnsResultSink`](landscape_common::flow::DnsResultSink)
     /// bound to this runtime's map space.
     pub fn dns_result_sink(&self) -> EbpfDnsResultSink {
-        EbpfDnsResultSink::new(self.paths.clone())
+        EbpfDnsResultSink::new(self.paths.clone(), self.route_cache().clone())
     }
 
     /// eBPF-backed

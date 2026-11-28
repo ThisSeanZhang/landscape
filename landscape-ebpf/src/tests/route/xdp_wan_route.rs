@@ -157,7 +157,7 @@ fn xdp_wan_v4_nexthop_cold_neigh_hands_off_to_tc_neigh() {
     let ns = NetNsGuard::create("xw4cd");
     let _enter = ns.enter();
     load_skel!("xdp-wan-v4-nh-cold", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
 
     let remote = Ipv4Addr::new(203, 0, 113, 7);
     let dst = Ipv4Addr::new(10, 200, 0, 20);
@@ -199,7 +199,7 @@ fn xdp_wan_v4_nexthop_cold_neigh_hands_off_to_tc_neigh() {
     assert_eq!(&ho.nh_addr[4..16], &[0u8; 12]);
     assert_eq!(&out[24..], &pkt[..], "frame must remain intact for TC bpf_redirect_neigh");
 
-    let cache = lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, dst, remote)
+    let cache = lookup_rt4_cache_value(&skel.maps, WAN_CACHE, dst, remote)
         .expect("static ingress mark must still populate reverse WAN cache on TC handoff");
     assert_eq!(cache.link_chain_id, 7);
 }
@@ -209,7 +209,7 @@ fn xdp_wan_v6_nexthop_cold_neigh_hands_off_to_tc_neigh() {
     let ns = NetNsGuard::create("xw6cd");
     let _enter = ns.enter();
     load_skel!("xdp-wan-v6-nh-cold", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
 
     let remote = Ipv6Addr::from_str("2001:db8:1::7").unwrap();
     let dst = Ipv6Addr::from_str("2001:db8:200::20").unwrap();
@@ -248,7 +248,7 @@ fn xdp_wan_v6_nexthop_cold_neigh_hands_off_to_tc_neigh() {
     assert_eq!(ho.nh_addr, nexthop.octets(), "must pass nexthop IPv6, not daddr");
     assert_eq!(&out[24..], &pkt[..], "frame must remain intact for TC bpf_redirect_neigh");
 
-    let cache = lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, dst, remote)
+    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, dst, remote)
         .expect("static ingress mark must still populate reverse WAN cache on TC handoff");
     assert_eq!(cache.link_chain_id, 9);
 }

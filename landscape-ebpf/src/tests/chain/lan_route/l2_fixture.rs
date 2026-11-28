@@ -6,13 +6,13 @@ use std::{
 
 use landscape_common::net::MacAddr;
 use libbpf_rs::{MapCore, MapFlags, MapHandle};
-use zerocopy::{FromBytes, IntoBytes};
+use zerocopy::IntoBytes;
 
-use super::{lookup_inner_map, simple_ipv4_tcp, simple_ipv6_tcp_syn};
+use super::{simple_ipv4_tcp, simple_ipv6_tcp_syn};
 use crate::maps::{
-    Route4CacheKey, Route4CacheValue, Route6CacheKey, Route6CacheValue, RouteTargetBank,
+    RouteTargetBank,
     route::{
-        cache::{LAN_CACHE, WAN_CACHE},
+        cache::{LAN_CACHE, RouteCache, WAN_CACHE},
         seed_flow_targets_v4, seed_flow_targets_v6,
     },
 };
@@ -33,30 +33,60 @@ pub(super) enum Family {
     V6,
 }
 
+enum RouteEndpoint {
+    V4(Ipv4Addr, Ipv4Addr),
+    V6(Ipv6Addr, Ipv6Addr),
+}
+
 pub(super) struct RouteCase {
-    family: Family,
+    endpoint: RouteEndpoint,
     pub(super) packet: Vec<u8>,
-    cache: MapHandle,
-    reverse_cache: MapHandle,
-    cache_key: Vec<u8>,
+    route_cache: std::sync::Arc<RouteCache>,
     slots: MapHandle,
 }
+
 impl RouteCase {
+    pub(super) fn reuse_cache(
+        &self,
+        ctrl: &mut libbpf_rs::OpenMapMut<'_>,
+        arena: &mut libbpf_rs::OpenMapMut<'_>,
+    ) {
+        self.route_cache.reuse_maps(ctrl, arena).expect("reuse test RouteCache");
+    }
+
     pub(super) fn cached_ifindex(&self) -> Option<u32> {
-        self.cache.lookup(&self.cache_key, MapFlags::ANY).unwrap().map(|bytes| match self.family {
-            Family::V4 => Route4CacheValue::read_from_bytes(&bytes).unwrap().ifindex,
-            Family::V6 => Route6CacheValue::read_from_bytes(&bytes).unwrap().ifindex,
-        })
+        match self.endpoint {
+            RouteEndpoint::V4(src, dst) => {
+                self.route_cache.lookup_v4(Some(LAN_CACHE), src, dst).map(|v| v.ifindex)
+            }
+            RouteEndpoint::V6(src, dst) => {
+                self.route_cache.lookup_v6(Some(LAN_CACHE), src, dst).map(|v| v.ifindex)
+            }
+        }
     }
 
     pub(super) fn clear_cache(&self) {
-        self.cache.delete(&self.cache_key).unwrap();
+        self.route_cache.invalidate_lan();
     }
 
     /// Reuse the same target and address pair, but leave only the reverse path in the map.
     pub(super) fn use_reverse_cache(&self) {
-        let target = self.cache.lookup(&self.cache_key, MapFlags::ANY).unwrap().unwrap();
-        self.reverse_cache.update(&self.cache_key, &target, MapFlags::ANY).unwrap();
+        match self.endpoint {
+            RouteEndpoint::V4(src, dst) => {
+                let target = self
+                    .route_cache
+                    .lookup_v4(Some(LAN_CACHE), src, dst)
+                    .expect("LAN cache entry missing before use_reverse_cache");
+                self.route_cache.put_v4(WAN_CACHE, src, dst, target);
+            }
+            RouteEndpoint::V6(src, dst) => {
+                let target = self
+                    .route_cache
+                    .lookup_v6(Some(LAN_CACHE), src, dst)
+                    .expect("LAN cache entry missing before use_reverse_cache");
+                self.route_cache.put_v6(WAN_CACHE, src, dst, target);
+            }
+        }
         self.clear_cache();
     }
 
@@ -103,16 +133,10 @@ pub(super) fn seed_route(
                 dev,
                 ifindex,
             );
-            let key = Route4CacheKey {
-                local_addr: src.to_bits().to_be(),
-                remote_addr: dst.to_bits().to_be(),
-            };
             RouteCase {
-                family,
+                endpoint: RouteEndpoint::V4(src, dst),
                 packet: simple_ipv4_tcp(src, dst),
-                cache: lookup_inner_map(&maps.rt4_cache_map, LAN_CACHE),
-                reverse_cache: lookup_inner_map(&maps.rt4_cache_map, WAN_CACHE),
-                cache_key: key.as_bytes().to_vec(),
+                route_cache: maps.route_cache,
                 slots: maps.rt4_flow_target_map,
             }
         }
@@ -131,16 +155,10 @@ pub(super) fn seed_route(
                 dev,
                 ifindex,
             );
-            let key = Route6CacheKey {
-                local_addr: src.octets(),
-                remote_addr: dst.octets(),
-            };
             RouteCase {
-                family,
+                endpoint: RouteEndpoint::V6(src, dst),
                 packet: simple_ipv6_tcp_syn(src, dst),
-                cache: lookup_inner_map(&maps.rt6_cache_map, LAN_CACHE),
-                reverse_cache: lookup_inner_map(&maps.rt6_cache_map, WAN_CACHE),
-                cache_key: key.as_bytes().to_vec(),
+                route_cache: maps.route_cache,
                 slots: maps.rt6_flow_target_map,
             }
         }

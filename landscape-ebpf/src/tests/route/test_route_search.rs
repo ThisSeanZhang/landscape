@@ -26,15 +26,8 @@ fn v6_search_cache_in_lan_ignores_remote_ip_mac() {
     let open = builder.open(&mut open_object).unwrap();
     let skel = open.load().unwrap();
 
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
-    put_rt6_cache_ifindex(
-        &skel.maps.rt6_cache_map,
-        WAN_CACHE,
-        local_addr(),
-        remote_addr(),
-        TARGET_IFINDEX,
-        true,
-    );
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
+    put_rt6_cache_ifindex(&skel.maps, WAN_CACHE, local_addr(), remote_addr(), TARGET_IFINDEX, true);
 
     let next_hop_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
@@ -66,15 +59,8 @@ fn v6_search_cache_in_lan_ignores_gateway_mac() {
     let open = builder.open(&mut open_object).unwrap();
     let skel = open.load().unwrap();
 
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
-    put_rt6_cache_ifindex(
-        &skel.maps.rt6_cache_map,
-        WAN_CACHE,
-        local_addr(),
-        remote_addr(),
-        TARGET_IFINDEX,
-        true,
-    );
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
+    put_rt6_cache_ifindex(&skel.maps, WAN_CACHE, local_addr(), remote_addr(), TARGET_IFINDEX, true);
 
     let gateway_mac = MacAddr::from_str("02:66:77:88:99:aa").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ef").unwrap();

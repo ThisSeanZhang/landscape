@@ -65,9 +65,6 @@ pub struct LandscapeMapPath {
     pub flow6_dns_map: PathBuf,
     pub flow6_ip_map: PathBuf,
 
-    pub rt4_cache_map: PathBuf,
-    pub rt6_cache_map: PathBuf,
-
     // IP MAC
     pub ip_mac_v4: PathBuf,
     pub ip_mac_v6: PathBuf,
@@ -121,9 +118,6 @@ impl LandscapeMapPath {
             rt6_flow_target_map: root.join(route::RT6_FLOW_TARGET_MAP_PIN),
             flow6_dns_map: root.join(flow_dns::FLOW6_DNS_MAP_PIN),
             flow6_ip_map: root.join(flow_wanip::FLOW6_IP_MAP_PIN),
-
-            rt4_cache_map: root.join(route::RT4_CACHE_MAP_PIN),
-            rt6_cache_map: root.join(route::RT6_CACHE_MAP_PIN),
 
             // IP MAC
             ip_mac_v4: root.join(mac::IP_MAC_V4_PIN),

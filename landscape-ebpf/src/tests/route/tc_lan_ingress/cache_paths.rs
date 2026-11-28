@@ -11,9 +11,9 @@ use super::*;
 #[test]
 fn lan_ingress_lan_cache_hit_short_circuits_without_learning() {
     load_skel!("tc-lan-flow-cache-hit", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     put_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         LAN_CACHE,
         client_addr(),
         remote_wan_addr(),
@@ -49,10 +49,10 @@ fn lan_ingress_lan_cache_zero_ifindex_misses_and_rebuilds_like_empty_cache() {
 
     let run_case = |pin: &str, seed_zero_ifindex: bool| {
         load_skel!(pin, skel);
-        create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+        create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
         if seed_zero_ifindex {
             put_rt4_cache_value(
-                &skel.maps.rt4_cache_map,
+                &skel.maps,
                 LAN_CACHE,
                 client_addr(),
                 remote_wan_addr(),
@@ -67,13 +67,8 @@ fn lan_ingress_lan_cache_zero_ifindex_misses_and_rebuilds_like_empty_cache() {
         let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
         let mut ctx = TestSkb { mark: MARK_A, ..lan_ctx() };
         let (ret, _out, mark, forwarded) = run_lan_ingress(&skel, &pkt, &mut ctx);
-        let cache = lookup_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
-            LAN_CACHE,
-            client_addr(),
-            remote_wan_addr(),
-        )
-        .expect("slow-path redirect must populate/rebuild the LAN cache entry");
+        let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
+            .expect("slow-path redirect must populate/rebuild the LAN cache entry");
         let learned = lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_some();
         (ret, mark, forwarded, cache.ifindex, cache.mark_value, learned)
     };
@@ -95,9 +90,9 @@ fn lan_ingress_lan_cache_same_ifindex_entry_hands_to_stack() {
     // route4_redirect_by_cached_target: ifindex == skb->ifindex → UNSPEC, but
     // the early-return wrapper still stamps the mark.
     load_skel!("tc-lan-flow-cache-sameif", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     put_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         LAN_CACHE,
         client_addr(),
         remote_wan_addr(),
@@ -120,9 +115,9 @@ fn lan_ingress_lan_cache_has_mac_entry_defers_rewrite_to_root() {
     // target and a resolvable ip_mac_v4 entry, LAN ingress must only hand the
     // packet to that link's root, which owns the single Ethernet rewrite.
     load_skel!("tc-lan-flow-cache-gwmac", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     put_rt4_cache_full(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         LAN_CACHE,
         client_addr(),
         remote_wan_addr(),
@@ -147,9 +142,9 @@ fn lan_ingress_lan_cache_has_mac_entry_defers_rewrite_to_root() {
 #[test]
 fn lan_ingress_lan_cache_has_mac_entry_without_ip_mac_defers_to_root() {
     load_skel!("tc-lan-flow-cache-gwmiss", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     put_rt4_cache_full(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         LAN_CACHE,
         client_addr(),
         remote_wan_addr(),
@@ -171,9 +166,9 @@ fn lan_ingress_lan_cache_has_mac_entry_without_ip_mac_defers_to_root() {
 #[test]
 fn lan_ingress_lan_cache_docker_entry_pushes_vlan_and_redirects() {
     load_skel!("tc-lan-flow-cache-docker", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     put_rt4_cache_full(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         LAN_CACHE,
         client_addr(),
         remote_wan_addr(),
@@ -202,16 +197,8 @@ fn lan_ingress_lan_cache_zero_ifindex_default_flow_without_slot_drops() {
     const IFINDEX_B: u32 = TARGET_IFINDEX + 1;
 
     load_skel!("tc-lan-flow-cache-zero-if-drop", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
-    put_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
-        LAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-        0,
-        false,
-        MARK_B,
-    );
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
+    put_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr(), 0, false, MARK_B);
     seed_wan_slots(&skel, 6, IFINDEX_B, false, None);
     // rt4_flow_target_map intentionally left empty for default flow 0
 
@@ -236,25 +223,13 @@ fn put_wan_cache_with_chain(
     has_mac: bool,
     link_chain_id: u16,
 ) {
-    let val = skel
-        .maps
-        .rt4_cache_map
-        .lookup(&WAN_CACHE.to_ne_bytes(), MapFlags::ANY)
-        .unwrap()
-        .expect("WAN_CACHE inner map missing");
-    let map_id = u32::from_ne_bytes(val[..4].try_into().unwrap());
-    let inner = libbpf_rs::MapHandle::from_map_id(map_id).expect("open WAN_CACHE inner map");
-    let key = crate::maps::Route4CacheKey {
-        local_addr: client_addr().to_bits().to_be(),
-        remote_addr: remote_wan_addr().to_bits().to_be(),
-    };
     let entry = crate::maps::Route4CacheValue {
         ifindex,
         has_mac: u8::from(has_mac),
         link_chain_id,
         ..Default::default()
     };
-    inner.update(as_bytes(&key), as_bytes(&entry), MapFlags::ANY).unwrap();
+    put_rt4_cache_entry(&skel.maps, WAN_CACHE, client_addr(), remote_wan_addr(), entry);
 }
 
 #[test]
@@ -267,8 +242,8 @@ fn lan_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
     const ALT_IFINDEX: u32 = TARGET_IFINDEX + 1;
 
     load_skel!("tc-lan-flow-setcache-wanexist", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     put_wan_cache_with_chain(&skel, TARGET_IFINDEX, true, ORIG_CHAIN);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, ALT_IFINDEX, false, None);
@@ -289,13 +264,7 @@ fn lan_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
         "WAN-cache hit must skip slow-path neighbour learning"
     );
     assert!(
-        lookup_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
-            LAN_CACHE,
-            client_addr(),
-            remote_wan_addr()
-        )
-        .is_none(),
+        lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr()).is_none(),
         "a WAN-cache hit must not populate the LAN cache"
     );
 }
@@ -305,9 +274,9 @@ fn lan_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
 // ---------------------------------------------------------------------------
 
 fn seed_wan_cache(skel: &TcLanIngressRouteSkel<'_>) {
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
     put_rt4_cache_ifindex(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         WAN_CACHE,
         client_addr(),
         remote_wan_addr(),
@@ -399,9 +368,9 @@ fn lan_ingress_wan_cache_no_mac_entry_redirects_directly() {
     // route4_search_cache_in_lan !target_has_mac row: a mac-less WAN-cache
     // entry redirects immediately, without touching ip_mac_v4 or the packet.
     load_skel!("tc-lan-flow-wan-cache-nomac", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
     put_rt4_cache_ifindex(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         WAN_CACHE,
         client_addr(),
         remote_wan_addr(),
@@ -427,11 +396,11 @@ fn lan_ingress_wan_cache_zero_ifindex_drops_without_rerouting_to_alternative() {
     const ALT_IFINDEX: u32 = TARGET_IFINDEX + 1;
 
     load_skel!("tc-lan-flow-wan-cache-zeroif", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     put_wan_cache_with_chain(&skel, 0, true, 7);
     put_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         LAN_CACHE,
         client_addr(),
         remote_wan_addr(),

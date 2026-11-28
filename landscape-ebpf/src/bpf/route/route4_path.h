@@ -403,35 +403,24 @@ static __always_inline int route4_search_cache_in_lan(struct __sk_buff *skb,
                                                       const u32 current_l3_offset,
                                                       const struct route4_context *context,
                                                       u32 *flow_mark) {
-    u32 key = WAN_CACHE;
-    struct route4_cache_key search_key = {0};
-    search_key.local_addr = context->saddr;
-    search_key.remote_addr = context->daddr;
-
-    // First WAN
-    void *wan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (wan_cache) {
-        struct route4_cache_value *target = bpf_map_lookup_elem(wan_cache, &search_key);
-        if (target) {
-            if (target->ifindex == 0) {
-                return TC_ACT_SHOT;
-            }
-            if (current_l3_offset == 0 && target->has_mac &&
-                prepend_dummy_mac(skb, target->is_docker))
-                return TC_ACT_SHOT;
-            tc_cb_mark_forwarded(skb, target->link_chain_id);
-            return bpf_redirect(target->ifindex, 0);
-        }
+    struct route4_cache_value target = {0};
+    if (!rt_cache_lookup_v4(context->saddr, context->daddr, 0, 0, 0, &target)) {
+        return TC_ACT_OK;
     }
 
-    key = LAN_CACHE;
-    void *lan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (lan_cache) {
-        struct route4_cache_value *target = bpf_map_lookup_elem(lan_cache, &search_key);
-        if (target && target->ifindex != 0) {
-            *flow_mark = target->mark_value;
-            return route4_redirect_by_cached_target(skb, current_l3_offset, target);
+    if (target.is_pinned) {
+        if (target.ifindex == 0) {
+            return TC_ACT_SHOT;
         }
+        if (current_l3_offset == 0 && target.has_mac && prepend_dummy_mac(skb, target.is_docker))
+            return TC_ACT_SHOT;
+        tc_cb_mark_forwarded(skb, target.link_chain_id);
+        return bpf_redirect(target.ifindex, 0);
+    }
+
+    if (target.ifindex != 0) {
+        *flow_mark = target.mark_value;
+        return route4_redirect_by_cached_target(skb, current_l3_offset, &target);
     }
 
     return TC_ACT_OK;
@@ -440,105 +429,18 @@ static __always_inline int route4_search_cache_in_lan(struct __sk_buff *skb,
 static __always_inline int route4_set_cache_in_wan(const struct route4_context *context,
                                                    u32 current_l3_offset, u32 ifindex,
                                                    u32 link_chain_id) {
-    struct route4_cache_key search_key = {0};
-    struct route4_cache_value *target = NULL;
-
-    u32 key = LAN_CACHE;
-    search_key.local_addr = context->daddr;
-    search_key.remote_addr = context->saddr;
-
-    void *lan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (lan_cache != NULL) {
-        target = bpf_map_lookup_elem(lan_cache, &search_key);
-        if (target) {
-            // if (context->l3_protocol == LANDSCAPE_IPV4_TYPE) {
-            //     ld_from_wan_log("Already cached %pI4 -> %pI4",
-            //     search_key.local_addr.in6_u.u6_addr8,
-            //                 search_key.remote_addr.in6_u.u6_addr8);
-            // } else {
-            //     ld_from_wan_log("Already cached %pI6 -> %pI6",
-            //     search_key.local_addr.in6_u.u6_addr8,
-            //                 search_key.remote_addr.in6_u.u6_addr8);
-            // }
-            return TC_ACT_OK;
-        }
-    }
-
-    key = WAN_CACHE;
-    void *wan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (wan_cache) {
-        target = bpf_map_lookup_elem(wan_cache, &search_key);
-        if (target) {
-            target->ifindex = ifindex;
-            target->has_mac = current_l3_offset > 0;
-            target->xdp_redirect_able = xdp_redirect_target_able(ifindex) ? 1 : 0;
-            target->link_chain_id = link_chain_id;
-        } else {
-            struct route4_cache_value new_target_cache = {0};
-            new_target_cache.has_mac = current_l3_offset > 0;
-            new_target_cache.ifindex = ifindex;
-            new_target_cache.xdp_redirect_able = xdp_redirect_target_able(ifindex) ? 1 : 0;
-            new_target_cache.link_chain_id = link_chain_id;
-            bpf_map_update_elem(wan_cache, &search_key, &new_target_cache, BPF_ANY);
-            // ld_from_wan_log("wan_cache new new_target_cache.ifindex: %d",
-            // new_target_cache.ifindex);
-        }
-
-        // if (context->l3_protocol == LANDSCAPE_IPV4_TYPE) {
-        //     ld_from_wan_log("cache %pI4 -> %pI4", search_key.local_addr.in6_u.u6_addr8,
-        //                  search_key.remote_addr.in6_u.u6_addr8);
-        // } else {
-        //     ld_from_wan_log("cache %pI6 -> %pI6", search_key.local_addr.in6_u.u6_addr8,
-        //                  search_key.remote_addr.in6_u.u6_addr8);
-        // }
-    } else {
-        ld_from_wan_log("could not find wan_cache: %d", key);
-    }
-
+    rt4_write_entry(context->daddr, context->saddr, 0, 0, 0, false, true, 0, ifindex,
+                    current_l3_offset > 0 ? 1U : 0U, 0U, (u16)link_chain_id, true);
     return TC_ACT_OK;
 }
 
 static __always_inline int route4_set_cache_in_lan(const struct route4_context *context,
                                                    u32 flow_mark,
                                                    const struct route4_target_info *picked) {
-    struct route4_cache_key search_key = {0};
-    struct route4_cache_value *target = NULL;
-    u32 key = WAN_CACHE;
-
-    search_key.local_addr = context->saddr;
-    search_key.remote_addr = context->daddr;
-
-    void *wan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (wan_cache) {
-        target = bpf_map_lookup_elem(wan_cache, &search_key);
-        if (target) {
-            return TC_ACT_OK;
-        }
-    }
-
-    key = LAN_CACHE;
-    void *lan_cache = bpf_map_lookup_elem(&rt4_cache_map, &key);
-    if (lan_cache) {
-        target = bpf_map_lookup_elem(lan_cache, &search_key);
-        if (target && target->ifindex != 0) {
-            target->mark_value = flow_mark;
-        } else {
-            // The selector can be cleared after pick_wan. Do not cache an
-            // unresolved target.
-            if (picked == NULL || picked->ifindex == 0) return TC_ACT_OK;
-
-            struct route4_cache_value new_target_cache = {0};
-            new_target_cache.mark_value = flow_mark;
-            new_target_cache.ifindex = picked->ifindex;
-            new_target_cache.has_mac = picked->has_mac;
-            new_target_cache.is_docker = picked->is_docker;
-            new_target_cache.link_chain_id = picked->link_chain_id;
-            new_target_cache.xdp_redirect_able =
-                xdp_redirect_target_able(new_target_cache.ifindex) ? 1 : 0;
-            bpf_map_update_elem(lan_cache, &search_key, &new_target_cache, BPF_ANY);
-        }
-    }
-
+    bool valid = (picked != NULL && picked->ifindex != 0U);
+    rt4_write_entry(context->saddr, context->daddr, 0, 0, 0, false, false, flow_mark,
+                    valid ? picked->ifindex : 0U, valid ? picked->has_mac : 0U,
+                    valid ? picked->is_docker : 0U, valid ? picked->link_chain_id : 0U, valid);
     return TC_ACT_OK;
 }
 

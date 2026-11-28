@@ -2,17 +2,18 @@ use std::sync::Arc;
 
 use landscape_common::flow::{DnsResultSink, FlowMarkInfo};
 
-use crate::maps::{LandscapeMapPath, flow_dns, route};
+use crate::maps::{LandscapeMapPath, flow_dns, route::cache::RouteCache};
 
 /// eBPF-backed [`DnsResultSink`]: writes DNS answers into the flow-dns mark
 /// maps and keeps the LAN route cache in sync.
 pub struct EbpfDnsResultSink {
     paths: Arc<LandscapeMapPath>,
+    route_cache: Arc<RouteCache>,
 }
 
 impl EbpfDnsResultSink {
-    pub fn new(paths: Arc<LandscapeMapPath>) -> Self {
-        Self { paths }
+    pub fn new(paths: Arc<LandscapeMapPath>, route_cache: Arc<RouteCache>) -> Self {
+        Self { paths, route_cache }
     }
 }
 
@@ -26,6 +27,6 @@ impl DnsResultSink for EbpfDnsResultSink {
     }
 
     fn rebuild_route_cache(&self) {
-        route::cache::recreate_route_lan_cache_inner_map(&self.paths);
+        self.route_cache.invalidate_lan();
     }
 }

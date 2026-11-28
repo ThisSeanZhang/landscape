@@ -1,14 +1,5 @@
-//! Startup creation/pinning of the route-domain maps and their verdict
-//! caches.
-//!
-//! Creation parameters mirror the C `SEC(".maps")` definitions in
-//! `src/bpf/route/route4_lan.h`, `route6_lan.h`, `route4_slot.h`,
-//! `route6_slot.h`, `route4_cache.h` and `route6_cache.h`. The LAN route
-//! maps / target selectors / cache outers are
-//! rebuilt on every boot (their entries are re-synced from user space), while
-//! the per-flow rule outers (`flow4/6_dns_map`, `flow4/6_ip_map`) live in the
-//! `flow_dns` / `flow_wanip` init modules. Passing the pin paths explicitly
-//! lets tests create the maps under an isolated (temporary) bpffs directory.
+//! Startup creation/pinning of the route-domain maps and creation specs for
+//! the unpinned shared Arena verdict cache (`rt_cache_arena` + `rt_cache_ctrl_map`).
 
 use std::mem::size_of;
 use std::path::Path;
@@ -16,27 +7,25 @@ use std::path::Path;
 use libbpf_rs::{MapHandle, MapType, libbpf_sys};
 
 use crate::bpf_error::LdEbpfResult;
-use crate::maps::{InnerMapSpec, MapCreateSpec, recreate_pinned_map};
+use crate::maps::{MapCreateSpec, recreate_pinned_map};
 
-use super::cache;
 use super::types::{
-    ROUTE_FLOW_TARGET_MAX_ENTRIES, Route4CacheKey, Route4CacheValue, Route4LanInfo, Route4LanKey,
-    Route6CacheKey, Route6CacheValue, Route6LanInfo, Route6LanKey, RouteTargetBank,
+    ROUTE_FLOW_TARGET_MAX_ENTRIES, RT_CACHE_ARENA_PAGES, RT_CACHE_CTRL_STATE_BYTES, Route4LanInfo,
+    Route4LanKey, Route6LanInfo, Route6LanKey, RouteTargetBank,
 };
 
 const LAN_ROUTE_MAX_ENTRIES: u32 = 1024;
 const FLOW_TARGET_MAX_ENTRIES: u32 = ROUTE_FLOW_TARGET_MAX_ENTRIES;
-const ROUTE_CACHE_MAX_ENTRIES: u32 = 65536;
-/// Outer ARRAY_OF_MAPS capacity (indexed by cache type WAN/LAN).
-const ROUTE_CACHE_OUTER_ENTRIES: u32 = 2;
 
-/// Pin 文件名 = C map 符号名（见 `route4_lan.h` / `route4_slot.h` 等）。
+/// Pin 文件名 = C map 符号名（见 `route4_lan.h` / `route4_slot.h`）。
 pub(crate) const RT4_LAN_MAP_PIN: &str = "rt4_lan_map";
 pub(crate) const RT6_LAN_MAP_PIN: &str = "rt6_lan_map";
 pub(crate) const RT4_FLOW_TARGET_MAP_PIN: &str = "rt4_flow_target_map";
 pub(crate) const RT6_FLOW_TARGET_MAP_PIN: &str = "rt6_flow_target_map";
-pub(crate) const RT4_CACHE_MAP_PIN: &str = "rt4_cache_map";
-pub(crate) const RT6_CACHE_MAP_PIN: &str = "rt6_cache_map";
+
+/// Unpinned route-cache map symbol names (see `route_cache.h`).
+pub(crate) const RT_CACHE_ARENA_NAME: &str = "rt_cache_arena";
+pub(crate) const RT_CACHE_CTRL_MAP_NAME: &str = "rt_cache_ctrl_map";
 
 /// `rt4_lan_map`: `BPF_MAP_TYPE_LPM_TRIE`, key `route4_lan_key` (8), value
 /// `route4_lan_info` (16), 1024 entries, `BPF_F_NO_PREALLOC`.
@@ -85,48 +74,26 @@ pub(crate) const RT6_FLOW_TARGET_MAP_SPEC: MapCreateSpec = MapCreateSpec {
     inner: None,
 };
 
-/// Inner template `rt4_each_cache`: `BPF_MAP_TYPE_LRU_HASH`, 65536 entries.
-pub(crate) const EACH_V4_CACHE: InnerMapSpec = InnerMapSpec {
-    map_type: MapType::LruHash,
-    name: "rt4_each_cache",
-    key_size: size_of::<Route4CacheKey>() as u32,
-    value_size: size_of::<Route4CacheValue>() as u32,
-    max_entries: ROUTE_CACHE_MAX_ENTRIES,
-    map_flags: 0,
+/// `rt_cache_arena`: `BPF_MAP_TYPE_ARENA`, 3072 pages (12 MiB), `BPF_F_MMAPABLE` (unpinned).
+pub(crate) const RT_CACHE_ARENA_SPEC: MapCreateSpec = MapCreateSpec {
+    map_type: MapType::Arena,
+    name: RT_CACHE_ARENA_NAME,
+    key_size: 0,
+    value_size: 0,
+    max_entries: RT_CACHE_ARENA_PAGES,
+    map_flags: libbpf_sys::BPF_F_MMAPABLE,
+    inner: None,
 };
 
-/// Inner template `rt6_each_cache`: `BPF_MAP_TYPE_LRU_HASH`, 65536 entries.
-pub(crate) const EACH_V6_CACHE: InnerMapSpec = InnerMapSpec {
-    map_type: MapType::LruHash,
-    name: "rt6_each_cache",
-    key_size: size_of::<Route6CacheKey>() as u32,
-    value_size: size_of::<Route6CacheValue>() as u32,
-    max_entries: ROUTE_CACHE_MAX_ENTRIES,
-    map_flags: 0,
-};
-
-/// `rt4_cache_map`: `BPF_MAP_TYPE_ARRAY_OF_MAPS`, key `u32` cache type, 2
-/// entries, inner `rt4_each_cache`.
-pub(crate) const RT4_CACHE_MAP_SPEC: MapCreateSpec = MapCreateSpec {
-    map_type: MapType::ArrayOfMaps,
-    name: RT4_CACHE_MAP_PIN,
+/// `rt_cache_ctrl_map`: `BPF_MAP_TYPE_ARRAY`, 1 entry of `rt_cache_ctrl_state`, `BPF_F_MMAPABLE` (unpinned).
+pub(crate) const RT_CACHE_CTRL_MAP_SPEC: MapCreateSpec = MapCreateSpec {
+    map_type: MapType::Array,
+    name: RT_CACHE_CTRL_MAP_NAME,
     key_size: 4,
-    value_size: 4,
-    max_entries: ROUTE_CACHE_OUTER_ENTRIES,
-    map_flags: 0,
-    inner: Some(EACH_V4_CACHE),
-};
-
-/// `rt6_cache_map`: `BPF_MAP_TYPE_ARRAY_OF_MAPS`, key `u32` cache type, 2
-/// entries, inner `rt6_each_cache`.
-pub(crate) const RT6_CACHE_MAP_SPEC: MapCreateSpec = MapCreateSpec {
-    map_type: MapType::ArrayOfMaps,
-    name: RT6_CACHE_MAP_PIN,
-    key_size: 4,
-    value_size: 4,
-    max_entries: ROUTE_CACHE_OUTER_ENTRIES,
-    map_flags: 0,
-    inner: Some(EACH_V6_CACHE),
+    value_size: RT_CACHE_CTRL_STATE_BYTES,
+    max_entries: 1,
+    map_flags: libbpf_sys::BPF_F_MMAPABLE,
+    inner: None,
 };
 
 /// Recreate the pinned `rt4_lan_map` at `path` (LAN routes are re-synced on
@@ -152,47 +119,6 @@ pub fn init_rt6_flow_target_map(path: &Path) -> LdEbpfResult<MapHandle> {
     recreate_pinned_map(&RT6_FLOW_TARGET_MAP_SPEC, path)
 }
 
-/// Recreate the pinned `rt4_cache_map` outer map at `path`, then repopulate
-/// its WAN/LAN inner maps (the verdict cache never survives a boot).
-pub fn init_rt4_cache_map(
-    path: &Path,
-    rt6_cache_path: &Path,
-) -> LdEbpfResult<(MapHandle, MapHandle)> {
-    let rt4 = recreate_pinned_map(&RT4_CACHE_MAP_SPEC, path)?;
-    let rt6 = recreate_pinned_map(&RT6_CACHE_MAP_SPEC, rt6_cache_path)?;
-    Ok((rt4, rt6))
-}
-
-/// Startup population of the WAN verdict-cache inner maps (see `cache.rs`
-/// for the recreate-at-runtime helpers).
-pub fn init_route_wan_cache_inner_map(rt4_cache_path: &Path, rt6_cache_path: &Path) {
-    cache::create_inner_map_generic::<_, Route4CacheKey, Route4CacheValue>(
-        rt4_cache_path,
-        "rt4_cache_wan".into(),
-        cache::WAN_CACHE,
-    );
-    cache::create_inner_map_generic::<_, Route6CacheKey, Route6CacheValue>(
-        rt6_cache_path,
-        "rt6_cache_wan".into(),
-        cache::WAN_CACHE,
-    );
-}
-
-/// Startup population of the LAN verdict-cache inner maps (see `cache.rs`
-/// for the recreate-at-runtime helpers).
-pub fn init_route_lan_cache_inner_map(rt4_cache_path: &Path, rt6_cache_path: &Path) {
-    cache::create_inner_map_generic::<_, Route4CacheKey, Route4CacheValue>(
-        rt4_cache_path,
-        "rt4_cache_lan".into(),
-        cache::LAN_CACHE,
-    );
-    cache::create_inner_map_generic::<_, Route6CacheKey, Route6CacheValue>(
-        rt6_cache_path,
-        "rt6_cache_lan".into(),
-        cache::LAN_CACHE,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,7 +139,7 @@ mod tests {
             &open.maps.rt6_flow_target_map,
             &RT6_FLOW_TARGET_MAP_SPEC,
         );
-        crate::maps::assert_skel_map_matches(&open.maps.rt4_cache_map, &RT4_CACHE_MAP_SPEC);
-        crate::maps::assert_skel_map_matches(&open.maps.rt6_cache_map, &RT6_CACHE_MAP_SPEC);
+        crate::maps::assert_skel_map_matches(&open.maps.rt_cache_arena, &RT_CACHE_ARENA_SPEC);
+        crate::maps::assert_skel_map_matches(&open.maps.rt_cache_ctrl_map, &RT_CACHE_CTRL_MAP_SPEC);
     }
 }

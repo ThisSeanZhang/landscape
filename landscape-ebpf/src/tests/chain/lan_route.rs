@@ -15,7 +15,7 @@ use crate::maps::route::cache::{LAN_CACHE, WAN_CACHE};
 use crate::maps::route::{seed_flow_targets_v4, seed_flow_targets_v6};
 use crate::maps::wan_trie::arena::mapped_table;
 use crate::maps::wan_trie::builder::{v4_entry, wan_trie_publish};
-use crate::maps::{Route4CacheKey, Route4CacheValue, Route6CacheKey, Route6CacheValue};
+use crate::maps::{Route4CacheValue, Route6CacheValue};
 use crate::skel::xdp_lan_exit::XdpLanExitSkelBuilder;
 use crate::skel::xdp_lan_root::XdpLanRootSkelBuilder;
 use crate::skel::xdp_lan_route::XdpLanRouteSkelBuilder;
@@ -23,6 +23,9 @@ use crate::skel::xdp_mss::XdpMssSkelBuilder;
 use crate::skel::xdp_wan_intro::XdpWanIntroSkelBuilder;
 use crate::skel::xdp_wan_root::XdpWanRootSkelBuilder;
 use crate::skel::xdp_wan_route::XdpWanRouteSkelBuilder;
+use crate::tests::helper::map::{
+    lookup_rt4_cache_value, lookup_rt6_cache_value, put_rt4_cache_entry, put_rt6_cache_entry,
+};
 use crate::tests::helper::net::{
     NetNsGuard, VethPair, dummy_recv_count, dummy_reset, send_raw_packet, settle, wait_for,
 };
@@ -133,10 +136,12 @@ fn as_bytes<T>(value: &T) -> &[u8] {
     }
 }
 
+#[allow(dead_code)]
 fn read_unaligned<T: Copy>(bytes: &[u8]) -> T {
     unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<T>()) }
 }
 
+#[allow(dead_code)]
 fn lookup_inner_map(outer_map: &impl MapCore, cache_index: u32) -> MapHandle {
     let val = outer_map
         .lookup(as_bytes(&cache_index), MapFlags::ANY)
@@ -248,7 +253,9 @@ fn xdp_lan_route_map_redirect() {
     let mut b = XdpLanRouteSkelBuilder::default();
     b.object_builder_mut().pin_root_path(&share_pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
-    let skel = b.open(&mut obj).unwrap().load().unwrap();
+    let mut open = b.open(&mut obj).unwrap();
+    maps.reuse_route_cache(&mut open.maps.rt_cache_ctrl_map, &mut open.maps.rt_cache_arena);
+    let skel = open.load().unwrap();
     let _link;
     {
         let _e = test_ns.enter();
@@ -330,7 +337,9 @@ fn xdp_lan_route_wan_pipeline() {
     let mut lr_b = XdpLanRouteSkelBuilder::default();
     lr_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
     let mut lr_obj = std::mem::MaybeUninit::uninit();
-    let lr = lr_b.open(&mut lr_obj).unwrap().load().unwrap();
+    let mut lr_open = lr_b.open(&mut lr_obj).unwrap();
+    maps.reuse_route_cache(&mut lr_open.maps.rt_cache_ctrl_map, &mut lr_open.maps.rt_cache_arena);
+    let lr = lr_open.load().unwrap();
 
     let mut intro_b = XdpWanIntroSkelBuilder::default();
     intro_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
@@ -340,7 +349,9 @@ fn xdp_lan_route_wan_pipeline() {
     let mut wr_b = XdpWanRouteSkelBuilder::default();
     wr_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
     let mut wr_obj = std::mem::MaybeUninit::uninit();
-    let wr = wr_b.open(&mut wr_obj).unwrap().load().unwrap();
+    let mut wr_open = wr_b.open(&mut wr_obj).unwrap();
+    maps.reuse_route_cache(&mut wr_open.maps.rt_cache_ctrl_map, &mut wr_open.maps.rt_cache_arena);
+    let wr = wr_open.load().unwrap();
 
     let d1_b = TestXdpDummySkelBuilder::default();
     let mut d1_obj = std::mem::MaybeUninit::uninit();
@@ -498,25 +509,11 @@ fn xdp_lan_route_wan_pipeline() {
     assert!(v4_cnt > 0, "no dummy recv");
 
     // Verify cache entries exist
-    let lan_inner = lookup_inner_map(&maps.rt4_cache_map, 1u32);
-    let keys: Vec<_> = lan_inner.keys().collect();
-    println!("LAN_CACHE (v4) entries: {}", keys.len());
-    for k in &keys {
-        let raw = lan_inner.lookup(k, MapFlags::ANY).unwrap().unwrap();
-        let val: Route4CacheValue = read_unaligned(&raw);
-        let key: Route4CacheKey = read_unaligned(k);
-        println!(
-            "  saddr={:08x} daddr={:08x} -> mark={} ifidx={}",
-            u32::from_be(key.local_addr),
-            u32::from_be(key.remote_addr),
-            val.mark_value,
-            val.ifindex
-        );
-    }
-    assert!(!keys.is_empty(), "no LAN_CACHE entries found");
-    let wan_inner = lookup_inner_map(&maps.rt4_cache_map, 0u32);
-    let wan_keys: Vec<_> = wan_inner.keys().collect();
-    println!("WAN_CACHE (v4) entries: {}", wan_keys.len());
+    let lan_cnt = maps.route_cache.count_entries_v4(LAN_CACHE);
+    println!("LAN_CACHE (v4) entries: {lan_cnt}");
+    assert!(lan_cnt > 0, "no LAN_CACHE entries found");
+    let wan_cnt = maps.route_cache.count_entries_v4(WAN_CACHE);
+    println!("WAN_CACHE (v4) entries: {wan_cnt}");
 
     drop(mss);
     drop(wan_root);
@@ -546,30 +543,22 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting() {
     let maps = crate::tests::init_shared_maps_for_test(&share_pin);
 
     // The WAN cache pins return traffic to a link whose chain is no longer registered.
-    let wan_inner = lookup_inner_map(&maps.rt4_cache_map, WAN_CACHE);
-    let cache_key = Route4CacheKey {
-        local_addr: LAN_HOST.to_bits().to_be(),
-        remote_addr: REMOTE.to_bits().to_be(),
-    };
     let cache_value = Route4CacheValue {
         xdp_redirect_able: 1,
         ifindex: ORIG_WAN_IFINDEX,
         link_chain_id: MISSING_CHAIN as u16,
         ..Default::default()
     };
-    wan_inner
-        .update(as_bytes(&cache_key), as_bytes(&cache_value), MapFlags::ANY)
-        .expect("seed WAN cache entry");
+    put_rt4_cache_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, cache_value);
 
     // An available alternative WAN exists in both LAN_CACHE and route slots.
-    let lan_inner = lookup_inner_map(&maps.rt4_cache_map, LAN_CACHE);
     let alt_cache = Route4CacheValue {
         xdp_redirect_able: 1,
         ifindex: ALT_WAN_IFINDEX,
         link_chain_id: ALT_CHAIN as u16,
         ..Default::default()
     };
-    lan_inner.update(as_bytes(&cache_key), as_bytes(&alt_cache), MapFlags::ANY).unwrap();
+    put_rt4_cache_entry(&maps, LAN_CACHE, LAN_HOST, REMOTE, alt_cache);
 
     let target = WanRouteTarget::link(
         ALT_CHAIN as u16,
@@ -580,7 +569,9 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting() {
     let mut lr_b = XdpLanRouteSkelBuilder::default();
     lr_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
     let mut lr_obj = std::mem::MaybeUninit::uninit();
-    let lr = lr_b.open(&mut lr_obj).unwrap().load().unwrap();
+    let mut lr_open = lr_b.open(&mut lr_obj).unwrap();
+    maps.reuse_route_cache(&mut lr_open.maps.rt_cache_ctrl_map, &mut lr_open.maps.rt_cache_arena);
+    let lr = lr_open.load().unwrap();
 
     lr.maps
         .xdp_redirect_able
@@ -636,11 +627,8 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting() {
     let count = u64::from_ne_bytes(rec[..8].try_into().unwrap());
     assert_eq!(count, 0, "available alternative chain must not be chosen");
 
-    let raw = wan_inner
-        .lookup(as_bytes(&cache_key), MapFlags::ANY)
-        .unwrap()
+    let preserved = lookup_rt4_cache_value(&maps, WAN_CACHE, LAN_HOST, REMOTE)
         .expect("WAN cache entry must remain untouched");
-    let preserved: Route4CacheValue = read_unaligned(&raw);
     assert_eq!(preserved.link_chain_id, MISSING_CHAIN as u16);
     assert_eq!(preserved.ifindex, ORIG_WAN_IFINDEX);
 
@@ -657,7 +645,7 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting() {
     assert_eq!(u64::from_ne_bytes(rec[..8].try_into().unwrap()), 1);
 
     let invalid = Route4CacheValue { ifindex: 0, ..cache_value };
-    wan_inner.update(as_bytes(&cache_key), as_bytes(&invalid), MapFlags::ANY).unwrap();
+    put_rt4_cache_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, invalid);
     assert_eq!(run(), XDP_DROP, "a chain without a cached exit interface cannot forward");
 }
 
@@ -674,29 +662,21 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
     let share_pin = crate::tests::isolated_pin_root("xdp-lr-wan-missing-v6");
     let maps = crate::tests::init_shared_maps_for_test(&share_pin);
 
-    let wan_inner = lookup_inner_map(&maps.rt6_cache_map, WAN_CACHE);
-    let cache_key = Route6CacheKey {
-        local_addr: LAN_HOST.octets(),
-        remote_addr: REMOTE.octets(),
-    };
     let cache_value = Route6CacheValue {
         xdp_redirect_able: 1,
         ifindex: ORIG_WAN_IFINDEX,
         link_chain_id: MISSING_CHAIN as u16,
         ..Default::default()
     };
-    wan_inner
-        .update(as_bytes(&cache_key), as_bytes(&cache_value), MapFlags::ANY)
-        .expect("seed WAN cache entry");
+    put_rt6_cache_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, cache_value);
 
-    let lan_inner = lookup_inner_map(&maps.rt6_cache_map, LAN_CACHE);
     let alt_cache = Route6CacheValue {
         xdp_redirect_able: 1,
         ifindex: ALT_WAN_IFINDEX,
         link_chain_id: ALT_CHAIN as u16,
         ..Default::default()
     };
-    lan_inner.update(as_bytes(&cache_key), as_bytes(&alt_cache), MapFlags::ANY).unwrap();
+    put_rt6_cache_entry(&maps, LAN_CACHE, LAN_HOST, REMOTE, alt_cache);
 
     let target = WanRouteTarget::link(
         ALT_CHAIN as u16,
@@ -707,7 +687,9 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
     let mut lr_b = XdpLanRouteSkelBuilder::default();
     lr_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
     let mut lr_obj = std::mem::MaybeUninit::uninit();
-    let lr = lr_b.open(&mut lr_obj).unwrap().load().unwrap();
+    let mut lr_open = lr_b.open(&mut lr_obj).unwrap();
+    maps.reuse_route_cache(&mut lr_open.maps.rt_cache_ctrl_map, &mut lr_open.maps.rt_cache_arena);
+    let lr = lr_open.load().unwrap();
 
     lr.maps
         .xdp_redirect_able
@@ -763,11 +745,8 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
     let count = u64::from_ne_bytes(rec[..8].try_into().unwrap());
     assert_eq!(count, 0, "available alternative v6 chain must not be chosen");
 
-    let raw = wan_inner
-        .lookup(as_bytes(&cache_key), MapFlags::ANY)
-        .unwrap()
+    let preserved = lookup_rt6_cache_value(&maps, WAN_CACHE, LAN_HOST, REMOTE)
         .expect("WAN cache entry must remain untouched");
-    let preserved: Route6CacheValue = read_unaligned(&raw);
     assert_eq!(preserved.link_chain_id, MISSING_CHAIN as u16);
     assert_eq!(preserved.ifindex, ORIG_WAN_IFINDEX);
 
@@ -784,7 +763,7 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
     assert_eq!(u64::from_ne_bytes(rec[..8].try_into().unwrap()), 1);
 
     let invalid = Route6CacheValue { ifindex: 0, ..cache_value };
-    wan_inner.update(as_bytes(&cache_key), as_bytes(&invalid), MapFlags::ANY).unwrap();
+    put_rt6_cache_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, invalid);
     assert_eq!(run(), XDP_DROP, "a chain without a cached exit interface cannot forward");
 }
 
@@ -792,16 +771,18 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
 
 fn check_unresolved_lan_cache(
     pin: &std::path::Path,
+    maps: &crate::tests::helper::map::TestSharedMaps,
     packet: &[u8],
-    cache: MapHandle,
-    key: &[u8],
-    stale: &[u8],
+    mut seed_stale: impl FnMut(),
+    read_actual: impl Fn() -> Vec<u8>,
     expected: &[u8],
 ) {
     let mut builder = XdpLanRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
-    let route = builder.open(&mut obj).unwrap().load().unwrap();
+    let mut open = builder.open(&mut obj).unwrap();
+    maps.reuse_route_cache(&mut open.maps.rt_cache_ctrl_map, &mut open.maps.rt_cache_arena);
+    let route = open.load().unwrap();
 
     // Flow 0 tail-calls the dummy. Flow 5 has a different, TC-only target:
     // choosing it would not reach the dummy and would cache a different ifindex.
@@ -828,9 +809,9 @@ fn check_unresolved_lan_cache(
         ..Default::default()
     };
     let is_v6 = packet[12..14] == [0x86, 0xdd];
-    for (i, entry) in [None, Some(stale)].into_iter().enumerate() {
-        if let Some(entry) = entry {
-            cache.update(key, entry, MapFlags::ANY).unwrap();
+    for i in 0..2 {
+        if i == 1 {
+            seed_stale();
         }
         let ret = route
             .progs
@@ -844,7 +825,7 @@ fn check_unresolved_lan_cache(
             .return_value;
         assert_eq!(ret, 2, "expected XDP_PASS from the default flow's chain");
         assert_eq!(dummy_recv_count(&dummy.maps.dummy_recv_map, is_v6), (i + 1) as u64);
-        assert_eq!(cache.lookup(key, MapFlags::ANY).unwrap().unwrap(), expected);
+        assert_eq!(read_actual(), expected);
     }
 }
 
@@ -861,10 +842,6 @@ fn xdp_lan_route_zero_ifindex_lan_cache_rebuilds_to_current_flow() {
         );
         seed_flow_targets_v4(&maps.rt4_flow_target_map, flow_id, &[(target, 1)]);
     }
-    let key = Route4CacheKey {
-        local_addr: local.to_bits().to_be(),
-        remote_addr: remote.to_bits().to_be(),
-    };
     let stale = Route4CacheValue { mark_value: 0x0305, ..Default::default() };
     let expected = Route4CacheValue {
         ifindex: 42,
@@ -874,10 +851,14 @@ fn xdp_lan_route_zero_ifindex_lan_cache_rebuilds_to_current_flow() {
     };
     check_unresolved_lan_cache(
         &pin,
+        &maps,
         &simple_ipv4_tcp(local, remote),
-        lookup_inner_map(&maps.rt4_cache_map, LAN_CACHE),
-        as_bytes(&key),
-        as_bytes(&stale),
+        || put_rt4_cache_entry(&maps, LAN_CACHE, local, remote, stale),
+        || {
+            let val = lookup_rt4_cache_value(&maps, LAN_CACHE, local, remote)
+                .expect("LAN cache entry must be populated");
+            as_bytes(&val).to_vec()
+        },
         as_bytes(&expected),
     );
 }
@@ -895,10 +876,6 @@ fn xdp_lan_route_zero_ifindex_lan_cache_rebuilds_to_current_flow_v6() {
         );
         seed_flow_targets_v6(&maps.rt6_flow_target_map, flow_id, &[(target, 1)]);
     }
-    let key = Route6CacheKey {
-        local_addr: local.octets(),
-        remote_addr: remote.octets(),
-    };
     let stale = Route6CacheValue { mark_value: 0x0305, ..Default::default() };
     let expected = Route6CacheValue {
         ifindex: 42,
@@ -908,10 +885,14 @@ fn xdp_lan_route_zero_ifindex_lan_cache_rebuilds_to_current_flow_v6() {
     };
     check_unresolved_lan_cache(
         &pin,
+        &maps,
         &simple_ipv6_tcp_syn(local, remote),
-        lookup_inner_map(&maps.rt6_cache_map, LAN_CACHE),
-        as_bytes(&key),
-        as_bytes(&stale),
+        || put_rt6_cache_entry(&maps, LAN_CACHE, local, remote, stale),
+        || {
+            let val = lookup_rt6_cache_value(&maps, LAN_CACHE, local, remote)
+                .expect("LAN cache entry must be populated");
+            as_bytes(&val).to_vec()
+        },
         as_bytes(&expected),
     );
 }

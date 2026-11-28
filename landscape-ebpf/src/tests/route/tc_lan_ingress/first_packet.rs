@@ -39,7 +39,7 @@ fn lan_ingress_ipv6_frame_hands_to_stack() {
     // scan (only ARP/unknown ethertypes stop there) and is rejected by the
     // l3_protocol check — mapped to "pass to the stack" by the worker.
     load_skel!("tc-lan-flow-v6frame", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     let pkt = simple_ipv6_tcp_syn(
         Ipv6Addr::from_str("fd00::10").unwrap(),
         Ipv6Addr::from_str("fd00::20").unwrap(),
@@ -55,7 +55,7 @@ fn lan_ingress_ipv6_frame_hands_to_stack() {
 #[test]
 fn lan_ingress_broadcast_dst_hands_to_stack() {
     load_skel!("tc-lan-flow-bcast", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     let mut ctx = lan_ctx();
 
     let pkt = simple_ipv4_tcp(client_addr(), Ipv4Addr::BROADCAST);
@@ -65,13 +65,7 @@ fn lan_ingress_broadcast_dst_hands_to_stack() {
     assert_eq!(mark, 0, "no mark must be written");
     assert!(lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_none());
     assert!(
-        lookup_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
-            LAN_CACHE,
-            client_addr(),
-            Ipv4Addr::BROADCAST
-        )
-        .is_none()
+        lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), Ipv4Addr::BROADCAST).is_none()
     );
 }
 
@@ -81,7 +75,7 @@ fn lan_ingress_unspecified_and_multicast_dst_hands_to_stack() {
     // 224.0.0.0/4 multicast range are "broadcast-like" for the worker
     // (landscape.h is_broadcast_ip4).
     load_skel!("tc-lan-flow-bcast-subrows", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
 
     for dst in [Ipv4Addr::UNSPECIFIED, Ipv4Addr::from_str("224.0.0.1").unwrap()] {
         let pkt = simple_ipv4_tcp(client_addr(), dst);
@@ -105,7 +99,7 @@ fn lan_ingress_default_flow_without_slot_target_drops() {
     // Baseline divergence: the TC lan worker drops default-flow traffic when
     // no slot target exists (the XDP twin returns UNSPEC instead).
     load_skel!("tc-lan-flow-default-drop", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     let mut ctx = lan_ctx();
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
@@ -122,20 +116,14 @@ fn lan_ingress_default_flow_without_slot_target_drops() {
         "neighbour learning happens before the verdict/lookup"
     );
     assert!(
-        lookup_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
-            LAN_CACHE,
-            client_addr(),
-            remote_wan_addr()
-        )
-        .is_none()
+        lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr()).is_none()
     );
 }
 
 #[test]
 fn lan_ingress_flow_redirect_populates_lan_cache() {
     load_skel!("tc-lan-flow-redirect", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
 
@@ -147,13 +135,8 @@ fn lan_ingress_flow_redirect_populates_lan_cache() {
     assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false), "mark = rule flow mark");
     assert_eq!(forwarded, 1, "pick_wan must set the forwarded cb flag");
 
-    let cache = lookup_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
-        LAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-    )
-    .expect("LAN cache entry must be written after redirect");
+    let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
+        .expect("LAN cache entry must be written after redirect");
     assert_eq!(cache.mark_value, FLOW_REDIRECT_MARK);
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
 
@@ -166,7 +149,7 @@ fn lan_ingress_flow_redirect_populates_lan_cache() {
 #[test]
 fn lan_ingress_flow_drop_shots_with_untouched_mark() {
     load_skel!("tc-lan-flow-drop", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_DROP_MARK);
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
@@ -176,13 +159,7 @@ fn lan_ingress_flow_drop_shots_with_untouched_mark() {
     assert_eq!(mark, 0, "drop returns before the mark-source write");
     assert!(lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_some());
     assert!(
-        lookup_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
-            LAN_CACHE,
-            client_addr(),
-            remote_wan_addr()
-        )
-        .is_none()
+        lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr()).is_none()
     );
 }
 
@@ -192,7 +169,7 @@ fn lan_ingress_flow_direct_resets_flow_id_to_default() {
     // 0, so pick_wan resolves through flow 0's slots while the ip-trie rule
     // was matched under the *incoming* flow id (5 here, via ctx.mark).
     load_skel!("tc-lan-flow-direct", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     let rules = vec![IpMarkInfo {
         mark: FlowMark::from(FLOW_DIRECT_MARK as u16),
         cidr: IpConfig { ip: IpAddr::V4(remote_wan_addr()), prefix: 32 },
@@ -213,13 +190,8 @@ fn lan_ingress_flow_direct_resets_flow_id_to_default() {
     assert_eq!(ret, RET_REDIRECT);
     assert_eq!(mark, normal_mark(FlowMarkAction::Direct, 0, false), "DIRECT mark with reset id");
 
-    let cache = lookup_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
-        LAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-    )
-    .expect("LAN cache entry must be written");
+    let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
+        .expect("LAN cache entry must be written");
     assert_eq!(cache.mark_value, FLOW_DIRECT_MARK, "cached mark must carry the reset id 0");
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
 }
@@ -227,7 +199,7 @@ fn lan_ingress_flow_direct_resets_flow_id_to_default() {
 #[test]
 fn lan_ingress_docker_slot_pushes_vlan_and_redirects() {
     load_skel!("tc-lan-flow-docker", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, true, None);
 
@@ -241,13 +213,8 @@ fn lan_ingress_docker_slot_pushes_vlan_and_redirects() {
     assert_eq!(out, pkt);
     assert_eq!(forwarded, 0, "docker branch returns before the forwarded cb flag");
 
-    let cache = lookup_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
-        LAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-    )
-    .expect("LAN cache entry must be written after docker redirect");
+    let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
+        .expect("LAN cache entry must be written after docker redirect");
     assert_eq!(cache.mark_value, FLOW_REDIRECT_MARK);
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
 }
@@ -257,7 +224,7 @@ fn lan_ingress_flow_redirect_marks_xdp_redirect_able() {
     // route4_set_cache_in_lan insert row: the xdp flag comes from the
     // xdp_redirect_able map (TRUE row).
     load_skel!("tc-lan-flow-xdp-able", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
     let able: u32 = 1;
@@ -270,13 +237,8 @@ fn lan_ingress_flow_redirect_marks_xdp_redirect_able() {
     let (ret, _out, _mark, _forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache = lookup_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
-        LAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-    )
-    .expect("LAN cache entry must be written");
+    let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
+        .expect("LAN cache entry must be written");
     assert_eq!(cache.xdp_redirect_able, 1, "xdp-able target must flag the cache entry");
 }
 
@@ -285,7 +247,7 @@ fn lan_ingress_flow_redirect_zero_flag_stays_disabled() {
     // FALSE sub-row: an xdp_redirect_able entry with value 0 must not enable
     // the flag (predicate is `able != NULL && *able != 0`).
     load_skel!("tc-lan-flow-xdp-disable", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
     let disabled: u32 = 0;
@@ -298,13 +260,8 @@ fn lan_ingress_flow_redirect_zero_flag_stays_disabled() {
     let (ret, _out, _mark, _forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache = lookup_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
-        LAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-    )
-    .expect("LAN cache entry must be written");
+    let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
+        .expect("LAN cache entry must be written");
     assert_eq!(cache.xdp_redirect_able, 0, "present-but-zero entry must stay disabled");
 }
 
@@ -331,7 +288,7 @@ fn lan_ingress_flow_match_by_src_mac_selects_flow() {
     // match_flow_id_v4 MAC row: the sender's mac classifies the packet into
     // flow 5, whose rules/slots apply even though ctx.mark is 0.
     load_skel!("tc-lan-flow-class-mac", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_match_mac(&skel.maps.flow_match_map, CLIENT_MAC, 5);
     seed_flow_rule_under(&skel, 5, remote_wan_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
@@ -347,7 +304,7 @@ fn lan_ingress_flow_match_by_src_mac_selects_flow() {
 fn lan_ingress_flow_match_by_src_ip_selects_flow() {
     // match_flow_id_v4 IP row: same classification via the /32 src address.
     load_skel!("tc-lan-flow-class-ip", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_match_ip_v4(&skel.maps.flow_match_map, client_addr(), CLIENT_MAC, 5);
     seed_flow_rule_under(&skel, 5, remote_wan_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
@@ -365,7 +322,7 @@ fn lan_ingress_flow_match_ip_entry_overrides_mac_entry() {
     // the packet resolves to flow 7 (which has no rules/slots) and drops,
     // even though flow 5 is fully provisioned.
     load_skel!("tc-lan-flow-class-override", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_match_mac(&skel.maps.flow_match_map, CLIENT_MAC, 5);
     seed_flow_match_ip_v4(&skel.maps.flow_match_map, client_addr(), CLIENT_MAC, 7);
     seed_flow_rule_under(&skel, 5, remote_wan_addr(), FLOW_REDIRECT_MARK);
@@ -386,7 +343,7 @@ fn lan_ingress_dns_rule_redirects_when_no_ip_rule() {
     // DNS rule row: with an empty ip-trie, the dns mark alone drives the
     // verdict (and gets cached like a normal redirect).
     load_skel!("tc-lan-flow-dns-only", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     create_flow_dns_inner_map_v4(
         &skel.maps.flow4_dns_map,
         0,
@@ -403,13 +360,8 @@ fn lan_ingress_dns_rule_redirects_when_no_ip_rule() {
 
     assert_eq!(ret, RET_REDIRECT, "dns-only rule must drive the redirect");
     assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false));
-    let cache = lookup_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
-        LAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-    )
-    .expect("dns redirect must populate the lan cache");
+    let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
+        .expect("dns redirect must populate the lan cache");
     assert_eq!(cache.mark_value, FLOW_REDIRECT_MARK);
 }
 
@@ -418,7 +370,7 @@ fn lan_ingress_dns_rule_lower_or_equal_priority_wins() {
     // The dns comparison is `dns.priority <= priority`: with equal
     // priorities the dns rule overrides the ip rule.
     load_skel!("tc-lan-flow-dns-wins", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_wan_addr(), FLOW_REDIRECT_MARK); // ip priority 100
     create_flow_dns_inner_map_v4(
         &skel.maps.flow4_dns_map,
@@ -440,7 +392,7 @@ fn lan_ingress_dns_rule_lower_or_equal_priority_wins() {
 #[test]
 fn lan_ingress_dns_rule_higher_priority_loses_to_ip_rule() {
     load_skel!("tc-lan-flow-dns-loses", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_wan_addr(), FLOW_REDIRECT_MARK); // ip priority 100
     create_flow_dns_inner_map_v4(
         &skel.maps.flow4_dns_map,
@@ -468,7 +420,7 @@ fn lan_ingress_dns_rule_higher_priority_loses_to_ip_rule() {
 fn lan_ingress_lan_map_wan_typed_own_addr_hands_to_stack() {
     // F2 WAN row: addr == daddr → UNSPEC straight away.
     load_skel!("tc-lan-flow-wan-own", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     insert_route4_lan_entry(
         &skel.maps.rt4_lan_map,
         32,
@@ -493,7 +445,7 @@ fn lan_ingress_lan_map_wan_typed_other_falls_to_verdict_drop() {
     // F2 WAN row: addr != daddr → OK, packet continues into the verdict/pick
     // pipeline (and lands in the default-flow drop here).
     load_skel!("tc-lan-flow-wan-other", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     insert_route4_lan_entry(
         &skel.maps.rt4_lan_map,
         32,
@@ -545,7 +497,7 @@ fn lan_ingress_flow_slot_with_mac_defers_rewrite_to_link_root() {
     // LAN ingress selects the link; the target from-LAN root resolves the
     // destination MAC and writes both Ethernet addresses.
     load_skel!("tc-lan-flow-slot-mac", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     let target_mac = MacAddr::from_str("02:22:33:44:55:66").unwrap();
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac));
@@ -568,7 +520,7 @@ fn lan_ingress_flow_slot_on_ingress_iface_sets_cb_and_redirects() {
     // skips the whole rewrite block (guard at tc_lan_ingress_route.bpf.c:50)
     // but the forwarded cb flag and the plain redirect still happen.
     load_skel!("tc-lan-flow-sameif-slot", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, WAN_IFINDEX, false, None); // == ingress_ifindex
 
@@ -580,13 +532,8 @@ fn lan_ingress_flow_slot_on_ingress_iface_sets_cb_and_redirects() {
     assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false));
     assert_eq!(forwarded, 1, "the cb flag is stamped outside the rewrite block");
 
-    let cache = lookup_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
-        LAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-    )
-    .expect("LAN cache entry must be written");
+    let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
+        .expect("LAN cache entry must be written");
     assert_eq!(cache.ifindex, WAN_IFINDEX);
 }
 
@@ -595,7 +542,7 @@ fn lan_ingress_flow_slot_with_mac_gateway_miss_defers_to_root() {
     // First-packet pick_wan row: has_mac slot whose gate address has no
     // ip_mac_v4 entry. LAN ingress hands it to the target root for resolution.
     load_skel!("tc-lan-flow-gwmiss", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     let target_mac = MacAddr::from_str("02:22:33:44:55:66").unwrap();
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac));
@@ -609,13 +556,8 @@ fn lan_ingress_flow_slot_with_mac_gateway_miss_defers_to_root() {
     assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false));
     assert_eq!(forwarded, 1, "the cb flag targets the link root");
 
-    let cache = lookup_rt4_cache_value(
-        &skel.maps.rt4_cache_map,
-        LAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-    )
-    .expect("LAN cache entry must be written after the redirect");
+    let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
+        .expect("LAN cache entry must be written after the redirect");
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
     assert_eq!(cache.has_mac, 1, "cache mirrors the slot's has_mac even on the neigh path");
 }
@@ -640,7 +582,7 @@ fn lan_ingress_runt_ipv4_frame_passes_to_stack() {
 #[test]
 fn lan_ingress_lan_map_own_addr_hands_to_stack() {
     load_skel!("tc-lan-flow-own-addr", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     insert_route4_lan_entry(
         &skel.maps.rt4_lan_map,
         32,
@@ -658,20 +600,14 @@ fn lan_ingress_lan_map_own_addr_hands_to_stack() {
     assert_eq!(ret, RET_UNSPEC, "LAN-typed entry for the target address itself");
     assert_eq!(mark, 0, "lan_redirect short return leaves the mark untouched");
     assert!(
-        lookup_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
-            LAN_CACHE,
-            client_addr(),
-            remote_wan_addr()
-        )
-        .is_none()
+        lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr()).is_none()
     );
 }
 
 #[test]
 fn lan_ingress_lan_map_other_iface_without_mac_redirects_before_verdict() {
     load_skel!("tc-lan-flow-lan-nomac", skel);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     insert_route4_lan_entry(
         &skel.maps.rt4_lan_map,
         32,
@@ -690,13 +626,7 @@ fn lan_ingress_lan_map_other_iface_without_mac_redirects_before_verdict() {
     assert_eq!(mark, 0, "lan_redirect return path must not touch the mark");
     assert_eq!(forwarded, 0);
     assert!(
-        lookup_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
-            LAN_CACHE,
-            client_addr(),
-            remote_wan_addr()
-        )
-        .is_none(),
+        lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr()).is_none(),
         "no cache write before pick_wan"
     );
 }

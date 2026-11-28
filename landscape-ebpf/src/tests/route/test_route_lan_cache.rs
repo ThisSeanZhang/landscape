@@ -39,11 +39,11 @@ fn v4_set_cache_in_lan_skips_unresolved_slot() {
         let local = Ipv4Addr::new(192, 168, 1, 10);
         let remote = Ipv4Addr::new(10, 0, 0, 20);
         let packet = simple_ipv4_tcp(local, remote);
-        let map = &skel.maps.rt4_cache_map;
-        create_route4_cache_inner_map(map, LAN_CACHE);
+        let maps = &skel.maps;
+        create_route4_cache_inner_map(maps, LAN_CACHE);
         let check_no_entry = || {
             run_cache_writer(&skel.progs.test_route4_set_cache_in_lan, &packet);
-            assert!(lookup_rt4_cache_value(map, LAN_CACHE, local, remote).is_none());
+            assert!(lookup_rt4_cache_value(maps, LAN_CACHE, local, remote).is_none());
         };
         check_no_entry(); // Slot disappeared before the cache write.
         let target = WanRouteTarget::link(
@@ -60,11 +60,11 @@ fn v6_set_cache_in_lan_skips_unresolved_slot() {
     with_route_skel("route-helper-v6-unresolved-slot", |skel| {
         let (local, remote) = (local_addr(), remote_addr());
         let packet = simple_ipv6_tcp_syn(local, remote);
-        let map = &skel.maps.rt6_cache_map;
-        create_route6_cache_inner_map(map, LAN_CACHE);
+        let maps = &skel.maps;
+        create_route6_cache_inner_map(maps, LAN_CACHE);
         let check_no_entry = || {
             run_cache_writer(&skel.progs.test_route6_set_cache_in_lan, &packet);
-            assert!(lookup_rt6_cache_value(map, LAN_CACHE, local, remote).is_none());
+            assert!(lookup_rt6_cache_value(maps, LAN_CACHE, local, remote).is_none());
         };
         check_no_entry();
         let target = WanRouteTarget::link(

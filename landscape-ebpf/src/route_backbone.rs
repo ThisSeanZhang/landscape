@@ -36,6 +36,7 @@ use crate::bpf_error::LandscapeEbpfError;
 use crate::bpf_error::LdEbpfResult;
 use crate::landscape::OwnedOpenObject;
 use crate::landscape::pin_and_reuse_map;
+use crate::maps::route::cache::RouteCache;
 use crate::maps::wan_trie::arena::mapped_table;
 use crate::maps::wan_trie::dispatcher::WanTrieDispatcher;
 
@@ -128,6 +129,10 @@ pub struct RouteBackbone {
     _exit_wan_backing: OwnedOpenObject,
     _route_wi: crate::skel::tc_wan_ingress_route::TcWanIngressRouteSkel<'static>,
     _back_wi: OwnedOpenObject,
+    /// Shared unpinned route verdict cache (`rt_cache_ctrl_map` +
+    /// `rt_cache_arena`), declared last so its userspace mmaps outlive
+    /// the skeletons above.
+    route_cache: Arc<RouteCache>,
 }
 
 impl RouteBackbone {
@@ -179,11 +184,14 @@ impl RouteBackbone {
         clear_map_entries(&skel.maps.xdp_lan_pipe_root_progs);
         clear_map_entries(&skel.maps.xdp_pipe_exits_wan);
 
+        // ── Shared unpinned route verdict cache (`rt_cache_ctrl_map` + `rt_cache_arena`) ──
+        let route_cache = Arc::new(RouteCache::new()?);
+
         // ── The from-WAN exit program is loaded once per manager and stays
         // pinned in the shared from-WAN exit slot for the manager's whole
         // lifetime. From-LAN exits are owned by each WAN link chain. ──
 
-        let (exit_wan_skel, exit_wan_backing) = Self::load_wan_exit(&paths)?;
+        let (exit_wan_skel, exit_wan_backing) = Self::load_wan_exit(&paths, &route_cache)?;
         skel.maps.xdp_pipe_exits_wan.update(
             &0u32.to_ne_bytes(),
             &exit_wan_skel.progs.xdp_wan_route_ingress.as_fd().as_raw_fd().to_ne_bytes(),
@@ -209,7 +217,7 @@ impl RouteBackbone {
 
         // ── 2. Load the shared from-WAN exit skeleton and inject its FD ──
 
-        let (route_wi, back_wi) = Self::init_wan_ingress_route(&paths)?;
+        let (route_wi, back_wi) = Self::init_wan_ingress_route(&paths, &route_cache)?;
 
         Ok(Self {
             paths,
@@ -220,6 +228,7 @@ impl RouteBackbone {
             _exit_wan_backing: exit_wan_backing,
             _route_wi: route_wi,
             _back_wi: back_wi,
+            route_cache,
         })
     }
 
@@ -232,8 +241,24 @@ impl RouteBackbone {
         })
     }
 
+    /// Bind another route program's `rt_cache_ctrl_map` and `rt_cache_arena`
+    /// to this backbone's shared [`RouteCache`].
+    pub(crate) fn reuse_route_cache(
+        &self,
+        ctrl: &mut OpenMapMut<'_>,
+        arena: &mut OpenMapMut<'_>,
+    ) -> LdEbpfResult<()> {
+        self.route_cache.reuse_maps(ctrl, arena)
+    }
+
+    /// Shared unpinned route verdict cache.
+    pub fn route_cache(&self) -> &Arc<RouteCache> {
+        &self.route_cache
+    }
+
     fn load_wan_exit(
         paths: &LandscapeMapPath,
+        route_cache: &RouteCache,
     ) -> LdEbpfResult<(crate::skel::xdp_wan_route::XdpWanRouteSkel<'static>, OwnedOpenObject)> {
         let builder = XdpWanRouteSkelBuilder::default();
         let (backing, obj) = OwnedOpenObject::new();
@@ -256,8 +281,10 @@ impl RouteBackbone {
         pin_and_reuse_map(&mut open_skel.maps.flow6_dns_map, &paths.flow6_dns_map)?;
         pin_and_reuse_map(&mut open_skel.maps.flow4_ip_map, &paths.flow4_ip_map)?;
         pin_and_reuse_map(&mut open_skel.maps.flow6_ip_map, &paths.flow6_ip_map)?;
-        pin_and_reuse_map(&mut open_skel.maps.rt4_cache_map, &paths.rt4_cache_map)?;
-        pin_and_reuse_map(&mut open_skel.maps.rt6_cache_map, &paths.rt6_cache_map)?;
+        route_cache.reuse_maps(
+            &mut open_skel.maps.rt_cache_ctrl_map,
+            &mut open_skel.maps.rt_cache_arena,
+        )?;
         pin_and_reuse_map(&mut open_skel.maps.ip_mac_v4, &paths.ip_mac_v4)?;
         pin_and_reuse_map(&mut open_skel.maps.ip_mac_v6, &paths.ip_mac_v6)?;
         pin_and_reuse_map(&mut open_skel.maps.xdp_redirect_able, &paths.xdp_redirect_able)?;
@@ -268,6 +295,7 @@ impl RouteBackbone {
 
     fn init_wan_ingress_route(
         paths: &LandscapeMapPath,
+        route_cache: &RouteCache,
     ) -> LdEbpfResult<(
         crate::skel::tc_wan_ingress_route::TcWanIngressRouteSkel<'static>,
         OwnedOpenObject,
@@ -316,12 +344,11 @@ impl RouteBackbone {
             "tc_wan_ingress_route pin flow6_ip_map"
         )?;
         crate::bpf_ctx!(
-            pin_and_reuse_map(&mut open_skel.maps.rt4_cache_map, &paths.rt4_cache_map),
-            "tc_wan_ingress_route pin rt4_cache_map"
-        )?;
-        crate::bpf_ctx!(
-            pin_and_reuse_map(&mut open_skel.maps.rt6_cache_map, &paths.rt6_cache_map),
-            "tc_wan_ingress_route pin rt6_cache_map"
+            route_cache.reuse_maps(
+                &mut open_skel.maps.rt_cache_ctrl_map,
+                &mut open_skel.maps.rt_cache_arena,
+            ),
+            "tc_wan_ingress_route reuse route_cache"
         )?;
         crate::bpf_ctx!(
             pin_and_reuse_map(&mut open_skel.maps.ip_mac_v4, &paths.ip_mac_v4),

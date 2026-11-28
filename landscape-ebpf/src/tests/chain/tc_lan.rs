@@ -58,7 +58,7 @@ mod tests {
         let skel = open.load().unwrap();
 
         // Create LAN cache inner map so route6_set_cache_in_lan can write to it
-        create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+        create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
 
         // Flow match: destination IP match in flow_id=0's inner IP trie →
         // mark=0x0305 (action=FLOW_REDIRECT, flow_id=5)
@@ -96,13 +96,9 @@ mod tests {
         assert_eq!(result.return_value as i32, 7);
 
         // Verify LAN cache was populated with the correct mark
-        let cache_value = lookup_rt6_cache_value(
-            &skel.maps.rt6_cache_map,
-            LAN_CACHE,
-            local_addr(),
-            remote_addr(),
-        )
-        .expect("LAN cache entry missing after redirect");
+        let cache_value =
+            lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+                .expect("LAN cache entry missing after redirect");
 
         assert_eq!(cache_value.mark_value, 0x0305);
     }
@@ -127,7 +123,7 @@ mod tests {
         let open = builder.open(&mut open_object).unwrap();
         let skel = open.load().unwrap();
 
-        create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+        create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
 
         let rules = vec![IpMarkInfo {
             mark: FlowMark::from(0x0305),
@@ -160,13 +156,9 @@ mod tests {
 
         assert_eq!(result.return_value as i32, 7);
 
-        let cache_value = lookup_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
-            LAN_CACHE,
-            local_v4_addr(),
-            remote_v4_addr(),
-        )
-        .expect("LAN cache entry missing after v4 redirect");
+        let cache_value =
+            lookup_rt4_cache_value(&skel.maps, LAN_CACHE, local_v4_addr(), remote_v4_addr())
+                .expect("LAN cache entry missing after v4 redirect");
 
         assert_eq!(cache_value.mark_value, 0x0305);
     }

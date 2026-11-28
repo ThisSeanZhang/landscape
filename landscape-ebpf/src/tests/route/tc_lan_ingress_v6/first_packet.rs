@@ -45,7 +45,7 @@ fn lan6_ingress_ipv4_frame_hands_to_stack() {
 fn lan6_ingress_multicast_dst_hands_to_stack() {
     // is_broadcast_ip6 row 1: ff00::/8 multicast.
     load_skel!("tc-lan6-mcast", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     let pkt = simple_ipv6_tcp_syn(local_addr(), Ipv6Addr::from_str("ff02::1").unwrap());
     let (ret, out, mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
 
@@ -60,7 +60,7 @@ fn lan6_ingress_link_local_dst_hands_to_stack() {
     // is_broadcast_ip6 row 2 (v6-specific): fe80::/10 link-local targets are
     // never routed by the worker.
     load_skel!("tc-lan6-linklocal", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     let pkt = simple_ipv6_tcp_syn(local_addr(), Ipv6Addr::from_str("fe80::1").unwrap());
     let (ret, out, mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
 
@@ -76,7 +76,7 @@ fn lan6_ingress_fe_non_link_local_dst_routes_normally() {
     // `(second_byte & 0xc0) == 0x80`, so fec0::/10 ("site-local", fe but not
     // fe80..febf) is NOT intercepted and routes normally.
     load_skel!("tc-lan6-fe-site", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     let pkt = simple_ipv6_tcp_syn(local_addr(), Ipv6Addr::from_str("fec0::1").unwrap());
     let (ret, _out, mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
 
@@ -107,7 +107,7 @@ fn lan6_ingress_ext_header_packet_routes_normally() {
     // never walks extension headers: a hop-by-hop header between the ip6 and
     // TCP headers must not change the routing decision.
     load_skel!("tc-lan6-exthdr", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
 
@@ -152,7 +152,7 @@ fn ipv6_tcp_with_hop_by_hop(src: Ipv6Addr, dst: Ipv6Addr) -> Vec<u8> {
 #[test]
 fn lan6_ingress_default_flow_without_slot_target_drops() {
     load_skel!("tc-lan6-default-drop", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, _out, mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
@@ -167,16 +167,13 @@ fn lan6_ingress_default_flow_without_slot_target_drops() {
         lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_some(),
         "neighbour learning happens before the verdict/lookup"
     );
-    assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .is_none()
-    );
+    assert!(lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr()).is_none());
 }
 
 #[test]
 fn lan6_ingress_flow_redirect_populates_lan_cache() {
     load_skel!("tc-lan6-flow-redirect", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
 
@@ -188,9 +185,8 @@ fn lan6_ingress_flow_redirect_populates_lan_cache() {
     assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false), "mark = rule flow mark");
     assert_eq!(forwarded, 1, "pick_wan must set the forwarded cb flag");
 
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .expect("LAN cache entry must be written after redirect");
+    let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+        .expect("LAN cache entry must be written after redirect");
     assert_eq!(cache.mark_value, FLOW_REDIRECT_MARK);
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
 
@@ -203,7 +199,7 @@ fn lan6_ingress_flow_redirect_populates_lan_cache() {
 #[test]
 fn lan6_ingress_flow_drop_shots_with_untouched_mark() {
     load_skel!("tc-lan6-flow-drop", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_DROP_MARK);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
@@ -212,10 +208,7 @@ fn lan6_ingress_flow_drop_shots_with_untouched_mark() {
     assert_eq!(ret, RET_SHOT, "FLOW_DROP rule must drop");
     assert_eq!(mark, 0, "drop returns before the mark-source write");
     assert!(lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_some());
-    assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .is_none()
-    );
+    assert!(lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr()).is_none());
 }
 
 #[test]
@@ -223,7 +216,7 @@ fn lan6_ingress_flow_direct_resets_flow_id_to_default() {
     // Rule matched under the *incoming* flow id (5 via ctx.mark); FLOW_DIRECT
     // resets the id so pick_wan resolves through flow 0's slots.
     load_skel!("tc-lan6-flow-direct", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     let rules = vec![IpMarkInfo {
         mark: FlowMark::from(FLOW_DIRECT_MARK as u16),
         cidr: IpConfig { ip: IpAddr::V6(remote_addr()), prefix: 128 },
@@ -244,9 +237,8 @@ fn lan6_ingress_flow_direct_resets_flow_id_to_default() {
     assert_eq!(ret, RET_REDIRECT);
     assert_eq!(mark, normal_mark(FlowMarkAction::Direct, 0, false), "DIRECT mark with reset id");
 
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .expect("LAN cache entry must be written");
+    let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+        .expect("LAN cache entry must be written");
     assert_eq!(cache.mark_value, FLOW_DIRECT_MARK, "cached mark must carry the reset id 0");
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
 }
@@ -254,7 +246,7 @@ fn lan6_ingress_flow_direct_resets_flow_id_to_default() {
 #[test]
 fn lan6_ingress_docker_slot_pushes_vlan_and_redirects() {
     load_skel!("tc-lan6-flow-docker", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, true, None);
 
@@ -265,9 +257,8 @@ fn lan6_ingress_docker_slot_pushes_vlan_and_redirects() {
     assert_eq!(out, pkt, "vlan push only sets the hwaccel tag under test_run");
     assert_eq!(forwarded, 0, "docker branch returns before the forwarded cb flag");
 
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .expect("LAN cache entry must be written after the docker redirect");
+    let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+        .expect("LAN cache entry must be written after the docker redirect");
     assert_eq!(cache.mark_value, FLOW_REDIRECT_MARK);
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
 }
@@ -277,7 +268,7 @@ fn lan6_ingress_flow_slot_with_mac_redirects_without_rewrite() {
     // pick_wan only selects the target link; the target egress root owns the
     // Ethernet rewrite.
     load_skel!("tc-lan6-flow-slot-mac", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     let target_mac = MacAddr::from_str("02:22:33:44:55:66").unwrap();
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac));
@@ -300,7 +291,7 @@ fn lan6_ingress_flow_slot_on_ingress_iface_sets_cb_and_redirects() {
     // skips the rewrite block but the forwarded cb flag and the plain
     // redirect still happen.
     load_skel!("tc-lan6-sameif-slot", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, WAN_IFINDEX, false, None); // == ingress_ifindex
 
@@ -312,9 +303,8 @@ fn lan6_ingress_flow_slot_on_ingress_iface_sets_cb_and_redirects() {
     assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false));
     assert_eq!(forwarded, 1, "the cb flag is stamped outside the rewrite block");
 
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .expect("LAN cache entry must be written");
+    let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+        .expect("LAN cache entry must be written");
     assert_eq!(cache.ifindex, WAN_IFINDEX);
 }
 
@@ -323,7 +313,7 @@ fn lan6_ingress_flow_slot_with_mac_ignores_missing_gateway_mac() {
     // First-packet pick_wan row: a missing ip_mac_v6 entry for the slot gate
     // address no longer affects the redirect.
     load_skel!("tc-lan6-flow-gwmiss", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     let target_mac = MacAddr::from_str("02:22:33:44:55:66").unwrap();
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac));
@@ -337,9 +327,8 @@ fn lan6_ingress_flow_slot_with_mac_ignores_missing_gateway_mac() {
     assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false));
     assert_eq!(forwarded, 1);
 
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .expect("LAN cache entry must be written after the redirect");
+    let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+        .expect("LAN cache entry must be written after the redirect");
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
     assert_eq!(cache.has_mac, 1, "cache mirrors the slot's has_mac on the redirect path");
 }
@@ -371,7 +360,7 @@ fn seed_flow_match_ip(skel: &TcLanIngressRouteSkel<'_>, addr: Ipv6Addr, flow_id:
 #[test]
 fn lan6_ingress_flow_match_by_src_mac_selects_flow() {
     load_skel!("tc-lan6-class-mac", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_match_mac(&skel.maps.flow_match_map, CLIENT_MAC, 5);
     seed_flow_rule_under(&skel, 5, remote_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
@@ -386,7 +375,7 @@ fn lan6_ingress_flow_match_by_src_mac_selects_flow() {
 #[test]
 fn lan6_ingress_flow_match_by_src_ip_selects_flow() {
     load_skel!("tc-lan6-class-ip", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_match_ip(&skel, local_addr(), 5);
     seed_flow_rule_under(&skel, 5, remote_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
@@ -401,7 +390,7 @@ fn lan6_ingress_flow_match_by_src_ip_selects_flow() {
 #[test]
 fn lan6_ingress_flow_match_ip_entry_overrides_mac_entry() {
     load_skel!("tc-lan6-class-override", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_match_mac(&skel.maps.flow_match_map, CLIENT_MAC, 5);
     seed_flow_match_ip(&skel, local_addr(), 7);
     seed_flow_rule_under(&skel, 5, remote_addr(), FLOW_REDIRECT_MARK);
@@ -420,7 +409,7 @@ fn lan6_ingress_flow_match_ip_entry_overrides_mac_entry() {
 #[test]
 fn lan6_ingress_dns_rule_redirects_when_no_ip_rule() {
     load_skel!("tc-lan6-dns-only", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     create_flow_dns_inner_map_v6(
         &skel.maps.flow6_dns_map,
         0,
@@ -437,16 +426,15 @@ fn lan6_ingress_dns_rule_redirects_when_no_ip_rule() {
 
     assert_eq!(ret, RET_REDIRECT, "dns-only rule must drive the redirect");
     assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false));
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .expect("dns redirect must populate the lan cache");
+    let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+        .expect("dns redirect must populate the lan cache");
     assert_eq!(cache.mark_value, FLOW_REDIRECT_MARK);
 }
 
 #[test]
 fn lan6_ingress_dns_rule_lower_or_equal_priority_wins() {
     load_skel!("tc-lan6-dns-wins", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     create_flow_dns_inner_map_v6(
         &skel.maps.flow6_dns_map,
@@ -468,7 +456,7 @@ fn lan6_ingress_dns_rule_lower_or_equal_priority_wins() {
 #[test]
 fn lan6_ingress_dns_rule_higher_priority_loses_to_ip_rule() {
     load_skel!("tc-lan6-dns-loses", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     create_flow_dns_inner_map_v6(
         &skel.maps.flow6_dns_map,
@@ -492,7 +480,7 @@ fn lan6_ingress_dns_rule_higher_priority_loses_to_ip_rule() {
 fn lan6_ingress_flow_redirect_marks_xdp_redirect_able() {
     // route6_set_cache_in_lan insert row (TRUE row of the xdp flag).
     load_skel!("tc-lan6-xdp-able", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
     let able: u32 = 1;
@@ -505,9 +493,8 @@ fn lan6_ingress_flow_redirect_marks_xdp_redirect_able() {
     let (ret, _out, _mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .expect("LAN cache entry must be written");
+    let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+        .expect("LAN cache entry must be written");
     assert_eq!(cache.xdp_redirect_able, 1, "xdp-able target must flag the cache entry");
 }
 
@@ -517,7 +504,7 @@ fn lan6_ingress_flow_redirect_zero_flag_stays_disabled() {
     // xdp_redirect_able entry must not enable the flag
     // (predicate: `able != NULL && *able != 0`).
     load_skel!("tc-lan6-xdp-disable", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
     let disabled: u32 = 0;
@@ -530,9 +517,8 @@ fn lan6_ingress_flow_redirect_zero_flag_stays_disabled() {
     let (ret, _out, _mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .expect("LAN cache entry must be written");
+    let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+        .expect("LAN cache entry must be written");
     assert_eq!(cache.xdp_redirect_able, 0, "present-but-zero entry must stay disabled");
 }
 
@@ -543,7 +529,7 @@ fn lan6_ingress_flow_redirect_zero_flag_stays_disabled() {
 #[test]
 fn lan6_ingress_lan_map_own_addr_hands_to_stack() {
     load_skel!("tc-lan6-own-addr", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
         128,
@@ -561,8 +547,7 @@ fn lan6_ingress_lan_map_own_addr_hands_to_stack() {
     assert_eq!(ret, RET_UNSPEC, "LAN-typed entry for the target address itself");
     assert_eq!(mark, 0, "lan_redirect short return leaves the mark untouched");
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr()).is_none(),
         "no cache write before pick_wan"
     );
 }
@@ -571,7 +556,7 @@ fn lan6_ingress_lan_map_own_addr_hands_to_stack() {
 fn lan6_ingress_lan_map_wan_typed_own_addr_hands_to_stack() {
     // F2 WAN row: addr == daddr → UNSPEC straight away.
     load_skel!("tc-lan6-wan-own", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
         128,
@@ -594,7 +579,7 @@ fn lan6_ingress_lan_map_wan_typed_own_addr_hands_to_stack() {
 #[test]
 fn lan6_ingress_lan_map_wan_typed_other_falls_to_verdict_drop() {
     load_skel!("tc-lan6-wan-other", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
         128,
@@ -620,7 +605,7 @@ fn lan6_ingress_lan_map_wan_typed_other_falls_to_verdict_drop() {
 #[test]
 fn lan6_ingress_lan_map_other_iface_without_mac_redirects_before_verdict() {
     load_skel!("tc-lan6-lan-nomac", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
         128,

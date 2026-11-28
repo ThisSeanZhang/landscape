@@ -27,7 +27,7 @@ fn v6_set_cache_in_wan_writes_reverse_key() {
     let open = builder.open(&mut open_object).unwrap();
     let skel = open.load().unwrap();
 
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
 
     let packet = simple_ipv6_tcp_syn(remote_addr(), local_addr());
     let mut ctx = TestSkb { ifindex: WAN_IFINDEX, ..Default::default() };
@@ -44,15 +44,13 @@ fn v6_set_cache_in_wan_writes_reverse_key() {
 
     assert_eq!(result.return_value as i32, 0);
 
-    let reverse =
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, local_addr(), remote_addr())
-            .expect("reverse WAN cache entry missing");
+    let reverse = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, local_addr(), remote_addr())
+        .expect("reverse WAN cache entry missing");
     assert_eq!(reverse.ifindex, WAN_IFINDEX);
     assert_eq!(reverse.has_mac, 1);
 
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, WAN_CACHE, remote_addr(), local_addr(),)
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, WAN_CACHE, remote_addr(), local_addr()).is_none(),
         "forward-direction WAN cache entry should not exist"
     );
 }

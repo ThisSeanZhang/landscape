@@ -42,8 +42,7 @@ fn link_health(
     responses((status = 200, description = "Success"))
 )]
 async fn reset_cache(State(state): State<LandscapeApp>) -> LandscapeApiResult<()> {
-    landscape_ebpf::maps::route::cache::recreate_route_lan_cache_inner_map(&state.ebpf_paths);
-    // landscape_ebpf::maps::route::cache::recreate_route_wan_cache_inner_map();
+    state.route_cache.invalidate_lan();
     LandscapeApiResp::success(())
 }
 
@@ -73,7 +72,8 @@ async fn trace_verdict(
     State(state): State<LandscapeApp>,
     JsonBody(req): JsonBody<FlowVerdictRequest>,
 ) -> LandscapeApiResult<FlowVerdictResult> {
-    let result = landscape_ebpf::maps::route::trace_flow_verdict(&state.ebpf_paths, req);
+    let result =
+        landscape_ebpf::maps::route::trace_flow_verdict(&state.ebpf_paths, &state.route_cache, req);
     LandscapeApiResp::success(result)
 }
 

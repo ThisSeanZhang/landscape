@@ -60,10 +60,10 @@ use crate::{
     tests::{
         TestSkb,
         helper::map::{
-            LAN_CACHE, LAN_ROUTE_TYPE, WAN_CACHE, as_bytes, create_route4_cache_inner_map,
-            create_route6_cache_inner_map, insert_ip_mac_v4, insert_route4_lan_entry,
-            insert_route6_lan_entry, lookup_inner_map, make_rt4_cache_key, make_rt6_cache_key,
-            put_rt4_cache_value, put_rt6_cache_value, seed_flow_match_mac,
+            LAN_CACHE, LAN_ROUTE_TYPE, RouteCacheMaps, WAN_CACHE, as_bytes,
+            create_route4_cache_inner_map, create_route6_cache_inner_map, insert_ip_mac_v4,
+            insert_route4_lan_entry, insert_route6_lan_entry, put_rt4_cache_entry,
+            put_rt4_cache_value, put_rt6_cache_entry, put_rt6_cache_value, seed_flow_match_mac,
         },
         isolated_pin_root,
         pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn},
@@ -158,7 +158,7 @@ fn wire_prog(map: &impl MapCore, slot: u32, prog: &ProgramMut<'_>) {
 
 #[allow(clippy::too_many_arguments)]
 fn seed_rt4_cache_entry(
-    outer_map: &impl MapCore,
+    maps: &impl RouteCacheMaps,
     cache_index: u32,
     local: Ipv4Addr,
     remote: Ipv4Addr,
@@ -167,8 +167,6 @@ fn seed_rt4_cache_entry(
     mark_value: u32,
     link_chain_id: u16,
 ) {
-    let inner = lookup_inner_map(outer_map, cache_index);
-    let key = make_rt4_cache_key(local, remote);
     let value = Route4CacheValue {
         mark_value,
         ifindex,
@@ -177,14 +175,12 @@ fn seed_rt4_cache_entry(
         link_chain_id,
         ..Default::default()
     };
-    inner
-        .update(as_bytes(&key), as_bytes(&value), MapFlags::ANY)
-        .expect("insert route v4 cache entry");
+    put_rt4_cache_entry(maps, cache_index, local, remote, value);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn seed_rt6_cache_entry(
-    outer_map: &impl MapCore,
+    maps: &impl RouteCacheMaps,
     cache_index: u32,
     local: Ipv6Addr,
     remote: Ipv6Addr,
@@ -193,8 +189,6 @@ fn seed_rt6_cache_entry(
     mark_value: u32,
     link_chain_id: u16,
 ) {
-    let inner = lookup_inner_map(outer_map, cache_index);
-    let key = make_rt6_cache_key(local, remote);
     let value = Route6CacheValue {
         mark_value,
         ifindex,
@@ -203,9 +197,7 @@ fn seed_rt6_cache_entry(
         link_chain_id,
         ..Default::default()
     };
-    inner
-        .update(as_bytes(&key), as_bytes(&value), MapFlags::ANY)
-        .expect("insert route v6 cache entry");
+    put_rt6_cache_entry(maps, cache_index, local, remote, value);
 }
 
 fn flow_mark_from_raw(raw: u32) -> FlowMark {
@@ -625,11 +617,11 @@ fn route_v4_lookup_cost() {
 
     // 1. Seed WAN_CACHE (populated with distractors so WAN_CACHE miss is realistic)
     //    and LAN_CACHE (hot PPPoE L3 entry + hot Ethernet L2 entry + distractors).
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
-    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     for i in 0..16u8 {
         put_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
+            &skel.maps,
             WAN_CACHE,
             Ipv4Addr::new(192, 168, 200, i),
             Ipv4Addr::new(203, 0, 113, 100 + i),
@@ -638,7 +630,7 @@ fn route_v4_lookup_cost() {
             MARK_DISTRACT,
         );
         put_rt4_cache_value(
-            &skel.maps.rt4_cache_map,
+            &skel.maps,
             LAN_CACHE,
             Ipv4Addr::new(192, 168, 201, i),
             Ipv4Addr::new(203, 0, 113, 150 + i),
@@ -648,7 +640,7 @@ fn route_v4_lookup_cost() {
         );
     }
     seed_rt4_cache_entry(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         LAN_CACHE,
         CLIENT_V4,
         HOT_PPPOE_DST_V4,
@@ -658,7 +650,7 @@ fn route_v4_lookup_cost() {
         WAN1_LINK_CHAIN_ID,
     );
     seed_rt4_cache_entry(
-        &skel.maps.rt4_cache_map,
+        &skel.maps,
         LAN_CACHE,
         CLIENT_V4,
         HOT_ETH_DST_V4,
@@ -893,11 +885,11 @@ fn route_v6_lookup_cost() {
     );
 
     // 1. Seed WAN_CACHE + LAN_CACHE for IPv6.
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     for i in 0..16u16 {
         put_rt6_cache_value(
-            &skel.maps.rt6_cache_map,
+            &skel.maps,
             WAN_CACHE,
             Ipv6Addr::new(0xfd00, 0x200, 0, 0, 0, 0, 0, i + 1),
             Ipv6Addr::new(0x2001, 0x0db8, 0x200, 0, 0, 0, 0, i + 1),
@@ -906,7 +898,7 @@ fn route_v6_lookup_cost() {
             MARK_DISTRACT,
         );
         put_rt6_cache_value(
-            &skel.maps.rt6_cache_map,
+            &skel.maps,
             LAN_CACHE,
             Ipv6Addr::new(0xfd00, 0x201, 0, 0, 0, 0, 0, i + 1),
             Ipv6Addr::new(0x2001, 0x0db8, 0x201, 0, 0, 0, 0, i + 1),
@@ -916,7 +908,7 @@ fn route_v6_lookup_cost() {
         );
     }
     seed_rt6_cache_entry(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         LAN_CACHE,
         client,
         hot_pppoe,
@@ -926,7 +918,7 @@ fn route_v6_lookup_cost() {
         WAN1_LINK_CHAIN_ID,
     );
     seed_rt6_cache_entry(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         LAN_CACHE,
         client,
         hot_eth,

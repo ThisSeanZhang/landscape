@@ -6,6 +6,7 @@ use axum::extract::FromRef;
 use landscape_core::lan_device::LanDeviceDirectory;
 use landscape_core::time::SyncTimeService;
 use landscape_ebpf::maps::LandscapeMapPath;
+use landscape_ebpf::maps::route::cache::RouteCache;
 
 use landscape::{
     cert::{account_service::CertAccountService, order_service::CertService},
@@ -48,6 +49,8 @@ pub struct LandscapeApp {
     // Runtime singletons (not backed by the config store).
     /// eBPF map pin paths (for ad-hoc map introspection endpoints).
     pub(crate) ebpf_paths: Arc<LandscapeMapPath>,
+    /// Shared unpinned eBPF route verdict cache.
+    pub(crate) route_cache: Arc<RouteCache>,
     pub(crate) route_service: IpRouteService,
     /// LAN device directory: authoritative runtime view of LAN devices
     /// (identity + addresses) for API point reads.

@@ -11,9 +11,9 @@ use super::*;
 #[test]
 fn lan6_ingress_lan_cache_hit_short_circuits_without_learning() {
     load_skel!("tc-lan6-cache-hit", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     put_rt6_cache_value(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         LAN_CACHE,
         local_addr(),
         remote_addr(),
@@ -49,10 +49,10 @@ fn lan6_ingress_lan_cache_zero_ifindex_misses_and_rebuilds_like_empty_cache() {
 
     let run_case = |pin: &str, seed_zero_ifindex: bool| {
         load_skel!(pin, skel);
-        create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+        create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
         if seed_zero_ifindex {
             put_rt6_cache_value(
-                &skel.maps.rt6_cache_map,
+                &skel.maps,
                 LAN_CACHE,
                 local_addr(),
                 remote_addr(),
@@ -67,13 +67,8 @@ fn lan6_ingress_lan_cache_zero_ifindex_misses_and_rebuilds_like_empty_cache() {
         let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
         let mut ctx = TestSkb { mark: MARK_A, ..lan_ctx() };
         let (ret, _out, mark, forwarded) = run_lan6_ingress(&skel, &pkt, &mut ctx);
-        let cache = lookup_rt6_cache_value(
-            &skel.maps.rt6_cache_map,
-            LAN_CACHE,
-            local_addr(),
-            remote_addr(),
-        )
-        .expect("slow-path redirect must populate/rebuild the LAN cache entry");
+        let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
+            .expect("slow-path redirect must populate/rebuild the LAN cache entry");
         let learned = lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_some();
         (ret, mark, forwarded, cache.ifindex, cache.mark_value, learned)
     };
@@ -93,9 +88,9 @@ fn lan6_ingress_lan_cache_zero_ifindex_misses_and_rebuilds_like_empty_cache() {
 #[test]
 fn lan6_ingress_lan_cache_same_ifindex_entry_hands_to_stack() {
     load_skel!("tc-lan6-cache-sameif", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     put_rt6_cache_value(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         LAN_CACHE,
         local_addr(),
         remote_addr(),
@@ -121,9 +116,9 @@ fn lan6_ingress_lan_cache_has_mac_preserves_frame_with_or_without_gate_ip_mac() 
     for (pin, seed_gw_neighbor) in [("tc-lan6-cache-gwmac", true), ("tc-lan6-cache-gwmiss", false)]
     {
         load_skel!(pin, skel);
-        create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+        create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
         put_rt6_cache_full(
-            &skel.maps.rt6_cache_map,
+            &skel.maps,
             LAN_CACHE,
             local_addr(),
             remote_addr(),
@@ -148,9 +143,9 @@ fn lan6_ingress_lan_cache_has_mac_preserves_frame_with_or_without_gate_ip_mac() 
 #[test]
 fn lan6_ingress_lan_cache_docker_entry_pushes_vlan_and_redirects() {
     load_skel!("tc-lan6-cache-docker", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     put_rt6_cache_full(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         LAN_CACHE,
         local_addr(),
         remote_addr(),
@@ -178,16 +173,8 @@ fn lan6_ingress_lan_cache_zero_ifindex_default_flow_without_slot_drops() {
     const IFINDEX_B: u32 = TARGET_IFINDEX + 1;
 
     load_skel!("tc-lan6-cache-zero-if-drop", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
-    put_rt6_cache_value(
-        &skel.maps.rt6_cache_map,
-        LAN_CACHE,
-        local_addr(),
-        remote_addr(),
-        0,
-        false,
-        MARK_B,
-    );
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
+    put_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr(), 0, false, MARK_B);
     seed_wan_slots(&skel, 6, IFINDEX_B, false, None);
     // rt6_flow_target_map intentionally left empty for default flow 0
 
@@ -212,25 +199,13 @@ fn put_wan_cache_with_chain(
     has_mac: bool,
     link_chain_id: u16,
 ) {
-    let val = skel
-        .maps
-        .rt6_cache_map
-        .lookup(&WAN_CACHE.to_ne_bytes(), MapFlags::ANY)
-        .unwrap()
-        .expect("WAN_CACHE inner map missing");
-    let map_id = u32::from_ne_bytes(val[..4].try_into().unwrap());
-    let inner = libbpf_rs::MapHandle::from_map_id(map_id).expect("open WAN_CACHE inner map");
-    let key = crate::maps::Route6CacheKey {
-        local_addr: local_addr().octets(),
-        remote_addr: remote_addr().octets(),
-    };
     let entry = crate::maps::Route6CacheValue {
         ifindex,
         has_mac: u8::from(has_mac),
         link_chain_id,
         ..Default::default()
     };
-    inner.update(as_bytes(&key), as_bytes(&entry), MapFlags::ANY).unwrap();
+    put_rt6_cache_entry(&skel.maps, WAN_CACHE, local_addr(), remote_addr(), entry);
 }
 
 #[test]
@@ -243,8 +218,8 @@ fn lan6_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
     const ALT_IFINDEX: u32 = TARGET_IFINDEX + 1;
 
     load_skel!("tc-lan6-setcache-wanexist", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     put_wan_cache_with_chain(&skel, TARGET_IFINDEX, true, ORIG_CHAIN);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     seed_wan_slots(&skel, 5, ALT_IFINDEX, false, None);
@@ -265,8 +240,7 @@ fn lan6_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
         "WAN-cache hit must skip slow-path neighbour learning"
     );
     assert!(
-        lookup_rt6_cache_value(&skel.maps.rt6_cache_map, LAN_CACHE, local_addr(), remote_addr())
-            .is_none(),
+        lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr()).is_none(),
         "a WAN-cache hit must not populate the LAN cache"
     );
 }
@@ -276,9 +250,9 @@ fn lan6_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
 // ---------------------------------------------------------------------------
 
 fn seed_wan_cache(skel: &TcLanIngressRouteSkel<'_>) {
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     put_rt6_cache_value(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         WAN_CACHE,
         local_addr(),
         remote_addr(),
@@ -343,9 +317,9 @@ fn lan6_ingress_wan_cache_no_mac_entry_redirects_directly() {
     // A WAN-cache hit redirects without touching ip_mac_v6 or the packet,
     // regardless of the cached has_mac flag.
     load_skel!("tc-lan6-wan-cache-nomac", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     put_rt6_cache_value(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         WAN_CACHE,
         local_addr(),
         remote_addr(),
@@ -372,11 +346,11 @@ fn lan6_ingress_wan_cache_zero_ifindex_drops_without_rerouting_to_alternative() 
     const ALT_IFINDEX: u32 = TARGET_IFINDEX + 1;
 
     load_skel!("tc-lan6-wan-cache-zeroif", skel);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, WAN_CACHE);
-    create_route6_cache_inner_map(&skel.maps.rt6_cache_map, LAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     put_wan_cache_with_chain(&skel, 0, true, 7);
     put_rt6_cache_value(
-        &skel.maps.rt6_cache_map,
+        &skel.maps,
         LAN_CACHE,
         local_addr(),
         remote_addr(),

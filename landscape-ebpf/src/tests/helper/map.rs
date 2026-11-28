@@ -10,10 +10,178 @@ use libbpf_rs::{MapCore, MapFlags, MapHandle};
 use crate::maps::{
     MacKeyV4, MacKeyV6, MacValueV4, MacValueV6, Route4CacheKey, Route4CacheValue, Route4LanInfo,
     Route4LanKey, Route6CacheKey, Route6CacheValue, Route6LanInfo, Route6LanKey,
-    flow::types::FlowMatchKey, route::cache::create_inner_map_generic_with_outer,
+    flow::types::FlowMatchKey,
+    route::cache::{
+        RouteCache, ensure_skel_cache_ready, lookup_skel_cache_v4, lookup_skel_cache_v6,
+        put_skel_cache_v4, put_skel_cache_v6,
+    },
 };
 
 pub(crate) use crate::maps::route::cache::{LAN_CACHE, WAN_CACHE};
+
+pub(crate) trait RouteCacheMaps {
+    fn ensure_ready(&self);
+    fn put_v4(&self, cache_type: u32, local: Ipv4Addr, remote: Ipv4Addr, val: Route4CacheValue);
+    fn put_v6(&self, cache_type: u32, local: Ipv6Addr, remote: Ipv6Addr, val: Route6CacheValue);
+    fn lookup_v4(
+        &self,
+        cache_type: u32,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+    ) -> Option<Route4CacheValue>;
+    fn lookup_v6(
+        &self,
+        cache_type: u32,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+    ) -> Option<Route6CacheValue>;
+}
+
+impl RouteCacheMaps for RouteCache {
+    fn ensure_ready(&self) {}
+
+    fn put_v4(&self, cache_type: u32, local: Ipv4Addr, remote: Ipv4Addr, val: Route4CacheValue) {
+        RouteCache::put_v4(self, cache_type, local, remote, val);
+    }
+
+    fn put_v6(&self, cache_type: u32, local: Ipv6Addr, remote: Ipv6Addr, val: Route6CacheValue) {
+        RouteCache::put_v6(self, cache_type, local, remote, val);
+    }
+
+    fn lookup_v4(
+        &self,
+        cache_type: u32,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+    ) -> Option<Route4CacheValue> {
+        RouteCache::lookup_v4(self, Some(cache_type), local, remote)
+    }
+
+    fn lookup_v6(
+        &self,
+        cache_type: u32,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+    ) -> Option<Route6CacheValue> {
+        RouteCache::lookup_v6(self, Some(cache_type), local, remote)
+    }
+}
+
+impl RouteCacheMaps for TestSharedMaps {
+    fn ensure_ready(&self) {}
+
+    fn put_v4(&self, cache_type: u32, local: Ipv4Addr, remote: Ipv4Addr, val: Route4CacheValue) {
+        self.route_cache.put_v4(cache_type, local, remote, val);
+    }
+
+    fn put_v6(&self, cache_type: u32, local: Ipv6Addr, remote: Ipv6Addr, val: Route6CacheValue) {
+        self.route_cache.put_v6(cache_type, local, remote, val);
+    }
+
+    fn lookup_v4(
+        &self,
+        cache_type: u32,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+    ) -> Option<Route4CacheValue> {
+        self.route_cache.lookup_v4(Some(cache_type), local, remote)
+    }
+
+    fn lookup_v6(
+        &self,
+        cache_type: u32,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+    ) -> Option<Route6CacheValue> {
+        self.route_cache.lookup_v6(Some(cache_type), local, remote)
+    }
+}
+
+macro_rules! impl_skel_route_cache_maps {
+    ($ty:ty) => {
+        impl<'a> RouteCacheMaps for $ty {
+            fn ensure_ready(&self) {
+                ensure_skel_cache_ready(&self.rt_cache_ctrl_map, &self.rt_cache_arena);
+            }
+
+            fn put_v4(
+                &self,
+                cache_type: u32,
+                local: Ipv4Addr,
+                remote: Ipv4Addr,
+                val: Route4CacheValue,
+            ) {
+                put_skel_cache_v4(
+                    &self.rt_cache_ctrl_map,
+                    &self.rt_cache_arena,
+                    cache_type,
+                    local,
+                    remote,
+                    val,
+                );
+            }
+
+            fn put_v6(
+                &self,
+                cache_type: u32,
+                local: Ipv6Addr,
+                remote: Ipv6Addr,
+                val: Route6CacheValue,
+            ) {
+                put_skel_cache_v6(
+                    &self.rt_cache_ctrl_map,
+                    &self.rt_cache_arena,
+                    cache_type,
+                    local,
+                    remote,
+                    val,
+                );
+            }
+
+            fn lookup_v4(
+                &self,
+                cache_type: u32,
+                local: Ipv4Addr,
+                remote: Ipv4Addr,
+            ) -> Option<Route4CacheValue> {
+                lookup_skel_cache_v4(
+                    &self.rt_cache_ctrl_map,
+                    &self.rt_cache_arena,
+                    Some(cache_type),
+                    local,
+                    remote,
+                )
+            }
+
+            fn lookup_v6(
+                &self,
+                cache_type: u32,
+                local: Ipv6Addr,
+                remote: Ipv6Addr,
+            ) -> Option<Route6CacheValue> {
+                lookup_skel_cache_v6(
+                    &self.rt_cache_ctrl_map,
+                    &self.rt_cache_arena,
+                    Some(cache_type),
+                    local,
+                    remote,
+                )
+            }
+        }
+    };
+}
+
+impl_skel_route_cache_maps!(crate::skel::tc_lan_ingress_route::TcLanIngressRouteMaps<'a>);
+impl_skel_route_cache_maps!(crate::skel::tc_wan_ingress_route::TcWanIngressRouteMaps<'a>);
+impl_skel_route_cache_maps!(crate::skel::tc_wan_egress_route::TcWanEgressRouteMaps<'a>);
+impl_skel_route_cache_maps!(crate::skel::xdp_wan_route::XdpWanRouteMaps<'a>);
+impl_skel_route_cache_maps!(crate::skel::xdp_lan_route::XdpLanRouteMaps<'a>);
+
+#[cfg(feature = "test-route")]
+impl_skel_route_cache_maps!(crate::tests::route::test_route::TestRouteMaps<'a>);
+
+#[cfg(feature = "bench")]
+impl_skel_route_cache_maps!(crate::bench::bench_route::BenchRouteMaps<'a>);
 
 pub(crate) const TARGET_IFINDEX: u32 = 11;
 pub(crate) const WAN_IFINDEX: u32 = 6;
@@ -75,11 +243,13 @@ pub(crate) fn read_unaligned<T: Copy>(bytes: &[u8]) -> T {
     unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<T>()) }
 }
 
+#[allow(dead_code)]
 pub(crate) fn lookup_inner_map<T: MapCore>(outer_map: &T, cache_index: u32) -> MapHandle {
     let inner_id = lookup_inner_map_id(outer_map, cache_index);
     MapHandle::from_map_id(inner_id as u32).expect("open route cache inner map")
 }
 
+#[allow(dead_code)]
 pub(crate) fn lookup_inner_map_id<T: MapCore>(outer_map: &T, cache_index: u32) -> i32 {
     let value = outer_map
         .lookup(as_bytes(&cache_index), MapFlags::ANY)
@@ -88,24 +258,15 @@ pub(crate) fn lookup_inner_map_id<T: MapCore>(outer_map: &T, cache_index: u32) -
     read_unaligned::<i32>(&value)
 }
 
-pub(crate) fn create_route4_cache_inner_map<T: MapCore>(outer_map: &T, cache_index: u32) {
-    create_inner_map_generic_with_outer::<_, Route4CacheKey, Route4CacheValue>(
-        outer_map,
-        format!("route_test_rt4_cache_{cache_index}"),
-        cache_index,
-    );
-    lookup_inner_map_id(outer_map, cache_index);
+pub(crate) fn create_route4_cache_inner_map<M: RouteCacheMaps>(maps: &M, _cache_index: u32) {
+    maps.ensure_ready();
 }
 
-pub(crate) fn create_route6_cache_inner_map<T: MapCore>(outer_map: &T, cache_index: u32) {
-    create_inner_map_generic_with_outer::<_, Route6CacheKey, Route6CacheValue>(
-        outer_map,
-        format!("route_test_rt6_cache_{cache_index}"),
-        cache_index,
-    );
-    lookup_inner_map_id(outer_map, cache_index);
+pub(crate) fn create_route6_cache_inner_map<M: RouteCacheMaps>(maps: &M, _cache_index: u32) {
+    maps.ensure_ready();
 }
 
+#[allow(dead_code)]
 pub(crate) fn make_rt6_cache_key(local: Ipv6Addr, remote: Ipv6Addr) -> Route6CacheKey {
     Route6CacheKey {
         local_addr: local.to_bits().to_be_bytes(),
@@ -113,6 +274,7 @@ pub(crate) fn make_rt6_cache_key(local: Ipv6Addr, remote: Ipv6Addr) -> Route6Cac
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn make_rt4_cache_key(local: Ipv4Addr, remote: Ipv4Addr) -> Route4CacheKey {
     Route4CacheKey {
         local_addr: local.to_bits().to_be(),
@@ -120,11 +282,31 @@ pub(crate) fn make_rt4_cache_key(local: Ipv4Addr, remote: Ipv4Addr) -> Route4Cac
     }
 }
 
+pub(crate) fn put_rt4_cache_entry<M: RouteCacheMaps>(
+    maps: &M,
+    cache_index: u32,
+    local: Ipv4Addr,
+    remote: Ipv4Addr,
+    value: Route4CacheValue,
+) {
+    maps.put_v4(cache_index, local, remote, value);
+}
+
+pub(crate) fn put_rt6_cache_entry<M: RouteCacheMaps>(
+    maps: &M,
+    cache_index: u32,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    value: Route6CacheValue,
+) {
+    maps.put_v6(cache_index, local, remote, value);
+}
+
 /// v4 twin of `put_rt6_cache_ifindex` (see `route4_cache_value` C layout).
 /// Full-control v4 cache insert (mark / docker flag).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn put_rt4_cache_full<T: MapCore>(
-    outer_map: &T,
+pub(crate) fn put_rt4_cache_full<M: RouteCacheMaps>(
+    maps: &M,
     cache_index: u32,
     local: Ipv4Addr,
     remote: Ipv4Addr,
@@ -133,8 +315,6 @@ pub(crate) fn put_rt4_cache_full<T: MapCore>(
     mark_value: u32,
     is_docker: bool,
 ) {
-    let inner = lookup_inner_map(outer_map, cache_index);
-    let key = make_rt4_cache_key(local, remote);
     let value = Route4CacheValue {
         mark_value,
         ifindex,
@@ -142,13 +322,11 @@ pub(crate) fn put_rt4_cache_full<T: MapCore>(
         is_docker: is_docker as u8,
         ..Default::default()
     };
-    inner
-        .update(as_bytes(&key), as_bytes(&value), MapFlags::ANY)
-        .expect("insert route v4 cache value");
+    put_rt4_cache_entry(maps, cache_index, local, remote, value);
 }
 
-pub(crate) fn put_rt4_cache_value<T: MapCore>(
-    outer_map: &T,
+pub(crate) fn put_rt4_cache_value<M: RouteCacheMaps>(
+    maps: &M,
     cache_index: u32,
     local: Ipv4Addr,
     remote: Ipv4Addr,
@@ -156,35 +334,35 @@ pub(crate) fn put_rt4_cache_value<T: MapCore>(
     has_mac: bool,
     mark_value: u32,
 ) {
-    put_rt4_cache_full(outer_map, cache_index, local, remote, ifindex, has_mac, mark_value, false);
+    put_rt4_cache_full(maps, cache_index, local, remote, ifindex, has_mac, mark_value, false);
 }
 
-pub(crate) fn put_rt4_cache_ifindex<T: MapCore>(
-    outer_map: &T,
+pub(crate) fn put_rt4_cache_ifindex<M: RouteCacheMaps>(
+    maps: &M,
     cache_index: u32,
     local: Ipv4Addr,
     remote: Ipv4Addr,
     ifindex: u32,
     has_mac: bool,
 ) {
-    put_rt4_cache_value(outer_map, cache_index, local, remote, ifindex, has_mac, 0);
+    put_rt4_cache_value(maps, cache_index, local, remote, ifindex, has_mac, 0);
 }
 
-pub(crate) fn put_rt6_cache_ifindex<T: MapCore>(
-    outer_map: &T,
+pub(crate) fn put_rt6_cache_ifindex<M: RouteCacheMaps>(
+    maps: &M,
     cache_index: u32,
     local: Ipv6Addr,
     remote: Ipv6Addr,
     ifindex: u32,
     has_mac: bool,
 ) {
-    put_rt6_cache_value(outer_map, cache_index, local, remote, ifindex, has_mac, 0);
+    put_rt6_cache_value(maps, cache_index, local, remote, ifindex, has_mac, 0);
 }
 
 /// Full-control v6 cache insert (mark / docker flag),
 /// v6 twin of `put_rt4_cache_full`.
-pub(crate) fn put_rt6_cache_value<T: MapCore>(
-    outer_map: &T,
+pub(crate) fn put_rt6_cache_value<M: RouteCacheMaps>(
+    maps: &M,
     cache_index: u32,
     local: Ipv6Addr,
     remote: Ipv6Addr,
@@ -192,12 +370,12 @@ pub(crate) fn put_rt6_cache_value<T: MapCore>(
     has_mac: bool,
     mark_value: u32,
 ) {
-    put_rt6_cache_full(outer_map, cache_index, local, remote, ifindex, has_mac, mark_value, false);
+    put_rt6_cache_full(maps, cache_index, local, remote, ifindex, has_mac, mark_value, false);
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn put_rt6_cache_full<T: MapCore>(
-    outer_map: &T,
+pub(crate) fn put_rt6_cache_full<M: RouteCacheMaps>(
+    maps: &M,
     cache_index: u32,
     local: Ipv6Addr,
     remote: Ipv6Addr,
@@ -206,8 +384,6 @@ pub(crate) fn put_rt6_cache_full<T: MapCore>(
     mark_value: u32,
     is_docker: bool,
 ) {
-    let inner = lookup_inner_map(outer_map, cache_index);
-    let key = make_rt6_cache_key(local, remote);
     let value = Route6CacheValue {
         mark_value,
         ifindex,
@@ -215,40 +391,25 @@ pub(crate) fn put_rt6_cache_full<T: MapCore>(
         is_docker: is_docker as u8,
         ..Default::default()
     };
-    inner
-        .update(as_bytes(&key), as_bytes(&value), MapFlags::ANY)
-        .expect("insert route v6 cache value");
+    put_rt6_cache_entry(maps, cache_index, local, remote, value);
 }
 
-pub(crate) fn lookup_rt6_cache_value<T: MapCore>(
-    outer_map: &T,
+pub(crate) fn lookup_rt6_cache_value<M: RouteCacheMaps>(
+    maps: &M,
     cache_index: u32,
     local: Ipv6Addr,
     remote: Ipv6Addr,
 ) -> Option<Route6CacheValue> {
-    let inner = lookup_inner_map(outer_map, cache_index);
-    let key = make_rt6_cache_key(local, remote);
-    inner
-        .lookup(as_bytes(&key), MapFlags::ANY)
-        .expect("lookup route v6 cache value")
-        .map(|bytes| read_unaligned::<Route6CacheValue>(&bytes))
+    maps.lookup_v6(cache_index, local, remote)
 }
 
-pub(crate) fn lookup_rt4_cache_value<T: MapCore>(
-    outer_map: &T,
+pub(crate) fn lookup_rt4_cache_value<M: RouteCacheMaps>(
+    maps: &M,
     cache_index: u32,
     local: Ipv4Addr,
     remote: Ipv4Addr,
 ) -> Option<Route4CacheValue> {
-    let inner = lookup_inner_map(outer_map, cache_index);
-    let key = Route4CacheKey {
-        local_addr: local.to_bits().to_be(),
-        remote_addr: remote.to_bits().to_be(),
-    };
-    inner
-        .lookup(as_bytes(&key), MapFlags::ANY)
-        .expect("lookup route v4 cache value")
-        .map(|bytes| read_unaligned::<Route4CacheValue>(&bytes))
+    maps.lookup_v4(cache_index, local, remote)
 }
 
 /// v4 twin of `insert_ip_mac_v6` (see `mac_value_v4` C layout).
@@ -425,17 +586,16 @@ pub(crate) fn init_shared_maps_for_test(root: &Path) -> TestSharedMaps {
     TestSharedMaps::open(&paths)
 }
 
-/// Pinned handles to the shared maps integration tests read/write directly
-/// (previously exposed through the `share_map` skeleton's `maps` struct).
+/// Pinned handles to the shared maps integration tests read/write directly,
+/// plus the unpinned [`RouteCache`] shared across route skeletons.
 #[derive(Debug)]
-#[allow(dead_code)] // pinned handles exist for map-layout parity; not every test reads each one
+#[allow(dead_code)] // handles exist for map-layout parity; not every test reads each one
 pub(crate) struct TestSharedMaps {
     pub rt4_lan_map: libbpf_rs::MapHandle,
     pub rt6_lan_map: libbpf_rs::MapHandle,
     pub rt4_flow_target_map: libbpf_rs::MapHandle,
     pub rt6_flow_target_map: libbpf_rs::MapHandle,
-    pub rt4_cache_map: libbpf_rs::MapHandle,
-    pub rt6_cache_map: libbpf_rs::MapHandle,
+    pub route_cache: std::sync::Arc<RouteCache>,
 }
 
 impl TestSharedMaps {
@@ -449,8 +609,16 @@ impl TestSharedMaps {
             rt6_lan_map: pin(&paths.rt6_lan_map),
             rt4_flow_target_map: pin(&paths.rt4_flow_target_map),
             rt6_flow_target_map: pin(&paths.rt6_flow_target_map),
-            rt4_cache_map: pin(&paths.rt4_cache_map),
-            rt6_cache_map: pin(&paths.rt6_cache_map),
+            route_cache: std::sync::Arc::new(RouteCache::new().expect("create test RouteCache")),
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn reuse_route_cache(
+        &self,
+        ctrl: &mut libbpf_rs::OpenMapMut<'_>,
+        arena: &mut libbpf_rs::OpenMapMut<'_>,
+    ) {
+        self.route_cache.reuse_maps(ctrl, arena).expect("reuse test RouteCache");
     }
 }

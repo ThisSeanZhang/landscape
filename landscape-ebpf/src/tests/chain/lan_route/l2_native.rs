@@ -100,6 +100,7 @@ fn assert_cold_vs_warm(tag: &str, family: Family) {
     let mut route_obj = MaybeUninit::uninit();
     let mut open = route_b.open(&mut route_obj).unwrap();
     reuse_route_neighbours(&mut open, &pin);
+    case.reuse_cache(&mut open.maps.rt_cache_ctrl_map, &mut open.maps.rt_cache_arena);
     let route = open.load().unwrap();
     route
         .maps

@@ -1,4 +1,4 @@
-//! `rt4`/`rt6_lan_map`, `rt4`/`rt6_cache_map`, `rt4`/`rt6_flow_target_map`
+//! `rt4`/`rt6_lan_map`, `rt_cache_arena`/`rt_cache_ctrl_map`, `rt4`/`rt6_flow_target_map`
 //! C anchor: real program skels.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes};
@@ -41,6 +41,7 @@ pub(crate) struct Route6LanInfo {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(crate) struct Route4CacheKey {
     pub local_addr: u32,
     pub remote_addr: u32,
@@ -48,6 +49,7 @@ pub(crate) struct Route4CacheKey {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(crate) struct Route6CacheKey {
     pub local_addr: [u8; 16],
     pub remote_addr: [u8; 16],
@@ -60,7 +62,7 @@ pub(crate) struct Route4CacheValue {
     pub has_mac: u8,
     pub is_docker: u8,
     pub xdp_redirect_able: u8,
-    pub _pad: u8,
+    pub is_pinned: u8,
     pub ifindex: u32,
     pub link_chain_id: u16,
     pub _pad_tail: [u8; 2],
@@ -73,11 +75,99 @@ pub(crate) struct Route6CacheValue {
     pub has_mac: u8,
     pub is_docker: u8,
     pub xdp_redirect_able: u8,
-    pub _pad: u8,
+    pub is_pinned: u8,
     pub ifindex: u32,
     pub link_chain_id: u16,
     pub _pad_tail: [u8; 2],
 }
+
+pub(crate) const RT_CACHE_SLOTS: usize = 65536;
+pub(crate) const RT_CACHE_WAYS: usize = 8;
+pub(crate) const RT_CACHE_BUCKETS: usize = RT_CACHE_SLOTS / RT_CACHE_WAYS;
+pub(crate) const RT_CACHE_TABLES: usize = 4;
+
+pub(crate) const RT_CACHE_TBL_V4_L1: usize = 0;
+#[allow(dead_code)]
+pub(crate) const RT_CACHE_TBL_V4_L2: usize = 1;
+pub(crate) const RT_CACHE_TBL_V6_L1: usize = 2;
+#[allow(dead_code)]
+pub(crate) const RT_CACHE_TBL_V6_L2: usize = 3;
+
+pub(crate) const RT_CACHE_OFF_V4_L1: usize = 0;
+pub(crate) const RT_CACHE_OFF_V4_L2: usize = RT_CACHE_SLOTS * 32;
+pub(crate) const RT_CACHE_OFF_V6_L1: usize = RT_CACHE_OFF_V4_L2 + RT_CACHE_SLOTS * 32;
+pub(crate) const RT_CACHE_OFF_V6_L2: usize = RT_CACHE_OFF_V6_L1 + RT_CACHE_SLOTS * 64;
+pub(crate) const RT_CACHE_ARENA_BYTES: usize = RT_CACHE_OFF_V6_L2 + RT_CACHE_SLOTS * 64;
+pub(crate) const RT_CACHE_ARENA_PAGES: u32 = (RT_CACHE_ARENA_BYTES / 4096) as u32;
+
+#[allow(dead_code)]
+pub(crate) const RT_SLOT_FLAG_PINNED: u8 = 0x01;
+pub(crate) const RT_SLOT_FLAG_HAS_MAC: u8 = 0x02;
+pub(crate) const RT_SLOT_FLAG_IS_DOCKER: u8 = 0x04;
+pub(crate) const RT_SLOT_FLAG_XDP_REDIRECT: u8 = 0x08;
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
+pub(crate) struct RtCacheSlotV4 {
+    pub local_addr: u32,
+    pub remote_addr: u32,
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub proto: u8,
+    pub flags: u8,
+    pub link_chain_id: u16,
+    pub mark_value: u32,
+    pub ifindex: u32,
+    pub slot_gen: u32,
+    pub last_seen: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
+pub(crate) struct RtCacheSlotV6 {
+    pub local_addr: [u8; 16],
+    pub remote_addr: [u8; 16],
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub proto: u8,
+    pub flags: u8,
+    pub link_chain_id: u16,
+    pub mark_value: u32,
+    pub ifindex: u32,
+    pub slot_gen: u32,
+    pub last_seen: u32,
+    pub _pad: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
+pub(crate) struct RtCacheCfg {
+    pub lan_gen: u32,
+    pub wan_gen: u32,
+    pub lan_ttl: u32,
+    pub wan_ttl: u32,
+    pub refresh_ticks: u32,
+    pub _pad: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
+pub(crate) struct RtCacheCtrlBucket {
+    pub tags: u64,
+    pub seq: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable)]
+pub(crate) struct RtCacheCtrlState {
+    pub cfg: RtCacheCfg,
+    pub buckets: [RtCacheCtrlBucket; RT_CACHE_TABLES * RT_CACHE_BUCKETS],
+    pub l2_cnt_v4: [u32; RT_CACHE_BUCKETS],
+    pub l2_cnt_v6: [u32; RT_CACHE_BUCKETS],
+    pub ref_masks: [u8; RT_CACHE_TABLES * RT_CACHE_BUCKETS],
+}
+
+pub(crate) const RT_CACHE_CTRL_STATE_BYTES: u32 = std::mem::size_of::<RtCacheCtrlState>() as u32;
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
@@ -161,6 +251,17 @@ mod tests {
         assert_eq!(size_of::<Route6CacheValue>(), 16);
         assert_eq!(offset_of!(Route4CacheValue, link_chain_id), 12);
         assert_eq!(offset_of!(Route6CacheValue, link_chain_id), 12);
+
+        assert_eq!(size_of::<RtCacheSlotV4>(), 32);
+        assert_eq!(size_of::<RtCacheSlotV6>(), 64);
+        assert_size!(RtCacheCfg, share::rt_cache_cfg);
+        assert_size!(RtCacheCtrlBucket, share::rt_cache_ctrl_bucket);
+        assert_size!(RtCacheCtrlState, share::rt_cache_ctrl_state);
+        assert_field!(RtCacheCtrlState, share::rt_cache_ctrl_state, cfg);
+        assert_field!(RtCacheCtrlState, share::rt_cache_ctrl_state, buckets);
+        assert_field!(RtCacheCtrlState, share::rt_cache_ctrl_state, l2_cnt_v4);
+        assert_field!(RtCacheCtrlState, share::rt_cache_ctrl_state, l2_cnt_v6);
+        assert_field!(RtCacheCtrlState, share::rt_cache_ctrl_state, ref_masks);
 
         assert_eq!(size_of::<RouteTargetSelector>(), 200);
         assert_eq!(size_of::<RouteTargetBank>(), 408);

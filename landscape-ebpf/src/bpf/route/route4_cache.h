@@ -3,6 +3,10 @@
 #include <vmlinux.h>
 #include <bpf/bpf_helpers.h>
 
+#include "route/route_cache.h"
+#include "route/route4_slot.h"
+#include "chain/redirect_able.h"
+
 struct route4_cache_key {
     __be32 local_addr;
     __be32 remote_addr;
@@ -13,7 +17,7 @@ struct route4_cache_value {
     u8 has_mac;
     u8 is_docker;
     u8 xdp_redirect_able;
-    u8 _pad;
+    u8 is_pinned;
     __u32 ifindex;
     __u16 link_chain_id;
     u8 _pad_tail[2];
@@ -24,20 +28,359 @@ _Static_assert(sizeof(struct route4_cache_value) == 16, "route4_cache_value must
 _Static_assert(__builtin_offsetof(struct route4_cache_value, link_chain_id) == 12,
                "route4_cache_value link_chain_id must be at offset 12");
 
-// 缓存
-struct route4_each_cache {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(key_size, sizeof(struct route4_cache_key));
-    __uint(value_size, sizeof(struct route4_cache_value));
-    __uint(max_entries, 65536);
-};
+static __always_inline u64 rt4_pack_pair(__be32 local_addr, __be32 remote_addr) {
+    struct route4_cache_key k = {.local_addr = local_addr, .remote_addr = remote_addr};
+    u64 pair = 0;
+    __builtin_memcpy(&pair, &k, sizeof(pair));
+    return pair;
+}
 
-struct {
-    __uint(type, BPF_MAP_TYPE_ARRAY_OF_MAPS);
-    __type(key, u32);
-    __uint(max_entries, 2);
-    __uint(pinning, LIBBPF_PIN_BY_NAME);
-    __array(values, struct route4_each_cache);
-} rt4_cache_map SEC(".maps");
+static __always_inline int rt4_probe_bucket(struct rt_cache_ctrl_state *st, u32 tbl_idx, u32 bidx,
+                                            u32 bucket_byte_off, u8 want_tag, bool is_l2,
+                                            u64 addr_pair, u32 ports, u8 proto, u32 now,
+                                            u32 lan_gen, u32 wan_gen,
+                                            struct route4_cache_value *out) {
+    u32 flat_idx = tbl_idx * RT_CACHE_BUCKETS + bidx;
+    struct rt_cache_ctrl_bucket *ctrl = &st->buckets[flat_idx];
+
+#pragma unroll
+    for (int attempt = 0; attempt < 2; attempt++) {
+        u64 s1 = rt_cache_load_u64_acq(&ctrl->seq);
+        if (unlikely(s1 & 1ULL)) continue;
+
+        u64 tags = *(volatile const u64 *)&ctrl->tags;
+        u64 m = rt_cache_swar_match8(tags, want_tag);
+        if (likely(m == 0ULL)) {
+            if (likely(rt_cache_load_u64_acq(&ctrl->seq) == s1)) return 1;
+            continue;
+        }
+
+        u8 pbits = (u8)(s1 >> 56);
+        u8 rbits = *(volatile const u8 *)&st->ref_masks[flat_idx];
+        u32 lan_ttl = *(volatile const u32 *)&st->cfg.lan_ttl;
+        u32 wan_ttl = *(volatile const u32 *)&st->cfg.wan_ttl;
+
+        u32 found_way = RT_CACHE_WAYS;
+        u32 found_last = 0;
+        struct route4_cache_value snap = {0};
+
+#pragma unroll
+        for (u32 step = 0; step < RT_CACHE_WAYS; step++) {
+            if (likely(m == 0ULL)) break;
+            u32 w = rt_cache_first_way64(m);
+            m &= m - 1ULL;
+
+            struct rt_cache_slot_v4 __arena *sl =
+                (struct rt_cache_slot_v4 __arena *)rt_cache_arena_at(bucket_byte_off + (w << 5));
+            u64 sl_pair = *(volatile const u64 *)&sl->local_addr;
+            u32 sl_ports = *(volatile const u32 *)&sl->local_port;
+            if (sl_pair == addr_pair && (!is_l2 || (sl_ports == ports && sl->proto == proto))) {
+                bool is_pin = (pbits & (1U << w)) != 0U;
+                u32 g = sl->gen;
+                u32 ls = sl->last_seen;
+                u32 ifidx = sl->ifindex;
+                u32 ttl = is_pin ? wan_ttl : lan_ttl;
+                /* A LAN slot with ifindex == 0 is treated as a true miss;
+                 * a WAN_PIN slot with ifindex == 0 MUST hit so caller drops.
+                 * `ls == 0` handles userspace-seeded test entries before 1st hit. */
+                if ((is_pin || ifidx != 0U) && g == (is_pin ? wan_gen : lan_gen) &&
+                    (ttl == 0U || ls == 0U || (u32)(now - ls) <= ttl)) {
+                    u8 fl = sl->flags;
+                    snap.mark_value = sl->mark_value;
+                    snap.has_mac = (fl & RT_SLOT_FLAG_HAS_MAC) ? 1U : 0U;
+                    snap.is_docker = (fl & RT_SLOT_FLAG_IS_DOCKER) ? 1U : 0U;
+                    snap.xdp_redirect_able = (fl & RT_SLOT_FLAG_XDP_REDIRECT) ? 1U : 0U;
+                    snap.is_pinned = is_pin ? 1U : 0U;
+                    snap.ifindex = ifidx;
+                    snap.link_chain_id = sl->link_chain_id;
+                    found_way = w;
+                    found_last = ls;
+                    break;
+                }
+            }
+        }
+
+        if (unlikely(rt_cache_load_u64_acq(&ctrl->seq) != s1)) continue;
+        if (found_way == RT_CACHE_WAYS) return 1;
+
+        u8 wbit = (u8)(1U << found_way);
+        if (unlikely(!(rbits & wbit))) *(volatile u8 *)&st->ref_masks[flat_idx] = rbits | wbit;
+
+        u32 ref_thr = *(volatile const u32 *)&st->cfg.refresh_ticks;
+        if (unlikely(found_last == 0U || (ref_thr != 0U && (u32)(now - found_last) > ref_thr))) {
+            struct rt_cache_slot_v4 __arena *sl =
+                (struct rt_cache_slot_v4 __arena *)rt_cache_arena_at(bucket_byte_off +
+                                                                     (found_way << 5));
+            sl->last_seen = now ? now : 1U;
+        }
+
+        *out = snap;
+        return 0;
+    }
+    return 2;
+}
+
+static __always_inline bool rt_cache_lookup_v4(__be32 local_addr, __be32 remote_addr,
+                                               __be16 local_port, __be16 remote_port, u8 proto,
+                                               struct route4_cache_value *out) {
+    struct rt_cache_ctrl_state *st = rt_cache_ctrl();
+    if (unlikely(!st)) return false;
+
+    u32 now = (u32)bpf_jiffies64();
+    u64 addr_pair = rt4_pack_pair(local_addr, remote_addr);
+    u64 h1 = rt_cache_mix64(addr_pair);
+    u32 b1 = (u32)h1 & (RT_CACHE_BUCKETS - 1U);
+
+    u32 lan_gen = rt_cache_active_gen(&st->cfg.lan_gen);
+    u32 wan_gen = rt_cache_active_gen(&st->cfg.wan_gen);
+
+    if (unlikely(*(volatile const u32 *)&st->l2_cnt_v4[b1] != 0U && proto != 0U)) {
+        u32 ports = ((u32)local_port) | (((u32)remote_port) << 16);
+        u64 h2 = rt_cache_mix64(h1 ^ (((u64)ports << 16) | (u64)proto) ^ 0x9e3779b97f4a7c15ULL);
+        u32 b2 = (u32)h2 & (RT_CACHE_BUCKETS - 1U);
+        u8 tag2 = (u8)(h2 >> 56) | 0x80U;
+        if (rt4_probe_bucket(st, RT_CACHE_TBL_V4_L2, b2,
+                             RT_CACHE_OFF_V4_L2 + ((b2 * RT_CACHE_WAYS) << 5), tag2, true,
+                             addr_pair, ports, proto, now, lan_gen, wan_gen, out) == 0)
+            return true;
+    }
+
+    u8 tag1 = (u8)(h1 >> 56) | 0x80U;
+    return rt4_probe_bucket(st, RT_CACHE_TBL_V4_L1, b1,
+                            RT_CACHE_OFF_V4_L1 + ((b1 * RT_CACHE_WAYS) << 5), tag1, false,
+                            addr_pair, 0U, 0U, now, lan_gen, wan_gen, out) == 0;
+}
+
+static __always_inline void rt4_write_entry(__be32 local_addr, __be32 remote_addr,
+                                            __be16 local_port, __be16 remote_port, u8 proto,
+                                            bool is_l2, bool is_wan, u32 flow_mark, u32 ifindex,
+                                            u8 has_mac, u8 is_docker, u16 link_chain_id,
+                                            bool has_valid_target) {
+    struct rt_cache_ctrl_state *st = rt_cache_ctrl();
+    if (unlikely(!st)) return;
+
+    u32 tbl_idx = is_l2 ? RT_CACHE_TBL_V4_L2 : RT_CACHE_TBL_V4_L1;
+    u32 arena_base_off = is_l2 ? RT_CACHE_OFF_V4_L2 : RT_CACHE_OFF_V4_L1;
+
+    u64 addr_pair = rt4_pack_pair(local_addr, remote_addr);
+    u32 ports = is_l2 ? (((u32)local_port) | (((u32)remote_port) << 16)) : 0U;
+    u8 key_proto = is_l2 ? proto : 0U;
+
+    u64 h1 = rt_cache_mix64(addr_pair);
+    u32 new_b1 = (u32)h1 & (RT_CACHE_BUCKETS - 1U);
+    u64 h = is_l2
+                ? rt_cache_mix64(h1 ^ (((u64)ports << 16) | (u64)key_proto) ^ 0x9e3779b97f4a7c15ULL)
+                : h1;
+    u32 bidx = (u32)h & (RT_CACHE_BUCKETS - 1U);
+    u8 want_tag = (u8)(h >> 56) | 0x80U;
+
+    u32 flat_idx = tbl_idx * RT_CACHE_BUCKETS + bidx;
+    struct rt_cache_ctrl_bucket *ctrl = &st->buckets[flat_idx];
+    u64 s = rt_cache_load_u64_acq(&ctrl->seq);
+    if (unlikely(s & 1ULL)) return;
+    if (unlikely(__sync_val_compare_and_swap(&ctrl->seq, s, s | 1ULL) != s)) return;
+
+    u32 now_raw = (u32)bpf_jiffies64();
+    u32 now = now_raw ? now_raw : 1U;
+    u32 lan_gen = rt_cache_active_gen(&st->cfg.lan_gen);
+    u32 wan_gen = rt_cache_active_gen(&st->cfg.wan_gen);
+    u32 lan_ttl = *(volatile const u32 *)&st->cfg.lan_ttl;
+    u32 wan_ttl = *(volatile const u32 *)&st->cfg.wan_ttl;
+
+    u32 bucket_byte_off = arena_base_off + ((bidx * RT_CACHE_WAYS) << 5);
+    u32 hand = (u32)((s >> 53) & 7ULL);
+    u8 pbits = (u8)(s >> 56);
+    u8 rbits = *(volatile u8 *)&st->ref_masks[flat_idx];
+    u64 tags = ctrl->tags;
+
+    u32 hit_way = RT_CACHE_WAYS;
+    u64 m = rt_cache_swar_match8(tags, want_tag);
+#pragma unroll
+    for (u32 step = 0; step < RT_CACHE_WAYS; step++) {
+        if (m == 0ULL) break;
+        u32 w = rt_cache_first_way64(m);
+        m &= m - 1ULL;
+        struct rt_cache_slot_v4 __arena *sl =
+            (struct rt_cache_slot_v4 __arena *)rt_cache_arena_at(bucket_byte_off + (w << 5));
+        if (*(const u64 *)&sl->local_addr == addr_pair &&
+            (!is_l2 || (*(const u32 *)&sl->local_port == ports && sl->proto == key_proto))) {
+            hit_way = w;
+            break;
+        }
+    }
+
+    u32 victim = RT_CACHE_WAYS;
+    bool advance_hand = false;
+    bool was_occupied = false;
+    u32 old_b1 = 0;
+
+    if (hit_way < RT_CACHE_WAYS) {
+        struct rt_cache_slot_v4 __arena *sl =
+            (struct rt_cache_slot_v4 __arena *)rt_cache_arena_at(bucket_byte_off + (hit_way << 5));
+        bool slot_pin = (pbits & (1U << hit_way)) != 0U;
+        u32 sl_ls = sl->last_seen;
+        bool live_pin = slot_pin && sl->gen == wan_gen &&
+                        (wan_ttl == 0U || sl_ls == 0U || (u32)(now - sl_ls) <= wan_ttl);
+        bool live_lan = !slot_pin && sl->gen == lan_gen && sl->ifindex != 0U &&
+                        (lan_ttl == 0U || sl_ls == 0U || (u32)(now - sl_ls) <= lan_ttl);
+
+        if (is_wan) {
+            if (live_lan) {
+                /* Existing outbound LAN cache suppresses reverse WAN write. */
+                goto unlock;
+            }
+            if (live_pin) {
+                /* In-place WAN refresh: update link fields, preserve mark_value! */
+                u8 fl = RT_SLOT_FLAG_PINNED;
+                if (has_mac) fl |= RT_SLOT_FLAG_HAS_MAC;
+                if (sl->flags & RT_SLOT_FLAG_IS_DOCKER) fl |= RT_SLOT_FLAG_IS_DOCKER;
+                if (xdp_redirect_target_able(ifindex)) fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+                sl->ifindex = ifindex;
+                sl->flags = fl;
+                sl->link_chain_id = link_chain_id;
+                sl->last_seen = now;
+                *(volatile u8 *)&st->ref_masks[flat_idx] = rbits | (u8)(1U << hit_way);
+                goto unlock;
+            }
+        } else {
+            if (live_pin) {
+                /* Outbound LAN write must never overwrite a live WAN_PIN. */
+                goto unlock;
+            }
+            if (live_lan) {
+                sl->mark_value = flow_mark;
+                if (has_valid_target) {
+                    u8 fl = 0U;
+                    if (has_mac) fl |= RT_SLOT_FLAG_HAS_MAC;
+                    if (is_docker) fl |= RT_SLOT_FLAG_IS_DOCKER;
+                    if (xdp_redirect_target_able(ifindex)) fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+                    sl->ifindex = ifindex;
+                    sl->flags = fl;
+                    sl->link_chain_id = link_chain_id;
+                }
+                sl->last_seen = now;
+                *(volatile u8 *)&st->ref_masks[flat_idx] = rbits | (u8)(1U << hit_way);
+                goto unlock;
+            }
+            if (!has_valid_target) goto unlock;
+        }
+        victim = hit_way;
+        was_occupied = true;
+        old_b1 = new_b1;
+    } else {
+        if (!is_wan && !has_valid_target) goto unlock;
+
+        u64 empty_m = (~tags) & 0x8080808080808080ULL;
+        u32 lan_mask = (~(u32)pbits) & 0xffU;
+        if (empty_m != 0ULL) {
+            victim = rt_cache_first_way64(empty_m);
+        } else if (lan_mask != 0U) {
+            u32 best_way = rt_cache_pick_way8(lan_mask, hand);
+            u32 best_score = 0U;
+#pragma clang loop unroll(disable)
+            for (u32 step = 0; step < RT_CACHE_WAYS; step++) {
+                u32 w = (hand + step) & 7U;
+                if (!(lan_mask & (1U << w))) continue;
+                struct rt_cache_slot_v4 __arena *sl =
+                    (struct rt_cache_slot_v4 __arena *)rt_cache_arena_at(bucket_byte_off +
+                                                                         (w << 5));
+                u32 idle = (u32)(now - sl->last_seen);
+                u32 score;
+                if (sl->gen != lan_gen || sl->ifindex == 0U || (lan_ttl != 0U && idle > lan_ttl)) {
+                    score = 0xffffffffU;
+                } else {
+                    score = (idle > 0x70000000U) ? 0x70000000U : idle;
+                    if (!(rbits & (1U << w))) score += RT_CACHE_PROB_IDLE_BIAS;
+                }
+                if (score > best_score) {
+                    best_score = score;
+                    best_way = w;
+                }
+            }
+            victim = best_way;
+            advance_hand = true;
+            was_occupied = true;
+        } else {
+            u32 exp_way = RT_CACHE_WAYS;
+#pragma clang loop unroll(disable)
+            for (u32 w = 0; w < RT_CACHE_WAYS; w++) {
+                struct rt_cache_slot_v4 __arena *sl =
+                    (struct rt_cache_slot_v4 __arena *)rt_cache_arena_at(bucket_byte_off +
+                                                                         (w << 5));
+                if (sl->gen != wan_gen || (wan_ttl != 0U && (u32)(now - sl->last_seen) > wan_ttl)) {
+                    pbits &= (u8) ~(1U << w);
+                    exp_way = w;
+                    break;
+                }
+            }
+            if (exp_way < RT_CACHE_WAYS) {
+                victim = exp_way;
+                was_occupied = true;
+            } else if (is_wan) {
+                victim = hand;
+                advance_hand = true;
+                was_occupied = true;
+            } else {
+                goto unlock;
+            }
+        }
+    }
+
+    victim &= 7U;
+    {
+        struct rt_cache_slot_v4 __arena *sl =
+            (struct rt_cache_slot_v4 __arena *)rt_cache_arena_at(bucket_byte_off + (victim << 5));
+        if (is_l2 && hit_way == RT_CACHE_WAYS && was_occupied) {
+            old_b1 = (u32)rt_cache_mix64(*(const u64 *)&sl->local_addr) & (RT_CACHE_BUCKETS - 1U);
+        }
+
+        u8 fl = is_wan ? RT_SLOT_FLAG_PINNED : 0U;
+        if (has_mac) fl |= RT_SLOT_FLAG_HAS_MAC;
+        if (is_docker) fl |= RT_SLOT_FLAG_IS_DOCKER;
+        if (xdp_redirect_target_able(ifindex)) fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+
+        u32 target_gen = is_wan ? wan_gen : lan_gen;
+        sl->gen = target_gen;
+        /* If an un-prefaulted test Arena silently dropped the store via BPF
+         * exception fixup, abort before publishing a phantom tag in ctrl. */
+        if (unlikely(*(volatile const u32 *)&sl->gen == 0U)) {
+            was_occupied = false;
+            goto unlock;
+        }
+
+        if (is_l2 && hit_way == RT_CACHE_WAYS && (!was_occupied || old_b1 != new_b1))
+            __sync_fetch_and_add(&st->l2_cnt_v4[new_b1], 1U);
+
+        *(u64 *)&sl->local_addr = addr_pair;
+        *(u32 *)&sl->local_port = ports;
+        sl->proto = key_proto;
+        sl->flags = fl;
+        sl->link_chain_id = link_chain_id;
+        sl->mark_value = flow_mark;
+        sl->ifindex = ifindex;
+        sl->last_seen = now;
+
+        u32 shift = victim << 3;
+        ctrl->tags = (tags & ~(0xffULL << shift)) | ((u64)want_tag << shift);
+
+        u8 wbit = (u8)(1U << victim);
+        if (is_wan) {
+            pbits |= wbit;
+            *(volatile u8 *)&st->ref_masks[flat_idx] = rbits | wbit;
+        } else {
+            pbits &= (u8)~wbit;
+            *(volatile u8 *)&st->ref_masks[flat_idx] = rbits & (u8)~wbit;
+        }
+
+        if (advance_hand) hand = (victim + 1U) & 7U;
+    }
+
+unlock:;
+    u64 next_s = rt_cache_pack_seq(s, hand, pbits);
+    (void)__sync_val_compare_and_swap(&ctrl->seq, s | 1ULL, next_s);
+
+    if (is_l2 && hit_way == RT_CACHE_WAYS && was_occupied && old_b1 != new_b1)
+        __sync_fetch_and_add(&st->l2_cnt_v4[old_b1], -1);
+}
 
 #endif /* __LD_ROUTE4_CACHE_H__ */
