@@ -67,6 +67,7 @@ hickory-proto = { workspace = true, features = ["serde"] }
 socket2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+bincode = { workspace = true }
 
 chrono = { workspace = true }
 

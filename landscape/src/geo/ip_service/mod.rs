@@ -13,7 +13,8 @@ use landscape_common::{
 use uuid::Uuid;
 
 use std::{
-    collections::HashMap, collections::HashSet, fs, future::Future, net::IpAddr, time::Duration,
+    collections::HashMap, collections::HashSet, fs, future::Future, net::IpAddr, sync::Arc,
+    time::Duration,
 };
 
 use landscape_common::{args::LAND_HOME_PATH, event::dns::DstIpEvent};
@@ -34,6 +35,7 @@ use super::raw_file::{raw_dat_path, remove_raw_dat, sweep_orphan_raw_files};
 use super::storage::{geo_snapshot_path, remove_geo_snapshot, sweep_orphan_geo_snapshots};
 use super::{GeoCacheApplyResult, GeoTaskMode, GeoTaskRegistry, TaskGuard};
 
+mod legacy;
 mod snapshot_pipeline;
 #[cfg(test)]
 mod tests;
@@ -191,29 +193,30 @@ impl GeoIpService {
         config: GeoIpSourceConfig,
         mode: GeoTaskMode,
         cancel: CancellationToken,
+        legacy: Option<Arc<legacy::LegacyIpCache>>,
     ) {
         let service = self.clone();
         let source_id = config.id;
         self.spawn_tracked(task_label::task::GEO_IP_OBSERVER, async move {
             let _guard = TaskGuard::new(service.tasks.clone(), source_id);
-            service.run_geo_task(config, mode, &cancel).await;
+            service.run_geo_task(config, mode, &cancel, legacy).await;
         });
     }
 
     fn try_spawn_download_task(&self, config: GeoIpSourceConfig) -> bool {
         match self.tasks.insert(config.id, GeoSourceKind::Ip, GeoTaskPhase::Downloading) {
             Ok(cancel) => {
-                self.spawn_geo_task(config, GeoTaskMode::Download, cancel);
+                self.spawn_geo_task(config, GeoTaskMode::Download, cancel, None);
                 true
             }
             Err(()) => false,
         }
     }
 
-    fn spawn_restore_task(&self, config: &GeoIpSourceConfig) {
+    fn spawn_restore_task(&self, config: &GeoIpSourceConfig, legacy: Arc<legacy::LegacyIpCache>) {
         if let Ok(cancel) = self.tasks.insert(config.id, GeoSourceKind::Ip, GeoTaskPhase::Verifying)
         {
-            self.spawn_geo_task(config.clone(), GeoTaskMode::RestoreOnly, cancel);
+            self.spawn_geo_task(config.clone(), GeoTaskMode::RestoreOnly, cancel, Some(legacy));
         }
     }
 
@@ -248,7 +251,7 @@ impl GeoIpService {
 
         match self.tasks.insert(id, GeoSourceKind::Ip, GeoTaskPhase::Downloading) {
             Ok(cancel) => {
-                self.spawn_geo_task(config, GeoTaskMode::Download, cancel);
+                self.spawn_geo_task(config, GeoTaskMode::Download, cancel, None);
                 Ok(RawDatState::Started)
             }
             Err(()) => Ok(RawDatState::Running),
@@ -257,6 +260,20 @@ impl GeoIpService {
 
     pub async fn refresh(&self, force: bool) {
         let configs: Vec<GeoIpSourceConfig> = self.store.list().await.unwrap();
+
+        // Only touch the old cache when at least one URL source has neither a
+        // snapshot nor a raw file. After the one-time migration the snapshots
+        // exist, so later refreshes never decode the legacy files again.
+        let need_legacy = configs.iter().any(|config| {
+            matches!(config.source, GeoIpSource::Url { .. })
+                && !geo_snapshot_path("ip", config.id).exists()
+                && !raw_dat_path("ip", config.id).exists()
+        });
+        let legacy_cache = Arc::new(if need_legacy {
+            legacy::LegacyIpCache::load()
+        } else {
+            legacy::LegacyIpCache::default()
+        });
 
         let mut config_names = HashSet::new();
         let mut config_ids = HashSet::new();
@@ -268,11 +285,25 @@ impl GeoIpService {
 
             match &config.source {
                 GeoIpSource::Url { next_update_at, .. } => {
-                    // No snapshot and no raw means nothing to rebuild from:
-                    // fetch immediately instead of waiting for the schedule.
-                    let have_source = geo_snapshot_path("ip", config.id).exists()
-                        || raw_dat_path("ip", config.id).exists();
-                    let due = force || *next_update_at < now || !have_source;
+                    let has_snapshot = geo_snapshot_path("ip", config.id).exists();
+                    let has_raw = raw_dat_path("ip", config.id).exists();
+
+                    // On an upgrade the old raw/snapshot files are absent but
+                    // the pre-0.25 cache may still hold valid data. Restore
+                    // that first: a scheduled download that fails must not be
+                    // the only path attempted.
+                    if !has_snapshot && !has_raw && legacy_cache.has_name(&config.name) {
+                        tracing::info!(
+                            "geo ip source '{}' has only legacy cache; migrating before download",
+                            config.name
+                        );
+                        self.spawn_restore_task(&config, legacy_cache.clone());
+                        continue;
+                    }
+
+                    // No snapshot, raw, or legacy cache means nothing to
+                    // rebuild from: fetch immediately instead of waiting.
+                    let due = force || *next_update_at < now || (!has_snapshot && !has_raw);
                     if due {
                         if !self.try_spawn_download_task(config.clone()) {
                             tracing::debug!(
@@ -281,7 +312,7 @@ impl GeoIpService {
                             );
                         }
                     } else {
-                        self.spawn_restore_task(&config);
+                        self.spawn_restore_task(&config, legacy_cache.clone());
                     }
                 }
                 GeoIpSource::Direct { data } => {
@@ -474,7 +505,7 @@ impl GeoIpService {
             .tasks
             .insert(config.id, GeoSourceKind::Ip, GeoTaskPhase::Verifying)
             .map_err(|()| GeoError::TaskAlreadyRunning)?;
-        self.spawn_geo_task(config, GeoTaskMode::Upload(file_bytes.into()), cancel);
+        self.spawn_geo_task(config, GeoTaskMode::Upload(file_bytes.into()), cancel, None);
         Ok(())
     }
 }
