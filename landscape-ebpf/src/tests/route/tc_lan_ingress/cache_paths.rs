@@ -229,7 +229,16 @@ fn put_wan_cache_with_chain(
         link_chain_id,
         ..Default::default()
     };
-    put_rt4_cache_entry(&skel.maps, WAN_CACHE, client_addr(), remote_wan_addr(), entry);
+    put_rt4_cache_l2_entry(
+        &skel.maps,
+        WAN_CACHE,
+        client_addr(),
+        remote_wan_addr(),
+        12345,
+        443,
+        6,
+        entry,
+    );
 }
 
 #[test]
@@ -275,14 +284,7 @@ fn lan_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
 
 fn seed_wan_cache(skel: &TcLanIngressRouteSkel<'_>) {
     create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
-    put_rt4_cache_ifindex(
-        &skel.maps,
-        WAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-        TARGET_IFINDEX,
-        true,
-    );
+    put_wan_cache_with_chain(skel, TARGET_IFINDEX, true, 0);
 }
 
 #[test]
@@ -369,14 +371,7 @@ fn lan_ingress_wan_cache_no_mac_entry_redirects_directly() {
     // entry redirects immediately, without touching ip_mac_v4 or the packet.
     load_skel!("tc-lan-flow-wan-cache-nomac", skel);
     create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
-    put_rt4_cache_ifindex(
-        &skel.maps,
-        WAN_CACHE,
-        client_addr(),
-        remote_wan_addr(),
-        TARGET_IFINDEX,
-        false, // !has_mac
-    );
+    put_wan_cache_with_chain(&skel, TARGET_IFINDEX, false, 0);
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let (ret, out, mark, forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());

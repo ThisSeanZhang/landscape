@@ -6,6 +6,8 @@ pub(crate) mod test_route {
 mod packet;
 
 #[cfg(test)]
+mod five_tuple;
+#[cfg(test)]
 mod tc_lan_ingress;
 #[cfg(test)]
 mod tc_lan_ingress_v6;

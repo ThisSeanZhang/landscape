@@ -151,6 +151,14 @@ pub fn init_xdp_wan_route(
         ),
         "tc_wan_egress_route pin xdp_redirect_able"
     )?;
+    crate::bpf_ctx!(
+        pin_and_reuse_map(&mut egress_route_open_skel.maps.frag4_cache_lan, &paths.frag4_cache_lan),
+        "tc_wan_egress_route pin frag4_cache_lan"
+    )?;
+    crate::bpf_ctx!(
+        pin_and_reuse_map(&mut egress_route_open_skel.maps.frag6_cache_lan, &paths.frag6_cache_lan),
+        "tc_wan_egress_route pin frag6_cache_lan"
+    )?;
 
     let egress_route_skel = bpf_ctx!(egress_route_open_skel.load(), "load tc_wan_egress_route")?;
 

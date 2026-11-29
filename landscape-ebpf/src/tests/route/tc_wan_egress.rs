@@ -57,8 +57,8 @@ use crate::{
         helper::map::{
             LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE,
             WAN_ROUTE_TYPE, create_route4_cache_inner_map, insert_ip_mac_v4,
-            insert_route4_lan_entry, lookup_rt4_cache_value, normal_mark, put_rt4_cache_entry,
-            seed_flow_match_ip_v4, seed_flow_match_mac,
+            insert_route4_lan_entry, lookup_rt4_cache_l2_typed, lookup_rt4_cache_value,
+            normal_mark, put_rt4_cache_l2_entry, seed_flow_match_ip_v4, seed_flow_match_mac,
         },
         isolated_pin_root,
         pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn},
@@ -183,7 +183,16 @@ fn assert_no_route_cache(skel: &TcWanEgressRouteSkel<'_>) {
         lookup_rt4_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_wan_addr()).is_none()
     );
     assert!(
-        lookup_rt4_cache_value(&skel.maps, WAN_CACHE, local_addr(), remote_wan_addr()).is_none()
+        lookup_rt4_cache_l2_typed(
+            &skel.maps,
+            WAN_CACHE,
+            local_addr(),
+            remote_wan_addr(),
+            12345,
+            443,
+            6
+        )
+        .is_none()
     );
 }
 
@@ -960,11 +969,14 @@ fn wan_egress_honors_wan_pin_and_drops_when_pinned_ifindex_zero() {
     load_skel!("tc-wan-eg-wan-pin", skel);
     // Competing policy rule points to flow 5 / Drop, while WAN_PIN pins to chain 12 on TARGET_IFINDEX.
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_DROP_MARK);
-    put_rt4_cache_entry(
+    put_rt4_cache_l2_entry(
         &skel.maps,
         WAN_CACHE,
         local_addr(),
         remote_wan_addr(),
+        12345,
+        443,
+        6,
         Route4CacheValue {
             ifindex: TARGET_IFINDEX,
             link_chain_id: 12,
@@ -979,11 +991,14 @@ fn wan_egress_honors_wan_pin_and_drops_when_pinned_ifindex_zero() {
     assert_eq!(chain, 12);
 
     // Unresolved WAN_PIN (`ifindex == 0`) must drop instead of falling back to another WAN.
-    put_rt4_cache_entry(
+    put_rt4_cache_l2_entry(
         &skel.maps,
         WAN_CACHE,
         local_addr(),
         remote_wan_addr(),
+        12345,
+        443,
+        6,
         Route4CacheValue {
             ifindex: 0,
             link_chain_id: 12,

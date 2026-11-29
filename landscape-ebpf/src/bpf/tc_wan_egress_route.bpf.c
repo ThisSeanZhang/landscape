@@ -6,6 +6,7 @@
 #include <bpf/bpf_core_read.h>
 
 #include "base/landscape.h"
+#include "route/tc_route_l4.h"
 #include "route/route4_path.h"
 #include "route/route6_path.h"
 #include "route/route4_context.h"
@@ -40,169 +41,221 @@ struct {
 
 // ── tc_pick_wan & WAN-egress route cache helpers ──
 
+#define WAN_SEARCH_MISS 0
+#define WAN_SEARCH_DROP 1
+#define WAN_SEARCH_DISPATCH 2
+#define WAN_COLD_DISPATCH (-1000)
+
+struct wan_egress_dispatch {
+    u32 ifindex;
+    u16 link_chain_id;
+    u16 vlan_id;
+    u8 has_mac;
+    u8 is_docker;
+    u8 allow_docker_vlan;
+    u8 _pad;
+};
+
 static __always_inline int
-tc_route4_dispatch_wan_egress_target(struct __sk_buff *skb, u32 current_l3_offset,
-                                     u32 target_ifindex, u8 has_mac, u8 is_docker,
-                                     u16 link_chain_id, u16 vlan_id, bool allow_docker_vlan) {
-    if (target_ifindex != skb->ifindex) {
-        if (current_l3_offset == 0 && has_mac) {
-            if (prepend_dummy_mac(skb, is_docker) != 0) {
+tc_route4_dispatch_wan_egress_target(struct __sk_buff *skb,
+                                     const struct wan_egress_dispatch *disp) {
+    if (disp->ifindex != skb->ifindex) {
+        if (current_l3_offset == 0 && disp->has_mac) {
+            if (prepend_dummy_mac(skb, disp->is_docker) != 0) {
                 ld_from_wan_log("add dummy_mac fail");
                 return TC_ACT_SHOT;
             }
         }
 
-        if (allow_docker_vlan && is_docker) {
-            int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, vlan_id);
+        if (disp->allow_docker_vlan && disp->is_docker) {
+            int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, disp->vlan_id);
             if (ret) ld_from_wan_log("bpf_skb_vlan_push error");
-            return bpf_redirect(target_ifindex, 0);
+            return bpf_redirect(disp->ifindex, 0);
         }
 
         // The target link's egress root owns the Ethernet rewrite and the
         // neighbour fallback. Mark the cross-link handoff and let the
         // target egress hook enter that root.
-        tc_cb_mark_forwarded(skb, link_chain_id);
+        tc_cb_mark_forwarded(skb, disp->link_chain_id);
         skb->cb[0] |= TC_CB_REROUTED;
-        return bpf_redirect(target_ifindex, 0);
+        return bpf_redirect(disp->ifindex, 0);
     }
 
-    bpf_tail_call(skb, &tc_wan_egress_roots, link_chain_id);
+    bpf_tail_call(skb, &tc_wan_egress_roots, disp->link_chain_id);
     return TC_ACT_SHOT;
 }
 
-static __always_inline bool
-tc_route4_search_cache_in_wan_egress(struct __sk_buff *skb, u32 current_l3_offset,
-                                     const struct route4_context *context, u32 *flow_mark,
-                                     int *verdict_out) {
+static __noinline int tc_route4_wan_egress_search_sub(struct __sk_buff *skb,
+                                                      const struct route4_context *context,
+                                                      u32 *flow_mark,
+                                                      struct wan_egress_dispatch *disp) {
     struct route4_cache_value target = {0};
-    if (!rt_cache_lookup_v4(context->saddr, context->daddr, 0, 0, 0, &target)) {
-        return false;
+    if (!rt_cache_lookup_v4(context->saddr, context->daddr, context->sport, context->dport,
+                            context->l4_protocol, &target)) {
+        return WAN_SEARCH_MISS;
     }
 
     if (target.is_pinned) {
         if (target.ifindex == 0) {
-            *verdict_out = TC_ACT_SHOT;
-            return true;
+            return WAN_SEARCH_DROP;
         }
-        *verdict_out = tc_route4_dispatch_wan_egress_target(skb, current_l3_offset, target.ifindex,
-                                                            target.has_mac, target.is_docker,
-                                                            target.link_chain_id, 0, false);
-        return true;
+        disp->ifindex = target.ifindex;
+        disp->link_chain_id = target.link_chain_id;
+        disp->vlan_id = 0;
+        disp->has_mac = target.has_mac;
+        disp->is_docker = target.is_docker;
+        disp->allow_docker_vlan = 0;
+        return WAN_SEARCH_DISPATCH;
     }
 
     if (target.ifindex != 0) {
         *flow_mark = target.mark_value;
         skb_set_mark(skb, target.mark_value);
-        *verdict_out = tc_route4_dispatch_wan_egress_target(
-            skb, current_l3_offset, target.ifindex, target.has_mac, target.is_docker,
-            target.link_chain_id, route_flow_mark_vlan_id(target.mark_value), true);
-        return true;
+        disp->ifindex = target.ifindex;
+        disp->link_chain_id = target.link_chain_id;
+        disp->vlan_id = route_flow_mark_vlan_id(target.mark_value);
+        disp->has_mac = target.has_mac;
+        disp->is_docker = target.is_docker;
+        disp->allow_docker_vlan = 1;
+        return WAN_SEARCH_DISPATCH;
     }
 
-    return false;
+    return WAN_SEARCH_MISS;
 }
 
-static __always_inline int
-tc_route4_pick_wan_in_wan_egress(struct __sk_buff *skb, u32 current_l3_offset,
-                                 const struct route4_context *context, const u32 flow_id,
-                                 struct route4_target_info *target_info) {
-    const u32 resolved_flow_id = get_flow_id(flow_id);
+static __noinline int tc_route4_wan_egress_cold(struct __sk_buff *skb, struct route4_context *ctx,
+                                                bool run_verdict, u32 *flow_mark_io,
+                                                struct wan_egress_dispatch *disp) {
+    int ret = tc_route4_lan_redirect_check_in_wan_egress(skb, current_l3_offset, ctx);
+    if (ret != TC_ACT_OK) {
+        return ret;
+    }
 
-    if (unlikely(!route4_pick_target(resolved_flow_id, context->daddr, target_info))) {
+    u32 flow_mark = *flow_mark_io;
+    if (run_verdict) {
+        ret = route4_flow_verdict(skb, current_l3_offset, ctx, &flow_mark);
+        if (ret != TC_ACT_OK) {
+            return ret;
+        }
+        *flow_mark_io = flow_mark;
+        skb_set_mark(skb, flow_mark);
+    }
+
+    const u32 resolved_flow_id = get_flow_id(flow_mark);
+    struct route4_target_info picked = {0};
+    bool use_l2 = false;
+
+    if (unlikely(!route4_pick_target(resolved_flow_id, ctx, &picked, &use_l2))) {
         if (resolved_flow_id == 0) {
-            ld_from_wan_log("DROP default flow v4, no target for: %pI4 -> %pI4", &context->saddr,
-                            &context->daddr);
+            ld_from_wan_log("DROP default flow v4, no target for: %pI4 -> %pI4", &ctx->saddr,
+                            &ctx->daddr);
             return TC_ACT_SHOT;
         }
-        ld_from_wan_log("DROP flow_id v4: %d, ip: %pI4 -> %pI4", resolved_flow_id, &context->saddr,
-                        &context->daddr);
+        ld_from_wan_log("DROP flow_id v4: %d, ip: %pI4 -> %pI4", resolved_flow_id, &ctx->saddr,
+                        &ctx->daddr);
         return TC_ACT_SHOT;
     }
 
-    if (target_info->ifindex != skb->ifindex && current_l3_offset == 0 && target_info->has_mac) {
-        if (prepend_dummy_mac(skb, target_info->is_docker) != 0) {
-            ld_from_wan_log("add dummy_mac fail");
-            return TC_ACT_SHOT;
-        }
-        current_l3_offset = 14;
-    }
+    // Record the selected egress target BEFORE returning to `bpf_tail_call`
+    // (which never returns on same-device dispatch), pinning local/forwarded
+    // egress flows to the chosen WAN chain across multipath default routes.
+    route4_set_cache_in_lan(ctx, flow_mark, &picked, use_l2);
 
-    // Record the selected egress target BEFORE `bpf_tail_call` (which never
-    // returns on same-device dispatch), pinning local/forwarded egress flows
-    // to the chosen WAN chain across multipath default routes.
-    route4_set_cache_in_lan(context, flow_id, target_info);
-
-    return tc_route4_dispatch_wan_egress_target(
-        skb, current_l3_offset, target_info->ifindex, target_info->has_mac, target_info->is_docker,
-        target_info->link_chain_id, get_flow_vlan_id(resolved_flow_id), true);
+    disp->ifindex = picked.ifindex;
+    disp->link_chain_id = picked.link_chain_id;
+    disp->vlan_id = get_flow_vlan_id(resolved_flow_id);
+    disp->has_mac = picked.has_mac;
+    disp->is_docker = picked.is_docker;
+    disp->allow_docker_vlan = 1;
+    return WAN_COLD_DISPATCH;
 }
 
 static __always_inline int
-tc_route6_dispatch_wan_egress_target(struct __sk_buff *skb, u32 current_l3_offset,
-                                     u32 target_ifindex, u8 has_mac, u8 is_docker,
-                                     u16 link_chain_id, u16 vlan_id, bool allow_docker_vlan) {
-    if (target_ifindex != skb->ifindex) {
-        if (current_l3_offset == 0 && has_mac) {
+tc_route6_dispatch_wan_egress_target(struct __sk_buff *skb,
+                                     const struct wan_egress_dispatch *disp) {
+    if (disp->ifindex != skb->ifindex) {
+        if (current_l3_offset == 0 && disp->has_mac) {
             if (prepend_dummy_mac_v6(skb) != 0) {
                 ld_from_wan_log("add dummy_mac fail");
                 return TC_ACT_SHOT;
             }
         }
 
-        if (allow_docker_vlan && is_docker) {
-            int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, vlan_id);
+        if (disp->allow_docker_vlan && disp->is_docker) {
+            int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, disp->vlan_id);
             if (ret) ld_from_wan_log("bpf_skb_vlan_push error");
-            return bpf_redirect(target_ifindex, 0);
+            return bpf_redirect(disp->ifindex, 0);
         }
 
         // The target link's egress root owns the Ethernet rewrite.
-        tc_cb_mark_forwarded(skb, link_chain_id);
-        return bpf_redirect(target_ifindex, 0);
+        tc_cb_mark_forwarded(skb, disp->link_chain_id);
+        return bpf_redirect(disp->ifindex, 0);
     }
 
-    bpf_tail_call(skb, &tc_wan_egress_roots, link_chain_id);
+    bpf_tail_call(skb, &tc_wan_egress_roots, disp->link_chain_id);
     return TC_ACT_SHOT;
 }
 
-static __always_inline bool
-tc_route6_search_cache_in_wan_egress(struct __sk_buff *skb, u32 current_l3_offset,
-                                     const struct route6_context *context, u32 *flow_mark,
-                                     int *verdict_out) {
+static __noinline int tc_route6_wan_egress_search_sub(struct __sk_buff *skb,
+                                                      const struct route6_context *context,
+                                                      u32 *flow_mark,
+                                                      struct wan_egress_dispatch *disp) {
     struct route6_cache_value target = {0};
-    if (!rt_cache_lookup_v6(&context->saddr, &context->daddr, 0, 0, 0, &target)) {
-        return false;
+    if (!rt_cache_lookup_v6(&context->saddr, &context->daddr, context->sport, context->dport,
+                            context->l4_protocol, &target)) {
+        return WAN_SEARCH_MISS;
     }
 
     if (target.is_pinned) {
         if (target.ifindex == 0) {
-            *verdict_out = TC_ACT_SHOT;
-            return true;
+            return WAN_SEARCH_DROP;
         }
-        *verdict_out = tc_route6_dispatch_wan_egress_target(skb, current_l3_offset, target.ifindex,
-                                                            target.has_mac, target.is_docker,
-                                                            target.link_chain_id, 0, false);
-        return true;
+        disp->ifindex = target.ifindex;
+        disp->link_chain_id = target.link_chain_id;
+        disp->vlan_id = 0;
+        disp->has_mac = target.has_mac;
+        disp->is_docker = target.is_docker;
+        disp->allow_docker_vlan = 0;
+        return WAN_SEARCH_DISPATCH;
     }
 
     if (target.ifindex != 0) {
         *flow_mark = target.mark_value;
         skb_set_mark(skb, target.mark_value);
-        *verdict_out = tc_route6_dispatch_wan_egress_target(
-            skb, current_l3_offset, target.ifindex, target.has_mac, target.is_docker,
-            target.link_chain_id, route_flow_mark_vlan_id(target.mark_value), true);
-        return true;
+        disp->ifindex = target.ifindex;
+        disp->link_chain_id = target.link_chain_id;
+        disp->vlan_id = route_flow_mark_vlan_id(target.mark_value);
+        disp->has_mac = target.has_mac;
+        disp->is_docker = target.is_docker;
+        disp->allow_docker_vlan = 1;
+        return WAN_SEARCH_DISPATCH;
     }
 
-    return false;
+    return WAN_SEARCH_MISS;
 }
 
-static __always_inline int
-tc_route6_pick_wan_in_wan_egress(struct __sk_buff *skb, u32 current_l3_offset,
-                                 const struct route6_context *context, const u32 flow_id,
-                                 struct route6_target_info *target_info) {
-    const u32 resolved_flow_id = get_flow_id(flow_id);
+static __noinline int tc_route6_wan_egress_cold(struct __sk_buff *skb, struct route6_context *ctx,
+                                                bool run_verdict, u32 *flow_mark_io,
+                                                struct wan_egress_dispatch *disp) {
+    int ret = tc_route6_lan_redirect_check_in_wan_egress(skb, current_l3_offset, ctx);
+    if (ret != TC_ACT_OK) {
+        return ret;
+    }
 
-    if (unlikely(!route6_pick_target(resolved_flow_id, &context->daddr, target_info))) {
+    u32 flow_mark = *flow_mark_io;
+    if (run_verdict) {
+        ret = route6_flow_verdict(skb, current_l3_offset, ctx, &flow_mark);
+        if (ret != TC_ACT_OK) {
+            return ret;
+        }
+        *flow_mark_io = flow_mark;
+        skb_set_mark(skb, flow_mark);
+    }
+
+    const u32 resolved_flow_id = get_flow_id(flow_mark);
+    struct route6_target_info picked = {0};
+    bool use_l2 = false;
+    if (unlikely(!route6_pick_target(resolved_flow_id, ctx, &picked, &use_l2))) {
         if (resolved_flow_id == 0) {
             ld_from_wan_log("DROP default flow v6, no target");
             return TC_ACT_SHOT;
@@ -211,19 +264,15 @@ tc_route6_pick_wan_in_wan_egress(struct __sk_buff *skb, u32 current_l3_offset,
         return TC_ACT_SHOT;
     }
 
-    if (target_info->ifindex != skb->ifindex && current_l3_offset == 0 && target_info->has_mac) {
-        if (prepend_dummy_mac_v6(skb) != 0) {
-            ld_from_wan_log("add dummy_mac fail");
-            return TC_ACT_SHOT;
-        }
-        current_l3_offset = 14;
-    }
+    route6_set_cache_in_lan(ctx, flow_mark, &picked, use_l2);
 
-    route6_set_cache_in_lan(context, flow_id, target_info);
-
-    return tc_route6_dispatch_wan_egress_target(
-        skb, current_l3_offset, target_info->ifindex, target_info->has_mac, target_info->is_docker,
-        target_info->link_chain_id, get_flow_vlan_id(resolved_flow_id), true);
+    disp->ifindex = picked.ifindex;
+    disp->link_chain_id = picked.link_chain_id;
+    disp->vlan_id = get_flow_vlan_id(resolved_flow_id);
+    disp->has_mac = picked.has_mac;
+    disp->is_docker = picked.is_docker;
+    disp->allow_docker_vlan = 1;
+    return WAN_COLD_DISPATCH;
 }
 
 // ── route workers ──
@@ -252,25 +301,21 @@ int tc_route4_wan_egress(struct __sk_buff *skb) {
         return TC_ACT_UNSPEC;
     }
 
-    if (tc_route4_search_cache_in_wan_egress(skb, current_l3_offset, &context, &flow_mark, &ret)) {
+    struct wan_egress_dispatch disp = {0};
+    int sret = tc_route4_wan_egress_search_sub(skb, &context, &flow_mark, &disp);
+    if (sret == WAN_SEARCH_DROP) return TC_ACT_SHOT;
+    if (sret == WAN_SEARCH_DISPATCH) {
+        route4_frag_cache_store_first(&context);
+        return tc_route4_dispatch_wan_egress_target(skb, &disp);
+    }
+
+    ret = tc_route4_wan_egress_cold(skb, &context, true, &flow_mark, &disp);
+    if (ret != WAN_COLD_DISPATCH) {
         return ret;
     }
 
-    ret = tc_route4_lan_redirect_check_in_wan_egress(skb, current_l3_offset, &context);
-    if (ret != TC_ACT_OK) {
-        return ret;
-    }
-
-    ret = route4_flow_verdict(skb, current_l3_offset, &context, &flow_mark);
-    if (ret != TC_ACT_OK) {
-        return ret;
-    }
-    skb_set_mark(skb, flow_mark);
-
-    struct route4_target_info picked = {0};
-    ret = tc_route4_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark, &picked);
-
-    return ret;
+    route4_frag_cache_store_first(&context);
+    return tc_route4_dispatch_wan_egress_target(skb, &disp);
 }
 
 SEC("tc/egress")
@@ -297,19 +342,21 @@ int tc_route4_wan_direct_egress(struct __sk_buff *skb) {
         return TC_ACT_UNSPEC;
     }
 
-    if (tc_route4_search_cache_in_wan_egress(skb, current_l3_offset, &context, &flow_mark, &ret)) {
+    struct wan_egress_dispatch disp = {0};
+    int sret = tc_route4_wan_egress_search_sub(skb, &context, &flow_mark, &disp);
+    if (sret == WAN_SEARCH_DROP) return TC_ACT_SHOT;
+    if (sret == WAN_SEARCH_DISPATCH) {
+        route4_frag_cache_store_first(&context);
+        return tc_route4_dispatch_wan_egress_target(skb, &disp);
+    }
+
+    ret = tc_route4_wan_egress_cold(skb, &context, false, &flow_mark, &disp);
+    if (ret != WAN_COLD_DISPATCH) {
         return ret;
     }
 
-    ret = tc_route4_lan_redirect_check_in_wan_egress(skb, current_l3_offset, &context);
-    if (ret != TC_ACT_OK) {
-        return ret;
-    }
-
-    struct route4_target_info picked = {0};
-    ret = tc_route4_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark, &picked);
-
-    return ret;
+    route4_frag_cache_store_first(&context);
+    return tc_route4_dispatch_wan_egress_target(skb, &disp);
 }
 
 SEC("tc/egress")
@@ -336,25 +383,21 @@ int tc_route6_wan_egress(struct __sk_buff *skb) {
         return TC_ACT_UNSPEC;
     }
 
-    if (tc_route6_search_cache_in_wan_egress(skb, current_l3_offset, &context, &flow_mark, &ret)) {
+    struct wan_egress_dispatch disp = {0};
+    int sret = tc_route6_wan_egress_search_sub(skb, &context, &flow_mark, &disp);
+    if (sret == WAN_SEARCH_DROP) return TC_ACT_SHOT;
+    if (sret == WAN_SEARCH_DISPATCH) {
+        route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
+        return tc_route6_dispatch_wan_egress_target(skb, &disp);
+    }
+
+    ret = tc_route6_wan_egress_cold(skb, &context, true, &flow_mark, &disp);
+    if (ret != WAN_COLD_DISPATCH) {
         return ret;
     }
 
-    ret = tc_route6_lan_redirect_check_in_wan_egress(skb, current_l3_offset, &context);
-    if (ret != TC_ACT_OK) {
-        return ret;
-    }
-
-    ret = route6_flow_verdict(skb, current_l3_offset, &context, &flow_mark);
-    if (ret != TC_ACT_OK) {
-        return ret;
-    }
-    skb_set_mark(skb, flow_mark);
-
-    struct route6_target_info picked = {0};
-    ret = tc_route6_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark, &picked);
-
-    return ret;
+    route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
+    return tc_route6_dispatch_wan_egress_target(skb, &disp);
 }
 
 SEC("tc/egress")
@@ -381,19 +424,21 @@ int tc_route6_wan_direct_egress(struct __sk_buff *skb) {
         return TC_ACT_UNSPEC;
     }
 
-    if (tc_route6_search_cache_in_wan_egress(skb, current_l3_offset, &context, &flow_mark, &ret)) {
+    struct wan_egress_dispatch disp = {0};
+    int sret = tc_route6_wan_egress_search_sub(skb, &context, &flow_mark, &disp);
+    if (sret == WAN_SEARCH_DROP) return TC_ACT_SHOT;
+    if (sret == WAN_SEARCH_DISPATCH) {
+        route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
+        return tc_route6_dispatch_wan_egress_target(skb, &disp);
+    }
+
+    ret = tc_route6_wan_egress_cold(skb, &context, false, &flow_mark, &disp);
+    if (ret != WAN_COLD_DISPATCH) {
         return ret;
     }
 
-    ret = tc_route6_lan_redirect_check_in_wan_egress(skb, current_l3_offset, &context);
-    if (ret != TC_ACT_OK) {
-        return ret;
-    }
-
-    struct route6_target_info picked = {0};
-    ret = tc_route6_pick_wan_in_wan_egress(skb, current_l3_offset, &context, flow_mark, &picked);
-
-    return ret;
+    route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
+    return tc_route6_dispatch_wan_egress_target(skb, &disp);
 }
 
 struct {

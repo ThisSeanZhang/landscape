@@ -34,6 +34,10 @@ use crate::maps::route::types::{
     RT_SLOT_FLAG_IS_DOCKER, RT_SLOT_FLAG_XDP_REDIRECT, Route4CacheValue, Route6CacheValue,
     RtCacheCtrlState, RtCacheSlotV4, RtCacheSlotV6,
 };
+#[cfg(test)]
+use crate::maps::route::types::{
+    RT_CACHE_OFF_V4_L2, RT_CACHE_OFF_V6_L2, RT_CACHE_TBL_V4_L2, RT_CACHE_TBL_V6_L2,
+};
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const WAN_CACHE: u32 = 0;
@@ -218,6 +222,114 @@ impl RouteCache {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn put_v4_l2(
+        &self,
+        cache_type: u32,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+        val: Route4CacheValue,
+    ) {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            put_raw_v4_l2(
+                self.ctrl_ptr,
+                self.arena_ptr,
+                cache_type,
+                local,
+                remote,
+                local_port,
+                remote_port,
+                proto,
+                val,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn put_v6_l2(
+        &self,
+        cache_type: u32,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+        val: Route6CacheValue,
+    ) {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            put_raw_v6_l2(
+                self.ctrl_ptr,
+                self.arena_ptr,
+                cache_type,
+                local,
+                remote,
+                local_port,
+                remote_port,
+                proto,
+                val,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+    pub(crate) fn lookup_v4_l2(
+        &self,
+        filter_cache_type: Option<u32>,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+    ) -> Option<Route4CacheValue> {
+        unsafe {
+            lookup_raw_v4_l2(
+                self.ctrl_ptr,
+                self.arena_ptr,
+                filter_cache_type,
+                local,
+                remote,
+                local_port,
+                remote_port,
+                proto,
+            )
+        }
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+    pub(crate) fn lookup_v6_l2(
+        &self,
+        filter_cache_type: Option<u32>,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+    ) -> Option<Route6CacheValue> {
+        unsafe {
+            lookup_raw_v6_l2(
+                self.ctrl_ptr,
+                self.arena_ptr,
+                filter_cache_type,
+                local,
+                remote,
+                local_port,
+                remote_port,
+                proto,
+            )
+        }
+    }
+
+    #[cfg(test)]
     #[cfg_attr(not(feature = "test-chain"), allow(dead_code))]
     pub(crate) fn count_entries_v4(&self, cache_type: u32) -> usize {
         unsafe { count_raw_entries_v4(self.ctrl_ptr, self.arena_ptr, cache_type) }
@@ -332,6 +444,8 @@ unsafe fn lookup_raw_v4(
     local: Ipv4Addr,
     remote: Ipv4Addr,
 ) -> Option<Route4CacheValue> {
+    #[cfg(test)]
+    assert_ne!(filter_cache_type, Some(WAN_CACHE), "WAN_CACHE lives in L2; use lookup_v4_l2");
     let (l_be, r_be, pair) = pack_v4_pair(local, remote);
     let h1 = mix64(pair);
     let b1 = (h1 as usize) & (RT_CACHE_BUCKETS - 1);
@@ -397,6 +511,8 @@ unsafe fn lookup_raw_v6(
     local: Ipv6Addr,
     remote: Ipv6Addr,
 ) -> Option<Route6CacheValue> {
+    #[cfg(test)]
+    assert_ne!(filter_cache_type, Some(WAN_CACHE), "WAN_CACHE lives in L2; use lookup_v6_l2");
     let (lb, rb, a) = pack_v6_pair(local, remote);
     let h1 = hash_v6_pair(&a);
     let b1 = (h1 as usize) & (RT_CACHE_BUCKETS - 1);
@@ -456,6 +572,164 @@ unsafe fn lookup_raw_v6(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn lookup_raw_v4_l2(
+    ctrl_ptr: *const RtCacheCtrlState,
+    arena_ptr: *const u8,
+    filter_cache_type: Option<u32>,
+    local: Ipv4Addr,
+    remote: Ipv4Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+) -> Option<Route4CacheValue> {
+    let (l_be, r_be, pair) = pack_v4_pair(local, remote);
+    let lp_be = local_port.to_be();
+    let rp_be = remote_port.to_be();
+    let ports = (lp_be as u32) | ((rp_be as u32) << 16);
+    let h1 = mix64(pair);
+    let h2 = mix64(h1 ^ (((ports as u64) << 16) | (proto as u64)) ^ 0x9e37_79b9_7f4a_7c15);
+    let b2 = (h2 as usize) & (RT_CACHE_BUCKETS - 1);
+    let want_tag = ((h2 >> 56) as u8) | 0x80;
+    let flat_idx = RT_CACHE_TBL_V4_L2 * RT_CACHE_BUCKETS + b2;
+
+    let lan_gen = active_gen(unsafe {
+        (&*(&raw const (*ctrl_ptr).cfg.lan_gen).cast::<AtomicU32>()).load(Ordering::Acquire)
+    });
+    let wan_gen = active_gen(unsafe {
+        (&*(&raw const (*ctrl_ptr).cfg.wan_gen).cast::<AtomicU32>()).load(Ordering::Acquire)
+    });
+    let bctrl = unsafe { &raw const (*ctrl_ptr).buckets[flat_idx] };
+    let s = unsafe { (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).load(Ordering::Acquire) };
+    let pbits = (s >> 56) as u8;
+    let tags =
+        unsafe { (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed) };
+
+    let bucket_off = RT_CACHE_OFF_V4_L2 + b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+    for w in 0..RT_CACHE_WAYS {
+        let tag_w = ((tags >> (w * 8)) & 0xff) as u8;
+        if tag_w != want_tag {
+            continue;
+        }
+        let sl = unsafe {
+            std::ptr::read_volatile(
+                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+            )
+        };
+        if sl.local_addr != l_be
+            || sl.remote_addr != r_be
+            || sl.local_port != lp_be
+            || sl.remote_port != rp_be
+            || sl.proto != proto
+        {
+            continue;
+        }
+        let is_pin = (pbits & (1u8 << w)) != 0;
+        if sl.slot_gen != if is_pin { wan_gen } else { lan_gen } {
+            continue;
+        }
+        if let Some(ct) = filter_cache_type {
+            if ct == WAN_CACHE && !is_pin {
+                continue;
+            }
+            if ct == LAN_CACHE && is_pin {
+                continue;
+            }
+        }
+        return Some(Route4CacheValue {
+            mark_value: sl.mark_value,
+            has_mac: u8::from((sl.flags & RT_SLOT_FLAG_HAS_MAC) != 0),
+            is_docker: u8::from((sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0),
+            xdp_redirect_able: u8::from((sl.flags & RT_SLOT_FLAG_XDP_REDIRECT) != 0),
+            is_pinned: u8::from(is_pin),
+            ifindex: sl.ifindex,
+            link_chain_id: sl.link_chain_id,
+            _pad_tail: [0; 2],
+        });
+    }
+    None
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn lookup_raw_v6_l2(
+    ctrl_ptr: *const RtCacheCtrlState,
+    arena_ptr: *const u8,
+    filter_cache_type: Option<u32>,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+) -> Option<Route6CacheValue> {
+    let (lb, rb, a) = pack_v6_pair(local, remote);
+    let lp_be = local_port.to_be();
+    let rp_be = remote_port.to_be();
+    let ports = (lp_be as u32) | ((rp_be as u32) << 16);
+    let h1 = hash_v6_pair(&a);
+    let h2 = mix64(h1 ^ (((ports as u64) << 16) | (proto as u64)) ^ 0x94d0_49bb_1331_11eb);
+    let b2 = (h2 as usize) & (RT_CACHE_BUCKETS - 1);
+    let want_tag = ((h2 >> 56) as u8) | 0x80;
+    let flat_idx = RT_CACHE_TBL_V6_L2 * RT_CACHE_BUCKETS + b2;
+
+    let lan_gen = active_gen(unsafe {
+        (&*(&raw const (*ctrl_ptr).cfg.lan_gen).cast::<AtomicU32>()).load(Ordering::Acquire)
+    });
+    let wan_gen = active_gen(unsafe {
+        (&*(&raw const (*ctrl_ptr).cfg.wan_gen).cast::<AtomicU32>()).load(Ordering::Acquire)
+    });
+    let bctrl = unsafe { &raw const (*ctrl_ptr).buckets[flat_idx] };
+    let s = unsafe { (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).load(Ordering::Acquire) };
+    let pbits = (s >> 56) as u8;
+    let tags =
+        unsafe { (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed) };
+
+    let bucket_off = RT_CACHE_OFF_V6_L2 + b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+    for w in 0..RT_CACHE_WAYS {
+        let tag_w = ((tags >> (w * 8)) & 0xff) as u8;
+        if tag_w != want_tag {
+            continue;
+        }
+        let sl = unsafe {
+            std::ptr::read_volatile(
+                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+            )
+        };
+        if sl.local_addr != lb
+            || sl.remote_addr != rb
+            || sl.local_port != lp_be
+            || sl.remote_port != rp_be
+            || sl.proto != proto
+        {
+            continue;
+        }
+        let is_pin = (pbits & (1u8 << w)) != 0;
+        if sl.slot_gen != if is_pin { wan_gen } else { lan_gen } {
+            continue;
+        }
+        if let Some(ct) = filter_cache_type {
+            if ct == WAN_CACHE && !is_pin {
+                continue;
+            }
+            if ct == LAN_CACHE && is_pin {
+                continue;
+            }
+        }
+        return Some(Route6CacheValue {
+            mark_value: sl.mark_value,
+            has_mac: u8::from((sl.flags & RT_SLOT_FLAG_HAS_MAC) != 0),
+            is_docker: u8::from((sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0),
+            xdp_redirect_able: u8::from((sl.flags & RT_SLOT_FLAG_XDP_REDIRECT) != 0),
+            is_pinned: u8::from(is_pin),
+            ifindex: sl.ifindex,
+            link_chain_id: sl.link_chain_id,
+            _pad_tail: [0; 2],
+        });
+    }
+    None
+}
+
+#[cfg(test)]
 unsafe fn put_raw_v4(
     ctrl_ptr: *mut RtCacheCtrlState,
     arena_ptr: *mut u8,
@@ -464,7 +738,8 @@ unsafe fn put_raw_v4(
     remote: Ipv4Addr,
     val: Route4CacheValue,
 ) {
-    let is_wan = cache_type == WAN_CACHE;
+    assert_eq!(cache_type, LAN_CACHE, "WAN_CACHE lives in L2; use put_v4_l2");
+    let is_wan = false;
     let (l_be, r_be, pair) = pack_v4_pair(local, remote);
     let h1 = mix64(pair);
     let b1 = (h1 as usize) & (RT_CACHE_BUCKETS - 1);
@@ -588,7 +863,8 @@ unsafe fn put_raw_v6(
     remote: Ipv6Addr,
     val: Route6CacheValue,
 ) {
-    let is_wan = cache_type == WAN_CACHE;
+    assert_eq!(cache_type, LAN_CACHE, "WAN_CACHE lives in L2; use put_v6_l2");
+    let is_wan = false;
     let (lb, rb, a) = pack_v6_pair(local, remote);
     let h1 = hash_v6_pair(&a);
     let b1 = (h1 as usize) & (RT_CACHE_BUCKETS - 1);
@@ -704,6 +980,328 @@ unsafe fn put_raw_v6(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn put_raw_v4_l2(
+    ctrl_ptr: *mut RtCacheCtrlState,
+    arena_ptr: *mut u8,
+    cache_type: u32,
+    local: Ipv4Addr,
+    remote: Ipv4Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+    val: Route4CacheValue,
+) {
+    let is_wan = cache_type == WAN_CACHE;
+    let (l_be, r_be, pair) = pack_v4_pair(local, remote);
+    let lp_be = local_port.to_be();
+    let rp_be = remote_port.to_be();
+    let ports = (lp_be as u32) | ((rp_be as u32) << 16);
+    let h1 = mix64(pair);
+    let new_b1 = (h1 as usize) & (RT_CACHE_BUCKETS - 1);
+    let h2 = mix64(h1 ^ (((ports as u64) << 16) | (proto as u64)) ^ 0x9e37_79b9_7f4a_7c15);
+    let b2 = (h2 as usize) & (RT_CACHE_BUCKETS - 1);
+    let want_tag = ((h2 >> 56) as u8) | 0x80;
+    let flat_idx = RT_CACHE_TBL_V4_L2 * RT_CACHE_BUCKETS + b2;
+
+    let lan_gen = active_gen(unsafe { (*ctrl_ptr).cfg.lan_gen });
+    let wan_gen = active_gen(unsafe { (*ctrl_ptr).cfg.wan_gen });
+    let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[flat_idx] };
+    let s = unsafe { (*bctrl).seq };
+    let mut hand = ((s >> 53) & 7) as usize;
+    let mut pbits = (s >> 56) as u8;
+    let tags = unsafe { (*bctrl).tags };
+
+    let bucket_off = RT_CACHE_OFF_V4_L2 + b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+    let mut hit_way = None;
+    let mut empty_way = None;
+    for w in 0..RT_CACHE_WAYS {
+        let tag_w = ((tags >> (w * 8)) & 0xff) as u8;
+        if tag_w == 0 {
+            if empty_way.is_none() {
+                empty_way = Some(w);
+            }
+            continue;
+        }
+        if tag_w == want_tag {
+            let sl = unsafe {
+                std::ptr::read_volatile(
+                    arena_ptr
+                        .add(bucket_off + w * size_of::<RtCacheSlotV4>())
+                        .cast::<RtCacheSlotV4>(),
+                )
+            };
+            if sl.local_addr == l_be
+                && sl.remote_addr == r_be
+                && sl.local_port == lp_be
+                && sl.remote_port == rp_be
+                && sl.proto == proto
+            {
+                hit_way = Some(w);
+                break;
+            }
+        }
+    }
+
+    let mut was_occupied = false;
+    let mut old_b1 = 0usize;
+    let victim = if let Some(w) = hit_way {
+        let sl = unsafe {
+            std::ptr::read_volatile(
+                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+            )
+        };
+        let slot_pin = (pbits & (1u8 << w)) != 0 && sl.slot_gen == wan_gen;
+        if !is_wan && slot_pin {
+            return;
+        }
+        was_occupied = true;
+        old_b1 = new_b1;
+        w
+    } else if let Some(w) = empty_way {
+        w
+    } else {
+        let lan_mask = (!pbits) as usize & 0xff;
+        let w = if lan_mask != 0 {
+            (0..RT_CACHE_WAYS)
+                .map(|step| (hand + step) & 7)
+                .find(|&cand| (lan_mask & (1 << cand)) != 0)
+                .unwrap_or(hand)
+        } else {
+            hand
+        };
+        let sl = unsafe {
+            std::ptr::read_volatile(
+                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+            )
+        };
+        let mut old_bytes = [0u8; 8];
+        old_bytes[..4].copy_from_slice(&sl.local_addr.to_ne_bytes());
+        old_bytes[4..].copy_from_slice(&sl.remote_addr.to_ne_bytes());
+        old_b1 = (mix64(u64::from_ne_bytes(old_bytes)) as usize) & (RT_CACHE_BUCKETS - 1);
+        was_occupied = true;
+        hand = (w + 1) & 7;
+        w
+    };
+
+    let mut fl = if is_wan { RT_SLOT_FLAG_PINNED } else { 0 };
+    if val.has_mac != 0 {
+        fl |= RT_SLOT_FLAG_HAS_MAC;
+    }
+    if val.is_docker != 0 {
+        fl |= RT_SLOT_FLAG_IS_DOCKER;
+    }
+    if val.xdp_redirect_able != 0 {
+        fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+    }
+
+    let slot = RtCacheSlotV4 {
+        local_addr: l_be,
+        remote_addr: r_be,
+        local_port: lp_be,
+        remote_port: rp_be,
+        proto,
+        flags: fl,
+        link_chain_id: val.link_chain_id,
+        mark_value: val.mark_value,
+        ifindex: val.ifindex,
+        slot_gen: if is_wan { wan_gen } else { lan_gen },
+        last_seen: 0,
+    };
+    unsafe {
+        std::ptr::write_volatile(
+            arena_ptr.add(bucket_off + victim * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+            slot,
+        );
+    }
+
+    let shift = victim * 8;
+    let next_tags = (tags & !(0xffu64 << shift)) | ((want_tag as u64) << shift);
+    if is_wan {
+        pbits |= 1u8 << victim;
+    } else {
+        pbits &= !(1u8 << victim);
+    }
+    let ver = (s.wrapping_add(2)) & ((1u64 << 53) - 2);
+    let next_s = ver | ((hand as u64) << 53) | ((pbits as u64) << 56);
+    unsafe {
+        if !was_occupied || old_b1 != new_b1 {
+            (&*(&raw const (*ctrl_ptr).l2_cnt_v4[new_b1]).cast::<AtomicU32>())
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).store(next_tags, Ordering::Relaxed);
+        (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).store(next_s, Ordering::Release);
+        if was_occupied && old_b1 != new_b1 {
+            (&*(&raw const (*ctrl_ptr).l2_cnt_v4[old_b1]).cast::<AtomicU32>())
+                .fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn put_raw_v6_l2(
+    ctrl_ptr: *mut RtCacheCtrlState,
+    arena_ptr: *mut u8,
+    cache_type: u32,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+    val: Route6CacheValue,
+) {
+    let is_wan = cache_type == WAN_CACHE;
+    let (lb, rb, a) = pack_v6_pair(local, remote);
+    let lp_be = local_port.to_be();
+    let rp_be = remote_port.to_be();
+    let ports = (lp_be as u32) | ((rp_be as u32) << 16);
+    let h1 = hash_v6_pair(&a);
+    let new_b1 = (h1 as usize) & (RT_CACHE_BUCKETS - 1);
+    let h2 = mix64(h1 ^ (((ports as u64) << 16) | (proto as u64)) ^ 0x94d0_49bb_1331_11eb);
+    let b2 = (h2 as usize) & (RT_CACHE_BUCKETS - 1);
+    let want_tag = ((h2 >> 56) as u8) | 0x80;
+    let flat_idx = RT_CACHE_TBL_V6_L2 * RT_CACHE_BUCKETS + b2;
+
+    let lan_gen = active_gen(unsafe { (*ctrl_ptr).cfg.lan_gen });
+    let wan_gen = active_gen(unsafe { (*ctrl_ptr).cfg.wan_gen });
+    let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[flat_idx] };
+    let s = unsafe { (*bctrl).seq };
+    let mut hand = ((s >> 53) & 7) as usize;
+    let mut pbits = (s >> 56) as u8;
+    let tags = unsafe { (*bctrl).tags };
+
+    let bucket_off = RT_CACHE_OFF_V6_L2 + b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+    let mut hit_way = None;
+    let mut empty_way = None;
+    for w in 0..RT_CACHE_WAYS {
+        let tag_w = ((tags >> (w * 8)) & 0xff) as u8;
+        if tag_w == 0 {
+            if empty_way.is_none() {
+                empty_way = Some(w);
+            }
+            continue;
+        }
+        if tag_w == want_tag {
+            let sl = unsafe {
+                std::ptr::read_volatile(
+                    arena_ptr
+                        .add(bucket_off + w * size_of::<RtCacheSlotV6>())
+                        .cast::<RtCacheSlotV6>(),
+                )
+            };
+            if sl.local_addr == lb
+                && sl.remote_addr == rb
+                && sl.local_port == lp_be
+                && sl.remote_port == rp_be
+                && sl.proto == proto
+            {
+                hit_way = Some(w);
+                break;
+            }
+        }
+    }
+
+    let mut was_occupied = false;
+    let mut old_b1 = 0usize;
+    let victim = if let Some(w) = hit_way {
+        let sl = unsafe {
+            std::ptr::read_volatile(
+                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+            )
+        };
+        let slot_pin = (pbits & (1u8 << w)) != 0 && sl.slot_gen == wan_gen;
+        if !is_wan && slot_pin {
+            return;
+        }
+        was_occupied = true;
+        old_b1 = new_b1;
+        w
+    } else if let Some(w) = empty_way {
+        w
+    } else {
+        let lan_mask = (!pbits) as usize & 0xff;
+        let w = if lan_mask != 0 {
+            (0..RT_CACHE_WAYS)
+                .map(|step| (hand + step) & 7)
+                .find(|&cand| (lan_mask & (1 << cand)) != 0)
+                .unwrap_or(hand)
+        } else {
+            hand
+        };
+        let sl = unsafe {
+            std::ptr::read_volatile(
+                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+            )
+        };
+        let old_a = [
+            u64::from_ne_bytes(sl.local_addr[..8].try_into().unwrap()),
+            u64::from_ne_bytes(sl.local_addr[8..16].try_into().unwrap()),
+            u64::from_ne_bytes(sl.remote_addr[..8].try_into().unwrap()),
+            u64::from_ne_bytes(sl.remote_addr[8..16].try_into().unwrap()),
+        ];
+        old_b1 = (hash_v6_pair(&old_a) as usize) & (RT_CACHE_BUCKETS - 1);
+        was_occupied = true;
+        hand = (w + 1) & 7;
+        w
+    };
+
+    let mut fl = if is_wan { RT_SLOT_FLAG_PINNED } else { 0 };
+    if val.has_mac != 0 {
+        fl |= RT_SLOT_FLAG_HAS_MAC;
+    }
+    if val.is_docker != 0 {
+        fl |= RT_SLOT_FLAG_IS_DOCKER;
+    }
+    if val.xdp_redirect_able != 0 {
+        fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+    }
+
+    let slot = RtCacheSlotV6 {
+        local_addr: lb,
+        remote_addr: rb,
+        local_port: lp_be,
+        remote_port: rp_be,
+        proto,
+        flags: fl,
+        link_chain_id: val.link_chain_id,
+        mark_value: val.mark_value,
+        ifindex: val.ifindex,
+        slot_gen: if is_wan { wan_gen } else { lan_gen },
+        last_seen: 0,
+        _pad: 0,
+    };
+    unsafe {
+        std::ptr::write_volatile(
+            arena_ptr.add(bucket_off + victim * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+            slot,
+        );
+    }
+
+    let shift = victim * 8;
+    let next_tags = (tags & !(0xffu64 << shift)) | ((want_tag as u64) << shift);
+    if is_wan {
+        pbits |= 1u8 << victim;
+    } else {
+        pbits &= !(1u8 << victim);
+    }
+    let ver = (s.wrapping_add(2)) & ((1u64 << 53) - 2);
+    let next_s = ver | ((hand as u64) << 53) | ((pbits as u64) << 56);
+    unsafe {
+        if !was_occupied || old_b1 != new_b1 {
+            (&*(&raw const (*ctrl_ptr).l2_cnt_v6[new_b1]).cast::<AtomicU32>())
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).store(next_tags, Ordering::Relaxed);
+        (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).store(next_s, Ordering::Release);
+        if was_occupied && old_b1 != new_b1 {
+            (&*(&raw const (*ctrl_ptr).l2_cnt_v6[old_b1]).cast::<AtomicU32>())
+                .fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
 #[cfg_attr(not(feature = "test-chain"), allow(dead_code))]
 unsafe fn count_raw_entries_v4(
     ctrl_ptr: *const RtCacheCtrlState,
@@ -718,35 +1316,44 @@ unsafe fn count_raw_entries_v4(
         (&*(&raw const (*ctrl_ptr).cfg.wan_gen).cast::<AtomicU32>()).load(Ordering::Acquire)
     });
     let mut count = 0usize;
-    for b1 in 0..RT_CACHE_BUCKETS {
-        let flat_idx = RT_CACHE_TBL_V4_L1 * RT_CACHE_BUCKETS + b1;
-        let bctrl = unsafe { &raw const (*ctrl_ptr).buckets[flat_idx] };
-        let tags =
-            unsafe { (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed) };
-        if tags == 0 {
-            continue;
-        }
-        let s =
-            unsafe { (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).load(Ordering::Acquire) };
-        let pbits = (s >> 56) as u8;
-        let bucket_off = RT_CACHE_OFF_V4_L1 + b1 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
-        for w in 0..RT_CACHE_WAYS {
-            if ((tags >> (w * 8)) & 0xff) == 0 {
-                continue;
-            }
-            let is_pin = (pbits & (1u8 << w)) != 0;
-            if is_pin != want_pin {
-                continue;
-            }
-            let sl = unsafe {
-                std::ptr::read_volatile(
-                    arena_ptr
-                        .add(bucket_off + w * size_of::<RtCacheSlotV4>())
-                        .cast::<RtCacheSlotV4>(),
-                )
+    let tables: &[(usize, usize)] = if want_pin {
+        &[(RT_CACHE_TBL_V4_L2, RT_CACHE_OFF_V4_L2)]
+    } else {
+        &[(RT_CACHE_TBL_V4_L1, RT_CACHE_OFF_V4_L1), (RT_CACHE_TBL_V4_L2, RT_CACHE_OFF_V4_L2)]
+    };
+    for &(tbl, base_off) in tables {
+        for b1 in 0..RT_CACHE_BUCKETS {
+            let flat_idx = tbl * RT_CACHE_BUCKETS + b1;
+            let bctrl = unsafe { &raw const (*ctrl_ptr).buckets[flat_idx] };
+            let tags = unsafe {
+                (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed)
             };
-            if sl.slot_gen == if is_pin { wan_gen } else { lan_gen } {
-                count += 1;
+            if tags == 0 {
+                continue;
+            }
+            let s = unsafe {
+                (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).load(Ordering::Acquire)
+            };
+            let pbits = (s >> 56) as u8;
+            let bucket_off = base_off + b1 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+            for w in 0..RT_CACHE_WAYS {
+                if ((tags >> (w * 8)) & 0xff) == 0 {
+                    continue;
+                }
+                let is_pin = (pbits & (1u8 << w)) != 0;
+                if is_pin != want_pin {
+                    continue;
+                }
+                let sl = unsafe {
+                    std::ptr::read_volatile(
+                        arena_ptr
+                            .add(bucket_off + w * size_of::<RtCacheSlotV4>())
+                            .cast::<RtCacheSlotV4>(),
+                    )
+                };
+                if sl.slot_gen == if is_pin { wan_gen } else { lan_gen } {
+                    count += 1;
+                }
             }
         }
     }
@@ -830,6 +1437,60 @@ pub(crate) fn lookup_skel_cache_v6(
 
 #[cfg(test)]
 #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lookup_skel_cache_v4_l2(
+    ctrl_map: &MapMut<'_>,
+    arena_map: &MapMut<'_>,
+    filter_cache_type: Option<u32>,
+    local: Ipv4Addr,
+    remote: Ipv4Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+) -> Option<Route4CacheValue> {
+    with_skel_cache_ptrs(ctrl_map, arena_map, |ctrl_ptr, arena_ptr| unsafe {
+        lookup_raw_v4_l2(
+            ctrl_ptr,
+            arena_ptr,
+            filter_cache_type,
+            local,
+            remote,
+            local_port,
+            remote_port,
+            proto,
+        )
+    })
+}
+
+#[cfg(test)]
+#[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lookup_skel_cache_v6_l2(
+    ctrl_map: &MapMut<'_>,
+    arena_map: &MapMut<'_>,
+    filter_cache_type: Option<u32>,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+) -> Option<Route6CacheValue> {
+    with_skel_cache_ptrs(ctrl_map, arena_map, |ctrl_ptr, arena_ptr| unsafe {
+        lookup_raw_v6_l2(
+            ctrl_ptr,
+            arena_ptr,
+            filter_cache_type,
+            local,
+            remote,
+            local_port,
+            remote_port,
+            proto,
+        )
+    })
+}
+
+#[cfg(test)]
+#[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
 pub(crate) fn put_skel_cache_v4(
     ctrl_map: &MapMut<'_>,
     arena_map: &MapMut<'_>,
@@ -865,6 +1526,70 @@ pub(crate) fn put_skel_cache_v6(
 }
 
 #[cfg(test)]
+#[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_skel_cache_v4_l2(
+    ctrl_map: &MapMut<'_>,
+    arena_map: &MapMut<'_>,
+    cache_type: u32,
+    local: Ipv4Addr,
+    remote: Ipv4Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+    val: Route4CacheValue,
+) {
+    with_skel_cache_ptrs(ctrl_map, arena_map, |ctrl_ptr, arena_ptr| unsafe {
+        if (*ctrl_ptr).cfg.lan_ttl == 0 {
+            init_raw_cache_state(ctrl_ptr, arena_ptr);
+        }
+        put_raw_v4_l2(
+            ctrl_ptr,
+            arena_ptr,
+            cache_type,
+            local,
+            remote,
+            local_port,
+            remote_port,
+            proto,
+            val,
+        );
+    });
+}
+
+#[cfg(test)]
+#[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_skel_cache_v6_l2(
+    ctrl_map: &MapMut<'_>,
+    arena_map: &MapMut<'_>,
+    cache_type: u32,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+    val: Route6CacheValue,
+) {
+    with_skel_cache_ptrs(ctrl_map, arena_map, |ctrl_ptr, arena_ptr| unsafe {
+        if (*ctrl_ptr).cfg.lan_ttl == 0 {
+            init_raw_cache_state(ctrl_ptr, arena_ptr);
+        }
+        put_raw_v6_l2(
+            ctrl_ptr,
+            arena_ptr,
+            cache_type,
+            local,
+            remote,
+            local_port,
+            remote_port,
+            proto,
+            val,
+        );
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::str::FromStr;
@@ -895,10 +1620,22 @@ mod tests {
             dst4_lan,
             Route4CacheValue { ifindex: 11, mark_value: 5, ..Default::default() },
         );
-        cache.put_v4(
+        cache.put_v4_l2(
+            LAN_CACHE,
+            src4,
+            dst4_lan,
+            30001,
+            443,
+            6,
+            Route4CacheValue { ifindex: 11, mark_value: 5, ..Default::default() },
+        );
+        cache.put_v4_l2(
             WAN_CACHE,
             src4,
             dst4_wan,
+            8080,
+            60000,
+            6,
             Route4CacheValue {
                 ifindex: 12,
                 link_chain_id: 7,
@@ -915,10 +1652,13 @@ mod tests {
                 ..Default::default()
             },
         );
-        cache.put_v6(
+        cache.put_v6_l2(
             WAN_CACHE,
             src6,
             dst6_wan,
+            8080,
+            60000,
+            6,
             Route6CacheValue {
                 ifindex: 12,
                 link_chain_id: 8,
@@ -927,7 +1667,7 @@ mod tests {
         );
 
         // `trace_flow_verdict` sees live LAN cache entries (flow 5 -> consistent on v4,
-        // mismatched mark 0x0309 on v6) and ignores WAN_PIN entries.
+        // mismatched mark 0x0309 on v6) and ignores L2 WAN_PIN entries.
         let trace_before = trace_flow_verdict(
             &paths,
             &cache,
@@ -947,12 +1687,19 @@ mod tests {
         assert_eq!(trace_before.verdicts[2].cached_mark, Some(0x0309));
         assert!(!trace_before.verdicts[2].cache_consistent);
 
-        // 1. O(1) LAN invalidation drops both v4 & v6 LAN entries while preserving WAN_PIN.
+        // 1. O(1) LAN invalidation drops both L1 & L2 LAN entries while preserving L2 WAN_PIN.
         cache.invalidate_lan();
         assert!(cache.lookup_v4(Some(LAN_CACHE), src4, dst4_lan).is_none());
+        assert!(cache.lookup_v4_l2(Some(LAN_CACHE), src4, dst4_lan, 30001, 443, 6).is_none());
         assert!(cache.lookup_v6(Some(LAN_CACHE), src6, dst6_lan).is_none());
-        assert_eq!(cache.lookup_v4(Some(WAN_CACHE), src4, dst4_wan).unwrap().ifindex, 12);
-        assert_eq!(cache.lookup_v6(Some(WAN_CACHE), src6, dst6_wan).unwrap().ifindex, 12);
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), src4, dst4_wan, 8080, 60000, 6).unwrap().ifindex,
+            12
+        );
+        assert_eq!(
+            cache.lookup_v6_l2(Some(WAN_CACHE), src6, dst6_wan, 8080, 60000, 6).unwrap().ifindex,
+            12
+        );
 
         let trace_after = trace_flow_verdict(
             &paths,
@@ -967,7 +1714,7 @@ mod tests {
         assert!(!trace_after.verdicts[0].has_cache);
         assert!(!trace_after.verdicts[1].has_cache);
 
-        // 2. Re-seed LAN, then O(1) WAN invalidation drops WAN_PIN while preserving LAN.
+        // 2. Re-seed LAN, then O(1) WAN invalidation drops L2 WAN_PIN while preserving LAN.
         cache.put_v4(
             LAN_CACHE,
             src4,
@@ -976,7 +1723,7 @@ mod tests {
         );
         cache.invalidate_wan();
         assert_eq!(cache.lookup_v4(Some(LAN_CACHE), src4, dst4_lan).unwrap().ifindex, 21);
-        assert!(cache.lookup_v4(Some(WAN_CACHE), src4, dst4_wan).is_none());
-        assert!(cache.lookup_v6(Some(WAN_CACHE), src6, dst6_wan).is_none());
+        assert!(cache.lookup_v4_l2(Some(WAN_CACHE), src4, dst4_wan, 8080, 60000, 6).is_none());
+        assert!(cache.lookup_v6_l2(Some(WAN_CACHE), src6, dst6_wan, 8080, 60000, 6).is_none());
     }
 }

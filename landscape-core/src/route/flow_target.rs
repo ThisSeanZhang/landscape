@@ -9,7 +9,10 @@ use std::collections::HashMap;
 
 use landscape_common::{
     config::FlowId,
-    flow::{FlowTarget, config::FlowConfig},
+    flow::{
+        FlowTarget,
+        config::{FlowBalanceMode, FlowConfig},
+    },
     sys_service::route_service::{
         RouteOwner, WanRouteTarget,
         dataplane::{FlowWanTargets, WanTargetBatch, WanTargetCandidate},
@@ -134,14 +137,28 @@ impl IpRouteService {
 
         warn_fully_unresolved_flows(flow_configs, &ipv4_result, &ipv6_result);
 
+        let balance_modes: HashMap<FlowId, FlowBalanceMode> = flow_configs
+            .iter()
+            .map(|cfg| {
+                let mode = if cfg.enable { cfg.balance_mode } else { FlowBalanceMode::DstIp };
+                (cfg.flow_id, mode)
+            })
+            .collect();
+
         let batch = WanTargetBatch::new(
             ipv4_result
                 .into_iter()
-                .map(|(flow_id, candidates)| FlowWanTargets::new(flow_id, candidates))
+                .map(|(flow_id, candidates)| {
+                    let mode = balance_modes.get(&flow_id).copied().unwrap_or_default();
+                    FlowWanTargets::with_mode(flow_id, mode, candidates)
+                })
                 .collect(),
             ipv6_result
                 .into_iter()
-                .map(|(flow_id, candidates)| FlowWanTargets::new(flow_id, candidates))
+                .map(|(flow_id, candidates)| {
+                    let mode = balance_modes.get(&flow_id).copied().unwrap_or_default();
+                    FlowWanTargets::with_mode(flow_id, mode, candidates)
+                })
                 .collect(),
         );
         match self.dataplane.replace_wan_targets(&batch).await {

@@ -106,9 +106,14 @@ pub(crate) struct TproxyPacketTestResult {
 pub(crate) struct RouteContextV4 {
     pub saddr: u32,
     pub daddr: u32,
+    pub sport: u16,
+    pub dport: u16,
+    pub ip_id: u16,
     pub l4_protocol: u8,
     pub tos: u8,
     pub smac: [u8; 6],
+    pub frag_flags: u8,
+    pub _pad: u8,
 }
 
 /// C side `route6_context`.
@@ -117,9 +122,13 @@ pub(crate) struct RouteContextV4 {
 pub(crate) struct RouteContextV6 {
     pub saddr: [u8; 16],
     pub daddr: [u8; 16],
+    pub sport: u16,
+    pub dport: u16,
     pub l4_protocol: u8,
     pub tos: u8,
     pub smac: [u8; 6],
+    pub frag_flags: u8,
+    pub _pad: [u8; 3],
 }
 
 /// C side `route_view`.
@@ -259,8 +268,12 @@ mod tests {
         );
         assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v4.saddr);
         assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v4.daddr);
+        assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v4.sport);
+        assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v4.dport);
+        assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v4.ip_id);
         assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v4.l4_protocol);
         assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v4.smac);
+        assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v4.frag_flags);
         assert_field_as!(
             RoutePacketTestResult,
             v6.saddr,
@@ -273,8 +286,11 @@ mod tests {
             route_skel::route_packet_test_result,
             v6.daddr.in6_u.u6_addr8
         );
+        assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v6.sport);
+        assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v6.dport);
         assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v6.l4_protocol);
         assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v6.smac);
+        assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, v6.frag_flags);
         assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, scan_ret);
         assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, read_ret);
         assert_field!(RoutePacketTestResult, route_skel::route_packet_test_result, forward_ret);

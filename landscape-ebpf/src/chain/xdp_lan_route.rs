@@ -116,6 +116,14 @@ pub fn init_xdp_lan_route(
         pin_and_reuse_map(&mut open_skel.maps.xdp_redirect_able, &paths.xdp_redirect_able),
         "xdp_lan_route pin xdp_redirect_able"
     )?;
+    crate::bpf_ctx!(
+        pin_and_reuse_map(&mut open_skel.maps.frag4_cache_lan, &paths.frag4_cache_lan),
+        "xdp_lan_route pin frag4_cache_lan"
+    )?;
+    crate::bpf_ctx!(
+        pin_and_reuse_map(&mut open_skel.maps.frag6_cache_lan, &paths.frag6_cache_lan),
+        "xdp_lan_route pin frag6_cache_lan"
+    )?;
 
     let skel = bpf_ctx!(open_skel.load(), "load xdp_lan_route skeleton")?;
 
@@ -194,6 +202,14 @@ pub fn init_xdp_lan_route(
     crate::bpf_ctx!(
         pin_and_reuse_map(&mut intro_open_skel.maps.xdp_redirect_able, &paths.xdp_redirect_able,),
         "tc_lan_ingress_route pin xdp_redirect_able"
+    )?;
+    crate::bpf_ctx!(
+        pin_and_reuse_map(&mut intro_open_skel.maps.frag4_cache_lan, &paths.frag4_cache_lan),
+        "tc_lan_ingress_route pin frag4_cache_lan"
+    )?;
+    crate::bpf_ctx!(
+        pin_and_reuse_map(&mut intro_open_skel.maps.frag6_cache_lan, &paths.frag6_cache_lan),
+        "tc_lan_ingress_route pin frag6_cache_lan"
     )?;
 
     let intro_skel = bpf_ctx!(intro_open_skel.load(), "load tc_lan_ingress_route")?;

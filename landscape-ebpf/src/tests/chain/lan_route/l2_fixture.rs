@@ -77,14 +77,14 @@ impl RouteCase {
                     .route_cache
                     .lookup_v4(Some(LAN_CACHE), src, dst)
                     .expect("LAN cache entry missing before use_reverse_cache");
-                self.route_cache.put_v4(WAN_CACHE, src, dst, target);
+                self.route_cache.put_v4_l2(WAN_CACHE, src, dst, 12345, 443, 6, target);
             }
             RouteEndpoint::V6(src, dst) => {
                 let target = self
                     .route_cache
                     .lookup_v6(Some(LAN_CACHE), src, dst)
                     .expect("LAN cache entry missing before use_reverse_cache");
-                self.route_cache.put_v6(WAN_CACHE, src, dst, target);
+                self.route_cache.put_v6_l2(WAN_CACHE, src, dst, 12345, 443, 6, target);
             }
         }
         self.clear_cache();

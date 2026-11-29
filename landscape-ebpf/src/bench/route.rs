@@ -35,6 +35,7 @@ use std::str::FromStr;
 use landscape_common::{
     flow::{
         FlowMarkInfo,
+        config::FlowBalanceMode,
         ip_mark::{IpConfig, IpMarkInfo},
         mark::{FlowMark, FlowMarkAction},
     },
@@ -55,7 +56,11 @@ use crate::{
         flow::types::FlowMatchKey,
         flow_dns::{create_flow_dns_inner_map_v4, create_flow_dns_inner_map_v6},
         flow_wanip::{create_inner_flow_match_map_v4, create_inner_flow_match_map_v6},
-        route::{seed_flow_targets_v4, seed_flow_targets_v6},
+        route::{
+            cache::{put_skel_cache_v4_l2, put_skel_cache_v6_l2},
+            seed_flow_targets_v4, seed_flow_targets_v4_with_mode, seed_flow_targets_v6,
+            seed_flow_targets_v6_with_mode,
+        },
     },
     tests::{
         TestSkb,
@@ -63,7 +68,8 @@ use crate::{
             LAN_CACHE, LAN_ROUTE_TYPE, RouteCacheMaps, WAN_CACHE, as_bytes,
             create_route4_cache_inner_map, create_route6_cache_inner_map, insert_ip_mac_v4,
             insert_route4_lan_entry, insert_route6_lan_entry, put_rt4_cache_entry,
-            put_rt4_cache_value, put_rt6_cache_entry, put_rt6_cache_value, seed_flow_match_mac,
+            put_rt4_cache_l2_entry, put_rt4_cache_value, put_rt6_cache_entry,
+            put_rt6_cache_l2_entry, put_rt6_cache_value, seed_flow_match_mac,
         },
         isolated_pin_root,
         pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn},
@@ -110,6 +116,7 @@ const ROUTER_DEV_MAC_STR: &str = "02:aa:bb:cc:dd:ee";
 const CLIENT_V4: Ipv4Addr = Ipv4Addr::new(192, 168, 101, 10);
 const HOT_PPPOE_DST_V4: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 10);
 const HOT_ETH_DST_V4: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 11);
+const HOT_5T_DST_V4: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 12);
 const COLD_IP_DST_V4: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 42);
 const COLD_DNS_DST_V4: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 84);
 const WAN_LOCAL_V4: Ipv4Addr = Ipv4Addr::new(100, 64, 0, 10);
@@ -126,6 +133,10 @@ fn hot_pppoe_dst_v6() -> Ipv6Addr {
 
 fn hot_eth_dst_v6() -> Ipv6Addr {
     Ipv6Addr::from_str("2001:db8:113::11").unwrap()
+}
+
+fn hot_5t_dst_v6() -> Ipv6Addr {
+    Ipv6Addr::from_str("2001:db8:113::12").unwrap()
 }
 
 fn cold_ip_dst_v6() -> Ipv6Addr {
@@ -620,14 +631,19 @@ fn route_v4_lookup_cost() {
     create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
     create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     for i in 0..16u8 {
-        put_rt4_cache_value(
+        put_rt4_cache_l2_entry(
             &skel.maps,
             WAN_CACHE,
             Ipv4Addr::new(192, 168, 200, i),
             Ipv4Addr::new(203, 0, 113, 100 + i),
-            WAN1_IFINDEX,
-            false,
-            MARK_DISTRACT,
+            8080,
+            50000 + u16::from(i),
+            6,
+            Route4CacheValue {
+                mark_value: MARK_DISTRACT,
+                ifindex: WAN1_IFINDEX,
+                ..Default::default()
+            },
         );
         put_rt4_cache_value(
             &skel.maps,
@@ -658,6 +674,23 @@ fn route_v4_lookup_cost() {
         true,
         MARK_CACHE_HIT,
         WAN1_LINK_CHAIN_ID,
+    );
+    put_skel_cache_v4_l2(
+        &skel.maps.rt_cache_ctrl_map,
+        &skel.maps.rt_cache_arena,
+        LAN_CACHE,
+        CLIENT_V4,
+        HOT_5T_DST_V4,
+        12345,
+        443,
+        6,
+        Route4CacheValue {
+            mark_value: MARK_CACHE_HIT,
+            ifindex: WAN1_IFINDEX,
+            has_mac: 1,
+            link_chain_id: WAN1_LINK_CHAIN_ID,
+            ..Default::default()
+        },
     );
     insert_ip_mac_v4(
         &skel.maps.ip_mac_v4,
@@ -706,6 +739,7 @@ fn route_v4_lookup_cost() {
 
     let hot_pppoe_pkt = simple_ipv4_tcp(CLIENT_V4, HOT_PPPOE_DST_V4);
     let hot_eth_pkt = simple_ipv4_tcp(CLIENT_V4, HOT_ETH_DST_V4);
+    let hot_5t_pkt = simple_ipv4_tcp(CLIENT_V4, HOT_5T_DST_V4);
     let cold_ip_pkt = simple_ipv4_tcp(CLIENT_V4, COLD_IP_DST_V4);
     let cold_dns_pkt = simple_ipv4_tcp(CLIENT_V4, COLD_DNS_DST_V4);
     let sink = &skel.maps.bench_sink;
@@ -723,9 +757,22 @@ fn route_v4_lookup_cost() {
         u64::from(MARK_CACHE_HIT),
         sink,
     );
+    let cache_5t_v4 = measure_checked(
+        &skel.progs.bench_route4_lan_cache_hit,
+        &hot_5t_pkt,
+        u64::from(MARK_CACHE_HIT),
+        sink,
+    );
     let cache_eth_v4_e2e = measure_checked_e2e(
         &skel.progs.bench_route4_lan_cache_hit_e2e,
         &hot_eth_pkt,
+        u64::from(MARK_CACHE_HIT),
+        gw_mac.octets(),
+        sink,
+    );
+    let cache_5t_v4_e2e = measure_checked_e2e(
+        &skel.progs.bench_route4_lan_cache_hit_e2e,
+        &hot_5t_pkt,
         u64::from(MARK_CACHE_HIT),
         gw_mac.octets(),
         sink,
@@ -816,6 +863,27 @@ fn route_v4_lookup_cost() {
         gw_mac.octets(),
         sink,
     );
+    let mut wan1_5t =
+        RouteTargetInfo::dummy(WAN1_IFINDEX, "ppp0", IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    wan1_5t.gateway_ip = IpAddr::V4(WAN_GW_V4);
+    let mut wan2_5t =
+        RouteTargetInfo::dummy(WAN2_IFINDEX, "ppp1", IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    wan2_5t.gateway_ip = IpAddr::V4(WAN_GW_V4);
+    seed_flow_targets_v4_with_mode(
+        &skel.maps.rt4_flow_target_map,
+        5,
+        FlowBalanceMode::FiveTuple,
+        &[
+            (WanRouteTarget::link(WAN1_LINK_CHAIN_ID, wan1_5t), 1),
+            (WanRouteTarget::link(WAN2_LINK_CHAIN_ID, wan2_5t), 1),
+        ],
+    );
+    let cold_1k_5t_v4 = measure_checked(
+        &skel.progs.bench_route4_lan_cold_resolve,
+        &cold_dns_pkt,
+        u64::from(MARK_DNS_WIN),
+        sink,
+    );
 
     println!("--- Route IPv4 baseline (kernel repeat={REPEAT}) ---");
     println!(
@@ -825,15 +893,18 @@ fn route_v4_lookup_cost() {
     println!("--- Route IPv4 lookup cost (kernel repeat={REPEAT}, baseline-subtracted) ---");
     report("lan_cache_hit_v4(pppoe)", cache_pppoe_v4, base_v4);
     report("lan_cache_hit_v4(eth_mac)", cache_eth_v4, base_v4);
+    report("lan_cache_hit_v4(5t_l2)", cache_5t_v4, base_v4);
     report("lan_cold_resolve_v4(8,ip)", cold_small_ip_v4, base_v4);
     report("lan_cold_resolve_v4(8,dns)", cold_small_dns_v4, base_v4);
     report("lan_cold_resolve_v4(1k,ip)", cold_1k_ip_v4, base_v4);
     report("lan_cold_resolve_v4(1k,dns)", cold_1k_dns_v4, base_v4);
+    report("lan_cold_resolve_v4(1k,5t)", cold_1k_5t_v4, base_v4);
     report("lan_cold_full_v4(1k,dns)", cold_full_1k_v4, base_v4);
     println!(
         "--- Route IPv4 Tier-2 E2E (lan_route -> wan_egress_l2, kernel repeat={REPEAT}, baseline-subtracted) ---"
     );
     report_e2e("lan_cache_hit_v4_e2e(eth)", cache_eth_v4_e2e, base_v4);
+    report_e2e("lan_cache_hit_v4_e2e(5t_l2)", cache_5t_v4_e2e, base_v4);
     report_e2e("lan_cold_resolve_v4_e2e(8,ip)", cold_small_ip_v4_e2e, base_v4);
     report_e2e("lan_cold_resolve_v4_e2e(8,dns)", cold_small_dns_v4_e2e, base_v4);
     report_e2e("lan_cold_resolve_v4_e2e(1k,ip)", cold_1k_ip_v4_e2e, base_v4);
@@ -888,14 +959,19 @@ fn route_v6_lookup_cost() {
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     for i in 0..16u16 {
-        put_rt6_cache_value(
+        put_rt6_cache_l2_entry(
             &skel.maps,
             WAN_CACHE,
             Ipv6Addr::new(0xfd00, 0x200, 0, 0, 0, 0, 0, i + 1),
             Ipv6Addr::new(0x2001, 0x0db8, 0x200, 0, 0, 0, 0, i + 1),
-            WAN1_IFINDEX,
-            false,
-            MARK_DISTRACT,
+            8080,
+            50000 + i,
+            6,
+            Route6CacheValue {
+                mark_value: MARK_DISTRACT,
+                ifindex: WAN1_IFINDEX,
+                ..Default::default()
+            },
         );
         put_rt6_cache_value(
             &skel.maps,
@@ -926,6 +1002,24 @@ fn route_v6_lookup_cost() {
         true,
         MARK_CACHE_HIT,
         WAN1_LINK_CHAIN_ID,
+    );
+    let hot_5t = hot_5t_dst_v6();
+    put_skel_cache_v6_l2(
+        &skel.maps.rt_cache_ctrl_map,
+        &skel.maps.rt_cache_arena,
+        LAN_CACHE,
+        client,
+        hot_5t,
+        12345,
+        443,
+        6,
+        Route6CacheValue {
+            mark_value: MARK_CACHE_HIT,
+            ifindex: WAN1_IFINDEX,
+            has_mac: 1,
+            link_chain_id: WAN1_LINK_CHAIN_ID,
+            ..Default::default()
+        },
     );
 
     // 2. Seed local LAN /64 prefixes in `rt6_lan_map`.
@@ -967,6 +1061,7 @@ fn route_v6_lookup_cost() {
 
     let hot_pppoe_pkt = simple_ipv6_tcp_syn(client, hot_pppoe);
     let hot_eth_pkt = simple_ipv6_tcp_syn(client, hot_eth);
+    let hot_5t_pkt = simple_ipv6_tcp_syn(client, hot_5t);
     let cold_ip_pkt = simple_ipv6_tcp_syn(client, cold_ip);
     let cold_dns_pkt = simple_ipv6_tcp_syn(client, cold_dns);
     let sink = &skel.maps.bench_sink;
@@ -984,9 +1079,22 @@ fn route_v6_lookup_cost() {
         u64::from(MARK_CACHE_HIT),
         sink,
     );
+    let cache_5t_v6 = measure_checked(
+        &skel.progs.bench_route6_lan_cache_hit,
+        &hot_5t_pkt,
+        u64::from(MARK_CACHE_HIT),
+        sink,
+    );
     let cache_eth_v6_e2e = measure_checked_e2e(
         &skel.progs.bench_route6_lan_cache_hit_e2e,
         &hot_eth_pkt,
+        u64::from(MARK_CACHE_HIT),
+        gw_mac.octets(),
+        sink,
+    );
+    let cache_5t_v6_e2e = measure_checked_e2e(
+        &skel.progs.bench_route6_lan_cache_hit_e2e,
+        &hot_5t_pkt,
         u64::from(MARK_CACHE_HIT),
         gw_mac.octets(),
         sink,
@@ -1077,6 +1185,27 @@ fn route_v6_lookup_cost() {
         gw_mac.octets(),
         sink,
     );
+    let mut wan1_5t =
+        RouteTargetInfo::dummy(WAN1_IFINDEX, "ppp0", IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+    wan1_5t.gateway_ip = IpAddr::V6(gw6);
+    let mut wan2_5t =
+        RouteTargetInfo::dummy(WAN2_IFINDEX, "ppp1", IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+    wan2_5t.gateway_ip = IpAddr::V6(gw6);
+    seed_flow_targets_v6_with_mode(
+        &skel.maps.rt6_flow_target_map,
+        5,
+        FlowBalanceMode::FiveTuple,
+        &[
+            (WanRouteTarget::link(WAN1_LINK_CHAIN_ID, wan1_5t), 1),
+            (WanRouteTarget::link(WAN2_LINK_CHAIN_ID, wan2_5t), 1),
+        ],
+    );
+    let cold_1k_5t_v6 = measure_checked(
+        &skel.progs.bench_route6_lan_cold_resolve,
+        &cold_dns_pkt,
+        u64::from(MARK_DNS_WIN),
+        sink,
+    );
 
     println!("--- Route IPv6 baseline (kernel repeat={REPEAT}) ---");
     println!(
@@ -1086,15 +1215,18 @@ fn route_v6_lookup_cost() {
     println!("--- Route IPv6 lookup cost (kernel repeat={REPEAT}, baseline-subtracted) ---");
     report("lan_cache_hit_v6(pppoe)", cache_pppoe_v6, base_v6);
     report("lan_cache_hit_v6(eth_mac)", cache_eth_v6, base_v6);
+    report("lan_cache_hit_v6(5t_l2)", cache_5t_v6, base_v6);
     report("lan_cold_resolve_v6(8,ip)", cold_small_ip_v6, base_v6);
     report("lan_cold_resolve_v6(8,dns)", cold_small_dns_v6, base_v6);
     report("lan_cold_resolve_v6(1k,ip)", cold_1k_ip_v6, base_v6);
     report("lan_cold_resolve_v6(1k,dns)", cold_1k_dns_v6, base_v6);
+    report("lan_cold_resolve_v6(1k,5t)", cold_1k_5t_v6, base_v6);
     report("lan_cold_full_v6(1k,dns)", cold_full_1k_v6, base_v6);
     println!(
         "--- Route IPv6 Tier-2 E2E (lan_route -> wan_egress_l2, kernel repeat={REPEAT}, baseline-subtracted) ---"
     );
     report_e2e("lan_cache_hit_v6_e2e(eth)", cache_eth_v6_e2e, base_v6);
+    report_e2e("lan_cache_hit_v6_e2e(5t_l2)", cache_5t_v6_e2e, base_v6);
     report_e2e("lan_cold_resolve_v6_e2e(8,ip)", cold_small_ip_v6_e2e, base_v6);
     report_e2e("lan_cold_resolve_v6_e2e(8,dns)", cold_small_dns_v6_e2e, base_v6);
     report_e2e("lan_cold_resolve_v6_e2e(1k,ip)", cold_1k_ip_v6_e2e, base_v6);

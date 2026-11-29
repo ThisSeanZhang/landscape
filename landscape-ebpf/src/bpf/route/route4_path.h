@@ -404,7 +404,8 @@ static __always_inline int route4_search_cache_in_lan(struct __sk_buff *skb,
                                                       const struct route4_context *context,
                                                       u32 *flow_mark) {
     struct route4_cache_value target = {0};
-    if (!rt_cache_lookup_v4(context->saddr, context->daddr, 0, 0, 0, &target)) {
+    if (!rt_cache_lookup_v4(context->saddr, context->daddr, context->sport, context->dport,
+                            context->l4_protocol, &target)) {
         return TC_ACT_OK;
     }
 
@@ -429,18 +430,22 @@ static __always_inline int route4_search_cache_in_lan(struct __sk_buff *skb,
 static __always_inline int route4_set_cache_in_wan(const struct route4_context *context,
                                                    u32 current_l3_offset, u32 ifindex,
                                                    u32 link_chain_id) {
-    rt4_write_entry(context->daddr, context->saddr, 0, 0, 0, false, true, 0, ifindex,
-                    current_l3_offset > 0 ? 1U : 0U, 0U, (u16)link_chain_id, true);
+    if (unlikely(context->l4_protocol == 0U)) return TC_ACT_OK;
+    rt4_write_entry(context->daddr, context->saddr, context->dport, context->sport,
+                    context->l4_protocol, true, true, 0, ifindex, current_l3_offset > 0 ? 1U : 0U,
+                    0U, (u16)link_chain_id, true);
     return TC_ACT_OK;
 }
 
 static __always_inline int route4_set_cache_in_lan(const struct route4_context *context,
                                                    u32 flow_mark,
-                                                   const struct route4_target_info *picked) {
+                                                   const struct route4_target_info *picked,
+                                                   bool use_l2) {
     bool valid = (picked != NULL && picked->ifindex != 0U);
-    rt4_write_entry(context->saddr, context->daddr, 0, 0, 0, false, false, flow_mark,
-                    valid ? picked->ifindex : 0U, valid ? picked->has_mac : 0U,
-                    valid ? picked->is_docker : 0U, valid ? picked->link_chain_id : 0U, valid);
+    rt4_write_entry(context->saddr, context->daddr, context->sport, context->dport,
+                    context->l4_protocol, use_l2, false, flow_mark, valid ? picked->ifindex : 0U,
+                    valid ? picked->has_mac : 0U, valid ? picked->is_docker : 0U,
+                    valid ? picked->link_chain_id : 0U, valid);
     return TC_ACT_OK;
 }
 

@@ -10,18 +10,21 @@
 struct route6_context {
     struct in6_addr saddr;
     struct in6_addr daddr;
-    // IP 层协议: TCP / UDP
+    __be16 sport;
+    __be16 dport;
     u8 l4_protocol;
-    // tos value
     u8 tos;
-    // TODO
-    // u16 dst_port;
     u8 smac[6];
+    u8 frag_flags;
+    u8 _pad[3];
 };
 
-static __always_inline int route6_read_context_from_scan(struct __sk_buff *skb,
-                                                         const struct route_view *view,
-                                                         struct route6_context *context) {
+_Static_assert(sizeof(struct route6_context) == 48, "route6_context must be 48 bytes");
+
+/* Pure-L3 reader for WAN ingress (WAN_PIN uses 2-tuple L1 cache only). */
+static __always_inline int route6_read_l3_from_scan(struct __sk_buff *skb,
+                                                    const struct route_view *view,
+                                                    struct route6_context *context) {
     if (view->l3_protocol != LANDSCAPE_IPV6_TYPE) return TC_ACT_UNSPEC;
 
     __u32 l3_offset = view->l3_offset;
@@ -41,8 +44,11 @@ static __always_inline int route6_read_context_from_scan(struct __sk_buff *skb,
 
     COPY_ADDR_FROM(context->saddr.in6_u.u6_addr32, ip6h->saddr.in6_u.u6_addr32);
     COPY_ADDR_FROM(context->daddr.in6_u.u6_addr32, ip6h->daddr.in6_u.u6_addr32);
+    context->sport = 0;
+    context->dport = 0;
     context->l4_protocol = 0;
     context->tos = 0;
+    context->frag_flags = 0;
     return TC_ACT_OK;
 }
 

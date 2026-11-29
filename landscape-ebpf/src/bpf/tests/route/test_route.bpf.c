@@ -7,6 +7,7 @@
 
 #include "base/landscape.h"
 #include "chain/tc_cb.h"
+#include "route/tc_route_l4.h"
 #include "route/route4_path.h"
 #include "route/route6_path.h"
 
@@ -16,46 +17,14 @@ const volatile u32 current_l3_offset = 14;
 
 static __always_inline int read_route6_context(struct __sk_buff *skb,
                                                struct route6_context *context) {
-    if ((u64)current_l3_offset + sizeof(struct ipv6hdr) > MAX_OFFSET) return TC_ACT_SHOT;
-    char *data = (char *)(long)skb->data;
-    char *data_end = (char *)(long)skb->data_end;
-    struct ipv6hdr *ip6h = (struct ipv6hdr *)(data + current_l3_offset);
-    if ((char *)(ip6h + 1) > data_end) {
-        __u32 need = current_l3_offset + sizeof(struct ipv6hdr);
-        if (bpf_skb_pull_data(skb, need) != 0) return TC_ACT_SHOT;
-        data = (char *)(long)skb->data;
-        data_end = (char *)(long)skb->data_end;
-        ip6h = (struct ipv6hdr *)(data + current_l3_offset);
-        if ((char *)(ip6h + 1) > data_end) return TC_ACT_SHOT;
-    }
-
-    COPY_ADDR_FROM(context->saddr.in6_u.u6_addr32, ip6h->saddr.in6_u.u6_addr32);
-    COPY_ADDR_FROM(context->daddr.in6_u.u6_addr32, ip6h->daddr.in6_u.u6_addr32);
-    context->l4_protocol = ip6h->nexthdr;
-
-    return TC_ACT_OK;
+    struct route_view view = {.l3_offset = current_l3_offset, .l3_protocol = LANDSCAPE_IPV6_TYPE};
+    return route6_read_context_from_scan(skb, &view, context);
 }
 
 static __always_inline int read_route4_context(struct __sk_buff *skb,
                                                struct route4_context *context) {
-    if ((u64)current_l3_offset + sizeof(struct iphdr) > MAX_OFFSET) return TC_ACT_SHOT;
-    char *data = (char *)(long)skb->data;
-    char *data_end = (char *)(long)skb->data_end;
-    struct iphdr *iph = (struct iphdr *)(data + current_l3_offset);
-    if ((char *)(iph + 1) > data_end) {
-        __u32 need = current_l3_offset + sizeof(struct iphdr);
-        if (bpf_skb_pull_data(skb, need) != 0) return TC_ACT_SHOT;
-        data = (char *)(long)skb->data;
-        data_end = (char *)(long)skb->data_end;
-        iph = (struct iphdr *)(data + current_l3_offset);
-        if ((char *)(iph + 1) > data_end) return TC_ACT_SHOT;
-    }
-
-    context->saddr = iph->saddr;
-    context->daddr = iph->daddr;
-    context->l4_protocol = iph->protocol;
-
-    return TC_ACT_OK;
+    struct route_view view = {.l3_offset = current_l3_offset, .l3_protocol = LANDSCAPE_IPV4_TYPE};
+    return route4_read_context_from_scan(skb, &view, context);
 }
 
 SEC("tc")
@@ -90,7 +59,7 @@ int test_route6_pick_wan_by_flow_id_default(struct __sk_buff *skb) {
     }
 
     struct route6_target_info target_info = {0};
-    if (!route6_pick_target(0, &context.daddr, &target_info)) {
+    if (!route6_pick_target(0, &context, &target_info, NULL)) {
         return TC_ACT_UNSPEC;
     }
     return (int)target_info.ifindex;
@@ -105,7 +74,7 @@ int test_route6_pick_wan_by_flow_id_non_default(struct __sk_buff *skb) {
     }
 
     struct route6_target_info target_info = {0};
-    if (!route6_pick_target(5, &context.daddr, &target_info)) {
+    if (!route6_pick_target(5, &context, &target_info, NULL)) {
         return TC_ACT_SHOT;
     }
     return (int)target_info.ifindex;
@@ -210,10 +179,12 @@ int test_route4_set_cache_in_lan(struct __sk_buff *skb) {
     }
 
     struct route4_target_info picked = {0};
-    if (!route4_pick_target(get_flow_id(skb->mark), context.daddr, &picked)) {
+    bool use_l2 = false;
+    if (!route4_pick_target(get_flow_id(skb->mark), &context, &picked, &use_l2)) {
         return TC_ACT_OK;
     }
-    return route4_set_cache_in_lan(&context, skb->mark, &picked);
+    route4_frag_cache_store_first(&context);
+    return route4_set_cache_in_lan(&context, skb->mark, &picked, use_l2);
 }
 
 SEC("tc")
@@ -225,8 +196,10 @@ int test_route6_set_cache_in_lan(struct __sk_buff *skb) {
     }
 
     struct route6_target_info picked = {0};
-    if (!route6_pick_target(get_flow_id(skb->mark), &context.daddr, &picked)) {
+    bool use_l2 = false;
+    if (!route6_pick_target(get_flow_id(skb->mark), &context, &picked, &use_l2)) {
         return TC_ACT_OK;
     }
-    return route6_set_cache_in_lan(&context, skb->mark, &picked);
+    route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
+    return route6_set_cache_in_lan(&context, skb->mark, &picked, use_l2);
 }

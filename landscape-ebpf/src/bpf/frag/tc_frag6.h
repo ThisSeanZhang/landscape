@@ -2,88 +2,24 @@
 #ifndef LAND_NAT_TC_FRAG6_H
 #define LAND_NAT_TC_FRAG6_H
 
-#include <vmlinux.h>
-#include <bpf/bpf_endian.h>
-#include <bpf/bpf_helpers.h>
-
-#include "frag/frag.h"
-#include "base/ipv6.h"
-#include "base/landscape.h"
+#include "frag/frag6_lan.h"
+#include "frag/frag6_wan.h"
 
 /*
- * First-fragment metadata cache (ADR 0022, amended by ADR 0025).
- *
- * A non-initial IPv6 fragment has no transport header, so it cannot read the
- * destination port used by the binding key. The first fragment records the final
- * protocol and ports; a later fragment uses the addresses and Fragment
- * identification to recover them. The cache is not reassembly state and holds
- * no payload, offsets, or translated addresses.
+ * Bidirectional IPv6 fragment cache facade for NAT stages that attach on both
+ * LAN -> WAN and WAN -> LAN paths. Programs that only operate on one direction
+ * should include `frag6_lan.h` or `frag6_wan.h` directly.
  */
-
-#define NPTV6_FRAG_FLAG_HAS_PORTS 0x01U
-#define NPTV6_FRAG_FLAG_ICMP 0x02U
-
-struct frag6_cache_key {
-    struct in6_addr src_addr;
-    struct in6_addr dst_addr;
-    __be32 frag_id;
-};
-
-_Static_assert(sizeof(struct frag6_cache_key) == 36, "frag6_cache_key must be 36 bytes");
-
-struct frag6_cache_value {
-    __be16 src_port;
-    __be16 dst_port;
-    __u8 proto;
-    __u8 frag_next_header;
-    __u8 flags;
-    __u8 pad[1];
-};
-
-_Static_assert(sizeof(struct frag6_cache_value) == 8, "frag6_cache_value must be 8 bytes");
-
-struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, 65536);
-    __type(key, struct frag6_cache_key);
-    __type(value, struct frag6_cache_value);
-} frag6_cache_lan SEC(".maps");
-
-struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, 65536);
-    __type(key, struct frag6_cache_key);
-    __type(value, struct frag6_cache_value);
-} frag6_cache_wan SEC(".maps");
-
-static __always_inline void frag6_cache_key_init(struct frag6_cache_key *key,
-                                                 const struct in6_addr *src_addr,
-                                                 const struct in6_addr *dst_addr, __be32 frag_id) {
-    key->src_addr = *src_addr;
-    key->dst_addr = *dst_addr;
-    key->frag_id = frag_id;
-}
-
-/* Store after the first fragment has created or found its binding. */
 static __always_inline void frag6_cache_store(const struct in6_addr *src_addr,
                                               const struct in6_addr *dst_addr, __be32 frag_id,
                                               __u8 proto, __u8 frag_next_header, __be16 src_port,
                                               __be16 dst_port, __u8 has_ports, __u8 direction) {
-    struct frag6_cache_key key = {};
-    frag6_cache_key_init(&key, src_addr, dst_addr, frag_id);
-
-    struct frag6_cache_value value = {};
-    value.src_port = src_port;
-    value.dst_port = dst_port;
-    value.proto = proto;
-    value.frag_next_header = frag_next_header;
-    if (has_ports) value.flags |= NPTV6_FRAG_FLAG_HAS_PORTS;
-    if (proto == IPV6_NH_ICMPV6) value.flags |= NPTV6_FRAG_FLAG_ICMP;
-
     if (direction == LAND_FRAG_FROM_LAN)
-        bpf_map_update_elem(&frag6_cache_lan, &key, &value, BPF_ANY);
+        frag6_cache_lan_store(src_addr, dst_addr, frag_id, proto, frag_next_header, src_port,
+                              dst_port, has_ports);
     else
-        bpf_map_update_elem(&frag6_cache_wan, &key, &value, BPF_ANY);
+        frag6_cache_wan_store(src_addr, dst_addr, frag_id, proto, frag_next_header, src_port,
+                              dst_port, has_ports);
 }
 
 /* Store first-fragment metadata extracted by the reader only after NAT6 authorizes the flow. */
@@ -106,20 +42,9 @@ static __always_inline int frag6_cache_lookup(const struct in6_addr *src_addr,
                                               const struct in6_addr *dst_addr, __be32 frag_id,
                                               __u8 frag_next_header, __u8 direction,
                                               struct frag6_cache_value *out) {
-    struct frag6_cache_key key = {};
-    frag6_cache_key_init(&key, src_addr, dst_addr, frag_id);
-
-    struct frag6_cache_value *value = 0;
     if (direction == LAND_FRAG_FROM_LAN)
-        value = bpf_map_lookup_elem(&frag6_cache_lan, &key);
-    else
-        value = bpf_map_lookup_elem(&frag6_cache_wan, &key);
-    if (!value) return 0;
-
-    if (value->frag_next_header != frag_next_header) return 0;
-
-    *out = *value;
-    return 1;
+        return frag6_cache_lan_lookup(src_addr, dst_addr, frag_id, frag_next_header, out);
+    return frag6_cache_wan_lookup(src_addr, dst_addr, frag_id, frag_next_header, out);
 }
 
 #endif /* LAND_NAT_TC_FRAG6_H */

@@ -964,6 +964,10 @@ struct RecordingRouteDataplane {
     fail_next_policy: std::sync::atomic::AtomicBool,
     wan_slots_v4: std::sync::Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
     wan_slots_v6: std::sync::Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
+    wan_modes_v4:
+        std::sync::Mutex<HashMap<FlowId, landscape_common::flow::config::FlowBalanceMode>>,
+    wan_modes_v6:
+        std::sync::Mutex<HashMap<FlowId, landscape_common::flow::config::FlowBalanceMode>>,
     lan_cache_invalidations: std::sync::atomic::AtomicUsize,
 }
 
@@ -1004,6 +1008,14 @@ impl RecordingRouteDataplane {
         self.wan_slots_v6.lock().unwrap().get(&flow_id).cloned()
     }
 
+    fn mode_v4(&self, flow_id: FlowId) -> Option<landscape_common::flow::config::FlowBalanceMode> {
+        self.wan_modes_v4.lock().unwrap().get(&flow_id).copied()
+    }
+
+    fn mode_v6(&self, flow_id: FlowId) -> Option<landscape_common::flow::config::FlowBalanceMode> {
+        self.wan_modes_v6.lock().unwrap().get(&flow_id).copied()
+    }
+
     fn lan_cache_invalidations(&self) -> usize {
         self.lan_cache_invalidations.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -1026,14 +1038,21 @@ impl landscape_common::sys_service::route_service::dataplane::RouteTableDataplan
         batch: &WanTargetBatch,
     ) -> Result<PublishOutcome, PublishError> {
         let mut changed = false;
-        for (updates, slots) in [(&batch.v4, &self.wan_slots_v4), (&batch.v6, &self.wan_slots_v6)] {
+        for (updates, slots, modes) in [
+            (&batch.v4, &self.wan_slots_v4, &self.wan_modes_v4),
+            (&batch.v6, &self.wan_slots_v6, &self.wan_modes_v6),
+        ] {
             let mut slots = slots.lock().unwrap();
+            let mut modes = modes.lock().unwrap();
             for update in updates {
                 if update.candidates.is_empty() {
                     changed |= slots.remove(&update.flow_id).is_some();
+                    modes.remove(&update.flow_id);
                 } else {
-                    changed |= slots.get(&update.flow_id) != Some(&update.candidates);
+                    changed |= slots.get(&update.flow_id) != Some(&update.candidates)
+                        || modes.get(&update.flow_id).copied() != Some(update.balance_mode);
                     slots.insert(update.flow_id, update.candidates.clone());
+                    modes.insert(update.flow_id, update.balance_mode);
                 }
             }
         }
@@ -2238,5 +2257,48 @@ fn reconcile_kernel_wan_policy_caches_retries_and_cleans_up_empty() {
         service.reconcile_kernel_wan_policy_ipv4().await;
         assert_eq!(dataplane.policy_calls().len(), 5);
         assert!(dataplane.policy_calls()[4].is_empty());
+    });
+}
+
+#[test]
+fn sync_flow_wan_targets_propagates_balance_mode_and_invalidates_cache_on_mode_toggle() {
+    use landscape_common::flow::config::FlowBalanceMode;
+
+    run_async_test(async {
+        let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());
+        let service = IpRouteService::new(dataplane.clone());
+        let wan1_id = named_uuid("wan1");
+        let wan2_id = named_uuid("wan2");
+
+        service
+            .insert_ipv4_link_route(wan1_id, ipv4_wan_route("wan1", Ipv4Addr::new(198, 51, 100, 1)))
+            .await;
+        service
+            .insert_ipv4_link_route(wan2_id, ipv4_wan_route("wan2", Ipv4Addr::new(203, 0, 113, 2)))
+            .await;
+        service.insert_ipv6_link_route(wan1_id, ipv6_wan_default_route("wan1")).await;
+        service.insert_ipv6_link_route(wan2_id, ipv6_wan_default_route("wan2")).await;
+
+        let mut cfg = flow_config(5, true, vec![iface_target("wan1", 1), iface_target("wan2", 1)]);
+        cfg.balance_mode = FlowBalanceMode::DstIp;
+        service.sync_flow_wan_targets(&[cfg.clone()]).await;
+        assert_eq!(dataplane.mode_v4(5), Some(FlowBalanceMode::DstIp));
+        assert_eq!(dataplane.mode_v6(5), Some(FlowBalanceMode::DstIp));
+
+        // Re-syncing identical DstIp config does not invalidate LAN cache.
+        let inv0 = dataplane.lan_cache_invalidations();
+        service.sync_flow_wan_targets(&[cfg.clone()]).await;
+        assert_eq!(dataplane.lan_cache_invalidations(), inv0);
+
+        // Switching DstIp -> FiveTuple with identical targets updates mode and invalidates LAN cache.
+        cfg.balance_mode = FlowBalanceMode::FiveTuple;
+        service.sync_flow_wan_targets(&[cfg.clone()]).await;
+        assert_eq!(dataplane.mode_v4(5), Some(FlowBalanceMode::FiveTuple));
+        assert_eq!(dataplane.mode_v6(5), Some(FlowBalanceMode::FiveTuple));
+        assert_eq!(dataplane.lan_cache_invalidations(), inv0 + 1);
+
+        // Re-syncing identical FiveTuple config is a no-op.
+        service.sync_flow_wan_targets(&[cfg]).await;
+        assert_eq!(dataplane.lan_cache_invalidations(), inv0 + 1);
     });
 }

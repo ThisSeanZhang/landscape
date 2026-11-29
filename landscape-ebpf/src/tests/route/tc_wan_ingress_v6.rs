@@ -13,15 +13,19 @@ use libbpf_rs::{
 };
 use zerocopy::IntoBytes;
 
-use crate::tests::{
-    TestSkb,
-    helper::map::{
-        LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE, WAN_IFINDEX,
-        WAN_ROUTE_TYPE, as_bytes, create_route6_cache_inner_map, insert_ip_mac_v6,
-        insert_route6_lan_entry, lookup_rt6_cache_value, put_rt6_cache_value,
+use crate::{
+    maps::Route6CacheValue,
+    tests::{
+        TestSkb,
+        helper::map::{
+            LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, RouteCacheMaps, TARGET_IFINDEX,
+            WAN_CACHE, WAN_IFINDEX, WAN_ROUTE_TYPE, as_bytes, create_route6_cache_inner_map,
+            insert_ip_mac_v6, insert_route6_lan_entry, lookup_rt6_cache_l2_typed,
+            put_rt6_cache_l2_entry, put_rt6_cache_value,
+        },
+        isolated_pin_root,
+        pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn},
     },
-    isolated_pin_root,
-    pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn},
 };
 
 use crate::skel::tc_wan_ingress_route::TcWanIngressRouteSkel;
@@ -102,6 +106,43 @@ fn seed_wan_self_host_route(skel: &TcWanIngressRouteSkel<'_>) {
 
 fn reply_pkt() -> Vec<u8> {
     simple_ipv6_tcp_syn(public_src(), lan_client())
+}
+
+fn lookup_rt6_cache_value<M: RouteCacheMaps>(
+    maps: &M,
+    cache_index: u32,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+) -> Option<Route6CacheValue> {
+    // `simple_ipv6_tcp_syn(src, dst)` carries sport=12345 -> dport=443 (TCP=6),
+    // so the reverse L2 WAN_PIN entry is keyed by (dst, src, 443, 12345, 6).
+    lookup_rt6_cache_l2_typed(maps, cache_index, local, remote, 443, 12345, 6)
+}
+
+fn put_wan6_l2_entry<M: RouteCacheMaps>(
+    maps: &M,
+    cache_index: u32,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    ifindex: u32,
+    has_mac: bool,
+    mark_value: u32,
+) {
+    put_rt6_cache_l2_entry(
+        maps,
+        cache_index,
+        local,
+        remote,
+        443,
+        12345,
+        6,
+        Route6CacheValue {
+            mark_value,
+            ifindex,
+            has_mac: u8::from(has_mac),
+            ..Default::default()
+        },
+    );
 }
 
 fn seed_lan_entry(skel: &TcWanIngressRouteSkel<'_>, has_mac: bool) {
@@ -582,7 +623,7 @@ fn wan6_ingress_existing_wan_cache_entry_updated_in_place() {
     // mark stays untouched.
     load_skel!("tc-wan6-cacheupd", skel);
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
-    put_rt6_cache_value(
+    put_wan6_l2_entry(
         &skel.maps,
         WAN_CACHE,
         lan_client(),
@@ -610,7 +651,7 @@ fn wan6_ingress_existing_wan_cache_entry_xdp_flag_refreshed() {
     // xdp_redirect_able map keyed by skb->ifindex (TRUE row).
     load_skel!("tc-wan6-cacheupd-xdp", skel);
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
-    put_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src(), 99, false, 0x1234);
+    put_wan6_l2_entry(&skel.maps, WAN_CACHE, lan_client(), public_src(), 99, false, 0x1234);
     seed_lan_entry(&skel, false);
     let able: u32 = 1;
     skel.maps
@@ -629,20 +670,12 @@ fn wan6_ingress_existing_wan_cache_entry_xdp_flag_refreshed() {
 
 #[test]
 fn wan6_ingress_reverse_entry_in_lan_cache_blocks_wan_write() {
-    // set_cache_in_wan checks the LAN cache first: if the reverse entry is
-    // already there, the wan cache write is skipped entirely.
+    // Same-5-tuple L2 LAN_CACHE suppresses WAN_PIN on that exact 5-tuple,
+    // whereas a coarse DstIp L1 LAN_CACHE entry does NOT block L2 WAN_PIN.
     load_skel!("tc-wan6-lancache", skel);
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
-    put_rt6_cache_value(
-        &skel.maps,
-        LAN_CACHE,
-        lan_client(),
-        public_src(),
-        TARGET_IFINDEX,
-        false,
-        0,
-    );
+    put_wan6_l2_entry(&skel.maps, LAN_CACHE, lan_client(), public_src(), TARGET_IFINDEX, false, 0);
     seed_lan_entry(&skel, false);
 
     let (ret, _out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
@@ -650,8 +683,27 @@ fn wan6_ingress_reverse_entry_in_lan_cache_blocks_wan_write() {
     assert_eq!(ret, RET_REDIRECT);
     assert!(
         lookup_rt6_cache_value(&skel.maps, WAN_CACHE, lan_client(), public_src()).is_none(),
-        "lan-cache hit must suppress the wan cache write"
+        "same-5-tuple L2 lan-cache hit must suppress the wan cache write"
     );
+
+    load_skel!("tc-wan6-l1-coexist", skel_l1);
+    create_route6_cache_inner_map(&skel_l1.maps, WAN_CACHE);
+    create_route6_cache_inner_map(&skel_l1.maps, LAN_CACHE);
+    put_rt6_cache_value(
+        &skel_l1.maps,
+        LAN_CACHE,
+        lan_client(),
+        public_src(),
+        TARGET_IFINDEX,
+        false,
+        0,
+    );
+    seed_lan_entry(&skel_l1, false);
+    let (ret_l1, _) = run_wan6_ingress(&skel_l1, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
+    assert_eq!(ret_l1, RET_REDIRECT);
+    let pin = lookup_rt6_cache_value(&skel_l1.maps, WAN_CACHE, lan_client(), public_src())
+        .expect("DstIp L1 LAN_CACHE must not block 5-tuple L2 WAN_PIN");
+    assert_eq!(pin.ifindex, LOOPBACK_IFINDEX);
 }
 
 #[test]

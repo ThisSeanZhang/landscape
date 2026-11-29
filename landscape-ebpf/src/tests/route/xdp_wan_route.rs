@@ -21,8 +21,8 @@ use crate::skel::xdp_wan_route::{XdpWanRouteSkel, XdpWanRouteSkelBuilder};
 use crate::tests::helper::map::{
     LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE, as_bytes,
     create_route4_cache_inner_map, create_route6_cache_inner_map, insert_route4_lan_entry,
-    insert_route6_lan_entry, lookup_ip_mac_v4, lookup_ip_mac_v6, lookup_rt4_cache_value,
-    lookup_rt6_cache_value,
+    insert_route6_lan_entry, lookup_ip_mac_v4, lookup_ip_mac_v6, lookup_rt4_cache_l2_typed,
+    lookup_rt6_cache_l2_typed,
 };
 use crate::tests::helper::net::{NetNsGuard, VethPair};
 use crate::tests::isolated_pin_root;
@@ -199,9 +199,10 @@ fn xdp_wan_v4_nexthop_cold_neigh_hands_off_to_tc_neigh() {
     assert_eq!(&ho.nh_addr[4..16], &[0u8; 12]);
     assert_eq!(&out[24..], &pkt[..], "frame must remain intact for TC bpf_redirect_neigh");
 
-    let cache = lookup_rt4_cache_value(&skel.maps, WAN_CACHE, dst, remote)
+    let cache = lookup_rt4_cache_l2_typed(&skel.maps, WAN_CACHE, dst, remote, 54321, 443, 6)
         .expect("static ingress mark must still populate reverse WAN cache on TC handoff");
     assert_eq!(cache.link_chain_id, 7);
+    assert_eq!(cache.is_pinned, 1);
 }
 
 #[test]
@@ -248,9 +249,10 @@ fn xdp_wan_v6_nexthop_cold_neigh_hands_off_to_tc_neigh() {
     assert_eq!(ho.nh_addr, nexthop.octets(), "must pass nexthop IPv6, not daddr");
     assert_eq!(&out[24..], &pkt[..], "frame must remain intact for TC bpf_redirect_neigh");
 
-    let cache = lookup_rt6_cache_value(&skel.maps, WAN_CACHE, dst, remote)
+    let cache = lookup_rt6_cache_l2_typed(&skel.maps, WAN_CACHE, dst, remote, 54321, 443, 6)
         .expect("static ingress mark must still populate reverse WAN cache on TC handoff");
     assert_eq!(cache.link_chain_id, 9);
+    assert_eq!(cache.is_pinned, 1);
 }
 
 #[test]

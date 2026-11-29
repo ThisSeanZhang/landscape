@@ -5,6 +5,7 @@
 use std::fmt;
 
 use crate::config::FlowId;
+use crate::flow::config::FlowBalanceMode;
 
 use super::{LanRouteInfo, RouteTargetInfo, WanRouteTarget};
 
@@ -36,16 +37,33 @@ impl WanTargetCandidate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowWanTargets {
     pub flow_id: FlowId,
+    pub balance_mode: FlowBalanceMode,
     pub candidates: Vec<WanTargetCandidate>,
 }
 
 impl FlowWanTargets {
     pub fn new(flow_id: FlowId, candidates: Vec<WanTargetCandidate>) -> Self {
-        Self { flow_id, candidates }
+        Self {
+            flow_id,
+            balance_mode: FlowBalanceMode::DstIp,
+            candidates,
+        }
+    }
+
+    pub fn with_mode(
+        flow_id: FlowId,
+        balance_mode: FlowBalanceMode,
+        candidates: Vec<WanTargetCandidate>,
+    ) -> Self {
+        Self { flow_id, balance_mode, candidates }
     }
 
     pub fn clear(flow_id: FlowId) -> Self {
-        Self { flow_id, candidates: Vec::new() }
+        Self {
+            flow_id,
+            balance_mode: FlowBalanceMode::DstIp,
+            candidates: Vec::new(),
+        }
     }
 }
 

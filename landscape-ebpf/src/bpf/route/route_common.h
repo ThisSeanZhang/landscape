@@ -17,6 +17,20 @@
  * `ROUTE_MAX_TARGETS` and the `MAX_FLOW_TARGETS` config bound. */
 #define ROUTE_MAX_TARGETS 16
 
+/* `route*_target_bank.header` bit 0 (`type`): FlowBalanceMode. */
+#define ROUTE_TARGET_TYPE_DST_IP 0ULL
+#define ROUTE_TARGET_TYPE_FIVE_TUPLE 1ULL
+
+/* Fragment tracking flags in `route4_context` / `route6_context`. */
+#define ROUTE_FRAG_TRACK_FIRST 0x01U
+#define ROUTE_FRAG_MISS 0x02U
+
+/* Unified synthetic L4 protocol tag for portless / non-5-tuple L3 protocols
+ * (GRE, ESP, AH, SCTP, non-Echo/non-quoted ICMP, etc.) so FiveTuple mode
+ * caches them in L2 under `(saddr, daddr, 0, 0, 0xFF)` without writing L1 or
+ * pinning subsequent TCP/UDP 5-tuple flows. */
+#define ROUTE_L4_PROTO_PORTLESS 0xffU
+
 struct route_view {
     u32 l3_offset;
     u8 l3_protocol;

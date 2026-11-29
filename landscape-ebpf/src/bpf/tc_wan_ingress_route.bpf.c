@@ -6,6 +6,7 @@
 #include <bpf/bpf_core_read.h>
 
 #include "base/landscape.h"
+#include "route/tc_wan_route_l4.h"
 #include "route/route4_path.h"
 #include "route/route6_path.h"
 #include "route/route4_context.h"
@@ -42,7 +43,7 @@ int tc_route4_wan_ingress(struct __sk_buff *skb) {
         return TC_ACT_OK;
     }
 
-    ret = route4_read_context_from_scan(skb, &view, &context);
+    ret = route4_read_l3_from_scan(skb, &view, &context);
     if (ret != TC_ACT_OK) {
         return TC_ACT_OK;
     }
@@ -51,12 +52,14 @@ int tc_route4_wan_ingress(struct __sk_buff *skb) {
         return TC_ACT_UNSPEC;
     }
 
+    bool is_static = unlikely(get_cache_mask(skb->mark) == INGRESS_STATIC_MARK);
+    if (is_static) {
+        tc_wan_fill_l4_v4(skb, l3, &context);
+    }
+
     ret = tc_route4_lan_redirect_check_in_wan(skb, l3, &context);
-    if (ret == TC_ACT_REDIRECT) {
-        u8 mark = get_cache_mask(skb->mark);
-        if (mark == INGRESS_STATIC_MARK) {
-            route4_set_cache_in_wan(&context, l3, skb->ifindex, tc_cb_chain(skb));
-        }
+    if (ret == TC_ACT_REDIRECT && is_static) {
+        route4_set_cache_in_wan(&context, l3, skb->ifindex, tc_cb_chain(skb));
     }
 
     return ret == TC_ACT_OK ? TC_ACT_OK : ret;
@@ -74,7 +77,7 @@ int tc_route6_wan_ingress(struct __sk_buff *skb) {
         return TC_ACT_OK;
     }
 
-    ret = route6_read_context_from_scan(skb, &view, &context);
+    ret = route6_read_l3_from_scan(skb, &view, &context);
     if (ret != TC_ACT_OK) {
         return TC_ACT_OK;
     }
@@ -83,12 +86,14 @@ int tc_route6_wan_ingress(struct __sk_buff *skb) {
         return TC_ACT_UNSPEC;
     }
 
+    bool is_static = unlikely(get_cache_mask(skb->mark) == INGRESS_STATIC_MARK);
+    if (is_static) {
+        tc_wan_fill_l4_v6(skb, l3, &context);
+    }
+
     ret = tc_route6_lan_redirect_check_in_wan(skb, l3, &context);
-    if (ret == TC_ACT_REDIRECT) {
-        u8 mark = get_cache_mask(skb->mark);
-        if (mark == INGRESS_STATIC_MARK) {
-            route6_set_cache_in_wan(&context, l3, skb->ifindex, tc_cb_chain(skb));
-        }
+    if (ret == TC_ACT_REDIRECT && is_static) {
+        route6_set_cache_in_wan(&context, l3, skb->ifindex, tc_cb_chain(skb));
     }
 
     return ret == TC_ACT_OK ? TC_ACT_OK : ret;

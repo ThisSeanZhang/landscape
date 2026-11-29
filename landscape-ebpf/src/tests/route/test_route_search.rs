@@ -6,14 +6,17 @@ use libbpf_rs::{
     skel::{OpenSkel, SkelBuilder as _},
 };
 
-use crate::tests::{
-    helper::map::{
-        TARGET_IFINDEX, WAN_CACHE, create_route6_cache_inner_map, gateway_addr, insert_ip_mac_v6,
-        local_addr, put_rt6_cache_ifindex, remote_addr,
+use crate::{
+    maps::Route6CacheValue,
+    tests::{
+        helper::map::{
+            TARGET_IFINDEX, WAN_CACHE, create_route6_cache_inner_map, gateway_addr,
+            insert_ip_mac_v6, local_addr, put_rt6_cache_l2_entry, remote_addr,
+        },
+        isolated_pin_root,
+        pkt::simple_ipv6_tcp_syn,
+        route::test_route::TestRouteSkelBuilder,
     },
-    isolated_pin_root,
-    pkt::simple_ipv6_tcp_syn,
-    route::test_route::TestRouteSkelBuilder,
 };
 
 #[test]
@@ -27,7 +30,20 @@ fn v6_search_cache_in_lan_ignores_remote_ip_mac() {
     let skel = open.load().unwrap();
 
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
-    put_rt6_cache_ifindex(&skel.maps, WAN_CACHE, local_addr(), remote_addr(), TARGET_IFINDEX, true);
+    put_rt6_cache_l2_entry(
+        &skel.maps,
+        WAN_CACHE,
+        local_addr(),
+        remote_addr(),
+        12345,
+        443,
+        6,
+        Route6CacheValue {
+            ifindex: TARGET_IFINDEX,
+            has_mac: 1,
+            ..Default::default()
+        },
+    );
 
     let next_hop_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
@@ -60,7 +76,20 @@ fn v6_search_cache_in_lan_ignores_gateway_mac() {
     let skel = open.load().unwrap();
 
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
-    put_rt6_cache_ifindex(&skel.maps, WAN_CACHE, local_addr(), remote_addr(), TARGET_IFINDEX, true);
+    put_rt6_cache_l2_entry(
+        &skel.maps,
+        WAN_CACHE,
+        local_addr(),
+        remote_addr(),
+        12345,
+        443,
+        6,
+        Route6CacheValue {
+            ifindex: TARGET_IFINDEX,
+            has_mac: 1,
+            ..Default::default()
+        },
+    );
 
     let gateway_mac = MacAddr::from_str("02:66:77:88:99:aa").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ef").unwrap();

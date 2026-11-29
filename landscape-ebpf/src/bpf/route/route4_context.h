@@ -10,18 +10,22 @@
 struct route4_context {
     __be32 saddr;
     __be32 daddr;
-    // IP 层协议: TCP / UDP
+    __be16 sport;
+    __be16 dport;
+    __be16 ip_id;
     u8 l4_protocol;
-    // tos value
     u8 tos;
-    // TODO
-    // u16 dst_port;
     u8 smac[6];
+    u8 frag_flags;
+    u8 _pad;
 };
 
-static __always_inline int route4_read_context_from_scan(struct __sk_buff *skb,
-                                                         const struct route_view *view,
-                                                         struct route4_context *context) {
+_Static_assert(sizeof(struct route4_context) == 24, "route4_context must be 24 bytes");
+
+/* Pure-L3 reader for WAN ingress (WAN_PIN uses 2-tuple L1 cache only). */
+static __always_inline int route4_read_l3_from_scan(struct __sk_buff *skb,
+                                                    const struct route_view *view,
+                                                    struct route4_context *context) {
     if (view->l3_protocol != LANDSCAPE_IPV4_TYPE) return TC_ACT_UNSPEC;
 
     __u32 l3_offset = view->l3_offset;
@@ -41,8 +45,12 @@ static __always_inline int route4_read_context_from_scan(struct __sk_buff *skb,
 
     context->saddr = iph->saddr;
     context->daddr = iph->daddr;
+    context->sport = 0;
+    context->dport = 0;
+    context->ip_id = 0;
     context->l4_protocol = 0;
     context->tos = iph->tos;
+    context->frag_flags = 0;
     return TC_ACT_OK;
 }
 

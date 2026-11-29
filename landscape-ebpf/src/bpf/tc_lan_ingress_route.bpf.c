@@ -6,6 +6,7 @@
 #include <bpf/bpf_core_read.h>
 
 #include "base/landscape.h"
+#include "route/tc_route_l4.h"
 #include "route/route4_path.h"
 #include "route/route6_path.h"
 #include "route/route4_context.h"
@@ -25,10 +26,11 @@ const volatile u32 current_l3_offset = 14;
 static __always_inline int tc_route4_pick_wan_in_lan(struct __sk_buff *skb, u32 current_l3_offset,
                                                      const struct route4_context *context,
                                                      const u32 flow_id,
-                                                     struct route4_target_info *target_info) {
+                                                     struct route4_target_info *target_info,
+                                                     bool *use_l2_out) {
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    if (unlikely(!route4_pick_target(resolved_flow_id, context->daddr, target_info))) {
+    if (unlikely(!route4_pick_target(resolved_flow_id, context, target_info, use_l2_out))) {
         if (resolved_flow_id == 0) {
             ld_from_lan_log("DROP default flow v4, no target for: %pI4 -> %pI4", &context->saddr,
                             &context->daddr);
@@ -64,10 +66,11 @@ static __always_inline int tc_route4_pick_wan_in_lan(struct __sk_buff *skb, u32 
 static __always_inline int tc_route6_pick_wan_in_lan(struct __sk_buff *skb, u32 current_l3_offset,
                                                      const struct route6_context *context,
                                                      const u32 flow_id,
-                                                     struct route6_target_info *target_info) {
+                                                     struct route6_target_info *target_info,
+                                                     bool *use_l2_out) {
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
-    if (unlikely(!route6_pick_target(resolved_flow_id, &context->daddr, target_info))) {
+    if (unlikely(!route6_pick_target(resolved_flow_id, context, target_info, use_l2_out))) {
         if (resolved_flow_id == 0) {
             ld_from_lan_log("DROP default flow v6, no target");
             return TC_ACT_SHOT;
@@ -122,6 +125,7 @@ int tc_route4_lan_ingress(struct __sk_buff *skb) {
 
     ret = route4_search_cache_in_lan(skb, current_l3_offset, &context, &flow_mark);
     if (ret != TC_ACT_OK) {
+        if (ret == TC_ACT_REDIRECT) route4_frag_cache_store_first(&context);
         skb_set_mark(skb, flow_mark);
         return ret;
     }
@@ -140,10 +144,46 @@ int tc_route4_lan_ingress(struct __sk_buff *skb) {
     skb_set_mark(skb, flow_mark);
 
     struct route4_target_info picked = {0};
-    ret = tc_route4_pick_wan_in_lan(skb, current_l3_offset, &context, flow_mark, &picked);
+    bool use_l2 = false;
+    ret = tc_route4_pick_wan_in_lan(skb, current_l3_offset, &context, flow_mark, &picked, &use_l2);
 
     if (ret == TC_ACT_REDIRECT) {
-        route4_set_cache_in_lan(&context, flow_mark, &picked);
+        route4_frag_cache_store_first(&context);
+        route4_set_cache_in_lan(&context, flow_mark, &picked, use_l2);
+    }
+    return ret;
+}
+
+static __noinline int tc_route6_lan_search_sub(struct __sk_buff *skb,
+                                               const struct route6_context *ctx, u32 *flow_mark) {
+    return route6_search_cache_in_lan(skb, current_l3_offset, ctx, flow_mark);
+}
+
+static __noinline int tc_route6_lan_ingress_cold(struct __sk_buff *skb, struct route6_context *ctx,
+                                                 u32 *flow_mark_io, bool *did_redirect_out) {
+    int ret;
+    u32 flow_mark = *flow_mark_io;
+
+    learn_src_ip_mac_v6_tc(skb, ctx, current_l3_offset);
+
+    ret = tc_route6_lan_redirect_check_in_lan(skb, current_l3_offset, ctx);
+    if (ret != TC_ACT_OK) {
+        return ret;
+    }
+
+    ret = route6_flow_verdict(skb, current_l3_offset, ctx, &flow_mark);
+    if (ret != TC_ACT_OK) {
+        return ret;
+    }
+    *flow_mark_io = flow_mark;
+    skb_set_mark(skb, flow_mark);
+
+    struct route6_target_info picked = {0};
+    bool use_l2 = false;
+    ret = tc_route6_pick_wan_in_lan(skb, current_l3_offset, ctx, flow_mark, &picked, &use_l2);
+    if (ret == TC_ACT_REDIRECT) {
+        *did_redirect_out = true;
+        route6_set_cache_in_lan(ctx, flow_mark, &picked, use_l2);
     }
     return ret;
 }
@@ -172,30 +212,18 @@ int tc_route6_lan_ingress(struct __sk_buff *skb) {
         return TC_ACT_UNSPEC;
     }
 
-    ret = route6_search_cache_in_lan(skb, current_l3_offset, &context, &flow_mark);
+    ret = tc_route6_lan_search_sub(skb, &context, &flow_mark);
     if (ret != TC_ACT_OK) {
+        if (ret == TC_ACT_REDIRECT)
+            route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
         skb_set_mark(skb, flow_mark);
         return ret;
     }
 
-    learn_src_ip_mac_v6_tc(skb, &context, current_l3_offset);
-
-    ret = tc_route6_lan_redirect_check_in_lan(skb, current_l3_offset, &context);
-    if (ret != TC_ACT_OK) {
-        return ret;
-    }
-
-    ret = route6_flow_verdict(skb, current_l3_offset, &context, &flow_mark);
-    if (ret != TC_ACT_OK) {
-        return ret;
-    }
-    skb_set_mark(skb, flow_mark);
-
-    struct route6_target_info picked = {0};
-    ret = tc_route6_pick_wan_in_lan(skb, current_l3_offset, &context, flow_mark, &picked);
-
-    if (ret == TC_ACT_REDIRECT) {
-        route6_set_cache_in_lan(&context, flow_mark, &picked);
+    bool did_redirect = false;
+    ret = tc_route6_lan_ingress_cold(skb, &context, &flow_mark, &did_redirect);
+    if (did_redirect) {
+        route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
     }
     return ret;
 }

@@ -37,7 +37,7 @@ use crate::{
             LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE, WAN_IFINDEX,
             WAN_ROUTE_TYPE, as_bytes, create_route6_cache_inner_map, gateway_addr,
             insert_ip_mac_v6, insert_route6_lan_entry, local_addr, lookup_ip_mac_v6,
-            lookup_rt6_cache_value, normal_mark, put_rt6_cache_entry, put_rt6_cache_full,
+            lookup_rt6_cache_value, normal_mark, put_rt6_cache_full, put_rt6_cache_l2_entry,
             put_rt6_cache_value, remote_addr, seed_flow_match_mac,
         },
         isolated_pin_root,

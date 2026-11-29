@@ -32,8 +32,8 @@ use crate::{
         helper::map::{
             LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE,
             WAN_ROUTE_TYPE, create_route6_cache_inner_map, gateway_addr, insert_ip_mac_v6,
-            insert_route6_lan_entry, local_addr, lookup_rt6_cache_value, normal_mark,
-            put_rt6_cache_entry, remote_addr,
+            insert_route6_lan_entry, local_addr, lookup_rt6_cache_l2_typed, lookup_rt6_cache_value,
+            normal_mark, put_rt6_cache_l2_entry, remote_addr,
         },
         isolated_pin_root,
         pkt::simple_ipv6_tcp_syn,
@@ -140,7 +140,18 @@ fn seed_wan_slots(
 
 fn assert_no_route_cache(skel: &TcWanEgressRouteSkel<'_>) {
     assert!(lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr()).is_none());
-    assert!(lookup_rt6_cache_value(&skel.maps, WAN_CACHE, local_addr(), remote_addr()).is_none());
+    assert!(
+        lookup_rt6_cache_l2_typed(
+            &skel.maps,
+            WAN_CACHE,
+            local_addr(),
+            remote_addr(),
+            12345,
+            443,
+            6
+        )
+        .is_none()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -775,11 +786,14 @@ fn wan6_egress_cache_pins_local_flow_across_cross_and_same_wan() {
 fn wan6_egress_honors_wan_pin_and_drops_when_pinned_ifindex_zero() {
     load_skel!("tc-wan6-eg-wan-pin", skel);
     seed_flow_rule(&skel, remote_addr(), 0x0200);
-    put_rt6_cache_entry(
+    put_rt6_cache_l2_entry(
         &skel.maps,
         WAN_CACHE,
         local_addr(),
         remote_addr(),
+        12345,
+        443,
+        6,
         Route6CacheValue {
             ifindex: TARGET_IFINDEX,
             link_chain_id: 14,
@@ -793,11 +807,14 @@ fn wan6_egress_honors_wan_pin_and_drops_when_pinned_ifindex_zero() {
     assert_eq!(fwd, 1);
     assert_eq!(chain, 14);
 
-    put_rt6_cache_entry(
+    put_rt6_cache_l2_entry(
         &skel.maps,
         WAN_CACHE,
         local_addr(),
         remote_addr(),
+        12345,
+        443,
+        6,
         Route6CacheValue {
             ifindex: 0,
             link_chain_id: 14,

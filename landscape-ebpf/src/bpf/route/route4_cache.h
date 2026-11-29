@@ -120,6 +120,11 @@ static __always_inline int rt4_probe_bucket(struct rt_cache_ctrl_state *st, u32 
     return 2;
 }
 
+/* Lookup hierarchy:
+ *   1. `L2` (connection-level 5-tuple / `0xFF`): holds both `FiveTuple` outbound
+ *      `LAN` entries and inbound static-mapping `WAN_PIN` return entries.
+ *   2. `L1` (address-level 2-tuple): holds `DstIp` outbound `LAN` entries only.
+ * Connection-level `L2` strictly precedes address-level `L1`. */
 static __always_inline bool rt_cache_lookup_v4(__be32 local_addr, __be32 remote_addr,
                                                __be16 local_port, __be16 remote_port, u8 proto,
                                                struct route4_cache_value *out) {
@@ -134,7 +139,7 @@ static __always_inline bool rt_cache_lookup_v4(__be32 local_addr, __be32 remote_
     u32 lan_gen = rt_cache_active_gen(&st->cfg.lan_gen);
     u32 wan_gen = rt_cache_active_gen(&st->cfg.wan_gen);
 
-    if (unlikely(*(volatile const u32 *)&st->l2_cnt_v4[b1] != 0U && proto != 0U)) {
+    if (*(volatile const u32 *)&st->l2_cnt_v4[b1] != 0U && proto != 0U) {
         u32 ports = ((u32)local_port) | (((u32)remote_port) << 16);
         u64 h2 = rt_cache_mix64(h1 ^ (((u64)ports << 16) | (u64)proto) ^ 0x9e3779b97f4a7c15ULL);
         u32 b2 = (u32)h2 & (RT_CACHE_BUCKETS - 1U);

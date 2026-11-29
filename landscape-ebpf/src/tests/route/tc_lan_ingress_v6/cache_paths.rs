@@ -205,7 +205,16 @@ fn put_wan_cache_with_chain(
         link_chain_id,
         ..Default::default()
     };
-    put_rt6_cache_entry(&skel.maps, WAN_CACHE, local_addr(), remote_addr(), entry);
+    put_rt6_cache_l2_entry(
+        &skel.maps,
+        WAN_CACHE,
+        local_addr(),
+        remote_addr(),
+        12345,
+        443,
+        6,
+        entry,
+    );
 }
 
 #[test]
@@ -251,15 +260,7 @@ fn lan6_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
 
 fn seed_wan_cache(skel: &TcLanIngressRouteSkel<'_>) {
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
-    put_rt6_cache_value(
-        &skel.maps,
-        WAN_CACHE,
-        local_addr(),
-        remote_addr(),
-        TARGET_IFINDEX,
-        true,
-        0,
-    );
+    put_wan_cache_with_chain(skel, TARGET_IFINDEX, true, 0);
 }
 
 #[test]
@@ -318,15 +319,7 @@ fn lan6_ingress_wan_cache_no_mac_entry_redirects_directly() {
     // regardless of the cached has_mac flag.
     load_skel!("tc-lan6-wan-cache-nomac", skel);
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
-    put_rt6_cache_value(
-        &skel.maps,
-        WAN_CACHE,
-        local_addr(),
-        remote_addr(),
-        TARGET_IFINDEX,
-        false, // !has_mac
-        0,
-    );
+    put_wan_cache_with_chain(&skel, TARGET_IFINDEX, false, 0);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, mark, forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());

@@ -29,6 +29,12 @@ _Static_assert(sizeof(struct route6_cache_value) == 16, "route6_cache_value must
 _Static_assert(__builtin_offsetof(struct route6_cache_value, link_chain_id) == 12,
                "route6_cache_value link_chain_id must be at offset 12");
 
+static __always_inline u64 rt6_hash_words(u64 a0, u64 a1, u64 a2, u64 a3) {
+    u64 h0 = rt_cache_mix64(a0 ^ 0x9e3779b97f4a7c15ULL) ^ rt_cache_mix64(a1);
+    u64 h1 = rt_cache_mix64(a2 ^ 0xbf58476d1ce4e5b9ULL) ^ rt_cache_mix64(a3);
+    return rt_cache_mix64(h0 ^ h1);
+}
+
 static __always_inline void rt6_pack_pair(const struct in6_addr *local_addr,
                                           const struct in6_addr *remote_addr, u64 out[4]) {
     __builtin_memcpy(&out[0], local_addr->in6_u.u6_addr8, 16);
@@ -125,6 +131,11 @@ static __always_inline int rt6_probe_bucket(struct rt_cache_ctrl_state *st, u32 
     return 2;
 }
 
+/* Lookup hierarchy:
+ *   1. `L2` (connection-level 5-tuple / `0xFF`): holds both `FiveTuple` outbound
+ *      `LAN` entries and inbound static-mapping `WAN_PIN` return entries.
+ *   2. `L1` (address-level 2-tuple): holds `DstIp` outbound `LAN` entries only.
+ * Connection-level `L2` strictly precedes address-level `L1`. */
 static __always_inline bool rt_cache_lookup_v6(const struct in6_addr *local_addr,
                                                const struct in6_addr *remote_addr,
                                                __be16 local_port, __be16 remote_port, u8 proto,
@@ -141,7 +152,7 @@ static __always_inline bool rt_cache_lookup_v6(const struct in6_addr *local_addr
     u32 lan_gen = rt_cache_active_gen(&st->cfg.lan_gen);
     u32 wan_gen = rt_cache_active_gen(&st->cfg.wan_gen);
 
-    if (unlikely(*(volatile const u32 *)&st->l2_cnt_v6[b1] != 0U && proto != 0U)) {
+    if (*(volatile const u32 *)&st->l2_cnt_v6[b1] != 0U && proto != 0U) {
         u32 ports = ((u32)local_port) | (((u32)remote_port) << 16);
         u64 h2 = rt_cache_mix64(h1 ^ (((u64)ports << 16) | (u64)proto) ^ 0x94d049bb133111ebULL);
         u32 b2 = (u32)h2 & (RT_CACHE_BUCKETS - 1U);
@@ -332,13 +343,8 @@ static __always_inline void rt6_write_entry(const struct in6_addr *local_addr,
         struct rt_cache_slot_v6 __arena *sl =
             (struct rt_cache_slot_v6 __arena *)rt_cache_arena_at(bucket_byte_off + (victim << 6));
         if (is_l2 && hit_way == RT_CACHE_WAYS && was_occupied) {
-            u64 old_a[4];
             const u64 __arena *ow = (const u64 __arena *)&sl->local_addr;
-            old_a[0] = ow[0];
-            old_a[1] = ow[1];
-            old_a[2] = ow[2];
-            old_a[3] = ow[3];
-            old_b1 = (u32)rt_cache_hash_v6_pair(old_a) & (RT_CACHE_BUCKETS - 1U);
+            old_b1 = (u32)rt6_hash_words(ow[0], ow[1], ow[2], ow[3]) & (RT_CACHE_BUCKETS - 1U);
         }
 
         u8 fl = is_wan ? RT_SLOT_FLAG_PINNED : 0U;

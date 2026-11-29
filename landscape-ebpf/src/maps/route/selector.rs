@@ -3,16 +3,30 @@
 //! The dataplane only compares a 32-bit hash against cumulative `cut`
 //! thresholds; all weight arithmetic happens here in the control plane.
 
+use landscape_common::flow::config::FlowBalanceMode;
 use landscape_common::sys_service::route_service::dataplane::WanTargetCandidate;
 
 use super::types::{ROUTE_MAX_TARGETS, Route4TargetInfo, RouteTargetSelector};
 
 pub(crate) const FINAL_CUT: u32 = u32::MAX;
+pub(crate) const TARGET_TYPE_DST_IP: u64 = 0;
+pub(crate) const TARGET_TYPE_FIVE_TUPLE: u64 = 1;
+
+pub(crate) const fn balance_mode_type(mode: FlowBalanceMode) -> u64 {
+    match mode {
+        FlowBalanceMode::DstIp => TARGET_TYPE_DST_IP,
+        FlowBalanceMode::FiveTuple => TARGET_TYPE_FIVE_TUPLE,
+    }
+}
 
 /// Pack `(version, type)` into the bank header. Bit0 is the type, bits 1.. are
 /// the monotonically increasing version; `zone = version & 1`.
 pub(crate) const fn pack_header(version: u64, ty: u64) -> u64 {
     (version << 1) | (ty & 1)
+}
+
+pub(crate) const fn header_type(header: u64) -> u64 {
+    header & 1
 }
 
 pub(crate) const fn header_version(header: u64) -> u64 {

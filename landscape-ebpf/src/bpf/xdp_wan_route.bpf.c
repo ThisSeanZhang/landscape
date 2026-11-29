@@ -24,6 +24,7 @@
 #include "route/route6_lan.h"
 #include "route/route6_slot.h"
 #include "route/xdp_route_read.h"
+#include "route/xdp_wan_route_l4.h"
 
 #include "route/flow_match.h"
 #include "neigh/neigh_ip4.h"
@@ -188,18 +189,24 @@ static __always_inline int xdp_route6_lan_redirect_check_in_wan(struct xdp_md *c
 
 // ── main XDP wan_route ingress ──
 
-static __always_inline void xdp_route4_set_cache_in_wan(struct xdp_md *ctx,
-                                                        const struct route4_context *context,
-                                                        u32 link_chain_id) {
-    rt4_write_entry(context->daddr, context->saddr, 0, 0, 0, false, true, 0, ctx->ingress_ifindex,
-                    1U, 0U, (u16)link_chain_id, true);
+static __noinline int
+xdp_route4_set_cache_in_wan(struct xdp_md *ctx, struct route4_context *context, u32 link_chain_id) {
+    xdp_wan_fill_l4_v4(ctx, context);
+    if (unlikely(context->l4_protocol == 0U)) return 0;
+    rt4_write_entry(context->daddr, context->saddr, context->dport, context->sport,
+                    context->l4_protocol, true, true, 0, ctx->ingress_ifindex, 1U, 0U,
+                    (u16)link_chain_id, true);
+    return 0;
 }
 
-static __always_inline void xdp_route6_set_cache_in_wan(struct xdp_md *ctx,
-                                                        const struct route6_context *context,
-                                                        u32 link_chain_id) {
-    rt6_write_entry(&context->daddr, &context->saddr, 0, 0, 0, false, true, 0, ctx->ingress_ifindex,
-                    1U, 0U, (u16)link_chain_id, true);
+static __noinline int
+xdp_route6_set_cache_in_wan(struct xdp_md *ctx, struct route6_context *context, u32 link_chain_id) {
+    xdp_wan_fill_l4_v6(ctx, context);
+    if (unlikely(context->l4_protocol == 0U)) return 0;
+    rt6_write_entry(&context->daddr, &context->saddr, context->dport, context->sport,
+                    context->l4_protocol, true, true, 0, ctx->ingress_ifindex, 1U, 0U,
+                    (u16)link_chain_id, true);
+    return 0;
 }
 
 SEC("xdp")
@@ -225,8 +232,8 @@ int xdp_wan_route_ingress(struct xdp_md *ctx) {
 
         ret = xdp_route4_lan_redirect_check_in_wan(ctx, &context, &meta);
         if (ret == XDP_REDIRECT || (ret == XDP_PASS && xdp_has_tc_redirect_meta(ctx))) {
-            if (get_cache_mask(meta.mark) == INGRESS_STATIC_MARK) {
-                xdp_route4_set_cache_in_wan(ctx, &context, meta.target_chain_id);
+            if (unlikely(get_cache_mask(meta.mark) == INGRESS_STATIC_MARK)) {
+                (void)xdp_route4_set_cache_in_wan(ctx, &context, meta.target_chain_id);
             }
         }
         return ret;
@@ -241,8 +248,8 @@ int xdp_wan_route_ingress(struct xdp_md *ctx) {
         xdp_get_meta(ctx, &meta);
         ret = xdp_route6_lan_redirect_check_in_wan(ctx, &context, &meta);
         if (ret == XDP_REDIRECT || (ret == XDP_PASS && xdp_has_tc_redirect_meta(ctx))) {
-            if (get_cache_mask(meta.mark) == INGRESS_STATIC_MARK) {
-                xdp_route6_set_cache_in_wan(ctx, &context, meta.target_chain_id);
+            if (unlikely(get_cache_mask(meta.mark) == INGRESS_STATIC_MARK)) {
+                (void)xdp_route6_set_cache_in_wan(ctx, &context, meta.target_chain_id);
             }
         }
         return ret;

@@ -12,8 +12,9 @@ use crate::maps::{
     Route4LanKey, Route6CacheKey, Route6CacheValue, Route6LanInfo, Route6LanKey,
     flow::types::FlowMatchKey,
     route::cache::{
-        RouteCache, ensure_skel_cache_ready, lookup_skel_cache_v4, lookup_skel_cache_v6,
-        put_skel_cache_v4, put_skel_cache_v6,
+        RouteCache, ensure_skel_cache_ready, lookup_skel_cache_v4, lookup_skel_cache_v4_l2,
+        lookup_skel_cache_v6, lookup_skel_cache_v6_l2, put_skel_cache_v4, put_skel_cache_v4_l2,
+        put_skel_cache_v6, put_skel_cache_v6_l2,
     },
 };
 
@@ -23,6 +24,28 @@ pub(crate) trait RouteCacheMaps {
     fn ensure_ready(&self);
     fn put_v4(&self, cache_type: u32, local: Ipv4Addr, remote: Ipv4Addr, val: Route4CacheValue);
     fn put_v6(&self, cache_type: u32, local: Ipv6Addr, remote: Ipv6Addr, val: Route6CacheValue);
+    #[allow(clippy::too_many_arguments)]
+    fn put_v4_l2(
+        &self,
+        cache_type: u32,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+        val: Route4CacheValue,
+    );
+    #[allow(clippy::too_many_arguments)]
+    fn put_v6_l2(
+        &self,
+        cache_type: u32,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+        val: Route6CacheValue,
+    );
     fn lookup_v4(
         &self,
         cache_type: u32,
@@ -35,6 +58,24 @@ pub(crate) trait RouteCacheMaps {
         local: Ipv6Addr,
         remote: Ipv6Addr,
     ) -> Option<Route6CacheValue>;
+    fn lookup_v4_l2(
+        &self,
+        filter_cache_type: Option<u32>,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+    ) -> Option<Route4CacheValue>;
+    fn lookup_v6_l2(
+        &self,
+        filter_cache_type: Option<u32>,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+    ) -> Option<Route6CacheValue>;
 }
 
 impl RouteCacheMaps for RouteCache {
@@ -46,6 +87,32 @@ impl RouteCacheMaps for RouteCache {
 
     fn put_v6(&self, cache_type: u32, local: Ipv6Addr, remote: Ipv6Addr, val: Route6CacheValue) {
         RouteCache::put_v6(self, cache_type, local, remote, val);
+    }
+
+    fn put_v4_l2(
+        &self,
+        cache_type: u32,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+        val: Route4CacheValue,
+    ) {
+        RouteCache::put_v4_l2(self, cache_type, local, remote, local_port, remote_port, proto, val);
+    }
+
+    fn put_v6_l2(
+        &self,
+        cache_type: u32,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+        val: Route6CacheValue,
+    ) {
+        RouteCache::put_v6_l2(self, cache_type, local, remote, local_port, remote_port, proto, val);
     }
 
     fn lookup_v4(
@@ -65,6 +132,46 @@ impl RouteCacheMaps for RouteCache {
     ) -> Option<Route6CacheValue> {
         RouteCache::lookup_v6(self, Some(cache_type), local, remote)
     }
+
+    fn lookup_v4_l2(
+        &self,
+        filter_cache_type: Option<u32>,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+    ) -> Option<Route4CacheValue> {
+        RouteCache::lookup_v4_l2(
+            self,
+            filter_cache_type,
+            local,
+            remote,
+            local_port,
+            remote_port,
+            proto,
+        )
+    }
+
+    fn lookup_v6_l2(
+        &self,
+        filter_cache_type: Option<u32>,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+    ) -> Option<Route6CacheValue> {
+        RouteCache::lookup_v6_l2(
+            self,
+            filter_cache_type,
+            local,
+            remote,
+            local_port,
+            remote_port,
+            proto,
+        )
+    }
 }
 
 impl RouteCacheMaps for TestSharedMaps {
@@ -76,6 +183,32 @@ impl RouteCacheMaps for TestSharedMaps {
 
     fn put_v6(&self, cache_type: u32, local: Ipv6Addr, remote: Ipv6Addr, val: Route6CacheValue) {
         self.route_cache.put_v6(cache_type, local, remote, val);
+    }
+
+    fn put_v4_l2(
+        &self,
+        cache_type: u32,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+        val: Route4CacheValue,
+    ) {
+        self.route_cache.put_v4_l2(cache_type, local, remote, local_port, remote_port, proto, val);
+    }
+
+    fn put_v6_l2(
+        &self,
+        cache_type: u32,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+        val: Route6CacheValue,
+    ) {
+        self.route_cache.put_v6_l2(cache_type, local, remote, local_port, remote_port, proto, val);
     }
 
     fn lookup_v4(
@@ -94,6 +227,44 @@ impl RouteCacheMaps for TestSharedMaps {
         remote: Ipv6Addr,
     ) -> Option<Route6CacheValue> {
         self.route_cache.lookup_v6(Some(cache_type), local, remote)
+    }
+
+    fn lookup_v4_l2(
+        &self,
+        filter_cache_type: Option<u32>,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+    ) -> Option<Route4CacheValue> {
+        self.route_cache.lookup_v4_l2(
+            filter_cache_type,
+            local,
+            remote,
+            local_port,
+            remote_port,
+            proto,
+        )
+    }
+
+    fn lookup_v6_l2(
+        &self,
+        filter_cache_type: Option<u32>,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+    ) -> Option<Route6CacheValue> {
+        self.route_cache.lookup_v6_l2(
+            filter_cache_type,
+            local,
+            remote,
+            local_port,
+            remote_port,
+            proto,
+        )
     }
 }
 
@@ -138,6 +309,52 @@ macro_rules! impl_skel_route_cache_maps {
                 );
             }
 
+            fn put_v4_l2(
+                &self,
+                cache_type: u32,
+                local: Ipv4Addr,
+                remote: Ipv4Addr,
+                local_port: u16,
+                remote_port: u16,
+                proto: u8,
+                val: Route4CacheValue,
+            ) {
+                put_skel_cache_v4_l2(
+                    &self.rt_cache_ctrl_map,
+                    &self.rt_cache_arena,
+                    cache_type,
+                    local,
+                    remote,
+                    local_port,
+                    remote_port,
+                    proto,
+                    val,
+                );
+            }
+
+            fn put_v6_l2(
+                &self,
+                cache_type: u32,
+                local: Ipv6Addr,
+                remote: Ipv6Addr,
+                local_port: u16,
+                remote_port: u16,
+                proto: u8,
+                val: Route6CacheValue,
+            ) {
+                put_skel_cache_v6_l2(
+                    &self.rt_cache_ctrl_map,
+                    &self.rt_cache_arena,
+                    cache_type,
+                    local,
+                    remote,
+                    local_port,
+                    remote_port,
+                    proto,
+                    val,
+                );
+            }
+
             fn lookup_v4(
                 &self,
                 cache_type: u32,
@@ -165,6 +382,48 @@ macro_rules! impl_skel_route_cache_maps {
                     Some(cache_type),
                     local,
                     remote,
+                )
+            }
+
+            fn lookup_v4_l2(
+                &self,
+                filter_cache_type: Option<u32>,
+                local: Ipv4Addr,
+                remote: Ipv4Addr,
+                local_port: u16,
+                remote_port: u16,
+                proto: u8,
+            ) -> Option<Route4CacheValue> {
+                lookup_skel_cache_v4_l2(
+                    &self.rt_cache_ctrl_map,
+                    &self.rt_cache_arena,
+                    filter_cache_type,
+                    local,
+                    remote,
+                    local_port,
+                    remote_port,
+                    proto,
+                )
+            }
+
+            fn lookup_v6_l2(
+                &self,
+                filter_cache_type: Option<u32>,
+                local: Ipv6Addr,
+                remote: Ipv6Addr,
+                local_port: u16,
+                remote_port: u16,
+                proto: u8,
+            ) -> Option<Route6CacheValue> {
+                lookup_skel_cache_v6_l2(
+                    &self.rt_cache_ctrl_map,
+                    &self.rt_cache_arena,
+                    filter_cache_type,
+                    local,
+                    remote,
+                    local_port,
+                    remote_port,
+                    proto,
                 )
             }
         }
@@ -337,6 +596,7 @@ pub(crate) fn put_rt4_cache_value<M: RouteCacheMaps>(
     put_rt4_cache_full(maps, cache_index, local, remote, ifindex, has_mac, mark_value, false);
 }
 
+#[allow(dead_code)]
 pub(crate) fn put_rt4_cache_ifindex<M: RouteCacheMaps>(
     maps: &M,
     cache_index: u32,
@@ -348,6 +608,7 @@ pub(crate) fn put_rt4_cache_ifindex<M: RouteCacheMaps>(
     put_rt4_cache_value(maps, cache_index, local, remote, ifindex, has_mac, 0);
 }
 
+#[allow(dead_code)]
 pub(crate) fn put_rt6_cache_ifindex<M: RouteCacheMaps>(
     maps: &M,
     cache_index: u32,
@@ -410,6 +671,86 @@ pub(crate) fn lookup_rt4_cache_value<M: RouteCacheMaps>(
     remote: Ipv4Addr,
 ) -> Option<Route4CacheValue> {
     maps.lookup_v4(cache_index, local, remote)
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_rt4_cache_l2_entry<M: RouteCacheMaps>(
+    maps: &M,
+    cache_index: u32,
+    local: Ipv4Addr,
+    remote: Ipv4Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+    value: Route4CacheValue,
+) {
+    maps.put_v4_l2(cache_index, local, remote, local_port, remote_port, proto, value);
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_rt6_cache_l2_entry<M: RouteCacheMaps>(
+    maps: &M,
+    cache_index: u32,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+    value: Route6CacheValue,
+) {
+    maps.put_v6_l2(cache_index, local, remote, local_port, remote_port, proto, value);
+}
+
+#[allow(dead_code)]
+pub(crate) fn lookup_rt4_cache_l2_value<M: RouteCacheMaps>(
+    maps: &M,
+    local: Ipv4Addr,
+    remote: Ipv4Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+) -> Option<Route4CacheValue> {
+    maps.lookup_v4_l2(None, local, remote, local_port, remote_port, proto)
+}
+
+#[allow(dead_code)]
+pub(crate) fn lookup_rt6_cache_l2_value<M: RouteCacheMaps>(
+    maps: &M,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+) -> Option<Route6CacheValue> {
+    maps.lookup_v6_l2(None, local, remote, local_port, remote_port, proto)
+}
+
+#[allow(dead_code)]
+pub(crate) fn lookup_rt4_cache_l2_typed<M: RouteCacheMaps>(
+    maps: &M,
+    cache_index: u32,
+    local: Ipv4Addr,
+    remote: Ipv4Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+) -> Option<Route4CacheValue> {
+    maps.lookup_v4_l2(Some(cache_index), local, remote, local_port, remote_port, proto)
+}
+
+#[allow(dead_code)]
+pub(crate) fn lookup_rt6_cache_l2_typed<M: RouteCacheMaps>(
+    maps: &M,
+    cache_index: u32,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    local_port: u16,
+    remote_port: u16,
+    proto: u8,
+) -> Option<Route6CacheValue> {
+    maps.lookup_v6_l2(Some(cache_index), local, remote, local_port, remote_port, proto)
 }
 
 /// v4 twin of `insert_ip_mac_v6` (see `mac_value_v4` C layout).

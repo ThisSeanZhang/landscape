@@ -126,6 +126,14 @@ pub fn init_tc_wan_route(
         pin_and_reuse_map(&mut open_skel.maps.xdp_redirect_able, &paths.xdp_redirect_able),
         "tc_wan_egress pin xdp_redirect_able"
     )?;
+    crate::bpf_ctx!(
+        pin_and_reuse_map(&mut open_skel.maps.frag4_cache_lan, &paths.frag4_cache_lan),
+        "tc_wan_egress pin frag4_cache_lan"
+    )?;
+    crate::bpf_ctx!(
+        pin_and_reuse_map(&mut open_skel.maps.frag6_cache_lan, &paths.frag6_cache_lan),
+        "tc_wan_egress pin frag6_cache_lan"
+    )?;
     let egress_route_skel = bpf_ctx!(open_skel.load(), "load per-if tc_wan_egress_route")?;
     let mut egress_hook = TcHookProxy::new(
         &egress_route_skel.progs.tc_wan_egress_route,

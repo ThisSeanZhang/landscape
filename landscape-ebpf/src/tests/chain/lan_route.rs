@@ -24,7 +24,9 @@ use crate::skel::xdp_wan_intro::XdpWanIntroSkelBuilder;
 use crate::skel::xdp_wan_root::XdpWanRootSkelBuilder;
 use crate::skel::xdp_wan_route::XdpWanRouteSkelBuilder;
 use crate::tests::helper::map::{
-    lookup_rt4_cache_value, lookup_rt6_cache_value, put_rt4_cache_entry, put_rt6_cache_entry,
+    lookup_rt4_cache_l2_typed, lookup_rt4_cache_value, lookup_rt6_cache_l2_typed,
+    lookup_rt6_cache_value, put_rt4_cache_entry, put_rt4_cache_l2_entry, put_rt6_cache_entry,
+    put_rt6_cache_l2_entry,
 };
 use crate::tests::helper::net::{
     NetNsGuard, VethPair, dummy_recv_count, dummy_reset, send_raw_packet, settle, wait_for,
@@ -542,14 +544,14 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting() {
     let share_pin = crate::tests::isolated_pin_root("xdp-lr-wan-missing");
     let maps = crate::tests::init_shared_maps_for_test(&share_pin);
 
-    // The WAN cache pins return traffic to a link whose chain is no longer registered.
+    // The WAN cache pins return traffic in L2 to a link whose chain is no longer registered.
     let cache_value = Route4CacheValue {
         xdp_redirect_able: 1,
         ifindex: ORIG_WAN_IFINDEX,
         link_chain_id: MISSING_CHAIN as u16,
         ..Default::default()
     };
-    put_rt4_cache_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, cache_value);
+    put_rt4_cache_l2_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, 12345, 443, 6, cache_value);
 
     // An available alternative WAN exists in both LAN_CACHE and route slots.
     let alt_cache = Route4CacheValue {
@@ -627,7 +629,7 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting() {
     let count = u64::from_ne_bytes(rec[..8].try_into().unwrap());
     assert_eq!(count, 0, "available alternative chain must not be chosen");
 
-    let preserved = lookup_rt4_cache_value(&maps, WAN_CACHE, LAN_HOST, REMOTE)
+    let preserved = lookup_rt4_cache_l2_typed(&maps, WAN_CACHE, LAN_HOST, REMOTE, 12345, 443, 6)
         .expect("WAN cache entry must remain untouched");
     assert_eq!(preserved.link_chain_id, MISSING_CHAIN as u16);
     assert_eq!(preserved.ifindex, ORIG_WAN_IFINDEX);
@@ -645,7 +647,7 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting() {
     assert_eq!(u64::from_ne_bytes(rec[..8].try_into().unwrap()), 1);
 
     let invalid = Route4CacheValue { ifindex: 0, ..cache_value };
-    put_rt4_cache_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, invalid);
+    put_rt4_cache_l2_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, 12345, 443, 6, invalid);
     assert_eq!(run(), XDP_DROP, "a chain without a cached exit interface cannot forward");
 }
 
@@ -668,7 +670,7 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
         link_chain_id: MISSING_CHAIN as u16,
         ..Default::default()
     };
-    put_rt6_cache_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, cache_value);
+    put_rt6_cache_l2_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, 12345, 443, 6, cache_value);
 
     let alt_cache = Route6CacheValue {
         xdp_redirect_able: 1,
@@ -745,7 +747,7 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
     let count = u64::from_ne_bytes(rec[..8].try_into().unwrap());
     assert_eq!(count, 0, "available alternative v6 chain must not be chosen");
 
-    let preserved = lookup_rt6_cache_value(&maps, WAN_CACHE, LAN_HOST, REMOTE)
+    let preserved = lookup_rt6_cache_l2_typed(&maps, WAN_CACHE, LAN_HOST, REMOTE, 12345, 443, 6)
         .expect("WAN cache entry must remain untouched");
     assert_eq!(preserved.link_chain_id, MISSING_CHAIN as u16);
     assert_eq!(preserved.ifindex, ORIG_WAN_IFINDEX);
@@ -763,7 +765,7 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
     assert_eq!(u64::from_ne_bytes(rec[..8].try_into().unwrap()), 1);
 
     let invalid = Route6CacheValue { ifindex: 0, ..cache_value };
-    put_rt6_cache_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, invalid);
+    put_rt6_cache_l2_entry(&maps, WAN_CACHE, LAN_HOST, REMOTE, 12345, 443, 6, invalid);
     assert_eq!(run(), XDP_DROP, "a chain without a cached exit interface cannot forward");
 }
 

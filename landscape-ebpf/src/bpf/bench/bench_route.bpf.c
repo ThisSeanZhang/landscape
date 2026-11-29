@@ -44,6 +44,7 @@
 #include "base/landscape.h"
 #include "chain/from_lan_root.h"
 #include "chain/tc_cb.h"
+#include "route/tc_route_l4.h"
 #include "route/route4_context.h"
 #include "route/route4_path.h"
 #include "route/route6_context.h"
@@ -101,6 +102,13 @@ static __always_inline int bench_read6(struct __sk_buff *skb, struct route6_cont
     return 1;
 }
 
+/* Matches tc_route6_lan_search_sub in tc_lan_ingress_route.bpf.c so entry
+ * frames that combine bpf_tail_call + BPF subprograms stay well below 256B. */
+static __noinline int bench_search_cache6(struct __sk_buff *skb,
+                                          const struct route6_context *context, u32 *flow_mark) {
+    return route6_search_cache_in_lan(skb, current_l3_offset, context, flow_mark);
+}
+
 /* Equivalent to tc_route4_pick_wan_in_lan in tc_lan_ingress_route.bpf.c. */
 static __always_inline int bench_tc_route4_pick_wan(struct __sk_buff *skb, u32 l3_offset,
                                                     const struct route4_context *context,
@@ -108,8 +116,7 @@ static __always_inline int bench_tc_route4_pick_wan(struct __sk_buff *skb, u32 l
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
     struct route4_target_info picked = {0};
-    if (unlikely(!route4_pick_target(resolved_flow_id, context->daddr, &picked)))
-        return TC_ACT_SHOT;
+    if (unlikely(!route4_pick_target(resolved_flow_id, context, &picked, NULL))) return TC_ACT_SHOT;
     struct route4_target_info *target_info = &picked;
 
     if (target_info->ifindex != skb->ingress_ifindex) {
@@ -133,8 +140,7 @@ static __always_inline int bench_tc_route6_pick_wan(struct __sk_buff *skb, u32 l
     const u32 resolved_flow_id = get_flow_id(flow_id);
 
     struct route6_target_info picked = {0};
-    if (unlikely(!route6_pick_target(resolved_flow_id, &context->daddr, &picked)))
-        return TC_ACT_SHOT;
+    if (unlikely(!route6_pick_target(resolved_flow_id, context, &picked, NULL))) return TC_ACT_SHOT;
     struct route6_target_info *target_info = &picked;
 
     if (target_info->ifindex != skb->ingress_ifindex) {
@@ -462,7 +468,7 @@ int bench_route6_lan_cache_hit(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    int rc = route6_search_cache_in_lan(skb, current_l3_offset, &context, &flow_mark);
+    int rc = bench_search_cache6(skb, &context, &flow_mark);
     bench_sink_add(rc == TC_ACT_REDIRECT && flow_mark != 0 ? (u64)flow_mark : BENCH_FAIL);
     return TC_ACT_OK;
 }
@@ -494,7 +500,7 @@ int bench_route6_lan_cold_full(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    if (route6_search_cache_in_lan(skb, current_l3_offset, &context, &flow_mark) != TC_ACT_OK) {
+    if (bench_search_cache6(skb, &context, &flow_mark) != TC_ACT_OK) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
@@ -520,7 +526,7 @@ int bench_route6_lan_cache_hit_e2e(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    int rc = route6_search_cache_in_lan(skb, current_l3_offset, &context, &flow_mark);
+    int rc = bench_search_cache6(skb, &context, &flow_mark);
     if (unlikely(rc != TC_ACT_REDIRECT || flow_mark == 0)) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;

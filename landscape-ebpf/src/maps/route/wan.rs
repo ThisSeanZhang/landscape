@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use landscape_common::config::FlowId;
+use landscape_common::flow::config::FlowBalanceMode;
 use landscape_common::sys_service::route_service::WanRouteTarget;
 use landscape_common::sys_service::route_service::dataplane::{
     FlowWanTargets, PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate,
@@ -24,7 +25,9 @@ use crate::maps::{
     LandscapeMapPath, ROUTE_FLOW_TARGET_MAX_ENTRIES, RouteTargetBank, RouteTargetSelector,
 };
 
-use super::selector::{compile_selector, header_version, header_zone, pack_header};
+use super::selector::{
+    balance_mode_type, compile_selector, header_type, header_version, header_zone, pack_header,
+};
 
 const FLOW_TARGET_MAX_ENTRIES: usize = ROUTE_FLOW_TARGET_MAX_ENTRIES as usize;
 
@@ -87,6 +90,7 @@ impl MmapRegion {
 
 struct Change {
     flow_id: FlowId,
+    ty: u64,
     selector: RouteTargetSelector,
 }
 
@@ -98,6 +102,7 @@ fn plan_changes(region: &MmapRegion, updates: &[FlowWanTargets]) -> Vec<Change> 
             tracing::warn!(flow_id, "flow id out of range for WAN target selector map");
             continue;
         }
+        let ty = balance_mode_type(update.balance_mode);
         let selector = compile_selector(&update.candidates);
         let bank_ptr = region.bank(flow_id);
         // SAFETY: `flow_id` is range-checked above and the mapping covers the
@@ -108,10 +113,10 @@ fn plan_changes(region: &MmapRegion, updates: &[FlowWanTargets]) -> Vec<Change> 
         let current = unsafe {
             std::ptr::addr_of!((*bank_ptr).zone).cast::<RouteTargetSelector>().add(active).read()
         };
-        if current == selector {
+        if current == selector && header_type(header) == ty {
             continue;
         }
-        changes.push(Change { flow_id, selector });
+        changes.push(Change { flow_id, ty, selector });
     }
     changes
 }
@@ -132,7 +137,7 @@ fn publish_changes(region: &MmapRegion, changes: &[Change]) -> Result<(), Publis
                 .add(inactive)
                 .write(change.selector);
         }
-        let new_header = pack_header(header_version(old) + 1, old & 1);
+        let new_header = pack_header(header_version(old) + 1, change.ty);
         unsafe {
             (*header_ptr)
                 .compare_exchange(old, new_header, Ordering::Release, Ordering::Relaxed)
@@ -241,34 +246,64 @@ fn candidates_for_family(targets: &[(WanRouteTarget, u32)], ipv4: bool) -> Vec<W
 }
 
 #[allow(dead_code)]
-fn seed_selector<T: MapCore>(map: &T, flow_id: FlowId, selector: RouteTargetSelector) {
-    let mut bank = RouteTargetBank { header: pack_header(1, 0), ..Default::default() };
+fn seed_selector<T: MapCore>(
+    map: &T,
+    flow_id: FlowId,
+    balance_mode: FlowBalanceMode,
+    selector: RouteTargetSelector,
+) {
+    let mut bank = RouteTargetBank {
+        header: pack_header(1, balance_mode_type(balance_mode)),
+        ..Default::default()
+    };
     bank.zone[0] = selector;
     bank.zone[1] = selector;
     map.update(&flow_id.to_ne_bytes(), bank.as_bytes(), MapFlags::ANY)
         .unwrap_or_else(|e| panic!("seed WAN selector for flow {flow_id}: {e}"));
 }
 
-/// Test/bench helper: seed both zones with the same selector.
+/// Test/bench helper: seed both zones with the same selector (`DstIp` mode).
 #[allow(dead_code)]
 pub(crate) fn seed_flow_targets_v4<T: MapCore>(
     map: &T,
     flow_id: FlowId,
     targets: &[(WanRouteTarget, u32)],
 ) {
-    let candidates = candidates_for_family(targets, true);
-    seed_selector(map, flow_id, compile_selector(&candidates));
+    seed_flow_targets_v4_with_mode(map, flow_id, FlowBalanceMode::DstIp, targets);
 }
 
-/// Test/bench helper: seed both zones with the same selector.
+/// Test/bench helper: seed both zones with the same selector and explicit balance mode.
+#[allow(dead_code)]
+pub(crate) fn seed_flow_targets_v4_with_mode<T: MapCore>(
+    map: &T,
+    flow_id: FlowId,
+    balance_mode: FlowBalanceMode,
+    targets: &[(WanRouteTarget, u32)],
+) {
+    let candidates = candidates_for_family(targets, true);
+    seed_selector(map, flow_id, balance_mode, compile_selector(&candidates));
+}
+
+/// Test/bench helper: seed both zones with the same selector (`DstIp` mode).
 #[allow(dead_code)]
 pub(crate) fn seed_flow_targets_v6<T: MapCore>(
     map: &T,
     flow_id: FlowId,
     targets: &[(WanRouteTarget, u32)],
 ) {
+    seed_flow_targets_v6_with_mode(map, flow_id, FlowBalanceMode::DstIp, targets);
+}
+
+/// Test/bench helper: seed both zones with the same selector and explicit balance mode.
+#[allow(dead_code)]
+pub(crate) fn seed_flow_targets_v6_with_mode<T: MapCore>(
+    map: &T,
+    flow_id: FlowId,
+    balance_mode: FlowBalanceMode,
+    targets: &[(WanRouteTarget, u32)],
+) {
     let candidates = candidates_for_family(targets, false);
-    seed_selector(map, flow_id, compile_selector(&candidates));
+    seed_selector(map, flow_id, balance_mode, compile_selector(&candidates));
 }
 
 #[cfg(test)]
@@ -359,5 +394,51 @@ mod tests {
         let bank6 = RouteTargetBank::read_from_bytes(&raw6).unwrap();
         assert_eq!(bank4.zone[1].target[0].ifindex, 11);
         assert_eq!(bank6.zone[1].target[0].ifindex, 12);
+    }
+
+    #[tokio::test]
+    async fn publish_encodes_balance_mode_and_flips_on_mode_change() {
+        let v4 = crate::maps::create_map_handle(&RT4_FLOW_TARGET_MAP_SPEC).unwrap();
+        let v6 = crate::maps::create_map_handle(&RT6_FLOW_TARGET_MAP_SPEC).unwrap();
+        let v4_cand =
+            vec![WanTargetCandidate::from_target(&WanRouteTarget::link(3, dummy_v4(11)), 1)];
+        let v6_cand =
+            vec![WanTargetCandidate::from_target(&WanRouteTarget::link(4, dummy_v6(12)), 1)];
+
+        // Initial publish in FiveTuple mode sets header type = TARGET_TYPE_FIVE_TUPLE (1).
+        let five_tuple = WanTargetBatch::new(
+            vec![FlowWanTargets::with_mode(5, FlowBalanceMode::FiveTuple, v4_cand.clone())],
+            vec![FlowWanTargets::with_mode(5, FlowBalanceMode::FiveTuple, v6_cand.clone())],
+        );
+        assert_eq!(publish(&v4, &v6, &five_tuple).await.unwrap(), PublishOutcome::Changed);
+
+        let bank4 = RouteTargetBank::read_from_bytes(
+            &v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap(),
+        )
+        .unwrap();
+        let bank6 = RouteTargetBank::read_from_bytes(
+            &v6.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(header_zone(bank4.header), 1);
+        assert_eq!(header_type(bank4.header), crate::maps::route::selector::TARGET_TYPE_FIVE_TUPLE);
+        assert_eq!(header_type(bank6.header), crate::maps::route::selector::TARGET_TYPE_FIVE_TUPLE);
+
+        // Identical FiveTuple re-publish is Unchanged.
+        assert_eq!(publish(&v4, &v6, &five_tuple).await.unwrap(), PublishOutcome::Unchanged);
+
+        // Switching FiveTuple -> DstIp with identical candidates MUST report Changed and flip zone + type.
+        let dst_ip = WanTargetBatch::new(
+            vec![FlowWanTargets::with_mode(5, FlowBalanceMode::DstIp, v4_cand)],
+            vec![FlowWanTargets::with_mode(5, FlowBalanceMode::DstIp, v6_cand)],
+        );
+        assert_eq!(publish(&v4, &v6, &dst_ip).await.unwrap(), PublishOutcome::Changed);
+
+        let bank4 = RouteTargetBank::read_from_bytes(
+            &v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(header_zone(bank4.header), 0);
+        assert_eq!(header_type(bank4.header), crate::maps::route::selector::TARGET_TYPE_DST_IP);
     }
 }

@@ -10,8 +10,11 @@ use libbpf_rs::{
 
 use crate::tests::{
     helper::wire::RoutePacketTestResult,
-    pkt::{build_ipv6_frag_eth, build_ipv6_frag_nonfirst_eth},
-    pkt::{simple_ipv4_tcp, simple_ipv4_udp, simple_ipv6_tcp_syn, simple_ipv6_udp},
+    pkt::{
+        build_ipv4_frag_first_eth, build_ipv4_frag_nonfirst_eth, build_ipv6_frag_eth,
+        build_ipv6_frag_nonfirst_eth, simple_ipv4_tcp, simple_ipv4_udp, simple_ipv6_tcp_syn,
+        simple_ipv6_udp,
+    },
     test_route_packet::TestRoutePacketSkelBuilder,
 };
 use zerocopy::FromBytes;
@@ -58,6 +61,10 @@ mod tests {
         assert_eq!(result.route.l3_protocol, LANDSCAPE_IPV4_TYPE);
         assert_eq!(Ipv4Addr::from(result.v4.saddr.to_be()), src);
         assert_eq!(Ipv4Addr::from(result.v4.daddr.to_be()), dst);
+        assert_eq!(result.v4.l4_protocol, 6);
+        assert_eq!(u16::from_be(result.v4.sport), 12345);
+        assert_eq!(u16::from_be(result.v4.dport), 443);
+        assert_eq!(result.v4.frag_flags, 0);
     }
 
     #[test]
@@ -68,6 +75,10 @@ mod tests {
         assert_eq!(result.forward_ret, TC_ACT_OK);
         assert_eq!(Ipv4Addr::from(result.v4.saddr.to_be()), src);
         assert_eq!(Ipv4Addr::from(result.v4.daddr.to_be()), dst);
+        assert_eq!(result.v4.l4_protocol, 17);
+        assert_eq!(u16::from_be(result.v4.sport), 10000);
+        assert_eq!(u16::from_be(result.v4.dport), 53);
+        assert_eq!(result.v4.frag_flags, 0);
     }
 
     #[test]
@@ -101,6 +112,10 @@ mod tests {
         assert_eq!(result.route.l3_protocol, LANDSCAPE_IPV6_TYPE);
         assert_eq!(Ipv6Addr::from(result.v6.saddr), src);
         assert_eq!(Ipv6Addr::from(result.v6.daddr), dst);
+        assert_eq!(result.v6.l4_protocol, 6);
+        assert_eq!(u16::from_be(result.v6.sport), 12345);
+        assert_eq!(u16::from_be(result.v6.dport), 443);
+        assert_eq!(result.v6.frag_flags, 0);
     }
 
     #[test]
@@ -111,6 +126,10 @@ mod tests {
         assert_eq!(result.forward_ret, TC_ACT_OK);
         assert_eq!(Ipv6Addr::from(result.v6.saddr), src);
         assert_eq!(Ipv6Addr::from(result.v6.daddr), dst);
+        assert_eq!(result.v6.l4_protocol, 17);
+        assert_eq!(u16::from_be(result.v6.sport), 10000);
+        assert_eq!(u16::from_be(result.v6.dport), 53);
+        assert_eq!(result.v6.frag_flags, 0);
     }
 
     #[test]
@@ -136,11 +155,33 @@ mod tests {
     }
 
     #[test]
+    fn route_packet_ipv4_fragment_first_and_nonfirst_flags() {
+        let first = run_route_packet_test(build_ipv4_frag_first_eth());
+        assert_eq!(first.scan_ret, TC_ACT_OK);
+        assert_eq!(first.read_ret, TC_ACT_OK);
+        assert_eq!(first.v4.l4_protocol, 6);
+        assert_eq!(u16::from_be(first.v4.sport), 21);
+        assert_eq!(u16::from_be(first.v4.dport), 1234);
+        assert_eq!(first.v4.frag_flags, 1, "first fragment must set ROUTE_FRAG_TRACK_FIRST (1)");
+
+        let nonfirst = run_route_packet_test(build_ipv4_frag_nonfirst_eth());
+        assert_eq!(nonfirst.scan_ret, TC_ACT_OK);
+        assert_eq!(nonfirst.read_ret, TC_ACT_OK);
+        assert_eq!(nonfirst.v4.l4_protocol, 0);
+        assert_eq!(
+            nonfirst.v4.frag_flags, 2,
+            "untracked non-first fragment must set ROUTE_FRAG_MISS (2)"
+        );
+    }
+
+    #[test]
     fn route_packet_ipv6_fragment_first_reads_l3() {
         let result = run_route_packet_test(build_ipv6_frag_eth());
         assert_eq!(result.scan_ret, TC_ACT_OK);
         assert_eq!(result.read_ret, TC_ACT_OK);
         assert_eq!(result.route.l3_protocol, LANDSCAPE_IPV6_TYPE);
+        assert_eq!(result.v6.l4_protocol, 58); // ICMPv6 echo inside fragment
+        assert_eq!(result.v6.frag_flags, 1, "first fragment must set ROUTE_FRAG_TRACK_FIRST (1)");
     }
 
     #[test]
@@ -149,5 +190,10 @@ mod tests {
         assert_eq!(result.scan_ret, TC_ACT_OK);
         assert_eq!(result.read_ret, TC_ACT_OK);
         assert_eq!(result.route.l3_protocol, LANDSCAPE_IPV6_TYPE);
+        assert_eq!(result.v6.l4_protocol, 0);
+        assert_eq!(
+            result.v6.frag_flags, 2,
+            "untracked non-first fragment must set ROUTE_FRAG_MISS (2)"
+        );
     }
 }
