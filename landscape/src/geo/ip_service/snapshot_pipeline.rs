@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::GeoIpService;
-use super::legacy::LegacyIpCache;
+use super::legacy::{self, LegacyIpCache};
 use crate::geo::child::{self, BuildKind, BuildRequest};
 use crate::geo::download::{GeoDownloadError, download_to_sealed};
 use crate::geo::raw_file::raw_dat_path;
@@ -33,7 +33,7 @@ impl GeoIpService {
 
         if matches!(mode, GeoTaskMode::RestoreOnly) {
             match self
-                .ensure_snapshot(&config, &raw_path, &snapshot_path, cancel, legacy.as_deref())
+                .ensure_snapshot(&config, &raw_path, &snapshot_path, cancel, legacy.clone())
                 .await
             {
                 Ok(false) => return,
@@ -113,6 +113,15 @@ impl GeoIpService {
                     Err(error) => {
                         let error = GeoError::IpSourceRequestFailed(error.to_string());
                         tracing::error!("refresh geo ip source {} error: {}", config.name, error);
+                        // A failed download must not take the working rules
+                        // with it when a pre-0.25 cache is still on disk.
+                        self.restore_legacy_after_failure(
+                            &config,
+                            &snapshot_path,
+                            cancel,
+                            legacy.clone(),
+                        )
+                        .await;
                         return;
                     }
                 }
@@ -164,6 +173,7 @@ impl GeoIpService {
             }
             Err(error) => {
                 tracing::error!("build geo ip snapshot '{}' failed: {}", config.name, error);
+                self.restore_legacy_after_failure(&config, &snapshot_path, cancel, legacy).await;
                 return;
             }
         };
@@ -223,7 +233,7 @@ impl GeoIpService {
         raw_path: &Path,
         snapshot_path: &Path,
         cancel: &CancellationToken,
-        legacy: Option<&LegacyIpCache>,
+        legacy: Option<Arc<LegacyIpCache>>,
     ) -> Result<bool, GeoError> {
         if snapshot_path.exists() {
             return Ok(true);
@@ -234,37 +244,7 @@ impl GeoIpService {
             // only in `geo_tmp/ip/*.ip`. Convert it once to the current
             // snapshot format so a failed re-download cannot blank the
             // configured GeoIP rules.
-            if matches!(&config.source, GeoIpSource::Url { .. })
-                && let Some(keys) = legacy.and_then(|cache| cache.data_for_name(&config.name))
-            {
-                if cancel.is_cancelled() {
-                    return Err(GeoError::TaskCancelled);
-                }
-                self.tasks.advance(config.id, GeoTaskPhase::Verifying);
-                self.tasks.advance(config.id, GeoTaskPhase::Parsing);
-
-                let output = snapshot_path.to_path_buf();
-                let source_id = config.id;
-                let summary = tokio::task::spawn_blocking(move || {
-                    super::legacy::write_legacy_snapshot(&output, source_id, &keys)
-                })
-                .await
-                .map_err(|error| {
-                    GeoError::RawDatReadFailed(format!(
-                        "legacy geo ip migration worker join failed: {error}"
-                    ))
-                })??;
-
-                tracing::info!(
-                    "migrated legacy geo ip cache for '{}': {} keys, {} CIDRs, {} skipped",
-                    config.name,
-                    summary.keys,
-                    summary.cidrs,
-                    summary.skipped_cidrs
-                );
-                return Ok(true);
-            }
-            return Ok(false);
+            return self.migrate_legacy_cache(config, snapshot_path, cancel, legacy).await;
         }
 
         let (format, txt_key) = match &config.source {
@@ -274,7 +254,7 @@ impl GeoIpService {
 
         self.tasks.advance(config.id, GeoTaskPhase::Verifying);
         self.tasks.advance(config.id, GeoTaskPhase::Parsing);
-        let summary = child::build_snapshot(
+        let summary = match child::build_snapshot(
             BuildRequest {
                 input: raw_path,
                 output: snapshot_path,
@@ -283,13 +263,147 @@ impl GeoIpService {
             },
             cancel,
         )
-        .await?;
+        .await
+        {
+            Ok(summary) => summary,
+            Err(GeoError::TaskCancelled) => return Err(GeoError::TaskCancelled),
+            Err(error) => {
+                // A committed raw file can still be garbage (an HTML error
+                // page, a half-written body). Keep serving the pre-0.25 cache
+                // instead of blanking the rules on the next apply.
+                if self.migrate_legacy_cache(config, snapshot_path, cancel, legacy).await? {
+                    tracing::warn!(
+                        "building geo ip snapshot '{}' from {:?} failed ({error}); restored the pre-0.25 cache instead",
+                        config.name,
+                        raw_path
+                    );
+                    return Ok(true);
+                }
+                return Err(error);
+            }
+        };
         tracing::info!(
             "built geo ip snapshot for '{}' from raw ({} entries)",
             config.name,
             summary.entries
         );
         Ok(true)
+    }
+
+    /// Convert the pre-0.25 `geo_tmp/ip/*.ip` cache into a snapshot. Returns
+    /// `false` when there is nothing to migrate, so callers keep their own
+    /// error.
+    async fn migrate_legacy_cache(
+        &self,
+        config: &GeoIpSourceConfig,
+        snapshot_path: &Path,
+        cancel: &CancellationToken,
+        legacy: Option<Arc<LegacyIpCache>>,
+    ) -> Result<bool, GeoError> {
+        if snapshot_path.exists() || !matches!(&config.source, GeoIpSource::Url { .. }) {
+            return Ok(false);
+        }
+        if cancel.is_cancelled() {
+            return Err(GeoError::TaskCancelled);
+        }
+
+        let cache = match legacy {
+            Some(cache) => cache,
+            None => {
+                // The legacy loader decodes the whole cache synchronously.
+                let cache = tokio::task::spawn_blocking(LegacyIpCache::load)
+                    .await
+                    .map_err(|error| {
+                        GeoError::RawDatReadFailed(format!(
+                            "legacy geo ip cache scan worker join failed: {error}"
+                        ))
+                    })?;
+                Arc::new(cache)
+            }
+        };
+        if !cache.has_name(&config.name) {
+            return Ok(false);
+        }
+
+        self.tasks.advance(config.id, GeoTaskPhase::Verifying);
+        self.tasks.advance(config.id, GeoTaskPhase::Parsing);
+
+        let output = snapshot_path.to_path_buf();
+        let source_id = config.id;
+        let name = config.name.clone();
+        let summary = tokio::task::spawn_blocking(
+            move || -> Result<Option<legacy::LegacySnapshotSummary>, GeoError> {
+                let Some(keys) = cache.data_ref(&name) else {
+                    return Ok(None);
+                };
+                legacy::write_legacy_snapshot(&output, source_id, keys).map(Some)
+            },
+        )
+        .await
+        .map_err(|error| {
+            GeoError::RawDatReadFailed(format!(
+                "legacy geo ip migration worker join failed: {error}"
+            ))
+        })?;
+        let Some(summary) = summary? else {
+            return Ok(false);
+        };
+
+        tracing::info!(
+            "migrated legacy geo ip cache for '{}': {} keys, {} CIDRs, {} skipped",
+            config.name,
+            summary.keys,
+            summary.cidrs,
+            summary.skipped_cidrs
+        );
+        Ok(true)
+    }
+
+    /// Download or build failures leave no fresh snapshot behind; fall back to
+    /// the migrated pre-0.25 cache so the configured rules keep working until
+    /// the next run.
+    async fn restore_legacy_after_failure(
+        &self,
+        config: &GeoIpSourceConfig,
+        snapshot_path: &Path,
+        cancel: &CancellationToken,
+        legacy: Option<Arc<LegacyIpCache>>,
+    ) {
+        if snapshot_path.exists() {
+            return;
+        }
+
+        match self.migrate_legacy_cache(config, snapshot_path, cancel, legacy).await {
+            Ok(true) => {
+                self.tasks.advance(config.id, GeoTaskPhase::Applying);
+                match self.apply_snapshot(&config.name, snapshot_path, true, cancel).await {
+                    Ok(result) => {
+                        tracing::warn!(
+                            "geo ip source '{}' has no fresh data; kept serving the migrated pre-0.25 cache",
+                            config.name
+                        );
+                        self.notify_dst_ip_updated(result.changed_keys);
+                    }
+                    Err(GeoError::TaskCancelled) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            "apply migrated legacy geo ip cache '{}' failed: {}",
+                            config.name,
+                            error
+                        );
+                    }
+                }
+            }
+            Ok(false) => {}
+            Err(GeoError::TaskCancelled) => {}
+            Err(error) => {
+                tracing::warn!(
+                    "migrate legacy geo ip cache for '{}' failed: {}",
+                    config.name,
+                    error
+                );
+            }
+        }
     }
 
     async fn apply_snapshot(

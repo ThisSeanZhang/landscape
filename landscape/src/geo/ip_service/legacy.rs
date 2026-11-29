@@ -10,7 +10,7 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::BufReader,
+    io::{BufReader, Seek},
     path::{Path, PathBuf},
 };
 
@@ -86,9 +86,12 @@ impl LegacyIpCache {
             tracing::warn!("legacy geo ip cache file {:?} cannot be opened", path);
             return;
         };
+        let total = file.metadata().map(|meta| meta.len()).unwrap_or(0);
         let mut reader = BufReader::new(file);
+        let mut replayed = 0usize;
 
         loop {
+            let before = reader.stream_position().unwrap_or(0);
             let unit = bincode::serde::decode_from_reader::<
                 LegacySaveUnit<GeoFileCacheKey, LegacyGeoIpConfig>,
                 _,
@@ -105,8 +108,25 @@ impl LegacyIpCache {
                         keys.remove(&key.key.to_ascii_uppercase());
                     }
                 }
-                Err(_) => break,
+                // A clean end of file stops with no bytes consumed past the
+                // last record; anything else means the tail is corrupt or
+                // truncated and the earlier eras are all we can trust.
+                Err(error) => {
+                    let position = reader.stream_position().unwrap_or(total);
+                    if position <= before && position >= total {
+                        break;
+                    }
+                    tracing::warn!(
+                        "legacy geo ip cache file {:?} stopped at byte {} of {} after {} records ({error:?}); later eras may be missing",
+                        path,
+                        position,
+                        total,
+                        replayed
+                    );
+                    break;
+                }
             }
+            replayed += 1;
         }
     }
 
@@ -114,8 +134,8 @@ impl LegacyIpCache {
         self.by_name.get(name).is_some_and(|keys| !keys.is_empty())
     }
 
-    pub(super) fn data_for_name(&self, name: &str) -> Option<HashMap<String, Vec<IpConfig>>> {
-        self.by_name.get(name).cloned()
+    pub(super) fn data_ref(&self, name: &str) -> Option<&HashMap<String, Vec<IpConfig>>> {
+        self.by_name.get(name).filter(|keys| !keys.is_empty())
     }
 }
 
@@ -242,7 +262,7 @@ mod tests {
 
         let cache = LegacyIpCache::load_from_dir(dir.path());
         assert!(cache.has_name("L"));
-        let data = cache.data_for_name("L").unwrap();
+        let data = cache.data_ref("L").unwrap();
         assert_eq!(data.len(), 1);
         assert_eq!(data.get("CN").unwrap().len(), 2);
         assert!(!data.contains_key("US"));
@@ -257,10 +277,10 @@ mod tests {
             &[LegacySaveUnit::Data(config("cn", &[("10.0.0.0", 8), ("2001:db8::", 32)]))],
         );
         let cache = LegacyIpCache::load_from_dir(dir.path());
-        let data = cache.data_for_name("L").unwrap();
+        let data = cache.data_ref("L").unwrap();
         let snapshot = dir.path().join("ip.snap");
 
-        let summary = write_legacy_snapshot(&snapshot, Uuid::new_v4(), &data).unwrap();
+        let summary = write_legacy_snapshot(&snapshot, Uuid::new_v4(), data).unwrap();
         assert_eq!(summary.keys, 1);
         assert_eq!(summary.cidrs, 2);
         assert_eq!(summary.skipped_cidrs, 0);
@@ -292,5 +312,25 @@ mod tests {
         assert_eq!(summary.keys, 1);
         assert_eq!(summary.cidrs, 1);
         assert_eq!(summary.skipped_cidrs, 1);
+    }
+
+    #[test]
+    fn truncated_tail_keeps_replayed_records() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("1.ip");
+        write_units(&path, &[LegacySaveUnit::Data(config("cn", &[("10.0.0.0", 8)]))]);
+
+        let mut tail = Vec::new();
+        let unit: LegacySaveUnit<GeoFileCacheKey, LegacyGeoIpConfig> =
+            LegacySaveUnit::Data(config("us", &[("192.0.2.0", 24)]));
+        bincode::serde::encode_into_std_write(unit, &mut tail, bincode::config::standard()).unwrap();
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(&tail[..tail.len() / 2]).unwrap();
+        file.flush().unwrap();
+
+        let cache = LegacyIpCache::load_from_dir(dir.path());
+        let data = cache.data_ref("L").unwrap();
+        assert_eq!(data.len(), 1, "the half-written record must not be replayed");
+        assert!(data.contains_key("CN"));
     }
 }

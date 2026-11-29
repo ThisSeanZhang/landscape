@@ -213,10 +213,14 @@ impl GeoIpService {
         }
     }
 
-    fn spawn_restore_task(&self, config: &GeoIpSourceConfig, legacy: Arc<legacy::LegacyIpCache>) {
+    fn spawn_restore_task(
+        &self,
+        config: &GeoIpSourceConfig,
+        legacy: Option<Arc<legacy::LegacyIpCache>>,
+    ) {
         if let Ok(cancel) = self.tasks.insert(config.id, GeoSourceKind::Ip, GeoTaskPhase::Verifying)
         {
-            self.spawn_geo_task(config.clone(), GeoTaskMode::RestoreOnly, cancel, Some(legacy));
+            self.spawn_geo_task(config.clone(), GeoTaskMode::RestoreOnly, cancel, legacy);
         }
     }
 
@@ -269,11 +273,16 @@ impl GeoIpService {
                 && !geo_snapshot_path("ip", config.id).exists()
                 && !raw_dat_path("ip", config.id).exists()
         });
-        let legacy_cache = Arc::new(if need_legacy {
-            legacy::LegacyIpCache::load()
+        // Bincode decoding of the pre-0.25 cache can take hundreds of
+        // milliseconds; keep it off the async workers.
+        let legacy_cache = if need_legacy {
+            let cache = tokio::task::spawn_blocking(legacy::LegacyIpCache::load)
+                .await
+                .unwrap_or_default();
+            Some(Arc::new(cache))
         } else {
-            legacy::LegacyIpCache::default()
-        });
+            None
+        };
 
         let mut config_names = HashSet::new();
         let mut config_ids = HashSet::new();
@@ -292,7 +301,9 @@ impl GeoIpService {
                     // the pre-0.25 cache may still hold valid data. Restore
                     // that first: a scheduled download that fails must not be
                     // the only path attempted.
-                    if !has_snapshot && !has_raw && legacy_cache.has_name(&config.name) {
+                    let has_legacy =
+                        legacy_cache.as_ref().is_some_and(|cache| cache.has_name(&config.name));
+                    if !has_snapshot && !has_raw && has_legacy {
                         tracing::info!(
                             "geo ip source '{}' has only legacy cache; migrating before download",
                             config.name
@@ -368,13 +379,15 @@ impl GeoIpService {
                 if !geo_snapshot_path("ip", config.id).exists()
                     && !raw_dat_path("ip", config.id).exists()
                 {
-                    let legacy = legacy::LegacyIpCache::load();
+                    let legacy = tokio::task::spawn_blocking(legacy::LegacyIpCache::load)
+                        .await
+                        .unwrap_or_default();
                     if legacy.has_name(&config.name) {
                         tracing::info!(
                             "geo ip source '{}' has only legacy cache; migrating before manual download",
                             config.name
                         );
-                        self.spawn_restore_task(&config, Arc::new(legacy));
+                        self.spawn_restore_task(&config, Some(Arc::new(legacy)));
                         return Ok(());
                     }
                 }
