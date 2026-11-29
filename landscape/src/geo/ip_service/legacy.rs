@@ -164,21 +164,34 @@ pub(super) fn write_legacy_snapshot(
     entries.sort_unstable_by(|left, right| left.0.cmp(right.0));
 
     for (key, values) in entries {
+        // Only valid CIDRs are written; a key that ends up with none is
+        // dropped instead of being counted as a migrated (but empty) key.
+        let valid: Vec<_> = values
+            .iter()
+            .filter(|cidr| {
+                let max_prefix = match cidr.ip {
+                    std::net::IpAddr::V4(_) => 32,
+                    std::net::IpAddr::V6(_) => 128,
+                };
+                if cidr.prefix > max_prefix {
+                    summary.skipped_cidrs += 1;
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        if valid.is_empty() {
+            continue;
+        }
+
         writer.start_key(key).map_err(|error| {
             GeoError::RawDatReadFailed(format!(
                 "start legacy geo ip snapshot key {key} failed: {error}"
             ))
         })?;
 
-        for cidr in values {
-            let max_prefix = match cidr.ip {
-                std::net::IpAddr::V4(_) => 32,
-                std::net::IpAddr::V6(_) => 128,
-            };
-            if cidr.prefix > max_prefix {
-                summary.skipped_cidrs += 1;
-                continue;
-            }
+        for cidr in valid {
             writer.write_cidr(cidr.ip, cidr.prefix).map_err(|error| {
                 GeoError::RawDatReadFailed(format!(
                     "write legacy geo ip snapshot cidr {}/{} failed: {error}",
@@ -312,6 +325,26 @@ mod tests {
         assert_eq!(summary.keys, 1);
         assert_eq!(summary.cidrs, 1);
         assert_eq!(summary.skipped_cidrs, 1);
+    }
+
+    #[test]
+    fn empty_keys_are_dropped_from_the_snapshot() {
+        let dir = tempdir().unwrap();
+        let snapshot = dir.path().join("ip.snap");
+        let mut data = HashMap::new();
+        data.insert("EMPTY".to_string(), Vec::new());
+        data.insert(
+            "CN".to_string(),
+            vec![IpConfig { ip: "10.0.0.0".parse().unwrap(), prefix: 8 }],
+        );
+
+        let summary = write_legacy_snapshot(&snapshot, Uuid::new_v4(), &data).unwrap();
+        assert_eq!(summary.keys, 1);
+        assert_eq!(summary.cidrs, 1);
+
+        let reader = IpSnapshotReader::open(&snapshot).unwrap();
+        assert!(reader.index().content_hashes_hex().get("EMPTY").is_none());
+        assert!(reader.open_key("EMPTY").is_err());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path, sync::Arc, time::Instant};
+use std::{collections::HashMap, fs, path::Path, sync::Arc, time::Instant};
 
 use landscape_common::config_service::geo::{
     GeoError, GeoFileCacheKey, GeoIpSource, GeoIpSourceConfig, GeoTaskPhase,
@@ -348,6 +348,20 @@ impl GeoIpService {
         let Some(summary) = summary? else {
             return Ok(false);
         };
+        if summary.keys == 0 {
+            // Nothing usable was migrated: drop the empty snapshot instead of
+            // letting the next restore treat it as a real one.
+            if let Err(error) = fs::remove_file(snapshot_path) {
+                tracing::warn!(
+                    "remove empty legacy geo ip snapshot {snapshot_path:?} failed: {error}"
+                );
+            }
+            tracing::warn!(
+                "legacy geo ip cache has no usable keys for '{}'; nothing to migrate",
+                config.name
+            );
+            return Ok(false);
+        }
 
         tracing::info!(
             "migrated legacy geo ip cache for '{}': {} keys, {} CIDRs, {} skipped",
@@ -427,6 +441,9 @@ impl GeoIpService {
 
         let new_hashes = reader.index().content_hashes_hex();
         if skip_empty && new_hashes.is_empty() {
+            tracing::warn!(
+                "geo ip snapshot {snapshot_path:?} has no keys; keeping the existing cache for '{name}'"
+            );
             return Ok(GeoCacheApplyResult::default());
         }
 

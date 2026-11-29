@@ -297,23 +297,10 @@ impl GeoIpService {
                     let has_snapshot = geo_snapshot_path("ip", config.id).exists();
                     let has_raw = raw_dat_path("ip", config.id).exists();
 
-                    // On an upgrade the old raw/snapshot files are absent but
-                    // the pre-0.25 cache may still hold valid data. Restore
-                    // that first: a scheduled download that fails must not be
-                    // the only path attempted.
-                    let has_legacy =
-                        legacy_cache.as_ref().is_some_and(|cache| cache.has_name(&config.name));
-                    if !has_snapshot && !has_raw && has_legacy {
-                        tracing::info!(
-                            "geo ip source '{}' has only legacy cache; migrating before download",
-                            config.name
-                        );
-                        self.spawn_restore_task(&config, legacy_cache.clone());
-                        continue;
-                    }
-
-                    // No snapshot, raw, or legacy cache means nothing to
-                    // rebuild from: fetch immediately instead of waiting.
+                    // A due (or forced) refresh fetches right away; the
+                    // download path falls back to the pre-0.25 cache when the
+                    // download or its parse fails, so an upgrade never wastes
+                    // the first refresh on a migration-only run.
                     let due = force || *next_update_at < now || (!has_snapshot && !has_raw);
                     if due {
                         if !self.try_spawn_download_task(config.clone()) {
@@ -373,25 +360,6 @@ impl GeoIpService {
 
         match &config.source {
             GeoIpSource::Url { .. } => {
-                // A manual refresh can be the first action after an upgrade.
-                // Prefer the pre-0.25 cache over a download here as well, so
-                // the same upgrade path is covered from both entry points.
-                if !geo_snapshot_path("ip", config.id).exists()
-                    && !raw_dat_path("ip", config.id).exists()
-                {
-                    let legacy = tokio::task::spawn_blocking(legacy::LegacyIpCache::load)
-                        .await
-                        .unwrap_or_default();
-                    if legacy.has_name(&config.name) {
-                        tracing::info!(
-                            "geo ip source '{}' has only legacy cache; migrating before manual download",
-                            config.name
-                        );
-                        self.spawn_restore_task(&config, Some(Arc::new(legacy)));
-                        return Ok(());
-                    }
-                }
-
                 if !self.try_spawn_download_task(config) {
                     return Err(GeoError::TaskAlreadyRunning);
                 }
