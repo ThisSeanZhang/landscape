@@ -1153,3 +1153,94 @@ fn xdp_lan_route_v4_and_v6_five_tuple_and_fragments() {
     );
     assert_eq!(f2_c6, f1_c6);
 }
+
+#[tokio::test]
+async fn tc_lan_ingress_weight_swing_preserves_l2_pin_until_targets_change() {
+    use landscape_common::sys_service::route_service::dataplane::{
+        FlowWanTargets, PublishOutcome, WanTargetBatch, WanTargetCandidate,
+    };
+
+    let pin = isolated_pin_root("ft-tc-lan-weight-pin");
+    let paths = crate::LandscapeMapPath::from_root(&pin);
+    let route_cache = crate::maps::route::cache::RouteCache::new().unwrap();
+    let mut builder = TcLanIngressRouteSkelBuilder::default();
+    builder.object_builder_mut().pin_root_path(&pin).unwrap();
+    let mut obj = std::mem::MaybeUninit::uninit();
+    let mut open_skel = builder.open(&mut obj).unwrap();
+    route_cache
+        .reuse_maps(&mut open_skel.maps.rt_cache_ctrl_map, &mut open_skel.maps.rt_cache_arena)
+        .unwrap();
+    let skel = open_skel.load().unwrap();
+
+    seed_v4_flow_rule(&skel.maps.flow4_ip_map, V4_DST, FLOW_REDIRECT_MARK);
+
+    let targets = two_v4_targets();
+    let make_batch = |w1: u32, w2: u32| {
+        WanTargetBatch::new(
+            vec![FlowWanTargets::with_mode(
+                5,
+                FlowBalanceMode::FiveTuple,
+                vec![
+                    WanTargetCandidate::from_target(&targets[0].0, w1),
+                    WanTargetCandidate::from_target(&targets[1].0, w2),
+                ],
+            )],
+            Vec::new(),
+        )
+    };
+
+    // 1. Initial 1:1 publish reports TargetsChanged.
+    let out_init =
+        crate::maps::route::replace_wan_route_targets(&paths, &make_batch(1, 1)).await.unwrap();
+    assert_eq!(out_init, PublishOutcome::TargetsChanged);
+
+    let mut pinned_chains = Vec::with_capacity(32);
+    let mut initial_set = HashSet::new();
+    for sport in 36000..36032 {
+        let (ret, chain) = run_tc_lan_v4(&skel, &ipv4_tcp_ports(V4_SRC, V4_DST, sport, 443));
+        assert_eq!(ret, RET_REDIRECT);
+        initial_set.insert(chain);
+        pinned_chains.push((sport, chain));
+    }
+    assert_eq!(initial_set.len(), 2, "1:1 weights must establish flows on both WAN1 and WAN2");
+
+    // 2. Swing weights heavily to 1:1000 -> WeightsChanged (control plane skips lan_gen bump).
+    let out_swing =
+        crate::maps::route::replace_wan_route_targets(&paths, &make_batch(1, 1000)).await.unwrap();
+    assert_eq!(out_swing, PublishOutcome::WeightsChanged);
+    assert!(!out_swing.needs_cache_invalidation());
+
+    // Every already-established L2 flow MUST stay pinned to its original WAN without resetting.
+    for &(sport, orig_chain) in &pinned_chains {
+        let (ret, chain) = run_tc_lan_v4(&skel, &ipv4_tcp_ports(V4_SRC, V4_DST, sport, 443));
+        assert_eq!(ret, RET_REDIRECT);
+        assert_eq!(
+            chain, orig_chain,
+            "active 5-tuple sport={sport} must remain pinned across pure weight swing"
+        );
+    }
+
+    // Meanwhile brand-new uncached 5-tuples immediately pick up the flipped 1:1000 zone.
+    let mut wan2_new = 0usize;
+    for sport in 37000..37032 {
+        let (ret, chain) = run_tc_lan_v4(&skel, &ipv4_tcp_ports(V4_SRC, V4_DST, sport, 443));
+        assert_eq!(ret, RET_REDIRECT);
+        if chain == WAN2_CHAIN {
+            wan2_new += 1;
+        }
+    }
+    assert!(wan2_new >= 28, "new flows must follow the new 1:1000 selector zone (got {wan2_new})");
+
+    // 3. Drop WAN1 weight to 0 -> TargetsChanged -> control plane bumps lan_gen -> WAN1 flows fail over to WAN2.
+    let out_drop =
+        crate::maps::route::replace_wan_route_targets(&paths, &make_batch(0, 1)).await.unwrap();
+    assert_eq!(out_drop, PublishOutcome::TargetsChanged);
+    assert!(out_drop.needs_cache_invalidation());
+    route_cache.invalidate_lan();
+
+    for &(sport, _) in &pinned_chains {
+        let (ret, chain) = run_tc_lan_v4(&skel, &ipv4_tcp_ports(V4_SRC, V4_DST, sport, 443));
+        assert_eq!(ret, RET_REDIRECT);
+        assert_eq!(chain, WAN2_CHAIN, "after lan_gen bump, all flows must fail over to WAN2");
+    }
+}

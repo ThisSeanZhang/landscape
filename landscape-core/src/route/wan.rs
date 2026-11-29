@@ -166,7 +166,7 @@ async fn sync_default_ipv4_wan_route(
         None => vec![FlowWanTargets::clear(0)],
     };
     match dataplane.replace_wan_targets(&WanTargetBatch::new(v4, Vec::new())).await {
-        Ok(outcome) => Some(outcome.changed()),
+        Ok(outcome) => Some(outcome.needs_cache_invalidation()),
         Err(error) => {
             tracing::error!(family = "ipv4", error = %error, "sync default WAN target failed");
             None
@@ -185,7 +185,7 @@ async fn sync_default_ipv6_wan_route(
         None => vec![FlowWanTargets::clear(0)],
     };
     match dataplane.replace_wan_targets(&WanTargetBatch::new(Vec::new(), v6)).await {
-        Ok(outcome) => Some(outcome.changed()),
+        Ok(outcome) => Some(outcome.needs_cache_invalidation()),
         Err(error) => {
             tracing::error!(family = "ipv6", error = %error, "sync default WAN target failed");
             None

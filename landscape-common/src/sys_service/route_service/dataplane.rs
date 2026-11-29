@@ -94,13 +94,32 @@ impl WanTargetBatch {
 /// Result of publishing a [`WanTargetBatch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishOutcome {
+    /// Active zone and balance mode already match the batch.
     Unchanged,
-    Changed,
+    /// Selector zone was flipped because cumulative weight cuts changed while
+    /// the active target set and balance mode stayed identical; existing
+    /// cached flows may remain pinned.
+    WeightsChanged,
+    /// Active target membership/attributes, emptiness, or balance mode
+    /// changed; cached LAN verdicts must be invalidated.
+    TargetsChanged,
 }
 
 impl PublishOutcome {
-    pub fn changed(self) -> bool {
-        matches!(self, Self::Changed)
+    pub const fn changed(self) -> bool {
+        !matches!(self, Self::Unchanged)
+    }
+
+    pub const fn needs_cache_invalidation(self) -> bool {
+        matches!(self, Self::TargetsChanged)
+    }
+
+    pub const fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::TargetsChanged, _) | (_, Self::TargetsChanged) => Self::TargetsChanged,
+            (Self::WeightsChanged, _) | (_, Self::WeightsChanged) => Self::WeightsChanged,
+            (Self::Unchanged, Self::Unchanged) => Self::Unchanged,
+        }
     }
 }
 

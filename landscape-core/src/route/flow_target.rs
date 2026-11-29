@@ -162,7 +162,9 @@ impl IpRouteService {
                 .collect(),
         );
         match self.dataplane.replace_wan_targets(&batch).await {
-            Ok(outcome) if outcome.changed() => self.dataplane.invalidate_lan_cache(),
+            Ok(outcome) if outcome.needs_cache_invalidation() => {
+                self.dataplane.invalidate_lan_cache();
+            }
             Ok(_) => {}
             Err(error) => tracing::error!(error = %error, "sync flow WAN targets failed"),
         }
@@ -172,7 +174,9 @@ impl IpRouteService {
     /// is deleted).
     pub async fn clear_flow_wan_targets(&self, flow_id: FlowId) {
         match self.dataplane.clear_wan_targets(flow_id).await {
-            Ok(outcome) if outcome.changed() => self.dataplane.invalidate_lan_cache(),
+            Ok(outcome) if outcome.needs_cache_invalidation() => {
+                self.dataplane.invalidate_lan_cache();
+            }
             Ok(_) => {}
             Err(error) => {
                 tracing::error!(flow_id, error = %error, "clear flow WAN targets failed");

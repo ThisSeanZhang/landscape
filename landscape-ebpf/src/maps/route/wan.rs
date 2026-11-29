@@ -22,7 +22,8 @@ use libbpf_rs::{MapCore, MapFlags, MapHandle};
 use zerocopy::IntoBytes;
 
 use crate::maps::{
-    LandscapeMapPath, ROUTE_FLOW_TARGET_MAX_ENTRIES, RouteTargetBank, RouteTargetSelector,
+    LandscapeMapPath, ROUTE_FLOW_TARGET_MAX_ENTRIES, ROUTE_MAX_TARGETS, RouteTargetBank,
+    RouteTargetSelector,
 };
 
 use super::selector::{
@@ -92,6 +93,32 @@ struct Change {
     flow_id: FlowId,
     ty: u64,
     selector: RouteTargetSelector,
+    outcome: PublishOutcome,
+}
+
+fn classify_selector_change(
+    old_ty: u64,
+    current: &RouteTargetSelector,
+    new_ty: u64,
+    next: &RouteTargetSelector,
+) -> PublishOutcome {
+    if old_ty == new_ty && current == next {
+        return PublishOutcome::Unchanged;
+    }
+    let n = current.n as usize;
+    if old_ty != new_ty || current.n != next.n || n > ROUTE_MAX_TARGETS {
+        return PublishOutcome::TargetsChanged;
+    }
+    let cur_targets = &current.target[..n];
+    let next_targets = &next.target[..n];
+    // `compile_selector` deduplicates forwarding targets, so both slices hold
+    // `n` unique `Route4TargetInfo` entries (`n <= ROUTE_MAX_TARGETS`). When
+    // every active target and its forwarding attributes (`ifindex`, `has_mac`,
+    // `is_docker`, `link_chain_id`) stay identical, only the cumulative weight
+    // thresholds changed and existing L1/L2 cached flows can stay pinned.
+    let same_target_set = cur_targets.iter().all(|t| next_targets.contains(t))
+        && next_targets.iter().all(|t| cur_targets.contains(t));
+    if same_target_set { PublishOutcome::WeightsChanged } else { PublishOutcome::TargetsChanged }
 }
 
 fn plan_changes(region: &MmapRegion, updates: &[FlowWanTargets]) -> Vec<Change> {
@@ -113,10 +140,11 @@ fn plan_changes(region: &MmapRegion, updates: &[FlowWanTargets]) -> Vec<Change> 
         let current = unsafe {
             std::ptr::addr_of!((*bank_ptr).zone).cast::<RouteTargetSelector>().add(active).read()
         };
-        if current == selector && header_type(header) == ty {
+        let outcome = classify_selector_change(header_type(header), &current, ty, &selector);
+        if outcome == PublishOutcome::Unchanged {
             continue;
         }
-        changes.push(Change { flow_id, ty, selector });
+        changes.push(Change { flow_id, ty, selector, outcome });
     }
     changes
 }
@@ -194,7 +222,11 @@ async fn publish_with_maps(
         publish_changes(region, &v6_changes)?;
     }
     *last_flip = Some(Instant::now());
-    Ok(PublishOutcome::Changed)
+    let outcome = v4_changes
+        .iter()
+        .chain(v6_changes.iter())
+        .fold(PublishOutcome::Unchanged, |acc, c| acc.merge(c.outcome));
+    Ok(outcome)
 }
 
 /// Replace each listed flow's WAN target selector atomically. Empty target
@@ -350,7 +382,7 @@ mod tests {
             Vec::new(),
         );
 
-        assert_eq!(publish(&v4, &v6, &update).await.unwrap(), PublishOutcome::Changed);
+        assert_eq!(publish(&v4, &v6, &update).await.unwrap(), PublishOutcome::TargetsChanged);
         let raw = v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap();
         let bank = RouteTargetBank::read_from_bytes(&raw).unwrap();
         assert_eq!(header_zone(bank.header), 1);
@@ -362,7 +394,7 @@ mod tests {
 
         // Clearing flips to the empty zone.
         let clear = WanTargetBatch::new(vec![FlowWanTargets::clear(5)], Vec::new());
-        assert_eq!(publish(&v4, &v6, &clear).await.unwrap(), PublishOutcome::Changed);
+        assert_eq!(publish(&v4, &v6, &clear).await.unwrap(), PublishOutcome::TargetsChanged);
         let raw = v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap();
         let bank = RouteTargetBank::read_from_bytes(&raw).unwrap();
         assert_eq!(header_zone(bank.header), 0);
@@ -386,7 +418,7 @@ mod tests {
             )],
         );
 
-        assert_eq!(publish(&v4, &v6, &batch).await.unwrap(), PublishOutcome::Changed);
+        assert_eq!(publish(&v4, &v6, &batch).await.unwrap(), PublishOutcome::TargetsChanged);
 
         let raw4 = v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap();
         let raw6 = v6.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap();
@@ -410,7 +442,7 @@ mod tests {
             vec![FlowWanTargets::with_mode(5, FlowBalanceMode::FiveTuple, v4_cand.clone())],
             vec![FlowWanTargets::with_mode(5, FlowBalanceMode::FiveTuple, v6_cand.clone())],
         );
-        assert_eq!(publish(&v4, &v6, &five_tuple).await.unwrap(), PublishOutcome::Changed);
+        assert_eq!(publish(&v4, &v6, &five_tuple).await.unwrap(), PublishOutcome::TargetsChanged);
 
         let bank4 = RouteTargetBank::read_from_bytes(
             &v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap(),
@@ -427,12 +459,12 @@ mod tests {
         // Identical FiveTuple re-publish is Unchanged.
         assert_eq!(publish(&v4, &v6, &five_tuple).await.unwrap(), PublishOutcome::Unchanged);
 
-        // Switching FiveTuple -> DstIp with identical candidates MUST report Changed and flip zone + type.
+        // Switching FiveTuple -> DstIp with identical candidates MUST report TargetsChanged and flip zone + type.
         let dst_ip = WanTargetBatch::new(
             vec![FlowWanTargets::with_mode(5, FlowBalanceMode::DstIp, v4_cand)],
             vec![FlowWanTargets::with_mode(5, FlowBalanceMode::DstIp, v6_cand)],
         );
-        assert_eq!(publish(&v4, &v6, &dst_ip).await.unwrap(), PublishOutcome::Changed);
+        assert_eq!(publish(&v4, &v6, &dst_ip).await.unwrap(), PublishOutcome::TargetsChanged);
 
         let bank4 = RouteTargetBank::read_from_bytes(
             &v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap(),
@@ -440,5 +472,104 @@ mod tests {
         .unwrap();
         assert_eq!(header_zone(bank4.header), 0);
         assert_eq!(header_type(bank4.header), crate::maps::route::selector::TARGET_TYPE_DST_IP);
+    }
+
+    #[tokio::test]
+    async fn publish_distinguishes_weight_swings_from_target_and_mode_changes() {
+        let v4 = crate::maps::create_map_handle(&RT4_FLOW_TARGET_MAP_SPEC).unwrap();
+        let v6 = crate::maps::create_map_handle(&RT6_FLOW_TARGET_MAP_SPEC).unwrap();
+        let t1 = WanRouteTarget::link(3, dummy_v4(11));
+        let t2 = WanRouteTarget::link(4, dummy_v4(12));
+
+        let make_batch = |w1: u32, w2: u32| {
+            WanTargetBatch::new(
+                vec![FlowWanTargets::with_mode(
+                    5,
+                    FlowBalanceMode::FiveTuple,
+                    vec![
+                        WanTargetCandidate::from_target(&t1, w1),
+                        WanTargetCandidate::from_target(&t2, w2),
+                    ],
+                )],
+                Vec::new(),
+            )
+        };
+
+        // 1. Initial 1:1 publish adds active members -> TargetsChanged.
+        assert_eq!(
+            publish(&v4, &v6, &make_batch(1, 1)).await.unwrap(),
+            PublishOutcome::TargetsChanged
+        );
+        let bank_1_1 = RouteTargetBank::read_from_bytes(
+            &v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap(),
+        )
+        .unwrap();
+        let z_init = header_zone(bank_1_1.header);
+        let cut_1_1 = bank_1_1.zone[z_init].cut[0];
+
+        // 2. Pure weight swing 1:1 -> 3:1 flips active zone and updates cuts, returning WeightsChanged.
+        let out_3_1 = publish(&v4, &v6, &make_batch(3, 1)).await.unwrap();
+        assert_eq!(out_3_1, PublishOutcome::WeightsChanged);
+        assert!(out_3_1.changed());
+        assert!(!out_3_1.needs_cache_invalidation());
+
+        let bank_3_1 = RouteTargetBank::read_from_bytes(
+            &v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap(),
+        )
+        .unwrap();
+        let z_swing = header_zone(bank_3_1.header);
+        assert_eq!(z_swing, z_init ^ 1, "weight swing must still flip double-buffered zone");
+        assert!(bank_3_1.zone[z_swing].cut[0] > cut_1_1);
+
+        // 3. Swinging weights back 3:1 -> 1:2 also returns WeightsChanged.
+        assert_eq!(
+            publish(&v4, &v6, &make_batch(1, 2)).await.unwrap(),
+            PublishOutcome::WeightsChanged
+        );
+
+        // 4. Setting one target's weight to 0 shrinks active target set (2 -> 1) -> TargetsChanged.
+        assert_eq!(
+            publish(&v4, &v6, &make_batch(1, 0)).await.unwrap(),
+            PublishOutcome::TargetsChanged
+        );
+
+        // 5. Restoring positive weight expands active target set (1 -> 2) -> TargetsChanged.
+        assert_eq!(
+            publish(&v4, &v6, &make_batch(1, 2)).await.unwrap(),
+            PublishOutcome::TargetsChanged
+        );
+
+        // 6. Changing link_chain_id on an active member (same n == 2) -> TargetsChanged.
+        let t2_reanchored = WanRouteTarget::link(9, dummy_v4(12));
+        let reanchored = WanTargetBatch::new(
+            vec![FlowWanTargets::with_mode(
+                5,
+                FlowBalanceMode::FiveTuple,
+                vec![
+                    WanTargetCandidate::from_target(&t1, 1),
+                    WanTargetCandidate::from_target(&t2_reanchored, 2),
+                ],
+            )],
+            Vec::new(),
+        );
+        assert_eq!(publish(&v4, &v6, &reanchored).await.unwrap(), PublishOutcome::TargetsChanged);
+
+        // 7. Mixed batch (v4 WeightsChanged + v6 TargetsChanged) escalates to TargetsChanged.
+        let mixed = WanTargetBatch::new(
+            vec![FlowWanTargets::with_mode(
+                5,
+                FlowBalanceMode::FiveTuple,
+                vec![
+                    WanTargetCandidate::from_target(&t1, 2),
+                    WanTargetCandidate::from_target(&t2_reanchored, 1),
+                ],
+            )],
+            vec![FlowWanTargets::with_mode(
+                5,
+                FlowBalanceMode::FiveTuple,
+                vec![WanTargetCandidate::from_target(&WanRouteTarget::link(4, dummy_v6(21)), 1)],
+            )],
+        );
+        assert_eq!(publish(&v4, &v6, &mixed).await.unwrap(), PublishOutcome::TargetsChanged);
     }
 }

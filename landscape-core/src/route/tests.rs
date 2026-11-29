@@ -1037,7 +1037,54 @@ impl landscape_common::sys_service::route_service::dataplane::RouteTableDataplan
         &self,
         batch: &WanTargetBatch,
     ) -> Result<PublishOutcome, PublishError> {
-        let mut changed = false;
+        fn active_targets(
+            candidates: &[WanTargetCandidate],
+        ) -> Vec<((u32, bool, bool, u16), u128)> {
+            let mut combined: Vec<((u32, bool, bool, u16), u128)> = Vec::new();
+            for c in candidates {
+                if c.weight == 0 {
+                    continue;
+                }
+                let key = (c.ifindex, c.has_mac, c.is_docker, c.link_chain_id);
+                if let Some(entry) = combined.iter_mut().find(|(seen, _)| *seen == key) {
+                    entry.1 += u128::from(c.weight);
+                } else {
+                    combined.push((key, u128::from(c.weight)));
+                }
+            }
+            combined
+        }
+
+        fn classify(
+            old_mode: landscape_common::flow::config::FlowBalanceMode,
+            old_candidates: &[WanTargetCandidate],
+            new_mode: landscape_common::flow::config::FlowBalanceMode,
+            new_candidates: &[WanTargetCandidate],
+        ) -> PublishOutcome {
+            if old_mode != new_mode {
+                return PublishOutcome::TargetsChanged;
+            }
+            let old_active = active_targets(old_candidates);
+            let new_active = active_targets(new_candidates);
+            if old_active.len() != new_active.len() {
+                return PublishOutcome::TargetsChanged;
+            }
+            if old_active.is_empty() {
+                return PublishOutcome::Unchanged;
+            }
+            let same_set = old_active.iter().all(|(k, _)| new_active.iter().any(|(nk, _)| nk == k))
+                && new_active.iter().all(|(k, _)| old_active.iter().any(|(ok, _)| ok == k));
+            if !same_set {
+                return PublishOutcome::TargetsChanged;
+            }
+            if old_active.len() == 1 || old_active == new_active {
+                PublishOutcome::Unchanged
+            } else {
+                PublishOutcome::WeightsChanged
+            }
+        }
+
+        let mut outcome = PublishOutcome::Unchanged;
         for (updates, slots, modes) in [
             (&batch.v4, &self.wan_slots_v4, &self.wan_modes_v4),
             (&batch.v6, &self.wan_slots_v6, &self.wan_modes_v6),
@@ -1045,18 +1092,25 @@ impl landscape_common::sys_service::route_service::dataplane::RouteTableDataplan
             let mut slots = slots.lock().unwrap();
             let mut modes = modes.lock().unwrap();
             for update in updates {
+                let old_candidates =
+                    slots.get(&update.flow_id).map(Vec::as_slice).unwrap_or_default();
+                let old_mode = modes.get(&update.flow_id).copied().unwrap_or_default();
+                outcome = outcome.merge(classify(
+                    old_mode,
+                    old_candidates,
+                    update.balance_mode,
+                    &update.candidates,
+                ));
                 if update.candidates.is_empty() {
-                    changed |= slots.remove(&update.flow_id).is_some();
+                    slots.remove(&update.flow_id);
                     modes.remove(&update.flow_id);
                 } else {
-                    changed |= slots.get(&update.flow_id) != Some(&update.candidates)
-                        || modes.get(&update.flow_id).copied() != Some(update.balance_mode);
                     slots.insert(update.flow_id, update.candidates.clone());
                     modes.insert(update.flow_id, update.balance_mode);
                 }
             }
         }
-        Ok(if changed { PublishOutcome::Changed } else { PublishOutcome::Unchanged })
+        Ok(outcome)
     }
 
     async fn sync_kernel_default_ipv4(&self, nexthops: &[RouteTargetInfo]) -> bool {
@@ -2300,5 +2354,80 @@ fn sync_flow_wan_targets_propagates_balance_mode_and_invalidates_cache_on_mode_t
         // Re-syncing identical FiveTuple config is a no-op.
         service.sync_flow_wan_targets(&[cfg]).await;
         assert_eq!(dataplane.lan_cache_invalidations(), inv0 + 1);
+    });
+}
+
+#[test]
+fn sync_flow_wan_targets_skips_cache_invalidation_on_weight_swing_and_invalidates_on_target_changes()
+ {
+    use landscape_common::flow::config::FlowBalanceMode;
+
+    run_async_test(async {
+        let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());
+        let service = IpRouteService::new(dataplane.clone());
+        let wan1_id = named_uuid("wan1");
+        let wan2_id = named_uuid("wan2");
+
+        service
+            .insert_ipv4_link_route(wan1_id, ipv4_wan_route("wan1", Ipv4Addr::new(198, 51, 100, 1)))
+            .await;
+        service
+            .insert_ipv4_link_route(wan2_id, ipv4_wan_route("wan2", Ipv4Addr::new(203, 0, 113, 2)))
+            .await;
+        service.insert_ipv6_link_route(wan1_id, ipv6_wan_default_route("wan1")).await;
+        service.insert_ipv6_link_route(wan2_id, ipv6_wan_default_route("wan2")).await;
+
+        let make_cfg = |w1: u32, w2: u32| {
+            let mut cfg =
+                flow_config(5, true, vec![iface_target("wan1", w1), iface_target("wan2", w2)]);
+            cfg.balance_mode = FlowBalanceMode::FiveTuple;
+            cfg
+        };
+
+        // Initial member population invalidates LAN cache.
+        let inv_before = dataplane.lan_cache_invalidations();
+        service.sync_flow_wan_targets(&[make_cfg(1, 1)]).await;
+        let inv_init = dataplane.lan_cache_invalidations();
+        assert_eq!(inv_init, inv_before + 1);
+
+        // Pure weight swings (1:1 -> 3:1 -> 1:2) publish updated weights WITHOUT bumping lan_gen.
+        service.sync_flow_wan_targets(&[make_cfg(3, 1)]).await;
+        assert_eq!(dataplane.slots_v4(5).unwrap()[0].weight, 3);
+        assert_eq!(dataplane.slots_v4(5).unwrap()[1].weight, 1);
+        assert_eq!(
+            dataplane.lan_cache_invalidations(),
+            inv_init,
+            "pure weight swing must not invalidate LAN cache"
+        );
+
+        service.sync_flow_wan_targets(&[make_cfg(1, 2)]).await;
+        assert_eq!(dataplane.slots_v4(5).unwrap()[0].weight, 1);
+        assert_eq!(dataplane.slots_v4(5).unwrap()[1].weight, 2);
+        assert_eq!(
+            dataplane.lan_cache_invalidations(),
+            inv_init,
+            "weight swing back must also preserve L1/L2 pin"
+        );
+
+        // Weight-to-zero removes an active member -> MUST invalidate LAN cache.
+        service.sync_flow_wan_targets(&[make_cfg(1, 0)]).await;
+        assert_eq!(dataplane.lan_cache_invalidations(), inv_init + 1);
+
+        // Restoring positive weight adds an active member -> MUST invalidate LAN cache.
+        service.sync_flow_wan_targets(&[make_cfg(1, 2)]).await;
+        assert_eq!(dataplane.lan_cache_invalidations(), inv_init + 2);
+
+        // Link health failover filters unhealthy WAN2 -> MUST invalidate LAN cache.
+        service.update_link_health(health_info(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        let inv_after_health = dataplane.lan_cache_invalidations();
+        service.sync_flow_wan_targets(&[make_cfg(1, 2)]).await;
+        assert_eq!(dataplane.lan_cache_invalidations(), inv_after_health + 1);
+
+        // Clearing flow 5 invalidates LAN cache once; repeating clear is a no-op.
+        let inv_before_clear = dataplane.lan_cache_invalidations();
+        service.clear_flow_wan_targets(5).await;
+        assert_eq!(dataplane.lan_cache_invalidations(), inv_before_clear + 1);
+        service.clear_flow_wan_targets(5).await;
+        assert_eq!(dataplane.lan_cache_invalidations(), inv_before_clear + 1);
     });
 }

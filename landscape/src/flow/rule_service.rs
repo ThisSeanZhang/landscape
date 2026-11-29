@@ -257,7 +257,7 @@ mod tests {
                     }
                 }
             }
-            Ok(PublishOutcome::Changed)
+            Ok(PublishOutcome::TargetsChanged)
         }
         async fn sync_kernel_default_ipv4(&self, _nexthops: &[RouteTargetInfo]) -> bool {
             true
