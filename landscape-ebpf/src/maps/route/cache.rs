@@ -16,7 +16,6 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, AsRawFd};
 #[cfg(test)]
 use std::sync::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 #[cfg(test)]
@@ -43,8 +42,12 @@ use crate::maps::route::types::{
 pub(crate) const WAN_CACHE: u32 = 0;
 pub(crate) const LAN_CACHE: u32 = 1;
 
-const DEFAULT_LAN_TTL_SECS: u32 = 120;
-const DEFAULT_WAN_TTL_SECS: u32 = 300;
+/// Fixed `bpf_jiffies64()` tick budgets (sized so even `CONFIG_HZ=1000`
+/// kernels retain ~131s LAN / ~262s WAN idle lifetime without probing
+/// `/boot/config-*`).
+const DEFAULT_LAN_TTL_TICKS: u32 = 1 << 17;
+const DEFAULT_WAN_TTL_TICKS: u32 = 1 << 18;
+const DEFAULT_REFRESH_TICKS: u32 = 64;
 
 /// Process-lifetime owner of the unpinned `rt_cache_ctrl_map` (608 KiB) and
 /// `rt_cache_arena` (12 MiB) maps and their single persistent userspace `mmap`s.
@@ -336,26 +339,6 @@ impl RouteCache {
     }
 }
 
-fn detect_kernel_hz() -> u32 {
-    static HZ: OnceLock<u32> = OnceLock::new();
-    *HZ.get_or_init(|| {
-        if let Ok(rel) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
-            let cfg_path = format!("/boot/config-{}", rel.trim());
-            if let Ok(text) = std::fs::read_to_string(cfg_path) {
-                for line in text.lines() {
-                    if let Some(rest) = line.strip_prefix("CONFIG_HZ=")
-                        && let Ok(hz) = rest.trim().parse::<u32>()
-                        && (50..=4000).contains(&hz)
-                    {
-                        return hz;
-                    }
-                }
-            }
-        }
-        250
-    })
-}
-
 fn page_size() -> usize {
     let ps = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if ps > 0 { ps as usize } else { 4096 }
@@ -371,14 +354,13 @@ unsafe fn init_raw_cache_state(ctrl_ptr: *mut RtCacheCtrlState, arena_ptr: *mut 
         }
     }
 
-    let hz = detect_kernel_hz();
     unsafe {
         let cfg = &raw mut (*ctrl_ptr).cfg;
         (*cfg).lan_gen = 0;
         (*cfg).wan_gen = 0;
-        (*cfg).lan_ttl = DEFAULT_LAN_TTL_SECS.saturating_mul(hz);
-        (*cfg).wan_ttl = DEFAULT_WAN_TTL_SECS.saturating_mul(hz);
-        (*cfg).refresh_ticks = (hz / 4).max(1);
+        (*cfg).lan_ttl = DEFAULT_LAN_TTL_TICKS;
+        (*cfg).wan_ttl = DEFAULT_WAN_TTL_TICKS;
+        (*cfg).refresh_ticks = DEFAULT_REFRESH_TICKS;
     }
 }
 
@@ -1606,6 +1588,10 @@ mod tests {
         let root = isolated_pin_root("rt-cache-gen-inval");
         let paths = LandscapeMapPath::from_root(&root);
         let cache = RouteCache::new().unwrap();
+        let cfg = unsafe { (*cache.ctrl_ptr).cfg };
+        assert_eq!(cfg.lan_ttl, DEFAULT_LAN_TTL_TICKS);
+        assert_eq!(cfg.wan_ttl, DEFAULT_WAN_TTL_TICKS);
+        assert_eq!(cfg.refresh_ticks, DEFAULT_REFRESH_TICKS);
 
         let src4 = Ipv4Addr::new(192, 168, 1, 10);
         let dst4_lan = Ipv4Addr::new(203, 0, 113, 10);
