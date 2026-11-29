@@ -132,8 +132,9 @@ static __noinline int tc_route4_wan_egress_cold(struct __sk_buff *skb, struct ro
     }
 
     u32 flow_mark = *flow_mark_io;
+    bool force_l2 = false;
     if (run_verdict) {
-        ret = route4_flow_verdict(skb, current_l3_offset, ctx, &flow_mark);
+        ret = route4_flow_verdict(skb, current_l3_offset, ctx, &flow_mark, &force_l2);
         if (ret != TC_ACT_OK) {
             return ret;
         }
@@ -159,7 +160,7 @@ static __noinline int tc_route4_wan_egress_cold(struct __sk_buff *skb, struct ro
     // Record the selected egress target BEFORE returning to `bpf_tail_call`
     // (which never returns on same-device dispatch), pinning local/forwarded
     // egress flows to the chosen WAN chain across multipath default routes.
-    route4_set_cache_in_lan(ctx, flow_mark, &picked, use_l2);
+    route4_set_cache_in_lan(ctx, flow_mark, &picked, use_l2 || force_l2);
 
     disp->ifindex = picked.ifindex;
     disp->link_chain_id = picked.link_chain_id;
@@ -243,8 +244,9 @@ static __noinline int tc_route6_wan_egress_cold(struct __sk_buff *skb, struct ro
     }
 
     u32 flow_mark = *flow_mark_io;
+    bool force_l2 = false;
     if (run_verdict) {
-        ret = route6_flow_verdict(skb, current_l3_offset, ctx, &flow_mark);
+        ret = route6_flow_verdict(skb, current_l3_offset, ctx, &flow_mark, &force_l2);
         if (ret != TC_ACT_OK) {
             return ret;
         }
@@ -264,7 +266,7 @@ static __noinline int tc_route6_wan_egress_cold(struct __sk_buff *skb, struct ro
         return TC_ACT_SHOT;
     }
 
-    route6_set_cache_in_lan(ctx, flow_mark, &picked, use_l2);
+    route6_set_cache_in_lan(ctx, flow_mark, &picked, use_l2 || force_l2);
 
     disp->ifindex = picked.ifindex;
     disp->link_chain_id = picked.link_chain_id;

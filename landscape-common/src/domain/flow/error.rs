@@ -90,6 +90,20 @@ pub enum DstIpRuleConfigError {
     )]
     #[api_error(id = "dst_ip_rule.cannot_change_flow", status = 400)]
     CannotChangeFlow(ConfigId),
+    #[error(
+        "Port rule range {start_port}..={end_port} is invalid (require 1 <= start_port <= end_port)"
+    )]
+    #[api_error(id = "dst_ip_rule.invalid_port_range", status = 422)]
+    InvalidPortRange { start_port: u16, end_port: u16 },
+    #[error("Port rule index {index} is out of range (require index < {max})")]
+    #[api_error(id = "dst_ip_rule.port_rule_index_out_of_range", status = 422)]
+    PortRuleIndexOutOfRange { index: u32, max: u16 },
+    #[error("Port rule defines {count} distinct port entries (maximum {max} per flow)")]
+    #[api_error(id = "dst_ip_rule.too_many_port_entries", status = 422)]
+    TooManyPortEntries { count: usize, max: usize },
+    #[error("Flow {flow_id} has {count} enabled distinct port rules (maximum {max})")]
+    #[api_error(id = "dst_ip_rule.flow_port_rule_limit_exceeded", status = 422)]
+    FlowPortRuleLimitExceeded { flow_id: u32, count: usize, max: usize },
 }
 
 /// Application-layer destination IP rule error.

@@ -8,6 +8,8 @@ mod packet;
 #[cfg(test)]
 mod five_tuple;
 #[cfg(test)]
+mod l4_port_rules;
+#[cfg(test)]
 mod tc_lan_ingress;
 #[cfg(test)]
 mod tc_lan_ingress_v6;

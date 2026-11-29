@@ -273,13 +273,16 @@ tc_route6_lan_redirect_check_in_wan_egress(struct __sk_buff *skb, u32 current_l3
 }
 
 static __always_inline int route6_flow_verdict(struct __sk_buff *skb, u32 current_l3_offset,
-                                               struct route6_context *context, u32 *init_flow_id_) {
+                                               const struct route6_context *context,
+                                               u32 *init_flow_id_, bool *force_l2_out) {
+    if (force_l2_out) *force_l2_out = false;
     volatile u32 flow_id = *init_flow_id_ & 0xff;
     u8 flow_action;
 
     if (match_flow_id_v6(skb, current_l3_offset, &context->saddr, (u32 *)&flow_id)) {
         return TC_ACT_SHOT;
     }
+    const u32 src_flow_id = flow_id;
 
     volatile u32 flow_mark_action = *init_flow_id_;
     volatile u16 priority = 0xFFFF;
@@ -331,6 +334,16 @@ static __always_inline int route6_flow_verdict(struct __sk_buff *skb, u32 curren
     } else {
         // ld_log("flow_id: %d, dns map is empty", *flow_id_ptr);
     }
+
+    u32 l4_mark = flow_mark_action;
+    u16 l4_prio = priority;
+    if (unlikely(flow_eval_l4_rules(src_flow_id, context->l4_protocol, context->dport,
+                                    context->frag_flags, &l4_mark, &l4_prio,
+                                    force_l2_out) == FLOW_L4_EVAL_FRAG_DROP)) {
+        return TC_ACT_SHOT;
+    }
+    flow_mark_action = l4_mark;
+    priority = l4_prio;
 
     // ld_log("flow_id %d, flow_mark_action: %u", flow_id, flow_mark_action);
     flow_action = get_flow_action(flow_mark_action);
@@ -438,6 +451,7 @@ static __always_inline int route6_set_cache_in_lan(const struct route6_context *
                                                    u32 flow_mark,
                                                    const struct route6_target_info *picked,
                                                    bool use_l2) {
+    if (unlikely(use_l2 && context->l4_protocol == 0U)) return TC_ACT_OK;
     bool valid = (picked != NULL && picked->ifindex != 0U);
     rt6_write_entry(&context->saddr, &context->daddr, context->sport, context->dport,
                     context->l4_protocol, use_l2, false, flow_mark, valid ? picked->ifindex : 0U,

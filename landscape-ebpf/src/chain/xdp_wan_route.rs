@@ -130,6 +130,13 @@ pub fn init_xdp_wan_route(
         "tc_wan_egress_route pin flow6_ip_map"
     )?;
     crate::bpf_ctx!(
+        pin_and_reuse_map(
+            &mut egress_route_open_skel.maps.flow_l4_rule_map,
+            &paths.flow_l4_rule_map
+        ),
+        "tc_wan_egress_route pin flow_l4_rule_map"
+    )?;
+    crate::bpf_ctx!(
         rt.backbone().reuse_route_cache(
             &mut egress_route_open_skel.maps.rt_cache_ctrl_map,
             &mut egress_route_open_skel.maps.rt_cache_arena,

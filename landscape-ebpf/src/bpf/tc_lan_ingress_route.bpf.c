@@ -137,7 +137,8 @@ int tc_route4_lan_ingress(struct __sk_buff *skb) {
         return ret;
     }
 
-    ret = route4_flow_verdict(skb, current_l3_offset, &context, &flow_mark);
+    bool force_l2 = false;
+    ret = route4_flow_verdict(skb, current_l3_offset, &context, &flow_mark, &force_l2);
     if (ret != TC_ACT_OK) {
         return ret;
     }
@@ -149,7 +150,7 @@ int tc_route4_lan_ingress(struct __sk_buff *skb) {
 
     if (ret == TC_ACT_REDIRECT) {
         route4_frag_cache_store_first(&context);
-        route4_set_cache_in_lan(&context, flow_mark, &picked, use_l2);
+        route4_set_cache_in_lan(&context, flow_mark, &picked, use_l2 || force_l2);
     }
     return ret;
 }
@@ -171,7 +172,8 @@ static __noinline int tc_route6_lan_ingress_cold(struct __sk_buff *skb, struct r
         return ret;
     }
 
-    ret = route6_flow_verdict(skb, current_l3_offset, ctx, &flow_mark);
+    bool force_l2 = false;
+    ret = route6_flow_verdict(skb, current_l3_offset, ctx, &flow_mark, &force_l2);
     if (ret != TC_ACT_OK) {
         return ret;
     }
@@ -183,7 +185,7 @@ static __noinline int tc_route6_lan_ingress_cold(struct __sk_buff *skb, struct r
     ret = tc_route6_pick_wan_in_lan(skb, current_l3_offset, ctx, flow_mark, &picked, &use_l2);
     if (ret == TC_ACT_REDIRECT) {
         *did_redirect_out = true;
-        route6_set_cache_in_lan(ctx, flow_mark, &picked, use_l2);
+        route6_set_cache_in_lan(ctx, flow_mark, &picked, use_l2 || force_l2);
     }
     return ret;
 }

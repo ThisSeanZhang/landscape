@@ -24,4 +24,12 @@ export default {
   "dst_ip_rule.not_found": "找不到目标 IP 规则 (ID: {0})",
   "dst_ip_rule.cannot_change_flow":
     "目标 IP 规则 '{0}' 不能移动到其他流；请在目标流中删除并新建规则",
+  "dst_ip_rule.invalid_port_range":
+    "端口规则范围 {start_port}-{end_port} 无效（要求 1 <= 起始端口 <= 结束端口）",
+  "dst_ip_rule.port_rule_index_out_of_range":
+    "端口规则优先级索引 {index} 超出范围（要求小于 {max}）",
+  "dst_ip_rule.too_many_port_entries":
+    "该规则包含 {count} 条去重端口条目（单流上限 {max} 条）",
+  "dst_ip_rule.flow_port_rule_limit_exceeded":
+    "流 {flow_id} 已启用 {count} 条去重端口规则（上限 {max} 条）",
 };

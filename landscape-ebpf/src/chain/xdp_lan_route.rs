@@ -98,6 +98,10 @@ pub fn init_xdp_lan_route(
         "xdp_lan_route pin flow6_ip_map"
     )?;
     crate::bpf_ctx!(
+        pin_and_reuse_map(&mut open_skel.maps.flow_l4_rule_map, &paths.flow_l4_rule_map),
+        "xdp_lan_route pin flow_l4_rule_map"
+    )?;
+    crate::bpf_ctx!(
         rt.backbone().reuse_route_cache(
             &mut open_skel.maps.rt_cache_ctrl_map,
             &mut open_skel.maps.rt_cache_arena,
@@ -183,6 +187,10 @@ pub fn init_xdp_lan_route(
     crate::bpf_ctx!(
         pin_and_reuse_map(&mut intro_open_skel.maps.flow6_ip_map, &paths.flow6_ip_map),
         "tc_lan_ingress_route pin flow6_ip_map"
+    )?;
+    crate::bpf_ctx!(
+        pin_and_reuse_map(&mut intro_open_skel.maps.flow_l4_rule_map, &paths.flow_l4_rule_map),
+        "tc_lan_ingress_route pin flow_l4_rule_map"
     )?;
     crate::bpf_ctx!(
         rt.backbone().reuse_route_cache(
