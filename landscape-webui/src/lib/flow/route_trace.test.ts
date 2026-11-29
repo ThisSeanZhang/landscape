@@ -6,6 +6,8 @@ import type {
 import {
   buildVerdictPlan,
   flowIdForFamily,
+  formatL4Proto,
+  formatWeightPercent,
   mergeVerdictBatchResults,
 } from "@/lib/flow/route_trace";
 
@@ -95,5 +97,28 @@ describe("route trace verdict planning", () => {
     ]);
 
     expect(merged.map(({ dst_ip }) => dst_ip)).toEqual(ips);
+  });
+
+  it("propagates optional L4 5-tuple fields into verdict requests", () => {
+    const plan = buildVerdictPlan(
+      matchResult,
+      { ipv4: "192.0.2.10" },
+      ["198.51.100.20"],
+      { l4_proto: 6, src_port: 51234, dst_port: 443 },
+    );
+
+    expect(plan.batches).toHaveLength(1);
+    expect(plan.batches[0].request).toEqual({
+      flow_id: 4,
+      src_ipv4: "192.0.2.10",
+      dst_ips: ["198.51.100.20"],
+      l4_proto: 6,
+      src_port: 51234,
+      dst_port: 443,
+    });
+    expect(formatWeightPercent(5000)).toBe("50%");
+    expect(formatWeightPercent(3333)).toBe("33.3%");
+    expect(formatL4Proto(6)).toBe("TCP");
+    expect(formatL4Proto(255)).toBe("Portless");
   });
 });

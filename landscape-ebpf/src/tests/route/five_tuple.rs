@@ -1244,3 +1244,134 @@ async fn tc_lan_ingress_weight_swing_preserves_l2_pin_until_targets_change() {
         assert_eq!(chain, WAN2_CHAIN, "after lan_gen bump, all flows must fail over to WAN2");
     }
 }
+
+#[test]
+fn trace_flow_verdict_matches_dataplane_five_tuple_hash_lan_short_circuit_and_l2_cache() {
+    use landscape_common::flow::trace::{FlowVerdictRequest, LanRouteMatchKind, RouteCacheLayer};
+    use std::net::IpAddr;
+
+    let pin = isolated_pin_root("ft-trace-full-pipeline");
+    let paths = crate::LandscapeMapPath::from_root(&pin);
+    let route_cache = crate::maps::route::cache::RouteCache::new().unwrap();
+    let mut builder = TcLanIngressRouteSkelBuilder::default();
+    builder.object_builder_mut().pin_root_path(&pin).unwrap();
+    let mut obj = std::mem::MaybeUninit::uninit();
+    let mut open_skel = builder.open(&mut obj).unwrap();
+    route_cache
+        .reuse_maps(&mut open_skel.maps.rt_cache_ctrl_map, &mut open_skel.maps.rt_cache_arena)
+        .unwrap();
+    let skel = open_skel.load().unwrap();
+
+    // Seed LAN /24 route (192.168.10.1/24 on ifindex 20) + Flow 5 FiveTuple rules.
+    let lan_key = crate::maps::Route4LanKey {
+        prefixlen: 24,
+        addr: Ipv4Addr::new(192, 168, 10, 0).to_bits().to_be(),
+    };
+    let lan_val = crate::maps::Route4LanInfo {
+        has_mac: true,
+        mac_addr: [0x02, 0, 0, 0, 0, 1],
+        route_type: 0, // ROUTE_TYPE_LAN
+        ifindex: 20,
+        addr: Ipv4Addr::new(192, 168, 10, 1).to_bits().to_be(),
+    };
+    skel.maps
+        .rt4_lan_map
+        .update(lan_key.as_bytes(), lan_val.as_bytes(), libbpf_rs::MapFlags::ANY)
+        .unwrap();
+
+    seed_v4_flow_rule(&skel.maps.flow4_ip_map, V4_DST, FLOW_REDIRECT_MARK);
+    seed_flow_targets_v4_with_mode(
+        &skel.maps.rt4_flow_target_map,
+        5,
+        FlowBalanceMode::FiveTuple,
+        &two_v4_targets(),
+    );
+    seed_v6_flow_rule(&skel.maps.flow6_ip_map, V6_DST, FLOW_REDIRECT_MARK);
+    seed_flow_targets_v6_with_mode(
+        &skel.maps.rt6_flow_target_map,
+        5,
+        FlowBalanceMode::FiveTuple,
+        &two_v6_targets(),
+    );
+
+    // 1. LAN / local short-circuit detection.
+    let lan_res = crate::maps::route::trace_flow_verdict(
+        &paths,
+        &route_cache,
+        FlowVerdictRequest {
+            flow_id: 0,
+            src_ipv4: Some(V4_SRC),
+            src_ipv6: None,
+            dst_ips: vec![
+                IpAddr::V4(Ipv4Addr::new(192, 168, 10, 1)),
+                IpAddr::V4(Ipv4Addr::new(192, 168, 10, 55)),
+            ],
+            l4_proto: None,
+            src_port: None,
+            dst_port: None,
+        },
+    );
+    assert_eq!(lan_res.verdicts[0].lan_route.as_ref().unwrap().kind, LanRouteMatchKind::LocalHost);
+    assert_eq!(lan_res.verdicts[1].lan_route.as_ref().unwrap().kind, LanRouteMatchKind::LanDirect);
+    assert!(lan_res.verdicts[0].egress.is_none());
+
+    // 2. Run 16 real TCP IPv4 + IPv6 flows through TC BPF and verify trace_flow_verdict's
+    //    exact 5-tuple hash simulation & L2 cache lookup match the dataplane 100%.
+    for sport in 44000..44016 {
+        let (r4, bpf_chain4) = run_tc_lan_v4(&skel, &ipv4_tcp_ports(V4_SRC, V4_DST, sport, 443));
+        assert_eq!(r4, RET_REDIRECT);
+        let (r6, bpf_chain6) = run_tc_lan_v6(&skel, &ipv6_tcp_ports(V6_SRC, V6_DST, sport, 443));
+        assert_eq!(r6, RET_REDIRECT);
+
+        let exact = crate::maps::route::trace_flow_verdict(
+            &paths,
+            &route_cache,
+            FlowVerdictRequest {
+                flow_id: 0,
+                src_ipv4: Some(V4_SRC),
+                src_ipv6: Some(V6_SRC),
+                dst_ips: vec![IpAddr::V4(V4_DST), IpAddr::V6(V6_DST)],
+                l4_proto: Some(6),
+                src_port: Some(sport),
+                dst_port: Some(443),
+            },
+        );
+        let v4_e = exact.verdicts[0].egress.as_ref().unwrap();
+        assert_eq!(v4_e.target_flow_id, 5);
+        assert_eq!(v4_e.balance_mode, FlowBalanceMode::FiveTuple);
+        assert_eq!(v4_e.selected_target.as_ref().unwrap().link_chain_id, bpf_chain4);
+        assert!(exact.verdicts[0].has_cache);
+        assert!(exact.verdicts[0].cache_consistent);
+        assert_eq!(exact.verdicts[0].cache.entries[0].layer, RouteCacheLayer::L2);
+        assert_eq!(exact.verdicts[0].cache.entries[0].link_chain_id, bpf_chain4);
+
+        let v6_e = exact.verdicts[1].egress.as_ref().unwrap();
+        assert_eq!(v6_e.target_flow_id, 5);
+        assert_eq!(v6_e.balance_mode, FlowBalanceMode::FiveTuple);
+        assert_eq!(v6_e.selected_target.as_ref().unwrap().link_chain_id, bpf_chain6);
+        assert!(exact.verdicts[1].has_cache);
+        assert!(exact.verdicts[1].cache_consistent);
+        assert_eq!(exact.verdicts[1].cache.entries[0].layer, RouteCacheLayer::L2);
+        assert_eq!(exact.verdicts[1].cache.entries[0].link_chain_id, bpf_chain6);
+    }
+
+    // 3. IP-only query (l4_proto = None) aggregates all 16 active L2 entries without needing ports.
+    let agg = crate::maps::route::trace_flow_verdict(
+        &paths,
+        &route_cache,
+        FlowVerdictRequest {
+            flow_id: 0,
+            src_ipv4: Some(V4_SRC),
+            src_ipv6: Some(V6_SRC),
+            dst_ips: vec![IpAddr::V4(V4_DST), IpAddr::V6(V6_DST)],
+            l4_proto: None,
+            src_port: None,
+            dst_port: None,
+        },
+    );
+    assert!(agg.verdicts[0].has_cache);
+    assert!(agg.verdicts[0].cache_consistent);
+    assert_eq!(agg.verdicts[0].cache.total_entries, 16);
+    assert!(agg.verdicts[0].egress.as_ref().unwrap().selected_target.is_none());
+    assert_eq!(agg.verdicts[1].cache.total_entries, 16);
+}

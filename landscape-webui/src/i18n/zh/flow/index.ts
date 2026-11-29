@@ -27,6 +27,13 @@ export default {
     target_rules_desc_1:
       "符合规则的客户端将会默认按权重使用这些出口进行发送流量",
     target_rules_desc_2: "除非 `DNS 规则` 或者 `目标 IP` 将流量重定向到别的流",
+    balance_mode_label: "多出口负载均衡模式",
+    balance_mode_dst_ip: "按目标地址",
+    balance_mode_five_tuple: "逐连接均衡",
+    balance_mode_desc_dst_ip:
+      "按目标地址：访问同一目标 IP 始终走同一出口，兼容性好（适合网银、游戏、登录态校验严格的站点）",
+    balance_mode_desc_five_tuple:
+      "逐连接均衡：每条连接（五元组）独立分流，对同一目标的多线程下载/测速也可叠加多条出口带宽",
   },
   trace: {
     title: "分流追踪",
@@ -75,6 +82,34 @@ export default {
     action_direct: "Direct (直连)",
     action_drop: "Drop (丢弃)",
     action_redirect: "Redirect → Flow {flow_id}",
+    l4_advanced: "高级：指定协议与端口（可选）",
+    l4_proto: "协议",
+    l4_proto_none: "不指定（按 IP 聚合）",
+    l4_proto_tcp: "TCP (6)",
+    l4_proto_udp: "UDP (17)",
+    l4_proto_icmp: "ICMP (1)",
+    l4_proto_icmpv6: "ICMPv6 (58)",
+    l4_proto_portless: "无端口协议 (GRE/ESP 等)",
+    src_port: "源端口",
+    dst_port: "目的端口",
+    lan_route: "本地/内网路由",
+    lan_local_host: "本机地址（上送内核）",
+    lan_direct: "内网直达",
+    lan_next_hop: "内网静态下一跳",
+    lan_short_circuit_hint:
+      "目标 IP 命中本地/内网路由，数据面将跳过 WAN 分流规则直接转发。",
+    egress_flow: "出口流 / 模式",
+    balance_mode_dst_ip: "按目标地址",
+    balance_mode_five_tuple: "逐连接均衡",
+    egress_targets: "出口选路",
+    egress_no_target: "无可用出口（将被丢弃）",
+    egress_five_tuple_hint:
+      "逐连接均衡将按权重分配；填写上方可选协议与端口可模拟精确出口。",
+    cache_layer_l1: "目标地址缓存",
+    cache_layer_l2: "连接缓存",
+    cache_layer_wan_pin: "原路返回",
+    cache_total_count: "共 {count} 条活跃缓存",
+    cache_more_entries: "其余 {count} 条未展开",
   },
   wan_rule_edit: {
     title: "规则编辑",

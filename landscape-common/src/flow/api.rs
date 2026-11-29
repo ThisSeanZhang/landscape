@@ -29,6 +29,19 @@ pub struct FlowVerdictRequest {
     pub src_ipv6: Option<Ipv6Addr>,
     #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
     pub dst_ips: Vec<IpAddr>,
+    /// Optional L4 protocol number (e.g. 6=TCP, 17=UDP, 1=ICMP, 58=ICMPv6, 255=portless)
+    /// for exact FiveTuple egress simulation and L2 cache lookup.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub l4_proto: Option<u8>,
+    /// Optional source port (host byte order) for FiveTuple simulation / L2 lookup.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub src_port: Option<u16>,
+    /// Optional destination port (host byte order) for FiveTuple simulation / L2 lookup.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub dst_port: Option<u16>,
 }
 
 use uuid::Uuid;

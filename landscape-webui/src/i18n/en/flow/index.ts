@@ -31,6 +31,13 @@ export default {
       "Matched clients will send traffic through these egress targets by weight by default",
     target_rules_desc_2:
       "unless DNS rules or destination IP rules redirect traffic to another flow",
+    balance_mode_label: "Multi-Egress Load Balance Mode",
+    balance_mode_dst_ip: "Per-Destination",
+    balance_mode_five_tuple: "Per-Connection",
+    balance_mode_desc_dst_ip:
+      "Per-Destination: traffic to the same destination IP always uses the same exit for best compatibility.",
+    balance_mode_desc_five_tuple:
+      "Per-Connection: each 5-tuple connection is balanced independently, enabling multi-WAN bandwidth aggregation.",
   },
   trace: {
     title: "Flow Trace",
@@ -80,6 +87,34 @@ export default {
     action_direct: "Direct",
     action_drop: "Drop",
     action_redirect: "Redirect -> Flow {flow_id}",
+    l4_advanced: "Advanced: Protocol & Ports (Optional)",
+    l4_proto: "Protocol",
+    l4_proto_none: "Unspecified (aggregate by IP)",
+    l4_proto_tcp: "TCP (6)",
+    l4_proto_udp: "UDP (17)",
+    l4_proto_icmp: "ICMP (1)",
+    l4_proto_icmpv6: "ICMPv6 (58)",
+    l4_proto_portless: "Portless (GRE/ESP, etc.)",
+    src_port: "Source Port",
+    dst_port: "Destination Port",
+    lan_route: "Local / LAN Route",
+    lan_local_host: "Local Host (kernel stack)",
+    lan_direct: "Direct LAN Subnet",
+    lan_next_hop: "Static LAN Next-Hop",
+    lan_short_circuit_hint:
+      "Destination matches a local/LAN route; dataplane bypasses WAN flow rules.",
+    egress_flow: "Target Flow / Mode",
+    balance_mode_dst_ip: "Per-Destination",
+    balance_mode_five_tuple: "Per-Connection",
+    egress_targets: "Egress Selection",
+    egress_no_target: "No active target (will drop)",
+    egress_five_tuple_hint:
+      "Per-Connection mode distributes by weight; specify optional protocol and ports above to simulate the exact exit.",
+    cache_layer_l1: "Destination Cache",
+    cache_layer_l2: "Connection Cache",
+    cache_layer_wan_pin: "Inbound Return",
+    cache_total_count: "{count} active cache entries",
+    cache_more_entries: "+{count} more not shown",
   },
   wan_rule_edit: {
     title: "Rule Editor",

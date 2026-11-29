@@ -30,9 +30,29 @@ pub(crate) struct Route4LanInfo {
 }
 
 #[repr(C)]
+#[derive(Debug, Default, Clone, Copy, FromBytes, Immutable, PartialEq, Eq)]
+pub(crate) struct Route4LanInfoRaw {
+    pub has_mac: u8,
+    pub mac_addr: [u8; 6],
+    pub route_type: u8,
+    pub ifindex: u32,
+    pub addr: u32,
+}
+
+#[repr(C)]
 #[derive(Debug, Default, Clone, Copy, IntoBytes, Immutable, PartialEq, Eq)]
 pub(crate) struct Route6LanInfo {
     pub has_mac: bool,
+    pub mac_addr: [u8; 6],
+    pub route_type: u8,
+    pub ifindex: u32,
+    pub addr: [u8; 16],
+}
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, FromBytes, Immutable, PartialEq, Eq)]
+pub(crate) struct Route6LanInfoRaw {
+    pub has_mac: u8,
     pub mac_addr: [u8; 6],
     pub route_type: u8,
     pub ifindex: u32,

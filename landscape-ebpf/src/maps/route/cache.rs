@@ -28,14 +28,11 @@ use crate::maps::route::init::{RT_CACHE_ARENA_SPEC, RT_CACHE_CTRL_MAP_SPEC};
 #[cfg(test)]
 use crate::maps::route::types::RT_SLOT_FLAG_PINNED;
 use crate::maps::route::types::{
-    RT_CACHE_ARENA_BYTES, RT_CACHE_BUCKETS, RT_CACHE_OFF_V4_L1, RT_CACHE_OFF_V6_L1,
-    RT_CACHE_TBL_V4_L1, RT_CACHE_TBL_V6_L1, RT_CACHE_WAYS, RT_SLOT_FLAG_HAS_MAC,
+    RT_CACHE_ARENA_BYTES, RT_CACHE_BUCKETS, RT_CACHE_OFF_V4_L1, RT_CACHE_OFF_V4_L2,
+    RT_CACHE_OFF_V6_L1, RT_CACHE_OFF_V6_L2, RT_CACHE_TBL_V4_L1, RT_CACHE_TBL_V4_L2,
+    RT_CACHE_TBL_V6_L1, RT_CACHE_TBL_V6_L2, RT_CACHE_WAYS, RT_SLOT_FLAG_HAS_MAC,
     RT_SLOT_FLAG_IS_DOCKER, RT_SLOT_FLAG_XDP_REDIRECT, Route4CacheValue, Route6CacheValue,
     RtCacheCtrlState, RtCacheSlotV4, RtCacheSlotV6,
-};
-#[cfg(test)]
-use crate::maps::route::types::{
-    RT_CACHE_OFF_V4_L2, RT_CACHE_OFF_V6_L2, RT_CACHE_TBL_V4_L2, RT_CACHE_TBL_V6_L2,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -282,8 +279,7 @@ impl RouteCache {
         }
     }
 
-    #[cfg(test)]
-    #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn lookup_v4_l2(
         &self,
         filter_cache_type: Option<u32>,
@@ -307,8 +303,7 @@ impl RouteCache {
         }
     }
 
-    #[cfg(test)]
-    #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn lookup_v6_l2(
         &self,
         filter_cache_type: Option<u32>,
@@ -330,6 +325,28 @@ impl RouteCache {
                 proto,
             )
         }
+    }
+
+    /// Scan active `L2` entries (both outbound `FiveTuple` LAN entries and
+    /// inbound `WAN_PIN` entries) matching `(local, remote)`. Uses `l2_cnt_v4[b1]`
+    /// for O(1) early exit when no `L2` entries exist for this address pair.
+    pub(crate) fn scan_v4_l2_by_pair(
+        &self,
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        limit: usize,
+    ) -> (u32, Vec<L2CacheRecord>) {
+        unsafe { scan_raw_v4_l2_by_pair(self.ctrl_ptr, self.arena_ptr, local, remote, limit) }
+    }
+
+    /// IPv6 twin of [`Self::scan_v4_l2_by_pair`].
+    pub(crate) fn scan_v6_l2_by_pair(
+        &self,
+        local: Ipv6Addr,
+        remote: Ipv6Addr,
+        limit: usize,
+    ) -> (u32, Vec<L2CacheRecord>) {
+        unsafe { scan_raw_v6_l2_by_pair(self.ctrl_ptr, self.arena_ptr, local, remote, limit) }
     }
 
     #[cfg(test)]
@@ -553,7 +570,18 @@ unsafe fn lookup_raw_v6(
     None
 }
 
-#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct L2CacheRecord {
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub proto: u8,
+    pub is_pinned: bool,
+    pub ifindex: u32,
+    pub is_docker: bool,
+    pub link_chain_id: u16,
+    pub mark_value: u32,
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn lookup_raw_v4_l2(
     ctrl_ptr: *const RtCacheCtrlState,
@@ -632,7 +660,6 @@ unsafe fn lookup_raw_v4_l2(
     None
 }
 
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 unsafe fn lookup_raw_v6_l2(
     ctrl_ptr: *const RtCacheCtrlState,
@@ -709,6 +736,160 @@ unsafe fn lookup_raw_v6_l2(
         });
     }
     None
+}
+
+unsafe fn scan_raw_v4_l2_by_pair(
+    ctrl_ptr: *const RtCacheCtrlState,
+    arena_ptr: *const u8,
+    local: Ipv4Addr,
+    remote: Ipv4Addr,
+    limit: usize,
+) -> (u32, Vec<L2CacheRecord>) {
+    let (l_be, r_be, pair) = pack_v4_pair(local, remote);
+    let h1 = mix64(pair);
+    let b1 = (h1 as usize) & (RT_CACHE_BUCKETS - 1);
+    let l2_cnt = unsafe {
+        (&*(&raw const (*ctrl_ptr).l2_cnt_v4[b1]).cast::<AtomicU32>()).load(Ordering::Acquire)
+    };
+    if l2_cnt == 0 {
+        return (0, Vec::new());
+    }
+
+    let lan_gen = active_gen(unsafe {
+        (&*(&raw const (*ctrl_ptr).cfg.lan_gen).cast::<AtomicU32>()).load(Ordering::Acquire)
+    });
+    let wan_gen = active_gen(unsafe {
+        (&*(&raw const (*ctrl_ptr).cfg.wan_gen).cast::<AtomicU32>()).load(Ordering::Acquire)
+    });
+
+    let mut total = 0u32;
+    let mut records = Vec::new();
+    let tbl_base = RT_CACHE_TBL_V4_L2 * RT_CACHE_BUCKETS;
+    for b in 0..RT_CACHE_BUCKETS {
+        let bctrl = unsafe { &raw const (*ctrl_ptr).buckets[tbl_base + b] };
+        let tags =
+            unsafe { (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed) };
+        if tags == 0 {
+            continue;
+        }
+        let s =
+            unsafe { (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).load(Ordering::Acquire) };
+        let pbits = (s >> 56) as u8;
+        let bucket_off = RT_CACHE_OFF_V4_L2 + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+        for w in 0..RT_CACHE_WAYS {
+            if ((tags >> (w * 8)) & 0x80) == 0 {
+                continue;
+            }
+            let sl = unsafe {
+                std::ptr::read_volatile(
+                    arena_ptr
+                        .add(bucket_off + w * size_of::<RtCacheSlotV4>())
+                        .cast::<RtCacheSlotV4>(),
+                )
+            };
+            if sl.local_addr != l_be || sl.remote_addr != r_be {
+                continue;
+            }
+            let is_pin = (pbits & (1u8 << w)) != 0;
+            if sl.slot_gen != if is_pin { wan_gen } else { lan_gen } {
+                continue;
+            }
+            if !is_pin && sl.ifindex == 0 {
+                continue;
+            }
+            total = total.saturating_add(1);
+            if records.len() < limit {
+                records.push(L2CacheRecord {
+                    local_port: u16::from_be(sl.local_port),
+                    remote_port: u16::from_be(sl.remote_port),
+                    proto: sl.proto,
+                    is_pinned: is_pin,
+                    ifindex: sl.ifindex,
+                    is_docker: (sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0,
+                    link_chain_id: sl.link_chain_id,
+                    mark_value: sl.mark_value,
+                });
+            }
+        }
+    }
+    (total, records)
+}
+
+unsafe fn scan_raw_v6_l2_by_pair(
+    ctrl_ptr: *const RtCacheCtrlState,
+    arena_ptr: *const u8,
+    local: Ipv6Addr,
+    remote: Ipv6Addr,
+    limit: usize,
+) -> (u32, Vec<L2CacheRecord>) {
+    let (lb, rb, a) = pack_v6_pair(local, remote);
+    let h1 = hash_v6_pair(&a);
+    let b1 = (h1 as usize) & (RT_CACHE_BUCKETS - 1);
+    let l2_cnt = unsafe {
+        (&*(&raw const (*ctrl_ptr).l2_cnt_v6[b1]).cast::<AtomicU32>()).load(Ordering::Acquire)
+    };
+    if l2_cnt == 0 {
+        return (0, Vec::new());
+    }
+
+    let lan_gen = active_gen(unsafe {
+        (&*(&raw const (*ctrl_ptr).cfg.lan_gen).cast::<AtomicU32>()).load(Ordering::Acquire)
+    });
+    let wan_gen = active_gen(unsafe {
+        (&*(&raw const (*ctrl_ptr).cfg.wan_gen).cast::<AtomicU32>()).load(Ordering::Acquire)
+    });
+
+    let mut total = 0u32;
+    let mut records = Vec::new();
+    let tbl_base = RT_CACHE_TBL_V6_L2 * RT_CACHE_BUCKETS;
+    for b in 0..RT_CACHE_BUCKETS {
+        let bctrl = unsafe { &raw const (*ctrl_ptr).buckets[tbl_base + b] };
+        let tags =
+            unsafe { (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed) };
+        if tags == 0 {
+            continue;
+        }
+        let s =
+            unsafe { (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).load(Ordering::Acquire) };
+        let pbits = (s >> 56) as u8;
+        let bucket_off = RT_CACHE_OFF_V6_L2 + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+        for w in 0..RT_CACHE_WAYS {
+            if ((tags >> (w * 8)) & 0x80) == 0 {
+                continue;
+            }
+            let sl = unsafe {
+                std::ptr::read_volatile(
+                    arena_ptr
+                        .add(bucket_off + w * size_of::<RtCacheSlotV6>())
+                        .cast::<RtCacheSlotV6>(),
+                )
+            };
+            if sl.local_addr != lb || sl.remote_addr != rb {
+                continue;
+            }
+            let is_pin = (pbits & (1u8 << w)) != 0;
+            if sl.slot_gen != if is_pin { wan_gen } else { lan_gen } {
+                continue;
+            }
+            if !is_pin && sl.ifindex == 0 {
+                continue;
+            }
+            total = total.saturating_add(1);
+            if records.len() < limit {
+                records.push(L2CacheRecord {
+                    local_port: u16::from_be(sl.local_port),
+                    remote_port: u16::from_be(sl.remote_port),
+                    proto: sl.proto,
+                    is_pinned: is_pin,
+                    ifindex: sl.ifindex,
+                    is_docker: (sl.flags & RT_SLOT_FLAG_IS_DOCKER) != 0,
+                    link_chain_id: sl.link_chain_id,
+                    mark_value: sl.mark_value,
+                });
+            }
+        }
+    }
+    (total, records)
 }
 
 #[cfg(test)]
@@ -1662,6 +1843,9 @@ mod tests {
                 src_ipv4: Some(src4),
                 src_ipv6: Some(src6),
                 dst_ips: vec![IpAddr::V4(dst4_lan), IpAddr::V4(dst4_wan), IpAddr::V6(dst6_lan)],
+                l4_proto: None,
+                src_port: None,
+                dst_port: None,
             },
         );
         assert_eq!(trace_before.verdicts.len(), 3);
@@ -1695,6 +1879,9 @@ mod tests {
                 src_ipv4: Some(src4),
                 src_ipv6: Some(src6),
                 dst_ips: vec![IpAddr::V4(dst4_lan), IpAddr::V6(dst6_lan)],
+                l4_proto: None,
+                src_port: None,
+                dst_port: None,
             },
         );
         assert!(!trace_after.verdicts[0].has_cache);

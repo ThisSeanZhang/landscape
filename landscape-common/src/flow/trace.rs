@@ -2,7 +2,7 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::flow::mark::FlowMark;
+use crate::flow::{config::FlowBalanceMode, mark::FlowMark};
 
 pub use super::api::{FlowMatchRequest, FlowVerdictRequest};
 
@@ -67,6 +67,100 @@ pub struct FlowVerdictResult {
     pub verdicts: Vec<SingleVerdictResult>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LanRouteMatchKind {
+    /// Destination matches the router's own LAN/WAN IP (delivered to local host stack).
+    LocalHost,
+    /// Destination matches a directly reachable LAN subnet.
+    LanDirect,
+    /// Destination matches a static next-hop LAN route.
+    LanNextHop,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct LanRouteMatch {
+    pub kind: LanRouteMatchKind,
+    pub ifindex: u32,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub iface_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct EgressTargetView {
+    pub ifindex: u32,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub iface_name: Option<String>,
+    pub is_docker: bool,
+    pub link_chain_id: u16,
+    /// Share of the 32-bit hash range in basis points (`0..=10000`, i.e. `0.00%..=100.00%`).
+    pub weight_bps: u16,
+    /// Whether deterministic simulation selected this target for the queried key.
+    pub selected: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct EgressTrace {
+    /// Final target flow id after applying `KeepGoing` / `Direct` / `Redirect`.
+    pub target_flow_id: u32,
+    /// Active balance mode encoded in `rt4/6_flow_target_map[target_flow_id]`.
+    pub balance_mode: FlowBalanceMode,
+    /// Active candidate targets in the current selector zone. Empty means traffic is dropped.
+    pub candidates: Vec<EgressTargetView>,
+    /// Deterministically selected target when applicable (`DstIp` mode, single target,
+    /// or `FiveTuple` mode with `src_ip` and `l4_proto` supplied).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub selected_target: Option<EgressTargetView>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RouteCacheLayer {
+    L1,
+    L2,
+    WanPin,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CacheEntryView {
+    pub layer: RouteCacheLayer,
+    pub ifindex: u32,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub iface_name: Option<String>,
+    pub is_docker: bool,
+    pub link_chain_id: u16,
+    pub mark_value: u32,
+    pub consistent: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub l4_proto: Option<u8>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub src_port: Option<u16>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub dst_port: Option<u16>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CacheTrace {
+    /// Total matching active entries found across L1 / L2 / WanPin.
+    pub total_entries: u32,
+    /// Representative matching entries (capped for L2 aggregate scans).
+    pub entries: Vec<CacheEntryView>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct SingleVerdictResult {
@@ -82,6 +176,17 @@ pub struct SingleVerdictResult {
     pub has_cache: bool,
     pub cached_mark: Option<u32>,
     pub cache_consistent: bool,
+    /// Present when destination short-circuits via `rt4/6_lan_map` (local host or LAN route).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub lan_route: Option<LanRouteMatch>,
+    /// Final WAN selector simulation (absent when short-circuited by `lan_route` or `Drop`).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub egress: Option<EgressTrace>,
+    /// Detailed Arena route cache inspection across `L1`, `L2`, and `WanPin`.
+    #[serde(default)]
+    pub cache: CacheTrace,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

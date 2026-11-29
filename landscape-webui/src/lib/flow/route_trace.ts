@@ -13,6 +13,12 @@ export interface TraceSourceAddresses {
   ipv6?: string;
 }
 
+export interface TraceL4Query {
+  l4_proto?: number;
+  src_port?: number;
+  dst_port?: number;
+}
+
 export interface VerdictBatch {
   family: TraceIpFamily;
   indices: number[];
@@ -42,6 +48,7 @@ export function buildVerdictPlan(
   matchResult: FlowMatchResult,
   source: TraceSourceAddresses,
   ips: string[],
+  l4?: TraceL4Query,
 ): VerdictPlan {
   const entries: Record<TraceIpFamily, Array<{ ip: string; index: number }>> = {
     ipv4: [],
@@ -59,6 +66,15 @@ export function buildVerdictPlan(
     }
   });
 
+  const l4Fields: Partial<FlowVerdictRequest> =
+    l4 && l4.l4_proto !== undefined && l4.l4_proto > 0
+      ? {
+          l4_proto: l4.l4_proto,
+          ...(l4.src_port !== undefined ? { src_port: l4.src_port } : {}),
+          ...(l4.dst_port !== undefined ? { dst_port: l4.dst_port } : {}),
+        }
+      : {};
+
   const batches: VerdictBatch[] = [];
   if (entries.ipv4.length > 0) {
     batches.push({
@@ -68,6 +84,7 @@ export function buildVerdictPlan(
         flow_id: flowIdForFamily(matchResult, "ipv4"),
         src_ipv4: source.ipv4 || undefined,
         dst_ips: entries.ipv4.map(({ ip }) => ip),
+        ...l4Fields,
       },
     });
   }
@@ -79,11 +96,43 @@ export function buildVerdictPlan(
         flow_id: flowIdForFamily(matchResult, "ipv6"),
         src_ipv6: source.ipv6 || undefined,
         dst_ips: entries.ipv6.map(({ ip }) => ip),
+        ...l4Fields,
       },
     });
   }
 
   return { batches, invalidIps };
+}
+
+export function formatWeightPercent(weightBps: number): string {
+  const pct = weightBps / 100;
+  return Number.isInteger(pct) ? `${pct}%` : `${pct.toFixed(1)}%`;
+}
+
+export function formatL4Proto(proto?: number | null): string {
+  switch (proto) {
+    case 6:
+      return "TCP";
+    case 17:
+      return "UDP";
+    case 1:
+      return "ICMP";
+    case 58:
+      return "ICMPv6";
+    case 255:
+      return "Portless";
+    default:
+      return proto != null ? `Proto ${proto}` : "";
+  }
+}
+
+export function formatTargetLabel(
+  ifindex: number,
+  ifaceName?: string | null,
+  isDocker?: boolean,
+): string {
+  const base = ifaceName || `if#${ifindex}`;
+  return isDocker ? `${base} (Docker)` : base;
 }
 
 export function mergeVerdictBatchResults(

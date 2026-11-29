@@ -182,15 +182,25 @@ const show_remark = computed(
       </n-flex>
     </n-flex>
     <template #action>
-      <n-tag v-for="each in config.flow_targets" :bordered="false">
-        {{ frontEndStore.MASK_INFO(target_label(each.target)) }}
-        <span v-if="(each.weight ?? 1) !== 1"> ×{{ each.weight ?? 1 }}</span>
-        <template #icon>
-          <n-icon
-            :component="each.target.t === 'netns' ? Docker : NetworkWired"
-          />
-        </template>
-      </n-tag>
+      <n-flex align="center" :size="6">
+        <n-tag
+          v-if="config.balance_mode?.t === 'five_tuple'"
+          type="info"
+          :bordered="false"
+          size="small"
+        >
+          {{ t("flow.edit.balance_mode_five_tuple") }}
+        </n-tag>
+        <n-tag v-for="each in config.flow_targets" :bordered="false">
+          {{ frontEndStore.MASK_INFO(target_label(each.target)) }}
+          <span v-if="(each.weight ?? 1) !== 1"> ×{{ each.weight ?? 1 }}</span>
+          <template #icon>
+            <n-icon
+              :component="each.target.t === 'netns' ? Docker : NetworkWired"
+            />
+          </template>
+        </n-tag>
+      </n-flex>
     </template>
 
     <!-- {{ config }} -->

@@ -7,7 +7,11 @@ import { reset_cache } from "@/api/route/cache";
 import {
   buildVerdictPlan,
   flowIdForFamily,
+  formatL4Proto,
+  formatTargetLabel,
+  formatWeightPercent,
   mergeVerdictBatchResults,
+  type TraceL4Query,
   type TraceSourceAddresses,
   type VerdictPlan,
 } from "@/lib/flow/route_trace";
@@ -15,8 +19,11 @@ import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
 import { useFrontEndStore } from "@/stores/front_end_config";
 import FlowExhibit from "@/components/flow/FlowExhibit.vue";
 import type {
+  CacheEntryView,
   FlowMatchResult,
   FlowVerdictResult,
+  LanRouteMatchKind,
+  RouteCacheLayer,
   SingleVerdictResult,
 } from "@landscape-router/types/api/schemas";
 
@@ -41,10 +48,39 @@ const matchResult = ref<FlowMatchResult | null>(null);
 const queryMode = ref<"domain" | "ip">("domain");
 const domainInput = ref("");
 const ipInput = ref("");
+const l4Proto = ref<number | null>(null);
+const srcPort = ref<number | null>(null);
+const dstPort = ref<number | null>(null);
 const verdictLoading = ref(false);
 const verdictResult = ref<FlowVerdictResult | null>(null);
 const resolvedDomain = ref("");
 const resetCacheLoading = ref(false);
+
+const l4ProtoOptions = computed(() => [
+  { label: t("flow.trace.l4_proto_none"), value: 0 },
+  { label: t("flow.trace.l4_proto_tcp"), value: 6 },
+  { label: t("flow.trace.l4_proto_udp"), value: 17 },
+  { label: t("flow.trace.l4_proto_icmp"), value: 1 },
+  { label: t("flow.trace.l4_proto_icmpv6"), value: 58 },
+  { label: t("flow.trace.l4_proto_portless"), value: 255 },
+]);
+
+const l4HasPorts = computed(
+  () =>
+    l4Proto.value === 6 ||
+    l4Proto.value === 17 ||
+    l4Proto.value === 1 ||
+    l4Proto.value === 58,
+);
+
+function getL4Query(): TraceL4Query | undefined {
+  if (!l4Proto.value) return undefined;
+  return {
+    l4_proto: l4Proto.value,
+    src_port: l4HasPorts.value ? (srcPort.value ?? undefined) : undefined,
+    dst_port: l4HasPorts.value ? (dstPort.value ?? undefined) : undefined,
+  };
+}
 
 let sourceRevision = 0;
 let matchRequestId = 0;
@@ -80,7 +116,11 @@ function invalidateSourceTrace() {
 }
 
 watch([srcIpv4, srcIpv6, srcMac], invalidateSourceTrace, { flush: "sync" });
-watch([domainInput, ipInput, queryMode], clearVerdictState, { flush: "sync" });
+watch(
+  [domainInput, ipInput, queryMode, l4Proto, srcPort, dstPort],
+  clearVerdictState,
+  { flush: "sync" },
+);
 
 function onDeviceSelect(mac: string | null) {
   selectedDevice.value = mac;
@@ -271,7 +311,12 @@ async function doVerdictByDomain() {
       return;
     }
 
-    const plan = buildVerdictPlan(currentMatchResult, context.source, ips);
+    const plan = buildVerdictPlan(
+      currentMatchResult,
+      context.source,
+      ips,
+      getL4Query(),
+    );
     if (showInvalidIps(plan.invalidIps)) return;
     const result = await executeVerdictPlan(plan, ips.length);
     if (isVerdictRequestCurrent(context)) {
@@ -298,7 +343,7 @@ async function doVerdictByIp() {
   const ips = parseIpList(ipInput.value);
   if (ips.length === 0) return;
   const source = getSourceAddresses();
-  const plan = buildVerdictPlan(currentMatchResult, source, ips);
+  const plan = buildVerdictPlan(currentMatchResult, source, ips, getL4Query());
   if (showInvalidIps(plan.invalidIps)) return;
 
   const context = beginVerdictRequest(currentMatchResult);
@@ -333,6 +378,54 @@ async function onOpen() {
 
 function isCacheConsistent(v: SingleVerdictResult): boolean {
   return v.cache_consistent;
+}
+
+function formatLanKind(kind: LanRouteMatchKind): string {
+  switch (kind) {
+    case "local_host":
+      return t("flow.trace.lan_local_host");
+    case "lan_direct":
+      return t("flow.trace.lan_direct");
+    case "lan_next_hop":
+      return t("flow.trace.lan_next_hop");
+    default:
+      return kind;
+  }
+}
+
+function formatCacheLayer(layer: RouteCacheLayer): string {
+  switch (layer) {
+    case "l1":
+      return t("flow.trace.cache_layer_l1");
+    case "l2":
+      return t("flow.trace.cache_layer_l2");
+    case "wan_pin":
+      return t("flow.trace.cache_layer_wan_pin");
+    default:
+      return layer;
+  }
+}
+
+function cacheLayerTagType(
+  layer: RouteCacheLayer,
+): "default" | "info" | "success" | "warning" | "error" {
+  switch (layer) {
+    case "l1":
+      return "info";
+    case "l2":
+      return "success";
+    case "wan_pin":
+      return "warning";
+    default:
+      return "default";
+  }
+}
+
+function formatCacheTuple(entry: CacheEntryView): string {
+  if (entry.l4_proto == null) return "";
+  const proto = formatL4Proto(entry.l4_proto);
+  if (entry.l4_proto === 255) return proto;
+  return `${proto} ${entry.src_port ?? 0} → ${entry.dst_port ?? 0}`;
 }
 
 function formatAction(mark: { action: { t: string }; flow_id: number }) {
@@ -370,7 +463,7 @@ function actionTagType(
 <template>
   <n-drawer
     v-model:show="show"
-    width="500px"
+    width="560px"
     placement="right"
     @after-enter="onOpen"
   >
@@ -564,6 +657,38 @@ function actionTagType(
                   {{ t("flow.trace.query_btn") }}
                 </n-button>
               </template>
+
+              <n-collapse>
+                <n-collapse-item :title="t('flow.trace.l4_advanced')" name="l4">
+                  <n-flex vertical :size="8">
+                    <n-select
+                      v-model:value="l4Proto"
+                      :options="l4ProtoOptions"
+                      :placeholder="t('flow.trace.l4_proto_none')"
+                      clearable
+                      size="small"
+                    />
+                    <n-flex v-if="l4HasPorts" :wrap="false" :size="8">
+                      <n-input-number
+                        v-model:value="srcPort"
+                        :min="0"
+                        :max="65535"
+                        :placeholder="t('flow.trace.src_port')"
+                        size="small"
+                        style="flex: 1"
+                      />
+                      <n-input-number
+                        v-model:value="dstPort"
+                        :min="0"
+                        :max="65535"
+                        :placeholder="t('flow.trace.dst_port')"
+                        size="small"
+                        style="flex: 1"
+                      />
+                    </n-flex>
+                  </n-flex>
+                </n-collapse-item>
+              </n-collapse>
             </n-flex>
           </n-card>
         </template>
@@ -602,6 +727,24 @@ function actionTagType(
               bordered
               size="small"
             >
+              <n-descriptions-item
+                v-if="v.lan_route"
+                :label="t('flow.trace.lan_route')"
+              >
+                <n-flex align="center" :size="6">
+                  <n-tag type="info" size="small">
+                    {{ formatLanKind(v.lan_route.kind) }}
+                  </n-tag>
+                  <n-text depth="2" style="font-size: 12px">
+                    {{
+                      formatTargetLabel(
+                        v.lan_route.ifindex,
+                        v.lan_route.iface_name,
+                      )
+                    }}
+                  </n-text>
+                </n-flex>
+              </n-descriptions-item>
               <n-descriptions-item :label="t('flow.trace.ip_rule')">
                 <template v-if="v.ip_rule_match">
                   <n-flex align="center" :size="4">
@@ -654,26 +797,143 @@ function actionTagType(
                   {{ formatAction(v.effective_mark as any) }}
                 </n-tag>
               </n-descriptions-item>
+              <template v-if="v.egress">
+                <n-descriptions-item :label="t('flow.trace.egress_flow')">
+                  <n-flex align="center" :size="6">
+                    <n-tag
+                      v-if="v.egress.target_flow_id === 0"
+                      type="info"
+                      size="small"
+                    >
+                      {{ t("flow.trace.default_flow") }}
+                    </n-tag>
+                    <FlowExhibit v-else :flow_id="v.egress.target_flow_id" />
+                    <n-tag size="small" :bordered="false" type="default">
+                      {{
+                        v.egress.balance_mode.t === "five_tuple"
+                          ? t("flow.trace.balance_mode_five_tuple")
+                          : t("flow.trace.balance_mode_dst_ip")
+                      }}
+                    </n-tag>
+                  </n-flex>
+                </n-descriptions-item>
+                <n-descriptions-item :label="t('flow.trace.egress_targets')">
+                  <n-tag
+                    v-if="v.egress.candidates.length === 0"
+                    type="error"
+                    size="small"
+                  >
+                    {{ t("flow.trace.egress_no_target") }}
+                  </n-tag>
+                  <n-flex v-else vertical :size="4">
+                    <n-flex :size="6">
+                      <n-tag
+                        v-for="(cand, cIdx) in v.egress.candidates"
+                        :key="cIdx"
+                        :type="cand.selected ? 'success' : 'default'"
+                        size="small"
+                      >
+                        {{
+                          formatTargetLabel(
+                            cand.ifindex,
+                            cand.iface_name,
+                            cand.is_docker,
+                          )
+                        }}
+                        ({{ formatWeightPercent(cand.weight_bps) }})
+                      </n-tag>
+                    </n-flex>
+                    <n-text
+                      v-if="
+                        v.egress.balance_mode.t === 'five_tuple' &&
+                        !v.egress.selected_target &&
+                        v.egress.candidates.length > 1
+                      "
+                      depth="3"
+                      style="font-size: 12px"
+                    >
+                      {{ t("flow.trace.egress_five_tuple_hint") }}
+                    </n-text>
+                  </n-flex>
+                </n-descriptions-item>
+              </template>
               <n-descriptions-item :label="t('flow.trace.cache')">
-                <template v-if="!v.has_cache">
+                <template v-if="!v.cache || v.cache.entries.length === 0">
                   <n-tag type="default" size="small">{{
                     t("flow.trace.no_cache")
                   }}</n-tag>
                 </template>
-                <template v-else>
-                  <n-tag
-                    :type="isCacheConsistent(v) ? 'success' : 'warning'"
-                    size="small"
+                <n-flex v-else vertical :size="6">
+                  <n-flex align="center" :size="6">
+                    <n-tag
+                      v-if="v.has_cache"
+                      :type="isCacheConsistent(v) ? 'success' : 'warning'"
+                      size="small"
+                    >
+                      {{
+                        isCacheConsistent(v)
+                          ? t("flow.trace.cache_consistent")
+                          : t("flow.trace.cache_inconsistent")
+                      }}
+                    </n-tag>
+                    <n-text depth="3" style="font-size: 12px">
+                      {{
+                        t("flow.trace.cache_total_count", {
+                          count: v.cache.total_entries,
+                        })
+                      }}
+                    </n-text>
+                  </n-flex>
+                  <n-flex
+                    v-for="(entry, eIdx) in v.cache.entries"
+                    :key="eIdx"
+                    align="center"
+                    :size="6"
+                  >
+                    <n-tag
+                      :type="cacheLayerTagType(entry.layer)"
+                      size="tiny"
+                      :bordered="false"
+                    >
+                      {{ formatCacheLayer(entry.layer) }}
+                    </n-tag>
+                    <n-text style="font-size: 12px">
+                      {{
+                        formatTargetLabel(
+                          entry.ifindex,
+                          entry.iface_name,
+                          entry.is_docker,
+                        )
+                      }}
+                    </n-text>
+                    <n-text
+                      v-if="formatCacheTuple(entry)"
+                      depth="3"
+                      style="font-size: 12px"
+                    >
+                      {{ formatCacheTuple(entry) }}
+                    </n-text>
+                    <n-tag v-if="!entry.consistent" type="warning" size="tiny">
+                      {{ t("flow.trace.cache_inconsistent") }}
+                    </n-tag>
+                  </n-flex>
+                  <n-text
+                    v-if="v.cache.total_entries > v.cache.entries.length"
+                    depth="3"
+                    style="font-size: 12px"
                   >
                     {{
-                      isCacheConsistent(v)
-                        ? t("flow.trace.cache_consistent")
-                        : t("flow.trace.cache_inconsistent")
+                      t("flow.trace.cache_more_entries", {
+                        count: v.cache.total_entries - v.cache.entries.length,
+                      })
                     }}
-                  </n-tag>
-                </template>
+                  </n-text>
+                </n-flex>
               </n-descriptions-item>
             </n-descriptions>
+            <n-alert v-if="v.lan_route" type="info" style="margin-top: 8px">
+              {{ t("flow.trace.lan_short_circuit_hint") }}
+            </n-alert>
             <n-alert
               v-if="v.has_cache && !isCacheConsistent(v)"
               type="warning"

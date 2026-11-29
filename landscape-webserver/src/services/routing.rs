@@ -61,6 +61,44 @@ async fn trace_flow_match(
     LandscapeApiResp::success(result)
 }
 
+async fn build_ifindex_names(state: &LandscapeApp) -> HashMap<u32, String> {
+    let mut names = HashMap::new();
+    for target in state.route_service.get_all_ipv4_wan_routes().await.into_values() {
+        names.entry(target.info.ifindex).or_insert(target.info.iface_name);
+    }
+    for target in state.route_service.get_all_ipv6_wan_routes().await.into_values() {
+        names.entry(target.info.ifindex).or_insert(target.info.iface_name);
+    }
+    for infos in state.route_service.get_all_ipv4_lan_routes().await.into_values() {
+        for info in infos {
+            names.entry(info.ifindex).or_insert(info.iface_name);
+        }
+    }
+    for info in state.route_service.get_all_ipv6_lan_routes().await.into_values() {
+        names.entry(info.ifindex).or_insert(info.iface_name);
+    }
+    names
+}
+
+fn enrich_verdict_iface_names(result: &mut FlowVerdictResult, names: &HashMap<u32, String>) {
+    for verdict in &mut result.verdicts {
+        if let Some(lan) = &mut verdict.lan_route {
+            lan.iface_name = names.get(&lan.ifindex).cloned();
+        }
+        if let Some(egress) = &mut verdict.egress {
+            for cand in &mut egress.candidates {
+                cand.iface_name = names.get(&cand.ifindex).cloned();
+            }
+            if let Some(sel) = &mut egress.selected_target {
+                sel.iface_name = names.get(&sel.ifindex).cloned();
+            }
+        }
+        for entry in &mut verdict.cache.entries {
+            entry.iface_name = names.get(&entry.ifindex).cloned();
+        }
+    }
+}
+
 #[utoipa::path(
     post,
     path = "/routing/trace/verdict",
@@ -72,8 +110,10 @@ async fn trace_verdict(
     State(state): State<LandscapeApp>,
     JsonBody(req): JsonBody<FlowVerdictRequest>,
 ) -> LandscapeApiResult<FlowVerdictResult> {
-    let result =
+    let mut result =
         landscape_ebpf::maps::route::trace_flow_verdict(&state.ebpf_paths, &state.route_cache, req);
+    let iface_names = build_ifindex_names(&state).await;
+    enrich_verdict_iface_names(&mut result, &iface_names);
     LandscapeApiResp::success(result)
 }
 

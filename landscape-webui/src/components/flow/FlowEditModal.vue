@@ -50,6 +50,19 @@ const rule_enabled = computed({
   },
 });
 
+const balanceModeValue = computed<"dst_ip" | "five_tuple">({
+  get() {
+    return rule.value?.balance_mode?.t === "five_tuple"
+      ? "five_tuple"
+      : "dst_ip";
+  },
+  set(value: "dst_ip" | "five_tuple") {
+    if (rule.value) {
+      rule.value.balance_mode = { t: value };
+    }
+  },
+});
+
 async function enter() {
   if (props.rule_id) {
     rule.value = await getFlowRule(props.rule_id);
@@ -58,6 +71,7 @@ async function enter() {
   }
 
   rule.value.flow_targets = normalizeFlowTargets(rule.value.flow_targets);
+  rule.value.balance_mode = rule.value.balance_mode ?? { t: "dst_ip" };
 
   rule_json.value = JSON.stringify(rule.value);
 }
@@ -188,6 +202,25 @@ function normalizeFlowTargets(
         </template>
         <FlowMatchRule v-model:match_rules="rule.flow_match_rules">
         </FlowMatchRule>
+      </n-form-item>
+      <n-form-item>
+        <template #label>
+          <Notice>
+            {{ t("flow.edit.balance_mode_label") }}
+            <template #msg>
+              {{ t("flow.edit.balance_mode_desc_dst_ip") }}<br />
+              {{ t("flow.edit.balance_mode_desc_five_tuple") }}
+            </template>
+          </Notice>
+        </template>
+        <n-radio-group v-model:value="balanceModeValue" size="small">
+          <n-radio-button value="dst_ip">
+            {{ t("flow.edit.balance_mode_dst_ip") }}
+          </n-radio-button>
+          <n-radio-button value="five_tuple">
+            {{ t("flow.edit.balance_mode_five_tuple") }}
+          </n-radio-button>
+        </n-radio-group>
       </n-form-item>
       <n-form-item label="">
         <template #label>
