@@ -572,6 +572,8 @@ pub(crate) fn init_path(paths: &LandscapeMapPath) {
     flow_dns::init_flow6_dns_map(&paths.flow6_dns_map).expect("init flow6_dns_map failed");
     flow_wanip::init_flow4_ip_map(&paths.flow4_ip_map).expect("init flow4_ip_map failed");
     flow_wanip::init_flow6_ip_map(&paths.flow6_ip_map).expect("init flow6_ip_map failed");
+    flow_wanip::init_flow_l4_rule_map(&paths.flow_l4_rule_map)
+        .expect("init flow_l4_rule_map failed");
 
     // IP <-> MAC + DAD NS events
     mac::init_ip_mac_v4(&paths.ip_mac_v4).expect("init ip_mac_v4 failed");
@@ -614,6 +616,7 @@ pub(crate) fn init_maps_for_test(paths: &LandscapeMapPath) {
     flow_dns::init_flow6_dns_map(&paths.flow6_dns_map).expect("test init flow6_dns_map");
     flow_wanip::init_flow4_ip_map(&paths.flow4_ip_map).expect("test init flow4_ip_map");
     flow_wanip::init_flow6_ip_map(&paths.flow6_ip_map).expect("test init flow6_ip_map");
+    flow_wanip::init_flow_l4_rule_map(&paths.flow_l4_rule_map).expect("test init flow_l4_rule_map");
 
     mac::init_ip_mac_v4(&paths.ip_mac_v4).expect("test init ip_mac_v4");
     mac::init_ip_mac_v6(&paths.ip_mac_v6).expect("test init ip_mac_v6");
@@ -1116,6 +1119,7 @@ mod tests {
                 flow_wanip::FLOW4_IP_MAP_PIN,
                 flow_dns::FLOW6_DNS_MAP_PIN,
                 flow_wanip::FLOW6_IP_MAP_PIN,
+                flow_wanip::FLOW_L4_RULE_MAP_PIN,
                 mac::IP_MAC_V4_PIN,
                 mac::IP_MAC_V6_PIN,
                 mac::IP6_DAO_EVENTS_PIN,

@@ -936,6 +936,7 @@ pub(crate) struct TestSharedMaps {
     pub rt6_lan_map: libbpf_rs::MapHandle,
     pub rt4_flow_target_map: libbpf_rs::MapHandle,
     pub rt6_flow_target_map: libbpf_rs::MapHandle,
+    pub flow_l4_rule_map: libbpf_rs::MapHandle,
     pub route_cache: std::sync::Arc<RouteCache>,
 }
 
@@ -950,6 +951,7 @@ impl TestSharedMaps {
             rt6_lan_map: pin(&paths.rt6_lan_map),
             rt4_flow_target_map: pin(&paths.rt4_flow_target_map),
             rt6_flow_target_map: pin(&paths.rt6_flow_target_map),
+            flow_l4_rule_map: pin(&paths.flow_l4_rule_map),
             route_cache: std::sync::Arc::new(RouteCache::new().expect("create test RouteCache")),
         }
     }

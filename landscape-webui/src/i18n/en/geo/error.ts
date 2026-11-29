@@ -24,4 +24,12 @@ export default {
   "dst_ip_rule.not_found": "Destination IP rule not found (ID: {0})",
   "dst_ip_rule.cannot_change_flow":
     "Destination IP rule '{0}' cannot be moved to another flow; delete it and create a new rule in the target flow instead",
+  "dst_ip_rule.invalid_port_range":
+    "Port rule range {start_port}-{end_port} is invalid (require 1 <= start_port <= end_port)",
+  "dst_ip_rule.port_rule_index_out_of_range":
+    "Port rule index {index} is out of range (require index < {max})",
+  "dst_ip_rule.too_many_port_entries":
+    "Port rule defines {count} distinct port entries (maximum {max} per flow)",
+  "dst_ip_rule.flow_port_rule_limit_exceeded":
+    "Flow {flow_id} has {count} enabled distinct port rules (maximum {max})",
 };

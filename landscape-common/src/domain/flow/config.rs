@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
 use crate::domain::flow::DEFAULT_FLOW_ID;
-use crate::domain::flow::error::FlowRuleConfigError;
+use crate::domain::flow::error::{DstIpRuleConfigError, FlowRuleConfigError};
 use crate::domain::flow::mark::{FLOW_ID_MASK, FlowMark};
 use crate::domain::geo::GeoConfigKey;
 use crate::net::MacAddr;
@@ -287,6 +287,39 @@ impl LandscapeDBStore<Uuid> for WanIpRuleConfig {
     }
 }
 
+/// Maximum distinct L4 protocol/port-range entries supported per flow in eBPF
+/// (`FLOW_L4_MAX_RULES_PER_FLOW` in `route/flow_l4_maps.h`).
+pub const FLOW_L4_MAX_RULES_PER_FLOW: usize = 32;
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum L4ProtoMatch {
+    #[default]
+    Any,
+    Tcp,
+    Udp,
+}
+
+impl L4ProtoMatch {
+    pub const fn to_ipproto(self) -> u8 {
+        match self {
+            Self::Any => 0,
+            Self::Tcp => 6,
+            Self::Udp => 17,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PortRuleConfig {
+    #[serde(default)]
+    pub protocol: L4ProtoMatch,
+    pub start_port: u16,
+    pub end_port: u16,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "t")]
@@ -294,6 +327,7 @@ impl LandscapeDBStore<Uuid> for WanIpRuleConfig {
 pub enum WanIPRuleSource {
     GeoKey(GeoConfigKey),
     Config(IpConfig),
+    Port(PortRuleConfig),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
@@ -305,7 +339,40 @@ pub struct IpConfig {
     // pub reverse_match: String,
 }
 
-crate::impl_trivial_validatable!(WanIpRuleConfig);
+impl crate::database::validator::ValidatableConfig for WanIpRuleConfig {
+    fn validate(&self) -> Result<(), ServiceConfigError> {
+        let mut unique_ports = std::collections::HashSet::new();
+        for src in &self.source {
+            if let WanIPRuleSource::Port(p) = src {
+                if p.start_port == 0 || p.start_port > p.end_port {
+                    return Err(DstIpRuleConfigError::InvalidPortRange {
+                        start_port: p.start_port,
+                        end_port: p.end_port,
+                    }
+                    .into());
+                }
+                unique_ports.insert((p.protocol, p.start_port, p.end_port));
+            }
+        }
+        if !unique_ports.is_empty() {
+            if self.index >= u16::MAX as u32 {
+                return Err(DstIpRuleConfigError::PortRuleIndexOutOfRange {
+                    index: self.index,
+                    max: u16::MAX,
+                }
+                .into());
+            }
+            if unique_ports.len() > FLOW_L4_MAX_RULES_PER_FLOW {
+                return Err(DstIpRuleConfigError::TooManyPortEntries {
+                    count: unique_ports.len(),
+                    max: FLOW_L4_MAX_RULES_PER_FLOW,
+                }
+                .into());
+            }
+        }
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -480,5 +547,131 @@ mod tests {
         .validate();
 
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn port_rule_serde_and_validation() {
+        let src: WanIPRuleSource = serde_json::from_value(serde_json::json!({
+            "t": "port",
+            "protocol": "tcp",
+            "start_port": 65499,
+            "end_port": 65499
+        }))
+        .unwrap();
+        match &src {
+            WanIPRuleSource::Port(p) => {
+                assert_eq!(p.protocol, L4ProtoMatch::Tcp);
+                assert_eq!(p.start_port, 65499);
+                assert_eq!(p.end_port, 65499);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        let default_proto: WanIPRuleSource = serde_json::from_value(serde_json::json!({
+            "t": "port",
+            "start_port": 3478,
+            "end_port": 3480
+        }))
+        .unwrap();
+        match &default_proto {
+            WanIPRuleSource::Port(p) => assert_eq!(p.protocol, L4ProtoMatch::Any),
+            other => panic!("unexpected variant: {other:?}"),
+        }
+
+        let make_rule = |start_port: u16, end_port: u16| WanIpRuleConfig {
+            id: Uuid::nil(),
+            name: None,
+            index: 10,
+            enable: true,
+            mark: FlowMark::default(),
+            source: vec![WanIPRuleSource::Port(PortRuleConfig {
+                protocol: L4ProtoMatch::Tcp,
+                start_port,
+                end_port,
+            })],
+            remark: String::new(),
+            flow_id: 0,
+            override_dns: false,
+            update_at: 0.0,
+        };
+
+        assert!(
+            crate::database::validator::ValidatableConfig::validate(&make_rule(65499, 65499))
+                .is_ok()
+        );
+        assert!(
+            crate::database::validator::ValidatableConfig::validate(&make_rule(1, 65535)).is_ok()
+        );
+        assert!(matches!(
+            crate::database::validator::ValidatableConfig::validate(&make_rule(0, 443)),
+            Err(ServiceConfigError::DstIpRule(DstIpRuleConfigError::InvalidPortRange {
+                start_port: 0,
+                end_port: 443
+            }))
+        ));
+        assert!(matches!(
+            crate::database::validator::ValidatableConfig::validate(&make_rule(500, 400)),
+            Err(ServiceConfigError::DstIpRule(DstIpRuleConfigError::InvalidPortRange {
+                start_port: 500,
+                end_port: 400
+            }))
+        ));
+
+        // Index upper-bound check: require index < u16::MAX (65535) when port sources exist.
+        let mut idx_max_ok = make_rule(443, 443);
+        idx_max_ok.index = u16::MAX as u32 - 1;
+        assert!(crate::database::validator::ValidatableConfig::validate(&idx_max_ok).is_ok());
+
+        let mut idx_sentinel = make_rule(443, 443);
+        idx_sentinel.index = u16::MAX as u32;
+        assert!(matches!(
+            crate::database::validator::ValidatableConfig::validate(&idx_sentinel),
+            Err(ServiceConfigError::DstIpRule(DstIpRuleConfigError::PortRuleIndexOutOfRange {
+                index: 65535,
+                max: 65535
+            }))
+        ));
+
+        let mut idx_wrap = make_rule(443, 443);
+        idx_wrap.index = u16::MAX as u32 + 1;
+        assert!(matches!(
+            crate::database::validator::ValidatableConfig::validate(&idx_wrap),
+            Err(ServiceConfigError::DstIpRule(DstIpRuleConfigError::PortRuleIndexOutOfRange {
+                index: 65536,
+                max: 65535
+            }))
+        ));
+
+        // Distinct port-entry cap per rule: 32 distinct OK (even with duplicates), 33 rejected.
+        let mut cap_ok = make_rule(1000, 1000);
+        cap_ok.source = (1000u16..1000 + FLOW_L4_MAX_RULES_PER_FLOW as u16)
+            .map(|p| {
+                WanIPRuleSource::Port(PortRuleConfig {
+                    protocol: L4ProtoMatch::Tcp,
+                    start_port: p,
+                    end_port: p,
+                })
+            })
+            .collect();
+        cap_ok.source.push(WanIPRuleSource::Port(PortRuleConfig {
+            protocol: L4ProtoMatch::Tcp,
+            start_port: 1000,
+            end_port: 1000,
+        }));
+        assert!(crate::database::validator::ValidatableConfig::validate(&cap_ok).is_ok());
+
+        let mut cap_over = cap_ok;
+        cap_over.source.push(WanIPRuleSource::Port(PortRuleConfig {
+            protocol: L4ProtoMatch::Tcp,
+            start_port: 2000,
+            end_port: 2000,
+        }));
+        assert!(matches!(
+            crate::database::validator::ValidatableConfig::validate(&cap_over),
+            Err(ServiceConfigError::DstIpRule(DstIpRuleConfigError::TooManyPortEntries {
+                count: 33,
+                max: 32
+            }))
+        ));
     }
 }

@@ -94,6 +94,19 @@ impl GeoIpService {
         service
     }
 
+    #[cfg(test)]
+    pub(crate) async fn new_for_test(store: LandscapeDBServiceProvider) -> Self {
+        let (dst_ip_events_tx, _) = broadcast::channel(16);
+        Self {
+            store: store.geo_ip_rule_store(),
+            cache: IpCacheRepository::new(GeoCacheDatabase::ip_mem().await),
+            dst_ip_events_tx,
+            tasks: GeoTaskRegistry::default(),
+            stop_token: CancellationToken::new(),
+            tracker: TaskTracker::new(),
+        }
+    }
+
     fn spawn_tracked<Fut>(
         &self,
         label: &'static str,
@@ -180,6 +193,7 @@ impl GeoIpService {
                     WanIPRuleSource::Config(cidr) => {
                         result.push(IpMarkInfo { mark, cidr, priority });
                     }
+                    WanIPRuleSource::Port(_) => {}
                 }
             }
         }

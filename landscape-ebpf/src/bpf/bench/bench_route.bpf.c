@@ -366,7 +366,7 @@ int bench_route4_lan_cold_resolve(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    if (route4_flow_verdict(skb, current_l3_offset, &context, &flow_mark) != TC_ACT_OK) {
+    if (route4_flow_verdict(skb, current_l3_offset, &context, &flow_mark, NULL) != TC_ACT_OK) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
@@ -392,7 +392,7 @@ int bench_route4_lan_cold_full(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    if (route4_flow_verdict(skb, current_l3_offset, &context, &flow_mark) != TC_ACT_OK) {
+    if (route4_flow_verdict(skb, current_l3_offset, &context, &flow_mark, NULL) != TC_ACT_OK) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
@@ -430,7 +430,7 @@ int bench_route4_lan_cold_resolve_e2e(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    if (route4_flow_verdict(skb, current_l3_offset, &context, &flow_mark) != TC_ACT_OK) {
+    if (route4_flow_verdict(skb, current_l3_offset, &context, &flow_mark, NULL) != TC_ACT_OK) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
@@ -482,7 +482,7 @@ int bench_route6_lan_cold_resolve(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    if (route6_flow_verdict(skb, current_l3_offset, &context, &flow_mark) != TC_ACT_OK) {
+    if (route6_flow_verdict(skb, current_l3_offset, &context, &flow_mark, NULL) != TC_ACT_OK) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
@@ -508,7 +508,7 @@ int bench_route6_lan_cold_full(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    if (route6_flow_verdict(skb, current_l3_offset, &context, &flow_mark) != TC_ACT_OK) {
+    if (route6_flow_verdict(skb, current_l3_offset, &context, &flow_mark, NULL) != TC_ACT_OK) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
@@ -546,7 +546,7 @@ int bench_route6_lan_cold_resolve_e2e(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    if (route6_flow_verdict(skb, current_l3_offset, &context, &flow_mark) != TC_ACT_OK) {
+    if (route6_flow_verdict(skb, current_l3_offset, &context, &flow_mark, NULL) != TC_ACT_OK) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }

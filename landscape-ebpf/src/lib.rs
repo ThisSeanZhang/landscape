@@ -59,6 +59,7 @@ pub struct LandscapeMapPath {
     pub rt4_flow_target_map: PathBuf,
     pub flow4_dns_map: PathBuf,
     pub flow4_ip_map: PathBuf,
+    pub flow_l4_rule_map: PathBuf,
 
     pub rt6_lan_map: PathBuf,
     pub rt6_flow_target_map: PathBuf,
@@ -113,6 +114,7 @@ impl LandscapeMapPath {
             rt4_flow_target_map: root.join(route::RT4_FLOW_TARGET_MAP_PIN),
             flow4_dns_map: root.join(flow_dns::FLOW4_DNS_MAP_PIN),
             flow4_ip_map: root.join(flow_wanip::FLOW4_IP_MAP_PIN),
+            flow_l4_rule_map: root.join(flow_wanip::FLOW_L4_RULE_MAP_PIN),
 
             rt6_lan_map: root.join(route::RT6_LAN_MAP_PIN),
             rt6_flow_target_map: root.join(route::RT6_FLOW_TARGET_MAP_PIN),

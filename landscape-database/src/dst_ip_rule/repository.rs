@@ -1,9 +1,15 @@
+use std::collections::HashSet;
+
 use landscape_common::database::error::DbError;
 use landscape_common::domain::flow::DstIpRuleConfigError;
-use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
-use sea_orm::{DatabaseConnection, DatabaseTransaction, EntityTrait};
+use landscape_common::domain::flow::ip_mark::{
+    FLOW_L4_MAX_RULES_PER_FLOW, WanIPRuleSource, WanIpRuleConfig,
+};
+use sea_orm::{ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter};
 
-use super::entity::{DstIpRuleConfigActiveModel, DstIpRuleConfigEntity, DstIpRuleConfigModel};
+use super::entity::{
+    DstIpRuleConfigActiveModel, DstIpRuleConfigColumn, DstIpRuleConfigEntity, DstIpRuleConfigModel,
+};
 use crate::DBId;
 use crate::dns_rule::repository::ensure_flow_exists;
 use crate::validator::{RepoValidator, reject};
@@ -17,6 +23,52 @@ impl DstIpRuleRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
+}
+
+/// Ensures the post-upsert set of enabled rules on `candidate.flow_id` inside
+/// the active write transaction `txn` does not exceed
+/// `FLOW_L4_MAX_RULES_PER_FLOW` distinct `(protocol, start_port, end_port)`
+/// entries. Returning `Err(DbError::Validation(_))` rolls back the single or
+/// batch write transaction without retry.
+async fn ensure_flow_port_rule_limit(
+    txn: &DatabaseTransaction,
+    candidate: &WanIpRuleConfig,
+) -> Result<(), DbError> {
+    if !candidate.enable
+        || !candidate.source.iter().any(|src| matches!(src, WanIPRuleSource::Port(_)))
+    {
+        return Ok(());
+    }
+    let rows = DstIpRuleConfigEntity::find()
+        .filter(DstIpRuleConfigColumn::FlowId.eq(candidate.flow_id))
+        .filter(DstIpRuleConfigColumn::Enable.eq(true))
+        .all(txn)
+        .await?;
+    let mut unique_ports = HashSet::new();
+    for row in rows {
+        if row.id == candidate.id {
+            continue;
+        }
+        let rule: WanIpRuleConfig = row.into();
+        for src in rule.source {
+            if let WanIPRuleSource::Port(p) = src {
+                unique_ports.insert((p.protocol, p.start_port, p.end_port));
+            }
+        }
+    }
+    for src in &candidate.source {
+        if let WanIPRuleSource::Port(p) = src {
+            unique_ports.insert((p.protocol, p.start_port, p.end_port));
+        }
+    }
+    if unique_ports.len() > FLOW_L4_MAX_RULES_PER_FLOW {
+        return Err(reject(DstIpRuleConfigError::FlowPortRuleLimitExceeded {
+            flow_id: candidate.flow_id,
+            count: unique_ports.len(),
+            max: FLOW_L4_MAX_RULES_PER_FLOW,
+        }));
+    }
+    Ok(())
 }
 
 crate::impl_repository!(
@@ -51,6 +103,7 @@ impl RepoValidator<WanIpRuleConfig> for DstIpRuleRepository {
         {
             return Err(reject(DstIpRuleConfigError::CannotChangeFlow(config.id)));
         }
+        ensure_flow_port_rule_limit(txn, config).await?;
         Ok(())
     }
 }
@@ -162,5 +215,101 @@ mod flow_existence_tests {
                 DstIpRuleConfigError::CannotChangeFlow(err_id)
             ))) if err_id == id
         ));
+    }
+
+    #[tokio::test]
+    async fn upsert_flow_rule_rejects_more_than_32_enabled_port_rules_and_rolls_back() {
+        use landscape_common::database::ServiceConfigError;
+        use landscape_common::domain::flow::DstIpRuleConfigError;
+        use landscape_common::domain::flow::ip_mark::{
+            FLOW_L4_MAX_RULES_PER_FLOW, L4ProtoMatch, PortRuleConfig, WanIPRuleSource,
+        };
+
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let store = provider.dst_ip_rule_store();
+
+        let make_ports = |start: u16, count: usize| {
+            (start..start + count as u16)
+                .map(|p| {
+                    WanIPRuleSource::Port(PortRuleConfig {
+                        protocol: L4ProtoMatch::Tcp,
+                        start_port: p,
+                        end_port: p,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Seed 30 enabled port rules on default flow 0.
+        let mut r1 = ip_rule(0);
+        r1.index = 10;
+        r1.source = make_ports(1000, 30);
+        store.checked_upsert(r1.clone()).await.unwrap();
+
+        // Disabled rules with extra ports do not count toward the active 32-slot limit.
+        let mut r_disabled = ip_rule(0);
+        r_disabled.index = 15;
+        r_disabled.enable = false;
+        r_disabled.source = make_ports(5000, 10);
+        let r_disabled = store.checked_upsert(r_disabled).await.unwrap().new;
+
+        // Adding 2 new ports + 1 duplicate of an existing port reaches exactly 32 distinct -> OK.
+        let mut r2 = ip_rule(0);
+        r2.index = 20;
+        r2.source = make_ports(1030, 2);
+        r2.source.push(WanIPRuleSource::Port(PortRuleConfig {
+            protocol: L4ProtoMatch::Tcp,
+            start_port: 1000,
+            end_port: 1000,
+        }));
+        assert_eq!(FLOW_L4_MAX_RULES_PER_FLOW, 32);
+        let mut r2 = store.checked_upsert(r2).await.unwrap().new;
+
+        // Updating r2 in place without increasing total distinct ports must not self-collide.
+        r2.remark = "updated-remark".to_string();
+        let r2 = store.checked_upsert(r2).await.unwrap().new;
+        assert_eq!(r2.remark, "updated-remark");
+
+        // Enabling r_disabled (which carries 10 extra ports) must be rejected and rolled back.
+        let mut enable_attempt = r_disabled.clone();
+        enable_attempt.enable = true;
+        let enable_res = store.checked_upsert(enable_attempt).await;
+        assert!(matches!(
+            enable_res,
+            Err(DbError::Validation(ServiceConfigError::DstIpRule(
+                DstIpRuleConfigError::FlowPortRuleLimitExceeded { flow_id: 0, count: 42, max: 32 }
+            )))
+        ));
+        assert!(!store.find_by_id(r_disabled.id).await.unwrap().unwrap().enable);
+
+        // Adding a 33rd distinct enabled port rule must fail validation and roll back cleanly.
+        let mut r3 = ip_rule(0);
+        r3.index = 30;
+        r3.source = make_ports(2000, 1);
+        let res = store.checked_upsert(r3.clone()).await;
+        assert!(matches!(
+            res,
+            Err(DbError::Validation(ServiceConfigError::DstIpRule(
+                DstIpRuleConfigError::FlowPortRuleLimitExceeded { flow_id: 0, count: 33, max: 32 }
+            )))
+        ));
+        assert!(store.find_by_id(r3.id).await.unwrap().is_none());
+
+        // Batch upsert that would exceed 32 distinct ports must roll back the entire batch.
+        let mut b1 = ip_rule(0);
+        b1.index = 40;
+        b1.source = make_ports(1000, 1); // duplicate, harmless alone
+        let mut b2 = ip_rule(0);
+        b2.index = 41;
+        b2.source = make_ports(3000, 1); // pushes distinct count to 33
+        let batch_res = store.checked_upsert_many(vec![b1.clone(), b2.clone()]).await;
+        assert!(matches!(
+            batch_res,
+            Err(DbError::Validation(ServiceConfigError::DstIpRule(
+                DstIpRuleConfigError::FlowPortRuleLimitExceeded { flow_id: 0, count: 33, max: 32 }
+            )))
+        ));
+        assert!(store.find_by_id(b1.id).await.unwrap().is_none());
+        assert!(store.find_by_id(b2.id).await.unwrap().is_none());
     }
 }

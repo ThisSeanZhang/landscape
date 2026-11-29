@@ -103,13 +103,15 @@ static __always_inline int xdp_match_flow_id_v6(struct xdp_md *ctx, const struct
 
 static __always_inline int xdp_route4_flow_verdict(struct xdp_md *ctx,
                                                    const struct route4_context *context,
-                                                   u32 *init_flow_id_) {
+                                                   u32 *init_flow_id_, bool *force_l2_out) {
+    if (force_l2_out) *force_l2_out = false;
     volatile u32 flow_id = *init_flow_id_ & 0xff;
     u8 flow_action;
 
     if (xdp_match_flow_id_v4(ctx, context->saddr, (u32 *)&flow_id)) {
         return XDP_DROP;
     }
+    const u32 src_flow_id = flow_id;
 
     volatile u32 flow_mark_action = *init_flow_id_;
     volatile u16 priority = 0xFFFF;
@@ -136,6 +138,16 @@ static __always_inline int xdp_route4_flow_verdict(struct xdp_md *ctx,
         }
     }
 
+    u32 l4_mark = flow_mark_action;
+    u16 l4_prio = priority;
+    if (unlikely(flow_eval_l4_rules(src_flow_id, context->l4_protocol, context->dport,
+                                    context->frag_flags, &l4_mark, &l4_prio,
+                                    force_l2_out) == FLOW_L4_EVAL_FRAG_DROP)) {
+        return XDP_DROP;
+    }
+    flow_mark_action = l4_mark;
+    priority = l4_prio;
+
     flow_action = get_flow_action(flow_mark_action);
     if (flow_action == FLOW_KEEP_GOING) {
         flow_mark_action = replace_flow_id(flow_mark_action, flow_id & 0xFF);
@@ -153,13 +165,15 @@ keep_going:
 
 static __always_inline int xdp_route6_flow_verdict(struct xdp_md *ctx,
                                                    const struct route6_context *context,
-                                                   u32 *init_flow_id_) {
+                                                   u32 *init_flow_id_, bool *force_l2_out) {
+    if (force_l2_out) *force_l2_out = false;
     volatile u32 flow_id = *init_flow_id_ & 0xff;
     u8 flow_action;
 
     if (xdp_match_flow_id_v6(ctx, &context->saddr, (u32 *)&flow_id)) {
         return XDP_DROP;
     }
+    const u32 src_flow_id = flow_id;
 
     volatile u32 flow_mark_action = *init_flow_id_;
     volatile u16 priority = 0xFFFF;
@@ -187,6 +201,16 @@ static __always_inline int xdp_route6_flow_verdict(struct xdp_md *ctx,
             priority = dns_rule_value->priority;
         }
     }
+
+    u32 l4_mark = flow_mark_action;
+    u16 l4_prio = priority;
+    if (unlikely(flow_eval_l4_rules(src_flow_id, context->l4_protocol, context->dport,
+                                    context->frag_flags, &l4_mark, &l4_prio,
+                                    force_l2_out) == FLOW_L4_EVAL_FRAG_DROP)) {
+        return XDP_DROP;
+    }
+    flow_mark_action = l4_mark;
+    priority = l4_prio;
 
     flow_action = get_flow_action(flow_mark_action);
     if (flow_action == FLOW_KEEP_GOING) {
@@ -411,7 +435,8 @@ static __noinline int xdp_route6_search_cache_sub(struct xdp_md *ctx,
 static __noinline int xdp_lan_route_v4_cold(struct xdp_md *ctx, struct route4_context *context,
                                             u32 *chain_out, bool *store_frag_out) {
     u32 flow_mark = 0;
-    int ret = xdp_route4_flow_verdict(ctx, context, &flow_mark);
+    bool force_l2 = false;
+    int ret = xdp_route4_flow_verdict(ctx, context, &flow_mark, &force_l2);
     if (ret) return ret;
 
     const u32 resolved_flow_id = get_flow_id(flow_mark);
@@ -423,9 +448,12 @@ static __noinline int xdp_lan_route_v4_cold(struct xdp_md *ctx, struct route4_co
     if (picked.ifindex == ctx->ingress_ifindex) return XDP_DROP;
 
     *store_frag_out = true;
-    rt4_write_entry(context->saddr, context->daddr, context->sport, context->dport,
-                    context->l4_protocol, use_l2, false, flow_mark, picked.ifindex, picked.has_mac,
-                    picked.is_docker, picked.link_chain_id, true);
+    bool cache_l2 = use_l2 || force_l2;
+    if (likely(!cache_l2 || context->l4_protocol != 0U)) {
+        rt4_write_entry(context->saddr, context->daddr, context->sport, context->dport,
+                        context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
+                        picked.has_mac, picked.is_docker, picked.link_chain_id, true);
+    }
 
     if (picked.is_docker) {
         xdp_set_docker_meta(ctx, flow_mark, picked.ifindex);
@@ -449,7 +477,8 @@ static __noinline int xdp_lan_route_v4_cold(struct xdp_md *ctx, struct route4_co
 static __noinline int xdp_lan_route_v6_cold(struct xdp_md *ctx, struct route6_context *context,
                                             u32 *chain_out, bool *store_frag_out) {
     u32 flow_mark = 0;
-    int ret = xdp_route6_flow_verdict(ctx, context, &flow_mark);
+    bool force_l2 = false;
+    int ret = xdp_route6_flow_verdict(ctx, context, &flow_mark, &force_l2);
     if (ret) return ret;
 
     const u32 resolved_flow_id = get_flow_id(flow_mark);
@@ -461,9 +490,12 @@ static __noinline int xdp_lan_route_v6_cold(struct xdp_md *ctx, struct route6_co
     if (picked.ifindex == ctx->ingress_ifindex) return XDP_DROP;
 
     *store_frag_out = true;
-    rt6_write_entry(&context->saddr, &context->daddr, context->sport, context->dport,
-                    context->l4_protocol, use_l2, false, flow_mark, picked.ifindex, picked.has_mac,
-                    picked.is_docker, picked.link_chain_id, true);
+    bool cache_l2 = use_l2 || force_l2;
+    if (likely(!cache_l2 || context->l4_protocol != 0U)) {
+        rt6_write_entry(&context->saddr, &context->daddr, context->sport, context->dport,
+                        context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
+                        picked.has_mac, picked.is_docker, picked.link_chain_id, true);
+    }
 
     if (picked.is_docker) {
         xdp_set_docker_meta(ctx, flow_mark, picked.ifindex);

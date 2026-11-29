@@ -379,6 +379,14 @@ impl FlowRuleDataplane for EbpfFlowRuleDataplane {
         maps::flow_wanip::add_wan_ip_mark(&self.rt.paths, flow_id, ips);
     }
 
+    fn set_dst_port_marks(
+        &self,
+        flow_id: u32,
+        ports: Vec<landscape_common::domain::flow::ip_mark::PortMarkInfo>,
+    ) {
+        maps::flow_wanip::set_dst_port_marks(&self.rt.paths, flow_id, ports);
+    }
+
     fn invalidate_lan_cache(&self) {
         self.rt.route_cache().invalidate_lan();
     }
