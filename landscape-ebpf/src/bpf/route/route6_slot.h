@@ -83,14 +83,19 @@ static __always_inline bool route6_pick_target(u32 flow_id, const struct route6_
 #pragma unroll
     for (int k = 0; k < 4; k++) {
         if (lo < hi) {
-            u32 mid = (lo + ((hi - lo) >> 1)) & (ROUTE_MAX_TARGETS - 1);
+            u64 mid = lo + ((hi - lo) >> 1);
+            barrier_var(mid);
+            mid &= (ROUTE_MAX_TARGETS - 1);
             if (h < s->cut[mid])
-                hi = mid;
+                hi = (u32)mid;
             else
-                lo = mid + 1;
+                lo = (u32)mid + 1;
         }
     }
-    *out = s->target[lo & (ROUTE_MAX_TARGETS - 1)];
+    u64 idx = lo;
+    barrier_var(idx);
+    idx &= (ROUTE_MAX_TARGETS - 1);
+    *out = s->target[idx];
     return true;
 }
 
