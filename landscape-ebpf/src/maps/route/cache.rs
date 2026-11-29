@@ -3,6 +3,7 @@ use std::{
     net::IpAddr,
     os::fd::{AsFd, AsRawFd},
     path::Path,
+    time::Instant,
 };
 
 use libbpf_rs::{MapCore, MapFlags, MapHandle, MapType, libbpf_sys};
@@ -215,14 +216,88 @@ fn open_lan_cache(path: &Path) -> Option<MapHandle> {
     }
 }
 
+/// Upper bound on restarts after the LRU evicted the cursor key mid-walk.
+/// Each restart rescans from the first key, so keep the cap small.
+const KEY_WALK_MAX_RESTARTS: u8 = 4;
+
+struct KeyWalk {
+    keys: Vec<Vec<u8>>,
+    incomplete: bool,
+}
+
+/// Enumerate the inner map's keys without silently dropping the tail.
+///
+/// `bpf_map_get_next_key` returns `-ENOENT` both when the cursor was the last
+/// key and when concurrent LRU eviction removed it; `MapCore::keys()` treats
+/// both as the end of iteration, which would abandon the rest of a cache that
+/// is being churned by the datapath. A lookup tells the two cases apart and
+/// the walk restarts from the first key when the cursor disappeared.
+fn walk_keys<T: MapCore>(map: &T) -> KeyWalk {
+    let fd = map.as_fd().as_raw_fd();
+    walk_keys_with(
+        map.key_size() as usize,
+        |cursor, next| unsafe {
+            let cursor_ptr = cursor.map_or(std::ptr::null(), |key| key.as_ptr().cast());
+            libbpf_sys::bpf_map_get_next_key(fd, cursor_ptr, next.as_mut_ptr().cast())
+        },
+        |key| match map.lookup(key, MapFlags::ANY) {
+            Ok(value) => value.is_some(),
+            // Treat an unreadable cursor as still present: stopping is the
+            // conservative choice, restarting could loop.
+            Err(_) => true,
+        },
+    )
+}
+
+fn walk_keys_with<N, X>(key_size: usize, mut next_key: N, mut still_present: X) -> KeyWalk
+where
+    N: FnMut(Option<&[u8]>, &mut [u8]) -> i32,
+    X: FnMut(&[u8]) -> bool,
+{
+    let mut keys = Vec::new();
+    let mut seen = HashSet::new();
+    let mut cursor: Option<Vec<u8>> = None;
+    let mut restarts = 0u8;
+    let mut incomplete = false;
+
+    loop {
+        let mut next = vec![0u8; key_size];
+        if next_key(cursor.as_deref(), &mut next) == 0 {
+            cursor = Some(next.clone());
+            if seen.insert(next.clone()) {
+                keys.push(next);
+            }
+            continue;
+        }
+
+        // `-ENOENT` with no cursor means the map is empty; with a cursor that
+        // still exists it means the cursor was the last key. Only a vanished
+        // cursor leaves unvisited keys behind.
+        let restart = cursor.as_deref().is_some_and(|key| !still_present(key));
+        if !restart {
+            break;
+        }
+        if restarts >= KEY_WALK_MAX_RESTARTS {
+            incomplete = true;
+            break;
+        }
+        restarts += 1;
+        cursor = None;
+    }
+
+    KeyWalk { keys, incomplete }
+}
+
 fn invalidate_lan_cache_v4(path: &Path, remotes: &HashSet<u32>) {
     let Some(map) = open_lan_cache(path) else {
         return;
     };
+    let started = Instant::now();
+    let walk = walk_keys(&map);
 
     let mut stale_keys = Vec::new();
-    for raw_key in map.keys() {
-        match Route4CacheKey::read_from_bytes(&raw_key) {
+    for raw_key in &walk.keys {
+        match Route4CacheKey::read_from_bytes(raw_key) {
             Ok(key) if remotes.contains(&key.remote_addr) => stale_keys.push(key),
             Ok(_) => {}
             Err(_) => {
@@ -231,26 +306,40 @@ fn invalidate_lan_cache_v4(path: &Path, remotes: &HashSet<u32>) {
         }
     }
 
+    let mut removed = 0usize;
     for key in &stale_keys {
         match map.delete(key.as_bytes()) {
-            Ok(()) => {}
+            Ok(()) => removed += 1,
             Err(e) if e.kind() == libbpf_rs::ErrorKind::NotFound => {}
             Err(e) => {
                 tracing::warn!("delete route4 LAN cache entry failed: {e:?}");
             }
         }
     }
-    tracing::debug!("invalidated {} IPv4 LAN route cache entries", stale_keys.len());
+    tracing::debug!(
+        "invalidated {removed} IPv4 LAN route cache entries (scanned {}, incomplete={}) in {:?}",
+        walk.keys.len(),
+        walk.incomplete,
+        started.elapsed()
+    );
+    if walk.incomplete {
+        tracing::warn!(
+            "IPv4 LAN route cache invalidation stopped after {} restarts; some stale verdicts may survive",
+            KEY_WALK_MAX_RESTARTS
+        );
+    }
 }
 
 fn invalidate_lan_cache_v6(path: &Path, remotes: &HashSet<[u8; 16]>) {
     let Some(map) = open_lan_cache(path) else {
         return;
     };
+    let started = Instant::now();
+    let walk = walk_keys(&map);
 
     let mut stale_keys = Vec::new();
-    for raw_key in map.keys() {
-        match Route6CacheKey::read_from_bytes(&raw_key) {
+    for raw_key in &walk.keys {
+        match Route6CacheKey::read_from_bytes(raw_key) {
             Ok(key) if remotes.contains(&key.remote_addr) => stale_keys.push(key),
             Ok(_) => {}
             Err(_) => {
@@ -259,21 +348,34 @@ fn invalidate_lan_cache_v6(path: &Path, remotes: &HashSet<[u8; 16]>) {
         }
     }
 
+    let mut removed = 0usize;
     for key in &stale_keys {
         match map.delete(key.as_bytes()) {
-            Ok(()) => {}
+            Ok(()) => removed += 1,
             Err(e) if e.kind() == libbpf_rs::ErrorKind::NotFound => {}
             Err(e) => {
                 tracing::warn!("delete route6 LAN cache entry failed: {e:?}");
             }
         }
     }
-    tracing::debug!("invalidated {} IPv6 LAN route cache entries", stale_keys.len());
+    tracing::debug!(
+        "invalidated {removed} IPv6 LAN route cache entries (scanned {}, incomplete={}) in {:?}",
+        walk.keys.len(),
+        walk.incomplete,
+        started.elapsed()
+    );
+    if walk.incomplete {
+        tracing::warn!(
+            "IPv6 LAN route cache invalidation stopped after {} restarts; some stale verdicts may survive",
+            KEY_WALK_MAX_RESTARTS
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]
@@ -292,5 +394,86 @@ mod tests {
             remote_addr: v6.to_bits().to_be_bytes(),
         };
         assert!(remotes_v6.contains(&key.remote_addr));
+    }
+
+    /// Models the kernel contract: `-1` for both "cursor is the last key" and
+    /// "cursor is gone", which the walker must tell apart by looking the
+    /// cursor up again.
+    fn simulated_next(present: &[u8], cursor: Option<&[u8]>, next: &mut [u8]) -> i32 {
+        let index = match cursor {
+            None => 0,
+            Some(current) => match present.iter().position(|key| key == &current[0]) {
+                Some(index) => index + 1,
+                None => return -1,
+            },
+        };
+        match present.get(index) {
+            Some(value) => {
+                next[0] = *value;
+                0
+            }
+            None => -1,
+        }
+    }
+
+    #[test]
+    fn key_walk_restarts_when_lru_evicts_the_cursor() {
+        let present = RefCell::new(vec![1u8, 2, 3, 4]);
+        let mut calls = 0usize;
+        let walk = walk_keys_with(
+            1,
+            |cursor, next| {
+                calls += 1;
+                if calls == 3 {
+                    present.borrow_mut().retain(|key| *key != 2);
+                }
+                let guard = present.borrow();
+                simulated_next(&guard, cursor, next)
+            },
+            |key| present.borrow().contains(&key[0]),
+        );
+
+        assert!(!walk.incomplete);
+        let mut visited: Vec<u8> = walk.keys.iter().map(|key| key[0]).collect();
+        visited.sort_unstable();
+        visited.dedup();
+        assert_eq!(visited, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn key_walk_reports_incomplete_after_restart_budget() {
+        let present = RefCell::new(vec![1u8, 2, 3, 4, 5, 6]);
+        let walk = walk_keys_with(
+            1,
+            |cursor, next| {
+                let result = {
+                    let guard = present.borrow();
+                    simulated_next(&guard, cursor, next)
+                };
+                if result == 0 {
+                    // Evict the cursor after every hop: the next call returns
+                    // `-ENOENT` even though keys remain behind it.
+                    let key = next[0];
+                    present.borrow_mut().retain(|candidate| *candidate != key);
+                }
+                result
+            },
+            |key| present.borrow().contains(&key[0]),
+        );
+
+        assert!(walk.incomplete);
+    }
+
+    #[test]
+    fn key_walk_stops_at_last_key_without_restarting() {
+        let present = vec![7u8, 8];
+        let walk = walk_keys_with(
+            1,
+            |cursor, next| simulated_next(&present, cursor, next),
+            |key| present.contains(&key[0]),
+        );
+
+        assert!(!walk.incomplete);
+        assert_eq!(walk.keys.len(), 2);
     }
 }
