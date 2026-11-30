@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::database::FlowId;
 use crate::domain::dns::domain::normalize_domain_name;
-use crate::domain::dns::error::DnsServiceError;
+use crate::domain::dns::error::DnsConfigError;
 use crate::domain::dns::rule::{DNSRuntimeRule, FilterResult, LandscapeDnsRecordType};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -72,7 +72,7 @@ pub struct CheckDnsReq {
 }
 
 impl CheckDnsReq {
-    pub fn get_domain(&self) -> Result<String, DnsServiceError> {
+    pub fn get_domain(&self) -> Result<String, DnsConfigError> {
         Ok(format!("{}.", normalize_domain_name(&self.domain)?))
     }
 }

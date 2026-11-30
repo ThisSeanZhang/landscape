@@ -6,7 +6,7 @@ use landscape_common::api_response::LandscapeApiResp as CommonLandscapeApiResp;
 use landscape_common::domain::cert::CertError;
 use landscape_common::domain::ddns::DdnsError;
 use landscape_common::domain::device::EnrolledDeviceError;
-use landscape_common::domain::dns::error::DnsServiceError;
+use landscape_common::domain::dns::error::{DnsConfigError, DnsError, DnsServiceError};
 use landscape_common::domain::dns::provider_profile::DnsProviderProfileError;
 use landscape_common::domain::dns::redirect::DnsRedirectError;
 use landscape_common::domain::dns::rule::DnsRuleError;
@@ -42,6 +42,10 @@ pub enum LandscapeApiError {
     DnsRule(#[from] DnsRuleError),
     #[error(transparent)]
     DnsCheck(#[from] DnsServiceError),
+    #[error(transparent)]
+    DnsConfig(#[from] DnsConfigError),
+    #[error(transparent)]
+    Dns(#[from] DnsError),
     #[error(transparent)]
     DnsUpstream(#[from] DnsUpstreamError),
     #[error(transparent)]
@@ -98,6 +102,8 @@ impl LandscapeApiError {
             Self::Cert(e) => e.error_id(),
             Self::DnsRule(e) => e.error_id(),
             Self::DnsCheck(e) => e.error_id(),
+            Self::DnsConfig(e) => e.error_id(),
+            Self::Dns(e) => e.error_id(),
             Self::DnsUpstream(e) => e.error_id(),
             Self::DnsRedirect(e) => e.error_id(),
             Self::DnsProviderProfile(e) => e.error_id(),
@@ -130,6 +136,8 @@ impl LandscapeApiError {
             Self::Cert(e) => StatusCode::from_u16(e.http_status_code()).unwrap(),
             Self::DnsRule(e) => StatusCode::from_u16(e.http_status_code()).unwrap(),
             Self::DnsCheck(e) => StatusCode::from_u16(e.http_status_code()).unwrap(),
+            Self::DnsConfig(e) => StatusCode::from_u16(e.http_status_code()).unwrap(),
+            Self::Dns(e) => StatusCode::from_u16(e.http_status_code()).unwrap(),
             Self::DnsUpstream(e) => StatusCode::from_u16(e.http_status_code()).unwrap(),
             Self::DnsRedirect(e) => StatusCode::from_u16(e.http_status_code()).unwrap(),
             Self::DnsProviderProfile(e) => StatusCode::from_u16(e.http_status_code()).unwrap(),
@@ -162,6 +170,8 @@ impl LandscapeApiError {
             Self::Cert(e) => e.error_args(),
             Self::DnsRule(e) => e.error_args(),
             Self::DnsCheck(e) => e.error_args(),
+            Self::DnsConfig(e) => e.error_args(),
+            Self::Dns(e) => e.error_args(),
             Self::DnsUpstream(e) => e.error_args(),
             Self::DnsRedirect(e) => e.error_args(),
             Self::DnsProviderProfile(e) => e.error_args(),
@@ -198,6 +208,8 @@ impl LandscapeApiError {
             Self::Cert(e) => e.to_public_message(),
             Self::DnsRule(e) => e.to_public_message(),
             Self::DnsCheck(e) => e.to_public_message(),
+            Self::DnsConfig(e) => e.to_public_message(),
+            Self::Dns(e) => e.to_public_message(),
             Self::DnsUpstream(e) => e.to_public_message(),
             Self::DnsRedirect(e) => e.to_public_message(),
             Self::DnsProviderProfile(e) => e.to_public_message(),
@@ -408,7 +420,7 @@ mod tests {
     #[test]
     fn config_update_errors_preserve_domain_and_storage_metadata() {
         let dns =
-            LandscapeApiError::from(ConfigUpdateError::from(DnsServiceError::DohPortConflict {
+            LandscapeApiError::from(ConfigUpdateError::from(DnsConfigError::DohPortConflict {
                 port: 53,
             }));
         assert_eq!(dns.error_id(), "dns_service.doh_port_conflict");

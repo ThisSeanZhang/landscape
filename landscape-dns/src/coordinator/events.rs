@@ -2,11 +2,12 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use landscape_common::{
     concurrency::{spawn_task, task_label},
+    domain::dns::error::DnsServiceError,
     event::dns::DnsEvent,
 };
 use tokio::sync::mpsc;
 
-use super::{DnsConfigError, DnsCoordinator};
+use super::DnsCoordinator;
 use crate::server::{FlowDependencySelector, FlowRuntimeRefreshKind};
 
 impl DnsCoordinator {
@@ -54,7 +55,7 @@ impl DnsCoordinator {
         });
     }
 
-    async fn handle_event(&self, event: DnsEvent) -> Result<(), DnsConfigError> {
+    async fn handle_event(&self, event: DnsEvent) -> Result<(), DnsServiceError> {
         match event {
             DnsEvent::RulesChanged { flow_id: None } => {
                 self.refresh_all(FlowRuntimeRefreshKind::ResolveOnly).await?;

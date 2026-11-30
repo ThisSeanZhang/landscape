@@ -5,7 +5,7 @@ use arc_swap::ArcSwap;
 use hickory_proto::rr::RecordType;
 use landscape_common::system::config::LanHostnameRuntimeConfig;
 use landscape_common::{
-    domain::dns::error::DnsServiceError,
+    domain::dns::error::{DnsConfigError, DnsError, DnsServiceError},
     domain::dns::{DnsServiceStatus, FlowDnsStatus},
     domain::flow::{DnsResultSink, FlowSocketRegistrar},
     event::dns::DnsEvent,
@@ -219,14 +219,14 @@ impl LandscapeDnsService {
     pub async fn invalidate_domain_cache(
         &self,
         req: CheckDnsReq,
-    ) -> Result<CheckChainDnsResult, DnsServiceError> {
+    ) -> Result<CheckChainDnsResult, DnsConfigError> {
         self.coordinator.server().invalidate_domain_cache(req).await
     }
 
     pub async fn refresh_domain_cache(
         &self,
         req: CheckDnsReq,
-    ) -> Result<CheckChainDnsResult, DnsServiceError> {
+    ) -> Result<CheckChainDnsResult, DnsError> {
         self.coordinator.server().refresh_domain_cache(req).await
     }
 

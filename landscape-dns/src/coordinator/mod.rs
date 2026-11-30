@@ -8,7 +8,7 @@ use crate::server::{EngineBuilder, LandscapeDnsServer};
 mod events;
 mod refresh;
 mod source;
-pub use source::{DnsConfigError, DnsConfigSource, FlowConfigBundle};
+pub use source::{DnsConfigSource, FlowConfigBundle};
 
 #[cfg(test)]
 mod tests;

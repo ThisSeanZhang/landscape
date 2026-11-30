@@ -5,7 +5,7 @@ use std::{
 };
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use landscape_common::domain::dns::error::DnsServiceError;
+use landscape_common::domain::dns::error::{DnsConfigError, DnsError};
 use landscape_common::domain::dns::{
     DnsServicePhase, DnsServiceStatus, FlowDnsDependencies, FlowDnsPhase, FlowDnsStatus,
 };
@@ -450,15 +450,15 @@ impl LandscapeDnsServer {
     pub async fn invalidate_domain_cache(
         &self,
         req: CheckDnsReq,
-    ) -> Result<CheckChainDnsResult, DnsServiceError> {
+    ) -> Result<CheckChainDnsResult, DnsConfigError> {
         let domain = req.get_domain()?;
         let query_type = convert_record_type(req.record_type);
         let entry =
-            self.get_entry(req.flow_id).await.ok_or(DnsServiceError::FlowNotFound(req.flow_id))?;
+            self.get_entry(req.flow_id).await.ok_or(DnsConfigError::FlowNotFound(req.flow_id))?;
 
         let _refresh_guard = entry.refresh_lock.lock().await;
         let runtime =
-            entry.snapshot().runtime.clone().ok_or(DnsServiceError::FlowNotFound(req.flow_id))?;
+            entry.snapshot().runtime.clone().ok_or(DnsConfigError::FlowNotFound(req.flow_id))?;
 
         let pd = ParsedDomain::new(&domain)?;
         runtime.handler.invalidate_cache_entry(&pd, query_type).await;
@@ -468,18 +468,22 @@ impl LandscapeDnsServer {
     pub async fn refresh_domain_cache(
         &self,
         req: CheckDnsReq,
-    ) -> Result<CheckChainDnsResult, DnsServiceError> {
+    ) -> Result<CheckChainDnsResult, DnsError> {
         let domain = req.get_domain()?;
         let query_type = convert_record_type(req.record_type);
         let entry =
-            self.get_entry(req.flow_id).await.ok_or(DnsServiceError::FlowNotFound(req.flow_id))?;
+            self.get_entry(req.flow_id).await.ok_or(DnsConfigError::FlowNotFound(req.flow_id))?;
 
         let _refresh_guard = entry.refresh_lock.lock().await;
         let runtime =
-            entry.snapshot().runtime.clone().ok_or(DnsServiceError::FlowNotFound(req.flow_id))?;
+            entry.snapshot().runtime.clone().ok_or(DnsConfigError::FlowNotFound(req.flow_id))?;
 
         let pd = ParsedDomain::new(&domain)?;
-        runtime.handler.refresh_cache_entry(&pd, query_type, req.apply_filter).await
+        runtime
+            .handler
+            .refresh_cache_entry(&pd, query_type, req.apply_filter)
+            .await
+            .map_err(DnsError::from)
     }
 
     async fn get_entry(&self, flow_id: u32) -> Option<Arc<FlowDnsEntry>> {

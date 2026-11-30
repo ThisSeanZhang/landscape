@@ -1,14 +1,14 @@
 use std::borrow::Cow;
 
-use super::error::DnsServiceError;
+use super::error::DnsConfigError;
 
-pub fn normalize_domain_name(domain: &str) -> Result<String, DnsServiceError> {
+pub fn normalize_domain_name(domain: &str) -> Result<String, DnsConfigError> {
     let no_dot = domain.trim().trim_end_matches('.');
     if no_dot.is_empty() {
-        return Err(DnsServiceError::Invalid { domain: domain.to_string() });
+        return Err(DnsConfigError::Invalid { domain: domain.to_string() });
     }
     let ascii = idna::domain_to_ascii(no_dot)
-        .map_err(|_| DnsServiceError::Invalid { domain: domain.to_string() })?;
+        .map_err(|_| DnsConfigError::Invalid { domain: domain.to_string() })?;
     Ok(ascii.to_ascii_lowercase())
 }
 

@@ -1,12 +1,16 @@
 use std::{collections::HashSet, time::Instant};
 
+use landscape_common::domain::dns::error::DnsServiceError;
 use landscape_common::domain::dns::rule::DNSRuleConfig;
 
-use super::{DnsConfigError, DnsCoordinator};
+use super::DnsCoordinator;
 use crate::server::{FlowDependencySelector, FlowRuntimeRefreshKind};
 
 impl DnsCoordinator {
-    pub async fn refresh_all(&self, kind: FlowRuntimeRefreshKind) -> Result<usize, DnsConfigError> {
+    pub async fn refresh_all(
+        &self,
+        kind: FlowRuntimeRefreshKind,
+    ) -> Result<usize, DnsServiceError> {
         let time = Instant::now();
         let mut flow_rules = self.source.all_flow_rules().await?;
         let redirect_flow_ids = self.source.redirect_flow_ids().await?;
@@ -34,7 +38,7 @@ impl DnsCoordinator {
         &self,
         flow_id: u32,
         kind: FlowRuntimeRefreshKind,
-    ) -> Result<(), DnsConfigError> {
+    ) -> Result<(), DnsServiceError> {
         let rules = self.source.flow_rules(flow_id).await?;
         self.refresh_flow_with_rules(flow_id, rules, kind).await
     }
@@ -43,7 +47,7 @@ impl DnsCoordinator {
         &self,
         flow_ids: Vec<u32>,
         kind: FlowRuntimeRefreshKind,
-    ) -> Result<(), DnsConfigError> {
+    ) -> Result<(), DnsServiceError> {
         for flow_id in flow_ids {
             self.refresh_flow(flow_id, kind).await?;
         }
@@ -54,7 +58,7 @@ impl DnsCoordinator {
         &self,
         selector: FlowDependencySelector,
         kind: FlowRuntimeRefreshKind,
-    ) -> Result<usize, DnsConfigError> {
+    ) -> Result<usize, DnsServiceError> {
         let flow_ids = self.server.flows_matching_dependencies(&selector).await;
         let count = flow_ids.len();
         self.refresh_flows(flow_ids, kind).await?;
@@ -66,7 +70,7 @@ impl DnsCoordinator {
         flow_id: u32,
         rules: Vec<DNSRuleConfig>,
         kind: FlowRuntimeRefreshKind,
-    ) -> Result<(), DnsConfigError> {
+    ) -> Result<(), DnsServiceError> {
         tracing::info!("refresh dns rule: flow_id: {flow_id}");
         let time = Instant::now();
         let bundle = self.source.flow_bundle(flow_id, rules).await?;

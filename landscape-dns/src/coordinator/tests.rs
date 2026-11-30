@@ -14,8 +14,9 @@ use landscape_core::{
     lan_device::LanDeviceDirectory,
 };
 
-use super::{DnsConfigError, DnsConfigSource, DnsCoordinator, FlowConfigBundle};
+use super::{DnsConfigSource, DnsCoordinator, FlowConfigBundle};
 use crate::server::{DnsServiceDeps, FlowRuntimeRefreshKind, LandscapeDnsServer};
+use landscape_common::domain::dns::error::DnsServiceError;
 
 struct FakeSource {
     flow_rules: HashMap<u32, Vec<DNSRuleConfig>>,
@@ -23,11 +24,11 @@ struct FakeSource {
 
 #[async_trait]
 impl DnsConfigSource for FakeSource {
-    async fn all_flow_rules(&self) -> Result<HashMap<u32, Vec<DNSRuleConfig>>, DnsConfigError> {
+    async fn all_flow_rules(&self) -> Result<HashMap<u32, Vec<DNSRuleConfig>>, DnsServiceError> {
         Ok(self.flow_rules.clone())
     }
 
-    async fn flow_rules(&self, flow_id: u32) -> Result<Vec<DNSRuleConfig>, DnsConfigError> {
+    async fn flow_rules(&self, flow_id: u32) -> Result<Vec<DNSRuleConfig>, DnsServiceError> {
         Ok(self.flow_rules.get(&flow_id).cloned().unwrap_or_default())
     }
 
@@ -35,7 +36,7 @@ impl DnsConfigSource for FakeSource {
         &self,
         _flow_id: u32,
         rules: Vec<DNSRuleConfig>,
-    ) -> Result<FlowConfigBundle, DnsConfigError> {
+    ) -> Result<FlowConfigBundle, DnsServiceError> {
         Ok(FlowConfigBundle {
             rules,
             redirects: Vec::new(),
@@ -44,11 +45,11 @@ impl DnsConfigSource for FakeSource {
         })
     }
 
-    async fn redirect_flow_ids(&self) -> Result<HashSet<u32>, DnsConfigError> {
+    async fn redirect_flow_ids(&self) -> Result<HashSet<u32>, DnsServiceError> {
         Ok(HashSet::new())
     }
 
-    async fn dynamic_redirect_flow_ids(&self) -> Result<HashSet<u32>, DnsConfigError> {
+    async fn dynamic_redirect_flow_ids(&self) -> Result<HashSet<u32>, DnsServiceError> {
         Ok(HashSet::new())
     }
 }

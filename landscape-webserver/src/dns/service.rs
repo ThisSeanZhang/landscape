@@ -2,7 +2,7 @@ use axum::extract::{Path, Query, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::FlowId;
 use landscape_common::domain::dns::check::{CheckChainDnsResult, CheckDnsReq};
-use landscape_common::domain::dns::error::DnsServiceError;
+use landscape_common::domain::dns::error::DnsConfigError;
 use landscape_common::domain::dns::{DnsServiceStatus, FlowDnsStatus};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -71,7 +71,7 @@ async fn get_dns_flow_status(
         .dns_service
         .flow_status(flow_id)
         .await
-        .ok_or(DnsServiceError::FlowNotFound(flow_id))?;
+        .ok_or(DnsConfigError::FlowNotFound(flow_id))?;
     LandscapeApiResp::success(status)
 }
 

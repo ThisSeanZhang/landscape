@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use landscape_common::database::controller::{ConfigStoreController, ConfigStoreFlowController};
+use landscape_common::domain::dns::error::DnsServiceError;
 use landscape_common::domain::dns::{redirect::DynamicDnsRedirectScope, rule::DNSRuleConfig};
-use landscape_dns::coordinator::{DnsConfigError, DnsConfigSource, FlowConfigBundle};
+use landscape_dns::coordinator::{DnsConfigSource, FlowConfigBundle};
 
 use crate::dns::{
     redirect_service::DNSRedirectService, rule_service::DNSRuleService,
@@ -28,20 +29,21 @@ impl DbDnsConfigSource {
     }
 }
 
-fn config_error(context: &str, error: impl std::fmt::Display) -> DnsConfigError {
-    DnsConfigError::new(format!("{context}: {error}"))
+fn config_error(context: &str, error: impl std::fmt::Display) -> DnsServiceError {
+    tracing::error!("{context}: {error}");
+    DnsServiceError::ConfigSource
 }
 
 #[async_trait]
 impl DnsConfigSource for DbDnsConfigSource {
-    async fn all_flow_rules(&self) -> Result<HashMap<u32, Vec<DNSRuleConfig>>, DnsConfigError> {
+    async fn all_flow_rules(&self) -> Result<HashMap<u32, Vec<DNSRuleConfig>>, DnsServiceError> {
         self.rules
             .get_flow_hashmap()
             .await
             .map_err(|error| config_error("failed to load DNS rules", error))
     }
 
-    async fn flow_rules(&self, flow_id: u32) -> Result<Vec<DNSRuleConfig>, DnsConfigError> {
+    async fn flow_rules(&self, flow_id: u32) -> Result<Vec<DNSRuleConfig>, DnsServiceError> {
         self.rules
             .list_flow_configs(flow_id)
             .await
@@ -52,7 +54,7 @@ impl DnsConfigSource for DbDnsConfigSource {
         &self,
         flow_id: u32,
         rules: Vec<DNSRuleConfig>,
-    ) -> Result<FlowConfigBundle, DnsConfigError> {
+    ) -> Result<FlowConfigBundle, DnsServiceError> {
         let upstream_ids = rules.iter().map(|rule| rule.upstream_id).collect();
         let upstreams = self
             .upstreams
@@ -69,7 +71,7 @@ impl DnsConfigSource for DbDnsConfigSource {
         Ok(FlowConfigBundle { rules, redirects, dynamic_redirects, upstreams })
     }
 
-    async fn redirect_flow_ids(&self) -> Result<HashSet<u32>, DnsConfigError> {
+    async fn redirect_flow_ids(&self) -> Result<HashSet<u32>, DnsServiceError> {
         let redirects = self
             .redirects
             .list()
@@ -78,7 +80,7 @@ impl DnsConfigSource for DbDnsConfigSource {
         Ok(redirects.into_iter().flat_map(|rule| rule.apply_flows).collect())
     }
 
-    async fn dynamic_redirect_flow_ids(&self) -> Result<HashSet<u32>, DnsConfigError> {
+    async fn dynamic_redirect_flow_ids(&self) -> Result<HashSet<u32>, DnsServiceError> {
         Ok(self
             .redirects
             .list_dynamic_batches()

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::config::{LandscapeDnsCacheConfig, LandscapeDohConfig};
-use crate::domain::dns::error::DnsServiceError;
+use crate::domain::dns::error::DnsConfigError;
 use crate::system::config::{RuntimeConfigSource, runtime::repair_on_error};
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub struct DohRuntimeConfig {
 
 impl RuntimeConfigSource for LandscapeDnsCacheConfig {
     type Runtime = CacheRuntimeConfig;
-    type Error = DnsServiceError;
+    type Error = DnsConfigError;
 
     fn validate(&self) -> Result<(), Self::Error> {
         Ok(())
@@ -47,9 +47,9 @@ impl RuntimeConfigSource for LandscapeDnsCacheConfig {
 }
 
 // DNS/UDP and DNS/TCP own port 53; DoH must use a different port.
-fn checked_doh_port(port: u16) -> Result<u16, DnsServiceError> {
+fn checked_doh_port(port: u16) -> Result<u16, DnsConfigError> {
     if port == crate::DNS_LISTEN_PORT {
-        Err(DnsServiceError::DohPortConflict { port })
+        Err(DnsConfigError::DohPortConflict { port })
     } else {
         Ok(port)
     }
@@ -57,7 +57,7 @@ fn checked_doh_port(port: u16) -> Result<u16, DnsServiceError> {
 
 impl RuntimeConfigSource for LandscapeDohConfig {
     type Runtime = DohRuntimeConfig;
-    type Error = DnsServiceError;
+    type Error = DnsConfigError;
 
     fn validate(&self) -> Result<(), Self::Error> {
         if let Some(port) = self.listen_port {

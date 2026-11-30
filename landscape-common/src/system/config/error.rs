@@ -9,7 +9,7 @@ pub enum ConfigUpdateError {
     Password(#[from] crate::system::auth::api::PasswordChangeError),
     #[error(transparent)]
     #[api_error(transparent)]
-    Dns(#[from] crate::domain::dns::error::DnsServiceError),
+    Dns(#[from] crate::domain::dns::error::DnsConfigError),
     #[error(transparent)]
     #[api_error(transparent)]
     Metric(#[from] crate::system::metric::MetricError),

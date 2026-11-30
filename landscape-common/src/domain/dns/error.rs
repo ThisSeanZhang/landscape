@@ -4,9 +4,13 @@ use landscape_macro::LdApiError;
 use crate::database::error::DbError;
 use crate::database::{ConfigId, FlowId};
 
+/// Pure DNS configuration/request error.
+///
+/// This type carries no runtime or storage dependency, so it can be aggregated
+/// into the shared config error without creating a type cycle through `DbError`.
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
-pub enum DnsServiceError {
+pub enum DnsConfigError {
     #[error("DoH port {port} is reserved for DNS/UDP and DNS/TCP")]
     #[api_error(id = "dns_service.doh_port_conflict", status = 422)]
     DohPortConflict { port: u16 },
@@ -18,7 +22,12 @@ pub enum DnsServiceError {
     #[error("DNS flow '{0}' not found")]
     #[api_error(id = "dns_check.flow_not_found", status = 404)]
     FlowNotFound(FlowId),
+}
 
+/// DNS runtime/operation error.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum DnsServiceError {
     #[error("DNS cache refresh requires a matched upstream rule for '{0}'")]
     #[api_error(id = "dns_check.refresh_requires_rule", status = 409)]
     RefreshRequiresRule(String),
@@ -50,9 +59,26 @@ pub enum DnsServiceError {
     #[error("Cache error: {0}")]
     #[api_error(id = "dns_service.cache", status = 500)]
     Cache(String),
+
+    #[error("Failed to load DNS runtime configuration")]
+    #[api_error(id = "dns_service.config_source", status = 500)]
+    ConfigSource,
 }
 
 pub type DnsResult<T> = Result<T, DnsServiceError>;
+
+/// Application-layer DNS error for operations that can fail on both config and
+/// runtime concerns (e.g. cache refresh validates the request then runs).
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum DnsError {
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Config(#[from] DnsConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Service(#[from] DnsServiceError),
+}
 
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
