@@ -6,7 +6,7 @@ use crate::domain::cert::order::DnsProviderConfig;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
-pub use super::error::DnsProviderProfileError;
+pub use super::error::{DnsProviderProfileConfigError, DnsProviderProfileError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

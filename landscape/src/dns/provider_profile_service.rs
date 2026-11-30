@@ -4,7 +4,7 @@ use landscape_common::{
     domain::cert::order::{CertType, ChallengeType, DnsProviderConfig},
     domain::dns::provider_profile::{
         DnsProviderCredentialCheckRequest, DnsProviderCredentialCheckResult, DnsProviderProfile,
-        DnsProviderProfileError,
+        DnsProviderProfileConfigError, DnsProviderProfileError,
     },
 };
 use landscape_database::{
@@ -36,14 +36,14 @@ impl DnsProviderProfileService {
         &self,
         config: DnsProviderProfile,
     ) -> Result<DnsProviderProfile, DnsProviderProfileError> {
-        config.validate().map_err(DnsProviderProfileError::Invalid)?;
+        config.validate().map_err(DnsProviderProfileConfigError::Invalid)?;
         if matches!(config.provider_config, DnsProviderConfig::Manual) {
-            return Err(DnsProviderProfileError::ManualNotAllowed);
+            return Err(DnsProviderProfileConfigError::ManualNotAllowed.into());
         }
         if let Some(existing) = self.store.find_by_name(&config.name).await?
             && existing.id != config.id
         {
-            return Err(DnsProviderProfileError::NameConflict(config.name.clone()));
+            return Err(DnsProviderProfileConfigError::NameConflict(config.name.clone()).into());
         }
         Ok(self.checked_set(config).await?)
     }
@@ -53,12 +53,12 @@ impl DnsProviderProfileService {
         request: DnsProviderCredentialCheckRequest,
     ) -> Result<DnsProviderCredentialCheckResult, DnsProviderProfileError> {
         if matches!(&request.provider_config, DnsProviderConfig::Manual) {
-            return Err(DnsProviderProfileError::ManualNotAllowed);
+            return Err(DnsProviderProfileConfigError::ManualNotAllowed.into());
         }
 
         dns_provider::validate_provider_credentials(&request.provider_config)
             .await
-            .map_err(|e| DnsProviderProfileError::CredentialError(e.to_string()))?;
+            .map_err(|e| DnsProviderProfileConfigError::CredentialError(e.to_string()))?;
 
         Ok(DnsProviderCredentialCheckResult {
             message: "DNS provider credentials validated successfully".to_string(),
@@ -75,7 +75,7 @@ impl DnsProviderProfileService {
             .map(|job| job.name)
             .collect();
         if !ddns_refs.is_empty() {
-            return Err(DnsProviderProfileError::InUseByDdns(ddns_refs.join(", ")));
+            return Err(DnsProviderProfileConfigError::InUseByDdns(ddns_refs.join(", ")).into());
         }
 
         let cert_refs: Vec<String> = self
@@ -96,7 +96,7 @@ impl DnsProviderProfileService {
             .map(|cert| cert.name)
             .collect();
         if !cert_refs.is_empty() {
-            return Err(DnsProviderProfileError::InUseByCerts(cert_refs.join(", ")));
+            return Err(DnsProviderProfileConfigError::InUseByCerts(cert_refs.join(", ")).into());
         }
 
         self.delete(id).await?;

@@ -255,9 +255,13 @@ pub type LandscapeApiResult<T> = Result<LandscapeApiResp<T>, LandscapeApiError>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use landscape_common::database::ConfigId;
     use landscape_common::database::error::DbError;
     use landscape_common::domain::ddns::DdnsError;
-    use landscape_common::domain::dns::provider_profile::DnsProviderProfileError;
+    use landscape_common::domain::dns::provider_profile::{
+        DnsProviderProfileConfigError, DnsProviderProfileError,
+    };
+    use landscape_common::domain::dns::rule::DnsRuleConfigError;
     use landscape_common::domain::flow::FlowRuleError;
     use landscape_common::domain::gateway::{GatewayRuleConfigError, GatewayServiceError};
     use landscape_common::domain::lan::ipv6::LanIPv6Error;
@@ -387,9 +391,10 @@ mod tests {
             LandscapeApiError::FlowRule(FlowRuleError::Internal(DbError::Conflict)),
             LandscapeApiError::StaticNat(StaticNatError::Database(DbError::Conflict)),
             LandscapeApiError::LanIPv6(LanIPv6Error::Internal(DbError::Conflict)),
-            LandscapeApiError::DnsProviderProfile(DnsProviderProfileError::Internal(
+            LandscapeApiError::DnsProviderProfile(DnsProviderProfileError::Database(
                 DbError::Conflict,
             )),
+            LandscapeApiError::DnsRule(DnsRuleError::Database(DbError::Conflict)),
         ] {
             assert_eq!(e.error_id(), "config.conflict");
             assert_eq!(e.http_status(), StatusCode::CONFLICT);
@@ -397,6 +402,30 @@ mod tests {
                 e.to_public_message(),
                 "Configuration has been modified by others. Please refresh and try again."
             );
+        }
+    }
+
+    #[test]
+    fn nested_dns_config_errors_preserve_ids_and_statuses() {
+        let cases = [
+            (
+                LandscapeApiError::DnsProviderProfile(DnsProviderProfileError::Config(
+                    DnsProviderProfileConfigError::NameConflict("dup".to_string()),
+                )),
+                "dns_provider_profile.name_conflict",
+                StatusCode::CONFLICT,
+            ),
+            (
+                LandscapeApiError::DnsRule(DnsRuleError::Config(
+                    DnsRuleConfigError::CannotChangeFlow(ConfigId::from_u128(1)),
+                )),
+                "dns_rule.cannot_change_flow",
+                StatusCode::BAD_REQUEST,
+            ),
+        ];
+        for (e, id, status) in cases {
+            assert_eq!(e.error_id(), id);
+            assert_eq!(e.http_status(), status);
         }
     }
 

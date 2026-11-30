@@ -8,7 +8,7 @@ use crate::utils::time::get_f64_timestamp;
 
 use crate::domain::geo::GeoConfigKey;
 
-pub use super::error::DnsRuleError;
+pub use super::error::{DnsRuleConfigError, DnsRuleError};
 pub use super::runtime::DNSRuntimeRule;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

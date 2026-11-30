@@ -6,7 +6,7 @@ use landscape_common::domain::dns::rule::DNSRuleConfig;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use landscape_common::domain::dns::rule::DnsRuleError;
+use landscape_common::domain::dns::rule::{DnsRuleConfigError, DnsRuleError};
 
 use crate::LandscapeApp;
 use crate::api::JsonBody;
@@ -27,7 +27,7 @@ async fn ensure_flow_id_unchanged(
     if let Some(existing) = state.managed.dns_rule_service.find_by_id(config.id).await?
         && existing.flow_id != config.flow_id
     {
-        return Err(DnsRuleError::CannotChangeFlow(config.id));
+        return Err(DnsRuleConfigError::CannotChangeFlow(config.id).into());
     }
     Ok(())
 }

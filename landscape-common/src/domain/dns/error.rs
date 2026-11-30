@@ -80,9 +80,10 @@ pub enum DnsError {
     Service(#[from] DnsServiceError),
 }
 
+/// Pure DNS provider profile configuration/validation error.
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
-pub enum DnsProviderProfileError {
+pub enum DnsProviderProfileConfigError {
     #[error("Invalid DNS provider profile: {0}")]
     #[api_error(id = "dns_provider_profile.invalid", status = 422)]
     Invalid(String),
@@ -106,10 +107,18 @@ pub enum DnsProviderProfileError {
     #[error("Provider credential validation failed: {0}")]
     #[api_error(id = "dns_provider_profile.credential_error", status = 422)]
     CredentialError(String),
+}
 
+/// Application-layer DNS provider profile error.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum DnsProviderProfileError {
     #[error(transparent)]
     #[api_error(transparent)]
-    Internal(#[from] DbError),
+    Config(#[from] DnsProviderProfileConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Database(#[from] DbError),
 }
 
 #[derive(thiserror::Error, Debug, LdApiError)]
@@ -120,9 +129,10 @@ pub enum DnsRedirectError {
     NotFound(ConfigId),
 }
 
+/// Pure DNS rule configuration error.
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
-pub enum DnsRuleError {
+pub enum DnsRuleConfigError {
     #[error("DNS rule '{0}' not found")]
     #[api_error(id = "dns_rule.not_found", status = 404)]
     NotFound(ConfigId),
@@ -131,10 +141,18 @@ pub enum DnsRuleError {
     )]
     #[api_error(id = "dns_rule.cannot_change_flow", status = 400)]
     CannotChangeFlow(ConfigId),
+}
 
+/// Application-layer DNS rule error.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum DnsRuleError {
     #[error(transparent)]
     #[api_error(transparent)]
-    Internal(#[from] DbError),
+    Config(#[from] DnsRuleConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Database(#[from] DbError),
 }
 
 #[derive(thiserror::Error, Debug, LdApiError)]
