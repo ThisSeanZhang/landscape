@@ -2,11 +2,14 @@ use landscape_macro::LdApiError;
 use uuid::Uuid;
 
 use crate::database::ConfigId;
-use crate::database::error::DbError;
 
+/// Pure static NAT configuration error.
+///
+/// This type deliberately carries no storage dependency so it can be aggregated
+/// into the shared config error without creating a type cycle through `DbError`.
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
-pub enum StaticNatError {
+pub enum StaticNatConfigError {
     #[error("Static NAT mapping '{0}' not found")]
     #[api_error(id = "static_nat.not_found", status = 404)]
     NotFound(ConfigId),
@@ -38,8 +41,17 @@ pub enum StaticNatError {
     )]
     #[api_error(id = "static_nat.port_in_dynamic_range", status = 409)]
     PortInDynamicRange { mapping_id: Uuid, port: u16, protocol: u8, start: u16, end: u16 },
+}
 
+/// Application-layer static NAT error: aggregates pure config errors with the
+/// storage failures that surround them.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum StaticNatError {
     #[error(transparent)]
     #[api_error(transparent)]
-    Internal(#[from] DbError),
+    Config(#[from] StaticNatConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Database(#[from] crate::database::error::DbError),
 }

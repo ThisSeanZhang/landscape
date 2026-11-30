@@ -373,7 +373,7 @@ mod tests {
         for e in [
             LandscapeApiError::Ddns(DdnsError::Internal(DbError::Conflict)),
             LandscapeApiError::FlowRule(FlowRuleError::Internal(DbError::Conflict)),
-            LandscapeApiError::StaticNat(StaticNatError::Internal(DbError::Conflict)),
+            LandscapeApiError::StaticNat(StaticNatError::Database(DbError::Conflict)),
             LandscapeApiError::LanIPv6(LanIPv6Error::Internal(DbError::Conflict)),
             LandscapeApiError::DnsProviderProfile(DnsProviderProfileError::Internal(
                 DbError::Conflict,

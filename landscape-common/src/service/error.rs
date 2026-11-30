@@ -26,6 +26,12 @@ pub enum ServiceConfigError {
     #[error("Config validation failed with an internal error")]
     #[api_error(id = "internal.error", status = 500)]
     Internal { reason: String },
+
+    /// Domain-specific config validation error, transparently delegated so its
+    /// own `error_id`/status/args survive the generic store write path.
+    #[error(transparent)]
+    #[api_error(transparent)]
+    StaticNat(#[from] crate::domain::static_nat::error::StaticNatConfigError),
 }
 
 impl ServiceConfigError {

@@ -8,7 +8,7 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::domain::static_nat::config::StaticMapPair;
 use landscape_common::domain::static_nat::config4::{StaticNatMappingV4Config, StaticNatV4Target};
-use landscape_common::domain::static_nat::error::StaticNatError;
+use landscape_common::domain::static_nat::error::{StaticNatConfigError, StaticNatError};
 use landscape_common::domain::wan::nat::dataplane::NatDataplane;
 use landscape_common::event::hub::EnrolledDeviceEventReader;
 use landscape_common::utils::time::get_f64_timestamp;
@@ -78,7 +78,7 @@ impl StaticNat4MappingService {
         &self,
         wan_port: u16,
         protocols: &[u8],
-    ) -> Result<Option<StaticNatError>, DbError> {
+    ) -> Result<Option<StaticNatConfigError>, DbError> {
         for (iface_name, nat_config) in self.store.enabled_link_nats().await? {
             for proto in protocols {
                 let range = match *proto {
@@ -87,7 +87,7 @@ impl StaticNat4MappingService {
                     _ => continue,
                 };
                 if wan_port >= range.start && wan_port <= range.end {
-                    return Ok(Some(StaticNatError::PortConflict {
+                    return Ok(Some(StaticNatConfigError::PortConflict {
                         port: wan_port,
                         iface_name,
                         protocol: *proto,

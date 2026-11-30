@@ -6,7 +6,7 @@ use landscape_common::domain::static_nat::config6::{
     CreateStaticNatMappingV6Config, StaticNatMappingV6Config, StaticNatMappingV6ConfigView,
     UpdateStaticNatMappingV6Config,
 };
-use landscape_common::domain::static_nat::error::StaticNatError;
+use landscape_common::domain::static_nat::error::{StaticNatConfigError, StaticNatError};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -63,7 +63,7 @@ async fn get_static_nat_mapping_v6(
     if let Some(config) = result {
         LandscapeApiResp::success(config.into())
     } else {
-        Err(StaticNatError::NotFound(id))?
+        Err(StaticNatError::Config(StaticNatConfigError::NotFound(id)))?
     }
 }
 
@@ -100,7 +100,7 @@ async fn update_static_nat_mapping_v6(
     JsonBody(body): JsonBody<UpdateStaticNatMappingV6Config>,
 ) -> LandscapeApiResult<StaticNatMappingV6ConfigView> {
     if state.managed.static_nat6_mapping_service.find_by_id(id).await?.is_none() {
-        Err(StaticNatError::NotFound(id))?;
+        Err(StaticNatError::Config(StaticNatConfigError::NotFound(id)))?;
     }
     // Path id wins; update_at must echo the client's last-seen version.
     let mut config: StaticNatMappingV6Config = body.into();

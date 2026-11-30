@@ -7,7 +7,7 @@ use landscape_common::domain::static_nat::config4::{
     CreateStaticNatMappingV4Config, StaticNatMappingV4Config, StaticNatMappingV4ConfigView,
     UpdateStaticNatMappingV4Config,
 };
-use landscape_common::domain::static_nat::error::StaticNatError;
+use landscape_common::domain::static_nat::error::{StaticNatConfigError, StaticNatError};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -65,7 +65,7 @@ async fn get_static_nat_mapping_v4(
     if let Some(config) = result {
         LandscapeApiResp::success(config.into())
     } else {
-        Err(StaticNatError::NotFound(id))?
+        Err(StaticNatError::Config(StaticNatConfigError::NotFound(id)))?
     }
 }
 
@@ -102,7 +102,7 @@ async fn update_static_nat_mapping_v4(
     JsonBody(body): JsonBody<UpdateStaticNatMappingV4Config>,
 ) -> LandscapeApiResult<StaticNatMappingV4ConfigView> {
     if state.managed.static_nat4_mapping_service.find_by_id(id).await?.is_none() {
-        Err(StaticNatError::NotFound(id))?;
+        Err(StaticNatError::Config(StaticNatConfigError::NotFound(id)))?;
     }
     // Path id wins; update_at must echo the client's last-seen version.
     let mut config: StaticNatMappingV4Config = body.into();
@@ -174,7 +174,7 @@ async fn check_static_nat_v4_conflict(
         .check_port_conflict(params.wan_port, &protocols)
         .await?
     {
-        Some(StaticNatError::PortConflict { port, iface_name, protocol, start, end }) => {
+        Some(StaticNatConfigError::PortConflict { port, iface_name, protocol, start, end }) => {
             LandscapeApiResp::success(PortConflictCheckResponse {
                 conflict: true,
                 port: Some(port),

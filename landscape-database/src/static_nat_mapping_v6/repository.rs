@@ -9,7 +9,7 @@ use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::domain::static_nat::config6::{
     RuntimeStaticNatMappingV6Config, StaticNatMappingV6Config, StaticNatV6Target,
 };
-use landscape_common::domain::static_nat::error::StaticNatError;
+use landscape_common::domain::static_nat::error::{StaticNatConfigError, StaticNatError};
 use sea_orm::DatabaseConnection;
 
 use super::entity::{
@@ -75,7 +75,9 @@ impl StaticNatMappingV6Repository {
         {
             for device_id in device_ids {
                 if !device_id.is_nil() && !devices.contains_key(device_id) {
-                    return Err(StaticNatError::DeviceNotFound(*device_id));
+                    return Err(StaticNatError::Config(StaticNatConfigError::DeviceNotFound(
+                        *device_id,
+                    )));
                 }
             }
         }
@@ -194,8 +196,13 @@ impl landscape_common::database::validator::StoreValidator<StaticNatMappingV6Con
             &mut config.wan_iface_name,
         )
         .await?;
-        self.validate_runtime_target_v6(config).await.map_err(|e| {
-            landscape_common::service::ServiceConfigError::InvalidConfig { reason: e.to_string() }
+        self.validate_runtime_target_v6(config).await.map_err(|error| match error {
+            StaticNatError::Config(error) => {
+                landscape_common::service::ServiceConfigError::from(error)
+            }
+            StaticNatError::Database(error) => {
+                landscape_common::service::ServiceConfigError::internal(error)
+            }
         })
     }
 }

@@ -6,7 +6,7 @@ use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::domain::static_nat::config4::{
     RuntimeStaticNatMappingV4Config, StaticNatMappingV4Config, StaticNatV4Target,
 };
-use landscape_common::domain::static_nat::error::StaticNatError;
+use landscape_common::domain::static_nat::error::{StaticNatConfigError, StaticNatError};
 use landscape_common::domain::wan::link::RuntimeWanLinkConfig;
 use landscape_common::domain::wan::nat::config::NatConfig;
 use landscape_common::service::ServiceConfigError;
@@ -68,9 +68,9 @@ impl StaticNatMappingV4Repository {
         let lan_ipv4 = resolve_static_nat_v4_target(config, &devices);
 
         if config.enable && !config.l4_protocols.is_empty() && lan_ipv4.is_none() {
-            return Err(StaticNatError::InvalidTarget(
+            return Err(StaticNatError::Config(StaticNatConfigError::InvalidTarget(
                 "enabled IPv4 static NAT mapping must resolve to an IPv4 target".to_string(),
-            ));
+            )));
         }
 
         Ok(())
@@ -79,12 +79,12 @@ impl StaticNatMappingV4Repository {
     pub async fn has_dynamic_port_conflict(
         &self,
         config: &StaticNatMappingV4Config,
-    ) -> Result<bool, StaticNatError> {
+    ) -> Result<bool, DbError> {
         if !config.enable || config.mapping_pair_ports.is_empty() || config.l4_protocols.is_empty()
         {
             return Ok(false);
         }
-        for (_, nat_config) in self.enabled_link_nats().await.map_err(StaticNatError::Internal)? {
+        for (_, nat_config) in self.enabled_link_nats().await? {
             for proto in &config.l4_protocols {
                 let range = match *proto {
                     6 => &nat_config.tcp_range,
@@ -210,8 +210,9 @@ impl landscape_common::database::validator::StoreValidator<StaticNatMappingV4Con
             &mut config.wan_iface_name,
         )
         .await?;
-        self.validate_runtime_target_v4(config).await.map_err(|e| {
-            landscape_common::service::ServiceConfigError::InvalidConfig { reason: e.to_string() }
+        self.validate_runtime_target_v4(config).await.map_err(|error| match error {
+            StaticNatError::Config(error) => ServiceConfigError::from(error),
+            StaticNatError::Database(error) => ServiceConfigError::internal(error),
         })?;
         if !config.enable {
             return Ok(());
@@ -239,6 +240,7 @@ mod tests {
     use landscape_common::domain::static_nat::config4::{
         StaticNatMappingV4Config, StaticNatV4Target,
     };
+    use landscape_common::domain::static_nat::error::StaticNatConfigError;
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind, WanLinkNatConfig};
     use landscape_common::service::ServiceConfigError;
     use sea_orm::prelude::Uuid;
@@ -558,5 +560,20 @@ mod tests {
             .checked_upsert(mapping(Some(Uuid::new_v4()), Some("eth0")))
             .await;
         assert!(result.is_err(), "an unknown wan_link_id must be rejected");
+    }
+
+    #[tokio::test]
+    async fn cross_domain_config_error_preserves_its_id_through_checked_upsert() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let mut config = new_port_mapping(true, 8080, 6);
+        config.lan_target = Some(StaticNatV4Target::Device { device_id: Uuid::new_v4() });
+
+        let result = provider.static_nat_mapping_v4_store().checked_upsert(config).await;
+        assert!(matches!(
+            result,
+            Err(DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::InvalidTarget(_)
+            )))
+        ));
     }
 }
