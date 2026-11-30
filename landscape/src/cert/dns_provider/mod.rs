@@ -7,8 +7,8 @@ pub(crate) mod tencent;
 
 use std::time::Duration;
 
-use landscape_common::domain::cert::CertError;
 use landscape_common::domain::cert::order::DnsProviderConfig;
+use landscape_common::domain::cert::{CertError, CertServiceError};
 use reqwest::Client;
 
 /// Fallback TTL (seconds) used when a provider does not define its own default.
@@ -67,7 +67,7 @@ fn unsupported_solver(provider: &DnsProviderConfig, manual_message: &str) -> Cer
     } else {
         "DNS provider unavailable in this build"
     };
-    CertError::DnsChallengeSetupFailed(reason.to_owned())
+    CertError::Service(CertServiceError::DnsChallengeSetupFailed(reason.to_owned()))
 }
 
 /// Factory: build solver from reusable DNS provider profile config.
@@ -120,12 +120,14 @@ pub fn build_record_updater(
         DnsProviderConfig::Tencent { secret_id, secret_key } => {
             Ok(Box::new(tencent::TencentSolver::new(secret_id.clone(), secret_key.clone(), None)))
         }
-        DnsProviderConfig::Manual => Err(CertError::DnsChallengeSetupFailed(
-            "manual DNS provider does not support DDNS updates".into(),
-        )),
-        _ => Err(CertError::DnsChallengeSetupFailed(
+        DnsProviderConfig::Manual => {
+            Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(
+                "manual DNS provider does not support DDNS updates".into(),
+            )))
+        }
+        _ => Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(
             "selected DNS provider does not support DDNS updates yet".into(),
-        )),
+        ))),
     }
 }
 

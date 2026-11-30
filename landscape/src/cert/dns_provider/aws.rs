@@ -1,6 +1,6 @@
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
-use landscape_common::domain::cert::CertError;
+use landscape_common::domain::cert::{CertError, CertServiceError};
 use quick_xml::de::from_str as from_xml_str;
 use reqwest::header::HOST;
 use reqwest::{Client, Method};
@@ -165,7 +165,9 @@ impl AwsSolver {
 
     fn hmac_sha256(key: &[u8], data: &str) -> Result<Vec<u8>, CertError> {
         let mut mac = HmacSha256::new_from_slice(key).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to initialize AWS signer: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to initialize AWS signer: {e}"
+            )))
         })?;
         mac.update(data.as_bytes());
         Ok(mac.finalize().into_bytes().to_vec())
@@ -173,7 +175,9 @@ impl AwsSolver {
 
     fn host_header(&self) -> Result<String, CertError> {
         let url = reqwest::Url::parse(&self.base_url).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Invalid AWS API base URL: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Invalid AWS API base URL: {e}"
+            )))
         })?;
         let host = url.host_str().unwrap_or("route53.amazonaws.com");
         let Some(port) = url.port() else {
@@ -265,16 +269,20 @@ impl AwsSolver {
         }
 
         let response = request.send().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("AWS Route53 request failed: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "AWS Route53 request failed: {e}"
+            )))
         })?;
         let status = response.status();
         let text = response.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read AWS Route53 response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read AWS Route53 response: {e}"
+            )))
         })?;
         if !status.is_success() {
-            return Err(CertError::DnsChallengeSetupFailed(format!(
+            return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "AWS Route53 request failed ({status}): {text}"
-            )));
+            ))));
         }
         Ok(text)
     }
@@ -303,9 +311,9 @@ impl AwsSolver {
             )
             .await?;
         let parsed: AwsHostedZonesByNameResponse = from_xml_str(&response).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!(
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Failed to parse AWS hosted zone response: {e}"
-            ))
+            )))
         })?;
         if parsed.hosted_zones.items.into_iter().any(|zone| {
             zone.name == fqdn(zone_name)
@@ -313,9 +321,9 @@ impl AwsSolver {
         }) {
             Ok(())
         } else {
-            Err(CertError::DnsChallengeSetupFailed(format!(
+            Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Could not find AWS Route53 hosted zone: {zone_name}"
-            )))
+            ))))
         }
     }
 
@@ -337,9 +345,9 @@ impl AwsSolver {
                 )
                 .await?;
             let parsed: AwsHostedZonesByNameResponse = from_xml_str(&response).map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!(
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                     "Failed to parse AWS hosted zone response: {e}"
-                ))
+                )))
             })?;
             if let Some(zone) = parsed.hosted_zones.items.into_iter().find(|zone| {
                 zone.name == fqdn(&candidate)
@@ -349,9 +357,9 @@ impl AwsSolver {
             }
         }
 
-        Err(CertError::DnsChallengeSetupFailed(format!(
+        Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
             "Could not find AWS Route53 hosted zone for domain: {domain}"
-        )))
+        ))))
     }
 
     async fn get_record_set(
@@ -372,9 +380,9 @@ impl AwsSolver {
             )
             .await?;
         let parsed: AwsRecordSetListResponse = from_xml_str(&response).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!(
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Failed to parse AWS record set response: {e}"
-            ))
+            )))
         })?;
         let Some(record_set) = parsed.resource_record_sets.items.into_iter().next() else {
             return Ok(None);

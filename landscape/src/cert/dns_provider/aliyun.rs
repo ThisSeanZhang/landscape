@@ -13,7 +13,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
-use landscape_common::domain::cert::CertError;
+use landscape_common::domain::cert::{CertError, CertServiceError};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
@@ -95,7 +95,9 @@ impl AliyunSolver {
         let string_to_sign = format!("GET&%2F&{}", Self::percent_encode(&canonicalized));
         let mut mac = HmacSha1::new_from_slice(format!("{}&", self.access_key_secret).as_bytes())
             .map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to initialize Aliyun signer: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to initialize Aliyun signer: {e}"
+            )))
         })?;
         mac.update(string_to_sign.as_bytes());
         Ok(BASE64_STANDARD.encode(mac.finalize().into_bytes()))
@@ -132,14 +134,20 @@ impl AliyunSolver {
         let url = format!("{}?{query}", self.base_url.trim_end_matches('/'));
 
         let response = self.client.get(url).send().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Aliyun API request failed: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Aliyun API request failed: {e}"
+            )))
         })?;
         let status = response.status();
         let text = response.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read Aliyun response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read Aliyun response: {e}"
+            )))
         })?;
         let value: Value = serde_json::from_str(&text).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to parse Aliyun response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to parse Aliyun response: {e}"
+            )))
         })?;
 
         if status.is_success() && value.get("Code").is_none() {
@@ -150,9 +158,9 @@ impl AliyunSolver {
             .unwrap_or(AliyunErrorResponse { code: None, message: None });
         let code = parsed.code.unwrap_or_else(|| status.to_string());
         let message = parsed.message.unwrap_or_else(|| "unknown Aliyun API error".to_string());
-        Err(CertError::DnsChallengeSetupFailed(format!(
+        Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
             "Aliyun {action} failed [{code}]: {message}"
-        )))
+        ))))
     }
 
     async fn validate_credentials(&self) -> Result<(), CertError> {
@@ -197,9 +205,9 @@ impl AliyunSolver {
             }
         }
 
-        Err(CertError::DnsChallengeSetupFailed(format!(
+        Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
             "Could not find Aliyun DNS zone for domain: {domain}"
-        )))
+        ))))
     }
 
     async fn upsert_dns_record(
@@ -405,9 +413,9 @@ impl DnsChallengeSolver for AliyunSolver {
             .await?;
 
         let record_id = response.get("RecordId").and_then(Value::as_str).ok_or_else(|| {
-            CertError::DnsChallengeSetupFailed(
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(
                 "Aliyun AddDomainRecord response did not include RecordId".to_string(),
-            )
+            ))
         })?;
         self.records.insert(domain, value, record_id.to_string());
         tracing::info!("Created Aliyun TXT record for {domain}");

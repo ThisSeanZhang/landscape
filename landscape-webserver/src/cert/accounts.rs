@@ -2,8 +2,8 @@ use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
 use landscape_common::database::controller::ConfigStoreController;
-use landscape_common::domain::cert::CertError;
 use landscape_common::domain::cert::account::CertAccountConfig;
+use landscape_common::domain::cert::{CertConfigError, CertError};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -69,7 +69,7 @@ async fn get_cert_account(
     if let Some(config) = result {
         LandscapeApiResp::success(config)
     } else {
-        Err(CertError::AccountNotFound(id))?
+        Err(CertError::Config(CertConfigError::AccountNotFound(id)))?
     }
 }
 

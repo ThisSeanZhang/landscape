@@ -36,6 +36,10 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Flow(#[from] crate::domain::flow::error::FlowRuleConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Cert(#[from] crate::domain::cert::error::CertConfigError),
 }
 
 impl ServiceConfigError {

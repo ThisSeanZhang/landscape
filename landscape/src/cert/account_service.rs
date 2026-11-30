@@ -2,8 +2,8 @@ use base64::Engine;
 use instant_acme::{Account, ExternalAccountKey, LetsEncrypt, NewAccount, ZeroSsl};
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::domain::cert::CertError;
 use landscape_common::domain::cert::account::{AccountStatus, CertAccountConfig, ProviderConfig};
+use landscape_common::domain::cert::{CertConfigError, CertError, CertServiceError};
 use landscape_database::cert_account::repository::CertAccountRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use tracing;
@@ -50,19 +50,24 @@ impl CertAccountService {
     }
 
     pub async fn register_account(&self, id: Uuid) -> Result<CertAccountConfig, CertError> {
-        let mut config = self.find_by_id(id).await?.ok_or(CertError::AccountNotFound(id))?;
+        let mut config = self
+            .find_by_id(id)
+            .await?
+            .ok_or(CertError::Config(CertConfigError::AccountNotFound(id)))?;
 
         // Only allow registration from Unregistered or Error
         match config.status {
             AccountStatus::Unregistered | AccountStatus::Error => {}
             ref s => {
-                return Err(CertError::InvalidStatusTransition(format!("{s:?}")));
+                return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
+                    format!("{s:?}"),
+                )));
             }
         }
 
         // ZeroSSL does not support staging
         if matches!(config.provider_config, ProviderConfig::ZeroSsl { .. }) && config.use_staging {
-            return Err(CertError::StagingNotSupported);
+            return Err(CertError::Config(CertConfigError::StagingNotSupported));
         }
 
         // Determine directory URL
@@ -81,9 +86,9 @@ impl CertAccountService {
             #[cfg(not(feature = "e2e-acme"))]
             #[allow(unreachable_patterns)]
             _ => {
-                return Err(CertError::RegistrationFailed(
+                return Err(CertError::Service(CertServiceError::RegistrationFailed(
                     "ACME provider unavailable in this build".into(),
-                ));
+                )));
             }
         };
 
@@ -95,10 +100,13 @@ impl CertAccountService {
         // Build EAB if ZeroSSL
         let eab = match &config.provider_config {
             ProviderConfig::ZeroSsl { eab_kid, eab_hmac_key } => {
-                let hmac_bytes =
-                    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(eab_hmac_key).map_err(
-                        |e| CertError::RegistrationFailed(format!("Invalid EAB HMAC key: {e}")),
-                    )?;
+                let hmac_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(eab_hmac_key)
+                    .map_err(|e| {
+                        CertError::Service(CertServiceError::RegistrationFailed(format!(
+                            "Invalid EAB HMAC key: {e}"
+                        )))
+                    })?;
                 Some(ExternalAccountKey::new(eab_kid.clone(), &hmac_bytes))
             }
             _ => None,
@@ -108,7 +116,7 @@ impl CertAccountService {
         let contact_refs: Vec<&str> = contact.iter().map(|s| s.as_str()).collect();
 
         let result = Account::builder()
-            .map_err(|e| CertError::RegistrationFailed(e.to_string()))?
+            .map_err(|e| CertError::Service(CertServiceError::RegistrationFailed(e.to_string())))?
             .create(
                 &NewAccount {
                     contact: &contact_refs,
@@ -126,9 +134,9 @@ impl CertAccountService {
                 config.status_message = None;
                 config.account_private_key =
                     Some(serde_json::to_string(&credentials).map_err(|e| {
-                        CertError::RegistrationFailed(format!(
+                        CertError::Service(CertServiceError::RegistrationFailed(format!(
                             "Failed to serialize credentials: {e}"
-                        ))
+                        )))
                     })?);
                 config.acme_account_url = Some(account.id().to_owned());
                 tracing::info!("ACME account registered: {}", id);
@@ -145,21 +153,30 @@ impl CertAccountService {
     }
 
     pub async fn verify_account(&self, id: Uuid) -> Result<CertAccountConfig, CertError> {
-        let mut config = self.find_by_id(id).await?.ok_or(CertError::AccountNotFound(id))?;
+        let mut config = self
+            .find_by_id(id)
+            .await?
+            .ok_or(CertError::Config(CertConfigError::AccountNotFound(id)))?;
 
         // Only allow verification when Registered
         if !matches!(config.status, AccountStatus::Registered) {
-            return Err(CertError::InvalidStatusTransition(format!("{:?}", config.status)));
+            return Err(CertError::Service(CertServiceError::InvalidStatusTransition(format!(
+                "{:?}",
+                config.status
+            ))));
         }
 
-        let credentials_str = config
-            .account_private_key
-            .as_ref()
-            .ok_or_else(|| CertError::VerificationFailed("No credentials stored".to_string()))?;
+        let credentials_str = config.account_private_key.as_ref().ok_or_else(|| {
+            CertError::Service(CertServiceError::VerificationFailed(
+                "No credentials stored".to_string(),
+            ))
+        })?;
 
         let credentials: instant_acme::AccountCredentials = serde_json::from_str(credentials_str)
             .map_err(|e| {
-            CertError::VerificationFailed(format!("Failed to parse credentials: {e}"))
+            CertError::Service(CertServiceError::VerificationFailed(format!(
+                "Failed to parse credentials: {e}"
+            )))
         })?;
 
         let verify_result = async {
@@ -197,21 +214,30 @@ impl CertAccountService {
     }
 
     pub async fn deactivate_account(&self, id: Uuid) -> Result<CertAccountConfig, CertError> {
-        let mut config = self.find_by_id(id).await?.ok_or(CertError::AccountNotFound(id))?;
+        let mut config = self
+            .find_by_id(id)
+            .await?
+            .ok_or(CertError::Config(CertConfigError::AccountNotFound(id)))?;
 
         // Only allow deactivation when Registered
         if !matches!(config.status, AccountStatus::Registered) {
-            return Err(CertError::InvalidStatusTransition(format!("{:?}", config.status)));
+            return Err(CertError::Service(CertServiceError::InvalidStatusTransition(format!(
+                "{:?}",
+                config.status
+            ))));
         }
 
-        let credentials_str = config
-            .account_private_key
-            .as_ref()
-            .ok_or_else(|| CertError::DeactivationFailed("No credentials stored".to_string()))?;
+        let credentials_str = config.account_private_key.as_ref().ok_or_else(|| {
+            CertError::Service(CertServiceError::DeactivationFailed(
+                "No credentials stored".to_string(),
+            ))
+        })?;
 
         let credentials: instant_acme::AccountCredentials = serde_json::from_str(credentials_str)
             .map_err(|e| {
-            CertError::DeactivationFailed(format!("Failed to parse credentials: {e}"))
+            CertError::Service(CertServiceError::DeactivationFailed(format!(
+                "Failed to parse credentials: {e}"
+            )))
         })?;
 
         let deactivate_result = async {

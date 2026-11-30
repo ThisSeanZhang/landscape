@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use landscape_common::domain::cert::CertError;
+use landscape_common::domain::cert::{CertError, CertServiceError};
 
 type RecordKey = (String, String);
 
@@ -56,9 +56,9 @@ pub fn relative_record_name(domain: &str, zone: &str) -> Result<String, CertErro
         return Ok(format!("_acme-challenge.{prefix}"));
     }
 
-    Err(CertError::DnsChallengeSetupFailed(format!(
+    Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
         "domain '{domain}' does not belong to DNS zone '{zone}'"
-    )))
+    ))))
 }
 
 pub fn record_name(domain: &str) -> String {

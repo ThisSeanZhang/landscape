@@ -7,7 +7,7 @@
 //     https://developers.cloudflare.com/api/operations/dns-records-for-a-zone-update-dns-record
 //   Delete record: DELETE /zones/{zone_id}/dns_records/{record_id}
 //     https://developers.cloudflare.com/api/operations/dns-records-for-a-zone-delete-dns-record
-use landscape_common::domain::cert::CertError;
+use landscape_common::domain::cert::{CertError, CertServiceError};
 use reqwest::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
@@ -84,25 +84,29 @@ impl CloudflareSolver {
         let resp =
             self.client.get(url).header(AUTHORIZATION, self.auth_header()).send().await.map_err(
                 |e| {
-                    CertError::DnsChallengeSetupFailed(format!(
+                    CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                         "Cloudflare API request failed: {e}"
-                    ))
+                    )))
                 },
             )?;
 
         let text = resp.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read Cloudflare response: {e}"
+            )))
         })?;
 
         let body: CfResponse<Vec<CfZone>> = serde_json::from_str(&text).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to parse Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to parse Cloudflare response: {e}"
+            )))
         })?;
 
         if !body.success {
-            return Err(CertError::DnsChallengeSetupFailed(format!(
+            return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Cloudflare zone lookup failed: {}",
                 Self::cf_error(&body.errors)
-            )));
+            ))));
         }
 
         Ok(body.result.and_then(|zones| zones.into_iter().next()).map(|zone| zone.id))
@@ -113,24 +117,28 @@ impl CloudflareSolver {
         let resp =
             self.client.get(url).header(AUTHORIZATION, self.auth_header()).send().await.map_err(
                 |e| {
-                    CertError::DnsChallengeSetupFailed(format!(
+                    CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                         "Cloudflare API request failed: {e}"
-                    ))
+                    )))
                 },
             )?;
         let text = resp.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read Cloudflare response: {e}"
+            )))
         })?;
         let body: CfResponse<Vec<CfZone>> = serde_json::from_str(&text).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to parse Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to parse Cloudflare response: {e}"
+            )))
         })?;
         if body.success {
             Ok(())
         } else {
-            Err(CertError::DnsChallengeSetupFailed(format!(
+            Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Cloudflare credential validation failed: {}",
                 Self::cf_error(&body.errors)
-            )))
+            ))))
         }
     }
 
@@ -138,9 +146,9 @@ impl CloudflareSolver {
         if self.lookup_zone_id(zone_name).await?.is_some() {
             Ok(())
         } else {
-            Err(CertError::DnsChallengeSetupFailed(format!(
+            Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Could not find Cloudflare zone: {zone_name}"
-            )))
+            ))))
         }
     }
 
@@ -151,9 +159,9 @@ impl CloudflareSolver {
             }
         }
 
-        Err(CertError::DnsChallengeSetupFailed(format!(
+        Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
             "Could not find Cloudflare zone for domain: {domain}"
-        )))
+        ))))
     }
 
     async fn find_zone_id(&self, domain: &str) -> Result<String, CertError> {
@@ -163,9 +171,9 @@ impl CloudflareSolver {
             }
         }
 
-        Err(CertError::DnsChallengeSetupFailed(format!(
+        Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
             "Could not find Cloudflare zone for domain: {domain}"
-        )))
+        ))))
     }
 
     async fn upsert_dns_record(
@@ -191,22 +199,26 @@ impl CloudflareSolver {
             .send()
             .await
             .map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!("Cloudflare API request failed: {e}"))
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                    "Cloudflare API request failed: {e}"
+                )))
             })?;
         let list_text = list_resp.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read Cloudflare response: {e}"
+            )))
         })?;
         let list_body: CfResponse<Vec<CfDnsRecord>> =
             serde_json::from_str(&list_text).map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!(
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                     "Failed to parse Cloudflare response: {e}"
-                ))
+                )))
             })?;
         if !list_body.success {
-            return Err(CertError::DnsChallengeSetupFailed(format!(
+            return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Cloudflare DNS record lookup failed: {}",
                 Self::cf_error(&list_body.errors)
-            )));
+            ))));
         }
 
         let payload = serde_json::json!({
@@ -232,21 +244,27 @@ impl CloudflareSolver {
             .send()
             .await
             .map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!("Cloudflare update failed: {e}"))
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                    "Cloudflare update failed: {e}"
+                )))
             })?;
         let text = resp.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read Cloudflare response: {e}"
+            )))
         })?;
         let body: CfResponse<serde_json::Value> = serde_json::from_str(&text).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to parse Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to parse Cloudflare response: {e}"
+            )))
         })?;
         if body.success {
             Ok(())
         } else {
-            Err(CertError::DnsChallengeSetupFailed(format!(
+            Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Cloudflare DNS update failed: {}",
                 Self::cf_error(&body.errors)
-            )))
+            ))))
         }
     }
 }
@@ -300,22 +318,26 @@ impl DnsRecordUpdater for CloudflareSolver {
             .send()
             .await
             .map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!("Cloudflare API request failed: {e}"))
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                    "Cloudflare API request failed: {e}"
+                )))
             })?;
         let list_text = list_resp.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read Cloudflare response: {e}"
+            )))
         })?;
         let list_body: CfResponse<Vec<CfDnsRecord>> =
             serde_json::from_str(&list_text).map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!(
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                     "Failed to parse Cloudflare response: {e}"
-                ))
+                )))
             })?;
         if !list_body.success {
-            return Err(CertError::DnsChallengeSetupFailed(format!(
+            return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Cloudflare DNS record lookup failed: {}",
                 Self::cf_error(&list_body.errors)
-            )));
+            ))));
         }
 
         let existing = list_body.result.unwrap_or_default();
@@ -336,25 +358,27 @@ impl DnsRecordUpdater for CloudflareSolver {
                     .send()
                     .await
                     .map_err(|e| {
-                        CertError::DnsChallengeSetupFailed(format!(
+                        CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                             "Cloudflare API request failed: {e}"
-                        ))
+                        )))
                     })?;
                 let del_text = del_resp.text().await.map_err(|e| {
-                    CertError::DnsChallengeSetupFailed(format!(
+                    CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                         "Failed to read Cloudflare response: {e}"
-                    ))
+                    )))
                 })?;
                 let del_body: CfResponse<serde_json::Value> = serde_json::from_str(&del_text)
                     .map_err(|e| {
-                        CertError::DnsChallengeSetupFailed(format!(
+                        CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                             "Failed to parse Cloudflare response: {e}"
-                        ))
+                        )))
                     })?;
                 if !del_body.success {
-                    return Err(CertError::DnsChallengeSetupFailed(format!(
-                        "Cloudflare DNS record deletion failed: {}",
-                        Self::cf_error(&del_body.errors)
+                    return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(
+                        format!(
+                            "Cloudflare DNS record deletion failed: {}",
+                            Self::cf_error(&del_body.errors)
+                        ),
                     )));
                 }
             }
@@ -379,23 +403,27 @@ impl DnsRecordUpdater for CloudflareSolver {
                     .send()
                     .await
                     .map_err(|e| {
-                        CertError::DnsChallengeSetupFailed(format!("Cloudflare create failed: {e}"))
+                        CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                            "Cloudflare create failed: {e}"
+                        )))
                     })?;
                 let create_text = create_resp.text().await.map_err(|e| {
-                    CertError::DnsChallengeSetupFailed(format!(
+                    CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                         "Failed to read Cloudflare response: {e}"
-                    ))
+                    )))
                 })?;
                 let create_body: CfResponse<serde_json::Value> = serde_json::from_str(&create_text)
                     .map_err(|e| {
-                        CertError::DnsChallengeSetupFailed(format!(
+                        CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                             "Failed to parse Cloudflare response: {e}"
-                        ))
+                        )))
                     })?;
                 if !create_body.success {
-                    return Err(CertError::DnsChallengeSetupFailed(format!(
-                        "Cloudflare DNS record creation failed: {}",
-                        Self::cf_error(&create_body.errors)
+                    return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(
+                        format!(
+                            "Cloudflare DNS record creation failed: {}",
+                            Self::cf_error(&create_body.errors)
+                        ),
                     )));
                 }
             }
@@ -431,22 +459,28 @@ impl DnsChallengeSolver for CloudflareSolver {
             .send()
             .await
             .map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!("Failed to create DNS record: {e}"))
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                    "Failed to create DNS record: {e}"
+                )))
             })?;
 
         let text = resp.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read Cloudflare response: {e}"
+            )))
         })?;
 
         let body: CfResponse<CfDnsRecord> = serde_json::from_str(&text).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to parse Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to parse Cloudflare response: {e}"
+            )))
         })?;
 
         if !body.success {
-            return Err(CertError::DnsChallengeSetupFailed(format!(
+            return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Cloudflare DNS record creation failed: {}",
                 Self::cf_error(&body.errors)
-            )));
+            ))));
         }
 
         if let Some(record) = body.result {
@@ -471,15 +505,21 @@ impl DnsChallengeSolver for CloudflareSolver {
             .send()
             .await
             .map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to delete DNS record: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to delete DNS record: {e}"
+            )))
         })?;
 
         let text = resp.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read Cloudflare response: {e}"
+            )))
         })?;
 
         let body: CfResponse<serde_json::Value> = serde_json::from_str(&text).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to parse Cloudflare response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to parse Cloudflare response: {e}"
+            )))
         })?;
 
         if !body.success {

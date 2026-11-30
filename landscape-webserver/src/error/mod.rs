@@ -257,6 +257,7 @@ mod tests {
     use super::*;
     use landscape_common::database::ConfigId;
     use landscape_common::database::error::DbError;
+    use landscape_common::domain::cert::{CertConfigError, CertError};
     use landscape_common::domain::ddns::DdnsError;
     use landscape_common::domain::dns::provider_profile::{
         DnsProviderProfileConfigError, DnsProviderProfileError,
@@ -397,6 +398,7 @@ mod tests {
             )),
             LandscapeApiError::DnsRule(DnsRuleError::Database(DbError::Conflict)),
             LandscapeApiError::Geo(GeoError::Database(DbError::Conflict)),
+            LandscapeApiError::Cert(CertError::Database(DbError::Conflict)),
         ] {
             assert_eq!(e.error_id(), "config.conflict");
             assert_eq!(e.http_status(), StatusCode::CONFLICT);
@@ -405,6 +407,15 @@ mod tests {
                 "Configuration has been modified by others. Please refresh and try again."
             );
         }
+    }
+
+    #[test]
+    fn nested_cert_config_error_preserves_id_and_status() {
+        let e = LandscapeApiError::ServiceConfig(ServiceConfigError::Cert(
+            CertConfigError::StagingNotSupported,
+        ));
+        assert_eq!(e.error_id(), "cert.staging_not_supported");
+        assert_eq!(e.http_status(), StatusCode::BAD_REQUEST);
     }
 
     #[test]

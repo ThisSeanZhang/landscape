@@ -11,7 +11,7 @@
 //     https://cloud.tencent.com/document/product/302/9501
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
-use landscape_common::domain::cert::CertError;
+use landscape_common::domain::cert::{CertError, CertServiceError};
 use reqwest::Client;
 use reqwest::header::{CONTENT_TYPE, HOST};
 use serde::Deserialize;
@@ -132,7 +132,9 @@ impl TencentSolver {
 
     fn hmac_sha256(key: &[u8], message: &str) -> Result<Vec<u8>, CertError> {
         let mut mac = HmacSha256::new_from_slice(key).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to initialize Tencent signer: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to initialize Tencent signer: {e}"
+            )))
         })?;
         mac.update(message.as_bytes());
         Ok(mac.finalize().into_bytes().to_vec())
@@ -140,7 +142,9 @@ impl TencentSolver {
 
     fn host_header(&self) -> Result<String, CertError> {
         let url = reqwest::Url::parse(&self.base_url).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Invalid Tencent API base URL: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Invalid Tencent API base URL: {e}"
+            )))
         })?;
         let host = url.host_str().unwrap_or(TENCENT_API_HOST);
         let Some(port) = url.port() else {
@@ -190,7 +194,9 @@ impl TencentSolver {
         T: for<'de> Deserialize<'de>,
     {
         let payload_str = serde_json::to_string(&payload).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to serialize Tencent payload: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to serialize Tencent payload: {e}"
+            )))
         })?;
         let timestamp = Utc::now().timestamp();
         let authorization = self.authorization(action, timestamp, &payload_str)?;
@@ -208,25 +214,33 @@ impl TencentSolver {
             .send()
             .await
             .map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!("Tencent API request failed: {e}"))
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                    "Tencent API request failed: {e}"
+                )))
             })?;
 
         let text = response.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to read Tencent response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to read Tencent response: {e}"
+            )))
         })?;
         let envelope: TencentEnvelope<Value> = serde_json::from_str(&text).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to parse Tencent response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to parse Tencent response: {e}"
+            )))
         })?;
 
         if let Some(error) = envelope.response.error {
-            return Err(CertError::DnsChallengeSetupFailed(format!(
+            return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Tencent {action} failed [{}]: {}",
                 error.code, error.message
-            )));
+            ))));
         }
 
         let body = serde_json::from_value(envelope.response.body).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Failed to parse Tencent response: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Failed to parse Tencent response: {e}"
+            )))
         })?;
         Ok(body)
     }
@@ -324,9 +338,9 @@ impl TencentSolver {
             }
         }
 
-        Err(CertError::DnsChallengeSetupFailed(format!(
+        Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
             "Could not find Tencent DNS zone for domain: {domain}"
-        )))
+        ))))
     }
 
     async fn upsert_dns_record(

@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use chrono::Utc;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use landscape_common::domain::cert::CertError;
+use landscape_common::domain::cert::{CertError, CertServiceError};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -119,14 +119,14 @@ impl GoogleSolver {
     ) -> Result<Self, CertError> {
         let account: GoogleServiceAccount =
             serde_json::from_str(&service_account_json).map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!(
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                     "Failed to parse Google service account JSON: {e}"
-                ))
+                )))
             })?;
         if account.project_id.trim().is_empty() {
-            return Err(CertError::DnsChallengeSetupFailed(
+            return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(
                 "Google service account JSON must include project_id".to_string(),
-            ));
+            )));
         }
 
         Ok(Self {
@@ -141,9 +141,9 @@ impl GoogleSolver {
 
     fn encoding_key(&self) -> Result<EncodingKey, CertError> {
         EncodingKey::from_rsa_pem(self.account.private_key.as_bytes()).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!(
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Failed to parse Google service account private key: {e}"
-            ))
+            )))
         })
     }
 
@@ -196,9 +196,9 @@ impl GoogleSolver {
         };
         let assertion =
             jsonwebtoken::encode(&header, &claims, &self.encoding_key()?).map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!(
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                     "Failed to sign Google service account JWT: {e}"
-                ))
+                )))
             })?;
         let form_body = format!(
             "grant_type={}&assertion={}",
@@ -214,25 +214,25 @@ impl GoogleSolver {
             .send()
             .await
             .map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!(
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                     "Google OAuth token request failed: {e}"
-                ))
+                )))
             })?;
         let status = response.status();
         let body = response.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!(
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Failed to read Google OAuth token response: {e}"
-            ))
+            )))
         })?;
         if !status.is_success() {
-            return Err(CertError::DnsChallengeSetupFailed(format!(
+            return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Google OAuth token request failed ({status}): {body}"
-            )));
+            ))));
         }
         let token: GoogleTokenResponse = serde_json::from_str(&body).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!(
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Failed to parse Google OAuth token response: {e}"
-            ))
+            )))
         })?;
         let cached = GoogleToken {
             access_token: token.access_token.clone(),
@@ -260,32 +260,34 @@ impl GoogleSolver {
         let mut request = self.client.request(method, url).bearer_auth(token);
         if let Some(body) = body {
             let body = serde_json::to_string(&body).map_err(|e| {
-                CertError::DnsChallengeSetupFailed(format!(
+                CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                     "Failed to serialize Google Cloud DNS request body: {e}"
-                ))
+                )))
             })?;
             request = request.header("Content-Type", "application/json").body(body);
         }
 
         let response = request.send().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!("Google Cloud DNS request failed: {e}"))
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
+                "Google Cloud DNS request failed: {e}"
+            )))
         })?;
         let status = response.status();
         let text = response.text().await.map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!(
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Failed to read Google Cloud DNS response: {e}"
-            ))
+            )))
         })?;
         if !status.is_success() {
-            return Err(CertError::DnsChallengeSetupFailed(format!(
+            return Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Google Cloud DNS request failed ({status}): {text}"
-            )));
+            ))));
         }
 
         serde_json::from_str(&text).map_err(|e| {
-            CertError::DnsChallengeSetupFailed(format!(
+            CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Failed to parse Google Cloud DNS response: {e}"
-            ))
+            )))
         })
     }
 
@@ -318,9 +320,9 @@ impl GoogleSolver {
         }) {
             Ok(())
         } else {
-            Err(CertError::DnsChallengeSetupFailed(format!(
+            Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
                 "Could not find Google Cloud DNS managed zone: {zone_name}"
-            )))
+            ))))
         }
     }
 
@@ -349,9 +351,9 @@ impl GoogleSolver {
             }
         }
 
-        Err(CertError::DnsChallengeSetupFailed(format!(
+        Err(CertError::Service(CertServiceError::DnsChallengeSetupFailed(format!(
             "Could not find Google Cloud DNS managed zone for domain: {domain}"
-        )))
+        ))))
     }
 
     async fn get_record_set(
