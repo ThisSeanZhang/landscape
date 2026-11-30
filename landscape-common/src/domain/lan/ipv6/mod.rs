@@ -16,7 +16,7 @@ pub use config::{
 pub use dhcpv6_config::{
     DEFAULT_IA_NA_POOL_SPAN, DHCPv6IANAConfig, DHCPv6IAPDConfig, DHCPv6ServerConfig,
 };
-pub use error::LanIPv6Error;
+pub use error::{LanIPv6ConfigError, LanIPv6Error};
 
 pub use prefix_group::{
     validate_cross_interface_v2, validate_cross_interface_v2_with_pd_context,

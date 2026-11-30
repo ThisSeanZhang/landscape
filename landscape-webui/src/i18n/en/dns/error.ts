@@ -12,6 +12,7 @@ export default {
   "dns_service.internal": "DNS service internal error: {0}",
   "dns_service.io": "DNS service I/O error",
   "dns_service.cache": "DNS cache error: {0}",
+  "dns_service.config_source": "Failed to load DNS runtime configuration",
   "dns_domain.invalid": "Invalid domain name '{domain}'",
   "dns_rule.not_found": "DNS rule not found (ID: {0})",
   "dns_upstream.not_found": "DNS upstream config not found (ID: {0})",

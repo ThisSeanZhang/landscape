@@ -83,8 +83,13 @@ async fn assert_invalid_gateway_import_preserves_existing_state(lock_exists: boo
     // other services' persisted configuration and leave gateway rules unusable.
     assert!(!runtime.gateway.enable);
     let result = prepare_startup_init(home.path(), &runtime, Some(import)).await;
-    let Err(StartupError::InitConfig(InitConfigError::Invalid { reason })) = result else {
-        panic!("invalid gateway import must fail during startup preflight");
+    let reason = match result {
+        Err(StartupError::InitConfig(InitConfigError::Invalid { reason })) => reason,
+        Err(StartupError::InitConfig(InitConfigError::Gateway(error))) => error.to_string(),
+        Err(other) => {
+            panic!("invalid gateway import failed with unexpected error: {other:?}")
+        }
+        Ok(_) => panic!("invalid gateway import must fail during startup preflight"),
     };
     assert!(reason.contains("bad header"), "unexpected import error: {reason}");
 

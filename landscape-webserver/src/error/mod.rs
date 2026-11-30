@@ -266,7 +266,7 @@ mod tests {
     use landscape_common::domain::flow::FlowRuleError;
     use landscape_common::domain::gateway::{GatewayRuleConfigError, GatewayServiceError};
     use landscape_common::domain::geo::{GeoConfigError, GeoError};
-    use landscape_common::domain::lan::ipv6::LanIPv6Error;
+    use landscape_common::domain::lan::ipv6::{LanIPv6ConfigError, LanIPv6Error};
     use landscape_common::domain::static_nat::error::StaticNatError;
     use sea_orm::DbErr;
 
@@ -392,7 +392,7 @@ mod tests {
             LandscapeApiError::Ddns(DdnsError::Database(DbError::Conflict)),
             LandscapeApiError::FlowRule(FlowRuleError::Database(DbError::Conflict)),
             LandscapeApiError::StaticNat(StaticNatError::Database(DbError::Conflict)),
-            LandscapeApiError::LanIPv6(LanIPv6Error::Internal(DbError::Conflict)),
+            LandscapeApiError::LanIPv6(LanIPv6Error::Database(DbError::Conflict)),
             LandscapeApiError::DnsProviderProfile(DnsProviderProfileError::Database(
                 DbError::Conflict,
             )),
@@ -407,6 +407,14 @@ mod tests {
                 "Configuration has been modified by others. Please refresh and try again."
             );
         }
+    }
+
+    #[test]
+    fn nested_lan_ipv6_config_error_preserves_id_and_status() {
+        let e =
+            LandscapeApiError::LanIPv6(LanIPv6Error::Config(LanIPv6ConfigError::ConfigConflict));
+        assert_eq!(e.error_id(), "lan_ipv6.config_conflict");
+        assert_eq!(e.http_status(), StatusCode::CONFLICT);
     }
 
     #[test]

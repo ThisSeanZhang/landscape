@@ -325,9 +325,12 @@ targets = [{{ address = "127.0.0.1", port = 443 }}]
                 let error = import_init_config_content(home.path(), &content, upload_only)
                     .await
                     .unwrap_err();
-                let LandscapeApiError::InitConfig(InitConfigError::Invalid { reason }) = error
-                else {
-                    panic!("expected invalid import error, got {error:?}");
+                let reason = match error {
+                    LandscapeApiError::InitConfig(InitConfigError::Invalid { reason }) => reason,
+                    LandscapeApiError::InitConfig(InitConfigError::Gateway(error)) => {
+                        error.to_string()
+                    }
+                    other => panic!("expected invalid import error, got {other:?}"),
                 };
                 assert!(reason.contains(expected_error), "unexpected validation error: {reason}");
                 for (name, content) in original_files {

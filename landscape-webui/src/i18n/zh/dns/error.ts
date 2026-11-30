@@ -12,6 +12,7 @@ export default {
   "dns_service.internal": "DNS 服务内部错误: {0}",
   "dns_service.io": "DNS 服务输入输出错误",
   "dns_service.cache": "DNS 缓存错误: {0}",
+  "dns_service.config_source": "DNS 运行时配置加载失败",
   "dns_domain.invalid": "无效的域名: '{domain}'",
   "dns_rule.not_found": "找不到 DNS 规则 (ID: {0})",
   "dns_upstream.not_found": "找不到 DNS 上游配置 (ID: {0})",

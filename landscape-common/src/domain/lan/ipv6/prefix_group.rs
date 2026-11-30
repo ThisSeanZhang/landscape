@@ -5,7 +5,9 @@ use super::config::{
     IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig,
     PrefixGroupServiceKind, PrefixParentSource,
 };
-use super::error::{LanIPv6Error, PrefixSlotOverlapDetails, WanReservedPrefixConflictDetails};
+use super::error::{
+    LanIPv6ConfigError, PrefixSlotOverlapDetails, WanReservedPrefixConflictDetails,
+};
 use super::runtime::{ExpandedParentKey, ExpandedPrefixEntry, PdPrefixContextMap};
 use crate::service::ServiceConfigError;
 
@@ -624,7 +626,7 @@ pub fn validate_global_prefix_conflicts(
     pending: &LanIPv6ServiceConfigV2,
     existing: &[LanIPv6ServiceConfigV2],
     pd_contexts: Option<&PdPrefixContextMap>,
-) -> Result<(), LanIPv6Error> {
+) -> Result<(), LanIPv6ConfigError> {
     let merged = build_merged_configs(pending, existing);
 
     let mut sourced_entries: Vec<SourcedEntry> = Vec::new();
@@ -651,7 +653,7 @@ pub fn validate_global_prefix_conflicts(
             continue;
         };
         if start == 0 {
-            return Err(LanIPv6Error::WanReservedPrefixConflict(Box::new(
+            return Err(LanIPv6ConfigError::WanReservedPrefixConflict(Box::new(
                 WanReservedPrefixConflictDetails {
                     iface_name: sourced.iface_name.clone(),
                     group_id: sourced.group_id.clone(),
@@ -696,19 +698,21 @@ pub fn validate_global_prefix_conflicts(
                 format!("{}-{}", overlap_start, overlap_end)
             };
 
-            return Err(LanIPv6Error::PrefixSlotOverlap(Box::new(PrefixSlotOverlapDetails {
-                slot_range,
-                left_iface_name: left.iface_name.clone(),
-                left_group_id: left.group_id.clone(),
-                left_service_kind: left.service_kind_label().to_string(),
-                left_index_range: left.index_range(),
-                left_pool_len: left.entry.pool_len,
-                right_iface_name: right.iface_name.clone(),
-                right_group_id: right.group_id.clone(),
-                right_service_kind: right.service_kind_label().to_string(),
-                right_index_range: right.index_range(),
-                right_pool_len: right.entry.pool_len,
-            })));
+            return Err(LanIPv6ConfigError::PrefixSlotOverlap(Box::new(
+                PrefixSlotOverlapDetails {
+                    slot_range,
+                    left_iface_name: left.iface_name.clone(),
+                    left_group_id: left.group_id.clone(),
+                    left_service_kind: left.service_kind_label().to_string(),
+                    left_index_range: left.index_range(),
+                    left_pool_len: left.entry.pool_len,
+                    right_iface_name: right.iface_name.clone(),
+                    right_group_id: right.group_id.clone(),
+                    right_service_kind: right.service_kind_label().to_string(),
+                    right_index_range: right.index_range(),
+                    right_pool_len: right.entry.pool_len,
+                },
+            )));
         }
     }
 

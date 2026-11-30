@@ -4,7 +4,7 @@ use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::lan::ipv6::{
-    LanIPv6ServiceConfigV2, validate_global_prefix_conflicts,
+    LanIPv6Error, LanIPv6ServiceConfigV2, validate_global_prefix_conflicts,
 };
 use landscape_common::service::ServiceStatus;
 use landscape_common::service::controller::ConfigStoreServiceController;
@@ -102,7 +102,8 @@ async fn handle_lan_ipv6(
     let pd_contexts = state.managed.wan_link_service.get_pd_prefix_contexts().await;
     let existing_configs: Vec<LanIPv6ServiceConfigV2> =
         state.managed.lan_ipv6_service.list().await.unwrap_or_default();
-    validate_global_prefix_conflicts(&config, &existing_configs, Some(&pd_contexts))?;
+    validate_global_prefix_conflicts(&config, &existing_configs, Some(&pd_contexts))
+        .map_err(LanIPv6Error::from)?;
     config.config.validate_with_pd_context(Some(&pd_contexts))?;
 
     state.managed.lan_ipv6_service.save_config(config).await?;

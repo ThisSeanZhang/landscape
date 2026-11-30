@@ -60,9 +60,10 @@ impl fmt::Display for PrefixSlotOverlapDetails {
     }
 }
 
+/// Pure LAN IPv6 configuration/prefix-validation error.
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
-pub enum LanIPv6Error {
+pub enum LanIPv6ConfigError {
     #[error("LAN IPv6 configuration has been modified. Please refresh and try again.")]
     #[api_error(id = "lan_ipv6.config_conflict", status = 409)]
     ConfigConflict,
@@ -74,8 +75,16 @@ pub enum LanIPv6Error {
     #[error("{0}")]
     #[api_error(id = "lan_ipv6.prefix_conflict.overlap", status = 409, serialize)]
     PrefixSlotOverlap(Box<PrefixSlotOverlapDetails>),
+}
 
+/// Application-layer LAN IPv6 error.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum LanIPv6Error {
     #[error(transparent)]
     #[api_error(transparent)]
-    Internal(#[from] DbError),
+    Config(#[from] LanIPv6ConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Database(#[from] DbError),
 }
