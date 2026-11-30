@@ -7,7 +7,7 @@ use landscape_common::{
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use landscape_common::domain::flow::FlowRuleError;
+use landscape_common::domain::flow::{FlowRuleConfigError, FlowRuleError};
 
 use crate::LandscapeApp;
 use crate::api::JsonBody;
@@ -55,7 +55,7 @@ async fn get_flow_rule_by_flow_id(
     if let Some(config) = result.into_iter().next() {
         LandscapeApiResp::success(config.into())
     } else {
-        Err(FlowRuleError::NotFound(Default::default()))?
+        Err(FlowRuleError::Config(FlowRuleConfigError::NotFound(Default::default())))?
     }
 }
 
@@ -77,7 +77,7 @@ async fn get_flow_rule(
     if let Some(config) = result {
         LandscapeApiResp::success(config.into())
     } else {
-        Err(FlowRuleError::NotFound(id))?
+        Err(FlowRuleError::Config(FlowRuleConfigError::NotFound(id)))?
     }
 }
 

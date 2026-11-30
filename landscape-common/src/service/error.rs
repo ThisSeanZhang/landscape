@@ -32,6 +32,10 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     StaticNat(#[from] crate::domain::static_nat::error::StaticNatConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Flow(#[from] crate::domain::flow::error::FlowRuleConfigError),
 }
 
 impl ServiceConfigError {

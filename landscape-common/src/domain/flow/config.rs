@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::database::repository::LandscapeDBStore;
 use crate::domain::flow::DEFAULT_FLOW_ID;
+use crate::domain::flow::error::FlowRuleConfigError;
 use crate::domain::flow::mark::{FLOW_ID_MASK, FlowMark};
 use crate::domain::geo::GeoConfigKey;
 use crate::net::MacAddr;
@@ -93,38 +94,30 @@ pub const MAX_FLOW_ID: u32 = FLOW_ID_MASK as u32;
 impl crate::database::validator::ValidatableConfig for FlowConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         if self.flow_id == DEFAULT_FLOW_ID {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "flow_id {DEFAULT_FLOW_ID} is reserved for the default flow and cannot be used by a flow config"
-                ),
-            });
+            return Err(FlowRuleConfigError::ReservedFlowId(self.flow_id).into());
         }
         if self.flow_id > MAX_FLOW_ID {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("flow_id {} must be <= {MAX_FLOW_ID}", self.flow_id),
-            });
+            return Err(FlowRuleConfigError::FlowIdOutOfRange {
+                flow_id: self.flow_id,
+                max: MAX_FLOW_ID,
+            }
+            .into());
         }
         for rule in &self.flow_match_rules {
             rule.validate()?;
         }
 
         if !self.flow_targets.is_empty() && self.flow_targets.iter().all(|t| t.weight == 0) {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "flow targets must not all have zero weight".to_string(),
-            });
+            return Err(FlowRuleConfigError::InvalidTargetWeight.into());
         }
         if self.flow_targets.len() > MAX_FLOW_TARGETS {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("too many flow targets (max {MAX_FLOW_TARGETS})"),
-            });
+            return Err(FlowRuleConfigError::TooManyTargets.into());
         }
 
         let mut seen = std::collections::HashSet::new();
         for rule in &self.flow_match_rules {
             if !seen.insert(&rule.mode) {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("duplicate entry rule mode '{}'", rule.mode),
-                });
+                return Err(FlowRuleConfigError::DuplicateEntryRule(rule.mode.to_string()).into());
             }
         }
 
@@ -173,11 +166,12 @@ impl FlowEntryMatchMode {
             };
 
             if *prefix_len > max_prefix_len {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "flow entry rule prefix_len ({prefix_len}) must be <= {max_prefix_len} for {ip}",
-                    ),
-                });
+                return Err(FlowRuleConfigError::InvalidPrefixLen {
+                    ip: *ip,
+                    prefix_len: *prefix_len,
+                    max_prefix_len,
+                }
+                .into());
             }
         }
 

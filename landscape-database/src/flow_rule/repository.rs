@@ -5,8 +5,8 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::flow::config::FlowConfig;
 use landscape_common::domain::flow::{
-    FlowEntryMatchMode, FlowEntryRule, FlowRuleError, FlowTarget, ResolvedFlowEntryMatchMode,
-    ResolvedFlowEntryRule, RuntimeFlowConfig,
+    FlowEntryMatchMode, FlowEntryRule, FlowRuleConfigError, FlowRuleError, FlowTarget,
+    ResolvedFlowEntryMatchMode, ResolvedFlowEntryRule, RuntimeFlowConfig,
 };
 use migration::Expr;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
@@ -182,7 +182,7 @@ impl FlowConfigRepository {
         devices.extend(self.load_devices_for_modes(modes).await?);
 
         if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
-            return Err(FlowRuleError::DeviceNotFound(device_id));
+            return Err(FlowRuleConfigError::DeviceNotFound(device_id).into());
         }
 
         for mode in modes {
@@ -213,7 +213,7 @@ impl FlowConfigRepository {
         let devices = self.load_devices_for_modes(modes).await?;
 
         if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
-            return Err(FlowRuleError::DeviceNotFound(device_id));
+            return Err(FlowRuleConfigError::DeviceNotFound(device_id).into());
         }
 
         Ok(modes
@@ -244,7 +244,7 @@ impl FlowConfigRepository {
         let devices = self.load_devices_for_modes(modes).await?;
 
         if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
-            return Err(FlowRuleError::DeviceNotFound(device_id));
+            return Err(FlowRuleConfigError::DeviceNotFound(device_id).into());
         }
 
         Ok(())
@@ -424,10 +424,13 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
         &self,
         config: &mut FlowConfig,
     ) -> Result<(), landscape_common::service::ServiceConfigError> {
-        fn map_err(
-            e: landscape_common::domain::flow::FlowRuleError,
-        ) -> landscape_common::service::ServiceConfigError {
-            landscape_common::service::ServiceConfigError::InvalidConfig { reason: e.to_string() }
+        fn map_err(e: FlowRuleError) -> landscape_common::service::ServiceConfigError {
+            match e {
+                FlowRuleError::Config(e) => e.into(),
+                FlowRuleError::Database(e) => {
+                    landscape_common::service::ServiceConfigError::internal(e)
+                }
+            }
         }
 
         // Interface targets reference wan links by uuid; resolve strictly
@@ -457,20 +460,21 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
 
         let resolved_modes = self.resolve_modes(&modes).await.map_err(map_err)?;
         if let Some(duplicate) = find_duplicate_resolved_modes(&resolved_modes) {
-            return Err(landscape_common::service::ServiceConfigError::InvalidConfig {
-                reason: format!("duplicate entry rule mode '{duplicate}' after resolution"),
-            });
+            return Err(landscape_common::service::ServiceConfigError::Flow(
+                FlowRuleConfigError::DuplicateEntryRule(duplicate.to_string()),
+            ));
         }
 
         if let Some((conflict_mode, conflict_config)) =
             self.find_resolved_conflict_for_modes(config.id, &modes).await.map_err(map_err)?
         {
-            return Err(landscape_common::service::ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "entry rule '{}' conflicts with flow '{}' (flow_id {})",
-                    conflict_mode, conflict_config.remark, conflict_config.flow_id
-                ),
-            });
+            return Err(landscape_common::service::ServiceConfigError::Flow(
+                FlowRuleConfigError::ConflictEntryRule {
+                    rule: conflict_mode.to_string(),
+                    flow_remark: conflict_config.remark,
+                    flow_id: conflict_config.flow_id,
+                },
+            ));
         }
         Ok(())
     }
@@ -478,9 +482,14 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
 
 #[cfg(test)]
 mod wan_link_ref_tests {
+    use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::domain::flow::{FlowTarget, WeightedFlowTarget, config::FlowConfig};
+    use landscape_common::domain::flow::{
+        FlowEntryMatchMode, FlowEntryRule, FlowRuleConfigError, FlowTarget, WeightedFlowTarget,
+        config::FlowConfig,
+    };
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
+    use landscape_common::service::ServiceConfigError;
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;

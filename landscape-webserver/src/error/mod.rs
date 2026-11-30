@@ -388,7 +388,7 @@ mod tests {
     fn nested_db_error_conflict_delegates_id_status_and_message() {
         for e in [
             LandscapeApiError::Ddns(DdnsError::Internal(DbError::Conflict)),
-            LandscapeApiError::FlowRule(FlowRuleError::Internal(DbError::Conflict)),
+            LandscapeApiError::FlowRule(FlowRuleError::Database(DbError::Conflict)),
             LandscapeApiError::StaticNat(StaticNatError::Database(DbError::Conflict)),
             LandscapeApiError::LanIPv6(LanIPv6Error::Internal(DbError::Conflict)),
             LandscapeApiError::DnsProviderProfile(DnsProviderProfileError::Database(

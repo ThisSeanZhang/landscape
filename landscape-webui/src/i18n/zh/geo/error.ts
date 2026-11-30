@@ -20,4 +20,6 @@ export default {
   "geo.raw_dat_download_running": "Geo 源文件正在下载中",
   "geo_matcher.read_failed": "读取 geosite 缓存失败: '{name}:{key}'",
   "dst_ip_rule.not_found": "找不到目标 IP 规则 (ID: {0})",
+  "dst_ip_rule.cannot_change_flow":
+    "目标 IP 规则 '{0}' 不能移动到其他流；请在目标流中删除并新建规则",
 };

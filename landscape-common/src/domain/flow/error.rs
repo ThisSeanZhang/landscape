@@ -1,11 +1,14 @@
+use std::net::IpAddr;
+
 use landscape_macro::LdApiError;
 
 use crate::database::ConfigId;
 use crate::database::error::DbError;
 
+/// Pure flow rule configuration/validation error.
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
-pub enum FlowRuleError {
+pub enum FlowRuleConfigError {
     #[error("Flow rule '{0}' not found")]
     #[api_error(id = "flow_rule.not_found", status = 404)]
     NotFound(ConfigId),
@@ -30,9 +33,29 @@ pub enum FlowRuleError {
     #[api_error(id = "flow_rule.device_not_found", status = 404)]
     DeviceNotFound(ConfigId),
 
+    #[error("flow_id {0} is reserved for the default flow and cannot be used by a flow config")]
+    #[api_error(id = "flow_rule.reserved_flow_id", status = 400)]
+    ReservedFlowId(u32),
+
+    #[error("flow_id {flow_id} must be <= {max}")]
+    #[api_error(id = "flow_rule.flow_id_out_of_range", status = 400)]
+    FlowIdOutOfRange { flow_id: u32, max: u32 },
+
+    #[error("flow entry rule prefix_len ({prefix_len}) must be <= {max_prefix_len} for {ip}")]
+    #[api_error(id = "flow_rule.invalid_prefix_len", status = 400)]
+    InvalidPrefixLen { ip: IpAddr, prefix_len: u8, max_prefix_len: u8 },
+}
+
+/// Application-layer flow rule error.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum FlowRuleError {
     #[error(transparent)]
     #[api_error(transparent)]
-    Internal(#[from] DbError),
+    Config(#[from] FlowRuleConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Database(#[from] DbError),
 }
 
 /// Error returned when a DNS listener socket cannot be inserted into the

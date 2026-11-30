@@ -20,4 +20,6 @@ export default {
   "geo.raw_dat_download_running": "Geo source download already running",
   "geo_matcher.read_failed": "Failed to read geosite cache '{name}:{key}'",
   "dst_ip_rule.not_found": "Destination IP rule not found (ID: {0})",
+  "dst_ip_rule.cannot_change_flow":
+    "Destination IP rule '{0}' cannot be moved to another flow; delete it and create a new rule in the target flow instead",
 };
