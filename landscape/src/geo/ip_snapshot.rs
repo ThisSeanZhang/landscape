@@ -1,6 +1,6 @@
 use std::{io::Read, path::Path};
 
-use landscape_common::domain::geo::{GeoError, GeoIpFileFormat};
+use landscape_common::domain::geo::{GeoConfigError, GeoError, GeoIpFileFormat, GeoServiceError};
 use landscape_protobuf::{
     GeoIpDatStream, GeoIpStreamEvent, GeoIpTxtStream, GeoSnapshotError, IpSnapshotWriter,
 };
@@ -74,12 +74,12 @@ where
     let mut entries = 0usize;
     for event in events {
         if cancel.is_cancelled() {
-            return Err(GeoError::TaskCancelled);
+            return Err(GeoError::Service(GeoServiceError::TaskCancelled));
         }
         match event? {
             GeoIpStreamEvent::EntryStart { country_code } => {
                 if current_key {
-                    return Err(GeoError::IpDatDecodeError);
+                    return Err(GeoError::Config(GeoConfigError::IpDatDecodeError));
                 }
                 writer
                     .start_key(&country_code)
@@ -88,7 +88,7 @@ where
             }
             GeoIpStreamEvent::Cidr(cidr) => {
                 if !current_key {
-                    return Err(GeoError::IpDatDecodeError);
+                    return Err(GeoError::Config(GeoConfigError::IpDatDecodeError));
                 }
                 writer
                     .write_cidr(cidr.ip, cidr.prefix)
@@ -96,7 +96,7 @@ where
             }
             GeoIpStreamEvent::EntryEnd => {
                 if !current_key {
-                    return Err(GeoError::IpDatDecodeError);
+                    return Err(GeoError::Config(GeoConfigError::IpDatDecodeError));
                 }
                 writer
                     .end_key()
@@ -108,13 +108,13 @@ where
     }
 
     if current_key {
-        return Err(GeoError::IpDatDecodeError);
+        return Err(GeoError::Config(GeoConfigError::IpDatDecodeError));
     }
     Ok(entries)
 }
 
 fn snapshot_error(context: &str, error: GeoSnapshotError) -> GeoError {
-    GeoError::RawDatReadFailed(format!("{context}: {error}"))
+    GeoError::Service(GeoServiceError::RawDatReadFailed(format!("{context}: {error}")))
 }
 
 #[cfg(test)]

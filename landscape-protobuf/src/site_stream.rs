@@ -1,6 +1,9 @@
 use std::io::{self, BufReader, Read};
 
-use landscape_common::{domain::dns::rule::DomainMatchType, domain::geo::GeoError};
+use landscape_common::{
+    domain::dns::rule::DomainMatchType,
+    domain::geo::{GeoConfigError, GeoError, GeoServiceError},
+};
 use quick_protobuf::{BytesReader, MessageRead};
 
 use crate::protobuf_stream::{
@@ -59,13 +62,13 @@ impl<R: Read> GeoSiteStream<R> {
                         return Ok(None);
                     };
                     if tag == 0 {
-                        return Err(GeoError::SiteDatDecodeError);
+                        return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                     }
                     let field_number = tag >> 3;
                     let wire_type = (tag & 0x07) as u8;
                     if field_number == 1 {
                         if wire_type != 2 {
-                            return Err(GeoError::SiteDatDecodeError);
+                            return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                         }
                         let length = read_varint(&mut self.reader).map_err(stream_io_error)?;
                         self.state =
@@ -89,7 +92,7 @@ impl<R: Read> GeoSiteStream<R> {
                     let tag =
                         read_counted_u64(&mut self.reader, remaining).map_err(stream_io_error)?;
                     if tag == 0 {
-                        return Err(GeoError::SiteDatDecodeError);
+                        return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                     }
                     let field_number = tag >> 3;
                     let wire_type = (tag & 0x07) as u8;
@@ -97,32 +100,35 @@ impl<R: Read> GeoSiteStream<R> {
                     match (field_number, wire_type) {
                         (1, 2) => {
                             if *country_code_seen {
-                                return Err(GeoError::SiteDatDecodeError);
+                                return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                             }
                             let length = read_counted_u64(&mut self.reader, remaining)
                                 .map_err(stream_io_error)?;
-                            let length = usize::try_from(length)
-                                .map_err(|_| GeoError::SiteDatDecodeError)?;
+                            let length = usize::try_from(length).map_err(|_| {
+                                GeoError::Config(GeoConfigError::SiteDatDecodeError)
+                            })?;
                             if length > MAX_COUNTRY_CODE_BYTES {
-                                return Err(GeoError::SiteDatDecodeError);
+                                return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                             }
                             let bytes = read_counted_bytes(&mut self.reader, remaining, length)
                                 .map_err(stream_io_error)?;
-                            let country_code = String::from_utf8(bytes)
-                                .map_err(|_| GeoError::SiteDatDecodeError)?;
+                            let country_code = String::from_utf8(bytes).map_err(|_| {
+                                GeoError::Config(GeoConfigError::SiteDatDecodeError)
+                            })?;
                             *country_code_seen = true;
                             return Ok(Some(GeoSiteStreamEvent::EntryStart { country_code }));
                         }
                         (2, 2) => {
                             if !*country_code_seen {
-                                return Err(GeoError::SiteDatDecodeError);
+                                return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                             }
                             let length = read_counted_u64(&mut self.reader, remaining)
                                 .map_err(stream_io_error)?;
-                            let length = usize::try_from(length)
-                                .map_err(|_| GeoError::SiteDatDecodeError)?;
+                            let length = usize::try_from(length).map_err(|_| {
+                                GeoError::Config(GeoConfigError::SiteDatDecodeError)
+                            })?;
                             if length > MAX_DOMAIN_MESSAGE_BYTES {
-                                return Err(GeoError::SiteDatDecodeError);
+                                return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                             }
                             read_counted_bytes_into(
                                 &mut self.reader,
@@ -165,8 +171,8 @@ impl<R: Read> Iterator for GeoSiteStream<R> {
 
 fn decode_domain(bytes: &[u8]) -> Result<GeoSiteStreamEvent, GeoError> {
     let mut reader = BytesReader::from_bytes(bytes);
-    let domain =
-        Domain::from_reader(&mut reader, bytes).map_err(|_| GeoError::SiteDatDecodeError)?;
+    let domain = Domain::from_reader(&mut reader, bytes)
+        .map_err(|_| GeoError::Config(GeoConfigError::SiteDatDecodeError))?;
     let match_type = crate::convert_match_type_from_proto(domain.type_pb);
     let value = domain.value.to_lowercase();
     let attributes = domain.attribute.iter().map(|attribute| attribute.key.to_string()).collect();
@@ -175,8 +181,12 @@ fn decode_domain(bytes: &[u8]) -> Result<GeoSiteStreamEvent, GeoError> {
 
 fn stream_io_error(error: io::Error) -> GeoError {
     match error.kind() {
-        io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => GeoError::SiteDatDecodeError,
-        _ => GeoError::RawDatReadFailed(format!("geosite stream read failed: {error}")),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
+            GeoError::Config(GeoConfigError::SiteDatDecodeError)
+        }
+        _ => GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+            "geosite stream read failed: {error}"
+        ))),
     }
 }
 

@@ -3,9 +3,14 @@ use landscape_macro::LdApiError;
 use crate::database::ConfigId;
 use crate::database::error::DbError;
 
+/// Pure Geo configuration/request error.
+///
+/// Covers request validation, not-found lookups and uploaded-file contents.
+/// Carries no runtime or storage dependency so it can be aggregated into
+/// shared config errors without a type cycle through `DbError`.
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
-pub enum GeoError {
+pub enum GeoConfigError {
     #[error("Geo site '{0}' not found")]
     #[api_error(id = "geo_site.not_found", status = 404)]
     SiteNotFound(ConfigId),
@@ -34,26 +39,6 @@ pub enum GeoError {
     #[api_error(id = "geo.raw_dat_missing", status = 404)]
     RawDatMissing,
 
-    #[error("Geo raw dat not found, background download started")]
-    #[api_error(id = "geo.raw_dat_not_ready", status = 404)]
-    RawDatNotReady,
-
-    #[error("Geo raw dat download already running")]
-    #[api_error(id = "geo.raw_dat_download_running", status = 409)]
-    RawDatDownloadRunning,
-
-    #[error("A geo task is already running for this source")]
-    #[api_error(id = "geo.task_already_running", status = 409)]
-    TaskAlreadyRunning,
-
-    #[error("Geo task cancelled")]
-    #[api_error(id = "geo.task_cancelled", status = 409)]
-    TaskCancelled,
-
-    #[error("Geo raw dat read failed: {0}")]
-    #[api_error(id = "geo.raw_dat_read_failed", status = 500)]
-    RawDatReadFailed(String),
-
     #[error("invalid GeoSite lookup domain '{0}'")]
     #[api_error(id = "geo_site.invalid_lookup_domain", status = 400)]
     SiteInvalidLookupDomain(String),
@@ -78,14 +63,6 @@ pub enum GeoError {
     #[api_error(id = "geo_ip.config_not_found", status = 404)]
     IpConfigNotFound(String),
 
-    #[error("Geo IP source request failed: {0}")]
-    #[api_error(id = "geo_ip.source_request_failed", status = 502)]
-    IpSourceRequestFailed(String),
-
-    #[error("Geo IP config store failed: {0}")]
-    #[api_error(id = "geo_ip.config_store_failed", status = 500)]
-    IpConfigStoreFailed(String),
-
     #[error("Geo IP DAT decode error")]
     #[api_error(id = "geo_ip.dat_decode_error", status = 400)]
     IpDatDecodeError,
@@ -97,8 +74,55 @@ pub enum GeoError {
     #[error("invalid GeoIP lookup address '{0}'")]
     #[api_error(id = "geo_ip.invalid_lookup_address", status = 400)]
     IpInvalidLookupAddress(String),
+}
 
+/// Geo runtime/service error.
+///
+/// Covers background task lifecycle, raw-file I/O, source downloads and cache
+/// storage operations.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum GeoServiceError {
+    #[error("Geo raw dat not found, background download started")]
+    #[api_error(id = "geo.raw_dat_not_ready", status = 404)]
+    RawDatNotReady,
+
+    #[error("Geo raw dat download already running")]
+    #[api_error(id = "geo.raw_dat_download_running", status = 409)]
+    RawDatDownloadRunning,
+
+    #[error("A geo task is already running for this source")]
+    #[api_error(id = "geo.task_already_running", status = 409)]
+    TaskAlreadyRunning,
+
+    #[error("Geo task cancelled")]
+    #[api_error(id = "geo.task_cancelled", status = 409)]
+    TaskCancelled,
+
+    #[error("Geo raw dat read failed: {0}")]
+    #[api_error(id = "geo.raw_dat_read_failed", status = 500)]
+    RawDatReadFailed(String),
+
+    #[error("Geo IP source request failed: {0}")]
+    #[api_error(id = "geo_ip.source_request_failed", status = 502)]
+    IpSourceRequestFailed(String),
+
+    #[error("Geo IP config store failed: {0}")]
+    #[api_error(id = "geo_ip.config_store_failed", status = 500)]
+    IpConfigStoreFailed(String),
+}
+
+/// Application-layer Geo error: config, runtime and storage failures.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum GeoError {
     #[error(transparent)]
     #[api_error(transparent)]
-    Internal(#[from] DbError),
+    Config(#[from] GeoConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Service(#[from] GeoServiceError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Database(#[from] DbError),
 }

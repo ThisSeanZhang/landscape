@@ -4,8 +4,9 @@ use landscape_common::{
     database::store::{Change, ConfigStore},
     domain::flow::ip_mark::{IpMarkInfo, WanIPRuleSource, WanIpRuleConfig},
     domain::geo::{
-        GeoError, GeoFileCacheKey, GeoIpConfig, GeoIpLookupResult, GeoIpSource, GeoIpSourceConfig,
-        GeoSourceKind, GeoTaskPhase, GeoTaskProgress, QueryGeoKey, RawDatState,
+        GeoConfigError, GeoError, GeoFileCacheKey, GeoIpConfig, GeoIpLookupResult, GeoIpSource,
+        GeoIpSourceConfig, GeoServiceError, GeoSourceKind, GeoTaskPhase, GeoTaskProgress,
+        QueryGeoKey, RawDatState,
     },
     memtrack::{TaggedFuture, subsystem_from_task_label},
     utils::time::get_f64_timestamp,
@@ -222,28 +223,32 @@ impl GeoIpService {
     pub async fn get_raw_dat(&self, id: Uuid) -> Result<Vec<u8>, GeoError> {
         let dat_path = raw_dat_path("ip", id);
         if dat_path.exists() {
-            return fs::read(&dat_path)
-                .map_err(|e| GeoError::RawDatReadFailed(format!("{dat_path:?}: {e}")));
+            return fs::read(&dat_path).map_err(|e| {
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!("{dat_path:?}: {e}")))
+            });
         }
         if self.find_by_id(id).await?.is_none() {
-            return Err(GeoError::IpNotFound(id));
+            return Err(GeoError::Config(GeoConfigError::IpNotFound(id)));
         }
-        Err(GeoError::RawDatMissing)
+        Err(GeoError::Config(GeoConfigError::RawDatMissing))
     }
 
     pub async fn get_snapshot_or_start_download(&self, id: Uuid) -> Result<RawDatState, GeoError> {
         let snapshot_path = geo_snapshot_path("ip", id);
         if snapshot_path.exists() {
-            let bytes = fs::read(&snapshot_path)
-                .map_err(|e| GeoError::RawDatReadFailed(format!("{snapshot_path:?}: {e}")))?;
+            let bytes = fs::read(&snapshot_path).map_err(|e| {
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                    "{snapshot_path:?}: {e}"
+                )))
+            })?;
             return Ok(RawDatState::Ready(bytes));
         }
 
         let Some(config) = self.find_by_id(id).await? else {
-            return Err(GeoError::IpNotFound(id));
+            return Err(GeoError::Config(GeoConfigError::IpNotFound(id)));
         };
         if !matches!(config.source, GeoIpSource::Url { .. }) {
-            return Err(GeoError::RawDatMissing);
+            return Err(GeoError::Config(GeoConfigError::RawDatMissing));
         }
 
         match self.tasks.insert(id, GeoSourceKind::Ip, GeoTaskPhase::Downloading) {
@@ -324,23 +329,24 @@ impl GeoIpService {
 
     pub async fn refresh_one(&self, name: &str) -> Result<(), GeoError> {
         let configs: Vec<GeoIpSourceConfig> =
-            self.store.list().await.map_err(|e| GeoError::IpConfigStoreFailed(e.to_string()))?;
+            self.store.list().await.map_err(|e| {
+                GeoError::Service(GeoServiceError::IpConfigStoreFailed(e.to_string()))
+            })?;
         let Some(config) = configs.into_iter().find(|c| c.name == name) else {
-            return Err(GeoError::IpConfigNotFound(name.to_string()));
+            return Err(GeoError::Config(GeoConfigError::IpConfigNotFound(name.to_string())));
         };
 
         match &config.source {
             GeoIpSource::Url { .. } => {
                 if !self.try_spawn_download_task(config) {
-                    return Err(GeoError::TaskAlreadyRunning);
+                    return Err(GeoError::Service(GeoServiceError::TaskAlreadyRunning));
                 }
             }
             GeoIpSource::Direct { data } => {
                 let result = self.write_direct_to_cache(&config.name, data).await;
-                self.store
-                    .upsert(config.clone())
-                    .await
-                    .map_err(|e| GeoError::IpConfigStoreFailed(e.to_string()))?;
+                self.store.upsert(config.clone()).await.map_err(|e| {
+                    GeoError::Service(GeoServiceError::IpConfigStoreFailed(e.to_string()))
+                })?;
                 self.notify_dst_ip_updated(result.changed_keys);
             }
         }
@@ -432,9 +438,9 @@ impl GeoIpService {
     }
 
     pub async fn lookup_ip(&self, input: &str) -> Result<Vec<GeoIpLookupResult>, GeoError> {
-        let ip = input
-            .parse::<IpAddr>()
-            .map_err(|_| GeoError::IpInvalidLookupAddress(input.to_string()))?;
+        let ip = input.parse::<IpAddr>().map_err(|_| {
+            GeoError::Config(GeoConfigError::IpInvalidLookupAddress(input.to_string()))
+        })?;
 
         let hits = self.cache.lookup_ip(ip).await.map_err(GeoError::from)?;
 
@@ -473,11 +479,11 @@ impl GeoIpService {
             .await
             .into_iter()
             .find(|config| config.name == name)
-            .ok_or_else(|| GeoError::IpConfigNotFound(name.clone()))?;
+            .ok_or_else(|| GeoError::Config(GeoConfigError::IpConfigNotFound(name.clone())))?;
         let cancel = self
             .tasks
             .insert(config.id, GeoSourceKind::Ip, GeoTaskPhase::Verifying)
-            .map_err(|()| GeoError::TaskAlreadyRunning)?;
+            .map_err(|()| GeoError::Service(GeoServiceError::TaskAlreadyRunning))?;
         self.spawn_geo_task(config, GeoTaskMode::Upload(file_bytes.into()), cancel);
         Ok(())
     }

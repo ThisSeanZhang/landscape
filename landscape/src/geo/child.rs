@@ -17,7 +17,7 @@ use std::{
 
 use landscape_common::{
     cli::geo::{GEO_CLI_SCHEMA, GeoBuildSummary},
-    domain::geo::{GeoError, GeoIpFileFormat},
+    domain::geo::{GeoConfigError, GeoError, GeoIpFileFormat, GeoServiceError},
 };
 use tokio::{io::AsyncReadExt, process::Command};
 use tokio_util::sync::CancellationToken;
@@ -96,7 +96,10 @@ pub(crate) async fn build_snapshot(
     }
 
     let mut child = command.spawn().map_err(|error| {
-        GeoError::RawDatReadFailed(format!("spawn geo build for {:?}: {error}", request.input))
+        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+            "spawn geo build for {:?}: {error}",
+            request.input
+        )))
     })?;
 
     // Drain both pipes while the child runs to avoid a pipe-buffer deadlock.
@@ -114,16 +117,16 @@ pub(crate) async fn build_snapshot(
         Outcome::Cancelled => {
             stop(&mut child).await;
             discard_tmp(request.output);
-            return Err(GeoError::TaskCancelled);
+            return Err(GeoError::Service(GeoServiceError::TaskCancelled));
         }
         Outcome::TimedOut => {
             stop(&mut child).await;
             discard_tmp(request.output);
-            return Err(GeoError::RawDatReadFailed(format!(
+            return Err(GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
                 "geo build for {:?} timed out after {}s",
                 request.input,
                 BUILD_TIMEOUT.as_secs()
-            )));
+            ))));
         }
     };
 
@@ -131,7 +134,10 @@ pub(crate) async fn build_snapshot(
     let stderr = stderr_reader.await.unwrap_or_default();
 
     let status = status.map_err(|error| {
-        GeoError::RawDatReadFailed(format!("wait for geo build {:?}: {error}", request.input))
+        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+            "wait for geo build {:?}: {error}",
+            request.input
+        )))
     })?;
     if !status.success() {
         discard_tmp(request.output);
@@ -139,11 +145,11 @@ pub(crate) async fn build_snapshot(
     }
 
     parse_summary(&stdout).ok_or_else(|| {
-        GeoError::RawDatReadFailed(format!(
+        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
             "geo build for {:?} produced no summary: {}",
             request.input,
             tail(&stderr)
-        ))
+        )))
     })
 }
 
@@ -168,17 +174,17 @@ async fn stop(child: &mut tokio::process::Child) {
 fn failure(kind: &BuildKind, status: ExitStatus, _stdout: &str, stderr: &str) -> GeoError {
     match status.code() {
         // See `crate::geo::cli::exit_code`.
-        Some(4) if kind.is_ip() => GeoError::IpDatDecodeError,
-        Some(4) => GeoError::SiteDatDecodeError,
-        Some(5) => GeoError::TaskCancelled,
-        Some(code) => GeoError::RawDatReadFailed(format!(
+        Some(4) if kind.is_ip() => GeoError::Config(GeoConfigError::IpDatDecodeError),
+        Some(4) => GeoError::Config(GeoConfigError::SiteDatDecodeError),
+        Some(5) => GeoError::Service(GeoServiceError::TaskCancelled),
+        Some(code) => GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
             "geo build exited with code {code}: {}",
             tail(stderr)
-        )),
-        None => GeoError::RawDatReadFailed(format!(
+        ))),
+        None => GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
             "geo build was terminated by a signal: {}",
             tail(stderr)
-        )),
+        ))),
     }
 }
 
@@ -205,7 +211,9 @@ fn resolve_executable() -> Result<PathBuf, GeoError> {
         return Ok(path);
     }
     std::env::args_os().next().map(PathBuf::from).ok_or_else(|| {
-        GeoError::RawDatReadFailed("cannot resolve the landscape executable".to_string())
+        GeoError::Service(GeoServiceError::RawDatReadFailed(
+            "cannot resolve the landscape executable".to_string(),
+        ))
     })
 }
 

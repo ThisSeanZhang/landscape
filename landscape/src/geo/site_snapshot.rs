@@ -4,7 +4,9 @@ use std::{
     path::Path,
 };
 
-use landscape_common::domain::geo::{GeoError, normalize_adguard_key};
+use landscape_common::domain::geo::{
+    GeoConfigError, GeoError, GeoServiceError, normalize_adguard_key,
+};
 use landscape_protobuf::{
     GeoSiteStream, GeoSiteStreamEvent, GeoSnapshotError, SiteSnapshotWriter,
     parse_adguard_negative_rules, stream_adguard_rules,
@@ -30,12 +32,12 @@ pub fn build_dat_snapshot_reader<R: Read>(
 
     for event in GeoSiteStream::new(reader) {
         if cancel.is_cancelled() {
-            return Err(GeoError::TaskCancelled);
+            return Err(GeoError::Service(GeoServiceError::TaskCancelled));
         }
         match event? {
             GeoSiteStreamEvent::EntryStart { country_code } => {
                 if current_key {
-                    return Err(GeoError::SiteDatDecodeError);
+                    return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                 }
                 writer
                     .start_key(&country_code)
@@ -44,7 +46,7 @@ pub fn build_dat_snapshot_reader<R: Read>(
             }
             GeoSiteStreamEvent::Domain { match_type, value, attributes } => {
                 if !current_key {
-                    return Err(GeoError::SiteDatDecodeError);
+                    return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                 }
                 writer
                     .write_rule_iter(match_type, &value, attributes.iter().map(String::as_str))
@@ -52,7 +54,7 @@ pub fn build_dat_snapshot_reader<R: Read>(
             }
             GeoSiteStreamEvent::EntryEnd => {
                 if !current_key {
-                    return Err(GeoError::SiteDatDecodeError);
+                    return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
                 }
                 writer.end_key().map_err(|error| snapshot_error("finish snapshot key", error))?;
                 current_key = false;
@@ -62,7 +64,7 @@ pub fn build_dat_snapshot_reader<R: Read>(
     }
 
     if current_key {
-        return Err(GeoError::SiteDatDecodeError);
+        return Err(GeoError::Config(GeoConfigError::SiteDatDecodeError));
     }
     writer.finish().map_err(|error| snapshot_error("finish site snapshot", error))?;
     Ok(SiteSnapshotBuildSummary { entries })
@@ -76,16 +78,18 @@ pub fn build_adguard_snapshot_file(
     cancel: &CancellationToken,
 ) -> Result<SiteSnapshotBuildSummary, GeoError> {
     let key = normalize_adguard_key(key);
-    let negative_reader =
-        BufReader::new(File::open(source_path).map_err(|error| {
-            GeoError::RawDatReadFailed(format!("open AdGuard source: {error}"))
-        })?);
+    let negative_reader = BufReader::new(File::open(source_path).map_err(|error| {
+        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+            "open AdGuard source: {error}"
+        )))
+    })?);
     let negatives = parse_adguard_negative_rules(negative_reader, || cancel.is_cancelled())?;
 
-    let reader =
-        BufReader::new(File::open(source_path).map_err(|error| {
-            GeoError::RawDatReadFailed(format!("open AdGuard source: {error}"))
-        })?);
+    let reader = BufReader::new(File::open(source_path).map_err(|error| {
+        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+            "open AdGuard source: {error}"
+        )))
+    })?);
     let rules = stream_adguard_rules(reader, negatives, || cancel.is_cancelled());
 
     let mut writer = SiteSnapshotWriter::create(final_path, source_id)
@@ -93,7 +97,7 @@ pub fn build_adguard_snapshot_file(
     writer.start_key(&key).map_err(|error| snapshot_error("start AdGuard snapshot key", error))?;
     for rule in rules {
         if cancel.is_cancelled() {
-            return Err(GeoError::TaskCancelled);
+            return Err(GeoError::Service(GeoServiceError::TaskCancelled));
         }
         let rule = rule?;
         writer
@@ -110,7 +114,7 @@ pub fn build_adguard_snapshot_file(
 }
 
 fn snapshot_error(context: &str, error: GeoSnapshotError) -> GeoError {
-    GeoError::RawDatReadFailed(format!("{context}: {error}"))
+    GeoError::Service(GeoServiceError::RawDatReadFailed(format!("{context}: {error}")))
 }
 
 #[cfg(test)]

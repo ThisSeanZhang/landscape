@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::Path, time::Instant};
 
 use landscape_common::domain::geo::{
-    GeoError, GeoFileCacheKey, GeoSiteSource, GeoSiteSourceConfig, GeoTaskPhase,
+    GeoError, GeoFileCacheKey, GeoServiceError, GeoSiteSource, GeoSiteSourceConfig, GeoTaskPhase,
 };
 use landscape_core::geo_cache::{CacheWriteOutcome, SiteCacheStreamEvent, SiteRuleRow};
 use landscape_protobuf::SiteSnapshotReader;
@@ -32,7 +32,7 @@ impl GeoSiteService {
         if matches!(mode, GeoTaskMode::RestoreOnly) {
             match self.ensure_snapshot(&config, &raw_path, &snapshot_path, cancel).await {
                 Ok(false) => return,
-                Err(GeoError::TaskCancelled) => return,
+                Err(GeoError::Service(GeoServiceError::TaskCancelled)) => return,
                 Err(e) => {
                     tracing::warn!("restore geo site source '{}' failed: {}", config.name, e);
                     return;
@@ -50,7 +50,7 @@ impl GeoSiteService {
                     );
                     self.notify_geo_changes(apply_result.changed_keys).await;
                 }
-                Err(GeoError::TaskCancelled) => {}
+                Err(GeoError::Service(GeoServiceError::TaskCancelled)) => {}
                 Err(e) => {
                     tracing::warn!(
                         "restore geo site cache '{}' from snapshot {:?} failed: {}",
@@ -150,7 +150,7 @@ impl GeoSiteService {
         .await
         {
             Ok(summary) => summary,
-            Err(GeoError::TaskCancelled) => {
+            Err(GeoError::Service(GeoServiceError::TaskCancelled)) => {
                 tracing::info!("refresh geo site source {} cancelled", config.name);
                 return;
             }
@@ -169,7 +169,7 @@ impl GeoSiteService {
         let apply_result =
             match self.apply_snapshot(&config.name, &snapshot_path, false, cancel).await {
                 Ok(result) => result,
-                Err(GeoError::TaskCancelled) => return,
+                Err(GeoError::Service(GeoServiceError::TaskCancelled)) => return,
                 Err(e) => {
                     tracing::error!(
                         "apply geo site snapshot '{}' ({} entries) failed: {}",
@@ -254,9 +254,15 @@ impl GeoSiteService {
         let path = snapshot_path.to_path_buf();
         let reader = tokio::task::spawn_blocking(move || SiteSnapshotReader::open(&path))
             .await
-            .map_err(|e| GeoError::RawDatReadFailed(format!("snapshot worker join failed: {e}")))?
             .map_err(|e| {
-                GeoError::RawDatReadFailed(format!("open snapshot {snapshot_path:?} failed: {e}"))
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                    "snapshot worker join failed: {e}"
+                )))
+            })?
+            .map_err(|e| {
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                    "open snapshot {snapshot_path:?} failed: {e}"
+                )))
             })?;
 
         let new_hashes = reader.index().content_hashes_hex();
@@ -283,7 +289,9 @@ impl GeoSiteService {
             });
             let writer = self.cache.replace_stream(name, rx).await;
             let producer_result = producer.await.map_err(|e| {
-                GeoError::RawDatReadFailed(format!("snapshot worker join failed: {e}"))
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                    "snapshot worker join failed: {e}"
+                )))
             })?;
             producer_result?;
             let outcomes = writer?;
@@ -322,20 +330,24 @@ pub(super) fn stream_snapshot_cache_events(
 
     for (key, content_hash) in entries {
         if cancel.is_cancelled() {
-            return Err(GeoError::TaskCancelled);
+            return Err(GeoError::Service(GeoServiceError::TaskCancelled));
         }
         send_site_cache_event(&tx, SiteCacheStreamEvent::Begin { key: key.clone(), content_hash })?;
 
         let mut key_reader = reader.open_key(&key).map_err(|e| {
-            GeoError::RawDatReadFailed(format!("open snapshot key {key} failed: {e}"))
+            GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                "open snapshot key {key} failed: {e}"
+            )))
         })?;
         let mut batch = Vec::with_capacity(SNAPSHOT_CACHE_BATCH);
         loop {
             if cancel.is_cancelled() {
-                return Err(GeoError::TaskCancelled);
+                return Err(GeoError::Service(GeoServiceError::TaskCancelled));
             }
             let Some(rule) = key_reader.next_prepared().map_err(|e| {
-                GeoError::RawDatReadFailed(format!("read snapshot key {key} failed: {e}"))
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                    "read snapshot key {key} failed: {e}"
+                )))
             })?
             else {
                 break;
@@ -366,8 +378,11 @@ fn send_site_cache_event(
     tx: &mpsc::Sender<SiteCacheStreamEvent>,
     event: SiteCacheStreamEvent,
 ) -> Result<(), GeoError> {
-    tx.blocking_send(event)
-        .map_err(|_| GeoError::RawDatReadFailed("geo site cache stream closed".to_string()))
+    tx.blocking_send(event).map_err(|_| {
+        GeoError::Service(GeoServiceError::RawDatReadFailed(
+            "geo site cache stream closed".to_string(),
+        ))
+    })
 }
 
 fn build_kind(source: &GeoSiteSource) -> BuildKind {

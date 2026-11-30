@@ -6,7 +6,7 @@ pub mod runtime;
 
 pub use api::*;
 pub use config::*;
-pub use error::GeoError;
+pub use error::{GeoConfigError, GeoError, GeoServiceError};
 pub use rule_cache::*;
 pub use runtime::{GeoSourceKind, GeoTaskPhase, GeoTaskProgress};
 

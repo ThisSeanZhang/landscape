@@ -19,7 +19,7 @@ use landscape_common::{
         GeoBuildSummary, GeoFetchArgs, GeoFetchSummary, GeoInspectArgs, GeoInspectEntry,
         GeoInspectReport,
     },
-    domain::geo::{GeoError, GeoIpFileFormat},
+    domain::geo::{GeoConfigError, GeoError, GeoIpFileFormat, GeoServiceError},
 };
 use landscape_protobuf::geo_snapshot_hash_hex;
 use landscape_protobuf::{GeoSnapshotError, GeoSnapshotReader, GeoSnapshotSourceKind};
@@ -72,10 +72,13 @@ impl GeoCliError {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Input { .. } => exit_code::INPUT,
-            Self::Geo(GeoError::IpDatDecodeError | GeoError::SiteDatDecodeError) => {
-                exit_code::DECODE
+            Self::Geo(
+                GeoError::Config(GeoConfigError::IpDatDecodeError)
+                | GeoError::Config(GeoConfigError::SiteDatDecodeError),
+            ) => exit_code::DECODE,
+            Self::Cancelled | Self::Geo(GeoError::Service(GeoServiceError::TaskCancelled)) => {
+                exit_code::CANCELLED
             }
-            Self::Cancelled | Self::Geo(GeoError::TaskCancelled) => exit_code::CANCELLED,
             Self::Output { .. } | Self::Snapshot(_) => exit_code::OUTPUT,
             _ => exit_code::OTHER,
         }
@@ -345,10 +348,10 @@ mod tests {
         let io_output = GeoCliError::output("out.snap", io::Error::from(io::ErrorKind::Other));
         assert_eq!(io_output.exit_code(), exit_code::OUTPUT);
 
-        let decode = GeoCliError::Geo(GeoError::IpDatDecodeError);
+        let decode = GeoCliError::Geo(GeoError::Config(GeoConfigError::IpDatDecodeError));
         assert_eq!(decode.exit_code(), exit_code::DECODE);
 
-        let cancelled = GeoCliError::Geo(GeoError::TaskCancelled);
+        let cancelled = GeoCliError::Geo(GeoError::Service(GeoServiceError::TaskCancelled));
         assert_eq!(cancelled.exit_code(), exit_code::CANCELLED);
 
         let other = GeoCliError::Fetch("boom".to_string());

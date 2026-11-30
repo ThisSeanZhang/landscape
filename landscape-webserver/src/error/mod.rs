@@ -264,6 +264,7 @@ mod tests {
     use landscape_common::domain::dns::rule::DnsRuleConfigError;
     use landscape_common::domain::flow::FlowRuleError;
     use landscape_common::domain::gateway::{GatewayRuleConfigError, GatewayServiceError};
+    use landscape_common::domain::geo::{GeoConfigError, GeoError};
     use landscape_common::domain::lan::ipv6::LanIPv6Error;
     use landscape_common::domain::static_nat::error::StaticNatError;
     use sea_orm::DbErr;
@@ -395,6 +396,7 @@ mod tests {
                 DbError::Conflict,
             )),
             LandscapeApiError::DnsRule(DnsRuleError::Database(DbError::Conflict)),
+            LandscapeApiError::Geo(GeoError::Database(DbError::Conflict)),
         ] {
             assert_eq!(e.error_id(), "config.conflict");
             assert_eq!(e.http_status(), StatusCode::CONFLICT);
@@ -403,6 +405,15 @@ mod tests {
                 "Configuration has been modified by others. Please refresh and try again."
             );
         }
+    }
+
+    #[test]
+    fn nested_geo_config_error_preserves_id_and_status() {
+        let e = LandscapeApiError::Geo(GeoError::Config(GeoConfigError::IpInvalidLookupAddress(
+            "nope".to_string(),
+        )));
+        assert_eq!(e.error_id(), "geo_ip.invalid_lookup_address");
+        assert_eq!(e.http_status(), StatusCode::BAD_REQUEST);
     }
 
     #[test]

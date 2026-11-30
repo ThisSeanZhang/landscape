@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::Path, time::Instant};
 
 use landscape_common::domain::geo::{
-    GeoError, GeoFileCacheKey, GeoIpSource, GeoIpSourceConfig, GeoTaskPhase,
+    GeoError, GeoFileCacheKey, GeoIpSource, GeoIpSourceConfig, GeoServiceError, GeoTaskPhase,
 };
 use landscape_core::geo_cache::{CacheWriteOutcome, IpCacheStreamEvent, IpCidrRow};
 use landscape_protobuf::IpSnapshotReader;
@@ -32,7 +32,7 @@ impl GeoIpService {
         if matches!(mode, GeoTaskMode::RestoreOnly) {
             match self.ensure_snapshot(&config, &raw_path, &snapshot_path, cancel).await {
                 Ok(false) => return,
-                Err(GeoError::TaskCancelled) => return,
+                Err(GeoError::Service(GeoServiceError::TaskCancelled)) => return,
                 Err(error) => {
                     tracing::warn!("restore geo ip source '{}' failed: {}", config.name, error);
                     return;
@@ -50,7 +50,7 @@ impl GeoIpService {
                     );
                     self.notify_dst_ip_updated(result.changed_keys);
                 }
-                Err(GeoError::TaskCancelled) => {}
+                Err(GeoError::Service(GeoServiceError::TaskCancelled)) => {}
                 Err(error) => {
                     tracing::warn!(
                         "restore geo ip cache '{}' from snapshot {:?} failed: {}",
@@ -106,7 +106,9 @@ impl GeoIpService {
                         return;
                     }
                     Err(error) => {
-                        let error = GeoError::IpSourceRequestFailed(error.to_string());
+                        let error = GeoError::Service(GeoServiceError::IpSourceRequestFailed(
+                            error.to_string(),
+                        ));
                         tracing::error!("refresh geo ip source {} error: {}", config.name, error);
                         return;
                     }
@@ -153,7 +155,7 @@ impl GeoIpService {
         .await
         {
             Ok(summary) => summary,
-            Err(GeoError::TaskCancelled) => {
+            Err(GeoError::Service(GeoServiceError::TaskCancelled)) => {
                 tracing::info!("refresh geo ip source {} cancelled", config.name);
                 return;
             }
@@ -172,7 +174,7 @@ impl GeoIpService {
         let apply_result =
             match self.apply_snapshot(&config.name, &snapshot_path, false, cancel).await {
                 Ok(result) => result,
-                Err(GeoError::TaskCancelled) => return,
+                Err(GeoError::Service(GeoServiceError::TaskCancelled)) => return,
                 Err(error) => {
                     tracing::error!(
                         "apply geo ip snapshot '{}' ({} entries) failed: {}",
@@ -261,12 +263,14 @@ impl GeoIpService {
         let reader = tokio::task::spawn_blocking(move || IpSnapshotReader::open(&path))
             .await
             .map_err(|error| {
-                GeoError::RawDatReadFailed(format!("snapshot worker join failed: {error}"))
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                    "snapshot worker join failed: {error}"
+                )))
             })?
             .map_err(|error| {
-                GeoError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
                     "open snapshot {snapshot_path:?} failed: {error}"
-                ))
+                )))
             })?;
 
         let new_hashes = reader.index().content_hashes_hex();
@@ -293,7 +297,9 @@ impl GeoIpService {
             });
             let writer = self.cache.replace_stream(name, rx).await;
             let producer_result = producer.await.map_err(|error| {
-                GeoError::RawDatReadFailed(format!("snapshot worker join failed: {error}"))
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                    "snapshot worker join failed: {error}"
+                )))
             })?;
             producer_result?;
             let outcomes = writer?;
@@ -331,20 +337,24 @@ pub(super) fn stream_snapshot_cache_events(
 
     for (key, content_hash) in entries {
         if cancel.is_cancelled() {
-            return Err(GeoError::TaskCancelled);
+            return Err(GeoError::Service(GeoServiceError::TaskCancelled));
         }
         send_ip_cache_event(&tx, IpCacheStreamEvent::Begin { key: key.clone(), content_hash })?;
 
         let mut key_reader = reader.open_key(&key).map_err(|error| {
-            GeoError::RawDatReadFailed(format!("open snapshot key {key} failed: {error}"))
+            GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                "open snapshot key {key} failed: {error}"
+            )))
         })?;
         let mut batch = Vec::with_capacity(SNAPSHOT_CACHE_BATCH);
         loop {
             if cancel.is_cancelled() {
-                return Err(GeoError::TaskCancelled);
+                return Err(GeoError::Service(GeoServiceError::TaskCancelled));
             }
             let Some(cidr) = key_reader.next_prepared().map_err(|error| {
-                GeoError::RawDatReadFailed(format!("read snapshot key {key} failed: {error}"))
+                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                    "read snapshot key {key} failed: {error}"
+                )))
             })?
             else {
                 break;
@@ -367,6 +377,9 @@ fn send_ip_cache_event(
     tx: &mpsc::Sender<IpCacheStreamEvent>,
     event: IpCacheStreamEvent,
 ) -> Result<(), GeoError> {
-    tx.blocking_send(event)
-        .map_err(|_| GeoError::RawDatReadFailed("geo ip cache stream closed".to_string()))
+    tx.blocking_send(event).map_err(|_| {
+        GeoError::Service(GeoServiceError::RawDatReadFailed(
+            "geo ip cache stream closed".to_string(),
+        ))
+    })
 }
