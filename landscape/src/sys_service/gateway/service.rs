@@ -4,7 +4,9 @@ use crate::config_service::gateway_rule_service::GatewayRuleConfigService;
 use arc_swap::ArcSwap;
 use landscape_common::error::LdApiErrorInfo;
 use landscape_common::{
-    domain::gateway::GatewayError, service::ServiceStatus, system::config::GatewayRuntimeConfig,
+    domain::gateway::{GatewayError, GatewayServiceError},
+    service::ServiceStatus,
+    system::config::GatewayRuntimeConfig,
 };
 use landscape_gateway::{GatewayServer, GatewayTlsConfig};
 use std::sync::Arc;
@@ -107,7 +109,7 @@ impl GatewayService {
         Ok(())
     }
 
-    async fn stop_server(&self, timeout: Duration) -> Result<(), GatewayError> {
+    async fn stop_server(&self, timeout: Duration) -> Result<(), GatewayServiceError> {
         if let GatewayState::Serving { server, .. } = &*self.state.load_full() {
             server.shutdown_and_wait(timeout).await?;
         }
@@ -116,7 +118,7 @@ impl GatewayService {
 
     pub async fn shutdown_and_wait(&self, timeout: Duration) -> Result<(), GatewayError> {
         let _guard = self.lifecycle.lock().await;
-        self.stop_server(timeout).await
+        Ok(self.stop_server(timeout).await?)
     }
 
     async fn prepare_tls(&self) -> Result<GatewayTlsConfig, GatewayError> {

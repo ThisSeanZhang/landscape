@@ -17,7 +17,7 @@ use std::os::fd::AsRawFd;
 #[cfg(test)]
 use crate::routes::CompiledGatewayRoutes;
 use landscape_common::concurrency::{runtime_thread_name_fn, spawn_named_thread, thread_name};
-use landscape_common::domain::gateway::GatewayError;
+use landscape_common::domain::gateway::GatewayServiceError;
 use landscape_common::system::config::GatewayRuntimeConfig;
 
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -123,10 +123,10 @@ impl GatewayServer {
         Self { thread: Mutex::new(thread), run, done_rx }
     }
 
-    pub async fn shutdown_and_wait(&self, timeout: Duration) -> Result<(), GatewayError> {
+    pub async fn shutdown_and_wait(&self, timeout: Duration) -> Result<(), GatewayServiceError> {
         self.run.cancel.cancel();
         if self.run.cleanup_uncertain.load(Ordering::Acquire) {
-            return Err(GatewayError::StopFailed {
+            return Err(GatewayServiceError::StopFailed {
                 reason: "gateway runtime cleanup could not be confirmed after a failure".into(),
             });
         }
@@ -140,7 +140,7 @@ impl GatewayServer {
             let mut done = self.done_rx.clone();
             done.wait_for(|status| matches!(status, ServiceStatus::Stop | ServiceStatus::Failed))
                 .await
-                .map_err(|_| GatewayError::StopFailed {
+                .map_err(|_| GatewayServiceError::StopFailed {
                     reason: "gateway completion channel closed without a terminal result".into(),
                 })?;
             loop {
@@ -148,7 +148,7 @@ impl GatewayServer {
                     let mut thread = self.thread.lock().unwrap();
                     let finished = thread.as_ref().is_none_or(JoinHandle::is_finished);
                     if self.run.cleanup_uncertain.load(Ordering::Acquire) {
-                        return Err(GatewayError::StopFailed {
+                        return Err(GatewayServiceError::StopFailed {
                             reason:
                                 "gateway runtime cleanup could not be confirmed after a failure"
                                     .into(),
@@ -157,7 +157,7 @@ impl GatewayServer {
                     if finished {
                         if thread.take().is_some_and(|handle| handle.join().is_err()) {
                             self.run.cleanup_uncertain.store(true, Ordering::Release);
-                            return Err(GatewayError::StopFailed {
+                            return Err(GatewayServiceError::StopFailed {
                                 reason: "gateway thread panicked".into(),
                             });
                         }
@@ -167,7 +167,7 @@ impl GatewayServer {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         };
-        tokio::time::timeout(timeout, wait).await.map_err(|_| GatewayError::StopTimeout {
+        tokio::time::timeout(timeout, wait).await.map_err(|_| GatewayServiceError::StopTimeout {
             timeout_ms: timeout.as_millis().min(u128::from(u64::MAX)) as u64,
         })?
     }

@@ -2,6 +2,7 @@ use std::{fs::OpenOptions, io::Write, path::Path};
 
 use landscape_common::{
     INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
+    domain::gateway::GatewayError,
     domain::init::{InitConfig, InitConfigError},
     system::config::LandscapeConfig,
 };
@@ -17,7 +18,7 @@ pub async fn prepare_init_config_import(
     crate::config_service::gateway_rule_service::prepare_gateway_rules_for_import(
         &mut config.gateway_rules,
     )
-    .map_err(|error| InitConfigError::Invalid { reason: format!("gateway: {error}") })?;
+    .map_err(|error| InitConfigError::Gateway(GatewayError::Rule(error)))?;
     landscape_database::provider::LandscapeDBServiceProvider::validate_init_config_can_import(
         config.clone(),
     )

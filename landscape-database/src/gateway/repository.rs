@@ -1,5 +1,4 @@
 use landscape_common::database::error::DbError;
-use landscape_common::domain::gateway::{GatewayError, HttpUpstreamRuleConfig};
 use sea_orm::{DatabaseConnection, EntityTrait, PaginatorTrait};
 
 use super::entity::{
@@ -17,35 +16,27 @@ impl GatewayHttpUpstreamRepository {
         Self { db }
     }
 
-    pub async fn list_checked(&self) -> Result<Vec<HttpUpstreamRuleConfig>, GatewayError> {
-        GatewayHttpUpstreamEntity::find()
-            .all(&self.db)
-            .await
-            .map_err(DbError::from)?
-            .into_iter()
-            .map(GatewayHttpUpstreamModel::into_config_checked)
-            .collect()
+    /// Read every stored row without decoding it. Callers decode with
+    /// [`GatewayHttpUpstreamModel::into_config_checked`] so a malformed row is
+    /// reported as a config error instead of a storage error.
+    pub async fn list_models(&self) -> Result<Vec<GatewayHttpUpstreamModel>, DbError> {
+        GatewayHttpUpstreamEntity::find().all(&self.db).await.map_err(DbError::from)
     }
 
-    pub async fn find_by_id_checked(
+    pub async fn find_model_by_id(
         &self,
         id: DBId,
-    ) -> Result<Option<HttpUpstreamRuleConfig>, GatewayError> {
-        GatewayHttpUpstreamEntity::find_by_id(id)
-            .one(&self.db)
-            .await
-            .map_err(DbError::from)?
-            .map(GatewayHttpUpstreamModel::into_config_checked)
-            .transpose()
+    ) -> Result<Option<GatewayHttpUpstreamModel>, DbError> {
+        GatewayHttpUpstreamEntity::find_by_id(id).one(&self.db).await.map_err(DbError::from)
     }
 
-    pub async fn count(&self) -> Result<u64, GatewayError> {
-        Ok(GatewayHttpUpstreamEntity::find().count(&self.db).await.map_err(DbError::from)?)
+    pub async fn count(&self) -> Result<u64, DbError> {
+        GatewayHttpUpstreamEntity::find().count(&self.db).await.map_err(DbError::from)
     }
 
     /// Remove a malformed row without deserializing its old JSON payload.
     /// Only initialization recovery uses this path; live changes preflight all rules.
-    pub async fn delete_by_id_raw(&self, id: DBId) -> Result<(), GatewayError> {
+    pub async fn delete_by_id_raw(&self, id: DBId) -> Result<(), DbError> {
         GatewayHttpUpstreamEntity::delete_by_id(id).exec(&self.db).await.map_err(DbError::from)?;
         Ok(())
     }
@@ -56,8 +47,11 @@ crate::impl_repository!(
     GatewayHttpUpstreamModel,
     GatewayHttpUpstreamEntity,
     GatewayHttpUpstreamActiveModel,
-    HttpUpstreamRuleConfig,
+    landscape_common::domain::gateway::HttpUpstreamRuleConfig,
     DBId
 );
 
-crate::impl_trivial_validator!(GatewayHttpUpstreamRepository, HttpUpstreamRuleConfig);
+crate::impl_trivial_validator!(
+    GatewayHttpUpstreamRepository,
+    landscape_common::domain::gateway::HttpUpstreamRuleConfig
+);

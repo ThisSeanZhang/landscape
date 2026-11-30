@@ -81,7 +81,7 @@ async fn stop_timeout_retains_thread_and_prevents_restart() {
     let mut run = ControlledRun::new(ServiceStatus::Running, false, false);
     assert!(run.server.has_https_listener());
     let error = run.server.shutdown_and_wait(Duration::from_millis(10)).await.unwrap_err();
-    assert!(matches!(error, GatewayError::StopTimeout { timeout_ms: 10 }));
+    assert!(matches!(error, GatewayServiceError::StopTimeout { timeout_ms: 10 }));
     assert!(!run.server.has_https_listener());
     run.assert_original_run();
 
@@ -96,7 +96,7 @@ async fn terminal_notification_still_waits_for_thread_exit() {
     let mut run = ControlledRun::new(ServiceStatus::Stop, true, false);
     assert!(matches!(
         run.server.shutdown_and_wait(Duration::from_millis(10)).await,
-        Err(GatewayError::StopTimeout { .. })
+        Err(GatewayServiceError::StopTimeout { .. })
     ));
     run.assert_original_run();
     run.release();
@@ -108,7 +108,7 @@ async fn closed_completion_channel_is_a_stop_failure() {
     let run = ControlledRun::new(ServiceStatus::Failed, false, true);
     assert!(matches!(
         run.server.shutdown_and_wait(Duration::from_secs(1)).await,
-        Err(GatewayError::StopFailed { .. })
+        Err(GatewayServiceError::StopFailed { .. })
     ));
     run.assert_original_run();
     assert!(run.server.run.cancel.is_cancelled());
@@ -123,7 +123,7 @@ async fn uncertain_panic_cleanup_keeps_failing_stop_and_refusing_restart() {
     for _ in 0..2 {
         assert!(matches!(
             run.server.shutdown_and_wait(Duration::from_secs(1)).await,
-            Err(GatewayError::StopFailed { .. })
+            Err(GatewayServiceError::StopFailed { .. })
         ));
         run.assert_original_run();
         assert_eq!(run.server.status(), ServiceStatus::Failed);
@@ -137,7 +137,7 @@ async fn uncertainty_reported_after_early_notification_prevents_reaping() {
     run.release();
     assert!(matches!(
         run.server.shutdown_and_wait(Duration::from_secs(1)).await,
-        Err(GatewayError::StopFailed { .. })
+        Err(GatewayServiceError::StopFailed { .. })
     ));
     run.assert_original_run();
 }

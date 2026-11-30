@@ -1,6 +1,6 @@
 use crate::repository::UpdateActiveModel;
 use landscape_common::domain::gateway::{
-    GatewayError, HttpUpstreamConfig, HttpUpstreamMatchRule, HttpUpstreamRuleConfig,
+    GatewayRuleConfigError, HttpUpstreamConfig, HttpUpstreamMatchRule, HttpUpstreamRuleConfig,
 };
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,7 @@ impl ActiveModelBehavior for ActiveModel {
 impl Model {
     /// Decode using the rule's compatibility format, without panicking on a
     /// malformed JSON column or exposing configured header values in errors.
-    pub fn into_config_checked(self) -> Result<HttpUpstreamRuleConfig, GatewayError> {
+    pub fn into_config_checked(self) -> Result<HttpUpstreamRuleConfig, GatewayRuleConfigError> {
         let id = self.id;
         let upstream = self.upstream.clone();
         serde_json::from_value(json!({
@@ -60,7 +60,7 @@ impl Model {
             } else {
                 "match_rule"
             };
-            GatewayError::InvalidStoredRule {
+            GatewayRuleConfigError::InvalidStoredRule {
                 id,
                 reason: format!("invalid '{field}' configuration"),
             }

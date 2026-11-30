@@ -1,4 +1,5 @@
 use super::*;
+use landscape_common::domain::gateway::GatewayServiceError;
 
 #[tokio::test]
 async fn rules_compile_without_a_server_and_leave_gateway_dns_empty() {
@@ -16,7 +17,7 @@ async fn rules_compile_without_a_server_and_leave_gateway_dns_empty() {
     assert!(service.rules.dns_redirect_service.list_dynamic_batches().await.is_empty());
     assert!(matches!(
         service.runtime.restart(Default::default(), Duration::from_secs(1)).await,
-        Err(GatewayError::Unsupported)
+        Err(GatewayError::Service(GatewayServiceError::Unsupported))
     ));
     service.rules.delete_rule(saved.id).await.unwrap();
     assert!(service.rules.routes.load().is_empty());

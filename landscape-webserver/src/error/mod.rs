@@ -247,13 +247,15 @@ mod tests {
     use landscape_common::domain::ddns::DdnsError;
     use landscape_common::domain::dns::provider_profile::DnsProviderProfileError;
     use landscape_common::domain::flow::FlowRuleError;
+    use landscape_common::domain::gateway::{GatewayRuleConfigError, GatewayServiceError};
     use landscape_common::domain::lan::ipv6::LanIPv6Error;
     use landscape_common::domain::static_nat::error::StaticNatError;
     use sea_orm::DbErr;
 
     #[tokio::test]
     async fn unsupported_gateway_preserves_http_error_contract() {
-        let error = LandscapeApiError::from(GatewayError::Unsupported);
+        let error =
+            LandscapeApiError::from(GatewayError::Service(GatewayServiceError::Unsupported));
         assert_eq!(error.error_id(), "gateway.unsupported_target");
         assert_eq!(error.http_status(), StatusCode::NOT_IMPLEMENTED);
         assert_eq!(error.error_args(), serde_json::json!({}));
@@ -277,7 +279,10 @@ mod tests {
 
     #[tokio::test]
     async fn gateway_stop_timeout_preserves_http_error_contract() {
-        let error = LandscapeApiError::from(GatewayError::StopTimeout { timeout_ms: 10_000 });
+        let error =
+            LandscapeApiError::from(GatewayError::Service(GatewayServiceError::StopTimeout {
+                timeout_ms: 10_000,
+            }));
         assert_eq!(error.error_id(), "gateway.stop_timeout");
         assert_eq!(error.http_status(), StatusCode::GATEWAY_TIMEOUT);
         assert_eq!(error.error_args(), serde_json::json!({ "timeout_ms": 10_000 }));
@@ -299,9 +304,10 @@ mod tests {
 
     #[tokio::test]
     async fn gateway_stop_failure_preserves_http_error_contract() {
-        let error = LandscapeApiError::from(GatewayError::StopFailed {
-            reason: "completion channel closed".to_string(),
-        });
+        let error =
+            LandscapeApiError::from(GatewayError::Service(GatewayServiceError::StopFailed {
+                reason: "completion channel closed".to_string(),
+            }));
         assert_eq!(error.error_id(), "gateway.stop_failed");
         assert_eq!(error.http_status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
@@ -328,10 +334,9 @@ mod tests {
     async fn invalid_stored_gateway_rule_preserves_safe_http_error_contract() {
         let id = landscape_common::database::ConfigId::from_u128(1);
         let reason = "invalid 'upstream' configuration";
-        let error = LandscapeApiError::from(GatewayError::InvalidStoredRule {
-            id,
-            reason: reason.to_string(),
-        });
+        let error = LandscapeApiError::from(GatewayError::Rule(
+            GatewayRuleConfigError::InvalidStoredRule { id, reason: reason.to_string() },
+        ));
         assert_eq!(error.error_id(), "gateway.invalid_stored_rule");
         assert_eq!(error.http_status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error.error_args(), serde_json::json!({ "id": id, "reason": reason }));

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::domain::gateway::{
-    ClientIpHeaderPolicy, GatewayError, HealthCheckConfig, HttpUpstreamConfig,
+    ClientIpHeaderPolicy, GatewayRuleConfigError, HealthCheckConfig, HttpUpstreamConfig,
     HttpUpstreamMatchRule, HttpUpstreamRuleConfig, HttpUpstreamTarget, LoadBalanceMethod,
     PathRewriteMode, ProxyHeaderConflictMode,
 };
@@ -140,7 +140,7 @@ pub struct CompiledRequestHeader {
 }
 
 impl CompiledUpstream {
-    fn compile(upstream: &HttpUpstreamConfig) -> Result<Self, GatewayError> {
+    fn compile(upstream: &HttpUpstreamConfig) -> Result<Self, GatewayRuleConfigError> {
         for target in &upstream.targets {
             let host = target.connection_host();
             // Scoped IPv6 literals retain their interface for the socket lookup.
@@ -152,7 +152,7 @@ impl CompiledUpstream {
                     && (ip.parse::<std::net::Ipv6Addr>().is_err()
                         || (host.contains('%') && scope.is_empty())))
             {
-                return Err(GatewayError::InvalidUpstreamEndpoint);
+                return Err(GatewayRuleConfigError::InvalidUpstreamEndpoint);
             }
         }
         let mut health_endpoints = Vec::new();
@@ -164,7 +164,7 @@ impl CompiledUpstream {
                     .into_iter()
                     .any(|s| s == 0 || now.checked_add(std::time::Duration::from_secs(s)).is_none())
             {
-                return Err(GatewayError::InvalidHealthCheck);
+                return Err(GatewayRuleConfigError::InvalidHealthCheck);
             }
             health_endpoints.extend(upstream.targets.iter().map(|target| HealthEndpoint {
                 address: target.connection_host().to_owned(),
@@ -176,13 +176,15 @@ impl CompiledUpstream {
             .request_headers
             .iter()
             .map(|header| {
-                let name = HeaderName::from_bytes(header.name.as_bytes())
-                    .map_err(|_| GatewayError::InvalidHeaderName { name: header.name.clone() })?;
-                let value = HeaderValue::from_str(&header.value)
-                    .map_err(|_| GatewayError::InvalidHeaderValue { name: header.name.clone() })?;
+                let name = HeaderName::from_bytes(header.name.as_bytes()).map_err(|_| {
+                    GatewayRuleConfigError::InvalidHeaderName { name: header.name.clone() }
+                })?;
+                let value = HeaderValue::from_str(&header.value).map_err(|_| {
+                    GatewayRuleConfigError::InvalidHeaderValue { name: header.name.clone() }
+                })?;
                 Ok(CompiledRequestHeader { name, value })
             })
-            .collect::<Result<Vec<_>, GatewayError>>()?;
+            .collect::<Result<Vec<_>, GatewayRuleConfigError>>()?;
         Ok(Self {
             health_endpoints,
             targets: upstream.targets.clone(),
@@ -197,7 +199,7 @@ impl CompiledUpstream {
 impl CompiledGatewayRoutes {
     /// Prepare the whole candidate without changing the active snapshot.
     /// Disabled rules are checked too, but do not participate in matching.
-    pub fn compile(rules: &[HttpUpstreamRuleConfig]) -> Result<Self, GatewayError> {
+    pub fn compile(rules: &[HttpUpstreamRuleConfig]) -> Result<Self, GatewayRuleConfigError> {
         let mut compiled = Self { rule_count: rules.len(), ..Self::default() };
         for rule in rules {
             let domains = CompiledDomains::new(&rule.domains);
@@ -206,7 +208,9 @@ impl CompiledGatewayRoutes {
                 && (!rule.domains.is_empty()
                     || !matches!(rule.match_rule, HttpUpstreamMatchRule::LegacyPathPrefix { .. }))
             {
-                return Err(GatewayError::DomainsRequired { rule_name: rule.name.clone() });
+                return Err(GatewayRuleConfigError::DomainsRequired {
+                    rule_name: rule.name.clone(),
+                });
             }
             match &rule.match_rule {
                 HttpUpstreamMatchRule::Host { path_groups } => {
@@ -221,7 +225,7 @@ impl CompiledGatewayRoutes {
                     for group in path_groups {
                         let prefix = normalize_prefix(&group.prefix)?;
                         if !seen.insert(prefix.clone()) {
-                            return Err(GatewayError::DuplicatePathGroupPrefix {
+                            return Err(GatewayRuleConfigError::DuplicatePathGroupPrefix {
                                 prefix: group.prefix.clone(),
                                 rule_name: rule.name.clone(),
                             });
@@ -344,10 +348,10 @@ fn normalize_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-fn normalize_prefix(prefix: &str) -> Result<String, GatewayError> {
+fn normalize_prefix(prefix: &str) -> Result<String, GatewayRuleConfigError> {
     let trimmed = prefix.trim();
     if !trimmed.starts_with('/') {
-        return Err(GatewayError::InvalidPathPrefix { prefix: prefix.to_string() });
+        return Err(GatewayRuleConfigError::InvalidPathPrefix { prefix: prefix.to_string() });
     }
     let normalized = trimmed.trim_end_matches('/');
     Ok(if normalized.is_empty() { "/".to_string() } else { normalized.to_string() })

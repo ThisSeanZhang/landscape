@@ -3,7 +3,9 @@ use landscape::config_service::gateway_rule_service::GatewayRuleConfigService;
 use landscape::sys_service::{config_service::LandscapeConfigService, gateway::GatewayService};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
-use landscape_common::domain::gateway::{GatewayError, HttpUpstreamRuleConfig};
+use landscape_common::domain::gateway::{
+    GatewayError, GatewayRuleConfigError, HttpUpstreamRuleConfig,
+};
 use landscape_common::service::ServiceStatus;
 use serde::Serialize;
 use utoipa_axum::router::OpenApiRouter;
@@ -81,7 +83,7 @@ async fn get_gateway_rule(
     if let Some(config) = result {
         LandscapeApiResp::success(config)
     } else {
-        Err(GatewayError::NotFound(id))?
+        Err(GatewayError::Rule(GatewayRuleConfigError::NotFound(id)))?
     }
 }
 
@@ -168,6 +170,8 @@ mod tests {
     use landscape::dns::redirect_service::DNSRedirectService;
     use landscape_common::cli::web::WebCommArgs;
     use landscape_common::database::store::ConfigStore;
+    #[cfg(not(feature = "gateway"))]
+    use landscape_common::domain::gateway::GatewayServiceError;
     use landscape_common::system::config::{
         LandscapeConfig, LandscapeGatewayConfig, RuntimeConfig,
     };
@@ -253,7 +257,7 @@ mod tests {
                 service
                     .restart(config_service.get_gateway_runtime_config(), Duration::from_secs(1),)
                     .await,
-                Err(GatewayError::Unsupported)
+                Err(GatewayError::Service(GatewayServiceError::Unsupported))
             ));
         }
         let after = build_gateway_status(&clone, &rules, &config_service).await;

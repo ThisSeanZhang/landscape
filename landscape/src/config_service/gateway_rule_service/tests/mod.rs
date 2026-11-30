@@ -121,7 +121,7 @@ fn import_preparation_still_rejects_unsupported_sni_headers_and_bad_legacy_domai
         .push(ProxyRequestHeader { name: "x-header".into(), value: "value".into() });
     assert!(matches!(
         prepare_gateway_rules_for_import(std::slice::from_mut(&mut sni)),
-        Err(GatewayError::SniProxyHeaderUnsupported)
+        Err(GatewayRuleConfigError::SniProxyHeaderUnsupported)
     ));
 
     let mut legacy = rule();
@@ -129,7 +129,7 @@ fn import_preparation_still_rejects_unsupported_sni_headers_and_bad_legacy_domai
     legacy.domains = vec![" . ".into()];
     assert!(matches!(
         prepare_gateway_rules_for_import(std::slice::from_mut(&mut legacy)),
-        Err(GatewayError::DomainsRequired { .. })
+        Err(GatewayRuleConfigError::DomainsRequired { .. })
     ));
     legacy.domains.clear();
     prepare_gateway_rules_for_import(std::slice::from_mut(&mut legacy)).unwrap();
@@ -141,7 +141,7 @@ async fn new_sni_rules_keep_strict_header_validation() {
     for policy in [None, Some("standard")] {
         assert!(matches!(
             service.rules.save_rule(legacy_sni_rule(policy)).await,
-            Err(GatewayError::SniProxyHeaderUnsupported)
+            Err(GatewayError::Rule(GatewayRuleConfigError::SniProxyHeaderUnsupported))
         ));
     }
     let mut with_header = legacy_sni_rule(Some("none"));
@@ -151,7 +151,7 @@ async fn new_sni_rules_keep_strict_header_validation() {
         .push(ProxyRequestHeader { name: "x-header".into(), value: "value".into() });
     assert!(matches!(
         service.rules.save_rule(with_header).await,
-        Err(GatewayError::SniProxyHeaderUnsupported)
+        Err(GatewayError::Rule(GatewayRuleConfigError::SniProxyHeaderUnsupported))
     ));
     assert_eq!(service.rules.stored_rule_count().await, 0);
     assert!(service.rules.routes.load().is_empty());

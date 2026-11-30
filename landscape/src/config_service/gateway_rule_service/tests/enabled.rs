@@ -81,13 +81,13 @@ async fn rule_mutations_update_storage_server_and_dns() {
     conflict.id = uuid::Uuid::new_v4();
     assert!(matches!(
         service.rules.save_rule(conflict).await,
-        Err(GatewayError::HostConflict { .. })
+        Err(GatewayError::Rule(GatewayRuleConfigError::HostConflict { .. }))
     ));
     let mut invalid = rule.clone();
     invalid.domains.clear();
     assert!(matches!(
         service.rules.save_rule(invalid).await,
-        Err(GatewayError::DomainsRequired { .. })
+        Err(GatewayError::Rule(GatewayRuleConfigError::DomainsRequired { .. }))
     ));
     assert_eq!(service.rules.stored_rule_count().await, 1);
     assert!(Arc::ptr_eq(&service.rules.routes.load_full(), &before_routes));
@@ -190,7 +190,7 @@ mod publication_failures {
         let invalid = service.rules.store.upsert(invalid).await.unwrap().new;
         assert!(matches!(
             service.rules.reload_rules().await,
-            Err(GatewayError::InvalidHeaderName { .. })
+            Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         let mut replacement_config = before_config.clone();
         replacement_config.enable = true;
@@ -203,11 +203,11 @@ mod publication_failures {
         changed.domains = vec!["changed.example.com".into()];
         assert!(matches!(
             service.rules.save_rule(changed).await,
-            Err(GatewayError::InvalidHeaderName { .. })
+            Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         assert!(matches!(
             service.rules.delete_rule(saved.id).await,
-            Err(GatewayError::InvalidHeaderName { .. })
+            Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         let unchanged = service.rules.find_rule(saved.id).await.unwrap().unwrap();
         assert_eq!(unchanged.domains, saved.domains);
@@ -578,12 +578,12 @@ mod initialization_failures {
         let rejected = invalid_rule("new");
         assert!(matches!(
             failed.rules.save_rule(rejected.clone()).await,
-            Err(GatewayError::InvalidHeaderName { .. })
+            Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         assert!(failed.rules.find_rule(rejected.id).await.unwrap().is_none());
         assert!(matches!(
             failed.rules.save_rule(legacy_sni_rule(None)).await,
-            Err(GatewayError::SniProxyHeaderUnsupported)
+            Err(GatewayError::Rule(GatewayRuleConfigError::SniProxyHeaderUnsupported))
         ));
 
         first.upstream.request_headers.clear();
@@ -595,7 +595,7 @@ mod initialization_failures {
         assert_uninitialized(&failed).await;
         assert!(matches!(
             failed.rules.reload_rules().await,
-            Err(GatewayError::InvalidHeaderName { .. })
+            Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         assert!(failed.runtime.last_error().unwrap().contains("invalid third"));
 
@@ -768,11 +768,11 @@ mod initialization_failures {
         repaired.upstream.request_headers.clear();
         assert!(matches!(
             gateway.rules.save_rule(repaired).await,
-            Err(GatewayError::InvalidHeaderName { .. })
+            Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         assert!(matches!(
             gateway.rules.delete_rule(first.id).await,
-            Err(GatewayError::InvalidHeaderName { .. })
+            Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         assert_eq!(gateway.rules.store.list().await.unwrap().len(), 2);
         gateway.runtime.shutdown_and_wait(Duration::from_secs(5)).await.unwrap();
@@ -806,11 +806,11 @@ mod initialization_failures {
         let before_routes = initial.rules.routes.load_full();
         assert!(matches!(
             initial.rules.save_rule(good.clone()).await,
-            Err(GatewayError::InvalidStoredRule { .. })
+            Err(GatewayError::Rule(GatewayRuleConfigError::InvalidStoredRule { .. }))
         ));
         assert!(matches!(
             initial.rules.delete_rule(bad_match.id).await,
-            Err(GatewayError::InvalidStoredRule { .. })
+            Err(GatewayError::Rule(GatewayRuleConfigError::InvalidStoredRule { .. }))
         ));
         assert!(Arc::ptr_eq(&before_routes, &initial.rules.routes.load_full()));
 
@@ -827,16 +827,16 @@ mod initialization_failures {
             assert!(!failed.runtime.last_error().unwrap().contains("private-"));
             assert!(matches!(
                 failed.rules.list_rules().await,
-                Err(GatewayError::InvalidStoredRule { .. })
+                Err(GatewayError::Rule(GatewayRuleConfigError::InvalidStoredRule { .. }))
             ));
             assert!(matches!(
                 failed.rules.find_rule(bad_match.id).await,
-                Err(GatewayError::InvalidStoredRule { id, reason })
+                Err(GatewayError::Rule(GatewayRuleConfigError::InvalidStoredRule { id, reason }))
                     if id == bad_match.id && reason == "invalid 'match_rule' configuration"
             ));
             assert!(matches!(
                 failed.rules.find_rule(bad_upstream.id).await,
-                Err(GatewayError::InvalidStoredRule { id, reason })
+                Err(GatewayError::Rule(GatewayRuleConfigError::InvalidStoredRule { id, reason }))
                     if id == bad_upstream.id && reason == "invalid 'upstream' configuration"
             ));
             assert_eq!(
