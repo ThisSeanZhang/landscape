@@ -8,7 +8,9 @@ use landscape_common::service::{ServiceHandle, ServiceStatus};
 
 use super::PPPoEClientConfig;
 
-use super::lcp::run;
+use super::lcp::{run, run_lcp};
+use super::link::PppoeLink;
+use super::rx::PppoeRx;
 use super::{DEFAULT_TIMEOUT, ETH_P_PPOED, ETH_P_PPOES, MAX_DISCOVERY_RETRIES, MAX_LCP_RETRIES};
 
 fn ensure_test_env() {
@@ -807,6 +809,154 @@ mod integration {
         assert_eq!(lcp_result.auth_type, auth_type);
     }
 
+    /// Regression: the AC often sends its first LCP Configure-Request right
+    /// after PADS. With the two independent protocol sockets that frame can be
+    /// read before PADS is processed; discovery must buffer it instead of
+    /// dropping it, then hand it to LCP once the session is confirmed.
+    #[tokio::test]
+    async fn test_lcp_request_before_pads_is_not_dropped() {
+        ensure_test_env();
+
+        let (mut client_tx, mut from_client) = mpsc::channel::<Vec<u8>>(16);
+        let (to_client, mut client_rx) = mpsc::channel::<Vec<u8>>(16);
+        let config = test_config();
+        let status = ServiceHandle::new();
+        status.just_change_status(ServiceStatus::Staring);
+        status.just_change_status(ServiceStatus::Running);
+
+        let handle =
+            tokio::spawn(
+                async move { run(&config, &mut client_tx, &mut client_rx, &status).await },
+            );
+
+        // Discovery: PADI -> PADO -> PADR
+        let padi = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected PADI");
+        let host_uniq = extract_host_uniq(&padi).unwrap();
+        to_client.send(build_pado(host_uniq)).await.unwrap();
+
+        let padr = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected PADR");
+        assert_eq!(extract_pppoe_code(&padr), Some(0x19));
+
+        let session_id = 0x0042u16;
+        let peer_mru = 1492u16;
+        let peer_magic = 0xDEAD_BEEFu32;
+        let auth_type = 0xc023u16;
+
+        // The peer's LCP Configure-Request arrives *before* PADS.
+        let lcp_req = build_lcp_config_request(1, peer_mru, peer_magic, auth_type);
+        to_client.send(build_pppoe_session(session_id, lcp_req)).await.unwrap();
+        to_client.send(build_pads(host_uniq, session_id)).await.unwrap();
+
+        // It must still be answered after PADS: our Ack first.
+        let our_ack = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected our LCP Ack for the pre-PADS request");
+        let ack_ppp = extract_lcp_packet(&our_ack, session_id).expect("valid LCP Ack packet");
+        assert!(ack_ppp.is_lcp_config());
+        assert!(ack_ppp.is_ack());
+
+        let our_req = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected our LCP Config-Request");
+        let req_ppp = extract_lcp_packet(&our_req, session_id).expect("valid LCP Request packet");
+        assert!(req_ppp.is_request());
+
+        let ack_to_us = build_lcp_config_ack(req_ppp.id, 1492, 0xDEAD_0000);
+        to_client.send(build_pppoe_session(session_id, ack_to_us)).await.unwrap();
+
+        let result = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("task should complete")
+            .expect("task should not panic");
+
+        let lcp_result = result.expect("LCP phase should succeed without losing the first request");
+        assert_eq!(lcp_result.session_id, session_id);
+        assert_eq!(lcp_result.auth_type, auth_type);
+    }
+
+    /// Production path regression: discovery runs on its own `0x8863` channel
+    /// while session frames wait on the `0x8864` channel. A Configure-Request
+    /// already queued there before PADS must be handed to LCP afterwards.
+    #[tokio::test]
+    async fn test_split_lcp_request_before_pads_is_not_dropped() {
+        ensure_test_env();
+
+        let (mut client_tx, mut from_client) = mpsc::channel::<Vec<u8>>(16);
+        let (disc_tx, mut disc_rx) = mpsc::channel::<Vec<u8>>(16);
+        let (ses_tx, mut ses_rx) = mpsc::channel::<Vec<u8>>(16);
+        let config = test_config();
+        let status = ServiceHandle::new();
+        status.just_change_status(ServiceStatus::Staring);
+        status.just_change_status(ServiceStatus::Running);
+
+        let handle = tokio::spawn(async move {
+            let mut rx = PppoeRx::split(&mut disc_rx, &mut ses_rx);
+            let mut link = PppoeLink::new();
+            let ctx = link.discover(&config, &mut rx, &mut client_tx, &status).await?;
+            run_lcp(&config, &ctx, &mut rx, &mut link, &mut client_tx, &status).await
+        });
+
+        // Discovery: PADI -> PADO -> PADR, all on the discovery socket.
+        let padi = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected PADI");
+        let host_uniq = extract_host_uniq(&padi).unwrap();
+        disc_tx.send(build_pado(host_uniq)).await.unwrap();
+
+        let padr = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected PADR");
+        assert_eq!(extract_pppoe_code(&padr), Some(0x19));
+
+        let session_id = 0x0042u16;
+        let peer_mru = 1492u16;
+        let peer_magic = 0xDEAD_BEEFu32;
+        let auth_type = 0xc023u16;
+
+        // The peer's LCP Configure-Request arrives on the session socket
+        // before PADS is processed on the discovery socket.
+        let lcp_req = build_lcp_config_request(1, peer_mru, peer_magic, auth_type);
+        ses_tx.send(build_pppoe_session(session_id, lcp_req)).await.unwrap();
+        disc_tx.send(build_pads(host_uniq, session_id)).await.unwrap();
+
+        let our_ack = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected our LCP Ack for the pre-PADS request");
+        let ack_ppp = extract_lcp_packet(&our_ack, session_id).expect("valid LCP Ack packet");
+        assert!(ack_ppp.is_lcp_config());
+        assert!(ack_ppp.is_ack());
+
+        let our_req = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected our LCP Config-Request");
+        let req_ppp = extract_lcp_packet(&our_req, session_id).expect("valid LCP Request packet");
+        assert!(req_ppp.is_request());
+
+        let ack_to_us = build_lcp_config_ack(req_ppp.id, 1492, 0xDEAD_0000);
+        ses_tx.send(build_pppoe_session(session_id, ack_to_us)).await.unwrap();
+
+        let result = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("task should complete")
+            .expect("task should not panic");
+
+        let lcp_result = result.expect("LCP phase should succeed over split channels");
+        assert_eq!(lcp_result.session_id, session_id);
+        assert_eq!(lcp_result.auth_type, auth_type);
+    }
+
     #[tokio::test]
     async fn test_lcp_config_rejected() {
         ensure_test_env();
@@ -1106,6 +1256,59 @@ mod integration {
         assert!(matches!(result, Err(super::super::error::PppoeError::PadtReceived)));
     }
 
+    /// Production path: a PADT read on the discovery channel must stop LCP
+    /// negotiation with `PadtReceived` instead of waiting for timeouts.
+    #[tokio::test]
+    async fn test_split_padt_during_lcp_negotiation() {
+        ensure_test_env();
+
+        let (mut client_tx, mut from_client) = mpsc::channel::<Vec<u8>>(16);
+        let (disc_tx, mut disc_rx) = mpsc::channel::<Vec<u8>>(16);
+        let (_ses_tx, mut ses_rx) = mpsc::channel::<Vec<u8>>(16);
+        let config = test_config();
+        let status = ServiceHandle::new();
+        status.just_change_status(ServiceStatus::Staring);
+        status.just_change_status(ServiceStatus::Running);
+
+        let handle = tokio::spawn(async move {
+            let mut rx = PppoeRx::split(&mut disc_rx, &mut ses_rx);
+            let mut link = PppoeLink::new();
+            let ctx = link.discover(&config, &mut rx, &mut client_tx, &status).await?;
+            run_lcp(&config, &ctx, &mut rx, &mut link, &mut client_tx, &status).await
+        });
+
+        // Discovery up to LCP negotiation.
+        let padi = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected PADI");
+        let host_uniq = extract_host_uniq(&padi).unwrap();
+        disc_tx.send(build_pado(host_uniq)).await.unwrap();
+        let _padr = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected PADR");
+
+        let session_id = 0x0042u16;
+        disc_tx.send(build_pads(host_uniq, session_id)).await.unwrap();
+
+        // The AC tears the not-yet-negotiated session down via PADT.
+        let padt = wrap_eth(
+            &SERVER_MAC,
+            &SERVER_MAC,
+            ETH_P_PPOED,
+            PPPoEFrame::get_padt(session_id).convert_to_payload(),
+        );
+        disc_tx.send(padt).await.unwrap();
+
+        let result = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("task should complete")
+            .expect("task should not panic");
+
+        assert!(matches!(result, Err(super::super::error::PppoeError::PadtReceived)));
+    }
+
     /// A PADT for a different session id must not disturb our negotiation.
     #[tokio::test]
     async fn test_padt_wrong_sid_ignored_during_lcp_negotiation() {
@@ -1348,5 +1551,63 @@ mod integration {
 
         drop(to_client);
         drop(handle);
+    }
+
+    #[tokio::test]
+    async fn test_peer_termination_request_during_lcp_is_acked_and_aborts() {
+        ensure_test_env();
+
+        let (mut client_tx, mut from_client) = mpsc::channel::<Vec<u8>>(16);
+        let (disc_tx, mut disc_rx) = mpsc::channel::<Vec<u8>>(16);
+        let (ses_tx, mut ses_rx) = mpsc::channel::<Vec<u8>>(16);
+        let config = test_config();
+        let status = ServiceHandle::new();
+        status.just_change_status(ServiceStatus::Staring);
+        status.just_change_status(ServiceStatus::Running);
+
+        let handle = tokio::spawn(async move {
+            let mut rx = PppoeRx::split(&mut disc_rx, &mut ses_rx);
+            let mut link = PppoeLink::new();
+            let ctx = link.discover(&config, &mut rx, &mut client_tx, &status).await?;
+            run_lcp(&config, &ctx, &mut rx, &mut link, &mut client_tx, &status).await
+        });
+
+        let padi = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected PADI");
+        let host_uniq = extract_host_uniq(&padi).unwrap();
+        disc_tx.send(build_pado(host_uniq)).await.unwrap();
+        let _padr = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected PADR");
+
+        let session_id = 0x0042u16;
+        disc_tx.send(build_pads(host_uniq, session_id)).await.unwrap();
+
+        let term_req = PointToPoint {
+            protocol: 0xc021,
+            code: 5,
+            id: 7,
+            length: 4,
+            payload: vec![],
+        }
+        .convert_to_payload();
+        ses_tx.send(build_pppoe_session(session_id, term_req)).await.unwrap();
+
+        let ack_raw = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected LCP Terminate-Ack");
+        let ack = extract_lcp_packet(&ack_raw, session_id).expect("valid LCP Terminate-Ack");
+        assert!(ack.is_termination_ack());
+        assert_eq!(ack.id, 7);
+
+        let result = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("task should complete")
+            .expect("task should not panic");
+        assert!(matches!(result, Err(super::super::error::PppoeError::PeerTerminated)));
     }
 }

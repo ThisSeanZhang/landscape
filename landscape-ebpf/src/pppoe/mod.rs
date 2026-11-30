@@ -121,9 +121,47 @@ fn try_recv_frame(
     }
 }
 
-pub(crate) type PppoeChannel = (mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>);
+pub struct PppoeChannels {
+    pub tx: mpsc::Sender<Vec<u8>>,
+    pub disc_rx: mpsc::Receiver<Vec<u8>>,
+    pub ses_rx: mpsc::Receiver<Vec<u8>>,
+}
 
-fn start_with_sockets(disc_socket: Socket, ses_socket: Socket) -> std::io::Result<PppoeChannel> {
+/// Discovery traffic is low-rate control traffic, though nobody consumes it
+/// while the client sleeps in `RedialBackoff`. Non-blocking forwarding keeps
+/// the kernel socket drained so `drain_session()` wipes all stale frames.
+const DISC_RX_CAP: usize = 256;
+/// Session frames are held here while the client is still in the discovery
+/// phase. The BPF filter already drops IPv4/IPv6 payload, leaving only
+/// LCP/PAP/CHAP/IPCP/IPv6CP control frames, so overflow is pathological.
+const SES_RX_CAP: usize = 4096;
+
+/// Forward an inbound frame without blocking the socket mux. Returns `false`
+/// when the receiver side has been dropped and the mux task should exit.
+fn try_forward(
+    tx: &mpsc::Sender<Vec<u8>>,
+    packet: Vec<u8>,
+    dropped: &mut u64,
+    chan: &'static str,
+) -> bool {
+    match tx.try_send(packet) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            *dropped += 1;
+            if *dropped == 1 || dropped.is_multiple_of(256) {
+                tracing::warn!(
+                    channel = chan,
+                    dropped = *dropped,
+                    "pppoe rx queue full, dropping newest frame"
+                );
+            }
+            true
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
+fn start_with_sockets(disc_socket: Socket, ses_socket: Socket) -> std::io::Result<PppoeChannels> {
     let disc_async_fd = AsyncFd::new(disc_socket).map_err(|e| {
         tracing::error!("pppoe discovery async fd init failed: {e:?}");
         e
@@ -134,10 +172,13 @@ fn start_with_sockets(disc_socket: Socket, ses_socket: Socket) -> std::io::Resul
     })?;
 
     let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1024);
-    let (out_tx, out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1024);
+    let (disc_tx, disc_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(DISC_RX_CAP);
+    let (ses_tx, ses_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(SES_RX_CAP);
 
     spawn_task(task_label::task::PPPOE_CLIENT_RUN, async move {
         let mut recv_buf = [0u8; 2048];
+        let mut disc_dropped: u64 = 0;
+        let mut ses_dropped: u64 = 0;
 
         loop {
             tokio::select! {
@@ -155,8 +196,8 @@ fn start_with_sockets(disc_socket: Socket, ses_socket: Socket) -> std::io::Resul
                 recv_ready = disc_async_fd.readable() => {
                     match try_recv_frame(recv_ready, &mut recv_buf) {
                         RecvOutcome::Packet(packet) => {
-                            if out_tx.send(packet).await.is_err() {
-                                break;
+                            if !try_forward(&disc_tx, packet, &mut disc_dropped, "discovery") {
+                                return;
                             }
                         }
                         RecvOutcome::WouldBlock => continue,
@@ -169,8 +210,8 @@ fn start_with_sockets(disc_socket: Socket, ses_socket: Socket) -> std::io::Resul
                 recv_ready = ses_async_fd.readable() => {
                     match try_recv_frame(recv_ready, &mut recv_buf) {
                         RecvOutcome::Packet(packet) => {
-                            if out_tx.send(packet).await.is_err() {
-                                break;
+                            if !try_forward(&ses_tx, packet, &mut ses_dropped, "session") {
+                                return;
                             }
                         }
                         RecvOutcome::WouldBlock => continue,
@@ -184,10 +225,10 @@ fn start_with_sockets(disc_socket: Socket, ses_socket: Socket) -> std::io::Resul
         }
     });
 
-    Ok((in_tx, out_rx))
+    Ok(PppoeChannels { tx: in_tx, disc_rx, ses_rx })
 }
 
-pub(crate) fn start_with_filter_fd(index: u32, prog_fd: i32) -> std::io::Result<PppoeChannel> {
+pub(crate) fn start_with_filter_fd(index: u32, prog_fd: i32) -> std::io::Result<PppoeChannels> {
     // Bind protocol-specific AF_PACKET sockets instead of ETH_P_ALL:
     // ETH_P_ALL registers on dev->ptype_all, causing dev_queue_xmit_nit() to
     // skb_clone() and run pppoe_pnet_filter on every outgoing WAN packet.
@@ -196,9 +237,7 @@ pub(crate) fn start_with_filter_fd(index: u32, prog_fd: i32) -> std::io::Result<
     start_with_sockets(disc_socket, ses_socket)
 }
 
-pub async fn start(
-    index: u32,
-) -> std::io::Result<(mpsc::Sender<Vec<u8>>, mpsc::Receiver<Vec<u8>>)> {
+pub async fn start(index: u32) -> std::io::Result<PppoeChannels> {
     let pppoe_builder = PppoeClientSkelBuilder::default();
 
     let mut open_object = MaybeUninit::uninit();
@@ -231,6 +270,24 @@ mod tests {
         assert_eq!(frame_ethertype(&ses), Some(ETH_P_PPP_SES));
 
         assert_eq!(frame_ethertype(&[0u8; 13]), None);
+    }
+
+    #[test]
+    fn try_forward_drops_newest_when_full_and_stops_when_closed() {
+        let (tx, mut rx) = mpsc::channel(2);
+        let mut dropped = 0;
+
+        assert!(try_forward(&tx, vec![1], &mut dropped, "discovery"));
+        assert!(try_forward(&tx, vec![2], &mut dropped, "discovery"));
+        assert!(try_forward(&tx, vec![3], &mut dropped, "discovery"));
+        assert_eq!(dropped, 1);
+
+        assert_eq!(rx.try_recv().unwrap(), vec![1]);
+        assert_eq!(rx.try_recv().unwrap(), vec![2]);
+        assert!(rx.try_recv().is_err());
+
+        drop(rx);
+        assert!(!try_forward(&tx, vec![4], &mut dropped, "discovery"));
     }
 
     #[test]
@@ -328,8 +385,10 @@ mod tests {
         rt.block_on(async move {
             let disc_sock = open_plain(a_idx, Some(ETH_P_PPP_DISC));
             let ses_sock = open_plain(a_idx, Some(ETH_P_PPP_SES));
-            let (in_tx, mut out_rx) =
-                start_with_sockets(disc_sock, ses_sock).expect("start_with_sockets");
+            let chans = start_with_sockets(disc_sock, ses_sock).expect("start_with_sockets");
+            let in_tx = chans.tx;
+            let mut disc_rx = chans.disc_rx;
+            let mut ses_rx = chans.ses_rx;
 
             let ptype = std::fs::read_to_string("/proc/thread-self/net/ptype").unwrap();
             assert!(
@@ -394,9 +453,11 @@ mod tests {
                 assert_eq!(got_padi, padi);
                 assert_eq!(got_lcp, lcp);
             }
-            assert!(tokio::time::timeout(Duration::from_millis(80), out_rx.recv()).await.is_err());
+            assert!(tokio::time::timeout(Duration::from_millis(80), disc_rx.recv()).await.is_err());
+            assert!(tokio::time::timeout(Duration::from_millis(80), ses_rx.recv()).await.is_err());
 
-            // Inbound PADO, 20-byte tagless PADT, and LCP arrive on out_rx.
+            // Inbound PADO and 20-byte tagless PADT arrive on disc_rx; the LCP
+            // frame arrives on ses_rx.
             let mut pado =
                 vec![0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01, 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02];
             pado.extend_from_slice(&ETH_P_PPP_DISC.to_be_bytes());
@@ -423,20 +484,23 @@ mod tests {
             send_on(&injector, b_idx, &padt);
             send_on(&injector, b_idx, &rx_lcp);
 
-            let mut received = Vec::new();
-            for _ in 0..3 {
-                received.push(
-                    tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+            let mut received_disc = Vec::new();
+            for _ in 0..2 {
+                received_disc.push(
+                    tokio::time::timeout(Duration::from_secs(2), disc_rx.recv())
                         .await
                         .unwrap()
                         .unwrap(),
                 );
             }
-            assert!(received.contains(&pado));
-            assert!(received.contains(&padt));
-            assert!(received.contains(&rx_lcp));
+            assert!(received_disc.contains(&pado));
+            assert!(received_disc.contains(&padt));
 
-            // 10,000 outbound TX data frames on a_vlan produce zero TX echo on out_rx.
+            let got_lcp =
+                tokio::time::timeout(Duration::from_secs(2), ses_rx.recv()).await.unwrap().unwrap();
+            assert_eq!(got_lcp, rx_lcp);
+
+            // 10,000 outbound TX data frames on a_vlan produce zero TX echo.
             let tx_sim = open_plain(a_idx, None);
             let mut tx_data =
                 vec![0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02, 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01];
@@ -446,10 +510,12 @@ mod tests {
             for _ in 0..10_000 {
                 send_on(&tx_sim, a_idx, &tx_data);
             }
-            assert!(tokio::time::timeout(Duration::from_millis(80), out_rx.recv()).await.is_err());
+            assert!(tokio::time::timeout(Duration::from_millis(80), disc_rx.recv()).await.is_err());
+            assert!(tokio::time::timeout(Duration::from_millis(80), ses_rx.recv()).await.is_err());
 
             drop(in_tx);
-            drop(out_rx);
+            drop(disc_rx);
+            drop(ses_rx);
         });
     }
 }

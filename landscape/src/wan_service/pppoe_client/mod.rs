@@ -7,8 +7,10 @@ use uuid::Uuid;
 pub(crate) mod auth;
 mod error;
 mod lcp;
+mod link;
 mod negotiation;
 mod runtime;
+mod rx;
 mod system;
 
 #[cfg(test)]

@@ -11,7 +11,11 @@ use landscape_common::service::{ServiceHandle, ServiceStatus};
 use super::PPPoEClientConfig;
 use super::error::PppoeError;
 use super::lcp::LcpPhaseResult;
-use super::runtime::keepalive;
+use super::link::{PppoeLink, SessionCtx};
+use super::runtime::{
+    keepalive, keepalive_with_io, teardown_half_open_session, teardown_negotiating_session,
+};
+use super::rx::PppoeRx;
 
 fn ensure_test_env() {
     unsafe { std::env::set_var("LANDSCAPE_IGNORE_CLI_ARGS", "1") };
@@ -199,6 +203,52 @@ async fn padt_immediately_detected() {
     send_padt(&h.to_client, SID);
 
     let result = tokio::time::timeout(Duration::from_secs(5), h.handle)
+        .await
+        .expect("keepalive finished")
+        .unwrap();
+    assert!(
+        matches!(result, Err(PppoeError::PadtReceived)),
+        "expected PadtReceived, got {result:?}"
+    );
+}
+
+/// Production path: the PADT arrives on the discovery channel, while the
+/// keepalive loop reads session frames on its own channel.
+#[tokio::test]
+async fn split_padt_is_detected_during_keepalive() {
+    ensure_test_env();
+
+    let (mut client_tx, mut from_client) = mpsc::channel::<Vec<u8>>(16);
+    let (disc_tx, mut disc_rx) = mpsc::channel::<Vec<u8>>(16);
+    let (_ses_tx, mut ses_rx) = mpsc::channel::<Vec<u8>>(16);
+    let config = test_config(Some(600));
+    let lcp = mock_lcp();
+    let status = ServiceHandle::new();
+    status.just_change_status(ServiceStatus::Staring);
+    status.just_change_status(ServiceStatus::Running);
+
+    let task_status = status.clone();
+    let handle = tokio::spawn(async move {
+        let mut rx = PppoeRx::split(&mut disc_rx, &mut ses_rx);
+        let ctx = SessionCtx {
+            session_id: lcp.session_id,
+            server_mac: lcp.server_mac.clone(),
+        };
+        let mut link = PppoeLink::for_session(&ctx);
+        keepalive_with_io(&config, &lcp, 0, &mut client_tx, &mut rx, &mut link, &task_status).await
+    });
+
+    // The initial Echo-Request is sent before the loop; draining it proves the
+    // task is running and past setup.
+    let _echo = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+        .await
+        .unwrap()
+        .expect("expected initial Echo-Request");
+
+    // PADT on the discovery channel must be mapped to PadtReceived.
+    disc_tx.send(wrap_eth(0x8863, PPPoEFrame::get_padt(SID).convert_to_payload())).await.unwrap();
+
+    let result = tokio::time::timeout(Duration::from_secs(5), handle)
         .await
         .expect("keepalive finished")
         .unwrap();
@@ -901,4 +951,52 @@ async fn peer_termination_request_is_acked() {
         .expect("keepalive finished")
         .unwrap();
     assert!(matches!(result, Err(PppoeError::PeerTerminated)));
+}
+
+#[tokio::test]
+async fn half_open_teardown_sends_padt_only_after_pads_and_not_after_peer_padt() {
+    ensure_test_env();
+    let config = test_config(None);
+    let (mut tx, mut rx) = mpsc::channel(8);
+
+    // Before PADS: no session to free.
+    let unestablished = PppoeLink::new();
+    teardown_half_open_session(&config, &unestablished, &PppoeError::DiscoveryTimeout, &mut tx)
+        .await;
+    assert!(rx.try_recv().is_err(), "must not send PADT before PADS");
+
+    // After PADS, peer sent PADT: RFC 2516 §5.6 forbids answering a PADT with PADT.
+    let ctx = SessionCtx { session_id: SID, server_mac: SERVER_MAC.to_vec() };
+    let established = PppoeLink::for_session(&ctx);
+    teardown_half_open_session(&config, &established, &PppoeError::PadtReceived, &mut tx).await;
+    assert!(rx.try_recv().is_err(), "must not send PADT after peer PADT");
+
+    // After PADS, LCP timeout / service stop / config reject: sends PADT (no LCP Terminate).
+    teardown_half_open_session(&config, &established, &PppoeError::LcpTimeout, &mut tx).await;
+    let frame = rx.try_recv().expect("expected best-effort PADT after LCP timeout");
+    let (ethertype, ppp) = extract_client_frame(&frame).expect("valid PPPoE frame");
+    assert_eq!(ethertype, 0x8863, "half-open teardown must send discovery PADT");
+    assert!(ppp.is_none(), "half-open teardown must not send LCP Terminate-Request");
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn fatal_negotiation_teardown_sends_terminate_then_padt() {
+    ensure_test_env();
+    let config = test_config(None);
+    let lcp = mock_lcp();
+    let (mut tx, mut rx) = mpsc::channel(8);
+
+    teardown_negotiating_session(&config, &lcp, &PppoeError::AuthFailed("PAP".into()), &mut tx)
+        .await;
+
+    let term_raw = rx.try_recv().expect("expected LCP Terminate-Request");
+    let (et1, ppp1) = extract_client_frame(&term_raw).unwrap();
+    assert_eq!(et1, 0x8864);
+    assert!(ppp1.unwrap().is_termination());
+
+    let padt_raw = rx.try_recv().expect("expected PADT");
+    let (et2, ppp2) = extract_client_frame(&padt_raw).unwrap();
+    assert_eq!(et2, 0x8863);
+    assert!(ppp2.is_none());
 }

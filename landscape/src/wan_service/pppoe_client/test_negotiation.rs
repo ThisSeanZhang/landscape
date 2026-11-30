@@ -12,8 +12,10 @@ use super::PPPoEClientConfig;
 
 use super::error::PppoeError;
 use super::lcp::LcpPhaseResult;
+use super::link::{PppoeLink, SessionCtx};
 use super::negotiation::NegotiationResult;
-use super::negotiation::run;
+use super::negotiation::{run, run_with_io};
+use super::rx::PppoeRx;
 use super::{DEFAULT_TIMEOUT, ETH_P_PPOES, LCP_ECHO_INTERVAL};
 
 fn ensure_test_env() {
@@ -774,6 +776,57 @@ mod integration {
 
         // Server tears the session down via PPPoE PADT (ethertype 0x8863)
         send_padt(&to_client, sid);
+
+        let result = tokio::time::timeout(Duration::from_secs(2), handle).await.unwrap().unwrap();
+        assert!(
+            matches!(result, Err(PppoeError::PadtReceived)),
+            "expected PadtReceived, got {result:?}"
+        );
+    }
+
+    /// Production path: negotiation reads discovery frames (PADT) and session
+    /// frames from separate channels.
+    #[tokio::test]
+    async fn test_split_padt_during_auth_returns_padt_received() {
+        ensure_test_env();
+
+        let (mut client_tx, mut from_client) = mpsc::channel(16);
+        let (disc_tx, mut disc_rx) = mpsc::channel(16);
+        let (_ses_tx, mut ses_rx) = mpsc::channel(16);
+        let config = test_config();
+        let lcp = mock_lcp(0xc023);
+        let status = ServiceHandle::new();
+        status.just_change_status(ServiceStatus::Staring);
+        status.just_change_status(ServiceStatus::Running);
+
+        let task_status = status.clone();
+        let handle = {
+            let config = config.clone();
+            let lcp = lcp.clone();
+            tokio::spawn(async move {
+                let mut rx = PppoeRx::split(&mut disc_rx, &mut ses_rx);
+                let ctx = SessionCtx {
+                    session_id: lcp.session_id,
+                    server_mac: lcp.server_mac.clone(),
+                };
+                let mut link = PppoeLink::for_session(&ctx);
+                run_with_io(&config, &lcp, &mut client_tx, &mut rx, &mut link, &task_status).await
+            })
+        };
+        let sid = lcp.session_id;
+
+        // Entry: PAP Request, then the immediate Echo-Request.
+        let _pap = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected PAP Request");
+        let _echo = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected immediate Echo-Request");
+
+        // PADT arrives on the discovery channel.
+        send_padt(&disc_tx, sid);
 
         let result = tokio::time::timeout(Duration::from_secs(2), handle).await.unwrap().unwrap();
         assert!(

@@ -373,11 +373,10 @@ fn pppoe_vlan_e2e_control_path_and_zero_tx_filter_runs() {
         // Smoke-check the public `pppoe::start` entrypoint and verify kernel
         // protocol registrations before running the instrumented filter checks.
         {
-            let (pub_tx, pub_rx) =
+            let chans =
                 crate::pppoe::start(veth_a_vlan_ifindex).await.expect("pppoe::start");
             assert_ptype_and_packet_tables("vethA.4091", veth_a_vlan_ifindex);
-            drop(pub_tx);
-            drop(pub_rx);
+            drop(chans);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
@@ -390,8 +389,11 @@ fn pppoe_vlan_e2e_control_path_and_zero_tx_filter_runs() {
         let skel = open.load().expect("load pppoe_client skeleton");
         let prog_fd = skel.progs.pppoe_pnet_filter.as_fd().as_raw_fd();
 
-        let (in_tx, mut out_rx) = crate::pppoe::start_with_filter_fd(veth_a_vlan_ifindex, prog_fd)
+        let chans = crate::pppoe::start_with_filter_fd(veth_a_vlan_ifindex, prog_fd)
             .expect("start_with_filter_fd");
+        let in_tx = chans.tx;
+        let mut disc_rx = chans.disc_rx;
+        let mut ses_rx = chans.ses_rx;
 
         assert_ptype_and_packet_tables("vethA.4091", veth_a_vlan_ifindex);
 
@@ -424,15 +426,18 @@ fn pppoe_vlan_e2e_control_path_and_zero_tx_filter_runs() {
             assert_eq!(got_lcp, outbound_lcp, "outbound LCP arrived corrupted on vethB.4091");
         }
 
-        // Confirm outbound frames were NOT echoed back onto vethA.4091's out_rx.
+        // Confirm outbound frames were NOT echoed back onto either rx channel.
         assert!(
-            tokio::time::timeout(Duration::from_millis(100), out_rx.recv()).await.is_err(),
-            "outbound frames must not be echoed back onto out_rx"
+            tokio::time::timeout(Duration::from_millis(100), disc_rx.recv()).await.is_err(),
+            "outbound discovery frames must not be echoed back"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), ses_rx.recv()).await.is_err(),
+            "outbound session frames must not be echoed back"
         );
 
-        // (b) Inbound PADO (0x8863), 20-byte tagless PADT (0x8863), and LCP
-        // Echo-Request (0x8864, PPP proto 0xc021) injected from vethB.4091
-        // must arrive intact on out_rx.
+        // (b) Inbound PADO (0x8863), 20-byte tagless PADT (0x8863) must arrive
+        // on disc_rx; LCP Echo-Request (0x8864) on ses_rx.
         let pado = build_pppoe_discovery(
             CLIENT_MAC,
             SERVER_MAC,
@@ -455,20 +460,25 @@ fn pppoe_vlan_e2e_control_path_and_zero_tx_filter_runs() {
         send_raw_on_ifindex(&injector, veth_b_vlan_ifindex, &padt);
         send_raw_on_ifindex(&injector, veth_b_vlan_ifindex, &inbound_lcp);
 
-        let mut received = Vec::with_capacity(3);
-        for _ in 0..3 {
-            let pkt = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+        let mut received_disc = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let pkt = tokio::time::timeout(Duration::from_secs(2), disc_rx.recv())
                 .await
-                .expect("timed out waiting for inbound control frame")
-                .expect("out_rx closed unexpectedly");
-            received.push(pkt);
+                .expect("timed out waiting for inbound discovery frame")
+                .expect("disc_rx closed unexpectedly");
+            received_disc.push(pkt);
         }
-        assert!(received.contains(&pado), "missing inbound PADO in {received:?}");
-        assert!(received.contains(&padt), "missing inbound 20-byte PADT in {received:?}");
-        assert!(received.contains(&inbound_lcp), "missing inbound LCP Echo-Request in {received:?}");
+        assert!(received_disc.contains(&pado), "missing inbound PADO in {received_disc:?}");
+        assert!(received_disc.contains(&padt), "missing inbound 20-byte PADT in {received_disc:?}");
+
+        let got_lcp = tokio::time::timeout(Duration::from_secs(2), ses_rx.recv())
+            .await
+            .expect("timed out waiting for inbound session frame")
+            .expect("ses_rx closed unexpectedly");
+        assert_eq!(got_lcp, inbound_lcp, "inbound LCP Echo-Request corrupted");
 
         // (c) Inbound 1,000 ETH_P_PPP_SES IPv4 (0x0021) and IPv6 (0x0057) data
-        // frames from vethB.4091 must be 100% filtered in-kernel (out_rx sees 0)
+        // frames from vethB.4091 must be 100% filtered in-kernel (ses_rx sees 0)
         // while incrementing pppoe_pnet_filter run_cnt (proving BPF stats work).
         let rx_ipv4 = build_pppoe_session(CLIENT_MAC, SERVER_MAC, 0x0042, PPP_PROTO_IPV4, &[0x45; 20]);
         let rx_ipv6 = build_pppoe_session(CLIENT_MAC, SERVER_MAC, 0x0042, PPP_PROTO_IPV6, &[0x60; 40]);
@@ -484,7 +494,7 @@ fn pppoe_vlan_e2e_control_path_and_zero_tx_filter_runs() {
             }
         }
         assert!(
-            tokio::time::timeout(Duration::from_millis(150), out_rx.recv()).await.is_err(),
+            tokio::time::timeout(Duration::from_millis(150), ses_rx.recv()).await.is_err(),
             "inbound PPPoE IPv4/IPv6 data frames must be filtered out"
         );
         let rx_runs_delta = bpf_prog_run_cnt(prog_fd) - rx_runs_before;
@@ -508,8 +518,12 @@ fn pppoe_vlan_e2e_control_path_and_zero_tx_filter_runs() {
             send_raw_on_ifindex(&tx_sim, veth_a_vlan_ifindex, &tx_ipv4);
         }
         assert!(
-            tokio::time::timeout(Duration::from_millis(100), out_rx.recv()).await.is_err(),
-            "outbound TX data frames must never be delivered to out_rx"
+            tokio::time::timeout(Duration::from_millis(100), ses_rx.recv()).await.is_err(),
+            "outbound TX data frames must never be delivered to ses_rx"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), disc_rx.recv()).await.is_err(),
+            "outbound TX data frames must never be delivered to disc_rx"
         );
         let tx_runs_delta = bpf_prog_run_cnt(prog_fd) - tx_runs_before;
         assert_eq!(
@@ -518,6 +532,7 @@ fn pppoe_vlan_e2e_control_path_and_zero_tx_filter_runs() {
         );
 
         drop(in_tx);
-        drop(out_rx);
+        drop(disc_rx);
+        drop(ses_rx);
     });
 }

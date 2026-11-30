@@ -9,6 +9,10 @@ use landscape_common::service::ServiceHandle;
 
 use super::PPPoEClientConfig;
 use super::auth::{Authenticator, ChapAuthenticator, PapAuthenticator};
+use super::link::PppoeLink;
+#[cfg(test)]
+use super::link::SessionCtx;
+use super::rx::{PppoeRx, SessionEvent};
 
 use super::error::PppoeError;
 use super::lcp::LcpPhaseResult;
@@ -81,11 +85,31 @@ impl Ipv6cpState {
     }
 }
 
+/// Test compatibility entry point: negotiation over a single merged frame
+/// channel (the pre-split client API).
+#[cfg(test)]
 pub(crate) async fn run(
     config: &PPPoEClientConfig,
     lcp: &LcpPhaseResult,
     tx: &mut mpsc::Sender<Vec<u8>>,
     rx: &mut mpsc::Receiver<Vec<u8>>,
+    status_rx: &ServiceHandle,
+) -> PppoeResult<NegotiationResult> {
+    let ctx = SessionCtx {
+        session_id: lcp.session_id,
+        server_mac: lcp.server_mac.clone(),
+    };
+    let mut link = PppoeLink::for_session(&ctx);
+    let mut io = PppoeRx::merged(rx);
+    run_with_io(config, lcp, tx, &mut io, &mut link, status_rx).await
+}
+
+pub(crate) async fn run_with_io(
+    config: &PPPoEClientConfig,
+    lcp: &LcpPhaseResult,
+    tx: &mut mpsc::Sender<Vec<u8>>,
+    rx: &mut PppoeRx<'_>,
+    link: &mut PppoeLink,
     status_rx: &ServiceHandle,
 ) -> PppoeResult<NegotiationResult> {
     let mut auth: Option<Box<dyn Authenticator>> = match lcp.auth_type {
@@ -135,9 +159,11 @@ pub(crate) async fn run(
             _ = stop_token.cancelled() => {
                 return Err(PppoeError::ServiceStopped);
             }
-            received = rx.recv() => {
-                let Some(raw) = received else {
-                    return Err(PppoeError::ChannelClosed);
+            event = rx.next_event(link) => {
+                let raw = match event {
+                    None => return Err(PppoeError::ChannelClosed),
+                    Some(SessionEvent::LinkDown) => return Err(PppoeError::PadtReceived),
+                    Some(SessionEvent::Frame(raw)) => raw,
                 };
 
                 let ppp = match super::parse_session_packet(&raw, lcp.session_id, &lcp.server_mac) {
