@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 
-pub use landscape_common::dev::iface::{IfaceInfo, IfaceTopology, IfacesInfo, RawIfaceInfo};
-use landscape_common::service::controller::ConfigStoreController;
+use landscape_common::database::controller::ConfigStoreController;
+pub use landscape_common::domain::iface::iface::{
+    IfaceInfo, IfaceTopology, IfacesInfo, RawIfaceInfo,
+};
 use landscape_common::{
-    config_service::iface::{IfaceCpuSoftBalance, IfaceZoneType, NetworkIfaceConfig, WifiMode},
     database::store::ConfigStore,
-    dev::iface::{AddController, BridgeCreate, ChangeZone},
+    domain::iface::iface::{AddController, BridgeCreate, ChangeZone},
+    domain::iface::{IfaceCpuSoftBalance, IfaceZoneType, NetworkIfaceConfig, WifiMode},
 };
 use landscape_database::iface::repository::NetIfaceRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;

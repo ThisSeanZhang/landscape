@@ -8,12 +8,12 @@
 use std::collections::HashMap;
 
 use landscape_common::{
-    config::FlowId,
-    flow::{
+    database::FlowId,
+    domain::flow::{
         FlowTarget,
         config::{FlowBalanceMode, FlowConfig},
     },
-    sys_service::route_service::{
+    route::{
         RouteOwner, WanRouteTarget,
         dataplane::{FlowWanTargets, WanTargetBatch, WanTargetCandidate},
     },

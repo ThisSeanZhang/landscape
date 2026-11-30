@@ -1,7 +1,7 @@
 use landscape_common::{
     concurrency::{short_thread_name, spawn_named_thread, thread_name},
-    error::pty::PtyError,
-    pty::{LandscapePtyConfig, PtyInMessage, PtyOutMessage, SessionChannel},
+    system::pty::{LandscapePtyConfig, PtyInMessage, PtyOutMessage, SessionChannel},
+    system::pty_error::PtyError,
 };
 use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 use std::{

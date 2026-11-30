@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::sys_service::gateway::{HttpUpstreamTarget, LoadBalanceMethod};
+use landscape_common::domain::gateway::{HttpUpstreamTarget, LoadBalanceMethod};
 use tokio::io::{self, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
@@ -292,7 +292,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use landscape_common::sys_service::gateway::{
+    use landscape_common::domain::gateway::{
         ClientIpHeaderPolicy, HttpUpstreamConfig, HttpUpstreamMatchRule, HttpUpstreamRuleConfig,
         ProxyHeaderConflictMode,
     };
@@ -378,7 +378,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_checks_remove_and_restore_an_upstream_without_reloading_the_listener() {
-        use landscape_common::sys_service::gateway::HealthCheckConfig;
+        use landscape_common::domain::gateway::HealthCheckConfig;
         use std::time::Duration;
         use tokio::net::TcpListener;
         let listener = TcpListener::bind("[::1]:0").await.unwrap();

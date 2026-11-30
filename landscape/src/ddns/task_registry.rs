@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use arc_swap::ArcSwap;
-use landscape_common::ddns::{DdnsTaskPhase, DdnsTaskProgress};
+use landscape_common::domain::ddns::{DdnsTaskPhase, DdnsTaskProgress};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 

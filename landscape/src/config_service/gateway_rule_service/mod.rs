@@ -4,14 +4,14 @@ mod rules;
 
 use crate::dns::redirect_service::DNSRedirectService;
 use arc_swap::ArcSwapOption;
-use landscape_common::config::ConfigId;
+use landscape_common::database::ConfigId;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::dns::redirect::DynamicDnsRedirectBatch;
-use landscape_common::error::LdApiErrorInfo;
-use landscape_common::sys_service::gateway::{
+use landscape_common::domain::dns::redirect::DynamicDnsRedirectBatch;
+use landscape_common::domain::gateway::{
     GatewayError, HttpUpstreamRuleConfig,
     routes::{CompiledGatewayRoutes as PreparedRoutes, SharedGatewayRoutes},
 };
+use landscape_common::error::LdApiErrorInfo;
 use landscape_database::gateway::repository::GatewayHttpUpstreamRepository;
 use rules::{
     build_gateway_dynamic_dns_redirect_batch, normalize_persisted_gateway_rules,
@@ -71,7 +71,7 @@ impl GatewayRuleConfigService {
             store,
             dns_redirect_service,
             published_dns: Arc::new(Mutex::new(build_gateway_dynamic_dns_redirect_batch(&[]))),
-            routes: Arc::new(landscape_common::sys_service::gateway::routes::GatewayRoutes::new(
+            routes: Arc::new(landscape_common::domain::gateway::routes::GatewayRoutes::new(
                 PreparedRoutes::default(),
             )),
             initial_error: Arc::new(ArcSwapOption::empty()),

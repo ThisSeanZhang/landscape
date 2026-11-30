@@ -1,10 +1,10 @@
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::config::ConfigId;
-use landscape_common::dns::provider_profile::{
+use landscape_common::database::ConfigId;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::domain::dns::provider_profile::{
     DnsProviderCredentialCheckRequest, DnsProviderCredentialCheckResult, DnsProviderProfile,
 };
-use landscape_common::service::controller::ConfigStoreController;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

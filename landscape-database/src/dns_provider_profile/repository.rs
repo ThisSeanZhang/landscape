@@ -1,5 +1,5 @@
 use landscape_common::database::error::DbError;
-use landscape_common::dns::provider_profile::DnsProviderProfile;
+use landscape_common::domain::dns::provider_profile::DnsProviderProfile;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use super::entity::{

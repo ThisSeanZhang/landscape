@@ -1,4 +1,4 @@
-use landscape_common::{service::ServiceStatus, sys_config::GatewayRuntimeConfig};
+use landscape_common::{service::ServiceStatus, system::config::GatewayRuntimeConfig};
 #[cfg(feature = "gateway")]
 mod service;
 #[cfg(not(feature = "gateway"))]

@@ -3,10 +3,12 @@
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-use landscape_common::metric::connect::{
+use landscape_common::system::config::{
+    ConnectMetricConfig, MetricStoreBackend, RuntimeConfigSource,
+};
+use landscape_common::system::metric::connect::{
     ConnectKey, ConnectMetric, ConnectStatusType, MetricResolution,
 };
-use landscape_common::sys_config::{ConnectMetricConfig, MetricStoreBackend, RuntimeConfigSource};
 use landscape_common::utils::time::now_ms;
 use landscape_metric::ConnectMetricEngine;
 

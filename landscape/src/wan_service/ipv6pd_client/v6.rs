@@ -24,23 +24,23 @@ use crate::{
     netlink::ipv6::{del_iface_ip, deprecate_iface_ip},
     sys_service::route::IpRouteService,
 };
-use landscape_common::flow::mark::{MarkType, SocketMark};
+use landscape_common::domain::flow::mark::{MarkType, SocketMark};
 
 use landscape_common::{
     LANDSCAPE_DEFAULE_DHCP_V6_SERVER_PORT,
+    domain::lan::ipv6::checked_allocate_subnet,
+    domain::wan::ipv6_pd::LDIAPrefix,
+    domain::wan::link::runtime_status::{PdLease, PdRuntime, swap_if_changed},
+    domain::wan::link::{LinkStateHandle, WanV6Prefix},
     event::hub::IAPrefixEventSender,
-    lan_service::lan_ipv6::checked_allocate_subnet,
     service::{ServiceHandle, ServiceStatus},
     utils::time::get_f64_timestamp,
-    wan_link::runtime_status::{PdLease, PdRuntime, swap_if_changed},
-    wan_link::{LinkStateHandle, WanV6Prefix},
-    wan_service::ipv6_pd::LDIAPrefix,
 };
 use landscape_common::{
     concurrency::task_label,
     event::hub::IAPrefixEvent,
     net::MacAddr,
-    sys_service::route_service::{RouteTargetInfo, WanRouteTarget},
+    route::{RouteTargetInfo, WanRouteTarget},
 };
 use landscape_core::pd_prefix::IAPrefixMap;
 
@@ -1344,7 +1344,7 @@ async fn handle_packet(
 }
 
 fn replace_ip_route(
-    iapd: &landscape_common::wan_service::ipv6_pd::LDIAPrefix,
+    iapd: &landscape_common::domain::wan::ipv6_pd::LDIAPrefix,
     route_ip: Ipv6Addr,
     iface_name: &str,
     ifindex: u32,
@@ -1448,7 +1448,7 @@ fn remove_ip_route(iapd: &LDIAPrefix, iface_name: &str) {
 }
 
 fn derive_wan_pd_addr(
-    ia_prefix: &landscape_common::wan_service::ipv6_pd::LDIAPrefix,
+    ia_prefix: &landscape_common::domain::wan::ipv6_pd::LDIAPrefix,
     shared_wan_iid: u64,
 ) -> Option<Ipv6Addr> {
     let wan_prefix = match ia_prefix.prefix_len {

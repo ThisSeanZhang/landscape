@@ -1,5 +1,5 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::wan_service::firewall::blacklist::FirewallBlacklistConfig;
+use landscape_common::domain::wan::firewall::blacklist::FirewallBlacklistConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

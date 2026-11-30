@@ -12,13 +12,13 @@ use std::{
 };
 
 use landscape_common::{
-    flow::{
+    domain::flow::{
         FlowMarkInfo,
         ip_mark::{IpConfig, IpMarkInfo},
         mark::{FlowMark, FlowMarkAction},
     },
     net::MacAddr,
-    sys_service::route_service::{RouteTargetInfo, WanRouteTarget},
+    route::{RouteTargetInfo, WanRouteTarget},
 };
 use libbpf_rs::{
     MapCore, MapFlags, ProgramInput,

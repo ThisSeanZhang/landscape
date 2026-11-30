@@ -11,13 +11,13 @@ use std::time::Duration;
 
 use landscape_common::concurrency::task_label;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::ddns::{DdnsError, DdnsJob, DdnsJobRuntime, DdnsTaskProgress};
+use landscape_common::domain::ddns::{DdnsError, DdnsJob, DdnsJobRuntime, DdnsTaskProgress};
 use landscape_common::event::hub::{
     IAPrefixEvent, IAPrefixEventReader, LanDeviceChange, LanDeviceEventReader,
 };
 use landscape_common::memtrack::{TaggedFuture, subsystem_from_task_label};
 use landscape_common::{
-    database::error::DbError, database::store::Change, service::controller::ConfigStoreController,
+    database::controller::ConfigStoreController, database::error::DbError, database::store::Change,
 };
 use landscape_core::lan_device::LanDeviceDirectory;
 use landscape_core::pd_prefix::IAPrefixMap;

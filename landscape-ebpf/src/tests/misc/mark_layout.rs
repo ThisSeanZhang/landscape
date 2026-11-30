@@ -12,7 +12,7 @@
 use std::net::Ipv4Addr;
 use std::str::FromStr;
 
-use landscape_common::flow::mark::{FlowMark, FlowMarkAction, MarkType, SocketMark};
+use landscape_common::domain::flow::mark::{FlowMark, FlowMarkAction, MarkType, SocketMark};
 use libbpf_rs::{
     ProgramInput,
     skel::{OpenSkel, SkelBuilder as _},

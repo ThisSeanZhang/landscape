@@ -3,28 +3,28 @@ use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use landscape_common::api_response::LandscapeApiResp as CommonLandscapeApiResp;
-use landscape_common::cert::CertError;
-use landscape_common::config::InitConfigError;
-use landscape_common::config_service::enrolled_device::EnrolledDeviceError;
-use landscape_common::config_service::geo::GeoError;
-use landscape_common::config_service::static_nat::error::StaticNatError;
-use landscape_common::ddns::DdnsError;
-use landscape_common::dns::error::DnsServiceError;
-use landscape_common::dns::provider_profile::DnsProviderProfileError;
-use landscape_common::dns::redirect::DnsRedirectError;
-use landscape_common::dns::rule::DnsRuleError;
-use landscape_common::dns::upstream::DnsUpstreamError;
+use landscape_common::domain::cert::CertError;
+use landscape_common::domain::ddns::DdnsError;
+use landscape_common::domain::device::EnrolledDeviceError;
+use landscape_common::domain::dns::error::DnsServiceError;
+use landscape_common::domain::dns::provider_profile::DnsProviderProfileError;
+use landscape_common::domain::dns::redirect::DnsRedirectError;
+use landscape_common::domain::dns::rule::DnsRuleError;
+use landscape_common::domain::dns::upstream::DnsUpstreamError;
+use landscape_common::domain::flow::FlowRuleError;
+use landscape_common::domain::flow::ip_mark::DstIpRuleError;
+use landscape_common::domain::gateway::GatewayError;
+use landscape_common::domain::geo::GeoError;
+use landscape_common::domain::init::InitConfigError;
+use landscape_common::domain::lan::dhcpv4::DhcpError;
+use landscape_common::domain::lan::ipv6::LanIPv6Error;
+use landscape_common::domain::static_nat::error::StaticNatError;
+use landscape_common::domain::wan::firewall::FirewallError;
+use landscape_common::domain::wan::nat::error::NatServiceError;
 use landscape_common::error::LdApiErrorInfo;
-use landscape_common::flow::FlowRuleError;
-use landscape_common::flow::ip_mark::DstIpRuleError;
-use landscape_common::lan_service::lan_dhcpv4::DhcpError;
-use landscape_common::lan_service::lan_ipv6::LanIPv6Error;
 use landscape_common::service::ServiceConfigError;
-use landscape_common::sys_config::{ConfigUpdateError, LanHostnameError};
-use landscape_common::sys_service::gateway::GatewayError;
-use landscape_common::sys_service::time_sync::TimeSyncError;
-use landscape_common::wan_service::firewall::FirewallError;
-use landscape_common::wan_service::nat::error::NatServiceError;
+use landscape_common::system::config::{ConfigUpdateError, LanHostnameError};
+use landscape_common::system::time::time_sync::TimeSyncError;
 
 use crate::api::LandscapeApiResp;
 use crate::auth::error::AuthError;
@@ -243,12 +243,12 @@ pub type LandscapeApiResult<T> = Result<LandscapeApiResp<T>, LandscapeApiError>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::config_service::static_nat::error::StaticNatError;
     use landscape_common::database::error::DbError;
-    use landscape_common::ddns::DdnsError;
-    use landscape_common::dns::provider_profile::DnsProviderProfileError;
-    use landscape_common::flow::FlowRuleError;
-    use landscape_common::lan_service::lan_ipv6::LanIPv6Error;
+    use landscape_common::domain::ddns::DdnsError;
+    use landscape_common::domain::dns::provider_profile::DnsProviderProfileError;
+    use landscape_common::domain::flow::FlowRuleError;
+    use landscape_common::domain::lan::ipv6::LanIPv6Error;
+    use landscape_common::domain::static_nat::error::StaticNatError;
     use sea_orm::DbErr;
 
     #[tokio::test]
@@ -326,7 +326,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_stored_gateway_rule_preserves_safe_http_error_contract() {
-        let id = landscape_common::config::ConfigId::from_u128(1);
+        let id = landscape_common::database::ConfigId::from_u128(1);
         let reason = "invalid 'upstream' configuration";
         let error = LandscapeApiError::from(GatewayError::InvalidStoredRule {
             id,
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(dns.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(dns.error_args()["port"], 53);
         let metric = LandscapeApiError::from(ConfigUpdateError::from(
-            landscape_common::metric::MetricError::InvalidCleanupTimeBudget { value: 61 },
+            landscape_common::system::metric::MetricError::InvalidCleanupTimeBudget { value: 61 },
         ));
         assert_eq!(metric.error_id(), "metric.invalid_cleanup_time_budget");
         assert_eq!(metric.http_status(), StatusCode::UNPROCESSABLE_ENTITY);

@@ -2,7 +2,7 @@ use hickory_proto::{
     op::{Message, ResponseCode},
     rr::{RData, Record, RecordType},
 };
-use landscape_common::metric::dns::DnsOutcome;
+use landscape_common::system::metric::dns::DnsOutcome;
 
 /// DNS data shared by upstream, cache and client response paths.
 #[derive(Clone, Debug)]

@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use arc_swap::ArcSwap;
-use landscape_common::config_service::geo::{
+use landscape_common::domain::geo::{
     GeoFileCacheKey, GeoSourceKind, GeoTaskPhase, GeoTaskProgress,
 };
 use tokio_util::sync::CancellationToken;

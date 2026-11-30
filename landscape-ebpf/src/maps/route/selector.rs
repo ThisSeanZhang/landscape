@@ -3,8 +3,8 @@
 //! The dataplane only compares a 32-bit hash against cumulative `cut`
 //! thresholds; all weight arithmetic happens here in the control plane.
 
-use landscape_common::flow::config::FlowBalanceMode;
-use landscape_common::sys_service::route_service::dataplane::WanTargetCandidate;
+use landscape_common::domain::flow::config::FlowBalanceMode;
+use landscape_common::route::dataplane::WanTargetCandidate;
 
 use super::types::{ROUTE_MAX_TARGETS, Route4TargetInfo, RouteTargetSelector};
 

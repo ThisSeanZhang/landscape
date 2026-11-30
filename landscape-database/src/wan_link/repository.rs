@@ -4,8 +4,8 @@ use std::time::Duration;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::database::validator::StoreValidator;
+use landscape_common::domain::wan::link::{RuntimeWanLinkConfig, WanLinkConfig, WanLinkKind};
 use landscape_common::service::ServiceConfigError;
-use landscape_common::wan_link::{RuntimeWanLinkConfig, WanLinkConfig, WanLinkKind};
 use sea_orm::DatabaseConnection;
 
 use super::entity::{WanLinkConfigActiveModel, WanLinkConfigEntity, WanLinkConfigModel};
@@ -278,17 +278,17 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
 
 #[cfg(test)]
 mod tests {
-    use landscape_common::config_service::iface::{
-        CreateDevType, IfaceZoneType, NetworkIfaceConfig, ServiceKind, WifiMode,
-    };
-    use landscape_common::config_service::static_nat::config::StaticMapPair;
-    use landscape_common::config_service::static_nat::config4::{
-        StaticNatMappingV4Config, StaticNatV4Target,
-    };
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::domain::iface::{
+        CreateDevType, IfaceZoneType, NetworkIfaceConfig, WifiMode,
+    };
+    use landscape_common::domain::static_nat::config::StaticMapPair;
+    use landscape_common::domain::static_nat::config4::{
+        StaticNatMappingV4Config, StaticNatV4Target,
+    };
+    use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind, WanLinkNatConfig};
     use landscape_common::service::ServiceConfigError;
-    use landscape_common::wan_link::{WanLinkConfig, WanLinkKind, WanLinkNatConfig};
     use sea_orm::prelude::Uuid;
     use sea_orm::{ConnectionTrait, Database, DbErr};
 
@@ -461,7 +461,7 @@ mod tests {
             matches!(
                 err,
                 DbError::Validation(ServiceConfigError::ZoneMismatch {
-                    service_name: ServiceKind::WanLink,
+                    service_name: landscape_common::service::zone::ServiceKind::WanLink,
                     ..
                 })
             ),

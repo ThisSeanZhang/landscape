@@ -8,7 +8,7 @@ pub struct Migration;
 
 const UNIQUE_INDEX: &str = "idx_wan_links_link_chain_id";
 
-/// Standalone mirror of `landscape_common::wan_link::LINK_CHAIN_ID_MAX`.
+/// Standalone mirror of `landscape_common::domain::wan::link::LINK_CHAIN_ID_MAX`.
 const LINK_CHAIN_ID_MAX: i64 = 1023;
 
 #[async_trait::async_trait]

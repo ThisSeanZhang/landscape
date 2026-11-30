@@ -10,9 +10,9 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 use landscape_common::{
-    config_service::geo::{GeoConfigKey, GeoFileCacheKey, GeoSiteFileConfig},
-    dns::domain::normalize_domain_text,
-    dns::rule::{DomainConfig, DomainMatchType},
+    domain::dns::domain::normalize_domain_text,
+    domain::dns::rule::{DomainConfig, DomainMatchType},
+    domain::geo::{GeoConfigKey, GeoFileCacheKey, GeoSiteFileConfig},
 };
 
 use super::{
@@ -805,7 +805,7 @@ async fn scoped_reconcile_only_touches_target_sources() {
 
 #[tokio::test]
 async fn geo_picker_search_filters_and_ranks_before_limiting() {
-    use landscape_common::config_service::geo::QueryGeoKey;
+    use landscape_common::domain::geo::QueryGeoKey;
 
     let pool = GeoCacheDatabase::ip_mem().await;
     for (name, key) in [

@@ -1,7 +1,7 @@
 use ahash::AHashSet;
 use aho_corasick::AhoCorasick;
-use landscape_common::dns::domain::normalize_domain_string;
-use landscape_common::dns::rule::{DomainConfig, DomainMatchType};
+use landscape_common::domain::dns::domain::normalize_domain_string;
+use landscape_common::domain::dns::rule::{DomainConfig, DomainMatchType};
 use regex::{Regex, RegexSet};
 use std::{collections::BTreeMap, time::Instant};
 use zerotrie::ZeroTrieSimpleAscii;

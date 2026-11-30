@@ -3,12 +3,12 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use tokio::time::{Duration, Instant, sleep};
 
+use landscape_common::domain::wan::link::{
+    LinkStateHandle, PppoeRuntime, SessionIface, V4Runtime, WanV4Lease, swap_if_changed,
+};
 use landscape_common::net_proto::ppp::{PPPOption, PointToPoint};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_common::utils::time::now_ms;
-use landscape_common::wan_link::{
-    LinkStateHandle, PppoeRuntime, SessionIface, V4Runtime, WanV4Lease, swap_if_changed,
-};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 use super::PPPoEClientConfig;

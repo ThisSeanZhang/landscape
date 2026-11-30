@@ -2,13 +2,13 @@ use std::collections::HashMap;
 
 use axum::extract::State;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::flow::trace::{
+use landscape_common::domain::flow::trace::{
     FlowMatchRequest, FlowMatchResult, FlowVerdictRequest, FlowVerdictResult,
 };
-use landscape_common::sys_service::route_service::{
+use landscape_common::domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState};
+use landscape_common::route::{
     Ipv4LanRouteEntry, Ipv6LanRouteEntry, RouteOwner, RouteStatusView, WanRouteEntry,
 };
-use landscape_common::wan_link::{WanLinkHealthInfo, WanLinkHealthState};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;

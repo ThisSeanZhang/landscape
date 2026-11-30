@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use landscape_common::{
+    database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::error::DbError,
     database::store::{Change, ConfigStore},
-    dns::rule::{DNSRuleConfig, DnsRuleError},
+    domain::dns::rule::{DNSRuleConfig, DnsRuleError},
     event::dns::DnsEvent,
-    service::controller::{ConfigStoreController, ConfigStoreFlowController},
 };
 use landscape_database::{
     dns_rule::repository::DNSRuleRepository, provider::LandscapeDBServiceProvider,
@@ -34,7 +34,8 @@ impl DNSRuleService {
         let rules = dns_rule_service.list().await?;
 
         if rules.is_empty() {
-            let (rule, upstream) = landscape_common::dns::gen_default_dns_rule_and_upstream();
+            let (rule, upstream) =
+                landscape_common::domain::dns::gen_default_dns_rule_and_upstream();
             // Upstream first so a failure can never leave a rule referencing a
             // missing upstream; an orphan upstream (write succeeded, rule
             // failed) is harmless and converges on the next boot's re-seed.

@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use landscape_common::sys_service::route_service::{LanIPv6RouteKey, LanRouteInfo, LanRouteMode};
+use landscape_common::route::{LanIPv6RouteKey, LanRouteInfo, LanRouteMode};
 
 use super::{IpRouteService, Ipv4LanRoutesByOwner, Ipv6LanRoutesByKey, clone_locked_state};
 

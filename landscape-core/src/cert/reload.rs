@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use landscape_common::cert::order::{CertConfig, CertStatus};
+use landscape_common::domain::cert::order::{CertConfig, CertStatus};
 use rustls::ServerConfig;
 use rustls::sign::CertifiedKey;
 

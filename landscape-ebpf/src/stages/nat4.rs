@@ -3,8 +3,8 @@ use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 
-use landscape_common::config_service::static_nat::config4::RuntimeStaticNatMappingV4Config;
-use landscape_common::wan_service::nat::config::NatConfig;
+use landscape_common::domain::static_nat::config4::RuntimeStaticNatMappingV4Config;
+use landscape_common::domain::wan::nat::config::NatConfig;
 use libbpf_rs::MapCore;
 
 use crate::bpf_ctx;

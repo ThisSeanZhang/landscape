@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::sys_service::info::{CpuUsage, LandscapeStatus, LoadAvg, MemUsage};
+use landscape_common::system::info::{CpuUsage, LandscapeStatus, LoadAvg, MemUsage};
 
 use std::time::Duration;
 use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};

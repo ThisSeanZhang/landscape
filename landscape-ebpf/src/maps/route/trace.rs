@@ -4,9 +4,9 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use landscape_common::{
-    flow::config::FlowBalanceMode,
-    flow::mark::FlowMark,
-    flow::trace::{
+    domain::flow::config::FlowBalanceMode,
+    domain::flow::mark::FlowMark,
+    domain::flow::trace::{
         CacheEntryView, CacheTrace, EgressTargetView, EgressTrace, FlowMatchRequest,
         FlowMatchResult, FlowMatchSource, FlowRuleMatchResult, FlowVerdictRequest,
         FlowVerdictResult, FlowVerdictSource, LanRouteMatch, LanRouteMatchKind, RouteCacheLayer,

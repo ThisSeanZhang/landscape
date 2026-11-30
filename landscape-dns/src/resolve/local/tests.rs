@@ -5,7 +5,7 @@ use hickory_proto::serialize::binary::BinEncodable;
 use landscape_common::{
     event::hub::{IPv6AssignEvent, Ipv6AssignAddress},
     net::MacAddr,
-    sys_config::LanHostnameRuntimeConfig,
+    system::config::LanHostnameRuntimeConfig,
 };
 use landscape_core::lan_device::DirectorySeedDevice;
 

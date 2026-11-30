@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::lan_service::lan_dhcpv4::config::is_server_managed;
+use crate::domain::lan::dhcpv4::config::is_server_managed;
 use crate::net_proto::udp::dhcp::v4::{OptionCode, UnknownOption};
 use crate::net_proto::udp::dhcp::{DhcpV4Message, DhcpV4Option};
 

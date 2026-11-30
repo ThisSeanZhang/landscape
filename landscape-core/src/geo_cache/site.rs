@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use landscape_common::{
-    config_service::geo::{
+    database::error::DbError,
+    domain::dns::rule::DomainMatchType,
+    domain::geo::{
         GeoDomainConfig, GeoFileCacheKey, GeoSiteFileConfig, QueryGeoKey,
         site_attributes_from_json, site_attributes_to_json, site_pattern_is_valid,
     },
-    database::error::DbError,
-    dns::rule::DomainMatchType,
     utils::time::get_f64_timestamp,
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool, Transaction};

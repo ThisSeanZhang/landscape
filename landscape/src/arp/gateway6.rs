@@ -2,8 +2,8 @@ use std::io::{self, Read};
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
+use landscape_common::domain::wan::link::GatewayNsTarget;
 use landscape_common::net::MacAddr;
-use landscape_common::wan_link::GatewayNsTarget;
 use tokio::io::Interest;
 use tokio::time::{Instant, timeout_at};
 

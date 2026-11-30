@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use landscape_common::dns::{
+use landscape_common::domain::dns::{
     FlowDnsDependencies,
     config::DnsUpstreamConfig,
     redirect::{DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS, DNSRedirectRule, DynamicDnsRedirectBatch},
@@ -183,13 +183,13 @@ mod tests {
     use std::{collections::HashSet, sync::Arc};
 
     use landscape_common::{
-        config_service::geo::{GeoConfigKey, GeoSiteFileConfig},
-        dns::{
+        domain::dns::{
             config::DnsUpstreamConfig,
             redirect::{DNSRedirectRule, DnsRedirectAnswerMode},
             rule::{DNSRuleConfig, DomainConfig, DomainMatchType, RuleSource},
         },
-        flow::mark::{FlowMark, SocketMark},
+        domain::flow::mark::{FlowMark, SocketMark},
+        domain::geo::{GeoConfigKey, GeoSiteFileConfig},
     };
     use landscape_core::geo_cache::{
         GeoCacheDatabase, SiteCacheRepository, SiteMatcherRegistry, SiteRuleRow,

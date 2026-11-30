@@ -1,13 +1,13 @@
 use landscape_common::{
     concurrency::task_label,
-    config_service::geo::{
+    database::controller::ConfigStoreController,
+    database::store::{Change, ConfigStore},
+    domain::dns::domain::normalize_domain_name,
+    domain::geo::{
         GeoDomainConfig, GeoError, GeoFileCacheKey, GeoSiteFileConfig, GeoSiteLookupResult,
         GeoSiteSource, GeoSourceKind, GeoTaskPhase, GeoTaskProgress, QueryGeoKey, RawDatState,
     },
-    database::store::{Change, ConfigStore},
-    dns::domain::normalize_domain_name,
     memtrack::{TaggedFuture, subsystem_from_task_label},
-    service::controller::ConfigStoreController,
     utils::time::get_f64_timestamp,
 };
 use uuid::Uuid;
@@ -21,7 +21,7 @@ use std::{
 };
 
 use landscape_common::{
-    args::LAND_HOME_PATH, config_service::geo::GeoSiteSourceConfig, event::dns::DnsEvent,
+    cli::web::LAND_HOME_PATH, domain::geo::GeoSiteSourceConfig, event::dns::DnsEvent,
 };
 use landscape_core::geo_cache::{
     CacheWriteOutcome, GeoCacheDatabase, SiteCacheRepository, SiteMatcherRegistry, SiteRuleRow,
@@ -404,7 +404,7 @@ impl GeoSiteService {
     async fn write_direct_to_cache(
         &self,
         name: &str,
-        data: &[landscape_common::config_service::geo::GeoSiteDirectItem],
+        data: &[landscape_common::domain::geo::GeoSiteDirectItem],
     ) -> GeoCacheApplyResult {
         self.apply_geo_values(
             name,

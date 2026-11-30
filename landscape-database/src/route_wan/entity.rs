@@ -1,5 +1,5 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::wan_service::wan_route::RouteWanServiceConfig;
+use landscape_common::domain::wan::route::RouteWanServiceConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

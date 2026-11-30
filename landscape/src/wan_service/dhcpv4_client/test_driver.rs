@@ -1,9 +1,9 @@
 use arc_swap::ArcSwap;
+use landscape_common::domain::wan::link::{DhcpV4Runtime, LinkState, LinkStateHandle, V4Runtime};
 use landscape_common::net_proto::dhcp::{
     DhcpV4Message, DhcpV4MessageType as MessageType, DhcpV4OptionCode as OptionCode,
 };
 use landscape_common::service::{ServiceHandle, ServiceStatus};
-use landscape_common::wan_link::{DhcpV4Runtime, LinkState, LinkStateHandle, V4Runtime};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};

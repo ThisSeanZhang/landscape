@@ -1,6 +1,6 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::flow::mark::FlowMark;
-use landscape_common::wan_service::firewall::FirewallRuleConfig;
+use landscape_common::domain::flow::mark::FlowMark;
+use landscape_common::domain::wan::firewall::FirewallRuleConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

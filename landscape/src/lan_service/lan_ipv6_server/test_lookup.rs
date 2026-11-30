@@ -1,8 +1,8 @@
 use std::net::Ipv6Addr;
 
 use landscape_common::{
-    lan_service::lan_ipv6::{DHCPv6IANAConfig, DHCPv6IAPDConfig},
-    lan_service::lan_ipv6::{
+    domain::lan::ipv6::{DHCPv6IANAConfig, DHCPv6IAPDConfig},
+    domain::lan::ipv6::{
         LanPrefixGroupConfig, NaPrefixConfig, PdPrefixRangeConfig, PrefixParentSource,
         RaPrefixConfig,
     },

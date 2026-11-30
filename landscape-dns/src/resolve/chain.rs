@@ -11,9 +11,9 @@ use hickory_proto::{
     },
 };
 use landscape_common::{
-    dns::error::{DnsResult, DnsServiceError},
-    dns::rule::FilterResult,
-    metric::dns::DnsOutcome,
+    domain::dns::error::{DnsResult, DnsServiceError},
+    domain::dns::rule::FilterResult,
+    system::metric::dns::DnsOutcome,
 };
 
 use crate::{
@@ -442,7 +442,7 @@ fn is_type_filtered(query_type: RecordType, filter: &FilterResult) -> bool {
 mod tests {
     use super::*;
     use hickory_proto::rr::rdata::{A, AAAA};
-    use landscape_common::dns::rule::FilterResult;
+    use landscape_common::domain::dns::rule::FilterResult;
     use std::{net::Ipv4Addr, str::FromStr};
 
     fn run_async_test(test: impl std::future::Future<Output = ()>) {

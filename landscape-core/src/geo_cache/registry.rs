@@ -5,8 +5,8 @@ use std::{
 };
 
 use landscape_common::{
-    config_service::geo::{GeoConfigKey, GeoFileCacheKey},
-    dns::rule::DomainConfig,
+    domain::dns::rule::DomainConfig,
+    domain::geo::{GeoConfigKey, GeoFileCacheKey},
 };
 use tokio::sync::Mutex;
 

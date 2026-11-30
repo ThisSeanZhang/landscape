@@ -1,4 +1,4 @@
-use landscape_common::{config_service::enrolled_device::EnrolledDevice, database::error::DbError};
+use landscape_common::{database::error::DbError, domain::device::EnrolledDevice};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use std::net::{Ipv4Addr, Ipv6Addr};
 

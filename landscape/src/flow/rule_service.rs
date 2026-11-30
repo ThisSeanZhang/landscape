@@ -2,13 +2,15 @@ use std::sync::Arc;
 
 use landscape_common::{
     concurrency::{spawn_task, task_label},
+    database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::error::DbError,
     database::store::{Change, ConfigStore},
+    domain::flow::{
+        FlowEntryMatchMode, FlowRuleError, config::FlowConfig, dataplane::FlowRuleDataplane,
+    },
+    domain::wan::link::WanLinkHealthState,
     event::dns::DnsEvent,
     event::hub::EnrolledDeviceEventReader,
-    flow::{FlowEntryMatchMode, FlowRuleError, config::FlowConfig, dataplane::FlowRuleDataplane},
-    service::controller::{ConfigStoreController, ConfigStoreFlowController},
-    wan_link::WanLinkHealthState,
 };
 use landscape_database::{
     flow_rule::repository::{FlowConfigRepository, find_duplicate_resolved_modes},
@@ -196,17 +198,17 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use landscape_common::config::FlowId;
+    use landscape_common::database::FlowId;
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::flow::config::FlowConfig;
-    use landscape_common::flow::dataplane::NoopFlowRuleDataplane;
-    use landscape_common::flow::{FlowTarget, WeightedFlowTarget};
-    use landscape_common::sys_service::route_service::dataplane::RouteTableDataplane;
-    use landscape_common::sys_service::route_service::{
+    use landscape_common::domain::flow::config::FlowConfig;
+    use landscape_common::domain::flow::dataplane::NoopFlowRuleDataplane;
+    use landscape_common::domain::flow::{FlowTarget, WeightedFlowTarget};
+    use landscape_common::domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState};
+    use landscape_common::route::dataplane::RouteTableDataplane;
+    use landscape_common::route::{
         LanRouteInfo, RouteTargetInfo, WanRouteTarget,
         dataplane::{PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate},
     };
-    use landscape_common::wan_link::{WanLinkHealthInfo, WanLinkHealthState};
     use landscape_database::provider::LandscapeDBServiceProvider;
     use tokio::sync::{broadcast, mpsc};
     use uuid::Uuid;

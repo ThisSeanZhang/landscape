@@ -3,7 +3,7 @@ use std::sync::Arc;
 use hickory_proto::rr::{Record, RecordType};
 use uuid::Uuid;
 
-use landscape_common::metric::dns::DnsOutcome;
+use landscape_common::system::metric::dns::DnsOutcome;
 
 use crate::domain::ParsedDomain;
 use crate::resolve::{
@@ -113,7 +113,7 @@ mod tests {
 
     use hickory_proto::rr::{RData, RecordType, rdata::A};
 
-    use landscape_common::dns::{
+    use landscape_common::domain::dns::{
         redirect::DnsRedirectAnswerMode,
         rule::{DomainConfig, DomainMatchType},
     };

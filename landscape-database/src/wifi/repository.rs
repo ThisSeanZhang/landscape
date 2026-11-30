@@ -1,4 +1,4 @@
-use landscape_common::lan_service::ap::WifiServiceConfig;
+use landscape_common::domain::lan::wifi::WifiServiceConfig;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{

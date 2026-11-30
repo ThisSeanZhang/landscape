@@ -11,7 +11,7 @@
 //     https://cloud.tencent.com/document/product/302/9501
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
-use landscape_common::cert::CertError;
+use landscape_common::domain::cert::CertError;
 use reqwest::Client;
 use reqwest::header::{CONTENT_TYPE, HOST};
 use serde::Deserialize;

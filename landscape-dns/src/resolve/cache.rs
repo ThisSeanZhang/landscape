@@ -10,9 +10,9 @@ use moka::{Expiry, future::Cache};
 use uuid::Uuid;
 
 use landscape_common::{
-    dns::rule::FilterResult,
-    flow::{DnsResultSink, DnsRuntimeMarkInfo, FlowMarkInfo},
-    sys_config::CacheRuntimeConfig,
+    domain::dns::rule::FilterResult,
+    domain::flow::{DnsResultSink, DnsRuntimeMarkInfo, FlowMarkInfo},
+    system::config::CacheRuntimeConfig,
 };
 
 use crate::domain::ParsedDomain;

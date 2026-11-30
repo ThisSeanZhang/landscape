@@ -1,6 +1,6 @@
 use landscape_common::{
-    config_service::geo::GeoSiteFileConfig,
-    dns::{domain::normalize_domain_string, rule::DomainMatchType},
+    domain::dns::{domain::normalize_domain_string, rule::DomainMatchType},
+    domain::geo::GeoSiteFileConfig,
 };
 use sha2::{Digest, Sha256};
 
@@ -62,8 +62,8 @@ mod tests {
     use std::collections::HashSet;
 
     use landscape_common::{
-        config_service::geo::GeoSiteFileConfig,
-        dns::rule::{DomainConfig, DomainMatchType},
+        domain::dns::rule::{DomainConfig, DomainMatchType},
+        domain::geo::GeoSiteFileConfig,
     };
 
     use super::{

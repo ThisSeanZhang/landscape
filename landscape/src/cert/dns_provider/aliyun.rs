@@ -13,7 +13,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
-use landscape_common::cert::CertError;
+use landscape_common::domain::cert::CertError;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;

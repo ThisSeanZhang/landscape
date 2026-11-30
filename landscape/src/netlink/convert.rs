@@ -1,6 +1,6 @@
 use std::path::Path;
 
-pub use landscape_common::dev::{DevState, DeviceKind, DeviceType, LandscapeInterface};
+pub use landscape_common::domain::iface::{DevState, DeviceKind, DeviceType, LandscapeInterface};
 use landscape_common::net::MacAddr;
 use netlink_packet_route::link::{LinkAttribute, LinkMessage};
 

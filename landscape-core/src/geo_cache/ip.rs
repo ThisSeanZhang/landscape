@@ -5,9 +5,9 @@ use std::{
 
 use futures_util::TryStreamExt;
 use landscape_common::{
-    config_service::geo::{GeoFileCacheKey, GeoIpConfig, QueryGeoKey},
     database::error::DbError,
-    flow::ip_mark::IpConfig,
+    domain::flow::ip_mark::IpConfig,
+    domain::geo::{GeoFileCacheKey, GeoIpConfig, QueryGeoKey},
     utils::time::get_f64_timestamp,
 };
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool, Transaction};
@@ -766,7 +766,7 @@ mod tests {
 mod mem_probe {
     use std::net::{IpAddr, Ipv4Addr};
 
-    use landscape_common::flow::{ip_mark::IpConfig, mark::FlowMark, runtime::IpMarkInfo};
+    use landscape_common::domain::flow::{ip_mark::IpConfig, mark::FlowMark, runtime::IpMarkInfo};
     use tempfile::tempdir;
     use tokio::sync::mpsc;
 

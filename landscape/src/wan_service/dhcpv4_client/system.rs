@@ -2,9 +2,7 @@ use landscape_common::SYSCTL_IPV4_RP_FILTER_PATTERN;
 use landscape_common::net_proto::dhcp::{
     DhcpV4Option as DhcpOption, DhcpV4OptionCode as OptionCode, DhcpV4Options,
 };
-use landscape_common::sys_service::route_service::{
-    LanRouteInfo, LanRouteMode, RouteTargetInfo, WanRouteTarget,
-};
+use landscape_common::route::{LanRouteInfo, LanRouteMode, RouteTargetInfo, WanRouteTarget};
 use std::net::{IpAddr, Ipv4Addr};
 
 use super::fsm::LeaseParams;

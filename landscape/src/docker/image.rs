@@ -9,7 +9,7 @@ use tokio::sync::RwLock;
 use tokio::sync::broadcast;
 
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::docker::image::{ImgPullEvent, PullImgTask, PullImgTaskItem};
+use landscape_common::system::docker::image::{ImgPullEvent, PullImgTask, PullImgTaskItem};
 use tokio_stream::StreamExt;
 use uuid::Uuid;
 

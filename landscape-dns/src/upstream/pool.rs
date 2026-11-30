@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock, Weak};
 
-use landscape_common::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
 use uuid::Uuid;
 
 use crate::upstream::{LandscapeResolver, create_resolver};

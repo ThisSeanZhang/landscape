@@ -1,4 +1,4 @@
-use landscape_common::flow::DnsListenerRole;
+use landscape_common::domain::flow::DnsListenerRole;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;

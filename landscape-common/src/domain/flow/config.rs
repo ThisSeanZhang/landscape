@@ -1,0 +1,490 @@
+use std::{fmt, net::IpAddr};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::database::repository::LandscapeDBStore;
+use crate::domain::flow::DEFAULT_FLOW_ID;
+use crate::domain::flow::mark::{FLOW_ID_MASK, FlowMark};
+use crate::domain::geo::GeoConfigKey;
+use crate::net::MacAddr;
+use crate::service::ServiceConfigError;
+use crate::utils::id::gen_database_uuid;
+use crate::utils::time::get_f64_timestamp;
+
+/// Multi-target egress load-balancing mode for a flow.
+///
+/// Stored as an internally-tagged JSON object (`{"t": "dst_ip"}` /
+/// `{"t": "five_tuple"}`) so future modes or per-mode parameters can be
+/// introduced without additional database schema migrations.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum FlowBalanceMode {
+    #[default]
+    DstIp,
+    FiveTuple,
+}
+
+impl FlowBalanceMode {
+    /// Decode a persisted JSON value while tolerating extra per-variant fields
+    /// or unknown future variants when a user downgrades the binary.
+    pub fn from_db_json(value: serde_json::Value) -> Self {
+        if let Ok(mode) = serde_json::from_value::<Self>(value.clone()) {
+            return mode;
+        }
+        match value.get("t").and_then(|v| v.as_str()) {
+            Some("five_tuple") => Self::FiveTuple,
+            _ => Self::DstIp,
+        }
+    }
+}
+
+/// 流控配置结构体
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct FlowConfig {
+    #[serde(default = "gen_database_uuid")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub id: Uuid,
+    /// 是否启用
+    pub enable: bool,
+    /// 流 ID
+    pub flow_id: u32,
+    /// 匹配规则
+    pub flow_match_rules: Vec<FlowEntryRule>,
+    /// 处理流量目标网卡, 目前只取第一个
+    /// 暂定, 可能会移动到具体的网卡上进行设置
+    pub flow_targets: Vec<WeightedFlowTarget>,
+    /// 多目标出口负载均衡模式
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub balance_mode: FlowBalanceMode,
+    /// 名称 (用于展示的简短标识, 为空时回退到 remark)
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub name: String,
+    /// 备注
+    pub remark: String,
+
+    #[serde(default = "get_f64_timestamp")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub update_at: f64,
+}
+
+impl LandscapeDBStore<Uuid> for FlowConfig {
+    fn get_id(&self) -> Uuid {
+        self.id
+    }
+    fn get_update_at(&self) -> f64 {
+        self.update_at
+    }
+    fn set_update_at(&mut self, ts: f64) {
+        self.update_at = ts;
+    }
+}
+
+/// Maximum number of targets a flow rule may reference.
+pub const MAX_FLOW_TARGETS: usize = 16;
+
+/// Maximum `flow_id` value representable in the low byte of `FlowMark`.
+pub const MAX_FLOW_ID: u32 = FLOW_ID_MASK as u32;
+
+impl crate::database::validator::ValidatableConfig for FlowConfig {
+    fn validate(&self) -> Result<(), ServiceConfigError> {
+        if self.flow_id == DEFAULT_FLOW_ID {
+            return Err(ServiceConfigError::InvalidConfig {
+                reason: format!(
+                    "flow_id {DEFAULT_FLOW_ID} is reserved for the default flow and cannot be used by a flow config"
+                ),
+            });
+        }
+        if self.flow_id > MAX_FLOW_ID {
+            return Err(ServiceConfigError::InvalidConfig {
+                reason: format!("flow_id {} must be <= {MAX_FLOW_ID}", self.flow_id),
+            });
+        }
+        for rule in &self.flow_match_rules {
+            rule.validate()?;
+        }
+
+        if !self.flow_targets.is_empty() && self.flow_targets.iter().all(|t| t.weight == 0) {
+            return Err(ServiceConfigError::InvalidConfig {
+                reason: "flow targets must not all have zero weight".to_string(),
+            });
+        }
+        if self.flow_targets.len() > MAX_FLOW_TARGETS {
+            return Err(ServiceConfigError::InvalidConfig {
+                reason: format!("too many flow targets (max {MAX_FLOW_TARGETS})"),
+            });
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        for rule in &self.flow_match_rules {
+            if !seen.insert(&rule.mode) {
+                return Err(ServiceConfigError::InvalidConfig {
+                    reason: format!("duplicate entry rule mode '{}'", rule.mode),
+                });
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Flow 入口匹配规则
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct FlowEntryRule {
+    // pub vlan_id: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true, nullable = true))]
+    pub qos: Option<u32>,
+    pub mode: FlowEntryMatchMode,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "t")]
+#[serde(rename_all = "snake_case")]
+pub enum FlowEntryMatchMode {
+    Mac {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        mac_addr: MacAddr,
+    },
+    Ip {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        ip: IpAddr,
+        #[serde(default = "default_prefix_len")]
+        #[cfg_attr(feature = "openapi", schema(required = true))]
+        prefix_len: u8,
+    },
+    Device {
+        device_id: Uuid,
+    },
+}
+
+impl FlowEntryMatchMode {
+    pub fn validate(&self) -> Result<(), ServiceConfigError> {
+        if let FlowEntryMatchMode::Ip { ip, prefix_len } = self {
+            let max_prefix_len = match ip {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+
+            if *prefix_len > max_prefix_len {
+                return Err(ServiceConfigError::InvalidConfig {
+                    reason: format!(
+                        "flow entry rule prefix_len ({prefix_len}) must be <= {max_prefix_len} for {ip}",
+                    ),
+                });
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl FlowEntryRule {
+    pub fn validate(&self) -> Result<(), ServiceConfigError> {
+        self.mode.validate()
+    }
+}
+
+impl fmt::Display for FlowEntryMatchMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FlowEntryMatchMode::Mac { mac_addr } => write!(f, "MAC {}", mac_addr),
+            FlowEntryMatchMode::Ip { ip, prefix_len } => write!(f, "IP {}/{}", ip, prefix_len),
+            FlowEntryMatchMode::Device { device_id } => write!(f, "Device {}", device_id),
+        }
+    }
+}
+
+fn default_prefix_len() -> u8 {
+    32
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "t")]
+#[serde(rename_all = "snake_case")]
+pub enum FlowTarget {
+    Interface {
+        /// Reference key into `wan_links`.
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        link_id: Uuid,
+        /// Net-iface name mirror, re-derived from `link_id` on every save.
+        /// CLEAN when 1.0.0 (dropped with the legacy name-keyed format).
+        name: String,
+    },
+    Netns {
+        container_name: String,
+    },
+}
+
+fn default_flow_target_weight() -> u32 {
+    1
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct WeightedFlowTarget {
+    pub target: FlowTarget,
+    #[serde(default = "default_flow_target_weight")]
+    pub weight: u32,
+}
+
+impl WeightedFlowTarget {
+    pub fn new(target: FlowTarget, weight: u32) -> Self {
+        Self { target, weight }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+/// 对于外部 IP 规则
+pub struct WanIpRuleConfig {
+    #[serde(default = "gen_database_uuid")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub id: Uuid,
+    pub name: Option<String>,
+    // 优先级 用作存储主键
+    pub index: u32,
+    // 是否启用
+    pub enable: bool,
+    /// 流量标记
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub mark: FlowMark,
+    /// 匹配规则列表
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub source: Vec<WanIPRuleSource>,
+    // 备注
+    pub remark: String,
+
+    #[serde(default = "default_flow_id")]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub flow_id: u32,
+
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true))]
+    pub override_dns: bool,
+
+    #[serde(default = "get_f64_timestamp")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub update_at: f64,
+}
+
+fn default_flow_id() -> u32 {
+    0_u32
+}
+
+impl LandscapeDBStore<Uuid> for WanIpRuleConfig {
+    fn get_id(&self) -> Uuid {
+        self.id
+    }
+    fn get_update_at(&self) -> f64 {
+        self.update_at
+    }
+    fn set_update_at(&mut self, ts: f64) {
+        self.update_at = ts;
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "t")]
+#[serde(rename_all = "snake_case")]
+pub enum WanIPRuleSource {
+    GeoKey(GeoConfigKey),
+    Config(IpConfig),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct IpConfig {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub ip: IpAddr,
+    pub prefix: u32,
+    // pub reverse_match: String,
+}
+
+crate::impl_trivial_validatable!(WanIpRuleConfig);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserialize_weighted_flow_targets_preserves_weight() {
+        let json = serde_json::json!({
+            "id": Uuid::nil(),
+            "enable": true,
+            "flow_id": 1,
+            "flow_match_rules": [],
+            "flow_targets": [
+                {
+                    "target": { "t": "interface", "link_id": Uuid::nil(), "name": "wan0" },
+                    "weight": 3
+                }
+            ],
+            "remark": "weighted",
+            "update_at": 0.0
+        });
+
+        let config: FlowConfig =
+            serde_json::from_value(json).expect("deserialize weighted flow config");
+
+        assert_eq!(config.flow_targets.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&config.flow_targets[0]).unwrap(),
+            serde_json::json!({
+                "target": { "t": "interface", "link_id": Uuid::nil(), "name": "wan0" },
+                "weight": 3
+            })
+        );
+    }
+
+    #[test]
+    fn deserialize_flow_balance_mode_defaults_to_dst_ip_and_parses_tagged_json() {
+        let legacy_json = serde_json::json!({
+            "id": Uuid::nil(),
+            "enable": true,
+            "flow_id": 2,
+            "flow_match_rules": [],
+            "flow_targets": [],
+            "remark": "legacy"
+        });
+        let legacy: FlowConfig = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.balance_mode, FlowBalanceMode::DstIp);
+        assert_eq!(
+            serde_json::to_value(legacy.balance_mode).unwrap(),
+            serde_json::json!({ "t": "dst_ip" })
+        );
+
+        let five_tuple_json = serde_json::json!({
+            "id": Uuid::nil(),
+            "enable": true,
+            "flow_id": 5,
+            "flow_match_rules": [],
+            "flow_targets": [],
+            "balance_mode": { "t": "five_tuple" },
+            "remark": "ecmp"
+        });
+        let five_tuple: FlowConfig = serde_json::from_value(five_tuple_json).unwrap();
+        assert_eq!(five_tuple.balance_mode, FlowBalanceMode::FiveTuple);
+        assert_eq!(
+            serde_json::to_value(five_tuple.balance_mode).unwrap(),
+            serde_json::json!({ "t": "five_tuple" })
+        );
+
+        // Downgrade safety: extra fields on a known variant preserve the variant,
+        // and unknown future variants fall back cleanly to DstIp.
+        assert_eq!(
+            FlowBalanceMode::from_db_json(
+                serde_json::json!({ "t": "five_tuple", "sticky_timeout_secs": 300 })
+            ),
+            FlowBalanceMode::FiveTuple
+        );
+        assert_eq!(
+            FlowBalanceMode::from_db_json(
+                serde_json::json!({ "t": "future_consistent_hash", "seed": 42 })
+            ),
+            FlowBalanceMode::DstIp
+        );
+    }
+
+    #[test]
+    fn rejects_reserved_default_flow_id() {
+        let config = FlowConfig {
+            id: Uuid::nil(),
+            enable: true,
+            flow_id: DEFAULT_FLOW_ID,
+            flow_match_rules: vec![],
+            flow_targets: vec![],
+            balance_mode: FlowBalanceMode::default(),
+            name: String::new(),
+            remark: String::new(),
+            update_at: 0.0,
+        };
+
+        let result = crate::database::validator::ValidatableConfig::validate(&config);
+
+        assert!(result.is_err(), "flow_id 0 is reserved for the default flow");
+    }
+
+    fn empty_flow_config(flow_id: u32) -> FlowConfig {
+        FlowConfig {
+            id: Uuid::nil(),
+            enable: true,
+            flow_id,
+            flow_match_rules: vec![],
+            flow_targets: vec![],
+            balance_mode: FlowBalanceMode::default(),
+            name: String::new(),
+            remark: String::new(),
+            update_at: 0.0,
+        }
+    }
+
+    #[test]
+    fn rejects_flow_id_above_mark_capacity() {
+        let result = crate::database::validator::ValidatableConfig::validate(&empty_flow_config(
+            MAX_FLOW_ID + 1,
+        ));
+
+        assert!(result.is_err(), "flow_id must fit in the FlowMark low byte");
+    }
+
+    #[test]
+    fn accepts_max_flow_id() {
+        let result = crate::database::validator::ValidatableConfig::validate(&empty_flow_config(
+            MAX_FLOW_ID,
+        ));
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn interface_target_requires_link_id() {
+        let json = serde_json::json!({
+            "t": "interface",
+            "name": "wan0"
+        });
+
+        let result: Result<FlowTarget, _> = serde_json::from_value(json);
+        assert!(result.is_err(), "link_id is mandatory on interface targets");
+    }
+
+    #[test]
+    fn rejects_ipv4_prefixes_longer_than_32() {
+        let result =
+            FlowEntryMatchMode::Ip { ip: "192.0.2.1".parse().unwrap(), prefix_len: 33 }.validate();
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejects_ipv6_prefixes_longer_than_128() {
+        let result = FlowEntryMatchMode::Ip {
+            ip: "2001:db8::1".parse().unwrap(),
+            prefix_len: 129,
+        }
+        .validate();
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn accepts_ipv6_host_prefix() {
+        let result = FlowEntryMatchMode::Ip {
+            ip: "2001:db8::1".parse().unwrap(),
+            prefix_len: 128,
+        }
+        .validate();
+
+        assert!(result.is_ok());
+    }
+}

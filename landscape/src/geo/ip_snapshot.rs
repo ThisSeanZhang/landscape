@@ -1,6 +1,6 @@
 use std::{io::Read, path::Path};
 
-use landscape_common::config_service::geo::{GeoError, GeoIpFileFormat};
+use landscape_common::domain::geo::{GeoError, GeoIpFileFormat};
 use landscape_protobuf::{
     GeoIpDatStream, GeoIpStreamEvent, GeoIpTxtStream, GeoSnapshotError, IpSnapshotWriter,
 };
@@ -121,7 +121,7 @@ fn snapshot_error(context: &str, error: GeoSnapshotError) -> GeoError {
 mod tests {
     use std::{io::Cursor, net::IpAddr};
 
-    use landscape_common::config_service::geo::GeoIpFileFormat;
+    use landscape_common::domain::geo::GeoIpFileFormat;
     use landscape_protobuf::{IpSnapshotCidr, IpSnapshotReader};
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;

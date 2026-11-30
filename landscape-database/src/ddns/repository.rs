@@ -1,6 +1,6 @@
 use landscape_common::database::error::DbError;
 use landscape_common::database::validator::StoreValidator;
-use landscape_common::ddns::{DdnsJob, DdnsSource};
+use landscape_common::domain::ddns::{DdnsJob, DdnsSource};
 use landscape_common::service::ServiceConfigError;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
@@ -72,8 +72,8 @@ impl StoreValidator<DdnsJob> for DdnsJobRepository {
 #[cfg(test)]
 mod tests {
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::ddns::{DdnsJob, DdnsRecordConfig, DdnsSource, IpFamily};
-    use landscape_common::wan_link::{WanLinkConfig, WanLinkKind};
+    use landscape_common::domain::ddns::{DdnsJob, DdnsRecordConfig, DdnsSource, IpFamily};
+    use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;
@@ -125,7 +125,7 @@ mod tests {
         let profile_id = Uuid::new_v4();
         provider
             .dns_provider_profile_store()
-            .upsert(landscape_common::dns::provider_profile::DnsProviderProfile {
+            .upsert(landscape_common::domain::dns::provider_profile::DnsProviderProfile {
                 id: profile_id,
                 name: "profile".to_string(),
                 provider_config: Default::default(),

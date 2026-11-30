@@ -6,12 +6,12 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use arc_swap::ArcSwap;
-use landscape_common::service::manager::{ServiceManager, ServiceStarterTrait};
-use landscape_common::service::{ServiceHandle, ServiceStatus};
-use landscape_common::wan_link::{
+use landscape_common::domain::wan::link::{
     HealthCheckRuntime, LinkStateHandle, SectionKind, SessionIface, WanLinkConfig, WanLinkKind,
     WanLinkStatusHandle, WanV4Lease,
 };
+use landscape_common::service::manager::{ServiceManager, ServiceStarterTrait};
+use landscape_common::service::{ServiceHandle, ServiceStatus};
 
 use super::config_updates::LinkConfigUpdates;
 use super::{
@@ -221,7 +221,7 @@ async fn saves_during_failed_setup_start_the_latest_config() {
 
 #[tokio::test]
 async fn failed_dataplane_replaces_both_wan_status_views() {
-    use landscape_common::wan_link::{
+    use landscape_common::domain::wan::link::{
         WanLinkRuntimeStatusStore, WanLinkState, WanLinkStatus, WanLinkStatusStore,
     };
 
@@ -460,8 +460,8 @@ fn lease(ip: [u8; 4]) -> WanV4Lease {
     WanV4Lease::new(1, std::net::Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]))
 }
 
-fn v6_prefix() -> landscape_common::wan_link::WanV6Prefix {
-    landscape_common::wan_link::WanV6Prefix {
+fn v6_prefix() -> landscape_common::domain::wan::link::WanV6Prefix {
+    landscape_common::domain::wan::link::WanV6Prefix {
         prefix_ip: std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 0),
         prefix_len: 56,
     }
@@ -693,7 +693,7 @@ async fn health_check_runner_judges_and_cleans_up() {
     use std::net::Ipv4Addr;
     use std::sync::atomic::AtomicBool;
 
-    use landscape_common::wan_link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthState;
 
     use super::health_check;
     use super::probe::{FakeProbe, WanHealthProbe};
@@ -796,7 +796,7 @@ async fn health_check_local_error_target_carries_no_link_evidence() {
     use std::io::ErrorKind;
     use std::net::Ipv4Addr;
 
-    use landscape_common::wan_link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthState;
 
     use super::health_check;
     use super::probe::{FakeProbe, ProbeError, WanHealthProbe};
@@ -851,7 +851,7 @@ async fn health_check_local_error_target_does_not_block_recovery() {
     use std::io::ErrorKind;
     use std::net::Ipv4Addr;
 
-    use landscape_common::wan_link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthState;
 
     use super::health_check;
     use super::probe::{FakeProbe, ProbeError, WanHealthProbe};
@@ -907,7 +907,7 @@ async fn health_check_local_error_target_does_not_wedge_full_reliability() {
     use std::io::ErrorKind;
     use std::net::Ipv4Addr;
 
-    use landscape_common::wan_link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthState;
 
     use super::health_check;
     use super::probe::{FakeProbe, ProbeError, WanHealthProbe};
@@ -966,7 +966,7 @@ async fn health_check_runner_forwards_chain_id_dev_and_src_to_probe() {
     use std::net::Ipv4Addr;
     use std::sync::Mutex;
 
-    use landscape_common::wan_link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthState;
 
     use super::health_check;
     use super::probe::{ProbeError, WanHealthProbe};
@@ -1057,10 +1057,10 @@ fn runtime_slot() -> Arc<ArcSwap<HealthCheckRuntime>> {
 
 fn health_config(
     targets: Vec<std::net::Ipv4Addr>,
-) -> landscape_common::wan_link::RuntimeWanLinkHealthCheckConfig {
-    landscape_common::wan_link::RuntimeWanLinkHealthCheckConfig {
+) -> landscape_common::domain::wan::link::RuntimeWanLinkHealthCheckConfig {
+    landscape_common::domain::wan::link::RuntimeWanLinkHealthCheckConfig {
         enable: true,
-        probe: landscape_common::wan_link::RuntimeWanHealthProbe::Icmp {
+        probe: landscape_common::domain::wan::link::RuntimeWanHealthProbe::Icmp {
             targets,
             probe_gateway: false,
         },
@@ -1075,7 +1075,7 @@ fn health_config(
 async fn wait_health(
     route_service: &landscape_core::route::IpRouteService,
     link_id: Uuid,
-    want: landscape_common::wan_link::WanLinkHealthState,
+    want: landscape_common::domain::wan::link::WanLinkHealthState,
 ) {
     for _ in 0..900 {
         if route_service.get_link_health(link_id).await.is_some_and(|info| info.state == want) {

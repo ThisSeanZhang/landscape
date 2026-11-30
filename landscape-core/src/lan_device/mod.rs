@@ -36,7 +36,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use landscape_common::LAND_ARP_SCAN_INTERVAL;
-use landscape_common::config_service::enrolled_device::EnrolledDevice;
+use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::event::hub::{
     EnrolledDeviceEvent, EnrolledDeviceEventReader, IPv4AssignEventReader, IPv6AssignEvent,
     IPv6AssignEventReader, LanDeviceEventSender, LanDiscoveryEventReader,

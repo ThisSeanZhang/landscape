@@ -1,4 +1,4 @@
-use landscape_common::dns::redirect::DNSRedirectRule;
+use landscape_common::domain::dns::redirect::DNSRedirectRule;
 use sea_orm::{DatabaseConnection, DbErr, EntityTrait};
 
 use crate::{

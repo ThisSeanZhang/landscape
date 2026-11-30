@@ -138,14 +138,14 @@ impl EbpfRuntime {
         self.try_native_xdp.as_ref()
     }
 
-    /// eBPF-backed [`DnsResultSink`](landscape_common::flow::DnsResultSink)
+    /// eBPF-backed [`DnsResultSink`](landscape_common::domain::flow::DnsResultSink)
     /// bound to this runtime's map space.
     pub fn dns_result_sink(&self) -> EbpfDnsResultSink {
         EbpfDnsResultSink::new(self.paths.clone(), self.route_cache().clone())
     }
 
     /// eBPF-backed
-    /// [`FlowSocketRegistrar`](landscape_common::flow::FlowSocketRegistrar)
+    /// [`FlowSocketRegistrar`](landscape_common::domain::flow::FlowSocketRegistrar)
     /// bound to this runtime's map space.
     pub fn flow_socket_registrar(&self) -> EbpfFlowSocketRegistrar {
         EbpfFlowSocketRegistrar::new(self.paths.clone())
@@ -168,56 +168,56 @@ impl EbpfRuntime {
     /// Firewall capability (blacklist sync).
     pub fn firewall(
         self: Arc<Self>,
-    ) -> Arc<dyn landscape_common::wan_service::firewall::dataplane::FirewallDataplane> {
+    ) -> Arc<dyn landscape_common::domain::wan::firewall::dataplane::FirewallDataplane> {
         Arc::new(crate::runtime_impls::EbpfFirewallDataplane::new(self))
     }
 
     /// NAT capability (static mapping sync).
     pub fn nat(
         self: Arc<Self>,
-    ) -> Arc<dyn landscape_common::wan_service::nat::dataplane::NatDataplane> {
+    ) -> Arc<dyn landscape_common::domain::wan::nat::dataplane::NatDataplane> {
         Arc::new(crate::runtime_impls::EbpfNatDataplane::new(self))
     }
 
     /// LAN route chain capability.
     pub fn lan_route(
         self: Arc<Self>,
-    ) -> Arc<dyn landscape_common::lan_service::lan_route::dataplane::LanRouteDataplane> {
+    ) -> Arc<dyn landscape_common::domain::lan::route::dataplane::LanRouteDataplane> {
         Arc::new(crate::runtime_impls::EbpfLanRouteDataplane::new(self))
     }
 
     /// WAN route chain capability.
     pub fn wan_route(
         self: Arc<Self>,
-    ) -> Arc<dyn landscape_common::wan_service::wan_route::dataplane::WanRouteDataplane> {
+    ) -> Arc<dyn landscape_common::domain::wan::route::dataplane::WanRouteDataplane> {
         Arc::new(crate::runtime_impls::EbpfWanRouteDataplane::new(self))
     }
 
     /// System route table sync capability.
     pub fn route_table(
         self: Arc<Self>,
-    ) -> Arc<dyn landscape_common::sys_service::route_service::dataplane::RouteTableDataplane> {
+    ) -> Arc<dyn landscape_common::route::dataplane::RouteTableDataplane> {
         Arc::new(crate::runtime_impls::EbpfRouteTableDataplane::new(self))
     }
 
     /// Flow rule sync capability.
     pub fn flow_rules(
         self: Arc<Self>,
-    ) -> Arc<dyn landscape_common::flow::dataplane::FlowRuleDataplane> {
+    ) -> Arc<dyn landscape_common::domain::flow::dataplane::FlowRuleDataplane> {
         Arc::new(crate::runtime_impls::EbpfFlowRuleDataplane::new(self))
     }
 
     /// Neighbor MAC learning capability.
     pub fn mac_binding(
         self: Arc<Self>,
-    ) -> Arc<dyn landscape_common::lan_service::mac_binding::MacBindingDataplane> {
+    ) -> Arc<dyn landscape_common::domain::lan::mac_binding::MacBindingDataplane> {
         Arc::new(crate::runtime_impls::EbpfMacBindingDataplane::new(self))
     }
 
     /// LAN IPv6 DAD-NS observer capability (standalone `tc_lan_dao` filter).
     pub fn ipv6_dao_filter(
         self: Arc<Self>,
-    ) -> Arc<dyn landscape_common::lan_service::lan_ipv6::dataplane::Ip6DaoFilterDataplane> {
+    ) -> Arc<dyn landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane> {
         Arc::new(crate::runtime_impls::EbpfIp6DaoFilterDataplane::new(self))
     }
 

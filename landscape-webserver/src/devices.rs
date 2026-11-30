@@ -1,9 +1,7 @@
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::config::ConfigId;
-use landscape_common::config_service::enrolled_device::{
-    EnrolledDevice, EnrolledDeviceError, ValidateIpPayload,
-};
+use landscape_common::database::ConfigId;
+use landscape_common::domain::device::{EnrolledDevice, EnrolledDeviceError, ValidateIpPayload};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

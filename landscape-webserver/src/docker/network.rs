@@ -1,7 +1,7 @@
 use axum::extract::State;
 use landscape::docker::network::inspect_all_networks;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::docker::network::LandscapeDockerNetwork;
+use landscape_common::system::docker::network::LandscapeDockerNetwork;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

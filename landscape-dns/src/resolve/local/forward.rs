@@ -4,7 +4,7 @@ use hickory_proto::rr::{
     RData, Record, RecordType,
     rdata::{A, AAAA},
 };
-use landscape_common::metric::dns::DnsOutcome;
+use landscape_common::system::metric::dns::DnsOutcome;
 
 use crate::domain::ParsedDomain;
 

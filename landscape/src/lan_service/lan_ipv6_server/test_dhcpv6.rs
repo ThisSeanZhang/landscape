@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
-use landscape_common::lan_service::lan_ipv6::{
+use landscape_common::domain::lan::ipv6::{
     DHCPv6IANAConfig, LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig,
 };
 use landscape_common::net::MacAddr;

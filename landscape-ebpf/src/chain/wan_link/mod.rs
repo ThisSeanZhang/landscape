@@ -26,10 +26,10 @@ use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use landscape_common::domain::wan::chain::dataplane::PppoeEgressTmpl;
+use landscape_common::domain::wan::nat::config::NatConfig;
 use landscape_common::ebpf::DataplaneGuard;
 use landscape_common::net::MacAddr;
-use landscape_common::wan_service::nat::config::NatConfig;
-use landscape_common::wan_service::wan_chain::dataplane::PppoeEgressTmpl;
 use libbpf_rs::MapCore;
 
 use crate::bpf_error::LandscapeEbpfError;
@@ -247,7 +247,7 @@ impl WanLinkDataplane {
         has_eth_header: bool,
         config: &NatConfig,
         wan_addr: Ipv4Addr,
-        static_configs: &[landscape_common::config_service::static_nat::config4::RuntimeStaticNatMappingV4Config],
+        static_configs: &[landscape_common::domain::static_nat::config4::RuntimeStaticNatMappingV4Config],
     ) -> Result<Box<dyn DataplaneGuard>, String> {
         self.observe(ifindex, has_eth_header);
         crate::stages::nat4::attach_nat4(

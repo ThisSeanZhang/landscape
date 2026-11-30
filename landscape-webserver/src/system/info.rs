@@ -7,10 +7,10 @@ use landscape_ebpf::maps::LandscapeMapPath;
 
 use landscape::sys_service::routerstatus::get_sys_running_status;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::dev::{LandscapeInterface, get_interface_index_by_name};
+use landscape_common::domain::iface::{LandscapeInterface, get_interface_index_by_name};
 use landscape_common::service::ServiceConfigError;
-use landscape_common::sys_service::capability::Capability;
-use landscape_common::sys_service::info::{
+use landscape_common::system::capability::Capability;
+use landscape_common::system::info::{
     LAND_SYS_BASE_INFO, LandscapeStatus, LandscapeSystemInfo, XdpRedirectAbleInfo,
 };
 use utoipa_axum::router::OpenApiRouter;

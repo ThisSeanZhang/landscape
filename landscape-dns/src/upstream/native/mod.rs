@@ -66,7 +66,7 @@ use hickory_proto::op::{DnsRequestOptions, Message, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use uuid::Uuid;
 
-use landscape_common::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
 
 use crate::resolve::answer::DnsAnswer;
 use crate::upstream::native::pool_config::{PoolConfig, PoolSettings};

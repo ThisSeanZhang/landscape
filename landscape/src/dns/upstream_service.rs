@@ -1,9 +1,9 @@
 use landscape_common::{
+    database::controller::ConfigStoreController,
     database::error::DbError,
     database::store::{Change, ConfigStore},
-    dns::config::DnsUpstreamConfig,
+    domain::dns::config::DnsUpstreamConfig,
     event::dns::DnsEvent,
-    service::controller::ConfigStoreController,
 };
 use landscape_database::{
     dns_upstream::repository::DnsUpstreamRepository, provider::LandscapeDBServiceProvider,

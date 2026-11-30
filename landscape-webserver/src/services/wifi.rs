@@ -2,9 +2,10 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::lan_service::ap::WifiServiceConfig;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::domain::lan::wifi::WifiServiceConfig;
 use landscape_common::service::ServiceStatus;
-use landscape_common::service::controller::{ConfigStoreController, ConfigStoreServiceController};
+use landscape_common::service::controller::ConfigStoreServiceController;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

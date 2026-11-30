@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use landscape_common::domain::wan::link::{LinkState, SessionIface, WanV6Prefix, swap_if_changed};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
-use landscape_common::wan_link::{LinkState, SessionIface, WanV6Prefix, swap_if_changed};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 use tokio::sync::watch;
 

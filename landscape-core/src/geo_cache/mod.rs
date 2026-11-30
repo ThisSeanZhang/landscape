@@ -18,8 +18,8 @@ pub use registry::{GeoMatcherCacheKey, SiteMatcherRegistry};
 pub use site::{SiteCacheRepository, SiteCacheStreamEvent, SiteRuleHit, SiteRuleRow};
 
 use landscape_common::{
-    config_service::geo::{GeoFileCacheKey, QueryGeoKey},
     database::error::DbError,
+    domain::geo::{GeoFileCacheKey, QueryGeoKey},
 };
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 

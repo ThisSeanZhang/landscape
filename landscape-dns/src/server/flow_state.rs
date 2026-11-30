@@ -2,8 +2,8 @@ use std::{collections::HashSet, sync::Arc};
 
 use arc_swap::ArcSwap;
 use landscape_common::{
-    config_service::geo::GeoFileCacheKey,
-    dns::{FlowDnsDependencies, FlowDnsPhase, FlowDnsStatus},
+    domain::dns::{FlowDnsDependencies, FlowDnsPhase, FlowDnsStatus},
+    domain::geo::GeoFileCacheKey,
     utils::time::get_f64_timestamp,
 };
 use tokio::sync::Mutex;

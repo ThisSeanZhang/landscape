@@ -380,10 +380,10 @@ pub(crate) async fn rollback_txn(txn: DatabaseTransaction) {
 
 #[cfg(test)]
 mod tests {
-    use landscape_common::config_service::iface::{IfaceZoneType, NetworkIfaceConfig};
     use landscape_common::database::error::DbError;
     use landscape_common::database::repository::LandscapeDBStore;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
 
     use crate::iface::repository::NetIfaceRepository;
     use crate::provider::LandscapeDBServiceProvider;

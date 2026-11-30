@@ -1,5 +1,5 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::sys_service::gateway::{
+use landscape_common::domain::gateway::{
     GatewayError, HttpUpstreamConfig, HttpUpstreamMatchRule, HttpUpstreamRuleConfig,
 };
 use sea_orm::{ActiveValue::Set, entity::prelude::*};

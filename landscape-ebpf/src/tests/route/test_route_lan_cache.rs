@@ -1,6 +1,6 @@
 use std::{mem::MaybeUninit, net::Ipv4Addr};
 
-use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
+use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 
 use libbpf_rs::{
     ProgramInput, ProgramMut,

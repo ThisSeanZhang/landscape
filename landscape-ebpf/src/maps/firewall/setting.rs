@@ -3,7 +3,7 @@
 
 use std::{collections::HashSet, net::IpAddr};
 
-use landscape_common::flow::ip_mark::IpConfig;
+use landscape_common::domain::flow::ip_mark::IpConfig;
 use libbpf_rs::{MapCore, MapFlags};
 use zerocopy::IntoBytes;
 

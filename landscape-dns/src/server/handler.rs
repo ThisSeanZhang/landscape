@@ -17,10 +17,10 @@ use crate::{
 };
 use landscape_common::utils::time::now_ms;
 use landscape_common::{
-    dns::error::DnsServiceError,
-    flow::DnsResultSink,
-    metric::dns::{DnsMetricEvent, DnsMetricReporter},
-    sys_config::CacheRuntimeConfig,
+    domain::dns::error::DnsServiceError,
+    domain::flow::DnsResultSink,
+    system::config::CacheRuntimeConfig,
+    system::metric::dns::{DnsMetricEvent, DnsMetricReporter},
 };
 
 #[derive(Clone)]

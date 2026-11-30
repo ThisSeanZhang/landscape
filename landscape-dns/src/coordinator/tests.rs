@@ -4,10 +4,10 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use landscape_common::{
-    dns::rule::DNSRuleConfig,
-    flow::{NoopDnsResultSink, NoopFlowSocketRegistrar},
-    sys_config::CacheRuntimeConfig,
-    sys_config::LanHostnameRuntimeConfig,
+    domain::dns::rule::DNSRuleConfig,
+    domain::flow::{NoopDnsResultSink, NoopFlowSocketRegistrar},
+    system::config::CacheRuntimeConfig,
+    system::config::LanHostnameRuntimeConfig,
 };
 use landscape_core::{
     geo_cache::{GeoCacheDatabase, SiteCacheRepository, SiteMatcherRegistry},

@@ -4,7 +4,7 @@ use crate::config_service::gateway_rule_service::GatewayRuleConfigService;
 use arc_swap::ArcSwap;
 use landscape_common::error::LdApiErrorInfo;
 use landscape_common::{
-    service::ServiceStatus, sys_config::GatewayRuntimeConfig, sys_service::gateway::GatewayError,
+    domain::gateway::GatewayError, service::ServiceStatus, system::config::GatewayRuntimeConfig,
 };
 use landscape_gateway::{GatewayServer, GatewayTlsConfig};
 use std::sync::Arc;

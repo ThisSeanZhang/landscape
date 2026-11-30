@@ -1,8 +1,8 @@
 use arc_swap::ArcSwap;
-use landscape_common::config::{InitConfig, InitConfigError};
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::sys_config::{
+use landscape_common::domain::init::{InitConfig, InitConfigError};
+use landscape_common::system::config::{
     AuthRuntimeConfig, CacheRuntimeConfig, ChangePasswordRequest, ConfigUpdateError,
     ConnectMetricConfig, ConnectMetricRuntimeConfig, DnsMetricConfig, DnsMetricRuntimeConfig,
     DohRuntimeConfig, GatewayRuntimeConfig, LanHostnameRuntimeConfig, LandscapeConfig,
@@ -688,8 +688,7 @@ impl LandscapeConfigService {
         let snapshot = self.config.load();
         if snapshot.admin_password_overridden {
             return Err(
-                landscape_common::sys_config::auth::api::PasswordChangeError::ManagedExternally
-                    .into(),
+                landscape_common::system::auth::api::PasswordChangeError::ManagedExternally.into(),
             );
         }
         request.validate(&snapshot.auth.admin_pass)?;
@@ -722,7 +721,7 @@ impl LandscapeConfigService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::args::WebCommArgs;
+    use landscape_common::cli::web::WebCommArgs;
 
     async fn service() -> (tempfile::TempDir, LandscapeConfigService) {
         let dir = tempfile::tempdir().unwrap();
@@ -897,7 +896,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(ConfigUpdateError::Password(
-                landscape_common::sys_config::auth::api::PasswordChangeError::ManagedExternally
+                landscape_common::system::auth::api::PasswordChangeError::ManagedExternally
             ))
         ));
         assert!(!service.get_config_path().exists());
@@ -906,7 +905,7 @@ mod tests {
 
     #[tokio::test]
     async fn export_reports_malformed_gateway_rule_by_id() {
-        use landscape_common::sys_service::gateway::GatewayError;
+        use landscape_common::domain::gateway::GatewayError;
         use landscape_database::repository::Repository;
         use sea_orm::ConnectionTrait;
 
@@ -943,7 +942,7 @@ mod tests {
         let result = service
             .update_connect_metric_config(
                 ConnectMetricConfig {
-                    store: landscape_common::sys_config::MetricStoreConfig {
+                    store: landscape_common::system::config::MetricStoreConfig {
                         cleanup_time_budget_secs: Some(61),
                         ..Default::default()
                     },
@@ -1191,7 +1190,7 @@ mod tests {
         assert!(matches!(
             rejected,
             Err(ConfigUpdateError::Time(
-                landscape_common::sys_service::time_sync::TimeSyncError::InvalidServers
+                landscape_common::system::time::time_sync::TimeSyncError::InvalidServers
             ))
         ));
         assert_eq!(service.get_time_runtime_config(), previous);
@@ -1221,7 +1220,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn concurrent_password_changes_only_accept_the_old_password_once() {
-        use landscape_common::sys_config::auth::api::PasswordChangeError;
+        use landscape_common::system::auth::api::PasswordChangeError;
         let (_dir, service) = service().await;
         let shared = service.shared_auth();
         let previous = shared.load().admin_pass.clone();

@@ -1,6 +1,6 @@
 use landscape_common::{
-    config_service::geo::{GeoSiteSource, GeoSiteSourceConfig, normalize_adguard_key},
     database::{error::DbError, store::ConfigStore},
+    domain::geo::{GeoSiteSource, GeoSiteSourceConfig, normalize_adguard_key},
     utils::time::{MILL_A_DAY, get_f64_timestamp},
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
@@ -68,8 +68,8 @@ crate::impl_trivial_validator!(GeoSiteConfigRepository, GeoSiteSourceConfig);
 #[cfg(test)]
 mod tests {
     use landscape_common::{
-        config_service::geo::{GeoSiteSource, GeoSiteSourceConfig},
         database::store::ConfigStore,
+        domain::geo::{GeoSiteSource, GeoSiteSourceConfig},
     };
     use sea_orm::prelude::Uuid;
 

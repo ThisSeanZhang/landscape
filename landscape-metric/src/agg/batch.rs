@@ -1,4 +1,4 @@
-use landscape_common::metric::connect::ConnectMetric;
+use landscape_common::system::metric::connect::ConnectMetric;
 
 use super::flow::{MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE};
 
@@ -98,7 +98,7 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::metric::connect::ConnectStatusType;
+    use landscape_common::system::metric::connect::ConnectStatusType;
     use std::net::{IpAddr, Ipv4Addr};
 
     fn metric(cpu_id: u32) -> ConnectMetric {

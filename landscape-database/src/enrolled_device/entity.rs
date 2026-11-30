@@ -1,5 +1,5 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::{config_service::enrolled_device::EnrolledDevice, net::MacAddr};
+use landscape_common::{domain::device::EnrolledDevice, net::MacAddr};
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

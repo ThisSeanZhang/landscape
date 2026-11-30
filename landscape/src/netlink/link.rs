@@ -1,5 +1,5 @@
 use futures::stream::TryStreamExt;
-use landscape_common::dev::LandscapeInterface;
+use landscape_common::domain::iface::LandscapeInterface;
 use rtnetlink::Handle;
 
 use super::convert::parse_link_message;

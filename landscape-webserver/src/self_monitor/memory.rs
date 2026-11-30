@@ -9,7 +9,9 @@
 use axum::extract::{Query, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::memtrack::{self, MemorySeriesResponse, MemorySnapshot};
-use landscape_common::self_monitor::memory::{MemHistoryQueryParams, MemHistoryResponse};
+use landscape_common::system::metric::self_monitor::memory::{
+    MemHistoryQueryParams, MemHistoryResponse,
+};
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;

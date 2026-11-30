@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use landscape_common::{LANDSCAPE_GEO_RAW_DIR, args::LAND_HOME_PATH};
+use landscape_common::{LANDSCAPE_GEO_RAW_DIR, cli::web::LAND_HOME_PATH};
 use uuid::Uuid;
 
 pub fn raw_dat_path(kind: &str, id: Uuid) -> PathBuf {

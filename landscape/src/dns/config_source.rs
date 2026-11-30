@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
-use landscape_common::dns::{redirect::DynamicDnsRedirectScope, rule::DNSRuleConfig};
-use landscape_common::service::controller::{ConfigStoreController, ConfigStoreFlowController};
+use landscape_common::database::controller::{ConfigStoreController, ConfigStoreFlowController};
+use landscape_common::domain::dns::{redirect::DynamicDnsRedirectScope, rule::DNSRuleConfig};
 use landscape_dns::coordinator::{DnsConfigError, DnsConfigSource, FlowConfigBundle};
 
 use crate::dns::{

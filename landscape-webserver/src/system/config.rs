@@ -2,8 +2,8 @@ use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
 use landscape::boot::prepare_init_config_import;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::config::{InitConfig, InitConfigError};
 use landscape_common::database::error::DbError;
+use landscape_common::domain::init::{InitConfig, InitConfigError};
 use landscape_common::{INIT_FILE_NAME, INIT_LOCK_FILE_NAME};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -220,8 +220,8 @@ mod tests {
     };
     use landscape_common::{
         INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
-        config::{InitConfig, InitConfigError},
-        sys_service::gateway::ClientIpHeaderPolicy,
+        domain::gateway::ClientIpHeaderPolicy,
+        domain::init::{InitConfig, InitConfigError},
     };
     use tower::ServiceExt;
 
@@ -250,7 +250,7 @@ mod tests {
 
     async fn read_upload_from_body(
         body: String,
-    ) -> Result<Vec<u8>, landscape_common::config::InitConfigError> {
+    ) -> Result<Vec<u8>, landscape_common::domain::init::InitConfigError> {
         let app = Router::new().route(
             "/",
             post(|multipart: Multipart| async move {

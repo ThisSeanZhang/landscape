@@ -3,7 +3,7 @@ mod health;
 mod listener;
 pub mod proxy_service;
 mod upstream;
-pub use landscape_common::sys_service::gateway::routes;
+pub use landscape_common::domain::gateway::routes;
 pub mod sni_proxy;
 
 use std::net::SocketAddr;
@@ -17,8 +17,8 @@ use std::os::fd::AsRawFd;
 #[cfg(test)]
 use crate::routes::CompiledGatewayRoutes;
 use landscape_common::concurrency::{runtime_thread_name_fn, spawn_named_thread, thread_name};
-use landscape_common::sys_config::GatewayRuntimeConfig;
-use landscape_common::sys_service::gateway::GatewayError;
+use landscape_common::domain::gateway::GatewayError;
+use landscape_common::system::config::GatewayRuntimeConfig;
 
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use pingora::apps::ServerApp;

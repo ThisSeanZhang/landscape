@@ -10,7 +10,7 @@ use hickory_resolver::{
     net::{DnsError, NetError},
 };
 
-use landscape_common::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
 
 use crate::domain::ParsedDomain;
 use legacy::provider::MarkConnectionProvider;

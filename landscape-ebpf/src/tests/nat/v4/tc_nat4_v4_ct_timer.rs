@@ -291,7 +291,7 @@ fn assert_dynamic_mapping(skel: &TestNat4V4CtTimerSkel<'_>, state: u64, refs: u6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::metric::connect::{ConnectMetric, ConnectStatusType};
+    use landscape_common::system::metric::connect::{ConnectMetric, ConnectStatusType};
     use libbpf_rs::RingBufferBuilder;
     use std::cell::RefCell;
 

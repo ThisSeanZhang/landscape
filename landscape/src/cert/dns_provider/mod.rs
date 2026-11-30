@@ -7,8 +7,8 @@ pub(crate) mod tencent;
 
 use std::time::Duration;
 
-use landscape_common::cert::CertError;
-use landscape_common::cert::order::DnsProviderConfig;
+use landscape_common::domain::cert::CertError;
+use landscape_common::domain::cert::order::DnsProviderConfig;
 use reqwest::Client;
 
 /// Fallback TTL (seconds) used when a provider does not define its own default.
@@ -252,23 +252,23 @@ mod tests {
     #[test]
     fn build_solver_supports_common_dns_providers() {
         let configs = [
-            landscape_common::cert::order::DnsProviderConfig::Cloudflare {
+            landscape_common::domain::cert::order::DnsProviderConfig::Cloudflare {
                 api_token: "token".into(),
             },
-            landscape_common::cert::order::DnsProviderConfig::Aliyun {
+            landscape_common::domain::cert::order::DnsProviderConfig::Aliyun {
                 access_key_id: "id".into(),
                 access_key_secret: "secret".into(),
             },
-            landscape_common::cert::order::DnsProviderConfig::Tencent {
+            landscape_common::domain::cert::order::DnsProviderConfig::Tencent {
                 secret_id: "id".into(),
                 secret_key: "secret".into(),
             },
-            landscape_common::cert::order::DnsProviderConfig::Aws {
+            landscape_common::domain::cert::order::DnsProviderConfig::Aws {
                 access_key_id: "id".into(),
                 secret_access_key: "secret".into(),
                 region: "us-east-1".into(),
             },
-            landscape_common::cert::order::DnsProviderConfig::Google {
+            landscape_common::domain::cert::order::DnsProviderConfig::Google {
                 service_account_json: json!({
                     "project_id": "test-project",
                     "client_email": "test@example.com",

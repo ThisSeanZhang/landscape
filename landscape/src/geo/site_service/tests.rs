@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use landscape_common::dns::rule::DomainMatchType;
+use landscape_common::domain::dns::rule::DomainMatchType;
 use landscape_core::geo_cache::{GeoCacheDatabase, SiteCacheRepository, SiteRuleRow};
 use landscape_protobuf::{SiteSnapshotReader, SiteSnapshotWriter};
 use tempfile::tempdir;

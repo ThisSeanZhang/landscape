@@ -1,7 +1,7 @@
 use crate::repository::UpdateActiveModel;
 use landscape_common::{
-    config_service::iface::CreateDevType, config_service::iface::IfaceZoneType,
-    config_service::iface::NetworkIfaceConfig, config_service::iface::WifiMode,
+    domain::iface::CreateDevType, domain::iface::IfaceZoneType, domain::iface::NetworkIfaceConfig,
+    domain::iface::WifiMode,
 };
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};

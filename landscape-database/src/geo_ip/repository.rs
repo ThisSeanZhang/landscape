@@ -1,6 +1,6 @@
 use landscape_common::{
-    config_service::geo::{GeoIpSource, GeoIpSourceConfig},
     database::{error::DbError, store::ConfigStore},
+    domain::geo::{GeoIpSource, GeoIpSourceConfig},
     utils::time::{MILL_A_DAY, get_f64_timestamp},
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
@@ -63,8 +63,8 @@ crate::impl_trivial_validator!(GeoIpSourceConfigRepository, GeoIpSourceConfig);
 #[cfg(test)]
 mod tests {
     use landscape_common::{
-        config_service::geo::{GeoIpFileFormat, GeoIpSource, GeoIpSourceConfig},
         database::store::ConfigStore,
+        domain::geo::{GeoIpFileFormat, GeoIpSource, GeoIpSourceConfig},
     };
     use sea_orm::prelude::Uuid;
 

@@ -1,9 +1,9 @@
 use axum::extract::{Path, Query, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::config::FlowId;
-use landscape_common::dns::check::{CheckChainDnsResult, CheckDnsReq};
-use landscape_common::dns::error::DnsServiceError;
-use landscape_common::dns::{DnsServiceStatus, FlowDnsStatus};
+use landscape_common::database::FlowId;
+use landscape_common::domain::dns::check::{CheckChainDnsResult, CheckDnsReq};
+use landscape_common::domain::dns::error::DnsServiceError;
+use landscape_common::domain::dns::{DnsServiceStatus, FlowDnsStatus};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

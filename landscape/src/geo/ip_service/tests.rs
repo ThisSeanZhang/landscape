@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use landscape_common::flow::{ip_mark::IpConfig, mark::FlowMark, runtime::IpMarkInfo};
+use landscape_common::domain::flow::{ip_mark::IpConfig, mark::FlowMark, runtime::IpMarkInfo};
 
 use super::finalize_runtime_rules;
 use super::snapshot_pipeline::stream_snapshot_cache_events;

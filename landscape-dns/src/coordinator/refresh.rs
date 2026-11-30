@@ -1,6 +1,6 @@
 use std::{collections::HashSet, time::Instant};
 
-use landscape_common::dns::rule::DNSRuleConfig;
+use landscape_common::domain::dns::rule::DNSRuleConfig;
 
 use super::{DnsConfigError, DnsCoordinator};
 use crate::server::{FlowDependencySelector, FlowRuntimeRefreshKind};

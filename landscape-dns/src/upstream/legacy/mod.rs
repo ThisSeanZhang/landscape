@@ -7,8 +7,8 @@ use hickory_resolver::{
     config::{ConnectionConfig, NameServerConfig, ProtocolConfig, ResolverConfig, ResolverOpts},
 };
 
-use landscape_common::dns::config::DnsUpstreamConfig;
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 
 use crate::upstream::LandscapeResolver;
 

@@ -1,6 +1,6 @@
 use super::{Inner, WanLinkDataplane};
+use landscape_common::domain::wan::link::{GatewayArpTarget, GatewayNsTarget};
 use landscape_common::net::MacAddr;
-use landscape_common::wan_link::{GatewayArpTarget, GatewayNsTarget};
 use std::net::IpAddr;
 use std::sync::Arc;
 use tokio::sync::watch;

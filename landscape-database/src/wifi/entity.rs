@@ -1,5 +1,5 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::lan_service::ap::WifiServiceConfig;
+use landscape_common::domain::lan::wifi::WifiServiceConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use landscape_common::{LANDSCAPE_GEO_SNAPSHOT_DIR, args::LAND_HOME_PATH};
+use landscape_common::{LANDSCAPE_GEO_SNAPSHOT_DIR, cli::web::LAND_HOME_PATH};
 use uuid::Uuid;
 
 pub fn geo_snapshot_path(kind: &str, id: Uuid) -> PathBuf {

@@ -2,9 +2,9 @@ use axum::extract::{Path, State};
 use landscape::config_service::gateway_rule_service::GatewayRuleConfigService;
 use landscape::sys_service::{config_service::LandscapeConfigService, gateway::GatewayService};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::config::ConfigId;
+use landscape_common::database::ConfigId;
+use landscape_common::domain::gateway::{GatewayError, HttpUpstreamRuleConfig};
 use landscape_common::service::ServiceStatus;
-use landscape_common::sys_service::gateway::{GatewayError, HttpUpstreamRuleConfig};
 use serde::Serialize;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -166,9 +166,11 @@ mod tests {
     use super::*;
     use landscape::cert::{account_service::CertAccountService, order_service::CertService};
     use landscape::dns::redirect_service::DNSRedirectService;
-    use landscape_common::args::WebCommArgs;
+    use landscape_common::cli::web::WebCommArgs;
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::sys_config::{LandscapeConfig, LandscapeGatewayConfig, RuntimeConfig};
+    use landscape_common::system::config::{
+        LandscapeConfig, LandscapeGatewayConfig, RuntimeConfig,
+    };
     use landscape_database::provider::LandscapeDBServiceProvider;
     use std::time::Duration;
 

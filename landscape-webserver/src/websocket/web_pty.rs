@@ -11,7 +11,7 @@ use futures::SinkExt;
 use landscape::sys_service::web_pty::LandscapePtySession;
 use landscape_common::{
     concurrency::{spawn_task, task_label},
-    pty::{LandscapePtyConfig, LandscapePtySize, PtyInMessage, PtyOutMessage},
+    system::pty::{LandscapePtyConfig, LandscapePtySize, PtyInMessage, PtyOutMessage},
 };
 use tokio::sync::{broadcast, mpsc};
 

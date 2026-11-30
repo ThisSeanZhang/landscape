@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use chrono::Utc;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use landscape_common::cert::CertError;
+use landscape_common::domain::cert::CertError;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::json;

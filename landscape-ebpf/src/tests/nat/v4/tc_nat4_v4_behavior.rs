@@ -6,7 +6,7 @@ use etherparse::{
     IcmpEchoHeader, Icmpv4Type, IpFragOffset, IpHeaders, IpNumber, Ipv4Extensions, Ipv4Header,
     NetHeaders, PacketBuilder, PacketHeaders, TransportHeader, icmpv4,
 };
-use landscape_common::flow::mark::{FlowMark, FlowMarkAction, MarkType, SocketMark};
+use landscape_common::domain::flow::mark::{FlowMark, FlowMarkAction, MarkType, SocketMark};
 use libbpf_rs::{
     MapCore, MapFlags, ProgramInput, ProgramMut,
     skel::{OpenSkel, SkelBuilder as _},

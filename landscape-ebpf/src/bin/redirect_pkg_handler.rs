@@ -1,5 +1,5 @@
 use clap::{Parser, ValueEnum};
-use landscape_common::docker::DockerTargetEnroll;
+use landscape_common::system::docker::DockerTargetEnroll;
 use landscape_common::{NAMESPACE_REGISTER_SOCK, NAMESPACE_REGISTER_SOCK_PATH_IN_DOCKER};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;

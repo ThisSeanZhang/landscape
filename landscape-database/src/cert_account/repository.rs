@@ -1,4 +1,4 @@
-use landscape_common::cert::account::CertAccountConfig;
+use landscape_common::domain::cert::account::CertAccountConfig;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{CertAccountActiveModel, CertAccountEntity, CertAccountModel};

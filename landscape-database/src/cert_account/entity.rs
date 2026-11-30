@@ -1,5 +1,5 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::cert::account::CertAccountConfig;
+use landscape_common::domain::cert::account::CertAccountConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

@@ -15,18 +15,18 @@ use landscape_common::net_proto::udp::dhcp::{
 use arc_swap::{ArcSwap, ArcSwapOption};
 use cidr::Ipv4Inet;
 #[cfg(test)]
-use landscape_common::config_service::enrolled_device::EnrolledDevice;
-use landscape_common::dns::dnr::{
+use landscape_common::domain::device::EnrolledDevice;
+use landscape_common::domain::dns::dnr::{
     DHCPV4_DNR_OPTION_CODE, encode_dhcpv4_dnr_payload_truncated, is_valid_dnr_ipv4_addr,
     normalize_advertise_domains,
 };
-use landscape_common::event::hub::{IPv4AssignEvent, IPv4AssignEventSender, IPv4AssignInfo};
-use landscape_common::lan_service::lan_dhcpv4::config::{
+use landscape_common::domain::lan::dhcpv4::config::{
     CustomDhcpOption, DHCPv4ServerConfig, DhcpV4DnrOptionConfig,
 };
-use landscape_common::lan_service::mac_binding::MacBindingDataplane;
+use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
+use landscape_common::event::hub::{IPv4AssignEvent, IPv4AssignEventSender, IPv4AssignInfo};
 use landscape_common::net::MacAddr;
-use landscape_common::sys_config::{DohRuntimeConfig, LanHostnameRuntimeConfig};
+use landscape_common::system::config::{DohRuntimeConfig, LanHostnameRuntimeConfig};
 
 use crate::lan_service::lan_dhcp4_server::status::DhcpV4AssignStatus;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -893,19 +893,19 @@ mod tests {
     };
 
     use arc_swap::{ArcSwap, ArcSwapOption};
-    use landscape_common::lan_service::mac_binding::NoopMacBindingDataplane;
+    use landscape_common::domain::lan::mac_binding::NoopMacBindingDataplane;
     use landscape_common::net_proto::udp::dhcp::v4::{Flags, Opcode, OptionCode};
     use landscape_common::net_proto::udp::dhcp::{
         Decodable, Decoder, DhcpV4Message, DhcpV4MessageType, DhcpV4Option, Encodable, Encoder,
     };
-    use landscape_common::sys_config::DohRuntimeConfig;
+    use landscape_common::system::config::DohRuntimeConfig;
     use landscape_common::{
-        config_service::enrolled_device::EnrolledDevice,
-        dns::dnr::{DHCPV4_DNR_OPTION_CODE, encode_dns_name},
-        event::hub::IPv4AssignEventSender,
-        lan_service::lan_dhcpv4::config::{
+        domain::device::EnrolledDevice,
+        domain::dns::dnr::{DHCPV4_DNR_OPTION_CODE, encode_dns_name},
+        domain::lan::dhcpv4::config::{
             CustomDhcpOption, DHCPv4ServerConfig, DhcpV4DnrOptionConfig,
         },
+        event::hub::IPv4AssignEventSender,
         net::MacAddr,
     };
     use tokio::net::UdpSocket;

@@ -1,13 +1,13 @@
 use super::*;
 use crate::cert::account_service::CertAccountService;
-use landscape_common::event::dns::DnsEvent;
-use landscape_common::sys_service::gateway::{
+use landscape_common::domain::gateway::{
     ClientIpHeaderPolicy, HttpUpstreamMatchRule, ProxyRequestHeader,
 };
+use landscape_common::event::dns::DnsEvent;
 use landscape_database::provider::LandscapeDBServiceProvider;
 
 use crate::{cert::order_service::CertService, sys_service::gateway::GatewayService};
-use landscape_common::sys_config::GatewayRuntimeConfig;
+use landscape_common::system::config::GatewayRuntimeConfig;
 use std::time::Duration;
 
 #[cfg(not(feature = "gateway"))]

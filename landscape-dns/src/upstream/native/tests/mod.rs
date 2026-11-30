@@ -27,7 +27,7 @@ use crate::upstream::native::mocks::*;
 use crate::upstream::native::pool_config::PoolConfig;
 use crate::upstream::native::traits::{DnsConnError, DnsTransport};
 use hickory_proto::rr::rdata::A;
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 
 pub(super) mod capacity;
 pub(super) mod cname;

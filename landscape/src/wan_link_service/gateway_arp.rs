@@ -3,8 +3,8 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use landscape_common::domain::wan::link::{GatewayArpTarget, GatewayNsTarget};
 use landscape_common::net::MacAddr;
-use landscape_common::wan_link::{GatewayArpTarget, GatewayNsTarget};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;

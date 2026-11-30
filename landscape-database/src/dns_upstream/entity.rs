@@ -1,5 +1,5 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

@@ -4,8 +4,8 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr},
 };
 
-use landscape_common::config_service::geo::{GeoError, GeoSiteFileConfig};
-use landscape_common::dns::rule::DomainMatchType;
+use landscape_common::domain::dns::rule::DomainMatchType;
+use landscape_common::domain::geo::{GeoError, GeoSiteFileConfig};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdguardRule {
@@ -492,7 +492,7 @@ fn parse_adguard_candidate_line(line: &str) -> Vec<AdguardRule> {
 
 #[cfg(test)]
 mod tests {
-    use landscape_common::dns::rule::DomainMatchType;
+    use landscape_common::domain::dns::rule::DomainMatchType;
 
     use super::parse_adguard_rules;
 

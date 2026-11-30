@@ -1,20 +1,20 @@
 use landscape_common::database::error::DbError;
-use landscape_common::metric::connect::{
+use landscape_common::system::metric::connect::{
     ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectKey,
     ConnectMetricPoint, ConnectRealtimeStatus, IfaceRealtimeStat, IpHistoryStat, IpRealtimeStat,
     MetricResolution,
 };
-use landscape_common::metric::dns::{
+use landscape_common::system::metric::dns::{
     DnsHistoryQueryParams, DnsHistoryResponse, DnsLightweightSummaryResponse,
     DnsSummaryQueryParams, DnsSummaryResponse,
 };
 use std::{path::PathBuf, sync::Arc};
 
 use crate::{ConnectMetricEngine, DnsMetricEngine};
-use landscape_common::metric::{connect::ConnectMetric, dns::DnsMetricEvent};
-use landscape_common::sys_config::{
+use landscape_common::system::config::{
     ConnectMetricRuntimeConfig, DnsMetricConfig, RuntimeConfigSource,
 };
+use landscape_common::system::metric::{connect::ConnectMetric, dns::DnsMetricEvent};
 use tokio::sync::mpsc;
 
 /// Compatibility facade backed by the same in-memory engines as MetricService.
@@ -107,13 +107,13 @@ impl MemoryMetricStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::metric::connect::{ConnectKey, ConnectMetric, ConnectStatusType};
+    use landscape_common::system::metric::connect::{ConnectKey, ConnectMetric, ConnectStatusType};
     use landscape_common::utils::time::now_ms;
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
     fn test_config() -> ConnectMetricRuntimeConfig {
-        use landscape_common::sys_config::{ConnectMetricConfig, RuntimeConfigSource};
+        use landscape_common::system::config::{ConnectMetricConfig, RuntimeConfigSource};
         let mut config = ConnectMetricConfig::default().build_runtime();
         config.second_window_minutes = 5;
         config.write_batch_size = 16;

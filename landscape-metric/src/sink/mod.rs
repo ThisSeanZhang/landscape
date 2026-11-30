@@ -1,12 +1,12 @@
 use landscape_common::database::error::DbError;
-use landscape_common::metric::connect::{
+use landscape_common::system::config::ConnectMetricRuntimeConfig;
+use landscape_common::system::metric::connect::{
     ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectKey,
     ConnectMetricPoint, IpHistoryStat, MetricResolution,
 };
-use landscape_common::metric::dns::{
+use landscape_common::system::metric::dns::{
     DnsHistoryQueryParams, DnsHistoryResponse, DnsMetric, DnsSummaryQueryParams, DnsSummaryResponse,
 };
-use landscape_common::sys_config::ConnectMetricRuntimeConfig;
 
 use crate::agg::Batch;
 use crate::agg::dns_bucket::{DnsBucketRow, DnsSummaryParts, dns_bucket_rows_from_batch};
@@ -56,7 +56,7 @@ impl DnsWriteBatch {
 #[async_trait::async_trait]
 pub(crate) trait DnsMetricSink: MetricStorage {
     async fn apply_dns_batch(&self, batch: DnsWriteBatch) -> bool;
-    async fn cleanup_dns(&self, config: &landscape_common::sys_config::DnsMetricRuntimeConfig);
+    async fn cleanup_dns(&self, config: &landscape_common::system::config::DnsMetricRuntimeConfig);
     async fn query_dns_history(&self, params: DnsHistoryQueryParams) -> DnsHistoryResponse;
     async fn get_dns_summary(&self, params: DnsSummaryQueryParams) -> DnsSummaryResponse;
     /// 1m 预聚合桶摘要:按分钟对齐半开区间 [start_ms, end_ms) 从桶表聚合

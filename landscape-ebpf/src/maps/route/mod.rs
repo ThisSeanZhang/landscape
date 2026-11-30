@@ -25,9 +25,9 @@ mod tests {
     use std::net::IpAddr;
 
     use landscape_common::{
-        flow::mark::FlowMark,
-        flow::trace::{FlowMatchSource, FlowRuleMatchResult, FlowVerdictSource},
-        sys_service::route_service::{RouteTargetInfo, WanRouteTarget},
+        domain::flow::mark::FlowMark,
+        domain::flow::trace::{FlowMatchSource, FlowRuleMatchResult, FlowVerdictSource},
+        route::{RouteTargetInfo, WanRouteTarget},
     };
     use libbpf_rs::{MapCore, MapFlags};
     use zerocopy::FromBytes;

@@ -4,19 +4,19 @@ use std::sync::{Arc, RwLock};
 
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::error::DbError;
-use landscape_common::metric::connect::ConnectMetric;
-use landscape_common::metric::connect::{
+use landscape_common::system::config::{
+    ConnectMetricRuntimeConfig, DnsMetricRuntimeConfig, MetricStoreBackend,
+};
+use landscape_common::system::metric::connect::ConnectMetric;
+use landscape_common::system::metric::connect::{
     ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectKey,
     ConnectMetricPoint, ConnectRealtimeStatus, IfaceRealtimeStat, IpHistoryStat, IpRealtimeStat,
     MetricResolution,
 };
-use landscape_common::metric::dns::DnsMetricEvent;
-use landscape_common::metric::dns::{
+use landscape_common::system::metric::dns::DnsMetricEvent;
+use landscape_common::system::metric::dns::{
     DnsHistoryQueryParams, DnsHistoryResponse, DnsLightweightSummaryResponse, DnsLiveDashboard,
     DnsSummaryQueryParams, DnsSummaryResponse,
-};
-use landscape_common::sys_config::{
-    ConnectMetricRuntimeConfig, DnsMetricRuntimeConfig, MetricStoreBackend,
 };
 use landscape_common::utils::time::now_ms;
 use tokio::sync::mpsc;
@@ -109,9 +109,8 @@ impl ConnectMetricEngine {
                 #[cfg(not(feature = "metric-persistent"))]
                 {
                     let _ = path;
-                    return Err(
-                        landscape_common::metric::MetricError::SqliteUnavailable.to_string()
-                    );
+                    return Err(landscape_common::system::metric::MetricError::SqliteUnavailable
+                        .to_string());
                 }
             }
         };
@@ -264,9 +263,8 @@ impl DnsMetricEngine {
                 #[cfg(not(feature = "metric-persistent"))]
                 {
                     let _ = path;
-                    return Err(
-                        landscape_common::metric::MetricError::SqliteUnavailable.to_string()
-                    );
+                    return Err(landscape_common::system::metric::MetricError::SqliteUnavailable
+                        .to_string());
                 }
             }
         };
@@ -375,11 +373,13 @@ fn normalized_dns_range(params: &DnsSummaryQueryParams, now_ms: u64) -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::metric::connect::{ConnectMetric, ConnectStatusType};
+    use landscape_common::system::metric::connect::{ConnectMetric, ConnectStatusType};
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
-    use landscape_common::sys_config::{ConnectMetricConfig, DnsMetricConfig, RuntimeConfigSource};
+    use landscape_common::system::config::{
+        ConnectMetricConfig, DnsMetricConfig, RuntimeConfigSource,
+    };
     fn connect_config(backend: MetricStoreBackend) -> ConnectMetricRuntimeConfig {
         let mut config = ConnectMetricConfig::default().build_runtime();
         config.store.backend = backend;
@@ -550,7 +550,7 @@ mod tests {
         use super::*;
         use hickory_proto::op::ResponseCode;
         use hickory_proto::rr::RecordType;
-        use landscape_common::metric::dns::{DnsMetricEvent, DnsOutcome};
+        use landscape_common::system::metric::dns::{DnsMetricEvent, DnsOutcome};
 
         fn dns_metric(report_time: u64) -> DnsMetricEvent {
             DnsMetricEvent {
@@ -980,7 +980,7 @@ mod tests {
             drop(tx);
         }
 
-        fn window_metric(report_time: u64) -> landscape_common::metric::dns::DnsMetric {
+        fn window_metric(report_time: u64) -> landscape_common::system::metric::dns::DnsMetric {
             dns_metric(report_time).into_metric()
         }
 

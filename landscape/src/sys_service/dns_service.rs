@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use hickory_proto::rr::RecordType;
-use landscape_common::sys_config::LanHostnameRuntimeConfig;
+use landscape_common::system::config::LanHostnameRuntimeConfig;
 use landscape_common::{
-    dns::error::DnsServiceError,
-    dns::{DnsServiceStatus, FlowDnsStatus},
+    domain::dns::error::DnsServiceError,
+    domain::dns::{DnsServiceStatus, FlowDnsStatus},
+    domain::flow::{DnsResultSink, FlowSocketRegistrar},
     event::dns::DnsEvent,
-    flow::{DnsResultSink, FlowSocketRegistrar},
-    metric::dns::DnsMetricReporter,
-    sys_config::{CacheRuntimeConfig, DohRuntimeConfig},
+    system::config::{CacheRuntimeConfig, DohRuntimeConfig},
+    system::metric::dns::DnsMetricReporter,
 };
 use landscape_core::lan_device::LanDeviceDirectory;
 use landscape_dns::{

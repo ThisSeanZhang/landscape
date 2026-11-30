@@ -1,6 +1,6 @@
 use std::{io, mem::MaybeUninit, os::raw::c_void};
 
-use landscape_common::flow::DnsListenerRole;
+use landscape_common::domain::flow::DnsListenerRole;
 use libbpf_rs::skel::{OpenSkel, SkelBuilder};
 use libc::SO_ATTACH_REUSEPORT_EBPF;
 use libc::{SOL_SOCKET, setsockopt, socklen_t};

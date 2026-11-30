@@ -4,7 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use landscape_common::dns::{
+use landscape_common::domain::dns::{
     config::DnsUpstreamConfig,
     redirect::{DNSRedirectRule, DynamicDnsRedirectBatch},
     rule::DNSRuleConfig,

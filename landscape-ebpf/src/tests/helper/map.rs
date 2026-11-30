@@ -3,7 +3,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
-use landscape_common::flow::mark::{FlowMark, FlowMarkAction, MarkType, SocketMark};
+use landscape_common::domain::flow::mark::{FlowMark, FlowMarkAction, MarkType, SocketMark};
 use landscape_common::net::MacAddr;
 use libbpf_rs::{MapCore, MapFlags, MapHandle};
 

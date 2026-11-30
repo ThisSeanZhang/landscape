@@ -1,11 +1,11 @@
 use landscape_common::{
     INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
-    args::WebCommArgs,
-    config::{InitConfig, InitConfigError},
-    config_service::iface::{IfaceZoneType, NetworkIfaceConfig},
+    cli::web::WebCommArgs,
     database::store::ConfigStore,
-    sys_config::RuntimeConfig,
-    sys_service::gateway::{HttpUpstreamRuleConfig, ProxyRequestHeader},
+    domain::gateway::{HttpUpstreamRuleConfig, ProxyRequestHeader},
+    domain::iface::{IfaceZoneType, NetworkIfaceConfig},
+    domain::init::{InitConfig, InitConfigError},
+    system::config::RuntimeConfig,
 };
 use landscape_database::provider::LandscapeDBServiceProvider;
 

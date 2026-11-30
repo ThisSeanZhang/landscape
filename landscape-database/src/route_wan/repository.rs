@@ -1,4 +1,4 @@
-use landscape_common::wan_service::wan_route::RouteWanServiceConfig;
+use landscape_common::domain::wan::route::RouteWanServiceConfig;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{

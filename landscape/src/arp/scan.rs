@@ -2,7 +2,7 @@ use std::{net::Ipv4Addr, time::Duration};
 
 use cidr::Ipv4Inet;
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::{lan_service::lan_dhcpv4::status::ArpScanInfoItem, net::MacAddr};
+use landscape_common::{domain::lan::dhcpv4::status::ArpScanInfoItem, net::MacAddr};
 use tokio_util::sync::CancellationToken;
 
 pub async fn scan_ip_info(

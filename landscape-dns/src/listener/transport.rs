@@ -10,8 +10,8 @@ use std::{
 use arc_swap::ArcSwapOption;
 use landscape_common::{
     concurrency::task_label,
-    flow::{DnsListenerRole, FlowSocketRegistrar},
-    sys_config::DohRuntimeConfig,
+    domain::flow::{DnsListenerRole, FlowSocketRegistrar},
+    system::config::DohRuntimeConfig,
 };
 use rustls::server::ResolvesServerCert;
 use tokio::sync::watch;

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use landscape_common::sys_service::gateway::{
+use landscape_common::domain::gateway::{
     ClientIpHeaderPolicy, HttpUpstreamTarget, LoadBalanceMethod, PathRewriteMode,
     ProxyHeaderConflictMode,
 };
@@ -754,7 +754,7 @@ fn log_proxy_error(ctx: &ProxyCtx, error: &pingora::Error, response: &GatewayErr
 mod tests {
     use super::*;
 
-    use landscape_common::sys_service::gateway::{
+    use landscape_common::domain::gateway::{
         ClientIpHeaderPolicy, HttpPathGroup, HttpUpstreamConfig, HttpUpstreamMatchRule,
         HttpUpstreamRuleConfig, ProxyHeaderConflictMode, ProxyRequestHeader,
     };
@@ -925,7 +925,7 @@ mod tests {
         );
         assert!(matches!(
             CompiledGatewayRoutes::compile(&[invalid]),
-            Err(landscape_common::sys_service::gateway::GatewayError::DomainsRequired { .. })
+            Err(landscape_common::domain::gateway::GatewayError::DomainsRequired { .. })
         ));
     }
 
@@ -966,7 +966,7 @@ mod tests {
 
     #[test]
     fn compile_failure_keeps_the_published_http_and_sni_routes() {
-        use landscape_common::sys_service::gateway::GatewayError;
+        use landscape_common::domain::gateway::GatewayError;
         let http =
             rule("http", &["api.example.com"], HttpUpstreamMatchRule::Host { path_groups: vec![] });
         let sni = rule("sni", &["tls.example.com"], HttpUpstreamMatchRule::SniProxy);
@@ -997,7 +997,7 @@ mod tests {
 
     #[test]
     fn compilation_rejects_invalid_and_duplicate_path_groups() {
-        use landscape_common::sys_service::gateway::GatewayError;
+        use landscape_common::domain::gateway::GatewayError;
         let group = |prefix: &str| HttpPathGroup {
             prefix: prefix.to_string(),
             rewrite_mode: PathRewriteMode::Preserve,

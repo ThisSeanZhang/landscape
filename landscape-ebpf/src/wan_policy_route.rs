@@ -16,8 +16,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
 
 use futures::TryStreamExt;
-use landscape_common::flow::mark::SocketMark;
-use landscape_common::sys_service::route_service::WanRouteTarget;
+use landscape_common::domain::flow::mark::SocketMark;
+use landscape_common::route::WanRouteTarget;
 use netlink_packet_route::AddressFamily;
 use netlink_packet_route::route::{
     RouteAttribute, RouteHeader, RouteMessage, RouteProtocol, RouteScope,
@@ -394,8 +394,8 @@ async fn sync_with_handle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::flow::mark::{FlowMark, FlowMarkAction, MarkType};
-    use landscape_common::sys_service::route_service::RouteTargetInfo;
+    use landscape_common::domain::flow::mark::{FlowMark, FlowMarkAction, MarkType};
+    use landscape_common::route::RouteTargetInfo;
     use netlink_packet_route::route::{RouteAddress, RouteFlags};
     use netlink_packet_route::rule::RuleFlags;
 

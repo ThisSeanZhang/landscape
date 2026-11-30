@@ -3,10 +3,8 @@ use std::net::IpAddr;
 
 use futures::stream::TryStreamExt;
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::config_service::iface::{
-    CreateDevType, IfaceZoneType, NetworkIfaceConfig, WifiMode,
-};
-use landscape_common::dev::{DevState, LandscapeInterface};
+use landscape_common::domain::iface::{CreateDevType, IfaceZoneType, NetworkIfaceConfig, WifiMode};
+use landscape_common::domain::iface::{DevState, LandscapeInterface};
 use tracing::error;
 
 pub mod boot;

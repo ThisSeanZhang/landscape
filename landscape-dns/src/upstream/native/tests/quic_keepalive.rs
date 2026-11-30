@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use hickory_server::proto::rr::rdata::A;
 use hickory_server::proto::rr::{RData, RecordType};
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 
 use super::tls_support::*;
 use super::traits::DnsConnError;

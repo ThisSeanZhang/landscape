@@ -25,7 +25,7 @@ pub use wan::{WanRouteEvent, WanRouteEventKind};
 use std::{collections::HashMap, net::IpAddr, sync::Arc};
 
 use arc_swap::ArcSwap;
-use landscape_common::sys_service::route_service::{
+use landscape_common::route::{
     LanIPv6RouteKey, LanRouteInfo, RouteOwner, RouteTargetInfo, WanRouteTarget,
     dataplane::{NoopRouteTableDataplane, RouteTableDataplane},
 };

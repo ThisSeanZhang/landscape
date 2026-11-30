@@ -7,7 +7,7 @@ use hickory_proto::rr::{
         svcb::{Alpn, IpHint, SVCB, SvcParamKey, SvcParamValue},
     },
 };
-use landscape_common::dns::dnr::{
+use landscape_common::domain::dns::dnr::{
     encode_unknown_svc_param_value, normalize_advertise_domains, normalize_doh_path_template,
 };
 

@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use landscape_common::{
     concurrency::{spawn_task, task_label},
-    config_service::geo::GeoFileCacheKey,
+    database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::error::DbError,
     database::store::Change,
+    domain::flow::{WanIPRuleSource, dataplane::FlowRuleDataplane, ip_mark::WanIpRuleConfig},
+    domain::geo::GeoFileCacheKey,
     event::dns::DstIpEvent,
-    flow::{WanIPRuleSource, dataplane::FlowRuleDataplane, ip_mark::WanIpRuleConfig},
-    service::controller::{ConfigStoreController, ConfigStoreFlowController},
 };
 use landscape_database::{
     dst_ip_rule::repository::DstIpRuleRepository, provider::LandscapeDBServiceProvider,
@@ -200,8 +200,8 @@ mod tests {
     use std::collections::HashSet;
 
     use landscape_common::{
-        config_service::geo::{GeoConfigKey, GeoFileCacheKey},
-        flow::{IpConfig, WanIPRuleSource, mark::FlowMark},
+        domain::flow::{IpConfig, WanIPRuleSource, mark::FlowMark},
+        domain::geo::{GeoConfigKey, GeoFileCacheKey},
     };
     use uuid::Uuid;
 

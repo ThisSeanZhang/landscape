@@ -1,15 +1,15 @@
 use axum::extract::{Path, State};
 use landscape::{get_existing_linklocal, get_iface_by_name, set_iface_ip_no_limit};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::dev::iface::{IfaceTopology, IfacesInfo};
-use landscape_common::service::controller::ConfigStoreController;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::domain::iface::iface::{IfaceTopology, IfacesInfo};
 use landscape_common::{
-    config_service::iface::{IfaceCpuSoftBalance, NetworkIfaceConfig},
-    dev::iface::BridgeCreate,
+    domain::iface::iface::BridgeCreate,
+    domain::iface::{IfaceCpuSoftBalance, NetworkIfaceConfig},
 };
 use landscape_common::{
-    config_service::iface::{IfaceZoneType, WifiMode},
-    dev::iface::{AddController, ChangeZone},
+    domain::iface::iface::{AddController, ChangeZone},
+    domain::iface::{IfaceZoneType, WifiMode},
 };
 use std::net::IpAddr;
 use tracing::error;
@@ -101,7 +101,7 @@ async fn get_wan_candidates(State(state): State<LandscapeApp>) -> LandscapeApiRe
         .unwrap_or_default()
         .into_iter()
         .filter_map(|link| match link.kind {
-            landscape_common::wan_link::WanLinkKind::Pppd { ppp_iface_name, .. } => {
+            landscape_common::domain::wan::link::WanLinkKind::Pppd { ppp_iface_name, .. } => {
                 Some(ppp_iface_name)
             }
             _ => None,

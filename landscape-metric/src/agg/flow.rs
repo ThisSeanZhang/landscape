@@ -1,8 +1,8 @@
-use landscape_common::metric::connect::{
+use landscape_common::system::config::ConnectMetricRuntimeConfig;
+use landscape_common::system::metric::connect::{
     ConnectKey, ConnectMetric, ConnectMetricPoint, ConnectRealtimeStatus, ConnectStatusType,
     IfaceRealtimeStat, IpAggregatedStats, IpRealtimeStat,
 };
-use landscape_common::sys_config::ConnectMetricRuntimeConfig;
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -777,7 +777,7 @@ mod tests {
     }
 
     fn test_config(window_minutes: u64) -> ConnectMetricRuntimeConfig {
-        use landscape_common::sys_config::{ConnectMetricConfig, RuntimeConfigSource};
+        use landscape_common::system::config::{ConnectMetricConfig, RuntimeConfigSource};
         let mut config = ConnectMetricConfig::default().build_runtime();
         config.second_window_minutes = window_minutes;
         config.write_batch_size = 2;

@@ -1,4 +1,4 @@
-use landscape_common::wan_service::nat::config::NatConfig;
+use landscape_common::domain::wan::nat::config::NatConfig;
 use std::net::Ipv4Addr;
 
 // ip netns exec tpns cargo run --package landscape-ebpf --bin nat_land_test

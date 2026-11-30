@@ -1,7 +1,7 @@
 use futures_util::StreamExt;
 use hdrhistogram::serialization::{Deserializer, Serializer, V2Serializer};
-use landscape_common::metric::connect::SortOrder;
-use landscape_common::metric::dns::{
+use landscape_common::system::metric::connect::SortOrder;
+use landscape_common::system::metric::dns::{
     DnsHistoryQueryParams, DnsHistoryResponse, DnsMetric, DnsSortKey, DnsStatEntry,
     DnsSummaryQueryParams, DnsSummaryResponse,
 };
@@ -960,7 +960,7 @@ async fn delete_bucket_table_in_slices(
 mod tests {
     use super::*;
     use crate::sink::persistent::sqlite::open_dns_pool;
-    use landscape_common::metric::dns::{DnsMetric, DnsOutcome, DnsSortKey};
+    use landscape_common::system::metric::dns::{DnsMetric, DnsOutcome, DnsSortKey};
     use std::net::{IpAddr, Ipv4Addr};
 
     fn dns_metric(

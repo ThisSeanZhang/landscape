@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use landscape_common::sys_config::CacheRuntimeConfig;
+use landscape_common::system::config::CacheRuntimeConfig;
 use landscape_core::geo_cache::SiteMatcherRegistry;
 
 use crate::server::{EngineBuilder, LandscapeDnsServer};

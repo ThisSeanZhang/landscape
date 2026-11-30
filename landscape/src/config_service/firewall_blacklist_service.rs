@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use landscape_common::{
     concurrency::{spawn_task, task_label},
+    database::controller::ConfigStoreController,
     database::store::Change,
+    domain::flow::ip_mark::IpConfig,
+    domain::wan::firewall::blacklist::{FirewallBlacklistConfig, FirewallBlacklistSource},
+    domain::wan::firewall::dataplane::FirewallDataplane,
     event::dns::DstIpEvent,
-    flow::ip_mark::IpConfig,
-    service::controller::ConfigStoreController,
-    wan_service::firewall::blacklist::{FirewallBlacklistConfig, FirewallBlacklistSource},
-    wan_service::firewall::dataplane::FirewallDataplane,
 };
 use landscape_database::{
     firewall_blacklist::repository::FirewallBlacklistRepository,
@@ -114,9 +114,7 @@ impl ConfigStoreController for FirewallBlacklistService {
 
 fn affected_blacklist_configs(
     configs: Vec<FirewallBlacklistConfig>,
-    changed_keys: &std::collections::HashSet<
-        landscape_common::config_service::geo::GeoFileCacheKey,
-    >,
+    changed_keys: &std::collections::HashSet<landscape_common::domain::geo::GeoFileCacheKey>,
 ) -> Vec<FirewallBlacklistConfig> {
     configs
         .into_iter()
@@ -173,8 +171,8 @@ mod tests {
     use std::collections::HashSet;
 
     use landscape_common::{
-        config_service::geo::{GeoConfigKey, GeoFileCacheKey},
-        flow::IpConfig,
+        domain::flow::IpConfig,
+        domain::geo::{GeoConfigKey, GeoFileCacheKey},
     };
     use uuid::Uuid;
 

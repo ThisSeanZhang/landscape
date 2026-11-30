@@ -1,5 +1,5 @@
 use crate::repository::{FlowFilterExpr, UpdateActiveModel};
-use landscape_common::flow::config::{FlowBalanceMode, FlowConfig};
+use landscape_common::domain::flow::config::{FlowBalanceMode, FlowConfig};
 use migration::SimpleExpr;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -83,7 +83,7 @@ impl UpdateActiveModel<ActiveModel> for FlowConfig {
 }
 
 impl FlowFilterExpr for FlowConfigModel {
-    fn get_flow_filter(id: landscape_common::config::FlowId) -> SimpleExpr {
+    fn get_flow_filter(id: landscape_common::database::FlowId) -> SimpleExpr {
         Column::FlowId.eq(id)
     }
 }

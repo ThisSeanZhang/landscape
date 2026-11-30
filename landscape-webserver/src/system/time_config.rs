@@ -2,10 +2,10 @@ use crate::app::system_config::{SystemConfigChange, SystemConfigEditor};
 use axum::extract::State;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::sys_config::{
+use landscape_common::system::config::{
     GetTimeConfigResponse, LandscapeTimeConfig, UpdateTimeConfigRequest,
 };
-use landscape_common::sys_service::time_sync::TimeSyncStatus;
+use landscape_common::system::time::time_sync::TimeSyncStatus;
 
 use crate::LandscapeApp;
 use crate::api::{JsonBody, LandscapeApiResp};

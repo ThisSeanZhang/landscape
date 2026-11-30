@@ -19,9 +19,9 @@ use hickory_server::proto::rr::rdata::A;
 use hickory_server::proto::rr::{Name, RData, Record, RecordType};
 use hickory_server::server::Server;
 use hickory_server::zone_handler::Catalog;
-use landscape_common::dns::bind::DnsBindConfig;
-use landscape_common::dns::config::DnsUpstreamConfig;
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::bind::DnsBindConfig;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 
 use crate::upstream::native::UpstreamPool;
 use crate::upstream::native::mark::MarkRuntimeProvider;

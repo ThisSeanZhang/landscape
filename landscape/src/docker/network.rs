@@ -10,11 +10,11 @@ use bollard::{
     query_parameters::{InspectNetworkOptions, ListNetworksOptions},
 };
 use landscape_common::{
-    docker::{
+    net::MacAddr,
+    system::docker::{
         DOCKER_NETWORK_BRIDGE_NAME_OPTION_KEY,
         network::{LandscapeDockerIpInfo, LandscapeDockerNetwork, LandscapeDockerNetworkContainer},
     },
-    net::MacAddr,
 };
 
 pub async fn inspect_all_networks(

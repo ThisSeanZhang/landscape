@@ -1,6 +1,6 @@
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
-use landscape_common::cert::CertError;
+use landscape_common::domain::cert::CertError;
 use quick_xml::de::from_str as from_xml_str;
 use reqwest::header::HOST;
 use reqwest::{Client, Method};

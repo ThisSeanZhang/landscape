@@ -1,5 +1,5 @@
 use super::*;
-use landscape_common::dns::redirect::DynamicDnsRedirectBatch;
+use landscape_common::domain::dns::redirect::DynamicDnsRedirectBatch;
 use landscape_common::service::ServiceStatus;
 use landscape_database::repository::Repository;
 

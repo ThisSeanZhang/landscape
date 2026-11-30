@@ -1,11 +1,11 @@
 use landscape_common::{
-    cert::order::{CertType, ChallengeType, DnsProviderConfig},
+    database::controller::ConfigStoreController,
     database::store::ConfigStore,
-    dns::provider_profile::{
+    domain::cert::order::{CertType, ChallengeType, DnsProviderConfig},
+    domain::dns::provider_profile::{
         DnsProviderCredentialCheckRequest, DnsProviderCredentialCheckResult, DnsProviderProfile,
         DnsProviderProfileError,
     },
-    service::controller::ConfigStoreController,
 };
 use landscape_database::{
     cert::repository::CertRepository, ddns::repository::DdnsJobRepository,

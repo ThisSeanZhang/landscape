@@ -1,5 +1,5 @@
 use landscape_common::database::validator::StoreValidator;
-use landscape_common::lan_service::lan_ipv6::{LanIPv6ServiceConfigV2, PrefixParentSource};
+use landscape_common::domain::lan::ipv6::{LanIPv6ServiceConfigV2, PrefixParentSource};
 use landscape_common::service::ServiceConfigError;
 use sea_orm::DatabaseConnection;
 
@@ -73,13 +73,13 @@ impl StoreValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
 
 #[cfg(test)]
 mod tests {
-    use landscape_common::config_service::iface::{IfaceZoneType, NetworkIfaceConfig};
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::lan_service::lan_ipv6::{
+    use landscape_common::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
+    use landscape_common::domain::lan::ipv6::{
         IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig,
         PrefixParentSource, RaPrefixConfig, RouterFlags,
     };
-    use landscape_common::wan_link::{WanLinkConfig, WanLinkKind};
+    use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;

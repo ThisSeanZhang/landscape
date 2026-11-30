@@ -4,8 +4,8 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use landscape_common::metric::connect::ConnectMetric;
-use landscape_common::sys_config::ConnectMetricRuntimeConfig;
+use landscape_common::system::config::ConnectMetricRuntimeConfig;
+use landscape_common::system::metric::connect::ConnectMetric;
 use landscape_common::utils::time::now_ms;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -222,15 +222,15 @@ pub(crate) mod testing {
     use hickory_proto::op::ResponseCode;
     use hickory_proto::rr::RecordType;
     use landscape_common::database::error::DbError;
-    use landscape_common::metric::connect::{
+    use landscape_common::system::config::ConnectMetricRuntimeConfig;
+    use landscape_common::system::metric::connect::{
         ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectKey,
         ConnectMetric, ConnectMetricPoint, ConnectStatusType, IpHistoryStat, MetricResolution,
     };
-    use landscape_common::metric::dns::{
+    use landscape_common::system::metric::dns::{
         DnsHistoryQueryParams, DnsHistoryResponse, DnsSummaryQueryParams, DnsSummaryResponse,
     };
-    use landscape_common::metric::dns::{DnsMetric, DnsMetricEvent, DnsOutcome};
-    use landscape_common::sys_config::ConnectMetricRuntimeConfig;
+    use landscape_common::system::metric::dns::{DnsMetric, DnsMetricEvent, DnsOutcome};
 
     use crate::agg::dns_bucket::DnsBucketRow;
     use crate::agg::dns_bucket::DnsSummaryParts;
@@ -238,7 +238,7 @@ pub(crate) mod testing {
     use crate::sink::{ConnectMetricSink, DnsMetricSink, DnsWriteBatch, MetricStorage};
 
     pub(crate) fn test_config() -> ConnectMetricRuntimeConfig {
-        use landscape_common::sys_config::{ConnectMetricConfig, RuntimeConfigSource};
+        use landscape_common::system::config::{ConnectMetricConfig, RuntimeConfigSource};
         let mut config = ConnectMetricConfig::default().build_runtime();
         config.second_window_minutes = 5;
         config.write_batch_size = 2;
@@ -389,7 +389,7 @@ pub(crate) mod testing {
 
         async fn cleanup_dns(
             &self,
-            _config: &landscape_common::sys_config::DnsMetricRuntimeConfig,
+            _config: &landscape_common::system::config::DnsMetricRuntimeConfig,
         ) {
             *self.dns_cleanups.lock().unwrap() += 1;
         }

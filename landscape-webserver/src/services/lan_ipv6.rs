@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::lan_service::lan_ipv6::{
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::domain::lan::ipv6::{
     LanIPv6ServiceConfigV2, validate_global_prefix_conflicts,
 };
 use landscape_common::service::ServiceStatus;
-use landscape_common::service::controller::{ConfigStoreController, ConfigStoreServiceController};
+use landscape_common::service::controller::ConfigStoreServiceController;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -16,9 +17,7 @@ use crate::LandscapeApp;
 use crate::api::JsonBody;
 use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
 
-use landscape_common::lan_service::lan_ipv6::api::{
-    ApiLanIPv6ServiceConfigV2, fill_pd_depend_ifaces,
-};
+use landscape_common::domain::lan::ipv6::api::{ApiLanIPv6ServiceConfigV2, fill_pd_depend_ifaces};
 
 pub fn get_lan_ipv6_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()

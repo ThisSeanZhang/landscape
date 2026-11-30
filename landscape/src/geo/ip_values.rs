@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 
-use landscape_common::flow::ip_mark::IpConfig;
+use landscape_common::domain::flow::ip_mark::IpConfig;
 use sha2::{Digest, Sha256};
 
 /// Content hash over the deduplicated, sorted, host-bit-masked CIDR set.
@@ -48,7 +48,7 @@ pub(crate) fn geo_ip_content_hash(values: &[IpConfig]) -> String {
 mod tests {
     use std::{net::IpAddr, str::FromStr};
 
-    use landscape_common::flow::ip_mark::IpConfig;
+    use landscape_common::domain::flow::ip_mark::IpConfig;
 
     use super::geo_ip_content_hash;
 

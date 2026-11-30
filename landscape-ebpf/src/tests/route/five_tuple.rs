@@ -11,12 +11,12 @@ use std::{
 
 use etherparse::{IpFragOffset, IpHeaders, IpNumber, Ipv4Extensions, Ipv4Header, PacketBuilder};
 use landscape_common::{
-    flow::{
+    domain::flow::{
         config::FlowBalanceMode,
         ip_mark::{IpConfig, IpMarkInfo},
         mark::FlowMark,
     },
-    sys_service::route_service::{RouteTargetInfo, WanRouteTarget},
+    route::{RouteTargetInfo, WanRouteTarget},
 };
 use libbpf_rs::{
     MapCore, ProgramInput,
@@ -1156,7 +1156,7 @@ fn xdp_lan_route_v4_and_v6_five_tuple_and_fragments() {
 
 #[tokio::test]
 async fn tc_lan_ingress_weight_swing_preserves_l2_pin_until_targets_change() {
-    use landscape_common::sys_service::route_service::dataplane::{
+    use landscape_common::route::dataplane::{
         FlowWanTargets, PublishOutcome, WanTargetBatch, WanTargetCandidate,
     };
 
@@ -1247,7 +1247,9 @@ async fn tc_lan_ingress_weight_swing_preserves_l2_pin_until_targets_change() {
 
 #[test]
 fn trace_flow_verdict_matches_dataplane_five_tuple_hash_lan_short_circuit_and_l2_cache() {
-    use landscape_common::flow::trace::{FlowVerdictRequest, LanRouteMatchKind, RouteCacheLayer};
+    use landscape_common::domain::flow::trace::{
+        FlowVerdictRequest, LanRouteMatchKind, RouteCacheLayer,
+    };
     use std::net::IpAddr;
 
     let pin = isolated_pin_root("ft-trace-full-pipeline");

@@ -2,7 +2,7 @@ use super::GatewayRuntimeStatus;
 use crate::cert::order_service::CertService;
 use crate::config_service::gateway_rule_service::GatewayRuleConfigService;
 use landscape_common::{
-    service::ServiceStatus, sys_config::GatewayRuntimeConfig, sys_service::gateway::GatewayError,
+    domain::gateway::GatewayError, service::ServiceStatus, system::config::GatewayRuntimeConfig,
 };
 use std::time::Duration;
 

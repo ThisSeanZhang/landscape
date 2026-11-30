@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use dashmap::DashMap;
-use landscape_common::wan_service::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
+use landscape_common::domain::wan::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
 use uuid::Uuid;
 
 /// Process-wide PD prefix state, keyed by the wan link uuid
@@ -65,7 +65,7 @@ mod tests {
     use std::net::Ipv6Addr;
 
     use super::IAPrefixMap;
-    use landscape_common::wan_service::ipv6_pd::LDIAPrefix;
+    use landscape_common::domain::wan::ipv6_pd::LDIAPrefix;
     use uuid::Uuid;
 
     fn link_id() -> Uuid {

@@ -1,15 +1,16 @@
 use landscape_common::concurrency::{spawn_task, task_label};
+use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore as LandscapeDBStore;
+use landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane;
+use landscape_common::domain::lan::ipv6::{IPv6ServiceMode, LanIPv6ServiceConfigV2};
 use landscape_common::event::hub::iface::IfaceObserverAction;
 use landscape_common::event::hub::{
     EnrolledDeviceEvent, EnrolledDeviceEventReader, IAPrefixEvent, IAPrefixEventReader,
     IPv6AssignEvent, IPv6AssignEventSender, IPv6AssignInfo, IfaceEventReader,
 };
-use landscape_common::lan_service::lan_ipv6::dataplane::Ip6DaoFilterDataplane;
-use landscape_common::lan_service::lan_ipv6::{IPv6ServiceMode, LanIPv6ServiceConfigV2};
 use landscape_common::net::MacAddr;
-use landscape_common::service::controller::{ConfigStoreController, ConfigStoreServiceController};
+use landscape_common::service::controller::ConfigStoreServiceController;
 use landscape_common::service::manager::ServiceManager;
 use landscape_common::service::manager::ServiceStarterTrait;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -26,7 +27,7 @@ use super::lan_ipv6_server::{Ipv6LanReplyParams, Ipv6ServerStatus, server::start
 use crate::get_iface_by_name;
 use crate::sys_service::route::IpRouteService;
 use dashmap::DashMap;
-use landscape_common::lan_service::mac_binding::MacBindingDataplane;
+use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 
 use landscape_ebpf::chain::ip6_dao_event::{Ip6DaoEvent, Ip6DaoEventSource};
 
@@ -375,7 +376,7 @@ impl LanIPv6ManagerService {
     pub async fn save_config(
         &self,
         config: LanIPv6ServiceConfigV2,
-    ) -> Result<LanIPv6ServiceConfigV2, landscape_common::lan_service::lan_ipv6::LanIPv6Error> {
+    ) -> Result<LanIPv6ServiceConfigV2, landscape_common::domain::lan::ipv6::LanIPv6Error> {
         Ok(self.handle_service_config(config).await?)
     }
 

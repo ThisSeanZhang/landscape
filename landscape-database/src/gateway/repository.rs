@@ -1,5 +1,5 @@
 use landscape_common::database::error::DbError;
-use landscape_common::sys_service::gateway::{GatewayError, HttpUpstreamRuleConfig};
+use landscape_common::domain::gateway::{GatewayError, HttpUpstreamRuleConfig};
 use sea_orm::{DatabaseConnection, EntityTrait, PaginatorTrait};
 
 use super::entity::{

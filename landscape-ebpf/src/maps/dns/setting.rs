@@ -1,6 +1,6 @@
 use std::io;
 
-use landscape_common::flow::{DnsListenerRole, MAX_FLOW_ID};
+use landscape_common::domain::flow::{DnsListenerRole, MAX_FLOW_ID};
 use libbpf_rs::{MapCore, MapFlags, MapHandle};
 
 use crate::bpf_error::{LandscapeEbpfError, LdEbpfResult};

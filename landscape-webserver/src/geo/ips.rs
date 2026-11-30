@@ -2,12 +2,12 @@ use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::config::ConfigId;
-use landscape_common::config_service::geo::{
+use landscape_common::database::ConfigId;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::domain::geo::{
     GeoError, GeoFileCacheKey, GeoIpConfig, GeoIpLookupResult, GeoIpSourceConfig, GeoTaskProgress,
     QueryGeoIpAddress, QueryGeoIpConfig, QueryGeoKey, RawDatState,
 };
-use landscape_common::service::controller::ConfigStoreController;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

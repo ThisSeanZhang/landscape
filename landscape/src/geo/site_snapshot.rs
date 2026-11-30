@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use landscape_common::config_service::geo::{GeoError, normalize_adguard_key};
+use landscape_common::domain::geo::{GeoError, normalize_adguard_key};
 use landscape_protobuf::{
     GeoSiteStream, GeoSiteStreamEvent, GeoSnapshotError, SiteSnapshotWriter,
     parse_adguard_negative_rules, stream_adguard_rules,
@@ -117,7 +117,7 @@ fn snapshot_error(context: &str, error: GeoSnapshotError) -> GeoError {
 mod tests {
     use std::fs;
 
-    use landscape_common::dns::rule::DomainMatchType;
+    use landscape_common::domain::dns::rule::DomainMatchType;
     use landscape_protobuf::{GeoSnapshotRule, SiteSnapshotReader};
     use tempfile::tempdir;
     use uuid::Uuid;

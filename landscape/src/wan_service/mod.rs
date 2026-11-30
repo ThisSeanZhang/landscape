@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
 use landscape_common::{
-    config_service::iface::IfaceCpuSoftBalance, database::error::DbError,
-    lan_service::lan_ipv6::mark_wan_iid,
+    database::error::DbError, domain::iface::IfaceCpuSoftBalance, domain::lan::ipv6::mark_wan_iid,
 };
 
 pub mod dhcpv4_client;
@@ -70,7 +69,7 @@ pub fn cpu_nums() -> usize {
 #[cfg(test)]
 mod tests {
 
-    use landscape_common::config_service::iface::IfaceCpuSoftBalance;
+    use landscape_common::domain::iface::IfaceCpuSoftBalance;
 
     use super::setting_iface_balance;
 

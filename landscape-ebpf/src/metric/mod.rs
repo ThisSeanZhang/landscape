@@ -4,7 +4,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::metric::connect::ConnectMetric;
+use landscape_common::system::metric::connect::ConnectMetric;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;

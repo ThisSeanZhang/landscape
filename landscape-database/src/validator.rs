@@ -1,12 +1,13 @@
 use landscape_common::database::store::ConfigStore;
 use sea_orm::DatabaseConnection;
 
-use landscape_common::config_service::iface::{IfaceZoneType, ZoneAwareConfig, ZoneRequirement};
+use landscape_common::domain::iface::IfaceZoneType;
 use landscape_common::service::ServiceConfigError;
+use landscape_common::service::zone::{ZoneAwareConfig, ZoneRequirement};
 
 use crate::iface::repository::NetIfaceRepository;
 use crate::wan_link::repository::WanLinkRepository;
-use landscape_common::wan_link::WanLinkKind;
+use landscape_common::domain::wan::link::WanLinkKind;
 
 /// 共享 zone 校验器:检查 config 的 iface 是否存在于 iface 表且
 /// zone 类型满足服务域的 [`ZoneRequirement`]。
@@ -94,11 +95,10 @@ impl ZoneChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::config_service::iface::{
-        CreateDevType, NetworkIfaceConfig, ServiceKind, WifiMode,
-    };
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::wan_link::{WanLinkConfig, WanLinkKind};
+    use landscape_common::domain::iface::{CreateDevType, NetworkIfaceConfig, WifiMode};
+    use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
+    use landscape_common::service::zone::ServiceKind;
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;

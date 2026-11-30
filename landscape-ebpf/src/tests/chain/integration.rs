@@ -339,7 +339,7 @@ fn tc_wan_root_neighbour_miss_delivers_via_selected_next_hop() {
     use std::sync::Arc;
 
     use landscape_common::net::MacAddr;
-    use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
+    use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 
     use crate::LandscapeMapPath;
     use crate::chain::wan_link::WanLinkDataplane;

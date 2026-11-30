@@ -17,7 +17,7 @@ use crate::maps::{
     },
 };
 use crate::tests::helper::map::{insert_ip_mac_v4, insert_ip_mac_v6};
-use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
+use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 
 pub(super) const WAN4: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 pub(super) const GW4: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);

@@ -6,9 +6,9 @@ use landscape_common::{
         MemoryHistory,
         sampler::{DEFAULT_CAPACITY, DEFAULT_SAMPLE_INTERVAL},
     },
-    self_monitor::memory::{MemHistoryQueryParams, MemHistoryResponse},
     service::ServiceStatus,
-    sys_config::SelfMonitorRuntimeConfig,
+    system::config::SelfMonitorRuntimeConfig,
+    system::metric::self_monitor::memory::{MemHistoryQueryParams, MemHistoryResponse},
 };
 use landscape_metric::self_monitor_store::{MemRecording, start_memory_recording};
 use tokio::sync::{Mutex, oneshot, watch};
@@ -120,7 +120,7 @@ impl SelfMonitorService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::sys_config::{LandscapeSelfMonitorConfig, RuntimeConfigSource};
+    use landscape_common::system::config::{LandscapeSelfMonitorConfig, RuntimeConfigSource};
 
     fn start(
         home: PathBuf,
@@ -164,7 +164,9 @@ mod tests {
     #[cfg(all(feature = "mem-track", feature = "metric-persistent"))]
     #[tokio::test]
     async fn disabled_recording_can_read_previous_minutes_after_restart() {
-        use landscape_common::{LANDSCAPE_METRIC_DIR_NAME, self_monitor::memory::MemMinuteRecord};
+        use landscape_common::{
+            LANDSCAPE_METRIC_DIR_NAME, system::metric::self_monitor::memory::MemMinuteRecord,
+        };
         use landscape_metric::self_monitor_store::MemMetricStore;
 
         let dir = tempfile::tempdir().unwrap();

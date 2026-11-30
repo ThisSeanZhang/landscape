@@ -7,7 +7,9 @@ use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 
 use crate::server::handler::DnsRequestHandler;
-use landscape_common::flow::{DnsListenerRole, DnsSocketRegisterError, FlowSocketRegistrar};
+use landscape_common::domain::flow::{
+    DnsListenerRole, DnsSocketRegisterError, FlowSocketRegistrar,
+};
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio_util::task::TaskTracker;
@@ -150,7 +152,9 @@ mod tests {
         start_flow_dns_listener,
     };
     use crate::server::handler::tests::redirect_test_handler;
-    use landscape_common::flow::{DnsListenerRole, DnsSocketRegisterError, FlowSocketRegistrar};
+    use landscape_common::domain::flow::{
+        DnsListenerRole, DnsSocketRegisterError, FlowSocketRegistrar,
+    };
 
     /// Records which listener roles a flow registered.
     #[derive(Default)]
@@ -233,7 +237,7 @@ mod tests {
     }
 
     async fn exercise_doh_rebind() {
-        use landscape_common::sys_config::DohRuntimeConfig;
+        use landscape_common::system::config::DohRuntimeConfig;
         use rustls::{
             ClientConfig, RootCertStore, ServerConfig, crypto::ring, pki_types::PrivateKeyDer,
         };

@@ -1,6 +1,6 @@
 use crate::repository::UpdateActiveModel;
 use crate::{DBId, DBJson, DBTimestamp};
-use landscape_common::ddns::DdnsJob;
+use landscape_common::domain::ddns::DdnsJob;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

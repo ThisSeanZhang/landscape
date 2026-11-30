@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures::FutureExt;
+use landscape_common::domain::wan::link::{
+    LinkStateHandle, PppdRuntime, SessionIface, V4Runtime, WanV4Lease, swap_if_changed,
+};
 use landscape_common::service::ServiceHandle;
 use landscape_common::service::ServiceStatus;
 use landscape_common::utils::time::now_ms;
-use landscape_common::wan_link::{
-    LinkStateHandle, PppdRuntime, SessionIface, V4Runtime, WanV4Lease, swap_if_changed,
-};
 
 use super::env::{PppIpv4State, PppdChild, PppdEnv, PppdTimings};
 

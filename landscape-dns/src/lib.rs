@@ -1,4 +1,4 @@
-pub use landscape_common::dns::check::{
+pub use landscape_common::domain::dns::check::{
     CheckChainDnsResult, CheckDnsReq, CheckDnsResult, LandscapeRecord as CommonRecord,
 };
 

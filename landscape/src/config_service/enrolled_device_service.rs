@@ -1,7 +1,7 @@
-use landscape_common::config_service::enrolled_device::EnrolledDevice;
 use landscape_common::database::store::ConfigStore;
+use landscape_common::domain::device::EnrolledDevice;
+use landscape_common::domain::lan::ipv6::{ipv6_iid, is_lan_iid};
 use landscape_common::event::hub::{EnrolledDeviceEvent, EnrolledDeviceEventSender};
-use landscape_common::lan_service::lan_ipv6::{ipv6_iid, is_lan_iid};
 use landscape_database::enrolled_device::repository::EnrolledDeviceRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use uuid::Uuid;
@@ -39,12 +39,12 @@ impl EnrolledDeviceService {
 
     pub async fn push(&self, mut data: EnrolledDevice) -> Result<(), String> {
         // Validate custom DHCP options
-        landscape_common::lan_service::lan_dhcpv4::config::validate_custom_options(
+        landscape_common::domain::lan::dhcpv4::config::validate_custom_options(
             &data.dhcp_custom_options,
         )
         .map_err(|e| e.to_string())?;
         // Validate filter option codes
-        landscape_common::lan_service::lan_dhcpv4::config::validate_filter_options(
+        landscape_common::domain::lan::dhcpv4::config::validate_filter_options(
             &data.dhcp_filter_options,
         )
         .map_err(|e| e.to_string())?;

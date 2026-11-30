@@ -6,12 +6,12 @@ use std::sync::{
 };
 
 use hickory_proto::{op::ResponseCode, rr::RecordType};
-use landscape_common::metric::{
+use landscape_common::system::config::{
+    ConnectMetricConfig, DnsMetricConfig, MetricStoreBackend, RuntimeConfigSource,
+};
+use landscape_common::system::metric::{
     connect::ConnectMetric,
     dns::{DnsMetricEvent, DnsOutcome},
-};
-use landscape_common::sys_config::{
-    ConnectMetricConfig, DnsMetricConfig, MetricStoreBackend, RuntimeConfigSource,
 };
 use tokio::sync::mpsc;
 
@@ -102,7 +102,8 @@ fn service(
             connect_rx,
             dns_rx,
             watch::channel(
-                landscape_common::sys_config::LandscapeSelfMonitorConfig::default().build_runtime(),
+                landscape_common::system::config::LandscapeSelfMonitorConfig::default()
+                    .build_runtime(),
             )
             .1,
             factory.clone(),
@@ -228,7 +229,7 @@ async fn dns_restarts_without_touching_connect() {
 
 #[tokio::test]
 async fn self_monitor_config_and_parent_restart_leave_network_metrics_independent() {
-    use landscape_common::sys_config::LandscapeSelfMonitorConfig;
+    use landscape_common::system::config::LandscapeSelfMonitorConfig;
     let dir = tempfile::tempdir().unwrap();
     let (_connect, connect_rx) = watch::channel(connect_config(false));
     let (_dns, dns_rx) = watch::channel(dns_config(false));
@@ -264,8 +265,8 @@ async fn self_monitor_config_and_parent_restart_leave_network_metrics_independen
 async fn committed_dns_config_recovers_after_storage_becomes_available() {
     use crate::sys_service::config_service::LandscapeConfigService;
     use landscape_common::{
-        args::WebCommArgs,
-        sys_config::{LandscapeConfig, RuntimeConfig},
+        cli::web::WebCommArgs,
+        system::config::{LandscapeConfig, RuntimeConfig},
     };
     use landscape_database::provider::LandscapeDBServiceProvider;
     let dir = tempfile::tempdir().unwrap();
@@ -309,7 +310,8 @@ async fn committed_dns_config_recovers_after_storage_becomes_available() {
 async fn dns_backend_switch_preserves_queued_history_across_a_stop_timeout_and_cold_restart() {
     use crate::sys_service::config_service::LandscapeConfigService;
     use landscape_common::{
-        LAND_CONFIG, LANDSCAPE_METRIC_DB_VERSION, args::WebCommArgs, sys_config::RuntimeConfig,
+        LAND_CONFIG, LANDSCAPE_METRIC_DB_VERSION, cli::web::WebCommArgs,
+        system::config::RuntimeConfig,
     };
     use landscape_database::provider::LandscapeDBServiceProvider;
     use sea_orm::{ConnectionTrait, Database, TransactionTrait};

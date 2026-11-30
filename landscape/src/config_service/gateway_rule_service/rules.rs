@@ -1,9 +1,9 @@
 use http::{HeaderValue, header::HeaderName};
-use landscape_common::dns::redirect::{
+use landscape_common::domain::dns::redirect::{
     DEFAULT_BLOCK_METADATA_QUERIES, DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS, DnsRedirectAnswerMode,
     DynamicDnsMatch, DynamicDnsRedirectBatch, DynamicDnsRedirectRecord, DynamicDnsRedirectScope,
 };
-use landscape_common::sys_service::gateway::{
+use landscape_common::domain::gateway::{
     ClientIpHeaderPolicy, GatewayError, HttpPathGroup, HttpUpstreamConfig, HttpUpstreamMatchRule,
     HttpUpstreamRuleConfig,
 };
@@ -287,8 +287,8 @@ fn gateway_domain_to_dynamic_match(domain: &str) -> DynamicDnsMatch {
 mod tests {
     use super::*;
 
-    use landscape_common::dns::redirect::{DnsRedirectAnswerMode, DynamicDnsRedirectScope};
-    use landscape_common::sys_service::gateway::{
+    use landscape_common::domain::dns::redirect::{DnsRedirectAnswerMode, DynamicDnsRedirectScope};
+    use landscape_common::domain::gateway::{
         ClientIpHeaderPolicy, HttpUpstreamConfig, HttpUpstreamTarget, LoadBalanceMethod,
         ProxyHeaderConflictMode, ProxyRequestHeader,
     };

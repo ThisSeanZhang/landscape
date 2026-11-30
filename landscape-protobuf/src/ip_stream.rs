@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, BufReader, Read};
 
-use landscape_common::{config_service::geo::GeoError, flow::ip_mark::IpConfig};
+use landscape_common::{domain::flow::ip_mark::IpConfig, domain::geo::GeoError};
 use quick_protobuf::{BytesReader, MessageRead};
 
 use crate::ip_utils::mask_ip;
@@ -275,7 +275,7 @@ fn txt_stream_io_error(error: io::Error) -> GeoError {
 mod tests {
     use std::{collections::HashMap, io::Cursor, net::IpAddr};
 
-    use landscape_common::{config_service::geo::GeoError, flow::ip_mark::IpConfig};
+    use landscape_common::{domain::flow::ip_mark::IpConfig, domain::geo::GeoError};
 
     use super::{GeoIpDatStream, GeoIpStreamEvent, GeoIpTxtStream};
     use crate::ip_utils::mask_ip;

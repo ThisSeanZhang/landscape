@@ -1,13 +1,13 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv6Addr};
 
-use landscape_common::cert::order::DnsProviderConfig;
-use landscape_common::ddns::{
+use landscape_common::domain::cert::order::DnsProviderConfig;
+use landscape_common::domain::ddns::{
     DdnsJobStatus, DdnsRuntimeReason, DdnsSource, DdnsTaskPhase, IpFamily,
 };
-use landscape_common::dns::provider_profile::DnsProviderProfile;
-use landscape_common::lan_service::lan_ipv6::{combine_ipv6_prefix_suffix, extract_ipv6_suffix};
-use landscape_common::sys_service::route_service::RouteOwner;
+use landscape_common::domain::dns::provider_profile::DnsProviderProfile;
+use landscape_common::domain::lan::ipv6::{combine_ipv6_prefix_suffix, extract_ipv6_suffix};
+use landscape_common::route::RouteOwner;
 
 use super::runtime_state::{
     DdnsRecordCleanupTarget, apply_job_runtime_summary, cleanup_targets_from_runtime,
@@ -121,8 +121,10 @@ fn cleanup_targets_only_include_published_families() {
         link_id: Uuid::nil(),
         family: IpFamily::Ipv4,
     }]);
-    job.records
-        .push(landscape_common::ddns::DdnsRecordConfig { name: "home".to_string(), enable: true });
+    job.records.push(landscape_common::domain::ddns::DdnsRecordConfig {
+        name: "home".to_string(),
+        enable: true,
+    });
 
     let mut runtime = DdnsJobRuntime::from_config(&job);
     runtime.records[0].ipv4.last_published_ips =
@@ -160,7 +162,7 @@ fn test_job(sources: Vec<DdnsSource>) -> DdnsJob {
         provider_profile_id: Uuid::nil(),
         ttl: Some(120),
         max_ips_per_record: 1,
-        records: vec![landscape_common::ddns::DdnsRecordConfig {
+        records: vec![landscape_common::domain::ddns::DdnsRecordConfig {
             name: "@".to_string(),
             enable: true,
         }],

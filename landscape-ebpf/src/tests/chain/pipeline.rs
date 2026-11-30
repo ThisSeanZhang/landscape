@@ -25,7 +25,7 @@ use crate::skel::xdp_wan_intro::XdpWanIntroSkelBuilder;
 use crate::skel::xdp_wan_root::XdpWanRootSkelBuilder;
 use crate::skel::xdp_wan_route::XdpWanRouteSkelBuilder;
 use crate::tests::test_xdp_dummy::TestXdpDummySkelBuilder;
-use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
+use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 #[test]
 #[ignore = "requires root and veth pairs; run with --include-ignored"]
 fn xdp_firewall_pipeline() {

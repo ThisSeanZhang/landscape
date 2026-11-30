@@ -2,8 +2,8 @@ use std::{fs::OpenOptions, io::Write, path::Path};
 
 use landscape_common::{
     INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
-    config::{InitConfig, InitConfigError},
-    sys_config::LandscapeConfig,
+    domain::init::{InitConfig, InitConfigError},
+    system::config::LandscapeConfig,
 };
 
 pub mod log;
@@ -161,7 +161,7 @@ mod tests {
     async fn prepare_init_config_import_retains_database_constraints() {
         // Gateway preparation is only one part of import validation. Duplicate
         // primary keys must still fail the trial database import.
-        let rule: landscape_common::sys_service::gateway::HttpUpstreamRuleConfig =
+        let rule: landscape_common::domain::gateway::HttpUpstreamRuleConfig =
             serde_json::from_value(serde_json::json!({
                 "id": "00000000-0000-4000-8000-000000000001",
                 "enable": true,
@@ -171,7 +171,7 @@ mod tests {
                 "upstream": { "targets": [{ "address": "127.0.0.1", "port": 8080 }] }
             }))
             .unwrap();
-        let mut config = landscape_common::config::InitConfig {
+        let mut config = landscape_common::domain::init::InitConfig {
             version: VERSION.to_string(),
             gateway_rules: vec![rule.clone(), rule],
             ..Default::default()
@@ -182,7 +182,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             prepare_init_config_import(config).await,
-            Err(landscape_common::config::InitConfigError::Invalid { .. })
+            Err(landscape_common::domain::init::InitConfigError::Invalid { .. })
         ));
     }
 

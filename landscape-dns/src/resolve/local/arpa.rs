@@ -4,7 +4,7 @@ use std::{
 };
 
 use hickory_proto::rr::{Name, RData, Record, RecordType, rdata::PTR};
-use landscape_common::metric::dns::DnsOutcome;
+use landscape_common::system::metric::dns::DnsOutcome;
 
 use crate::domain::ParsedDomain;
 

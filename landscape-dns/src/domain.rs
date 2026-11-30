@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use hickory_proto::rr::Name;
-use landscape_common::dns::error::DnsServiceError;
+use landscape_common::domain::dns::error::DnsServiceError;
 
-pub(crate) use landscape_common::dns::domain::normalize_domain_text;
+pub(crate) use landscape_common::domain::dns::domain::normalize_domain_text;
 
 /// Canonical per-request representation of a DNS name. Parsed once per query
 /// and shared unchanged across the whole resolution chain (local resolver,

@@ -4,14 +4,14 @@ use std::{
 };
 
 use landscape_common::{
-    config::FlowId,
-    ddns::IpFamily,
-    flow::{FlowTarget, WeightedFlowTarget, config::FlowConfig},
-    sys_service::route_service::{
+    database::FlowId,
+    domain::ddns::IpFamily,
+    domain::flow::{FlowTarget, WeightedFlowTarget, config::FlowConfig},
+    domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState},
+    route::{
         LanIPv6RouteKey, LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, WanRouteTarget,
         dataplane::{PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate},
     },
-    wan_link::{WanLinkHealthInfo, WanLinkHealthState},
 };
 use uuid::Uuid;
 
@@ -965,9 +965,9 @@ struct RecordingRouteDataplane {
     wan_slots_v4: std::sync::Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
     wan_slots_v6: std::sync::Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
     wan_modes_v4:
-        std::sync::Mutex<HashMap<FlowId, landscape_common::flow::config::FlowBalanceMode>>,
+        std::sync::Mutex<HashMap<FlowId, landscape_common::domain::flow::config::FlowBalanceMode>>,
     wan_modes_v6:
-        std::sync::Mutex<HashMap<FlowId, landscape_common::flow::config::FlowBalanceMode>>,
+        std::sync::Mutex<HashMap<FlowId, landscape_common::domain::flow::config::FlowBalanceMode>>,
     lan_cache_invalidations: std::sync::atomic::AtomicUsize,
 }
 
@@ -1008,11 +1008,17 @@ impl RecordingRouteDataplane {
         self.wan_slots_v6.lock().unwrap().get(&flow_id).cloned()
     }
 
-    fn mode_v4(&self, flow_id: FlowId) -> Option<landscape_common::flow::config::FlowBalanceMode> {
+    fn mode_v4(
+        &self,
+        flow_id: FlowId,
+    ) -> Option<landscape_common::domain::flow::config::FlowBalanceMode> {
         self.wan_modes_v4.lock().unwrap().get(&flow_id).copied()
     }
 
-    fn mode_v6(&self, flow_id: FlowId) -> Option<landscape_common::flow::config::FlowBalanceMode> {
+    fn mode_v6(
+        &self,
+        flow_id: FlowId,
+    ) -> Option<landscape_common::domain::flow::config::FlowBalanceMode> {
         self.wan_modes_v6.lock().unwrap().get(&flow_id).copied()
     }
 
@@ -1022,9 +1028,7 @@ impl RecordingRouteDataplane {
 }
 
 #[async_trait::async_trait]
-impl landscape_common::sys_service::route_service::dataplane::RouteTableDataplane
-    for RecordingRouteDataplane
-{
+impl landscape_common::route::dataplane::RouteTableDataplane for RecordingRouteDataplane {
     fn add_lan_route(&self, info: LanRouteInfo) {
         self.lan_ops.lock().unwrap().push(LanRouteOp::Add(info));
     }
@@ -1056,9 +1060,9 @@ impl landscape_common::sys_service::route_service::dataplane::RouteTableDataplan
         }
 
         fn classify(
-            old_mode: landscape_common::flow::config::FlowBalanceMode,
+            old_mode: landscape_common::domain::flow::config::FlowBalanceMode,
             old_candidates: &[WanTargetCandidate],
-            new_mode: landscape_common::flow::config::FlowBalanceMode,
+            new_mode: landscape_common::domain::flow::config::FlowBalanceMode,
             new_candidates: &[WanTargetCandidate],
         ) -> PublishOutcome {
             if old_mode != new_mode {
@@ -2316,7 +2320,7 @@ fn reconcile_kernel_wan_policy_caches_retries_and_cleans_up_empty() {
 
 #[test]
 fn sync_flow_wan_targets_propagates_balance_mode_and_invalidates_cache_on_mode_toggle() {
-    use landscape_common::flow::config::FlowBalanceMode;
+    use landscape_common::domain::flow::config::FlowBalanceMode;
 
     run_async_test(async {
         let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());
@@ -2360,7 +2364,7 @@ fn sync_flow_wan_targets_propagates_balance_mode_and_invalidates_cache_on_mode_t
 #[test]
 fn sync_flow_wan_targets_skips_cache_invalidation_on_weight_swing_and_invalidates_on_target_changes()
  {
-    use landscape_common::flow::config::FlowBalanceMode;
+    use landscape_common::domain::flow::config::FlowBalanceMode;
 
     run_async_test(async {
         let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());

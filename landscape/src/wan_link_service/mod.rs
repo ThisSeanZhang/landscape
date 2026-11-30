@@ -21,24 +21,25 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use landscape_common::concurrency::{spawn_task, spawn_task_with_resource, task_label};
+use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::event::hub::iface::IfaceObserverAction;
-use landscape_common::event::hub::{IAPrefixEventSender, IfaceEventReader};
-use landscape_common::lan_service::lan_ipv6::{PdPrefixContext, PdPrefixContextMap};
-use landscape_common::service::{
-    ServiceHandle, ServiceStatus,
-    controller::{ConfigStoreController, ConfigStoreServiceController},
-    manager::{ServiceManager, ServiceStarterTrait},
-};
-use landscape_common::wan_link::{
+use landscape_common::domain::lan::ipv6::{PdPrefixContext, PdPrefixContextMap};
+use landscape_common::domain::wan::ipv6_pd::config::DEFAULT_EXPECTED_PD_LEN;
+use landscape_common::domain::wan::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
+use landscape_common::domain::wan::link::{
     LinkState, LinkStateHandle, RuntimeWanLinkConfig, SectionKind, SessionIface, SessionPhase,
     SessionState, V4Runtime, WanHealthProbeConfig, WanLinkConfig, WanLinkKind,
     WanLinkRuntimeStatusStore, WanLinkSectionsSnapshot, WanLinkSectionsStatus, WanLinkStatus,
     WanLinkStatusHandle, WanLinkStatusStore, WanLinkV4Config, WanLinkV4Model,
 };
-use landscape_common::wan_service::ipv6_pd::config::DEFAULT_EXPECTED_PD_LEN;
-use landscape_common::wan_service::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
+use landscape_common::event::hub::iface::IfaceObserverAction;
+use landscape_common::event::hub::{IAPrefixEventSender, IfaceEventReader};
+use landscape_common::service::{
+    ServiceHandle, ServiceStatus,
+    controller::ConfigStoreServiceController,
+    manager::{ServiceManager, ServiceStarterTrait},
+};
 use landscape_core::pd_prefix::IAPrefixMap;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use landscape_database::static_nat_mapping_v4::repository::StaticNatMappingV4Repository;
@@ -541,7 +542,7 @@ async fn record_dataplane_failure(
     statuses.insert(
         id,
         WanLinkStatus {
-            state: landscape_common::wan_link::WanLinkState::Failed,
+            state: landscape_common::domain::wan::link::WanLinkState::Failed,
             session: ServiceStatus::Failed,
             ..Default::default()
         },

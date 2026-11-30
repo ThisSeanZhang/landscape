@@ -4,7 +4,7 @@ use std::mem::{offset_of, size_of};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 
-use landscape_common::metric::connect::{ConnectKey, ConnectMetric, ConnectStatusType};
+use landscape_common::system::metric::connect::{ConnectKey, ConnectMetric, ConnectStatusType};
 use libbpf_rs::{
     ProgramInput, RingBufferBuilder,
     skel::{OpenSkel, SkelBuilder as _},

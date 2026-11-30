@@ -1,6 +1,6 @@
 use std::fmt::Debug;
 
-use crate::config::FlowId;
+use crate::database::FlowId;
 
 use super::error::DbError;
 

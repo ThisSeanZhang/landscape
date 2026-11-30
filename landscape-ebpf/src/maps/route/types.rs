@@ -212,7 +212,8 @@ pub(crate) const ROUTE_MAX_TARGETS: usize = 16;
 
 /// One selector-bank entry per possible `flow_id` (the default flow 0 plus
 /// every mark-encoded flow id).
-pub(crate) const ROUTE_FLOW_TARGET_MAX_ENTRIES: u32 = landscape_common::flow::MAX_FLOW_ID + 1;
+pub(crate) const ROUTE_FLOW_TARGET_MAX_ENTRIES: u32 =
+    landscape_common::domain::flow::MAX_FLOW_ID + 1;
 
 /// Per-flow A/B selector zone: cumulative cut thresholds followed by the
 /// forwarding targets. 200 bytes, matching `struct route*_target_selector`.

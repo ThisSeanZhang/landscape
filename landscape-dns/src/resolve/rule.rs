@@ -8,12 +8,12 @@ use hickory_proto::rr::{
 use uuid::Uuid;
 
 use crate::resolve::answer::DnsAnswer;
-use landscape_common::dns::error::{DnsResult, DnsServiceError};
-use landscape_common::dns::redirect::DnsRedirectAnswerMode;
-use landscape_common::flow::mark::{FlowMark, SocketMark};
+use landscape_common::domain::dns::error::{DnsResult, DnsServiceError};
+use landscape_common::domain::dns::redirect::DnsRedirectAnswerMode;
+use landscape_common::domain::flow::mark::{FlowMark, SocketMark};
 use landscape_common::{
-    dns::{config::DnsUpstreamConfig, rule::FilterResult},
-    flow::DnsRuntimeMarkInfo,
+    domain::dns::{config::DnsUpstreamConfig, rule::FilterResult},
+    domain::flow::DnsRuntimeMarkInfo,
 };
 
 use crate::domain::ParsedDomain;
@@ -308,7 +308,7 @@ fn is_global_ipv6(addr: &std::net::Ipv6Addr) -> bool {
 mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
-    use landscape_common::dns::{
+    use landscape_common::domain::dns::{
         redirect::DnsRedirectAnswerMode,
         rule::{DomainConfig, DomainMatchType},
     };

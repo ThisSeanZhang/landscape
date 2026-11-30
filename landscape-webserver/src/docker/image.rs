@@ -5,7 +5,7 @@ use bollard::{
     query_parameters::{ListImagesOptions, RemoveImageOptions},
 };
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::docker::image::{PullImageReq, PullImgTask};
+use landscape_common::system::docker::image::{PullImageReq, PullImgTask};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

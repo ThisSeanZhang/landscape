@@ -27,7 +27,7 @@ use async_trait::async_trait;
 use hickory_proto::op::{DnsRequestOptions, Edns, Message, Query, ResponseCode};
 use hickory_proto::rr::{RData, Record, RecordType};
 
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 
 use crate::upstream::native::mark::MarkRuntimeProvider;
 use crate::upstream::native::pool_config::PoolConfig;

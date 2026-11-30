@@ -2,7 +2,7 @@ use crate::app::system_config::{SystemConfigChange, SystemConfigEditor};
 use axum::extract::{FromRef, State};
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::sys_config::{
+use landscape_common::system::config::{
     GetConnectMetricConfigResponse, GetDnsMetricConfigResponse, GetSelfMonitorConfigResponse,
     LandscapeMetricConfig, UpdateConnectMetricConfigRequest, UpdateDnsMetricConfigRequest,
     UpdateSelfMonitorConfigRequest,

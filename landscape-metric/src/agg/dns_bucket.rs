@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 
 use hdrhistogram::Histogram;
-use landscape_common::metric::dns::{DnsLightweightSummaryResponse, DnsMetric, DnsOutcome};
+use landscape_common::system::metric::dns::{DnsLightweightSummaryResponse, DnsMetric, DnsOutcome};
 
 pub(crate) const MINUTE_MS: u64 = 60 * 1000;
 
@@ -391,12 +391,14 @@ impl DnsSummaryParts {
     }
 
     /// 组装完整摘要(计数 + 延迟分位数 + top 列表)。
-    pub(crate) fn into_summary_response(self) -> landscape_common::metric::dns::DnsSummaryResponse {
+    pub(crate) fn into_summary_response(
+        self,
+    ) -> landscape_common::system::metric::dns::DnsSummaryResponse {
         let record_count = self.latency.len();
         let entry = |items: Vec<(String, u64)>| {
             items
                 .into_iter()
-                .map(|(name, count)| landscape_common::metric::dns::DnsStatEntry {
+                .map(|(name, count)| landscape_common::system::metric::dns::DnsStatEntry {
                     name,
                     count: count as usize,
                     value: None,
@@ -406,13 +408,13 @@ impl DnsSummaryParts {
         let slowest_entries = self
             .ranked_slowest(10)
             .into_iter()
-            .map(|(name, count, sum)| landscape_common::metric::dns::DnsStatEntry {
+            .map(|(name, count, sum)| landscape_common::system::metric::dns::DnsStatEntry {
                 name,
                 count: count as usize,
                 value: Some(sum as f64 / count as f64),
             })
             .collect();
-        landscape_common::metric::dns::DnsSummaryResponse {
+        landscape_common::system::metric::dns::DnsSummaryResponse {
             total_queries: self.counts.total_queries as usize,
             total_effective_queries: self.counts.total_effective_queries as usize,
             cache_hit_count: self.counts.cache_hit_count as usize,

@@ -4,8 +4,8 @@ use arc_swap::ArcSwap;
 #[cfg(test)]
 use arc_swap::Guard;
 
-use landscape_common::flow::DnsResultSink;
-use landscape_common::sys_config::CacheRuntimeConfig;
+use landscape_common::domain::flow::DnsResultSink;
+use landscape_common::system::config::CacheRuntimeConfig;
 
 use crate::{
     domain::ParsedDomain,

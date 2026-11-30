@@ -5,14 +5,14 @@ use std::{
 };
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use landscape_common::dns::error::DnsServiceError;
-use landscape_common::dns::{
+use landscape_common::domain::dns::error::DnsServiceError;
+use landscape_common::domain::dns::{
     DnsServicePhase, DnsServiceStatus, FlowDnsDependencies, FlowDnsPhase, FlowDnsStatus,
 };
-use landscape_common::flow::{DnsResultSink, FlowSocketRegistrar};
-use landscape_common::metric::dns::DnsMetricReporter;
-use landscape_common::sys_config::LanHostnameRuntimeConfig;
-use landscape_common::sys_config::{CacheRuntimeConfig, DohRuntimeConfig};
+use landscape_common::domain::flow::{DnsResultSink, FlowSocketRegistrar};
+use landscape_common::system::config::LanHostnameRuntimeConfig;
+use landscape_common::system::config::{CacheRuntimeConfig, DohRuntimeConfig};
+use landscape_common::system::metric::dns::DnsMetricReporter;
 use landscape_core::lan_device::LanDeviceDirectory;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -537,9 +537,9 @@ impl LandscapeDnsServer {
 mod tests {
     use super::*;
     use arc_swap::ArcSwap;
-    use landscape_common::flow::{NoopDnsResultSink, NoopFlowSocketRegistrar};
-    use landscape_common::sys_config::CacheRuntimeConfig;
-    use landscape_common::sys_config::LanHostnameRuntimeConfig;
+    use landscape_common::domain::flow::{NoopDnsResultSink, NoopFlowSocketRegistrar};
+    use landscape_common::system::config::CacheRuntimeConfig;
+    use landscape_common::system::config::LanHostnameRuntimeConfig;
     use landscape_core::lan_device::LanDeviceDirectory;
 
     fn run_async_test(test: impl std::future::Future<Output = ()>) {

@@ -2,7 +2,7 @@ mod tcp;
 
 use std::{cell::RefCell, mem::MaybeUninit, net::Ipv6Addr, time::Duration};
 
-use landscape_common::metric::connect::{ConnectMetric, ConnectStatusType};
+use landscape_common::system::metric::connect::{ConnectMetric, ConnectStatusType};
 use libbpf_rs::{
     MapCore, MapFlags, ProgramInput, ProgramMut, RingBufferBuilder,
     skel::{OpenSkel, SkelBuilder as _},

@@ -14,12 +14,12 @@ use std::{
 
 use futures::TryStreamExt;
 use landscape_common::{
-    config_service::geo::{GeoError, GeoIpFileFormat},
-    geo_cli::{
+    cli::geo::{
         GEO_CLI_SCHEMA, GeoAction, GeoBuildArgs, GeoBuildIpArgs, GeoBuildKind, GeoBuildSiteArgs,
         GeoBuildSummary, GeoFetchArgs, GeoFetchSummary, GeoInspectArgs, GeoInspectEntry,
         GeoInspectReport,
     },
+    domain::geo::{GeoError, GeoIpFileFormat},
 };
 use landscape_protobuf::geo_snapshot_hash_hex;
 use landscape_protobuf::{GeoSnapshotError, GeoSnapshotReader, GeoSnapshotSourceKind};

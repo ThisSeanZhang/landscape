@@ -215,7 +215,7 @@ macro_rules! impl_flow_store {
         impl landscape_common::database::store::ConfigFlowStore for $repo {
             async fn find_by_flow_id(
                 &self,
-                flow_id: landscape_common::config::FlowId,
+                flow_id: landscape_common::database::FlowId,
             ) -> Result<Vec<Self::Data>, landscape_common::database::error::DbError> {
                 use crate::repository::{FlowFilterExpr, Repository};
                 use sea_orm::{EntityTrait, QueryFilter};

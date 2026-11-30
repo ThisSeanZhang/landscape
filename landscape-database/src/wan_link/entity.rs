@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::repository::UpdateActiveModel;
-use landscape_common::wan_link::{
+use landscape_common::domain::wan::link::{
     LINK_CHAIN_ID_MAX, LINK_CHAIN_ID_MIN, WanLinkConfig, allocate_link_chain_id,
 };
 use sea_orm::{ActiveValue, ActiveValue::Set, entity::prelude::*};

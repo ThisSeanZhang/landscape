@@ -1,6 +1,6 @@
 use std::os::fd::{AsFd, AsRawFd};
 
-use landscape_common::flow::ip_mark::IpMarkInfo;
+use landscape_common::domain::flow::ip_mark::IpMarkInfo;
 use libbpf_rs::{MapCore, MapFlags, MapHandle, MapType, libbpf_sys};
 use zerocopy::IntoBytes;
 

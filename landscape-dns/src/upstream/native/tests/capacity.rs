@@ -10,7 +10,7 @@ use super::tls_support::*;
 use super::traits::DnsConnError;
 use crate::upstream::native::{PoolConfig, UpstreamPool};
 use hickory_proto::rr::RecordType;
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 
 /// With a one-slot cap and a slow peer, the second concurrent DoQ query
 /// fails fast with the capacity class while the first is still in flight;

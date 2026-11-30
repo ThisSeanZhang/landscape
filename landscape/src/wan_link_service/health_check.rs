@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures::future::join_all;
-use landscape_common::service::{ServiceHandle, ServiceStatus};
-use landscape_common::sys_service::route_service::RouteOwner;
-use landscape_common::wan_link::{HealthCheckRuntime, HealthProbeStatus};
-use landscape_common::wan_link::{
+use landscape_common::domain::wan::link::{HealthCheckRuntime, HealthProbeStatus};
+use landscape_common::domain::wan::link::{
     HealthEvaluator, LinkStateHandle, RuntimeWanHealthProbe, RuntimeWanLinkHealthCheckConfig,
     SessionIface, TargetProbe, WanLinkHealthInfo, WanLinkHealthState, swap_if_changed,
 };
+use landscape_common::route::RouteOwner;
+use landscape_common::service::{ServiceHandle, ServiceStatus};
 use uuid::Uuid;
 
 use crate::sys_service::route::IpRouteService;

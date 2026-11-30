@@ -2,8 +2,8 @@ use super::supervisor::{
     MetricComponent, Pipeline, drain, first_attempt_complete, wait_for_change,
 };
 use super::{INITIAL_RETRY, MAX_RETRY};
-use landscape_common::metric::connect::ConnectMetric;
-use landscape_common::{service::ServiceStatus, sys_config::ConnectMetricRuntimeConfig};
+use landscape_common::system::metric::connect::ConnectMetric;
+use landscape_common::{service::ServiceStatus, system::config::ConnectMetricRuntimeConfig};
 use landscape_ebpf::metric::{EventSourceStopOutcome, MetricSourceFactory};
 use landscape_metric::ConnectMetricEngine;
 use std::{future::Future, time::Duration};

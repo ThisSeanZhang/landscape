@@ -9,7 +9,7 @@ use hickory_resolver::net::runtime::{
     QuicSocketBinder, RuntimeProvider, TokioHandle, TokioTime, iocompat::AsyncIoTokioAsStd,
 };
 
-use landscape_common::dns::bind::DnsBindConfig;
+use landscape_common::domain::dns::bind::DnsBindConfig;
 use libc::{SO_RCVMARK, SOL_SOCKET, setsockopt};
 use std::time::Duration;
 use tokio::net::UdpSocket as TokioUdpSocket;

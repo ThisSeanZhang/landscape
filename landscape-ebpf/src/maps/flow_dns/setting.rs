@@ -1,6 +1,6 @@
 use std::os::fd::{AsFd, AsRawFd};
 
-use landscape_common::flow::FlowMarkInfo;
+use landscape_common::domain::flow::FlowMarkInfo;
 use libbpf_rs::{MapCore, MapFlags, MapHandle, MapType, libbpf_sys};
 use zerocopy::{FromBytes, IntoBytes};
 

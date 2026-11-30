@@ -7,14 +7,14 @@ use std::time::Duration;
 use crate::MetricKind;
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::error::DbError;
-use landscape_common::metric::connect::{
+use landscape_common::system::config::{ConnectMetricRuntimeConfig, DnsMetricRuntimeConfig};
+use landscape_common::system::metric::connect::{
     ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectKey,
     ConnectMetricPoint, IpHistoryStat, MetricResolution,
 };
-use landscape_common::metric::dns::{
+use landscape_common::system::metric::dns::{
     DnsHistoryQueryParams, DnsHistoryResponse, DnsSummaryQueryParams, DnsSummaryResponse,
 };
-use landscape_common::sys_config::{ConnectMetricRuntimeConfig, DnsMetricRuntimeConfig};
 use landscape_common::utils::time::now_ms;
 use sqlx::SqlitePool;
 use tokio::task::JoinHandle;
@@ -602,13 +602,13 @@ impl MetricStorage for PersistentMetricStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::metric::connect::{ConnectMetric, ConnectStatusType};
-    use landscape_common::metric::dns::{DnsMetric, DnsOutcome};
+    use landscape_common::system::metric::connect::{ConnectMetric, ConnectStatusType};
+    use landscape_common::system::metric::dns::{DnsMetric, DnsOutcome};
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::{Duration, Instant};
 
     fn test_config() -> ConnectMetricRuntimeConfig {
-        use landscape_common::sys_config::{ConnectMetricConfig, RuntimeConfigSource};
+        use landscape_common::system::config::{ConnectMetricConfig, RuntimeConfigSource};
         ConnectMetricConfig::default().build_runtime()
     }
 

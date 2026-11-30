@@ -1,12 +1,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use landscape_common::metric::dns::{
+use landscape_common::system::metric::dns::{
     DnsLatencyBand, DnsLiveDashboard, DnsMetric, DnsMetricEvent, DnsMinutePoint, DnsOutcome,
 };
 
 #[cfg(test)]
-use landscape_common::metric::dns::DnsLightweightSummaryResponse;
+use landscape_common::system::metric::dns::DnsLightweightSummaryResponse;
 
 #[cfg(test)]
 use super::dns_bucket::minute_end;

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use uuid::Uuid;
 
-use crate::config_service::geo::GeoFileCacheKey;
+use crate::domain::geo::GeoFileCacheKey;
 
 #[derive(Clone, Debug)]
 pub enum DnsEvent {

@@ -1,9 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use landscape_common::metric::dns::DnsMetric;
-use landscape_common::metric::dns::DnsMetricEvent;
-use landscape_common::sys_config::DnsMetricRuntimeConfig;
+use landscape_common::system::config::DnsMetricRuntimeConfig;
+use landscape_common::system::metric::dns::DnsMetric;
+use landscape_common::system::metric::dns::DnsMetricEvent;
 use landscape_common::utils::time::now_ms;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -149,7 +149,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     fn dns_config() -> DnsMetricRuntimeConfig {
-        use landscape_common::sys_config::{DnsMetricConfig, RuntimeConfigSource};
+        use landscape_common::system::config::{DnsMetricConfig, RuntimeConfigSource};
         let mut config = DnsMetricConfig::default().build_runtime();
         config.store.cleanup_interval_secs = 3600;
         config.store.write_flush_interval_secs = 3600;
@@ -299,12 +299,12 @@ mod tests {
 
         // 窗口内 5 个分钟桶;shutdown 时窗口不落库(纯内存),仅原始行批次投递。
         for offset in 1..=5 {
-            let metric = landscape_common::metric::dns::DnsMetricEvent {
+            let metric = landscape_common::system::metric::dns::DnsMetricEvent {
                 flow_id: 1,
                 domain: std::sync::Arc::from("example.com"),
                 query_type: hickory_proto::rr::RecordType::A,
                 response_code: hickory_proto::op::ResponseCode::NoError,
-                status: landscape_common::metric::dns::DnsOutcome::Normal,
+                status: landscape_common::system::metric::dns::DnsOutcome::Normal,
                 report_time: now_ms.saturating_sub(offset * 60_000),
                 duration_ms: 10,
                 src_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),

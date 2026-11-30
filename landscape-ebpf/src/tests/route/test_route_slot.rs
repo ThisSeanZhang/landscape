@@ -5,7 +5,7 @@ use libbpf_rs::{
     skel::{OpenSkel, SkelBuilder as _},
 };
 
-use landscape_common::sys_service::route_service::{RouteTargetInfo, WanRouteTarget};
+use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 
 use crate::tests::{
     isolated_pin_root,

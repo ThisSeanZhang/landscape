@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use landscape::sys_service::config_service::LandscapeConfigService;
-use landscape_common::{LAND_CONFIG, args::WebCommArgs, sys_config::RuntimeConfig};
+use landscape_common::{LAND_CONFIG, cli::web::WebCommArgs, system::config::RuntimeConfig};
 use landscape_database::provider::LandscapeDBServiceProvider;
 use serde_json::{Value, json};
 use tokio::sync::Barrier;
@@ -25,7 +25,10 @@ async fn app() -> (tempfile::TempDir, LandscapeConfigService, Router) {
     });
     // Metric route tests need no NTP activity.
     let time = landscape_core::time::SyncTimeService::start(
-        landscape_common::sys_config::TimeRuntimeConfig { enabled: false, ..Default::default() },
+        landscape_common::system::config::TimeRuntimeConfig {
+            enabled: false,
+            ..Default::default()
+        },
     );
     let configs =
         LandscapeConfigService::new(runtime, LandscapeDBServiceProvider::mem_test_db().await).await;

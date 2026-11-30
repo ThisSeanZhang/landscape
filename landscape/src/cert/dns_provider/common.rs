@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use landscape_common::cert::CertError;
+use landscape_common::domain::cert::CertError;
 
 type RecordKey = (String, String);
 

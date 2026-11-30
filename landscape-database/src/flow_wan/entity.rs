@@ -1,5 +1,5 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::flow::service::FlowWanServiceConfig;
+use landscape_common::domain::flow::service::FlowWanServiceConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

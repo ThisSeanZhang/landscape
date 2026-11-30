@@ -6,10 +6,10 @@ mod tests;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use landscape_common::domain::wan::link::{LinkStateHandle, V4Runtime, swap_if_changed};
+use landscape_common::domain::wan::pppd::PPPDConfig;
 use landscape_common::service::ServiceHandle;
 use landscape_common::service::ServiceStatus;
-use landscape_common::wan_link::{LinkStateHandle, V4Runtime, swap_if_changed};
-use landscape_common::wan_service::pppd::PPPDConfig;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 use crate::sys_service::route::IpRouteService;

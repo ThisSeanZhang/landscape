@@ -3,45 +3,26 @@ use std::net::Ipv4Addr;
 pub use landscape_macro::LdApiError;
 
 pub mod api_response;
-pub mod args;
-pub mod lan_service;
+pub mod cli;
 
 pub mod concurrency;
-pub mod config;
-pub mod config_service;
-pub mod ddns;
-pub mod dev;
-pub mod dhcp;
-pub mod docker;
 pub mod ebpf;
 pub mod error;
 pub mod event;
-pub mod flow;
-pub mod geo_cli;
-pub mod sys_config;
 
 pub mod memtrack;
-pub mod metric;
-pub mod network;
-
-pub mod self_monitor;
 
 pub mod service;
 
-pub mod auth;
-pub mod cert;
-pub mod dns;
-
 pub mod database;
+pub mod domain;
 pub mod net_proto;
-pub mod pty;
 
 pub mod net;
-pub mod sys_service;
+pub mod route;
+pub mod system;
 pub mod test;
 pub mod utils;
-pub mod wan_link;
-pub mod wan_service;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

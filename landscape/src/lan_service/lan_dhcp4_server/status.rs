@@ -2,8 +2,8 @@ use std::{collections::HashMap, net::Ipv4Addr, time::Instant};
 
 use cidr::Ipv4Inet;
 use landscape_common::{
-    config_service::enrolled_device::EnrolledDevice,
-    lan_service::lan_dhcpv4::config::{CustomDhcpOption, DHCPv4ServerConfig},
+    domain::device::EnrolledDevice,
+    domain::lan::dhcpv4::config::{CustomDhcpOption, DHCPv4ServerConfig},
     net::MacAddr,
     utils::time::get_f64_timestamp,
 };
@@ -443,8 +443,8 @@ mod tests {
     use std::{net::Ipv4Addr, thread::sleep, time::Duration};
 
     use landscape_common::{
-        config_service::enrolled_device::EnrolledDevice,
-        lan_service::lan_dhcpv4::config::{CustomDhcpOption, DHCPv4ServerConfig},
+        domain::device::EnrolledDevice,
+        domain::lan::dhcpv4::config::{CustomDhcpOption, DHCPv4ServerConfig},
         net::MacAddr,
     };
 

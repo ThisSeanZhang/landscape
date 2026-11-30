@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use landscape_common::cert::account::AccountStatus;
-use landscape_common::cert::order::{CertConfig, CertStatus, CertType};
 use landscape_common::database::error::DbError;
+use landscape_common::domain::cert::account::AccountStatus;
+use landscape_common::domain::cert::order::{CertConfig, CertStatus, CertType};
 use sea_orm::{
     ActiveModelTrait, DatabaseConnection, EntityTrait, TransactionError, TransactionTrait,
 };

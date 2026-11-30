@@ -1,8 +1,9 @@
-use landscape_common::config::{DEFAULT_FLOW_ID, FlowId};
+use landscape_common::database::FlowId;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::database::validator::{StoreValidator, ValidatableConfig};
-use landscape_common::flow::ip_mark::WanIpRuleConfig;
+use landscape_common::domain::flow::DEFAULT_FLOW_ID;
+use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
 use landscape_common::service::ServiceConfigError;
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
@@ -148,11 +149,11 @@ impl landscape_common::database::validator::StoreValidator<WanIpRuleConfig>
 
 #[cfg(test)]
 mod flow_existence_tests {
-    use landscape_common::config::FlowId;
+    use landscape_common::database::FlowId;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::flow::config::FlowConfig;
-    use landscape_common::flow::ip_mark::WanIpRuleConfig;
+    use landscape_common::domain::flow::config::FlowConfig;
+    use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;
@@ -213,7 +214,7 @@ mod flow_existence_tests {
     async fn default_flow_rule_succeeds_without_flow_config() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
 
-        let rule = ip_rule(landscape_common::config::DEFAULT_FLOW_ID);
+        let rule = ip_rule(landscape_common::domain::flow::DEFAULT_FLOW_ID);
         provider.dst_ip_rule_store().checked_upsert_flow_rule(rule.clone()).await.unwrap();
 
         let stored = provider.dst_ip_rule_store().find_by_id(rule.id).await.unwrap();

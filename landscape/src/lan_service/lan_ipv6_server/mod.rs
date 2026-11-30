@@ -5,14 +5,14 @@ use std::{
 };
 
 use landscape_common::{
-    config_service::enrolled_device::EnrolledDevice,
-    event::hub::Ipv6AssignAddress,
-    lan_service::lan_ipv6::{
+    domain::device::EnrolledDevice,
+    domain::lan::ipv6::{
         DEFAULT_IA_NA_POOL_SPAN, DHCPv6IANAConfig, DHCPv6IAPDConfig, LanPrefixGroupConfig,
         PrefixParentSource, checked_allocate_subnet,
     },
+    domain::wan::ipv6_pd::pd_expectation_fits_snapshot,
+    event::hub::Ipv6AssignAddress,
     net::MacAddr,
-    wan_service::ipv6_pd::pd_expectation_fits_snapshot,
 };
 use landscape_core::pd_prefix::IAPrefixMap;
 use tokio::sync::{mpsc, watch};

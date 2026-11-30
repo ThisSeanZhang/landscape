@@ -7,9 +7,9 @@ mod tests {
     };
 
     use landscape_common::{
-        flow::ip_mark::{IpConfig, IpMarkInfo},
-        flow::mark::FlowMark,
-        sys_service::route_service::{RouteTargetInfo, WanRouteTarget},
+        domain::flow::ip_mark::{IpConfig, IpMarkInfo},
+        domain::flow::mark::FlowMark,
+        route::{RouteTargetInfo, WanRouteTarget},
     };
     use libbpf_rs::{
         MapCore, MapFlags, ProgramInput,

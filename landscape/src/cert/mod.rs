@@ -2,8 +2,8 @@ pub mod account_service;
 pub mod dns_provider;
 pub mod order_service;
 
-use landscape_common::cert::order::{CertConfig, CertStatus, CertType};
-use landscape_common::service::controller::ConfigStoreController;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::domain::cert::order::{CertConfig, CertStatus, CertType};
 use landscape_common::utils::time::get_f64_timestamp;
 use landscape_core::cert::parse_cert_validity_from_pem;
 use rcgen::generate_simple_self_signed;

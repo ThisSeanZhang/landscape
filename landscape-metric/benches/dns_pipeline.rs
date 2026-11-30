@@ -9,8 +9,8 @@ use hickory_proto::rr::{
     Name, RData, Record,
     rdata::{A, AAAA},
 };
-use landscape_common::metric::dns::{DnsHistoryQueryParams, DnsMetricEvent, DnsOutcome};
-use landscape_common::sys_config::{DnsMetricConfig, MetricStoreBackend, RuntimeConfigSource};
+use landscape_common::system::config::{DnsMetricConfig, MetricStoreBackend, RuntimeConfigSource};
+use landscape_common::system::metric::dns::{DnsHistoryQueryParams, DnsMetricEvent, DnsOutcome};
 use landscape_common::utils::time::now_ms;
 use landscape_metric::DnsMetricEngine;
 

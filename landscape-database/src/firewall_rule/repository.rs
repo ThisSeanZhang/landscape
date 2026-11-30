@@ -1,4 +1,4 @@
-use landscape_common::wan_service::firewall::FirewallRuleConfig;
+use landscape_common::domain::wan::firewall::FirewallRuleConfig;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{

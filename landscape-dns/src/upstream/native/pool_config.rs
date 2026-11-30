@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 
 /// Optional per-upstream connection-pool tuning. `None` fields fall back to
 /// the fixed mode-aware defaults in [`PoolConfig::for_mode`].

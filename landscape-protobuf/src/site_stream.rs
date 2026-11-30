@@ -1,6 +1,6 @@
 use std::io::{self, BufReader, Read};
 
-use landscape_common::{config_service::geo::GeoError, dns::rule::DomainMatchType};
+use landscape_common::{domain::dns::rule::DomainMatchType, domain::geo::GeoError};
 use quick_protobuf::{BytesReader, MessageRead};
 
 use crate::protobuf_stream::{
@@ -184,7 +184,7 @@ fn stream_io_error(error: io::Error) -> GeoError {
 mod tests {
     use std::io::Cursor;
 
-    use landscape_common::dns::rule::DomainMatchType;
+    use landscape_common::domain::dns::rule::DomainMatchType;
 
     use super::{GeoSiteStream, GeoSiteStreamEvent};
 

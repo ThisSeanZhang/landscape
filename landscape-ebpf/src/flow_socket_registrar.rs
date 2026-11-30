@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use landscape_common::flow::{
+use landscape_common::domain::flow::{
     DnsListenerRole, DnsSocketRegisterError, FlowSocketRegistrar, MAX_FLOW_ID,
 };
 

@@ -12,8 +12,8 @@ use std::{
 
 use arc_swap::ArcSwap;
 use landscape_common::{
-    dns::dnr::{is_valid_dnr_ipv4_addr, is_valid_dnr_ipv6_addr},
-    sys_service::route_service::{LanRouteInfo, LanRouteMode},
+    domain::dns::dnr::{is_valid_dnr_ipv4_addr, is_valid_dnr_ipv6_addr},
+    route::{LanRouteInfo, LanRouteMode},
 };
 
 use super::{IpRouteService, Ipv4LanRoutesByOwner, Ipv6LanRoutesByKey, LocalAddrsByIfindex};

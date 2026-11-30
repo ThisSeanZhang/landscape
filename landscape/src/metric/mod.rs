@@ -8,19 +8,21 @@ use landscape_common::{
     concurrency::{spawn_task, task_label},
     database::error::DbError,
     memtrack::MemorySeriesResponse,
-    metric::connect::{
+    service::ServiceStatus,
+    system::config::{
+        ConnectMetricRuntimeConfig, DnsMetricRuntimeConfig, SelfMonitorRuntimeConfig,
+    },
+    system::metric::connect::{
         ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectKey,
         ConnectMetricPoint, ConnectRealtimeStatus, IfaceRealtimeStat, IpHistoryStat,
         IpRealtimeStat, MetricResolution,
     },
-    metric::dns::DnsMetricReporter,
-    metric::dns::{
+    system::metric::dns::DnsMetricReporter,
+    system::metric::dns::{
         DnsHistoryQueryParams, DnsHistoryResponse, DnsLightweightSummaryResponse, DnsLiveDashboard,
         DnsSummaryQueryParams, DnsSummaryResponse,
     },
-    self_monitor::memory::{MemHistoryQueryParams, MemHistoryResponse},
-    service::ServiceStatus,
-    sys_config::{ConnectMetricRuntimeConfig, DnsMetricRuntimeConfig, SelfMonitorRuntimeConfig},
+    system::metric::self_monitor::memory::{MemHistoryQueryParams, MemHistoryResponse},
 };
 use landscape_ebpf::metric::MetricSourceFactory;
 use tokio::sync::{Mutex, oneshot, watch};

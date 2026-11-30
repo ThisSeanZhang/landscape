@@ -12,8 +12,8 @@ use crate::upstream::test_util::{
 use hickory_server::proto::op::ResponseCode;
 use hickory_server::proto::rr::rdata::A;
 use hickory_server::proto::rr::{RData, RecordType};
-use landscape_common::dns::config::DnsUpstreamConfig;
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 
 /// Builds the pool the same way `create_resolver` does for a
 /// `use_experimental_pool` upstream under the `pool-native` feature.

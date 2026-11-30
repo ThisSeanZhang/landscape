@@ -11,22 +11,22 @@ use instant_acme::{
     Account, ChallengeType as AcmeChallengeType, Identifier, NewOrder, OrderStatus, RetryPolicy,
     RevocationRequest,
 };
-use landscape_common::cert::CertError;
-use landscape_common::cert::CertIssuePhase;
-use landscape_common::cert::CertTaskProgress;
-use landscape_common::cert::account::AccountStatus;
-use landscape_common::cert::order::{
+use landscape_common::concurrency::task_label;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::database::store::{Change, ConfigStore};
+use landscape_common::domain::cert::CertError;
+use landscape_common::domain::cert::CertIssuePhase;
+use landscape_common::domain::cert::CertTaskProgress;
+use landscape_common::domain::cert::account::AccountStatus;
+use landscape_common::domain::cert::order::{
     AcmeCertConfig, CertConfig, CertParsedInfo, CertStatus, CertType, ChallengeType,
 };
-use landscape_common::concurrency::task_label;
-use landscape_common::database::store::{Change, ConfigStore};
-use landscape_common::dns::provider_profile::DnsProviderProfile;
-use landscape_common::dns::redirect::{
+use landscape_common::domain::dns::provider_profile::DnsProviderProfile;
+use landscape_common::domain::dns::redirect::{
     DEFAULT_BLOCK_METADATA_QUERIES, DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS, DnsRedirectAnswerMode,
     DynamicDnsMatch, DynamicDnsRedirectBatch, DynamicDnsRedirectRecord, DynamicDnsRedirectScope,
 };
 use landscape_common::memtrack::{TaggedFuture, subsystem_from_task_label};
-use landscape_common::service::controller::ConfigStoreController;
 use landscape_common::utils::time::get_f64_timestamp;
 use landscape_core::cert::{
     CertSnapshotProvider, CertUsage, SharedSniResolver, build_certified_key_from_pem,
@@ -1389,7 +1389,7 @@ fn pem_to_der(pem_str: &str) -> Result<Vec<u8>, CertError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::cert::order::GeneratedCertConfig;
+    use landscape_common::domain::cert::order::GeneratedCertConfig;
 
     #[test]
     fn task_registry_insert_and_duplicate() {

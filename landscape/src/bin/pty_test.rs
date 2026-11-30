@@ -1,5 +1,5 @@
 use landscape::sys_service::web_pty::LandscapePtySession;
-use landscape_common::pty::{LandscapePtyConfig, LandscapePtySize, PtyInMessage};
+use landscape_common::system::pty::{LandscapePtyConfig, LandscapePtySize, PtyInMessage};
 
 #[tokio::main]
 async fn main() {
@@ -10,10 +10,10 @@ async fn main() {
     tokio::spawn(async move {
         while let Ok(data) = out.recv().await {
             match data {
-                landscape_common::pty::PtyOutMessage::Data { data } => {
+                landscape_common::system::pty::PtyOutMessage::Data { data } => {
                     println!("{:?}", String::from_utf8_lossy(&data))
                 }
-                landscape_common::pty::PtyOutMessage::Exit { msg } => {
+                landscape_common::system::pty::PtyOutMessage::Exit { msg } => {
                     println!("{:?}", msg)
                 }
             };

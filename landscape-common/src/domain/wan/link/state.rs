@@ -1,0 +1,414 @@
+//! Per-link carrier + session state shared by the link's sections.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use tokio::sync::watch;
+
+use crate::domain::iface::LandscapeInterface;
+use crate::net::MacAddr;
+
+/// The interface a link's sections operate on: attach iface or ppp device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionIface {
+    pub ifindex: u32,
+    pub iface_name: String,
+    pub mac: Option<MacAddr>,
+    /// IPv6CP link-local (native PPPoE); stable DHCPv6 source when present.
+    pub v6_linklocal: Option<Ipv6Addr>,
+}
+
+impl SessionIface {
+    pub fn new(ifindex: u32, iface_name: impl Into<String>, mac: Option<MacAddr>) -> Self {
+        Self {
+            ifindex,
+            iface_name: iface_name.into(),
+            mac,
+            v6_linklocal: None,
+        }
+    }
+
+    pub fn with_v6_linklocal(mut self, addr: Option<Ipv6Addr>) -> Self {
+        self.v6_linklocal = addr;
+        self
+    }
+
+    /// Whether the L3 payload is preceded by a 14-byte Ethernet header.
+    pub fn has_eth_header(&self) -> bool {
+        self.mac.is_some()
+    }
+}
+
+/// The v4 lease a session holds. NAT re-attaches when it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WanV4Lease {
+    pub ifindex: u32,
+    pub ip: Ipv4Addr,
+}
+
+impl WanV4Lease {
+    pub fn new(ifindex: u32, ip: Ipv4Addr) -> Self {
+        Self { ifindex, ip }
+    }
+}
+
+/// The addresses used for one Ethernet WAN's IPv4 gateway ARP exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GatewayArpTarget {
+    pub ifindex: u32,
+    pub local_mac: MacAddr,
+    pub local_ip: Ipv4Addr,
+    pub gateway_ip: Ipv4Addr,
+}
+
+impl GatewayArpTarget {
+    pub fn validate(&self) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+
+        if self.ifindex == 0 || self.local_mac.is_zero() || self.local_mac.is_multicast() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "expected a WAN interface and unicast MAC",
+            ));
+        }
+        for ip in [self.local_ip, self.gateway_ip] {
+            if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast() {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "expected unicast WAN and gateway IPv4 addresses",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The addresses used for one Ethernet WAN's IPv6 gateway NS exchange.
+/// The NS source is the interface's own link-local address, looked up at
+/// probe time, so only the peer address is carried here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GatewayNsTarget {
+    pub ifindex: u32,
+    pub local_mac: MacAddr,
+    pub gateway_ip: Ipv6Addr,
+}
+
+impl GatewayNsTarget {
+    pub fn validate(&self) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+
+        if self.ifindex == 0 || self.local_mac.is_zero() || self.local_mac.is_multicast() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "expected a WAN interface and unicast MAC",
+            ));
+        }
+        if self.gateway_ip.is_unspecified()
+            || self.gateway_ip.is_loopback()
+            || self.gateway_ip.is_multicast()
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "expected a unicast gateway IPv6 address",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The delegated v6 prefix bound on the WAN side; nat6 starts on its presence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WanV6Prefix {
+    pub prefix_ip: Ipv6Addr,
+    pub prefix_len: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum SessionPhase {
+    #[default]
+    Down,
+    /// `lease` is `Some` for v4 acquisition; PPP / PD-only anchors are `None`.
+    Up { iface: SessionIface, lease: Option<WanV4Lease> },
+}
+
+impl SessionPhase {
+    pub fn is_up(&self) -> bool {
+        matches!(self, SessionPhase::Up { .. })
+    }
+
+    pub fn iface(&self) -> Option<&SessionIface> {
+        match self {
+            SessionPhase::Down => None,
+            SessionPhase::Up { iface, .. } => Some(iface),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SessionState {
+    pub phase: SessionPhase,
+    /// Prefix bound by PD. Kept outside `phase` so renewals do not bump `epoch`.
+    pub v6_prefix: Option<WanV6Prefix>,
+    /// WAN-side /128 (prefix + shared IID); `None` when not derivable.
+    pub wan_v6_addr: Option<Ipv6Addr>,
+    /// Bumped only on re-anchor (`Up(A)` → `Up(B)`), not on lease changes.
+    pub epoch: u64,
+}
+
+impl SessionState {
+    pub fn is_up(&self) -> bool {
+        self.phase.is_up()
+    }
+
+    pub fn iface(&self) -> Option<&SessionIface> {
+        self.phase.iface()
+    }
+
+    pub fn has_v4_lease(&self) -> bool {
+        matches!(self.phase, SessionPhase::Up { lease: Some(_), .. })
+    }
+
+    pub fn has_v6_prefix(&self) -> bool {
+        self.v6_prefix.is_some()
+    }
+
+    pub fn wan_v6_addr(&self) -> Option<Ipv6Addr> {
+        self.wan_v6_addr
+    }
+
+    pub fn v4_ip(&self) -> Option<IpAddr> {
+        match &self.phase {
+            SessionPhase::Up { lease: Some(lease), .. } => Some(IpAddr::V4(lease.ip)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LinkState {
+    /// Physical attach interface; `None` while it is absent.
+    pub carrier: Option<LandscapeInterface>,
+    pub session: SessionState,
+}
+
+#[derive(Clone)]
+pub struct LinkStateHandle {
+    tx: watch::Sender<LinkState>,
+}
+
+impl LinkStateHandle {
+    pub fn new(carrier: Option<LandscapeInterface>) -> (Self, watch::Receiver<LinkState>) {
+        let (tx, rx) = watch::channel(LinkState { carrier, session: SessionState::default() });
+        (Self { tx }, rx)
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<LinkState> {
+        self.tx.subscribe()
+    }
+
+    pub fn snapshot(&self) -> LinkState {
+        self.tx.borrow().clone()
+    }
+
+    /// Notifies only when the carrier identity (name, ifindex) changes.
+    pub fn set_carrier(&self, carrier: Option<LandscapeInterface>) {
+        self.tx.send_if_modified(|state| {
+            let changed = match (&state.carrier, &carrier) {
+                (None, None) => false,
+                (Some(old), Some(new)) => old.index != new.index || old.name != new.name,
+                _ => true,
+            };
+            if changed {
+                state.carrier = carrier;
+            }
+            changed
+        });
+    }
+
+    /// Publishes a session anchor. `epoch` bumps only on re-anchor; lease-only
+    /// changes restart just the `SessionAndLease` sections.
+    pub fn session_up(&self, iface: SessionIface, lease: Option<WanV4Lease>) {
+        self.tx.send_if_modified(|state| {
+            let reanchor = match &state.session.phase {
+                SessionPhase::Up { iface: old_iface, .. } => old_iface != &iface,
+                SessionPhase::Down => false,
+            };
+            let new_phase = SessionPhase::Up { iface, lease };
+            if state.session.phase == new_phase {
+                return false;
+            }
+            state.session.phase = new_phase;
+            if reanchor {
+                state.session.epoch = state.session.epoch.wrapping_add(1);
+                // A new anchor invalidates the previous PD lease.
+                state.session.v6_prefix = None;
+                state.session.wan_v6_addr = None;
+            }
+            true
+        });
+    }
+
+    pub fn session_down(&self) {
+        self.tx.send_if_modified(|state| {
+            if !state.session.phase.is_up() {
+                return false;
+            }
+            state.session.phase = SessionPhase::Down;
+            state.session.v6_prefix = None;
+            state.session.wan_v6_addr = None;
+            true
+        });
+    }
+
+    /// Publishes the PD prefix and derived /128 without bumping `epoch`.
+    /// Unchanged updates are no-ops.
+    pub fn set_v6_prefix(&self, prefix: WanV6Prefix, wan_addr: Option<Ipv6Addr>) {
+        self.tx.send_if_modified(|state| {
+            if state.session.v6_prefix == Some(prefix) && state.session.wan_v6_addr == wan_addr {
+                return false;
+            }
+            state.session.v6_prefix = Some(prefix);
+            state.session.wan_v6_addr = wan_addr;
+            true
+        });
+    }
+
+    pub fn clear_v6_prefix(&self) {
+        self.tx.send_if_modified(|state| {
+            if state.session.v6_prefix.is_none() && state.session.wan_v6_addr.is_none() {
+                return false;
+            }
+            state.session.v6_prefix = None;
+            state.session.wan_v6_addr = None;
+            true
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn iface() -> SessionIface {
+        SessionIface::new(3, "eth0", None)
+    }
+
+    fn lease(ip: [u8; 4]) -> WanV4Lease {
+        WanV4Lease::new(3, Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]))
+    }
+
+    #[test]
+    fn epoch_tracks_anchor_identity_not_lease() {
+        let (handle, rx) = LinkStateHandle::new(None);
+        assert_eq!(rx.borrow().session.epoch, 0);
+        assert!(!rx.borrow().session.is_up());
+
+        // Down -> Up: no bump; the transition propagates via `!is_up()`.
+        handle.session_up(iface(), Some(lease([10, 0, 0, 2])));
+        assert_eq!(rx.borrow().session.epoch, 0);
+        assert!(rx.borrow().session.has_v4_lease());
+
+        // Same-value dedup is a no-op.
+        handle.session_up(iface(), Some(lease([10, 0, 0, 2])));
+        assert_eq!(rx.borrow().session.epoch, 0);
+
+        // Lease change on the same anchor: no bump.
+        handle.session_up(iface(), Some(lease([10, 0, 0, 3])));
+        assert_eq!(rx.borrow().session.epoch, 0);
+        assert!(rx.borrow().session.has_v4_lease());
+
+        // Down -> Up again: still no bump.
+        handle.session_down();
+        handle.session_up(iface(), Some(lease([10, 0, 0, 3])));
+        assert_eq!(rx.borrow().session.epoch, 0);
+
+        // Re-anchor (Up -> Up with a different iface): bump.
+        let other = SessionIface::new(7, "eth1", None);
+        handle.session_up(other, Some(WanV4Lease::new(7, Ipv4Addr::new(10, 0, 0, 4))));
+        assert_eq!(rx.borrow().session.epoch, 1);
+    }
+
+    #[test]
+    fn up_without_lease_is_not_a_lease() {
+        let (handle, rx) = LinkStateHandle::new(None);
+        handle.session_up(iface(), None);
+        let snapshot = rx.borrow().clone();
+        assert!(snapshot.session.is_up());
+        assert!(!snapshot.session.has_v4_lease());
+        assert_eq!(snapshot.session.v4_ip(), None);
+        assert!(snapshot.carrier.is_none());
+    }
+
+    fn v6_prefix(n: u16) -> WanV6Prefix {
+        WanV6Prefix {
+            prefix_ip: Ipv6Addr::new(0x2001, 0xdb8, 0, n, 0, 0, 0, 0),
+            prefix_len: 56,
+        }
+    }
+
+    fn wan_addr(n: u16) -> Ipv6Addr {
+        Ipv6Addr::new(0x2001, 0xdb8, 0, n, 0x8000, 0, 0, 0x1234)
+    }
+
+    #[test]
+    fn v6_prefix_updates_do_not_bump_epoch() {
+        let (handle, rx) = LinkStateHandle::new(None);
+        handle.session_up(iface(), None);
+        let epoch = rx.borrow().session.epoch;
+
+        handle.set_v6_prefix(v6_prefix(1), Some(wan_addr(1)));
+        assert!(rx.borrow().session.has_v6_prefix());
+        assert_eq!(rx.borrow().session.wan_v6_addr(), Some(wan_addr(1)));
+        assert_eq!(rx.borrow().session.epoch, epoch);
+
+        // Same-prefix renewal is a no-op (no watch notification).
+        handle.set_v6_prefix(v6_prefix(1), Some(wan_addr(1)));
+        assert_eq!(rx.borrow().session.epoch, epoch);
+
+        handle.set_v6_prefix(v6_prefix(2), Some(wan_addr(2)));
+        assert_eq!(rx.borrow().session.v6_prefix, Some(v6_prefix(2)));
+        assert_eq!(rx.borrow().session.wan_v6_addr(), Some(wan_addr(2)));
+        assert_eq!(rx.borrow().session.epoch, epoch);
+
+        handle.clear_v6_prefix();
+        assert!(!rx.borrow().session.has_v6_prefix());
+        assert_eq!(rx.borrow().session.wan_v6_addr(), None);
+        handle.clear_v6_prefix();
+        assert_eq!(rx.borrow().session.epoch, epoch);
+    }
+
+    #[test]
+    fn wan_v6_addr_change_alone_notifies() {
+        let (handle, rx) = LinkStateHandle::new(None);
+        handle.session_up(iface(), None);
+        handle.set_v6_prefix(v6_prefix(1), Some(wan_addr(1)));
+
+        let changed = rx.clone();
+        handle.set_v6_prefix(v6_prefix(1), Some(wan_addr(2)));
+
+        assert!(changed.has_changed().unwrap());
+        assert_eq!(rx.borrow().session.wan_v6_addr(), Some(wan_addr(2)));
+    }
+
+    #[test]
+    fn session_transitions_clear_v6_prefix() {
+        let (handle, rx) = LinkStateHandle::new(None);
+        handle.session_up(iface(), None);
+        handle.set_v6_prefix(v6_prefix(1), Some(wan_addr(1)));
+
+        // Lease-only change keeps the prefix bound to this anchor.
+        handle.session_up(iface(), Some(lease([10, 0, 0, 2])));
+        assert_eq!(rx.borrow().session.v6_prefix, Some(v6_prefix(1)));
+        assert_eq!(rx.borrow().session.wan_v6_addr(), Some(wan_addr(1)));
+
+        // Re-anchor (epoch bump) drops the stale lease.
+        let other = SessionIface::new(7, "eth1", None);
+        handle.session_up(other, None);
+        assert!(!rx.borrow().session.has_v6_prefix());
+        assert_eq!(rx.borrow().session.wan_v6_addr(), None);
+
+        handle.set_v6_prefix(v6_prefix(2), Some(wan_addr(2)));
+        handle.session_down();
+        assert!(!rx.borrow().session.has_v6_prefix());
+        assert_eq!(rx.borrow().session.wan_v6_addr(), None);
+    }
+}

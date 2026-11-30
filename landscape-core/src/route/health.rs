@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use landscape_common::{
-    sys_service::route_service::RouteOwner,
-    wan_link::{WanLinkHealthInfo, WanLinkHealthState},
+    domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState},
+    route::RouteOwner,
 };
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -121,8 +121,8 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use landscape_common::{
-        sys_service::route_service::{RouteTargetInfo, WanRouteTarget},
-        wan_link::{TargetHealthStat, WanLinkHealthState},
+        domain::wan::link::{TargetHealthStat, WanLinkHealthState},
+        route::{RouteTargetInfo, WanRouteTarget},
     };
 
     use super::*;
@@ -245,9 +245,7 @@ mod tests {
         service.update_link_health(info(link, WanLinkHealthState::Healthy)).await;
 
         service
-            .remove_ipv4_wan_route(
-                &landscape_common::sys_service::route_service::RouteOwner::Netns("web".to_string()),
-            )
+            .remove_ipv4_wan_route(&landscape_common::route::RouteOwner::Netns("web".to_string()))
             .await;
 
         assert!(

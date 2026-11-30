@@ -16,8 +16,8 @@ use std::{
 };
 
 use landscape_common::{
-    config_service::geo::{GeoError, GeoIpFileFormat},
-    geo_cli::{GEO_CLI_SCHEMA, GeoBuildSummary},
+    cli::geo::{GEO_CLI_SCHEMA, GeoBuildSummary},
+    domain::geo::{GeoError, GeoIpFileFormat},
 };
 use tokio::{io::AsyncReadExt, process::Command};
 use tokio_util::sync::CancellationToken;

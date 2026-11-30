@@ -2,7 +2,7 @@ use std::{collections::HashMap, net::Ipv6Addr, time::Duration};
 
 use landscape_common::{
     net::MacAddr,
-    sys_service::route_service::{LanIPv6RouteKey, LanRouteInfo, LanRouteMode},
+    route::{LanIPv6RouteKey, LanRouteInfo, LanRouteMode},
 };
 use tokio::time::Instant;
 
@@ -106,7 +106,7 @@ impl<'a> WanHostRoutes<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::sys_service::route_service::dataplane::NoopRouteTableDataplane;
+    use landscape_common::route::dataplane::NoopRouteTableDataplane;
     use std::{sync::Arc, time::Duration};
 
     #[tokio::test]

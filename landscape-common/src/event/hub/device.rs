@@ -1,6 +1,6 @@
 use tokio::sync::{broadcast, mpsc};
 
-use crate::config_service::enrolled_device::EnrolledDevice;
+use crate::domain::device::EnrolledDevice;
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)] // 事件变体携带完整设备数据，属合理设计

@@ -1,15 +1,15 @@
 use axum::extract::{Query, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::metric::connect::{
+use landscape_common::service::ServiceStatus;
+use landscape_common::system::metric::connect::{
     ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectMetricPoint,
     ConnectRealtimeStatus, GetConnectGlobalStatsParams, IfaceRealtimeStat, IpHistoryStat,
     IpRealtimeStat, MetricChartRequest,
 };
-use landscape_common::metric::dns::{
+use landscape_common::system::metric::dns::{
     DnsHistoryQueryParams, DnsHistoryResponse, DnsLightweightSummaryResponse, DnsLiveDashboard,
     DnsLiveQuery, DnsSummaryQueryParams, DnsSummaryResponse,
 };
-use landscape_common::service::ServiceStatus;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

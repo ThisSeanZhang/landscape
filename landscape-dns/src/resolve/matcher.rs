@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use landscape_common::dns::rule::DomainConfig;
+use landscape_common::domain::dns::rule::DomainConfig;
 
 use crate::domain::ParsedDomain;
 
@@ -63,7 +63,7 @@ impl RuntimeRuleMatcher {
 mod tests {
     use std::sync::Arc;
 
-    use landscape_common::dns::rule::{DomainConfig, DomainMatchType};
+    use landscape_common::domain::dns::rule::{DomainConfig, DomainMatchType};
 
     use super::{DomainMatcher, RuntimeRuleMatcher};
     use crate::domain::ParsedDomain;

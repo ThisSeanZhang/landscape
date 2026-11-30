@@ -1,17 +1,17 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use landscape_common::config_service::enrolled_device::EnrolledDevice;
-use landscape_common::config_service::static_nat::config::{
-    RuntimeStaticNatMappingConfig, StaticNatMappingConfig, StaticNatTarget,
-};
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::lan_service::lan_ipv6::{
+use landscape_common::domain::device::EnrolledDevice;
+use landscape_common::domain::lan::ipv6::{
     LanIPv6ServiceConfigV2, LanPrefixGroupConfig, PrefixParentSource,
 };
-use landscape_common::lan_service::lan_ipv6::{
+use landscape_common::domain::lan::ipv6::{
     checked_allocate_subnet, checked_combine_ipv6_prefix_suffix,
+};
+use landscape_common::domain::static_nat::config::{
+    RuntimeStaticNatMappingConfig, StaticNatMappingConfig, StaticNatTarget,
 };
 use sea_orm::DatabaseConnection;
 

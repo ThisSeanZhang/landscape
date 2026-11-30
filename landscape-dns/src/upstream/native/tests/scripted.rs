@@ -15,9 +15,9 @@ use hickory_server::proto::op::ResponseCode;
 use hickory_server::proto::rr::RData;
 use hickory_server::proto::rr::RecordType;
 use hickory_server::proto::rr::rdata::A;
-use landscape_common::dns::bind::DnsBindConfig;
-use landscape_common::dns::config::DnsUpstreamConfig;
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::bind::DnsBindConfig;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 use std::str::FromStr;
 
 use crate::upstream::native::UpstreamPool;

@@ -116,7 +116,7 @@ pub(super) fn start_client(
                 .expect("wan link dataplane in client ns"),
                 None,
                 std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
-                    landscape_common::wan_link::V4Runtime::Idle,
+                    landscape_common::domain::wan::link::V4Runtime::Idle,
                 )),
             )
             .await;

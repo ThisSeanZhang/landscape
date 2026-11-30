@@ -2,7 +2,9 @@ use crate::app::system_config::{SystemConfigChange, SystemConfigEditor};
 use axum::extract::State;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::sys_config::{GetUiConfigResponse, LandscapeUiConfig, UpdateUiConfigRequest};
+use landscape_common::system::config::{
+    GetUiConfigResponse, LandscapeUiConfig, UpdateUiConfigRequest,
+};
 
 use crate::api::{JsonBody, LandscapeApiResp};
 use crate::error::LandscapeApiResult;

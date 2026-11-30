@@ -7,7 +7,7 @@
 //     https://developers.cloudflare.com/api/operations/dns-records-for-a-zone-update-dns-record
 //   Delete record: DELETE /zones/{zone_id}/dns_records/{record_id}
 //     https://developers.cloudflare.com/api/operations/dns-records-for-a-zone-delete-dns-record
-use landscape_common::cert::CertError;
+use landscape_common::domain::cert::CertError;
 use reqwest::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;

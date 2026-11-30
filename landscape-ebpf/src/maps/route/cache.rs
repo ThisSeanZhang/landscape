@@ -1757,7 +1757,7 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::str::FromStr;
 
-    use landscape_common::flow::trace::FlowVerdictRequest;
+    use landscape_common::domain::flow::trace::FlowVerdictRequest;
 
     use super::*;
     use crate::LandscapeMapPath;

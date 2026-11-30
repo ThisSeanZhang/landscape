@@ -1,5 +1,5 @@
 use crate::repository::{FlowFilterExpr, UpdateActiveModel};
-use landscape_common::dns::redirect::{DNSRedirectRule, DnsRedirectAnswerMode};
+use landscape_common::domain::dns::redirect::{DNSRedirectRule, DnsRedirectAnswerMode};
 use migration::SimpleExpr;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -107,7 +107,7 @@ impl UpdateActiveModel<ActiveModel> for DNSRedirectRule {
 }
 
 impl FlowFilterExpr for DNSRedirectRuleConfigModel {
-    fn get_flow_filter(id: landscape_common::config::FlowId) -> SimpleExpr {
+    fn get_flow_filter(id: landscape_common::database::FlowId) -> SimpleExpr {
         let search_exp = Expr::cust_with_values(
             "EXISTS (SELECT 1 FROM json_each(apply_flows) WHERE json_each.value = ?)",
             vec![Value::Int(Some(id as i32))],

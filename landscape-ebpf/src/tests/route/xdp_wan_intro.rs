@@ -28,7 +28,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd as _, AsRawFd as _};
 use std::str::FromStr;
 
-use landscape_common::wan_service::wan_chain::dataplane::PppoeEgressTmpl;
+use landscape_common::domain::wan::chain::dataplane::PppoeEgressTmpl;
 use libbpf_rs::{
     MapCore, MapFlags, ProgramInput,
     skel::{OpenSkel as _, SkelBuilder as _},

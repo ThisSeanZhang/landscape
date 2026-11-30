@@ -3,13 +3,13 @@ use std::{
     net::Ipv6Addr,
 };
 
-use landscape_common::config_service::enrolled_device::EnrolledDevice;
-use landscape_common::config_service::static_nat::config6::{
-    RuntimeStaticNatMappingV6Config, StaticNatMappingV6Config, StaticNatV6Target,
-};
-use landscape_common::config_service::static_nat::error::StaticNatError;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
+use landscape_common::domain::device::EnrolledDevice;
+use landscape_common::domain::static_nat::config6::{
+    RuntimeStaticNatMappingV6Config, StaticNatMappingV6Config, StaticNatV6Target,
+};
+use landscape_common::domain::static_nat::error::StaticNatError;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{
@@ -203,7 +203,7 @@ impl landscape_common::database::validator::StoreValidator<StaticNatMappingV6Con
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::config_service::static_nat::config6::StaticNatV6PortConfig;
+    use landscape_common::domain::static_nat::config6::StaticNatV6PortConfig;
     use sea_orm::prelude::Uuid;
 
     fn config(target: StaticNatV6Target) -> StaticNatMappingV6Config {

@@ -1,6 +1,6 @@
 use axum::extract::FromRef;
 use landscape::sys_service::config_service::LandscapeConfigService;
-use landscape_common::sys_config::{
+use landscape_common::system::config::{
     ChangePasswordRequest, ConfigUpdateError, UpdateConnectMetricConfigRequest,
     UpdateDnsCacheConfigRequest, UpdateDnsMetricConfigRequest, UpdateDohConfigRequest,
     UpdateGatewayConfigRequest, UpdateLanHostnameConfigRequest, UpdateSelfMonitorConfigRequest,
@@ -87,9 +87,9 @@ impl SystemConfigEditor {
 mod tests {
     use super::*;
     use landscape_common::{
-        args::WebCommArgs,
+        cli::web::WebCommArgs,
         database::error::DbError,
-        sys_config::{LandscapeTimeConfig, RuntimeConfig},
+        system::config::{LandscapeTimeConfig, RuntimeConfig},
     };
     use landscape_database::provider::LandscapeDBServiceProvider;
 

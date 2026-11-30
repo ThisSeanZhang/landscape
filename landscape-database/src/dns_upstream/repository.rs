@@ -1,4 +1,4 @@
-use landscape_common::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::sys_service::gateway::{HttpUpstreamTarget, LoadBalanceMethod};
+use landscape_common::domain::gateway::{HttpUpstreamTarget, LoadBalanceMethod};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 

@@ -1,4 +1,4 @@
-use landscape_common::flow::{
+use landscape_common::domain::flow::{
     ResolvedFlowEntryMatchMode, ResolvedFlowEntryRule, RuntimeFlowConfig,
 };
 use zerocopy::IntoBytes;

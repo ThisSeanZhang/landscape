@@ -5,12 +5,12 @@ use arc_swap::ArcSwap;
 use uuid::Uuid;
 
 use landscape_common::LANDSCAPE_DEFAULE_DHCP_V6_CLIENT_PORT;
-use landscape_common::event::hub::IAPrefixEventSender;
-use landscape_common::service::ServiceHandle;
-use landscape_common::sys_service::route_service::RouteTargetInfo;
-use landscape_common::wan_link::{
+use landscape_common::domain::wan::link::{
     LinkStateHandle, PdRuntime, RuntimeWanLinkPdConfig, SessionIface,
 };
+use landscape_common::event::hub::IAPrefixEventSender;
+use landscape_common::route::RouteTargetInfo;
+use landscape_common::service::ServiceHandle;
 use landscape_core::pd_prefix::IAPrefixMap;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 

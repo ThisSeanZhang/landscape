@@ -1,10 +1,10 @@
 use std::{collections::HashMap, sync::Arc};
 
 use landscape_common::{
+    database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::store::Change,
-    dns::redirect::{DNSRedirectRule, DynamicDnsRedirectBatch, DynamicDnsRedirectScope},
+    domain::dns::redirect::{DNSRedirectRule, DynamicDnsRedirectBatch, DynamicDnsRedirectScope},
     event::dns::DnsEvent,
-    service::controller::{ConfigStoreController, ConfigStoreFlowController},
 };
 use landscape_database::{
     dns_redirect::repository::DNSRedirectRuleRepository, provider::LandscapeDBServiceProvider,

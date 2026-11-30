@@ -191,7 +191,7 @@ pub(crate) async fn checkpoint_and_compact(pool: &SqlitePool) -> Result<(), sqlx
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::metric::dns::{DnsMetric, DnsOutcome};
+    use landscape_common::system::metric::dns::{DnsMetric, DnsOutcome};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::time::Instant;
 

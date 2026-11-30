@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
 
-use landscape_common::flow::{DnsListenerRole, MAX_FLOW_ID};
+use landscape_common::domain::flow::{DnsListenerRole, MAX_FLOW_ID};
 
 use crate::dns_dispatcher::attach_reuseport_ebpf;
 use crate::maps::{self, LandscapeMapPath};

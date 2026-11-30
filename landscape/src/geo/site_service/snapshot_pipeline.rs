@@ -1,6 +1,6 @@
 use std::{collections::HashMap, path::Path, time::Instant};
 
-use landscape_common::config_service::geo::{
+use landscape_common::domain::geo::{
     GeoError, GeoFileCacheKey, GeoSiteSource, GeoSiteSourceConfig, GeoTaskPhase,
 };
 use landscape_core::geo_cache::{CacheWriteOutcome, SiteCacheStreamEvent, SiteRuleRow};

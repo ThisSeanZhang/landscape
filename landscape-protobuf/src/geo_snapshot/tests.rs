@@ -3,7 +3,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
 };
 
-use landscape_common::dns::rule::DomainMatchType;
+use landscape_common::domain::dns::rule::DomainMatchType;
 use tempfile::tempdir;
 use uuid::Uuid;
 

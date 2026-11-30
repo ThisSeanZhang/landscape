@@ -1,5 +1,5 @@
 use hickory_proto::rr::{Record, RecordType};
-use landscape_common::dns::rule::LandscapeDnsRecordType;
+use landscape_common::domain::dns::rule::LandscapeDnsRecordType;
 
 use crate::CommonRecord;
 

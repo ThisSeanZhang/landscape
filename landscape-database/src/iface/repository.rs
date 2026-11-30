@@ -1,6 +1,6 @@
 use landscape_common::{
-    config_service::iface::{IfaceZoneType, NetworkIfaceConfig},
     database::error::DbError,
+    domain::iface::{IfaceZoneType, NetworkIfaceConfig},
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 

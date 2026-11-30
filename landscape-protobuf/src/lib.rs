@@ -4,9 +4,9 @@ use std::{
 };
 
 use landscape_common::{
-    config_service::geo::{GeoError, GeoIpFileFormat, GeoSiteFileConfig},
-    dns::rule::DomainMatchType,
-    flow::ip_mark::IpConfig,
+    domain::dns::rule::DomainMatchType,
+    domain::flow::ip_mark::IpConfig,
+    domain::geo::{GeoError, GeoIpFileFormat, GeoSiteFileConfig},
 };
 use protos::geo::{Domain, GeoIPListOwned, GeoSiteListOwned, mod_Domain::Type};
 
@@ -197,8 +197,8 @@ mod tests {
         net::{IpAddr, Ipv4Addr, Ipv6Addr},
     };
 
-    use landscape_common::config_service::geo::GeoError;
-    use landscape_common::dns::rule::DomainMatchType;
+    use landscape_common::domain::dns::rule::DomainMatchType;
+    use landscape_common::domain::geo::GeoError;
 
     use crate::{
         convert_domain_from_proto, convert_ipconfig_from_proto,
@@ -263,14 +263,14 @@ mod tests {
         let values = result.entries.get("CUSTOM").unwrap();
         assert_eq!(
             values[0],
-            landscape_common::flow::ip_mark::IpConfig {
+            landscape_common::domain::flow::ip_mark::IpConfig {
                 ip: IpAddr::V4(Ipv4Addr::new(1, 1, 1, 0)),
                 prefix: 24,
             }
         );
         assert_eq!(
             values[1],
-            landscape_common::flow::ip_mark::IpConfig {
+            landscape_common::domain::flow::ip_mark::IpConfig {
                 ip: IpAddr::V6(Ipv6Addr::from([
                     0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 ])),

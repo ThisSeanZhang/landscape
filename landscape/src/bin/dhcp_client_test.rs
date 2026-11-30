@@ -52,7 +52,7 @@ async fn main() {
                 .expect("stand up wan link dataplane"),
                 session: None,
                 runtime: Arc::new(arc_swap::ArcSwap::from_pointee(
-                    landscape_common::wan_link::V4Runtime::Idle,
+                    landscape_common::domain::wan::link::V4Runtime::Idle,
                 )),
             };
             landscape::wan_service::dhcpv4_client::run(config, services, status).await;

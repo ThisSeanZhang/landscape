@@ -1,9 +1,9 @@
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::cert::CertError;
-use landscape_common::cert::account::CertAccountConfig;
-use landscape_common::config::ConfigId;
-use landscape_common::service::controller::ConfigStoreController;
+use landscape_common::database::ConfigId;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::domain::cert::CertError;
+use landscape_common::domain::cert::account::CertAccountConfig;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

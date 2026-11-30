@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use landscape_common::config::FlowId;
+use landscape_common::database::FlowId;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::flow::config::FlowConfig;
-use landscape_common::flow::{
+use landscape_common::domain::flow::config::FlowConfig;
+use landscape_common::domain::flow::{
     FlowEntryMatchMode, FlowEntryRule, FlowRuleError, FlowTarget, ResolvedFlowEntryMatchMode,
     ResolvedFlowEntryRule, RuntimeFlowConfig,
 };
@@ -251,10 +251,8 @@ impl FlowConfigRepository {
     }
 }
 
-type DevicesById = std::collections::HashMap<
-    DBId,
-    landscape_common::config_service::enrolled_device::EnrolledDevice,
->;
+type DevicesById =
+    std::collections::HashMap<DBId, landscape_common::domain::device::EnrolledDevice>;
 
 fn collect_device_ids<'a>(
     modes: impl IntoIterator<Item = &'a FlowEntryMatchMode>,
@@ -345,8 +343,8 @@ pub fn find_duplicate_resolved_modes(
 #[cfg(test)]
 mod tests {
     use super::{DevicesById, find_duplicate_resolved_modes, find_missing_device_id};
-    use landscape_common::config_service::enrolled_device::EnrolledDevice;
-    use landscape_common::flow::{FlowEntryMatchMode, ResolvedFlowEntryMatchMode};
+    use landscape_common::domain::device::EnrolledDevice;
+    use landscape_common::domain::flow::{FlowEntryMatchMode, ResolvedFlowEntryMatchMode};
     use landscape_common::net::MacAddr;
     use sea_orm::prelude::Uuid;
     use std::collections::HashMap;
@@ -427,7 +425,7 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
         config: &mut FlowConfig,
     ) -> Result<(), landscape_common::service::ServiceConfigError> {
         fn map_err(
-            e: landscape_common::flow::FlowRuleError,
+            e: landscape_common::domain::flow::FlowRuleError,
         ) -> landscape_common::service::ServiceConfigError {
             landscape_common::service::ServiceConfigError::InvalidConfig { reason: e.to_string() }
         }
@@ -481,8 +479,8 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
 #[cfg(test)]
 mod wan_link_ref_tests {
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::flow::{FlowTarget, WeightedFlowTarget, config::FlowConfig};
-    use landscape_common::wan_link::{WanLinkConfig, WanLinkKind};
+    use landscape_common::domain::flow::{FlowTarget, WeightedFlowTarget, config::FlowConfig};
+    use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;
@@ -566,12 +564,12 @@ mod wan_link_ref_tests {
 
 #[cfg(test)]
 mod cascade_delete_tests {
-    use landscape_common::config::FlowId;
+    use landscape_common::database::FlowId;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::{ConfigFlowStore, ConfigStore};
-    use landscape_common::dns::rule::{DNSRuleConfig, FilterResult};
-    use landscape_common::flow::config::FlowConfig;
-    use landscape_common::flow::ip_mark::WanIpRuleConfig;
+    use landscape_common::domain::dns::rule::{DNSRuleConfig, FilterResult};
+    use landscape_common::domain::flow::config::FlowConfig;
+    use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;
@@ -679,7 +677,7 @@ mod cascade_delete_tests {
     #[tokio::test]
     async fn balance_mode_json_persists_and_tolerates_future_schema_downgrade() {
         use crate::flow_rule::entity::FlowConfigModel;
-        use landscape_common::flow::config::FlowBalanceMode;
+        use landscape_common::domain::flow::config::FlowBalanceMode;
 
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let id = Uuid::new_v4();

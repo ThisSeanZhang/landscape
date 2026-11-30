@@ -33,14 +33,14 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::str::FromStr;
 
 use landscape_common::{
-    flow::{
+    domain::flow::{
         FlowMarkInfo,
         config::FlowBalanceMode,
         ip_mark::{IpConfig, IpMarkInfo},
         mark::{FlowMark, FlowMarkAction},
     },
     net::MacAddr,
-    sys_service::route_service::{RouteTargetInfo, WanRouteTarget},
+    route::{RouteTargetInfo, WanRouteTarget},
 };
 use libbpf_rs::{
     MapCore, MapFlags, ProgramInput, ProgramMut,

@@ -1,13 +1,13 @@
 use axum::extract::{Path, Query, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::config::ConfigId;
-use landscape_common::config_service::static_nat::config::PortConflictCheckResponse;
-use landscape_common::config_service::static_nat::config4::{
+use landscape_common::database::ConfigId;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::domain::static_nat::config::PortConflictCheckResponse;
+use landscape_common::domain::static_nat::config4::{
     CreateStaticNatMappingV4Config, StaticNatMappingV4Config, StaticNatMappingV4ConfigView,
     UpdateStaticNatMappingV4Config,
 };
-use landscape_common::config_service::static_nat::error::StaticNatError;
-use landscape_common::service::controller::ConfigStoreController;
+use landscape_common::domain::static_nat::error::StaticNatError;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

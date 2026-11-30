@@ -1,6 +1,4 @@
-use landscape_common::config_service::static_nat::config4::{
-    StaticNatMappingV4Config, StaticNatV4Target,
-};
+use landscape_common::domain::static_nat::config4::{StaticNatMappingV4Config, StaticNatV4Target};
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 

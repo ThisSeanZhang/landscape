@@ -6,9 +6,9 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use hickory_server::proto::rr::RecordType;
-use landscape_common::dns::bind::DnsBindConfig;
-use landscape_common::dns::config::DnsUpstreamConfig;
-use landscape_common::dns::upstream::DnsUpstreamMode;
+use landscape_common::domain::dns::bind::DnsBindConfig;
+use landscape_common::domain::dns::config::DnsUpstreamConfig;
+use landscape_common::domain::dns::upstream::DnsUpstreamMode;
 
 use super::UpstreamError;
 use super::UpstreamPool;

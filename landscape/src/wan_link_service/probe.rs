@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use landscape_common::flow::mark::SocketMark;
+use landscape_common::domain::flow::mark::SocketMark;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 /// Local probe failure (missing `CAP_NET_RAW`, socket setup, send error).
@@ -188,7 +188,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::flow::mark::MarkType;
+    use landscape_common::domain::flow::mark::MarkType;
 
     fn raw_socket_available() -> bool {
         Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4)).is_ok()

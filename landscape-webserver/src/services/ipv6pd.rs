@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use axum::extract::State;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::wan_service::ipv6_pd::IPV6PDPrefixStatus;
-use landscape_common::wan_service::ipv6_pd::LDIAPrefix;
+use landscape_common::domain::wan::ipv6_pd::IPV6PDPrefixStatus;
+use landscape_common::domain::wan::ipv6_pd::LDIAPrefix;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

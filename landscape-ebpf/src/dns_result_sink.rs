@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use landscape_common::flow::{DnsResultSink, FlowMarkInfo};
+use landscape_common::domain::flow::{DnsResultSink, FlowMarkInfo};
 
 use crate::maps::{LandscapeMapPath, flow_dns, route::cache::RouteCache};
 

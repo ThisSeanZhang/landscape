@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 
-use landscape_common::cert::order::DnsProviderConfig;
-use landscape_common::ddns::{
+use landscape_common::domain::cert::order::DnsProviderConfig;
+use landscape_common::domain::ddns::{
     DdnsFamilyRuntime, DdnsJob, DdnsJobRuntime, DdnsJobStatus, DdnsRecordRuntime,
     DdnsRuntimeReason, DdnsSource, IpFamily, fqdn_for_zone_record,
 };
-use landscape_common::dns::provider_profile::DnsProviderProfile;
-use landscape_common::sys_service::route_service::RouteOwner;
+use landscape_common::domain::dns::provider_profile::DnsProviderProfile;
+use landscape_common::route::RouteOwner;
 use uuid::Uuid;
 
 use super::{DDNS_RETRY_INTERVAL_SECS, DDNS_SYNC_INTERVAL_SECS, DEFAULT_DDNS_RECORD_TTL};

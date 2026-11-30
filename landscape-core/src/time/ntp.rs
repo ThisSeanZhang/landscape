@@ -7,7 +7,7 @@ use std::{
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use landscape_common::DEFAULT_TIME_FALLBACK_SERVER;
-use landscape_common::sys_config::time::ntp_server_endpoint;
+use landscape_common::system::time::ntp_server_endpoint;
 
 const NTP_UNIX_OFFSET_SECS: u64 = ((70_u64 * 365) + 17) * 24 * 60 * 60;
 

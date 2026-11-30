@@ -1,9 +1,9 @@
+use landscape_common::domain::wan::link::DhcpV4Runtime;
 use landscape_common::net::MacAddr;
 use landscape_common::net_proto::dhcp::{
     DhcpV4Message, DhcpV4MessageType as MessageType, DhcpV4OpCode, DhcpV4Option as DhcpOption,
     DhcpV4OptionCode as OptionCode, DhcpV4Options,
 };
-use landscape_common::wan_link::DhcpV4Runtime;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 use tokio::time::Instant;

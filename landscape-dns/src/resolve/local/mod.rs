@@ -3,8 +3,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use hickory_proto::rr::{Record, RecordType};
 use landscape_common::{
-    metric::dns::DnsOutcome,
-    sys_config::{DohRuntimeConfig, LanHostnameRuntimeConfig},
+    system::config::{DohRuntimeConfig, LanHostnameRuntimeConfig},
+    system::metric::dns::DnsOutcome,
 };
 use landscape_core::lan_device::LanDeviceDirectory;
 

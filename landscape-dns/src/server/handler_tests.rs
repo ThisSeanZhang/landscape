@@ -4,19 +4,19 @@ use crate::upstream::pool::ResolvePool;
 use arc_swap::ArcSwap;
 use hickory_proto::op::ResponseCode;
 use hickory_proto::rr::Record;
-use landscape_common::dns::redirect::{DNSRedirectRuntimeRule, DnsRedirectAnswerMode};
-use landscape_common::dns::rule::{DomainConfig, DomainMatchType, FilterResult};
-use landscape_common::flow::{DnsRuntimeMarkInfo, NoopDnsResultSink};
-use landscape_common::metric::dns::DnsOutcome;
-use landscape_common::sys_config::LanHostnameRuntimeConfig;
+use landscape_common::domain::dns::redirect::{DNSRedirectRuntimeRule, DnsRedirectAnswerMode};
+use landscape_common::domain::dns::rule::{DomainConfig, DomainMatchType, FilterResult};
+use landscape_common::domain::flow::{DnsRuntimeMarkInfo, NoopDnsResultSink};
+use landscape_common::system::config::LanHostnameRuntimeConfig;
+use landscape_common::system::metric::dns::DnsOutcome;
 use landscape_core::lan_device::LanDeviceDirectory;
 use std::net::IpAddr;
 use uuid::Uuid;
 
 #[derive(Default, Debug)]
 struct ChainDnsServerInitInfo {
-    dns_rules: Vec<landscape_common::dns::rule::DNSRuntimeRule>,
-    redirect_rules: Vec<landscape_common::dns::redirect::DNSRedirectRuntimeRule>,
+    dns_rules: Vec<landscape_common::domain::dns::rule::DNSRuntimeRule>,
+    redirect_rules: Vec<landscape_common::domain::dns::redirect::DNSRedirectRuntimeRule>,
 }
 
 #[cfg(test)]
@@ -181,12 +181,12 @@ mod tests {
     use hickory_proto::rr::rdata::A;
     use hickory_proto::rr::{RData, Record, RecordType};
     use landscape_common::{
-        dns::{
+        domain::dns::{
             config::DnsUpstreamConfig,
             redirect::{DNSRedirectRuntimeRule, DnsRedirectAnswerMode},
             rule::{DNSRuntimeRule, DomainConfig, DomainMatchType, FilterResult},
         },
-        flow::mark::FlowMark,
+        domain::flow::mark::FlowMark,
     };
     use std::str::FromStr;
     use std::{
@@ -196,13 +196,21 @@ mod tests {
     use uuid::Uuid;
 
     #[derive(Default)]
-    struct RecordingSink(std::sync::Mutex<Vec<landscape_common::flow::FlowMarkInfo>>);
+    struct RecordingSink(std::sync::Mutex<Vec<landscape_common::domain::flow::FlowMarkInfo>>);
 
     impl DnsResultSink for RecordingSink {
-        fn record_dns_answer(&self, _: u32, marks: Vec<landscape_common::flow::FlowMarkInfo>) {
+        fn record_dns_answer(
+            &self,
+            _: u32,
+            marks: Vec<landscape_common::domain::flow::FlowMarkInfo>,
+        ) {
             self.0.lock().unwrap().extend(marks);
         }
-        fn refresh_dns_marks(&self, _: u32, marks: Vec<landscape_common::flow::FlowMarkInfo>) {
+        fn refresh_dns_marks(
+            &self,
+            _: u32,
+            marks: Vec<landscape_common::domain::flow::FlowMarkInfo>,
+        ) {
             *self.0.lock().unwrap() = marks;
         }
         fn rebuild_route_cache(&self) {}
@@ -261,7 +269,7 @@ mod tests {
     fn handler_with_pool(
         init: ChainDnsServerInitInfo,
         pool: &Arc<ResolvePool>,
-        sink: Arc<dyn landscape_common::flow::DnsResultSink>,
+        sink: Arc<dyn landscape_common::domain::flow::DnsResultSink>,
     ) -> DnsRequestHandler {
         let (redirect, resolve) = DnsRequestHandler::test_engines_with_pool(init, pool);
         DnsRequestHandler::from_engines(

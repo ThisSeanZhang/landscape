@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
 use landscape_common::LAND_ARP_SCAN_INTERVAL;
-use landscape_common::config_service::enrolled_device::EnrolledDevice;
+use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::event::hub::{
     EnrolledDeviceEvent, IPv4AssignEvent, IPv4AssignInfo, IPv6AssignEvent, IPv6AssignInfo,
     IPv6AssignSource, Ipv6AssignAddress, LanDeviceChange, LanDeviceEvent, LanDeviceEventSender,

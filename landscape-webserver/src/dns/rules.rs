@@ -1,12 +1,12 @@
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::config::{ConfigId, FlowId};
-use landscape_common::dns::rule::DNSRuleConfig;
-use landscape_common::service::controller::{ConfigStoreController, ConfigStoreFlowController};
+use landscape_common::database::controller::{ConfigStoreController, ConfigStoreFlowController};
+use landscape_common::database::{ConfigId, FlowId};
+use landscape_common::domain::dns::rule::DNSRuleConfig;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use landscape_common::dns::rule::DnsRuleError;
+use landscape_common::domain::dns::rule::DnsRuleError;
 
 use crate::LandscapeApp;
 use crate::api::JsonBody;

@@ -6,10 +6,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use landscape_common::sys_service::route_service::LanRouteInfo;
-use landscape_common::sys_service::route_service::LanRouteMode;
-use landscape_common::sys_service::route_service::RouteTargetInfo;
-use landscape_common::sys_service::route_service::WanRouteTarget;
+use landscape_common::route::LanRouteInfo;
+use landscape_common::route::LanRouteMode;
+use landscape_common::route::RouteTargetInfo;
+use landscape_common::route::WanRouteTarget;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 use crate::sys_service::route::IpRouteService;

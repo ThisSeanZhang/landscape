@@ -1,6 +1,6 @@
 use crate::repository::{FlowFilterExpr, UpdateActiveModel};
-use landscape_common::flow::ip_mark::WanIpRuleConfig;
-use landscape_common::flow::mark::FlowMark;
+use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
+use landscape_common::domain::flow::mark::FlowMark;
 use migration::SimpleExpr;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -86,7 +86,7 @@ impl UpdateActiveModel<ActiveModel> for WanIpRuleConfig {
 }
 
 impl FlowFilterExpr for DstIpRuleConfigModel {
-    fn get_flow_filter(id: landscape_common::config::FlowId) -> SimpleExpr {
+    fn get_flow_filter(id: landscape_common::database::FlowId) -> SimpleExpr {
         Column::FlowId.eq(id)
     }
 }

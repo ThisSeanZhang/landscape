@@ -7,12 +7,12 @@ use std::{
 
 use landscape_common::{
     database::error::DbError,
+    domain::lan::ipv6::LanPrefixGroupConfig,
     event::hub::{IPv6AssignEvent, IPv6AssignEventSender, IPv6AssignInfo, Ipv6AssignAddress},
-    lan_service::lan_ipv6::LanPrefixGroupConfig,
     net::MacAddr,
     net_proto::icmpv6::messages::Icmpv6Message,
+    route::{LanIPv6RouteKey, LanRouteInfo, LanRouteMode},
     service::{ServiceHandle, ServiceStatus},
-    sys_service::route_service::{LanIPv6RouteKey, LanRouteInfo, LanRouteMode},
 };
 use landscape_core::pd_prefix::IAPrefixMap;
 use tokio::sync::{mpsc, watch};
@@ -35,7 +35,7 @@ use crate::{
     sys_service::route::IpRouteService,
 };
 use dashmap::DashMap;
-use landscape_common::lan_service::mac_binding::MacBindingDataplane;
+use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 
 use landscape_ebpf::chain::ip6_dao_event::Ip6DaoEvent;
 use uuid::Uuid;

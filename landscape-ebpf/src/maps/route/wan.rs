@@ -12,10 +12,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use landscape_common::config::FlowId;
-use landscape_common::flow::config::FlowBalanceMode;
-use landscape_common::sys_service::route_service::WanRouteTarget;
-use landscape_common::sys_service::route_service::dataplane::{
+use landscape_common::database::FlowId;
+use landscape_common::domain::flow::config::FlowBalanceMode;
+use landscape_common::route::WanRouteTarget;
+use landscape_common::route::dataplane::{
     FlowWanTargets, PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate,
 };
 use libbpf_rs::{MapCore, MapFlags, MapHandle};
@@ -344,16 +344,16 @@ mod tests {
     use crate::maps::route::{RT4_FLOW_TARGET_MAP_SPEC, RT6_FLOW_TARGET_MAP_SPEC};
     use zerocopy::FromBytes;
 
-    fn dummy_v4(ifindex: u32) -> landscape_common::sys_service::route_service::RouteTargetInfo {
-        landscape_common::sys_service::route_service::RouteTargetInfo::dummy(
+    fn dummy_v4(ifindex: u32) -> landscape_common::route::RouteTargetInfo {
+        landscape_common::route::RouteTargetInfo::dummy(
             ifindex,
             "wan",
             IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
         )
     }
 
-    fn dummy_v6(ifindex: u32) -> landscape_common::sys_service::route_service::RouteTargetInfo {
-        landscape_common::sys_service::route_service::RouteTargetInfo::dummy(
+    fn dummy_v6(ifindex: u32) -> landscape_common::route::RouteTargetInfo {
+        landscape_common::route::RouteTargetInfo::dummy(
             ifindex,
             "wan",
             IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),

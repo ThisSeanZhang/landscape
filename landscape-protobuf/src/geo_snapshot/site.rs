@@ -1,8 +1,8 @@
 use std::{io::Read, path::PathBuf};
 
 use landscape_common::{
-    config_service::geo::{site_attributes_to_json, site_pattern_is_valid},
-    dns::{domain::normalize_domain_string_in_place, rule::DomainMatchType},
+    domain::dns::{domain::normalize_domain_string_in_place, rule::DomainMatchType},
+    domain::geo::{site_attributes_to_json, site_pattern_is_valid},
 };
 
 use super::{

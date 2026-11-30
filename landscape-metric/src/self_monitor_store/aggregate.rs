@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use landscape_common::memtrack::{CompactSnapshot, SlotCounters, subsystem_label};
-use landscape_common::self_monitor::memory::{MemMinuteRecord, PROCESS_SUBSYSTEM};
+use landscape_common::system::metric::self_monitor::memory::{MemMinuteRecord, PROCESS_SUBSYSTEM};
 
 #[derive(Default)]
 struct SubsystemMinuteAcc {

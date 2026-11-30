@@ -1,13 +1,13 @@
 use landscape_common::{
     concurrency::task_label,
-    config_service::geo::{
+    database::controller::ConfigStoreController,
+    database::store::{Change, ConfigStore},
+    domain::flow::ip_mark::{IpMarkInfo, WanIPRuleSource, WanIpRuleConfig},
+    domain::geo::{
         GeoError, GeoFileCacheKey, GeoIpConfig, GeoIpLookupResult, GeoIpSource, GeoIpSourceConfig,
         GeoSourceKind, GeoTaskPhase, GeoTaskProgress, QueryGeoKey, RawDatState,
     },
-    database::store::{Change, ConfigStore},
-    flow::ip_mark::{IpMarkInfo, WanIPRuleSource, WanIpRuleConfig},
     memtrack::{TaggedFuture, subsystem_from_task_label},
-    service::controller::ConfigStoreController,
     utils::time::get_f64_timestamp,
 };
 use uuid::Uuid;
@@ -16,7 +16,7 @@ use std::{
     collections::HashMap, collections::HashSet, fs, future::Future, net::IpAddr, time::Duration,
 };
 
-use landscape_common::{args::LAND_HOME_PATH, event::dns::DstIpEvent};
+use landscape_common::{cli::web::LAND_HOME_PATH, event::dns::DstIpEvent};
 use landscape_core::geo_cache::{
     CacheWriteOutcome, GeoCacheDatabase, IpCacheRepository, IpCidrRow,
 };
@@ -130,8 +130,8 @@ impl GeoIpService {
 
     pub async fn extend_geo_key_ips(
         &self,
-        geo_key: &landscape_common::config_service::geo::GeoConfigKey,
-        output: &mut Vec<landscape_common::flow::ip_mark::IpConfig>,
+        geo_key: &landscape_common::domain::geo::GeoConfigKey,
+        output: &mut Vec<landscape_common::domain::flow::ip_mark::IpConfig>,
     ) {
         if let Err(e) =
             self.cache.extend_cidrs(&geo_key.name, &geo_key.key, output, |cidr| cidr).await
@@ -350,9 +350,9 @@ impl GeoIpService {
     async fn write_direct_to_cache(
         &self,
         name: &str,
-        data: &[landscape_common::config_service::geo::GeoIpDirectItem],
+        data: &[landscape_common::domain::geo::GeoIpDirectItem],
     ) -> GeoCacheApplyResult {
-        let result: HashMap<String, Vec<landscape_common::flow::ip_mark::IpConfig>> =
+        let result: HashMap<String, Vec<landscape_common::domain::flow::ip_mark::IpConfig>> =
             data.iter().map(|item| (item.key.clone(), item.values.clone())).collect();
         self.replace_cache_by_name(name, result).await
     }
@@ -360,7 +360,7 @@ impl GeoIpService {
     async fn replace_cache_by_name(
         &self,
         name: &str,
-        result: HashMap<String, Vec<landscape_common::flow::ip_mark::IpConfig>>,
+        result: HashMap<String, Vec<landscape_common::domain::flow::ip_mark::IpConfig>>,
     ) -> GeoCacheApplyResult {
         let mut apply = GeoCacheApplyResult::default();
         let mut stale_keys: HashSet<GeoFileCacheKey> =
@@ -438,13 +438,17 @@ impl GeoIpService {
 
         let hits = self.cache.lookup_ip(ip).await.map_err(GeoError::from)?;
 
-        let mut grouped: HashMap<GeoFileCacheKey, Vec<landscape_common::flow::ip_mark::IpConfig>> =
-            HashMap::new();
+        let mut grouped: HashMap<
+            GeoFileCacheKey,
+            Vec<landscape_common::domain::flow::ip_mark::IpConfig>,
+        > = HashMap::new();
         for hit in hits {
-            grouped.entry(hit.key).or_default().push(landscape_common::flow::ip_mark::IpConfig {
-                ip: hit.network,
-                prefix: hit.prefix_len as u32,
-            });
+            grouped.entry(hit.key).or_default().push(
+                landscape_common::domain::flow::ip_mark::IpConfig {
+                    ip: hit.network,
+                    prefix: hit.prefix_len as u32,
+                },
+            );
         }
 
         let mut result = grouped

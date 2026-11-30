@@ -5,7 +5,7 @@ use std::os::unix::io::AsRawFd;
 use std::sync::Arc;
 use std::time::Duration;
 
-use landscape_common::dns::bind::DnsBindConfig;
+use landscape_common::domain::dns::bind::DnsBindConfig;
 use tokio::net::UdpSocket as TokioUdpSocket;
 use tokio::net::{TcpSocket, TcpStream as TokioTcpStream};
 

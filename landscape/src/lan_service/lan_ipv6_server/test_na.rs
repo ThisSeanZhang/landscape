@@ -1,10 +1,8 @@
 use std::net::Ipv6Addr;
 
 use landscape_common::{
-    lan_service::lan_ipv6::DHCPv6IANAConfig,
-    lan_service::lan_ipv6::{
-        LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig,
-    },
+    domain::lan::ipv6::DHCPv6IANAConfig,
+    domain::lan::ipv6::{LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig},
     net::MacAddr,
 };
 use landscape_core::pd_prefix::IAPrefixMap;

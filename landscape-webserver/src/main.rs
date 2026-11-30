@@ -15,16 +15,18 @@ use colored::Colorize;
 use landscape::boot::{
     boot_check, log::init_logger, prepare_init_config_import, write_config_toml, write_init_lock,
 };
-use landscape_common::lan_service::lan_route::RouteLanServiceConfig;
+use landscape_common::domain::lan::route::RouteLanServiceConfig;
 use landscape_common::{
     VERSION,
-    args::{DbAction, LAND_ARGS, LAND_HOME_PATH, LandscapeAction},
+    cli::web::{DbAction, LAND_ARGS, LAND_HOME_PATH, LandscapeAction},
     concurrency::{runtime_thread_name_fn, spawn_task, task_label, thread_name},
     database::error::DbError,
     database::store::ConfigStore,
-    sys_config::RuntimeConfig,
+    system::config::RuntimeConfig,
 };
-use landscape_common::{config::InitConfig, lan_service::lan_dhcpv4::config::DHCPv4ServiceConfig};
+use landscape_common::{
+    domain::init::InitConfig, domain::lan::dhcpv4::config::DHCPv4ServiceConfig,
+};
 use landscape_core::cert::build_tls_server_config_with_shared_resolver;
 use landscape_core::time::SyncTimeService;
 use landscape_database::provider::LandscapeDBServiceProvider;
@@ -89,7 +91,7 @@ pub enum StartupError {
     #[error(transparent)]
     Database(#[from] DbError),
     #[error(transparent)]
-    InitConfig(#[from] landscape_common::config::InitConfigError),
+    InitConfig(#[from] landscape_common::domain::init::InitConfigError),
     #[error("{0}")]
     Cert(String),
     #[error("previous metric service is still stopping: {0}")]
@@ -344,7 +346,7 @@ async fn async_main() -> Result<(), StartupError> {
     // touch the database, eBPF or the running system, so handle it before any
     // logging / time-sync side effects.
     if let Some(LandscapeAction::Config(config_args)) = &args.action {
-        landscape_common::config::cli::run_config_cli(config_args)
+        landscape_common::cli::config::run_config_cli(config_args)
             .map_err(|e| StartupError::Config(e.to_string()))?;
         return Ok(());
     }

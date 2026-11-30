@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use landscape_common::metric::connect::{
+use landscape_common::system::metric::connect::{
     ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectHistoryStatus,
     ConnectKey, ConnectMetric, ConnectMetricPoint, ConnectSortKey, ConnectStatusType,
     IpHistoryStat, MetricResolution, SortOrder,
@@ -1003,7 +1003,7 @@ async fn delete_table_in_slices(
 mod tests {
     use super::*;
     use crate::sink::persistent::sqlite::open_connect_pool;
-    use landscape_common::metric::connect::{ConnectKey, ConnectMetric, ConnectStatusType};
+    use landscape_common::system::metric::connect::{ConnectKey, ConnectMetric, ConnectStatusType};
     use std::net::{IpAddr, Ipv4Addr};
 
     fn test_metric(

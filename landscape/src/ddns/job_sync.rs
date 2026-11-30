@@ -1,15 +1,15 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv6Addr};
 
-use landscape_common::cert::order::DnsProviderConfig;
 use landscape_common::concurrency::task_label;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::ddns::{
+use landscape_common::domain::cert::order::DnsProviderConfig;
+use landscape_common::domain::ddns::{
     DdnsJob, DdnsJobRuntime, DdnsJobStatus, DdnsRecordRuntime, DdnsRuntimeReason, DdnsSource,
     DdnsTaskPhase, IpFamily,
 };
-use landscape_common::lan_service::lan_ipv6::{combine_ipv6_prefix_suffix, extract_ipv6_suffix};
-use landscape_common::sys_service::route_service::RouteOwner;
+use landscape_common::domain::lan::ipv6::{combine_ipv6_prefix_suffix, extract_ipv6_suffix};
+use landscape_common::route::RouteOwner;
 use landscape_core::lan_device::AddressSourceV6;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;

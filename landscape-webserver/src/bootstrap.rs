@@ -35,10 +35,10 @@ use landscape::{
 };
 
 use landscape_common::{
-    args::LAND_ARGS,
+    cli::web::LAND_ARGS,
     database::{error::DbError, store::ConfigStore},
     event::hub::EventHub,
-    sys_config::{AuthRuntimeConfig, RuntimeConfig},
+    system::config::{AuthRuntimeConfig, RuntimeConfig},
 };
 use landscape_core::lan_device::LanDeviceDirectory;
 use landscape_core::pd_prefix::IAPrefixMap;

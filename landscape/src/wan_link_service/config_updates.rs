@@ -3,8 +3,8 @@ use std::mem::discriminant;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use landscape_common::domain::wan::link::WanLinkConfig;
 use landscape_common::service::manager::{RestartError, ServiceManager, ServiceStarterTrait};
-use landscape_common::wan_link::WanLinkConfig;
 use tokio::sync::watch;
 use uuid::Uuid;
 

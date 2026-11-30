@@ -1,6 +1,6 @@
 use crate::app::system_config::{SystemConfigChange, SystemConfigEditor};
 use axum::extract::State;
-use landscape_common::sys_config::ChangePasswordRequest;
+use landscape_common::system::config::ChangePasswordRequest;
 
 use crate::api::{JsonBody, LandscapeApiResp};
 use crate::error::LandscapeApiResult;

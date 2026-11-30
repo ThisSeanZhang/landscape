@@ -1,7 +1,7 @@
 use std::fmt::Debug;
 
 use async_trait::async_trait;
-use landscape_common::config::FlowId;
+use landscape_common::database::FlowId;
 use landscape_common::database::error::DbError;
 use landscape_common::database::repository::LandscapeDBStore;
 use sea_orm::{

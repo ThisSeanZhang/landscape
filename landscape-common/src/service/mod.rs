@@ -12,6 +12,7 @@ use tracing::Instrument;
 pub mod controller;
 pub mod error;
 pub mod manager;
+pub mod zone;
 
 pub use error::ServiceConfigError;
 

@@ -1,15 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
-use landscape_common::config_service::enrolled_device::EnrolledDevice;
-use landscape_common::config_service::static_nat::config4::{
-    RuntimeStaticNatMappingV4Config, StaticNatMappingV4Config, StaticNatV4Target,
-};
-use landscape_common::config_service::static_nat::error::StaticNatError;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
+use landscape_common::domain::device::EnrolledDevice;
+use landscape_common::domain::static_nat::config4::{
+    RuntimeStaticNatMappingV4Config, StaticNatMappingV4Config, StaticNatV4Target,
+};
+use landscape_common::domain::static_nat::error::StaticNatError;
+use landscape_common::domain::wan::link::RuntimeWanLinkConfig;
+use landscape_common::domain::wan::nat::config::NatConfig;
 use landscape_common::service::ServiceConfigError;
-use landscape_common::wan_link::RuntimeWanLinkConfig;
-use landscape_common::wan_service::nat::config::NatConfig;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{
@@ -233,14 +233,14 @@ impl landscape_common::database::validator::StoreValidator<StaticNatMappingV4Con
 
 #[cfg(test)]
 mod tests {
-    use landscape_common::config_service::static_nat::config::StaticMapPair;
-    use landscape_common::config_service::static_nat::config4::{
-        StaticNatMappingV4Config, StaticNatV4Target,
-    };
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::domain::static_nat::config::StaticMapPair;
+    use landscape_common::domain::static_nat::config4::{
+        StaticNatMappingV4Config, StaticNatV4Target,
+    };
+    use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind, WanLinkNatConfig};
     use landscape_common::service::ServiceConfigError;
-    use landscape_common::wan_link::{WanLinkConfig, WanLinkKind, WanLinkNatConfig};
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;
@@ -504,12 +504,12 @@ mod tests {
         let id = Uuid::new_v4();
         provider
             .wan_link_store()
-            .upsert(landscape_common::wan_link::WanLinkConfig {
+            .upsert(landscape_common::domain::wan::link::WanLinkConfig {
                 id,
                 name: String::new(),
                 attach_iface_name: "eth0".to_string(),
                 link_chain_id: 0,
-                kind: landscape_common::wan_link::WanLinkKind::Ethernet,
+                kind: landscape_common::domain::wan::link::WanLinkKind::Ethernet,
                 v4: Default::default(),
                 pd: Default::default(),
                 nat: Default::default(),

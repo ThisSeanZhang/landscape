@@ -9,7 +9,7 @@ use axum::{
 };
 use landscape_common::{
     concurrency::{spawn_task, task_label},
-    docker::image::ImgPullEvent,
+    system::docker::image::ImgPullEvent,
 };
 use tokio::sync::broadcast;
 

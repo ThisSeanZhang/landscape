@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use landscape_common::{
-    ddns::IpFamily,
-    sys_service::route_service::{
+    domain::ddns::IpFamily,
+    route::{
         RouteOwner, RouteTargetInfo, WanRouteTarget,
         dataplane::{FlowWanTargets, RouteTableDataplane, WanTargetBatch, WanTargetCandidate},
     },

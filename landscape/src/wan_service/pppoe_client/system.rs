@@ -1,11 +1,9 @@
 use std::net::IpAddr;
 
+use landscape_common::domain::wan::chain::dataplane::PppoeEgressTmpl;
 use landscape_common::ebpf::DataplaneGuard;
 use landscape_common::net::MacAddr;
-use landscape_common::sys_service::route_service::{
-    LanRouteInfo, LanRouteMode, RouteTargetInfo, WanRouteTarget,
-};
-use landscape_common::wan_service::wan_chain::dataplane::PppoeEgressTmpl;
+use landscape_common::route::{LanRouteInfo, LanRouteMode, RouteTargetInfo, WanRouteTarget};
 use std::sync::Arc;
 
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;

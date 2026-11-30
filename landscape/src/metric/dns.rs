@@ -1,8 +1,8 @@
 use super::supervisor::{
     MetricComponent, Pipeline, drain, first_attempt_complete, wait_for_change,
 };
-use landscape_common::metric::dns::DnsMetricReporter;
-use landscape_common::{service::ServiceStatus, sys_config::DnsMetricRuntimeConfig};
+use landscape_common::system::metric::dns::DnsMetricReporter;
+use landscape_common::{service::ServiceStatus, system::config::DnsMetricRuntimeConfig};
 use landscape_metric::DnsMetricEngine;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{oneshot, watch};
