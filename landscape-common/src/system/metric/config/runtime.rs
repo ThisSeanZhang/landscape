@@ -1,4 +1,6 @@
-use super::config::{ConnectMetricConfig, DnsMetricConfig, MetricStoreBackend, MetricStoreConfig};
+use super::settings::{
+    ConnectMetricConfig, DnsMetricConfig, MetricStoreBackend, MetricStoreConfig,
+};
 use crate::system::config::{RuntimeConfigSource, runtime::repair_on_error};
 use crate::system::metric::MetricError;
 

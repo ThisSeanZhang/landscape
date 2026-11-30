@@ -1,9 +1,9 @@
 pub mod api;
-pub mod config;
 pub mod runtime;
+pub mod settings;
 pub use api::*;
-pub use config::{
+pub use runtime::{ConnectMetricRuntimeConfig, DnsMetricRuntimeConfig, MetricStoreRuntimeConfig};
+pub use settings::{
     ConnectMetricConfig, DnsMetricConfig, LandscapeMetricConfig, MetricStoreBackend,
     MetricStoreConfig,
 };
-pub use runtime::{ConnectMetricRuntimeConfig, DnsMetricRuntimeConfig, MetricStoreRuntimeConfig};

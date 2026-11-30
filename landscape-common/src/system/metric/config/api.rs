@@ -1,4 +1,4 @@
-use super::config::{ConnectMetricConfig, DnsMetricConfig};
+use super::settings::{ConnectMetricConfig, DnsMetricConfig};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]

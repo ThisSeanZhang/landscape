@@ -2,13 +2,13 @@ use axum::extract::{Path, State};
 use landscape::{get_existing_linklocal, get_iface_by_name, set_iface_ip_no_limit};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::controller::ConfigStoreController;
-use landscape_common::domain::iface::iface::{IfaceTopology, IfacesInfo};
+use landscape_common::domain::iface::api::{IfaceTopology, IfacesInfo};
 use landscape_common::{
-    domain::iface::iface::BridgeCreate,
+    domain::iface::api::BridgeCreate,
     domain::iface::{IfaceCpuSoftBalance, NetworkIfaceConfig},
 };
 use landscape_common::{
-    domain::iface::iface::{AddController, ChangeZone},
+    domain::iface::api::{AddController, ChangeZone},
     domain::iface::{IfaceZoneType, WifiMode},
 };
 use std::net::IpAddr;

@@ -3,8 +3,8 @@ use libc::{c_char, if_nametoindex};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 
+pub mod api;
 pub mod config;
-pub mod iface;
 pub mod wifi;
 
 pub use config::*;
