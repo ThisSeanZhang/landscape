@@ -40,6 +40,10 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Cert(#[from] crate::domain::cert::error::CertConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Ddns(#[from] crate::domain::ddns::error::DdnsConfigError),
 }
 
 impl ServiceConfigError {

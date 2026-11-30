@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use landscape_common::concurrency::task_label;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::domain::ddns::{DdnsError, DdnsJob, DdnsJobRuntime, DdnsTaskProgress};
+use landscape_common::domain::ddns::{
+    DdnsConfigError, DdnsError, DdnsJob, DdnsJobRuntime, DdnsServiceError, DdnsTaskProgress,
+};
 use landscape_common::event::hub::{
     IAPrefixEvent, IAPrefixEventReader, LanDeviceChange, LanDeviceEventReader,
 };
@@ -128,11 +130,11 @@ impl DdnsService {
 
     pub async fn sync_job_now(&self, job_id: Uuid) -> Result<DdnsJobRuntime, DdnsError> {
         let job =
-            self.store.find_by_id(job_id).await?.ok_or_else(|| DdnsError::JobNotFound(job_id))?;
+            self.store.find_by_id(job_id).await?.ok_or(DdnsConfigError::JobNotFound(job_id))?;
 
         if job.enable {
             if !self.spawn_job_sync_strict(job.clone()) {
-                return Err(DdnsError::TaskInProgress(job_id));
+                return Err(DdnsServiceError::TaskInProgress(job_id).into());
             }
         } else {
             self.sync_runtime_for_job(&job).await;
@@ -327,20 +329,20 @@ impl DdnsService {
 
     pub async fn checked_set_job(&self, mut config: DdnsJob) -> Result<DdnsJob, DdnsError> {
         if self.tasks.has_task(config.id) {
-            return Err(DdnsError::TaskInProgress(config.id));
+            return Err(DdnsServiceError::TaskInProgress(config.id).into());
         }
-        config.normalize_for_save().map_err(DdnsError::InvalidConfig)?;
-        config.validate().map_err(DdnsError::InvalidConfig)?;
+        config.normalize_for_save().map_err(DdnsConfigError::InvalidConfig)?;
+        config.validate().map_err(DdnsConfigError::InvalidConfig)?;
         let profile = self
             .profile_store
             .find_by_id(config.provider_profile_id)
             .await?
-            .ok_or_else(|| DdnsError::ProviderProfileNotFound(config.provider_profile_id))?;
+            .ok_or(DdnsConfigError::ProviderProfileNotFound(config.provider_profile_id))?;
         build_record_updater(&profile.provider_config)
-            .map_err(|e| DdnsError::ProviderUnavailable(e.to_string()))?;
+            .map_err(|e| DdnsServiceError::ProviderUnavailable(e.to_string()))?;
         validate_provider_zone_access(&profile.provider_config, &config.zone_name)
             .await
-            .map_err(|e| DdnsError::ZoneAccessDenied(e.to_string()))?;
+            .map_err(|e| DdnsServiceError::ZoneAccessDenied(e.to_string()))?;
 
         // Capture before save: the notify rebuild drops last_published_ips.
         let disable_cleanup = match self.store.find_by_id(config.id).await? {
@@ -366,7 +368,7 @@ impl DdnsService {
 
     pub async fn checked_delete(&self, id: Uuid) -> Result<Option<DdnsJob>, DdnsError> {
         if self.tasks.has_task(id) {
-            return Err(DdnsError::TaskInProgress(id));
+            return Err(DdnsServiceError::TaskInProgress(id).into());
         }
         let targets = self.cleanup_targets(id).await;
         let deleted = self.delete(id).await?;
@@ -506,7 +508,7 @@ impl DdnsService {
 
     pub async fn cancel_job_sync(&self, job_id: Uuid) -> Result<DdnsJobRuntime, DdnsError> {
         let job =
-            self.store.find_by_id(job_id).await?.ok_or_else(|| DdnsError::JobNotFound(job_id))?;
+            self.store.find_by_id(job_id).await?.ok_or(DdnsConfigError::JobNotFound(job_id))?;
         self.tasks.cancel_task(job_id);
         Ok(self
             .runtime

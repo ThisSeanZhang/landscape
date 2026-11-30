@@ -212,7 +212,8 @@ pub fn fqdn_for_zone_record(zone_name: &str, record_name: &str) -> Result<String
 impl crate::database::validator::ValidatableConfig for DdnsJob {
     fn validate(&self) -> Result<(), crate::service::ServiceConfigError> {
         DdnsJob::validate(self)
-            .map_err(|reason| crate::service::ServiceConfigError::InvalidConfig { reason })
+            .map_err(super::DdnsConfigError::InvalidConfig)
+            .map_err(crate::service::ServiceConfigError::from)
     }
 }
 

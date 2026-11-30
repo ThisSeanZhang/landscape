@@ -258,7 +258,7 @@ mod tests {
     use landscape_common::database::ConfigId;
     use landscape_common::database::error::DbError;
     use landscape_common::domain::cert::{CertConfigError, CertError};
-    use landscape_common::domain::ddns::DdnsError;
+    use landscape_common::domain::ddns::{DdnsConfigError, DdnsError};
     use landscape_common::domain::dns::provider_profile::{
         DnsProviderProfileConfigError, DnsProviderProfileError,
     };
@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn nested_db_error_conflict_delegates_id_status_and_message() {
         for e in [
-            LandscapeApiError::Ddns(DdnsError::Internal(DbError::Conflict)),
+            LandscapeApiError::Ddns(DdnsError::Database(DbError::Conflict)),
             LandscapeApiError::FlowRule(FlowRuleError::Database(DbError::Conflict)),
             LandscapeApiError::StaticNat(StaticNatError::Database(DbError::Conflict)),
             LandscapeApiError::LanIPv6(LanIPv6Error::Internal(DbError::Conflict)),
@@ -407,6 +407,15 @@ mod tests {
                 "Configuration has been modified by others. Please refresh and try again."
             );
         }
+    }
+
+    #[test]
+    fn nested_ddns_config_error_preserves_id_and_status() {
+        let e = LandscapeApiError::ServiceConfig(ServiceConfigError::Ddns(
+            DdnsConfigError::InvalidConfig("bad".to_string()),
+        ));
+        assert_eq!(e.error_id(), "ddns.invalid_config");
+        assert_eq!(e.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[test]
@@ -454,7 +463,7 @@ mod tests {
     #[test]
     fn nested_db_error_database_is_redacted() {
         let db_err = DbError::Database(DbErr::Custom("secret constraint detail".to_string()));
-        let e = LandscapeApiError::Ddns(DdnsError::Internal(db_err));
+        let e = LandscapeApiError::Ddns(DdnsError::Database(db_err));
         assert_eq!(e.error_id(), "database.error");
         assert_eq!(e.http_status(), StatusCode::INTERNAL_SERVER_ERROR);
         let msg = e.to_public_message();
@@ -464,7 +473,7 @@ mod tests {
 
     #[test]
     fn nested_db_error_conflict_response_is_409() {
-        let e = LandscapeApiError::Ddns(DdnsError::Internal(DbError::Conflict));
+        let e = LandscapeApiError::Ddns(DdnsError::Database(DbError::Conflict));
         let resp = e.into_response();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
     }
