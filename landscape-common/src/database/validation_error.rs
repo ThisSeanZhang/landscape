@@ -7,10 +7,6 @@ pub enum ServiceConfigError {
     #[api_error(id = "service.config_not_found", status = 404)]
     NotFound { service_name: &'static str },
 
-    #[error("Invalid service config: {reason}")]
-    #[api_error(id = "service.invalid_config", status = 422)]
-    InvalidConfig { reason: String },
-
     /// Validation could not complete (e.g. a cross-domain read failed);
     /// the detailed reason is logged at the call site via [`Self::internal`],
     /// never stored or shown to the frontend.
@@ -51,6 +47,14 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Dhcp(#[from] crate::domain::lan::dhcpv4::error::DhcpConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    LanIpv6(#[from] crate::domain::lan::ipv6::error::LanIPv6ConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Wifi(#[from] crate::domain::lan::wifi::error::WifiConfigError),
 
     #[error(transparent)]
     #[api_error(transparent)]

@@ -4,11 +4,12 @@ use std::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 
 use crate::LANDSCAPE_DEFAULT_LAN_NAME;
-use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
 use crate::net_proto::udp::dhcp::{DhcpV4Option, Encodable};
 use crate::service::manager::ServiceKeyProvider;
 use crate::utils::time::get_f64_timestamp;
+
+use super::error::DhcpConfigError;
 
 use crate::{
     LANDSCAPE_DEFAULE_LAN_DHCP_RANGE_START, LANDSCAPE_DEFAULE_LAN_DHCP_SERVER_IP,
@@ -205,56 +206,56 @@ impl CustomDhcpOption {
     ///
     /// - String options (TFTP/Bootfile) must be non-empty ASCII and <= 255 bytes.
     /// - Binary options (VendorExtensions) must be non-empty and <= 255 bytes.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), DhcpConfigError> {
         match self {
             CustomDhcpOption::TFTPServerName(s) => {
                 if s.is_empty() {
-                    return Err("TFTPServerName must not be empty".into());
+                    return Err(DhcpConfigError::EmptyOptionValue { option: "TFTPServerName" });
                 }
                 if !s.is_ascii() {
-                    return Err("TFTPServerName must contain only ASCII characters".into());
+                    return Err(DhcpConfigError::NonAsciiOptionValue { option: "TFTPServerName" });
                 }
                 if s.len() > MAX_CUSTOM_OPTION_DATA_LEN {
-                    return Err(format!(
-                        "TFTPServerName too long ({} bytes, max {})",
-                        s.len(),
-                        MAX_CUSTOM_OPTION_DATA_LEN
-                    ));
+                    return Err(DhcpConfigError::OptionValueTooLong {
+                        option: "TFTPServerName",
+                        len: s.len(),
+                        max: MAX_CUSTOM_OPTION_DATA_LEN,
+                    });
                 }
             }
             CustomDhcpOption::BootfileName(s) => {
                 if s.is_empty() {
-                    return Err("BootfileName must not be empty".into());
+                    return Err(DhcpConfigError::EmptyOptionValue { option: "BootfileName" });
                 }
                 if !s.is_ascii() {
-                    return Err("BootfileName must contain only ASCII characters".into());
+                    return Err(DhcpConfigError::NonAsciiOptionValue { option: "BootfileName" });
                 }
                 if s.len() > MAX_CUSTOM_OPTION_DATA_LEN {
-                    return Err(format!(
-                        "BootfileName too long ({} bytes, max {})",
-                        s.len(),
-                        MAX_CUSTOM_OPTION_DATA_LEN
-                    ));
+                    return Err(DhcpConfigError::OptionValueTooLong {
+                        option: "BootfileName",
+                        len: s.len(),
+                        max: MAX_CUSTOM_OPTION_DATA_LEN,
+                    });
                 }
             }
             CustomDhcpOption::VendorExtensions(hex) => {
                 if hex.is_empty() {
-                    return Err("VendorExtensions must not be empty".into());
+                    return Err(DhcpConfigError::EmptyOptionValue { option: "VendorExtensions" });
                 }
-                let bytes = hex_decode(hex).map_err(|e| format!("VendorExtensions: {}", e))?;
+                let bytes = hex_decode(hex).map_err(|_| DhcpConfigError::InvalidVendorHex)?;
                 if bytes.len() > MAX_CUSTOM_OPTION_DATA_LEN {
-                    return Err(format!(
-                        "VendorExtensions too long ({} bytes, max {})",
-                        bytes.len(),
-                        MAX_CUSTOM_OPTION_DATA_LEN
-                    ));
+                    return Err(DhcpConfigError::OptionValueTooLong {
+                        option: "VendorExtensions",
+                        len: bytes.len(),
+                        max: MAX_CUSTOM_OPTION_DATA_LEN,
+                    });
                 }
             }
             CustomDhcpOption::RelayAgentInformation(_) => {
                 // Eagerly verify the data encodes cleanly so callers of
                 // `to_raw()` never hit an unexpected encode failure at
                 // DHCP server startup time.
-                self.to_raw().map_err(|e| format!("RelayAgentInformation encode failed: {}", e))?;
+                self.to_raw().map_err(|_| DhcpConfigError::InvalidRelayAgentInfo)?;
             }
             CustomDhcpOption::Dnr(config) => validate_dnr_config(config)?,
         }
@@ -262,26 +263,26 @@ impl CustomDhcpOption {
     }
 }
 
-fn validate_dnr_config(config: &DhcpV4DnrOptionConfig) -> Result<(), String> {
+fn validate_dnr_config(config: &DhcpV4DnrOptionConfig) -> Result<(), DhcpConfigError> {
     let DhcpV4DnrOptionConfig::Custom { domains, ips, port, doh_path } = config else {
         return Ok(());
     };
 
     for domain in domains {
         crate::domain::dns::dnr::normalize_advertise_domain(domain)
-            .ok_or_else(|| format!("invalid DNR domain: {domain}"))?;
+            .ok_or_else(|| DhcpConfigError::InvalidDnrDomain { domain: domain.clone() })?;
     }
     for ip in ips {
         if !crate::domain::dns::dnr::is_valid_dnr_ipv4_addr(*ip) {
-            return Err(format!("invalid DNR IPv4 address: {ip}"));
+            return Err(DhcpConfigError::InvalidDnrIpv4 { ip: *ip });
         }
     }
     if matches!(port, Some(0)) {
-        return Err("port must be between 1 and 65535".to_string());
+        return Err(DhcpConfigError::InvalidDnrPort);
     }
     if let Some(path) = doh_path {
         crate::domain::dns::dnr::normalize_doh_path_template(path)
-            .ok_or_else(|| "doh_path must be an ASCII path starting with '/'".to_string())?;
+            .ok_or(DhcpConfigError::InvalidDnrDohPath)?;
     }
     Ok(())
 }
@@ -320,16 +321,12 @@ fn from_hex_digit(b: u8) -> Option<u8> {
 
 /// Validate a list of custom options: no duplicates, and reserved codes are
 /// impossible because `CustomDhcpOption` is an enum (whitelist by construction).
-pub fn validate_custom_options(opts: &[CustomDhcpOption]) -> Result<(), ServiceConfigError> {
+pub fn validate_custom_options(opts: &[CustomDhcpOption]) -> Result<(), DhcpConfigError> {
     let mut seen = HashSet::new();
     for opt in opts {
-        opt.validate().map_err(|e| ServiceConfigError::InvalidConfig {
-            reason: format!("custom option code {}: {}", opt.code(), e),
-        })?;
+        opt.validate()?;
         if !seen.insert(opt.code()) {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("duplicate custom option code {}", opt.code()),
-            });
+            return Err(DhcpConfigError::DuplicateCustomOption { code: opt.code() });
         }
     }
     Ok(())
@@ -339,32 +336,23 @@ pub fn validate_custom_options(opts: &[CustomDhcpOption]) -> Result<(), ServiceC
 ///
 /// - Server-managed codes cannot be filtered.
 /// - No duplicate codes allowed.
-pub fn validate_filter_options(filters: &[u8]) -> Result<(), ServiceConfigError> {
+pub fn validate_filter_options(filters: &[u8]) -> Result<(), DhcpConfigError> {
     let mut seen = HashSet::new();
     for &code in filters {
         if PROTOCOL_RESERVED_OPTION_CODES.contains(&code) {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "filter_options: code {} is protocol reserved ({}) and cannot be used",
-                    code,
-                    option_code_name(code),
-                ),
+            return Err(DhcpConfigError::ProtocolReservedFilterOption {
+                code,
+                name: option_code_name(code),
             });
         }
         if is_server_managed(code) {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "filter_options: code {} ({}) is server-managed and cannot be filtered out \
-                     (would break DHCP functionality)",
-                    code,
-                    option_code_name(code),
-                ),
+            return Err(DhcpConfigError::ServerManagedFilterOption {
+                code,
+                name: option_code_name(code),
             });
         }
         if !seen.insert(code) {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("duplicate filter option code {}", code),
-            });
+            return Err(DhcpConfigError::DuplicateFilterOption { code });
         }
     }
     Ok(())
@@ -458,12 +446,10 @@ pub struct DHCPv4ServerConfig {
 }
 
 impl DHCPv4ServerConfig {
-    pub fn validate(&self) -> Result<(), ServiceConfigError> {
+    pub fn validate(&self) -> Result<(), DhcpConfigError> {
         // mask must be 1-30 (0/31/32 cannot form a usable address pool)
         if self.network_mask == 0 || self.network_mask > 30 {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("network_mask ({}) must be between 1 and 30", self.network_mask),
-            });
+            return Err(DhcpConfigError::InvalidNetworkMask { mask: self.network_mask });
         }
 
         let mask_bits = 0xFFFFFFFFu32 << (32 - self.network_mask);
@@ -477,57 +463,39 @@ impl DHCPv4ServerConfig {
         };
 
         if !is_usable_host(self.server_ip_addr) {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "server_ip_addr ({}) is not a usable host in the /{} subnet",
-                    self.server_ip_addr, self.network_mask
-                ),
+            return Err(DhcpConfigError::InvalidServerIp {
+                ip: self.server_ip_addr,
+                mask: self.network_mask,
             });
         }
 
         if !is_usable_host(self.ip_range_start) {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "ip_range_start ({}) is not in the /{} subnet",
-                    self.ip_range_start, self.network_mask
-                ),
+            return Err(DhcpConfigError::RangeStartOutOfSubnet {
+                ip: self.ip_range_start,
+                mask: self.network_mask,
             });
         }
         if self.ip_range_start == self.server_ip_addr {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "ip_range_start ({}) must not equal server_ip_addr",
-                    self.ip_range_start
-                ),
-            });
+            return Err(DhcpConfigError::RangeStartEqualsServerIp { ip: self.ip_range_start });
         }
 
         if let Some(end) = self.ip_range_end {
             let end_u32 = u32::from(end);
             if end_u32 & mask_bits != network || end_u32 == network {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "ip_range_end ({}) is not in the /{} subnet",
-                        end, self.network_mask
-                    ),
+                return Err(DhcpConfigError::RangeEndOutOfSubnet {
+                    ip: end,
+                    mask: self.network_mask,
                 });
             }
             if end_u32 < u32::from(self.ip_range_start) {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "ip_range_end ({}) must be >= ip_range_start ({})",
-                        end, self.ip_range_start
-                    ),
-                });
+                return Err(DhcpConfigError::InvalidRangeOrder { start: self.ip_range_start, end });
             }
         }
 
         if let Some(lease) = self.address_lease_time
             && lease == 0
         {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "address_lease_time must be > 0".to_string(),
-            });
+            return Err(DhcpConfigError::ZeroLeaseTime);
         }
 
         validate_custom_options(&self.custom_options)?;
@@ -575,7 +543,7 @@ impl Default for DHCPv4ServerConfig {
 
 impl crate::database::validator::ValidatableConfig for DHCPv4ServiceConfig {
     fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
-        self.config.validate()
+        self.config.validate().map_err(Into::into)
     }
 }
 

@@ -30,6 +30,50 @@ pub enum StaticNatConfigError {
     #[api_error(id = "static_nat.invalid_target", status = 422)]
     InvalidTarget(String),
 
+    #[error("Static NAT port mappings must not be empty when enabled")]
+    #[api_error(id = "static_nat.empty_port_mappings", status = 422)]
+    EmptyPortMappings,
+
+    #[error("Enabled static NAT mapping must define a LAN target")]
+    #[api_error(id = "static_nat.missing_lan_target", status = 422)]
+    MissingLanTarget,
+
+    #[error("Device target must select at least one valid enrolled device")]
+    #[api_error(id = "static_nat.empty_device_target", status = 422)]
+    EmptyDeviceTarget,
+
+    #[error("Device target must select a valid enrolled device")]
+    #[api_error(id = "static_nat.invalid_device_target", status = 422)]
+    InvalidDeviceTarget,
+
+    #[error("Device target must not contain duplicate devices")]
+    #[api_error(id = "static_nat.duplicate_device_target", status = 422)]
+    DuplicateDeviceTarget,
+
+    #[error("{field}[{index}] must not be 0")]
+    #[api_error(id = "static_nat.zero_port", status = 422)]
+    ZeroPort { field: &'static str, index: usize },
+
+    #[error("Port {port} at index {index} is duplicated")]
+    #[api_error(id = "static_nat.duplicate_port", status = 422)]
+    DuplicatePort { port: u16, index: usize },
+
+    #[error("Protocol {protocol} at index {index} must be 6 (TCP) or 17 (UDP)")]
+    #[api_error(id = "static_nat.invalid_protocol", status = 422)]
+    InvalidProtocol { protocol: u8, index: usize },
+
+    #[error("Enabled IPv4 static NAT mapping requires an IPv4-capable target")]
+    #[api_error(id = "static_nat.target_missing_ipv4_address", status = 422)]
+    TargetMissingIpv4Address,
+
+    #[error("Enabled IPv6 static NAT mapping requires an IPv6-capable target")]
+    #[api_error(id = "static_nat.target_missing_ipv6_address", status = 422)]
+    TargetMissingIpv6Address,
+
+    #[error("Local target does not support opening all ports")]
+    #[api_error(id = "static_nat.local_target_all_ports_unsupported", status = 422)]
+    LocalTargetAllPortsUnsupported,
+
     #[error(
         "Static NAT port {port} conflicts with dynamic range on '{iface_name}' ({protocol} range {start}-{end})"
     )]

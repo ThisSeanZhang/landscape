@@ -9,6 +9,7 @@ use crate::database::repository::LandscapeDBStore;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
+use super::error::StaticNatConfigError;
 pub use super::runtime::RuntimeStaticNatMappingV6Config;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -80,31 +81,21 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV6Config 
         if self.enable {
             match self.lan_target.as_ref() {
                 None => {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "enabled static NAT mapping must define a LAN target".to_string(),
-                    });
+                    return Err(StaticNatConfigError::MissingLanTarget.into());
                 }
                 Some(StaticNatV6Target::Device { device_ids }) if device_ids.is_empty() => {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "device target must select at least one valid enrolled device"
-                            .to_string(),
-                    });
+                    return Err(StaticNatConfigError::EmptyDeviceTarget.into());
                 }
                 Some(StaticNatV6Target::Device { device_ids })
                     if device_ids.iter().any(|id| id.is_nil()) =>
                 {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "device target must select a valid enrolled device".to_string(),
-                    });
+                    return Err(StaticNatConfigError::InvalidDeviceTarget.into());
                 }
                 Some(StaticNatV6Target::Device { device_ids }) => {
                     let mut seen = HashSet::new();
                     for id in device_ids {
                         if !seen.insert(id) {
-                            return Err(ServiceConfigError::InvalidConfig {
-                                reason: "device target must not contain duplicate devices"
-                                    .to_string(),
-                            });
+                            return Err(StaticNatConfigError::DuplicateDeviceTarget.into());
                         }
                     }
                 }
@@ -116,21 +107,15 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV6Config 
             && let StaticNatV6PortConfig::Ports { ports } = &self.port_config
         {
             if ports.is_empty() {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: "port_config ports list must not be empty when enabled".to_string(),
-                });
+                return Err(StaticNatConfigError::EmptyPortMappings.into());
             }
             let mut seen = HashSet::new();
             for (i, &port) in ports.iter().enumerate() {
                 if port == 0 {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: format!("port_config ports[{i}] must not be 0"),
-                    });
+                    return Err(StaticNatConfigError::ZeroPort { field: "ports", index: i }.into());
                 }
                 if !seen.insert(port) {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: format!("port_config ports[{i}] ({port}) is duplicated"),
-                    });
+                    return Err(StaticNatConfigError::DuplicatePort { port, index: i }.into());
                 }
             }
         }
@@ -143,17 +128,15 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV6Config 
                         Some(StaticNatV6Target::Address { ipv6 }) if ipv6.is_unspecified()
                     );
             if matches!(self.port_config, StaticNatV6PortConfig::All) && is_local_target {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: "local target does not support opening all ports".to_string(),
-                });
+                return Err(StaticNatConfigError::LocalTargetAllPortsUnsupported.into());
             }
         }
 
         for (i, &proto) in self.l4_protocols.iter().enumerate() {
             if proto != 6 && proto != 17 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("l4_protocols[{i}] ({proto}) must be 6 (TCP) or 17 (UDP)"),
-                });
+                return Err(
+                    StaticNatConfigError::InvalidProtocol { protocol: proto, index: i }.into()
+                );
             }
         }
 

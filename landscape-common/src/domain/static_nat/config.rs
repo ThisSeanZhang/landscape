@@ -8,6 +8,7 @@ use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
 pub use super::api::PortConflictCheckResponse;
+use super::error::StaticNatConfigError;
 pub use super::runtime::{RuntimeStaticNatMappingConfig, StaticNatMappingItem};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -77,22 +78,16 @@ pub struct StaticNatMappingConfig {
 impl crate::database::validator::ValidatableConfig for StaticNatMappingConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         if self.enable && self.mapping_pair_ports.is_empty() {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "mapping_pair_ports must not be empty when enabled".to_string(),
-            });
+            return Err(StaticNatConfigError::EmptyPortMappings.into());
         }
 
         if self.enable {
             match self.lan_target.as_ref() {
                 None => {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "enabled static NAT mapping must define a LAN target".to_string(),
-                    });
+                    return Err(StaticNatConfigError::MissingLanTarget.into());
                 }
                 Some(StaticNatTarget::Device { device_id }) if device_id.is_nil() => {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "device target must select a valid enrolled device".to_string(),
-                    });
+                    return Err(StaticNatConfigError::InvalidDeviceTarget.into());
                 }
                 _ => {}
             }
@@ -100,29 +95,25 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingConfig {
 
         for (i, pair) in self.mapping_pair_ports.iter().enumerate() {
             if pair.wan_port == 0 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("mapping_pair_ports[{i}].wan_port must not be 0"),
-                });
+                return Err(StaticNatConfigError::ZeroPort { field: "wan_port", index: i }.into());
             }
             if pair.lan_port == 0 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("mapping_pair_ports[{i}].lan_port must not be 0"),
-                });
+                return Err(StaticNatConfigError::ZeroPort { field: "lan_port", index: i }.into());
             }
         }
 
         for (i, &proto) in self.ipv4_l4_protocol.iter().enumerate() {
             if proto != 6 && proto != 17 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("ipv4_l4_protocol[{i}] ({proto}) must be 6 (TCP) or 17 (UDP)"),
-                });
+                return Err(
+                    StaticNatConfigError::InvalidProtocol { protocol: proto, index: i }.into()
+                );
             }
         }
         for (i, &proto) in self.ipv6_l4_protocol.iter().enumerate() {
             if proto != 6 && proto != 17 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("ipv6_l4_protocol[{i}] ({proto}) must be 6 (TCP) or 17 (UDP)"),
-                });
+                return Err(
+                    StaticNatConfigError::InvalidProtocol { protocol: proto, index: i }.into()
+                );
             }
         }
 
@@ -132,18 +123,10 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingConfig {
                 .as_ref()
                 .expect("enabled static NAT mapping must define LAN target before protocol checks");
             if !self.ipv4_l4_protocol.is_empty() && !target.supports_ipv4_config() {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason:
-                        "enabled IPv4 static NAT mapping requires an IPv4-capable target (specify an IPv4 address or use Local/Device target)"
-                            .to_string(),
-                });
+                return Err(StaticNatConfigError::TargetMissingIpv4Address.into());
             }
             if !self.ipv6_l4_protocol.is_empty() && !target.supports_ipv6_config() {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason:
-                        "enabled IPv6 static NAT mapping requires an IPv6-capable target (specify an IPv6 address or use Local/Device target)"
-                            .to_string(),
-                });
+                return Err(StaticNatConfigError::TargetMissingIpv6Address.into());
             }
         }
 

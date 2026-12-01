@@ -1,6 +1,8 @@
 use landscape_common::database::ServiceConfigError;
 use landscape_common::database::validator::StoreValidator;
-use landscape_common::domain::lan::ipv6::{LanIPv6ServiceConfigV2, PrefixParentSource};
+use landscape_common::domain::lan::ipv6::{
+    LanIPv6ConfigError, LanIPv6ServiceConfigV2, PrefixParentSource,
+};
 use sea_orm::DatabaseConnection;
 
 use super::entity::{
@@ -58,9 +60,7 @@ impl StoreValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
                 continue;
             };
             if link_id.is_nil() {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: "PD parent must reference a wan link (link_id is missing)".to_string(),
-                });
+                return Err(LanIPv6ConfigError::MissingPdWanLink.into());
             }
             let iface = resolve_wan_link_name(&links, *link_id, "PD parent")?;
             if depend_iface != iface {

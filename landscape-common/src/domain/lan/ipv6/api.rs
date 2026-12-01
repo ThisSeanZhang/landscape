@@ -6,11 +6,12 @@ use uuid::Uuid;
 
 use super::config::ra_flag_default;
 use super::{
-    DHCPv6ServerConfig, IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2,
-    LanPrefixGroupConfig, NaPrefixConfig, PdPrefixRangeConfig, PrefixParentSource, RaPrefixConfig,
-    RouterFlags,
+    DHCPv6ServerConfig, IPv6ServiceMode, LanIPv6ConfigError, LanIPv6ConfigV2,
+    LanIPv6ServiceConfigV2, LanPrefixGroupConfig, NaPrefixConfig, PdPrefixRangeConfig,
+    PrefixParentSource, RaPrefixConfig, RouterFlags,
 };
 use crate::database::ServiceConfigError;
+use crate::domain::wan::link::WanLinkConfigError;
 use crate::utils::time::get_f64_timestamp;
 
 fn default_lifetime() -> u32 {
@@ -205,15 +206,12 @@ pub fn fill_pd_depend_ifaces(
             continue;
         };
         if link_id.is_nil() {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "PD parent must reference a wan link (link_id is missing)".to_string(),
-            });
+            return Err(LanIPv6ConfigError::MissingPdWanLink.into());
         }
-        let iface = links.get(link_id).map(String::as_str).ok_or_else(|| {
-            ServiceConfigError::InvalidConfig {
-                reason: format!("PD parent references unknown wan link {link_id}"),
-            }
-        })?;
+        let iface = links
+            .get(link_id)
+            .map(String::as_str)
+            .ok_or(WanLinkConfigError::UnknownReference { link_id: *link_id })?;
         if depend_iface != iface {
             *depend_iface = iface.to_string();
         }

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::error::WifiConfigError;
 use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
 use crate::domain::iface::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
@@ -38,14 +39,10 @@ impl LandscapeDBStore<String> for WifiServiceConfig {
 impl crate::database::validator::ValidatableConfig for WifiServiceConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         if self.enable && self.config.trim().is_empty() {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "config must not be empty when enabled".to_string(),
-            });
+            return Err(WifiConfigError::EmptyConfig.into());
         }
         if self.config.len() > 8192 {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("config length ({}) exceeds 8192", self.config.len()),
-            });
+            return Err(WifiConfigError::ConfigTooLong { len: self.config.len(), max: 8192 }.into());
         }
         Ok(())
     }

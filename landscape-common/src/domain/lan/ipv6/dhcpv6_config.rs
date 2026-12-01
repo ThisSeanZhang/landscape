@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::database::ServiceConfigError;
 
-use super::WAN_IID_MARKER;
+use super::{LanIPv6ConfigError, WAN_IID_MARKER};
 
 pub const DEFAULT_IA_NA_POOL_SPAN: u64 = 0xFFFF;
 
@@ -100,75 +100,59 @@ impl DHCPv6ServerConfig {
 
         if let Some(ia_na) = &self.ia_na {
             if ia_na.max_prefix_len == 0 || ia_na.max_prefix_len > 127 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_NA max_prefix_len ({}) must be between 1 and 127",
-                        ia_na.max_prefix_len
-                    ),
-                });
+                return Err(LanIPv6ConfigError::IaNaInvalidMaxPrefixLen {
+                    len: ia_na.max_prefix_len,
+                }
+                .into());
             }
 
             if ia_na.pool_start >= WAN_IID_MARKER {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_NA pool_start ({}) must keep IID bit 63 clear",
-                        ia_na.pool_start
-                    ),
-                });
+                return Err(LanIPv6ConfigError::IaNaPoolStartExceedsBound {
+                    pool_start: ia_na.pool_start,
+                }
+                .into());
             }
 
             let pool_end = ia_na
                 .pool_end
                 .unwrap_or_else(|| ia_na.pool_start.saturating_add(DEFAULT_IA_NA_POOL_SPAN));
             if pool_end <= ia_na.pool_start {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_NA pool_end ({}) must be > pool_start ({})",
-                        pool_end, ia_na.pool_start
-                    ),
-                });
+                return Err(LanIPv6ConfigError::IaNaInvalidPoolRange {
+                    pool_start: ia_na.pool_start,
+                    pool_end,
+                }
+                .into());
             }
             if pool_end > WAN_IID_MARKER {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_NA pool_end ({}) must not exceed the LAN IID exclusive upper bound ({})",
-                        pool_end, WAN_IID_MARKER
-                    ),
-                });
+                return Err(LanIPv6ConfigError::IaNaPoolEndExceedsBound {
+                    pool_end,
+                    max: WAN_IID_MARKER,
+                }
+                .into());
             }
             if ia_na.valid_lifetime == 0 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: "IA_NA valid_lifetime must be > 0".to_string(),
-                });
+                return Err(LanIPv6ConfigError::IaNaZeroValidLifetime.into());
             }
 
             if ia_na.preferred_lifetime > ia_na.valid_lifetime {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: "IA_NA preferred_lifetime must be <= valid_lifetime".to_string(),
-                });
+                return Err(LanIPv6ConfigError::IaNaPreferredExceedsValidLifetime.into());
             }
         }
 
         if let Some(ia_pd) = &self.ia_pd {
             if ia_pd.delegate_prefix_len == 0 || ia_pd.delegate_prefix_len > 128 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_PD delegate_prefix_len ({}) must be between 1 and 128",
-                        ia_pd.delegate_prefix_len
-                    ),
-                });
+                return Err(LanIPv6ConfigError::IaPdInvalidDelegatePrefixLen {
+                    len: ia_pd.delegate_prefix_len,
+                }
+                .into());
             }
 
             if ia_pd.valid_lifetime == 0 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: "IA_PD valid_lifetime must be > 0".to_string(),
-                });
+                return Err(LanIPv6ConfigError::IaPdZeroValidLifetime.into());
             }
 
             if ia_pd.preferred_lifetime > ia_pd.valid_lifetime {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: "IA_PD preferred_lifetime must be <= valid_lifetime".to_string(),
-                });
+                return Err(LanIPv6ConfigError::IaPdPreferredExceedsValidLifetime.into());
             }
         }
 

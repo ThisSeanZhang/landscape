@@ -132,135 +132,118 @@ impl LanPrefixGroupConfig {
         pd_contexts: Option<&PdPrefixContextMap>,
     ) -> Result<(), ServiceConfigError> {
         if self.group_id.trim().is_empty() {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "Prefix group id must not be empty".to_string(),
-            });
+            return Err(LanIPv6ConfigError::EmptyGroupId.into());
         }
 
         match &self.parent {
             PrefixParentSource::Static { parent_prefix_len, .. } => {
                 if *parent_prefix_len < 56 || *parent_prefix_len > 63 {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: format!(
-                            "Static parent_prefix_len ({}) must be between 56 and 63",
-                            parent_prefix_len
-                        ),
-                    });
+                    return Err(LanIPv6ConfigError::InvalidStaticParentPrefixLen {
+                        len: *parent_prefix_len,
+                    }
+                    .into());
                 }
             }
             PrefixParentSource::Pd { link_id, expected_pd_len_snapshot, .. } => {
                 if *expected_pd_len_snapshot == 0 || *expected_pd_len_snapshot > 127 {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: format!(
-                            "PD expected_pd_len_snapshot ({}) must be between 1 and 127",
-                            expected_pd_len_snapshot
-                        ),
-                    });
+                    return Err(LanIPv6ConfigError::InvalidPdExpectedLen {
+                        len: *expected_pd_len_snapshot,
+                    }
+                    .into());
                 }
                 // A WAN-expectation/snapshot mismatch is an availability state, not an
                 // invalid LAN configuration. Keep the configuration saveable so either
                 // side can be changed later; runtime subnet activation applies that gate.
                 if pd_contexts.is_some_and(|contexts| !contexts.contains_key(link_id)) {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: format!(
-                            "PD parent link '{}' has no IPv6 PD configuration",
-                            link_id
-                        ),
-                    });
+                    return Err(
+                        LanIPv6ConfigError::PdParentMissingConfig { link_id: *link_id }.into()
+                    );
                 }
             }
         }
 
         if let Some(pd) = &self.pd {
             if pd.pool_len == 0 || pd.pool_len > 64 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("PD pool_len ({}) must be between 1 and 64", pd.pool_len),
-                });
+                return Err(LanIPv6ConfigError::InvalidPdPoolLen { pool_len: pd.pool_len }.into());
             }
             if pd.end_index < pd.start_index {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "PD range end_index ({}) must be >= start_index ({})",
-                        pd.end_index, pd.start_index
-                    ),
-                });
+                return Err(LanIPv6ConfigError::InvalidPdIndexRange {
+                    start_index: pd.start_index,
+                    end_index: pd.end_index,
+                }
+                .into());
             }
         }
 
         let parent_len = self.parent.resolved_parent_prefix_len();
         if let Some(ra) = &self.ra {
             if ra.pool_index == 0 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "RA pool_index ({}) must be >= 1 (subnet 0 is reserved for WAN)",
-                        ra.pool_index
-                    ),
-                });
+                return Err(LanIPv6ConfigError::ReservedWanSubnetIndex {
+                    kind: "RA",
+                    index: ra.pool_index,
+                }
+                .into());
             }
             if 64 <= parent_len {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "RA requires parent_prefix_len ({}) to be less than 64",
-                        parent_len
-                    ),
-                });
+                return Err(LanIPv6ConfigError::ParentPrefixTooSpecificFor64 {
+                    kind: "RA",
+                    parent_len,
+                }
+                .into());
             }
             if !self.group_has_capacity(ra.pool_index, ra.pool_index, 64, parent_len) {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("RA pool_index ({}) exceeds available capacity", ra.pool_index),
-                });
+                return Err(LanIPv6ConfigError::PoolIndexExceedsCapacity {
+                    kind: "RA",
+                    pool_index: ra.pool_index,
+                }
+                .into());
             }
         }
         if let Some(na) = &self.na {
             if na.pool_index == 0 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_NA pool_index ({}) must be >= 1 (subnet 0 is reserved for WAN)",
-                        na.pool_index
-                    ),
-                });
+                return Err(LanIPv6ConfigError::ReservedWanSubnetIndex {
+                    kind: "IA_NA",
+                    index: na.pool_index,
+                }
+                .into());
             }
             if 64 <= parent_len {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_NA requires parent_prefix_len ({}) to be less than 64",
-                        parent_len
-                    ),
-                });
+                return Err(LanIPv6ConfigError::ParentPrefixTooSpecificFor64 {
+                    kind: "IA_NA",
+                    parent_len,
+                }
+                .into());
             }
             if !self.group_has_capacity(na.pool_index, na.pool_index, 64, parent_len) {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_NA pool_index ({}) exceeds available capacity",
-                        na.pool_index
-                    ),
-                });
+                return Err(LanIPv6ConfigError::PoolIndexExceedsCapacity {
+                    kind: "IA_NA",
+                    pool_index: na.pool_index,
+                }
+                .into());
             }
         }
         if let Some(pd) = &self.pd {
             if pd.start_index == 0 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_PD start_index ({}) must be >= 1 (subnet 0 is reserved for WAN)",
-                        pd.start_index
-                    ),
-                });
+                return Err(LanIPv6ConfigError::ReservedWanSubnetIndex {
+                    kind: "IA_PD",
+                    index: pd.start_index,
+                }
+                .into());
             }
             if pd.pool_len <= parent_len {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_PD pool_len ({}) must be greater than parent_prefix_len ({})",
-                        pd.pool_len, parent_len
-                    ),
-                });
+                return Err(LanIPv6ConfigError::IaPdPoolLenNotGreaterThanParent {
+                    pool_len: pd.pool_len,
+                    parent_len,
+                }
+                .into());
             }
             if !self.group_has_capacity(pd.start_index, pd.end_index, pd.pool_len, parent_len) {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "IA_PD range {}-{} exceeds available capacity for pool_len /{}",
-                        pd.start_index, pd.end_index, pd.pool_len
-                    ),
-                });
+                return Err(LanIPv6ConfigError::IaPdRangeExceedsCapacity {
+                    start_index: pd.start_index,
+                    end_index: pd.end_index,
+                    pool_len: pd.pool_len,
+                }
+                .into());
             }
         }
 
@@ -342,9 +325,9 @@ pub fn validate_prefix_groups_with_pd_context(
     let mut group_ids = HashSet::with_capacity(groups.len());
     for group in groups {
         if !group_ids.insert(group.group_id.as_str()) {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("Duplicate prefix group id: {}", group.group_id),
-            });
+            return Err(
+                LanIPv6ConfigError::DuplicateGroupId { group_id: group.group_id.clone() }.into()
+            );
         }
     }
 
@@ -406,9 +389,7 @@ fn validate_expanded_pair(
         return Ok(());
     };
     if start_a <= end_b && start_b <= end_a {
-        return Err(ServiceConfigError::InvalidConfig {
-            reason: "Prefix group results conflict under the same parent prefix".to_string(),
-        });
+        return Err(LanIPv6ConfigError::PrefixGroupConflict.into());
     }
 
     Ok(())
@@ -426,54 +407,44 @@ impl LanIPv6ConfigV2 {
         validate_prefix_groups_with_pd_context(&self.prefix_groups, pd_contexts)?;
 
         if self.lifetime < 60 || self.lifetime > u16::MAX as u32 {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "lifetime ({}) must be between 60 and {} seconds",
-                    self.lifetime,
-                    u16::MAX,
-                ),
-            });
+            return Err(LanIPv6ConfigError::InvalidLifetime {
+                lifetime: self.lifetime,
+                max: u16::MAX as u32,
+            }
+            .into());
         }
 
         match self.mode {
             IPv6ServiceMode::Slaac => {
                 if !self.prefix_groups.iter().any(|group| group.ra.is_some()) {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "Slaac mode requires at least one RA prefix group".to_string(),
-                    });
+                    return Err(LanIPv6ConfigError::SlaacRequiresRaGroup.into());
                 }
                 if self.ra_flag.managed_address_config {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "Slaac mode requires M flag to be 0".to_string(),
-                    });
+                    return Err(LanIPv6ConfigError::SlaacRequiresMFlagZero.into());
                 }
                 if let Some(dhcpv6) = &self.dhcpv6
                     && dhcpv6.enable
                 {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "Slaac mode does not allow DHCPv6 to be enabled".to_string(),
-                    });
+                    return Err(LanIPv6ConfigError::SlaacDisallowsDhcpv6.into());
                 }
             }
             IPv6ServiceMode::Stateful => {
                 if !self.prefix_groups.iter().any(|group| group.na.is_some()) {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "Stateful mode requires at least one IA_NA prefix group"
-                            .to_string(),
-                    });
+                    return Err(LanIPv6ConfigError::StatefulRequiresNaGroup.into());
                 }
                 if !self.ra_flag.managed_address_config || !self.ra_flag.other_config {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "Stateful mode requires M=1 and O=1".to_string(),
-                    });
+                    return Err(
+                        LanIPv6ConfigError::ModeRequiresMAndOFlags { mode: "Stateful" }.into()
+                    );
                 }
-                let dhcpv6 = self.dhcpv6.as_ref().ok_or(ServiceConfigError::InvalidConfig {
-                    reason: "Stateful mode requires DHCPv6 configuration".to_string(),
-                })?;
+                let dhcpv6 = self
+                    .dhcpv6
+                    .as_ref()
+                    .ok_or(LanIPv6ConfigError::ModeRequiresDhcpv6Config { mode: "Stateful" })?;
                 if !dhcpv6.enable {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "Stateful mode requires DHCPv6 to be enabled".to_string(),
-                    });
+                    return Err(
+                        LanIPv6ConfigError::ModeRequiresDhcpv6Enabled { mode: "Stateful" }.into()
+                    );
                 }
                 dhcpv6.validate()?;
             }
@@ -481,27 +452,22 @@ impl LanIPv6ConfigV2 {
                 let ra_groups: Vec<_> =
                     self.prefix_groups.iter().filter(|group| group.ra.is_some()).collect();
                 if ra_groups.is_empty() {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "SlaacDhcpv6 mode requires at least one RA prefix group"
-                            .to_string(),
-                    });
+                    return Err(LanIPv6ConfigError::SlaacDhcpv6RequiresRaGroup.into());
                 }
                 for group in &ra_groups {
                     if let PrefixParentSource::Static { base_prefix, .. } = &group.parent
                         && !is_ula(*base_prefix)
                     {
-                        return Err(ServiceConfigError::InvalidConfig {
-                            reason: format!(
-                                "SlaacDhcpv6 mode requires RA prefix groups to be ULA (fc00::/7), got: {}",
-                                base_prefix
-                            ),
-                        });
+                        return Err(LanIPv6ConfigError::SlaacDhcpv6RaMustBeUla {
+                            base_prefix: *base_prefix,
+                        }
+                        .into());
                     }
                 }
                 if !self.ra_flag.managed_address_config || !self.ra_flag.other_config {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "SlaacDhcpv6 mode requires M=1 and O=1".to_string(),
-                    });
+                    return Err(
+                        LanIPv6ConfigError::ModeRequiresMAndOFlags { mode: "SlaacDhcpv6" }.into()
+                    );
                 }
                 let dhcpv6_source_count = self
                     .prefix_groups
@@ -509,19 +475,17 @@ impl LanIPv6ConfigV2 {
                     .filter(|group| group.na.is_some() || group.pd.is_some())
                     .count();
                 if dhcpv6_source_count == 0 {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason:
-                            "SlaacDhcpv6 mode requires at least one DHCPv6 prefix group (NA or PD)"
-                                .to_string(),
-                    });
+                    return Err(LanIPv6ConfigError::SlaacDhcpv6RequiresDhcpv6Group.into());
                 }
-                let dhcpv6 = self.dhcpv6.as_ref().ok_or(ServiceConfigError::InvalidConfig {
-                    reason: "SlaacDhcpv6 mode requires DHCPv6 configuration".to_string(),
-                })?;
+                let dhcpv6 = self
+                    .dhcpv6
+                    .as_ref()
+                    .ok_or(LanIPv6ConfigError::ModeRequiresDhcpv6Config { mode: "SlaacDhcpv6" })?;
                 if !dhcpv6.enable {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "SlaacDhcpv6 mode requires DHCPv6 to be enabled".to_string(),
-                    });
+                    return Err(LanIPv6ConfigError::ModeRequiresDhcpv6Enabled {
+                        mode: "SlaacDhcpv6",
+                    }
+                    .into());
                 }
                 dhcpv6.validate()?;
             }

@@ -342,6 +342,63 @@ mod tests {
     }
 
     #[test]
+    fn nested_lan_and_static_nat_config_errors_preserve_ids_and_statuses() {
+        use landscape_common::domain::flow::FlowRuleConfigError;
+        use landscape_common::domain::lan::dhcpv4::DhcpConfigError;
+        use landscape_common::domain::lan::wifi::WifiConfigError;
+        use landscape_common::domain::static_nat::error::StaticNatConfigError;
+
+        let cases = [
+            (
+                LandscapeApiError::ServiceConfig(ServiceConfigError::Flow(
+                    FlowRuleConfigError::FlowIdNotFound(42),
+                )),
+                "flow_rule.flow_id_not_found",
+                StatusCode::NOT_FOUND,
+                serde_json::json!({ "0": "42" }),
+            ),
+            (
+                LandscapeApiError::ServiceConfig(ServiceConfigError::Wifi(
+                    WifiConfigError::ConfigTooLong { len: 9000, max: 8192 },
+                )),
+                "wifi.config_too_long",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::json!({ "len": 9000, "max": 8192 }),
+            ),
+            (
+                LandscapeApiError::ServiceConfig(ServiceConfigError::Dhcp(
+                    DhcpConfigError::InvalidNetworkMask { mask: 31 },
+                )),
+                "dhcp.invalid_network_mask",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::json!({ "mask": 31 }),
+            ),
+            (
+                LandscapeApiError::ServiceConfig(ServiceConfigError::StaticNat(
+                    StaticNatConfigError::DuplicatePort { port: 8080, index: 1 },
+                )),
+                "static_nat.duplicate_port",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::json!({ "port": 8080, "index": 1 }),
+            ),
+            (
+                LandscapeApiError::ServiceConfig(ServiceConfigError::LanIpv6(
+                    LanIPv6ConfigError::DuplicateGroupId { group_id: "g1".to_string() },
+                )),
+                "lan_ipv6.duplicate_group_id",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::json!({ "group_id": "g1" }),
+            ),
+        ];
+
+        for (err, expected_id, expected_status, expected_args) in cases {
+            assert_eq!(err.error_id(), expected_id);
+            assert_eq!(err.http_status(), expected_status);
+            assert_eq!(err.error_args(), expected_args);
+        }
+    }
+
+    #[test]
     fn nested_wan_link_errors_preserve_ids_and_statuses() {
         use landscape_common::domain::wan::link::{WanLinkConfigError, WanLinkServiceError};
 

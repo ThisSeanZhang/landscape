@@ -4,7 +4,7 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::Change;
 use landscape_common::database::validator::{StoreValidator, ValidatableConfig};
 use landscape_common::domain::dns::rule::DNSRuleConfig;
-use landscape_common::domain::flow::DEFAULT_FLOW_ID;
+use landscape_common::domain::flow::{DEFAULT_FLOW_ID, FlowRuleConfigError};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, QueryFilter,
     TransactionTrait,
@@ -97,11 +97,9 @@ impl DNSRuleRepository {
         let exists =
             FlowConfigEntity::find().filter(FlowConfigColumn::FlowId.eq(flow_id)).one(txn).await?;
         if exists.is_none() {
-            return Err(UpsertErr::Database(DbError::Validation(
-                ServiceConfigError::InvalidConfig {
-                    reason: format!("flow {flow_id} does not exist"),
-                },
-            )));
+            return Err(UpsertErr::Database(DbError::Validation(ServiceConfigError::Flow(
+                FlowRuleConfigError::FlowIdNotFound(flow_id),
+            ))));
         }
         Ok(())
     }

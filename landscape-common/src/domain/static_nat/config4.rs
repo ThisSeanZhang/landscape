@@ -64,22 +64,16 @@ pub struct StaticNatMappingV4Config {
 impl crate::database::validator::ValidatableConfig for StaticNatMappingV4Config {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         if self.enable && self.mapping_pair_ports.is_empty() {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "mapping_pair_ports must not be empty when enabled".to_string(),
-            });
+            return Err(StaticNatConfigError::EmptyPortMappings.into());
         }
 
         if self.enable {
             match self.lan_target.as_ref() {
                 None => {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "enabled static NAT mapping must define a LAN target".to_string(),
-                    });
+                    return Err(StaticNatConfigError::MissingLanTarget.into());
                 }
                 Some(StaticNatV4Target::Device { device_id }) if device_id.is_nil() => {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "device target must select a valid enrolled device".to_string(),
-                    });
+                    return Err(StaticNatConfigError::InvalidDeviceTarget.into());
                 }
                 _ => {}
             }
@@ -87,30 +81,23 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV4Config 
 
         for (i, pair) in self.mapping_pair_ports.iter().enumerate() {
             if pair.wan_port == 0 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("mapping_pair_ports[{i}].wan_port must not be 0"),
-                });
+                return Err(StaticNatConfigError::ZeroPort { field: "wan_port", index: i }.into());
             }
             if pair.lan_port == 0 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("mapping_pair_ports[{i}].lan_port must not be 0"),
-                });
+                return Err(StaticNatConfigError::ZeroPort { field: "lan_port", index: i }.into());
             }
             if self.mapping_pair_ports[..i].iter().any(|prev| prev.wan_port == pair.wan_port) {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "mapping_pair_ports[{i}].wan_port {} is duplicated",
-                        pair.wan_port
-                    ),
-                });
+                return Err(
+                    StaticNatConfigError::DuplicatePort { port: pair.wan_port, index: i }.into()
+                );
             }
         }
 
         for (i, &proto) in self.l4_protocols.iter().enumerate() {
             if proto != 6 && proto != 17 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("l4_protocols[{i}] ({proto}) must be 6 (TCP) or 17 (UDP)"),
-                });
+                return Err(
+                    StaticNatConfigError::InvalidProtocol { protocol: proto, index: i }.into()
+                );
             }
         }
 
