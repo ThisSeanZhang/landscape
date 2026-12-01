@@ -1,5 +1,6 @@
 pub mod api;
 pub mod config;
+pub mod error;
 pub mod runtime;
 
 use serde::{Deserialize, Serialize};
@@ -20,4 +21,5 @@ pub struct LoginResult {
 
 pub use api::ChangePasswordRequest;
 pub use config::LandscapeAuthConfig;
+pub use error::PasswordChangeError;
 pub use runtime::AuthRuntimeConfig;

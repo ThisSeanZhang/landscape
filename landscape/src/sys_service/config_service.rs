@@ -696,7 +696,7 @@ impl LandscapeConfigService {
         let snapshot = self.config.load();
         if snapshot.admin_password_overridden {
             return Err(
-                landscape_common::system::auth::api::PasswordChangeError::ManagedExternally.into(),
+                landscape_common::system::auth::PasswordChangeError::ManagedExternally.into()
             );
         }
         request.validate(&snapshot.auth.admin_pass)?;
@@ -904,7 +904,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(ConfigUpdateError::Password(
-                landscape_common::system::auth::api::PasswordChangeError::ManagedExternally
+                landscape_common::system::auth::PasswordChangeError::ManagedExternally
             ))
         ));
         assert!(!service.get_config_path().exists());
@@ -1200,7 +1200,7 @@ mod tests {
         assert!(matches!(
             rejected,
             Err(ConfigUpdateError::Time(
-                landscape_common::system::time::time_sync::TimeSyncError::InvalidServers
+                landscape_common::system::time::TimeSyncError::InvalidServers
             ))
         ));
         assert_eq!(service.get_time_runtime_config(), previous);
@@ -1230,7 +1230,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn concurrent_password_changes_only_accept_the_old_password_once() {
-        use landscape_common::system::auth::api::PasswordChangeError;
+        use landscape_common::system::auth::PasswordChangeError;
         let (_dir, service) = service().await;
         let shared = service.shared_auth();
         let previous = shared.load().admin_pass.clone();

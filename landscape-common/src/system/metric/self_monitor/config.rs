@@ -1,3 +1,4 @@
+use super::error::SelfMonitorConfigError;
 use crate::system::config::RuntimeConfigSource;
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
@@ -48,13 +49,6 @@ impl RuntimeConfigSource for LandscapeSelfMonitorConfig {
     }
 }
 
-#[derive(thiserror::Error, Debug, landscape_macro::LdApiError)]
-#[api_error(crate_path = "crate")]
-pub enum SelfMonitorConfigError {
-    #[error("self-monitor retention_days must be at least one")]
-    #[api_error(id = "self_monitor.invalid_retention", status = 422)]
-    InvalidRetention,
-}
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GetSelfMonitorConfigResponse {

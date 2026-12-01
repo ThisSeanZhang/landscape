@@ -12,7 +12,6 @@ pub mod lan_hostname;
 pub mod log;
 pub mod metric;
 pub mod pty;
-pub mod pty_error;
 pub mod store;
 pub mod time;
 pub mod ui;

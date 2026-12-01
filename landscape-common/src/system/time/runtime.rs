@@ -123,7 +123,7 @@ impl TimeRuntimeConfig {
 
 impl RuntimeConfigSource for LandscapeTimeConfig {
     type Runtime = TimeRuntimeConfig;
-    type Error = crate::system::time::time_sync::TimeSyncError;
+    type Error = crate::system::time::TimeSyncError;
 
     fn validate(&self) -> Result<(), Self::Error> {
         if self.enabled.unwrap_or(DEFAULT_TIME_ENABLE)
@@ -132,7 +132,7 @@ impl RuntimeConfigSource for LandscapeTimeConfig {
                     || servers.iter().any(|server| ntp_server_endpoint(server).is_none())
             })
         {
-            return Err(crate::system::time::time_sync::TimeSyncError::InvalidServers);
+            return Err(crate::system::time::TimeSyncError::InvalidServers);
         }
         // Zero timing values have historically been normalized to one.
         Ok(())

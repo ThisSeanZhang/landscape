@@ -6,7 +6,7 @@ use landscape_macro::LdApiError;
 pub enum ConfigUpdateError {
     #[error(transparent)]
     #[api_error(transparent)]
-    Password(#[from] crate::system::auth::api::PasswordChangeError),
+    Password(#[from] crate::system::auth::PasswordChangeError),
     #[error(transparent)]
     #[api_error(transparent)]
     Dns(#[from] crate::domain::dns::error::DnsConfigError),
@@ -18,7 +18,7 @@ pub enum ConfigUpdateError {
     LanHostname(#[from] crate::system::lan_hostname::LanHostnameError),
     #[error(transparent)]
     #[api_error(transparent)]
-    Time(#[from] crate::system::time::time_sync::TimeSyncError),
+    Time(#[from] crate::system::time::TimeSyncError),
     #[error(transparent)]
     #[api_error(transparent)]
     SelfMonitor(#[from] crate::system::metric::self_monitor::SelfMonitorConfigError),

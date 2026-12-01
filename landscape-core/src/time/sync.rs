@@ -10,8 +10,9 @@ use landscape_common::{
     concurrency::thread_name,
     memtrack::{TaggedFuture, subsystem_from_task_label},
     system::config::TimeRuntimeConfig,
-    system::time::time_sync::{
-        TimeSyncAction, TimeSyncError, TimeSyncSource, TimeSyncStage, TimeSyncStatus,
+    system::time::{
+        TimeSyncError,
+        time_sync::{TimeSyncAction, TimeSyncSource, TimeSyncStage, TimeSyncStatus},
     },
     utils::time::now_ms,
 };

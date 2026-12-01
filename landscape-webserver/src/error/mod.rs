@@ -26,7 +26,7 @@ use landscape_common::domain::wan::nat::error::NatServiceError;
 use landscape_common::error::LdApiErrorInfo;
 use landscape_common::service::ServiceConfigError;
 use landscape_common::system::config::{ConfigUpdateError, LanHostnameError};
-use landscape_common::system::time::time_sync::TimeSyncError;
+use landscape_common::system::time::TimeSyncError;
 
 use crate::api::LandscapeApiResp;
 use crate::auth::error::AuthError;
