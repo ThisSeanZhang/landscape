@@ -134,15 +134,13 @@ impl landscape_common::database::validator::StoreValidator<DNSRuleConfig> for DN
         if let Some(existing) = self
             .find_by_id(config.id)
             .await
-            .map_err(landscape_common::service::ServiceConfigError::internal)?
+            .map_err(|e| landscape_common::service::ServiceConfigError::internal(e))?
             && existing.flow_id != config.flow_id
         {
-            return Err(landscape_common::service::ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "flow_id of DNS rule '{}' cannot be changed after creation",
-                    config.id
-                ),
-            });
+            return Err(landscape_common::domain::dns::rule::DnsRuleConfigError::CannotChangeFlow(
+                config.id,
+            )
+            .into());
         }
         Ok(())
     }
@@ -234,5 +232,28 @@ mod flow_existence_tests {
 
         assert!(matches!(result, Err(DbError::Validation(_))));
         assert!(provider.dns_rule_store().find_by_id(good.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn moving_dns_rule_across_flows_preserves_domain_error() {
+        use landscape_common::domain::dns::rule::DnsRuleConfigError;
+        use landscape_common::service::ServiceConfigError;
+
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
+        provider.flow_rule_store().upsert(flow(8)).await.unwrap();
+
+        let mut rule =
+            provider.dns_rule_store().checked_upsert_flow_rule(dns_rule(7)).await.unwrap().new;
+        let id = rule.id;
+        rule.flow_id = 8;
+
+        let result = provider.dns_rule_store().checked_upsert_flow_rule(rule).await;
+        assert!(matches!(
+            result,
+            Err(DbError::Validation(ServiceConfigError::DnsRule(
+                DnsRuleConfigError::CannotChangeFlow(err_id)
+            ))) if err_id == id
+        ));
     }
 }

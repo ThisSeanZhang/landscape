@@ -263,12 +263,12 @@ impl GeoIpService {
         let reader = tokio::task::spawn_blocking(move || IpSnapshotReader::open(&path))
             .await
             .map_err(|error| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "snapshot worker join failed: {error}"
                 )))
             })?
             .map_err(|error| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "open snapshot {snapshot_path:?} failed: {error}"
                 )))
             })?;
@@ -297,7 +297,7 @@ impl GeoIpService {
             });
             let writer = self.cache.replace_stream(name, rx).await;
             let producer_result = producer.await.map_err(|error| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "snapshot worker join failed: {error}"
                 )))
             })?;
@@ -342,7 +342,7 @@ pub(super) fn stream_snapshot_cache_events(
         send_ip_cache_event(&tx, IpCacheStreamEvent::Begin { key: key.clone(), content_hash })?;
 
         let mut key_reader = reader.open_key(&key).map_err(|error| {
-            GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+            GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                 "open snapshot key {key} failed: {error}"
             )))
         })?;
@@ -352,7 +352,7 @@ pub(super) fn stream_snapshot_cache_events(
                 return Err(GeoError::Service(GeoServiceError::TaskCancelled));
             }
             let Some(cidr) = key_reader.next_prepared().map_err(|error| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "read snapshot key {key} failed: {error}"
                 )))
             })?
@@ -378,8 +378,6 @@ fn send_ip_cache_event(
     event: IpCacheStreamEvent,
 ) -> Result<(), GeoError> {
     tx.blocking_send(event).map_err(|_| {
-        GeoError::Service(GeoServiceError::RawDatReadFailed(
-            "geo ip cache stream closed".to_string(),
-        ))
+        GeoError::Service(GeoServiceError::raw_dat_read_failed("geo ip cache stream closed"))
     })
 }

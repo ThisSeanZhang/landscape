@@ -96,7 +96,7 @@ pub(crate) async fn build_snapshot(
     }
 
     let mut child = command.spawn().map_err(|error| {
-        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+        GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "spawn geo build for {:?}: {error}",
             request.input
         )))
@@ -122,7 +122,7 @@ pub(crate) async fn build_snapshot(
         Outcome::TimedOut => {
             stop(&mut child).await;
             discard_tmp(request.output);
-            return Err(GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+            return Err(GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                 "geo build for {:?} timed out after {}s",
                 request.input,
                 BUILD_TIMEOUT.as_secs()
@@ -134,7 +134,7 @@ pub(crate) async fn build_snapshot(
     let stderr = stderr_reader.await.unwrap_or_default();
 
     let status = status.map_err(|error| {
-        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+        GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "wait for geo build {:?}: {error}",
             request.input
         )))
@@ -145,7 +145,7 @@ pub(crate) async fn build_snapshot(
     }
 
     parse_summary(&stdout).ok_or_else(|| {
-        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+        GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "geo build for {:?} produced no summary: {}",
             request.input,
             tail(&stderr)
@@ -177,11 +177,11 @@ fn failure(kind: &BuildKind, status: ExitStatus, _stdout: &str, stderr: &str) ->
         Some(4) if kind.is_ip() => GeoError::Config(GeoConfigError::IpDatDecodeError),
         Some(4) => GeoError::Config(GeoConfigError::SiteDatDecodeError),
         Some(5) => GeoError::Service(GeoServiceError::TaskCancelled),
-        Some(code) => GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+        Some(code) => GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "geo build exited with code {code}: {}",
             tail(stderr)
         ))),
-        None => GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+        None => GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "geo build was terminated by a signal: {}",
             tail(stderr)
         ))),
@@ -211,8 +211,8 @@ fn resolve_executable() -> Result<PathBuf, GeoError> {
         return Ok(path);
     }
     std::env::args_os().next().map(PathBuf::from).ok_or_else(|| {
-        GeoError::Service(GeoServiceError::RawDatReadFailed(
-            "cannot resolve the landscape executable".to_string(),
+        GeoError::Service(GeoServiceError::raw_dat_read_failed(
+            "cannot resolve the landscape executable",
         ))
     })
 }

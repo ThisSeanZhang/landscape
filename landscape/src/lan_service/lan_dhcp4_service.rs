@@ -8,8 +8,8 @@ use landscape_common::LAND_ARP_SCAN_INTERVAL;
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::domain::lan::dhcpv4::DhcpError;
 use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
+use landscape_common::domain::lan::dhcpv4::{DhcpConfigError, DhcpError};
 use landscape_common::event::hub::{
     IfaceEventReader, LanDiscoveryEvent, LanDiscoveryEventSender, LanDiscoverySource,
 };
@@ -399,10 +399,12 @@ impl DHCPv4ServerManagerService {
                 new_config.config.network_mask,
             )
             .await
-            .map_err(|_| DhcpError::ConfigNotFound { id: new_config.iface_name.clone() })?
+            .map_err(|_| DhcpConfigError::ConfigNotFound { id: new_config.iface_name.clone() })?
         {
             let (range_start, range_end) = new_config.config.get_ip_range();
-            return Err(DhcpError::IpConflict { conflict_iface, range_start, range_end });
+            return Err(
+                DhcpConfigError::IpConflict { conflict_iface, range_start, range_end }.into()
+            );
         }
 
         Ok(())

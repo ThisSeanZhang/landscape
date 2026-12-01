@@ -255,12 +255,12 @@ impl GeoSiteService {
         let reader = tokio::task::spawn_blocking(move || SiteSnapshotReader::open(&path))
             .await
             .map_err(|e| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "snapshot worker join failed: {e}"
                 )))
             })?
             .map_err(|e| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "open snapshot {snapshot_path:?} failed: {e}"
                 )))
             })?;
@@ -289,7 +289,7 @@ impl GeoSiteService {
             });
             let writer = self.cache.replace_stream(name, rx).await;
             let producer_result = producer.await.map_err(|e| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "snapshot worker join failed: {e}"
                 )))
             })?;
@@ -335,7 +335,7 @@ pub(super) fn stream_snapshot_cache_events(
         send_site_cache_event(&tx, SiteCacheStreamEvent::Begin { key: key.clone(), content_hash })?;
 
         let mut key_reader = reader.open_key(&key).map_err(|e| {
-            GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+            GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                 "open snapshot key {key} failed: {e}"
             )))
         })?;
@@ -345,7 +345,7 @@ pub(super) fn stream_snapshot_cache_events(
                 return Err(GeoError::Service(GeoServiceError::TaskCancelled));
             }
             let Some(rule) = key_reader.next_prepared().map_err(|e| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "read snapshot key {key} failed: {e}"
                 )))
             })?
@@ -379,9 +379,7 @@ fn send_site_cache_event(
     event: SiteCacheStreamEvent,
 ) -> Result<(), GeoError> {
     tx.blocking_send(event).map_err(|_| {
-        GeoError::Service(GeoServiceError::RawDatReadFailed(
-            "geo site cache stream closed".to_string(),
-        ))
+        GeoError::Service(GeoServiceError::raw_dat_read_failed("geo site cache stream closed"))
     })
 }
 

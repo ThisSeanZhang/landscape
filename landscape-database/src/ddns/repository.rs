@@ -47,7 +47,7 @@ impl StoreValidator<DdnsJob> for DdnsJobRepository {
         let links = WanLinkRepository::new(self.db.clone())
             .net_iface_map()
             .await
-            .map_err(ServiceConfigError::internal)?;
+            .map_err(|e| ServiceConfigError::internal(e))?;
         for source in &mut config.sources {
             match source {
                 DdnsSource::LocalWan { link_id, iface_name, .. } => {

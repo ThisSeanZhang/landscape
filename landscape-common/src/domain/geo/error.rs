@@ -99,17 +99,24 @@ pub enum GeoServiceError {
     #[api_error(id = "geo.task_cancelled", status = 409)]
     TaskCancelled,
 
-    #[error("Geo raw dat read failed: {0}")]
+    #[error("Failed to read Geo source file")]
     #[api_error(id = "geo.raw_dat_read_failed", status = 500)]
-    RawDatReadFailed(String),
+    RawDatReadFailed,
 
     #[error("Geo IP source request failed: {0}")]
     #[api_error(id = "geo_ip.source_request_failed", status = 502)]
     IpSourceRequestFailed(String),
+}
 
-    #[error("Geo IP config store failed: {0}")]
-    #[api_error(id = "geo_ip.config_store_failed", status = 500)]
-    IpConfigStoreFailed(String),
+impl GeoServiceError {
+    /// Log the read/snapshot failure with caller location server-side and return
+    /// the unit [`Self::RawDatReadFailed`] variant.
+    #[track_caller]
+    pub fn raw_dat_read_failed(reason: impl std::fmt::Display) -> Self {
+        let caller = std::panic::Location::caller();
+        tracing::error!(caller = %caller, "geo raw dat read failed: {reason}");
+        Self::RawDatReadFailed
+    }
 }
 
 /// Application-layer Geo error: config, runtime and storage failures.

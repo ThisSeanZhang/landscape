@@ -41,6 +41,12 @@ pub enum StaticNatConfigError {
     )]
     #[api_error(id = "static_nat.port_in_dynamic_range", status = 409)]
     PortInDynamicRange { mapping_id: Uuid, port: u16, protocol: u8, start: u16, end: u16 },
+
+    #[error(
+        "Static NAT port {port} (protocol {protocol}) is already used by enabled mapping {other_id}"
+    )]
+    #[api_error(id = "static_nat.static_port_conflict", status = 409)]
+    StaticPortConflict { port: u16, protocol: u8, other_id: Uuid },
 }
 
 /// Application-layer static NAT error: aggregates pure config errors with the

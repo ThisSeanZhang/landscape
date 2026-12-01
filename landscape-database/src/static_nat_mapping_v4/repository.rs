@@ -130,21 +130,20 @@ impl StaticNatMappingV4Repository {
         &self,
         config: &StaticNatMappingV4Config,
     ) -> Result<(), ServiceConfigError> {
-        let others = self.list().await.map_err(ServiceConfigError::internal)?;
+        let others = self.list().await.map_err(|e| ServiceConfigError::internal(e))?;
         for other in others.iter().filter(|m| m.enable && m.id != config.id) {
             for proto in &config.l4_protocols {
                 if !other.l4_protocols.contains(proto) {
                     continue;
                 }
-                let proto_name = if *proto == 6 { "TCP" } else { "UDP" };
                 for pair in &config.mapping_pair_ports {
                     if other.mapping_pair_ports.iter().any(|p| p.wan_port == pair.wan_port) {
-                        return Err(ServiceConfigError::InvalidConfig {
-                            reason: format!(
-                                "wan_port {} ({proto_name}) is already used by enabled static NAT mapping {}",
-                                pair.wan_port, other.id
-                            ),
-                        });
+                        return Err(StaticNatConfigError::StaticPortConflict {
+                            port: pair.wan_port,
+                            protocol: *proto,
+                            other_id: other.id,
+                        }
+                        .into());
                     }
                 }
             }
@@ -219,12 +218,22 @@ impl landscape_common::database::validator::StoreValidator<StaticNatMappingV4Con
         }
         self.validate_no_static_port_overlap(config).await?;
         for (iface_name, nat_config) in
-            self.enabled_link_nats().await.map_err(ServiceConfigError::internal)?
+            self.enabled_link_nats().await.map_err(|e| ServiceConfigError::internal(e))?
         {
             config.validate_no_dynamic_port_overlap(&nat_config).map_err(|e| match e {
-                ServiceConfigError::InvalidConfig { reason } => ServiceConfigError::InvalidConfig {
-                    reason: format!("{reason} (wan link {iface_name})"),
-                },
+                ServiceConfigError::StaticNat(StaticNatConfigError::PortInDynamicRange {
+                    port,
+                    protocol,
+                    start,
+                    end,
+                    ..
+                }) => ServiceConfigError::StaticNat(StaticNatConfigError::PortConflict {
+                    port,
+                    iface_name,
+                    protocol,
+                    start,
+                    end,
+                }),
                 other => other,
             })?;
         }
@@ -296,13 +305,6 @@ mod tests {
 
     fn new_port_mapping(enable: bool, wan_port: u16, proto: u8) -> StaticNatMappingV4Config {
         port_mapping(Uuid::new_v4(), enable, wan_port, proto)
-    }
-
-    fn expect_invalid_config<T: std::fmt::Debug>(result: Result<T, DbError>) -> String {
-        match result {
-            Err(DbError::Validation(ServiceConfigError::InvalidConfig { reason })) => reason,
-            other => panic!("expected invalid config error, got {other:?}"),
-        }
     }
 
     #[tokio::test]
@@ -409,11 +411,18 @@ mod tests {
             .static_nat_mapping_v4_store()
             .checked_upsert(new_port_mapping(true, 40000, 6))
             .await;
-        let reason = expect_invalid_config(result);
-        assert!(
-            reason.contains("wan link wan0"),
-            "reason should name the conflicting link: {reason}"
-        );
+        assert!(matches!(
+            result,
+            Err(DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::PortConflict {
+                    port: 40000,
+                    ref iface_name,
+                    protocol: 6,
+                    start: 32768,
+                    end: 65535,
+                }
+            ))) if iface_name == "wan0"
+        ));
     }
 
     #[tokio::test]
@@ -446,11 +455,19 @@ mod tests {
     async fn duplicate_wan_port_with_enabled_mapping_rejected() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let repo = provider.static_nat_mapping_v4_store();
-        repo.upsert(new_port_mapping(true, 8080, 6)).await.unwrap();
+        let existing = repo.upsert(new_port_mapping(true, 8080, 6)).await.unwrap().new;
 
-        let reason =
-            expect_invalid_config(repo.checked_upsert(new_port_mapping(true, 8080, 6)).await);
-        assert!(reason.contains("already used"), "{reason}");
+        let result = repo.checked_upsert(new_port_mapping(true, 8080, 6)).await;
+        assert!(matches!(
+            result,
+            Err(DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::StaticPortConflict {
+                    port: 8080,
+                    protocol: 6,
+                    other_id,
+                }
+            ))) if other_id == existing.id
+        ));
     }
 
     #[tokio::test]

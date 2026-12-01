@@ -9,7 +9,7 @@ pub enum InitConfigError {
 
     #[error(transparent)]
     #[api_error(transparent)]
-    Gateway(#[from] crate::domain::gateway::GatewayError),
+    Gateway(#[from] crate::domain::gateway::GatewayRuleConfigError),
 
     #[error("Failed to serialize the exported configuration")]
     #[api_error(id = "init_config.export_serialization_failed", status = 500)]

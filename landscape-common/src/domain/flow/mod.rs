@@ -14,7 +14,10 @@ pub mod trace;
 
 pub use config::*;
 pub use dns_result_sink::{DnsResultSink, NoopDnsResultSink};
-pub use error::{DnsSocketRegisterError, DstIpRuleError, FlowRuleConfigError, FlowRuleError};
+pub use error::{
+    DnsSocketRegisterError, DstIpRuleConfigError, DstIpRuleError, FlowRuleConfigError,
+    FlowRuleError,
+};
 pub use flow_socket_registrar::{DnsListenerRole, FlowSocketRegistrar, NoopFlowSocketRegistrar};
 pub use runtime::*;
 

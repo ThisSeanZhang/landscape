@@ -697,7 +697,7 @@ mod tests {
         assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidStaticNatConfig(_))));
 
         let err = args.build_init_config().unwrap_err().to_string();
-        assert!(err.contains("overlaps the NAT dynamic port range"), "got: {err}");
+        assert!(err.contains("overlaps with dynamic"), "got: {err}");
     }
 
     #[test]

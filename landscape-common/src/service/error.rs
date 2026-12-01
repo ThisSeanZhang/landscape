@@ -22,10 +22,11 @@ pub enum ServiceConfigError {
     InvalidConfig { reason: String },
 
     /// Validation could not complete (e.g. a cross-domain read failed);
-    /// `reason` is logged server-side, never shown to the frontend.
+    /// the detailed reason is logged at the call site via [`Self::internal`],
+    /// never stored or shown to the frontend.
     #[error("Config validation failed with an internal error")]
     #[api_error(id = "internal.error", status = 500)]
-    Internal { reason: String },
+    Internal,
 
     /// Domain-specific config validation error, transparently delegated so its
     /// own `error_id`/status/args survive the generic store write path.
@@ -44,13 +45,31 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Ddns(#[from] crate::domain::ddns::error::DdnsConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    DnsProviderProfile(#[from] crate::domain::dns::error::DnsProviderProfileConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    DnsRule(#[from] crate::domain::dns::error::DnsRuleConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    DstIpRule(#[from] crate::domain::flow::error::DstIpRuleConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Dhcp(#[from] crate::domain::lan::dhcpv4::error::DhcpConfigError),
 }
 
 impl ServiceConfigError {
-    /// Log the internal reason server-side and return the redacted error.
+    /// Log the internal reason with caller location server-side and return the
+    /// unit [`Self::Internal`] variant.
+    #[track_caller]
     pub fn internal(reason: impl std::fmt::Display) -> Self {
-        let reason = reason.to_string();
-        tracing::error!("validation internal error: {reason}");
-        Self::Internal { reason }
+        let caller = std::panic::Location::caller();
+        tracing::error!(caller = %caller, "validation internal error: {reason}");
+        Self::Internal
     }
 }

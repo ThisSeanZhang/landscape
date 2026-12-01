@@ -6,7 +6,9 @@ use crate::domain::cert::order::DnsProviderConfig;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
-pub use super::error::{DnsProviderProfileConfigError, DnsProviderProfileError};
+pub use super::error::{
+    DnsProviderProfileConfigError, DnsProviderProfileError, DnsProviderProfileServiceError,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -66,6 +68,6 @@ impl LandscapeDBStore<Uuid> for DnsProviderProfile {
 impl crate::database::validator::ValidatableConfig for DnsProviderProfile {
     fn validate(&self) -> Result<(), crate::service::ServiceConfigError> {
         DnsProviderProfile::validate(self)
-            .map_err(|reason| crate::service::ServiceConfigError::InvalidConfig { reason })
+            .map_err(|reason| DnsProviderProfileConfigError::Invalid(reason).into())
     }
 }

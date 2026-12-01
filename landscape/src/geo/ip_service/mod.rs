@@ -224,7 +224,9 @@ impl GeoIpService {
         let dat_path = raw_dat_path("ip", id);
         if dat_path.exists() {
             return fs::read(&dat_path).map_err(|e| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!("{dat_path:?}: {e}")))
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
+                    "{dat_path:?}: {e}"
+                )))
             });
         }
         if self.find_by_id(id).await?.is_none() {
@@ -237,7 +239,7 @@ impl GeoIpService {
         let snapshot_path = geo_snapshot_path("ip", id);
         if snapshot_path.exists() {
             let bytes = fs::read(&snapshot_path).map_err(|e| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "{snapshot_path:?}: {e}"
                 )))
             })?;
@@ -328,10 +330,7 @@ impl GeoIpService {
     }
 
     pub async fn refresh_one(&self, name: &str) -> Result<(), GeoError> {
-        let configs: Vec<GeoIpSourceConfig> =
-            self.store.list().await.map_err(|e| {
-                GeoError::Service(GeoServiceError::IpConfigStoreFailed(e.to_string()))
-            })?;
+        let configs: Vec<GeoIpSourceConfig> = self.store.list().await?;
         let Some(config) = configs.into_iter().find(|c| c.name == name) else {
             return Err(GeoError::Config(GeoConfigError::IpConfigNotFound(name.to_string())));
         };
@@ -344,9 +343,7 @@ impl GeoIpService {
             }
             GeoIpSource::Direct { data } => {
                 let result = self.write_direct_to_cache(&config.name, data).await;
-                self.store.upsert(config.clone()).await.map_err(|e| {
-                    GeoError::Service(GeoServiceError::IpConfigStoreFailed(e.to_string()))
-                })?;
+                self.store.upsert(config.clone()).await?;
                 self.notify_dst_ip_updated(result.changed_keys);
             }
         }

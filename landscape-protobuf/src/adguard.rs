@@ -297,7 +297,7 @@ where
         }
         line_bytes.clear();
         let read = reader.read_until(b'\n', &mut line_bytes).map_err(|error| {
-            GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+            GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                 "adguard read failed: {error}"
             )))
         })?;
@@ -390,8 +390,8 @@ where
                 Ok(read) => read,
                 Err(error) => {
                     self.finished = true;
-                    return Some(Err(GeoError::Service(GeoServiceError::RawDatReadFailed(
-                        format!("adguard read failed: {error}"),
+                    return Some(Err(GeoError::Service(GeoServiceError::raw_dat_read_failed(
+                        format_args!("adguard read failed: {error}"),
                     ))));
                 }
             };

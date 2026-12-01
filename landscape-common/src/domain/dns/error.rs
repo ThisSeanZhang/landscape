@@ -48,17 +48,17 @@ pub enum DnsServiceError {
     #[api_error(id = "dns_service.timeout", status = 504)]
     Timeout,
 
-    #[error("Internal error: {0}")]
+    #[error("DNS service internal error")]
     #[api_error(id = "dns_service.internal", status = 500)]
-    Internal(String),
+    Internal,
 
-    #[error("Io error: {0}")]
+    #[error("DNS service I/O error")]
     #[api_error(id = "dns_service.io", status = 500)]
     Io(#[from] std::io::Error),
 
-    #[error("Cache error: {0}")]
+    #[error("DNS cache error")]
     #[api_error(id = "dns_service.cache", status = 500)]
-    Cache(String),
+    Cache,
 
     #[error("Failed to load DNS runtime configuration")]
     #[api_error(id = "dns_service.config_source", status = 500)]
@@ -103,7 +103,12 @@ pub enum DnsProviderProfileConfigError {
     #[error("DNS provider profile is still used by certificates: {0}")]
     #[api_error(id = "dns_provider_profile.in_use_by_certs", status = 409)]
     InUseByCerts(String),
+}
 
+/// DNS provider profile runtime/external validation error.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum DnsProviderProfileServiceError {
     #[error("Provider credential validation failed: {0}")]
     #[api_error(id = "dns_provider_profile.credential_error", status = 422)]
     CredentialError(String),
@@ -116,6 +121,9 @@ pub enum DnsProviderProfileError {
     #[error(transparent)]
     #[api_error(transparent)]
     Config(#[from] DnsProviderProfileConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Service(#[from] DnsProviderProfileServiceError),
     #[error(transparent)]
     #[api_error(transparent)]
     Database(#[from] DbError),

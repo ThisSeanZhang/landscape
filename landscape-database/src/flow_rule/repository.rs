@@ -439,7 +439,7 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
             let links = crate::wan_link::repository::WanLinkRepository::new(self.db.clone())
                 .net_iface_map()
                 .await
-                .map_err(landscape_common::service::ServiceConfigError::internal)?;
+                .map_err(|e| landscape_common::service::ServiceConfigError::internal(e))?;
             for target in &mut config.flow_targets {
                 if let FlowTarget::Interface { link_id, name } = &mut target.target {
                     let iface = crate::wan_link::repository::resolve_wan_link_name(

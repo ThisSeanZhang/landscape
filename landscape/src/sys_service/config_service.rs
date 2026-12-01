@@ -1,7 +1,7 @@
 use arc_swap::ArcSwap;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::domain::gateway::{GatewayError, GatewayRuleConfigError};
+use landscape_common::domain::gateway::GatewayRuleConfigError;
 use landscape_common::domain::init::{InitConfig, InitConfigError};
 use landscape_common::system::config::{
     AuthRuntimeConfig, CacheRuntimeConfig, ChangePasswordRequest, ConfigUpdateError,
@@ -314,8 +314,7 @@ impl LandscapeConfigService {
                 .await?
                 .into_iter()
                 .map(landscape_database::gateway::entity::GatewayHttpUpstreamModel::into_config_checked)
-                .collect::<Result<Vec<_>, GatewayRuleConfigError>>()
-                .map_err(|error| InitConfigError::Gateway(GatewayError::Rule(error)))?,
+                .collect::<Result<Vec<_>, GatewayRuleConfigError>>()?,
             ddns_jobs: self.store.ddns_job_store().list().await?,
             dns_provider_profiles: self.store.dns_provider_profile_store().list().await?,
         })
@@ -914,7 +913,7 @@ mod tests {
 
     #[tokio::test]
     async fn export_reports_malformed_gateway_rule_by_id() {
-        use landscape_common::domain::gateway::{GatewayError, GatewayRuleConfigError};
+        use landscape_common::domain::gateway::GatewayRuleConfigError;
         use landscape_database::repository::Repository;
         use sea_orm::ConnectionTrait;
 
@@ -932,9 +931,9 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(service.export_init_config().await,
-            Err(InitConfigError::Gateway(GatewayError::Rule(
+            Err(InitConfigError::Gateway(
                 GatewayRuleConfigError::InvalidStoredRule { id: bad_id, .. }
-            ))) if bad_id == id));
+            )) if bad_id == id));
     }
 
     #[tokio::test]

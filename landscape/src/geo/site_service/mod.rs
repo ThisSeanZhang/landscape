@@ -269,7 +269,9 @@ impl GeoSiteService {
         let dat_path = raw_dat_path("site", id);
         if dat_path.exists() {
             return fs::read(&dat_path).map_err(|e| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!("{dat_path:?}: {e}")))
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
+                    "{dat_path:?}: {e}"
+                )))
             });
         }
         if self.find_by_id(id).await?.is_none() {
@@ -282,7 +284,7 @@ impl GeoSiteService {
         let snapshot_path = geo_snapshot_path("site", id);
         if snapshot_path.exists() {
             let bytes = fs::read(&snapshot_path).map_err(|e| {
-                GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+                GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
                     "{snapshot_path:?}: {e}"
                 )))
             })?;

@@ -10,6 +10,7 @@ use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
 use super::config::StaticMapPair;
+use super::error::StaticNatConfigError;
 pub use super::runtime::RuntimeStaticNatMappingV4Config;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -133,15 +134,14 @@ impl StaticNatMappingV4Config {
             };
             for pair in &self.mapping_pair_ports {
                 if pair.wan_port >= range.start && pair.wan_port <= range.end {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: format!(
-                            "wan_port {} ({}) overlaps the NAT dynamic port range {}..={}",
-                            pair.wan_port,
-                            if *proto == 6 { "TCP" } else { "UDP" },
-                            range.start,
-                            range.end
-                        ),
-                    });
+                    return Err(StaticNatConfigError::PortInDynamicRange {
+                        mapping_id: self.id,
+                        port: pair.wan_port,
+                        protocol: *proto,
+                        start: range.start,
+                        end: range.end,
+                    }
+                    .into());
                 }
             }
         }
@@ -215,7 +215,14 @@ mod tests {
         config.mapping_pair_ports = vec![StaticMapPair { wan_port: 40000, lan_port: 22 }];
 
         let err = config.validate_no_dynamic_port_overlap(&NatConfig::default()).unwrap_err();
-        assert!(err.to_string().contains("overlaps the NAT dynamic port range"));
+        assert!(matches!(
+            err,
+            ServiceConfigError::StaticNat(StaticNatConfigError::PortInDynamicRange {
+                port: 40000,
+                protocol: 6,
+                ..
+            })
+        ));
     }
 
     #[test]

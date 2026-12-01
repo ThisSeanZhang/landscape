@@ -269,14 +269,14 @@ fn dat_stream_io_error(error: io::Error) -> GeoError {
         io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
             GeoError::Config(GeoConfigError::IpDatDecodeError)
         }
-        _ => GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+        _ => GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "geoip stream read failed: {error}"
         ))),
     }
 }
 
 fn txt_stream_io_error(error: io::Error) -> GeoError {
-    GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+    GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
         "geoip txt stream read failed: {error}"
     )))
 }

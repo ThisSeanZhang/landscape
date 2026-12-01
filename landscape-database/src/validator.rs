@@ -37,7 +37,7 @@ impl ZoneChecker {
         let iface_config = NetIfaceRepository::new(self.db.clone())
             .find_by_id(iface_name.to_string())
             .await
-            .map_err(ServiceConfigError::internal)?
+            .map_err(|e| ServiceConfigError::internal(e))?
             .ok_or_else(|| ServiceConfigError::IfaceNotFound {
                 iface_name: iface_name.to_string(),
             })?;
@@ -71,7 +71,7 @@ impl ZoneChecker {
         let links = WanLinkRepository::new(self.db.clone())
             .list()
             .await
-            .map_err(ServiceConfigError::internal)?;
+            .map_err(|e| ServiceConfigError::internal(e))?;
         for link in links {
             let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind else {
                 continue;
@@ -82,7 +82,7 @@ impl ZoneChecker {
             let attach_exists = NetIfaceRepository::new(self.db.clone())
                 .find_by_id(link.attach_iface_name.clone())
                 .await
-                .map_err(ServiceConfigError::internal)?
+                .map_err(|e| ServiceConfigError::internal(e))?
                 .is_some();
             if attach_exists {
                 return Ok(true);

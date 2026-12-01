@@ -272,7 +272,7 @@ async fn download_geo_ip_dat(
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
     let disposition = HeaderValue::from_str(&format!("attachment; filename=\"ip-{id}.raw\""))
-        .map_err(|e| GeoError::Service(GeoServiceError::RawDatReadFailed(e.to_string())))?;
+        .map_err(|e| GeoError::Service(GeoServiceError::raw_dat_read_failed(e)))?;
     headers.insert(header::CONTENT_DISPOSITION, disposition);
     Ok((headers, bytes).into_response())
 }
@@ -297,10 +297,9 @@ async fn download_geo_ip_snapshot(
             let mut headers = HeaderMap::new();
             headers
                 .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-            let disposition = HeaderValue::from_str(&format!(
-                "attachment; filename=\"ip-{id}.snap\""
-            ))
-            .map_err(|e| GeoError::Service(GeoServiceError::RawDatReadFailed(e.to_string())))?;
+            let disposition =
+                HeaderValue::from_str(&format!("attachment; filename=\"ip-{id}.snap\""))
+                    .map_err(|e| GeoError::Service(GeoServiceError::raw_dat_read_failed(e)))?;
             headers.insert(header::CONTENT_DISPOSITION, disposition);
             Ok((headers, bytes).into_response())
         }

@@ -52,7 +52,7 @@ impl StoreValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
         let links = WanLinkRepository::new(self.db.clone())
             .net_iface_map()
             .await
-            .map_err(ServiceConfigError::internal)?;
+            .map_err(|e| ServiceConfigError::internal(e))?;
         for group in &mut config.config.prefix_groups {
             let PrefixParentSource::Pd { link_id, depend_iface, .. } = &mut group.parent else {
                 continue;

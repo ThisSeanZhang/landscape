@@ -4,7 +4,7 @@ use landscape_common::{
     domain::cert::order::{CertType, ChallengeType, DnsProviderConfig},
     domain::dns::provider_profile::{
         DnsProviderCredentialCheckRequest, DnsProviderCredentialCheckResult, DnsProviderProfile,
-        DnsProviderProfileConfigError, DnsProviderProfileError,
+        DnsProviderProfileConfigError, DnsProviderProfileError, DnsProviderProfileServiceError,
     },
 };
 use landscape_database::{
@@ -36,7 +36,6 @@ impl DnsProviderProfileService {
         &self,
         config: DnsProviderProfile,
     ) -> Result<DnsProviderProfile, DnsProviderProfileError> {
-        config.validate().map_err(DnsProviderProfileConfigError::Invalid)?;
         if matches!(config.provider_config, DnsProviderConfig::Manual) {
             return Err(DnsProviderProfileConfigError::ManualNotAllowed.into());
         }
@@ -58,7 +57,7 @@ impl DnsProviderProfileService {
 
         dns_provider::validate_provider_credentials(&request.provider_config)
             .await
-            .map_err(|e| DnsProviderProfileConfigError::CredentialError(e.to_string()))?;
+            .map_err(|e| DnsProviderProfileServiceError::CredentialError(e.to_string()))?;
 
         Ok(DnsProviderCredentialCheckResult {
             message: "DNS provider credentials validated successfully".to_string(),

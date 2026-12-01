@@ -176,7 +176,10 @@ impl LandscapeDnsService {
         )
         .await
         .map_err(|_| {
-            DnsServiceError::Internal("Previous DNS listeners are still stopping".into())
+            tracing::error!(
+                "DNS service start timed out: previous DNS listeners are still stopping"
+            );
+            DnsServiceError::Internal
         })?;
 
         match self.coordinator.refresh_all(FlowRuntimeRefreshKind::Full).await {
@@ -207,7 +210,10 @@ impl LandscapeDnsService {
             self.coordinator.server().stop_service(),
         )
         .await
-        .map_err(|_| DnsServiceError::Internal("DNS listener shutdown timed out".into()))?;
+        .map_err(|_| {
+            tracing::error!("DNS listener shutdown timed out");
+            DnsServiceError::Internal
+        })?;
         tracing::info!("DNS service stopped");
         Ok(())
     }

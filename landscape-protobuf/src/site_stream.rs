@@ -184,7 +184,7 @@ fn stream_io_error(error: io::Error) -> GeoError {
         io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
             GeoError::Config(GeoConfigError::SiteDatDecodeError)
         }
-        _ => GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+        _ => GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "geosite stream read failed: {error}"
         ))),
     }

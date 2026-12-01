@@ -12,5 +12,11 @@ export default {
     "Static NAT port {port} conflicts with dynamic range on '{iface_name}' (protocol {protocol}, range {start}-{end})",
   "static_nat.port_in_dynamic_range":
     "Static NAT mapping {mapping_id} port {port} overlaps with dynamic protocol {protocol} range {start}-{end}",
+  "static_nat.static_port_conflict":
+    "Static NAT port {port} (protocol {protocol}) is already used by enabled mapping {other_id}",
   "static_nat.internal": "Static NAT internal server error",
+  "nat.not_found": "NAT config not found for '{0}'",
+  "nat.port_start_zero": "{name} start port must be > 0",
+  "nat.port_range_invalid":
+    "{name} start ({start}) must be less than end ({end})",
 };

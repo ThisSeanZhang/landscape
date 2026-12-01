@@ -74,9 +74,10 @@ pub enum DnsSocketRegisterError {
     MapUpdate(String),
 }
 
+/// Pure destination IP rule configuration error.
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
-pub enum DstIpRuleError {
+pub enum DstIpRuleConfigError {
     #[error("Destination IP rule '{0}' not found")]
     #[api_error(id = "dst_ip_rule.not_found", status = 404)]
     NotFound(ConfigId),
@@ -85,4 +86,16 @@ pub enum DstIpRuleError {
     )]
     #[api_error(id = "dst_ip_rule.cannot_change_flow", status = 400)]
     CannotChangeFlow(ConfigId),
+}
+
+/// Application-layer destination IP rule error.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum DstIpRuleError {
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Config(#[from] DstIpRuleConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Database(#[from] DbError),
 }

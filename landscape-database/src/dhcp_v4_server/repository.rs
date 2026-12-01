@@ -89,13 +89,15 @@ impl landscape_common::database::validator::StoreValidator<DHCPv4ServiceConfig>
                 config.config.network_mask,
             )
             .await
-            .map_err(landscape_common::service::ServiceConfigError::internal)?
+            .map_err(|e| landscape_common::service::ServiceConfigError::internal(e))?
         {
-            return Err(landscape_common::service::ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "DHCP subnet on '{conflict_iface}' overlaps with this interface's subnet"
-                ),
-            });
+            let (range_start, range_end) = config.config.get_ip_range();
+            return Err(landscape_common::domain::lan::dhcpv4::DhcpConfigError::IpConflict {
+                conflict_iface,
+                range_start,
+                range_end,
+            }
+            .into());
         }
         Ok(())
     }

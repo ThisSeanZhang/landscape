@@ -2,7 +2,7 @@ use std::io;
 
 use sea_orm::DbErr;
 
-use crate::LdApiError;
+use crate::error::LdApiErrorInfo;
 use crate::service::ServiceConfigError;
 
 /// Storage-layer error with HTTP semantics, ready to be exposed to the frontend.
@@ -10,32 +10,58 @@ use crate::service::ServiceConfigError;
 /// Note: `Database(DbErr)`/`Io`/`Internal` may contain internal details such as
 /// table/constraint names or file paths; use [`DbError::to_public_message`] for
 /// the external message and log the full error server-side.
-#[derive(Debug, thiserror::Error, LdApiError)]
-#[api_error(crate_path = "crate")]
+#[derive(Debug, thiserror::Error)]
 pub enum DbError {
     /// Optimistic-lock conflict: the config was modified by someone else, retry after refresh
     #[error("Configuration has been modified by others. Please refresh and try again.")]
-    #[api_error(id = "config.conflict", status = 409)]
     Conflict,
 
     /// Underlying database error, internal details are not exposed
     #[error("Database error: {0}")]
-    #[api_error(id = "database.error", status = 500)]
     Database(#[from] DbErr),
 
     /// Store-level validation rejected the config before any write happened;
     /// mapping (id/status/args/public message) delegates to ServiceConfigError.
     #[error(transparent)]
-    #[api_error(transparent)]
     Validation(#[from] ServiceConfigError),
 
     #[error("I/O error occurred: {0}")]
-    #[api_error(id = "internal.error", status = 500)]
     Io(#[from] io::Error),
 
     #[error("{0}")]
-    #[api_error(id = "internal.error", status = 500)]
     Internal(String),
+}
+
+impl LdApiErrorInfo for DbError {
+    fn error_id(&self) -> &'static str {
+        match self {
+            Self::Conflict => "config.conflict",
+            Self::Database(_) => "database.error",
+            Self::Validation(e) => e.error_id(),
+            Self::Io(_) | Self::Internal(_) => "internal.error",
+        }
+    }
+
+    fn http_status_code(&self) -> u16 {
+        match self {
+            Self::Conflict => 409,
+            Self::Validation(e) => e.http_status_code(),
+            Self::Database(_) | Self::Io(_) | Self::Internal(_) => 500,
+        }
+    }
+
+    fn error_args(&self) -> serde_json::Value {
+        match self {
+            Self::Validation(e) => e.error_args(),
+            Self::Conflict | Self::Database(_) | Self::Io(_) | Self::Internal(_) => {
+                serde_json::json!({})
+            }
+        }
+    }
+
+    fn to_public_message(&self) -> String {
+        DbError::to_public_message(self)
+    }
 }
 
 impl DbError {

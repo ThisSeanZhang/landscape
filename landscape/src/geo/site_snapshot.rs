@@ -79,14 +79,14 @@ pub fn build_adguard_snapshot_file(
 ) -> Result<SiteSnapshotBuildSummary, GeoError> {
     let key = normalize_adguard_key(key);
     let negative_reader = BufReader::new(File::open(source_path).map_err(|error| {
-        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+        GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "open AdGuard source: {error}"
         )))
     })?);
     let negatives = parse_adguard_negative_rules(negative_reader, || cancel.is_cancelled())?;
 
     let reader = BufReader::new(File::open(source_path).map_err(|error| {
-        GeoError::Service(GeoServiceError::RawDatReadFailed(format!(
+        GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
             "open AdGuard source: {error}"
         )))
     })?);
@@ -113,8 +113,9 @@ pub fn build_adguard_snapshot_file(
     Ok(SiteSnapshotBuildSummary { entries: 1 })
 }
 
+#[track_caller]
 fn snapshot_error(context: &str, error: GeoSnapshotError) -> GeoError {
-    GeoError::Service(GeoServiceError::RawDatReadFailed(format!("{context}: {error}")))
+    GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!("{context}: {error}")))
 }
 
 #[cfg(test)]

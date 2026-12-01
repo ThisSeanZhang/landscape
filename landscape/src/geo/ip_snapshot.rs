@@ -113,8 +113,9 @@ where
     Ok(entries)
 }
 
+#[track_caller]
 fn snapshot_error(context: &str, error: GeoSnapshotError) -> GeoError {
-    GeoError::Service(GeoServiceError::RawDatReadFailed(format!("{context}: {error}")))
+    GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!("{context}: {error}")))
 }
 
 #[cfg(test)]

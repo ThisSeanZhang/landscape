@@ -1,4 +1,5 @@
 export default {
+  "time.sync_disabled": "Time synchronization is disabled",
   "time.invalid_servers":
     "Enter at least one NTP server. Use a hostname or IP address, and enclose IPv6 addresses in brackets when specifying a port.",
   "self_monitor.invalid_retention":

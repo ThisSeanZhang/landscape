@@ -117,7 +117,7 @@ pub(crate) async fn resolve_wan_link_binding(
             let links = WanLinkRepository::new(db)
                 .net_iface_map()
                 .await
-                .map_err(ServiceConfigError::internal)?;
+                .map_err(|e| ServiceConfigError::internal(e))?;
             let iface = resolve_wan_link_name(&links, link_id, "static NAT mapping WAN binding")?;
             if wan_iface_name.as_deref() != Some(iface) {
                 *wan_iface_name = Some(iface.to_string());
@@ -153,7 +153,7 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
         let others: Vec<WanLinkConfig> = self
             .list()
             .await
-            .map_err(ServiceConfigError::internal)?
+            .map_err(|e| ServiceConfigError::internal(e))?
             .into_iter()
             .filter(|link| link.id != config.id)
             .collect();
@@ -216,7 +216,7 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
             let unchanged_name = self
                 .find_by_id(config.id)
                 .await
-                .map_err(ServiceConfigError::internal)?
+                .map_err(|e| ServiceConfigError::internal(e))?
                 .is_some_and(|old| {
                     matches!(&old.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
                 });
@@ -227,7 +227,7 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
                 crate::iface::repository::NetIfaceRepository::new(self.db.clone())
                     .find_by_id(ppp_iface_name.clone())
                     .await
-                    .map_err(ServiceConfigError::internal)?
+                    .map_err(|e| ServiceConfigError::internal(e))?
                     .is_some();
             if !existing_pppd && !unchanged_name && managed_iface_exists {
                 return Err(ServiceConfigError::InvalidConfig {
@@ -248,7 +248,7 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
                 )
                 .list()
                 .await
-                .map_err(ServiceConfigError::internal)?
+                .map_err(|e| ServiceConfigError::internal(e))?
                 .into_iter()
                 .filter(|mapping| mapping.enable)
                 .collect::<Vec<_>>();

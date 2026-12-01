@@ -8,7 +8,7 @@ use landscape_common::service::controller::ConfigStoreServiceController;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use landscape_common::domain::lan::dhcpv4::DhcpError;
+use landscape_common::domain::lan::dhcpv4::{DhcpConfigError, DhcpError};
 
 use crate::LandscapeApp;
 use crate::api::JsonBody;
@@ -54,7 +54,7 @@ async fn get_iface_service_config(
     {
         LandscapeApiResp::success(iface_config)
     } else {
-        Err(DhcpError::ConfigNotFound { id: service_name })?
+        Err(DhcpError::Config(DhcpConfigError::ConfigNotFound { id: service_name }))?
     }
 }
 

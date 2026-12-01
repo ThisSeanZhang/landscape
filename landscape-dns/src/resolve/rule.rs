@@ -239,7 +239,7 @@ impl DNSResolveRuntime {
                 return DnsServiceError::Timeout;
             }
             tracing::error!(flow_id = self.flow_id, rule_id = %self.rule_id, domain = %domain.raw(), %err, "DNS resolution failed");
-            DnsServiceError::Internal(err.to_string())
+            DnsServiceError::Internal
         })
     }
 
