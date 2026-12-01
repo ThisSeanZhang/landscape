@@ -43,6 +43,7 @@ import sysinfoUi from "./sysinfo/index";
 import terminalUi from "./terminal/index";
 import topologyUi from "./topology/index";
 import wifiUi from "./wifi/index";
+import wanLinkErr from "./wan_link/error";
 
 import authErr from "./error/auth";
 import configErr from "./error/config";
@@ -99,6 +100,7 @@ export default {
     ...geoErr,
     ...lanIpv6Err,
     ...natErr,
+    ...wanLinkErr,
     ...authErr,
     ...configErr,
     ...serviceErr,

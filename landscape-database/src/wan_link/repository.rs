@@ -4,7 +4,10 @@ use std::time::Duration;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::database::validator::StoreValidator;
-use landscape_common::domain::wan::link::{RuntimeWanLinkConfig, WanLinkConfig, WanLinkKind};
+use landscape_common::domain::static_nat::error::StaticNatConfigError;
+use landscape_common::domain::wan::link::{
+    RuntimeWanLinkConfig, WanLinkConfig, WanLinkConfigError, WanLinkKind,
+};
 use landscape_common::service::ServiceConfigError;
 use sea_orm::DatabaseConnection;
 
@@ -86,16 +89,16 @@ fn is_link_chain_id_conflict(err: &DbError) -> bool {
 }
 
 /// Strict wan-link reference resolution: the link must exist, otherwise
-/// [`ServiceConfigError::InvalidConfig`] (healing already happened in the
+/// [`WanLinkConfigError::UnknownReference`] (healing already happened in the
 /// migration). Returns the net iface name to mirror back.
 pub(crate) fn resolve_wan_link_name<'a>(
     map: &'a HashMap<DBId, String>,
     link_id: DBId,
-    ref_desc: &str,
+    _ref_desc: &str,
 ) -> Result<&'a str, ServiceConfigError> {
-    map.get(&link_id).map(String::as_str).ok_or_else(|| ServiceConfigError::InvalidConfig {
-        reason: format!("{ref_desc} references unknown wan link {link_id}"),
-    })
+    map.get(&link_id)
+        .map(String::as_str)
+        .ok_or_else(|| WanLinkConfigError::UnknownReference { link_id }.into())
 }
 
 /// Optional-binding variant for the static NAT mappings: resolves
@@ -163,12 +166,10 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
                 // At most one ethernet-class link (ethernet / pppoe_native) per
                 // attach iface; PPPD links may stack alongside.
                 if is_ethernet_class(&config.kind) && is_ethernet_class(&link.kind) {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: format!(
-                            "attach interface '{}' already has an ethernet-class WAN link",
-                            config.attach_iface_name
-                        ),
-                    });
+                    return Err(WanLinkConfigError::DuplicateEthernetLink {
+                        iface_name: config.attach_iface_name.clone(),
+                    }
+                    .into());
                 }
                 // Native PPPoE and PPPD cannot share an attach iface (legacy rule).
                 if (matches!(config.kind, WanLinkKind::Pppd { .. })
@@ -176,12 +177,10 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
                     || (matches!(config.kind, WanLinkKind::PppoeNative { .. })
                         && matches!(link.kind, WanLinkKind::Pppd { .. }))
                 {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: format!(
-                            "interface '{}' already uses native PPPoE; disable it before enabling PPPD-based PPPoE",
-                            config.attach_iface_name
-                        ),
-                    });
+                    return Err(WanLinkConfigError::PppoeModeConflict {
+                        iface_name: config.attach_iface_name.clone(),
+                    }
+                    .into());
                 }
             }
 
@@ -191,21 +190,20 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
             ) = (&config.kind, &link.kind)
                 && ppp_iface_name == existing
             {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("PPPoE interface name '{ppp_iface_name}' is already in use"),
-                });
+                return Err(WanLinkConfigError::PppIfaceInUse {
+                    ppp_iface_name: ppp_iface_name.clone(),
+                }
+                .into());
             }
 
             // The attach iface itself must not be another link's ppp device.
             if let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind
                 && *ppp_iface_name == config.attach_iface_name
             {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "attach interface '{}' cannot be an existing PPP interface",
-                        config.attach_iface_name
-                    ),
-                });
+                return Err(WanLinkConfigError::AttachIfaceIsPppDevice {
+                    iface_name: config.attach_iface_name.clone(),
+                }
+                .into());
             }
         }
 
@@ -230,11 +228,10 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
                     .map_err(|e| ServiceConfigError::internal(e))?
                     .is_some();
             if !existing_pppd && !unchanged_name && managed_iface_exists {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "PPPoE interface '{ppp_iface_name}' conflicts with an existing interface"
-                    ),
-                });
+                return Err(WanLinkConfigError::PppIfaceConflictsWithExisting {
+                    ppp_iface_name: ppp_iface_name.clone(),
+                }
+                .into());
             }
         }
 
@@ -253,19 +250,20 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
                 .filter(|mapping| mapping.enable)
                 .collect::<Vec<_>>();
             for (proto, range) in [(6u8, &nat.tcp_range), (17u8, &nat.udp_range)] {
-                let proto_name = if proto == 6 { "TCP" } else { "UDP" };
                 for mapping in &mappings {
                     if !mapping.l4_protocols.contains(&proto) {
                         continue;
                     }
                     for pair in &mapping.mapping_pair_ports {
                         if pair.wan_port >= range.start && pair.wan_port <= range.end {
-                            return Err(ServiceConfigError::InvalidConfig {
-                                reason: format!(
-                                    "static NAT mapping {} wan_port {} ({proto_name}) overlaps this link's dynamic {proto_name} range {}..={}",
-                                    mapping.id, pair.wan_port, range.start, range.end
-                                ),
-                            });
+                            return Err(StaticNatConfigError::PortInDynamicRange {
+                                mapping_id: mapping.id,
+                                port: pair.wan_port,
+                                protocol: proto,
+                                start: range.start,
+                                end: range.end,
+                            }
+                            .into());
                         }
                     }
                 }
@@ -509,6 +507,8 @@ mod tests {
 
     #[tokio::test]
     async fn nat_link_rejected_when_range_covers_enabled_mapping() {
+        use landscape_common::domain::static_nat::error::StaticNatConfigError;
+
         let provider = setup().await;
         insert_enabled_mapping(&provider, 40000, 6).await;
 
@@ -516,11 +516,18 @@ mod tests {
             .wan_link_store()
             .checked_upsert(nat_link(Uuid::new_v4(), true, Some((32768, 65535)), None))
             .await;
-        let err = match result {
-            Err(DbError::Validation(err)) => err.to_string(),
-            other => panic!("expected validation error, got {other:?}"),
-        };
-        assert!(err.contains("static NAT mapping"), "{err}");
+        assert!(matches!(
+            result,
+            Err(DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::PortInDynamicRange {
+                    port: 40000,
+                    protocol: 6,
+                    start: 32768,
+                    end: 65535,
+                    ..
+                }
+            )))
+        ));
     }
 
     #[tokio::test]

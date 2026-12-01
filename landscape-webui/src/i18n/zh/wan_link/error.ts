@@ -1,0 +1,50 @@
+export default {
+  "wan_link.not_found": "找不到 WAN 链路 (ID: {0})",
+  "wan_link.runtime_status_not_found": "找不到 WAN 链路的运行时状态 (ID: {0})",
+  "wan_link.unknown_reference": "引用的 WAN 链路 '{link_id}' 不存在",
+  "wan_link.empty_attach_iface": "挂载网卡名称不能为空",
+  "wan_link.attach_iface_missing": "找不到挂载网卡 '{iface_name}'",
+  "wan_link.invalid_chain_id":
+    "link_chain_id ({chain_id}) 必须为 0（未分配）或介于 {min}～{max} 之间",
+  "wan_link.empty_ppp_iface": "PPPoE 接口名称不能为空",
+  "wan_link.invalid_ppp_iface":
+    "PPPoE 接口名称 '{iface_name}' 无效（仅允许 1～{max_len} 位 ASCII 字母、数字、'-' 或 '_'，且不能有首尾空格）",
+  "wan_link.ppp_same_as_attach":
+    "PPPoE 接口名称 '{iface_name}' 不能与挂载物理网卡相同",
+  "wan_link.empty_ppp_field": "PPPoE 字段 '{field}' 不能为空",
+  "wan_link.ppp_field_too_long":
+    "PPPoE 字段 '{field}' 长度不能超过 {max_len} 个字符",
+  "wan_link.ppp_field_forbidden_chars":
+    "PPPoE 字段 '{field}' 包含非法字符（换行或双引号）",
+  "wan_link.invalid_expected_pd_len":
+    "expected_pd_len ({len}) 必须介于 56～64 之间",
+  "wan_link.invalid_mss_clamp_size":
+    "clamp_size ({clamp_size}) 必须介于 536～1500 之间",
+  "wan_link.health_check.ipv6_unsupported":
+    "健康检查 ICMP 目标仅支持 IPv4 地址",
+  "wan_link.health_check.nothing_to_probe":
+    "启用健康检查时必须配置探测目标或开启网关探测",
+  "wan_link.health_check.too_many_targets":
+    "健康检查 ICMP 目标数量不能超过 {max} 个",
+  "wan_link.health_check.invalid_reliability":
+    "健康检查可靠性阈值 ({reliability}) 必须介于 1～100 之间",
+  "wan_link.health_check.reliability_exceeds_targets":
+    "健康检查可靠性阈值 ({reliability}) 不能超过探测目标总数 ({target_count})",
+  "wan_link.health_check.zero_interval": "健康检查探测间隔不能为 0",
+  "wan_link.health_check.invalid_timeout":
+    "健康检查超时时间 ({timeout_ms}ms) 必须介于 1～10000 毫秒之间",
+  "wan_link.health_check.timeout_ge_interval":
+    "健康检查超时时间 ({timeout_ms}ms) 必须小于探测间隔 ({interval_secs}s)",
+  "wan_link.health_check.invalid_threshold":
+    "健康检查阈值 {field} ({value}) 必须介于 1～100 之间",
+  "wan_link.duplicate_ethernet_link":
+    "挂载网卡 '{iface_name}' 已存在以太网类型的 WAN 链路",
+  "wan_link.pppoe_mode_conflict":
+    "网卡 '{iface_name}' 不能同时启用原生 PPPoE 与基于 PPPD 的 PPPoE",
+  "wan_link.ppp_iface_in_use": "PPPoE 接口名称 '{ppp_iface_name}' 已被使用",
+  "wan_link.attach_is_ppp_device":
+    "挂载网卡 '{iface_name}' 不能是已有的 PPP 接口",
+  "wan_link.ppp_iface_conflict":
+    "PPPoE 接口 '{ppp_iface_name}' 与现有网卡名称冲突",
+  "wan_link.delete_enabled_pppd": "请先停用 PPPD 链路 (ID: {0}) 后再删除",
+};

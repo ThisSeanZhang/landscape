@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::wan::link::WanLinkConfigError;
 use crate::service::ServiceConfigError;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,21 +36,20 @@ pub struct PPPDConfig {
 
 impl PPPDConfig {
     pub fn validate(&self) -> Result<(), ServiceConfigError> {
-        fn check(field: &str, val: &str, allow_empty: bool) -> Result<(), ServiceConfigError> {
+        const MAX_LEN: usize = 256;
+        fn check(
+            field: &'static str,
+            val: &str,
+            allow_empty: bool,
+        ) -> Result<(), ServiceConfigError> {
             if !allow_empty && val.is_empty() {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("{field} must not be empty"),
-                });
+                return Err(WanLinkConfigError::EmptyPppField { field }.into());
             }
-            if val.len() > 256 {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("{field} exceeds 256 chars"),
-                });
+            if val.len() > MAX_LEN {
+                return Err(WanLinkConfigError::PppFieldTooLong { field, max_len: MAX_LEN }.into());
             }
             if val.contains('\n') || val.contains('\r') || val.contains('"') {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!("{field} contains forbidden characters"),
-                });
+                return Err(WanLinkConfigError::PppFieldForbiddenChars { field }.into());
             }
             Ok(())
         }

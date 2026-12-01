@@ -20,6 +20,7 @@ use landscape_common::domain::lan::dhcpv4::DhcpError;
 use landscape_common::domain::lan::ipv6::LanIPv6Error;
 use landscape_common::domain::static_nat::error::StaticNatError;
 use landscape_common::domain::wan::firewall::FirewallError;
+use landscape_common::domain::wan::link::WanLinkError;
 use landscape_common::domain::wan::nat::error::NatServiceError;
 use landscape_common::error::LdApiErrorInfo;
 use landscape_common::service::ServiceConfigError;
@@ -98,6 +99,7 @@ define_landscape_api_error! {
     Ddns(DdnsError),
     FlowRule(FlowRuleError),
     Firewall(FirewallError),
+    WanLink(WanLinkError),
     Dhcp(DhcpError),
     LanIPv6(LanIPv6Error),
     Geo(GeoError),
@@ -280,6 +282,7 @@ mod tests {
             LandscapeApiError::DstIpRule(DstIpRuleError::Database(DbError::Conflict)),
             LandscapeApiError::Dhcp(DhcpError::Database(DbError::Conflict)),
             LandscapeApiError::EnrolledDevice(EnrolledDeviceError::Database(DbError::Conflict)),
+            LandscapeApiError::WanLink(WanLinkError::Database(DbError::Conflict)),
         ] {
             assert_eq!(e.error_id(), "config.conflict");
             assert_eq!(e.http_status(), StatusCode::CONFLICT);
@@ -335,6 +338,24 @@ mod tests {
         assert_eq!(e.error_id(), "enrolled_device.hostname_conflict");
         assert_eq!(e.http_status(), StatusCode::CONFLICT);
         assert_eq!(e.error_args(), serde_json::json!({ "hostname": "nas" }));
+    }
+
+    #[test]
+    fn nested_wan_link_errors_preserve_ids_and_statuses() {
+        use landscape_common::domain::wan::link::{WanLinkConfigError, WanLinkServiceError};
+
+        let cfg_err = LandscapeApiError::ServiceConfig(ServiceConfigError::WanLink(
+            WanLinkConfigError::DuplicateEthernetLink { iface_name: "eth0".to_string() },
+        ));
+        assert_eq!(cfg_err.error_id(), "wan_link.duplicate_ethernet_link");
+        assert_eq!(cfg_err.http_status(), StatusCode::CONFLICT);
+        assert_eq!(cfg_err.error_args(), serde_json::json!({ "iface_name": "eth0" }));
+
+        let svc_err = LandscapeApiError::WanLink(WanLinkError::Service(
+            WanLinkServiceError::DeleteEnabledPppdLink(ConfigId::from_u128(7)),
+        ));
+        assert_eq!(svc_err.error_id(), "wan_link.delete_enabled_pppd");
+        assert_eq!(svc_err.http_status(), StatusCode::CONFLICT);
     }
 
     #[test]

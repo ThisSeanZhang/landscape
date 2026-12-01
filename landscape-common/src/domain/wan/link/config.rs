@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 use crate::database::repository::LandscapeDBStore;
 use crate::database::validator::ValidatableConfig;
+use crate::domain::wan::link::error::WanLinkConfigError;
+use crate::domain::wan::nat::error::NatServiceError;
 use crate::domain::wan::pppd::{PPPDConfig, PPPoEPlugin};
 use crate::net::MacAddr;
 use crate::net_proto::udp::dhcp::DhcpV4Options;
@@ -328,17 +330,15 @@ impl ServiceKeyProvider for WanLinkConfig {
 fn validate_nat_range(name: &str, range: &Option<Range<u16>>) -> Result<(), ServiceConfigError> {
     if let Some(range) = range {
         if range.start == 0 {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("nat {name} start port must not be 0"),
-            });
+            return Err(NatServiceError::PortStartZero { name: name.to_string() }.into());
         }
         if range.start >= range.end {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "nat {name} range invalid: start ({}) must be smaller than end ({})",
-                    range.start, range.end
-                ),
-            });
+            return Err(NatServiceError::PortRangeInvalid {
+                name: name.to_string(),
+                start: range.start,
+                end: range.end,
+            }
+            .into());
         }
     }
     Ok(())
@@ -350,18 +350,16 @@ fn validate_nat_range(name: &str, range: &Option<Range<u16>>) -> Result<(), Serv
 impl ValidatableConfig for WanLinkConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         if self.attach_iface_name.is_empty() {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "attach_iface_name must not be empty".to_string(),
-            });
+            return Err(WanLinkConfigError::EmptyAttachIface.into());
         }
 
         if self.link_chain_id > LINK_CHAIN_ID_MAX {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "link_chain_id ({}) must be 0 (unassigned) or between {LINK_CHAIN_ID_MIN} and {LINK_CHAIN_ID_MAX}",
-                    self.link_chain_id
-                ),
-            });
+            return Err(WanLinkConfigError::InvalidChainId {
+                chain_id: self.link_chain_id,
+                min: LINK_CHAIN_ID_MIN,
+                max: LINK_CHAIN_ID_MAX,
+            }
+            .into());
         }
 
         match &self.kind {
@@ -369,10 +367,10 @@ impl ValidatableConfig for WanLinkConfig {
             WanLinkKind::Pppd { ppp_iface_name, peer_id, password, ac, plugin } => {
                 crate::domain::wan::pppd::validate_ppp_iface_name(ppp_iface_name)?;
                 if ppp_iface_name == &self.attach_iface_name {
-                    return Err(ServiceConfigError::InvalidConfig {
-                        reason: "PPPoE interface name cannot be the same as its attached interface"
-                            .to_string(),
-                    });
+                    return Err(WanLinkConfigError::PppSameAsAttachIface {
+                        iface_name: ppp_iface_name.clone(),
+                    }
+                    .into());
                 }
                 // Reuse the legacy pppd field checks (peer_id/password/ac).
                 PPPDConfig {
@@ -390,17 +388,13 @@ impl ValidatableConfig for WanLinkConfig {
         if let Some(expected_pd_len) = self.pd.expected_pd_len
             && !(56..=64).contains(&expected_pd_len)
         {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("expected_pd_len ({expected_pd_len}) must be between 56 and 64"),
-            });
+            return Err(WanLinkConfigError::InvalidExpectedPdLen { len: expected_pd_len }.into());
         }
 
         if let Some(clamp_size) = self.mss.clamp_size
             && !(536..=1500).contains(&clamp_size)
         {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!("clamp_size ({clamp_size}) must be between 536 and 1500"),
-            });
+            return Err(WanLinkConfigError::InvalidMssClampSize { clamp_size }.into());
         }
 
         validate_nat_range("tcp_range", &self.nat.tcp_range)?;
@@ -410,82 +404,67 @@ impl ValidatableConfig for WanLinkConfig {
         let health = &self.health_check;
         let WanHealthProbeConfig::Icmp { targets, probe_gateway } = &health.probe;
         if targets.iter().any(|target| !target.is_ipv4()) {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "health_check icmp targets must be IPv4 addresses".to_string(),
-            });
+            return Err(WanLinkConfigError::HealthCheckIpv6Unsupported.into());
         }
         if health.enable && targets.is_empty() && !*probe_gateway {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "health_check enabled but nothing to probe: set targets or probe_gateway"
-                    .to_string(),
-            });
+            return Err(WanLinkConfigError::HealthCheckNothingToProbe.into());
         }
         if targets.len() > MAX_HEALTH_TARGETS {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "health_check icmp targets exceed the maximum of {MAX_HEALTH_TARGETS}"
-                ),
-            });
+            return Err(
+                WanLinkConfigError::HealthCheckTooManyTargets { max: MAX_HEALTH_TARGETS }.into()
+            );
         }
         if let Some(reliability) = health.reliability {
             if !(1..=100).contains(&reliability) {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "health_check reliability ({reliability}) must be between 1 and 100"
-                    ),
-                });
+                return Err(
+                    WanLinkConfigError::HealthCheckInvalidReliability { reliability }.into()
+                );
             }
             let target_count = targets.len() + usize::from(*probe_gateway);
             if target_count > 0 && reliability as usize > target_count {
-                return Err(ServiceConfigError::InvalidConfig {
-                    reason: format!(
-                        "health_check reliability ({reliability}) must not exceed the target count ({target_count})"
-                    ),
-                });
+                return Err(WanLinkConfigError::HealthCheckReliabilityExceedsTargets {
+                    reliability,
+                    target_count,
+                }
+                .into());
             }
         }
         if let Some(interval_secs) = health.interval_secs
             && interval_secs == 0
         {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: "health_check interval_secs must not be 0".to_string(),
-            });
+            return Err(WanLinkConfigError::HealthCheckZeroInterval.into());
         }
         if let Some(timeout_ms) = health.timeout_ms
             && !(1..=10000).contains(&timeout_ms)
         {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "health_check timeout_ms ({timeout_ms}) must be between 1 and 10000"
-                ),
-            });
+            return Err(WanLinkConfigError::HealthCheckInvalidTimeout { timeout_ms }.into());
         }
         if let Some(threshold) = health.failure_threshold
             && !(1..=100).contains(&threshold)
         {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "health_check failure_threshold ({threshold}) must be between 1 and 100"
-                ),
-            });
+            return Err(WanLinkConfigError::HealthCheckInvalidThreshold {
+                field: "failure_threshold",
+                value: threshold,
+            }
+            .into());
         }
         if let Some(threshold) = health.recovery_threshold
             && !(1..=100).contains(&threshold)
         {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "health_check recovery_threshold ({threshold}) must be between 1 and 100"
-                ),
-            });
+            return Err(WanLinkConfigError::HealthCheckInvalidThreshold {
+                field: "recovery_threshold",
+                value: threshold,
+            }
+            .into());
         }
         let interval_secs = health.interval_secs.unwrap_or(DEFAULT_HEALTH_INTERVAL_SECS);
         let timeout_ms = health.timeout_ms.unwrap_or(DEFAULT_HEALTH_TIMEOUT_MS);
         if u32::from(timeout_ms) >= u32::from(interval_secs) * 1000 {
-            return Err(ServiceConfigError::InvalidConfig {
-                reason: format!(
-                    "health_check timeout_ms ({timeout_ms}) must be smaller than interval_secs ({interval_secs}) in milliseconds"
-                ),
-            });
+            return Err(WanLinkConfigError::HealthCheckTimeoutAtLeastInterval {
+                timeout_ms,
+                interval_secs,
+            }
+            .into());
         }
 
         Ok(())

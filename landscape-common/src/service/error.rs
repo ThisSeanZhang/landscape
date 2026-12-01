@@ -65,6 +65,14 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     EnrolledDevice(#[from] crate::domain::device::error::EnrolledDeviceConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    WanLink(#[from] crate::domain::wan::link::error::WanLinkConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Nat(#[from] crate::domain::wan::nat::error::NatServiceError),
 }
 
 impl ServiceConfigError {

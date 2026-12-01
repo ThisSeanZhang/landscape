@@ -3,6 +3,7 @@ pub mod config;
 use std::path::PathBuf;
 use std::{fs::OpenOptions, io::Write};
 
+use crate::domain::wan::link::WanLinkConfigError;
 use crate::service::ServiceConfigError;
 
 pub use config::*;
@@ -12,30 +13,18 @@ const PPP_IFACE_NAME_MAX_LEN: usize = 15;
 pub fn validate_ppp_iface_name(iface_name: &str) -> Result<(), ServiceConfigError> {
     let trimmed = iface_name.trim();
     if trimmed.is_empty() {
-        return Err(ServiceConfigError::InvalidConfig {
-            reason: "PPPoE interface name must not be empty".to_string(),
-        });
+        return Err(WanLinkConfigError::EmptyPppIface.into());
     }
 
-    if trimmed != iface_name {
-        return Err(ServiceConfigError::InvalidConfig {
-            reason: "PPPoE interface name must not have leading or trailing whitespace".to_string(),
-        });
-    }
-
-    if iface_name.len() > PPP_IFACE_NAME_MAX_LEN {
-        return Err(ServiceConfigError::InvalidConfig {
-            reason: format!(
-                "PPPoE interface name must be at most {PPP_IFACE_NAME_MAX_LEN} characters"
-            ),
-        });
-    }
-
-    if !iface_name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
-        return Err(ServiceConfigError::InvalidConfig {
-            reason: "PPPoE interface name may only contain ASCII letters, digits, '-' and '_'"
-                .to_string(),
-        });
+    if trimmed != iface_name
+        || iface_name.len() > PPP_IFACE_NAME_MAX_LEN
+        || !iface_name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(WanLinkConfigError::InvalidPppIface {
+            iface_name: iface_name.to_string(),
+            max_len: PPP_IFACE_NAME_MAX_LEN,
+        }
+        .into());
     }
 
     Ok(())
