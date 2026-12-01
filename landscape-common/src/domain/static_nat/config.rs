@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
+use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
-use crate::service::ServiceConfigError;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 

@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::dhcpv6_config::DHCPv6ServerConfig;
 use crate::database::repository::LandscapeDBStore;
+use crate::domain::iface::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 use crate::service::manager::ServiceKeyProvider;
-use crate::service::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 use crate::utils::time::get_f64_timestamp;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]

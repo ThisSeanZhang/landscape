@@ -5,16 +5,16 @@ use landscape_macro::{LdCreate, LdUpdate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
 use crate::database::validator::ValidatableConfig;
+use crate::domain::iface::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 use crate::domain::wan::link::error::WanLinkConfigError;
-use crate::domain::wan::nat::error::NatServiceError;
+use crate::domain::wan::nat::error::NatConfigError;
 use crate::domain::wan::pppd::{PPPDConfig, PPPoEPlugin};
 use crate::net::MacAddr;
 use crate::net_proto::udp::dhcp::DhcpV4Options;
-use crate::service::ServiceConfigError;
 use crate::service::manager::ServiceKeyProvider;
-use crate::service::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
@@ -330,10 +330,10 @@ impl ServiceKeyProvider for WanLinkConfig {
 fn validate_nat_range(name: &str, range: &Option<Range<u16>>) -> Result<(), ServiceConfigError> {
     if let Some(range) = range {
         if range.start == 0 {
-            return Err(NatServiceError::PortStartZero { name: name.to_string() }.into());
+            return Err(NatConfigError::PortStartZero { name: name.to_string() }.into());
         }
         if range.start >= range.end {
-            return Err(NatServiceError::PortRangeInvalid {
+            return Err(NatConfigError::PortRangeInvalid {
                 name: name.to_string(),
                 start: range.start,
                 end: range.end,

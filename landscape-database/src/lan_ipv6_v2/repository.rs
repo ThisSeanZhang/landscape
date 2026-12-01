@@ -1,6 +1,6 @@
+use landscape_common::database::ServiceConfigError;
 use landscape_common::database::validator::StoreValidator;
 use landscape_common::domain::lan::ipv6::{LanIPv6ServiceConfigV2, PrefixParentSource};
-use landscape_common::service::ServiceConfigError;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{

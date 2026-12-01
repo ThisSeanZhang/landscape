@@ -4,9 +4,9 @@ use std::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 
 use crate::LANDSCAPE_DEFAULT_LAN_NAME;
+use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
 use crate::net_proto::udp::dhcp::{DhcpV4Option, Encodable};
-use crate::service::ServiceConfigError;
 use crate::service::manager::ServiceKeyProvider;
 use crate::utils::time::get_f64_timestamp;
 
@@ -415,15 +415,15 @@ impl LandscapeDBStore<String> for DHCPv4ServiceConfig {
     }
 }
 
-impl crate::service::zone::ZoneAwareConfig for DHCPv4ServiceConfig {
+impl crate::domain::iface::zone::ZoneAwareConfig for DHCPv4ServiceConfig {
     fn iface_name(&self) -> &str {
         &self.iface_name
     }
-    fn zone_requirement() -> crate::service::zone::ZoneRequirement {
-        crate::service::zone::ZoneRequirement::LanOnly
+    fn zone_requirement() -> crate::domain::iface::zone::ZoneRequirement {
+        crate::domain::iface::zone::ZoneRequirement::LanOnly
     }
-    fn service_kind() -> crate::service::zone::ServiceKind {
-        crate::service::zone::ServiceKind::DhcpV4
+    fn service_kind() -> crate::domain::iface::zone::ServiceKind {
+        crate::domain::iface::zone::ServiceKind::DhcpV4
     }
 }
 
@@ -574,7 +574,7 @@ impl Default for DHCPv4ServerConfig {
 }
 
 impl crate::database::validator::ValidatableConfig for DHCPv4ServiceConfig {
-    fn validate(&self) -> Result<(), crate::service::ServiceConfigError> {
+    fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
         self.config.validate()
     }
 }

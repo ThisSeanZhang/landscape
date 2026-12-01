@@ -1,10 +1,10 @@
 use landscape_common::{
+    database::ServiceConfigError,
     database::{error::DbError, store::ConfigStore, validator::StoreValidator},
     domain::device::{
         EnrolledDevice, EnrolledDeviceConfigError, should_validate_static_ipv6_suffix,
         validate_static_ipv6_suffix,
     },
-    service::ServiceConfigError,
 };
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -242,13 +242,13 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use landscape_common::{
+        database::ServiceConfigError,
         database::{error::DbError, store::ConfigStore},
         domain::{
             device::{EnrolledDevice, EnrolledDeviceConfigError},
             lan::dhcpv4::config::DHCPv4ServiceConfig,
         },
         net::MacAddr,
-        service::ServiceConfigError,
     };
     use sea_orm::prelude::Uuid;
 

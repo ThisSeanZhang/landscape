@@ -66,7 +66,7 @@ impl LandscapeDBStore<Uuid> for DnsProviderProfile {
 }
 
 impl crate::database::validator::ValidatableConfig for DnsProviderProfile {
-    fn validate(&self) -> Result<(), crate::service::ServiceConfigError> {
+    fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
         DnsProviderProfile::validate(self)
             .map_err(|reason| DnsProviderProfileConfigError::Invalid(reason).into())
     }

@@ -86,7 +86,7 @@ impl LandscapeDBStore<Uuid> for CertAccountConfig {
 }
 
 impl crate::database::validator::ValidatableConfig for CertAccountConfig {
-    fn validate(&self) -> Result<(), crate::service::ServiceConfigError> {
+    fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
         Ok(CertAccountConfig::validate(self)?)
     }
 }

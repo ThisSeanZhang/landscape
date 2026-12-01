@@ -2,10 +2,10 @@ use sea_orm::{DeriveActiveEnum, EnumIter, prelude::StringLen};
 use serde::{Deserialize, Serialize};
 
 use crate::LANDSCAPE_DEFAULT_LAN_NAME;
+use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
 use crate::database::validator::ValidatableConfig;
 use crate::domain::iface::error::IfaceConfigError;
-use crate::service::ServiceConfigError;
 use crate::utils::time::get_f64_timestamp;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

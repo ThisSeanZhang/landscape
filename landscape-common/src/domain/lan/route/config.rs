@@ -3,10 +3,10 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::database::repository::LandscapeDBStore;
+use crate::domain::iface::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 use crate::net::MacAddr;
 use crate::route::{LanRouteInfo, LanRouteMode};
 use crate::service::manager::ServiceKeyProvider;
-use crate::service::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 use crate::utils::time::get_f64_timestamp;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

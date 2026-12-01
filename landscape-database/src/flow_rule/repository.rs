@@ -416,19 +416,19 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
     async fn check_zone(
         &self,
         _config: &FlowConfig,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
         Ok(())
     }
 
     async fn validate_cross(
         &self,
         config: &mut FlowConfig,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
-        fn map_err(e: FlowRuleError) -> landscape_common::service::ServiceConfigError {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
+        fn map_err(e: FlowRuleError) -> landscape_common::database::ServiceConfigError {
             match e {
                 FlowRuleError::Config(e) => e.into(),
                 FlowRuleError::Database(e) => {
-                    landscape_common::service::ServiceConfigError::internal(e)
+                    landscape_common::database::ServiceConfigError::internal(e)
                 }
             }
         }
@@ -439,7 +439,7 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
             let links = crate::wan_link::repository::WanLinkRepository::new(self.db.clone())
                 .net_iface_map()
                 .await
-                .map_err(|e| landscape_common::service::ServiceConfigError::internal(e))?;
+                .map_err(|e| landscape_common::database::ServiceConfigError::internal(e))?;
             for target in &mut config.flow_targets {
                 if let FlowTarget::Interface { link_id, name } = &mut target.target {
                     let iface = crate::wan_link::repository::resolve_wan_link_name(
@@ -460,7 +460,7 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
 
         let resolved_modes = self.resolve_modes(&modes).await.map_err(map_err)?;
         if let Some(duplicate) = find_duplicate_resolved_modes(&resolved_modes) {
-            return Err(landscape_common::service::ServiceConfigError::Flow(
+            return Err(landscape_common::database::ServiceConfigError::Flow(
                 FlowRuleConfigError::DuplicateEntryRule(duplicate.to_string()),
             ));
         }
@@ -468,7 +468,7 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
         if let Some((conflict_mode, conflict_config)) =
             self.find_resolved_conflict_for_modes(config.id, &modes).await.map_err(map_err)?
         {
-            return Err(landscape_common::service::ServiceConfigError::Flow(
+            return Err(landscape_common::database::ServiceConfigError::Flow(
                 FlowRuleConfigError::ConflictEntryRule {
                     rule: conflict_mode.to_string(),
                     flow_remark: conflict_config.remark,

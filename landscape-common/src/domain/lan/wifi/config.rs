@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
-use crate::service::ServiceConfigError;
+use crate::domain::iface::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 use crate::service::manager::ServiceKeyProvider;
-use crate::service::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 use crate::utils::time::get_f64_timestamp;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

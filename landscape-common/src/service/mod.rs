@@ -10,11 +10,7 @@ use tokio_util::task::TaskTracker;
 use tracing::Instrument;
 
 pub mod controller;
-pub mod error;
 pub mod manager;
-pub mod zone;
-
-pub use error::ServiceConfigError;
 
 #[derive(Serialize, Debug, PartialEq, Clone, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

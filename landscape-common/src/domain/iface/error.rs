@@ -5,7 +5,7 @@ use crate::database::error::DbError;
 /// Pure network-interface configuration/validation error.
 ///
 /// Carries no storage or runtime dependency so it can be aggregated into
-/// [`ServiceConfigError`](crate::service::ServiceConfigError) without creating
+/// [`ServiceConfigError`](crate::database::ServiceConfigError) without creating
 /// a type cycle through [`DbError`].
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
@@ -13,6 +13,12 @@ pub enum IfaceConfigError {
     #[error("Interface '{0}' not found")]
     #[api_error(id = "iface.not_found", status = 404)]
     NotFound(String),
+
+    #[error(
+        "Service '{service_name}' cannot be configured on interface '{iface_name}': zone mismatch"
+    )]
+    #[api_error(id = "iface.zone_mismatch", status = 422)]
+    ZoneMismatch { service_name: crate::domain::iface::zone::ServiceKind, iface_name: String },
 
     #[error("Bridge interface name must not be empty")]
     #[api_error(id = "iface.empty_bridge_name", status = 422)]

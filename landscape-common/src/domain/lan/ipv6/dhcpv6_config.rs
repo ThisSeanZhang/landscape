@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::service::ServiceConfigError;
+use crate::database::ServiceConfigError;
 
 use super::WAN_IID_MARKER;
 

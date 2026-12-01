@@ -9,7 +9,7 @@ use landscape_common::service::controller::ConfigStoreServiceController;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use landscape_common::service::ServiceConfigError;
+use landscape_common::database::ServiceConfigError;
 
 use crate::LandscapeApp;
 use crate::api::JsonBody;

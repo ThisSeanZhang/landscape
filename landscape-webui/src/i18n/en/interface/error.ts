@@ -1,5 +1,7 @@
 export default {
   "iface.not_found": "Interface '{0}' not found",
+  "iface.zone_mismatch":
+    "Service '{service_name}' cannot be configured on interface '{iface_name}': zone mismatch",
   "iface.empty_bridge_name": "Bridge interface name must not be empty",
   "iface.invalid_bridge_name":
     "Invalid bridge interface name '{name}' (1..={max_len} ASCII letters, digits, '-' or '_', not 'lo', and without surrounding whitespace)",

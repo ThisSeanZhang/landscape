@@ -239,13 +239,13 @@ macro_rules! impl_trivial_validator {
             async fn check_zone(
                 &self,
                 _config: &$data,
-            ) -> Result<(), landscape_common::service::ServiceConfigError> {
+            ) -> Result<(), landscape_common::database::ServiceConfigError> {
                 Ok(())
             }
             async fn validate_cross(
                 &self,
                 _config: &mut $data,
-            ) -> Result<(), landscape_common::service::ServiceConfigError> {
+            ) -> Result<(), landscape_common::database::ServiceConfigError> {
                 Ok(())
             }
         }
@@ -261,13 +261,13 @@ macro_rules! impl_zone_validator {
             async fn check_zone(
                 &self,
                 config: &$data,
-            ) -> Result<(), landscape_common::service::ServiceConfigError> {
+            ) -> Result<(), landscape_common::database::ServiceConfigError> {
                 crate::validator::ZoneChecker::new(self.db.clone()).check(config).await
             }
             async fn validate_cross(
                 &self,
                 _config: &mut $data,
-            ) -> Result<(), landscape_common::service::ServiceConfigError> {
+            ) -> Result<(), landscape_common::database::ServiceConfigError> {
                 Ok(())
             }
         }

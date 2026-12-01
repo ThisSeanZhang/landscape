@@ -1,7 +1,7 @@
 use core::ops::Range;
 use serde::{Deserialize, Serialize};
 
-use crate::domain::wan::nat::error::NatServiceError;
+use crate::domain::wan::nat::error::NatConfigError;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -15,12 +15,12 @@ pub struct NatConfig {
 }
 
 impl NatConfig {
-    fn validate_range(name: &str, range: &Range<u16>) -> Result<(), NatServiceError> {
+    fn validate_range(name: &str, range: &Range<u16>) -> Result<(), NatConfigError> {
         if range.start == 0 {
-            return Err(NatServiceError::PortStartZero { name: name.to_string() });
+            return Err(NatConfigError::PortStartZero { name: name.to_string() });
         }
         if range.start >= range.end {
-            return Err(NatServiceError::PortRangeInvalid {
+            return Err(NatConfigError::PortRangeInvalid {
                 name: name.to_string(),
                 start: range.start,
                 end: range.end,
@@ -29,7 +29,7 @@ impl NatConfig {
         Ok(())
     }
 
-    pub fn validate(&self) -> Result<(), NatServiceError> {
+    pub fn validate(&self) -> Result<(), NatConfigError> {
         Self::validate_range("tcp_range", &self.tcp_range)?;
         Self::validate_range("udp_range", &self.udp_range)?;
         Self::validate_range("icmp_in_range", &self.icmp_in_range)?;

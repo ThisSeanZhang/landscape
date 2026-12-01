@@ -2,8 +2,8 @@ use std::io;
 
 use sea_orm::DbErr;
 
+use crate::database::ServiceConfigError;
 use crate::error::LdApiErrorInfo;
-use crate::service::ServiceConfigError;
 
 /// Storage-layer error with HTTP semantics, ready to be exposed to the frontend.
 ///

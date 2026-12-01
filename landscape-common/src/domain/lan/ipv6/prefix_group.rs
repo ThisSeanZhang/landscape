@@ -9,7 +9,7 @@ use super::error::{
     LanIPv6ConfigError, PrefixSlotOverlapDetails, WanReservedPrefixConflictDetails,
 };
 use super::runtime::{ExpandedParentKey, ExpandedPrefixEntry, PdPrefixContextMap};
-use crate::service::ServiceConfigError;
+use crate::database::ServiceConfigError;
 
 fn normalize_ipv6_prefix(addr: Ipv6Addr, prefix_len: u8) -> Ipv6Addr {
     let value = u128::from_be_bytes(addr.octets());

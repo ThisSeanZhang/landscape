@@ -3,8 +3,8 @@ pub mod config;
 use std::path::PathBuf;
 use std::{fs::OpenOptions, io::Write};
 
+use crate::database::ServiceConfigError;
 use crate::domain::wan::link::WanLinkConfigError;
-use crate::service::ServiceConfigError;
 
 pub use config::*;
 

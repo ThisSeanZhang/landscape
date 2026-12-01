@@ -2,6 +2,8 @@ pub mod config;
 pub mod dataplane;
 pub mod error;
 
+pub use error::NatConfigError;
+
 /// Schema-only view of a [`core::ops::Range<u16>`] port range.
 ///
 /// `Range` does not implement `utoipa::ToSchema` and serde serializes it as

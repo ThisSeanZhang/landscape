@@ -11,7 +11,6 @@ export default {
   "static_nat.static_port_conflict":
     "静态 NAT 端口 {port} (协议 {protocol}) 已被启用的映射 {other_id} 使用",
   "static_nat.internal": "静态 NAT 服务器内部错误",
-  "nat.not_found": "找不到 '{0}' 的 NAT 配置",
   "nat.port_start_zero": "{name} 起始端口必须大于 0",
   "nat.port_range_invalid":
     "{name} 起始端口 ({start}) 必须小于结束端口 ({end})",

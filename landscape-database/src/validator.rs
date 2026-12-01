@@ -1,9 +1,8 @@
+use landscape_common::database::ServiceConfigError;
 use landscape_common::database::store::ConfigStore;
+use landscape_common::domain::iface::zone::{ZoneAwareConfig, ZoneRequirement};
+use landscape_common::domain::iface::{IfaceConfigError, IfaceZoneType};
 use sea_orm::DatabaseConnection;
-
-use landscape_common::domain::iface::IfaceZoneType;
-use landscape_common::service::ServiceConfigError;
-use landscape_common::service::zone::{ZoneAwareConfig, ZoneRequirement};
 
 use crate::iface::repository::NetIfaceRepository;
 use crate::wan_link::repository::WanLinkRepository;
@@ -38,18 +37,13 @@ impl ZoneChecker {
             .find_by_id(iface_name.to_string())
             .await
             .map_err(|e| ServiceConfigError::internal(e))?
-            .ok_or_else(|| ServiceConfigError::IfaceNotFound {
-                iface_name: iface_name.to_string(),
-            })?;
+            .ok_or_else(|| IfaceConfigError::NotFound(iface_name.to_string()))?;
 
         let allowed = match requirement {
             ZoneRequirement::WanOnly | ZoneRequirement::WanOrPpp => {
                 matches!(iface_config.zone_type, IfaceZoneType::Wan)
             }
             ZoneRequirement::LanOnly => matches!(iface_config.zone_type, IfaceZoneType::Lan),
-            ZoneRequirement::WanOrLan => {
-                matches!(iface_config.zone_type, IfaceZoneType::Wan | IfaceZoneType::Lan)
-            }
             ZoneRequirement::LanOrUndefined => {
                 matches!(iface_config.zone_type, IfaceZoneType::Lan | IfaceZoneType::Undefined)
             }
@@ -58,10 +52,11 @@ impl ZoneChecker {
         if allowed {
             Ok(())
         } else {
-            Err(ServiceConfigError::ZoneMismatch {
+            Err(IfaceConfigError::ZoneMismatch {
                 service_name: C::service_kind(),
                 iface_name: iface_name.to_string(),
-            })
+            }
+            .into())
         }
     }
 
@@ -96,9 +91,9 @@ impl ZoneChecker {
 mod tests {
     use super::*;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::domain::iface::zone::ServiceKind;
     use landscape_common::domain::iface::{CreateDevType, NetworkIfaceConfig, WifiMode};
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
-    use landscape_common::service::zone::ServiceKind;
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;
@@ -171,7 +166,7 @@ mod tests {
         let probe = PppProbe("ppp-does-not-exist".to_string());
         assert!(matches!(
             checker.check(&probe).await,
-            Err(ServiceConfigError::IfaceNotFound { .. })
+            Err(ServiceConfigError::Iface(IfaceConfigError::NotFound(_)))
         ));
     }
 }

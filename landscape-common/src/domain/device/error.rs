@@ -9,7 +9,7 @@ use crate::net::MacAddr;
 /// Pure enrolled-device configuration/validation error.
 ///
 /// Carries no storage dependency so it can be aggregated into
-/// [`ServiceConfigError`](crate::service::ServiceConfigError) without creating
+/// [`ServiceConfigError`](crate::database::ServiceConfigError) without creating
 /// a type cycle through [`DbError`].
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]

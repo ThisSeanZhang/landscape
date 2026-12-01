@@ -73,14 +73,14 @@ impl landscape_common::database::validator::StoreValidator<DHCPv4ServiceConfig>
     async fn check_zone(
         &self,
         config: &DHCPv4ServiceConfig,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
         crate::validator::ZoneChecker::new(self.db.clone()).check(config).await
     }
 
     async fn validate_cross(
         &self,
         config: &mut DHCPv4ServiceConfig,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
         if let Some(conflict_iface) = self
             .check_ip_range_conflict(
                 config.iface_name.clone(),
@@ -88,7 +88,7 @@ impl landscape_common::database::validator::StoreValidator<DHCPv4ServiceConfig>
                 config.config.network_mask,
             )
             .await
-            .map_err(|e| landscape_common::service::ServiceConfigError::internal(e))?
+            .map_err(|e| landscape_common::database::ServiceConfigError::internal(e))?
         {
             let (range_start, range_end) = config.config.get_ip_range();
             return Err(landscape_common::domain::lan::dhcpv4::DhcpConfigError::IpConflict {

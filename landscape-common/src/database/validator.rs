@@ -1,4 +1,4 @@
-use crate::service::ServiceConfigError;
+use crate::database::ServiceConfigError;
 
 /// 纯内容校验(无 IO):`f(config)`。
 ///
@@ -34,7 +34,7 @@ pub trait StoreValidator<D> {
 macro_rules! impl_trivial_validatable {
     ($data:ty) => {
         impl $crate::database::validator::ValidatableConfig for $data {
-            fn validate(&self) -> ::std::result::Result<(), $crate::service::ServiceConfigError> {
+            fn validate(&self) -> ::std::result::Result<(), $crate::database::ServiceConfigError> {
                 Ok(())
             }
         }

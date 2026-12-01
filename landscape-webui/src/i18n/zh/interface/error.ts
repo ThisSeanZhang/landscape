@@ -1,5 +1,7 @@
 export default {
   "iface.not_found": "找不到网卡 '{0}'",
+  "iface.zone_mismatch":
+    "服务 '{service_name}' 不能配置在网卡 '{iface_name}' 上：网络区域不匹配",
   "iface.empty_bridge_name": "网桥名称不能为空",
   "iface.invalid_bridge_name":
     "网桥名称 '{name}' 无效（仅允许 1～{max_len} 位 ASCII 字母、数字、'-' 或 '_'，不能为 lo 且不能有首尾空格）",

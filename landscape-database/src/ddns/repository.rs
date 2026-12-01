@@ -1,7 +1,7 @@
+use landscape_common::database::ServiceConfigError;
 use landscape_common::database::error::DbError;
 use landscape_common::database::validator::StoreValidator;
 use landscape_common::domain::ddns::{DdnsJob, DdnsSource};
-use landscape_common::service::ServiceConfigError;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use super::entity::{Column, DdnsJobActiveModel, DdnsJobEntity, DdnsJobModel};

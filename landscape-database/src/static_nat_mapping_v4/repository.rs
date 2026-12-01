@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use landscape_common::database::ServiceConfigError;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::device::EnrolledDevice;
@@ -9,7 +10,6 @@ use landscape_common::domain::static_nat::config4::{
 use landscape_common::domain::static_nat::error::{StaticNatConfigError, StaticNatError};
 use landscape_common::domain::wan::link::RuntimeWanLinkConfig;
 use landscape_common::domain::wan::nat::config::NatConfig;
-use landscape_common::service::ServiceConfigError;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{
@@ -195,14 +195,14 @@ impl landscape_common::database::validator::StoreValidator<StaticNatMappingV4Con
     async fn check_zone(
         &self,
         _config: &StaticNatMappingV4Config,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
         Ok(())
     }
 
     async fn validate_cross(
         &self,
         config: &mut StaticNatMappingV4Config,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
         crate::wan_link::repository::resolve_wan_link_binding(
             self.db.clone(),
             &mut config.wan_link_id,
@@ -243,6 +243,7 @@ impl landscape_common::database::validator::StoreValidator<StaticNatMappingV4Con
 
 #[cfg(test)]
 mod tests {
+    use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
     use landscape_common::domain::static_nat::config::StaticMapPair;
@@ -251,7 +252,6 @@ mod tests {
     };
     use landscape_common::domain::static_nat::error::StaticNatConfigError;
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind, WanLinkNatConfig};
-    use landscape_common::service::ServiceConfigError;
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;

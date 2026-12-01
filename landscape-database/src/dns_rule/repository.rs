@@ -1,10 +1,10 @@
 use landscape_common::database::FlowId;
+use landscape_common::database::ServiceConfigError;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::Change;
 use landscape_common::database::validator::{StoreValidator, ValidatableConfig};
 use landscape_common::domain::dns::rule::DNSRuleConfig;
 use landscape_common::domain::flow::DEFAULT_FLOW_ID;
-use landscape_common::service::ServiceConfigError;
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, QueryFilter,
     TransactionTrait,
@@ -123,18 +123,18 @@ impl landscape_common::database::validator::StoreValidator<DNSRuleConfig> for DN
     async fn check_zone(
         &self,
         _config: &DNSRuleConfig,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
         Ok(())
     }
 
     async fn validate_cross(
         &self,
         config: &mut DNSRuleConfig,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
         if let Some(existing) = self
             .find_by_id(config.id)
             .await
-            .map_err(|e| landscape_common::service::ServiceConfigError::internal(e))?
+            .map_err(|e| landscape_common::database::ServiceConfigError::internal(e))?
             && existing.flow_id != config.flow_id
         {
             return Err(landscape_common::domain::dns::rule::DnsRuleConfigError::CannotChangeFlow(
@@ -236,8 +236,8 @@ mod flow_existence_tests {
 
     #[tokio::test]
     async fn moving_dns_rule_across_flows_preserves_domain_error() {
+        use landscape_common::database::ServiceConfigError;
         use landscape_common::domain::dns::rule::DnsRuleConfigError;
-        use landscape_common::service::ServiceConfigError;
 
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         provider.flow_rule_store().upsert(flow(7)).await.unwrap();

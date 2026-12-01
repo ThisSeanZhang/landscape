@@ -3,6 +3,8 @@ use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use landscape_common::api_response::LandscapeApiResp as CommonLandscapeApiResp;
+use landscape_common::database::ServiceConfigError;
+use landscape_common::database::error::DbError;
 use landscape_common::domain::cert::CertError;
 use landscape_common::domain::ddns::DdnsError;
 use landscape_common::domain::device::EnrolledDeviceError;
@@ -22,16 +24,13 @@ use landscape_common::domain::lan::ipv6::LanIPv6Error;
 use landscape_common::domain::static_nat::error::StaticNatError;
 use landscape_common::domain::wan::firewall::FirewallError;
 use landscape_common::domain::wan::link::WanLinkError;
-use landscape_common::domain::wan::nat::error::NatServiceError;
 use landscape_common::error::LdApiErrorInfo;
-use landscape_common::service::ServiceConfigError;
 use landscape_common::system::config::{ConfigUpdateError, LanHostnameError};
+use landscape_common::system::docker::DockerError;
 use landscape_common::system::time::TimeSyncError;
 
 use crate::api::LandscapeApiResp;
 use crate::auth::error::AuthError;
-use landscape_common::system::docker::DockerError;
-use landscape_common::database::error::DbError;
 
 macro_rules! define_landscape_api_error {
     ($($variant:ident($ty:ty)),* $(,)?) => {
@@ -106,7 +105,6 @@ define_landscape_api_error! {
     Geo(GeoError),
     Iface(IfaceError),
     StaticNat(StaticNatError),
-    NatService(NatServiceError),
     DstIpRule(DstIpRuleError),
     EnrolledDevice(EnrolledDeviceError),
     ServiceConfig(ServiceConfigError),
@@ -363,6 +361,7 @@ mod tests {
 
     #[test]
     fn nested_iface_errors_preserve_ids_and_statuses() {
+        use landscape_common::domain::iface::zone::ServiceKind;
         use landscape_common::domain::iface::{IfaceConfigError, IfaceServiceError};
 
         let cfg_err = LandscapeApiError::ServiceConfig(ServiceConfigError::Iface(
@@ -371,6 +370,19 @@ mod tests {
         assert_eq!(cfg_err.error_id(), "iface.bridge_already_exists");
         assert_eq!(cfg_err.http_status(), StatusCode::CONFLICT);
         assert_eq!(cfg_err.error_args(), serde_json::json!({ "name": "br0" }));
+
+        let zone_err = LandscapeApiError::ServiceConfig(ServiceConfigError::Iface(
+            IfaceConfigError::ZoneMismatch {
+                service_name: ServiceKind::WanLink,
+                iface_name: "br0".to_string(),
+            },
+        ));
+        assert_eq!(zone_err.error_id(), "iface.zone_mismatch");
+        assert_eq!(zone_err.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            zone_err.error_args(),
+            serde_json::json!({ "service_name": "wan_link", "iface_name": "br0" })
+        );
 
         let svc_err =
             LandscapeApiError::Iface(IfaceError::Service(IfaceServiceError::CreateBridgeFailed {

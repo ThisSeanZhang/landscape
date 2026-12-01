@@ -182,14 +182,14 @@ impl landscape_common::database::validator::StoreValidator<StaticNatMappingV6Con
     async fn check_zone(
         &self,
         _config: &StaticNatMappingV6Config,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
         Ok(())
     }
 
     async fn validate_cross(
         &self,
         config: &mut StaticNatMappingV6Config,
-    ) -> Result<(), landscape_common::service::ServiceConfigError> {
+    ) -> Result<(), landscape_common::database::ServiceConfigError> {
         crate::wan_link::repository::resolve_wan_link_binding(
             self.db.clone(),
             &mut config.wan_link_id,
@@ -198,10 +198,10 @@ impl landscape_common::database::validator::StoreValidator<StaticNatMappingV6Con
         .await?;
         self.validate_runtime_target_v6(config).await.map_err(|error| match error {
             StaticNatError::Config(error) => {
-                landscape_common::service::ServiceConfigError::from(error)
+                landscape_common::database::ServiceConfigError::from(error)
             }
             StaticNatError::Database(error) => {
-                landscape_common::service::ServiceConfigError::internal(error)
+                landscape_common::database::ServiceConfigError::internal(error)
             }
         })
     }

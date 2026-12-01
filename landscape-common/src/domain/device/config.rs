@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
+use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
 use crate::database::validator::ValidatableConfig;
 use crate::domain::device::error::EnrolledDeviceConfigError;
@@ -10,7 +11,6 @@ use crate::domain::lan::dhcpv4::config::{
 };
 use crate::domain::lan::ipv6::{ipv6_iid, is_lan_iid};
 use crate::net::MacAddr;
-use crate::service::ServiceConfigError;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 

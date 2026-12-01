@@ -10,7 +10,7 @@ use super::{
     LanPrefixGroupConfig, NaPrefixConfig, PdPrefixRangeConfig, PrefixParentSource, RaPrefixConfig,
     RouterFlags,
 };
-use crate::service::ServiceConfigError;
+use crate::database::ServiceConfigError;
 use crate::utils::time::get_f64_timestamp;
 
 fn default_lifetime() -> u32 {

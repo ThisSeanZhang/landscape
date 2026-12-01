@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use landscape_common::database::ServiceConfigError;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::database::validator::StoreValidator;
@@ -8,7 +9,6 @@ use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::link::{
     RuntimeWanLinkConfig, WanLinkConfig, WanLinkConfigError, WanLinkKind,
 };
-use landscape_common::service::ServiceConfigError;
 use sea_orm::DatabaseConnection;
 
 use super::entity::{WanLinkConfigActiveModel, WanLinkConfigEntity, WanLinkConfigModel};
@@ -276,6 +276,7 @@ impl StoreValidator<WanLinkConfig> for WanLinkRepository {
 
 #[cfg(test)]
 mod tests {
+    use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
     use landscape_common::domain::iface::{
@@ -286,7 +287,6 @@ mod tests {
         StaticNatMappingV4Config, StaticNatV4Target,
     };
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind, WanLinkNatConfig};
-    use landscape_common::service::ServiceConfigError;
     use sea_orm::prelude::Uuid;
     use sea_orm::{ConnectionTrait, Database, DbErr};
 
@@ -458,12 +458,14 @@ mod tests {
         assert!(
             matches!(
                 err,
-                DbError::Validation(ServiceConfigError::ZoneMismatch {
-                    service_name: landscape_common::service::zone::ServiceKind::WanLink,
-                    ..
-                })
+                DbError::Validation(ServiceConfigError::Iface(
+                    landscape_common::domain::iface::IfaceConfigError::ZoneMismatch {
+                        service_name: landscape_common::domain::iface::zone::ServiceKind::WanLink,
+                        ..
+                    }
+                ))
             ),
-            "expected service.zone_mismatch, got {err:?}"
+            "expected iface.zone_mismatch, got {err:?}"
         );
     }
 
