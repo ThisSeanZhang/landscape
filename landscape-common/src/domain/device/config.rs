@@ -3,8 +3,14 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
 use crate::database::repository::LandscapeDBStore;
-use crate::domain::lan::dhcpv4::config::CustomDhcpOption;
+use crate::database::validator::ValidatableConfig;
+use crate::domain::device::error::EnrolledDeviceConfigError;
+use crate::domain::lan::dhcpv4::config::{
+    CustomDhcpOption, validate_custom_options, validate_filter_options,
+};
+use crate::domain::lan::ipv6::{ipv6_iid, is_lan_iid};
 use crate::net::MacAddr;
+use crate::service::ServiceConfigError;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
@@ -82,4 +88,135 @@ impl LandscapeDBStore<Uuid> for EnrolledDevice {
     }
 }
 
-crate::impl_trivial_validatable!(EnrolledDevice);
+impl ValidatableConfig for EnrolledDevice {
+    fn validate(&self) -> Result<(), ServiceConfigError> {
+        validate_custom_options(&self.dhcp_custom_options)?;
+        validate_filter_options(&self.dhcp_filter_options)?;
+
+        if let Some(ref hostname) = self.hostname {
+            validate_device_hostname(hostname)?;
+        }
+
+        if let Some(ipv4) = self.ipv4
+            && ipv4.is_unspecified()
+        {
+            return Err(EnrolledDeviceConfigError::ReservedIpv4 { ipv4 }.into());
+        }
+
+        Ok(())
+    }
+}
+
+/// Validate a device hostname (RFC 3490/3492 IDNA; trimmed Unicode is stored,
+/// DNS resolves Punycode).
+pub fn validate_device_hostname(hostname: &str) -> Result<(), EnrolledDeviceConfigError> {
+    let trimmed = hostname.trim();
+    if trimmed.is_empty() {
+        return Err(EnrolledDeviceConfigError::EmptyHostname);
+    }
+
+    let ascii = idna::domain_to_ascii(trimmed).map_err(|_| {
+        EnrolledDeviceConfigError::InvalidHostname { hostname: hostname.to_string() }
+    })?;
+    if ascii.len() > 253 {
+        return Err(EnrolledDeviceConfigError::HostnameTooLong { hostname: hostname.to_string() });
+    }
+    for label in ascii.split('.') {
+        if label.is_empty() {
+            return Err(EnrolledDeviceConfigError::InvalidHostname {
+                hostname: hostname.to_string(),
+            });
+        }
+        if label.len() > 63 {
+            return Err(EnrolledDeviceConfigError::HostnameTooLong {
+                hostname: hostname.to_string(),
+            });
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(EnrolledDeviceConfigError::InvalidHostname {
+                hostname: hostname.to_string(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+pub fn should_validate_static_ipv6_suffix(old_ipv6: Option<Ipv6Addr>, new_ipv6: Ipv6Addr) -> bool {
+    old_ipv6 != Some(new_ipv6)
+}
+
+pub fn validate_static_ipv6_suffix(ipv6: Ipv6Addr) -> Result<(), EnrolledDeviceConfigError> {
+    if ipv6.is_unspecified() {
+        return Err(EnrolledDeviceConfigError::ReservedIpv6);
+    }
+
+    if u128::from(ipv6) >> 64 != 0 {
+        return Err(EnrolledDeviceConfigError::Ipv6NotHostSuffix { ipv6 });
+    }
+
+    if !is_lan_iid(ipv6_iid(ipv6)) {
+        return Err(EnrolledDeviceConfigError::Ipv6InvalidLanIid { ipv6 });
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_ipv6_suffix_accepts_the_top_of_the_lan_namespace() {
+        let suffix = "::7fff:ffff:ffff:ffff".parse().unwrap();
+        assert!(validate_static_ipv6_suffix(suffix).is_ok());
+    }
+
+    #[test]
+    fn static_ipv6_suffix_rejects_the_wan_namespace() {
+        let suffix = "::8000:0:0:0".parse().unwrap();
+        assert!(matches!(
+            validate_static_ipv6_suffix(suffix),
+            Err(EnrolledDeviceConfigError::Ipv6InvalidLanIid { .. })
+        ));
+    }
+
+    #[test]
+    fn static_ipv6_suffix_still_rejects_a_full_address() {
+        let address = "2001:db8::100".parse().unwrap();
+        assert!(matches!(
+            validate_static_ipv6_suffix(address),
+            Err(EnrolledDeviceConfigError::Ipv6NotHostSuffix { .. })
+        ));
+    }
+
+    #[test]
+    fn unchanged_legacy_suffix_does_not_require_new_value_validation() {
+        let suffix = "::8000:0:0:1".parse().unwrap();
+        assert!(!should_validate_static_ipv6_suffix(Some(suffix), suffix));
+    }
+
+    #[test]
+    fn newly_added_or_changed_suffix_requires_validation() {
+        let suffix = "::8000:0:0:1".parse().unwrap();
+        assert!(should_validate_static_ipv6_suffix(None, suffix));
+        assert!(should_validate_static_ipv6_suffix(Some("::100".parse().unwrap()), suffix));
+    }
+
+    #[test]
+    fn device_hostname_validation_covers_empty_invalid_and_length_bounds() {
+        assert!(matches!(
+            validate_device_hostname("   "),
+            Err(EnrolledDeviceConfigError::EmptyHostname)
+        ));
+        assert!(matches!(
+            validate_device_hostname("-bad"),
+            Err(EnrolledDeviceConfigError::InvalidHostname { .. })
+        ));
+        assert!(matches!(
+            validate_device_hostname(&"a".repeat(64)),
+            Err(EnrolledDeviceConfigError::HostnameTooLong { .. })
+        ));
+        assert!(validate_device_hostname("my-phone").is_ok());
+    }
+}

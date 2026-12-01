@@ -1,3 +1,26 @@
 export default {
-  "enrolled_device.invalid": "Invalid enrolled device data: {0}",
+  "enrolled_device.not_found": "Enrolled device not found (ID: {0})",
+  "enrolled_device.empty_hostname": "Hostname cannot be empty",
+  "enrolled_device.invalid_hostname": "Invalid hostname '{hostname}'",
+  "enrolled_device.hostname_too_long":
+    "Hostname '{hostname}' exceeds DNS length limits",
+  "enrolled_device.hostname_conflict":
+    "Hostname '{hostname}' is already used by another device",
+  "enrolled_device.mac_conflict":
+    "MAC address {mac} already has an existing binding",
+  "enrolled_device.invalid_ipv4": "Invalid IPv4 address '{ipv4}'",
+  "enrolled_device.reserved_ipv4":
+    "IPv4 address {ipv4} is reserved and cannot be used for static binding",
+  "enrolled_device.ipv4_out_of_range":
+    "IPv4 address {ipv4} is not within the DHCP range of interface '{iface_name}'",
+  "enrolled_device.ipv4_conflict":
+    "IPv4 address {ipv4} is already assigned to MAC {existing_mac}",
+  "enrolled_device.reserved_ipv6":
+    "IPv6 address :: is reserved and cannot be used for static binding",
+  "enrolled_device.ipv6_not_host_suffix":
+    "Static IPv6 '{ipv6}' must be a /64 host suffix (e.g. ::100) — prefix must be omitted",
+  "enrolled_device.ipv6_invalid_lan_iid":
+    "Static IPv6 host suffix '{ipv6}' must keep IID bit 63 clear (e.g. ::7fff:ffff:ffff:ffff)",
+  "enrolled_device.ipv6_conflict":
+    "IPv6 address {ipv6} is already assigned to MAC {existing_mac}",
 };

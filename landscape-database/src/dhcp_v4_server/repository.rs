@@ -1,3 +1,4 @@
+use landscape_common::database::error::DbError;
 use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
 use sea_orm::DatabaseConnection;
 
@@ -15,7 +16,7 @@ impl DHCPv4ServerRepository {
         Self { db }
     }
 
-    pub async fn is_ip_in_subnet(&self, iface_name: String, ip: u32) -> Result<bool, String> {
+    pub async fn is_ip_in_subnet(&self, iface_name: String, ip: u32) -> Result<bool, DbError> {
         use crate::dhcp_v4_server::entity::Column;
         use crate::repository::Repository;
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -25,8 +26,7 @@ impl DHCPv4ServerRepository {
             .filter(Column::NetworkStart.lte(ip))
             .filter(Column::NetworkEnd.gte(ip))
             .one(self.db())
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
 
         Ok(exists.is_some())
     }
@@ -36,7 +36,7 @@ impl DHCPv4ServerRepository {
         iface_name: String,
         server_ip: std::net::Ipv4Addr,
         mask: u8,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, DbError> {
         use crate::dhcp_v4_server::entity::Column;
         use crate::repository::Repository;
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -51,8 +51,7 @@ impl DHCPv4ServerRepository {
             .filter(Column::NetworkStart.lte(network_end))
             .filter(Column::NetworkEnd.gte(network_start))
             .one(self.db())
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
 
         Ok(conflict.map(|c| c.iface_name))
     }

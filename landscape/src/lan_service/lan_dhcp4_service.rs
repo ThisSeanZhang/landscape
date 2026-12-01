@@ -398,8 +398,7 @@ impl DHCPv4ServerManagerService {
                 new_config.config.server_ip_addr,
                 new_config.config.network_mask,
             )
-            .await
-            .map_err(|_| DhcpConfigError::ConfigNotFound { id: new_config.iface_name.clone() })?
+            .await?
         {
             let (range_start, range_end) = new_config.config.get_ip_range();
             return Err(

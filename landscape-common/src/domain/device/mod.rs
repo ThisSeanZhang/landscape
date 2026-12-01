@@ -4,4 +4,4 @@ pub mod error;
 
 pub use api::ValidateIpPayload;
 pub use config::*;
-pub use error::EnrolledDeviceError;
+pub use error::{EnrolledDeviceConfigError, EnrolledDeviceError};

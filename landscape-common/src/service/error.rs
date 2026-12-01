@@ -61,6 +61,10 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Dhcp(#[from] crate::domain::lan::dhcpv4::error::DhcpConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    EnrolledDevice(#[from] crate::domain::device::error::EnrolledDeviceConfigError),
 }
 
 impl ServiceConfigError {

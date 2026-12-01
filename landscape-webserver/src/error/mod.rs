@@ -279,6 +279,7 @@ mod tests {
             LandscapeApiError::Cert(CertError::Database(DbError::Conflict)),
             LandscapeApiError::DstIpRule(DstIpRuleError::Database(DbError::Conflict)),
             LandscapeApiError::Dhcp(DhcpError::Database(DbError::Conflict)),
+            LandscapeApiError::EnrolledDevice(EnrolledDeviceError::Database(DbError::Conflict)),
         ] {
             assert_eq!(e.error_id(), "config.conflict");
             assert_eq!(e.http_status(), StatusCode::CONFLICT);
@@ -322,6 +323,18 @@ mod tests {
         )));
         assert_eq!(e.error_id(), "geo_ip.invalid_lookup_address");
         assert_eq!(e.http_status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn nested_enrolled_device_config_error_preserves_id_and_status() {
+        use landscape_common::domain::device::EnrolledDeviceConfigError;
+
+        let e = LandscapeApiError::ServiceConfig(ServiceConfigError::EnrolledDevice(
+            EnrolledDeviceConfigError::HostnameConflict { hostname: "nas".to_string() },
+        ));
+        assert_eq!(e.error_id(), "enrolled_device.hostname_conflict");
+        assert_eq!(e.http_status(), StatusCode::CONFLICT);
+        assert_eq!(e.error_args(), serde_json::json!({ "hostname": "nas" }));
     }
 
     #[test]

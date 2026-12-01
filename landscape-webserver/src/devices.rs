@@ -1,7 +1,7 @@
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
-use landscape_common::domain::device::{EnrolledDevice, EnrolledDeviceError, ValidateIpPayload};
+use landscape_common::domain::device::{EnrolledDevice, ValidateIpPayload};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -35,8 +35,7 @@ async fn check_iface_validity(
             .managed
             .enrolled_device_service
             .find_out_of_range_bindings(iface_name, c.config.server_ip_addr, c.config.network_mask)
-            .await
-            .map_err(EnrolledDeviceError::InvalidData)?;
+            .await?;
 
         LandscapeApiResp::success(invalid)
     } else {
@@ -61,8 +60,7 @@ async fn handle_validate_ip(
         .managed
         .enrolled_device_service
         .validate_ip_range(payload.iface_name, payload.ipv4)
-        .await
-        .map_err(EnrolledDeviceError::InvalidData)?;
+        .await?;
     LandscapeApiResp::success(result)
 }
 
@@ -75,7 +73,7 @@ async fn handle_validate_ip(
 async fn list_enrolled_devices(
     State(app): State<LandscapeApp>,
 ) -> LandscapeApiResult<Vec<EnrolledDevice>> {
-    let result = app.managed.enrolled_device_service.list().await;
+    let result = app.managed.enrolled_device_service.list().await?;
     LandscapeApiResp::success(result)
 }
 
@@ -90,7 +88,7 @@ async fn get_enrolled_device(
     State(app): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<Option<EnrolledDevice>> {
-    let result = app.managed.enrolled_device_service.get(id).await;
+    let result = app.managed.enrolled_device_service.get(id).await?;
     LandscapeApiResp::success(result)
 }
 
@@ -105,11 +103,7 @@ async fn push_enrolled_device(
     State(app): State<LandscapeApp>,
     JsonBody(payload): JsonBody<EnrolledDevice>,
 ) -> LandscapeApiResult<()> {
-    app.managed
-        .enrolled_device_service
-        .push(payload)
-        .await
-        .map_err(EnrolledDeviceError::InvalidData)?;
+    app.managed.enrolled_device_service.push(payload).await?;
     LandscapeApiResp::success(())
 }
 
@@ -127,11 +121,7 @@ async fn update_enrolled_device(
     JsonBody(mut payload): JsonBody<EnrolledDevice>,
 ) -> LandscapeApiResult<()> {
     payload.id = id;
-    app.managed
-        .enrolled_device_service
-        .push(payload)
-        .await
-        .map_err(EnrolledDeviceError::InvalidData)?;
+    app.managed.enrolled_device_service.push(payload).await?;
     LandscapeApiResp::success(())
 }
 
@@ -149,10 +139,6 @@ async fn delete_enrolled_device(
     State(app): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<()> {
-    app.managed
-        .enrolled_device_service
-        .delete(id)
-        .await
-        .map_err(EnrolledDeviceError::InvalidData)?;
+    app.managed.enrolled_device_service.delete(id).await?;
     LandscapeApiResp::success(())
 }
