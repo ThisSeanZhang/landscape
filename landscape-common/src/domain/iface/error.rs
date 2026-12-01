@@ -1,0 +1,82 @@
+use landscape_macro::LdApiError;
+
+use crate::database::error::DbError;
+
+/// Pure network-interface configuration/validation error.
+///
+/// Carries no storage or runtime dependency so it can be aggregated into
+/// [`ServiceConfigError`](crate::service::ServiceConfigError) without creating
+/// a type cycle through [`DbError`].
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum IfaceConfigError {
+    #[error("Interface '{0}' not found")]
+    #[api_error(id = "iface.not_found", status = 404)]
+    NotFound(String),
+
+    #[error("Bridge interface name must not be empty")]
+    #[api_error(id = "iface.empty_bridge_name", status = 422)]
+    EmptyBridgeName,
+
+    #[error(
+        "Invalid bridge interface name '{name}' (1..={max_len} ASCII letters, digits, '-' or '_', without surrounding whitespace)"
+    )]
+    #[api_error(id = "iface.invalid_bridge_name", status = 422)]
+    InvalidBridgeName { name: String, max_len: usize },
+
+    #[error("Interface '{name}' already exists")]
+    #[api_error(id = "iface.bridge_already_exists", status = 409)]
+    BridgeAlreadyExists { name: String },
+
+    #[error("Interface '{name}' is not a managed bridge")]
+    #[api_error(id = "iface.not_a_bridge", status = 422)]
+    NotABridge { name: String },
+
+    #[error("Invalid {field} CPU mask '{value}'")]
+    #[api_error(id = "iface.invalid_cpu_balance_mask", status = 422)]
+    InvalidCpuBalanceMask { field: &'static str, value: String },
+}
+
+/// Runtime kernel / netlink / `iw` / `sysfs` interface operation error.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum IfaceServiceError {
+    #[error("Failed to create bridge '{name}'")]
+    #[api_error(id = "iface.create_bridge_failed", status = 500)]
+    CreateBridgeFailed { name: String },
+
+    #[error("Failed to delete bridge '{name}'")]
+    #[api_error(id = "iface.delete_bridge_failed", status = 500)]
+    DeleteBridgeFailed { name: String },
+
+    #[error("Failed to update bridge controller for interface '{iface_name}'")]
+    #[api_error(id = "iface.set_controller_failed", status = 500)]
+    SetControllerFailed { iface_name: String },
+
+    #[error("Failed to change link state for interface '{iface_name}'")]
+    #[api_error(id = "iface.change_status_failed", status = 500)]
+    ChangeDevStatusFailed { iface_name: String },
+
+    #[error("Failed to switch Wi-Fi mode for interface '{iface_name}'")]
+    #[api_error(id = "iface.change_wifi_mode_failed", status = 500)]
+    ChangeWifiModeFailed { iface_name: String },
+
+    #[error("Failed to apply CPU soft balance for interface '{iface_name}'")]
+    #[api_error(id = "iface.set_cpu_balance_failed", status = 500)]
+    SetCpuBalanceFailed { iface_name: String },
+}
+
+/// Application-layer network-interface error.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum IfaceError {
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Config(#[from] IfaceConfigError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Service(#[from] IfaceServiceError),
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Database(#[from] DbError),
+}

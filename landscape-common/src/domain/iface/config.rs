@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::LANDSCAPE_DEFAULT_LAN_NAME;
 use crate::database::repository::LandscapeDBStore;
+use crate::database::validator::ValidatableConfig;
+use crate::domain::iface::error::IfaceConfigError;
+use crate::service::ServiceConfigError;
 use crate::utils::time::get_f64_timestamp;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -115,4 +118,94 @@ pub struct IfaceCpuSoftBalance {
     pub rps: String,
 }
 
-crate::impl_trivial_validatable!(NetworkIfaceConfig);
+const IFACE_NAME_MAX_LEN: usize = 15;
+
+pub fn validate_bridge_name(name: &str) -> Result<(), IfaceConfigError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(IfaceConfigError::EmptyBridgeName);
+    }
+    if trimmed != name
+        || name == "lo"
+        || name.len() > IFACE_NAME_MAX_LEN
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(IfaceConfigError::InvalidBridgeName {
+            name: name.to_string(),
+            max_len: IFACE_NAME_MAX_LEN,
+        });
+    }
+    Ok(())
+}
+
+pub fn validate_cpu_soft_balance(balance: &IfaceCpuSoftBalance) -> Result<(), IfaceConfigError> {
+    fn check_mask(field: &'static str, value: &str) -> Result<(), IfaceConfigError> {
+        let trimmed = value.trim();
+        if trimmed.is_empty()
+            || !trimmed
+                .split(',')
+                .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(IfaceConfigError::InvalidCpuBalanceMask {
+                field,
+                value: value.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    check_mask("xps", &balance.xps)?;
+    check_mask("rps", &balance.rps)?;
+    Ok(())
+}
+
+impl ValidatableConfig for NetworkIfaceConfig {
+    fn validate(&self) -> Result<(), ServiceConfigError> {
+        if matches!(self.create_dev_type, CreateDevType::Bridge) {
+            validate_bridge_name(&self.name)?;
+        }
+        if let Some(ref balance) = self.xps_rps {
+            validate_cpu_soft_balance(balance)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_name_validation_rejects_empty_lo_whitespace_and_overlong_names() {
+        assert!(matches!(validate_bridge_name("  "), Err(IfaceConfigError::EmptyBridgeName)));
+        assert!(matches!(
+            validate_bridge_name("lo"),
+            Err(IfaceConfigError::InvalidBridgeName { .. })
+        ));
+        assert!(matches!(
+            validate_bridge_name(" br0"),
+            Err(IfaceConfigError::InvalidBridgeName { .. })
+        ));
+        assert!(matches!(
+            validate_bridge_name("bridge_name_too_long_16"),
+            Err(IfaceConfigError::InvalidBridgeName { .. })
+        ));
+        assert!(validate_bridge_name("br_lan-0").is_ok());
+    }
+
+    #[test]
+    fn cpu_soft_balance_validates_hex_cpumask_segments() {
+        assert!(
+            validate_cpu_soft_balance(&IfaceCpuSoftBalance { xps: "f".into(), rps: "0,ff".into() })
+                .is_ok()
+        );
+        assert!(matches!(
+            validate_cpu_soft_balance(&IfaceCpuSoftBalance { xps: "".into(), rps: "1".into() }),
+            Err(IfaceConfigError::InvalidCpuBalanceMask { field: "xps", .. })
+        ));
+        assert!(matches!(
+            validate_cpu_soft_balance(&IfaceCpuSoftBalance { xps: "1".into(), rps: "zz".into() }),
+            Err(IfaceConfigError::InvalidCpuBalanceMask { field: "rps", .. })
+        ));
+    }
+}

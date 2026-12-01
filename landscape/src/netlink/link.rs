@@ -44,33 +44,44 @@ pub async fn create_bridge(name: String) -> bool {
 
     let handle = match create_handle() {
         Ok(h) => h,
-        Err(_) => return false,
+        Err(e) => {
+            tracing::error!("create netlink handle for bridge '{name}' failed: {e:?}");
+            return false;
+        }
     };
-    let create_result = handle.link().add(LinkBridge::new(&name).build()).execute().await;
-    create_result.is_ok()
+    match handle.link().add(LinkBridge::new(&name).build()).execute().await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::error!("create bridge '{name}' failed: {e:?}");
+            false
+        }
+    }
 }
 
 pub async fn delete_bridge(name: String) -> bool {
     let handle = match create_handle() {
         Ok(h) => h,
-        Err(_) => return false,
+        Err(e) => {
+            tracing::error!("create netlink handle for deleting bridge '{name}' failed: {e:?}");
+            return false;
+        }
     };
-    let mut result = handle.link().get().match_name(name).execute();
+    let mut result = handle.link().get().match_name(name.clone()).execute();
     loop {
         match result.try_next().await {
             Ok(link) => match link {
-                Some(link) => {
-                    let del_result = handle.link().del(link.header.index).execute().await;
-                    if del_result.is_ok() {
-                        return true;
+                Some(link) => match handle.link().del(link.header.index).execute().await {
+                    Ok(()) => return true,
+                    Err(e) => {
+                        tracing::error!("delete bridge '{name}' failed: {e:?}");
                     }
-                }
+                },
                 None => {
                     return false;
                 }
             },
             Err(e) => {
-                tracing::error!("delete bridge error: {e:?}");
+                tracing::error!("lookup bridge '{name}' for delete failed: {e:?}");
                 return false;
             }
         }
@@ -87,13 +98,28 @@ pub async fn set_controller(
     if let Some(dev) = get_iface_by_name(link_name).await {
         use netlink_packet_route::link::{LinkAttribute, LinkMessage};
 
-        let handle = create_handle().ok()?;
+        let handle = match create_handle() {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::error!("create netlink handle for '{link_name}' failed: {e:?}");
+                return None;
+            }
+        };
         let mut msg = LinkMessage::default();
         msg.header.index = dev.index;
         msg.attributes = vec![LinkAttribute::Controller(master_index.unwrap_or(0))];
 
-        let create_result = handle.link().change(msg).execute().await;
-        if create_result.is_ok() { Some(dev) } else { None }
+        match handle.link().change(msg).execute().await {
+            Ok(()) => Some(dev),
+            Err(e) => {
+                tracing::error!(
+                    "set controller {:?} on '{}' failed: {e:?}",
+                    master_index,
+                    link_name
+                );
+                None
+            }
+        }
     } else {
         None
     }
@@ -102,9 +128,23 @@ pub async fn set_controller(
 pub async fn change_dev_status(iface_name: &str, up: bool) -> Option<LandscapeInterface> {
     if let Some(dev) = get_iface_by_name(iface_name).await {
         let status = if up { "up" } else { "down" };
-        let result =
-            std::process::Command::new("ip").args(["link", "set", iface_name, status]).output();
-        if result.is_ok() { Some(dev) } else { None }
+        match std::process::Command::new("ip").args(["link", "set", iface_name, status]).output() {
+            Ok(output) if output.status.success() => Some(dev),
+            Ok(output) => {
+                tracing::error!(
+                    "ip link set {} {} exited with {}: {}",
+                    iface_name,
+                    status,
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+                None
+            }
+            Err(e) => {
+                tracing::error!("failed to execute ip link set {iface_name} {status}: {e}");
+                None
+            }
+        }
     } else {
         None
     }

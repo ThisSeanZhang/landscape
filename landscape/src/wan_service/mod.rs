@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use landscape_common::{
-    database::error::DbError, domain::iface::IfaceCpuSoftBalance, domain::lan::ipv6::mark_wan_iid,
+    domain::iface::{IfaceCpuSoftBalance, IfaceServiceError},
+    domain::lan::ipv6::mark_wan_iid,
 };
 
 pub mod dhcpv4_client;
@@ -18,43 +19,42 @@ pub fn generate_wan_iid() -> u64 {
 pub(crate) fn setting_iface_balance(
     iface_name: &str,
     balance: IfaceCpuSoftBalance,
-) -> Result<(), DbError> {
+) -> Result<(), IfaceServiceError> {
     let queues_path = PathBuf::from(format!("/sys/class/net/{}/queues", iface_name));
     if !queues_path.exists() {
         return Ok(());
     }
 
-    if let Ok(entries) = std::fs::read_dir(queues_path) {
-        for entry in entries.flatten() {
-            let file_name = entry.file_name();
-            let name = file_name.to_string_lossy();
+    let entries = std::fs::read_dir(&queues_path).map_err(|e| {
+        tracing::error!("reading {:?} failed: {e:?}", queues_path);
+        IfaceServiceError::SetCpuBalanceFailed { iface_name: iface_name.to_string() }
+    })?;
 
-            if name.starts_with("tx-") {
-                let xps_path = entry.path().join("xps_cpus");
-                if xps_path.exists()
-                    && let Err(e) = std::fs::write(&xps_path, &balance.xps)
-                {
-                    tracing::error!(
-                        "setting xps_cpus for {} at {:?} error: {:?}",
-                        name,
-                        xps_path,
-                        e
-                    );
-                }
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+
+        if name.starts_with("tx-") {
+            let xps_path = entry.path().join("xps_cpus");
+            if xps_path.exists()
+                && let Err(e) = std::fs::write(&xps_path, &balance.xps)
+            {
+                tracing::error!("setting xps_cpus for {} at {:?} error: {:?}", name, xps_path, e);
+                return Err(IfaceServiceError::SetCpuBalanceFailed {
+                    iface_name: iface_name.to_string(),
+                });
             }
+        }
 
-            if name.starts_with("rx-") {
-                let rps_path = entry.path().join("rps_cpus");
-                if rps_path.exists()
-                    && let Err(e) = std::fs::write(&rps_path, &balance.rps)
-                {
-                    tracing::error!(
-                        "setting rps_cpus for {} at {:?} error: {:?}",
-                        name,
-                        rps_path,
-                        e
-                    );
-                }
+        if name.starts_with("rx-") {
+            let rps_path = entry.path().join("rps_cpus");
+            if rps_path.exists()
+                && let Err(e) = std::fs::write(&rps_path, &balance.rps)
+            {
+                tracing::error!("setting rps_cpus for {} at {:?} error: {:?}", name, rps_path, e);
+                return Err(IfaceServiceError::SetCpuBalanceFailed {
+                    iface_name: iface_name.to_string(),
+                });
             }
         }
     }

@@ -5,9 +5,11 @@ use std::ffi::CString;
 
 pub mod api;
 pub mod config;
+pub mod error;
 pub mod wifi;
 
 pub use config::*;
+pub use error::{IfaceConfigError, IfaceError, IfaceServiceError};
 
 /// 当前硬件状态结构体
 #[derive(Debug, Serialize, Clone)]

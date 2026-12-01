@@ -46,7 +46,7 @@ pub fn get_iface_paths() -> OpenApiRouter<LandscapeApp> {
 async fn get_ifaces_old(
     State(state): State<LandscapeApp>,
 ) -> LandscapeApiResult<Vec<IfaceTopology>> {
-    let result = state.managed.iface_config_service.old_read_ifaces().await;
+    let result = state.managed.iface_config_service.old_read_ifaces().await?;
     LandscapeApiResp::success(result)
 }
 
@@ -58,7 +58,7 @@ async fn get_ifaces_old(
     responses((status = 200, description = "Success", body = CommonApiResp<IfacesInfo>))
 )]
 async fn get_ifaces_new(State(state): State<LandscapeApp>) -> LandscapeApiResult<IfacesInfo> {
-    let result = state.managed.iface_config_service.read_ifaces().await;
+    let result = state.managed.iface_config_service.read_ifaces().await?;
     LandscapeApiResp::success(result)
 }
 
@@ -72,7 +72,7 @@ async fn get_ifaces_new(State(state): State<LandscapeApp>) -> LandscapeApiResult
 async fn get_wan_ifaces(
     State(state): State<LandscapeApp>,
 ) -> LandscapeApiResult<Vec<NetworkIfaceConfig>> {
-    let result = state.managed.iface_config_service.get_all_wan_iface_config().await;
+    let result = state.managed.iface_config_service.get_all_wan_iface_config().await?;
     LandscapeApiResp::success(result)
 }
 
@@ -88,7 +88,7 @@ async fn get_wan_candidates(State(state): State<LandscapeApp>) -> LandscapeApiRe
         .managed
         .iface_config_service
         .get_all_wan_iface_config()
-        .await
+        .await?
         .into_iter()
         .map(|c| c.name)
         .collect();
@@ -97,8 +97,7 @@ async fn get_wan_candidates(State(state): State<LandscapeApp>) -> LandscapeApiRe
         .managed
         .wan_link_service
         .list()
-        .await
-        .unwrap_or_default()
+        .await?
         .into_iter()
         .filter_map(|link| match link.kind {
             landscape_common::domain::wan::link::WanLinkKind::Pppd { ppp_iface_name, .. } => {
@@ -129,7 +128,7 @@ async fn manage_ifaces(
     State(state): State<LandscapeApp>,
     Path(iface_name): Path<String>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.manage_dev(iface_name).await;
+    state.managed.iface_config_service.manage_dev(iface_name).await?;
     LandscapeApiResp::success(())
 }
 
@@ -145,7 +144,7 @@ async fn create_bridge(
     State(state): State<LandscapeApp>,
     JsonBody(bridge_create_request): JsonBody<BridgeCreate>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.create_bridge(bridge_create_request).await;
+    state.managed.iface_config_service.create_bridge(bridge_create_request).await?;
     LandscapeApiResp::success(())
 }
 
@@ -161,8 +160,9 @@ async fn delete_bridge(
     State(state): State<LandscapeApp>,
     Path(bridge_name): Path<String>,
 ) -> LandscapeApiResult<()> {
+    state.managed.iface_config_service.ensure_deletable_bridge(&bridge_name).await?;
     state.remove_iface_services(&bridge_name).await;
-    state.managed.iface_config_service.delete_bridge(bridge_name).await;
+    state.managed.iface_config_service.delete_bridge(bridge_name).await?;
     LandscapeApiResp::success(())
 }
 
@@ -178,7 +178,7 @@ async fn set_controller(
     State(state): State<LandscapeApp>,
     JsonBody(controller): JsonBody<AddController>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.set_controller(controller).await;
+    state.managed.iface_config_service.set_controller(controller).await?;
     LandscapeApiResp::success(())
 }
 
@@ -195,6 +195,8 @@ async fn change_zone(
     State(state): State<LandscapeApp>,
     JsonBody(change_zone): JsonBody<ChangeZone>,
 ) -> LandscapeApiResult<()> {
+    state.managed.iface_config_service.ensure_exists(&change_zone.iface_name).await?;
+
     let should_cleanup_dhcp_v4 = matches!(change_zone.zone.clone(), IfaceZoneType::Undefined);
     let dhcp_v4_cleanup = if should_cleanup_dhcp_v4 {
         state
@@ -210,7 +212,7 @@ async fn change_zone(
     if let Some(config) = dhcp_v4_cleanup.as_ref() {
         state.managed.dhcp_v4_server_service.cleanup_lingering_iface_addr_if_present(config).await;
     }
-    state.managed.iface_config_service.change_zone(change_zone.clone()).await;
+    state.managed.iface_config_service.change_zone(change_zone.clone()).await?;
     if matches!(change_zone.zone, IfaceZoneType::Wan)
         && get_existing_linklocal(&change_zone.iface_name).is_none()
         && let Some(iface) = get_iface_by_name(&change_zone.iface_name).await
@@ -239,7 +241,7 @@ async fn change_dev_status(
     State(state): State<LandscapeApp>,
     Path((iface_name, enable_in_boot)): Path<(String, bool)>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.change_dev_status(iface_name, enable_in_boot).await;
+    state.managed.iface_config_service.change_dev_status(iface_name, enable_in_boot).await?;
     LandscapeApiResp::success(())
 }
 
@@ -258,7 +260,7 @@ async fn change_dev_boot_status(
     State(state): State<LandscapeApp>,
     Path((iface_name, enable_in_boot)): Path<(String, bool)>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.change_dev_boot_status(iface_name, enable_in_boot).await;
+    state.managed.iface_config_service.change_dev_boot_status(iface_name, enable_in_boot).await?;
     LandscapeApiResp::success(())
 }
 
@@ -277,7 +279,7 @@ async fn change_wifi_mode(
     State(state): State<LandscapeApp>,
     Path((iface_name, mode)): Path<(String, WifiMode)>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.change_wifi_mode(iface_name, mode).await;
+    state.managed.iface_config_service.change_wifi_mode(iface_name, mode).await?;
     LandscapeApiResp::success(())
 }
 
@@ -293,7 +295,7 @@ async fn get_cpu_balance(
     State(state): State<LandscapeApp>,
     Path(iface_name): Path<String>,
 ) -> LandscapeApiResult<Option<IfaceCpuSoftBalance>> {
-    let iface = state.managed.iface_config_service.get_iface_config(iface_name).await;
+    let iface = state.managed.iface_config_service.get_iface_config(iface_name).await?;
     LandscapeApiResp::success(iface.and_then(|iface| iface.xps_rps))
 }
 
@@ -311,6 +313,6 @@ async fn set_cpu_balance(
     Path(iface_name): Path<String>,
     JsonBody(balance): JsonBody<Option<IfaceCpuSoftBalance>>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.change_cpu_balance(iface_name, balance).await;
+    state.managed.iface_config_service.change_cpu_balance(iface_name, balance).await?;
     LandscapeApiResp::success(())
 }

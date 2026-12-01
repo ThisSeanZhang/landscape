@@ -1,0 +1,16 @@
+export default {
+  "iface.not_found": "找不到网卡 '{0}'",
+  "iface.empty_bridge_name": "网桥名称不能为空",
+  "iface.invalid_bridge_name":
+    "网桥名称 '{name}' 无效（仅允许 1～{max_len} 位 ASCII 字母、数字、'-' 或 '_'，不能为 lo 且不能有首尾空格）",
+  "iface.bridge_already_exists": "网卡 '{name}' 已存在",
+  "iface.not_a_bridge": "网卡 '{name}' 不是受管网桥，不能按网桥删除",
+  "iface.invalid_cpu_balance_mask": "无效的 {field} CPU 掩码 '{value}'",
+  "iface.create_bridge_failed": "创建网桥 '{name}' 失败",
+  "iface.delete_bridge_failed": "删除网桥 '{name}' 失败",
+  "iface.set_controller_failed": "更新网卡 '{iface_name}' 的主控网桥失败",
+  "iface.change_status_failed": "切换网卡 '{iface_name}' 启停状态失败",
+  "iface.change_wifi_mode_failed": "切换网卡 '{iface_name}' 的 Wi-Fi 模式失败",
+  "iface.set_cpu_balance_failed":
+    "设置网卡 '{iface_name}' 的 CPU 软中断均衡失败",
+};

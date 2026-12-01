@@ -73,6 +73,10 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Nat(#[from] crate::domain::wan::nat::error::NatServiceError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Iface(#[from] crate::domain::iface::error::IfaceConfigError),
 }
 
 impl ServiceConfigError {

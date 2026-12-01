@@ -26,6 +26,7 @@ import gatewayErr from "./gateway/error";
 import geoUi from "./geo/index";
 import geoErr from "./geo/error";
 import interfaceUi from "./interface/index";
+import interfaceErr from "./interface/error";
 import lanIpv6Ui from "./lan_ipv6/index";
 import lanIpv6Err from "./lan_ipv6/error";
 import lanDeviceUi from "./lan_device/index";
@@ -98,6 +99,7 @@ export default {
     ...flowErr,
     ...gatewayErr,
     ...geoErr,
+    ...interfaceErr,
     ...lanIpv6Err,
     ...natErr,
     ...wanLinkErr,

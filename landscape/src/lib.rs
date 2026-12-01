@@ -108,7 +108,7 @@ pub async fn init_devs(network_config: Vec<NetworkIfaceConfig>) {
 
         for config in network_config.iter() {
             // 检查 wifi 类型
-            using_iw_change_wifi_mode(&config.name, &config.wifi_mode);
+            let _ = using_iw_change_wifi_mode(&config.name, &config.wifi_mode);
 
             // Setting Iface Balance
             if let Some(balance) = &config.xps_rps
@@ -205,21 +205,33 @@ pub async fn init_devs(network_config: Vec<NetworkIfaceConfig>) {
     }
 }
 
-pub fn using_iw_change_wifi_mode(iface_name: &str, mode: &WifiMode) {
+#[allow(clippy::result_unit_err)]
+pub fn using_iw_change_wifi_mode(iface_name: &str, mode: &WifiMode) -> Result<(), ()> {
     tracing::debug!("setting {} to mode: {:?}", iface_name, mode);
-    match mode {
-        WifiMode::Undefined => {}
-        WifiMode::Client => {
-            std::process::Command::new("iw")
-                .args(["dev", iface_name, "set", "type", "managed"])
-                .output()
-                .unwrap();
+    let iw_type = match mode {
+        WifiMode::Undefined => return Ok(()),
+        WifiMode::Client => "managed",
+        WifiMode::AP => "__ap",
+    };
+
+    match std::process::Command::new("iw")
+        .args(["dev", iface_name, "set", "type", iw_type])
+        .output()
+    {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            tracing::error!(
+                "iw dev {} set type {} exited with {}: {}",
+                iface_name,
+                iw_type,
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            Err(())
         }
-        WifiMode::AP => {
-            std::process::Command::new("iw")
-                .args(["dev", iface_name, "set", "type", "__ap"])
-                .output()
-                .unwrap();
+        Err(e) => {
+            tracing::error!("failed to execute iw for {}: {}", iface_name, e);
+            Err(())
         }
     }
 }

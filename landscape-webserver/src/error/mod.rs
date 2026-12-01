@@ -15,6 +15,7 @@ use landscape_common::domain::flow::FlowRuleError;
 use landscape_common::domain::flow::ip_mark::DstIpRuleError;
 use landscape_common::domain::gateway::GatewayError;
 use landscape_common::domain::geo::GeoError;
+use landscape_common::domain::iface::IfaceError;
 use landscape_common::domain::init::InitConfigError;
 use landscape_common::domain::lan::dhcpv4::DhcpError;
 use landscape_common::domain::lan::ipv6::LanIPv6Error;
@@ -103,6 +104,7 @@ define_landscape_api_error! {
     Dhcp(DhcpError),
     LanIPv6(LanIPv6Error),
     Geo(GeoError),
+    Iface(IfaceError),
     StaticNat(StaticNatError),
     NatService(NatServiceError),
     DstIpRule(DstIpRuleError),
@@ -283,6 +285,7 @@ mod tests {
             LandscapeApiError::Dhcp(DhcpError::Database(DbError::Conflict)),
             LandscapeApiError::EnrolledDevice(EnrolledDeviceError::Database(DbError::Conflict)),
             LandscapeApiError::WanLink(WanLinkError::Database(DbError::Conflict)),
+            LandscapeApiError::Iface(IfaceError::Database(DbError::Conflict)),
         ] {
             assert_eq!(e.error_id(), "config.conflict");
             assert_eq!(e.http_status(), StatusCode::CONFLICT);
@@ -356,6 +359,25 @@ mod tests {
         ));
         assert_eq!(svc_err.error_id(), "wan_link.delete_enabled_pppd");
         assert_eq!(svc_err.http_status(), StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn nested_iface_errors_preserve_ids_and_statuses() {
+        use landscape_common::domain::iface::{IfaceConfigError, IfaceServiceError};
+
+        let cfg_err = LandscapeApiError::ServiceConfig(ServiceConfigError::Iface(
+            IfaceConfigError::BridgeAlreadyExists { name: "br0".to_string() },
+        ));
+        assert_eq!(cfg_err.error_id(), "iface.bridge_already_exists");
+        assert_eq!(cfg_err.http_status(), StatusCode::CONFLICT);
+        assert_eq!(cfg_err.error_args(), serde_json::json!({ "name": "br0" }));
+
+        let svc_err =
+            LandscapeApiError::Iface(IfaceError::Service(IfaceServiceError::CreateBridgeFailed {
+                name: "br0".to_string(),
+            }));
+        assert_eq!(svc_err.error_id(), "iface.create_bridge_failed");
+        assert_eq!(svc_err.http_status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     #[test]
