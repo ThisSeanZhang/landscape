@@ -1,12 +1,12 @@
 use axum::extract::State;
 use landscape::docker::network::inspect_all_networks;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
+use landscape_common::system::docker::DockerError;
 use landscape_common::system::docker::network::LandscapeDockerNetwork;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::LandscapeApp;
-use crate::docker::error::DockerError;
 use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
 
 pub fn get_docker_networks_paths() -> OpenApiRouter<LandscapeApp> {

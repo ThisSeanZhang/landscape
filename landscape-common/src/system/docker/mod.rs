@@ -12,6 +12,8 @@ pub mod image;
 ///
 pub mod network;
 
+pub use error::DockerError;
+
 pub const DOCKER_NETWORK_BRIDGE_NAME_OPTION_KEY: &str = "com.docker.network.bridge.name";
 
 #[derive(Serialize, Deserialize, Debug, Default)]

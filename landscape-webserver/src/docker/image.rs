@@ -5,12 +5,12 @@ use bollard::{
     query_parameters::{ListImagesOptions, RemoveImageOptions},
 };
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
+use landscape_common::system::docker::DockerError;
 use landscape_common::system::docker::image::{PullImageReq, PullImgTask};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::api::{JsonBody, LandscapeApiResp};
-use crate::docker::error::DockerError;
 use crate::error::LandscapeApiResult;
 
 pub fn get_docker_images_paths() -> OpenApiRouter<LandscapeApp> {

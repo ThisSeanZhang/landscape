@@ -30,7 +30,7 @@ use landscape_common::system::time::TimeSyncError;
 
 use crate::api::LandscapeApiResp;
 use crate::auth::error::AuthError;
-use crate::docker::error::DockerError;
+use landscape_common::system::docker::DockerError;
 use landscape_common::database::error::DbError;
 
 macro_rules! define_landscape_api_error {
