@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, AsRawFd};
 
 use landscape_common::domain::flow::FlowMarkInfo;
@@ -11,30 +13,56 @@ use crate::maps::{
 
 const DNS_MATCH_MAX_ENTRIES: u32 = 10240;
 
-/// 相当于刷新现有的所有记录
+/// Replace the full per-flow DNS mark inner maps (IPv4 and IPv6) for `flow_id`.
+///
+/// Errors are logged and degraded gracefully instead of panicking so oversized
+/// or transiently unavailable maps never crash the DNS/routing daemon.
 pub fn refreash_flow_dns_inner_map(
     paths: &LandscapeMapPath,
     flow_id: u32,
     data: Vec<FlowMarkInfo>,
 ) {
-    let flow_dns_match_map = libbpf_rs::MapHandle::from_pinned_path(&paths.flow4_dns_map).unwrap();
+    match MapHandle::from_pinned_path(&paths.flow4_dns_map) {
+        Ok(flow_dns_match_map) => {
+            if let Err(e) = try_create_flow_dns_inner_map_v4(&flow_dns_match_map, flow_id, &data) {
+                tracing::error!(flow_id, "refresh flow4_dns inner map failed: {e:?}");
+            }
+        }
+        Err(e) => {
+            tracing::error!(
+                flow_id,
+                path = %paths.flow4_dns_map.display(),
+                "open pinned flow4_dns_map failed during refresh: {e:?}"
+            );
+        }
+    }
 
-    create_flow_dns_inner_map_v4(&flow_dns_match_map, flow_id, &data);
-
-    let flow_dns_match_map = libbpf_rs::MapHandle::from_pinned_path(&paths.flow6_dns_map).unwrap();
-
-    create_flow_dns_inner_map_v6(&flow_dns_match_map, flow_id, &data);
+    match MapHandle::from_pinned_path(&paths.flow6_dns_map) {
+        Ok(flow_dns_match_map) => {
+            if let Err(e) = try_create_flow_dns_inner_map_v6(&flow_dns_match_map, flow_id, &data) {
+                tracing::error!(flow_id, "refresh flow6_dns inner map failed: {e:?}");
+            }
+        }
+        Err(e) => {
+            tracing::error!(
+                flow_id,
+                path = %paths.flow6_dns_map.display(),
+                "open pinned flow6_dns_map failed during refresh: {e:?}"
+            );
+        }
+    }
 }
 
 // ==================
 // IPv4
 //
 
-pub(crate) fn create_flow_dns_inner_map_v4<T>(
+fn try_create_flow_dns_inner_map_v4<T>(
     flow_dns_outer_map: &T,
     flow_id: u32,
     data: &[FlowMarkInfo],
-) where
+) -> libbpf_rs::Result<()>
+where
     T: MapCore,
 {
     #[allow(clippy::needless_update)]
@@ -53,10 +81,9 @@ pub(crate) fn create_flow_dns_inner_map_v4<T>(
         value_size,
         DNS_MATCH_MAX_ENTRIES,
         &opts,
-    )
-    .unwrap();
+    )?;
 
-    update_flow_dns_rules_v4(&map, data).unwrap();
+    update_flow_dns_rules_v4(&map, data)?;
     tracing::debug!("put data in map");
 
     let map_fd = map.as_fd().as_raw_fd();
@@ -64,10 +91,20 @@ pub(crate) fn create_flow_dns_inner_map_v4<T>(
     let key_value = flow_id.as_bytes();
     let value_value = map_fd.as_bytes();
 
-    if let Err(e) = flow_dns_outer_map.update(key_value, value_value, MapFlags::ANY) {
+    flow_dns_outer_map.update(key_value, value_value, MapFlags::ANY)
+}
+
+#[cfg(all(test, any(feature = "test-route", feature = "bench")))]
+pub(crate) fn create_flow_dns_inner_map_v4<T>(
+    flow_dns_outer_map: &T,
+    flow_id: u32,
+    data: &[FlowMarkInfo],
+) where
+    T: MapCore,
+{
+    if let Err(e) = try_create_flow_dns_inner_map_v4(flow_dns_outer_map, flow_id, data) {
         let last_os_error = std::io::Error::last_os_error();
-        tracing::error!("Last OS error: {:?}", last_os_error);
-        tracing::error!("Last OS error: {e:?}");
+        tracing::error!(flow_id, ?last_os_error, "create flow4_dns inner map failed: {e:?}");
     }
 }
 
@@ -103,7 +140,7 @@ where
         count += 1;
     }
     if count > 0 {
-        map.update_batch(&keys, &values, count, MapFlags::ANY, MapFlags::ANY).unwrap();
+        map.update_batch(&keys, &values, count, MapFlags::ANY, MapFlags::ANY)?;
     }
     Ok(())
 }
@@ -112,11 +149,12 @@ where
 // IPv6
 //
 
-pub(crate) fn create_flow_dns_inner_map_v6<T>(
+fn try_create_flow_dns_inner_map_v6<T>(
     flow_dns_outer_map: &T,
     flow_id: u32,
     data: &[FlowMarkInfo],
-) where
+) -> libbpf_rs::Result<()>
+where
     T: MapCore,
 {
     #[allow(clippy::needless_update)]
@@ -135,10 +173,9 @@ pub(crate) fn create_flow_dns_inner_map_v6<T>(
         value_size,
         DNS_MATCH_MAX_ENTRIES,
         &opts,
-    )
-    .unwrap();
+    )?;
 
-    update_flow_dns_rules_v6(&map, data).unwrap();
+    update_flow_dns_rules_v6(&map, data)?;
     tracing::debug!("put data in map");
 
     let map_fd = map.as_fd().as_raw_fd();
@@ -146,10 +183,20 @@ pub(crate) fn create_flow_dns_inner_map_v6<T>(
     let key_value = flow_id.as_bytes();
     let value_value = map_fd.as_bytes();
 
-    if let Err(e) = flow_dns_outer_map.update(key_value, value_value, MapFlags::ANY) {
+    flow_dns_outer_map.update(key_value, value_value, MapFlags::ANY)
+}
+
+#[cfg(all(test, any(feature = "test-route", feature = "bench")))]
+pub(crate) fn create_flow_dns_inner_map_v6<T>(
+    flow_dns_outer_map: &T,
+    flow_id: u32,
+    data: &[FlowMarkInfo],
+) where
+    T: MapCore,
+{
+    if let Err(e) = try_create_flow_dns_inner_map_v6(flow_dns_outer_map, flow_id, data) {
         let last_os_error = std::io::Error::last_os_error();
-        tracing::error!("Last OS error: {:?}", last_os_error);
-        tracing::error!("Last OS error: {e:?}");
+        tracing::error!(flow_id, ?last_os_error, "create flow6_dns inner map failed: {e:?}");
     }
 }
 
@@ -185,36 +232,560 @@ where
         count += 1;
     }
     if count > 0 {
-        map.update_batch(&keys, &values, count, MapFlags::ANY, MapFlags::ANY).unwrap();
+        map.update_batch(&keys, &values, count, MapFlags::ANY, MapFlags::ANY)?;
     }
     Ok(())
 }
 
-/// 只更新部分 DNS 指定的规则
-pub fn update_flow_dns_rule(paths: &LandscapeMapPath, flow_id: u32, data: Vec<FlowMarkInfo>) {
-    let flow_dns_match_map = libbpf_rs::MapHandle::from_pinned_path(&paths.flow4_dns_map).unwrap();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DedupMarkV4 {
+    ip: Ipv4Addr,
+    mark: u32,
+    priority: u16,
+}
 
-    let key_value = flow_id.as_bytes();
-    if let Ok(Some(fd_id_arr)) = flow_dns_match_map.lookup(key_value, MapFlags::ANY) {
-        if let Ok(fd) = i32::read_from_bytes(&fd_id_arr) {
-            // Note: Sometimes it crashes
-            let map = libbpf_rs::MapHandle::from_map_id(fd as u32).unwrap();
-            update_flow_dns_rules_v4(&map, &data).unwrap();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DedupMarkV6 {
+    ip: Ipv6Addr,
+    mark: u32,
+    priority: u16,
+}
+
+/// Partition `data` into deduplicated IPv4 and IPv6 lists using last-write-wins
+/// semantics (matching `update_batch` overwrite order) so duplicate IPs in a
+/// single batch never trigger redundant lookups or writes.
+fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<DedupMarkV4>, Vec<DedupMarkV6>) {
+    let mut v4: Vec<DedupMarkV4> = Vec::new();
+    let mut v6: Vec<DedupMarkV6> = Vec::new();
+
+    if data.len() <= 32 {
+        for FlowMarkInfo { ip, mark, priority } in data {
+            match *ip {
+                IpAddr::V4(addr) => {
+                    if let Some(existing) = v4.iter_mut().find(|e| e.ip == addr) {
+                        existing.mark = *mark;
+                        existing.priority = *priority;
+                    } else {
+                        v4.push(DedupMarkV4 { ip: addr, mark: *mark, priority: *priority });
+                    }
+                }
+                IpAddr::V6(addr) => {
+                    if let Some(existing) = v6.iter_mut().find(|e| e.ip == addr) {
+                        existing.mark = *mark;
+                        existing.priority = *priority;
+                    } else {
+                        v6.push(DedupMarkV6 { ip: addr, mark: *mark, priority: *priority });
+                    }
+                }
+            }
         }
     } else {
-        create_flow_dns_inner_map_v4(&flow_dns_match_map, flow_id, &data);
+        let mut idx4: HashMap<Ipv4Addr, usize> = HashMap::new();
+        let mut idx6: HashMap<Ipv6Addr, usize> = HashMap::new();
+        for FlowMarkInfo { ip, mark, priority } in data {
+            match *ip {
+                IpAddr::V4(addr) => {
+                    if let Some(&pos) = idx4.get(&addr) {
+                        v4[pos].mark = *mark;
+                        v4[pos].priority = *priority;
+                    } else {
+                        idx4.insert(addr, v4.len());
+                        v4.push(DedupMarkV4 { ip: addr, mark: *mark, priority: *priority });
+                    }
+                }
+                IpAddr::V6(addr) => {
+                    if let Some(&pos) = idx6.get(&addr) {
+                        v6[pos].mark = *mark;
+                        v6[pos].priority = *priority;
+                    } else {
+                        idx6.insert(addr, v6.len());
+                        v6.push(DedupMarkV6 { ip: addr, mark: *mark, priority: *priority });
+                    }
+                }
+            }
+        }
     }
 
-    let flow_dns_match_map = libbpf_rs::MapHandle::from_pinned_path(&paths.flow6_dns_map).unwrap();
+    (v4, v6)
+}
 
-    let key_value = flow_id.as_bytes();
-    if let Ok(Some(fd_id_arr)) = flow_dns_match_map.lookup(key_value, MapFlags::ANY) {
-        if let Ok(fd) = i32::read_from_bytes(&fd_id_arr) {
-            // Note: Sometimes it crashes
-            let map = libbpf_rs::MapHandle::from_map_id(fd as u32).unwrap();
-            update_flow_dns_rules_v6(&map, &data).unwrap();
+#[allow(clippy::field_reassign_with_default)]
+fn diff_and_update_v4_with<L, U>(
+    entries: &[DedupMarkV4],
+    mut lookup: L,
+    mut update_batch: U,
+) -> libbpf_rs::Result<Vec<IpAddr>>
+where
+    L: FnMut(&FlowDnsMatchKeyV4) -> Option<FlowDnsMatchValueV4>,
+    U: FnMut(&[u8], &[u8], u32) -> libbpf_rs::Result<()>,
+{
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut keys = Vec::with_capacity(entries.len() * size_of::<FlowDnsMatchKeyV4>());
+    let mut values = Vec::with_capacity(entries.len() * size_of::<FlowDnsMatchValueV4>());
+    let mut changed = Vec::new();
+    let mut count = 0u32;
+
+    for entry in entries {
+        let key = FlowDnsMatchKeyV4 { addr: entry.ip.to_bits().to_be() };
+        if let Some(current) = lookup(&key)
+            && current.mark == entry.mark
+            && current.priority == entry.priority
+        {
+            continue;
         }
-    } else {
-        create_flow_dns_inner_map_v6(&flow_dns_match_map, flow_id, &data);
+        let mut value = FlowDnsMatchValueV4::default();
+        value.mark = entry.mark;
+        value.priority = entry.priority;
+        keys.extend_from_slice(key.as_bytes());
+        values.extend_from_slice(value.as_bytes());
+        changed.push(IpAddr::V4(entry.ip));
+        count += 1;
+    }
+
+    if count > 0 {
+        update_batch(&keys, &values, count)?;
+    }
+
+    Ok(changed)
+}
+
+#[allow(clippy::field_reassign_with_default)]
+fn diff_and_update_v6_with<L, U>(
+    entries: &[DedupMarkV6],
+    mut lookup: L,
+    mut update_batch: U,
+) -> libbpf_rs::Result<Vec<IpAddr>>
+where
+    L: FnMut(&FlowDnsMatchKeyV6) -> Option<FlowDnsMatchValueV6>,
+    U: FnMut(&[u8], &[u8], u32) -> libbpf_rs::Result<()>,
+{
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut keys = Vec::with_capacity(entries.len() * size_of::<FlowDnsMatchKeyV6>());
+    let mut values = Vec::with_capacity(entries.len() * size_of::<FlowDnsMatchValueV6>());
+    let mut changed = Vec::new();
+    let mut count = 0u32;
+
+    for entry in entries {
+        let key = FlowDnsMatchKeyV6 { addr: entry.ip.to_bits().to_be_bytes() };
+        if let Some(current) = lookup(&key)
+            && current.mark == entry.mark
+            && current.priority == entry.priority
+        {
+            continue;
+        }
+        let mut value = FlowDnsMatchValueV6::default();
+        value.mark = entry.mark;
+        value.priority = entry.priority;
+        keys.extend_from_slice(key.as_bytes());
+        values.extend_from_slice(value.as_bytes());
+        changed.push(IpAddr::V6(entry.ip));
+        count += 1;
+    }
+
+    if count > 0 {
+        update_batch(&keys, &values, count)?;
+    }
+
+    Ok(changed)
+}
+
+fn diff_and_update_flow_dns_v4<T>(
+    map: &T,
+    entries: &[DedupMarkV4],
+) -> libbpf_rs::Result<Vec<IpAddr>>
+where
+    T: MapCore,
+{
+    diff_and_update_v4_with(
+        entries,
+        |key| {
+            map.lookup(key.as_bytes(), MapFlags::ANY)
+                .ok()
+                .flatten()
+                .and_then(|bytes| FlowDnsMatchValueV4::read_from_bytes(&bytes).ok())
+        },
+        |keys, values, count| map.update_batch(keys, values, count, MapFlags::ANY, MapFlags::ANY),
+    )
+}
+
+fn diff_and_update_flow_dns_v6<T>(
+    map: &T,
+    entries: &[DedupMarkV6],
+) -> libbpf_rs::Result<Vec<IpAddr>>
+where
+    T: MapCore,
+{
+    diff_and_update_v6_with(
+        entries,
+        |key| {
+            map.lookup(key.as_bytes(), MapFlags::ANY)
+                .ok()
+                .flatten()
+                .and_then(|bytes| FlowDnsMatchValueV6::read_from_bytes(&bytes).ok())
+        },
+        |keys, values, count| map.update_batch(keys, values, count, MapFlags::ANY, MapFlags::ANY),
+    )
+}
+
+fn open_flow_dns_inner_map(outer: &MapHandle, flow_id: u32) -> Option<MapHandle> {
+    let key_value = flow_id.as_bytes();
+    for _ in 0..2 {
+        let Ok(Some(fd_id_arr)) = outer.lookup(key_value, MapFlags::ANY) else {
+            return None;
+        };
+        let Ok(map_id) = i32::read_from_bytes(&fd_id_arr) else {
+            tracing::warn!(flow_id, "malformed flow-dns inner map id bytes");
+            return None;
+        };
+        match MapHandle::from_map_id(map_id as u32) {
+            Ok(map) => return Some(map),
+            Err(e) => {
+                tracing::debug!(flow_id, map_id, "open flow-dns inner map failed, retrying: {e:?}");
+            }
+        }
+    }
+    None
+}
+
+/// Incrementally update per-flow DNS mark entries and return only the IPv4/IPv6
+/// addresses that were inserted or whose `(mark, priority)` actually changed.
+///
+/// Entries already present with identical `(mark, priority)` are not rewritten
+/// and are omitted from the returned list so callers only invalidate affected
+/// LAN route-cache slots.
+pub fn update_flow_dns_rule(
+    paths: &LandscapeMapPath,
+    flow_id: u32,
+    data: Vec<FlowMarkInfo>,
+) -> Vec<IpAddr> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+
+    let (v4_entries, v6_entries) = partition_dedup_marks(&data);
+    let mut changed = Vec::new();
+
+    if !v4_entries.is_empty() {
+        match MapHandle::from_pinned_path(&paths.flow4_dns_map) {
+            Ok(flow_dns_match_map) => {
+                if let Some(map) = open_flow_dns_inner_map(&flow_dns_match_map, flow_id) {
+                    match diff_and_update_flow_dns_v4(&map, &v4_entries) {
+                        Ok(updated) => changed.extend(updated),
+                        Err(e) => {
+                            tracing::error!(flow_id, "update flow4_dns inner map failed: {e:?}");
+                            changed.extend(v4_entries.iter().map(|e| IpAddr::V4(e.ip)));
+                        }
+                    }
+                } else {
+                    let v4_infos: Vec<FlowMarkInfo> = v4_entries
+                        .iter()
+                        .map(|e| FlowMarkInfo {
+                            ip: IpAddr::V4(e.ip),
+                            mark: e.mark,
+                            priority: e.priority,
+                        })
+                        .collect();
+                    if let Err(e) =
+                        try_create_flow_dns_inner_map_v4(&flow_dns_match_map, flow_id, &v4_infos)
+                    {
+                        tracing::error!(flow_id, "create flow4_dns inner map failed: {e:?}");
+                    } else {
+                        changed.extend(v4_entries.iter().map(|e| IpAddr::V4(e.ip)));
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    flow_id,
+                    path = %paths.flow4_dns_map.display(),
+                    "open pinned flow4_dns_map failed: {e:?}"
+                );
+            }
+        }
+    }
+
+    if !v6_entries.is_empty() {
+        match MapHandle::from_pinned_path(&paths.flow6_dns_map) {
+            Ok(flow_dns_match_map) => {
+                if let Some(map) = open_flow_dns_inner_map(&flow_dns_match_map, flow_id) {
+                    match diff_and_update_flow_dns_v6(&map, &v6_entries) {
+                        Ok(updated) => changed.extend(updated),
+                        Err(e) => {
+                            tracing::error!(flow_id, "update flow6_dns inner map failed: {e:?}");
+                            changed.extend(v6_entries.iter().map(|e| IpAddr::V6(e.ip)));
+                        }
+                    }
+                } else {
+                    let v6_infos: Vec<FlowMarkInfo> = v6_entries
+                        .iter()
+                        .map(|e| FlowMarkInfo {
+                            ip: IpAddr::V6(e.ip),
+                            mark: e.mark,
+                            priority: e.priority,
+                        })
+                        .collect();
+                    if let Err(e) =
+                        try_create_flow_dns_inner_map_v6(&flow_dns_match_map, flow_id, &v6_infos)
+                    {
+                        tracing::error!(flow_id, "create flow6_dns inner map failed: {e:?}");
+                    } else {
+                        changed.extend(v6_entries.iter().map(|e| IpAddr::V6(e.ip)));
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    flow_id,
+                    path = %paths.flow6_dns_map.display(),
+                    "open pinned flow6_dns_map failed: {e:?}"
+                );
+            }
+        }
+    }
+
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::str::FromStr;
+
+    fn apply_v4_batch(
+        store: &mut HashMap<u32, FlowDnsMatchValueV4>,
+        keys: &[u8],
+        values: &[u8],
+        count: u32,
+    ) {
+        let ksz = size_of::<FlowDnsMatchKeyV4>();
+        let vsz = size_of::<FlowDnsMatchValueV4>();
+        assert_eq!(keys.len(), ksz * count as usize);
+        assert_eq!(values.len(), vsz * count as usize);
+        for i in 0..count as usize {
+            let k = FlowDnsMatchKeyV4::read_from_bytes(&keys[i * ksz..(i + 1) * ksz]).unwrap();
+            let v = FlowDnsMatchValueV4::read_from_bytes(&values[i * vsz..(i + 1) * vsz]).unwrap();
+            store.insert(k.addr, v);
+        }
+    }
+
+    fn apply_v6_batch(
+        store: &mut HashMap<[u8; 16], FlowDnsMatchValueV6>,
+        keys: &[u8],
+        values: &[u8],
+        count: u32,
+    ) {
+        let ksz = size_of::<FlowDnsMatchKeyV6>();
+        let vsz = size_of::<FlowDnsMatchValueV6>();
+        assert_eq!(keys.len(), ksz * count as usize);
+        assert_eq!(values.len(), vsz * count as usize);
+        for i in 0..count as usize {
+            let k = FlowDnsMatchKeyV6::read_from_bytes(&keys[i * ksz..(i + 1) * ksz]).unwrap();
+            let v = FlowDnsMatchValueV6::read_from_bytes(&values[i * vsz..(i + 1) * vsz]).unwrap();
+            store.insert(k.addr, v);
+        }
+    }
+
+    #[test]
+    fn diff_and_update_v4_skips_unchanged_writes_and_reports_only_changes() {
+        let store: RefCell<HashMap<u32, FlowDnsMatchValueV4>> = RefCell::new(HashMap::new());
+        let ip1 = Ipv4Addr::new(198, 18, 1, 2);
+        let ip2 = Ipv4Addr::new(198, 18, 1, 3);
+        let ip3 = Ipv4Addr::new(198, 18, 1, 4);
+
+        // 1. Initial insert writes both IPs and returns both as changed.
+        let (v4, _) = partition_dedup_marks(&[
+            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0305, priority: 100 },
+            FlowMarkInfo { ip: IpAddr::V4(ip2), mark: 0x0100, priority: 200 },
+        ]);
+        let mut write_calls = 0usize;
+        let changed = diff_and_update_v4_with(
+            &v4,
+            |k| store.borrow().get(&k.addr).copied(),
+            |ks, vs, cnt| {
+                write_calls += 1;
+                assert_eq!(cnt, 2);
+                apply_v4_batch(&mut store.borrow_mut(), ks, vs, cnt);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 1);
+        assert_eq!(changed, vec![IpAddr::V4(ip1), IpAddr::V4(ip2)]);
+
+        // 2. Identical (mark, priority) triggers ZERO writes and empty changed list.
+        write_calls = 0;
+        let changed = diff_and_update_v4_with(
+            &v4,
+            |k| store.borrow().get(&k.addr).copied(),
+            |_, _, _| {
+                write_calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 0, "unchanged marks must not trigger redundant map writes");
+        assert!(changed.is_empty());
+
+        // 3. Mixed batch: ip1 mark changes, ip2 priority changes, ip3 is new,
+        //    plus duplicate ip1 entry (last-write-wins).
+        let (v4_mixed, _) = partition_dedup_marks(&[
+            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0200, priority: 100 },
+            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0307, priority: 100 },
+            FlowMarkInfo { ip: IpAddr::V4(ip2), mark: 0x0100, priority: 50 },
+            FlowMarkInfo { ip: IpAddr::V4(ip3), mark: 0x0305, priority: 100 },
+        ]);
+        write_calls = 0;
+        let changed = diff_and_update_v4_with(
+            &v4_mixed,
+            |k| store.borrow().get(&k.addr).copied(),
+            |ks, vs, cnt| {
+                write_calls += 1;
+                assert_eq!(cnt, 3);
+                apply_v4_batch(&mut store.borrow_mut(), ks, vs, cnt);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 1);
+        assert_eq!(changed, vec![IpAddr::V4(ip1), IpAddr::V4(ip2), IpAddr::V4(ip3)]);
+        assert_eq!(store.borrow()[&ip1.to_bits().to_be()].mark, 0x0307);
+        assert_eq!(store.borrow()[&ip2.to_bits().to_be()].priority, 50);
+
+        // 4. Duplicate ip1 whose final value equals existing value causes zero writes.
+        let (v4_noop, _) = partition_dedup_marks(&[
+            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0200, priority: 100 },
+            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0307, priority: 100 },
+        ]);
+        write_calls = 0;
+        let changed = diff_and_update_v4_with(
+            &v4_noop,
+            |k| store.borrow().get(&k.addr).copied(),
+            |_, _, _| {
+                write_calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 0);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn diff_and_update_v6_skips_unchanged_writes_and_reports_only_changes() {
+        let store: RefCell<HashMap<[u8; 16], FlowDnsMatchValueV6>> = RefCell::new(HashMap::new());
+        let ip1 = Ipv6Addr::from_str("2001:db8:feed::1").unwrap();
+        let ip2 = Ipv6Addr::from_str("2001:db8:feed::2").unwrap();
+
+        let (_, v6) = partition_dedup_marks(&[
+            FlowMarkInfo { ip: IpAddr::V6(ip1), mark: 0x0305, priority: 100 },
+            FlowMarkInfo { ip: IpAddr::V6(ip2), mark: 0x0100, priority: 150 },
+        ]);
+        let mut write_calls = 0usize;
+        let changed = diff_and_update_v6_with(
+            &v6,
+            |k| store.borrow().get(&k.addr).copied(),
+            |ks, vs, cnt| {
+                write_calls += 1;
+                assert_eq!(cnt, 2);
+                apply_v6_batch(&mut store.borrow_mut(), ks, vs, cnt);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 1);
+        assert_eq!(changed, vec![IpAddr::V6(ip1), IpAddr::V6(ip2)]);
+
+        // Re-applying same values skips write completely.
+        write_calls = 0;
+        let changed = diff_and_update_v6_with(
+            &v6,
+            |k| store.borrow().get(&k.addr).copied(),
+            |_, _, _| {
+                write_calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 0);
+        assert!(changed.is_empty());
+
+        // Only ip2 changes mark; ip1 is unchanged -> batch count must be 1.
+        let (_, v6_partial) = partition_dedup_marks(&[
+            FlowMarkInfo { ip: IpAddr::V6(ip1), mark: 0x0305, priority: 100 },
+            FlowMarkInfo { ip: IpAddr::V6(ip2), mark: 0x0308, priority: 150 },
+        ]);
+        write_calls = 0;
+        let changed = diff_and_update_v6_with(
+            &v6_partial,
+            |k| store.borrow().get(&k.addr).copied(),
+            |ks, vs, cnt| {
+                write_calls += 1;
+                assert_eq!(cnt, 1);
+                apply_v6_batch(&mut store.borrow_mut(), ks, vs, cnt);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 1);
+        assert_eq!(changed, vec![IpAddr::V6(ip2)]);
+        assert_eq!(store.borrow()[&ip2.to_bits().to_be_bytes()].mark, 0x0308);
+    }
+
+    #[test]
+    fn partition_dedup_marks_handles_large_batches_last_write_wins() {
+        let mut batch = Vec::new();
+        for i in 1..=40u8 {
+            batch.push(FlowMarkInfo {
+                ip: IpAddr::V4(Ipv4Addr::new(198, 18, 0, i)),
+                mark: 0x0100,
+                priority: 200,
+            });
+        }
+        // Overwrite entry 5 via HashMap dedup path (> 32 entries).
+        batch.push(FlowMarkInfo {
+            ip: IpAddr::V4(Ipv4Addr::new(198, 18, 0, 5)),
+            mark: 0x0305,
+            priority: 10,
+        });
+        batch.push(FlowMarkInfo {
+            ip: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+            mark: 0x0306,
+            priority: 20,
+        });
+
+        let (v4, v6) = partition_dedup_marks(&batch);
+        assert_eq!(v4.len(), 40);
+        assert_eq!(v6.len(), 1);
+        let entry5 = v4.iter().find(|e| e.ip == Ipv4Addr::new(198, 18, 0, 5)).unwrap();
+        assert_eq!(entry5.mark, 0x0305);
+        assert_eq!(entry5.priority, 10);
+    }
+
+    #[test]
+    fn missing_pinned_maps_degrade_gracefully_without_panicking() {
+        let missing_root = std::path::Path::new("/nonexistent/landscape-flow-dns-test-root");
+        let paths = LandscapeMapPath::from_root(missing_root);
+        let sample = vec![
+            FlowMarkInfo {
+                ip: IpAddr::V4(Ipv4Addr::new(198, 18, 9, 9)),
+                mark: 0x0305,
+                priority: 100,
+            },
+            FlowMarkInfo {
+                ip: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0x9, 0, 0, 0, 0, 9)),
+                mark: 0x0305,
+                priority: 100,
+            },
+        ];
+
+        assert!(update_flow_dns_rule(&paths, 0, sample.clone()).is_empty());
+        refreash_flow_dns_inner_map(&paths, 0, sample);
     }
 }
