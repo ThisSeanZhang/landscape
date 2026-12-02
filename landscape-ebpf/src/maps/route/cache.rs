@@ -11,12 +11,12 @@
 //! route BPF program via [`RouteCache::reuse_maps`].
 
 use std::fmt;
-use std::mem::size_of;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::mem::{align_of, offset_of, size_of};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, AsRawFd};
 #[cfg(test)]
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 #[cfg(test)]
 use libbpf_rs::{AsRawLibbpf, MapMut, libbpf_sys};
@@ -45,6 +45,17 @@ pub(crate) const LAN_CACHE: u32 = 1;
 const DEFAULT_LAN_TTL_TICKS: u32 = 1 << 17;
 const DEFAULT_WAN_TTL_TICKS: u32 = 1 << 18;
 const DEFAULT_REFRESH_TICKS: u32 = 64;
+
+/// Seqlock monotonic version mask matching `RT_SEQ_VER_MASK` in `route_cache.h`.
+const RT_SEQ_VER_MASK: u64 = (1u64 << 53) - 2;
+/// Maximum CAS retries for a contended bucket seqlock before safely falling
+/// back to O(1) global LAN generation invalidation.
+const SEQLOCK_MAX_ATTEMPTS: usize = 256;
+
+const _: () = assert!(offset_of!(RtCacheSlotV4, slot_gen).is_multiple_of(align_of::<AtomicU32>()));
+const _: () = assert!(offset_of!(RtCacheSlotV6, slot_gen).is_multiple_of(align_of::<AtomicU32>()));
+const _: () = assert!(size_of::<RtCacheSlotV4>().is_multiple_of(align_of::<AtomicU32>()));
+const _: () = assert!(size_of::<RtCacheSlotV6>().is_multiple_of(align_of::<AtomicU32>()));
 
 /// Process-lifetime owner of the unpinned `rt_cache_ctrl_map` (608 KiB) and
 /// `rt_cache_arena` (12 MiB) maps and their single persistent userspace `mmap`s.
@@ -163,15 +174,31 @@ impl RouteCache {
     /// zero syscalls, 100% preserving `WAN_PIN` return entries).
     pub fn invalidate_lan(&self) {
         unsafe {
-            bump_gen_ptr(&raw const (*self.ctrl_ptr).cfg.lan_gen);
+            bump_gen_ptr(&raw mut (*self.ctrl_ptr).cfg.lan_gen);
         }
+    }
+
+    /// Selectively invalidate active LAN verdict-cache slots (`L1` and `L2`,
+    /// IPv4 and IPv6) whose `remote_addr` is in `ips`, directly via userspace
+    /// `mmap` (zero syscalls).
+    ///
+    /// Unrelated destination IPs (including multi-WAN `FiveTuple` pinned flows)
+    /// and all inbound `WAN_PIN` entries (`pbits & (1 << w) != 0`) are strictly
+    /// preserved.
+    ///
+    /// Returns the number of invalidated LAN slots.
+    pub fn invalidate_lan_for_remote_ips(&self, ips: &[IpAddr]) -> usize {
+        if ips.is_empty() {
+            return 0;
+        }
+        unsafe { invalidate_raw_lan_for_remote_ips(self.ctrl_ptr, self.arena_ptr, ips) }
     }
 
     /// O(1) WAN return-path cache invalidation (`wan_gen += 1` in shared
     /// memory, zero syscalls, 100% preserving LAN entries).
     pub fn invalidate_wan(&self) {
         unsafe {
-            bump_gen_ptr(&raw const (*self.ctrl_ptr).cfg.wan_gen);
+            bump_gen_ptr(&raw mut (*self.ctrl_ptr).cfg.wan_gen);
         }
     }
 
@@ -381,13 +408,362 @@ unsafe fn init_raw_cache_state(ctrl_ptr: *mut RtCacheCtrlState, arena_ptr: *mut 
     }
 }
 
-unsafe fn bump_gen_ptr(gen_ptr: *const u32) {
-    let atom = unsafe { &*gen_ptr.cast::<AtomicU32>() };
+unsafe fn bump_gen_ptr(gen_ptr: *mut u32) {
+    let atom = unsafe { AtomicU32::from_ptr(gen_ptr) };
     let prev = atom.fetch_add(1, Ordering::AcqRel);
     // Active generation in BPF is `raw == u32::MAX ? 1 : raw + 1`; skip wrap collision.
     if prev.wrapping_add(1) == u32::MAX {
         atom.fetch_add(2, Ordering::AcqRel);
     }
+}
+
+struct RemoteIpTargets {
+    v4: Vec<u32>,
+    v6: Vec<[u8; 16]>,
+}
+
+impl RemoteIpTargets {
+    fn from_ips(ips: &[IpAddr]) -> Self {
+        let mut v4 = Vec::new();
+        let mut v6 = Vec::new();
+        for ip in ips {
+            match ip {
+                IpAddr::V4(addr) => v4.push(addr.to_bits().to_be()),
+                IpAddr::V6(addr) => v6.push(addr.octets()),
+            }
+        }
+        v4.sort_unstable();
+        v4.dedup();
+        v6.sort_unstable();
+        v6.dedup();
+        Self { v4, v6 }
+    }
+
+    #[inline]
+    fn contains_v4(&self, remote_be: u32) -> bool {
+        if self.v4.len() <= 16 {
+            self.v4.contains(&remote_be)
+        } else {
+            self.v4.binary_search(&remote_be).is_ok()
+        }
+    }
+
+    #[inline]
+    fn contains_v6(&self, remote: &[u8; 16]) -> bool {
+        if self.v6.len() <= 16 {
+            self.v6.contains(remote)
+        } else {
+            self.v6.binary_search(remote).is_ok()
+        }
+    }
+}
+
+/// RAII writer guard for a single 8-way bucket seqlock (`ctrl->seq`).
+///
+/// Mirrors the lock/unlock protocol of `rt4_write_entry` / `rt6_write_entry`:
+/// sets bit 0 via CAS on entry and publishes `(ver + 2) | hand | pbits` with
+/// `AcqRel` ordering on drop. BPF writers use non-blocking trylock (`if (s & 1)
+/// return`) and BPF readers retry/miss on contention, so userspace holding this
+/// guard for a single matched bucket can never deadlock softirq/NAPI datapaths.
+struct BucketSeqGuard<'a> {
+    seq_atom: &'a AtomicU64,
+    locked_base: u64,
+}
+
+impl<'a> BucketSeqGuard<'a> {
+    fn try_lock(seq_atom: &'a AtomicU64) -> Option<Self> {
+        for attempt in 0..SEQLOCK_MAX_ATTEMPTS {
+            let s = seq_atom.load(Ordering::Acquire);
+            if (s & 1) == 0
+                && seq_atom
+                    .compare_exchange_weak(s, s | 1, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
+            {
+                return Some(Self { seq_atom, locked_base: s });
+            }
+            if attempt < 64 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn pbits(&self) -> u8 {
+        (self.locked_base >> 56) as u8
+    }
+}
+
+impl Drop for BucketSeqGuard<'_> {
+    fn drop(&mut self) {
+        let hand = (self.locked_base >> 53) & 7;
+        let pbits = (self.locked_base >> 56) as u8;
+        let ver = self.locked_base.wrapping_add(2) & RT_SEQ_VER_MASK;
+        let next_s = ver | (hand << 53) | ((pbits as u64) << 56);
+        let _ = self.seq_atom.compare_exchange(
+            self.locked_base | 1,
+            next_s,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// Scan only the affected address-family tables (`L1` + `L2`) via shared `mmap`.
+/// Each table's control header is 8192 x 16 B = 128 KiB (L2-cache resident), so
+/// empty buckets (`tags == 0`) are skipped in microseconds without touching the
+/// 12 MiB arena backing pages.
+unsafe fn invalidate_raw_lan_for_remote_ips(
+    ctrl_ptr: *mut RtCacheCtrlState,
+    arena_ptr: *mut u8,
+    ips: &[IpAddr],
+) -> usize {
+    let targets = RemoteIpTargets::from_ips(ips);
+    let mut invalidated = 0usize;
+
+    if !targets.v4.is_empty() {
+        for (tbl, base_off) in
+            [(RT_CACHE_TBL_V4_L1, RT_CACHE_OFF_V4_L1), (RT_CACHE_TBL_V4_L2, RT_CACHE_OFF_V4_L2)]
+        {
+            match unsafe { invalidate_raw_v4_table(ctrl_ptr, arena_ptr, tbl, base_off, &targets) } {
+                Ok(n) => invalidated += n,
+                Err(()) => {
+                    tracing::warn!(
+                        "route cache bucket seqlock contention during selective v4 DNS invalidation; falling back to full LAN invalidation"
+                    );
+                    unsafe {
+                        bump_gen_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen);
+                    }
+                    return invalidated;
+                }
+            }
+        }
+    }
+
+    if !targets.v6.is_empty() {
+        for (tbl, base_off) in
+            [(RT_CACHE_TBL_V6_L1, RT_CACHE_OFF_V6_L1), (RT_CACHE_TBL_V6_L2, RT_CACHE_OFF_V6_L2)]
+        {
+            match unsafe { invalidate_raw_v6_table(ctrl_ptr, arena_ptr, tbl, base_off, &targets) } {
+                Ok(n) => invalidated += n,
+                Err(()) => {
+                    tracing::warn!(
+                        "route cache bucket seqlock contention during selective v6 DNS invalidation; falling back to full LAN invalidation"
+                    );
+                    unsafe {
+                        bump_gen_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen);
+                    }
+                    return invalidated;
+                }
+            }
+        }
+    }
+
+    invalidated
+}
+
+/// Scan one 8192-bucket IPv4 table (`V4_L1` or `V4_L2`) and atomically zero
+/// `slot_gen` on every live non-pinned LAN slot matching `targets.v4`.
+///
+/// Clearing only `slot_gen = 0` (leaving `ctrl->tags`, `pbits`, `l2_cnt`, and
+/// address fields untouched) matches the exact invariant of `invalidate_lan()`:
+/// - BPF lookups immediately miss (`0 != lan_gen`, since `lan_gen >= 1`).
+/// - The next write to the same key reuses the slot in place (`l2_cnt` stays exact).
+/// - Eviction on a full bucket assigns maximum score `0xffffffff` to `gen != lan_gen`
+///   and accurately decrements `l2_cnt_v4[old_b1]` using the preserved address pair.
+unsafe fn invalidate_raw_v4_table(
+    ctrl_ptr: *mut RtCacheCtrlState,
+    arena_ptr: *mut u8,
+    tbl: usize,
+    base_off: usize,
+    targets: &RemoteIpTargets,
+) -> Result<usize, ()> {
+    let lan_gen_atom = unsafe { AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen) };
+    let mut lan_gen = active_gen(lan_gen_atom.load(Ordering::Acquire));
+    let mut invalidated = 0usize;
+    let tbl_base = tbl * RT_CACHE_BUCKETS;
+
+    for b in 0..RT_CACHE_BUCKETS {
+        let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[tbl_base + b] };
+        let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).seq) };
+        let tags_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).tags) };
+        let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+
+        // Phase 1: lock-free seqlock-validated pre-filter.
+        let mut needs_lock = false;
+        let s1 = seq_atom.load(Ordering::Acquire);
+        if (s1 & 1) != 0 {
+            needs_lock = true;
+        } else {
+            let tags = tags_atom.load(Ordering::Relaxed);
+            if tags != 0 {
+                let pbits = (s1 >> 56) as u8;
+                for w in 0..RT_CACHE_WAYS {
+                    if ((tags >> (w * 8)) & 0x80) == 0 || (pbits & (1u8 << w)) != 0 {
+                        continue;
+                    }
+                    let slot_ptr = unsafe {
+                        arena_ptr
+                            .add(bucket_off + w * size_of::<RtCacheSlotV4>())
+                            .cast::<RtCacheSlotV4>()
+                    };
+                    let remote_addr =
+                        unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) };
+                    if !targets.contains_v4(remote_addr) {
+                        continue;
+                    }
+                    let slot_gen = unsafe {
+                        AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen).load(Ordering::Relaxed)
+                    };
+                    if slot_gen == lan_gen {
+                        needs_lock = true;
+                        break;
+                    }
+                }
+            }
+            if !needs_lock {
+                // Standard seqlock read_seqretry barrier: ensure all preceding Relaxed
+                // and volatile loads complete before re-reading `seq` on weakly-ordered
+                // architectures (e.g. aarch64).
+                fence(Ordering::Acquire);
+                if seq_atom.load(Ordering::Relaxed) != s1 {
+                    needs_lock = true;
+                }
+            }
+        }
+
+        if !needs_lock {
+            continue;
+        }
+
+        // Phase 2: serialize against concurrent BPF writers via bucket seqlock,
+        // re-verify `pbits` and `remote_addr`, then zero `slot_gen`.
+        let Some(guard) = BucketSeqGuard::try_lock(seq_atom) else {
+            return Err(());
+        };
+        lan_gen = active_gen(lan_gen_atom.load(Ordering::Acquire));
+        let tags = tags_atom.load(Ordering::Relaxed);
+        if tags == 0 {
+            continue;
+        }
+        let pbits = guard.pbits();
+        for w in 0..RT_CACHE_WAYS {
+            if ((tags >> (w * 8)) & 0x80) == 0 || (pbits & (1u8 << w)) != 0 {
+                continue;
+            }
+            let slot_ptr = unsafe {
+                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>()
+            };
+            let remote_addr =
+                unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) };
+            if !targets.contains_v4(remote_addr) {
+                continue;
+            }
+            let gen_atom = unsafe { AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen) };
+            if gen_atom.load(Ordering::Relaxed) == lan_gen {
+                gen_atom.store(0, Ordering::Release);
+                invalidated += 1;
+            }
+        }
+    }
+
+    Ok(invalidated)
+}
+
+/// IPv6 twin of [`invalidate_raw_v4_table`] (`V6_L1` or `V6_L2`).
+unsafe fn invalidate_raw_v6_table(
+    ctrl_ptr: *mut RtCacheCtrlState,
+    arena_ptr: *mut u8,
+    tbl: usize,
+    base_off: usize,
+    targets: &RemoteIpTargets,
+) -> Result<usize, ()> {
+    let lan_gen_atom = unsafe { AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen) };
+    let mut lan_gen = active_gen(lan_gen_atom.load(Ordering::Acquire));
+    let mut invalidated = 0usize;
+    let tbl_base = tbl * RT_CACHE_BUCKETS;
+
+    for b in 0..RT_CACHE_BUCKETS {
+        let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[tbl_base + b] };
+        let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).seq) };
+        let tags_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).tags) };
+        let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+
+        let mut needs_lock = false;
+        let s1 = seq_atom.load(Ordering::Acquire);
+        if (s1 & 1) != 0 {
+            needs_lock = true;
+        } else {
+            let tags = tags_atom.load(Ordering::Relaxed);
+            if tags != 0 {
+                let pbits = (s1 >> 56) as u8;
+                for w in 0..RT_CACHE_WAYS {
+                    if ((tags >> (w * 8)) & 0x80) == 0 || (pbits & (1u8 << w)) != 0 {
+                        continue;
+                    }
+                    let slot_ptr = unsafe {
+                        arena_ptr
+                            .add(bucket_off + w * size_of::<RtCacheSlotV6>())
+                            .cast::<RtCacheSlotV6>()
+                    };
+                    let remote_addr =
+                        unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) };
+                    if !targets.contains_v6(&remote_addr) {
+                        continue;
+                    }
+                    let slot_gen = unsafe {
+                        AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen).load(Ordering::Relaxed)
+                    };
+                    if slot_gen == lan_gen {
+                        needs_lock = true;
+                        break;
+                    }
+                }
+            }
+            if !needs_lock {
+                fence(Ordering::Acquire);
+                if seq_atom.load(Ordering::Relaxed) != s1 {
+                    needs_lock = true;
+                }
+            }
+        }
+
+        if !needs_lock {
+            continue;
+        }
+
+        let Some(guard) = BucketSeqGuard::try_lock(seq_atom) else {
+            return Err(());
+        };
+        lan_gen = active_gen(lan_gen_atom.load(Ordering::Acquire));
+        let tags = tags_atom.load(Ordering::Relaxed);
+        if tags == 0 {
+            continue;
+        }
+        let pbits = guard.pbits();
+        for w in 0..RT_CACHE_WAYS {
+            if ((tags >> (w * 8)) & 0x80) == 0 || (pbits & (1u8 << w)) != 0 {
+                continue;
+            }
+            let slot_ptr = unsafe {
+                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>()
+            };
+            let remote_addr =
+                unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) };
+            if !targets.contains_v6(&remote_addr) {
+                continue;
+            }
+            let gen_atom = unsafe { AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen) };
+            if gen_atom.load(Ordering::Relaxed) == lan_gen {
+                gen_atom.store(0, Ordering::Release);
+                invalidated += 1;
+            }
+        }
+    }
+
+    Ok(invalidated)
 }
 
 // ── Shared Hash / Slot Core (mirrors `route_cache.h` byte-for-byte) ──
@@ -1898,5 +2274,794 @@ mod tests {
         assert_eq!(cache.lookup_v4(Some(LAN_CACHE), src4, dst4_lan).unwrap().ifindex, 21);
         assert!(cache.lookup_v4_l2(Some(WAN_CACHE), src4, dst4_wan, 8080, 60000, 6).is_none());
         assert!(cache.lookup_v6_l2(Some(WAN_CACHE), src6, dst6_wan, 8080, 60000, 6).is_none());
+    }
+
+    /// Pure userspace, page-aligned backing store for `RtCacheCtrlState` +
+    /// `rt_cache_arena` so selective invalidation tests run without root/BPF.
+    struct MemoryRouteCache {
+        ctrl_ptr: *mut RtCacheCtrlState,
+        ctrl_layout: std::alloc::Layout,
+        arena_ptr: *mut u8,
+        arena_layout: std::alloc::Layout,
+    }
+
+    impl MemoryRouteCache {
+        fn new() -> Self {
+            let ctrl_layout =
+                std::alloc::Layout::from_size_align(size_of::<RtCacheCtrlState>(), 4096).unwrap();
+            let arena_layout =
+                std::alloc::Layout::from_size_align(RT_CACHE_ARENA_BYTES, 4096).unwrap();
+            let ctrl_ptr =
+                unsafe { std::alloc::alloc_zeroed(ctrl_layout).cast::<RtCacheCtrlState>() };
+            assert!(!ctrl_ptr.is_null(), "alloc ctrl failed");
+            let arena_ptr = unsafe { std::alloc::alloc_zeroed(arena_layout) };
+            assert!(!arena_ptr.is_null(), "alloc arena failed");
+            unsafe {
+                let cfg = &raw mut (*ctrl_ptr).cfg;
+                (*cfg).lan_gen = 0;
+                (*cfg).wan_gen = 0;
+                (*cfg).lan_ttl = DEFAULT_LAN_TTL_TICKS;
+                (*cfg).wan_ttl = DEFAULT_WAN_TTL_TICKS;
+                (*cfg).refresh_ticks = DEFAULT_REFRESH_TICKS;
+            }
+            Self { ctrl_ptr, ctrl_layout, arena_ptr, arena_layout }
+        }
+
+        fn put_v4(&self, local: Ipv4Addr, remote: Ipv4Addr, val: Route4CacheValue) {
+            unsafe { put_raw_v4(self.ctrl_ptr, self.arena_ptr, LAN_CACHE, local, remote, val) };
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn put_v4_l2(
+            &self,
+            cache_type: u32,
+            local: Ipv4Addr,
+            remote: Ipv4Addr,
+            local_port: u16,
+            remote_port: u16,
+            proto: u8,
+            val: Route4CacheValue,
+        ) {
+            unsafe {
+                put_raw_v4_l2(
+                    self.ctrl_ptr,
+                    self.arena_ptr,
+                    cache_type,
+                    local,
+                    remote,
+                    local_port,
+                    remote_port,
+                    proto,
+                    val,
+                );
+            }
+        }
+
+        fn put_v6(&self, local: Ipv6Addr, remote: Ipv6Addr, val: Route6CacheValue) {
+            unsafe { put_raw_v6(self.ctrl_ptr, self.arena_ptr, LAN_CACHE, local, remote, val) };
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn put_v6_l2(
+            &self,
+            cache_type: u32,
+            local: Ipv6Addr,
+            remote: Ipv6Addr,
+            local_port: u16,
+            remote_port: u16,
+            proto: u8,
+            val: Route6CacheValue,
+        ) {
+            unsafe {
+                put_raw_v6_l2(
+                    self.ctrl_ptr,
+                    self.arena_ptr,
+                    cache_type,
+                    local,
+                    remote,
+                    local_port,
+                    remote_port,
+                    proto,
+                    val,
+                );
+            }
+        }
+
+        fn lookup_v4(
+            &self,
+            filter: Option<u32>,
+            local: Ipv4Addr,
+            remote: Ipv4Addr,
+        ) -> Option<Route4CacheValue> {
+            unsafe { lookup_raw_v4(self.ctrl_ptr, self.arena_ptr, filter, local, remote) }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn lookup_v4_l2(
+            &self,
+            filter: Option<u32>,
+            local: Ipv4Addr,
+            remote: Ipv4Addr,
+            local_port: u16,
+            remote_port: u16,
+            proto: u8,
+        ) -> Option<Route4CacheValue> {
+            unsafe {
+                lookup_raw_v4_l2(
+                    self.ctrl_ptr,
+                    self.arena_ptr,
+                    filter,
+                    local,
+                    remote,
+                    local_port,
+                    remote_port,
+                    proto,
+                )
+            }
+        }
+
+        fn lookup_v6(
+            &self,
+            filter: Option<u32>,
+            local: Ipv6Addr,
+            remote: Ipv6Addr,
+        ) -> Option<Route6CacheValue> {
+            unsafe { lookup_raw_v6(self.ctrl_ptr, self.arena_ptr, filter, local, remote) }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn lookup_v6_l2(
+            &self,
+            filter: Option<u32>,
+            local: Ipv6Addr,
+            remote: Ipv6Addr,
+            local_port: u16,
+            remote_port: u16,
+            proto: u8,
+        ) -> Option<Route6CacheValue> {
+            unsafe {
+                lookup_raw_v6_l2(
+                    self.ctrl_ptr,
+                    self.arena_ptr,
+                    filter,
+                    local,
+                    remote,
+                    local_port,
+                    remote_port,
+                    proto,
+                )
+            }
+        }
+
+        fn invalidate_for_remote_ips(&self, ips: &[IpAddr]) -> usize {
+            unsafe { invalidate_raw_lan_for_remote_ips(self.ctrl_ptr, self.arena_ptr, ips) }
+        }
+
+        fn invalidate_lan(&self) {
+            unsafe { bump_gen_ptr(&raw mut (*self.ctrl_ptr).cfg.lan_gen) };
+        }
+
+        fn bucket_seq(&self, tbl: usize, b: usize) -> u64 {
+            let flat = tbl * RT_CACHE_BUCKETS + b;
+            unsafe {
+                AtomicU64::from_ptr(&raw mut (*self.ctrl_ptr).buckets[flat].seq)
+                    .load(Ordering::Acquire)
+            }
+        }
+    }
+
+    impl Drop for MemoryRouteCache {
+        fn drop(&mut self) {
+            unsafe {
+                std::alloc::dealloc(self.ctrl_ptr.cast::<u8>(), self.ctrl_layout);
+                std::alloc::dealloc(self.arena_ptr, self.arena_layout);
+            }
+        }
+    }
+
+    fn v4_l1_bucket(local: Ipv4Addr, remote: Ipv4Addr) -> usize {
+        let (_, _, pair) = pack_v4_pair(local, remote);
+        (mix64(pair) as usize) & (RT_CACHE_BUCKETS - 1)
+    }
+
+    fn v4_l2_bucket(
+        local: Ipv4Addr,
+        remote: Ipv4Addr,
+        local_port: u16,
+        remote_port: u16,
+        proto: u8,
+    ) -> usize {
+        let (_, _, pair) = pack_v4_pair(local, remote);
+        let ports = (local_port.to_be() as u32) | ((remote_port.to_be() as u32) << 16);
+        let h1 = mix64(pair);
+        let h2 = mix64(h1 ^ (((ports as u64) << 16) | (proto as u64)) ^ 0x9e37_79b9_7f4a_7c15);
+        (h2 as usize) & (RT_CACHE_BUCKETS - 1)
+    }
+
+    #[test]
+    fn selective_invalidation_clears_matching_v4_l1_and_l2_while_preserving_unrelated_and_wan_pin()
+    {
+        let cache = MemoryRouteCache::new();
+        let lan_a = Ipv4Addr::new(192, 168, 1, 10);
+        let lan_b = Ipv4Addr::new(192, 168, 1, 20);
+        let target_remote = Ipv4Addr::new(198, 18, 1, 2);
+        let other_remote = Ipv4Addr::new(198, 18, 1, 9);
+
+        // Target remote has L1 entries for two LAN clients plus two L2 5-tuple entries.
+        cache.put_v4(
+            lan_a,
+            target_remote,
+            Route4CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.put_v4(
+            lan_b,
+            target_remote,
+            Route4CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.put_v4_l2(
+            LAN_CACHE,
+            lan_a,
+            target_remote,
+            40001,
+            443,
+            6,
+            Route4CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.put_v4_l2(
+            LAN_CACHE,
+            lan_b,
+            target_remote,
+            40002,
+            443,
+            17,
+            Route4CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+
+        // Same target_remote also has an inbound WAN_PIN L2 entry (must NEVER be touched).
+        cache.put_v4_l2(
+            WAN_CACHE,
+            lan_a,
+            target_remote,
+            8080,
+            55000,
+            6,
+            Route4CacheValue {
+                ifindex: 12,
+                link_chain_id: 7,
+                ..Default::default()
+            },
+        );
+
+        // Unrelated remote has both L1 and L2 (multi-WAN FiveTuple) entries (must survive).
+        cache.put_v4(
+            lan_a,
+            other_remote,
+            Route4CacheValue { ifindex: 21, mark_value: 5, ..Default::default() },
+        );
+        cache.put_v4_l2(
+            LAN_CACHE,
+            lan_a,
+            other_remote,
+            41001,
+            443,
+            6,
+            Route4CacheValue { ifindex: 21, mark_value: 5, ..Default::default() },
+        );
+        cache.put_v4_l2(
+            LAN_CACHE,
+            lan_a,
+            other_remote,
+            41002,
+            443,
+            6,
+            Route4CacheValue { ifindex: 22, mark_value: 5, ..Default::default() },
+        );
+
+        let b1_a = v4_l1_bucket(lan_a, target_remote);
+        let l2_cnt_before = unsafe { (*cache.ctrl_ptr).l2_cnt_v4[b1_a] };
+        assert_eq!(l2_cnt_before, 2, "lan_a + target_remote has 1 LAN L2 + 1 WAN_PIN L2");
+
+        let removed = cache.invalidate_for_remote_ips(&[IpAddr::V4(target_remote)]);
+        assert_eq!(removed, 4, "must invalidate both L1 and both L2 LAN entries for target_remote");
+
+        // All LAN L1 & L2 entries for target_remote now miss.
+        assert!(cache.lookup_v4(Some(LAN_CACHE), lan_a, target_remote).is_none());
+        assert!(cache.lookup_v4(Some(LAN_CACHE), lan_b, target_remote).is_none());
+        assert!(cache.lookup_v4_l2(Some(LAN_CACHE), lan_a, target_remote, 40001, 443, 6).is_none());
+        assert!(
+            cache.lookup_v4_l2(Some(LAN_CACHE), lan_b, target_remote, 40002, 443, 17).is_none()
+        );
+
+        // `scan_raw_v4_l2_by_pair` only reports the surviving WAN_PIN entry.
+        let (total_l2, recs) = unsafe {
+            scan_raw_v4_l2_by_pair(cache.ctrl_ptr, cache.arena_ptr, lan_a, target_remote, 16)
+        };
+        assert_eq!(total_l2, 1);
+        assert_eq!(recs.len(), 1);
+        assert!(recs[0].is_pinned);
+        assert_eq!(recs[0].ifindex, 12);
+
+        // Same-remote WAN_PIN is 100% preserved.
+        let pin = cache
+            .lookup_v4_l2(Some(WAN_CACHE), lan_a, target_remote, 8080, 55000, 6)
+            .expect("WAN_PIN on same remote_ip must survive selective LAN invalidation");
+        assert_eq!(pin.ifindex, 12);
+        assert_eq!(pin.link_chain_id, 7);
+        assert_eq!(pin.is_pinned, 1);
+
+        // Unrelated remote L1 and FiveTuple L2 entries are 100% preserved.
+        assert_eq!(cache.lookup_v4(Some(LAN_CACHE), lan_a, other_remote).unwrap().ifindex, 21);
+        assert_eq!(
+            cache
+                .lookup_v4_l2(Some(LAN_CACHE), lan_a, other_remote, 41001, 443, 6)
+                .unwrap()
+                .ifindex,
+            21
+        );
+        assert_eq!(
+            cache
+                .lookup_v4_l2(Some(LAN_CACHE), lan_a, other_remote, 41002, 443, 6)
+                .unwrap()
+                .ifindex,
+            22
+        );
+
+        // `l2_cnt_v4` stays conserved (tags untouched so BPF eviction decrements accurately).
+        assert_eq!(unsafe { (*cache.ctrl_ptr).l2_cnt_v4[b1_a] }, l2_cnt_before);
+
+        // Second invalidation of the same already-zeroed IP is a lock-free no-op.
+        let seq_before = cache.bucket_seq(RT_CACHE_TBL_V4_L1, b1_a);
+        assert_eq!(cache.invalidate_for_remote_ips(&[IpAddr::V4(target_remote)]), 0);
+        assert_eq!(
+            cache.bucket_seq(RT_CACHE_TBL_V4_L1, b1_a),
+            seq_before,
+            "already-invalidated slot must not acquire bucket seqlock on repeat scan"
+        );
+    }
+
+    #[test]
+    fn selective_invalidation_clears_matching_v6_l1_and_l2_while_preserving_unrelated_and_wan_pin()
+    {
+        let cache = MemoryRouteCache::new();
+        let lan_a = Ipv6Addr::from_str("fd00::10").unwrap();
+        let lan_b = Ipv6Addr::from_str("fd00::20").unwrap();
+        let target_remote = Ipv6Addr::from_str("2001:db8:feed::2").unwrap();
+        let other_remote = Ipv6Addr::from_str("2001:db8:feed::9").unwrap();
+
+        cache.put_v6(
+            lan_a,
+            target_remote,
+            Route6CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.put_v6(
+            lan_b,
+            target_remote,
+            Route6CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.put_v6_l2(
+            LAN_CACHE,
+            lan_a,
+            target_remote,
+            42001,
+            443,
+            6,
+            Route6CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.put_v6_l2(
+            WAN_CACHE,
+            lan_a,
+            target_remote,
+            8080,
+            56000,
+            6,
+            Route6CacheValue {
+                ifindex: 12,
+                link_chain_id: 9,
+                ..Default::default()
+            },
+        );
+        cache.put_v6(
+            lan_a,
+            other_remote,
+            Route6CacheValue { ifindex: 21, mark_value: 5, ..Default::default() },
+        );
+        cache.put_v6_l2(
+            LAN_CACHE,
+            lan_a,
+            other_remote,
+            43001,
+            443,
+            17,
+            Route6CacheValue { ifindex: 22, mark_value: 5, ..Default::default() },
+        );
+
+        let removed = cache.invalidate_for_remote_ips(&[IpAddr::V6(target_remote)]);
+        assert_eq!(removed, 3);
+
+        assert!(cache.lookup_v6(Some(LAN_CACHE), lan_a, target_remote).is_none());
+        assert!(cache.lookup_v6(Some(LAN_CACHE), lan_b, target_remote).is_none());
+        assert!(cache.lookup_v6_l2(Some(LAN_CACHE), lan_a, target_remote, 42001, 443, 6).is_none());
+
+        let pin = cache
+            .lookup_v6_l2(Some(WAN_CACHE), lan_a, target_remote, 8080, 56000, 6)
+            .expect("v6 WAN_PIN on same remote_ip must survive");
+        assert_eq!(pin.ifindex, 12);
+        assert_eq!(pin.link_chain_id, 9);
+
+        assert_eq!(cache.lookup_v6(Some(LAN_CACHE), lan_a, other_remote).unwrap().ifindex, 21);
+        assert_eq!(
+            cache
+                .lookup_v6_l2(Some(LAN_CACHE), lan_a, other_remote, 43001, 443, 17)
+                .unwrap()
+                .ifindex,
+            22
+        );
+
+        assert_eq!(cache.invalidate_for_remote_ips(&[IpAddr::V6(target_remote)]), 0);
+    }
+
+    #[test]
+    fn selective_invalidation_isolates_families_and_handles_large_dedup_batches() {
+        let cache = MemoryRouteCache::new();
+        let src4 = Ipv4Addr::new(192, 168, 1, 10);
+        let src6 = Ipv6Addr::from_str("fd00::10").unwrap();
+        let keep4 = Ipv4Addr::new(198, 51, 100, 200);
+        let keep6 = Ipv6Addr::from_str("2001:db8:beef::200").unwrap();
+
+        cache.put_v4(
+            src4,
+            keep4,
+            Route4CacheValue { ifindex: 30, mark_value: 7, ..Default::default() },
+        );
+        cache.put_v6(
+            src6,
+            keep6,
+            Route6CacheValue { ifindex: 31, mark_value: 7, ..Default::default() },
+        );
+
+        // Empty list is a no-op.
+        assert_eq!(cache.invalidate_for_remote_ips(&[]), 0);
+
+        // > 16 unique targets triggers the `binary_search` branch (with duplicates mixed in).
+        let mut batch_v4 = Vec::new();
+        for i in 1..=24u8 {
+            let dst = Ipv4Addr::new(198, 18, 10, i);
+            cache.put_v4(
+                src4,
+                dst,
+                Route4CacheValue { ifindex: 11, mark_value: 1, ..Default::default() },
+            );
+            batch_v4.push(IpAddr::V4(dst));
+            batch_v4.push(IpAddr::V4(dst)); // duplicate
+        }
+
+        // Invalidating IPv4 batch must NOT touch IPv6 or `keep4`.
+        assert_eq!(cache.invalidate_for_remote_ips(&batch_v4), 24);
+        for i in 1..=24u8 {
+            assert!(
+                cache.lookup_v4(Some(LAN_CACHE), src4, Ipv4Addr::new(198, 18, 10, i)).is_none()
+            );
+        }
+        assert_eq!(cache.lookup_v4(Some(LAN_CACHE), src4, keep4).unwrap().ifindex, 30);
+        assert_eq!(cache.lookup_v6(Some(LAN_CACHE), src6, keep6).unwrap().ifindex, 31);
+
+        // Large IPv6 batch must NOT touch surviving IPv4 `keep4` or `keep6`.
+        let mut batch_v6 = Vec::new();
+        for i in 1..=20u16 {
+            let dst = Ipv6Addr::new(0x2001, 0xdb8, 0x10, 0, 0, 0, 0, i);
+            cache.put_v6_l2(
+                LAN_CACHE,
+                src6,
+                dst,
+                50000 + i,
+                443,
+                6,
+                Route6CacheValue { ifindex: 11, mark_value: 1, ..Default::default() },
+            );
+            batch_v6.push(IpAddr::V6(dst));
+        }
+        assert_eq!(cache.invalidate_for_remote_ips(&batch_v6), 20);
+        for i in 1..=20u16 {
+            let dst = Ipv6Addr::new(0x2001, 0xdb8, 0x10, 0, 0, 0, 0, i);
+            assert!(cache.lookup_v6_l2(Some(LAN_CACHE), src6, dst, 50000 + i, 443, 6).is_none());
+        }
+        assert_eq!(cache.lookup_v4(Some(LAN_CACHE), src4, keep4).unwrap().ifindex, 30);
+        assert_eq!(cache.lookup_v6(Some(LAN_CACHE), src6, keep6).unwrap().ifindex, 31);
+    }
+
+    #[test]
+    fn selective_invalidation_preserves_seq_hand_and_pbits_and_skips_stale_gen_slots() {
+        let cache = MemoryRouteCache::new();
+        let src = Ipv4Addr::new(192, 168, 1, 10);
+        let target = Ipv4Addr::new(198, 18, 2, 2);
+
+        cache.put_v4_l2(
+            LAN_CACHE,
+            src,
+            target,
+            30001,
+            443,
+            6,
+            Route4CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        let b2 = v4_l2_bucket(src, target, 30001, 443, 6);
+        let flat = RT_CACHE_TBL_V4_L2 * RT_CACHE_BUCKETS + b2;
+
+        // Stamp a non-zero clock hand (5) and non-zero pbits (bit 3 = WAN_PIN on another way).
+        let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*cache.ctrl_ptr).buckets[flat].seq) };
+        let seeded_seq = (10u64) | (5u64 << 53) | ((1u64 << 3) << 56);
+        seq_atom.store(seeded_seq, Ordering::Release);
+
+        assert_eq!(cache.invalidate_for_remote_ips(&[IpAddr::V4(target)]), 1);
+
+        let after_seq = seq_atom.load(Ordering::Acquire);
+        assert_eq!(after_seq & 1, 0, "bucket seqlock must be unlocked");
+        assert_eq!(after_seq & RT_SEQ_VER_MASK, 12, "seqlock version must advance by +2");
+        assert_eq!((after_seq >> 53) & 7, 5, "clock hand bits must be preserved");
+        assert_eq!((after_seq >> 56) as u8, 1u8 << 3, "WAN_PIN pbits must be preserved");
+
+        // Re-seed, globally bump `lan_gen` (turning the slot into a stale zombie), and confirm
+        // selective invalidation skips it without touching `seq`.
+        cache.put_v4_l2(
+            LAN_CACHE,
+            src,
+            target,
+            30001,
+            443,
+            6,
+            Route4CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.invalidate_lan();
+        let seq_before = seq_atom.load(Ordering::Acquire);
+        assert_eq!(cache.invalidate_for_remote_ips(&[IpAddr::V4(target)]), 0);
+        assert_eq!(seq_atom.load(Ordering::Acquire), seq_before);
+    }
+
+    #[test]
+    fn selective_invalidation_falls_back_to_lan_gen_on_persistent_seqlock_contention() {
+        let cache = MemoryRouteCache::new();
+        let src = Ipv4Addr::new(192, 168, 1, 10);
+        let target = Ipv4Addr::new(198, 18, 3, 3);
+        let other = Ipv4Addr::new(198, 18, 3, 9);
+
+        cache.put_v4(
+            src,
+            target,
+            Route4CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.put_v4(
+            src,
+            other,
+            Route4CacheValue { ifindex: 12, mark_value: 5, ..Default::default() },
+        );
+        cache.put_v4_l2(
+            WAN_CACHE,
+            src,
+            target,
+            8080,
+            60000,
+            6,
+            Route4CacheValue {
+                ifindex: 13,
+                link_chain_id: 4,
+                ..Default::default()
+            },
+        );
+
+        // Hold writer bit (odd seq) on target's L1 bucket to simulate extreme contention.
+        let b1 = v4_l1_bucket(src, target);
+        let flat = RT_CACHE_TBL_V4_L1 * RT_CACHE_BUCKETS + b1;
+        let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*cache.ctrl_ptr).buckets[flat].seq) };
+        let orig_seq = seq_atom.load(Ordering::Acquire);
+        seq_atom.store(orig_seq | 1, Ordering::Release);
+
+        let lan_gen_before = unsafe { (*cache.ctrl_ptr).cfg.lan_gen };
+        let _ = cache.invalidate_for_remote_ips(&[IpAddr::V4(target)]);
+        let lan_gen_after = unsafe { (*cache.ctrl_ptr).cfg.lan_gen };
+
+        // Release simulated lock before checking lookups.
+        seq_atom.store(orig_seq, Ordering::Release);
+
+        assert_eq!(
+            lan_gen_after,
+            lan_gen_before + 1,
+            "contended bucket must safely fall back to O(1) lan_gen invalidation"
+        );
+        assert!(cache.lookup_v4(Some(LAN_CACHE), src, target).is_none());
+        assert!(cache.lookup_v4(Some(LAN_CACHE), src, other).is_none());
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), src, target, 8080, 60000, 6).unwrap().ifindex,
+            13,
+            "fallback invalidation must still preserve WAN_PIN"
+        );
+    }
+
+    #[test]
+    fn selective_invalidation_preserves_wan_pin_sharing_same_l2_bucket_and_remote_ip() {
+        let cache = MemoryRouteCache::new();
+        let src = Ipv4Addr::new(192, 168, 1, 10);
+        let target = Ipv4Addr::new(198, 18, 4, 4);
+
+        // Find two distinct 5-tuples for the exact same (src, target) that collide in the same L2 bucket.
+        let lan_sport = 40000u16;
+        let lan_dport = 443u16;
+        let target_b2 = v4_l2_bucket(src, target, lan_sport, lan_dport, 6);
+        let wan_dport = (1024u16..=65535u16)
+            .find(|&p| p != lan_dport && v4_l2_bucket(src, target, 8080, p, 6) == target_b2)
+            .expect("must find colliding L2 bucket port");
+
+        cache.put_v4_l2(
+            LAN_CACHE,
+            src,
+            target,
+            lan_sport,
+            lan_dport,
+            6,
+            Route4CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.put_v4_l2(
+            WAN_CACHE,
+            src,
+            target,
+            8080,
+            wan_dport,
+            6,
+            Route4CacheValue {
+                ifindex: 12,
+                link_chain_id: 9,
+                ..Default::default()
+            },
+        );
+
+        let removed = cache.invalidate_for_remote_ips(&[IpAddr::V4(target)]);
+        assert_eq!(removed, 1, "only the LAN way in the shared L2 bucket should be invalidated");
+        assert!(
+            cache.lookup_v4_l2(Some(LAN_CACHE), src, target, lan_sport, lan_dport, 6).is_none()
+        );
+        let pin = cache
+            .lookup_v4_l2(Some(WAN_CACHE), src, target, 8080, wan_dport, 6)
+            .expect("co-located WAN_PIN way in the same L2 bucket must survive");
+        assert_eq!(pin.ifindex, 12);
+        assert_eq!(pin.link_chain_id, 9);
+    }
+
+    #[test]
+    fn selective_invalidation_concurrent_with_bpf_seqlock_writer_never_corrupts_wan_pin() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        // Wrapper to share the pure userspace memory cache across threads in this test.
+        struct SharedMem(MemoryRouteCache);
+        unsafe impl Send for SharedMem {}
+        unsafe impl Sync for SharedMem {}
+
+        let cache = Arc::new(SharedMem(MemoryRouteCache::new()));
+        let src = Ipv4Addr::new(192, 168, 1, 10);
+        let target = Ipv4Addr::new(198, 18, 5, 5);
+        let other = Ipv4Addr::new(198, 18, 5, 9);
+
+        let lan_sport = 45000u16;
+        let lan_dport = 443u16;
+        let target_b2 = v4_l2_bucket(src, target, lan_sport, lan_dport, 6);
+        let wan_dport = (1024u16..=65535u16)
+            .find(|&p| p != lan_dport && v4_l2_bucket(src, target, 8080, p, 6) == target_b2)
+            .expect("must find colliding L2 bucket port");
+
+        cache.0.put_v4_l2(
+            LAN_CACHE,
+            src,
+            target,
+            lan_sport,
+            lan_dport,
+            6,
+            Route4CacheValue { ifindex: 11, mark_value: 0, ..Default::default() },
+        );
+        cache.0.put_v4_l2(
+            WAN_CACHE,
+            src,
+            target,
+            8080,
+            wan_dport,
+            6,
+            Route4CacheValue {
+                ifindex: 12,
+                link_chain_id: 7,
+                ..Default::default()
+            },
+        );
+        cache.0.put_v4(
+            src,
+            other,
+            Route4CacheValue { ifindex: 21, mark_value: 5, ..Default::default() },
+        );
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_w = stop.clone();
+        let cache_w = cache.clone();
+
+        // Writer thread mimics BPF `rt4_write_entry`: non-blocking seqlock trylock
+        // that re-stamps the target LAN slot's `slot_gen = lan_gen` inside the bucket.
+        let writer = std::thread::spawn(move || {
+            let flat = RT_CACHE_TBL_V4_L2 * RT_CACHE_BUCKETS + target_b2;
+            let bucket_off =
+                RT_CACHE_OFF_V4_L2 + target_b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+            let target_be = target.to_bits().to_be();
+            while !stop_w.load(Ordering::Relaxed) {
+                unsafe {
+                    let bctrl = &raw mut (*cache_w.0.ctrl_ptr).buckets[flat];
+                    let seq_atom = AtomicU64::from_ptr(&raw mut (*bctrl).seq);
+                    let s = seq_atom.load(Ordering::Acquire);
+                    if (s & 1) != 0 {
+                        std::hint::spin_loop();
+                        continue;
+                    }
+                    if seq_atom
+                        .compare_exchange(s, s | 1, Ordering::Acquire, Ordering::Relaxed)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let lan_gen = active_gen(
+                        AtomicU32::from_ptr(&raw mut (*cache_w.0.ctrl_ptr).cfg.lan_gen)
+                            .load(Ordering::Acquire),
+                    );
+                    let pbits = (s >> 56) as u8;
+                    let tags = AtomicU64::from_ptr(&raw mut (*bctrl).tags).load(Ordering::Relaxed);
+                    for w in 0..RT_CACHE_WAYS {
+                        if ((tags >> (w * 8)) & 0x80) == 0 || (pbits & (1u8 << w)) != 0 {
+                            continue;
+                        }
+                        let slot_ptr = cache_w
+                            .0
+                            .arena_ptr
+                            .add(bucket_off + w * size_of::<RtCacheSlotV4>())
+                            .cast::<RtCacheSlotV4>();
+                        if std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) == target_be
+                        {
+                            AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen)
+                                .store(lan_gen, Ordering::Release);
+                        }
+                    }
+                    let hand = (s >> 53) & 7;
+                    let ver = s.wrapping_add(2) & RT_SEQ_VER_MASK;
+                    let next_s = ver | (hand << 53) | ((pbits as u64) << 56);
+                    let _ = seq_atom.compare_exchange(
+                        s | 1,
+                        next_s,
+                        Ordering::AcqRel,
+                        Ordering::Relaxed,
+                    );
+                }
+            }
+        });
+
+        for _ in 0..100 {
+            let _ = cache.0.invalidate_for_remote_ips(&[IpAddr::V4(target)]);
+        }
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+
+        // Final invalidation after writer stops guarantees the target LAN slot misses,
+        // while the co-located WAN_PIN and unrelated LAN entry remain 100% intact.
+        let _ = cache.0.invalidate_for_remote_ips(&[IpAddr::V4(target)]);
+        assert!(
+            cache.0.lookup_v4_l2(Some(LAN_CACHE), src, target, lan_sport, lan_dport, 6).is_none()
+        );
+        assert_eq!(
+            cache
+                .0
+                .lookup_v4_l2(Some(WAN_CACHE), src, target, 8080, wan_dport, 6)
+                .expect("WAN_PIN must survive concurrent seqlock invalidation")
+                .ifindex,
+            12
+        );
+        assert_eq!(
+            cache
+                .0
+                .lookup_v4(Some(LAN_CACHE), src, other)
+                .expect("unrelated LAN must survive")
+                .ifindex,
+            21
+        );
     }
 }
