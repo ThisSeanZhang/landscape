@@ -344,7 +344,14 @@ pub(crate) async fn build_app(
     )
     .await;
 
-    let docker_service = LandscapeDockerService::new(home_path.clone(), route_service.clone());
+    let docker_service = LandscapeDockerService::new(
+        home_path.clone(),
+        route_service.clone(),
+        ebpf_rt.clone().container_ingress(),
+        Arc::new(landscape::docker::bridge::DbProtectedHostIfaceSource::new(
+            db_store_provider.clone(),
+        )),
+    );
 
     startup_phase!(
         "docker_service.start_to_listen_event",

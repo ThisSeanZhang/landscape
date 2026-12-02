@@ -106,9 +106,18 @@ pub async fn addresses_by_iface_id(iface_id: u32) -> Vec<LandscapeSingleIpInfo> 
     };
 
     let mut addresses = handle.address().get().set_link_index_filter(iface_id).execute();
-    while let Some(msg) = addresses.try_next().await.unwrap() {
-        if let Some(info) = LandscapeSingleIpInfo::new(msg) {
-            result.push(info);
+    loop {
+        match addresses.try_next().await {
+            Ok(Some(msg)) => {
+                if let Some(info) = LandscapeSingleIpInfo::new(msg) {
+                    result.push(info);
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                tracing::error!("failed to read addresses for ifindex {iface_id}: {e:?}");
+                break;
+            }
         }
     }
 

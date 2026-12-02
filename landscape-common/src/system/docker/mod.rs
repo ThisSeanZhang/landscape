@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{NAMESPACE_REGISTER_SOCK_PATH, NAMESPACE_REGISTER_SOCK_PATH_IN_DOCKER};
 
+pub mod dataplane;
 pub mod error;
 pub mod image;
 /// This file is to prepare for the future migration
@@ -15,6 +16,23 @@ pub mod network;
 pub use error::DockerError;
 
 pub const DOCKER_NETWORK_BRIDGE_NAME_OPTION_KEY: &str = "com.docker.network.bridge.name";
+
+/// Ordered option keys checked when resolving the host bridge interface name
+/// from Docker / Podman / netavark network metadata.
+pub const CONTAINER_NETWORK_BRIDGE_OPTION_KEYS: &[&str] =
+    &[DOCKER_NETWORK_BRIDGE_NAME_OPTION_KEY, "network_interface", "interface_name", "bridge"];
+
+/// Owner prefix used in `IpRouteService` for container-managed bridges so
+/// container lifecycle cleanup never touches host/system LAN service routes.
+pub const CONTAINER_BRIDGE_OWNER_PREFIX: &str = "container-bridge:";
+
+pub fn container_bridge_owner(bridge_name: &str) -> String {
+    format!("{CONTAINER_BRIDGE_OWNER_PREFIX}{bridge_name}")
+}
+
+pub fn is_container_bridge_owner(owner: &str) -> bool {
+    owner.starts_with(CONTAINER_BRIDGE_OWNER_PREFIX)
+}
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct DockerTargetEnroll {

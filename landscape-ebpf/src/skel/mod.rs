@@ -20,6 +20,9 @@ pub mod pppoe_client;
 #[path = "../bpf_rs/sk_dns_dispatcher.skel.rs"]
 pub mod sk_dns_dispatcher;
 #[rustfmt::skip]
+#[path = "../bpf_rs/tc_container_ingress.skel.rs"]
+pub mod tc_container_ingress;
+#[rustfmt::skip]
 #[path = "../bpf_rs/tc_firewall.skel.rs"]
 pub mod tc_firewall;
 #[rustfmt::skip]
