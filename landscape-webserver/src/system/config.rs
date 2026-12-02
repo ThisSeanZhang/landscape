@@ -117,7 +117,10 @@ async fn export_init_config(
 ) -> LandscapeApiResult<ExportInitConfigResponse> {
     let config = config.export_init_config().await?;
     let version = config.version.clone();
-    let content = toml::to_string(&config).map_err(InitConfigError::ExportSerialization)?;
+    let content = toml::to_string(&config).map_err(|e| {
+        tracing::error!("failed to serialize exported init config: {e}");
+        InitConfigError::ExportSerialization
+    })?;
 
     LandscapeApiResp::success(ExportInitConfigResponse {
         filename: init_config_filename(&version),

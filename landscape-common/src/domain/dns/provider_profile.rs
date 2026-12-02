@@ -39,6 +39,9 @@ impl DnsProviderProfile {
     }
 
     pub fn validate(&self) -> Result<(), DnsProviderProfileConfigError> {
+        if matches!(self.provider_config, DnsProviderConfig::Manual) {
+            return Err(DnsProviderProfileConfigError::ManualNotAllowed);
+        }
         if self.name.trim().is_empty() {
             return Err(DnsProviderProfileConfigError::EmptyName);
         }

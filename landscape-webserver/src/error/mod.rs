@@ -25,12 +25,12 @@ use landscape_common::domain::static_nat::error::StaticNatError;
 use landscape_common::domain::wan::firewall::FirewallError;
 use landscape_common::domain::wan::link::WanLinkError;
 use landscape_common::error::LdApiErrorInfo;
+use landscape_common::system::auth::AuthError;
 use landscape_common::system::config::{ConfigUpdateError, LanHostnameError};
 use landscape_common::system::docker::DockerError;
 use landscape_common::system::time::TimeSyncError;
 
 use crate::api::LandscapeApiResp;
-use crate::auth::error::AuthError;
 
 macro_rules! define_landscape_api_error {
     ($($variant:ident($ty:ty)),* $(,)?) => {
@@ -558,6 +558,16 @@ mod tests {
                 )),
                 "internal.error",
                 "Internal error, please try again later",
+            ),
+            (
+                LandscapeApiError::Auth(AuthError::JwtCreationFailed),
+                "auth.token_creation_failed",
+                "Token creation failed",
+            ),
+            (
+                LandscapeApiError::InitConfig(InitConfigError::ExportSerialization),
+                "init_config.export_serialization_failed",
+                "Failed to serialize the exported configuration",
             ),
         ];
 

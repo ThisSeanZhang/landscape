@@ -21,5 +21,5 @@ pub struct LoginResult {
 
 pub use api::ChangePasswordRequest;
 pub use config::LandscapeAuthConfig;
-pub use error::PasswordChangeError;
+pub use error::{AuthError, PasswordChangeError};
 pub use runtime::AuthRuntimeConfig;

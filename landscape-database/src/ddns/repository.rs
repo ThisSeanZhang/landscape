@@ -44,6 +44,7 @@ impl StoreValidator<DdnsJob> for DdnsJobRepository {
     /// `enrolled_device.wan_pd_link_id`); resolve strictly and refresh the
     /// net-iface name mirrors.
     async fn validate_cross(&self, config: &mut DdnsJob) -> Result<(), ServiceConfigError> {
+        config.normalize_for_save()?;
         let links = WanLinkRepository::new(self.db.clone())
             .net_iface_map()
             .await

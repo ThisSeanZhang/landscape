@@ -16,8 +16,7 @@ use axum::{extract::Request, middleware::Next, response::Response};
 use landscape_common::LANDSCAPE_SYS_TOKEN_FILE_ANME;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::cli::web::LAND_HOME_PATH;
-use landscape_common::system::auth::LoginInfo;
-use landscape_common::system::auth::LoginResult;
+use landscape_common::system::auth::{AuthError, LoginInfo, LoginResult};
 use landscape_common::system::config::AuthRuntimeConfig;
 use once_cell::sync::Lazy;
 use utoipa_axum::router::OpenApiRouter;
@@ -32,11 +31,8 @@ use tokio::io::AsyncWriteExt;
 
 use crate::api::JsonBody;
 use crate::api::LandscapeApiResp;
-use crate::auth::error::AuthError;
 use crate::error::LandscapeApiError;
 use crate::error::LandscapeApiResult;
-
-pub mod error;
 
 const SECRET_KEY_LENGTH: usize = 20;
 const DEFAULT_EXPIRE_TIME: usize = 60 * 60;
@@ -158,7 +154,12 @@ fn create_jwt(user_id: &str, expiration: usize) -> Result<String, AuthError> {
         SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as usize + expiration;
     let claims = Claims { sub: user_id.to_owned(), exp: expiration };
     // 使用一个足够复杂的密钥来签名
-    Ok(encode(&Header::default(), &claims, &EncodingKey::from_secret(SECRET_KEY.as_bytes()))?)
+    encode(&Header::default(), &claims, &EncodingKey::from_secret(SECRET_KEY.as_bytes())).map_err(
+        |e| {
+            tracing::error!("failed to encode JWT: {e}");
+            AuthError::JwtCreationFailed
+        },
+    )
 }
 
 pub async fn auth_handler(

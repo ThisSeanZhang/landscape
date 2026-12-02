@@ -13,7 +13,7 @@ pub enum InitConfigError {
 
     #[error("Failed to serialize the exported configuration")]
     #[api_error(id = "init_config.export_serialization_failed", status = 500)]
-    ExportSerialization(#[from] toml::ser::Error),
+    ExportSerialization,
 
     #[error("Init config file not found in upload")]
     #[api_error(id = "init_config.file_not_found", status = 400)]

@@ -36,14 +36,6 @@ impl DnsProviderProfileService {
         &self,
         config: DnsProviderProfile,
     ) -> Result<DnsProviderProfile, DnsProviderProfileError> {
-        if matches!(config.provider_config, DnsProviderConfig::Manual) {
-            return Err(DnsProviderProfileConfigError::ManualNotAllowed.into());
-        }
-        if let Some(existing) = self.store.find_by_name(&config.name).await?
-            && existing.id != config.id
-        {
-            return Err(DnsProviderProfileConfigError::NameConflict(config.name.clone()).into());
-        }
         Ok(self.checked_set(config).await?)
     }
 
