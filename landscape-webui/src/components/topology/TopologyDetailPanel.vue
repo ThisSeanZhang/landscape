@@ -13,7 +13,11 @@ import {
 } from "@/api/network";
 import { get_wan_link_runtime_status } from "@/api/services/wan_link";
 import { NetDev } from "@/lib/network/dev";
-import { formatVlanProto } from "@/lib/network/vlan";
+import {
+  formatVlanProto,
+  isVlanDevice,
+  resolveVlanParentIndex,
+} from "@/lib/network/vlan";
 import {
   formatHealthRuntime,
   formatPdRuntime,
@@ -284,12 +288,7 @@ const runtime_placeholder = computed(() => {
 });
 
 const has_controller = computed(() => props.node.controller_id !== undefined);
-const is_vlan_node = computed(
-  () =>
-    props.node.dev_kind === "vlan" ||
-    props.node.create_dev_type.t === "vlan" ||
-    props.node.vlan_id !== undefined,
-);
+const is_vlan_node = computed(() => isVlanDevice(props.node));
 const vlan_id_display = computed(
   () => props.node.vlan_id ?? props.node.vlan_config?.vlan_id,
 );
@@ -315,11 +314,14 @@ const controller_dev = computed(() => {
 
   return ifaceNodeStore.FIND_DEV_BY_IFINDEX(props.node.controller_id!);
 });
-const child_devices = computed(() =>
-  ifaceNodeStore.visible_net_devs.filter(
-    (dev) => dev.controller_id === props.node.index,
-  ),
-);
+const child_devices = computed(() => {
+  const all = ifaceNodeStore.visible_net_devs;
+  return all.filter(
+    (dev) =>
+      dev.controller_id === props.node.index ||
+      resolveVlanParentIndex(dev, all) === props.node.index,
+  );
+});
 const available_bridge_options = computed(() =>
   ifaceNodeStore.bridges
     .filter((bridge) => bridge.ifindex !== props.node.index)
@@ -1000,7 +1002,10 @@ async function handleDeleteVlan() {
                   >
                     {{ displayValue(vlan_parent_label) }}
                   </n-descriptions-item>
-                  <n-descriptions-item :label="t('topology.panel.peer_link')">
+                  <n-descriptions-item
+                    v-if="!is_vlan_node"
+                    :label="t('topology.panel.peer_link')"
+                  >
                     {{ displayValue(node.peer_link_id) }}
                   </n-descriptions-item>
                 </n-descriptions>

@@ -1,6 +1,7 @@
 import { ifaces } from "@/api/network";
 import { get_all_wan_links } from "@/api/services/wan_link";
 import { NetDev } from "@/lib/network/dev";
+import { resolveVlanParentIndex } from "@/lib/network/vlan";
 import type { WanLink } from "@/lib/wan/wan_link";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import * as dagre from "@dagrejs/dagre";
@@ -135,11 +136,60 @@ function create_layout_signature(devs: NetDev[], width: number) {
     devices: devs.map((each) => ({
       index: each.index,
       controller_id: each.controller_id ?? null,
+      vlan_parent_id: resolveVlanParentIndex(each, devs) ?? null,
       zone_type: each.zone_type,
       dev_kind: each.dev_kind ?? "",
       name: each.name,
     })),
   });
+}
+
+export interface TopologyEdge {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+  animated: boolean;
+  class: string;
+}
+
+export function build_topology_edges(devs: readonly NetDev[]): TopologyEdge[] {
+  const device_indexes = new Set(devs.map((each) => each.index));
+  const result: TopologyEdge[] = [];
+
+  for (const each of devs) {
+    if (
+      each.controller_id !== undefined &&
+      device_indexes.has(each.controller_id)
+    ) {
+      result.push({
+        id: `${each.controller_id}-${each.index}`,
+        source: `${each.controller_id}`,
+        target: `${each.index}`,
+        label: "",
+        animated: true,
+        class: "normal-edge",
+      });
+    }
+
+    const vlan_parent_id = resolveVlanParentIndex(each, devs);
+    if (
+      vlan_parent_id !== undefined &&
+      vlan_parent_id !== each.controller_id &&
+      device_indexes.has(vlan_parent_id)
+    ) {
+      result.push({
+        id: `vlan-${vlan_parent_id}-${each.index}`,
+        source: `${vlan_parent_id}`,
+        target: `${each.index}`,
+        label: "",
+        animated: true,
+        class: "normal-edge",
+      });
+    }
+  }
+
+  return result;
 }
 
 export interface LayoutResult {
@@ -169,8 +219,20 @@ export function compute_layout(
 
   const device_map = new Map(devs.map((each) => [each.index, each]));
   const id = (index: number) => `${index}`;
-  const is_root = (each: NetDev) =>
-    each.controller_id === undefined || !device_map.has(each.controller_id);
+  const primary_parent_of = (each: NetDev): number | undefined => {
+    if (
+      each.controller_id !== undefined &&
+      device_map.has(each.controller_id)
+    ) {
+      return each.controller_id;
+    }
+    const vlan_parent_id = resolveVlanParentIndex(each, devs);
+    if (vlan_parent_id !== undefined && device_map.has(vlan_parent_id)) {
+      return vlan_parent_id;
+    }
+    return undefined;
+  };
+  const is_root = (each: NetDev) => primary_parent_of(each) === undefined;
 
   for (const each of devs) {
     const height = heights.get(id(each.index)) ?? NODE_HEIGHT;
@@ -182,46 +244,90 @@ export function compute_layout(
   // dagre 的列内顺序不可用：无入边的根会被其排序阶段按插入序降序翻转，
   // 而 weight-0 隐形边把 core 根的重心算成 NaN（0/0），排序结果不可预期。
   // 这里改为确定性的 BFS 树序：根按 `devs` 顺序（zone → bridge 优先 →
-  // 名称升序），成员按所属 controller 分组、组序跟随 controller 的列序、
+  // 名称升序），成员按所属 controller/VLAN 父接口分组、组序跟随父节点列序、
   // 组内名称升序。
   const children_of = new Map<number, NetDev[]>();
   for (const each of devs) {
-    if (is_root(each)) {
+    const parent_id = primary_parent_of(each);
+    if (parent_id === undefined) {
       continue;
     }
 
-    const group = children_of.get(each.controller_id!) ?? [];
+    const group = children_of.get(parent_id) ?? [];
     group.push(each);
-    children_of.set(each.controller_id!, group);
+    children_of.set(parent_id, group);
   }
 
   const order_index = new Map<string, number>();
-  const queue = devs.filter(is_root);
+  const visited_queue = new Set<number>();
+  const queue: NetDev[] = [];
+  for (const root of devs.filter(is_root)) {
+    visited_queue.add(root.index);
+    queue.push(root);
+  }
   for (let head = 0; head < queue.length; head += 1) {
     const current = queue[head]!;
     order_index.set(id(current.index), head);
     for (const child of children_of.get(current.index) ?? []) {
-      queue.push(child);
+      if (!visited_queue.has(child.index)) {
+        visited_queue.add(child.index);
+        queue.push(child);
+      }
+    }
+  }
+  for (const each of devs) {
+    if (!visited_queue.has(each.index)) {
+      visited_queue.add(each.index);
+      order_index.set(id(each.index), queue.length);
+      queue.push(each);
     }
   }
 
-  for (const each of devs) {
-    if (each.controller_id === undefined) {
-      continue;
+  const can_reach = (from_id: number, target_id: number): boolean => {
+    if (from_id === target_id) {
+      return true;
     }
-    if (!device_map.has(each.controller_id)) {
-      continue;
+    const seen = new Set<number>([from_id]);
+    const stack = [from_id];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      for (const out_edge of graph.outEdges(id(cur)) ?? []) {
+        const next_id = Number(out_edge.w);
+        if (next_id === target_id) {
+          return true;
+        }
+        if (!seen.has(next_id)) {
+          seen.add(next_id);
+          stack.push(next_id);
+        }
+      }
     }
+    return false;
+  };
 
-    const controller = device_map.get(each.controller_id)!;
+  const add_hierarchy_edge = (parent_id: number, child_id: number) => {
+    if (!device_map.has(parent_id) || can_reach(child_id, parent_id)) {
+      return;
+    }
+    const parent = device_map.get(parent_id)!;
     // Members of a WAN root must land in the third column (rank 2), aligned
     // with the core root members, instead of overlapping the middle column.
     const minlen =
-      controller.zone_type === IfaceZoneType.wan && is_root(controller) ? 2 : 1;
-    graph.setEdge(id(each.controller_id), id(each.index), {
+      parent.zone_type === IfaceZoneType.wan && is_root(parent) ? 2 : 1;
+    graph.setEdge(id(parent_id), id(child_id), {
       minlen,
       weight: 1,
     });
+  };
+
+  for (const each of devs) {
+    if (each.controller_id !== undefined) {
+      add_hierarchy_edge(each.controller_id, each.index);
+    }
+    const vlan_parent_id = resolveVlanParentIndex(each, devs);
+    if (vlan_parent_id !== undefined && vlan_parent_id !== each.controller_id) {
+      add_hierarchy_edge(vlan_parent_id, each.index);
+    }
   }
 
   const wan_roots = devs.filter(
@@ -374,7 +480,6 @@ export const useIfaceNodeStore = defineStore(
       [visible_net_devs, layout_width, panel_reserved_width, node_heights],
       ([new_value]) => {
         const tmp_nodes: any[] = [];
-        const tmp_edges: any[] = [];
         const new_bridges: IfaceOption[] = [];
         const new_eths: IfaceOption[] = [];
 
@@ -433,24 +538,7 @@ export const useIfaceNodeStore = defineStore(
           });
         }
 
-        const device_indexes = new Set(new_value.map((each) => each.index));
-        for (const each of new_value) {
-          if (each.controller_id === undefined) {
-            continue;
-          }
-          if (!device_indexes.has(each.controller_id)) {
-            continue;
-          }
-
-          tmp_edges.push({
-            id: `${each.controller_id}-${each.index}`,
-            source: `${each.controller_id}`,
-            target: `${each.index}`,
-            label: "",
-            animated: true,
-            class: "normal-edge",
-          });
-        }
+        const tmp_edges = build_topology_edges(new_value);
 
         bridges.value = new_bridges;
         eths.value = new_eths;

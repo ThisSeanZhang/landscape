@@ -15,7 +15,7 @@ import TopologyDetailPanel from "@/components/topology/TopologyDetailPanel.vue";
 import { NetDev } from "@/lib/network/dev";
 import { getBridgeAttachIssue } from "@/lib/network/topology";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
-import { useIfaceNodeStore } from "@/stores/iface_node";
+import { useIfaceNodeStore, WAN_NODE_WIDTH } from "@/stores/iface_node";
 import { useTopologyMetricsStore } from "@/stores/topologyMetrics";
 
 interface Props {
@@ -50,6 +50,7 @@ const MIN_READABLE_ZOOM = 0.78;
 const MINIMAP_WIDTH = 180;
 const MINIMAP_HEIGHT = 112;
 const TOP_ALIGN_PADDING = 56;
+const SIDE_PANEL_CLEARANCE = 476;
 
 const isDrawerMode = computed(
   () => width.value > 0 && width.value < MOBILE_BREAKPOINT,
@@ -66,13 +67,33 @@ const highlightedIfaces = computed(() => {
 
   const highlighted = new Set<number>([selectedIface.value.index]);
 
-  if (selectedIface.value.controller_id !== undefined) {
-    highlighted.add(selectedIface.value.controller_id);
+  // Walk ancestor chain (bridge controller & stacked VLAN parents)
+  const upQueue = [selectedIface.value.index];
+  while (upQueue.length > 0) {
+    const cur = upQueue.pop()!;
+    for (const edge of ifaceNodeStore.edges) {
+      if (Number(edge.target) === cur) {
+        const parentId = Number(edge.source);
+        if (!highlighted.has(parentId)) {
+          highlighted.add(parentId);
+          upQueue.push(parentId);
+        }
+      }
+    }
   }
 
-  for (const dev of ifaceNodeStore.visible_net_devs) {
-    if (dev.controller_id === selectedIface.value.index) {
-      highlighted.add(dev.index);
+  // Walk descendant chain (bridge ports & stacked child/C-VLANs)
+  const downQueue = [selectedIface.value.index];
+  while (downQueue.length > 0) {
+    const cur = downQueue.pop()!;
+    for (const edge of ifaceNodeStore.edges) {
+      if (Number(edge.source) === cur) {
+        const childId = Number(edge.target);
+        if (!highlighted.has(childId)) {
+          highlighted.add(childId);
+          downQueue.push(childId);
+        }
+      }
     }
   }
 
@@ -335,9 +356,46 @@ watch(
   { immediate: true },
 );
 
+async function ensureSidePanelClearance() {
+  if (
+    !selectedIface.value ||
+    isDrawerMode.value ||
+    !ifaceNodeStore.nodes.length ||
+    width.value <= SIDE_PANEL_CLEARANCE + 240
+  ) {
+    return;
+  }
+  const vp = getViewport();
+  const maxRight = Math.max(
+    ...ifaceNodeStore.nodes.map(
+      (node) => (node.position?.x ?? 0) + WAN_NODE_WIDTH,
+    ),
+  );
+  const screenRight = maxRight * vp.zoom + vp.x;
+  const allowedRight = width.value - SIDE_PANEL_CLEARANCE;
+  if (screenRight > allowedRight) {
+    await setViewport(
+      {
+        x: vp.x - (screenRight - allowedRight),
+        y: vp.y,
+        zoom: vp.zoom,
+      },
+      { duration: 160 },
+    );
+  }
+}
+
 watch(selectedIface, (value) => {
   if (!value && selectedIfaceId.value !== null) {
     selectedIfaceId.value = null;
+    return;
+  }
+  if (value) {
+    void nextTick(() => {
+      requestAnimationFrame(() => {
+        void ensureSidePanelClearance();
+      });
+    });
   }
 });
 

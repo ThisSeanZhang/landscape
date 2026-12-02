@@ -103,6 +103,42 @@ export function isEligibleVlanParent(dev: NetDev): boolean {
   return true;
 }
 
+export function isVlanDevice(dev: NetDev): boolean {
+  return (
+    dev.dev_kind === "vlan" ||
+    isManagedVlanCreateType(dev.create_dev_type) ||
+    dev.vlan_id !== undefined
+  );
+}
+
+export function resolveVlanParentIndex(
+  dev: NetDev,
+  devs: readonly NetDev[],
+): number | undefined {
+  if (!isVlanDevice(dev)) {
+    return undefined;
+  }
+  if (dev.vlan_config?.parent_dev_name) {
+    const byName = devs.find(
+      (candidate) =>
+        candidate.name === dev.vlan_config!.parent_dev_name &&
+        candidate.index !== dev.index,
+    );
+    if (byName) {
+      return byName.index;
+    }
+  }
+  if (dev.peer_link_id !== undefined && dev.peer_link_id !== dev.index) {
+    const byIndex = devs.find(
+      (candidate) => candidate.index === dev.peer_link_id,
+    );
+    if (byIndex) {
+      return byIndex.index;
+    }
+  }
+  return undefined;
+}
+
 export function formatVlanProto(proto: VlanProto | undefined): string {
   if (proto === VlanProto.ieee8021_ad) {
     return "802.1ad (QinQ)";

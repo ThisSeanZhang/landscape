@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { IfaceRealtimeStat } from "@landscape-router/types/api/schemas";
-import { Handle, Position } from "@vue-flow/core";
+import { Handle, Position, useVueFlow } from "@vue-flow/core";
 import PPPDCreateConfigModal from "@/components/pppd/CreatePPPDConfigModal.vue";
 import WifiModeChange from "@/components/wifi/WifiModeChange.vue";
 import InterfaceServices from "./InterfaceServices.vue";
 import { Edit, Link, TrashCan } from "@vicons/carbon";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { stop_and_del_wan_link } from "@/api/services/wan_link";
@@ -36,6 +36,7 @@ const props = withDefaults(
 );
 
 const { t } = useI18n();
+const { updateNodeInternals } = useVueFlow();
 const themeVars = useThemeVars();
 const show_switch = computed(() => new ServiceExhibitSwitch(props.node));
 const ifaceNodeStore = useIfaceNodeStore();
@@ -136,9 +137,32 @@ const role_tags = computed(() => {
   return tags.slice(0, 2);
 });
 
+const has_incoming_edge = computed(() =>
+  ifaceNodeStore.edges.some((edge) => Number(edge.target) === props.node.index),
+);
+const has_outgoing_edge = computed(() =>
+  ifaceNodeStore.edges.some((edge) => Number(edge.source) === props.node.index),
+);
+const show_target_handle = computed(
+  () => props.node.has_target_hook() || has_incoming_edge.value,
+);
+const show_source_handle = computed(
+  () => props.node.has_source_hook() || has_outgoing_edge.value,
+);
+
 const is_wan_node = computed(() => props.node.zone_type === IfaceZoneType.wan);
 const node_width = computed(() =>
   is_wan_node.value ? WAN_NODE_WIDTH : NODE_WIDTH,
+);
+
+watch(
+  [show_target_handle, show_source_handle, node_width],
+  () => {
+    void nextTick(() => {
+      updateNodeInternals([`${props.node.index}`]);
+    });
+  },
+  { flush: "post" },
 );
 const title_max_width = computed(
   () => `${Math.max(node_width.value - 126, 140)}px`,
@@ -198,10 +222,19 @@ const node_style = computed(() => ({
     <div class="topology-node__main">
       <div class="topology-node__card-shell">
         <Handle
-          v-if="node.has_target_hook()"
+          v-if="!is_virtual_pppd"
+          id="target"
           type="target"
           :position="Position.Left"
-          class="topology-node__handle"
+          :connectable="node.has_target_hook()"
+          :class="[
+            'topology-node__handle',
+            {
+              'topology-node__handle--passive':
+                show_target_handle && !node.has_target_hook(),
+              'topology-node__handle--hidden': !show_target_handle,
+            },
+          ]"
         />
 
         <div class="topology-node__card">
@@ -336,10 +369,19 @@ const node_style = computed(() => ({
         </div>
 
         <Handle
-          v-if="node.has_source_hook()"
+          v-if="!is_virtual_pppd"
+          id="source"
           type="source"
           :position="Position.Right"
-          class="topology-node__handle"
+          :connectable="node.has_source_hook()"
+          :class="[
+            'topology-node__handle',
+            {
+              'topology-node__handle--passive':
+                show_source_handle && !node.has_source_hook(),
+              'topology-node__handle--hidden': !show_source_handle,
+            },
+          ]"
         />
       </div>
 
@@ -518,5 +560,15 @@ const node_style = computed(() => ({
   background: var(--topology-node-handle-bg);
   border: 2px solid var(--topology-node-handle-ring);
   box-shadow: var(--topology-node-handle-shadow);
+}
+
+.topology-node__handle--passive {
+  cursor: default;
+  pointer-events: none;
+}
+
+.topology-node__handle--hidden {
+  opacity: 0;
+  pointer-events: none;
 }
 </style>

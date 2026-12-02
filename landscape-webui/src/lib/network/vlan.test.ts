@@ -5,6 +5,8 @@ import { ServiceExhibitSwitch } from "./services";
 import {
   formatVlanProto,
   isEligibleVlanParent,
+  isVlanDevice,
+  resolveVlanParentIndex,
   suggestVlanIfname,
   validateVlanCreateInput,
 } from "./vlan";
@@ -114,5 +116,34 @@ describe("VLAN frontend helpers and NetDev integration", () => {
       enable_in_boot: true,
     });
     expect(isEligibleVlanParent(lo)).toBe(false);
+
+    const eth0 = new NetDev({
+      name: "eth0",
+      index: 2,
+      dev_type: "ethernet",
+      dev_kind: "unknow",
+      dev_status: { t: "up" },
+      carrier: true,
+      zone_type: IfaceZoneType.undefined,
+      enable_in_boot: true,
+    });
+    const qinqInner = new NetDev({
+      name: "eth0.100.300",
+      index: 12,
+      dev_type: "ethernet",
+      dev_kind: "vlan",
+      dev_status: { t: "up" },
+      carrier: true,
+      zone_type: IfaceZoneType.undefined,
+      enable_in_boot: true,
+      peer_link_id: 11,
+      vlan_id: 300,
+    });
+    expect(isVlanDevice(eth0)).toBe(false);
+    expect(isVlanDevice(managedVlan)).toBe(true);
+    expect(resolveVlanParentIndex(managedVlan, [eth0, managedVlan])).toBe(2);
+    expect(
+      resolveVlanParentIndex(qinqInner, [eth0, managedVlan, qinqInner]),
+    ).toBe(11);
   });
 });

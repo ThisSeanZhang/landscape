@@ -1,6 +1,6 @@
 import { NetDev } from "@/lib/network/dev";
 import { default_pppd_link, WanLink } from "@/lib/wan/wan_link";
-import { IfaceZoneType } from "@landscape-router/types/api/schemas";
+import { IfaceZoneType, VlanProto } from "@landscape-router/types/api/schemas";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/api/network", () => ({
@@ -22,6 +22,7 @@ const {
   merge_pppd_placeholders,
   stable_negative_hash,
   compute_layout,
+  build_topology_edges,
 } = await import("@/stores/iface_node");
 
 function net_dev(
@@ -371,5 +372,65 @@ describe("compute_layout", () => {
 
     expect(positions.get("9")).toBeDefined();
     expect(positions.get("2")).toBeDefined();
+  });
+
+  it("VLAN 与 802.1ad QinQ 双层子接口按父子层级从左向右排布并生成拓扑连线", () => {
+    const eth1 = net_dev({
+      name: "eth1",
+      index: 3,
+      zone_type: IfaceZoneType.undefined,
+    });
+    const vlan105 = net_dev({
+      name: "eth1.105",
+      index: 5,
+      dev_kind: "vlan",
+      zone_type: IfaceZoneType.wan,
+      peer_link_id: 3,
+      create_dev_type: {
+        t: "vlan",
+        parent_dev_name: "eth1",
+        vlan_id: 105,
+        protocol: VlanProto.ieee8021_q,
+      },
+    });
+    const svlan200 = net_dev({
+      name: "eth1.200",
+      index: 6,
+      dev_kind: "vlan",
+      zone_type: IfaceZoneType.undefined,
+      peer_link_id: 3,
+      create_dev_type: {
+        t: "vlan",
+        parent_dev_name: "eth1",
+        vlan_id: 200,
+        protocol: VlanProto.ieee8021_ad,
+      },
+    });
+    const cvlan300 = net_dev({
+      name: "eth1.200.300",
+      index: 7,
+      dev_kind: "vlan",
+      zone_type: IfaceZoneType.undefined,
+      peer_link_id: 6,
+      create_dev_type: {
+        t: "vlan",
+        parent_dev_name: "eth1.200",
+        vlan_id: 300,
+        protocol: VlanProto.ieee8021_q,
+      },
+    });
+
+    const devs = [eth1, vlan105, svlan200, cvlan300];
+    const { positions } = compute_layout(devs, new Map());
+    const edges = build_topology_edges(devs);
+
+    expect(positions.get("3")!.x).toBeLessThan(positions.get("5")!.x);
+    expect(positions.get("3")!.x).toBeLessThan(positions.get("6")!.x);
+    expect(positions.get("6")!.x).toBeLessThan(positions.get("7")!.x);
+    expect(edges.map((e) => `${e.source}->${e.target}`)).toEqual([
+      "3->5",
+      "3->6",
+      "6->7",
+    ]);
   });
 });
