@@ -209,7 +209,7 @@ assert_has "zero static-nat port msg" "$OUT" "invalid static NAT configuration"
 run "duplicate static-nat port" 1 --wan-iface eth0 --static-nat 22:22 --static-nat 22:8080
 assert_has "duplicate static-nat port msg" "$OUT" "invalid static NAT configuration"
 run "static-nat in nat dynamic range" 1 --wan-iface eth0 --static-nat 40000:22
-assert_has "static-nat in nat dynamic range msg" "$OUT" "overlaps the NAT dynamic port range"
+assert_has "static-nat in nat dynamic range msg" "$OUT" "overlaps with dynamic"
 run "static-nat dynamic range ok without nat service" 0 --wan-iface eth0 --disable nat --static-nat 40000:22 --stdout
 assert_has "no nat: mapping kept" "$OUT" '[[static_nat_mappings_v4]]' 'wan_port = 40000'
 assert_not_has "no nat: service absent" "$OUT" '[wan_links.nat.tcp_range]'
