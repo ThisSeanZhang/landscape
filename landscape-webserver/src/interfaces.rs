@@ -4,12 +4,12 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::iface::api::{IfaceTopology, IfacesInfo};
 use landscape_common::{
-    domain::iface::api::BridgeCreate,
-    domain::iface::{IfaceCpuSoftBalance, NetworkIfaceConfig},
-};
-use landscape_common::{
     domain::iface::api::{AddController, ChangeZone},
     domain::iface::{IfaceZoneType, WifiMode},
+};
+use landscape_common::{
+    domain::iface::api::{BridgeCreate, VlanCreate},
+    domain::iface::{IfaceCpuSoftBalance, NetworkIfaceConfig},
 };
 use std::net::IpAddr;
 use tracing::error;
@@ -28,6 +28,8 @@ pub fn get_iface_paths() -> OpenApiRouter<LandscapeApp> {
         .routes(routes!(manage_ifaces))
         .routes(routes!(create_bridge))
         .routes(routes!(delete_bridge))
+        .routes(routes!(create_vlan))
+        .routes(routes!(delete_vlan))
         .routes(routes!(set_controller))
         .routes(routes!(change_zone))
         .routes(routes!(change_dev_status))
@@ -163,6 +165,40 @@ async fn delete_bridge(
     state.managed.iface_config_service.ensure_deletable_bridge(&bridge_name).await?;
     state.remove_iface_services(&bridge_name).await;
     state.managed.iface_config_service.delete_bridge(bridge_name).await?;
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    post,
+    path = "/vlan",
+    tag = "Interfaces",
+    operation_id = "create_vlan",
+    request_body = VlanCreate,
+    responses((status = 200, description = "Success"))
+)]
+async fn create_vlan(
+    State(state): State<LandscapeApp>,
+    JsonBody(vlan_create_request): JsonBody<VlanCreate>,
+) -> LandscapeApiResult<()> {
+    state.managed.iface_config_service.create_vlan(vlan_create_request).await?;
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    delete,
+    path = "/vlan/{vlan_name}",
+    tag = "Interfaces",
+    operation_id = "delete_vlan",
+    params(("vlan_name" = String, Path, description = "VLAN interface name")),
+    responses((status = 200, description = "Success"))
+)]
+async fn delete_vlan(
+    State(state): State<LandscapeApp>,
+    Path(vlan_name): Path<String>,
+) -> LandscapeApiResult<()> {
+    state.managed.iface_config_service.ensure_vlan_deletable(&vlan_name).await?;
+    state.remove_iface_services(&vlan_name).await;
+    state.managed.iface_config_service.delete_vlan(vlan_name).await?;
     LandscapeApiResp::success(())
 }
 

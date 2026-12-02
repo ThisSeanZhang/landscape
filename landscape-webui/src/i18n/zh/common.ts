@@ -27,6 +27,8 @@ export default {
   created_at: "创建时间",
   create_bridge_device: "创建桥接设备",
   add_bridge: "添加桥接设备",
+  create_vlan_device: "创建 VLAN 子接口",
+  add_vlan: "添加 VLAN 子接口",
   refresh: "刷新",
   force_refresh: "强制刷新",
   force_refresh_confirm: "强制刷新吗? 将会清空所有 key 并且重新下载",

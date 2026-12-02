@@ -1,13 +1,37 @@
 use serde::{Deserialize, Serialize};
 
 use super::wifi::LandscapeWifiInterface;
-use crate::domain::iface::LandscapeInterface;
-use crate::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
+use crate::domain::iface::{
+    IfaceConfigError, IfaceZoneType, LandscapeInterface, NetworkIfaceConfig, VlanProto,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BridgeCreate {
     pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VlanCreate {
+    pub name: String,
+    pub parent_dev_name: String,
+    pub vlan_id: u16,
+    #[serde(default)]
+    pub protocol: VlanProto,
+}
+
+impl VlanCreate {
+    pub fn validate(&self) -> Result<(), IfaceConfigError> {
+        NetworkIfaceConfig::crate_vlan(
+            self.name.clone(),
+            self.parent_dev_name.clone(),
+            self.vlan_id,
+            self.protocol,
+            None,
+        )
+        .validate_config()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

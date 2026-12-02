@@ -1,6 +1,7 @@
 use crate::repository::UpdateActiveModel;
 use landscape_common::{
-    domain::iface::IfaceZoneType, domain::iface::NetworkIfaceConfig, domain::iface::WifiMode,
+    domain::iface::CreateDevType, domain::iface::IfaceZoneType, domain::iface::NetworkIfaceConfig,
+    domain::iface::WifiMode,
 };
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -36,7 +37,7 @@ impl From<Model> for NetworkIfaceConfig {
     fn from(entity: Model) -> Self {
         NetworkIfaceConfig {
             name: entity.name,
-            create_dev_type: serde_json::from_value(entity.create_dev_type).unwrap(),
+            create_dev_type: CreateDevType::from_db_json(entity.create_dev_type),
             controller_name: entity.controller_name,
             zone_type: entity.zone_type,
             enable_in_boot: entity.enable_in_boot,

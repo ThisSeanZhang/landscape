@@ -27,6 +27,8 @@ export default {
   created_at: "Created At",
   create_bridge_device: "Create Bridge Device",
   add_bridge: "Add Bridge",
+  create_vlan_device: "Create VLAN Interface",
+  add_vlan: "Add VLAN",
   refresh: "Refresh",
   force_refresh: "Force Refresh",
   force_refresh_confirm:

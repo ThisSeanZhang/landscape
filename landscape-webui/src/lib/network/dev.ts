@@ -1,12 +1,16 @@
 import { IfaceZoneType, WifiMode } from "@landscape-router/types/api/schemas";
 import type {
+  CreateDevType,
   DeviceKind,
   DeviceType,
   DevState,
   IfaceTopology,
   LandscapeWifiInterface,
+  VlanIfaceConfig,
+  VlanProto,
 } from "@landscape-router/types/api/schemas";
 import type { WanLink } from "@/lib/wan/wan_link";
+import { getVlanConfig } from "./vlan";
 
 type TopologyNodeInput = Partial<IfaceTopology> &
   Pick<
@@ -39,6 +43,10 @@ export class NetDev {
 
   netns_id: number | undefined;
   peer_link_id: number | undefined;
+  create_dev_type: CreateDevType;
+  vlan_config: VlanIfaceConfig | undefined;
+  vlan_id: number | undefined;
+  vlan_protocol: VlanProto | undefined;
 
   wifi_info: LandscapeWifiInterface | undefined;
   wifi_mode: WifiMode | undefined;
@@ -68,6 +76,13 @@ export class NetDev {
     this.enable_in_boot = obj.enable_in_boot;
     this.netns_id = obj.netns_id;
     this.peer_link_id = obj.peer_link_id;
+    this.create_dev_type = obj.create_dev_type ?? {
+      t: "no_need_to_create",
+    };
+    const vlanCfg = getVlanConfig(this.create_dev_type);
+    this.vlan_config = vlanCfg;
+    this.vlan_id = obj.vlan_id ?? vlanCfg?.vlan_id;
+    this.vlan_protocol = obj.vlan_protocol ?? vlanCfg?.protocol;
     this.wifi_info =
       obj.wifi_info == null
         ? undefined

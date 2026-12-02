@@ -38,6 +38,10 @@ pub async fn db_action(
     let database = Database::connect(opt).await?;
 
     if *rollback {
+        let applied = crate::rollback::applied_migration_names(&database).await?;
+        let step_count = (*steps as usize).min(applied.len());
+        let pending_rollback = &applied[applied.len() - step_count..];
+        crate::rollback::ensure_rollback_safe_for_ifaces(&database, pending_rollback).await?;
         migration::runner::down_transactional::<Migrator, _>(&database, Some(*steps)).await?;
     } else {
         migration::runner::up_transactional::<Migrator, _>(&database, Some(*steps)).await?;
@@ -173,6 +177,9 @@ macro_rules! define_store {
                 txn: &DatabaseTransaction,
                 cfg: InitConfig,
             ) -> Result<(), DbError> {
+                crate::validator::validate_iface_set(&cfg.ifaces)
+                    .map_err(DbError::Validation)?;
+
                 truncate_tables_reverse!(
                     txn,
                     $( $store_name : ($repo_type, $init_field), )*

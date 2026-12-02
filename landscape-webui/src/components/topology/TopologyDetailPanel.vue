@@ -9,9 +9,11 @@ import {
   change_iface_boot_status,
   change_iface_status,
   delete_bridge,
+  delete_vlan,
 } from "@/api/network";
 import { get_wan_link_runtime_status } from "@/api/services/wan_link";
 import { NetDev } from "@/lib/network/dev";
+import { formatVlanProto } from "@/lib/network/vlan";
 import {
   formatHealthRuntime,
   formatPdRuntime,
@@ -282,6 +284,30 @@ const runtime_placeholder = computed(() => {
 });
 
 const has_controller = computed(() => props.node.controller_id !== undefined);
+const is_vlan_node = computed(
+  () =>
+    props.node.dev_kind === "vlan" ||
+    props.node.create_dev_type.t === "vlan" ||
+    props.node.vlan_id !== undefined,
+);
+const vlan_id_display = computed(
+  () => props.node.vlan_id ?? props.node.vlan_config?.vlan_id,
+);
+const vlan_protocol_label = computed(() =>
+  formatVlanProto(props.node.vlan_protocol ?? props.node.vlan_config?.protocol),
+);
+const vlan_parent_label = computed(() => {
+  if (props.node.vlan_config?.parent_dev_name) {
+    return props.node.vlan_config.parent_dev_name;
+  }
+  if (props.node.peer_link_id !== undefined) {
+    return (
+      ifaceNodeStore.FIND_DEV_BY_IFINDEX(props.node.peer_link_id)?.name ??
+      `#${props.node.peer_link_id}`
+    );
+  }
+  return undefined;
+});
 const controller_dev = computed(() => {
   if (!has_controller.value) {
     return undefined;
@@ -384,6 +410,15 @@ const action_sections = computed(() => {
       menuLabel: t("topology.panel.delete_bridge"),
       short_label: "DEL",
       label: t("topology.panel.action_del_bridge", { name: props.node.name }),
+    });
+  }
+
+  if (props.node.create_dev_type.t === "vlan") {
+    sections.push({
+      key: "delete_vlan",
+      menuLabel: t("topology.panel.delete_vlan"),
+      short_label: "DEL",
+      label: t("topology.panel.action_del_vlan", { name: props.node.name }),
     });
   }
 
@@ -580,6 +615,15 @@ function openQuickAction(action_key: string) {
         onPositiveClick: () => handleDeleteBridge(),
       });
       break;
+    case "delete_vlan":
+      dialog.error({
+        title: t("topology.panel.delete_vlan"),
+        content: t("topology.node.delete_vlan"),
+        positiveText: t("topology.node.delete_btn"),
+        negativeText: t("topology.panel.close"),
+        onPositiveClick: () => handleDeleteVlan(),
+      });
+      break;
   }
 }
 
@@ -651,6 +695,22 @@ async function handleDeleteBridge() {
     closePanel();
   } catch (_error) {
     message.error(t("topology.node.delete_failed"));
+  } finally {
+    delete_loading.value = false;
+  }
+}
+
+async function handleDeleteVlan() {
+  try {
+    delete_loading.value = true;
+    await delete_vlan(props.node.name);
+    await refreshGraph();
+    message.info(t("topology.node.delete_success"));
+    closePanel();
+  } catch (error) {
+    if (!(error as { error_id?: string })?.error_id) {
+      message.error(t("topology.node.delete_failed"));
+    }
   } finally {
     delete_loading.value = false;
   }
@@ -785,6 +845,14 @@ async function handleDeleteBridge() {
             <n-tag size="small" tertiary round>
               {{ device_type_label }}
             </n-tag>
+            <n-tag
+              v-if="is_vlan_node && vlan_id_display !== undefined"
+              size="small"
+              tertiary
+              round
+            >
+              {{ vlan_protocol_label }} VID {{ vlan_id_display }}
+            </n-tag>
             <n-tag v-if="node.wifi_info" size="small" tertiary round>
               {{ node.wifi_info.wifi_type.t }}
             </n-tag>
@@ -913,6 +981,24 @@ async function handleDeleteBridge() {
                       </n-tag>
                     </n-flex>
                     <span v-else>{{ t("topology.panel.no_children") }}</span>
+                  </n-descriptions-item>
+                  <n-descriptions-item
+                    v-if="is_vlan_node"
+                    :label="t('topology.panel.vlan_id')"
+                  >
+                    {{ displayValue(vlan_id_display) }}
+                  </n-descriptions-item>
+                  <n-descriptions-item
+                    v-if="is_vlan_node"
+                    :label="t('topology.panel.vlan_protocol')"
+                  >
+                    {{ vlan_protocol_label }}
+                  </n-descriptions-item>
+                  <n-descriptions-item
+                    v-if="is_vlan_node"
+                    :label="t('topology.panel.vlan_parent')"
+                  >
+                    {{ displayValue(vlan_parent_label) }}
                   </n-descriptions-item>
                   <n-descriptions-item :label="t('topology.panel.peer_link')">
                     {{ displayValue(node.peer_link_id) }}

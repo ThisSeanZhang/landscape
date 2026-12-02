@@ -121,6 +121,10 @@ const role_tags = computed(() => {
 
   if (props.node.dev_kind === "bridge") {
     tags.push("bridge");
+  } else if (props.node.dev_kind === "vlan") {
+    tags.push(
+      props.node.vlan_id !== undefined ? `vlan ${props.node.vlan_id}` : "vlan",
+    );
   }
 
   if (props.node.wifi_info) {
