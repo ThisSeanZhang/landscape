@@ -65,12 +65,24 @@ impl StaticNatMappingV4Repository {
         config: &StaticNatMappingV4Config,
     ) -> Result<(), StaticNatError> {
         let devices = self.load_devices_for_configs(std::slice::from_ref(config)).await?;
-        let lan_ipv4 = resolve_static_nat_v4_target(config, &devices);
 
-        if config.enable && !config.l4_protocols.is_empty() && lan_ipv4.is_none() {
-            return Err(StaticNatError::Config(StaticNatConfigError::InvalidTarget(
-                "enabled IPv4 static NAT mapping must resolve to an IPv4 target".to_string(),
-            )));
+        if config.enable && !config.l4_protocols.is_empty() {
+            match config.lan_target.as_ref() {
+                None => return Err(StaticNatError::Config(StaticNatConfigError::MissingLanTarget)),
+                Some(StaticNatV4Target::Device { device_id }) => {
+                    let Some(device) = devices.get(device_id) else {
+                        return Err(StaticNatError::Config(StaticNatConfigError::DeviceNotFound(
+                            *device_id,
+                        )));
+                    };
+                    if device.ipv4.is_none() {
+                        return Err(StaticNatError::Config(
+                            StaticNatConfigError::DeviceMissingIpv4(*device_id),
+                        ));
+                    }
+                }
+                Some(StaticNatV4Target::Address { .. } | StaticNatV4Target::Local) => {}
+            }
         }
 
         Ok(())
@@ -589,7 +601,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(DbError::Validation(ServiceConfigError::StaticNat(
-                StaticNatConfigError::InvalidTarget(_)
+                StaticNatConfigError::DeviceNotFound(_)
             )))
         ));
     }

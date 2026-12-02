@@ -12,7 +12,6 @@ export default {
   "geo_ip.file_read_error": "GeoIP 文件读取错误",
   "geo_ip.config_not_found": "找不到 GeoIP 配置 ({0})",
   "geo_ip.source_request_failed": "GeoIP 数据源请求失败：{0}",
-  "geo_ip.config_store_failed": "GeoIP 配置保存失败",
   "geo_ip.dat_decode_error": "GeoIP DAT 文件解析错误",
   "geo_ip.no_valid_cidr": "GeoIP TXT 文件中没有合法的 CIDR 条目",
   "geo_ip.invalid_lookup_address": "无效的 GeoIP 查询地址：{0}",
@@ -22,7 +21,6 @@ export default {
   "geo.raw_dat_read_failed": "读取 Geo 源文件失败",
   "geo.task_already_running": "当前数据源已有任务正在运行",
   "geo.task_cancelled": "Geo 任务已取消",
-  "geo_matcher.read_failed": "读取 geosite 缓存失败: '{name}:{key}'",
   "dst_ip_rule.not_found": "找不到目标 IP 规则 (ID: {0})",
   "dst_ip_rule.cannot_change_flow":
     "目标 IP 规则 '{0}' 不能移动到其他流；请在目标流中删除并新建规则",

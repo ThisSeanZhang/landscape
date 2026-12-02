@@ -305,10 +305,17 @@ mod tests {
     #[test]
     fn nested_ddns_config_error_preserves_id_and_status() {
         let e = LandscapeApiError::ServiceConfig(ServiceConfigError::Ddns(
-            DdnsConfigError::InvalidConfig("bad".to_string()),
+            DdnsConfigError::DuplicateRecord {
+                record: "www".to_string(),
+                zone_name: "example.com".to_string(),
+            },
         ));
-        assert_eq!(e.error_id(), "ddns.invalid_config");
+        assert_eq!(e.error_id(), "ddns.duplicate_record");
         assert_eq!(e.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            e.error_args(),
+            serde_json::json!({ "record": "www", "zone_name": "example.com" })
+        );
     }
 
     #[test]

@@ -12,7 +12,6 @@ export default {
   "geo_ip.file_read_error": "GeoIP file read error",
   "geo_ip.config_not_found": "GeoIP config not found ({0})",
   "geo_ip.source_request_failed": "GeoIP source request failed: {0}",
-  "geo_ip.config_store_failed": "Failed to save GeoIP config",
   "geo_ip.dat_decode_error": "GeoIP DAT file decode error",
   "geo_ip.no_valid_cidr": "GeoIP TXT file contains no valid CIDR entries",
   "geo_ip.invalid_lookup_address": "Invalid GeoIP lookup address: {0}",
@@ -22,7 +21,6 @@ export default {
   "geo.raw_dat_read_failed": "Failed to read Geo source file",
   "geo.task_already_running": "A Geo task is already running for this source",
   "geo.task_cancelled": "Geo task cancelled",
-  "geo_matcher.read_failed": "Failed to read geosite cache '{name}:{key}'",
   "dst_ip_rule.not_found": "Destination IP rule not found (ID: {0})",
   "dst_ip_rule.cannot_change_flow":
     "Destination IP rule '{0}' cannot be moved to another flow; delete it and create a new rule in the target flow instead",

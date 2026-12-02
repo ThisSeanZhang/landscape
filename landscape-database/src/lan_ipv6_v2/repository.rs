@@ -1,7 +1,9 @@
 use landscape_common::database::ServiceConfigError;
+use landscape_common::database::store::ConfigStore;
 use landscape_common::database::validator::StoreValidator;
 use landscape_common::domain::lan::ipv6::{
     LanIPv6ConfigError, LanIPv6ServiceConfigV2, PrefixParentSource,
+    validate_global_prefix_conflicts,
 };
 use sea_orm::DatabaseConnection;
 
@@ -38,35 +40,38 @@ impl StoreValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
 
     /// PD prefix-group parents reference wan links by uuid
     /// (`parent.link_id`); resolve strictly and refresh the
-    /// `depend_iface` mirror. A nil id is rejected.
+    /// `depend_iface` mirror, then verify global /64 slot uniqueness across
+    /// all stored LAN IPv6 configs.
     async fn validate_cross(
         &self,
         config: &mut LanIPv6ServiceConfigV2,
     ) -> Result<(), ServiceConfigError> {
-        if !config
+        if config
             .config
             .prefix_groups
             .iter()
             .any(|group| matches!(group.parent, PrefixParentSource::Pd { .. }))
         {
-            return Ok(());
-        }
-        let links = WanLinkRepository::new(self.db.clone())
-            .net_iface_map()
-            .await
-            .map_err(|e| ServiceConfigError::internal(e))?;
-        for group in &mut config.config.prefix_groups {
-            let PrefixParentSource::Pd { link_id, depend_iface, .. } = &mut group.parent else {
-                continue;
-            };
-            if link_id.is_nil() {
-                return Err(LanIPv6ConfigError::MissingPdWanLink.into());
+            let links = WanLinkRepository::new(self.db.clone())
+                .net_iface_map()
+                .await
+                .map_err(|e| ServiceConfigError::internal(e))?;
+            for group in &mut config.config.prefix_groups {
+                let PrefixParentSource::Pd { link_id, depend_iface, .. } = &mut group.parent else {
+                    continue;
+                };
+                if link_id.is_nil() {
+                    return Err(LanIPv6ConfigError::MissingPdWanLink.into());
+                }
+                let iface = resolve_wan_link_name(&links, *link_id, "PD parent")?;
+                if depend_iface != iface {
+                    *depend_iface = iface.to_string();
+                }
             }
-            let iface = resolve_wan_link_name(&links, *link_id, "PD parent")?;
-            if depend_iface != iface {
-                *depend_iface = iface.to_string();
-            }
         }
+
+        let existing = self.list().await.map_err(|e| ServiceConfigError::internal(e))?;
+        validate_global_prefix_conflicts(config, &existing, None)?;
         Ok(())
     }
 }
@@ -139,7 +144,7 @@ mod tests {
                 mode: IPv6ServiceMode::Slaac,
                 ad_interval: 300,
                 lifetime: 300,
-                ra_flag: RouterFlags::from(0xc0),
+                ra_flag: RouterFlags::from(0x40),
                 prefix_groups: vec![LanPrefixGroupConfig {
                     group_id: "g0".to_string(),
                     parent: PrefixParentSource::Pd {
@@ -194,33 +199,87 @@ mod tests {
 
     #[tokio::test]
     async fn pd_parent_with_nil_link_id_is_rejected() {
+        use landscape_common::database::ServiceConfigError;
+        use landscape_common::database::error::DbError;
+        use landscape_common::domain::lan::ipv6::LanIPv6ConfigError;
+
         let provider = setup().await;
 
         let result = provider
             .lan_ipv6_v2_service_store()
             .checked_upsert(pd_config(Uuid::nil(), "ppp9"))
             .await;
-        assert!(result.is_err(), "a missing link_id must be rejected");
+        assert!(
+            matches!(
+                result,
+                Err(DbError::Validation(ServiceConfigError::LanIpv6(
+                    LanIPv6ConfigError::MissingPdWanLink
+                )))
+            ),
+            "a missing link_id must be rejected, got {result:?}"
+        );
     }
 
     #[tokio::test]
     async fn pd_parent_with_unknown_link_id_is_rejected() {
+        use landscape_common::database::ServiceConfigError;
+        use landscape_common::database::error::DbError;
+        use landscape_common::domain::wan::link::WanLinkConfigError;
+
         let provider = setup().await;
 
         let result = provider
             .lan_ipv6_v2_service_store()
             .checked_upsert(pd_config(Uuid::new_v4(), "ppp9"))
             .await;
-        assert!(result.is_err(), "an unknown link_id must be rejected");
+        assert!(
+            matches!(
+                result,
+                Err(DbError::Validation(ServiceConfigError::WanLink(
+                    WanLinkConfigError::UnknownReference { .. }
+                )))
+            ),
+            "an unknown link_id must be rejected, got {result:?}"
+        );
     }
 
     #[tokio::test]
     async fn config_without_pd_parents_skips_the_link_query() {
         let provider = setup().await;
         let mut config = pd_config(Uuid::nil(), "ppp9");
-        config.config.prefix_groups.clear();
+        config.config.prefix_groups[0].parent = PrefixParentSource::Static {
+            base_prefix: "fd00:1::".parse().unwrap(),
+            parent_prefix_len: 60,
+        };
 
         let result = provider.lan_ipv6_v2_service_store().checked_upsert(config).await;
         assert!(result.is_ok(), "no PD parents → nothing to resolve");
+    }
+
+    #[tokio::test]
+    async fn cross_interface_prefix_slot_conflict_is_rejected_by_checked_upsert() {
+        use landscape_common::database::ServiceConfigError;
+        use landscape_common::database::error::DbError;
+        use landscape_common::domain::lan::ipv6::LanIPv6ConfigError;
+
+        let provider = setup().await;
+        provider.iface_store().upsert(lan_iface("br1")).await.unwrap();
+
+        let mut first = pd_config(Uuid::nil(), "");
+        first.config.prefix_groups[0].parent = PrefixParentSource::Static {
+            base_prefix: "fd00:1::".parse().unwrap(),
+            parent_prefix_len: 60,
+        };
+        provider.lan_ipv6_v2_service_store().checked_upsert(first.clone()).await.unwrap();
+
+        let mut second = first;
+        second.iface_name = "br1".to_string();
+        let err = provider.lan_ipv6_v2_service_store().checked_upsert(second).await.unwrap_err();
+        assert!(matches!(
+            err,
+            DbError::Validation(ServiceConfigError::LanIpv6(
+                LanIPv6ConfigError::PrefixSlotOverlap(_)
+            ))
+        ));
     }
 }

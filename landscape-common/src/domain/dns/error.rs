@@ -84,9 +84,13 @@ pub enum DnsError {
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
 pub enum DnsProviderProfileConfigError {
-    #[error("Invalid DNS provider profile: {0}")]
-    #[api_error(id = "dns_provider_profile.invalid", status = 422)]
-    Invalid(String),
+    #[error("DNS provider profile name must not be empty")]
+    #[api_error(id = "dns_provider_profile.empty_name", status = 422)]
+    EmptyName,
+
+    #[error("ddns_default_ttl must be greater than 0 when provided")]
+    #[api_error(id = "dns_provider_profile.zero_default_ttl", status = 422)]
+    ZeroDefaultTtl,
 
     #[error("DNS provider profile name '{0}' already exists")]
     #[api_error(id = "dns_provider_profile.name_conflict", status = 409)]

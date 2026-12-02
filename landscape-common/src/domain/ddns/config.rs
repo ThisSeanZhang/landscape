@@ -97,7 +97,7 @@ impl LandscapeDBStore<Uuid> for DdnsJob {
 }
 
 impl DdnsJob {
-    pub fn normalize_for_save(&mut self) -> Result<(), String> {
+    pub fn normalize_for_save(&mut self) -> Result<(), super::DdnsConfigError> {
         self.zone_name = normalize_zone_name(&self.zone_name)?;
         for record in &mut self.records {
             record.name = normalize_record_name(&record.name)?;
@@ -113,21 +113,23 @@ impl DdnsJob {
         })
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), super::DdnsConfigError> {
+        use super::DdnsConfigError;
+
         let zone_name = normalize_zone_name(&self.zone_name)?;
         if let Some(ttl) = self.ttl
             && ttl == 0
         {
-            return Err("ttl must be greater than 0 when provided".to_string());
+            return Err(DdnsConfigError::ZeroTtl);
         }
         if self.max_ips_per_record < 1 {
-            return Err("max_ips_per_record must be greater than 0".to_string());
+            return Err(DdnsConfigError::ZeroMaxIpsPerRecord);
         }
         if self.records.is_empty() {
-            return Err("at least one DDNS record is required".to_string());
+            return Err(DdnsConfigError::EmptyRecords);
         }
         if self.sources.is_empty() {
-            return Err("at least one DDNS source is required".to_string());
+            return Err(DdnsConfigError::EmptySources);
         }
 
         let mut seen_sources = HashSet::new();
@@ -142,7 +144,7 @@ impl DdnsJob {
                 }
             };
             if !seen_sources.insert(source_key) {
-                return Err("duplicate DDNS source is not allowed".to_string());
+                return Err(DdnsConfigError::DuplicateSource);
             }
         }
 
@@ -150,34 +152,35 @@ impl DdnsJob {
         for record in &self.records {
             let normalized = normalize_record_name(&record.name)?;
             if !seen.insert(normalized.clone()) {
-                return Err(format!(
-                    "duplicate DDNS record '{}' under zone '{}'",
-                    normalized, zone_name
-                ));
+                return Err(DdnsConfigError::DuplicateRecord { record: normalized, zone_name });
             }
         }
         Ok(())
     }
 }
 
-pub fn normalize_zone_name(zone_name: &str) -> Result<String, String> {
+pub fn normalize_zone_name(zone_name: &str) -> Result<String, super::DdnsConfigError> {
+    use super::DdnsConfigError;
+
     let zone_name = zone_name.trim().trim_end_matches('.').to_ascii_lowercase();
     if zone_name.is_empty() {
-        return Err("zone_name must not be empty".to_string());
+        return Err(DdnsConfigError::EmptyZoneName);
     }
     if zone_name.contains('*') {
-        return Err("zone_name must not contain wildcard characters".to_string());
+        return Err(DdnsConfigError::ZoneNameWildcard);
     }
     if zone_name.split('.').any(|label| label.is_empty()) {
-        return Err(format!("invalid zone_name '{zone_name}'"));
+        return Err(DdnsConfigError::InvalidZoneName { zone_name });
     }
     Ok(zone_name)
 }
 
-pub fn normalize_record_name(name: &str) -> Result<String, String> {
+pub fn normalize_record_name(name: &str) -> Result<String, super::DdnsConfigError> {
+    use super::DdnsConfigError;
+
     let name = name.trim().trim_end_matches('.').to_ascii_lowercase();
     if name.is_empty() {
-        return Err("record name must not be empty".to_string());
+        return Err(DdnsConfigError::EmptyRecordName);
     }
     if name == "@" || name == "*" {
         return Ok(name);
@@ -185,25 +188,26 @@ pub fn normalize_record_name(name: &str) -> Result<String, String> {
 
     let labels: Vec<&str> = name.split('.').collect();
     if labels.iter().any(|label| label.is_empty()) {
-        return Err(format!("invalid DDNS record name '{name}'"));
+        return Err(DdnsConfigError::InvalidRecordName { name });
     }
     for (idx, label) in labels.iter().enumerate() {
         if *label == "*" {
             if idx != 0 {
-                return Err(format!(
-                    "wildcard DDNS record '{name}' must only appear as the leading label"
-                ));
+                return Err(DdnsConfigError::WildcardNotLeadingLabel { name });
             }
             continue;
         }
         if label.contains('*') {
-            return Err(format!("invalid wildcard DDNS record '{name}'"));
+            return Err(DdnsConfigError::InvalidWildcardRecord { name });
         }
     }
     Ok(name)
 }
 
-pub fn fqdn_for_zone_record(zone_name: &str, record_name: &str) -> Result<String, String> {
+pub fn fqdn_for_zone_record(
+    zone_name: &str,
+    record_name: &str,
+) -> Result<String, super::DdnsConfigError> {
     let zone_name = normalize_zone_name(zone_name)?;
     let record_name = normalize_record_name(record_name)?;
     if record_name == "@" { Ok(zone_name) } else { Ok(format!("{record_name}.{zone_name}")) }
@@ -211,9 +215,7 @@ pub fn fqdn_for_zone_record(zone_name: &str, record_name: &str) -> Result<String
 
 impl crate::database::validator::ValidatableConfig for DdnsJob {
     fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
-        DdnsJob::validate(self)
-            .map_err(super::DdnsConfigError::InvalidConfig)
-            .map_err(crate::database::ServiceConfigError::from)
+        DdnsJob::validate(self).map_err(crate::database::ServiceConfigError::from)
     }
 }
 
@@ -273,7 +275,7 @@ mod tests {
         };
 
         let err = job.validate().unwrap_err();
-        assert!(err.contains("duplicate DDNS source"));
+        assert!(err.to_string().contains("Duplicate DDNS source"));
     }
 
     #[test]
@@ -296,7 +298,7 @@ mod tests {
         };
 
         let err = job.validate().unwrap_err();
-        assert!(err.contains("max_ips_per_record"));
+        assert!(err.to_string().contains("Max IPs per record"));
 
         job.max_ips_per_record = 1;
         assert!(job.validate().is_ok());

@@ -60,5 +60,4 @@ export default {
     "SLAAC+DHCPv6 模式要求 RA 前缀组使用 ULA (fc00::/7)，当前为 {base_prefix}",
   "lan_ipv6.slaac_dhcpv6_requires_dhcpv6_group":
     "SLAAC+DHCPv6 模式至少需要配置一个 DHCPv6 前缀组（NA 或 PD）",
-  "lan_ipv6.internal": "LAN IPv6 配置更新失败",
 };

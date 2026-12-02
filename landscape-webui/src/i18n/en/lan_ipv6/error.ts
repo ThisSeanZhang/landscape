@@ -69,5 +69,4 @@ export default {
     "SLAAC+DHCPv6 mode requires RA prefix groups to use ULA (fc00::/7), got {base_prefix}",
   "lan_ipv6.slaac_dhcpv6_requires_dhcpv6_group":
     "SLAAC+DHCPv6 mode requires at least one DHCPv6 prefix group (NA or PD)",
-  "lan_ipv6.internal": "Failed to update LAN IPv6 configuration",
 };

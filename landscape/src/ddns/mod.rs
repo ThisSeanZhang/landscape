@@ -331,8 +331,8 @@ impl DdnsService {
         if self.tasks.has_task(config.id) {
             return Err(DdnsServiceError::TaskInProgress(config.id).into());
         }
-        config.normalize_for_save().map_err(DdnsConfigError::InvalidConfig)?;
-        config.validate().map_err(DdnsConfigError::InvalidConfig)?;
+        config.normalize_for_save()?;
+        config.validate()?;
         let profile = self
             .profile_store
             .find_by_id(config.provider_profile_id)

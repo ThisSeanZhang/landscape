@@ -2,22 +2,18 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
+use landscape_common::database::ServiceConfigError;
 use landscape_common::database::controller::ConfigStoreController;
-use landscape_common::domain::lan::ipv6::{
-    LanIPv6Error, LanIPv6ServiceConfigV2, validate_global_prefix_conflicts,
-};
+use landscape_common::domain::lan::ipv6::LanIPv6ServiceConfigV2;
+use landscape_common::domain::lan::ipv6::api::ApiLanIPv6ServiceConfigV2;
 use landscape_common::service::ServiceStatus;
 use landscape_common::service::controller::ConfigStoreServiceController;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use landscape_common::database::ServiceConfigError;
-
 use crate::LandscapeApp;
 use crate::api::JsonBody;
 use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
-
-use landscape_common::domain::lan::ipv6::api::{ApiLanIPv6ServiceConfigV2, fill_pd_depend_ifaces};
 
 pub fn get_lan_ipv6_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
@@ -96,14 +92,8 @@ async fn handle_lan_ipv6(
     State(state): State<LandscapeApp>,
     JsonBody(payload): JsonBody<ApiLanIPv6ServiceConfigV2>,
 ) -> LandscapeApiResult<()> {
-    let mut config: LanIPv6ServiceConfigV2 = payload.into();
-    let links = state.managed.wan_link_service.get_store().net_iface_map().await?;
-    fill_pd_depend_ifaces(&mut config, &links)?;
+    let config: LanIPv6ServiceConfigV2 = payload.into();
     let pd_contexts = state.managed.wan_link_service.get_pd_prefix_contexts().await;
-    let existing_configs: Vec<LanIPv6ServiceConfigV2> =
-        state.managed.lan_ipv6_service.list().await.unwrap_or_default();
-    validate_global_prefix_conflicts(&config, &existing_configs, Some(&pd_contexts))
-        .map_err(LanIPv6Error::from)?;
     config.config.validate_with_pd_context(Some(&pd_contexts))?;
 
     state.managed.lan_ipv6_service.save_config(config).await?;

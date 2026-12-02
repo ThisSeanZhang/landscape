@@ -38,12 +38,12 @@ impl DnsProviderProfile {
         self.ddns_default_ttl
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), DnsProviderProfileConfigError> {
         if self.name.trim().is_empty() {
-            return Err("DNS provider profile name must not be empty".to_string());
+            return Err(DnsProviderProfileConfigError::EmptyName);
         }
         if matches!(self.ddns_default_ttl, Some(0)) {
-            return Err("ddns_default_ttl must be greater than 0 when provided".to_string());
+            return Err(DnsProviderProfileConfigError::ZeroDefaultTtl);
         }
         Ok(())
     }
@@ -67,7 +67,6 @@ impl LandscapeDBStore<Uuid> for DnsProviderProfile {
 
 impl crate::database::validator::ValidatableConfig for DnsProviderProfile {
     fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
-        DnsProviderProfile::validate(self)
-            .map_err(|reason| DnsProviderProfileConfigError::Invalid(reason).into())
+        DnsProviderProfile::validate(self).map_err(Into::into)
     }
 }

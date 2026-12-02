@@ -243,7 +243,11 @@ impl ZoneAwareConfig for LanIPv6ServiceConfigV2 {
     }
 }
 
-crate::impl_trivial_validatable!(LanIPv6ServiceConfigV2);
+impl crate::database::validator::ValidatableConfig for LanIPv6ServiceConfigV2 {
+    fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
+        self.config.validate()
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -22,14 +22,6 @@ pub enum StaticNatConfigError {
     #[api_error(id = "static_nat.device_missing_ipv4", status = 422)]
     DeviceMissingIpv4(ConfigId),
 
-    #[error("Device '{0}' does not have an IPv6 address")]
-    #[api_error(id = "static_nat.device_missing_ipv6", status = 422)]
-    DeviceMissingIpv6(ConfigId),
-
-    #[error("Static NAT target must resolve to a valid target: {0}")]
-    #[api_error(id = "static_nat.invalid_target", status = 422)]
-    InvalidTarget(String),
-
     #[error("Static NAT port mappings must not be empty when enabled")]
     #[api_error(id = "static_nat.empty_port_mappings", status = 422)]
     EmptyPortMappings,

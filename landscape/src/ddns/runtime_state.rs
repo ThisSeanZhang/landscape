@@ -387,7 +387,7 @@ pub(super) fn runtime_message_for_reason(reason: DdnsRuntimeReason) -> &'static 
 }
 
 fn relative_record_name_for_ddns(zone_name: &str, record_name: &str) -> Result<String, String> {
-    let fqdn = fqdn_for_zone_record(zone_name, record_name)?;
+    let fqdn = fqdn_for_zone_record(zone_name, record_name).map_err(|e| e.to_string())?;
     if fqdn == zone_name {
         Ok("@".to_string())
     } else {

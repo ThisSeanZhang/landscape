@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::net::Ipv6Addr;
 
 use serde::{Deserialize, Serialize};
@@ -6,12 +5,10 @@ use uuid::Uuid;
 
 use super::config::ra_flag_default;
 use super::{
-    DHCPv6ServerConfig, IPv6ServiceMode, LanIPv6ConfigError, LanIPv6ConfigV2,
-    LanIPv6ServiceConfigV2, LanPrefixGroupConfig, NaPrefixConfig, PdPrefixRangeConfig,
-    PrefixParentSource, RaPrefixConfig, RouterFlags,
+    DHCPv6ServerConfig, IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2,
+    LanPrefixGroupConfig, NaPrefixConfig, PdPrefixRangeConfig, PrefixParentSource, RaPrefixConfig,
+    RouterFlags,
 };
-use crate::database::ServiceConfigError;
-use crate::domain::wan::link::WanLinkConfigError;
 use crate::utils::time::get_f64_timestamp;
 
 fn default_lifetime() -> u32 {
@@ -192,29 +189,4 @@ impl From<ApiLanIPv6ServiceConfigV2> for LanIPv6ServiceConfigV2 {
             update_at: value.update_at,
         }
     }
-}
-
-/// Mirrors the repo `validate_cross` resolution so the name-keyed
-/// `validate_with_pd_context` checks run against real ifaces before the
-/// checked save path persists the config.
-pub fn fill_pd_depend_ifaces(
-    config: &mut LanIPv6ServiceConfigV2,
-    links: &HashMap<Uuid, String>,
-) -> Result<(), ServiceConfigError> {
-    for group in &mut config.config.prefix_groups {
-        let PrefixParentSource::Pd { link_id, depend_iface, .. } = &mut group.parent else {
-            continue;
-        };
-        if link_id.is_nil() {
-            return Err(LanIPv6ConfigError::MissingPdWanLink.into());
-        }
-        let iface = links
-            .get(link_id)
-            .map(String::as_str)
-            .ok_or(WanLinkConfigError::UnknownReference { link_id: *link_id })?;
-        if depend_iface != iface {
-            *depend_iface = iface.to_string();
-        }
-    }
-    Ok(())
 }
