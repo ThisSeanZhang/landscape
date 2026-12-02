@@ -168,6 +168,8 @@ impl LandscapeMapPath {
 // LAN ingress TC classifier priorities (smaller runs first)
 pub(crate) const TC_LAN_INGRESS_INTRO_PRIORITY: u32 = 1;
 pub(crate) const TC_LAN_INGRESS_DAO_PRIORITY: u32 = 2;
+// Container peer veth ingress TC classifier priority
+pub(crate) const TC_CONTAINER_INGRESS_PRIORITY: u32 = 1;
 
 // const FLOW_EGRESS_PRIORITY: u32 = 4;
 const LANDSCAPE_IPV4_TYPE: u8 = 0;

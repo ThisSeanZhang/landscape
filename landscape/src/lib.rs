@@ -29,7 +29,7 @@ pub mod lan_service;
 pub mod sys_service;
 
 // Backward-compatible re-exports from netlink module
-pub use crate::netlink::link::get_iface_by_name;
+pub use crate::netlink::link::{get_iface_by_index, get_iface_by_name};
 pub use netlink::address::set_iface_ip as set_iface_ip_no_limit;
 pub use netlink::address::{
     LandscapeSingleIpInfo, addresses_by_iface_id, addresses_by_iface_name, get_existing_linklocal,

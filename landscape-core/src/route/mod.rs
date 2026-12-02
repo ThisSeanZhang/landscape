@@ -41,6 +41,10 @@ pub(crate) type WanRoutesByOwner = HashMap<RouteOwner, WanRouteTarget>;
 pub(crate) type Ipv4LanRoutesByOwner = HashMap<String, Vec<LanRouteInfo>>;
 // Each IPv6 LAN route is keyed individually to support precise updates and removals.
 pub(crate) type Ipv6LanRoutesByKey = HashMap<LanIPv6RouteKey, LanRouteInfo>;
+// Multi-owner IPv6 LAN routes isolate system LAN/WAN services from secondary
+// producers (such as container bridges), so removing one owner never deletes
+// another owner's active route for the same prefix.
+pub(crate) type Ipv6LanRoutesByOwner = HashMap<String, Ipv6LanRoutesByKey>;
 
 #[derive(Clone)]
 pub struct IpRouteService {
@@ -63,7 +67,7 @@ pub struct IpRouteService {
     pub(crate) flow_target_sync_lock: Arc<Mutex<()>>,
 
     pub(crate) ipv4_lan_ifaces: ShareRwLock<Ipv4LanRoutesByOwner>,
-    pub(crate) ipv6_lan_ifaces: ShareRwLock<Ipv6LanRoutesByKey>,
+    pub(crate) ipv6_lan_ifaces: ShareRwLock<Ipv6LanRoutesByOwner>,
     // Last nexthop set successfully pushed into the kernel IPv4 default
     // route; `None` means "kernel state unknown / last sync failed" and
     // forces the next reconcile to run.

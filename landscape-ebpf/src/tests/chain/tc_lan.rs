@@ -831,4 +831,223 @@ mod tests {
         let _ = ctx;
         drop(backing);
     }
+
+    mod container_ingress_tests {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        use std::str::FromStr;
+
+        use landscape_common::net::MacAddr;
+        use libbpf_rs::{
+            ProgramInput,
+            skel::{OpenSkel, SkelBuilder as _},
+        };
+        use zerocopy::IntoBytes;
+
+        use crate::skel::tc_container_ingress::{
+            TcContainerIngressSkel, TcContainerIngressSkelBuilder,
+        };
+        use crate::tests::{
+            TestSkb,
+            helper::map::{
+                LAN_ROUTE_TYPE, insert_ip_mac_v4, insert_ip_mac_v6, insert_route4_lan_entry,
+                insert_route6_lan_entry,
+            },
+            isolated_pin_root,
+            pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn},
+        };
+
+        const RET_UNSPEC: i32 = -1;
+        const RET_REDIRECT: i32 = 7;
+
+        const BR_LAN_IFINDEX: u32 = 5;
+        const PODMAN_BRIDGE_IFINDEX: u32 = 12;
+        const CONTAINER_VETH_IFINDEX: u32 = 15;
+
+        const BR_LAN_MAC: [u8; 6] = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x05];
+        const PODMAN_MAC: [u8; 6] = [0x02, 0x42, 0x0a, 0x59, 0x00, 0x01];
+        const CLIENT_MAC: [u8; 6] = [0x0e, 0x8b, 0x6a, 0xc2, 0xb2, 0xd0];
+
+        fn mac(octets: [u8; 6]) -> MacAddr {
+            MacAddr(octets[0], octets[1], octets[2], octets[3], octets[4], octets[5])
+        }
+
+        // Declaration order guarantees `skel` drops before `_backing` even on
+        // assertion-panic unwind.
+        struct ContainerIngressTestHarness {
+            skel: TcContainerIngressSkel<'static>,
+            ctx: TestSkb,
+            _backing: crate::landscape::OwnedOpenObject,
+        }
+
+        fn load_container_ingress_skel(bridge_ifindex: u32) -> ContainerIngressTestHarness {
+            let mut builder = TcContainerIngressSkelBuilder::default();
+            let pin_root = isolated_pin_root("tc-container-ingress");
+            builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
+
+            let (backing, obj) = crate::landscape::OwnedOpenObject::new();
+            let mut open = builder.open(obj).expect("open tc_container_ingress");
+            open.maps.rodata_data.as_deref_mut().unwrap().container_bridge_ifindex = bridge_ifindex;
+            let skel = open.load().expect("load tc_container_ingress");
+
+            // br_lan: 192.168.5.0/24 (gw 192.168.5.1) + fd00:5::/64 (gw fd00:5::1)
+            insert_route4_lan_entry(
+                &skel.maps.rt4_lan_map,
+                24,
+                Ipv4Addr::new(192, 168, 5, 1),
+                Ipv4Addr::new(192, 168, 5, 1),
+                LAN_ROUTE_TYPE,
+                BR_LAN_IFINDEX,
+                true,
+                BR_LAN_MAC,
+            );
+            insert_route6_lan_entry(
+                &skel.maps.rt6_lan_map,
+                64,
+                Ipv6Addr::from_str("fd00:5::1").unwrap(),
+                Ipv6Addr::from_str("fd00:5::1").unwrap(),
+                LAN_ROUTE_TYPE,
+                BR_LAN_IFINDEX,
+                true,
+                BR_LAN_MAC,
+            );
+
+            // podman0: 10.89.0.0/24 (gw 10.89.0.1) + fd00:89::/64 (gw fd00:89::1)
+            insert_route4_lan_entry(
+                &skel.maps.rt4_lan_map,
+                24,
+                Ipv4Addr::new(10, 89, 0, 1),
+                Ipv4Addr::new(10, 89, 0, 1),
+                LAN_ROUTE_TYPE,
+                PODMAN_BRIDGE_IFINDEX,
+                true,
+                PODMAN_MAC,
+            );
+            insert_route6_lan_entry(
+                &skel.maps.rt6_lan_map,
+                64,
+                Ipv6Addr::from_str("fd00:89::1").unwrap(),
+                Ipv6Addr::from_str("fd00:89::1").unwrap(),
+                LAN_ROUTE_TYPE,
+                PODMAN_BRIDGE_IFINDEX,
+                true,
+                PODMAN_MAC,
+            );
+
+            // Client neighbor entries on br_lan
+            insert_ip_mac_v4(
+                &skel.maps.ip_mac_v4,
+                Ipv4Addr::new(192, 168, 5, 100),
+                mac(CLIENT_MAC),
+                mac(BR_LAN_MAC),
+                BR_LAN_IFINDEX,
+            );
+            insert_ip_mac_v6(
+                &skel.maps.ip_mac_v6,
+                Ipv6Addr::from_str("fd00:5::100").unwrap(),
+                mac(CLIENT_MAC),
+                mac(BR_LAN_MAC),
+                BR_LAN_IFINDEX,
+            );
+
+            let ctx = TestSkb {
+                ingress_ifindex: CONTAINER_VETH_IFINDEX,
+                ifindex: CONTAINER_VETH_IFINDEX,
+                ..Default::default()
+            };
+            ContainerIngressTestHarness { skel, ctx, _backing: backing }
+        }
+
+        fn run_packet(harness: &mut ContainerIngressTestHarness, pkt: &[u8]) -> (i32, Vec<u8>) {
+            let mut out = vec![0u8; pkt.len() + 64];
+            let res = harness
+                .skel
+                .progs
+                .tc_container_ingress
+                .test_run(ProgramInput {
+                    data_in: Some(pkt),
+                    data_out: Some(&mut out),
+                    context_in: Some(harness.ctx.as_mut_bytes()),
+                    ..Default::default()
+                })
+                .expect("run tc_container_ingress");
+            let data = res.data.unwrap_or_default().to_vec();
+            (res.return_value as i32, data)
+        }
+
+        #[test]
+        fn issue_265_ipv4_tproxy_return_redirects_to_br_lan_with_rewritten_macs() {
+            let mut harness = load_container_ingress_skel(PODMAN_BRIDGE_IFINDEX);
+            let pkt = simple_ipv4_tcp(Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(192, 168, 5, 100));
+            let (ret, out) = run_packet(&mut harness, &pkt);
+            assert_eq!(ret, RET_REDIRECT);
+            assert_eq!(&out[0..6], &CLIENT_MAC);
+            assert_eq!(&out[6..12], &BR_LAN_MAC);
+        }
+
+        #[test]
+        fn issue_265_ipv4_port_mapping_dnat_reply_from_container_subnet_passes_to_host() {
+            let mut harness = load_container_ingress_skel(PODMAN_BRIDGE_IFINDEX);
+            let pkt = simple_ipv4_tcp(Ipv4Addr::new(10, 89, 0, 2), Ipv4Addr::new(192, 168, 5, 100));
+            let (ret, _) = run_packet(&mut harness, &pkt);
+            assert_eq!(ret, RET_UNSPEC);
+        }
+
+        #[test]
+        fn issue_265_ipv4_router_own_ip_own_bridge_and_internet_pass_to_host() {
+            let mut harness = load_container_ingress_skel(PODMAN_BRIDGE_IFINDEX);
+
+            // Container -> router's own br_lan IP
+            let to_router =
+                simple_ipv4_tcp(Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(192, 168, 5, 1));
+            assert_eq!(run_packet(&mut harness, &to_router).0, RET_UNSPEC);
+
+            // Container -> its own bridge gateway / peer container
+            let to_own_bridge =
+                simple_ipv4_tcp(Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(10, 89, 0, 3));
+            assert_eq!(run_packet(&mut harness, &to_own_bridge).0, RET_UNSPEC);
+
+            // Container's own outbound connection to Internet
+            let to_internet =
+                simple_ipv4_tcp(Ipv4Addr::new(10, 89, 0, 2), Ipv4Addr::new(203, 0, 113, 10));
+            assert_eq!(run_packet(&mut harness, &to_internet).0, RET_UNSPEC);
+        }
+
+        #[test]
+        fn issue_265_ipv6_tproxy_return_redirects_and_container_subnet_passes_to_host() {
+            let mut harness = load_container_ingress_skel(PODMAN_BRIDGE_IFINDEX);
+
+            let tproxy_v6 = simple_ipv6_tcp_syn(
+                Ipv6Addr::from_str("2606:4700::1").unwrap(),
+                Ipv6Addr::from_str("fd00:5::100").unwrap(),
+            );
+            let (ret, out) = run_packet(&mut harness, &tproxy_v6);
+            assert_eq!(ret, RET_REDIRECT);
+            assert_eq!(&out[0..6], &CLIENT_MAC);
+            assert_eq!(&out[6..12], &BR_LAN_MAC);
+
+            // Container-subnet IPv6 source stays on host conntrack stack
+            let dnat_v6 = simple_ipv6_tcp_syn(
+                Ipv6Addr::from_str("fd00:89::2").unwrap(),
+                Ipv6Addr::from_str("fd00:5::100").unwrap(),
+            );
+            assert_eq!(run_packet(&mut harness, &dnat_v6).0, RET_UNSPEC);
+        }
+
+        #[test]
+        fn issue_265_broadcast_and_non_ip_frames_pass_to_host() {
+            let mut harness = load_container_ingress_skel(PODMAN_BRIDGE_IFINDEX);
+
+            let mut bcast =
+                simple_ipv4_tcp(Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(192, 168, 5, 100));
+            bcast[0..6].copy_from_slice(&[0xff; 6]);
+            assert_eq!(run_packet(&mut harness, &bcast).0, RET_UNSPEC);
+
+            // ARP frame (EtherType 0x0806)
+            let mut arp = [0u8; 42];
+            arp[0..6].copy_from_slice(&PODMAN_MAC);
+            arp[6..12].copy_from_slice(&CLIENT_MAC);
+            arp[12..14].copy_from_slice(&[0x08, 0x06]);
+            assert_eq!(run_packet(&mut harness, &arp).0, RET_UNSPEC);
+        }
+    }
 }
