@@ -32,13 +32,6 @@ impl DnsProviderProfileService {
         }
     }
 
-    pub async fn checked_set_profile(
-        &self,
-        config: DnsProviderProfile,
-    ) -> Result<DnsProviderProfile, DnsProviderProfileError> {
-        Ok(self.checked_set(config).await?)
-    }
-
     pub async fn validate_credentials(
         &self,
         request: DnsProviderCredentialCheckRequest,

@@ -1,5 +1,5 @@
 use landscape_common::domain::dns::redirect::DNSRedirectRule;
-use sea_orm::{DatabaseConnection, DbErr, EntityTrait};
+use sea_orm::DatabaseConnection;
 
 use crate::{
     DBId,
@@ -16,13 +16,6 @@ pub struct DNSRedirectRuleRepository {
 impl DNSRedirectRuleRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
-    }
-
-    pub async fn find_by_id(&self, id: DBId) -> Result<Option<DNSRedirectRule>, DbErr> {
-        Ok(DNSRedirectRuleConfigEntity::find_by_id(id)
-            .one(&self.db)
-            .await?
-            .map(DNSRedirectRule::from))
     }
 }
 

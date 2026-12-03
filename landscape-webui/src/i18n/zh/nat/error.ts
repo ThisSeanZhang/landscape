@@ -11,10 +11,6 @@ export default {
   "static_nat.duplicate_port": "第 {index} 项端口 {port} 重复",
   "static_nat.invalid_protocol":
     "第 {index} 项协议 {protocol} 必须为 6 (TCP) 或 17 (UDP)",
-  "static_nat.target_missing_ipv4_address":
-    "启用 IPv4 静态 NAT 映射需要支持 IPv4 的目标地址",
-  "static_nat.target_missing_ipv6_address":
-    "启用 IPv6 静态 NAT 映射需要支持 IPv6 的目标地址",
   "static_nat.local_target_all_ports_unsupported": "本机目标不支持开放全部端口",
   "static_nat.port_conflict":
     "静态 NAT 端口 {port} 与接口 '{iface_name}' 的动态范围冲突 (协议 {protocol}, 范围 {start}-{end})",

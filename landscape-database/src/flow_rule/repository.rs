@@ -8,7 +8,6 @@ use landscape_common::domain::flow::{
     FlowEntryMatchMode, FlowEntryRule, FlowRuleConfigError, FlowRuleError, FlowTarget,
     ResolvedFlowEntryMatchMode, ResolvedFlowEntryRule, RuntimeFlowConfig,
 };
-use migration::Expr;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
 
 use crate::DBId;
@@ -93,86 +92,7 @@ impl FlowConfigRepository {
         })
     }
 
-    /// 查询是否有其他 flow config（排除 exclude_id）包含相同的入口匹配规则
-    pub async fn find_conflict_by_entry_mode(
-        &self,
-        exclude_id: DBId,
-        mode: &FlowEntryMatchMode,
-    ) -> Result<Option<FlowConfig>, DbError> {
-        let (condition_sql, params) = match mode {
-            FlowEntryMatchMode::Mac { mac_addr } => (
-                "json_extract(json_each.value, '$.mode.t') = 'mac' AND json_extract(json_each.value, '$.mode.mac_addr') = ?",
-                vec![sea_orm::Value::String(Some(Box::new(mac_addr.to_string())))],
-            ),
-            FlowEntryMatchMode::Ip { ip, prefix_len } => (
-                "json_extract(json_each.value, '$.mode.t') = 'ip' AND json_extract(json_each.value, '$.mode.ip') = ? AND json_extract(json_each.value, '$.mode.prefix_len') = ?",
-                vec![
-                    sea_orm::Value::String(Some(Box::new(ip.to_string()))),
-                    sea_orm::Value::Int(Some(*prefix_len as i32)),
-                ],
-            ),
-            FlowEntryMatchMode::Device { device_id } => (
-                "json_extract(json_each.value, '$.mode.t') = 'device' AND json_extract(json_each.value, '$.mode.device_id') = ?",
-                vec![sea_orm::Value::String(Some(Box::new(device_id.to_string())))],
-            ),
-        };
-
-        let full_sql = format!(
-            "EXISTS (
-            SELECT 1 FROM json_each(flow_match_rules)
-            WHERE {}
-        )",
-            condition_sql
-        );
-
-        let expr = Expr::cust_with_values(&full_sql, params);
-
-        let result = FlowConfigEntity::find()
-            .filter(Column::Id.ne(exclude_id))
-            .filter(expr)
-            .one(&self.db)
-            .await?;
-
-        Ok(result.map(From::from))
-    }
-
-    pub async fn find_resolved_conflict_by_entry_mode(
-        &self,
-        exclude_id: DBId,
-        mode: &FlowEntryMatchMode,
-    ) -> Result<Option<FlowConfig>, DbError> {
-        let configs = self.list().await?;
-        let mut devices = self.load_devices_for_configs(&configs).await?;
-        if let FlowEntryMatchMode::Device { device_id } = mode
-            && !devices.contains_key(device_id)
-            && let Some(device) =
-                ConfigStore::find_by_id(&EnrolledDeviceRepository::new(self.db.clone()), *device_id)
-                    .await?
-        {
-            devices.insert(device.id, device);
-        }
-        let Some(target_mode) = resolve_flow_entry_mode(mode.clone(), &devices) else {
-            return Ok(None);
-        };
-
-        for config in configs {
-            if config.id == exclude_id {
-                continue;
-            }
-
-            for rule in &config.flow_match_rules {
-                if let Some(mode) = resolve_flow_entry_mode(rule.mode.clone(), &devices)
-                    && mode == target_mode
-                {
-                    return Ok(Some(config));
-                }
-            }
-        }
-
-        Ok(None)
-    }
-
-    pub async fn find_resolved_conflict_for_modes(
+    async fn find_resolved_conflict_for_modes(
         &self,
         exclude_id: DBId,
         modes: &[FlowEntryMatchMode],
@@ -206,7 +126,7 @@ impl FlowConfigRepository {
         Ok(None)
     }
 
-    pub async fn resolve_modes(
+    async fn resolve_modes(
         &self,
         modes: &[FlowEntryMatchMode],
     ) -> Result<Vec<(FlowEntryMatchMode, ResolvedFlowEntryMatchMode)>, FlowRuleError> {
@@ -237,7 +157,7 @@ impl FlowConfigRepository {
         Ok(devices.into_iter().map(|device| (device.id, device)).collect())
     }
 
-    pub async fn validate_modes_resolvable(
+    async fn validate_modes_resolvable(
         &self,
         modes: &[FlowEntryMatchMode],
     ) -> Result<(), FlowRuleError> {
@@ -327,7 +247,7 @@ fn into_resolved_match_mode(mode: FlowEntryMatchMode) -> Option<ResolvedFlowEntr
     }
 }
 
-pub fn find_duplicate_resolved_modes(
+fn find_duplicate_resolved_modes(
     resolved_modes: &[(FlowEntryMatchMode, ResolvedFlowEntryMatchMode)],
 ) -> Option<FlowEntryMatchMode> {
     let mut seen = HashMap::new();

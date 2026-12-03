@@ -1,8 +1,6 @@
 use std::fmt::Debug;
 
-use async_trait::async_trait;
 use landscape_common::database::FlowId;
-use landscape_common::database::error::DbError;
 use landscape_common::database::repository::LandscapeDBStore;
 use sea_orm::{
     ActiveModelBehavior, ActiveModelTrait, DatabaseConnection, EntityTrait, FromQueryResult,
@@ -15,7 +13,6 @@ pub trait UpdateActiveModel<ActiveModel> {
 }
 
 /// Sea-ORM-specific Repository trait (implementation detail).
-#[async_trait]
 pub trait Repository
 where
     Self: Sync + Send,
@@ -37,14 +34,6 @@ where
 
     /// Provides the database connection.
     fn db(&self) -> &DatabaseConnection;
-
-    /// Finds by ID.
-    #[allow(dead_code)]
-    async fn find_by_id(&self, id: Self::Id) -> Result<Option<Self::Data>, DbError> {
-        let pk_value = id.into();
-        let result = <Self::Entity as EntityTrait>::find_by_id(pk_value).one(self.db()).await?;
-        Ok(result.map(From::from))
-    }
 }
 
 /// Flow filter expression (Sea-ORM specific).

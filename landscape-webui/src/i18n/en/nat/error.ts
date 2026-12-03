@@ -18,10 +18,6 @@ export default {
   "static_nat.duplicate_port": "Port {port} at index {index} is duplicated",
   "static_nat.invalid_protocol":
     "Protocol {protocol} at index {index} must be 6 (TCP) or 17 (UDP)",
-  "static_nat.target_missing_ipv4_address":
-    "Enabled IPv4 static NAT mapping requires an IPv4-capable target",
-  "static_nat.target_missing_ipv6_address":
-    "Enabled IPv6 static NAT mapping requires an IPv6-capable target",
   "static_nat.local_target_all_ports_unsupported":
     "Local target does not support opening all ports",
   "static_nat.port_conflict":

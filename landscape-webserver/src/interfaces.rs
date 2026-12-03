@@ -199,11 +199,7 @@ async fn change_zone(
 
     let should_cleanup_dhcp_v4 = matches!(change_zone.zone.clone(), IfaceZoneType::Undefined);
     let dhcp_v4_cleanup = if should_cleanup_dhcp_v4 {
-        state
-            .managed
-            .dhcp_v4_server_service
-            .get_config_by_name(change_zone.iface_name.clone())
-            .await
+        state.managed.dhcp_v4_server_service.find_by_id(change_zone.iface_name.clone()).await?
     } else {
         None
     };

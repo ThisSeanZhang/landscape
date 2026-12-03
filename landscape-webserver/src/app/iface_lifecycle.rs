@@ -52,11 +52,8 @@ impl LandscapeApp {
         {
             tracing::error!(%error, "deleting DHCPv4 service for '{iface_name}' failed");
         }
-        if let Err(error) = self
-            .managed
-            .lan_ipv6_service
-            .delete_and_stop_iface_service(iface_name.to_string())
-            .await
+        if let Err(error) =
+            self.managed.lan_ipv6_service.delete_and_stop_service(iface_name.to_string()).await
         {
             tracing::error!(%error, "deleting LAN IPv6 service for '{iface_name}' failed");
         }

@@ -8,7 +8,7 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::domain::static_nat::config::StaticMapPair;
 use landscape_common::domain::static_nat::config4::{StaticNatMappingV4Config, StaticNatV4Target};
-use landscape_common::domain::static_nat::error::{StaticNatConfigError, StaticNatError};
+use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::nat::dataplane::NatDataplane;
 use landscape_common::event::hub::EnrolledDeviceEventReader;
 use landscape_common::utils::time::get_f64_timestamp;
@@ -63,15 +63,6 @@ impl StaticNat4MappingService {
         if let Err(error) = self.store.upsert_many(default_static_mapping_v4_rules()).await {
             tracing::error!("failed to seed default static NAT v4 rules: {error:?}");
         }
-    }
-
-    // --- V4 CRUD ---
-
-    pub async fn validate_runtime_target(
-        &self,
-        config: &StaticNatMappingV4Config,
-    ) -> Result<(), StaticNatError> {
-        self.store.validate_runtime_target_v4(config).await
     }
 
     pub async fn check_port_conflict(

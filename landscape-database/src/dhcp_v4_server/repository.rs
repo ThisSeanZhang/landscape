@@ -31,7 +31,7 @@ impl DHCPv4ServerRepository {
         Ok(exists.is_some())
     }
 
-    pub async fn check_ip_range_conflict(
+    async fn check_ip_range_conflict(
         &self,
         iface_name: String,
         server_ip: std::net::Ipv4Addr,

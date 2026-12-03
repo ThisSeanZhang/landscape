@@ -12,7 +12,6 @@ use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::domain::static_nat::config6::{
     StaticNatMappingV6Config, StaticNatV6PortConfig, StaticNatV6Target,
 };
-use landscape_common::domain::static_nat::error::StaticNatError;
 use landscape_common::domain::wan::nat::dataplane::NatDataplane;
 use landscape_common::utils::time::get_f64_timestamp;
 use landscape_core::lan_device::LanDeviceDirectory;
@@ -100,15 +99,6 @@ impl StaticNat6MappingService {
         if let Err(error) = self.store.upsert_many(default_static_mapping_v6_rules()).await {
             tracing::error!("failed to seed default static NAT v6 rules: {error:?}");
         }
-    }
-
-    // --- V6 CRUD ---
-
-    pub async fn validate_runtime_target(
-        &self,
-        config: &StaticNatMappingV6Config,
-    ) -> Result<(), StaticNatError> {
-        self.store.validate_runtime_target_v6(config).await
     }
 
     // --- Runtime ---

@@ -5,16 +5,13 @@ use landscape_common::{
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::error::DbError,
     database::store::{Change, ConfigStore},
-    domain::flow::{
-        FlowEntryMatchMode, FlowRuleError, config::FlowConfig, dataplane::FlowRuleDataplane,
-    },
+    domain::flow::{config::FlowConfig, dataplane::FlowRuleDataplane},
     domain::wan::link::WanLinkHealthState,
     event::dns::DnsEvent,
     event::hub::EnrolledDeviceEventReader,
 };
 use landscape_database::{
-    flow_rule::repository::{FlowConfigRepository, find_duplicate_resolved_modes},
-    provider::LandscapeDBServiceProvider,
+    flow_rule::repository::FlowConfigRepository, provider::LandscapeDBServiceProvider,
 };
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
@@ -139,31 +136,6 @@ impl FlowRuleService {
             self.dataplane.invalidate_lan_cache();
         }
         Ok(old)
-    }
-}
-
-impl FlowRuleService {
-    pub async fn find_resolved_conflict_for_modes(
-        &self,
-        exclude_id: uuid::Uuid,
-        modes: &[FlowEntryMatchMode],
-    ) -> Result<Option<(FlowEntryMatchMode, FlowConfig)>, FlowRuleError> {
-        self.store.find_resolved_conflict_for_modes(exclude_id, modes).await
-    }
-
-    pub async fn find_duplicate_resolved_mode(
-        &self,
-        modes: &[FlowEntryMatchMode],
-    ) -> Result<Option<FlowEntryMatchMode>, FlowRuleError> {
-        let resolved_modes = self.store.resolve_modes(modes).await?;
-        Ok(find_duplicate_resolved_modes(&resolved_modes))
-    }
-
-    pub async fn validate_modes_resolvable(
-        &self,
-        modes: &[FlowEntryMatchMode],
-    ) -> Result<(), FlowRuleError> {
-        self.store.validate_modes_resolvable(modes).await
     }
 }
 

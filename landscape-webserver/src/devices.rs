@@ -1,6 +1,7 @@
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
+use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::device::{EnrolledDevice, ValidateIpPayload};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -28,7 +29,7 @@ async fn check_iface_validity(
     Path(iface_name): Path<String>,
 ) -> LandscapeApiResult<Vec<EnrolledDevice>> {
     // 获取该网卡的 DHCP 范围用于校验
-    let config = app.managed.dhcp_v4_server_service.get_config_by_name(iface_name.clone()).await;
+    let config = app.managed.dhcp_v4_server_service.find_by_id(iface_name.clone()).await?;
 
     if let Some(c) = config {
         let invalid = app

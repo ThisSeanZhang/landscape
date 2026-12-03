@@ -47,15 +47,7 @@ async fn get_all_lan_ipv6_configs(
     State(state): State<LandscapeApp>,
 ) -> LandscapeApiResult<Vec<ApiLanIPv6ServiceConfigV2>> {
     LandscapeApiResp::success(
-        state
-            .managed
-            .lan_ipv6_service
-            .list()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(Into::into)
-            .collect(),
+        state.managed.lan_ipv6_service.list().await?.into_iter().map(Into::into).collect(),
     )
 }
 
@@ -73,8 +65,7 @@ async fn get_lan_ipv6_config(
     State(state): State<LandscapeApp>,
     Path(iface_name): Path<String>,
 ) -> LandscapeApiResult<ApiLanIPv6ServiceConfigV2> {
-    if let Some(iface_config) = state.managed.lan_ipv6_service.get_config_by_name(iface_name).await
-    {
+    if let Some(iface_config) = state.managed.lan_ipv6_service.find_by_id(iface_name).await? {
         LandscapeApiResp::success(iface_config.into())
     } else {
         Err(ServiceConfigError::NotFound { service_name: "LAN IPv6" })?
@@ -96,7 +87,7 @@ async fn handle_lan_ipv6(
     let pd_contexts = state.managed.wan_link_service.get_pd_prefix_contexts().await;
     config.config.validate_with_pd_context(Some(&pd_contexts))?;
 
-    state.managed.lan_ipv6_service.save_config(config).await?;
+    state.managed.lan_ipv6_service.handle_service_config(config).await?;
     state.managed.static_nat6_mapping_service.request_refresh();
     LandscapeApiResp::success(())
 }
@@ -112,7 +103,7 @@ async fn delete_and_stop_lan_ipv6(
     State(state): State<LandscapeApp>,
     Path(iface_name): Path<String>,
 ) -> LandscapeApiResult<Option<ServiceStatus>> {
-    let result = state.managed.lan_ipv6_service.delete_and_stop_iface_service(iface_name).await?;
+    let result = state.managed.lan_ipv6_service.delete_and_stop_service(iface_name).await?;
     state.managed.static_nat6_mapping_service.request_refresh();
     LandscapeApiResp::success(result)
 }

@@ -1,6 +1,5 @@
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
-use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore as LandscapeDBStore;
 use landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane;
 use landscape_common::domain::lan::ipv6::{IPv6ServiceMode, LanIPv6ServiceConfigV2};
@@ -373,24 +372,6 @@ impl ConfigStoreServiceController for LanIPv6ManagerService {
 }
 
 impl LanIPv6ManagerService {
-    pub async fn save_config(
-        &self,
-        config: LanIPv6ServiceConfigV2,
-    ) -> Result<LanIPv6ServiceConfigV2, landscape_common::domain::lan::ipv6::LanIPv6Error> {
-        Ok(self.handle_service_config(config).await?)
-    }
-
-    pub async fn get_config_by_name(&self, iface_name: String) -> Option<LanIPv6ServiceConfigV2> {
-        self.find_by_id(iface_name).await.ok().flatten()
-    }
-
-    pub async fn delete_and_stop_iface_service(
-        &self,
-        iface_name: String,
-    ) -> Result<Option<ServiceStatus>, DbError> {
-        self.delete_and_stop_service(iface_name).await
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn new(
         store_service: LandscapeDBServiceProvider,
@@ -572,13 +553,6 @@ impl LanIPv6ManagerService {
             mac_link_map_cache,
             dao_event_source,
         }
-    }
-
-    pub async fn refresh_iface_service(&self, iface_name: String) {
-        let Some(service_config) = self.get_config_by_name(iface_name).await else {
-            return;
-        };
-        let _ = self.get_service().update_service(service_config).await;
     }
 }
 

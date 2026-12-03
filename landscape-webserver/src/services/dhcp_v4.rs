@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
+use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
 use landscape_common::service::ServiceStatus;
 use landscape_common::service::controller::ConfigStoreServiceController;
@@ -50,7 +51,7 @@ async fn get_iface_service_config(
     Path(service_name): Path<String>,
 ) -> LandscapeApiResult<DHCPv4ServiceConfig> {
     if let Some(iface_config) =
-        state.managed.dhcp_v4_server_service.get_config_by_name(service_name.clone()).await
+        state.managed.dhcp_v4_server_service.find_by_id(service_name.clone()).await?
     {
         LandscapeApiResp::success(iface_config)
     } else {

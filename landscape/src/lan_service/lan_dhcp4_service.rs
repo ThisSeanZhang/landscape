@@ -9,7 +9,6 @@ use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
-use landscape_common::domain::lan::dhcpv4::{DhcpConfigError, DhcpError};
 use landscape_common::event::hub::{
     IfaceEventReader, LanDiscoveryEvent, LanDiscoveryEventSender, LanDiscoverySource,
 };
@@ -269,7 +268,6 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct DHCPv4ServerManagerService {
     service: ServiceManager<DHCPv4ServerStarter>,
     store: DHCPv4ServerRepository,
@@ -385,39 +383,6 @@ impl DHCPv4ServerManagerService {
 
         let store = store_service.dhcp_v4_server_store();
         Self { service, store, server_starter }
-    }
-
-    pub async fn check_ip_range_conflict(
-        &self,
-        new_config: &DHCPv4ServiceConfig,
-    ) -> Result<(), DhcpError> {
-        if let Some(conflict_iface) = self
-            .store
-            .check_ip_range_conflict(
-                new_config.iface_name.clone(),
-                new_config.config.server_ip_addr,
-                new_config.config.network_mask,
-            )
-            .await?
-        {
-            let (range_start, range_end) = new_config.config.get_ip_range();
-            return Err(
-                DhcpConfigError::IpConflict { conflict_iface, range_start, range_end }.into()
-            );
-        }
-
-        Ok(())
-    }
-
-    pub async fn get_config_by_name(&self, iface_name: String) -> Option<DHCPv4ServiceConfig> {
-        self.find_by_id(iface_name).await.ok().flatten()
-    }
-
-    pub async fn refresh_iface_service(&self, iface_name: String) {
-        let Some(service_config) = self.get_config_by_name(iface_name).await else {
-            return;
-        };
-        let _ = self.get_service().update_service(service_config).await;
     }
 
     pub async fn cleanup_lingering_iface_addr_if_present(&self, config: &DHCPv4ServiceConfig) {

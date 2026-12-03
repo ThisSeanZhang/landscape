@@ -54,14 +54,6 @@ pub enum StaticNatConfigError {
     #[api_error(id = "static_nat.invalid_protocol", status = 422)]
     InvalidProtocol { protocol: u8, index: usize },
 
-    #[error("Enabled IPv4 static NAT mapping requires an IPv4-capable target")]
-    #[api_error(id = "static_nat.target_missing_ipv4_address", status = 422)]
-    TargetMissingIpv4Address,
-
-    #[error("Enabled IPv6 static NAT mapping requires an IPv6-capable target")]
-    #[api_error(id = "static_nat.target_missing_ipv6_address", status = 422)]
-    TargetMissingIpv6Address,
-
     #[error("Local target does not support opening all ports")]
     #[api_error(id = "static_nat.local_target_all_ports_unsupported", status = 422)]
     LocalTargetAllPortsUnsupported,

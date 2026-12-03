@@ -1,12 +1,12 @@
 use landscape_common::database::FlowId;
 use landscape_common::database::ServiceConfigError;
 use landscape_common::database::error::DbError;
-use landscape_common::database::store::Change;
+use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::database::validator::{StoreValidator, ValidatableConfig};
 use landscape_common::domain::dns::rule::DNSRuleConfig;
 use landscape_common::domain::flow::{DEFAULT_FLOW_ID, FlowRuleConfigError};
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, QueryFilter,
+    ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
     TransactionTrait,
 };
 
@@ -25,10 +25,6 @@ pub struct DNSRuleRepository {
 impl DNSRuleRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
-    }
-
-    pub async fn find_by_id(&self, id: DBId) -> Result<Option<DNSRuleConfig>, DbErr> {
-        Ok(DNSRuleConfigEntity::find_by_id(id).one(&self.db).await?.map(DNSRuleConfig::from))
     }
 
     // REPO_DESIGN: `impl_repository!` cannot run cross-domain validation inside

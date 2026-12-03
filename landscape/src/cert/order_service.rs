@@ -300,11 +300,6 @@ impl CertService {
         Ok(saved)
     }
 
-    pub async fn delete_with_notify(&self, id: Uuid) -> Result<(), CertError> {
-        self.delete(id).await?;
-        Ok(())
-    }
-
     async fn sync_api_dynamic_dns_redirects(&self) {
         let Some(dns_redirect_service) = self.api_dns_redirect_service.as_ref() else {
             return;

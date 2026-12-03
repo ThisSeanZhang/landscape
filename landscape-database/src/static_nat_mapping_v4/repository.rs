@@ -60,7 +60,7 @@ impl StaticNatMappingV4Repository {
         Ok(devices.into_iter().map(|device| (device.id, device)).collect())
     }
 
-    pub async fn validate_runtime_target_v4(
+    async fn validate_runtime_target_v4(
         &self,
         config: &StaticNatMappingV4Config,
     ) -> Result<(), StaticNatError> {
@@ -88,7 +88,8 @@ impl StaticNatMappingV4Repository {
         Ok(())
     }
 
-    pub async fn has_dynamic_port_conflict(
+    #[cfg(test)]
+    async fn has_dynamic_port_conflict(
         &self,
         config: &StaticNatMappingV4Config,
     ) -> Result<bool, DbError> {

@@ -135,7 +135,7 @@ async fn legacy_sni_rules_support_load_reload_restart_and_unrelated_mutations() 
     ));
     // Loading normalizes the API/runtime view without silently rewriting storage.
     assert!(matches!(
-        Repository::find_by_id(&service.rules.store, sni.id)
+        ConfigStore::find_by_id(&service.rules.store, sni.id)
             .await
             .unwrap()
             .unwrap()
@@ -155,7 +155,7 @@ async fn legacy_sni_rules_support_load_reload_restart_and_unrelated_mutations() 
     renamed.name = "renamed-sni".into();
     service.rules.save_rule(renamed).await.unwrap();
     assert!(matches!(
-        Repository::find_by_id(&service.rules.store, sni.id)
+        ConfigStore::find_by_id(&service.rules.store, sni.id)
             .await
             .unwrap()
             .unwrap()

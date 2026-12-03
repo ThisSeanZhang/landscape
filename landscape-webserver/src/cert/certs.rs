@@ -117,7 +117,7 @@ async fn delete_cert(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<()> {
-    state.managed.cert_service.delete_with_notify(id).await?;
+    state.managed.cert_service.delete(id).await?;
     LandscapeApiResp::success(())
 }
 

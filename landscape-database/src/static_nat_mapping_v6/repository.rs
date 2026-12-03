@@ -63,7 +63,7 @@ impl StaticNatMappingV6Repository {
         Ok(devices.into_iter().map(|device| (device.id, device)).collect())
     }
 
-    pub async fn validate_runtime_target_v6(
+    async fn validate_runtime_target_v6(
         &self,
         config: &StaticNatMappingV6Config,
     ) -> Result<(), StaticNatError> {

@@ -1,8 +1,8 @@
 use sea_orm::prelude::Uuid;
 
 pub mod repository;
-pub mod validator;
-pub mod writer;
+pub(crate) mod validator;
+pub(crate) mod writer;
 
 pub mod ddns;
 pub mod dhcp_v4_server;
@@ -27,7 +27,6 @@ pub mod geo_site;
 pub mod route_lan;
 pub mod route_wan;
 
-pub mod static_nat_mapping;
 pub mod static_nat_mapping_v4;
 pub mod static_nat_mapping_v6;
 
@@ -64,7 +63,6 @@ pub(crate) type DBTimestamp = f64;
 /// ACME/geo/网关运行时/设备注册)。
 macro_rules! impl_repository {
     ($repo:ty, $model:ty, $entity:ty, $active:ty, $data:ty, $id:ty) => {
-        #[async_trait::async_trait]
         impl crate::repository::Repository for $repo {
             type Model = $model;
             type Entity = $entity;
