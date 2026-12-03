@@ -1,16 +1,20 @@
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 use landscape_common::{
-    database::ServiceConfigError,
-    database::{error::DbError, store::ConfigStore, validator::StoreValidator},
+    database::error::DbError,
     domain::device::{
         EnrolledDevice, EnrolledDeviceConfigError, should_validate_static_ipv6_suffix,
         validate_static_ipv6_suffix,
     },
 };
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
+};
 
 use crate::DBId;
-use crate::dhcp_v4_server::repository::DHCPv4ServerRepository;
+use crate::dhcp_v4_server::repository::is_ip_in_subnet_in;
+use crate::validator::{RepoValidator, reject};
 
 use super::entity::{Column, EnrolledDeviceActiveModel, EnrolledDeviceEntity, EnrolledDeviceModel};
 
@@ -19,44 +23,74 @@ pub struct EnrolledDeviceRepository {
     db: DatabaseConnection,
 }
 
+pub(crate) async fn find_devices_by_ids<C: ConnectionTrait>(
+    db: &C,
+    ids: impl IntoIterator<Item = DBId>,
+) -> Result<HashMap<DBId, EnrolledDevice>, DbError> {
+    let ids: Vec<DBId> = ids.into_iter().collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let models = EnrolledDeviceEntity::find().filter(Column::Id.is_in(ids)).all(db).await?;
+    Ok(models.into_iter().map(EnrolledDevice::from).map(|d| (d.id, d)).collect())
+}
+
+async fn find_by_ipv4_in<C: ConnectionTrait>(
+    db: &C,
+    ipv4: Ipv4Addr,
+) -> Result<Option<EnrolledDevice>, DbError> {
+    let ip_u32 = u32::from(ipv4);
+    let model = EnrolledDeviceEntity::find().filter(Column::Ipv4Int.eq(ip_u32)).one(db).await?;
+    Ok(model.map(Into::into))
+}
+
+async fn find_by_ipv6_in<C: ConnectionTrait>(
+    db: &C,
+    ipv6: Ipv6Addr,
+) -> Result<Option<EnrolledDevice>, DbError> {
+    let model =
+        EnrolledDeviceEntity::find().filter(Column::Ipv6.eq(ipv6.to_string())).one(db).await?;
+    Ok(model.map(Into::into))
+}
+
+async fn find_by_hostname_in<C: ConnectionTrait>(
+    db: &C,
+    hostname: String,
+) -> Result<Option<EnrolledDevice>, DbError> {
+    let model = EnrolledDeviceEntity::find().filter(Column::Hostname.eq(hostname)).one(db).await?;
+    Ok(model.map(Into::into))
+}
+
+async fn find_by_mac_in<C: ConnectionTrait>(
+    db: &C,
+    mac: String,
+) -> Result<Option<EnrolledDevice>, DbError> {
+    let model = EnrolledDeviceEntity::find().filter(Column::Mac.eq(mac)).one(db).await?;
+    Ok(model.map(Into::into))
+}
+
 impl EnrolledDeviceRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
 
     pub async fn find_by_ipv4(&self, ipv4: Ipv4Addr) -> Result<Option<EnrolledDevice>, DbError> {
-        use crate::repository::Repository;
-        let ip_u32 = u32::from(ipv4);
-        let model =
-            EnrolledDeviceEntity::find().filter(Column::Ipv4Int.eq(ip_u32)).one(self.db()).await?;
-        Ok(model.map(|m| m.into()))
+        find_by_ipv4_in(&self.db, ipv4).await
     }
 
     pub async fn find_by_ipv6(&self, ipv6: Ipv6Addr) -> Result<Option<EnrolledDevice>, DbError> {
-        use crate::repository::Repository;
-        let ipv6_str = ipv6.to_string();
-        let model =
-            EnrolledDeviceEntity::find().filter(Column::Ipv6.eq(ipv6_str)).one(self.db()).await?;
-        Ok(model.map(|m| m.into()))
+        find_by_ipv6_in(&self.db, ipv6).await
     }
 
     pub async fn find_by_hostname(
         &self,
         hostname: String,
     ) -> Result<Option<EnrolledDevice>, DbError> {
-        use crate::repository::Repository;
-        let model = EnrolledDeviceEntity::find()
-            .filter(Column::Hostname.eq(hostname))
-            .one(self.db())
-            .await?;
-        Ok(model.map(|m| m.into()))
+        find_by_hostname_in(&self.db, hostname).await
     }
 
     pub async fn find_by_mac(&self, mac: String) -> Result<Option<EnrolledDevice>, DbError> {
-        use crate::repository::Repository;
-        let model = EnrolledDeviceEntity::find().filter(Column::Mac.eq(mac)).one(self.db()).await?;
-
-        Ok(model.map(|m| m.into()))
+        find_by_mac_in(&self.db, mac).await
     }
 
     pub async fn find_by_iface(&self, iface_name: String) -> Result<Vec<EnrolledDevice>, DbError> {
@@ -157,79 +191,73 @@ crate::impl_repository!(
 );
 
 #[async_trait::async_trait]
-impl StoreValidator<EnrolledDevice> for EnrolledDeviceRepository {
-    async fn check_zone(&self, _config: &EnrolledDevice) -> Result<(), ServiceConfigError> {
+impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
+    async fn check_zone(
+        &self,
+        _txn: &DatabaseTransaction,
+        _config: &EnrolledDevice,
+    ) -> Result<(), DbError> {
         Ok(())
     }
 
-    async fn validate_cross(&self, config: &mut EnrolledDevice) -> Result<(), ServiceConfigError> {
+    async fn validate_cross(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &mut EnrolledDevice,
+    ) -> Result<(), DbError> {
         if let Some(ref hostname) = config.hostname {
             let trimmed = hostname.trim().to_string();
             config.hostname = Some(trimmed.clone());
 
-            if let Some(existing) = self
-                .find_by_hostname(trimmed.clone())
-                .await
-                .map_err(|e| ServiceConfigError::internal(e))?
+            if let Some(existing) = find_by_hostname_in(txn, trimmed.clone()).await?
                 && existing.id != config.id
             {
-                return Err(
-                    EnrolledDeviceConfigError::HostnameConflict { hostname: trimmed }.into()
-                );
+                return Err(reject(EnrolledDeviceConfigError::HostnameConflict {
+                    hostname: trimmed,
+                }));
             }
         }
 
         if let (Some(iface), Some(ipv4)) = (&config.iface_name, &config.ipv4) {
-            let is_valid = DHCPv4ServerRepository::new(self.db.clone())
-                .is_ip_in_subnet(iface.clone(), u32::from(*ipv4))
-                .await
-                .map_err(|e| ServiceConfigError::internal(e))?;
+            let is_valid = is_ip_in_subnet_in(txn, iface.clone(), u32::from(*ipv4)).await?;
             if !is_valid {
-                return Err(EnrolledDeviceConfigError::Ipv4OutOfDhcpRange {
+                return Err(reject(EnrolledDeviceConfigError::Ipv4OutOfDhcpRange {
                     ipv4: *ipv4,
                     iface_name: iface.clone(),
-                }
-                .into());
+                }));
             }
         }
 
-        if let Some(existing) = self
-            .find_by_mac(config.mac.to_string())
-            .await
-            .map_err(|e| ServiceConfigError::internal(e))?
+        if let Some(existing) = find_by_mac_in(txn, config.mac.to_string()).await?
             && existing.id != config.id
         {
-            return Err(EnrolledDeviceConfigError::MacConflict { mac: config.mac }.into());
+            return Err(reject(EnrolledDeviceConfigError::MacConflict { mac: config.mac }));
         }
 
         if let Some(ipv4) = &config.ipv4
-            && let Some(existing) =
-                self.find_by_ipv4(*ipv4).await.map_err(|e| ServiceConfigError::internal(e))?
+            && let Some(existing) = find_by_ipv4_in(txn, *ipv4).await?
             && existing.id != config.id
         {
-            return Err(EnrolledDeviceConfigError::Ipv4Conflict {
+            return Err(reject(EnrolledDeviceConfigError::Ipv4Conflict {
                 ipv4: *ipv4,
                 existing_mac: existing.mac,
-            }
-            .into());
+            }));
         }
 
         if let Some(ipv6) = &config.ipv6 {
-            let old =
-                self.find_by_id(config.id).await.map_err(|e| ServiceConfigError::internal(e))?;
+            let old: Option<EnrolledDevice> =
+                EnrolledDeviceEntity::find_by_id(config.id).one(txn).await?.map(Into::into);
             if should_validate_static_ipv6_suffix(old.and_then(|device| device.ipv6), *ipv6) {
-                validate_static_ipv6_suffix(*ipv6)?;
+                validate_static_ipv6_suffix(*ipv6).map_err(reject)?;
             }
 
-            if let Some(existing) =
-                self.find_by_ipv6(*ipv6).await.map_err(|e| ServiceConfigError::internal(e))?
+            if let Some(existing) = find_by_ipv6_in(txn, *ipv6).await?
                 && existing.id != config.id
             {
-                return Err(EnrolledDeviceConfigError::Ipv6Conflict {
+                return Err(reject(EnrolledDeviceConfigError::Ipv6Conflict {
                     ipv6: *ipv6,
                     existing_mac: existing.mac,
-                }
-                .into());
+                }));
             }
         }
 

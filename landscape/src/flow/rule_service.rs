@@ -3,7 +3,6 @@ use std::sync::Arc;
 use landscape_common::{
     concurrency::{spawn_task, task_label},
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
-    database::error::DbError,
     database::store::{Change, ConfigStore},
     domain::flow::{config::FlowConfig, dataplane::FlowRuleDataplane},
     domain::wan::link::WanLinkHealthState,
@@ -124,19 +123,6 @@ impl FlowRuleService {
         });
         self.route_service.sync_flow_wan_targets(&configs).await;
     }
-
-    pub async fn delete_flow_cascade(&self, id: Uuid) -> Result<Option<FlowConfig>, DbError> {
-        let old = self.store.delete_flow_with_rules(id).await?;
-        if let Some(old) = &old {
-            let flow_id = old.flow_id;
-            self.notify_deleted(old.clone()).await;
-            let _ =
-                self.dns_events_tx.send(DnsEvent::RulesChanged { flow_id: Some(flow_id) }).await;
-            self.dataplane.set_dst_ip_marks(flow_id, vec![]);
-            self.dataplane.invalidate_lan_cache();
-        }
-        Ok(old)
-    }
 }
 
 impl ConfigStoreFlowController for FlowRuleService {}
@@ -158,8 +144,12 @@ impl ConfigStoreController for FlowRuleService {
     }
 
     async fn notify_deleted(&self, old: Self::Config) {
+        let flow_id = old.flow_id;
         self.refresh_flow_matches().await;
-        self.route_service.clear_flow_wan_targets(old.flow_id).await;
+        self.route_service.clear_flow_wan_targets(flow_id).await;
+        let _ = self.dns_events_tx.send(DnsEvent::RulesChanged { flow_id: Some(flow_id) }).await;
+        self.dataplane.set_dst_ip_marks(flow_id, vec![]);
+        self.dataplane.invalidate_lan_cache();
     }
 }
 

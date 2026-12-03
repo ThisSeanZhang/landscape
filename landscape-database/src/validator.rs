@@ -1,90 +1,115 @@
 use landscape_common::database::ServiceConfigError;
-use landscape_common::database::store::ConfigStore;
+use landscape_common::database::error::DbError;
 use landscape_common::domain::iface::zone::{ZoneAwareConfig, ZoneRequirement};
-use landscape_common::domain::iface::{IfaceConfigError, IfaceZoneType};
-use sea_orm::DatabaseConnection;
+use landscape_common::domain::iface::{IfaceConfigError, IfaceZoneType, NetworkIfaceConfig};
+use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, EntityTrait};
 
-use crate::iface::repository::NetIfaceRepository;
-use crate::wan_link::repository::WanLinkRepository;
-use landscape_common::domain::wan::link::WanLinkKind;
+use crate::iface::entity::NetIfaceConfigEntity;
+use crate::wan_link::entity::WanLinkConfigEntity;
 
-/// 共享 zone 校验器:检查 config 的 iface 是否存在于 iface 表且
-/// zone 类型满足服务域的 [`ZoneRequirement`]。
-pub struct ZoneChecker {
-    db: DatabaseConnection,
+/// Wraps a domain config error into [`DbError::Validation`].
+pub(crate) fn reject(err: impl Into<ServiceConfigError>) -> DbError {
+    DbError::Validation(err.into())
 }
 
-impl ZoneChecker {
-    pub fn new(db: DatabaseConnection) -> Self {
-        Self { db }
+/// Repository-internal transactional validation and pre-delete hooks.
+///
+/// All methods run inside [`crate::writer::StoreWriter`]'s `txn_retry_loop!`
+/// against the active write transaction `txn`, so cross-table/cross-row checks
+/// and cascade deletes share the exact snapshot and atomicity of the write.
+/// Never query `self.db` inside these hooks — always pass `txn` so pooled
+/// single-connection in-memory databases cannot deadlock and WAL snapshot
+/// upgrades retry cleanly.
+#[async_trait::async_trait]
+pub(crate) trait RepoValidator<D>: Send + Sync {
+    /// Zone-aware domains delegate to [`check_zone`]; non-zone domains return `Ok(())`.
+    async fn check_zone(&self, txn: &DatabaseTransaction, config: &D) -> Result<(), DbError>;
+
+    /// Cross-table / cross-row validation and normalization inside the write txn.
+    /// On retry, `StoreWriter` passes a fresh clone of the caller's input.
+    async fn validate_cross(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &mut D,
+    ) -> Result<(), DbError>;
+
+    /// Pre-delete hook inside the delete txn (invoked when the row exists,
+    /// before `Entity::delete_by_id`). Can reject deletion (reference checks)
+    /// or cascade-delete dependent rows atomically.
+    async fn before_delete(&self, _txn: &DatabaseTransaction, _old: &D) -> Result<(), DbError> {
+        Ok(())
+    }
+}
+
+/// Shared zone check: verifies that `config.iface_name()` exists in the iface
+/// table and satisfies the domain's [`ZoneRequirement`].
+pub(crate) async fn check_zone<C, D>(db: &C, config: &D) -> Result<(), DbError>
+where
+    C: ConnectionTrait,
+    D: ZoneAwareConfig,
+{
+    let iface_name = config.iface_name();
+    let requirement = D::zone_requirement();
+
+    if matches!(requirement, ZoneRequirement::WanOrPpp)
+        && ppp_iface_is_declared(db, iface_name).await?
+    {
+        return Ok(());
     }
 
-    pub async fn check<C: ZoneAwareConfig>(&self, config: &C) -> Result<(), ServiceConfigError> {
-        let iface_name = config.iface_name();
-        let requirement = C::zone_requirement();
+    if iface_name == "docker0" && matches!(requirement, ZoneRequirement::LanOnly) {
+        return Ok(());
+    }
 
-        if matches!(requirement, ZoneRequirement::WanOrPpp)
-            && self.ppp_iface_is_declared(iface_name).await?
-        {
-            return Ok(());
+    let iface_config: NetworkIfaceConfig = NetIfaceConfigEntity::find_by_id(iface_name.to_string())
+        .one(db)
+        .await?
+        .map(Into::into)
+        .ok_or_else(|| reject(IfaceConfigError::NotFound(iface_name.to_string())))?;
+
+    let allowed = match requirement {
+        ZoneRequirement::WanOnly | ZoneRequirement::WanOrPpp => {
+            matches!(iface_config.zone_type, IfaceZoneType::Wan)
         }
-
-        if iface_name == "docker0" && matches!(requirement, ZoneRequirement::LanOnly) {
-            return Ok(());
+        ZoneRequirement::LanOnly => matches!(iface_config.zone_type, IfaceZoneType::Lan),
+        ZoneRequirement::LanOrUndefined => {
+            matches!(iface_config.zone_type, IfaceZoneType::Lan | IfaceZoneType::Undefined)
         }
+    };
 
-        let iface_config = NetIfaceRepository::new(self.db.clone())
-            .find_by_id(iface_name.to_string())
-            .await
-            .map_err(|e| ServiceConfigError::internal(e))?
-            .ok_or_else(|| IfaceConfigError::NotFound(iface_name.to_string()))?;
+    if allowed {
+        Ok(())
+    } else {
+        Err(reject(IfaceConfigError::ZoneMismatch {
+            service_name: D::service_kind(),
+            iface_name: iface_name.to_string(),
+        }))
+    }
+}
 
-        let allowed = match requirement {
-            ZoneRequirement::WanOnly | ZoneRequirement::WanOrPpp => {
-                matches!(iface_config.zone_type, IfaceZoneType::Wan)
-            }
-            ZoneRequirement::LanOnly => matches!(iface_config.zone_type, IfaceZoneType::Lan),
-            ZoneRequirement::LanOrUndefined => {
-                matches!(iface_config.zone_type, IfaceZoneType::Lan | IfaceZoneType::Undefined)
-            }
+/// Whether a pppd WAN link owns `iface_name` as its ppp device, with the
+/// link's attach iface still present.
+async fn ppp_iface_is_declared<C: ConnectionTrait>(
+    db: &C,
+    iface_name: &str,
+) -> Result<bool, DbError> {
+    let links: Vec<WanLinkConfig> =
+        WanLinkConfigEntity::find().all(db).await?.into_iter().map(Into::into).collect();
+    for link in links {
+        let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind else {
+            continue;
         };
-
-        if allowed {
-            Ok(())
-        } else {
-            Err(IfaceConfigError::ZoneMismatch {
-                service_name: C::service_kind(),
-                iface_name: iface_name.to_string(),
-            }
-            .into())
+        if ppp_iface_name != iface_name {
+            continue;
+        }
+        let attach_exists =
+            NetIfaceConfigEntity::find_by_id(link.attach_iface_name).one(db).await?.is_some();
+        if attach_exists {
+            return Ok(true);
         }
     }
-
-    /// Whether a pppd WAN link owns `iface_name` as its ppp device, with the
-    /// link's attach iface still present.
-    async fn ppp_iface_is_declared(&self, iface_name: &str) -> Result<bool, ServiceConfigError> {
-        let links = WanLinkRepository::new(self.db.clone())
-            .list()
-            .await
-            .map_err(|e| ServiceConfigError::internal(e))?;
-        for link in links {
-            let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind else {
-                continue;
-            };
-            if ppp_iface_name != iface_name {
-                continue;
-            }
-            let attach_exists = NetIfaceRepository::new(self.db.clone())
-                .find_by_id(link.attach_iface_name.clone())
-                .await
-                .map_err(|e| ServiceConfigError::internal(e))?
-                .is_some();
-            if attach_exists {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -154,19 +179,17 @@ mod tests {
         provider.iface_store().upsert(wan_iface("ens6")).await.unwrap();
         provider.wan_link_store().upsert(pppd_link("ens6", "ppp-ens6-1i73")).await.unwrap();
 
-        let checker = ZoneChecker::new(provider.database());
         let probe = PppProbe("ppp-ens6-1i73".to_string());
-        assert!(checker.check(&probe).await.is_ok());
+        assert!(check_zone(&provider.database(), &probe).await.is_ok());
     }
 
     #[tokio::test]
     async fn unknown_iface_is_rejected() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        let checker = ZoneChecker::new(provider.database());
         let probe = PppProbe("ppp-does-not-exist".to_string());
         assert!(matches!(
-            checker.check(&probe).await,
-            Err(ServiceConfigError::Iface(IfaceConfigError::NotFound(_)))
+            check_zone(&provider.database(), &probe).await,
+            Err(DbError::Validation(ServiceConfigError::Iface(IfaceConfigError::NotFound(_))))
         ));
     }
 }

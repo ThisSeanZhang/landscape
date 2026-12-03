@@ -1100,7 +1100,7 @@ impl ConfigStoreServiceController for WanLinkServiceManagerService {
         let service = self.clone();
         spawn_task_with_resource(task_label::task::WAN_LINK_CONFIG, config.id, async move {
             let _save = service.config_gate.read().await;
-            let change = service.get_store().upsert_preserving_chain_id(config).await?;
+            let change = service.get_store().checked_upsert(config).await?;
             service.notify_changed(vec![change.clone()]).await;
             service
                 .config_updates

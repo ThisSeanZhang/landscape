@@ -5,16 +5,19 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::flow::config::FlowConfig;
 use landscape_common::domain::flow::{
-    FlowEntryMatchMode, FlowEntryRule, FlowRuleConfigError, FlowRuleError, FlowTarget,
-    ResolvedFlowEntryMatchMode, ResolvedFlowEntryRule, RuntimeFlowConfig,
+    FlowEntryMatchMode, FlowEntryRule, FlowRuleConfigError, FlowTarget, ResolvedFlowEntryMatchMode,
+    ResolvedFlowEntryRule, RuntimeFlowConfig,
 };
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
+};
 
 use crate::DBId;
 use crate::dns_rule::entity::{DNSRuleConfigColumn, DNSRuleConfigEntity};
 use crate::dst_ip_rule::entity::{DstIpRuleConfigColumn, DstIpRuleConfigEntity};
-use crate::enrolled_device::repository::EnrolledDeviceRepository;
+use crate::enrolled_device::repository::find_devices_by_ids;
 use crate::flow_rule::entity::Column;
+use crate::validator::{RepoValidator, reject};
 
 use super::entity::{FlowConfigActiveModel, FlowConfigEntity, FlowConfigModel};
 
@@ -30,7 +33,7 @@ impl FlowConfigRepository {
 
     pub async fn list_runtime_configs(&self) -> Result<Vec<RuntimeFlowConfig>, DbError> {
         let configs = self.list().await?;
-        let devices = self.load_devices_for_configs(&configs).await?;
+        let devices = load_devices_for_configs(&self.db, &configs).await?;
         let mut result = Vec::new();
 
         for config in configs.into_iter().filter(|config| config.enable) {
@@ -46,129 +49,102 @@ impl FlowConfigRepository {
         Ok(result)
     }
 
-    async fn load_devices_for_configs(
-        &self,
-        configs: &[FlowConfig],
-    ) -> Result<DevicesById, DbError> {
-        let mut device_ids = HashSet::new();
-        for config in configs {
-            for rule in &config.flow_match_rules {
-                if let FlowEntryMatchMode::Device { device_id } = rule.mode {
-                    device_ids.insert(device_id);
-                }
-            }
-        }
-
-        let devices = EnrolledDeviceRepository::new(self.db.clone())
-            .find_ids(device_ids.into_iter().collect())
-            .await?;
-        Ok(devices.into_iter().map(|device| (device.id, device)).collect())
-    }
-
     pub async fn find_by_flow_id(&self, flow_id: FlowId) -> Result<Option<FlowConfig>, DbError> {
         let result =
             FlowConfigEntity::find().filter(Column::FlowId.eq(flow_id)).one(&self.db).await?;
 
         Ok(result.map(From::from))
     }
+}
 
-    pub async fn delete_flow_with_rules(&self, id: DBId) -> Result<Option<FlowConfig>, DbError> {
-        crate::writer::txn_retry_loop!(self, |txn| async move {
-            let model = FlowConfigEntity::find_by_id(id).one(txn).await?;
-            let Some(model) = model else {
-                return Ok::<_, crate::writer::UpsertErr>(None);
-            };
-            let flow_id = model.flow_id;
-            DNSRuleConfigEntity::delete_many()
-                .filter(DNSRuleConfigColumn::FlowId.eq(flow_id))
-                .exec(txn)
-                .await?;
-            DstIpRuleConfigEntity::delete_many()
-                .filter(DstIpRuleConfigColumn::FlowId.eq(flow_id))
-                .exec(txn)
-                .await?;
-            FlowConfigEntity::delete_by_id(id).exec(txn).await?;
-            Ok::<_, crate::writer::UpsertErr>(Some(model.into()))
-        })
+async fn load_devices_for_configs<C: ConnectionTrait>(
+    db: &C,
+    configs: &[FlowConfig],
+) -> Result<DevicesById, DbError> {
+    let mut device_ids = HashSet::new();
+    for config in configs {
+        for rule in &config.flow_match_rules {
+            if let FlowEntryMatchMode::Device { device_id } = rule.mode {
+                device_ids.insert(device_id);
+            }
+        }
+    }
+    find_devices_by_ids(db, device_ids).await
+}
+
+async fn load_devices_for_modes<C: ConnectionTrait>(
+    db: &C,
+    modes: &[FlowEntryMatchMode],
+) -> Result<DevicesById, DbError> {
+    find_devices_by_ids(db, collect_device_ids(modes.iter())).await
+}
+
+async fn find_resolved_conflict_for_modes<C: ConnectionTrait>(
+    db: &C,
+    exclude_id: DBId,
+    modes: &[FlowEntryMatchMode],
+) -> Result<Option<(FlowEntryMatchMode, FlowConfig)>, DbError> {
+    let configs: Vec<FlowConfig> =
+        FlowConfigEntity::find().all(db).await?.into_iter().map(Into::into).collect();
+    let mut devices = load_devices_for_configs(db, &configs).await?;
+    devices.extend(load_devices_for_modes(db, modes).await?);
+
+    if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
+        return Err(reject(FlowRuleConfigError::DeviceNotFound(device_id)));
     }
 
-    async fn find_resolved_conflict_for_modes(
-        &self,
-        exclude_id: DBId,
-        modes: &[FlowEntryMatchMode],
-    ) -> Result<Option<(FlowEntryMatchMode, FlowConfig)>, FlowRuleError> {
-        let configs = self.list().await?;
-        let mut devices = self.load_devices_for_configs(&configs).await?;
-        devices.extend(self.load_devices_for_modes(modes).await?);
-
-        if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
-            return Err(FlowRuleConfigError::DeviceNotFound(device_id).into());
-        }
-
-        for mode in modes {
-            let Some(resolved) = resolve_flow_entry_mode(mode.clone(), &devices) else {
+    for mode in modes {
+        let Some(resolved) = resolve_flow_entry_mode(mode.clone(), &devices) else {
+            continue;
+        };
+        for config in &configs {
+            if config.id == exclude_id {
                 continue;
-            };
-            for config in &configs {
-                if config.id == exclude_id {
-                    continue;
-                }
-                for rule in &config.flow_match_rules {
-                    if let Some(rule_mode) = resolve_flow_entry_mode(rule.mode.clone(), &devices)
-                        && rule_mode == resolved
-                    {
-                        return Ok(Some((mode.clone(), config.clone())));
-                    }
+            }
+            for rule in &config.flow_match_rules {
+                if let Some(rule_mode) = resolve_flow_entry_mode(rule.mode.clone(), &devices)
+                    && rule_mode == resolved
+                {
+                    return Ok(Some((mode.clone(), config.clone())));
                 }
             }
         }
-
-        Ok(None)
     }
 
-    async fn resolve_modes(
-        &self,
-        modes: &[FlowEntryMatchMode],
-    ) -> Result<Vec<(FlowEntryMatchMode, ResolvedFlowEntryMatchMode)>, FlowRuleError> {
-        let devices = self.load_devices_for_modes(modes).await?;
+    Ok(None)
+}
 
-        if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
-            return Err(FlowRuleConfigError::DeviceNotFound(device_id).into());
-        }
+async fn resolve_modes<C: ConnectionTrait>(
+    db: &C,
+    modes: &[FlowEntryMatchMode],
+) -> Result<Vec<(FlowEntryMatchMode, ResolvedFlowEntryMatchMode)>, DbError> {
+    let devices = load_devices_for_modes(db, modes).await?;
 
-        Ok(modes
-            .iter()
-            .filter_map(|mode| {
-                resolve_flow_entry_mode(mode.clone(), &devices).and_then(|resolved| {
-                    into_resolved_match_mode(resolved).map(|resolved| (mode.clone(), resolved))
-                })
+    if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
+        return Err(reject(FlowRuleConfigError::DeviceNotFound(device_id)));
+    }
+
+    Ok(modes
+        .iter()
+        .filter_map(|mode| {
+            resolve_flow_entry_mode(mode.clone(), &devices).and_then(|resolved| {
+                into_resolved_match_mode(resolved).map(|resolved| (mode.clone(), resolved))
             })
-            .collect())
+        })
+        .collect())
+}
+
+async fn validate_modes_resolvable<C: ConnectionTrait>(
+    db: &C,
+    modes: &[FlowEntryMatchMode],
+) -> Result<(), DbError> {
+    let devices = load_devices_for_modes(db, modes).await?;
+
+    if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
+        return Err(reject(FlowRuleConfigError::DeviceNotFound(device_id)));
     }
 
-    async fn load_devices_for_modes(
-        &self,
-        modes: &[FlowEntryMatchMode],
-    ) -> Result<DevicesById, DbError> {
-        let device_ids = collect_device_ids(modes.iter());
-        let devices = EnrolledDeviceRepository::new(self.db.clone())
-            .find_ids(device_ids.into_iter().collect())
-            .await?;
-        Ok(devices.into_iter().map(|device| (device.id, device)).collect())
-    }
-
-    async fn validate_modes_resolvable(
-        &self,
-        modes: &[FlowEntryMatchMode],
-    ) -> Result<(), FlowRuleError> {
-        let devices = self.load_devices_for_modes(modes).await?;
-
-        if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
-            return Err(FlowRuleConfigError::DeviceNotFound(device_id).into());
-        }
-
-        Ok(())
-    }
+    Ok(())
 }
 
 type DevicesById =
@@ -332,34 +308,24 @@ crate::impl_repository!(
 crate::impl_flow_store!(FlowConfigRepository, FlowConfigModel, FlowConfigEntity);
 
 #[async_trait::async_trait]
-impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowConfigRepository {
+impl RepoValidator<FlowConfig> for FlowConfigRepository {
     async fn check_zone(
         &self,
+        _txn: &DatabaseTransaction,
         _config: &FlowConfig,
-    ) -> Result<(), landscape_common::database::ServiceConfigError> {
+    ) -> Result<(), DbError> {
         Ok(())
     }
 
     async fn validate_cross(
         &self,
+        txn: &DatabaseTransaction,
         config: &mut FlowConfig,
-    ) -> Result<(), landscape_common::database::ServiceConfigError> {
-        fn map_err(e: FlowRuleError) -> landscape_common::database::ServiceConfigError {
-            match e {
-                FlowRuleError::Config(e) => e.into(),
-                FlowRuleError::Database(e) => {
-                    landscape_common::database::ServiceConfigError::internal(e)
-                }
-            }
-        }
-
+    ) -> Result<(), DbError> {
         // Interface targets reference wan links by uuid; resolve strictly
         // and refresh the net-iface name mirror.
         if config.flow_targets.iter().any(|t| matches!(t.target, FlowTarget::Interface { .. })) {
-            let links = crate::wan_link::repository::WanLinkRepository::new(self.db.clone())
-                .net_iface_map()
-                .await
-                .map_err(|e| landscape_common::database::ServiceConfigError::internal(e))?;
+            let links = crate::wan_link::repository::net_iface_map(txn).await?;
             for target in &mut config.flow_targets {
                 if let FlowTarget::Interface { link_id, name } = &mut target.target {
                     let iface = crate::wan_link::repository::resolve_wan_link_name(
@@ -376,26 +342,38 @@ impl landscape_common::database::validator::StoreValidator<FlowConfig> for FlowC
 
         let modes: Vec<_> = config.flow_match_rules.iter().map(|r| r.mode.clone()).collect();
 
-        self.validate_modes_resolvable(&modes).await.map_err(map_err)?;
+        validate_modes_resolvable(txn, &modes).await?;
 
-        let resolved_modes = self.resolve_modes(&modes).await.map_err(map_err)?;
+        let resolved_modes = resolve_modes(txn, &modes).await?;
         if let Some(duplicate) = find_duplicate_resolved_modes(&resolved_modes) {
-            return Err(landscape_common::database::ServiceConfigError::Flow(
-                FlowRuleConfigError::DuplicateEntryRule(duplicate.to_string()),
-            ));
+            return Err(reject(FlowRuleConfigError::DuplicateEntryRule(duplicate.to_string())));
         }
 
         if let Some((conflict_mode, conflict_config)) =
-            self.find_resolved_conflict_for_modes(config.id, &modes).await.map_err(map_err)?
+            find_resolved_conflict_for_modes(txn, config.id, &modes).await?
         {
-            return Err(landscape_common::database::ServiceConfigError::Flow(
-                FlowRuleConfigError::ConflictEntryRule {
-                    rule: conflict_mode.to_string(),
-                    flow_remark: conflict_config.remark,
-                    flow_id: conflict_config.flow_id,
-                },
-            ));
+            return Err(reject(FlowRuleConfigError::ConflictEntryRule {
+                rule: conflict_mode.to_string(),
+                flow_remark: conflict_config.remark,
+                flow_id: conflict_config.flow_id,
+            }));
         }
+        Ok(())
+    }
+
+    async fn before_delete(
+        &self,
+        txn: &DatabaseTransaction,
+        old: &FlowConfig,
+    ) -> Result<(), DbError> {
+        DNSRuleConfigEntity::delete_many()
+            .filter(DNSRuleConfigColumn::FlowId.eq(old.flow_id))
+            .exec(txn)
+            .await?;
+        DstIpRuleConfigEntity::delete_many()
+            .filter(DstIpRuleConfigColumn::FlowId.eq(old.flow_id))
+            .exec(txn)
+            .await?;
         Ok(())
     }
 }
@@ -565,8 +543,7 @@ mod cascade_delete_tests {
     async fn deleting_a_flow_removes_its_dns_and_dst_ip_rules() {
         let (provider, victim_flow_uuid) = setup_rules(7, 8).await;
 
-        let deleted =
-            provider.flow_rule_store().delete_flow_with_rules(victim_flow_uuid).await.unwrap();
+        let deleted = provider.flow_rule_store().delete_and_get(victim_flow_uuid).await.unwrap();
 
         assert_eq!(deleted.map(|config| config.flow_id), Some(7));
         assert!(provider.flow_rule_store().find_by_id(victim_flow_uuid).await.unwrap().is_none());
@@ -590,8 +567,7 @@ mod cascade_delete_tests {
     async fn deleting_a_missing_flow_deletes_nothing() {
         let (provider, _) = setup_rules(7, 8).await;
 
-        let deleted =
-            provider.flow_rule_store().delete_flow_with_rules(Uuid::new_v4()).await.unwrap();
+        let deleted = provider.flow_rule_store().delete_and_get(Uuid::new_v4()).await.unwrap();
 
         assert!(deleted.is_none());
         assert_eq!(provider.dns_rule_store().find_by_flow_id(7).await.unwrap().len(), 1);

@@ -1,13 +1,12 @@
-use landscape_common::database::ServiceConfigError;
 use landscape_common::database::error::DbError;
-use landscape_common::database::validator::StoreValidator;
 use landscape_common::domain::ddns::{DdnsJob, DdnsSource};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter};
 
 use super::entity::{Column, DdnsJobActiveModel, DdnsJobEntity, DdnsJobModel};
 use crate::DBId;
 use crate::repository::Repository;
-use crate::wan_link::repository::{WanLinkRepository, resolve_wan_link_name};
+use crate::validator::{RepoValidator, reject};
+use crate::wan_link::repository::{net_iface_map, resolve_wan_link_name};
 
 #[derive(Clone)]
 pub struct DdnsJobRepository {
@@ -35,20 +34,25 @@ crate::impl_repository!(
 );
 
 #[async_trait::async_trait]
-impl StoreValidator<DdnsJob> for DdnsJobRepository {
-    async fn check_zone(&self, _config: &DdnsJob) -> Result<(), ServiceConfigError> {
+impl RepoValidator<DdnsJob> for DdnsJobRepository {
+    async fn check_zone(
+        &self,
+        _txn: &DatabaseTransaction,
+        _config: &DdnsJob,
+    ) -> Result<(), DbError> {
         Ok(())
     }
 
     /// WAN sources reference wan links by uuid (`local_wan.link_id`,
     /// `enrolled_device.wan_pd_link_id`); resolve strictly and refresh the
     /// net-iface name mirrors.
-    async fn validate_cross(&self, config: &mut DdnsJob) -> Result<(), ServiceConfigError> {
-        config.normalize_for_save()?;
-        let links = WanLinkRepository::new(self.db.clone())
-            .net_iface_map()
-            .await
-            .map_err(|e| ServiceConfigError::internal(e))?;
+    async fn validate_cross(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &mut DdnsJob,
+    ) -> Result<(), DbError> {
+        config.normalize_for_save().map_err(reject)?;
+        let links = net_iface_map(txn).await?;
         for source in &mut config.sources {
             match source {
                 DdnsSource::LocalWan { link_id, iface_name, .. } => {

@@ -546,13 +546,6 @@ mod tests {
                 "Failed to read Geo source file",
             ),
             (
-                LandscapeApiError::ServiceConfig(ServiceConfigError::internal(
-                    "cross-table query failed",
-                )),
-                "internal.error",
-                "Config validation failed with an internal error",
-            ),
-            (
                 LandscapeApiError::Database(DbError::Internal(
                     "toml parse diagnostic detail".to_string(),
                 )),

@@ -7,13 +7,6 @@ pub enum ServiceConfigError {
     #[api_error(id = "service.config_not_found", status = 404)]
     NotFound { service_name: &'static str },
 
-    /// Validation could not complete (e.g. a cross-domain read failed);
-    /// the detailed reason is logged at the call site via [`Self::internal`],
-    /// never stored or shown to the frontend.
-    #[error("Config validation failed with an internal error")]
-    #[api_error(id = "internal.error", status = 500)]
-    Internal,
-
     /// Domain-specific config validation error, transparently delegated so its
     /// own `error_id`/status/args survive the generic store write path.
     #[error(transparent)]
@@ -71,15 +64,4 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Iface(#[from] crate::domain::iface::error::IfaceConfigError),
-}
-
-impl ServiceConfigError {
-    /// Log the internal reason with caller location server-side and return the
-    /// unit [`Self::Internal`] variant.
-    #[track_caller]
-    pub fn internal(reason: impl std::fmt::Display) -> Self {
-        let caller = std::panic::Location::caller();
-        tracing::error!(caller = %caller, "validation internal error: {reason}");
-        Self::Internal
-    }
 }

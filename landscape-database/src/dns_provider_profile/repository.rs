@@ -1,16 +1,19 @@
-use landscape_common::database::ServiceConfigError;
 use landscape_common::database::error::DbError;
-use landscape_common::database::validator::StoreValidator;
+use landscape_common::domain::cert::order::{CertConfig, CertType, ChallengeType};
 use landscape_common::domain::dns::provider_profile::{
     DnsProviderProfile, DnsProviderProfileConfigError,
 };
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
+};
 
 use super::entity::{
     Column, DnsProviderProfileActiveModel, DnsProviderProfileEntity, DnsProviderProfileModel,
 };
 use crate::DBId;
-use crate::repository::Repository;
+use crate::cert::entity::CertEntity;
+use crate::ddns::entity::{Column as DdnsColumn, DdnsJobEntity};
+use crate::validator::{RepoValidator, reject};
 
 #[derive(Clone)]
 pub struct DnsProviderProfileRepository {
@@ -23,10 +26,16 @@ impl DnsProviderProfileRepository {
     }
 
     pub async fn find_by_name(&self, name: &str) -> Result<Option<DnsProviderProfile>, DbError> {
-        let model =
-            DnsProviderProfileEntity::find().filter(Column::Name.eq(name)).one(self.db()).await?;
-        Ok(model.map(Into::into))
+        find_by_name_in(&self.db, name).await
     }
+}
+
+async fn find_by_name_in<C: ConnectionTrait>(
+    db: &C,
+    name: &str,
+) -> Result<Option<DnsProviderProfile>, DbError> {
+    let model = DnsProviderProfileEntity::find().filter(Column::Name.eq(name)).one(db).await?;
+    Ok(model.map(Into::into))
 }
 
 crate::impl_repository!(
@@ -39,22 +48,66 @@ crate::impl_repository!(
 );
 
 #[async_trait::async_trait]
-impl StoreValidator<DnsProviderProfile> for DnsProviderProfileRepository {
-    async fn check_zone(&self, _config: &DnsProviderProfile) -> Result<(), ServiceConfigError> {
+impl RepoValidator<DnsProviderProfile> for DnsProviderProfileRepository {
+    async fn check_zone(
+        &self,
+        _txn: &DatabaseTransaction,
+        _config: &DnsProviderProfile,
+    ) -> Result<(), DbError> {
         Ok(())
     }
 
     async fn validate_cross(
         &self,
+        txn: &DatabaseTransaction,
         config: &mut DnsProviderProfile,
-    ) -> Result<(), ServiceConfigError> {
+    ) -> Result<(), DbError> {
         config.name = config.name.trim().to_string();
-        if let Some(existing) =
-            self.find_by_name(&config.name).await.map_err(ServiceConfigError::internal)?
+        if let Some(existing) = find_by_name_in(txn, &config.name).await?
             && existing.id != config.id
         {
-            return Err(DnsProviderProfileConfigError::NameConflict(config.name.clone()).into());
+            return Err(reject(DnsProviderProfileConfigError::NameConflict(config.name.clone())));
         }
+        Ok(())
+    }
+
+    async fn before_delete(
+        &self,
+        txn: &DatabaseTransaction,
+        old: &DnsProviderProfile,
+    ) -> Result<(), DbError> {
+        let ddns_refs: Vec<String> = DdnsJobEntity::find()
+            .filter(DdnsColumn::ProviderProfileId.eq(old.id))
+            .all(txn)
+            .await?
+            .into_iter()
+            .map(|job| job.name)
+            .collect();
+        if !ddns_refs.is_empty() {
+            return Err(reject(DnsProviderProfileConfigError::InUseByDdns(ddns_refs.join(", "))));
+        }
+
+        let cert_refs: Vec<String> = CertEntity::find()
+            .all(txn)
+            .await?
+            .into_iter()
+            .map(CertConfig::from)
+            .filter(|cert| {
+                matches!(
+                    &cert.cert_type,
+                    CertType::Acme(acme)
+                        if matches!(
+                            &acme.challenge_type,
+                            ChallengeType::Dns { provider_profile_id } if *provider_profile_id == old.id
+                        )
+                )
+            })
+            .map(|cert| cert.name)
+            .collect();
+        if !cert_refs.is_empty() {
+            return Err(reject(DnsProviderProfileConfigError::InUseByCerts(cert_refs.join(", "))));
+        }
+
         Ok(())
     }
 }
@@ -64,7 +117,10 @@ mod tests {
     use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::domain::cert::order::DnsProviderConfig;
+    use landscape_common::domain::cert::order::{
+        AcmeCertConfig, CertConfig, CertType, ChallengeType, DnsProviderConfig,
+    };
+    use landscape_common::domain::ddns::{DdnsJob, DdnsRecordConfig};
     use landscape_common::domain::dns::provider_profile::{
         DnsProviderProfile, DnsProviderProfileConfigError,
     };
@@ -106,5 +162,81 @@ mod tests {
                 DnsProviderProfileConfigError::NameConflict(_)
             )))
         ));
+
+        // Intra-batch cross-row conflict must reject the second item and roll back the first.
+        let result = store
+            .checked_upsert_many(vec![cf_profile("batch-dup"), cf_profile("  batch-dup ")])
+            .await;
+        assert!(matches!(
+            result,
+            Err(DbError::Validation(ServiceConfigError::DnsProviderProfile(
+                DnsProviderProfileConfigError::NameConflict(_)
+            )))
+        ));
+        assert!(store.find_by_name("batch-dup").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_rejects_profile_referenced_by_ddns_or_cert() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let store = provider.dns_provider_profile_store();
+        let saved = store.checked_upsert(cf_profile("in-use")).await.unwrap().new;
+
+        let job = DdnsJob {
+            id: Uuid::new_v4(),
+            name: "home-ddns".to_string(),
+            enable: false,
+            sources: vec![],
+            zone_name: "example.com".to_string(),
+            provider_profile_id: saved.id,
+            ttl: None,
+            max_ips_per_record: 1,
+            records: vec![DdnsRecordConfig { name: "@".to_string(), enable: true }],
+            update_at: 0.0,
+        };
+        provider.ddns_job_store().upsert(job.clone()).await.unwrap();
+
+        assert!(matches!(
+            store.delete_and_get(saved.id).await,
+            Err(DbError::Validation(ServiceConfigError::DnsProviderProfile(
+                DnsProviderProfileConfigError::InUseByDdns(_)
+            )))
+        ));
+        provider.ddns_job_store().delete_and_get(job.id).await.unwrap();
+
+        let cert = CertConfig {
+            id: Uuid::new_v4(),
+            name: "wildcard-cert".to_string(),
+            domains: vec!["*.example.com".to_string()],
+            status: Default::default(),
+            private_key: None,
+            certificate: None,
+            certificate_chain: None,
+            expires_at: None,
+            issued_at: None,
+            status_message: None,
+            cert_type: CertType::Acme(AcmeCertConfig {
+                account_id: Uuid::new_v4(),
+                challenge_type: ChallengeType::Dns { provider_profile_id: saved.id },
+                key_type: Default::default(),
+                acme_order_url: None,
+                auto_renew: true,
+                renew_before_days: 30,
+            }),
+            for_api: false,
+            for_gateway: false,
+            update_at: 0.0,
+        };
+        provider.cert_store().upsert(cert.clone()).await.unwrap();
+
+        assert!(matches!(
+            store.delete_and_get(saved.id).await,
+            Err(DbError::Validation(ServiceConfigError::DnsProviderProfile(
+                DnsProviderProfileConfigError::InUseByCerts(_)
+            )))
+        ));
+
+        provider.cert_store().delete_and_get(cert.id).await.unwrap();
+        assert!(store.delete_and_get(saved.id).await.unwrap().is_some());
     }
 }

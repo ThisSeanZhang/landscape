@@ -165,7 +165,7 @@ async fn delete_wan_link(
 }
 
 /// Runtime-state (netlink) validation only. Cross-link rules and the WAN
-/// zone check live in `WanLinkRepository`'s `StoreValidator`, injected
+/// zone check live in `WanLinkRepository`'s `RepoValidator`, injected
 /// into the checked write path; section-level rules live in
 /// `ValidatableConfig for WanLinkConfig`. `old` is the stored config when
 /// updating.

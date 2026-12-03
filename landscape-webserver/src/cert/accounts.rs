@@ -44,9 +44,6 @@ async fn create_cert_account(
     State(state): State<LandscapeApp>,
     JsonBody(account): JsonBody<CertAccountConfig>,
 ) -> LandscapeApiResult<CertAccountConfig> {
-    if account.id != ConfigId::default() {
-        state.managed.cert_service.ensure_account_mutation_allowed(account.id).await?;
-    }
     let result = state.managed.cert_account_service.checked_set(account).await?;
     LandscapeApiResp::success(result)
 }
@@ -87,7 +84,6 @@ async fn delete_cert_account(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<()> {
-    state.managed.cert_service.ensure_account_mutation_allowed(id).await?;
     state.managed.cert_account_service.delete(id).await?;
     LandscapeApiResp::success(())
 }

@@ -1,16 +1,15 @@
-use landscape_common::database::ServiceConfigError;
-use landscape_common::database::store::ConfigStore;
-use landscape_common::database::validator::StoreValidator;
+use landscape_common::database::error::DbError;
 use landscape_common::domain::lan::ipv6::{
     LanIPv6ConfigError, LanIPv6ServiceConfigV2, PrefixParentSource,
     validate_global_prefix_conflicts,
 };
-use sea_orm::DatabaseConnection;
+use sea_orm::{DatabaseConnection, DatabaseTransaction, EntityTrait};
 
 use super::entity::{
     LanIPv6ServiceConfigV2ActiveModel, LanIPv6ServiceConfigV2Entity, LanIPv6ServiceConfigV2Model,
 };
-use crate::wan_link::repository::{WanLinkRepository, resolve_wan_link_name};
+use crate::validator::{RepoValidator, reject};
+use crate::wan_link::repository::{net_iface_map, resolve_wan_link_name};
 
 #[derive(Clone)]
 pub struct LanIPv6V2ServiceRepository {
@@ -33,9 +32,13 @@ crate::impl_repository!(
 );
 
 #[async_trait::async_trait]
-impl StoreValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
-    async fn check_zone(&self, config: &LanIPv6ServiceConfigV2) -> Result<(), ServiceConfigError> {
-        crate::validator::ZoneChecker::new(self.db.clone()).check(config).await
+impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
+    async fn check_zone(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &LanIPv6ServiceConfigV2,
+    ) -> Result<(), DbError> {
+        crate::validator::check_zone(txn, config).await
     }
 
     /// PD prefix-group parents reference wan links by uuid
@@ -44,24 +47,22 @@ impl StoreValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
     /// all stored LAN IPv6 configs.
     async fn validate_cross(
         &self,
+        txn: &DatabaseTransaction,
         config: &mut LanIPv6ServiceConfigV2,
-    ) -> Result<(), ServiceConfigError> {
+    ) -> Result<(), DbError> {
         if config
             .config
             .prefix_groups
             .iter()
             .any(|group| matches!(group.parent, PrefixParentSource::Pd { .. }))
         {
-            let links = WanLinkRepository::new(self.db.clone())
-                .net_iface_map()
-                .await
-                .map_err(|e| ServiceConfigError::internal(e))?;
+            let links = net_iface_map(txn).await?;
             for group in &mut config.config.prefix_groups {
                 let PrefixParentSource::Pd { link_id, depend_iface, .. } = &mut group.parent else {
                     continue;
                 };
                 if link_id.is_nil() {
-                    return Err(LanIPv6ConfigError::MissingPdWanLink.into());
+                    return Err(reject(LanIPv6ConfigError::MissingPdWanLink));
                 }
                 let iface = resolve_wan_link_name(&links, *link_id, "PD parent")?;
                 if depend_iface != iface {
@@ -70,8 +71,13 @@ impl StoreValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
             }
         }
 
-        let existing = self.list().await.map_err(|e| ServiceConfigError::internal(e))?;
-        validate_global_prefix_conflicts(config, &existing, None)?;
+        let existing: Vec<LanIPv6ServiceConfigV2> = LanIPv6ServiceConfigV2Entity::find()
+            .all(txn)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        validate_global_prefix_conflicts(config, &existing, None).map_err(reject)?;
         Ok(())
     }
 }

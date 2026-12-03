@@ -7,18 +7,19 @@ use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::domain::static_nat::config4::{
     RuntimeStaticNatMappingV4Config, StaticNatMappingV4Config, StaticNatV4Target,
 };
-use landscape_common::domain::static_nat::error::{StaticNatConfigError, StaticNatError};
-use landscape_common::domain::wan::link::RuntimeWanLinkConfig;
+use landscape_common::domain::static_nat::error::StaticNatConfigError;
+use landscape_common::domain::wan::link::{RuntimeWanLinkConfig, WanLinkConfig};
 use landscape_common::domain::wan::nat::config::NatConfig;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait};
 
 use super::entity::{
     StaticNatMappingV4ConfigActiveModel, StaticNatMappingV4ConfigEntity,
     StaticNatMappingV4ConfigModel,
 };
 use crate::DBId;
-use crate::enrolled_device::repository::EnrolledDeviceRepository;
-use crate::wan_link::repository::WanLinkRepository;
+use crate::enrolled_device::repository::find_devices_by_ids;
+use crate::validator::{RepoValidator, reject};
+use crate::wan_link::entity::WanLinkConfigEntity;
 
 #[derive(Clone)]
 pub struct StaticNatMappingV4Repository {
@@ -34,58 +35,13 @@ impl StaticNatMappingV4Repository {
         &self,
     ) -> Result<Vec<RuntimeStaticNatMappingV4Config>, DbError> {
         let configs: Vec<StaticNatMappingV4Config> = self.list().await?;
-        let devices = self.load_devices_for_configs(&configs).await?;
+        let devices = load_devices_for_configs(&self.db, &configs).await?;
 
         Ok(configs
             .into_iter()
             .filter(|config| config.enable)
             .filter_map(|config| resolve_static_nat_mapping_v4_config(config, &devices))
             .collect())
-    }
-
-    async fn load_devices_for_configs(
-        &self,
-        configs: &[StaticNatMappingV4Config],
-    ) -> Result<HashMap<DBId, EnrolledDevice>, DbError> {
-        let mut device_ids = HashSet::new();
-        for config in configs {
-            if let Some(StaticNatV4Target::Device { device_id }) = config.lan_target.as_ref() {
-                device_ids.insert(*device_id);
-            }
-        }
-
-        let devices = EnrolledDeviceRepository::new(self.db.clone())
-            .find_ids(device_ids.into_iter().collect())
-            .await?;
-        Ok(devices.into_iter().map(|device| (device.id, device)).collect())
-    }
-
-    async fn validate_runtime_target_v4(
-        &self,
-        config: &StaticNatMappingV4Config,
-    ) -> Result<(), StaticNatError> {
-        let devices = self.load_devices_for_configs(std::slice::from_ref(config)).await?;
-
-        if config.enable && !config.l4_protocols.is_empty() {
-            match config.lan_target.as_ref() {
-                None => return Err(StaticNatError::Config(StaticNatConfigError::MissingLanTarget)),
-                Some(StaticNatV4Target::Device { device_id }) => {
-                    let Some(device) = devices.get(device_id) else {
-                        return Err(StaticNatError::Config(StaticNatConfigError::DeviceNotFound(
-                            *device_id,
-                        )));
-                    };
-                    if device.ipv4.is_none() {
-                        return Err(StaticNatError::Config(
-                            StaticNatConfigError::DeviceMissingIpv4(*device_id),
-                        ));
-                    }
-                }
-                Some(StaticNatV4Target::Address { .. } | StaticNatV4Target::Local) => {}
-            }
-        }
-
-        Ok(())
     }
 
     #[cfg(test)]
@@ -120,49 +76,93 @@ impl StaticNatMappingV4Repository {
     /// defaults) of every `nat.enable` wan link, paired with the link's
     /// section iface name.
     pub async fn enabled_link_nats(&self) -> Result<Vec<(String, NatConfig)>, DbError> {
-        Ok(WanLinkRepository::new(self.db.clone())
-            .list()
-            .await?
-            .into_iter()
-            .filter(|link| link.nat.enable)
-            .map(|link| {
-                let nat = RuntimeWanLinkConfig::from_config(&link).nat;
-                (
-                    link.section_iface_name().to_string(),
-                    NatConfig {
-                        tcp_range: nat.tcp_range,
-                        udp_range: nat.udp_range,
-                        icmp_in_range: nat.icmp_in_range,
-                    },
-                )
-            })
-            .collect())
+        enabled_link_nats_in(&self.db).await
+    }
+}
+
+async fn load_devices_for_configs<C: ConnectionTrait>(
+    db: &C,
+    configs: &[StaticNatMappingV4Config],
+) -> Result<HashMap<DBId, EnrolledDevice>, DbError> {
+    let mut device_ids = HashSet::new();
+    for config in configs {
+        if let Some(StaticNatV4Target::Device { device_id }) = config.lan_target.as_ref() {
+            device_ids.insert(*device_id);
+        }
+    }
+    find_devices_by_ids(db, device_ids).await
+}
+
+async fn validate_runtime_target_v4<C: ConnectionTrait>(
+    db: &C,
+    config: &StaticNatMappingV4Config,
+) -> Result<(), DbError> {
+    let devices = load_devices_for_configs(db, std::slice::from_ref(config)).await?;
+
+    if config.enable && !config.l4_protocols.is_empty() {
+        match config.lan_target.as_ref() {
+            None => return Err(reject(StaticNatConfigError::MissingLanTarget)),
+            Some(StaticNatV4Target::Device { device_id }) => {
+                let Some(device) = devices.get(device_id) else {
+                    return Err(reject(StaticNatConfigError::DeviceNotFound(*device_id)));
+                };
+                if device.ipv4.is_none() {
+                    return Err(reject(StaticNatConfigError::DeviceMissingIpv4(*device_id)));
+                }
+            }
+            Some(StaticNatV4Target::Address { .. } | StaticNatV4Target::Local) => {}
+        }
     }
 
-    async fn validate_no_static_port_overlap(
-        &self,
-        config: &StaticNatMappingV4Config,
-    ) -> Result<(), ServiceConfigError> {
-        let others = self.list().await.map_err(|e| ServiceConfigError::internal(e))?;
-        for other in others.iter().filter(|m| m.enable && m.id != config.id) {
-            for proto in &config.l4_protocols {
-                if !other.l4_protocols.contains(proto) {
-                    continue;
-                }
-                for pair in &config.mapping_pair_ports {
-                    if other.mapping_pair_ports.iter().any(|p| p.wan_port == pair.wan_port) {
-                        return Err(StaticNatConfigError::StaticPortConflict {
-                            port: pair.wan_port,
-                            protocol: *proto,
-                            other_id: other.id,
-                        }
-                        .into());
-                    }
+    Ok(())
+}
+
+async fn enabled_link_nats_in<C: ConnectionTrait>(
+    db: &C,
+) -> Result<Vec<(String, NatConfig)>, DbError> {
+    Ok(WanLinkConfigEntity::find()
+        .all(db)
+        .await?
+        .into_iter()
+        .map(WanLinkConfig::from)
+        .filter(|link| link.nat.enable)
+        .map(|link| {
+            let nat = RuntimeWanLinkConfig::from_config(&link).nat;
+            (
+                link.section_iface_name().to_string(),
+                NatConfig {
+                    tcp_range: nat.tcp_range,
+                    udp_range: nat.udp_range,
+                    icmp_in_range: nat.icmp_in_range,
+                },
+            )
+        })
+        .collect())
+}
+
+async fn validate_no_static_port_overlap<C: ConnectionTrait>(
+    db: &C,
+    config: &StaticNatMappingV4Config,
+) -> Result<(), DbError> {
+    let others: Vec<StaticNatMappingV4Config> =
+        StaticNatMappingV4ConfigEntity::find().all(db).await?.into_iter().map(Into::into).collect();
+    for other in others.iter().filter(|m| m.enable && m.id != config.id) {
+        for proto in &config.l4_protocols {
+            if !other.l4_protocols.contains(proto) {
+                continue;
+            }
+            for pair in &config.mapping_pair_ports {
+                if other.mapping_pair_ports.iter().any(|p| p.wan_port == pair.wan_port) {
+                    return Err(reject(StaticNatConfigError::StaticPortConflict {
+                        port: pair.wan_port,
+                        protocol: *proto,
+                        other_id: other.id,
+                    }));
                 }
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 fn resolve_static_nat_mapping_v4_config(
@@ -202,52 +202,50 @@ crate::impl_repository!(
 );
 
 #[async_trait::async_trait]
-impl landscape_common::database::validator::StoreValidator<StaticNatMappingV4Config>
-    for StaticNatMappingV4Repository
-{
+impl RepoValidator<StaticNatMappingV4Config> for StaticNatMappingV4Repository {
     async fn check_zone(
         &self,
+        _txn: &DatabaseTransaction,
         _config: &StaticNatMappingV4Config,
-    ) -> Result<(), landscape_common::database::ServiceConfigError> {
+    ) -> Result<(), DbError> {
         Ok(())
     }
 
     async fn validate_cross(
         &self,
+        txn: &DatabaseTransaction,
         config: &mut StaticNatMappingV4Config,
-    ) -> Result<(), landscape_common::database::ServiceConfigError> {
+    ) -> Result<(), DbError> {
         crate::wan_link::repository::resolve_wan_link_binding(
-            self.db.clone(),
+            txn,
             &mut config.wan_link_id,
             &mut config.wan_iface_name,
         )
         .await?;
-        self.validate_runtime_target_v4(config).await.map_err(|error| match error {
-            StaticNatError::Config(error) => ServiceConfigError::from(error),
-            StaticNatError::Database(error) => ServiceConfigError::internal(error),
-        })?;
+        validate_runtime_target_v4(txn, config).await?;
         if !config.enable {
             return Ok(());
         }
-        self.validate_no_static_port_overlap(config).await?;
-        for (iface_name, nat_config) in
-            self.enabled_link_nats().await.map_err(|e| ServiceConfigError::internal(e))?
-        {
-            config.validate_no_dynamic_port_overlap(&nat_config).map_err(|e| match e {
-                ServiceConfigError::StaticNat(StaticNatConfigError::PortInDynamicRange {
-                    port,
-                    protocol,
-                    start,
-                    end,
-                    ..
-                }) => ServiceConfigError::StaticNat(StaticNatConfigError::PortConflict {
-                    port,
-                    iface_name,
-                    protocol,
-                    start,
-                    end,
-                }),
-                other => other,
+        validate_no_static_port_overlap(txn, config).await?;
+        for (iface_name, nat_config) in enabled_link_nats_in(txn).await? {
+            config.validate_no_dynamic_port_overlap(&nat_config).map_err(|e| {
+                let mapped = match e {
+                    ServiceConfigError::StaticNat(StaticNatConfigError::PortInDynamicRange {
+                        port,
+                        protocol,
+                        start,
+                        end,
+                        ..
+                    }) => ServiceConfigError::StaticNat(StaticNatConfigError::PortConflict {
+                        port,
+                        iface_name: iface_name.clone(),
+                        protocol,
+                        start,
+                        end,
+                    }),
+                    other => other,
+                };
+                DbError::Validation(mapped)
             })?;
         }
         Ok(())

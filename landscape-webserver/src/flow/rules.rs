@@ -110,6 +110,6 @@ async fn del_flow_rule(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<()> {
-    state.managed.flow_rule_service.delete_flow_cascade(id).await?;
+    state.managed.flow_rule_service.delete(id).await?;
     LandscapeApiResp::success(())
 }

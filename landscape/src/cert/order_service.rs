@@ -609,7 +609,7 @@ impl CertService {
         }
 
         blockers.sort_unstable();
-        Err(CertError::Service(CertServiceError::AccountHasActiveCertificates(blockers.join(", "))))
+        Err(CertError::Config(CertConfigError::AccountHasActiveCertificates(blockers.join(", "))))
     }
 
     pub async fn sync_account_status_hint(&self, account_id: Uuid, account_status: &AccountStatus) {

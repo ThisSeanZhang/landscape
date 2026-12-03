@@ -102,6 +102,6 @@ async fn delete_provider_profile(
     State(app): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<()> {
-    app.managed.dns_provider_profile_service.delete_profile(id).await?;
+    app.managed.dns_provider_profile_service.delete(id).await?;
     LandscapeApiResp::success(())
 }
