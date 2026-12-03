@@ -130,6 +130,10 @@ impl ConfigStoreController for DNSRedirectService {
         &self.store
     }
 
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        landscape_common::domain::dns::redirect::DnsRedirectError::NotFound(id).into()
+    }
+
     async fn notify_changed(&self, _changes: Vec<Change<Self::Config>>) {
         let _ = self.dns_events_tx.send(DnsEvent::RedirectsChanged { flow_id: None }).await;
     }

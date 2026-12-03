@@ -364,35 +364,14 @@ impl CertService {
         &self,
         mut config: CertConfig,
     ) -> Result<CertConfig, CertError> {
+        use landscape_common::domain::cert::order::normalize_cert_domains;
+
+        config.validate_pure()?;
         let existing = self.find_by_id(config.id).await?;
-
-        if let Some(existing) = existing.as_ref()
-            && let (CertType::Acme(existing_acme), CertType::Acme(new_acme)) =
-                (&existing.cert_type, &config.cert_type)
-        {
-            let has_valid_certificate = matches!(existing.status, CertStatus::Valid)
-                && existing.certificate.as_deref().is_some_and(|pem| !pem.trim().is_empty());
-
-            if existing_acme.account_id != new_acme.account_id && has_valid_certificate {
-                return Err(CertError::Config(
-                    CertConfigError::AcmeAccountChangeRequiresRevocation,
-                ));
-            }
-        }
 
         match &config.cert_type {
             CertType::Generated(generated) => {
                 config.domains = normalize_cert_domains(&config.domains);
-                if config.domains.is_empty() {
-                    return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                        "generated certificate requires at least one domain".to_string(),
-                    )));
-                }
-                if generated.validity_days == 0 {
-                    return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                        "generated certificate validity_days must be greater than zero".to_string(),
-                    )));
-                }
 
                 let should_regenerate = existing.as_ref().is_none_or(|current| {
                     generated_cert_needs_regeneration(
@@ -426,13 +405,6 @@ impl CertService {
                 let cert_pem_opt = config.certificate.as_deref().map(str::trim);
                 let key_pem_opt = config.private_key.as_deref().map(str::trim);
                 let has_cert = cert_pem_opt.is_some_and(|v| !v.is_empty());
-                let has_key = key_pem_opt.is_some_and(|v| !v.is_empty());
-
-                if has_cert != has_key {
-                    return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                        "manual certificate and private key must be provided together".to_string(),
-                    )));
-                }
 
                 if has_cert {
                     let cert_pem = cert_pem_opt.unwrap_or_default();
@@ -444,14 +416,10 @@ impl CertService {
                         .as_secs_f64();
 
                     if now < not_before {
-                        return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                            "manual certificate is not valid yet".to_string(),
-                        )));
+                        return Err(CertError::Config(CertConfigError::ManualNotYetValid));
                     }
                     if now > not_after {
-                        return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                            "manual certificate is expired".to_string(),
-                        )));
+                        return Err(CertError::Config(CertConfigError::ManualExpired));
                     }
 
                     validate_certified_key_from_pem(
@@ -460,9 +428,7 @@ impl CertService {
                         key_pem,
                     )
                     .map_err(|e| {
-                        CertError::Service(CertServiceError::InvalidStatusTransition(format!(
-                            "manual certificate/private key validation failed: {e}"
-                        )))
+                        CertError::Config(CertConfigError::InvalidManualKeyPair(e.to_string()))
                     })?;
 
                     if config.domains.is_empty() {
@@ -475,64 +441,11 @@ impl CertService {
             }
             CertType::Acme(acme) => {
                 config.domains = normalize_cert_domains(&config.domains);
-                if config.domains.is_empty() {
-                    return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                        "ACME certificate requires at least one domain".to_string(),
-                    )));
-                }
                 self.validate_acme_dns_access(acme, &config.domains).await?;
             }
         }
 
-        self.validate_for_api_domain_conflicts(&config).await?;
-
-        let saved = self.set_and_notify(config).await?;
-        Ok(saved)
-    }
-
-    async fn validate_for_api_domain_conflicts(
-        &self,
-        config: &CertConfig,
-    ) -> Result<(), CertError> {
-        if !config.for_api {
-            return Ok(());
-        }
-
-        let normalized_domains: HashSet<String> = config
-            .domains
-            .iter()
-            .map(|d| d.trim().to_ascii_lowercase())
-            .filter(|d| !d.is_empty())
-            .collect();
-
-        if normalized_domains.is_empty() {
-            return Ok(());
-        }
-
-        let certs = self.list().await?;
-        let mut conflicts: HashSet<String> = HashSet::new();
-        for cert in certs {
-            if cert.id == config.id || !cert.for_api {
-                continue;
-            }
-            for domain in cert.domains {
-                let candidate = domain.trim().to_ascii_lowercase();
-                if normalized_domains.contains(&candidate) {
-                    conflicts.insert(candidate);
-                }
-            }
-        }
-
-        if conflicts.is_empty() {
-            return Ok(());
-        }
-
-        let mut conflict_list: Vec<String> = conflicts.into_iter().collect();
-        conflict_list.sort_unstable();
-        Err(CertError::Service(CertServiceError::InvalidStatusTransition(format!(
-            "for_api domain conflict: {}",
-            conflict_list.join(", ")
-        ))))
+        Ok(self.checked_set(config).await?)
     }
 
     async fn resolve_dns_provider_profile(
@@ -647,10 +560,7 @@ impl CertService {
     /// Validate, set status to Processing, enqueue to background worker.
     /// Returns immediately with the Processing config.
     pub async fn issue_cert(&self, id: Uuid) -> Result<CertConfig, CertError> {
-        let mut config = self
-            .find_by_id(id)
-            .await?
-            .ok_or(CertError::Config(CertConfigError::CertNotFound(id)))?;
+        let mut config = self.find_or_err(id).await?;
 
         // Guard: must be ACME type
         match &config.cert_type {
@@ -689,10 +599,7 @@ impl CertService {
     }
 
     pub async fn cancel_cert(&self, id: Uuid) -> Result<CertConfig, CertError> {
-        let mut config = self
-            .find_by_id(id)
-            .await?
-            .ok_or(CertError::Config(CertConfigError::CertNotFound(id)))?;
+        let mut config = self.find_or_err(id).await?;
         match &config.cert_type {
             CertType::Acme(_) => {}
             _ => {
@@ -722,10 +629,7 @@ impl CertService {
 
     /// The actual ACME issuance logic (runs in background worker).
     async fn do_issue_cert(&self, id: Uuid, cancel: &CancellationToken) -> Result<(), CertError> {
-        let mut config = self
-            .find_by_id(id)
-            .await?
-            .ok_or(CertError::Config(CertConfigError::CertNotFound(id)))?;
+        let mut config = self.find_or_err(id).await?;
 
         let acme = match &config.cert_type {
             CertType::Acme(a) => a.clone(),
@@ -1022,10 +926,7 @@ impl CertService {
     }
 
     pub async fn revoke_cert(&self, id: Uuid) -> Result<CertConfig, CertError> {
-        let mut config = self
-            .find_by_id(id)
-            .await?
-            .ok_or(CertError::Config(CertConfigError::CertNotFound(id)))?;
+        let mut config = self.find_or_err(id).await?;
 
         // Guard: must be ACME type
         let acme = match &config.cert_type {
@@ -1104,10 +1005,7 @@ impl CertService {
     /// Validate, set Processing, enqueue to background worker.
     /// Returns immediately with the Processing config.
     pub async fn renew_cert(&self, id: Uuid) -> Result<CertConfig, CertError> {
-        let mut config = self
-            .find_by_id(id)
-            .await?
-            .ok_or(CertError::Config(CertConfigError::CertNotFound(id)))?;
+        let mut config = self.find_or_err(id).await?;
 
         // Guard: must be ACME type
         match &config.cert_type {
@@ -1140,10 +1038,7 @@ impl CertService {
     }
 
     pub async fn get_cert_info(&self, id: Uuid) -> Result<CertParsedInfo, CertError> {
-        let config = self
-            .find_by_id(id)
-            .await?
-            .ok_or(CertError::Config(CertConfigError::CertNotFound(id)))?;
+        let config = self.find_or_err(id).await?;
         let cert_pem = config.certificate.as_ref().ok_or_else(|| {
             CertError::Service(CertServiceError::IssuanceFailed(
                 "No certificate content".to_string(),
@@ -1219,6 +1114,10 @@ impl ConfigStoreController for CertService {
         &self.store
     }
 
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        CertConfigError::CertNotFound(id).into()
+    }
+
     async fn notify_changed(&self, _changes: Vec<Change<Self::Config>>) {
         if let Err(e) = self.reload_api_tls_mapping().await {
             tracing::warn!("Failed to reload API TLS mapping after cert update: {e}");
@@ -1238,23 +1137,6 @@ impl ConfigStoreController for CertService {
     }
 }
 
-fn normalize_cert_domains(domains: &[String]) -> Vec<String> {
-    let mut normalized = Vec::new();
-    let mut seen = HashSet::new();
-
-    for domain in domains {
-        let domain = domain.trim().to_ascii_lowercase();
-        if domain.is_empty() {
-            continue;
-        }
-        if seen.insert(domain.clone()) {
-            normalized.push(domain);
-        }
-    }
-
-    normalized
-}
-
 fn generated_cert_needs_regeneration(
     current: &CertConfig,
     normalized_domains: &[String],
@@ -1265,7 +1147,8 @@ fn generated_cert_needs_regeneration(
     };
 
     current_generated.validity_days != validity_days
-        || normalize_cert_domains(&current.domains) != normalized_domains
+        || landscape_common::domain::cert::order::normalize_cert_domains(&current.domains)
+            != normalized_domains
         || !matches!(current.status, CertStatus::Valid)
         || current.certificate.as_deref().is_none_or(|pem| pem.trim().is_empty())
         || current.private_key.as_deref().is_none_or(|pem| pem.trim().is_empty())
@@ -1278,17 +1161,10 @@ fn generate_self_signed_certificate(
     let start_date = Utc::now().date_naive();
     let end_date = start_date
         .checked_add_signed(ChronoDuration::days(validity_days as i64 + 1))
-        .ok_or_else(|| {
-            CertError::Service(CertServiceError::InvalidStatusTransition(
-                "generated certificate validity is out of supported range".to_string(),
-            ))
-        })?;
+        .ok_or(CertError::Config(CertConfigError::ValidityOutOfRange))?;
 
-    let mut params = CertificateParams::new(domains.to_vec()).map_err(|e| {
-        CertError::Service(CertServiceError::InvalidStatusTransition(format!(
-            "generated certificate domain validation failed: {e}"
-        )))
-    })?;
+    let mut params = CertificateParams::new(domains.to_vec())
+        .map_err(|e| CertError::Config(CertConfigError::InvalidDomain(e.to_string())))?;
     let not_before = date_time_ymd(
         start_date.year(),
         start_date.month().try_into().map_err(|_| {

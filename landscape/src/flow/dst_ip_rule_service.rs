@@ -127,6 +127,10 @@ impl ConfigStoreController for DstIpRuleService {
         &self.store
     }
 
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        landscape_common::domain::flow::ip_mark::DstIpRuleConfigError::NotFound(id).into()
+    }
+
     async fn notify_changed(&self, changes: Vec<Change<Self::Config>>) {
         if changes.len() == 1 {
             let new_flow_id = changes[0].new.flow_id;

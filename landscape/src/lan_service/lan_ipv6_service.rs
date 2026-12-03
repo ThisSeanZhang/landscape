@@ -361,6 +361,10 @@ impl ConfigStoreController for LanIPv6ManagerService {
     fn get_store(&self) -> &Self::Store {
         &self.store
     }
+
+    fn not_found(_id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        landscape_common::database::ServiceConfigError::NotFound { service_name: "LAN IPv6" }
+    }
 }
 
 impl ConfigStoreServiceController for LanIPv6ManagerService {

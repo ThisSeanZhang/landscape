@@ -3,7 +3,6 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::cert::account::CertAccountConfig;
-use landscape_common::domain::cert::{CertConfigError, CertError};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -62,12 +61,7 @@ async fn get_cert_account(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<CertAccountConfig> {
-    let result = state.managed.cert_account_service.find_by_id(id).await?;
-    if let Some(config) = result {
-        LandscapeApiResp::success(config)
-    } else {
-        Err(CertError::Config(CertConfigError::AccountNotFound(id)))?
-    }
+    LandscapeApiResp::success(state.managed.cert_account_service.find_or_err(id).await?)
 }
 
 #[utoipa::path(
@@ -76,8 +70,8 @@ async fn get_cert_account(
     tag = "Certificate Accounts",
     params(("id" = Uuid, Path, description = "Certificate account ID")),
     responses(
-        (status = 200, description = "Success"),
-        (status = 404, description = "Not found")
+        (status = 200, description = "Deleted or already absent"),
+        (status = 409, description = "Account still has active certificates")
     )
 )]
 async fn delete_cert_account(

@@ -205,6 +205,10 @@ impl ConfigStoreController for WifiServiceManagerService {
     fn get_store(&self) -> &Self::Store {
         &self.store
     }
+
+    fn not_found(_id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        landscape_common::database::ServiceConfigError::NotFound { service_name: "Wifi" }
+    }
 }
 
 impl ConfigStoreServiceController for WifiServiceManagerService {

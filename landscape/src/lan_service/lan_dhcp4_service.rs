@@ -286,6 +286,10 @@ impl ConfigStoreController for DHCPv4ServerManagerService {
         &self.store
     }
 
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        landscape_common::domain::lan::dhcpv4::DhcpConfigError::ConfigNotFound { id }.into()
+    }
+
     /// 删除服务时同步清理 starter 插入的 LAN 路由(原 legacy delete override 语义)。
     async fn notify_deleted(&self, old: Self::Config) {
         self.server_starter.route_service.remove_ipv4_lan_route(&old.iface_name).await;

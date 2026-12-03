@@ -64,4 +64,20 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Iface(#[from] crate::domain::iface::error::IfaceConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Geo(#[from] crate::domain::geo::error::GeoConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    DnsRedirect(#[from] crate::domain::dns::error::DnsRedirectError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    DnsUpstream(#[from] crate::domain::dns::error::DnsUpstreamError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Firewall(#[from] crate::domain::wan::firewall::error::FirewallError),
 }

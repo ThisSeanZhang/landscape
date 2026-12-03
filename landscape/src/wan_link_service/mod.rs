@@ -1085,6 +1085,10 @@ impl ConfigStoreController for WanLinkServiceManagerService {
     fn get_store(&self) -> &Self::Store {
         &self.store
     }
+
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        landscape_common::domain::wan::link::WanLinkConfigError::NotFound(id).into()
+    }
 }
 
 #[async_trait::async_trait]

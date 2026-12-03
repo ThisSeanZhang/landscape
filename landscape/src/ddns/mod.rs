@@ -507,8 +507,7 @@ impl DdnsService {
     }
 
     pub async fn cancel_job_sync(&self, job_id: Uuid) -> Result<DdnsJobRuntime, DdnsError> {
-        let job =
-            self.store.find_by_id(job_id).await?.ok_or(DdnsConfigError::JobNotFound(job_id))?;
+        let job = self.find_or_err(job_id).await?;
         self.tasks.cancel_task(job_id);
         Ok(self
             .runtime
@@ -528,6 +527,10 @@ impl ConfigStoreController for DdnsService {
 
     fn get_store(&self) -> &Self::Store {
         &self.store
+    }
+
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        DdnsConfigError::JobNotFound(id).into()
     }
 
     // Remote cleanup on disable/delete is triggered by the API layer

@@ -50,10 +50,7 @@ impl CertAccountService {
     }
 
     pub async fn register_account(&self, id: Uuid) -> Result<CertAccountConfig, CertError> {
-        let mut config = self
-            .find_by_id(id)
-            .await?
-            .ok_or(CertError::Config(CertConfigError::AccountNotFound(id)))?;
+        let mut config = self.find_or_err(id).await?;
 
         // Only allow registration from Unregistered or Error
         match config.status {
@@ -65,10 +62,7 @@ impl CertAccountService {
             }
         }
 
-        // ZeroSSL does not support staging
-        if matches!(config.provider_config, ProviderConfig::ZeroSsl { .. }) && config.use_staging {
-            return Err(CertError::Config(CertConfigError::StagingNotSupported));
-        }
+        config.validate()?;
 
         // Determine directory URL
         let directory_url = match &config.provider_config {
@@ -153,10 +147,7 @@ impl CertAccountService {
     }
 
     pub async fn verify_account(&self, id: Uuid) -> Result<CertAccountConfig, CertError> {
-        let mut config = self
-            .find_by_id(id)
-            .await?
-            .ok_or(CertError::Config(CertConfigError::AccountNotFound(id)))?;
+        let mut config = self.find_or_err(id).await?;
 
         // Only allow verification when Registered
         if !matches!(config.status, AccountStatus::Registered) {
@@ -214,10 +205,7 @@ impl CertAccountService {
     }
 
     pub async fn deactivate_account(&self, id: Uuid) -> Result<CertAccountConfig, CertError> {
-        let mut config = self
-            .find_by_id(id)
-            .await?
-            .ok_or(CertError::Config(CertConfigError::AccountNotFound(id)))?;
+        let mut config = self.find_or_err(id).await?;
 
         // Only allow deactivation when Registered
         if !matches!(config.status, AccountStatus::Registered) {
@@ -285,5 +273,9 @@ impl ConfigStoreController for CertAccountService {
 
     fn get_store(&self) -> &Self::Store {
         &self.store
+    }
+
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        CertConfigError::AccountNotFound(id).into()
     }
 }

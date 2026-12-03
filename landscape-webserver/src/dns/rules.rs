@@ -61,7 +61,7 @@ async fn get_dns_rule(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<DNSRuleConfig> {
-    LandscapeApiResp::success(state.managed.dns_rule_service.find_required(id).await?)
+    LandscapeApiResp::success(state.managed.dns_rule_service.find_or_err(id).await?)
 }
 
 #[utoipa::path(
@@ -108,6 +108,6 @@ async fn del_dns_rules(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<()> {
-    state.managed.dns_rule_service.delete_required(id).await?;
+    state.managed.dns_rule_service.delete_or_err(id).await?;
     LandscapeApiResp::success(())
 }

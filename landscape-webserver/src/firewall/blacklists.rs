@@ -6,8 +6,6 @@ use landscape_common::domain::wan::firewall::blacklist::FirewallBlacklistConfig;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use landscape_common::domain::wan::firewall::FirewallError;
-
 use crate::LandscapeApp;
 use crate::api::JsonBody;
 use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
@@ -45,12 +43,7 @@ async fn get_firewall_blacklist(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<FirewallBlacklistConfig> {
-    let result = state.managed.firewall_blacklist_service.find_by_id(id).await?;
-    if let Some(config) = result {
-        LandscapeApiResp::success(config)
-    } else {
-        Err(FirewallError::BlacklistNotFound(id))?
-    }
+    LandscapeApiResp::success(state.managed.firewall_blacklist_service.find_or_err(id).await?)
 }
 
 #[utoipa::path(
@@ -73,10 +66,7 @@ async fn add_firewall_blacklist(
     path = "/blacklists/{id}",
     tag = "Firewall Blacklists",
     params(("id" = Uuid, Path, description = "Firewall blacklist ID")),
-    responses(
-        (status = 200, description = "Success"),
-        (status = 404, description = "Not found")
-    )
+    responses((status = 200, description = "Deleted or already absent"))
 )]
 async fn del_firewall_blacklist(
     State(state): State<LandscapeApp>,

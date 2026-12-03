@@ -508,6 +508,10 @@ impl ConfigStoreController for GeoSiteService {
         &self.store
     }
 
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        landscape_common::domain::geo::GeoConfigError::SiteNotFound(id).into()
+    }
+
     async fn notify_changed(&self, changes: Vec<Change<Self::Config>>) {
         for change in changes {
             self.tasks.cancel_task(change.new.id);

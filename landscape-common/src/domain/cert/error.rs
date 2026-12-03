@@ -34,6 +34,42 @@ pub enum CertConfigError {
     #[error("Cannot mutate account while active/renewable certificates exist: {0}")]
     #[api_error(id = "cert.account_has_active_certificates", status = 409)]
     AccountHasActiveCertificates(String),
+
+    #[error("Certificate requires at least one domain")]
+    #[api_error(id = "cert.empty_domains", status = 422)]
+    EmptyDomains,
+
+    #[error("Generated certificate validity_days must be greater than zero")]
+    #[api_error(id = "cert.zero_validity_days", status = 422)]
+    ZeroValidityDays,
+
+    #[error("Generated certificate validity is out of supported range")]
+    #[api_error(id = "cert.validity_out_of_range", status = 422)]
+    ValidityOutOfRange,
+
+    #[error("Certificate domain validation failed: {0}")]
+    #[api_error(id = "cert.invalid_domain", status = 422)]
+    InvalidDomain(String),
+
+    #[error("Manual certificate and private key must be provided together")]
+    #[api_error(id = "cert.incomplete_manual_pair", status = 422)]
+    IncompleteManualPair,
+
+    #[error("Manual certificate is not valid yet")]
+    #[api_error(id = "cert.manual_not_yet_valid", status = 422)]
+    ManualNotYetValid,
+
+    #[error("Manual certificate is expired")]
+    #[api_error(id = "cert.manual_expired", status = 422)]
+    ManualExpired,
+
+    #[error("Manual certificate and private key validation failed: {0}")]
+    #[api_error(id = "cert.invalid_manual_key_pair", status = 422)]
+    InvalidManualKeyPair(String),
+
+    #[error("API TLS certificate domain conflict: {0}")]
+    #[api_error(id = "cert.for_api_domain_conflict", status = 409)]
+    ForApiDomainConflict(String),
 }
 
 /// Certificate runtime/ACME service error.

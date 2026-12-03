@@ -6,7 +6,6 @@ use landscape_common::domain::static_nat::config6::{
     CreateStaticNatMappingV6Config, StaticNatMappingV6Config, StaticNatMappingV6ConfigView,
     UpdateStaticNatMappingV6Config,
 };
-use landscape_common::domain::static_nat::error::{StaticNatConfigError, StaticNatError};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -59,12 +58,9 @@ async fn get_static_nat_mapping_v6(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<StaticNatMappingV6ConfigView> {
-    let result = state.managed.static_nat6_mapping_service.find_by_id(id).await?;
-    if let Some(config) = result {
-        LandscapeApiResp::success(config.into())
-    } else {
-        Err(StaticNatError::Config(StaticNatConfigError::NotFound(id)))?
-    }
+    LandscapeApiResp::success(
+        state.managed.static_nat6_mapping_service.find_or_err(id).await?.into(),
+    )
 }
 
 #[utoipa::path(
@@ -99,9 +95,7 @@ async fn update_static_nat_mapping_v6(
     Path(id): Path<ConfigId>,
     JsonBody(body): JsonBody<UpdateStaticNatMappingV6Config>,
 ) -> LandscapeApiResult<StaticNatMappingV6ConfigView> {
-    if state.managed.static_nat6_mapping_service.find_by_id(id).await?.is_none() {
-        Err(StaticNatError::Config(StaticNatConfigError::NotFound(id)))?;
-    }
+    state.managed.static_nat6_mapping_service.find_or_err(id).await?;
     // Path id wins; update_at must echo the client's last-seen version.
     let mut config: StaticNatMappingV6Config = body.into();
     config.id = id;
@@ -130,10 +124,7 @@ async fn add_many_static_nat_mappings_v6(
     path = "/static_mappings/v6/{id}",
     tag = "Static NAT Mappings",
     params(("id" = Uuid, Path, description = "Static NAT mapping v6 ID")),
-    responses(
-        (status = 200, description = "Success"),
-        (status = 404, description = "Not found")
-    )
+    responses((status = 200, description = "Deleted or already absent"))
 )]
 async fn del_static_nat_mapping_v6(
     State(state): State<LandscapeApp>,

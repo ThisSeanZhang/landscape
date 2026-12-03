@@ -1,8 +1,10 @@
-use landscape_common::database::store::ConfigStore;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::database::store::Change;
 use landscape_common::domain::device::{
     EnrolledDevice, EnrolledDeviceConfigError, EnrolledDeviceError,
 };
 use landscape_common::event::hub::{EnrolledDeviceEvent, EnrolledDeviceEventSender};
+use landscape_database::dhcp_v4_server::repository::DHCPv4ServerRepository;
 use landscape_database::enrolled_device::repository::EnrolledDeviceRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use uuid::Uuid;
@@ -10,7 +12,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct EnrolledDeviceService {
     store: EnrolledDeviceRepository,
-    dhcp_repo: landscape_database::dhcp_v4_server::repository::DHCPv4ServerRepository,
+    dhcp_repo: DHCPv4ServerRepository,
     device_sender: EnrolledDeviceEventSender,
 }
 
@@ -22,31 +24,6 @@ impl EnrolledDeviceService {
         let store = store_provider.enrolled_device_store();
         let dhcp_repo = store_provider.dhcp_v4_server_store();
         Self { store, dhcp_repo, device_sender }
-    }
-
-    pub async fn list(&self) -> Result<Vec<EnrolledDevice>, EnrolledDeviceError> {
-        Ok(self.store.list().await?)
-    }
-
-    pub async fn get(&self, id: Uuid) -> Result<Option<EnrolledDevice>, EnrolledDeviceError> {
-        Ok(self.store.find_by_id(id).await?)
-    }
-
-    pub async fn push(&self, data: EnrolledDevice) -> Result<(), EnrolledDeviceError> {
-        let change = self.store.checked_upsert(data).await?;
-        let _ = self
-            .device_sender
-            .send(EnrolledDeviceEvent::Updated { old: change.old, new: change.new })
-            .await;
-        Ok(())
-    }
-
-    pub async fn delete(&self, id: Uuid) -> Result<(), EnrolledDeviceError> {
-        let old = self.store.delete_and_get(id).await?;
-        if let Some(old) = old {
-            let _ = self.device_sender.send(EnrolledDeviceEvent::Deleted { old }).await;
-        }
-        Ok(())
     }
 
     pub async fn validate_ip_range(
@@ -69,5 +46,29 @@ impl EnrolledDeviceService {
         mask: u8,
     ) -> Result<Vec<EnrolledDevice>, EnrolledDeviceError> {
         Ok(self.store.find_out_of_range_bindings(iface_name, server_ip, mask).await?)
+    }
+}
+
+#[async_trait::async_trait]
+impl ConfigStoreController for EnrolledDeviceService {
+    type Id = Uuid;
+    type Config = EnrolledDevice;
+    type Store = EnrolledDeviceRepository;
+
+    fn get_store(&self) -> &Self::Store {
+        &self.store
+    }
+
+    async fn notify_changed(&self, changes: Vec<Change<Self::Config>>) {
+        for change in changes {
+            let _ = self
+                .device_sender
+                .send(EnrolledDeviceEvent::Updated { old: change.old, new: change.new })
+                .await;
+        }
+    }
+
+    async fn notify_deleted(&self, old: Self::Config) {
+        let _ = self.device_sender.send(EnrolledDeviceEvent::Deleted { old }).await;
     }
 }

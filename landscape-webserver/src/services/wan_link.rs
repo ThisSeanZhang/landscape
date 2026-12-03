@@ -89,11 +89,7 @@ async fn get_wan_link(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<WanLinkConfig> {
-    if let Some(link) = state.managed.wan_link_service.find_by_id(id).await? {
-        LandscapeApiResp::success(link)
-    } else {
-        Err(WanLinkError::Config(WanLinkConfigError::NotFound(id)))?
-    }
+    LandscapeApiResp::success(state.managed.wan_link_service.find_or_err(id).await?)
 }
 
 #[utoipa::path(
@@ -131,14 +127,11 @@ async fn update_wan_link(
     Path(id): Path<ConfigId>,
     JsonBody(body): JsonBody<UpdateWanLinkConfig>,
 ) -> LandscapeApiResult<WanLinkConfig> {
-    let old = state.managed.wan_link_service.find_by_id(id).await?;
-    if old.is_none() {
-        Err(WanLinkError::Config(WanLinkConfigError::NotFound(id)))?;
-    }
+    let old = state.managed.wan_link_service.find_or_err(id).await?;
     // Path id wins; update_at must echo the client's last-seen version.
     let mut payload: WanLinkConfig = body.into();
     payload.id = id;
-    validate_wan_link(&payload, old.as_ref()).await?;
+    validate_wan_link(&payload, Some(&old)).await?;
     LandscapeApiResp::success(state.managed.wan_link_service.handle_service_config(payload).await?)
 }
 

@@ -137,6 +137,10 @@ impl ConfigStoreController for FlowRuleService {
         &self.store
     }
 
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        landscape_common::domain::flow::FlowRuleConfigError::NotFound(id).into()
+    }
+
     async fn notify_changed(&self, changes: Vec<Change<Self::Config>>) {
         self.refresh_flow_matches().await;
         let configs: Vec<FlowConfig> = changes.into_iter().map(|change| change.new).collect();

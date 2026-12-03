@@ -198,12 +198,7 @@ async fn get_geo_ip_rule(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<GeoIpSourceConfig> {
-    let result = state.managed.geo_ip_service.find_by_id(id).await?;
-    if let Some(config) = result {
-        LandscapeApiResp::success(config)
-    } else {
-        Err(GeoError::Config(GeoConfigError::IpNotFound(id)))?
-    }
+    LandscapeApiResp::success(state.managed.geo_ip_service.find_or_err(id).await?)
 }
 
 #[utoipa::path(
@@ -241,10 +236,7 @@ async fn add_many_geo_ips(
     path = "/ips/{id}",
     tag = "Geo IPs",
     params(("id" = Uuid, Path, description = "Geo IP rule ID")),
-    responses(
-        (status = 200, description = "Success"),
-        (status = 404, description = "Not found")
-    )
+    responses((status = 200, description = "Deleted or already absent"))
 )]
 async fn del_geo_ip(
     State(state): State<LandscapeApp>,

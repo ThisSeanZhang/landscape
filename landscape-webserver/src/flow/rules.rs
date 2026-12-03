@@ -73,12 +73,7 @@ async fn get_flow_rule(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<ApiFlowConfig> {
-    let result = state.managed.flow_rule_service.find_by_id(id).await?;
-    if let Some(config) = result {
-        LandscapeApiResp::success(config.into())
-    } else {
-        Err(FlowRuleError::Config(FlowRuleConfigError::NotFound(id)))?
-    }
+    LandscapeApiResp::success(state.managed.flow_rule_service.find_or_err(id).await?.into())
 }
 
 #[utoipa::path(
@@ -101,10 +96,7 @@ async fn add_flow_rule(
     path = "/rules/{id}",
     tag = "Flow Rules",
     params(("id" = Uuid, Path, description = "Flow rule config ID")),
-    responses(
-        (status = 200, description = "Success"),
-        (status = 404, description = "Not found")
-    )
+    responses((status = 200, description = "Deleted or already absent"))
 )]
 async fn del_flow_rule(
     State(state): State<LandscapeApp>,

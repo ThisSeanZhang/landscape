@@ -179,6 +179,51 @@ pub struct CertConfig {
 
 pub use super::runtime::CertParsedInfo;
 
+pub fn normalize_cert_domains(domains: &[String]) -> Vec<String> {
+    let mut normalized = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for domain in domains {
+        let domain = domain.trim().to_ascii_lowercase();
+        if domain.is_empty() {
+            continue;
+        }
+        if seen.insert(domain.clone()) {
+            normalized.push(domain);
+        }
+    }
+
+    normalized
+}
+
+impl CertConfig {
+    pub fn validate_pure(&self) -> Result<(), super::CertConfigError> {
+        match &self.cert_type {
+            CertType::Generated(generated) => {
+                if normalize_cert_domains(&self.domains).is_empty() {
+                    return Err(super::CertConfigError::EmptyDomains);
+                }
+                if generated.validity_days == 0 {
+                    return Err(super::CertConfigError::ZeroValidityDays);
+                }
+            }
+            CertType::Manual => {
+                let has_cert = self.certificate.as_deref().is_some_and(|v| !v.trim().is_empty());
+                let has_key = self.private_key.as_deref().is_some_and(|v| !v.trim().is_empty());
+                if has_cert != has_key {
+                    return Err(super::CertConfigError::IncompleteManualPair);
+                }
+            }
+            CertType::Acme(_) => {
+                if normalize_cert_domains(&self.domains).is_empty() {
+                    return Err(super::CertConfigError::EmptyDomains);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl LandscapeDBStore<Uuid> for CertConfig {
     fn get_id(&self) -> Uuid {
         self.id
@@ -191,4 +236,8 @@ impl LandscapeDBStore<Uuid> for CertConfig {
     }
 }
 
-crate::impl_trivial_validatable!(CertConfig);
+impl crate::database::validator::ValidatableConfig for CertConfig {
+    fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
+        Ok(self.validate_pure()?)
+    }
+}

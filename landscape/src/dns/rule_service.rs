@@ -4,7 +4,7 @@ use landscape_common::{
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::error::DbError,
     database::store::{Change, ConfigStore},
-    domain::dns::rule::{DNSRuleConfig, DnsRuleConfigError, DnsRuleError},
+    domain::dns::rule::{DNSRuleConfig, DnsRuleConfigError},
     event::dns::DnsEvent,
 };
 use landscape_database::{
@@ -56,15 +56,6 @@ impl DNSRuleService {
 
         Ok(groups)
     }
-
-    pub async fn find_required(&self, id: Uuid) -> Result<DNSRuleConfig, DnsRuleError> {
-        self.find_by_id(id).await?.ok_or(DnsRuleError::Config(DnsRuleConfigError::NotFound(id)))
-    }
-
-    pub async fn delete_required(&self, id: Uuid) -> Result<(), DnsRuleError> {
-        self.delete(id).await?.ok_or(DnsRuleConfigError::NotFound(id))?;
-        Ok(())
-    }
 }
 
 #[async_trait::async_trait]
@@ -80,6 +71,10 @@ impl ConfigStoreController for DNSRuleService {
 
     fn get_store(&self) -> &Self::Store {
         &self.store
+    }
+
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        DnsRuleConfigError::NotFound(id).into()
     }
 
     async fn notify_changed(&self, changes: Vec<Change<Self::Config>>) {

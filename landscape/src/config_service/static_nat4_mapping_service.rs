@@ -127,6 +127,10 @@ impl ConfigStoreController for StaticNat4MappingService {
         &self.store
     }
 
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        StaticNatConfigError::NotFound(id).into()
+    }
+
     async fn notify_changed(&self, _changes: Vec<Change<Self::Config>>) {
         self.refresh_runtime_rules().await;
     }

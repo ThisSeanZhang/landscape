@@ -201,12 +201,7 @@ async fn get_geo_rule(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<GeoSiteSourceConfig> {
-    let result = state.managed.geo_site_service.find_by_id(id).await?;
-    if let Some(config) = result {
-        LandscapeApiResp::success(config)
-    } else {
-        Err(GeoError::Config(GeoConfigError::SiteNotFound(id)))?
-    }
+    LandscapeApiResp::success(state.managed.geo_site_service.find_or_err(id).await?)
 }
 
 #[utoipa::path(
@@ -244,10 +239,7 @@ async fn add_many_geo_sites(
     path = "/sites/{id}",
     tag = "Geo Sites",
     params(("id" = Uuid, Path, description = "Geo site rule ID")),
-    responses(
-        (status = 200, description = "Success"),
-        (status = 404, description = "Not found")
-    )
+    responses((status = 200, description = "Deleted or already absent"))
 )]
 async fn del_geo_site(
     State(state): State<LandscapeApp>,

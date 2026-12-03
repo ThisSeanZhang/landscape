@@ -14,4 +14,13 @@ export default {
   "cert.dns_challenge_failed": "DNS 验证配置失败: {0}",
   "cert.acme_account_change_requires_revocation":
     "证书处于有效状态时不能切换 ACME 账户，请先吊销证书",
+  "cert.empty_domains": "证书至少需要配置一个域名",
+  "cert.zero_validity_days": "自签证书有效期天数必须大于 0",
+  "cert.validity_out_of_range": "自签证书有效期超出支持范围",
+  "cert.invalid_domain": "证书域名校验失败: {0}",
+  "cert.incomplete_manual_pair": "手动上传的证书与私钥必须同时提供",
+  "cert.manual_not_yet_valid": "手动上传的证书尚未生效",
+  "cert.manual_expired": "手动上传的证书已过期",
+  "cert.invalid_manual_key_pair": "手动证书与私钥匹配校验失败: {0}",
+  "cert.for_api_domain_conflict": "API TLS 证书域名冲突: {0}",
 };

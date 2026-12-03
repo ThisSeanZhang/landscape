@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::database::ServiceConfigError;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::lan::ipv6::LanIPv6ServiceConfigV2;
 use landscape_common::domain::lan::ipv6::api::ApiLanIPv6ServiceConfigV2;
@@ -65,11 +64,7 @@ async fn get_lan_ipv6_config(
     State(state): State<LandscapeApp>,
     Path(iface_name): Path<String>,
 ) -> LandscapeApiResult<ApiLanIPv6ServiceConfigV2> {
-    if let Some(iface_config) = state.managed.lan_ipv6_service.find_by_id(iface_name).await? {
-        LandscapeApiResp::success(iface_config.into())
-    } else {
-        Err(ServiceConfigError::NotFound { service_name: "LAN IPv6" })?
-    }
+    LandscapeApiResp::success(state.managed.lan_ipv6_service.find_or_err(iface_name).await?.into())
 }
 
 #[utoipa::path(

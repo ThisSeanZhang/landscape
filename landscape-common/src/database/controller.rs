@@ -1,6 +1,7 @@
 use std::fmt::Debug;
 
 use crate::database::FlowId;
+use crate::database::ServiceConfigError;
 use crate::database::error::DbError;
 use crate::database::store::{Change, ConfigFlowStore, ConfigStore};
 
@@ -33,6 +34,13 @@ pub trait ConfigStoreController: Send + Sync {
     type Store: ConfigStore<Data = Self::Config, Id = Self::Id> + Send + Sync;
 
     fn get_store(&self) -> &Self::Store;
+
+    /// Domain-specific 404 error returned by [`Self::find_or_err`] and
+    /// [`Self::delete_or_err`] when `id` is missing.
+    fn not_found(id: Self::Id) -> ServiceConfigError {
+        let _ = id;
+        ServiceConfigError::NotFound { service_name: "Config" }
+    }
 
     /// Domain notification slot: translate the changes into the domain's own
     /// events (or run any rebuild). Single writes arrive as `vec![change]`;
@@ -74,6 +82,17 @@ pub trait ConfigStoreController: Send + Sync {
     /// Finds one config; `Ok(None)` if missing. DB errors propagate.
     async fn find_by_id(&self, id: Self::Id) -> Result<Option<Self::Config>, DbError> {
         self.get_store().find_by_id(id).await
+    }
+
+    /// Finds one config, or returns `Err(DbError::Validation(Self::not_found(id)))` when missing.
+    async fn find_or_err(&self, id: Self::Id) -> Result<Self::Config, DbError> {
+        self.find_by_id(id.clone()).await?.ok_or_else(|| DbError::Validation(Self::not_found(id)))
+    }
+
+    /// Deletes one config and notifies, or returns `Err(DbError::Validation(Self::not_found(id)))`
+    /// when missing.
+    async fn delete_or_err(&self, id: Self::Id) -> Result<Self::Config, DbError> {
+        self.delete(id.clone()).await?.ok_or_else(|| DbError::Validation(Self::not_found(id)))
     }
 }
 

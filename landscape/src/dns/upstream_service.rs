@@ -47,6 +47,10 @@ impl ConfigStoreController for DnsUpstreamService {
         &self.store
     }
 
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        landscape_common::domain::dns::upstream::DnsUpstreamError::NotFound(id).into()
+    }
+
     async fn notify_changed(&self, changes: Vec<Change<Self::Config>>) {
         let upstream_ids = changes.into_iter().map(|change| change.new.id).collect();
         let _ = self.dns_events_tx.send(DnsEvent::UpstreamsChanged { upstream_ids }).await;

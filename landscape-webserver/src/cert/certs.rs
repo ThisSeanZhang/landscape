@@ -4,7 +4,6 @@ use landscape_common::database::ConfigId;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::cert::order::{CertConfig, CertParsedInfo};
 use landscape_common::domain::cert::runtime::CertTaskProgress;
-use landscape_common::domain::cert::{CertConfigError, CertError};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -76,12 +75,7 @@ async fn get_cert(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<CertConfig> {
-    let result = state.managed.cert_service.find_by_id(id).await?;
-    if let Some(config) = result {
-        LandscapeApiResp::success(config)
-    } else {
-        Err(CertError::Config(CertConfigError::CertNotFound(id)))?
-    }
+    LandscapeApiResp::success(state.managed.cert_service.find_or_err(id).await?)
 }
 
 #[utoipa::path(
@@ -108,10 +102,7 @@ async fn get_cert_info(
     path = "/certs/{id}",
     tag = "Certificates",
     params(("id" = Uuid, Path, description = "Certificate ID")),
-    responses(
-        (status = 200, description = "Success"),
-        (status = 404, description = "Not found")
-    )
+    responses((status = 200, description = "Deleted or already absent"))
 )]
 async fn delete_cert(
     State(state): State<LandscapeApp>,

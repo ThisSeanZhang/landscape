@@ -9,8 +9,6 @@ use landscape_common::service::controller::ConfigStoreServiceController;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use landscape_common::database::ServiceConfigError;
-
 use crate::LandscapeApp;
 use crate::api::JsonBody;
 use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
@@ -50,11 +48,7 @@ async fn get_iface_service_config(
     State(state): State<LandscapeApp>,
     Path(iface_name): Path<String>,
 ) -> LandscapeApiResult<WifiServiceConfig> {
-    if let Some(iface_config) = state.managed.wifi_service.find_by_id(iface_name).await? {
-        LandscapeApiResp::success(iface_config)
-    } else {
-        Err(ServiceConfigError::NotFound { service_name: "Wifi" })?
-    }
+    LandscapeApiResp::success(state.managed.wifi_service.find_or_err(iface_name).await?)
 }
 
 #[utoipa::path(

@@ -16,4 +16,17 @@ export default {
   "cert.dns_challenge_failed": "DNS challenge setup failed: {0}",
   "cert.acme_account_change_requires_revocation":
     "Cannot change ACME account while certificate is valid; revoke it first",
+  "cert.empty_domains": "Certificate requires at least one domain",
+  "cert.zero_validity_days":
+    "Generated certificate validity days must be greater than zero",
+  "cert.validity_out_of_range":
+    "Generated certificate validity is out of supported range",
+  "cert.invalid_domain": "Certificate domain validation failed: {0}",
+  "cert.incomplete_manual_pair":
+    "Manual certificate and private key must be provided together",
+  "cert.manual_not_yet_valid": "Manual certificate is not valid yet",
+  "cert.manual_expired": "Manual certificate has expired",
+  "cert.invalid_manual_key_pair":
+    "Manual certificate and private key validation failed: {0}",
+  "cert.for_api_domain_conflict": "API TLS certificate domain conflict: {0}",
 };

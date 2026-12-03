@@ -6,8 +6,6 @@ use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use landscape_common::domain::flow::ip_mark::{DstIpRuleConfigError, DstIpRuleError};
-
 use crate::LandscapeApp;
 use crate::api::JsonBody;
 use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
@@ -63,12 +61,7 @@ async fn get_dst_ip_rule(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<WanIpRuleConfig> {
-    let result = state.managed.dst_ip_rule_service.find_by_id(id).await?;
-    if let Some(config) = result {
-        LandscapeApiResp::success(config)
-    } else {
-        Err(DstIpRuleError::Config(DstIpRuleConfigError::NotFound(id)))?
-    }
+    LandscapeApiResp::success(state.managed.dst_ip_rule_service.find_or_err(id).await?)
 }
 
 #[utoipa::path(
@@ -123,10 +116,7 @@ async fn add_many_dst_ip_rules(
     path = "/dst_ip_rules/{id}",
     tag = "Destination IP Rules",
     params(("id" = Uuid, Path, description = "Destination IP rule ID")),
-    responses(
-        (status = 200, description = "Success"),
-        (status = 404, description = "Not found")
-    )
+    responses((status = 200, description = "Deleted or already absent"))
 )]
 async fn del_dst_ip_rule(
     State(state): State<LandscapeApp>,

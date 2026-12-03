@@ -89,8 +89,7 @@ async fn get_enrolled_device(
     State(app): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<Option<EnrolledDevice>> {
-    let result = app.managed.enrolled_device_service.get(id).await?;
-    LandscapeApiResp::success(result)
+    LandscapeApiResp::success(app.managed.enrolled_device_service.find_by_id(id).await?)
 }
 
 #[utoipa::path(
@@ -104,7 +103,7 @@ async fn push_enrolled_device(
     State(app): State<LandscapeApp>,
     JsonBody(payload): JsonBody<EnrolledDevice>,
 ) -> LandscapeApiResult<()> {
-    app.managed.enrolled_device_service.push(payload).await?;
+    app.managed.enrolled_device_service.checked_set(payload).await?;
     LandscapeApiResp::success(())
 }
 
@@ -122,7 +121,7 @@ async fn update_enrolled_device(
     JsonBody(mut payload): JsonBody<EnrolledDevice>,
 ) -> LandscapeApiResult<()> {
     payload.id = id;
-    app.managed.enrolled_device_service.push(payload).await?;
+    app.managed.enrolled_device_service.checked_set(payload).await?;
     LandscapeApiResp::success(())
 }
 
@@ -131,10 +130,7 @@ async fn update_enrolled_device(
     path = "/{id}",
     tag = "Enrolled Devices",
     params(("id" = Uuid, Path, description = "Enrolled device ID")),
-    responses(
-        (status = 200, description = "Success"),
-        (status = 404, description = "Not found")
-    )
+    responses((status = 200, description = "Deleted or already absent"))
 )]
 async fn delete_enrolled_device(
     State(app): State<LandscapeApp>,
