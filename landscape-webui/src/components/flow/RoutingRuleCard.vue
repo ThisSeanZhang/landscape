@@ -3,12 +3,14 @@ import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
 
-const { enabled, sources } = defineProps<{
+const { enabled, sources, deleteConfirm, deleteConfirmDanger } = defineProps<{
   title: string;
   enabled: boolean;
   priority: number;
   sources: Source[];
   deleteRule: () => Promise<void>;
+  deleteConfirm?: string;
+  deleteConfirmDanger?: boolean;
 }>();
 const emit = defineEmits<{ edit: [] }>();
 const { t } = useI18n();
@@ -47,13 +49,20 @@ const statusLabel = computed(() =>
           <n-button size="small" secondary type="warning" @click="emit('edit')">
             {{ t("common.edit") }}
           </n-button>
-          <n-popconfirm @positive-click="deleteRule">
+          <n-popconfirm
+            :positive-button-props="
+              deleteConfirmDanger ? { type: 'error' } : undefined
+            "
+            @positive-click="deleteRule"
+          >
             <template #trigger>
               <n-button size="small" tertiary type="error">
                 {{ t("common.delete") }}
               </n-button>
             </template>
-            {{ t("common.confirm_delete") }}
+            <span class="delete-confirm-text">
+              {{ deleteConfirm || t("common.confirm_delete") }}
+            </span>
           </n-popconfirm>
         </div>
       </div>
@@ -212,6 +221,10 @@ const statusLabel = computed(() =>
   display: flex;
   flex: none;
   gap: 6px;
+}
+.delete-confirm-text {
+  display: inline-block;
+  max-width: 300px;
 }
 .rule-heading + .matches {
   border-top: 0;

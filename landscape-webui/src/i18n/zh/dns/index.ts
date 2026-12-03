@@ -5,7 +5,29 @@ export default {
     remark: "备注",
     filter_result: "是否过滤结果",
     upstream_select: "DNS 上游选择",
-    source_rules_title: "处理域名匹配规则 (无规则将全部匹配, 规则不分先后)",
+    match_mode: "匹配模式",
+    match_mode_conditional: "按条件匹配",
+    match_mode_catch_all: "兜底匹配全部",
+    catch_all_alert_title: "兜底规则（匹配全部未命中域名）",
+    catch_all_alert_desc:
+      "此规则匹配前面所有规则未命中的域名。如需为特定域名单独分流，请保持此兜底规则不变，改为点击“增加规则”新建一条优先级数值更小的规则。",
+    catch_all_priority_warning:
+      "当前优先级（{index}）小于或等于本流中其他启用规则，保存后将遮蔽后续规则。建议将兜底规则优先级设为较大数值（例如 10000）。",
+    source_rules_title: "处理域名匹配规则（规则不分先后）",
+    err_upstream_required: "请选择 DNS 上游",
+    err_sources_required:
+      "按条件匹配模式下至少需要添加一条域名匹配规则；如需匹配所有域名，请切换为“兜底匹配全部”模式",
+    err_empty_config_value:
+      "存在内容为空的域名匹配项，请填写具体内容或删除该空行（空关键词会意外匹配所有域名）",
+    err_empty_geo_key: "存在未选择条目的地理关系库规则，请选择或删除该行",
+    confirm_catch_all_change_title: "确认修改兜底规则",
+    confirm_catch_all_save: "确认保存",
+    confirm_losing_last_catch_all_mode:
+      "此规则是当前流唯一启用中的兜底规则。将其改为“按条件匹配”后，未匹配其他规则的域名将返回空记录（NODATA）并导致解析失败。如需为特定域名分流，建议点取消并改为新建规则。仍要保存吗？",
+    confirm_losing_last_catch_all_disable:
+      "此规则是当前流唯一启用中的兜底规则。停用后，未匹配其他规则的域名将返回空记录（NODATA）并导致解析失败。确定要停用并保存吗？",
+    confirm_converting_catch_all_mode:
+      "此规则当前为兜底规则（匹配前面未命中的所有域名）。将其改为“按条件匹配”后将不再兜底；如需为特定域名单独分流，建议点取消并改为新建规则。仍要保存吗？",
     copy: "复制",
     paste_replace: "替换粘贴",
     paste_append: "增量粘贴",
@@ -119,6 +141,11 @@ export default {
     upstream_config: "上游",
     match_rules: "匹配规则",
     no_match_rules: "匹配所有域名",
+    catch_all_badge: "兜底",
+    shadowed_warning:
+      "此规则被优先级数值更小的启用中兜底规则遮蔽，运行时不会生效。",
+    confirm_delete_last_catch_all:
+      "这是当前流唯一启用中的兜底 DNS 规则。删除后，未匹配其他规则的域名将返回空记录（NODATA）。确定要删除吗？",
   },
   rule_drawer: {
     title_default: "编辑默认 DNS 规则",
@@ -127,6 +154,9 @@ export default {
     export_clipboard: "导出规则至剪贴板",
     import_clipboard: "从剪贴板导入规则",
     confirm_import: "确定从剪贴板导入吗?",
+    missing_catch_all_title: "缺少启用中的兜底 DNS 规则",
+    missing_catch_all_desc:
+      "当前流没有任何启用中的兜底规则，未命中现有规则的域名将返回空记录（NODATA）。请保留或新建一条优先级数值较大（例如 10000）的兜底规则。",
   },
   check_domain: {
     matched_rule: "命中 DNS 规则",

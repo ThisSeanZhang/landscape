@@ -7,8 +7,20 @@ import { DnsServices } from "@vicons/carbon";
 import DnsRuleEditModal from "@/components/dns/DnsRuleEditModal.vue";
 import { delDnsRules } from "@landscape-router/types/api/dns-rules/dns-rules";
 import FlowMarkExhibit from "@/components/flow/FlowMarkExhibit.vue";
+import { isCatchAllDnsRule } from "@/lib/dns";
 
-const { rule } = defineProps<{ rule: DNSRuleConfig }>();
+const props = withDefaults(
+  defineProps<{
+    rule: DNSRuleConfig;
+    flowRules?: DNSRuleConfig[];
+    isLastEnabledCatchAll?: boolean;
+    isShadowed?: boolean;
+  }>(),
+  {
+    isLastEnabledCatchAll: false,
+    isShadowed: false,
+  },
+);
 const { t } = useI18n();
 const emit = defineEmits<{ refresh: [] }>();
 const showEditor = ref(false);
@@ -18,11 +30,17 @@ const filterDisplay = {
   only_ipv6: { label: "dns.rule_edit.filter_ipv6", tone: "success" },
 } as const;
 
-const filter = computed(() => filterDisplay[rule.filter ?? "unfilter"]);
+const filter = computed(() => filterDisplay[props.rule.filter ?? "unfilter"]);
+const isCatchAll = computed(() => isCatchAllDnsRule(props.rule));
+const deleteConfirmText = computed(() =>
+  props.isLastEnabledCatchAll
+    ? t("dns.rule_card.confirm_delete_last_catch_all")
+    : undefined,
+);
 
 async function deleteRule() {
-  if (rule.id) {
-    await delDnsRules(rule.id);
+  if (props.rule.id) {
+    await delDnsRules(props.rule.id);
     emit("refresh");
   }
 }
@@ -35,6 +53,8 @@ async function deleteRule() {
     :priority="rule.index"
     :sources="rule.source"
     :delete-rule="deleteRule"
+    :delete-confirm="deleteConfirmText"
+    :delete-confirm-danger="isLastEnabledCatchAll"
     @edit="showEditor = true"
   >
     <template #summary>
@@ -64,13 +84,31 @@ async function deleteRule() {
       <RuleSourceExhibit :source="source" show-geo-details />
     </template>
     <template #empty>
-      <n-text>{{ t("dns.rule_card.no_match_rules") }}</n-text>
+      <div class="catch-all-empty">
+        <n-tag
+          v-if="isCatchAll"
+          size="small"
+          :bordered="false"
+          :type="rule.enable ? 'info' : 'default'"
+        >
+          {{ t("dns.rule_card.catch_all_badge") }}
+        </n-tag>
+        <n-text>{{ t("dns.rule_card.no_match_rules") }}</n-text>
+      </div>
+    </template>
+    <template v-if="isShadowed" #footer>
+      <div class="shadowed-hint">
+        <n-alert type="warning" :bordered="false">
+          {{ t("dns.rule_card.shadowed_warning") }}
+        </n-alert>
+      </div>
     </template>
   </RoutingRuleCard>
   <DnsRuleEditModal
     v-model:show="showEditor"
     :flow_id="rule.flow_id"
     :rule_id="rule.id"
+    :flow-rules="flowRules"
     @refresh="emit('refresh')"
   />
 </template>
@@ -116,5 +154,14 @@ async function deleteRule() {
   max-width: 100%;
   line-height: 1.35;
   white-space: normal;
+}
+.catch-all-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.shadowed-hint {
+  margin: 0 12px 12px;
 }
 </style>
