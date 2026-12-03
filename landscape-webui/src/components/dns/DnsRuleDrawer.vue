@@ -10,6 +10,7 @@ import {
   copy_context_to_clipboard,
   read_context_from_clipboard,
 } from "@/lib/common";
+import { analyzeFlowDnsRules } from "@/lib/dns";
 import { useMessage } from "naive-ui";
 import { SearchLocate } from "@vicons/carbon";
 import { useI18n } from "vue-i18n";
@@ -78,6 +79,7 @@ const title = computed(() => {
   }
 });
 const rule_loading_spin = ref(false);
+const flowRuleAnalysis = computed(() => analyzeFlowDnsRules(rules.value));
 </script>
 <template>
   <n-drawer
@@ -125,6 +127,13 @@ const rule_loading_spin = ref(false);
               </template>
             </n-button>
           </n-flex>
+          <n-alert
+            v-if="flowRuleAnalysis.missingEnabledCatchAll"
+            type="warning"
+            :title="t('dns.rule_drawer.missing_catch_all_title')"
+          >
+            {{ t("dns.rule_drawer.missing_catch_all_desc") }}
+          </n-alert>
           <n-scrollbar
             class="drawer-scroll-gutter"
             content-class="drawer-scroll-content"
@@ -135,6 +144,15 @@ const rule_loading_spin = ref(false);
                 v-for="rule in rules"
                 :key="rule.id ?? rule.index"
                 :rule="rule"
+                :flow-rules="rules"
+                :is-last-enabled-catch-all="
+                  flowRuleAnalysis.isLastEnabledCatchAll(rule.id)
+                "
+                :is-shadowed="
+                  Boolean(
+                    rule.id && flowRuleAnalysis.shadowedRuleIds.has(rule.id),
+                  )
+                "
               >
               </DnsRuleCard>
             </n-flex>
@@ -145,6 +163,7 @@ const rule_loading_spin = ref(false);
         v-model:show="show_create_modal"
         :flow_id="props.flow_id"
         :rule_id="null"
+        :flow-rules="rules"
         @refresh="read_rules()"
       ></DnsRuleEditModal>
       <CheckDomainDrawer

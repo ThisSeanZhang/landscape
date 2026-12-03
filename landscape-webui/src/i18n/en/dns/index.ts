@@ -5,8 +5,30 @@ export default {
     remark: "Remark",
     filter_result: "Filter result",
     upstream_select: "DNS upstream",
-    source_rules_title:
-      "Domain match rules (empty means match all, rule order is ignored)",
+    match_mode: "Match mode",
+    match_mode_conditional: "Match specific domains",
+    match_mode_catch_all: "Catch-all (all domains)",
+    catch_all_alert_title: "Catch-all rule (matches all remaining domains)",
+    catch_all_alert_desc:
+      'This rule handles any domain not matched by higher-priority rules. To route specific domains separately, keep this catch-all rule unchanged and click "Add Rule" to create a new rule with a smaller priority number.',
+    catch_all_priority_warning:
+      "Priority {index} is higher than or equal to other enabled rules in this flow and will shadow them. Use a larger priority number (e.g. 10000) for a catch-all rule.",
+    source_rules_title: "Domain match rules (rule order is ignored)",
+    err_upstream_required: "Please select a DNS upstream",
+    err_sources_required:
+      'Add at least one domain match rule in conditional mode, or switch to "Catch-all (all domains)" to match all domains',
+    err_empty_config_value:
+      "One or more domain match entries are empty. Fill them in or remove empty rows (an empty keyword rule matches all domains)",
+    err_empty_geo_key:
+      "One or more Geo Set entries are empty. Select a geo key or remove empty rows",
+    confirm_catch_all_change_title: "Confirm catch-all rule change",
+    confirm_catch_all_save: "Save anyway",
+    confirm_losing_last_catch_all_mode:
+      "This is the only enabled catch-all rule in this flow. Switching it to conditional matching will cause unmatched domains to return empty responses (NODATA). To route specific domains, cancel and add a new rule instead. Save anyway?",
+    confirm_losing_last_catch_all_disable:
+      "This is the only enabled catch-all rule in this flow. Disabling it will cause unmatched domains to return empty responses (NODATA). Disable and save anyway?",
+    confirm_converting_catch_all_mode:
+      "This rule is currently a catch-all rule (matching all remaining domains). Switching it to conditional matching removes its catch-all behavior. To route specific domains, cancel and add a new rule instead. Save anyway?",
     copy: "Copy",
     paste_replace: "Paste Replace",
     paste_append: "Paste Append",
@@ -123,6 +145,11 @@ export default {
     upstream_config: "Upstream",
     match_rules: "Match Rules",
     no_match_rules: "Matches all domains",
+    catch_all_badge: "Catch-All",
+    shadowed_warning:
+      "Shadowed by an enabled catch-all rule with a higher priority (smaller number); this rule will not take effect at runtime.",
+    confirm_delete_last_catch_all:
+      "This is the only enabled catch-all DNS rule in this flow. Deleting it will cause unmatched domains to return empty responses (NODATA). Delete anyway?",
   },
   rule_drawer: {
     title_default: "Edit Default DNS Rules",
@@ -131,6 +158,9 @@ export default {
     export_clipboard: "Export Rules to Clipboard",
     import_clipboard: "Import Rules from Clipboard",
     confirm_import: "Confirm import from clipboard?",
+    missing_catch_all_title: "No enabled catch-all DNS rule",
+    missing_catch_all_desc:
+      "This flow has no enabled catch-all rule, so domains not matched by existing rules will return empty responses (NODATA). Keep or add an enabled catch-all rule with a larger priority number (e.g. 10000).",
   },
   check_domain: {
     matched_rule: "Matched DNS rule",

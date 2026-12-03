@@ -1,21 +1,31 @@
 <script setup lang="ts">
-import {
-  DomainMatchType,
-  FilterResult,
+import { FilterResult } from "@landscape-router/types/api/schemas";
+import type {
+  DNSRuleConfig,
+  RuleSource,
 } from "@landscape-router/types/api/schemas";
 import {
   getDnsRule,
+  getFlowDnsRules,
   addDnsRules,
 } from "@landscape-router/types/api/dns-rules/dns-rules";
-import { createDnsRule } from "@/lib/dns";
-import { useMessage } from "naive-ui";
-
-import { ChangeCatalog } from "@vicons/carbon";
-import { computed, onMounted } from "vue";
-import { ref } from "vue";
+import {
+  cloneRuleSources,
+  createDnsRule,
+  getCatchAllSaveWarningReason,
+  isCatchAllDnsRule,
+  resolveDnsRuleMatchMode,
+  validateDnsRuleSource,
+  willCatchAllShadowOtherRules,
+  type CatchAllSaveWarningReason,
+  type DnsRuleMatchMode,
+  type DnsRuleValidationError,
+} from "@/lib/dns";
+import { useDialog, useMessage } from "naive-ui";
+import { computed, ref, watch } from "vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";
+import DomainMatchInput from "@/components/dns/DomainMatchInput.vue";
 import FlowMarkEdit from "@/components/flow/FlowMarkEdit.vue";
-import type { RuleSource } from "@landscape-router/types/api/schemas";
 import {
   copy_context_to_clipboard,
   read_context_from_clipboard,
@@ -24,12 +34,14 @@ import { useI18n } from "vue-i18n";
 
 type Props = {
   flow_id: number;
-  rule_id?: string;
+  rule_id?: string | null;
+  flowRules?: DNSRuleConfig[];
 };
 
 const props = defineProps<Props>();
 
 const message = useMessage();
+const dialog = useDialog();
 const { t } = useI18n();
 
 const emit = defineEmits(["refresh"]);
@@ -37,12 +49,22 @@ const emit = defineEmits(["refresh"]);
 const show = defineModel<boolean>("show", { required: true });
 
 const origin_rule_json = ref<string>("");
-
 const rule = ref(createDnsRule());
+const matchMode = ref<DnsRuleMatchMode>("conditional");
+const originalMatchMode = ref<DnsRuleMatchMode>("conditional");
+const originallyCatchAll = ref(false);
+const draftSources = ref<RuleSource[]>([]);
+const currentFlowRules = ref<DNSRuleConfig[]>([]);
+const validationError = ref<DnsRuleValidationError | null>(null);
 
 const commit_spin = ref(false);
+const isEditing = computed(() => props.rule_id != null);
+
 const isModified = computed(() => {
-  return JSON.stringify(rule.value) !== origin_rule_json.value;
+  return (
+    JSON.stringify(rule.value) !== origin_rule_json.value ||
+    matchMode.value !== originalMatchMode.value
+  );
 });
 
 const rule_enabled = computed({
@@ -56,83 +78,18 @@ const rule_enabled = computed({
   },
 });
 
-async function enter() {
-  if (props.rule_id != null) {
-    rule.value = createDnsRule(await getDnsRule(props.rule_id));
-  } else {
-    rule.value = createDnsRule({
-      flow_id: props.flow_id,
-    });
-  }
-  origin_rule_json.value = JSON.stringify(rule.value);
-}
-
-function onCreate(): RuleSource {
-  return {
-    t: "geo_key",
-    key: "",
-    name: "",
-    inverse: false,
-    attribute_key: null,
-  };
-}
-
-function changeCurrentRuleType(value: RuleSource, index: number) {
-  if (value.t == "geo_key") {
-    rule.value.source[index] = {
-      t: "config",
-      match_type: DomainMatchType.full,
-      value: value.key,
-    };
-  } else {
-    rule.value.source[index] = {
-      t: "geo_key",
-      key: value.value,
-      name: "",
-      inverse: false,
-      attribute_key: null,
-    };
-  }
-}
-
-async function saveRule() {
-  if (rule.value.index == -1) {
-    message.warning(t("dns.rule_edit.duplicate_priority_warning"));
-    return;
-  }
-
-  try {
-    commit_spin.value = true;
-    await addDnsRules(rule.value);
-    show.value = false;
-  } catch (e: any) {
-    // interceptor already shows error toast; e = { error_id, message, args }
-  } finally {
-    commit_spin.value = false;
-  }
-  emit("refresh");
-}
-
-const source_style = [
+const matchModeOptions = computed(() => [
   {
-    label: t("dns.rule_edit.source_style_full"),
-    value: DomainMatchType.full,
+    label: t("dns.rule_edit.match_mode_conditional"),
+    value: "conditional" as const,
   },
   {
-    label: t("dns.rule_edit.source_style_domain"),
-    value: DomainMatchType.domain,
+    label: t("dns.rule_edit.match_mode_catch_all"),
+    value: "catch_all" as const,
   },
-  {
-    label: t("dns.rule_edit.source_style_regex"),
-    value: DomainMatchType.regex,
-  },
-  {
-    label: t("dns.rule_edit.source_style_plain"),
-    value: DomainMatchType.plain,
-  },
-];
+]);
 
-const filter_options = [
+const filter_options = computed(() => [
   {
     label: t("dns.rule_edit.filter_unfilter"),
     value: FilterResult.unfilter,
@@ -145,7 +102,159 @@ const filter_options = [
     label: t("dns.rule_edit.filter_ipv6"),
     value: FilterResult.only_ipv6,
   },
-];
+]);
+
+const willShadowOtherRules = computed(() =>
+  willCatchAllShadowOtherRules(
+    rule.value,
+    matchMode.value,
+    currentFlowRules.value,
+  ),
+);
+
+function validationMessage(error: DnsRuleValidationError): string {
+  switch (error) {
+    case "invalid_priority":
+      return t("dns.rule_edit.duplicate_priority_warning");
+    case "missing_upstream":
+      return t("dns.rule_edit.err_upstream_required");
+    case "empty_sources":
+      return t("dns.rule_edit.err_sources_required");
+    case "empty_config_value":
+      return t("dns.rule_edit.err_empty_config_value");
+    case "empty_geo_key":
+      return t("dns.rule_edit.err_empty_geo_key");
+  }
+}
+
+const activeValidationText = computed(() =>
+  validationError.value ? validationMessage(validationError.value) : "",
+);
+
+watch(
+  [
+    () => rule.value.index,
+    () => rule.value.upstream_id,
+    () => rule.value.source,
+  ],
+  () => {
+    if (validationError.value) {
+      validationError.value = null;
+    }
+  },
+  { deep: true },
+);
+
+async function enter() {
+  validationError.value = null;
+
+  if (props.flowRules) {
+    currentFlowRules.value = [...props.flowRules];
+  } else {
+    try {
+      currentFlowRules.value = await getFlowDnsRules(props.flow_id);
+    } catch {
+      currentFlowRules.value = [];
+    }
+  }
+
+  if (props.rule_id != null) {
+    const fetched = createDnsRule(await getDnsRule(props.rule_id));
+    const initialMode = resolveDnsRuleMatchMode(fetched, false);
+    rule.value = fetched;
+    matchMode.value = initialMode;
+    originalMatchMode.value = initialMode;
+    originallyCatchAll.value = isCatchAllDnsRule(fetched);
+    draftSources.value = cloneRuleSources(fetched.source);
+  } else {
+    const fresh = createDnsRule({
+      flow_id: props.flow_id,
+    });
+    rule.value = fresh;
+    matchMode.value = resolveDnsRuleMatchMode(fresh, true);
+    originalMatchMode.value = matchMode.value;
+    originallyCatchAll.value = false;
+    draftSources.value = [];
+  }
+  origin_rule_json.value = JSON.stringify(rule.value);
+}
+
+function handleMatchModeChange(nextMode: DnsRuleMatchMode) {
+  if (nextMode === matchMode.value) return;
+  if (nextMode === "catch_all") {
+    draftSources.value = cloneRuleSources(rule.value.source);
+    rule.value.source = [];
+  } else {
+    rule.value.source = cloneRuleSources(draftSources.value);
+  }
+  matchMode.value = nextMode;
+  validationError.value = null;
+}
+
+function buildPayload(): DNSRuleConfig {
+  return {
+    ...rule.value,
+    source: matchMode.value === "catch_all" ? [] : rule.value.source,
+  };
+}
+
+function confirmWarningContent(reason: CatchAllSaveWarningReason): string {
+  switch (reason) {
+    case "losing_last_catchall_by_mode":
+      return t("dns.rule_edit.confirm_losing_last_catch_all_mode");
+    case "losing_last_catchall_by_disable":
+      return t("dns.rule_edit.confirm_losing_last_catch_all_disable");
+    case "converting_catchall_to_conditional":
+      return t("dns.rule_edit.confirm_converting_catch_all_mode");
+  }
+}
+
+async function submitRule(payload: DNSRuleConfig) {
+  try {
+    commit_spin.value = true;
+    await addDnsRules(payload);
+    show.value = false;
+    emit("refresh");
+  } catch (e: any) {
+    // interceptor already shows error toast; e = { error_id, message, args }
+  } finally {
+    commit_spin.value = false;
+  }
+}
+
+async function saveRule() {
+  if (commit_spin.value) return;
+
+  const payload = buildPayload();
+  const error = validateDnsRuleSource(payload, matchMode.value);
+  if (error) {
+    validationError.value = error;
+    message.warning(validationMessage(error));
+    return;
+  }
+
+  const warningReason = getCatchAllSaveWarningReason({
+    isEditing: isEditing.value,
+    originallyCatchAll: originallyCatchAll.value,
+    nextMatchMode: matchMode.value,
+    nextEnabled: payload.enable,
+    ruleId: payload.id,
+    flowRules: currentFlowRules.value,
+  });
+
+  if (warningReason) {
+    dialog.warning({
+      title: t("dns.rule_edit.confirm_catch_all_change_title"),
+      content: confirmWarningContent(warningReason),
+      positiveText: t("dns.rule_edit.confirm_catch_all_save"),
+      negativeText: t("common.cancel"),
+      onPositiveClick: () => submitRule(payload),
+    });
+    return;
+  }
+
+  await submitRule(payload);
+}
 
 async function export_config() {
   let configs = rule.value.source;
@@ -155,27 +264,19 @@ async function export_config() {
 async function import_rules() {
   try {
     let rules = JSON.parse(await read_context_from_clipboard());
-    rule.value.source = rules;
+    if (Array.isArray(rules)) {
+      rule.value.source = rules;
+    }
   } catch (e) {}
 }
 
 async function append_import_rules() {
   try {
     let rules = JSON.parse(await read_context_from_clipboard());
-    rule.value.source.unshift(...rules);
+    if (Array.isArray(rules)) {
+      rule.value.source.unshift(...rules);
+    }
   } catch (e) {}
-}
-
-function add_by_quick_btn(match_type: DomainMatchType | undefined) {
-  if (match_type) {
-    rule.value.source.unshift({
-      t: "config",
-      match_type,
-      value: "",
-    });
-  } else {
-    rule.value.source.unshift(onCreate());
-  }
 }
 </script>
 
@@ -187,10 +288,20 @@ function add_by_quick_btn(match_type: DomainMatchType | undefined) {
     width="600px"
     @after-enter="enter"
   >
-    <!-- {{ isModified }} -->
     <n-form style="flex: 1" ref="formRef" :model="rule" :cols="5">
       <n-grid x-gap="10" :cols="5">
-        <n-form-item-gi :label="t('dns.rule_edit.priority')" :span="2">
+        <n-form-item-gi
+          :label="t('dns.rule_edit.priority')"
+          :span="2"
+          :validation-status="
+            validationError === 'invalid_priority' ? 'error' : undefined
+          "
+          :feedback="
+            validationError === 'invalid_priority'
+              ? activeValidationText
+              : undefined
+          "
+        >
           <n-input-number v-model:value="rule.index" clearable />
         </n-form-item-gi>
 
@@ -199,7 +310,6 @@ function add_by_quick_btn(match_type: DomainMatchType | undefined) {
           :span="2"
           :label="t('dns.rule_edit.filter_result')"
         >
-          <!-- {{ rule }} -->
           <n-radio-group v-model:value="rule.filter" name="filter">
             <n-radio-button
               v-for="opt in filter_options"
@@ -217,12 +327,68 @@ function add_by_quick_btn(match_type: DomainMatchType | undefined) {
           <FlowMarkEdit v-model:mark="rule.mark"></FlowMarkEdit>
         </n-form-item-gi>
 
-        <n-form-item-gi :span="2" :label="t('dns.rule_edit.upstream_select')">
+        <n-form-item-gi
+          :span="5"
+          :label="t('dns.rule_edit.upstream_select')"
+          :validation-status="
+            validationError === 'missing_upstream' ? 'error' : undefined
+          "
+          :feedback="
+            validationError === 'missing_upstream'
+              ? activeValidationText
+              : undefined
+          "
+        >
           <SelectUpstream v-model:upstream_id="rule.upstream_id">
           </SelectUpstream>
         </n-form-item-gi>
+
+        <n-form-item-gi :span="5" :label="t('dns.rule_edit.match_mode')">
+          <n-radio-group
+            :value="matchMode"
+            name="match_mode"
+            @update:value="handleMatchModeChange"
+          >
+            <n-radio-button
+              v-for="opt in matchModeOptions"
+              :key="opt.value"
+              :value="opt.value"
+              :label="opt.label"
+            />
+          </n-radio-group>
+        </n-form-item-gi>
       </n-grid>
-      <n-form-item :show-feedback="false">
+
+      <n-flex v-if="matchMode === 'catch_all'" vertical :size="10">
+        <n-alert type="info" :title="t('dns.rule_edit.catch_all_alert_title')">
+          {{ t("dns.rule_edit.catch_all_alert_desc") }}
+        </n-alert>
+        <n-alert v-if="willShadowOtherRules" type="warning">
+          {{
+            t("dns.rule_edit.catch_all_priority_warning", {
+              index: rule.index,
+            })
+          }}
+        </n-alert>
+      </n-flex>
+
+      <n-form-item
+        v-else
+        :validation-status="
+          validationError === 'empty_sources' ||
+          validationError === 'empty_config_value' ||
+          validationError === 'empty_geo_key'
+            ? 'error'
+            : undefined
+        "
+        :feedback="
+          validationError === 'empty_sources' ||
+          validationError === 'empty_config_value' ||
+          validationError === 'empty_geo_key'
+            ? activeValidationText
+            : undefined
+        "
+      >
         <template #label>
           <n-flex
             align="center"
@@ -261,93 +427,7 @@ function add_by_quick_btn(match_type: DomainMatchType | undefined) {
             </n-flex>
           </n-flex>
         </template>
-        <n-flex style="flex: 1" vertical>
-          <n-flex style="padding: 5px 0px" justify="space-between">
-            <n-button
-              style="flex: 1"
-              size="small"
-              @click="add_by_quick_btn(undefined)"
-            >
-              {{ t("dns.rule_edit.add_geo") }}
-            </n-button>
-            <n-button
-              style="flex: 1"
-              size="small"
-              @click="add_by_quick_btn(DomainMatchType.full)"
-            >
-              {{ t("dns.rule_edit.add_full") }}
-            </n-button>
-            <n-button
-              style="flex: 1"
-              size="small"
-              @click="add_by_quick_btn(DomainMatchType.domain)"
-            >
-              {{ t("dns.rule_edit.add_domain") }}
-            </n-button>
-            <n-button
-              style="flex: 1"
-              size="small"
-              @click="add_by_quick_btn(DomainMatchType.plain)"
-            >
-              {{ t("dns.rule_edit.add_plain") }}
-            </n-button>
-            <n-button
-              style="flex: 1"
-              size="small"
-              @click="add_by_quick_btn(DomainMatchType.regex)"
-            >
-              {{ t("dns.rule_edit.add_regex") }}
-            </n-button>
-          </n-flex>
-          <n-scrollbar style="max-height: 280px">
-            <n-dynamic-input
-              item-style="padding-right: 15px"
-              v-model:value="rule.source"
-              :on-create="onCreate"
-            >
-              <template #create-button-default>
-                {{ t("dns.rule_edit.add_source_rule") }}
-              </template>
-              <template #default="{ value, index }">
-                <n-flex :size="[10, 0]" style="flex: 1" :wrap="false">
-                  <n-button @click="changeCurrentRuleType(value, index)">
-                    <n-icon>
-                      <ChangeCatalog />
-                    </n-icon>
-                  </n-button>
-                  <!-- <n-input
-               
-                v-model:value="value.key"
-                placeholder="geo key"
-                type="text"
-              /> -->
-                  <DnsGeoSelect
-                    v-model:geo_key="value.key"
-                    v-model:geo_name="value.name"
-                    v-model:geo_inverse="value.inverse"
-                    v-model:attr_key="value.attribute_key"
-                    v-if="value.t === 'geo_key'"
-                  ></DnsGeoSelect>
-                  <n-flex :size="[10, 0]" v-else style="flex: 1">
-                    <n-input-group>
-                      <n-select
-                        style="width: 38%"
-                        v-model:value="value.match_type"
-                        :options="source_style"
-                        :placeholder="t('dns.rule_edit.select_match_type')"
-                      />
-                      <n-input
-                        placeholder=""
-                        v-model:value="value.value"
-                        type="text"
-                      />
-                    </n-input-group>
-                  </n-flex>
-                </n-flex>
-              </template>
-            </n-dynamic-input>
-          </n-scrollbar>
-        </n-flex>
+        <DomainMatchInput v-model:source="rule.source" />
       </n-form-item>
     </n-form>
     <template #footer>
@@ -356,7 +436,7 @@ function add_by_quick_btn(match_type: DomainMatchType | undefined) {
         <n-button
           :loading="commit_spin"
           @click="saveRule"
-          :disabled="!isModified"
+          :disabled="isEditing && !isModified"
         >
           {{ t("common.save") }}
         </n-button>
