@@ -6,6 +6,7 @@
 #include <bpf/bpf_core_read.h>
 
 #include "base/landscape.h"
+#include "route/connection.h"
 #include "route/route4_path.h"
 #include "route/route6_path.h"
 #include "route/route4_context.h"
@@ -51,7 +52,7 @@ static __always_inline int tc_route4_pick_wan_in_wan_egress(struct __sk_buff *sk
         .flow_id = resolved_flow_id,
         .slot = route4_target_slot(context->daddr),
     };
-    struct route4_target_info *target_info = bpf_map_lookup_elem(&rt4_slot_map, &slot_key);
+    struct route4_target_info *target_info = route4_select_connection(context, &slot_key);
 
     if (target_info == NULL) {
         if (resolved_flow_id == 0) {
@@ -101,7 +102,7 @@ static __always_inline int tc_route6_pick_wan_in_wan_egress(struct __sk_buff *sk
         .flow_id = resolved_flow_id,
         .slot = route6_target_slot(&context->daddr),
     };
-    struct route6_target_info *target_info = bpf_map_lookup_elem(&rt6_slot_map, &slot_key);
+    struct route6_target_info *target_info = route6_select_connection(context, &slot_key);
 
     if (target_info == NULL) {
         if (resolved_flow_id == 0) {
@@ -330,17 +331,20 @@ int tc_wan_egress_route(struct __sk_buff *skb) {
     int ret;
 
     // Host-originated traffic with a direct chain assignment: SO_MARK in a
-    // SkipRoute layout (bits 0-15 = chain id). SkipRouteAndStage also
-    // bypasses the policy stages (e.g. the DHCPv6-PD socket of a native
-    // PPPoE link); SkipRoute keeps them for WAN-link probing. Both still
-    // ride the chain's terminal (PPP encapsulation) and exit.
+    // SkipRoute layout (bits 0-15 = chain id), or the custom HostProbe layout
+    // used by WAN health checks. SkipRouteAndStage also bypasses policy
+    // stages (e.g. DHCPv6-PD); HostProbe must keep NAT so replies have state.
     u32 mark = skb_mark(skb);
     if (unlikely(is_skip_all(mark))) {
-        // Raw/pre-IP control frames: bypass the whole landscape chain and
-        // let the kernel send the frame on the bound device.
         return TC_ACT_OK;
     }
-    if (unlikely(is_skip_route(mark))) {
+    if (unlikely(is_host_chain(mark))) {
+        u32 chain = get_skip_route_chain_id(mark);
+        bpf_tail_call(skb, &tc_wan_egress_roots, chain);
+        ld_from_wan_log("host chain root tail failed chain %u", chain);
+        return is_skip_route_and_stage(mark) ? TC_ACT_UNSPEC : TC_ACT_SHOT;
+    }
+    if (unlikely(is_skip_route_only(mark))) {
         u32 chain = get_skip_route_chain_id(mark);
         bpf_tail_call(skb, &tc_wan_egress_roots, chain);
         ld_from_wan_log("skip-route root tail failed chain %u; passing", chain);

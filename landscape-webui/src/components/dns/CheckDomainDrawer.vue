@@ -17,7 +17,7 @@ import {
   refresh_domain_cache,
 } from "@/api/dns_service";
 import DnsQueryRecords from "./DnsQueryRecords.vue";
-import { createDnsRule } from "@/lib/dns";
+import { createDnsRule, type DnsCheckError } from "@/lib/dns";
 import { getDnsRule } from "@landscape-router/types/api/dns-rules/dns-rules";
 import { get_dns_redirect } from "@/api/dns_rule/redirect";
 const message = useMessage();
@@ -43,7 +43,12 @@ const req = ref<CheckDomainParams>({
   domain: "",
   record_type: "A",
 });
-const result = ref<CheckChainDnsResult>();
+const result = ref<
+  CheckChainDnsResult & {
+    error?: DnsCheckError;
+    response_code?: number;
+  }
+>();
 let lastRequest: CheckDomainParams | undefined;
 const isUpstreamResult = computed(() =>
   Boolean(
@@ -59,6 +64,22 @@ const answerTitle = computed(() => {
   return isUpstreamResult.value
     ? t("dns.check_domain.upstream_result")
     : t("dns.check_domain.query_result");
+});
+const diagnosticMessage = computed(() => {
+  if (result.value?.error) {
+    return t(`dns.check_domain.error_${result.value.error}`);
+  }
+  if (result.value?.response_code === 3) {
+    return t("dns.check_domain.nxdomain");
+  }
+  if (
+    result.value?.response_code === 0 &&
+    result.value.records?.length === 0 &&
+    !result.value.query_filtered
+  ) {
+    return t("dns.check_domain.no_data");
+  }
+  return "";
 });
 
 async function init_req(isEnter = false) {
@@ -314,6 +335,21 @@ async function quick_btn(record_type: LandscapeDnsRecordType, domain: string) {
             style="margin-top: 10px"
           >
             {{ t("dns.check_domain.query_filtered_hint") }}
+          </n-alert>
+          <n-alert
+            v-if="result && diagnosticMessage"
+            :type="result.error ? 'error' : 'info'"
+            :show-icon="false"
+            style="margin-top: 10px"
+          >
+            {{ diagnosticMessage }}
+            <div v-if="result.response_code != null">
+              {{
+                t("dns.check_domain.response_code", {
+                  code: result.response_code,
+                })
+              }}
+            </div>
           </n-alert>
         </n-spin>
 

@@ -1,7 +1,6 @@
 import type {
   PortRange,
   WanLinkHealthCheckConfig,
-  WanHealthProbeConfig,
   WanLinkConfig,
   WanLinkKind,
 } from "@landscape-router/types/api/schemas";
@@ -25,14 +24,63 @@ export const DEFAULT_HEALTH_RELIABILITY = 1;
 // Mirrors the backend `MAX_HEALTH_TARGETS` validation cap.
 export const MAX_HEALTH_TARGETS = 4;
 
-type WithDefaults<T> = { [K in keyof T]-?: NonNullable<T[K]> };
-type HealthCheckForm = WithDefaults<Omit<WanLinkHealthCheckConfig, "probe">> & {
-  probe: Required<WanHealthProbeConfig>;
+export type WanProbeTarget =
+  | { t: "icmp"; address: string }
+  | { t: "dns"; server: string; domain: string }
+  | { t: "http"; url: string; dns_server: string };
+
+export interface WanProbeGroup {
+  name: string;
+  quorum: number;
+  targets: WanProbeTarget[];
+}
+
+export type HealthCheckConfig = {
+  enable: boolean;
+  ipv4_probe_enabled: boolean;
+  ipv6_probe_enabled: boolean;
+  probe:
+    | { t: "icmp"; targets: string[]; probe_gateway: boolean }
+    | { t: "dns"; server: string; domain: string }
+    | { t: "http"; url: string; dns_server: string }
+    | { t: "multi"; groups: WanProbeGroup[] };
+  interval_secs: number;
+  timeout_ms: number;
+  failure_threshold: number;
+  recovery_threshold: number;
+  reliability: number;
 };
+
+type HealthCheckForm = HealthCheckConfig;
+
+type RawHealthCheckConfig = {
+  enable?: boolean;
+  ipv4_probe_enabled?: boolean;
+  ipv6_probe_enabled?: boolean;
+  probe?: {
+    t?: string;
+    groups?: WanProbeGroup[];
+    server?: string;
+    domain?: string;
+    url?: string;
+    dns_server?: string;
+    targets?: string[] | null;
+    probe_gateway?: boolean;
+  } | null;
+  interval_secs?: number | null;
+  timeout_ms?: number | null;
+  failure_threshold?: number | null;
+  recovery_threshold?: number | null;
+  reliability?: number | null;
+};
+
+type WithDefaults<T> = { [K in keyof T]-?: NonNullable<T[K]> };
 
 export function default_health_check(): HealthCheckForm {
   return {
     enable: false,
+    ipv4_probe_enabled: true,
+    ipv6_probe_enabled: true,
     probe: { t: "icmp", targets: [], probe_gateway: false },
     interval_secs: DEFAULT_HEALTH_INTERVAL_SECS,
     timeout_ms: DEFAULT_HEALTH_TIMEOUT_MS,
@@ -182,29 +230,44 @@ export function wan_link_from_payload(payload: WanLinkConfig): WanLink {
 }
 
 function health_check_from_raw(
-  section?: WanLinkHealthCheckConfig,
+  section?: WanLinkHealthCheckConfig | HealthCheckConfig | null,
 ): HealthCheckForm {
+  const raw = section as RawHealthCheckConfig | undefined;
   const defaults = default_health_check();
-  if (!section) {
+  if (!raw) {
     return defaults;
   }
   return {
-    enable: section.enable ?? false,
-    probe: {
-      t: "icmp",
-      targets: section.probe?.t === "icmp" ? (section.probe.targets ?? []) : [],
-      probe_gateway:
-        section.probe?.t === "icmp"
-          ? (section.probe.probe_gateway ?? false)
-          : false,
-    },
-    interval_secs: section.interval_secs ?? DEFAULT_HEALTH_INTERVAL_SECS,
-    timeout_ms: section.timeout_ms ?? DEFAULT_HEALTH_TIMEOUT_MS,
+    enable: raw.enable ?? false,
+    ipv4_probe_enabled: raw.ipv4_probe_enabled ?? true,
+    ipv6_probe_enabled: raw.ipv6_probe_enabled ?? true,
+    probe:
+      raw.probe?.t === "multi"
+        ? { t: "multi", groups: structuredClone(raw.probe.groups ?? []) }
+        : raw.probe?.t === "dns"
+          ? {
+              t: "dns",
+              server: raw.probe.server ?? "223.5.5.5",
+              domain: raw.probe.domain ?? "www.baidu.com",
+            }
+          : raw.probe?.t === "http"
+            ? {
+                t: "http",
+                url: raw.probe.url ?? "https://www.baidu.com",
+                dns_server: raw.probe.dns_server ?? "223.5.5.5",
+              }
+            : {
+                t: "icmp",
+                targets: raw.probe?.targets ?? [],
+                probe_gateway: raw.probe?.probe_gateway ?? false,
+              },
+    interval_secs: raw.interval_secs ?? DEFAULT_HEALTH_INTERVAL_SECS,
+    timeout_ms: raw.timeout_ms ?? DEFAULT_HEALTH_TIMEOUT_MS,
     failure_threshold:
-      section.failure_threshold ?? DEFAULT_HEALTH_FAILURE_THRESHOLD,
+      raw.failure_threshold ?? DEFAULT_HEALTH_FAILURE_THRESHOLD,
     recovery_threshold:
-      section.recovery_threshold ?? DEFAULT_HEALTH_RECOVERY_THRESHOLD,
-    reliability: section.reliability ?? DEFAULT_HEALTH_RELIABILITY,
+      raw.recovery_threshold ?? DEFAULT_HEALTH_RECOVERY_THRESHOLD,
+    reliability: raw.reliability ?? DEFAULT_HEALTH_RELIABILITY,
   };
 }
 

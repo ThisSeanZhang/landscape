@@ -16,15 +16,16 @@ const FLOW_REDIRECT: u8 = 3;
 /// Full SocketMark bit layout (32 bits):
 ///   bits 24-31  mark layout-type tag
 ///                 Normal = 0, SkipRouteAndStage = 1, SkipRoute = 2,
-///                 SkipAll = 3
+///                 SkipAll = 3, HostProbe = 4
 ///   bits 16-23  trace_mark (reserved for observability, carried by all
 ///               layouts, always 0 for now)
-///   bits 0-15   payload (Normal: FlowMark | SkipRoute*/SkipAll: chain_id)
+///   bits 0-15   payload (Normal: FlowMark | SkipRoute*/SkipAll/HostProbe: chain_id)
 const MARK_TYPE_MASK: u32 = 0xFF00_0000;
 const TRACE_MARK_MASK: u32 = 0x00FF_0000;
 const MARK_TYPE_SKIP_ROUTE_AND_STAGE: u32 = 1;
 const MARK_TYPE_SKIP_ROUTE: u32 = 2;
 const MARK_TYPE_SKIP_ALL: u32 = 3;
+const MARK_TYPE_HOST_PROBE: u32 = 4;
 
 /// The full socket mark (the `skb->mark` / `SO_MARK` field).
 ///
@@ -55,6 +56,9 @@ pub enum MarkType {
     /// exit. The datapath passes the frame back to the kernel untouched.
     /// The chain id occupies bits 0-15 for uniformity/traceability.
     SkipAll { chain_id: u16 },
+    /// tag = 4: pin a health probe to its WAN chain while retaining the
+    /// normal NAT/firewall state.
+    HostProbe { chain_id: u16 },
 }
 
 impl SocketMark {
@@ -99,6 +103,12 @@ pub struct FlowMark {
 impl FlowMark {
     pub const fn new(action: FlowMarkAction, flow_id: u8, allow_reuse_port: bool) -> Self {
         FlowMark { action, allow_reuse_port, flow_id }
+    }
+
+    /// Only Redirect references another flow; stray IDs on other actions do
+    /// not affect routing and must not acquire reference constraints.
+    pub fn redirect_flow_id(&self) -> Option<u32> {
+        matches!(self.action, FlowMarkAction::Redirect).then_some(u32::from(self.flow_id))
     }
 
     /// Whether a DNS answer carrying this mark should be registered with the
@@ -166,6 +176,7 @@ impl From<u32> for SocketMark {
             }
             MARK_TYPE_SKIP_ROUTE => MarkType::SkipRoute { chain_id: value as u16 },
             MARK_TYPE_SKIP_ALL => MarkType::SkipAll { chain_id: value as u16 },
+            MARK_TYPE_HOST_PROBE => MarkType::HostProbe { chain_id: value as u16 },
             _ => MarkType::Normal(FlowMark::from(value as u16)),
         };
         SocketMark { mark_type, trace_mark }
@@ -186,6 +197,9 @@ impl From<SocketMark> for u32 {
                 raw | (MARK_TYPE_SKIP_ROUTE << 24) | chain_id as u32
             }
             MarkType::SkipAll { chain_id } => raw | (MARK_TYPE_SKIP_ALL << 24) | chain_id as u32,
+            MarkType::HostProbe { chain_id } => {
+                raw | (MARK_TYPE_HOST_PROBE << 24) | chain_id as u32
+            }
         }
     }
 }
@@ -233,6 +247,15 @@ impl From<FlowMarkAction> for u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_redirect_actions_reference_a_flow() {
+        for action in [FlowMarkAction::KeepGoing, FlowMarkAction::Direct, FlowMarkAction::Drop] {
+            assert_eq!(FlowMark::new(action, 42, true).redirect_flow_id(), None);
+        }
+        assert_eq!(FlowMark::new(FlowMarkAction::Redirect, 0, false).redirect_flow_id(), Some(0));
+        assert_eq!(FlowMark::new(FlowMarkAction::Redirect, 42, true).redirect_flow_id(), Some(42));
+    }
 
     #[test]
     fn test_from_u16() {
@@ -313,6 +336,13 @@ mod tests {
     }
 
     #[test]
+    fn test_socket_mark_host_probe_roundtrip() {
+        let sm = SocketMark::new(MarkType::HostProbe { chain_id: 7 }, 0x56);
+        assert_eq!(u32::from(sm), 0x0456_0007);
+        assert_eq!(SocketMark::from(0x0456_0007), sm);
+    }
+
+    #[test]
     fn test_socket_mark_skip_route_roundtrip() {
         let sm = SocketMark::new(MarkType::SkipRoute { chain_id: 0xBEEF }, 7);
         let raw = u32::from(sm);
@@ -330,9 +360,9 @@ mod tests {
 
     #[test]
     fn test_socket_mark_unknown_tag_falls_back_to_normal() {
-        // tag = 4 is undefined -> fall back to the Normal layout, decoding
+        // tag = 5 is undefined -> fall back to the Normal layout, decoding
         // the low 16 bits
-        let sm = SocketMark::from(0x0400_0305);
+        let sm = SocketMark::from(0x0500_0305);
         assert_eq!(
             sm,
             SocketMark::new(MarkType::Normal(FlowMark::new(FlowMarkAction::Redirect, 5, false)), 0)

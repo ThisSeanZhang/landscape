@@ -174,6 +174,8 @@ impl DNSResolveRuntime {
         })
     }
 
+    /// Answers are reusable only while the winning rule and upstream resolver
+    /// are unchanged. Carrier WAN changes create a new resolver instance.
     pub(crate) fn can_reuse_answers_with(&self, next: &Self) -> bool {
         self.rule_id == next.rule_id
             && self.filter == next.filter

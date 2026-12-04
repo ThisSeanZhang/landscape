@@ -11,13 +11,14 @@
 
 // bits 24-31: mark layout-type tag
 //   Normal = 0, SkipRouteAndStage = 1 (legacy HostDirect), SkipRoute = 2,
-//   SkipAll = 3
+//   SkipAll = 3, HostProbe = 4
 // bits 16-23: trace_mark (reserved for observability, carried by all
 //             layouts, always 0 for now)
 #define MARK_TYPE_NORMAL 0
 #define MARK_TYPE_SKIP_ROUTE_AND_STAGE 1
 #define MARK_TYPE_SKIP_ROUTE 2
 #define MARK_TYPE_SKIP_ALL 3
+#define MARK_TYPE_HOST_PROBE 4
 
 #define MARK_TYPE_MASK 0xFF000000
 #define FLOW_ACTION_MASK 0x00007F00
@@ -113,6 +114,13 @@ static __always_inline bool is_skip_route_and_stage(u32 original) {
 // Whether the mark skips the route lookup but keeps the policy stages.
 static __always_inline bool is_skip_route_only(u32 original) {
     return get_mark_type(original) == MARK_TYPE_SKIP_ROUTE;
+}
+
+// Host-pinned layouts carry a chain id: the skip-route layouts and health
+// probes. Probes retain NAT/firewall processing; only SkipRouteAndStage
+// bypasses those stages (e.g. DHCPv6 control packets).
+static __always_inline bool is_host_chain(u32 original) {
+    return is_skip_route_and_stage(original) || get_mark_type(original) == MARK_TYPE_HOST_PROBE;
 }
 
 // chain_id of the SkipRoute layouts (bits 0-15)
