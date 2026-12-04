@@ -7,6 +7,15 @@ use landscape_common::system::info::{CpuUsage, LandscapeStatus, LoadAvg, MemUsag
 use std::time::Duration;
 use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
+// sysinfo may prefix "Core 0" with the hwmon chip name, e.g. "coretemp Core 0".
+fn parse_core_index(label: &str) -> Option<usize> {
+    let mut parts = label.split_whitespace().rev();
+    match (parts.next(), parts.next()) {
+        (Some(index), Some("Core")) => index.parse().ok(),
+        _ => None,
+    }
+}
+
 /// Shared snapshot of the latest [`LandscapeStatus`] sample, refreshed at 1Hz
 /// by the sampler task. Readers load the current value without subscribing.
 pub fn get_sys_running_status() -> Arc<ArcSwap<LandscapeStatus>> {
@@ -70,15 +79,8 @@ pub fn get_sys_running_status() -> Arc<ArcSwap<LandscapeStatus>> {
                         found_priority = priority;
                     }
 
-                    // Heuristic for core temp: "Core 0", "Core 1", etc.
-                    // Note: This relies on "Core X" naming convention.
-                    if label.starts_with("Core") {
-                        if let Some(num_str) = label.split_whitespace().last()
-                            && let Ok(core_idx) = num_str.parse::<usize>()
-                        {
-                            core_temps.push((core_idx, temp));
-                        }
-                        // Also track for average fallback
+                    if let Some(core_idx) = parse_core_index(label) {
+                        core_temps.push((core_idx, temp));
                         temp_sum += temp;
                         temp_count += 1;
                     }
@@ -122,4 +124,18 @@ pub fn get_sys_running_status() -> Arc<ArcSwap<LandscapeStatus>> {
         }
     });
     clone_status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_core_index;
+
+    #[test]
+    fn parses_bare_and_prefixed_core_labels() {
+        assert_eq!(parse_core_index("Core 0"), Some(0));
+        assert_eq!(parse_core_index("coretemp Core 12"), Some(12));
+        assert_eq!(parse_core_index("coretemp Package id 0"), None);
+        assert_eq!(parse_core_index("Core Voltage 0"), None);
+        assert_eq!(parse_core_index("coretemp Core X"), None);
+    }
 }
