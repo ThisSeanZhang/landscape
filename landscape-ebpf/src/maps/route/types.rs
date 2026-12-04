@@ -44,6 +44,10 @@ pub(crate) struct Route6LanInfo {
 pub(crate) struct Route4CacheKey {
     pub local_addr: u32,
     pub remote_addr: u32,
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub protocol: u8,
+    pub _pad: [u8; 3],
 }
 
 #[repr(C)]
@@ -51,6 +55,10 @@ pub(crate) struct Route4CacheKey {
 pub(crate) struct Route6CacheKey {
     pub local_addr: [u8; 16],
     pub remote_addr: [u8; 16],
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub protocol: u8,
+    pub _pad: [u8; 3],
 }
 
 #[repr(C)]
@@ -142,8 +150,8 @@ mod tests {
         assert_field!(Route6LanInfo, share::route6_lan_info, ifindex);
         assert_field!(Route6LanInfo, share::route6_lan_info, addr);
 
-        assert_eq!(size_of::<Route4CacheKey>(), 8);
-        assert_eq!(size_of::<Route6CacheKey>(), 32);
+        assert_eq!(size_of::<Route4CacheKey>(), 16);
+        assert_eq!(size_of::<Route6CacheKey>(), 40);
         assert_eq!(size_of::<Route4CacheValue>(), 16);
         assert_eq!(size_of::<Route6CacheValue>(), 16);
         assert_eq!(offset_of!(Route4CacheValue, link_chain_id), 12);

@@ -4,6 +4,52 @@ import type {
 } from "@landscape-router/types/api/schemas";
 import { createFlowMark } from "./flow/default_value";
 
+export interface DnsWanUpstream {
+  link_id: string;
+  upstream_id: string;
+}
+
+export interface DnsWanBinding {
+  ipv4?: [string, string] | null;
+  ipv6?: [string, string] | null;
+  ipv4_link_id?: string | null;
+  ipv6_link_id?: string | null;
+}
+
+export interface DnsWanServers {
+  link_id: string;
+  ips: string[];
+}
+
+export interface DnsBindConfigWithWan {
+  follow_flow?: number | null;
+  wan_servers?: DnsWanServers[];
+  resolved_wan?: DnsWanBinding | null;
+  bind_addr4?: string;
+  bind_addr6?: string;
+}
+
+export type DnsRuleConfigWithWan = DNSRuleConfig & {
+  wan_upstreams?: DnsWanUpstream[];
+  resolved_wan?: DnsWanBinding | null;
+};
+
+export type DnsUpstreamConfigWithWan = Omit<
+  DnsUpstreamConfig,
+  "bind_config"
+> & {
+  bind_config?: DnsBindConfigWithWan;
+};
+
+export type DnsCheckError =
+  | "upstream_timeout"
+  | "upstream_network"
+  | "upstream_failure"
+  | "upstream_response"
+  | "no_matching_rule"
+  | "flow_unavailable"
+  | "invalid_domain";
+
 export const UPSTREAM_OPTIONS = [
   {
     label: "UDP",
@@ -68,7 +114,9 @@ export function upstream_mode_exhibit_name(mode: string): string {
   return mode;
 }
 
-export function createDnsRule(obj: Partial<DNSRuleConfig> = {}): DNSRuleConfig {
+export function createDnsRule(
+  obj: Partial<DnsRuleConfigWithWan> = {},
+): DNSRuleConfig & { wan_upstreams: DnsWanUpstream[] } {
   return {
     id: obj?.id,
     index: obj?.index ?? -1,
@@ -80,5 +128,6 @@ export function createDnsRule(obj: Partial<DNSRuleConfig> = {}): DNSRuleConfig {
     filter: obj?.filter ?? "unfilter",
     update_at: obj?.update_at,
     upstream_id: obj?.upstream_id ?? "",
+    wan_upstreams: obj?.wan_upstreams ?? [],
   };
 }

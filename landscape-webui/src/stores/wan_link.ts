@@ -4,6 +4,7 @@ import {
 } from "@/api/services/wan_link";
 import { get_route_status } from "@/api/route/status";
 import { WanLink } from "@/lib/wan/wan_link";
+import { mergeHealthStates } from "@/lib/wan/wan_runtime";
 import type {
   WanLinkHealthState,
   WanLinkStatus,
@@ -45,7 +46,13 @@ export const useWanLinkStore = defineStore("wan_link", () => {
         ...(route_result.ipv6_wan ?? []),
       ]) {
         if ("Link" in entry.owner) {
-          health_map.set(entry.owner.Link, entry.health ?? "unknown");
+          health_map.set(
+            entry.owner.Link,
+            mergeHealthStates(
+              health_map.get(entry.owner.Link),
+              entry.health ?? "unknown",
+            ),
+          );
         }
       }
       health.value = health_map;

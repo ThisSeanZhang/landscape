@@ -5,6 +5,7 @@
 #include <bpf/bpf_helpers.h>
 
 #include "base/landscape.h"
+#include "route/connection.h"
 
 #include "route/flow6_maps.h"
 #include "route/route6_cache.h"
@@ -365,6 +366,60 @@ keep_going:
     return TC_ACT_OK;
 }
 
+static __always_inline int route6_pick_wan_and_send_by_flow_id(struct __sk_buff *skb,
+                                                               u32 current_l3_offset,
+                                                               const struct route6_context *context,
+                                                               const u32 flow_id) {
+    int ret;
+    const u32 resolved_flow_id = get_flow_id(flow_id);
+
+    struct route6_slot_key slot_key = {
+        .flow_id = resolved_flow_id,
+        .slot = route6_target_slot(&context->daddr),
+    };
+    struct route6_target_info *target_info = route6_select_connection(context, &slot_key);
+
+    // 找不到转发的 target 按照原有计划进行处理
+    if (target_info == NULL) {
+        if (resolved_flow_id == 0) {
+            // Default flow PASS
+            return TC_ACT_UNSPEC;
+        } else {
+            ld_from_lan_log("DROP flow_id v6: %d", resolved_flow_id);
+            // Other DROP
+            return TC_ACT_SHOT;
+        }
+    }
+
+    if (target_info->ifindex == skb->ifindex) {
+        // Belongs to the current ifindex No redirection required
+        return TC_ACT_UNSPEC;
+    }
+
+    // stamp cb like pick_wan: tc_wan_egress_route enters the target link's
+    // chain through these flags; without them the skb carries stale cb from
+    // recycled sk_buffs and dies at the WAN egress root tail call.
+    tc_cb_mark_forwarded(skb, target_info->link_chain_id);
+
+    if (current_l3_offset == 0 && target_info->has_mac) {
+        if (prepend_dummy_mac_v6(skb) != 0) {
+            ld_from_lan_log("add dummy_mac fail");
+            return TC_ACT_SHOT;
+        }
+    }
+
+    if (target_info->is_docker) {
+        ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, get_flow_vlan_id(resolved_flow_id));
+        if (ret) {
+            ld_from_lan_log("bpf_skb_vlan_push error");
+            return ret;
+        }
+        return bpf_redirect(target_info->ifindex, 0);
+    }
+
+    return bpf_redirect(target_info->ifindex, 0);
+}
+
 static __always_inline int route6_redirect_by_cached_target(struct __sk_buff *skb,
                                                             u32 current_l3_offset,
                                                             struct route6_cache_value *target) {
@@ -402,6 +457,9 @@ static __always_inline int route6_search_cache_in_lan(struct __sk_buff *skb,
                                                       u32 *flow_mark) {
     u32 key = WAN_CACHE;
     struct route6_cache_key search_key = {0};
+    search_key.local_port = context->src_port;
+    search_key.remote_port = context->dst_port;
+    search_key.protocol = context->l4_protocol;
     struct route6_cache_value *target = NULL;
 
     __builtin_memcpy(search_key.local_addr.in6_u.u6_addr8, context->saddr.in6_u.u6_addr8, 16);
@@ -428,7 +486,11 @@ static __always_inline int route6_search_cache_in_lan(struct __sk_buff *skb,
         target = bpf_map_lookup_elem(lan_cache, &search_key);
         if (target && target->ifindex != 0) {
             *flow_mark = target->mark_value;
-            return route6_redirect_by_cached_target(skb, current_l3_offset, target);
+            if (target->ifindex != 0 && !route_policy(get_flow_id(target->mark_value), true)) {
+                return route6_redirect_by_cached_target(skb, current_l3_offset, target);
+            }
+            return route6_pick_wan_and_send_by_flow_id(skb, current_l3_offset, context,
+                                                       target->mark_value);
         }
     }
 
@@ -439,8 +501,14 @@ static __always_inline int route6_set_cache_in_wan(const struct route6_context *
                                                    u32 current_l3_offset, u32 ifindex,
                                                    u32 link_chain_id) {
     struct route6_cache_key search_key = {0};
+    search_key.local_port = context->dst_port;
+    search_key.remote_port = context->src_port;
+    search_key.protocol = context->l4_protocol;
     struct route6_cache_value *target = NULL;
 
+    struct route_conn_key conn_key = {};
+    route6_connection_key(context, &conn_key, true);
+    if (bpf_map_lookup_elem(&rt_connections, &conn_key)) return TC_ACT_OK;
     u32 key = LAN_CACHE;
     __builtin_memcpy(search_key.local_addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8, 16);
     __builtin_memcpy(search_key.remote_addr.in6_u.u6_addr8, context->saddr.in6_u.u6_addr8, 16);
@@ -497,6 +565,9 @@ static __always_inline int route6_set_cache_in_wan(const struct route6_context *
 static __always_inline int route6_set_cache_in_lan(const struct route6_context *context,
                                                    u32 flow_mark) {
     struct route6_cache_key search_key = {0};
+    search_key.local_port = context->src_port;
+    search_key.remote_port = context->dst_port;
+    search_key.protocol = context->l4_protocol;
     struct route6_cache_value *target = NULL;
     u32 key = WAN_CACHE;
 
@@ -523,7 +594,7 @@ static __always_inline int route6_set_cache_in_lan(const struct route6_context *
                 .flow_id = resolved_flow_id,
                 .slot = route6_target_slot(&context->daddr),
             };
-            struct route6_target_info *slot_target = bpf_map_lookup_elem(&rt6_slot_map, &slot_key);
+            struct route6_target_info *slot_target = route6_select_connection(context, &slot_key);
 
             // The slot can disappear after pick_wan. Do not cache an unresolved target.
             if (slot_target == NULL || slot_target->ifindex == 0) return TC_ACT_OK;

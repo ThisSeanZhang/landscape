@@ -14,6 +14,8 @@
 //!     get_cache_mask(skb->mark) == INGRESS_STATIC_MARK (set by the NAT stage)
 //!     and only after a successful redirect; the cached ifindex is
 //!     skb->ifindex;
+//!   * reverse cache keys include daddr/saddr, dport/sport, protocol and
+//!     zero padding (16 bytes), so unrelated flows do not share a route;
 //!   * F1 (in_wan) WAN-typed lan entries with addr != daddr fall through into
 //!     the redirect tail — a suspected bug (the in_lan / in_wan_egress twins
 //!     return OK instead), locked as current behaviour;
@@ -34,18 +36,21 @@ use libbpf_rs::{
 };
 use zerocopy::IntoBytes;
 
-use crate::tests::{
-    TestSkb,
-    helper::map::{
-        LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE, WAN_IFINDEX,
-        WAN_ROUTE_TYPE, as_bytes, create_route4_cache_inner_map, insert_ip_mac_v4,
-        insert_route4_lan_entry, lookup_rt4_cache_value, put_rt4_cache_value,
+use crate::{
+    maps::Route4CacheKey,
+    skel::tc_wan_ingress_route::TcWanIngressRouteSkel,
+    tests::{
+        TestSkb,
+        helper::map::{
+            LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE, WAN_IFINDEX,
+            WAN_ROUTE_TYPE, as_bytes, create_route4_cache_inner_map, insert_ip_mac_v4,
+            insert_route4_lan_entry, lookup_inner_map, lookup_rt4_cache_value,
+            lookup_rt4_reverse_cache_value, put_rt4_reverse_cache_value,
+        },
+        isolated_pin_root,
+        pkt::{simple_ipv4_tcp, simple_ipv4_udp, simple_ipv6_tcp_syn},
     },
-    isolated_pin_root,
-    pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn},
 };
-
-use crate::skel::tc_wan_ingress_route::TcWanIngressRouteSkel;
 
 const RET_OK: i32 = 0;
 const RET_UNSPEC: i32 = -1;
@@ -136,8 +141,13 @@ fn wan_ingress_own_address_goes_to_stack_without_cache() {
     assert_eq!(ret, RET_UNSPEC, "daddr matching WAN /32 host route must go to the stack");
     assert_eq!(out, pkt);
     assert!(
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, wan_self_addr(), public_src())
-            .is_none(),
+        lookup_rt4_reverse_cache_value(
+            &skel.maps.rt4_cache_map,
+            WAN_CACHE,
+            wan_self_addr(),
+            public_src()
+        )
+        .is_none(),
         "self-addressed traffic must never be cached"
     );
 }
@@ -161,8 +171,13 @@ fn wan_ingress_lan_redirect_without_static_mark_skips_cache() {
 
     assert_eq!(ret, RET_REDIRECT);
     assert!(
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt4_reverse_cache_value(
+            &skel.maps.rt4_cache_map,
+            WAN_CACHE,
+            lan_client(),
+            public_src()
+        )
+        .is_none(),
         "cache write is gated on INGRESS_STATIC_MARK"
     );
 }
@@ -185,18 +200,66 @@ fn wan_ingress_lan_redirect_with_static_mark_writes_reverse_wan_cache() {
     let (ret, _out) = run_wan_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("reverse WAN-cache entry must be written");
+    let cache = lookup_rt4_reverse_cache_value(
+        &skel.maps.rt4_cache_map,
+        WAN_CACHE,
+        lan_client(),
+        public_src(),
+    )
+    .expect("reverse WAN-cache entry must be written");
     // The cached ifindex is skb->ifindex (the ingress wan device) and
     // has_mac derives from l3_offset > 0.
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
     assert_eq!(cache.has_mac, 1);
-    // forward-direction key must not exist
+    // The actual forward tuple is public_src():12345 -> lan_client():443.
     assert!(
         lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, public_src(), lan_client())
             .is_none()
     );
+}
+
+#[test]
+fn wan_ingress_cache_key_includes_ports_protocol_and_pad() {
+    load_skel!("tc-wan-in-flow-tuple-key", skel);
+    create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
+    seed_lan_entry_nomac(&skel);
+
+    let pkt = simple_ipv4_udp(public_src(), lan_client());
+    let (ret, _out) = run_wan_ingress(&skel, &pkt, &mut wan_ctx(INGRESS_STATIC_MARK));
+    assert_eq!(ret, RET_REDIRECT);
+
+    assert_eq!(std::mem::size_of::<Route4CacheKey>(), 16);
+    let inner = lookup_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
+    let key = Route4CacheKey {
+        local_addr: lan_client().to_bits().to_be(),
+        remote_addr: public_src().to_bits().to_be(),
+        local_port: 53_u16.to_be(),
+        remote_port: 10_000_u16.to_be(),
+        protocol: 17,
+        _pad: [0; 3],
+    };
+    assert!(
+        inner.lookup(as_bytes(&key), MapFlags::ANY).expect("lookup UDP reverse tuple").is_some(),
+        "redirect must cache the complete reversed UDP tuple"
+    );
+
+    for wrong_key in [
+        Route4CacheKey {
+            local_port: 10_000_u16.to_be(),
+            remote_port: 53_u16.to_be(),
+            ..key
+        },
+        Route4CacheKey { protocol: 6, ..key },
+        Route4CacheKey { _pad: [1, 0, 0], ..key },
+    ] {
+        assert!(
+            inner
+                .lookup(as_bytes(&wrong_key), MapFlags::ANY)
+                .expect("lookup mismatched route tuple")
+                .is_none(),
+            "ports, protocol and padding are all part of the cache key"
+        );
+    }
 }
 
 #[test]
@@ -209,8 +272,13 @@ fn wan_ingress_no_lan_entry_passes_with_static_mark() {
 
     assert_eq!(ret, RET_OK, "no lan entry → continue through the wan pipe");
     assert!(
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt4_reverse_cache_value(
+            &skel.maps.rt4_cache_map,
+            WAN_CACHE,
+            lan_client(),
+            public_src()
+        )
+        .is_none(),
         "no redirect → no cache write"
     );
 }
@@ -234,8 +302,13 @@ fn wan_ingress_wan_typed_self_entry_hands_to_stack() {
 
     assert_eq!(ret, RET_UNSPEC, "WAN-typed entry whose addr is the daddr itself");
     assert!(
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none()
+        lookup_rt4_reverse_cache_value(
+            &skel.maps.rt4_cache_map,
+            WAN_CACHE,
+            lan_client(),
+            public_src()
+        )
+        .is_none()
     );
 }
 
@@ -289,9 +362,13 @@ fn wan_ingress_has_mac_entry_rewrites_header_then_redirects() {
     assert_eq!(&out[6..12], &entry_mac);
     assert_eq!(&out[12..14], &[0x08, 0x00]);
 
-    let cache =
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("static mark must still cache the reverse path");
+    let cache = lookup_rt4_reverse_cache_value(
+        &skel.maps.rt4_cache_map,
+        WAN_CACHE,
+        lan_client(),
+        public_src(),
+    )
+    .expect("static mark must still cache the reverse path");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
 }
 
@@ -317,8 +394,13 @@ fn wan_ingress_lan_entry_same_iface_hands_to_stack() {
     assert_eq!(ret, RET_UNSPEC, "entry pointing at the incoming device itself");
     assert_eq!(out, reply_pkt());
     assert!(
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt4_reverse_cache_value(
+            &skel.maps.rt4_cache_map,
+            WAN_CACHE,
+            lan_client(),
+            public_src()
+        )
+        .is_none(),
         "no redirect → no cache write"
     );
 }
@@ -399,9 +481,13 @@ fn wan_ingress_raw_l3_frame_prepends_mac_and_redirects() {
     assert_eq!(&written[12..14], &[0x08, 0x00]);
     assert_eq!(&written[14..], raw, "L3 payload must be untouched");
 
-    let cache =
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("static mark must cache the reverse path");
+    let cache = lookup_rt4_reverse_cache_value(
+        &skel.maps.rt4_cache_map,
+        WAN_CACHE,
+        lan_client(),
+        public_src(),
+    )
+    .expect("static mark must cache the reverse path");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
     assert_eq!(cache.has_mac, 0, "l3_offset == 0 must record has_mac = 0");
 }
@@ -413,7 +499,7 @@ fn wan_ingress_reverse_entry_in_lan_cache_blocks_wan_write() {
     load_skel!("tc-wan-in-flow-lancache", skel);
     create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
     create_route4_cache_inner_map(&skel.maps.rt4_cache_map, LAN_CACHE);
-    put_rt4_cache_value(
+    put_rt4_reverse_cache_value(
         &skel.maps.rt4_cache_map,
         LAN_CACHE,
         lan_client(),
@@ -437,8 +523,13 @@ fn wan_ingress_reverse_entry_in_lan_cache_blocks_wan_write() {
 
     assert_eq!(ret, RET_REDIRECT);
     assert!(
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt4_reverse_cache_value(
+            &skel.maps.rt4_cache_map,
+            WAN_CACHE,
+            lan_client(),
+            public_src()
+        )
+        .is_none(),
         "lan-cache hit must suppress the wan cache write"
     );
 }
@@ -449,7 +540,7 @@ fn wan_ingress_existing_wan_cache_entry_updated_in_place() {
     // ifindex / has_mac / xdp flag refreshed while the mark stays untouched.
     load_skel!("tc-wan-in-flow-cacheupd", skel);
     create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
-    put_rt4_cache_value(
+    put_rt4_reverse_cache_value(
         &skel.maps.rt4_cache_map,
         WAN_CACHE,
         lan_client(),
@@ -472,9 +563,13 @@ fn wan_ingress_existing_wan_cache_entry_updated_in_place() {
     let (ret, _out) = run_wan_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("reverse entry must survive");
+    let cache = lookup_rt4_reverse_cache_value(
+        &skel.maps.rt4_cache_map,
+        WAN_CACHE,
+        lan_client(),
+        public_src(),
+    )
+    .expect("reverse entry must survive");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX, "ifindex refreshed to skb->ifindex");
     assert_eq!(cache.has_mac, 1, "l3_offset 14 must flip has_mac to 1");
     assert_eq!(cache.xdp_redirect_able, 0, "no xdp target in the harness");
@@ -487,7 +582,7 @@ fn wan_ingress_existing_wan_cache_entry_xdp_flag_refreshed() {
     // xdp_redirect_able map keyed by skb->ifindex (TRUE row).
     load_skel!("tc-wan-in-flow-cacheupd-xdp", skel);
     create_route4_cache_inner_map(&skel.maps.rt4_cache_map, WAN_CACHE);
-    put_rt4_cache_value(
+    put_rt4_reverse_cache_value(
         &skel.maps.rt4_cache_map,
         WAN_CACHE,
         lan_client(),
@@ -515,9 +610,13 @@ fn wan_ingress_existing_wan_cache_entry_xdp_flag_refreshed() {
     let (ret, _out) = run_wan_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("reverse entry must survive");
+    let cache = lookup_rt4_reverse_cache_value(
+        &skel.maps.rt4_cache_map,
+        WAN_CACHE,
+        lan_client(),
+        public_src(),
+    )
+    .expect("reverse entry must survive");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
     assert_eq!(cache.xdp_redirect_able, 1, "update row must refresh the xdp flag to 1");
 }
@@ -563,9 +662,13 @@ fn wan_ingress_non_matching_wan_host_route_continues_to_lan_redirect() {
     let (ret, _out) = run_wan_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT, "non-matching WAN host route must not swallow the packet");
-    let cache =
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("redirect under static mark must still cache the reverse path");
+    let cache = lookup_rt4_reverse_cache_value(
+        &skel.maps.rt4_cache_map,
+        WAN_CACHE,
+        lan_client(),
+        public_src(),
+    )
+    .expect("redirect under static mark must still cache the reverse path");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
 }
 
@@ -611,8 +714,13 @@ fn wan_ingress_lan_typed_own_addr_hands_to_stack() {
     assert_eq!(ret, RET_UNSPEC, "LAN-typed entry for the daddr itself");
     assert_eq!(out, reply_pkt());
     assert!(
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt4_reverse_cache_value(
+            &skel.maps.rt4_cache_map,
+            WAN_CACHE,
+            lan_client(),
+            public_src()
+        )
+        .is_none(),
         "no redirect → no cache write"
     );
 }
@@ -772,9 +880,13 @@ fn wan_ingress_static_mark_with_flow_bits_still_writes_cache() {
     let (ret, _out) = run_wan_ingress(&skel, &reply_pkt(), &mut wan_ctx(0x0305_0001));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("low mask byte 1 must satisfy the cache gate");
+    let cache = lookup_rt4_reverse_cache_value(
+        &skel.maps.rt4_cache_map,
+        WAN_CACHE,
+        lan_client(),
+        public_src(),
+    )
+    .expect("low mask byte 1 must satisfy the cache gate");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
 }
 
@@ -790,8 +902,13 @@ fn wan_ingress_zero_low_mask_byte_skips_cache() {
 
     assert_eq!(ret, RET_REDIRECT);
     assert!(
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .is_none(),
+        lookup_rt4_reverse_cache_value(
+            &skel.maps.rt4_cache_map,
+            WAN_CACHE,
+            lan_client(),
+            public_src()
+        )
+        .is_none(),
         "cache write is gated on the low mask byte only"
     );
 }
@@ -816,9 +933,13 @@ fn wan_ingress_static_mark_insert_sets_xdp_flag_when_able() {
     let (ret, _out) = run_wan_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
     assert_eq!(ret, RET_REDIRECT);
-    let cache =
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_client(), public_src())
-            .expect("reverse WAN-cache entry must be written");
+    let cache = lookup_rt4_reverse_cache_value(
+        &skel.maps.rt4_cache_map,
+        WAN_CACHE,
+        lan_client(),
+        public_src(),
+    )
+    .expect("reverse WAN-cache entry must be written");
     assert_eq!(
         cache.xdp_redirect_able, 1,
         "insert row must consult xdp_redirect_able[skb ifindex]"
@@ -889,8 +1010,13 @@ fn wan_ingress_wan_host_32_coexists_with_covering_lan_prefix() {
     assert_eq!(host_ret, RET_UNSPEC, "WAN /32 under covering LAN /24 must go to local stack");
     assert_eq!(host_out, host_pkt);
     assert!(
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, wan_local_host, public_src())
-            .is_none(),
+        lookup_rt4_reverse_cache_value(
+            &skel.maps.rt4_cache_map,
+            WAN_CACHE,
+            wan_local_host,
+            public_src()
+        )
+        .is_none(),
         "local-stack /32 must not populate WAN reverse cache"
     );
 
@@ -901,8 +1027,12 @@ fn wan_ingress_wan_host_32_coexists_with_covering_lan_prefix() {
         neighbor_ret, RET_REDIRECT,
         "neighbor address in same /24 must still redirect to LAN"
     );
-    let cache =
-        lookup_rt4_cache_value(&skel.maps.rt4_cache_map, WAN_CACHE, lan_neighbor, public_src())
-            .expect("LAN redirect under static mark must populate WAN reverse cache");
+    let cache = lookup_rt4_reverse_cache_value(
+        &skel.maps.rt4_cache_map,
+        WAN_CACHE,
+        lan_neighbor,
+        public_src(),
+    )
+    .expect("LAN redirect under static mark must populate WAN reverse cache");
     assert_eq!(cache.ifindex, LOOPBACK_IFINDEX);
 }
