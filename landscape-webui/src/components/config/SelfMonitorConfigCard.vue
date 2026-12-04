@@ -3,18 +3,61 @@ import { useMetricConfigStore } from "@/stores/metric_config";
 import { useCapabilityStore } from "@/stores/capability";
 import { useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
-import { onMounted } from "vue";
+import { onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import ConfigSectionErrorAlert from "@/components/config/ConfigSectionErrorAlert.vue";
+import {
+  formatFailedSectionsMessage,
+  isAuthRedirectError,
+} from "@/lib/config_sections";
+
+const SELF_MONITOR_TITLE_KEYS = {
+  self_monitor: "config.self_monitor_title",
+} as const;
 
 const block = useMetricConfigStore().selfMonitor;
 const capabilities = useCapabilityStore();
 const { t } = useI18n();
 const message = useMessage();
-onMounted(async () => {
-  try {
-    await block.load();
-  } catch {
-    message.error(t("config.load_failed"));
+const loadError = shallowRef<unknown | null>(null);
+const retrying = ref(false);
+let active = true;
+let inFlight: Promise<void> | null = null;
+
+async function loadSelfMonitor(isRetry: boolean) {
+  if (inFlight) return inFlight;
+  if (isRetry) {
+    retrying.value = true;
   }
+  inFlight = (async () => {
+    try {
+      await block.load({ silent: true });
+      loadError.value = null;
+    } catch (e) {
+      loadError.value = e;
+      console.error('Failed to load config section "self_monitor"', e);
+      if (active && !isAuthRedirectError(e)) {
+        message.error(
+          formatFailedSectionsMessage(
+            ["self_monitor"],
+            SELF_MONITOR_TITLE_KEYS,
+            t,
+          ),
+        );
+      }
+    } finally {
+      retrying.value = false;
+      inFlight = null;
+    }
+  })();
+  return inFlight;
+}
+
+onMounted(() => {
+  void loadSelfMonitor(false);
+});
+
+onBeforeUnmount(() => {
+  active = false;
 });
 async function save() {
   try {
@@ -38,15 +81,20 @@ async function save() {
     <template #header-extra
       ><n-button
         type="primary"
-        :disabled="block.hash === null"
+        :disabled="block.hash === null || block.saving || retrying"
         :loading="block.saving"
         @click="save"
         >{{ t("config.save_ui") }}</n-button
       ></template
     >
+    <ConfigSectionErrorAlert
+      :error="loadError"
+      :retrying="retrying"
+      @retry="loadSelfMonitor(true)"
+    />
     <n-form
       :model="block.config"
-      :disabled="block.hash === null || block.saving"
+      :disabled="block.hash === null || block.saving || retrying"
       label-placement="left"
     >
       <n-form-item :label="t('config.self_monitor_sampling')"

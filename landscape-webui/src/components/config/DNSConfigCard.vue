@@ -4,6 +4,19 @@ import { ref } from "vue";
 import type { FormInst, FormRules } from "naive-ui";
 import { useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
+import ConfigSectionErrorAlert from "@/components/config/ConfigSectionErrorAlert.vue";
+
+defineProps<{
+  cacheLoadError?: unknown;
+  cacheRetrying?: boolean;
+  dohLoadError?: unknown;
+  dohRetrying?: boolean;
+}>();
+
+const emit = defineEmits<{
+  retryCache: [];
+  retryDoh: [];
+}>();
 
 const dnsStore = useDnsConfigStore();
 const message = useMessage();
@@ -47,16 +60,27 @@ async function saveBlock(save: () => Promise<void>) {
       <template #header-extra>
         <n-button
           type="primary"
-          :disabled="dnsStore.cache.hash === null || dnsStore.cache.saving"
+          :disabled="
+            dnsStore.cache.hash === null ||
+            dnsStore.cache.saving ||
+            cacheRetrying
+          "
           :loading="dnsStore.cache.saving"
           @click="saveBlock(dnsStore.saveCache)"
         >
           {{ t("config.save_cache") }}
         </n-button>
       </template>
+      <ConfigSectionErrorAlert
+        :error="cacheLoadError"
+        :retrying="cacheRetrying"
+        @retry="emit('retryCache')"
+      />
       <n-form
         :model="dnsStore.cache"
-        :disabled="dnsStore.cache.hash === null || dnsStore.cache.saving"
+        :disabled="
+          dnsStore.cache.hash === null || dnsStore.cache.saving || cacheRetrying
+        "
         label-placement="left"
         label-width="120"
       >
@@ -102,18 +126,27 @@ async function saveBlock(save: () => Promise<void>) {
       <template #header-extra>
         <n-button
           type="primary"
-          :disabled="dnsStore.doh.hash === null || dnsStore.doh.saving"
+          :disabled="
+            dnsStore.doh.hash === null || dnsStore.doh.saving || dohRetrying
+          "
           :loading="dnsStore.doh.saving"
           @click="saveDoh"
         >
           {{ t("config.save_doh") }}
         </n-button>
       </template>
+      <ConfigSectionErrorAlert
+        :error="dohLoadError"
+        :retrying="dohRetrying"
+        @retry="emit('retryDoh')"
+      />
       <n-form
         ref="formRef"
         :model="dnsStore.doh"
         :rules="rules"
-        :disabled="dnsStore.doh.hash === null || dnsStore.doh.saving"
+        :disabled="
+          dnsStore.doh.hash === null || dnsStore.doh.saving || dohRetrying
+        "
         label-placement="left"
         label-width="120"
       >

@@ -19,6 +19,10 @@ export default {
 
   save_ui: "保存设置",
   load_failed: "加载配置失败",
+  load_failed_sections: "加载配置失败: {sections}",
+  section_list_separator: "、",
+  section_load_failed: "当前配置加载失败，其他配置项不受影响。",
+  retrying: "重试中...",
   save_success: "保存成功",
   save_failed: "保存失败",
   conflict: "配置冲突，请刷新后重试",

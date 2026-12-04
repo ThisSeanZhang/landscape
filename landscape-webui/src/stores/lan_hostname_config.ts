@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
+import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
 import type { LandscapeLanHostnameConfig } from "@landscape-router/types/api/schemas";
 import {
   get_lan_hostname_config_edit,
@@ -13,8 +14,11 @@ export const useLanHostnameConfigStore = defineStore(
     const lanSuffix = ref<string | undefined>(undefined);
     const expectedHash = ref<string>("");
 
-    async function loadLanHostnameConfig() {
-      const { lan_hostname, hash } = await get_lan_hostname_config_edit();
+    async function loadLanHostnameConfig(options?: LandscapeApiOptions) {
+      expectedHash.value = "";
+      const { lan_hostname, hash } = await (options
+        ? get_lan_hostname_config_edit(options)
+        : get_lan_hostname_config_edit());
       enabled.value = lan_hostname.enable ?? true;
       lanSuffix.value = lan_hostname.lan_suffix ?? undefined;
       expectedHash.value = hash;

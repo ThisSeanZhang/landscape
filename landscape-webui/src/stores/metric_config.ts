@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { reactive, ref, type Ref } from "vue";
+import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
 import type {
   ConnectMetricConfig,
   DnsMetricConfig,
@@ -16,15 +17,15 @@ import {
 
 function configSection<T extends object>(
   initial: T,
-  get: () => Promise<{ config: T; hash: string }>,
+  get: (options?: LandscapeApiOptions) => Promise<{ config: T; hash: string }>,
   update: (payload: { config: T; expected_hash: string }) => Promise<unknown>,
 ) {
   const config = ref(initial) as Ref<T>;
   const hash = ref<string | null>(null);
   const saving = ref(false);
-  async function load() {
+  async function load(options?: LandscapeApiOptions) {
     hash.value = null;
-    const response = await get();
+    const response = await (options ? get(options) : get());
     config.value = response.config;
     hash.value = response.hash;
   }

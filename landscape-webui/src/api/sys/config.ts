@@ -1,3 +1,4 @@
+import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
 import type {
   GetTimeConfigResponse,
   UpdateTimeConfigRequest,
@@ -72,8 +73,10 @@ export async function get_ui_config(): Promise<LandscapeUiConfig> {
   return await getUiConfigFast();
 }
 
-export async function get_ui_config_edit(): Promise<GetUiConfigResponse> {
-  return await getUiConfig();
+export async function get_ui_config_edit(
+  options?: LandscapeApiOptions,
+): Promise<GetUiConfigResponse> {
+  return await (options ? getUiConfig(options) : getUiConfig());
 }
 
 export async function update_ui_config(
@@ -90,8 +93,12 @@ export async function get_lan_hostname_config(): Promise<LandscapeLanHostnameCon
   return await getLanHostnameConfigFast();
 }
 
-export async function get_lan_hostname_config_edit(): Promise<GetLanHostnameConfigResponse> {
-  return await getLanHostnameConfig();
+export async function get_lan_hostname_config_edit(
+  options?: LandscapeApiOptions,
+): Promise<GetLanHostnameConfigResponse> {
+  return await (options
+    ? getLanHostnameConfig(options)
+    : getLanHostnameConfig());
 }
 
 export async function update_lan_hostname_config(
@@ -114,8 +121,10 @@ export async function update_gateway_config(
   await updateGatewayConfig(payload);
 }
 
-export async function get_time_config_edit(): Promise<GetTimeConfigResponse> {
-  return await getTimeConfig();
+export async function get_time_config_edit(
+  options?: LandscapeApiOptions,
+): Promise<GetTimeConfigResponse> {
+  return await (options ? getTimeConfig(options) : getTimeConfig());
 }
 
 export async function update_time_config(

@@ -1,11 +1,28 @@
 <script setup lang="ts">
 import { usePreferenceStore } from "@/stores/preference";
 import { useMessage } from "naive-ui";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import ConfigSectionErrorAlert from "@/components/config/ConfigSectionErrorAlert.vue";
+
+const props = defineProps<{
+  loadError?: unknown;
+  retrying?: boolean;
+}>();
+
+const emit = defineEmits<{
+  retry: [];
+}>();
 
 const prefStore = usePreferenceStore();
 const message = useMessage();
 const { t } = useI18n();
+const formDisabled = computed(
+  () =>
+    !prefStore.expectedHash ||
+    (props.loadError !== null && props.loadError !== undefined) ||
+    Boolean(props.retrying),
+);
 
 // Language labels are always shown in their native form, not translated
 const languageOptions = [
@@ -13,10 +30,10 @@ const languageOptions = [
   { label: "English", value: "en" },
 ];
 
-const themeOptions = [
+const themeOptions = computed(() => [
   { label: t("config.dark_mode"), value: "dark" },
   { label: t("config.light_mode"), value: "light" },
-];
+]);
 
 const timezoneOptions = (Intl as any)
   .supportedValuesOf("timeZone")
@@ -42,12 +59,18 @@ async function handleSave() {
 <template>
   <n-card :title="t('config.ui_title')" segmented id="ui-config">
     <template #header-extra>
-      <n-button type="primary" @click="handleSave">
+      <n-button type="primary" :disabled="formDisabled" @click="handleSave">
         {{ t("config.save_ui") }}
       </n-button>
     </template>
 
-    <n-form label-placement="left" label-width="120">
+    <ConfigSectionErrorAlert
+      :error="loadError"
+      :retrying="retrying"
+      @retry="emit('retry')"
+    />
+
+    <n-form :disabled="formDisabled" label-placement="left" label-width="120">
       <n-form-item :label="t('config.language')">
         <n-select
           v-model:value="prefStore.language"

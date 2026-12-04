@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
+import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
 import type { LandscapeTimeConfig } from "@landscape-router/types/api/schemas";
 import { get_time_config_edit, update_time_config } from "@/api/sys/config";
 
@@ -14,9 +15,11 @@ export const useTimeConfigStore = defineStore("time_config", () => {
   const loaded = ref(false);
   const saving = ref(false);
 
-  async function loadTimeConfig() {
+  async function loadTimeConfig(options?: LandscapeApiOptions) {
     loaded.value = false;
-    const { time, hash } = await get_time_config_edit();
+    const { time, hash } = await (options
+      ? get_time_config_edit(options)
+      : get_time_config_edit());
     enabled.value =
       time.enabled === undefined
         ? "default"

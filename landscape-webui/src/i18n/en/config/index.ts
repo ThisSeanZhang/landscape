@@ -19,6 +19,11 @@ export default {
 
   save_ui: "Save Settings",
   load_failed: "Failed to load configuration",
+  load_failed_sections: "Failed to load configuration: {sections}",
+  section_list_separator: ", ",
+  section_load_failed:
+    "Failed to load this section. Other settings are unaffected.",
+  retrying: "Retrying...",
   save_success: "Save successful",
   save_failed: "Save failed",
   conflict: "Configuration conflict, please refresh and try again",
