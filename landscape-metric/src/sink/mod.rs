@@ -11,7 +11,6 @@ use landscape_common::system::metric::dns::{
 use crate::agg::Batch;
 use crate::agg::dns_bucket::{DnsBucketRow, DnsSummaryParts, dns_bucket_rows_from_batch};
 
-pub(crate) mod memory;
 #[cfg(feature = "metric-persistent")]
 pub(crate) mod persistent;
 

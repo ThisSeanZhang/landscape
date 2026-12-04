@@ -29,10 +29,6 @@ pub(crate) mod sink;
 pub(crate) mod workers;
 
 use agg::Batch;
-pub use sink::memory::MemoryMetricStore;
-pub mod memory_store {
-    pub use crate::sink::memory::MemoryMetricStore;
-}
 #[cfg(feature = "metric-persistent")]
 use sink::persistent::PersistentMetricStore;
 use sink::{ConnectMetricSink, DnsMetricSink};

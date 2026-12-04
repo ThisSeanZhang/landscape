@@ -29,10 +29,6 @@ use tokio::sync::{Mutex, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-pub mod memory_store {
-    pub use landscape_metric::MemoryMetricStore;
-}
-
 mod connect;
 mod dns;
 mod self_monitor;
