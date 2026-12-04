@@ -43,7 +43,13 @@ export function applyInterceptors(instance: AxiosInstance): AxiosInstance {
     (error) => {
       if (error.response != undefined && error.response.status != undefined) {
         const code = error.response.status;
-        const { error_id, message, args } = error.response.data;
+        const payload =
+          error.response.data &&
+          typeof error.response.data === "object" &&
+          !Array.isArray(error.response.data)
+            ? error.response.data
+            : null;
+        const { error_id, message, args } = payload ?? {};
         if (code === 401) {
           localStorage.removeItem(LANDSCAPE_TOKEN_KEY);
 
@@ -77,7 +83,7 @@ export function applyInterceptors(instance: AxiosInstance): AxiosInstance {
         if (displayMsg && window.$message && !error.config?.silent) {
           window.$message.error(displayMsg);
         }
-        return Promise.reject(error.response.data);
+        return Promise.reject(payload ?? error);
       }
       return Promise.reject(error);
     },

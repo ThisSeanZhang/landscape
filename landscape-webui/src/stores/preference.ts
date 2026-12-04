@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { ref, watch } from "vue";
+import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
 import type { LandscapeUiConfig } from "@landscape-router/types/api/schemas";
 import {
   get_ui_config,
@@ -38,8 +39,11 @@ export const usePreferenceStore = defineStore("preference", () => {
     }
   }
 
-  async function loadPreferenceForEdit() {
-    const { ui, hash } = await get_ui_config_edit();
+  async function loadPreferenceForEdit(options?: LandscapeApiOptions) {
+    expectedHash.value = "";
+    const { ui, hash } = await (options
+      ? get_ui_config_edit(options)
+      : get_ui_config_edit());
     // 使用 i18n 当前语言作为默认值，正规化后不覆盖浏览器设置
     const currentLocale = normalizeLanguage(i18n.global.locale.value as string);
     language.value = normalizeLanguage(ui.language, currentLocale);

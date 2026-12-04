@@ -5,12 +5,20 @@ import { useMessage } from "naive-ui";
 import type { FormInst, FormRules } from "naive-ui";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
+import ConfigSectionErrorAlert from "@/components/config/ConfigSectionErrorAlert.vue";
 
 const metricStore = useMetricConfigStore();
 const message = useMessage();
 const { t } = useI18n();
 const formRef = ref<FormInst | null>(null);
-const { kind } = defineProps<{ kind: "connect" | "dns" }>();
+const { kind, loadError, retrying } = defineProps<{
+  kind: "connect" | "dns";
+  loadError?: unknown;
+  retrying?: boolean;
+}>();
+const emit = defineEmits<{
+  retry: [];
+}>();
 const block = computed(() => metricStore[kind]);
 const capabilities = useCapabilityStore();
 const backendOptions = computed(() => [
@@ -63,17 +71,22 @@ async function handleSaveMetric() {
     <template #header-extra>
       <n-button
         type="primary"
-        :disabled="block.hash === null"
+        :disabled="block.hash === null || block.saving || retrying"
         :loading="block.saving"
         @click="handleSaveMetric"
         >{{ t("config.save_metric") }}</n-button
       >
     </template>
+    <ConfigSectionErrorAlert
+      :error="loadError"
+      :retrying="retrying"
+      @retry="emit('retry')"
+    />
     <n-form
       ref="formRef"
       :model="block.config"
       :rules="rules"
-      :disabled="block.hash === null || block.saving"
+      :disabled="block.hash === null || block.saving || retrying"
       label-placement="left"
       label-width="120"
     >

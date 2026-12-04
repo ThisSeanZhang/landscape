@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { reactive } from "vue";
+import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
 import {
   getDnsCacheConfig,
   updateDnsCacheConfig,
@@ -22,9 +23,11 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
     saving: false,
   });
 
-  async function loadCache() {
+  async function loadCache(options?: LandscapeApiOptions) {
     cache.hash = null;
-    const response = await getDnsCacheConfig();
+    const response = await (options
+      ? getDnsCacheConfig(options)
+      : getDnsCacheConfig());
     cache.capacity = response.cache.capacity ?? null;
     cache.ttl = response.cache.ttl ?? null;
     cache.negativeTtl = response.cache.negative_ttl ?? null;
@@ -49,9 +52,9 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
     }
   }
 
-  async function loadDoh() {
+  async function loadDoh(options?: LandscapeApiOptions) {
     doh.hash = null;
-    const response = await getDohConfig();
+    const response = await (options ? getDohConfig(options) : getDohConfig());
     doh.listenPort = response.doh.listen_port ?? null;
     doh.httpEndpoint = response.doh.http_endpoint ?? "";
     doh.hash = response.hash;
