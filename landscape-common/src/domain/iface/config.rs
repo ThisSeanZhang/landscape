@@ -77,9 +77,7 @@ impl NetworkIfaceConfig {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-#[derive(EnumIter, DeriveActiveEnum)]
-#[sea_orm(rs_type = "String", db_type = "String(StringLen::N(100))", rename_all = "snake_case")]
+#[serde(tag = "t", rename_all = "snake_case")]
 pub enum CreateDevType {
     #[default]
     NoNeedToCreate,
@@ -207,5 +205,28 @@ mod tests {
             validate_cpu_soft_balance(&IfaceCpuSoftBalance { xps: "1".into(), rps: "zz".into() }),
             Err(IfaceConfigError::InvalidCpuBalanceMask { field: "rps", .. })
         ));
+    }
+
+    #[test]
+    fn create_dev_type_uses_tagged_json_format() {
+        assert_eq!(
+            serde_json::to_value(&CreateDevType::NoNeedToCreate).unwrap(),
+            serde_json::json!({ "t": "no_need_to_create" })
+        );
+        assert_eq!(
+            serde_json::to_value(&CreateDevType::Bridge).unwrap(),
+            serde_json::json!({ "t": "bridge" })
+        );
+        assert_eq!(
+            serde_json::from_value::<CreateDevType>(serde_json::json!({ "t": "bridge" })).unwrap(),
+            CreateDevType::Bridge
+        );
+        assert_eq!(
+            serde_json::from_value::<CreateDevType>(
+                serde_json::json!({ "t": "no_need_to_create" })
+            )
+            .unwrap(),
+            CreateDevType::NoNeedToCreate
+        );
     }
 }

@@ -77,7 +77,7 @@ assert_has "help lists flags" "$OUT" \
 echo "== generation =="
 run "dhcp" 0 --wan-iface eth0 --lan-iface br_lan --wan-mode dhcp --stdout
 assert_has "dhcp: wan iface" "$OUT" 'name = "eth0"' 'zone_type = "wan"'
-assert_has "dhcp: lan bridge" "$OUT" 'create_dev_type = "bridge"' 'zone_type = "lan"'
+assert_has "dhcp: lan bridge" "$OUT" $'[ifaces.create_dev_type]\nt = "bridge"' 'zone_type = "lan"'
 assert_has "dhcp: client model" "$OUT" 't = "dhcp_client"'
 assert_has "dhcp: dhcp server" "$OUT" '[[dhcpv4_services]]' 'server_ip_addr = "192.168.5.1"'
 assert_has "dhcp: base services" "$OUT" '[wan_links.nat.tcp_range]' '[[route_wans]]' '[[route_lans]]'
@@ -124,7 +124,7 @@ run "wan-only static" 0 --wan-iface eth0 --wan-mode static \
   --static-nat 22:22 --static-nat 6443:16443 --stdout
 assert_has "wan-only: wan iface" "$OUT" 'name = "eth0"' 'zone_type = "wan"'
 assert_has "wan-only: static model" "$OUT" 't = "static"' 'ipv4 = "203.0.113.2"'
-assert_not_has "wan-only: no lan bridge" "$OUT" 'create_dev_type = "bridge"' 'zone_type = "lan"'
+assert_not_has "wan-only: no lan bridge" "$OUT" $'[ifaces.create_dev_type]\nt = "bridge"' 'zone_type = "lan"'
 assert_not_has "wan-only: no lan services" "$OUT" '[[route_lans]]' '[[dhcpv4_services]]'
 assert_has "wan-only: wan services" "$OUT" '[wan_links.nat.tcp_range]' '[[route_wans]]'
 assert_has "wan-only: static nat" "$OUT" \

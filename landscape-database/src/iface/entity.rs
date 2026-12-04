@@ -1,7 +1,6 @@
 use crate::repository::UpdateActiveModel;
 use landscape_common::{
-    domain::iface::CreateDevType, domain::iface::IfaceZoneType, domain::iface::NetworkIfaceConfig,
-    domain::iface::WifiMode,
+    domain::iface::IfaceZoneType, domain::iface::NetworkIfaceConfig, domain::iface::WifiMode,
 };
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -18,7 +17,7 @@ pub type NetIfaceConfigActiveModel = ActiveModel;
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub name: String,
-    pub create_dev_type: CreateDevType,
+    pub create_dev_type: DBJson,
     pub controller_name: Option<String>,
     pub zone_type: IfaceZoneType,
     pub enable_in_boot: bool,
@@ -37,7 +36,7 @@ impl From<Model> for NetworkIfaceConfig {
     fn from(entity: Model) -> Self {
         NetworkIfaceConfig {
             name: entity.name,
-            create_dev_type: entity.create_dev_type,
+            create_dev_type: serde_json::from_value(entity.create_dev_type).unwrap(),
             controller_name: entity.controller_name,
             zone_type: entity.zone_type,
             enable_in_boot: entity.enable_in_boot,
@@ -58,7 +57,7 @@ impl From<NetworkIfaceConfig> for ActiveModel {
 
 impl UpdateActiveModel<ActiveModel> for NetworkIfaceConfig {
     fn update(self, active: &mut ActiveModel) {
-        active.create_dev_type = Set(self.create_dev_type);
+        active.create_dev_type = Set(serde_json::to_value(&self.create_dev_type).unwrap());
         active.controller_name = Set(self.controller_name);
         active.zone_type = Set(self.zone_type);
         active.enable_in_boot = Set(self.enable_in_boot);
