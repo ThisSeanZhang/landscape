@@ -2,7 +2,10 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Warning } from "@vicons/carbon";
-import type { WanIpRuleConfig } from "@landscape-router/types/api/schemas";
+import type {
+  PortRuleConfig,
+  WanIpRuleConfig,
+} from "@landscape-router/types/api/schemas";
 import { delete_dst_ip_rules_rule } from "@/api/dst_ip_rule";
 import { useFrontEndStore } from "@/stores/front_end_config";
 import FlowMarkExhibit from "@/components/flow/FlowMarkExhibit.vue";
@@ -16,6 +19,16 @@ const { t } = useI18n();
 const frontend = useFrontEndStore();
 const showEditor = ref(false);
 const name = computed(() => rule.name?.trim());
+
+function formatPortSource(source: PortRuleConfig): string {
+  const proto = source.protocol ?? "any";
+  const protoLabel = proto === "any" ? "TCP/UDP" : proto.toUpperCase();
+  const portRange =
+    source.start_port === source.end_port
+      ? `${source.start_port}`
+      : `${source.start_port}-${source.end_port}`;
+  return `${protoLabel} :${portRange}`;
+}
 
 async function deleteRule() {
   if (rule.id) {
@@ -45,10 +58,22 @@ async function deleteRule() {
         <span class="source-kind">
           <n-tag
             size="small"
-            :type="source.t === 'config' ? 'info' : 'success'"
+            :type="
+              source.t === 'config'
+                ? 'info'
+                : source.t === 'port'
+                  ? 'warning'
+                  : 'success'
+            "
             :bordered="false"
           >
-            {{ source.t === "config" ? "CIDR" : "GeoIP" }}
+            {{
+              source.t === "config"
+                ? "CIDR"
+                : source.t === "port"
+                  ? "Port"
+                  : "GeoIP"
+            }}
           </n-tag>
           <GeoRuleLink
             v-if="source.t === 'geo_key' && source.name && source.key"
@@ -59,7 +84,10 @@ async function deleteRule() {
           <code v-if="source.t === 'config'"
             >{{ frontend.MASK_INFO(source.ip) }}/{{ source.prefix }}</code
           >
-          <template v-else>
+          <code v-else-if="source.t === 'port'">{{
+            formatPortSource(source)
+          }}</code>
+          <template v-else-if="source.t === 'geo_key'">
             <code
               >{{ frontend.MASK_INFO(source.name) }}/{{
                 frontend.MASK_INFO(source.key)
