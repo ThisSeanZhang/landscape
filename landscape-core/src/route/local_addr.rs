@@ -16,7 +16,7 @@ use landscape_common::{
     route::{LanRouteInfo, LanRouteMode},
 };
 
-use super::{IpRouteService, Ipv4LanRoutesByOwner, Ipv6LanRoutesByKey, LocalAddrsByIfindex};
+use super::{IpRouteService, Ipv4LanRoutesByOwner, Ipv6LanRoutesByOwner, LocalAddrsByIfindex};
 
 /// Lock-free shared view over the host's reachable local addresses.
 ///
@@ -81,14 +81,17 @@ impl IpRouteService {
         ));
     }
 
-    pub(super) fn refresh_reachable_local_ipv6_addrs(&self, routes: &Ipv6LanRoutesByKey) {
-        self.reachable_local_ipv6_addrs
-            .store(Arc::new(collect_reachable_local_ipv6_addrs(routes.values())));
+    pub(super) fn refresh_reachable_local_ipv6_addrs(&self, routes: &Ipv6LanRoutesByOwner) {
+        self.reachable_local_ipv6_addrs.store(Arc::new(collect_reachable_local_ipv6_addrs(
+            routes.values().flat_map(|bucket| bucket.values()),
+        )));
         self.reachable_local_ipv6_addrs_by_ifindex.store(Arc::new(
-            collect_reachable_local_ipv6_addrs_by_ifindex(routes.values())
-                .into_iter()
-                .map(|(ifindex, addrs)| (ifindex, Arc::new(addrs)))
-                .collect(),
+            collect_reachable_local_ipv6_addrs_by_ifindex(
+                routes.values().flat_map(|bucket| bucket.values()),
+            )
+            .into_iter()
+            .map(|(ifindex, addrs)| (ifindex, Arc::new(addrs)))
+            .collect(),
         ));
     }
 }

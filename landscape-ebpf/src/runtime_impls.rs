@@ -24,6 +24,7 @@ use landscape_common::net::MacAddr;
 use landscape_common::route::dataplane::{
     PublishError, PublishOutcome, RouteTableDataplane, WanTargetBatch,
 };
+use landscape_common::system::docker::dataplane::ContainerIngressDataplane;
 
 // ─────────────────────────────────────────────────────────────────────────
 // Guard impls: every attach-style handle is a valid opaque guard.
@@ -34,6 +35,7 @@ impl DataplaneGuard for crate::stages::nat4::Nat4Handle {}
 impl DataplaneGuard for crate::stages::nat6::Nat6Handle {}
 impl DataplaneGuard for crate::stages::mss::MssHandle {}
 impl DataplaneGuard for crate::pppoe::pppoe_handle::PppoeHandle {}
+impl DataplaneGuard for crate::chain::tc_container_ingress::TcContainerIngressHandle {}
 impl DataplaneGuard for crate::chain::tc_lan_route::TcLanRouteHandle {}
 impl DataplaneGuard for crate::dao_ns::TcLanDaoHandle {}
 impl DataplaneGuard for crate::chain::xdp_lan_route::XdpLanRouteHandle {}
@@ -166,6 +168,36 @@ impl Ip6DaoFilterDataplane for EbpfIp6DaoFilterDataplane {
         crate::dao_ns::init_tc_lan_dao(&self.rt, ifindex)
             .map(|handle| Box::new(handle) as Box<dyn DataplaneGuard>)
             .map_err(|e| e.to_string())
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Container peer veth ingress redirect
+// ─────────────────────────────────────────────────────────────────────────
+
+pub struct EbpfContainerIngressDataplane {
+    rt: Arc<EbpfRuntime>,
+}
+
+impl EbpfContainerIngressDataplane {
+    pub(crate) fn new(rt: Arc<EbpfRuntime>) -> Self {
+        Self { rt }
+    }
+}
+
+impl ContainerIngressDataplane for EbpfContainerIngressDataplane {
+    fn install_tc_container_ingress(
+        &self,
+        veth_ifindex: u32,
+        bridge_ifindex: u32,
+    ) -> Result<Box<dyn DataplaneGuard>, String> {
+        crate::chain::tc_container_ingress::init_tc_container_ingress(
+            &self.rt,
+            veth_ifindex,
+            bridge_ifindex,
+        )
+        .map(|handle| Box::new(handle) as Box<dyn DataplaneGuard>)
+        .map_err(|e| e.to_string())
     }
 }
 

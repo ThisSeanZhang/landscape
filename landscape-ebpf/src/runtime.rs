@@ -221,6 +221,14 @@ impl EbpfRuntime {
         Arc::new(crate::runtime_impls::EbpfIp6DaoFilterDataplane::new(self))
     }
 
+    /// Flow-enrolled container peer veth ingress redirect capability
+    /// (standalone `tc_container_ingress` filter).
+    pub fn container_ingress(
+        self: Arc<Self>,
+    ) -> Arc<dyn landscape_common::system::docker::dataplane::ContainerIngressDataplane> {
+        Arc::new(crate::runtime_impls::EbpfContainerIngressDataplane::new(self))
+    }
+
     /// Spawn the periodic ARP / IPv6-neighbour → `ip_mac_*` map sync
     /// task for this runtime's map space.  Cancelling the returned token
     /// stops the task.

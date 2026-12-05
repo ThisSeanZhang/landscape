@@ -197,11 +197,21 @@ pub struct LanRouteInfo {
 
 impl LanRouteInfo {
     pub fn docker_lan(ifindex: u32, iface_name: &str, gateway: IpAddr, prefix: u8) -> Self {
+        Self::docker_lan_with_mac(ifindex, iface_name, gateway, prefix, None)
+    }
+
+    pub fn docker_lan_with_mac(
+        ifindex: u32,
+        iface_name: &str,
+        gateway: IpAddr,
+        prefix: u8,
+        mac: Option<MacAddr>,
+    ) -> Self {
         LanRouteInfo {
             ifindex,
             iface_name: iface_name.to_string(),
             iface_ip: gateway,
-            mac: Some(MacAddr::zero()),
+            mac,
             prefix,
             mode: LanRouteMode::Reachable,
         }
@@ -387,5 +397,19 @@ mod tests {
 
         assert!(!router1.is_same_subnet(&dmz_host));
         assert!(!computer1.is_same_subnet(&dmz_host));
+    }
+
+    #[test]
+    fn docker_lan_with_mac_preserves_none_without_forging_zero_mac() {
+        let gw = IpAddr::V4(Ipv4Addr::new(10, 89, 0, 1));
+        let no_mac = LanRouteInfo::docker_lan(12, "podman0", gw, 24);
+        assert_eq!(no_mac.mac, None);
+
+        let explicit_none = LanRouteInfo::docker_lan_with_mac(12, "podman0", gw, 24, None);
+        assert_eq!(explicit_none.mac, None);
+
+        let real_mac = MacAddr(0x02, 0x42, 0x0a, 0x59, 0x00, 0x01);
+        let with_mac = LanRouteInfo::docker_lan_with_mac(12, "podman0", gw, 24, Some(real_mac));
+        assert_eq!(with_mac.mac, Some(real_mac));
     }
 }
