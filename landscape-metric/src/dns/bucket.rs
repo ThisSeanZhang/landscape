@@ -1,10 +1,11 @@
 use std::collections::HashMap;
-use std::net::IpAddr;
 
 use hdrhistogram::Histogram;
 use landscape_common::system::metric::dns::{DnsLightweightSummaryResponse, DnsMetric, DnsOutcome};
 
-pub(crate) const MINUTE_MS: u64 = 60 * 1000;
+use crate::runtime::{MS_PER_MINUTE, clean_ip_string};
+
+pub(crate) const MINUTE_MS: u64 = MS_PER_MINUTE;
 
 pub(crate) fn minute_start(report_time: u64) -> u64 {
     report_time / MINUTE_MS * MINUTE_MS
@@ -12,20 +13,6 @@ pub(crate) fn minute_start(report_time: u64) -> u64 {
 
 pub(crate) fn minute_end(report_time: u64) -> u64 {
     report_time.div_ceil(MINUTE_MS) * MINUTE_MS
-}
-
-/// 与 sqlite 存储一致的 IP 字符串化:IPv4 原样,IPv4-mapped IPv6 归一为 v4。
-pub(crate) fn clean_ip_string(ip: &IpAddr) -> String {
-    match ip {
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                v4.to_string()
-            } else {
-                v6.to_string()
-            }
-        }
-        IpAddr::V4(v4) => v4.to_string(),
-    }
 }
 
 /// 单分钟桶的计数聚合,与 sqlite `query_dns_lightweight_summary` 的 COUNT 语义一致。

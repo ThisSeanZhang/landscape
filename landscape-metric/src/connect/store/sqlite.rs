@@ -9,9 +9,9 @@ use landscape_common::system::metric::connect::{
 use landscape_common::utils::time::now_ms;
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool};
 
-use super::clean_ip_string;
-use crate::agg::Batch;
-use crate::agg::batch::{BucketKind, BucketWrite};
+use crate::connect::batch::{Batch, BucketKind, BucketWrite};
+use crate::runtime::clean_ip_string;
+use crate::sqlite::{logical_main_size_bytes, run_write_tx};
 
 impl BucketKind {
     fn table_name(self) -> &'static str {
@@ -62,7 +62,7 @@ pub(crate) async fn enforce_database_size(
     let mut deleted = 0;
     loop {
         let over_target = match target_bytes {
-            Some(target) => super::logical_main_size_bytes(pool).await? > target,
+            Some(target) => logical_main_size_bytes(pool).await? > target,
             None => true,
         };
         if !over_target || deleted >= max_delete_rows {
@@ -401,7 +401,7 @@ pub(crate) async fn apply_connect_batch(
         return Ok(());
     }
 
-    super::run_write_tx(pool, batch, |conn, batch| {
+    run_write_tx(pool, batch, |conn, batch| {
         Box::pin(async move {
             let last_calculate_time = now_ms();
 
@@ -731,7 +731,7 @@ pub(crate) async fn rebuild_global_stats_cache(
 ) -> Result<ConnectGlobalStats, sqlx::Error> {
     // 单条 UPDATE 中完成聚合和 cache 写入。SQLite 会在该写语句开始时
     // 获取写锁,避免 SELECT 与后续 UPDATE 之间被并发写入插队。
-    super::run_write_tx(pool, (), |conn, _| {
+    run_write_tx(pool, (), |conn, _| {
         Box::pin(async move {
             let now = now_ms();
             sqlx::query(
@@ -815,7 +815,7 @@ pub(crate) async fn cleanup_old_summaries(
     pool: &SqlitePool,
     cutoff_exclusive: u64,
 ) -> Result<(), sqlx::Error> {
-    super::run_write_tx(pool, (cutoff_exclusive,), |conn, (cutoff_exclusive,)| {
+    run_write_tx(pool, (cutoff_exclusive,), |conn, (cutoff_exclusive,)| {
         Box::pin(async move {
             let row = sqlx::query(
                 "SELECT
@@ -875,7 +875,7 @@ pub(crate) async fn enforce_summary_max_rows(
     }
     let excess = (total - max_rows as i64) as u64;
 
-    super::run_write_tx(pool, (excess,), |conn, (excess,)| {
+    run_write_tx(pool, (excess,), |conn, (excess,)| {
         Box::pin(async move {
             let row = sqlx::query(
                 "SELECT
@@ -1001,8 +1001,8 @@ async fn delete_table_in_slices(
 
 #[cfg(test)]
 mod tests {
+    use super::super::open_connect_pool;
     use super::*;
-    use crate::sink::persistent::sqlite::open_connect_pool;
     use landscape_common::system::metric::connect::{ConnectKey, ConnectMetric, ConnectStatusType};
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -1782,13 +1782,13 @@ mod tests {
             ));
         }
         apply_connect_batch(&pool, &batch).await.unwrap();
-        let logical_before = super::super::logical_main_size_bytes(&pool).await.unwrap();
+        let logical_before = logical_main_size_bytes(&pool).await.unwrap();
 
         // 目标 = 当前逻辑占用的一半:预期删除约一半数据后即停止,
         // 远小于 10_000 的预算。
         let target = logical_before / 2;
         let deleted = enforce_database_size(&pool, Some(target), 10_000, true).await.unwrap();
-        let logical_after = super::super::logical_main_size_bytes(&pool).await.unwrap();
+        let logical_after = logical_main_size_bytes(&pool).await.unwrap();
 
         assert!(
             logical_after <= target,

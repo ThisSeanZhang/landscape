@@ -2,16 +2,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use landscape_common::system::config::DnsMetricRuntimeConfig;
-use landscape_common::system::metric::dns::DnsMetric;
-use landscape_common::system::metric::dns::DnsMetricEvent;
+use landscape_common::system::metric::dns::{
+    DnsHistoryQueryParams, DnsHistoryResponse, DnsMetric, DnsMetricEvent, DnsSummaryQueryParams,
+    DnsSummaryResponse,
+};
 use landscape_common::utils::time::now_ms;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::agg::dns_window::DnsRecentWindow;
-use crate::sink::{DnsMetricSink, DnsWriteBatch};
-
-use super::WriteQueueStats;
+use super::bucket::{DnsBucketRow, DnsSummaryParts, dns_bucket_rows_from_batch};
+use super::window::DnsRecentWindow;
+use crate::runtime::WriteQueueStats;
 
 pub(crate) type DnsBatchTx = mpsc::Sender<Vec<DnsMetric>>;
 
@@ -19,6 +20,38 @@ const DNS_BATCH_MAX_ROWS: usize = 500;
 /// DNS 落库间隔上限:write_flush_interval_secs 配置更大时,DNS 仍按此值兜底,
 /// 避免默认 30s 配置下 DNS 长时间滞留内存。
 const DNS_BATCH_FLUSH_TIMEOUT_SECS: u64 = 15;
+
+/// One history write. Both representations are committed or rolled back together.
+#[cfg_attr(not(any(feature = "metric-persistent", test)), allow(dead_code))]
+pub(crate) struct DnsWriteBatch {
+    pub metrics: Vec<DnsMetric>,
+    pub buckets: Vec<DnsBucketRow>,
+}
+
+impl DnsWriteBatch {
+    pub fn new(metrics: Vec<DnsMetric>) -> Self {
+        let buckets = dns_bucket_rows_from_batch(&metrics);
+        Self { metrics, buckets }
+    }
+}
+
+#[async_trait::async_trait]
+pub(crate) trait DnsMetricSink: Send + Sync {
+    async fn apply_dns_batch(&self, batch: DnsWriteBatch) -> bool;
+    async fn cleanup_dns(&self, config: &DnsMetricRuntimeConfig);
+    async fn query_dns_history(&self, params: DnsHistoryQueryParams) -> DnsHistoryResponse;
+    async fn get_dns_summary(&self, params: DnsSummaryQueryParams) -> DnsSummaryResponse;
+    /// 1m 预聚合桶摘要:按分钟对齐半开区间 [start_ms, end_ms) 从桶表聚合
+    /// (逐行合并,不假设每分钟只有一行),仅服务仪表盘状态卡 DB 查询路径,
+    /// 与内存窗口无关。调用方负责分钟对齐。
+    async fn get_dns_summary_parts(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        flow_id: Option<u32>,
+    ) -> DnsSummaryParts;
+    async fn close(&self);
+}
 
 /// DNS 写入 worker:消费原始明细批次,同批聚合出 1m 桶行一并落库
 /// (writer 是桶的唯一数据源,桶 = 原始行的忠实分钟聚合),并按 cleanup 周期
@@ -144,16 +177,89 @@ pub(crate) async fn run_dns_worker(
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{RecordingSink, dns_metric, dns_metric_event};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use hickory_proto::op::ResponseCode;
+    use hickory_proto::rr::RecordType;
+    use landscape_common::system::config::{DnsMetricConfig, RuntimeConfigSource};
+    use landscape_common::system::metric::dns::DnsOutcome;
+
     use super::*;
-    use std::sync::atomic::Ordering;
+    use crate::runtime::CHANNEL_CAPACITY;
 
     fn dns_config() -> DnsMetricRuntimeConfig {
-        use landscape_common::system::config::{DnsMetricConfig, RuntimeConfigSource};
         let mut config = DnsMetricConfig::default().build_runtime();
         config.store.cleanup_interval_secs = 3600;
         config.store.write_flush_interval_secs = 3600;
         config
+    }
+
+    fn dns_metric(report_time: u64) -> DnsMetric {
+        DnsMetric {
+            flow_id: 1,
+            domain: "example.com".to_string(),
+            query_type: "A".to_string(),
+            response_code: "NOERROR".to_string(),
+            status: DnsOutcome::Normal,
+            report_time,
+            duration_ms: 12,
+            src_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            answers: Vec::new(),
+        }
+    }
+
+    fn dns_metric_event(report_time: u64) -> DnsMetricEvent {
+        DnsMetricEvent {
+            flow_id: 1,
+            domain: Arc::from("example.com"),
+            query_type: RecordType::A,
+            response_code: ResponseCode::NoError,
+            status: DnsOutcome::Normal,
+            report_time,
+            duration_ms: 12,
+            src_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            answers: Vec::new(),
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordingSink {
+        batches: Arc<Mutex<Vec<Vec<DnsMetric>>>>,
+        bucket_batches: Arc<Mutex<Vec<Vec<DnsBucketRow>>>>,
+        cleanups: Arc<Mutex<u32>>,
+        fail: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl DnsMetricSink for RecordingSink {
+        async fn apply_dns_batch(&self, batch: DnsWriteBatch) -> bool {
+            if self.fail.load(Ordering::Relaxed) {
+                return false;
+            }
+            self.batches.lock().unwrap().push(batch.metrics);
+            self.bucket_batches.lock().unwrap().push(batch.buckets);
+            true
+        }
+        async fn cleanup_dns(&self, _config: &DnsMetricRuntimeConfig) {
+            *self.cleanups.lock().unwrap() += 1;
+        }
+        async fn query_dns_history(&self, _params: DnsHistoryQueryParams) -> DnsHistoryResponse {
+            DnsHistoryResponse::default()
+        }
+        async fn get_dns_summary(&self, _params: DnsSummaryQueryParams) -> DnsSummaryResponse {
+            DnsSummaryResponse::default()
+        }
+        async fn get_dns_summary_parts(
+            &self,
+            _start_ms: u64,
+            _end_ms: u64,
+            _flow_id: Option<u32>,
+        ) -> DnsSummaryParts {
+            DnsSummaryParts::default()
+        }
+        async fn close(&self) {}
     }
 
     #[tokio::test]
@@ -167,7 +273,7 @@ mod tests {
 
         writer_tx.send(vec![dns_metric(60_000)]).await.unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while sink.dns_batches.lock().unwrap().is_empty() {
+        while sink.batches.lock().unwrap().is_empty() {
             assert!(tokio::time::Instant::now() < deadline, "timed out waiting for dns apply");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -177,7 +283,7 @@ mod tests {
         drop(writer_tx);
         tokio::time::timeout(Duration::from_secs(5), writer).await.unwrap().unwrap();
 
-        assert_eq!(sink.dns_batches.lock().unwrap().len(), 1);
+        assert_eq!(sink.batches.lock().unwrap().len(), 1);
         let (dropped, failed) = stats.snapshot();
         assert_eq!(dropped, 0);
         assert_eq!(failed, 1);
@@ -208,8 +314,8 @@ mod tests {
         drop(writer_tx);
         tokio::time::timeout(Duration::from_secs(5), writer).await.unwrap().unwrap();
 
-        assert_eq!(sink.dns_batches.lock().unwrap().len(), 1, "raw batch persisted");
-        let bucket_batches = sink.dns_bucket_batches.lock().unwrap();
+        assert_eq!(sink.batches.lock().unwrap().len(), 1, "raw batch persisted");
+        let bucket_batches = sink.bucket_batches.lock().unwrap();
         assert_eq!(bucket_batches.len(), 1, "bucket rows built from the same batch");
         assert_eq!(bucket_batches[0].len(), 3, "three distinct minutes");
         // 行按 (flow_id, bucket_time) 升序,最新分钟(含 2 条)排在最后。
@@ -224,7 +330,7 @@ mod tests {
 
     #[tokio::test]
     async fn dns_worker_flushes_at_max_rows() {
-        let (dns_tx, dns_rx) = mpsc::channel(crate::agg::CHANNEL_CAPACITY);
+        let (dns_tx, dns_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (writer_tx, mut writer_rx) = mpsc::channel::<Vec<DnsMetric>>(16);
         let worker = tokio::spawn(run_dns_worker(
             dns_rx,
@@ -250,7 +356,7 @@ mod tests {
 
     #[tokio::test]
     async fn saturated_history_queue_does_not_block_the_recent_window() {
-        let (tx, rx) = mpsc::channel(crate::agg::CHANNEL_CAPACITY);
+        let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (writer, _reader) = mpsc::channel(1);
         writer.try_send(Vec::new()).unwrap();
         let stats = WriteQueueStats::default();
@@ -284,7 +390,7 @@ mod tests {
 
     #[tokio::test]
     async fn dns_worker_window_is_memory_only_on_shutdown() {
-        let (dns_tx, dns_rx) = mpsc::channel(crate::agg::CHANNEL_CAPACITY);
+        let (dns_tx, dns_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (writer_tx, mut writer_rx) = mpsc::channel::<Vec<DnsMetric>>(16);
         let window = DnsRecentWindow::new();
         let worker = tokio::spawn(run_dns_worker(
@@ -299,15 +405,15 @@ mod tests {
 
         // 窗口内 5 个分钟桶;shutdown 时窗口不落库(纯内存),仅原始行批次投递。
         for offset in 1..=5 {
-            let metric = landscape_common::system::metric::dns::DnsMetricEvent {
+            let metric = DnsMetricEvent {
                 flow_id: 1,
-                domain: std::sync::Arc::from("example.com"),
-                query_type: hickory_proto::rr::RecordType::A,
-                response_code: hickory_proto::op::ResponseCode::NoError,
-                status: landscape_common::system::metric::dns::DnsOutcome::Normal,
+                domain: Arc::from("example.com"),
+                query_type: RecordType::A,
+                response_code: ResponseCode::NoError,
+                status: DnsOutcome::Normal,
                 report_time: now_ms.saturating_sub(offset * 60_000),
                 duration_ms: 10,
-                src_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                src_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
                 answers: Vec::new(),
             };
             dns_tx.send(metric).await.unwrap();
@@ -351,7 +457,7 @@ mod tests {
 
     #[tokio::test]
     async fn memory_worker_updates_recent_window_without_a_writer() {
-        let (dns_tx, dns_rx) = mpsc::channel(crate::agg::CHANNEL_CAPACITY);
+        let (dns_tx, dns_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let window = DnsRecentWindow::new();
         let worker = tokio::spawn(run_dns_worker(
             dns_rx,

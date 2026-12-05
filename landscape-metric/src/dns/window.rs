@@ -9,8 +9,9 @@ use landscape_common::system::metric::dns::{
 use landscape_common::system::metric::dns::DnsLightweightSummaryResponse;
 
 #[cfg(test)]
-use super::dns_bucket::minute_end;
-use super::dns_bucket::{DnsSummaryParts, MINUTE_MS, clean_ip_string, minute_start};
+use super::bucket::minute_end;
+use super::bucket::{DnsSummaryParts, MINUTE_MS, minute_start};
+use crate::runtime::clean_ip_string;
 
 /// Recent in-memory window shared by the homepage summary and the live dashboard.
 pub(crate) const DNS_RECENT_WINDOW_SECS: u64 = 5 * 60;

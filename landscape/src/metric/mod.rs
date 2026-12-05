@@ -89,8 +89,8 @@ impl MetricService {
         let path = home_path.join(LANDSCAPE_METRIC_DIR_NAME);
         Self {
             connect: Arc::new(ConnectMetricService::new(path.clone(), connect, source_factory)),
-            dns: Arc::new(DnsMetricService::new(path, dns)),
-            self_monitor: Arc::new(SelfMonitorService::new(home_path, self_monitor)),
+            dns: Arc::new(DnsMetricService::new(path.clone(), dns)),
+            self_monitor: Arc::new(SelfMonitorService::new(path, self_monitor)),
             run: Arc::new(Mutex::new(None)),
         }
     }
@@ -99,7 +99,7 @@ impl MetricService {
     }
 
     pub fn status(&self) -> ServiceStatus {
-        let states = [self.connect.status(), self.dns.status(), self.self_monitor.status.current()];
+        let states = [self.connect.status(), self.dns.status(), self.self_monitor.status()];
         [
             ServiceStatus::Failed,
             ServiceStatus::Stopping,
@@ -136,8 +136,8 @@ impl MetricService {
             spawn_task(task_label::task::METRIC_DNS_SERVICE, async move {
                 dns.supervise(&dns_stop, dns_tx).await
             }),
-            spawn_task(task_label::task::MEM_SAMPLE, async move {
-                monitor.run(&monitor_stop, monitor_tx).await
+            spawn_task(task_label::task::METRIC_SELF_MONITOR_SERVICE, async move {
+                monitor.supervise(&monitor_stop, monitor_tx).await
             }),
         ];
         *slot = Some(MetricRun { stop, tasks });
@@ -227,11 +227,11 @@ impl MetricService {
         limit: usize,
         subsystem: Option<&str>,
     ) -> MemorySeriesResponse {
-        self.self_monitor.history.recent_series(limit, subsystem)
+        self.self_monitor.engine().recent_series(limit, subsystem)
     }
 
     pub async fn query_memory_history(&self, params: &MemHistoryQueryParams) -> MemHistoryResponse {
-        self.self_monitor.query_history(params).await
+        self.self_monitor.engine().query_history(params).await
     }
 }
 

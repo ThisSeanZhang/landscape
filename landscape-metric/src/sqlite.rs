@@ -1,7 +1,5 @@
-pub(crate) mod connect;
-pub(crate) mod dns;
-
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -11,11 +9,40 @@ use sqlx::sqlite::{
 };
 use sqlx::{Acquire, Row, SqlitePool};
 
-pub(crate) use crate::agg::dns_bucket::clean_ip_string;
+/// cleanup 路径单次容量强制的删除行数预算。
+pub(crate) const CLEANUP_MAX_DELETE_ROWS: u64 = 100_000;
+/// SQLITE_FULL 热路径回收的单次删除行数预算(控制写入路径延迟)。
+pub(crate) const HOT_RECLAIM_MAX_DELETE_ROWS: u64 = 10_000;
+
+/// SQLITE_BUSY(写锁被其他连接瞬时占用)的有限重试次数;之后才丢弃批次。
+/// 单次尝试本身最多等 busy_timeout(5s),重试覆盖锁在数秒内释放的场景。
+const BUSY_RETRY_ATTEMPTS: usize = 3;
+/// 每次 BUSY 重试前的退避延迟。
+const BUSY_RETRY_DELAYS_MS: [u64; BUSY_RETRY_ATTEMPTS] = [200, 1_000, 2_000];
+
+/// 库文件按版本号命名:结构变更时递增 `LANDSCAPE_METRIC_DB_VERSION` 即得新库,
+/// 旧库文件不再读写(见 `landscape_common::LANDSCAPE_METRIC_DB_VERSION` 的注释约定)。
+pub(crate) fn db_path(base_path: &Path, name: &str) -> PathBuf {
+    let version = landscape_common::LANDSCAPE_METRIC_DB_VERSION;
+    base_path.join(format!("metrics_v{version}_{name}.sqlite"))
+}
+
+pub(crate) fn ensure_dir(base_path: &Path) -> Result<(), String> {
+    if !base_path.exists() {
+        std::fs::create_dir_all(base_path).map_err(|error| {
+            format!(
+                "failed to create persistent metric directory {}: {}",
+                base_path.display(),
+                error
+            )
+        })?;
+    }
+    Ok(())
+}
 
 /// 读(web 查询)与写(worker 批量写入/cleanup 大范围删除)并发,
 /// 必须用 WAL + synchronous=NORMAL 避免读在写入期间报 SQLITE_BUSY。
-fn connect_options(path: &Path) -> SqliteConnectOptions {
+pub(crate) fn connect_options(path: &Path) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
@@ -25,7 +52,7 @@ fn connect_options(path: &Path) -> SqliteConnectOptions {
 }
 
 async fn apply_connection_pragmas(
-    conn: &mut sqlx::sqlite::SqliteConnection,
+    conn: &mut SqliteConnection,
     max_bytes: u64,
 ) -> Result<(), sqlx::Error> {
     // 尽力而为:auto_vacuum 仅对空库(首次创建)生效,WAL 先于该 pragma 落盘时会被
@@ -57,53 +84,25 @@ async fn apply_connection_pragmas(
 /// SQLITE_FULL(及热回收)将无法触发。
 fn connection_pragmas(
     max_bytes: u64,
-) -> impl Fn(
-    &mut sqlx::sqlite::SqliteConnection,
-    PoolConnectionMetadata,
-) -> BoxFuture<'_, Result<(), sqlx::Error>>
+) -> impl Fn(&mut SqliteConnection, PoolConnectionMetadata) -> BoxFuture<'_, Result<(), sqlx::Error>>
 + Send
 + Sync {
     move |conn, _meta| Box::pin(apply_connection_pragmas(conn, max_bytes))
 }
 
-pub(crate) async fn open_connect_pool(path: &Path, max_bytes: u64) -> Result<SqlitePool, String> {
+pub(crate) async fn open_pool(
+    path: &Path,
+    label: &str,
+    max_connections: u32,
+    max_bytes: u64,
+) -> Result<SqlitePool, String> {
     let options = connect_options(path);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(4)
+    SqlitePoolOptions::new()
+        .max_connections(max_connections)
         .after_connect(connection_pragmas(max_bytes))
         .connect_with(options)
         .await
-        .map_err(|error| {
-            format!("failed to open connect sqlite at {}: {}", path.display(), error)
-        })?;
-    connect::initialize_schema(&pool).await.map_err(|error| {
-        format!("failed to initialize connect sqlite schema at {}: {}", path.display(), error)
-    })?;
-    // 缓存与 summary 写入/删除在同一事务内更新,不会漂移;仅当缓存从未
-    // 被写入过(新库)才需要全表重建,避免每次启动都全表扫描。
-    let stats = connect::query_global_stats(&pool).await.map_err(|error| {
-        format!("failed to read connect global stats cache at {}: {}", path.display(), error)
-    })?;
-    if stats.last_calculate_time == 0 {
-        connect::rebuild_global_stats_cache(&pool).await.map_err(|error| {
-            format!("failed to rebuild connect global stats cache at {}: {}", path.display(), error)
-        })?;
-    }
-    Ok(pool)
-}
-
-pub(crate) async fn open_dns_pool(path: &Path, max_bytes: u64) -> Result<SqlitePool, String> {
-    let options = connect_options(path);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(4)
-        .after_connect(connection_pragmas(max_bytes))
-        .connect_with(options)
-        .await
-        .map_err(|error| format!("failed to open dns sqlite at {}: {}", path.display(), error))?;
-    dns::initialize_schema(&pool).await.map_err(|error| {
-        format!("failed to initialize dns sqlite schema at {}: {}", path.display(), error)
-    })?;
-    Ok(pool)
+        .map_err(|error| format!("failed to open {label} sqlite at {}: {}", path.display(), error))
 }
 
 /// 主库逻辑占用:(page_count - freelist_count) × page_size。
@@ -188,39 +187,153 @@ pub(crate) async fn checkpoint_and_compact(pool: &SqlitePool) -> Result<(), sqlx
     Ok(())
 }
 
+/// 批量写入的公共容错模板:
+/// - `SQLITE_FULL`:先执行一次热路径回收再重试一次;
+/// - `SQLITE_BUSY`:有限退避重试;
+/// - 其他错误或耗尽重试:记录日志并丢弃批次(不阻塞采集链路)。
+pub(crate) async fn write_batch_with_retry<W, WFut, R, RFut>(
+    label: &str,
+    mut write: W,
+    mut reclaim: R,
+) -> bool
+where
+    W: FnMut() -> WFut,
+    WFut: Future<Output = Result<(), sqlx::Error>>,
+    R: FnMut() -> RFut,
+    RFut: Future<Output = bool>,
+{
+    let mut busy_retries_left = BUSY_RETRY_ATTEMPTS;
+    loop {
+        match write().await {
+            Ok(()) => return true,
+            Err(error) => {
+                if is_sqlite_full(&error) && reclaim().await {
+                    if let Err(retry_error) = write().await {
+                        tracing::error!(
+                            "failed to write persistent {label} batch (retry after reclaim), dropping it: {retry_error}"
+                        );
+                        return false;
+                    }
+                    return true;
+                }
+                if is_sqlite_busy(&error) {
+                    if busy_retries_left > 0 {
+                        let attempt = BUSY_RETRY_ATTEMPTS - busy_retries_left + 1;
+                        let delay = BUSY_RETRY_DELAYS_MS[attempt - 1];
+                        tracing::warn!(
+                            attempt,
+                            "persistent {label} batch write blocked by sqlite lock (busy), \
+                             retrying in {delay}ms: {error}"
+                        );
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        busy_retries_left -= 1;
+                        continue;
+                    }
+                    tracing::error!(
+                        "failed to write persistent {label} batch after {BUSY_RETRY_ATTEMPTS} busy retries, \
+                         dropping it (possible leaked write lock; restart the service \
+                         if this keeps happening): {error}"
+                    );
+                    return false;
+                }
+                tracing::error!("failed to write persistent {label} batch, dropping it: {error}");
+                return false;
+            }
+        }
+    }
+}
+
+/// SQLITE_FULL 热路径回收公共模板:删除少量最旧数据并压缩,为重试腾出 freelist 空间。
+pub(crate) async fn reclaim_space<F, Fut>(
+    label: &str,
+    pool: &SqlitePool,
+    max_bytes: u64,
+    enforce: F,
+) -> bool
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<u64, sqlx::Error>>,
+{
+    if max_bytes == 0 {
+        // 未配置容量上限:SQLITE_FULL 说明磁盘真的满了,删数据也无法缩容。
+        return false;
+    }
+    let deleted = match enforce().await {
+        Ok(deleted) => deleted,
+        Err(error) => {
+            tracing::error!("failed to reclaim persistent {label} database space: {error}");
+            return false;
+        }
+    };
+    if deleted == 0 {
+        return false;
+    }
+    if let Err(error) = checkpoint_and_compact(pool).await {
+        tracing::warn!("failed to compact {label} sqlite: {error}");
+    }
+    true
+}
+
+/// cleanup 路径的容量控制公共模板:以上限的 90% 为目标提前清理最旧数据,
+/// 并在删除预算耗尽仍超标时输出收敛告警。
+pub(crate) async fn enforce_size_target<F, Fut>(
+    label: &str,
+    pool: &SqlitePool,
+    db_path: &Path,
+    max_bytes: u64,
+    enforce: F,
+) where
+    F: FnOnce(u64) -> Fut,
+    Fut: Future<Output = Result<u64, sqlx::Error>>,
+{
+    if max_bytes == 0 {
+        return;
+    }
+    let target = max_bytes - max_bytes / 10;
+    match enforce(target).await {
+        Ok(deleted) => {
+            if deleted > 0 {
+                tracing::info!(
+                    "phase=persistent_{label}.size_enforce deleted_rows={deleted} target_bytes={target}"
+                );
+            }
+            match logical_main_size_bytes(pool).await {
+                Ok(logical) if logical > target => {
+                    tracing::warn!(
+                        path = %db_path.display(),
+                        logical_bytes = logical,
+                        target_bytes = target,
+                        "{label} metric database is still over the cleanup target; \
+                         delete budget exhausted, will continue on the next round"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        "failed to measure {label} database size after cleanup: {error}"
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            tracing::error!("failed to enforce persistent {label} database size: {error}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use landscape_common::system::metric::dns::{DnsMetric, DnsOutcome};
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::{IpAddr, Ipv4Addr};
     use std::time::Instant;
-
-    #[test]
-    fn clean_ip_string_keeps_ipv4_as_is() {
-        assert_eq!(clean_ip_string(&IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))), "10.0.0.1");
-        assert_eq!(clean_ip_string(&IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0))), "0.0.0.0");
-    }
-
-    #[test]
-    fn clean_ip_string_normalizes_ipv4_mapped_ipv6() {
-        let mapped = Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xc000, 0x0280);
-        assert_eq!(clean_ip_string(&IpAddr::V6(mapped)), "192.0.2.128");
-    }
-
-    #[test]
-    fn clean_ip_string_keeps_plain_ipv6_untouched() {
-        let loopback = IpAddr::V6(Ipv6Addr::LOCALHOST);
-        assert_eq!(clean_ip_string(&loopback), "::1");
-        let v6 = IpAddr::V6("2001:db8::1".parse().unwrap());
-        assert_eq!(clean_ip_string(&v6), "2001:db8::1");
-    }
 
     #[tokio::test]
     async fn small_cap_keeps_main_database_usable() {
         let dir = tempfile::tempdir().unwrap();
         // 1MB 上限:WAL 预留按上限缩放,主库预算不应被压到 1 页(否则任何写入都 SQLITE_FULL)。
-        let db_path = dir.path().join("connect.db");
-        let pool = open_connect_pool(&db_path, 1024 * 1024).await.unwrap();
+        let path = dir.path().join("connect.db");
+        let pool = crate::connect::store::open_connect_pool(&path, 1024 * 1024).await.unwrap();
 
         let page_size: i64 = sqlx::query_scalar("PRAGMA page_size").fetch_one(&pool).await.unwrap();
         let max_pages: i64 =
@@ -248,8 +361,8 @@ mod tests {
         // 回归:max_page_count 是 per-connection 设置,必须通过 after_connect
         // 应用到池内所有连接,否则容量上限形同虚设(SQLITE_FULL 永不触发)。
         let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("connect.db");
-        let pool = open_connect_pool(&db_path, 1024 * 1024).await.unwrap();
+        let path = dir.path().join("connect.db");
+        let pool = crate::connect::store::open_connect_pool(&path, 1024 * 1024).await.unwrap();
 
         let expected_max_pages: i64 = {
             let page_size: i64 =
@@ -294,7 +407,7 @@ mod tests {
     #[tokio::test]
     async fn failed_write_transaction_does_not_leak_write_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = open_dns_pool(&dir.path().join("dns.db"), 0).await.unwrap();
+        let pool = crate::dns::store::open_dns_pool(&dir.path().join("dns.db"), 0).await.unwrap();
 
         // NOT NULL 约束失败触发事务错误路径。
         let failed = run_write_tx(&pool, (), |conn, _| {
@@ -315,12 +428,9 @@ mod tests {
 
         // 失败后写入应 <1s 成功,而非等满 busy_timeout 报 database is locked。
         let start = Instant::now();
-        crate::sink::persistent::sqlite::dns::insert_dns_batch(
-            &pool,
-            &[dns_metric_for_test(1, 100_000)],
-        )
-        .await
-        .unwrap();
+        crate::dns::store::insert_dns_batch(&pool, &[dns_metric_for_test(1, 100_000)])
+            .await
+            .unwrap();
         assert!(
             start.elapsed() < Duration::from_secs(1),
             "write lock must not be leaked after a failed write transaction"

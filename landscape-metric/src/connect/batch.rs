@@ -1,6 +1,6 @@
 use landscape_common::system::metric::connect::ConnectMetric;
 
-use super::flow::{MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE};
+use crate::runtime::{MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE};
 
 const MS_PER_TEN_MINUTES: u64 = 10 * MS_PER_MINUTE;
 

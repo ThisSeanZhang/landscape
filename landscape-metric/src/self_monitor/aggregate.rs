@@ -94,7 +94,8 @@ impl MinuteAggregator {
     }
 
     /// 显式强制吐出当前分钟。后台 recorder 停止时会丢弃未完成分钟。
-    pub fn flush_current(&mut self) -> Vec<MemMinuteRecord> {
+    #[cfg(test)]
+    pub(crate) fn flush_current(&mut self) -> Vec<MemMinuteRecord> {
         self.current_minute.take().map(|minute_ts| self.take_rows(minute_ts)).unwrap_or_default()
     }
 

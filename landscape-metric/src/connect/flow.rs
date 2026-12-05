@@ -9,10 +9,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::batch::Batch;
 
-pub(crate) const CHANNEL_CAPACITY: usize = 1024;
-pub(crate) const MS_PER_MINUTE: u64 = 60 * 1000;
-pub(crate) const MS_PER_HOUR: u64 = 60 * MS_PER_MINUTE;
-pub(crate) const MS_PER_DAY: u64 = 24 * MS_PER_HOUR;
+use crate::runtime::MS_PER_MINUTE;
 const STALE_TIMEOUT_MS: u64 = 5 * MS_PER_MINUTE;
 const DEFAULT_CONNECT_SAMPLE_INTERVAL_MS: u64 = 5 * 1000;
 
@@ -505,7 +502,7 @@ pub(crate) fn second_points_by_key(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agg::batch::BucketKind;
+    use crate::connect::batch::BucketKind;
     use std::net::{IpAddr, Ipv4Addr};
 
     fn test_metric(

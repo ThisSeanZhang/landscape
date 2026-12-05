@@ -3154,7 +3154,6 @@ dependencies = [
  "hdrhistogram",
  "hickory-proto",
  "landscape-common",
- "landscape-core",
  "serde_json",
  "sqlx",
  "tempfile",

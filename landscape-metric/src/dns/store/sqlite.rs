@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
-use crate::agg::dns_bucket::{DnsBucketRow, DnsCounters, DnsSummaryParts};
-
-use super::clean_ip_string;
-use crate::sink::DnsWriteBatch;
+use crate::dns::bucket::{DnsBucketRow, DnsCounters, DnsSummaryParts};
+use crate::dns::worker::DnsWriteBatch;
+use crate::runtime::clean_ip_string;
+use crate::sqlite::{logical_main_size_bytes, run_write_tx};
 
 /// 延迟统计排除的 status;与内存窗口一致,仅 Normal/NxDomain 计入。
 /// NxDomain 含大量本地/缓存秒回查询(拦截 TLD、缓存 NXDOMAIN、被类型过滤的 NXDOMAIN),
@@ -38,7 +38,7 @@ pub(crate) async fn enforce_database_size(
     let mut deleted = 0;
     loop {
         let over_target = match target_bytes {
-            Some(target) => super::logical_main_size_bytes(pool).await? > target,
+            Some(target) => logical_main_size_bytes(pool).await? > target,
             None => true,
         };
         if !over_target || deleted >= max_delete_rows {
@@ -225,7 +225,7 @@ pub(crate) async fn write_dns_batch(
     pool: &SqlitePool,
     batch: &DnsWriteBatch,
 ) -> Result<(), sqlx::Error> {
-    super::run_write_tx(pool, batch, |conn, batch| {
+    run_write_tx(pool, batch, |conn, batch| {
         Box::pin(async move {
             insert_raw_rows(conn, &batch.metrics).await?;
             insert_bucket_rows(conn, &batch.buckets).await
@@ -958,8 +958,8 @@ async fn delete_bucket_table_in_slices(
 
 #[cfg(test)]
 mod tests {
+    use super::super::open_dns_pool;
     use super::*;
-    use crate::sink::persistent::sqlite::open_dns_pool;
     use landscape_common::system::metric::dns::{DnsMetric, DnsOutcome, DnsSortKey};
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -988,10 +988,7 @@ mod tests {
         pool: &SqlitePool,
         rows: &[DnsBucketRow],
     ) -> Result<(), sqlx::Error> {
-        super::super::run_write_tx(pool, rows, |conn, rows| {
-            Box::pin(insert_bucket_rows(conn, rows))
-        })
-        .await
+        run_write_tx(pool, rows, |conn, rows| Box::pin(insert_bucket_rows(conn, rows))).await
     }
 
     async fn test_pool() -> (tempfile::TempDir, SqlitePool) {

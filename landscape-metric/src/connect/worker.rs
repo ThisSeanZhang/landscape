@@ -1,49 +1,50 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
 use std::time::Duration;
 
+use landscape_common::database::error::DbError;
 use landscape_common::system::config::ConnectMetricRuntimeConfig;
-use landscape_common::system::metric::connect::ConnectMetric;
+use landscape_common::system::metric::connect::{
+    ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectKey,
+    ConnectMetric, ConnectMetricPoint, IpHistoryStat, MetricResolution,
+};
 use landscape_common::utils::time::now_ms;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::agg::flow::finalize_all_flows;
-use crate::agg::{
-    Batch, FlowCache, IfaceRealtimeCache, cleanup_flow_cache, process_connect_metric,
+use super::batch::Batch;
+use super::flow::{
+    FlowCache, IfaceRealtimeCache, cleanup_flow_cache, finalize_all_flows, process_connect_metric,
     second_ring_capacity, second_window_ms,
 };
-use crate::sink::ConnectMetricSink;
-
-pub(crate) mod dns;
+use crate::runtime::WriteQueueStats;
 
 /// 聚合 worker 投递批次给对应 writer 的类型化通道。
-/// cleanup 不再走队列,由各 writer 任务内的定时器直接执行。
+/// cleanup 不再走队列,由 writer 任务内的定时器直接执行。
 pub(crate) type ConnectBatchTx = mpsc::Sender<Batch>;
 
-#[derive(Clone, Default)]
-pub(crate) struct WriteQueueStats {
-    dropped_batches: Arc<AtomicU64>,
-    failed_batches: Arc<AtomicU64>,
-}
-
-impl WriteQueueStats {
-    fn dropped(&self) {
-        let count = self.dropped_batches.fetch_add(1, Ordering::Relaxed) + 1;
-        if count == 1 || count.is_power_of_two() {
-            tracing::warn!("metric writer queue full; dropped_batches={}", count);
-        }
-    }
-
-    fn failed(&self) {
-        self.failed_batches.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn snapshot(&self) -> (u64, u64) {
-        (self.dropped_batches.load(Ordering::Relaxed), self.failed_batches.load(Ordering::Relaxed))
-    }
+#[async_trait::async_trait]
+pub(crate) trait ConnectMetricSink: Send + Sync {
+    async fn apply_connect_batch(&self, batch: &Batch) -> bool;
+    async fn cleanup_connect(&self, config: &ConnectMetricRuntimeConfig);
+    async fn query_metric_by_key(
+        &self,
+        key: ConnectKey,
+        resolution: MetricResolution,
+    ) -> Result<Vec<ConnectMetricPoint>, DbError>;
+    async fn history_summaries_complex(
+        &self,
+        params: ConnectHistoryQueryParams,
+    ) -> Result<ConnectHistoryResponse, DbError>;
+    async fn history_src_ip_stats(
+        &self,
+        params: ConnectHistoryQueryParams,
+    ) -> Result<Vec<IpHistoryStat>, DbError>;
+    async fn history_dst_ip_stats(
+        &self,
+        params: ConnectHistoryQueryParams,
+    ) -> Result<Vec<IpHistoryStat>, DbError>;
+    async fn get_global_stats(&self, force_refresh: bool) -> Result<ConnectGlobalStats, DbError>;
+    async fn close(&self);
 }
 
 /// Connect 写入 worker:消费聚合批次落库,并按 cleanup 周期执行 connect 清理。
@@ -213,32 +214,19 @@ pub(crate) async fn run_connect_worker(
 }
 
 #[cfg(test)]
-pub(crate) mod testing {
+mod tests {
     use std::collections::HashMap;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, RwLock};
+    use std::sync::{Mutex, RwLock};
 
-    use hickory_proto::op::ResponseCode;
-    use hickory_proto::rr::RecordType;
-    use landscape_common::database::error::DbError;
-    use landscape_common::system::config::ConnectMetricRuntimeConfig;
-    use landscape_common::system::metric::connect::{
-        ConnectGlobalStats, ConnectHistoryQueryParams, ConnectHistoryResponse, ConnectKey,
-        ConnectMetric, ConnectMetricPoint, ConnectStatusType, IpHistoryStat, MetricResolution,
-    };
-    use landscape_common::system::metric::dns::{
-        DnsHistoryQueryParams, DnsHistoryResponse, DnsSummaryQueryParams, DnsSummaryResponse,
-    };
-    use landscape_common::system::metric::dns::{DnsMetric, DnsMetricEvent, DnsOutcome};
+    use landscape_common::system::config::{ConnectMetricConfig, RuntimeConfigSource};
+    use landscape_common::system::metric::connect::ConnectStatusType;
 
-    use crate::agg::dns_bucket::DnsBucketRow;
-    use crate::agg::dns_bucket::DnsSummaryParts;
-    use crate::agg::{Batch, FlowCache, IfaceRealtimeCache};
-    use crate::sink::{ConnectMetricSink, DnsMetricSink, DnsWriteBatch, MetricStorage};
+    use super::*;
+    use crate::runtime::CHANNEL_CAPACITY;
 
-    pub(crate) fn test_config() -> ConnectMetricRuntimeConfig {
-        use landscape_common::system::config::{ConnectMetricConfig, RuntimeConfigSource};
+    fn test_config() -> ConnectMetricRuntimeConfig {
         let mut config = ConnectMetricConfig::default().build_runtime();
         config.second_window_minutes = 5;
         config.write_batch_size = 2;
@@ -247,11 +235,11 @@ pub(crate) mod testing {
         config
     }
 
-    pub(crate) fn connect_metric(
-        cpu_id: u32,
-        report_time: u64,
-        ingress_bytes: u64,
-    ) -> ConnectMetric {
+    fn test_caches() -> (FlowCache, IfaceRealtimeCache) {
+        (Arc::new(RwLock::new(HashMap::new())), Arc::new(RwLock::new(HashMap::new())))
+    }
+
+    fn connect_metric(cpu_id: u32, report_time: u64, ingress_bytes: u64) -> ConnectMetric {
         ConnectMetric::from_domain(
             1_000,
             cpu_id,
@@ -271,57 +259,22 @@ pub(crate) mod testing {
         )
     }
 
-    pub(crate) fn closed_metric(
-        cpu_id: u32,
-        report_time: u64,
-        ingress_bytes: u64,
-    ) -> ConnectMetric {
+    fn closed_metric(cpu_id: u32, report_time: u64, ingress_bytes: u64) -> ConnectMetric {
         let mut metric = connect_metric(cpu_id, report_time, ingress_bytes);
         metric.status = ConnectStatusType::Disabled.into();
         metric
     }
 
-    pub(crate) fn dns_metric(report_time: u64) -> DnsMetric {
-        DnsMetric {
-            flow_id: 1,
-            domain: "example.com".to_string(),
-            query_type: "A".to_string(),
-            response_code: "NOERROR".to_string(),
-            status: DnsOutcome::Normal,
-            report_time,
-            duration_ms: 12,
-            src_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            answers: Vec::new(),
-        }
-    }
-
-    pub(crate) fn dns_metric_event(report_time: u64) -> DnsMetricEvent {
-        DnsMetricEvent {
-            flow_id: 1,
-            domain: Arc::from("example.com"),
-            query_type: RecordType::A,
-            response_code: ResponseCode::NoError,
-            status: DnsOutcome::Normal,
-            report_time,
-            duration_ms: 12,
-            src_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            answers: Vec::new(),
-        }
-    }
-
     #[derive(Clone, Default)]
-    pub(crate) struct RecordingSink {
-        pub connect_batches: Arc<Mutex<Vec<Batch>>>,
-        pub dns_batches: Arc<Mutex<Vec<Vec<DnsMetric>>>>,
-        pub dns_bucket_batches: Arc<Mutex<Vec<Vec<DnsBucketRow>>>>,
-        pub connect_cleanups: Arc<Mutex<u32>>,
-        pub dns_cleanups: Arc<Mutex<u32>>,
-        pub fail: Arc<AtomicBool>,
+    struct RecordingSink {
+        batches: Arc<Mutex<Vec<Batch>>>,
+        cleanups: Arc<Mutex<u32>>,
+        fail: Arc<AtomicBool>,
     }
 
     impl RecordingSink {
-        pub fn recorded_connect_batches(&self) -> usize {
-            self.connect_batches.lock().unwrap().len()
+        fn recorded_batches(&self) -> usize {
+            self.batches.lock().unwrap().len()
         }
     }
 
@@ -331,14 +284,12 @@ pub(crate) mod testing {
             if self.fail.load(Ordering::Relaxed) {
                 return false;
             }
-            self.connect_batches.lock().unwrap().push(batch.clone());
+            self.batches.lock().unwrap().push(batch.clone());
             true
         }
-
         async fn cleanup_connect(&self, _config: &ConnectMetricRuntimeConfig) {
-            *self.connect_cleanups.lock().unwrap() += 1;
+            *self.cleanups.lock().unwrap() += 1;
         }
-
         async fn query_metric_by_key(
             &self,
             _key: ConnectKey,
@@ -346,87 +297,32 @@ pub(crate) mod testing {
         ) -> Result<Vec<ConnectMetricPoint>, DbError> {
             Ok(Vec::new())
         }
-
         async fn history_summaries_complex(
             &self,
             _params: ConnectHistoryQueryParams,
         ) -> Result<ConnectHistoryResponse, DbError> {
             Ok(ConnectHistoryResponse::default())
         }
-
         async fn history_src_ip_stats(
             &self,
             _params: ConnectHistoryQueryParams,
         ) -> Result<Vec<IpHistoryStat>, DbError> {
             Ok(Vec::new())
         }
-
         async fn history_dst_ip_stats(
             &self,
             _params: ConnectHistoryQueryParams,
         ) -> Result<Vec<IpHistoryStat>, DbError> {
             Ok(Vec::new())
         }
-
         async fn get_global_stats(
             &self,
             _force_refresh: bool,
         ) -> Result<ConnectGlobalStats, DbError> {
             Ok(ConnectGlobalStats::default())
         }
-    }
-
-    #[async_trait::async_trait]
-    impl DnsMetricSink for RecordingSink {
-        async fn apply_dns_batch(&self, batch: DnsWriteBatch) -> bool {
-            if self.fail.load(Ordering::Relaxed) {
-                return false;
-            }
-            self.dns_batches.lock().unwrap().push(batch.metrics);
-            self.dns_bucket_batches.lock().unwrap().push(batch.buckets);
-            true
-        }
-
-        async fn cleanup_dns(
-            &self,
-            _config: &landscape_common::system::config::DnsMetricRuntimeConfig,
-        ) {
-            *self.dns_cleanups.lock().unwrap() += 1;
-        }
-
-        async fn query_dns_history(&self, _params: DnsHistoryQueryParams) -> DnsHistoryResponse {
-            DnsHistoryResponse::default()
-        }
-
-        async fn get_dns_summary(&self, _params: DnsSummaryQueryParams) -> DnsSummaryResponse {
-            DnsSummaryResponse::default()
-        }
-
-        async fn get_dns_summary_parts(
-            &self,
-            _start_ms: u64,
-            _end_ms: u64,
-            _flow_id: Option<u32>,
-        ) -> DnsSummaryParts {
-            DnsSummaryParts::default()
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl MetricStorage for RecordingSink {
         async fn close(&self) {}
     }
-
-    pub(crate) fn test_caches() -> (FlowCache, IfaceRealtimeCache) {
-        (Arc::new(RwLock::new(HashMap::new())), Arc::new(RwLock::new(HashMap::new())))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::testing::{RecordingSink, closed_metric, connect_metric, test_caches, test_config};
-    use super::*;
-    use std::sync::atomic::Ordering;
 
     #[test]
     fn queue_stats_accumulate_dropped_and_failed() {
@@ -509,7 +405,7 @@ mod tests {
         writer_tx.send(first).await.unwrap();
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while sink.recorded_connect_batches() == 0 {
+        while sink.recorded_batches() == 0 {
             assert!(tokio::time::Instant::now() < deadline, "timed out waiting for apply");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -521,7 +417,7 @@ mod tests {
         drop(writer_tx);
         tokio::time::timeout(Duration::from_secs(5), writer).await.unwrap().unwrap();
 
-        assert_eq!(sink.recorded_connect_batches(), 1, "failed batch must not be recorded");
+        assert_eq!(sink.recorded_batches(), 1, "failed batch must not be recorded");
         let (dropped, failed) = stats.snapshot();
         assert_eq!(dropped, 0);
         assert_eq!(failed, 1);
@@ -542,14 +438,14 @@ mod tests {
         ));
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while *sink.connect_cleanups.lock().unwrap() == 0 {
+        while *sink.cleanups.lock().unwrap() == 0 {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "timed out waiting for connect cleanup"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(*sink.connect_cleanups.lock().unwrap(), 1, "cleanup fires once per interval");
+        assert_eq!(*sink.cleanups.lock().unwrap(), 1, "cleanup fires once per interval");
 
         drop(writer_tx);
         tokio::time::timeout(Duration::from_secs(5), writer).await.unwrap().unwrap();
@@ -557,7 +453,7 @@ mod tests {
 
     #[tokio::test]
     async fn connect_worker_flushes_batches_at_size_threshold() {
-        let (connect_tx, connect_rx) = mpsc::channel(crate::agg::CHANNEL_CAPACITY);
+        let (connect_tx, connect_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (writer_tx, mut writer_rx) = mpsc::channel::<Batch>(16);
         let (flow, iface_realtime) = test_caches();
         let worker = tokio::spawn(run_connect_worker(
@@ -619,7 +515,7 @@ mod tests {
 
     #[tokio::test]
     async fn connect_worker_shutdown_flushes_pending_and_exits() {
-        let (connect_tx, connect_rx) = mpsc::channel(crate::agg::CHANNEL_CAPACITY);
+        let (connect_tx, connect_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (writer_tx, mut writer_rx) = mpsc::channel::<Batch>(16);
         let (flow, iface_realtime) = test_caches();
         let shutdown = CancellationToken::new();
