@@ -5,10 +5,13 @@ import {
   setController as add_controller,
   createBridge,
   deleteBridge as delete_bridge,
+  createVlan,
+  deleteVlan,
   changeZone as change_zone,
   changeDevStatus as change_iface_status,
   changeWifiMode as change_wifi_mode,
 } from "@landscape-router/types/api/interfaces/interfaces";
+import type { VlanCreate } from "@landscape-router/types/api/schemas";
 import { applyInterceptors } from "@/api";
 
 const networkAxios = applyInterceptors(
@@ -30,6 +33,14 @@ export async function ifaces(): Promise<NetDev[]> {
 
 export async function create_bridge(name: string) {
   return createBridge({ name });
+}
+
+export async function create_vlan(request: VlanCreate) {
+  return createVlan(request);
+}
+
+export async function delete_vlan(vlan_name: string) {
+  return deleteVlan(encodeURIComponent(vlan_name));
 }
 
 export async function change_iface_boot_status(

@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use landscape_common::domain::iface::VlanProto;
 pub use landscape_common::domain::iface::{DevState, DeviceKind, DeviceType, LandscapeInterface};
 use landscape_common::net::MacAddr;
 use netlink_packet_route::link::{LinkAttribute, LinkMessage};
@@ -15,6 +16,8 @@ pub fn parse_link_message(msg: LinkMessage) -> Option<LandscapeInterface> {
 
     let mut netns_id = None;
     let mut peer_link_id = None;
+    let mut vlan_id = None;
+    let mut vlan_protocol = None;
     // println!("link_layer_type: {:?}", msg.header.link_layer_type);
     // println!("interface_family: {:?}", msg.header.interface_family);
     // println!("flags: {:?}", msg.header.flags);
@@ -65,9 +68,22 @@ pub fn parse_link_message(msg: LinkMessage) -> Option<LandscapeInterface> {
                             // println!("Kind: {k:?}");
                             kind = Some(k)
                         }
-                        netlink_packet_route::link::LinkInfo::Data(_) => {
-                            // data = Some(d);
+                        netlink_packet_route::link::LinkInfo::Data(
+                            netlink_packet_route::link::InfoData::Vlan(vlas),
+                        ) => {
+                            for vla in vlas {
+                                match vla {
+                                    netlink_packet_route::link::InfoVlan::Id(id) => {
+                                        vlan_id = Some(id);
+                                    }
+                                    netlink_packet_route::link::InfoVlan::Protocol(proto) => {
+                                        vlan_protocol = Some(convert_vlan_proto(proto));
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
+                        netlink_packet_route::link::LinkInfo::Data(_) => {}
                         netlink_packet_route::link::LinkInfo::PortKind(_) => {
                             // port_kind = Some(p_k);
                         }
@@ -132,6 +148,12 @@ pub fn parse_link_message(msg: LinkMessage) -> Option<LandscapeInterface> {
             _ => {}
         }
     }
+    if matches!(kind, Some(netlink_packet_route::link::InfoKind::Vlan))
+        && vlan_id.is_some()
+        && vlan_protocol.is_none()
+    {
+        vlan_protocol = Some(VlanProto::Ieee8021Q);
+    }
     match name {
         Some(name) => {
             let path = format!("/sys/class/net/{}/wireless", name);
@@ -148,10 +170,26 @@ pub fn parse_link_message(msg: LinkMessage) -> Option<LandscapeInterface> {
                 carrier,
                 netns_id,
                 peer_link_id,
+                vlan_id,
+                vlan_protocol,
                 is_wireless,
             })
         }
         _ => None,
+    }
+}
+
+pub fn convert_vlan_proto(proto: netlink_packet_route::link::VlanProtocol) -> VlanProto {
+    match proto {
+        netlink_packet_route::link::VlanProtocol::Ieee8021Ad => VlanProto::Ieee8021Ad,
+        _ => VlanProto::Ieee8021Q,
+    }
+}
+
+pub fn to_netlink_vlan_proto(proto: VlanProto) -> netlink_packet_route::link::VlanProtocol {
+    match proto {
+        VlanProto::Ieee8021Q => netlink_packet_route::link::VlanProtocol::Ieee8021Q,
+        VlanProto::Ieee8021Ad => netlink_packet_route::link::VlanProtocol::Ieee8021Ad,
     }
 }
 
@@ -209,5 +247,51 @@ pub fn convert_link_type(ty: netlink_packet_route::link::LinkLayerType) -> Devic
         netlink_packet_route::link::LinkLayerType::Tunnel6 => DeviceType::Tunnel6,
         netlink_packet_route::link::LinkLayerType::Loopback => DeviceType::Loopback,
         _ => DeviceType::UnSupport,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use landscape_common::domain::iface::{CreateDevType, VlanProto};
+    use netlink_packet_route::link::{
+        InfoData, InfoKind, InfoVlan, LinkAttribute, LinkLayerType, LinkMessage, State,
+        VlanProtocol,
+    };
+
+    use super::*;
+    use crate::config_service::iface_config::from_phy_dev;
+
+    #[test]
+    fn parse_link_message_extracts_vlan_metadata_and_keeps_external_unmanaged() {
+        let mut msg = LinkMessage::default();
+        msg.header.index = 12;
+        msg.header.link_layer_type = LinkLayerType::Ether;
+        msg.attributes = vec![
+            LinkAttribute::IfName("eth0.100".to_string()),
+            LinkAttribute::Link(2),
+            LinkAttribute::OperState(State::Up),
+            LinkAttribute::LinkInfo(vec![
+                netlink_packet_route::link::LinkInfo::Kind(InfoKind::Vlan),
+                netlink_packet_route::link::LinkInfo::Data(InfoData::Vlan(vec![
+                    InfoVlan::Id(100),
+                    InfoVlan::Protocol(VlanProtocol::Ieee8021Ad),
+                ])),
+            ]),
+        ];
+
+        let parsed = parse_link_message(msg).expect("vlan link message must parse");
+        assert_eq!(parsed.name, "eth0.100");
+        assert_eq!(parsed.index, 12);
+        assert!(matches!(parsed.dev_kind, DeviceKind::Vlan));
+        assert!(matches!(parsed.dev_status, DevState::Up));
+        assert_eq!(parsed.peer_link_id, Some(2));
+        assert_eq!(parsed.vlan_id, Some(100));
+        assert_eq!(parsed.vlan_protocol, Some(VlanProto::Ieee8021Ad));
+
+        // Pre-existing external VLAN interfaces must remain NoNeedToCreate so
+        // UI deletion never destroys host-managed VLAN interfaces.
+        let derived_cfg = from_phy_dev(&parsed);
+        assert_eq!(derived_cfg.create_dev_type, CreateDevType::NoNeedToCreate);
+        assert!(derived_cfg.vlan_config().is_none());
     }
 }

@@ -1,7 +1,12 @@
+use std::collections::{HashMap, HashSet};
+
 use landscape_common::database::ServiceConfigError;
 use landscape_common::database::error::DbError;
+use landscape_common::database::validator::ValidatableConfig;
 use landscape_common::domain::iface::zone::{ZoneAwareConfig, ZoneRequirement};
-use landscape_common::domain::iface::{IfaceConfigError, IfaceZoneType, NetworkIfaceConfig};
+use landscape_common::domain::iface::{
+    IfaceConfigError, IfaceZoneType, NetworkIfaceConfig, VlanProto,
+};
 use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, EntityTrait};
 
@@ -11,6 +16,61 @@ use crate::wan_link::entity::WanLinkConfigEntity;
 /// Wraps a domain config error into [`DbError::Validation`].
 pub(crate) fn reject(err: impl Into<ServiceConfigError>) -> DbError {
     DbError::Validation(err.into())
+}
+
+/// Order-independent validation for a batch of [`NetworkIfaceConfig`] entries
+/// (such as `InitConfig::ifaces`).
+pub fn validate_iface_set(ifaces: &[NetworkIfaceConfig]) -> Result<(), ServiceConfigError> {
+    let mut seen_names = HashSet::with_capacity(ifaces.len());
+    let mut seen_vlans: HashMap<(String, u16, VlanProto), String> = HashMap::new();
+    let mut parent_map: HashMap<&str, &str> = HashMap::new();
+
+    for iface in ifaces {
+        iface.validate()?;
+        if !seen_names.insert(iface.name.as_str()) {
+            return Err(IfaceConfigError::DuplicateIfaceConfig { name: iface.name.clone() }.into());
+        }
+        if let Some(vlan) = iface.vlan_config() {
+            let key = (vlan.parent_dev_name.clone(), vlan.vlan_id, vlan.protocol);
+            if let Some(existing_name) = seen_vlans.insert(key, iface.name.clone()) {
+                return Err(IfaceConfigError::DuplicateVlanTuple {
+                    vlan_id: vlan.vlan_id,
+                    parent_dev_name: vlan.parent_dev_name.clone(),
+                    existing_name,
+                }
+                .into());
+            }
+            parent_map.insert(iface.name.as_str(), vlan.parent_dev_name.as_str());
+        }
+    }
+
+    for &start in parent_map.keys() {
+        let mut visited = HashSet::new();
+        let mut cursor = start;
+        while let Some(&next) = parent_map.get(cursor) {
+            if !visited.insert(cursor) || next == start {
+                return Err(IfaceConfigError::VlanParentCycle { name: start.to_string() }.into());
+            }
+            cursor = next;
+        }
+    }
+
+    Ok(())
+}
+
+/// Ensures no managed VLAN interface in `net_iface_configs` depends on `parent_name`.
+pub async fn ensure_no_child_vlans<C: ConnectionTrait>(
+    db: &C,
+    parent_name: &str,
+) -> Result<(), DbError> {
+    let children = crate::iface::repository::find_child_vlans_in(db, parent_name).await?;
+    if let Some(child) = children.first() {
+        return Err(reject(IfaceConfigError::HasChildVlans {
+            name: parent_name.to_string(),
+            child_name: child.name.clone(),
+        }));
+    }
+    Ok(())
 }
 
 /// Repository-internal transactional validation and pre-delete hooks.
@@ -191,5 +251,68 @@ mod tests {
             check_zone(&provider.database(), &probe).await,
             Err(DbError::Validation(ServiceConfigError::Iface(IfaceConfigError::NotFound(_))))
         ));
+    }
+
+    #[test]
+    fn validate_iface_set_is_order_independent_and_catches_cycles() {
+        let inner = NetworkIfaceConfig::crate_vlan(
+            "eth0.100.200".to_string(),
+            "eth0.100".to_string(),
+            200,
+            VlanProto::Ieee8021Q,
+            Some(IfaceZoneType::Wan),
+        );
+        let outer = NetworkIfaceConfig::crate_vlan(
+            "eth0.100".to_string(),
+            "eth0".to_string(),
+            100,
+            VlanProto::Ieee8021Ad,
+            None,
+        );
+        // Inner VLAN listed before outer VLAN in init.toml must still succeed.
+        assert!(validate_iface_set(&[inner, outer]).is_ok());
+
+        let cycle_1 = NetworkIfaceConfig::crate_vlan(
+            "vlan_a".to_string(),
+            "vlan_b".to_string(),
+            10,
+            VlanProto::Ieee8021Q,
+            None,
+        );
+        let cycle_2 = NetworkIfaceConfig::crate_vlan(
+            "vlan_b".to_string(),
+            "vlan_a".to_string(),
+            20,
+            VlanProto::Ieee8021Q,
+            None,
+        );
+        assert!(matches!(
+            validate_iface_set(&[cycle_1, cycle_2]),
+            Err(ServiceConfigError::Iface(IfaceConfigError::VlanParentCycle { .. }))
+        ));
+    }
+
+    #[tokio::test]
+    async fn ensure_no_child_vlans_blocks_deleting_referenced_parent() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        provider
+            .iface_store()
+            .upsert(NetworkIfaceConfig::crate_vlan(
+                "eth0.100".to_string(),
+                "eth0".to_string(),
+                100,
+                VlanProto::Ieee8021Q,
+                None,
+            ))
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            ensure_no_child_vlans(&provider.database(), "eth0").await,
+            Err(DbError::Validation(ServiceConfigError::Iface(
+                IfaceConfigError::HasChildVlans { .. }
+            )))
+        ));
+        assert!(ensure_no_child_vlans(&provider.database(), "eth1").await.is_ok());
     }
 }

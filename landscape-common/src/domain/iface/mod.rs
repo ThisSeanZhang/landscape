@@ -35,6 +35,12 @@ pub struct LandscapeInterface {
     pub netns_id: Option<i32>,
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub peer_link_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub vlan_id: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub vlan_protocol: Option<VlanProto>,
     pub is_wireless: bool,
 }
 

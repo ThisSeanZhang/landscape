@@ -6,10 +6,10 @@ pub use landscape_common::domain::iface::api::{
 };
 use landscape_common::{
     database::store::ConfigStore,
-    domain::iface::api::{AddController, BridgeCreate, ChangeZone},
+    domain::iface::api::{AddController, BridgeCreate, ChangeZone, VlanCreate},
     domain::iface::{
-        CreateDevType, IfaceConfigError, IfaceCpuSoftBalance, IfaceError, IfaceServiceError,
-        IfaceZoneType, NetworkIfaceConfig, WifiMode, validate_bridge_name,
+        CreateDevType, DeviceKind, IfaceConfigError, IfaceCpuSoftBalance, IfaceError,
+        IfaceServiceError, IfaceZoneType, NetworkIfaceConfig, WifiMode, validate_bridge_name,
         validate_cpu_soft_balance,
     },
 };
@@ -63,6 +63,13 @@ impl IfaceManagerService {
         }
         if stored.is_none() && get_iface_by_name(name).await.is_none() {
             return Err(IfaceConfigError::NotFound(name.to_string()).into());
+        }
+        if let Some(child) = self.store.find_child_vlans(name).await?.into_iter().next() {
+            return Err(IfaceConfigError::HasChildVlans {
+                name: name.to_string(),
+                child_name: child.name,
+            }
+            .into());
         }
         Ok(())
     }
@@ -157,6 +164,103 @@ impl IfaceManagerService {
         self.ensure_deletable_bridge(&name).await?;
         if get_iface_by_name(&name).await.is_some() && !crate::delete_bridge(name.clone()).await {
             return Err(IfaceServiceError::DeleteBridgeFailed { name }.into());
+        }
+        let _ = self.delete(name).await?;
+        Ok(())
+    }
+
+    pub async fn create_vlan(&self, req: VlanCreate) -> Result<(), IfaceError> {
+        let vlan_config = NetworkIfaceConfig::crate_vlan(
+            req.name.clone(),
+            req.parent_dev_name.clone(),
+            req.vlan_id,
+            req.protocol,
+            None,
+        );
+        vlan_config.validate_config()?;
+
+        if self.store.find_by_id(req.name.clone()).await?.is_some()
+            || get_iface_by_name(&req.name).await.is_some()
+        {
+            return Err(IfaceConfigError::VlanAlreadyExists { name: req.name }.into());
+        }
+
+        let existing = self.list().await?;
+        for item in &existing {
+            if let Some(other) = item.vlan_config()
+                && other.parent_dev_name == req.parent_dev_name
+                && other.vlan_id == req.vlan_id
+                && other.protocol == req.protocol
+            {
+                return Err(IfaceConfigError::DuplicateVlanTuple {
+                    vlan_id: req.vlan_id,
+                    parent_dev_name: req.parent_dev_name,
+                    existing_name: item.name.clone(),
+                }
+                .into());
+            }
+        }
+
+        let Some(parent_iface) = get_iface_by_name(&req.parent_dev_name).await else {
+            return Err(IfaceConfigError::NotFound(req.parent_dev_name).into());
+        };
+        if parent_iface.is_lo() {
+            return Err(IfaceConfigError::VlanLoopbackParent.into());
+        }
+
+        let _ = crate::netlink::link::set_link_up(parent_iface.index).await;
+        if let Err(err) =
+            crate::create_vlan(&req.name, parent_iface.index, req.vlan_id, req.protocol).await
+        {
+            tracing::error!(
+                "create VLAN '{}' (id={}, parent='{}') failed: {err}",
+                req.name,
+                req.vlan_id,
+                req.parent_dev_name
+            );
+            return Err(IfaceServiceError::CreateVlanFailed { name: req.name }.into());
+        }
+
+        if let Err(err) = self.store.checked_upsert(vlan_config).await {
+            let _ = crate::delete_vlan(req.name).await;
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    pub async fn ensure_vlan_deletable(&self, name: &str) -> Result<(), IfaceError> {
+        let Some(cfg) = self.store.find_by_id(name.to_string()).await? else {
+            return Err(IfaceConfigError::NotFound(name.to_string()).into());
+        };
+        if !cfg.create_dev_type.is_vlan() {
+            return Err(IfaceConfigError::NotAVlan { name: name.to_string() }.into());
+        }
+
+        if let Some(child) = self.store.find_child_vlans(name).await?.into_iter().next() {
+            return Err(IfaceConfigError::HasChildVlans {
+                name: name.to_string(),
+                child_name: child.name,
+            }
+            .into());
+        }
+
+        if let Some(iface) = get_iface_by_name(name).await
+            && !matches!(iface.dev_kind, DeviceKind::Vlan)
+        {
+            return Err(IfaceConfigError::KernelNotAVlan {
+                name: name.to_string(),
+                dev_kind: format!("{:?}", iface.dev_kind),
+            }
+            .into());
+        }
+
+        Ok(())
+    }
+
+    pub async fn delete_vlan(&self, name: String) -> Result<(), IfaceError> {
+        self.ensure_vlan_deletable(&name).await?;
+        if get_iface_by_name(&name).await.is_some() && !crate::delete_vlan(name.clone()).await {
+            return Err(IfaceServiceError::DeleteVlanFailed { name }.into());
         }
         let _ = self.delete(name).await?;
         Ok(())
@@ -315,6 +419,10 @@ impl ConfigStoreController for IfaceManagerService {
 
     fn get_store(&self) -> &Self::Store {
         &self.store
+    }
+
+    fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
+        IfaceConfigError::NotFound(id).into()
     }
 }
 

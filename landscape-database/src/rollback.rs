@@ -5,7 +5,9 @@ use std::{
 
 use landscape_common::{VERSION, database::error::DbError, system::config::StoreRuntimeConfig};
 use migration::{Migrator, MigratorTrait, sea_orm::ConnectOptions};
-use sea_orm::{Database, DatabaseConnection};
+use sea_orm::{Database, DatabaseConnection, EntityTrait};
+
+const IFACE_CREATE_DEV_TYPE_JSON_MIGRATION: &str = "m20261204_000000_iface_create_dev_type_json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReleaseBoundary {
@@ -210,10 +212,39 @@ fn build_rollback_plan(
     })
 }
 
+pub(crate) async fn ensure_rollback_safe_for_ifaces(
+    database: &DatabaseConnection,
+    rollback_migrations: &[String],
+) -> Result<(), DbError> {
+    if !rollback_migrations.iter().any(|name| name == IFACE_CREATE_DEV_TYPE_JSON_MIGRATION) {
+        return Ok(());
+    }
+
+    let mut vlan_names: Vec<String> = crate::iface::entity::NetIfaceConfigEntity::find()
+        .all(database)
+        .await?
+        .into_iter()
+        .filter(|row| {
+            row.create_dev_type.get("t").and_then(serde_json::Value::as_str) == Some("vlan")
+        })
+        .map(|row| row.name)
+        .collect();
+    if vlan_names.is_empty() {
+        return Ok(());
+    }
+    vlan_names.sort();
+    Err(DbError::Internal(format!(
+        "Cannot roll back '{}' while managed VLAN interface(s) exist: {}. Delete those VLAN interfaces before rolling back.",
+        IFACE_CREATE_DEV_TYPE_JSON_MIGRATION,
+        vlan_names.join(", ")
+    )))
+}
+
 pub async fn execute_rollback_plan(
     database: &DatabaseConnection,
     plan: &RollbackPlan,
 ) -> Result<(), DbError> {
+    ensure_rollback_safe_for_ifaces(database, &plan.rollback_migrations).await?;
     // Each rolled-back migration runs in its own transaction (schema change
     // and seaql_migrations row removed atomically), so an interrupted
     // rollback can be retried instead of leaving a half-rolled-back schema.
@@ -221,7 +252,7 @@ pub async fn execute_rollback_plan(
     Ok(())
 }
 
-async fn applied_migration_names(
+pub(crate) async fn applied_migration_names(
     database: &DatabaseConnection,
 ) -> Result<Vec<String>, sea_orm::DbErr> {
     Ok(Migrator::get_migration_models(database)
@@ -561,5 +592,82 @@ mod tests {
 
         let applied_0260 = applied_migration_names(&database).await.unwrap();
         assert_eq!(applied_0260.last().unwrap(), "m20261008_240001_wan_link_health_check");
+    }
+
+    #[tokio::test]
+    async fn rollback_past_iface_json_rejects_vlan_rows_until_deleted() {
+        use landscape_common::{
+            database::store::ConfigStore,
+            domain::iface::{IfaceZoneType, NetworkIfaceConfig, VlanProto},
+        };
+        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+
+        let mut opt: ConnectOptions = "sqlite::memory:".into();
+        opt.max_connections(1);
+        let database = Database::connect(opt).await.unwrap();
+        migration::runner::up_transactional::<Migrator, _>(&database, None).await.unwrap();
+
+        let store = crate::iface::repository::NetIfaceRepository::new(database.clone());
+        store
+            .checked_upsert(NetworkIfaceConfig::crate_bridge(
+                "br_lan".to_string(),
+                Some(IfaceZoneType::Lan),
+            ))
+            .await
+            .unwrap();
+        store
+            .checked_upsert(NetworkIfaceConfig::crate_vlan(
+                "eth1.105".to_string(),
+                "eth1".to_string(),
+                105,
+                VlanProto::Ieee8021Q,
+                Some(IfaceZoneType::Wan),
+            ))
+            .await
+            .unwrap();
+
+        let all_migrations = migration_names();
+        let current_head = applied_migration_names(&database).await.unwrap().pop().unwrap();
+        let current_state =
+            resolve_current_state(&current_head, &all_migrations, RELEASE_BOUNDARIES).unwrap();
+        let target_0283 =
+            build_rollback_targets(&current_state, &all_migrations, RELEASE_BOUNDARIES)
+                .unwrap()
+                .into_iter()
+                .find(|target| target.version == "0.28.3")
+                .unwrap();
+        let plan_0283 = build_rollback_plan(&current_state, &target_0283, &all_migrations).unwrap();
+
+        let err = execute_rollback_plan(&database, &plan_0283).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("eth1.105"), "expected blocking VLAN name in error: {msg}");
+        assert!(
+            msg.contains(IFACE_CREATE_DEV_TYPE_JSON_MIGRATION),
+            "expected migration name in error: {msg}"
+        );
+        // Schema head and VLAN row remain intact on rejection.
+        assert_eq!(
+            applied_migration_names(&database).await.unwrap().last().map(String::as_str),
+            Some(IFACE_CREATE_DEV_TYPE_JSON_MIGRATION)
+        );
+        assert!(store.find_by_id("eth1.105".to_string()).await.unwrap().is_some());
+
+        // Once managed VLAN rows are removed, rollback to 0.28.3 succeeds and preserves legacy strings.
+        store.delete_and_get("eth1.105".to_string()).await.unwrap();
+        execute_rollback_plan(&database, &plan_0283).await.unwrap();
+        assert_eq!(
+            applied_migration_names(&database).await.unwrap().last().map(String::as_str),
+            Some("m20261031_053957_ddns_per_record_limit")
+        );
+        let br_row = database
+            .query_one(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT create_dev_type FROM net_iface_configs WHERE name = 'br_lan'".to_string(),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        let br_raw: String = br_row.try_get("", "create_dev_type").unwrap();
+        assert_eq!(br_raw, "bridge");
     }
 }

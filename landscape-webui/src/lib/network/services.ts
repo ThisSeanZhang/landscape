@@ -123,7 +123,7 @@ export class ServiceExhibitSwitch {
       this.ip_config = false;
     }
 
-    if (dev.peer_link_id != undefined) {
+    if (dev.peer_link_id != undefined && dev.dev_kind !== "vlan") {
       this.enable_in_boot = false;
       this.ip_config = false;
     }

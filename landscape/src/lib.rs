@@ -39,7 +39,8 @@ pub use netlink::convert::{
     convert_link_kind, convert_link_state, convert_link_type, parse_link_message,
 };
 pub use netlink::link::{
-    change_dev_status, create_bridge, delete_bridge, get_all_devices, set_controller,
+    change_dev_status, create_bridge, create_vlan, delete_bridge, delete_vlan, get_all_devices,
+    set_controller,
 };
 pub use netlink::wifi::{convert_wifi_type, get_all_wifi_devices, parse_wifi_message};
 
@@ -122,47 +123,125 @@ pub async fn init_devs(network_config: Vec<NetworkIfaceConfig>) {
 
         // 成功初始化的网卡列表
         while let Ok((time, ifconfig)) = dev_rx.try_recv() {
-            if time >= 3 {
-                // 超过三次, 可能是由初始化循环, 所以不进行处理了 也要进行记录
+            if time >= 4 {
+                tracing::warn!(
+                    "skip initializing interface '{}' after {} retries (missing dependency or cycle)",
+                    ifconfig.name,
+                    time
+                );
                 continue;
             }
 
-            let current_iface = if let Some(current_iface) = get_iface_by_name(&ifconfig.name).await
+            let current_iface = if let Some(mut current_iface) =
+                netlink::link::get_iface_by_name_with_handle(&handle, &ifconfig.name).await
             {
-                current_iface
-            } else {
-                // TODO 依据网卡类型创建网卡
-                if matches!(&ifconfig.create_dev_type, CreateDevType::Bridge) {
-                    // 目前仅处理桥接设别的创建
-                    use rtnetlink::LinkBridge;
-                    if let Err(e) =
-                        handle.link().add(LinkBridge::new(&ifconfig.name).build()).execute().await
+                if let Some(vlan_cfg) = ifconfig.vlan_config()
+                    && ifconfig.enable_in_boot
+                {
+                    if let Some(parent_iface) = netlink::link::get_iface_by_name_with_handle(
+                        &handle,
+                        &vlan_cfg.parent_dev_name,
+                    )
+                    .await
+                        && let Err(e) =
+                            netlink::link::set_link_up_with_handle(&handle, parent_iface.index)
+                                .await
                     {
-                        tracing::error!("create bridge error: {e:?}");
+                        tracing::error!(
+                            "failed to set VLAN parent '{}' up: {e:?}",
+                            vlan_cfg.parent_dev_name
+                        );
+                    }
+                    if netlink::link::set_link_up_with_handle(&handle, current_iface.index)
+                        .await
+                        .is_ok()
+                    {
+                        current_iface.dev_status = DevState::Up;
                     }
                 }
+                current_iface
+            } else {
+                match &ifconfig.create_dev_type {
+                    CreateDevType::Bridge => {
+                        use rtnetlink::LinkBridge;
+                        if let Err(e) = handle
+                            .link()
+                            .add(LinkBridge::new(&ifconfig.name).build())
+                            .execute()
+                            .await
+                        {
+                            tracing::error!("create bridge '{}' error: {e:?}", ifconfig.name);
+                        }
+                    }
+                    CreateDevType::Vlan(vlan_cfg) => {
+                        if let Err(e) =
+                            landscape_common::database::validator::ValidatableConfig::validate(
+                                &ifconfig,
+                            )
+                        {
+                            tracing::error!(
+                                "invalid VLAN interface config '{}': {e}",
+                                ifconfig.name
+                            );
+                            continue;
+                        }
+                        let Some(parent_iface) = netlink::link::get_iface_by_name_with_handle(
+                            &handle,
+                            &vlan_cfg.parent_dev_name,
+                        )
+                        .await
+                        else {
+                            dev_tx.send((time + 1, ifconfig)).unwrap();
+                            continue;
+                        };
+                        if ifconfig.enable_in_boot
+                            && let Err(e) =
+                                netlink::link::set_link_up_with_handle(&handle, parent_iface.index)
+                                    .await
+                        {
+                            tracing::error!(
+                                "failed to set VLAN parent '{}' up: {e:?}",
+                                vlan_cfg.parent_dev_name
+                            );
+                        }
+                        if let Err(e) = netlink::link::create_vlan_with_handle(
+                            &handle,
+                            &ifconfig.name,
+                            parent_iface.index,
+                            vlan_cfg.vlan_id,
+                            vlan_cfg.protocol,
+                            ifconfig.enable_in_boot,
+                        )
+                        .await
+                        {
+                            tracing::error!("create vlan '{}' error: {e}", ifconfig.name);
+                        }
+                    }
+                    CreateDevType::NoNeedToCreate => {}
+                }
+
                 // 创建后重新进行获取, 如果获取不到 进行下一轮
-                let Some(mut current_iface) = get_iface_by_name(&ifconfig.name).await else {
+                let Some(mut current_iface) =
+                    netlink::link::get_iface_by_name_with_handle(&handle, &ifconfig.name).await
+                else {
                     dev_tx.send((time + 1, ifconfig)).unwrap();
                     continue;
                 };
-                // 启动刚刚创建的 bridge
+                if ifconfig.enable_in_boot
+                    && netlink::link::set_link_up_with_handle(&handle, current_iface.index)
+                        .await
+                        .is_ok()
                 {
-                    use netlink_packet_route::link::{LinkFlags, LinkMessage};
-                    let mut msg = LinkMessage::default();
-                    msg.header.index = current_iface.index;
-                    msg.header.flags = LinkFlags::Up;
-                    msg.header.change_mask = LinkFlags::Up;
-                    if handle.link().change(msg).execute().await.is_ok() {
-                        current_iface.dev_status = DevState::Up;
-                    }
+                    current_iface.dev_status = DevState::Up;
                 }
                 current_iface
             };
 
             // 先检查是否有 master 且 master 是否已经初始化
             if let Some(master_ifac_name) = ifconfig.controller_name.as_ref() {
-                if let Some(master_iface) = get_iface_by_name(master_ifac_name).await {
+                if let Some(master_iface) =
+                    netlink::link::get_iface_by_name_with_handle(&handle, master_ifac_name).await
+                {
                     use netlink_packet_route::link::{LinkAttribute, LinkMessage};
                     let mut msg = LinkMessage::default();
                     msg.header.index = current_iface.index;
@@ -179,10 +258,11 @@ pub async fn init_devs(network_config: Vec<NetworkIfaceConfig>) {
             }
 
             if ifconfig.enable_in_boot {
-                std::process::Command::new("ip")
-                    .args(["link", "set", &ifconfig.name, "up"])
-                    .output()
-                    .unwrap();
+                if let Err(e) =
+                    netlink::link::set_link_up_with_handle(&handle, current_iface.index).await
+                {
+                    tracing::error!("set interface '{}' up error: {e:?}", ifconfig.name);
+                }
                 let ifname = ifconfig.name.clone();
                 spawn_task(task_label::task::EVENT_NETLINK_DISPATCH, async move {
                     netlink::ethtool::disable_gro(&ifname).await;
