@@ -1,25 +1,97 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
 import { ArrowDown, ArrowUp } from "@vicons/carbon";
+import type { IfaceRealtimeStat } from "@landscape-router/types/api/schemas";
 import { useIfaceNodeStore } from "@/stores/iface_node";
 import { get_iface_stats } from "@/api/metric";
 import { useMetricAutoRefresh } from "@/composables/useMetricAutoRefresh";
 import { useAsyncState } from "@vueuse/core";
 import ConnectViewSwitcher from "@/components/metric/connect/ConnectViewSwitcher.vue";
+import SpeedTrendChart, {
+  type SpeedPoint,
+} from "@/components/metric/connect/live/SpeedTrendChart.vue";
 import { formatPackets, formatRate } from "@/lib/util";
+
+const MAX_TREND_SLOTS = 60;
+
+interface IfaceTrendSlot {
+  timestamp: number;
+  byIface: Map<number, SpeedPoint>;
+}
 
 const { t } = useI18n();
 const themeVars = useThemeVars();
+const selectedIfindex = ref<number | null>(null);
+const trendSlots = ref<IfaceTrendSlot[]>([]);
+
 const {
   state: ifaceStats,
   isLoading,
   execute: refresh,
-} = useAsyncState(get_iface_stats, [], { resetOnExecute: false });
+} = useAsyncState<IfaceRealtimeStat[]>(
+  async () => {
+    const stats = await get_iface_stats();
+    const byIface = new Map<number, SpeedPoint>();
+    for (const item of stats) {
+      byIface.set(item.ifindex, {
+        ingress_bps: item.stats.ingress_bps || 0,
+        egress_bps: item.stats.egress_bps || 0,
+      });
+    }
+    const next = [...trendSlots.value, { timestamp: Date.now(), byIface }];
+    if (next.length > MAX_TREND_SLOTS) {
+      next.splice(0, next.length - MAX_TREND_SLOTS);
+    }
+    trendSlots.value = next;
+    return stats;
+  },
+  [],
+  { resetOnExecute: false },
+);
 useMetricAutoRefresh(refresh, isLoading);
 
 const ifaceNodeStore = useIfaceNodeStore();
+
+const trendTimestamps = computed(() =>
+  trendSlots.value.map((slot) => slot.timestamp),
+);
+
+const trendSeries = computed(() => {
+  const slots = trendSlots.value;
+  if (slots.length === 0) return [];
+
+  const indices = new Set<number>();
+  if (selectedIfindex.value !== null) {
+    indices.add(selectedIfindex.value);
+  } else {
+    for (const slot of slots) {
+      for (const idx of slot.byIface.keys()) {
+        indices.add(idx);
+      }
+    }
+  }
+
+  return Array.from(indices)
+    .map((ifindex) => {
+      const points = slots.map(
+        (slot) =>
+          slot.byIface.get(ifindex) ?? { ingress_bps: 0, egress_bps: 0 },
+      );
+      const total = points.reduce(
+        (acc, p) => acc + p.ingress_bps + p.egress_bps,
+        0,
+      );
+      return { ifindex, label: ifaceName(ifindex), points, total };
+    })
+    .sort((a, b) => b.total - a.total || a.ifindex - b.ifindex)
+    .map(({ label, points }) => ({ label, points }));
+});
+
+function toggleIface(ifindex: number) {
+  selectedIfindex.value = selectedIfindex.value === ifindex ? null : ifindex;
+}
 
 const ifaceRows = computed(() =>
   [...ifaceStats.value].sort(
@@ -104,6 +176,16 @@ onMounted(async () => {
       </n-flex>
     </n-card>
 
+    <SpeedTrendChart
+      :title="t('metric.connect.stats.iface_trend_1m')"
+      :timestamps="trendTimestamps"
+      :series="trendSeries"
+      :single-target-label="
+        selectedIfindex !== null ? ifaceName(selectedIfindex) : null
+      "
+      @clear-target="selectedIfindex = null"
+    />
+
     <n-flex align="center" justify="space-between" style="margin-bottom: 12px">
       <n-h3 style="margin: 0">{{ t("metric.connect.stats.live_iface") }}</n-h3>
       <n-button @click="refresh()" :loading="isLoading" type="primary">
@@ -115,8 +197,9 @@ onMounted(async () => {
       <n-gi v-for="item in ifaceRows" :key="item.ifindex">
         <n-card
           size="small"
-          :bordered="false"
-          style="background-color: #f9f9f910"
+          :bordered="selectedIfindex === item.ifindex"
+          style="background-color: #f9f9f910; cursor: pointer"
+          @click="toggleIface(item.ifindex)"
         >
           <n-flex align="center" justify="space-between">
             <n-flex vertical size="small">

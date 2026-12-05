@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from "vue";
-import type { IpRealtimeStat } from "@landscape-router/types/api/schemas";
+import type {
+  ConnectRealtimeStatus,
+  IpRealtimeStat,
+} from "@landscape-router/types/api/schemas";
 import { useRoute } from "vue-router";
+import { isIP } from "is-ip";
 import {
   get_connects_info,
   get_src_ip_stats,
@@ -12,21 +16,58 @@ import { useAsyncState } from "@vueuse/core";
 import { formatRate } from "@/lib/util";
 import { useThemeVars } from "naive-ui";
 import IpStatsList from "@/components/metric/connect/live/IpStatsList.vue";
+import SpeedTrendChart, {
+  type SpeedPoint,
+} from "@/components/metric/connect/live/SpeedTrendChart.vue";
 import ConnectViewSwitcher from "@/components/metric/connect/ConnectViewSwitcher.vue";
 import FlowSelect from "@/components/flow/FlowSelect.vue";
 
+const MAX_TREND_SLOTS = 60;
+const TOP_CLIENT_CURVES = 5;
+
+interface IpTrendSlot {
+  timestamp: number;
+  byIp: Map<string, SpeedPoint>;
+}
+
 const { direction } = defineProps<{ direction: "src" | "dst" }>();
+
+const ipFilter = ref("");
+const flowFilter = ref<number | null>(null);
+const trendSlots = ref<IpTrendSlot[]>([]);
+
+const exactFilteredIp = computed(() => {
+  const trimmed = ipFilter.value.trim();
+  return trimmed && isIP(trimmed) ? trimmed : null;
+});
 
 const {
   state: sample,
   isLoading,
   execute: refresh,
-} = useAsyncState(
+} = useAsyncState<{
+  connections: ConnectRealtimeStatus[];
+  ipStats: IpRealtimeStat[];
+}>(
   async () => {
     const [connections, ipStats] = await Promise.all([
       get_connects_info(),
       direction === "src" ? get_src_ip_stats() : get_dst_ip_stats(),
     ]);
+    if (direction === "src") {
+      const byIp = new Map<string, SpeedPoint>();
+      for (const item of ipStats) {
+        byIp.set(item.ip, {
+          ingress_bps: item.stats.ingress_bps || 0,
+          egress_bps: item.stats.egress_bps || 0,
+        });
+      }
+      const next = [...trendSlots.value, { timestamp: Date.now(), byIp }];
+      if (next.length > MAX_TREND_SLOTS) {
+        next.splice(0, next.length - MAX_TREND_SLOTS);
+      }
+      trendSlots.value = next;
+    }
     return { connections, ipStats };
   },
   { connections: [], ipStats: [] },
@@ -37,8 +78,44 @@ useMetricAutoRefresh(refresh, isLoading);
 const themeVars = useThemeVars();
 const route = useRoute();
 
-const ipFilter = ref("");
-const flowFilter = ref<number | null>(null);
+const trendTimestamps = computed(() =>
+  trendSlots.value.map((slot) => slot.timestamp),
+);
+
+const srcTrendSeries = computed(() => {
+  const slots = trendSlots.value;
+  if (slots.length === 0) return [];
+
+  if (exactFilteredIp.value) {
+    const target = exactFilteredIp.value;
+    const points = slots.map(
+      (slot) => slot.byIp.get(target) ?? { ingress_bps: 0, egress_bps: 0 },
+    );
+    return [{ label: target, points }];
+  }
+
+  const ips = new Set<string>();
+  for (const slot of slots) {
+    for (const ip of slot.byIp.keys()) {
+      ips.add(ip);
+    }
+  }
+
+  return Array.from(ips)
+    .map((ip) => {
+      const points = slots.map(
+        (slot) => slot.byIp.get(ip) ?? { ingress_bps: 0, egress_bps: 0 },
+      );
+      const total = points.reduce(
+        (acc, p) => acc + p.ingress_bps + p.egress_bps,
+        0,
+      );
+      return { label: ip, points, total };
+    })
+    .sort((a, b) => b.total - a.total || a.label.localeCompare(b.label))
+    .slice(0, TOP_CLIENT_CURVES)
+    .map(({ label, points }) => ({ label, points }));
+});
 
 const stats = computed(() => {
   // 如果没有任何过滤，优先使用后端提供的预聚合数据 (性能更好)
@@ -153,6 +230,15 @@ onMounted(() => {
         </n-flex>
       </n-flex>
     </n-card>
+
+    <SpeedTrendChart
+      v-if="direction === 'src'"
+      :title="$t('metric.connect.stats.src_ip_trend_1m')"
+      :timestamps="trendTimestamps"
+      :series="srcTrendSeries"
+      :single-target-label="exactFilteredIp"
+      @clear-target="ipFilter = ''"
+    />
 
     <!-- 过滤器工具栏 -->
     <n-flex

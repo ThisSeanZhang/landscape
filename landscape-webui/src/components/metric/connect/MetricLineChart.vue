@@ -47,13 +47,20 @@ interface MetricSeries {
 
 interface Props {
   compact?: boolean;
+  height?: number | string;
   series: MetricSeries[];
   xAxisTitle: string;
   yAxisTitle: string;
   valueFormatter: (value: number) => string;
 }
 
-const props = defineProps<Props>();
+const props = withDefaults(defineProps<Props>(), {
+  height: 300,
+});
+
+const chartHeight = computed(() =>
+  typeof props.height === "number" ? `${props.height}px` : props.height,
+);
 const themeVars = useThemeVars();
 const { t, locale } = useI18n();
 
@@ -220,6 +227,7 @@ const option = computed<ECOption>(() => ({
 <template>
   <VChart
     class="metric-line-chart"
+    :style="{ height: chartHeight }"
     :option="option"
     :update-options="updateOptions"
     autoresize
@@ -229,6 +237,5 @@ const option = computed<ECOption>(() => ({
 <style scoped>
 .metric-line-chart {
   width: 100%;
-  height: 300px;
 }
 </style>
