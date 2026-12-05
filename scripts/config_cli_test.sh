@@ -34,13 +34,13 @@ ok()  { PASS=$((PASS + 1)); printf 'PASS  %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL  %s\n      %s\n' "$1" "${2:-}"; }
 
 # Needles may contain newlines ($'...\n...') to match consecutive lines;
-# `grep -z` treats the whole output as a single record, so multi-line fixed
-# strings work. GNU grep is required (as elsewhere in this script).
+# Bash literal substring matching preserves embedded newlines instead of
+# splitting the pattern into OR alternatives like `grep -Fz`.
 assert_has() {
   local name="$1" out="$2"; shift 2
   local missing=""
   for needle in "$@"; do
-    grep -qFz -- "$needle" <<<"$out" || missing="$missing [${needle//$'\n'/\\n}]"
+    [[ "$out" == *"$needle"* ]] || missing="$missing [${needle//$'\n'/\\n}]"
   done
   if [[ -z "$missing" ]]; then ok "$name"; else bad "$name" "missing:$missing"; fi
 }
@@ -49,7 +49,7 @@ assert_not_has() {
   local name="$1" out="$2"; shift 2
   local present=""
   for needle in "$@"; do
-    grep -qFz -- "$needle" <<<"$out" && present="$present [${needle//$'\n'/\\n}]"
+    [[ "$out" == *"$needle"* ]] && present="$present [${needle//$'\n'/\\n}]"
   done
   if [[ -z "$present" ]]; then ok "$name"; else bad "$name" "unexpected:$present"; fi
 }
