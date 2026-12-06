@@ -1,6 +1,7 @@
 use sea_orm::prelude::Uuid;
 
 pub mod repository;
+pub(crate) mod rollback_guard;
 pub(crate) mod validator;
 pub(crate) mod writer;
 
