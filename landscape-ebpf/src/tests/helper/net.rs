@@ -246,10 +246,14 @@ pub(crate) fn dummy_reset(map: &libbpf_rs::MapMut) {
 /// A TC classifier attached to a netdev (`clsact` qdisc + `bpf_tc_attach`).
 ///
 /// The attach must happen while the caller is inside the netns that owns the
-/// ifindex (same pattern as XDP attach). The qdisc/filter live in that netns
-/// and vanish when the netns is deleted; `Drop` still detaches cleanly.
+/// ifindex (same pattern as XDP attach). The originating netns fd is captured
+/// at attach time so `Drop` always switches back into that exact netns (both
+/// on normal exit and during panic unwind), detaches only the single filter
+/// handle/priority installed by this instance, and never calls `destroy()`
+/// or touches any interface in another namespace.
 pub(crate) struct TCAttach {
     hook: libbpf_rs::TcHook,
+    ns_fd: std::fs::File,
     attached: bool,
 }
 
@@ -264,21 +268,38 @@ impl TCAttach {
         Self::attach(prog, ifindex, libbpf_rs::TC_EGRESS)
     }
 
+    pub(crate) fn handle_and_priority(&self) -> (u32, u32) {
+        (self.hook.get_handle(), self.hook.get_priority())
+    }
+
     fn attach(prog: &libbpf_rs::Program, ifindex: i32, point: libbpf_rs::TcAttachPoint) -> Self {
+        let ns_fd = std::fs::File::open("/proc/thread-self/ns/net")
+            .expect("open current netns before TC attach");
         let mut hook = libbpf_rs::TcHook::new(prog.as_fd());
         hook.ifindex(ifindex).attach_point(point).replace(true);
         hook.create().expect("create clsact qdisc");
         hook.attach().expect("attach tc filter");
-        Self { hook, attached: true }
+        Self { hook, ns_fd, attached: true }
     }
 }
 
 impl Drop for TCAttach {
     fn drop(&mut self) {
-        if self.attached {
-            let _ = self.hook.detach();
+        if !self.attached {
+            return;
         }
-        let _ = self.hook.destroy();
+        // Only detach inside the exact netns where attach() succeeded; if we
+        // cannot capture the caller's netns or enter the target netns, abort
+        // cleanup rather than risking detaching a filter in another netns.
+        let Ok(saved_ns) = std::fs::File::open("/proc/thread-self/ns/net") else {
+            return;
+        };
+        if setns(&self.ns_fd, CloneFlags::CLONE_NEWNET).is_err() {
+            return;
+        }
+        let _ = self.hook.detach();
+        self.attached = false;
+        let _ = setns(&saved_ns, CloneFlags::CLONE_NEWNET);
     }
 }
 
