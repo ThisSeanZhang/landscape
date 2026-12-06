@@ -4,7 +4,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use landscape_common::LANDSCAPE_DEFAULE_DHCP_V4_CLIENT_PORT;
 use landscape_common::cli::web::LAND_HOSTNAME;
-use landscape_common::domain::iface::LandscapeInterface;
+use landscape_common::domain::iface::SysIface;
 use landscape_common::domain::wan::link::{
     LinkStateHandle, RuntimeWanLinkConfig, RuntimeWanLinkKind, SessionIface, V4Runtime,
     WanLinkV4Model, WanV4Lease, swap_if_changed,
@@ -22,7 +22,7 @@ use crate::sys_service::route::IpRouteService;
 /// only when PD needs one.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
-    iface: LandscapeInterface,
+    iface: SysIface,
     runtime: RuntimeWanLinkConfig,
     service_status: ServiceHandle,
     route_service: IpRouteService,
@@ -151,14 +151,15 @@ pub(super) async fn run(
 /// lease-less anchor (for PD); otherwise the session stays down and no section
 /// starts.
 async fn run_idle_until_stopped(
-    iface: LandscapeInterface,
+    iface: SysIface,
     service_status: ServiceHandle,
     session: Option<LinkStateHandle>,
     publish_session: bool,
     v4_runtime: Arc<ArcSwap<V4Runtime>>,
 ) {
     if publish_session && let Some(session) = session.as_ref() {
-        session.session_up(SessionIface::new(iface.index, iface.name.clone(), iface.mac), None);
+        session
+            .session_up(SessionIface::new(iface.index, iface.iface_name.clone(), iface.mac), None);
         swap_if_changed(&v4_runtime, V4Runtime::IdleAnchor);
     } else {
         swap_if_changed(&v4_runtime, V4Runtime::Idle);
@@ -174,7 +175,7 @@ async fn run_idle_until_stopped(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_static_v4(
-    iface: LandscapeInterface,
+    iface: SysIface,
     link_id: uuid::Uuid,
     chain_id: u16,
     ipv4: Option<Ipv4Addr>,
@@ -194,7 +195,7 @@ async fn run_static_v4(
         return;
     };
 
-    let iface_name = iface.name.clone();
+    let iface_name = iface.iface_name.clone();
     tracing::info!("set ipv4 is: {}", ipv4);
     let addr_cidr = format!("{}/{}", ipv4, ipv4_mask);
     let installed = tokio::process::Command::new("ip")
@@ -289,7 +290,7 @@ async fn run_static_v4(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_dhcp_v4(
-    iface: LandscapeInterface,
+    iface: SysIface,
     link_id: uuid::Uuid,
     chain_id: u16,
     hostname: Option<String>,
@@ -306,7 +307,7 @@ async fn run_dhcp_v4(
             link_id,
             chain_id,
             ifindex: iface.index,
-            iface_name: iface.name,
+            iface_name: iface.iface_name,
             mac_addr,
             client_port: LANDSCAPE_DEFAULE_DHCP_V4_CLIENT_PORT,
             hostname,
@@ -327,7 +328,7 @@ async fn run_dhcp_v4(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_pppoe_native(
-    iface: LandscapeInterface,
+    iface: SysIface,
     link_id: uuid::Uuid,
     chain_id: u16,
     username: String,
@@ -347,7 +348,7 @@ async fn run_pppoe_native(
         let mut config = crate::wan_service::pppoe_client::PPPoEClientConfig::new(
             link_id,
             iface.index,
-            iface.name,
+            iface.iface_name,
             mac_addr,
             username,
             password,

@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use tokio::sync::watch;
 
-use crate::domain::iface::LandscapeInterface;
+use crate::domain::iface::SysIface;
 use crate::net::MacAddr;
 
 /// The interface a link's sections operate on: attach iface or ppp device.
@@ -186,7 +186,7 @@ impl SessionState {
 #[derive(Debug, Clone, Default)]
 pub struct LinkState {
     /// Physical attach interface; `None` while it is absent.
-    pub carrier: Option<LandscapeInterface>,
+    pub carrier: Option<SysIface>,
     pub session: SessionState,
 }
 
@@ -196,7 +196,7 @@ pub struct LinkStateHandle {
 }
 
 impl LinkStateHandle {
-    pub fn new(carrier: Option<LandscapeInterface>) -> (Self, watch::Receiver<LinkState>) {
+    pub fn new(carrier: Option<SysIface>) -> (Self, watch::Receiver<LinkState>) {
         let (tx, rx) = watch::channel(LinkState { carrier, session: SessionState::default() });
         (Self { tx }, rx)
     }
@@ -210,11 +210,13 @@ impl LinkStateHandle {
     }
 
     /// Notifies only when the carrier identity (name, ifindex) changes.
-    pub fn set_carrier(&self, carrier: Option<LandscapeInterface>) {
+    pub fn set_carrier(&self, carrier: Option<SysIface>) {
         self.tx.send_if_modified(|state| {
             let changed = match (&state.carrier, &carrier) {
                 (None, None) => false,
-                (Some(old), Some(new)) => old.index != new.index || old.name != new.name,
+                (Some(old), Some(new)) => {
+                    old.index != new.index || old.iface_name != new.iface_name
+                }
                 _ => true,
             };
             if changed {

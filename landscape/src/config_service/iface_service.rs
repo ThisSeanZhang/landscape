@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 
 use landscape_common::database::controller::ConfigStoreController;
-pub use landscape_common::domain::iface::api::{
-    IfaceInfo, IfaceTopology, IfacesInfo, RawIfaceInfo,
-};
+pub use landscape_common::domain::iface::api::{IfacesInfo, ManagedIface, UnmanagedIface};
 use landscape_common::{
     database::store::ConfigStore,
     domain::iface::api::{AddController, BridgeCreate, ChangeZone, VlanCreate},
@@ -16,7 +14,7 @@ use landscape_common::{
 use landscape_database::iface::repository::NetIfaceRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 
-use super::iface_config::{from_live_iface, from_phy_dev};
+use super::iface_config::from_live_iface;
 use crate::get_iface_by_name;
 use crate::wan_service::setting_iface_balance;
 
@@ -98,60 +96,39 @@ impl IfaceManagerService {
         Ok(())
     }
 
-    pub async fn old_read_ifaces(&self) -> Result<Vec<IfaceTopology>, IfaceError> {
-        let all_alive_devs = crate::get_all_devices().await;
-        let add_wifi_dev = crate::get_all_wifi_devices().await;
-        let all_config = self.list().await?;
-
-        let mut comfig_map: HashMap<String, NetworkIfaceConfig> = HashMap::new();
-        for config in all_config.into_iter() {
-            comfig_map.insert(config.get_iface_name(), config);
-        }
-
-        let mut info = vec![];
-        for each in all_alive_devs.into_iter() {
-            if each.is_lo() {
-                continue;
-            }
-            let (config, managed) = if let Some(config) = comfig_map.remove(&each.name) {
-                (config, true)
-            } else {
-                (from_phy_dev(&each), false)
-            };
-
-            let wifi_info = add_wifi_dev.get(&config.name).cloned();
-            info.push(IfaceTopology { config, status: each, wifi_info, managed });
-        }
-
-        Ok(info)
-    }
-
     /// 读取所有的配置
-    /// 返回已配置的网卡列表和未配置的网卡列表
+    /// 返回已纳管的网卡列表（包含系统当前不存在的离线配置）和未纳管的存活网卡列表
     pub async fn read_ifaces(&self) -> Result<IfacesInfo, IfaceError> {
         let all_config = self.list().await?;
         let all_alive_devs = crate::get_all_devices().await;
         let mut all_wifi_dev = crate::get_all_wifi_devices().await;
 
         // 已有配置的 map
-        let mut comfig_map: HashMap<String, NetworkIfaceConfig> = HashMap::new();
+        let mut config_map: HashMap<String, NetworkIfaceConfig> = HashMap::new();
         for config in all_config.into_iter() {
-            comfig_map.insert(config.get_iface_name(), config);
+            config_map.insert(config.get_iface_name(), config);
         }
 
         let mut managed = vec![];
         let mut unmanaged = vec![];
 
         for each in all_alive_devs.into_iter() {
-            let wifi_info = all_wifi_dev.remove(&each.name);
+            if each.is_lo() {
+                continue;
+            }
+            let wifi_info = all_wifi_dev.remove(&each.iface_name);
 
-            if let Some(config) = comfig_map.remove(&each.name) {
-                // 如果是已经纳入配置的
-                managed.push(IfaceInfo { config, status: Some(each), wifi_info });
+            if let Some(config) = config_map.remove(&each.iface_name) {
+                managed.push(ManagedIface { config, status: Some(each), wifi_info });
             } else {
-                unmanaged.push(RawIfaceInfo { status: each, wifi_info });
-            };
+                unmanaged.push(UnmanagedIface { status: each, wifi_info });
+            }
         }
+
+        for (_, config) in config_map {
+            managed.push(ManagedIface { config, status: None, wifi_info: None });
+        }
+
         Ok(IfacesInfo { managed, unmanaged })
     }
 

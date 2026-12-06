@@ -35,7 +35,7 @@ async fn main() {
                 link_id: uuid::Uuid::new_v4(),
                 chain_id: 1,
                 ifindex: iface.index,
-                iface_name: iface.name,
+                iface_name: iface.iface_name,
                 mac_addr: mac,
                 client_port: LANDSCAPE_DEFAULE_DHCP_V4_CLIENT_PORT,
                 hostname: "TEST-PC".to_string(),

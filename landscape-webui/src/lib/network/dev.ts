@@ -4,14 +4,18 @@ import type {
   DeviceKind,
   DeviceType,
   DevState,
-  IfaceTopology,
+  IfacesInfo,
   LandscapeWifiInterface,
+  ManagedIface,
+  NetworkIfaceConfig,
+  SysIface,
+  UnmanagedIface,
 } from "@landscape-router/types/api/schemas";
 import type { WanLink } from "@/lib/wan/wan_link";
 
-type TopologyNodeInput = Partial<IfaceTopology> &
+type TopologyNodeInput = Partial<NetworkIfaceConfig & SysIface> &
   Pick<
-    IfaceTopology,
+    NetworkIfaceConfig & SysIface,
     | "name"
     | "index"
     | "dev_type"
@@ -20,6 +24,8 @@ type TopologyNodeInput = Partial<IfaceTopology> &
     | "zone_type"
     | "enable_in_boot"
   > & {
+    wifi_info?: LandscapeWifiInterface;
+    managed?: boolean;
     virtual?: boolean;
     wan_link?: WanLink;
   };
@@ -87,6 +93,53 @@ export class NetDev {
     this.wan_link = obj.wan_link;
     this.virtual = obj.virtual ?? false;
   }
+  static fromManaged(item: ManagedIface): NetDev | undefined {
+    if (!item.status) {
+      return undefined;
+    }
+    return new NetDev({
+      ...item.config,
+      ...item.status,
+      name: item.config.name,
+      wifi_info: item.wifi_info,
+      managed: true,
+    });
+  }
+
+  static fromUnmanaged(item: UnmanagedIface): NetDev {
+    const { status, wifi_info } = item;
+    const zone_type =
+      status.dev_type === "ppp" ? IfaceZoneType.wan : IfaceZoneType.undefined;
+    const create_dev_type: CreateDevType =
+      status.dev_kind === "bridge"
+        ? { t: "bridge" }
+        : { t: "no_need_to_create" };
+    return new NetDev({
+      ...status,
+      name: status.iface_name,
+      zone_type,
+      enable_in_boot: status.dev_status.t === "up",
+      create_dev_type,
+      wifi_mode: WifiMode.undefined,
+      wifi_info,
+      managed: false,
+    });
+  }
+
+  static fromIfacesInfo(info: IfacesInfo): NetDev[] {
+    const devs: NetDev[] = [];
+    for (const item of info.managed) {
+      const dev = NetDev.fromManaged(item);
+      if (dev) {
+        devs.push(dev);
+      }
+    }
+    for (const item of info.unmanaged) {
+      devs.push(NetDev.fromUnmanaged(item));
+    }
+    return devs;
+  }
+
   get vlan_id(): number | undefined {
     return this.create_dev_type?.t === "vlan"
       ? this.create_dev_type.vlan_id

@@ -2,7 +2,7 @@ use axum::extract::{Path, State};
 use landscape::{get_existing_linklocal, get_iface_by_name, set_iface_ip_no_limit};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::controller::ConfigStoreController;
-use landscape_common::domain::iface::api::{IfaceTopology, IfacesInfo};
+use landscape_common::domain::iface::api::IfacesInfo;
 use landscape_common::{
     domain::iface::api::{AddController, ChangeZone},
     domain::iface::{IfaceZoneType, WifiMode},
@@ -21,8 +21,7 @@ use crate::{LandscapeApp, api::LandscapeApiResp, error::LandscapeApiResult};
 
 pub fn get_iface_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
-        .routes(routes!(get_ifaces_old))
-        .routes(routes!(get_ifaces_new))
+        .routes(routes!(get_ifaces))
         .routes(routes!(get_wan_ifaces))
         .routes(routes!(get_wan_candidates))
         .routes(routes!(manage_ifaces))
@@ -40,26 +39,12 @@ pub fn get_iface_paths() -> OpenApiRouter<LandscapeApp> {
 
 #[utoipa::path(
     get,
-    path = "/all_old",
-    tag = "Interfaces",
-    operation_id = "get_ifaces_old",
-    responses((status = 200, description = "Success", body = CommonApiResp<Vec<IfaceTopology>>))
-)]
-async fn get_ifaces_old(
-    State(state): State<LandscapeApp>,
-) -> LandscapeApiResult<Vec<IfaceTopology>> {
-    let result = state.managed.iface_config_service.old_read_ifaces().await?;
-    LandscapeApiResp::success(result)
-}
-
-#[utoipa::path(
-    get,
     path = "/all",
     tag = "Interfaces",
-    operation_id = "get_ifaces_new",
+    operation_id = "get_ifaces",
     responses((status = 200, description = "Success", body = CommonApiResp<IfacesInfo>))
 )]
-async fn get_ifaces_new(State(state): State<LandscapeApp>) -> LandscapeApiResult<IfacesInfo> {
+async fn get_ifaces(State(state): State<LandscapeApp>) -> LandscapeApiResult<IfacesInfo> {
     let result = state.managed.iface_config_service.read_ifaces().await?;
     LandscapeApiResp::success(result)
 }

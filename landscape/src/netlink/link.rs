@@ -1,27 +1,24 @@
 use futures::stream::TryStreamExt;
-use landscape_common::domain::iface::LandscapeInterface;
+use landscape_common::domain::iface::SysIface;
 use rtnetlink::Handle;
 
 use super::convert::parse_link_message;
 use super::handle::create_handle;
 
-pub async fn get_iface_by_name(name: &str) -> Option<LandscapeInterface> {
+pub async fn get_iface_by_name(name: &str) -> Option<SysIface> {
     let handle = create_handle().ok()?;
     let mut links = handle.link().get().match_name(name.to_string()).execute();
 
     if let Ok(Some(msg)) = links.try_next().await { parse_link_message(msg) } else { None }
 }
 
-pub async fn get_iface_by_name_with_handle(
-    handle: &Handle,
-    name: &str,
-) -> Option<LandscapeInterface> {
+pub async fn get_iface_by_name_with_handle(handle: &Handle, name: &str) -> Option<SysIface> {
     let mut links = handle.link().get().match_name(name.to_string()).execute();
 
     if let Ok(Some(msg)) = links.try_next().await { parse_link_message(msg) } else { None }
 }
 
-pub async fn get_all_devices() -> Vec<LandscapeInterface> {
+pub async fn get_all_devices() -> Vec<SysIface> {
     let handle = match create_handle() {
         Ok(h) => h,
         Err(_) => return vec![],
@@ -120,10 +117,7 @@ pub async fn delete_vlan(name: String) -> bool {
 /// Attach the link to a bridge (its controller).
 /// This is equivalent to ip link set LINK master BRIDGE.
 /// To succeed, both the bridge and the link that is being attached must be UP.
-pub async fn set_controller(
-    link_name: &str,
-    master_index: Option<u32>,
-) -> Option<LandscapeInterface> {
+pub async fn set_controller(link_name: &str, master_index: Option<u32>) -> Option<SysIface> {
     if let Some(dev) = get_iface_by_name(link_name).await {
         use netlink_packet_route::link::{LinkAttribute, LinkMessage};
 
@@ -154,7 +148,7 @@ pub async fn set_controller(
     }
 }
 
-pub async fn change_dev_status(iface_name: &str, up: bool) -> Option<LandscapeInterface> {
+pub async fn change_dev_status(iface_name: &str, up: bool) -> Option<SysIface> {
     if let Some(dev) = get_iface_by_name(iface_name).await {
         let status = if up { "up" } else { "down" };
         match std::process::Command::new("ip").args(["link", "set", iface_name, status]).output() {

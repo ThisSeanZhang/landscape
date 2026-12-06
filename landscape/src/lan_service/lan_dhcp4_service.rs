@@ -199,7 +199,7 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
 
             if iface.mac.is_some() {
                 // start arp scan
-                let scan_iface_name = iface.name.clone();
+                let scan_iface_name = iface.iface_name.clone();
                 let lan_discovery_sender = self.lan_discovery_sender.clone();
 
                 let arp_spawn_status = service_status.clone();

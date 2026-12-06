@@ -880,7 +880,7 @@ async fn run_v4_supervisor(
         let rs = route_service.clone();
         let cd = chain_dataplane.clone();
         let vr = v4_runtime.clone();
-        let resource = iface.name.clone();
+        let resource = iface.iface_name.clone();
         let join = run.spawn_task_with_resource(
             task_label::task::WAN_LINK_V4_SUPERVISOR,
             resource,

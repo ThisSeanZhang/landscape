@@ -1,6 +1,5 @@
 import {
-  getIfacesOld,
-  getIfacesNew,
+  getIfaces,
   getWanIfaces,
   getWanCandidates,
   manageIface,
@@ -10,8 +9,7 @@ import {
 import type { IfaceCpuSoftBalance } from "@landscape-router/types/api/schemas";
 
 export {
-  getIfacesOld as ifaces,
-  getIfacesNew as new_ifaces,
+  getIfaces as ifaces,
   getWanIfaces as get_wan_ifaces,
   getWanCandidates as get_wan_candidates,
   manageIface as manage_iface,

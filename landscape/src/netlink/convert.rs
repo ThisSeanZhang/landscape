@@ -1,10 +1,10 @@
 use std::path::Path;
 
-pub use landscape_common::domain::iface::{DevState, DeviceKind, DeviceType, LandscapeInterface};
+pub use landscape_common::domain::iface::{DevState, DeviceKind, DeviceType, SysIface};
 use landscape_common::net::MacAddr;
 use netlink_packet_route::link::{LinkAttribute, LinkMessage};
 
-pub fn parse_link_message(msg: LinkMessage) -> Option<LandscapeInterface> {
+pub fn parse_link_message(msg: LinkMessage) -> Option<SysIface> {
     let mut name = None;
     let mut mac = None;
     let mut perm_mac = None;
@@ -143,8 +143,8 @@ pub fn parse_link_message(msg: LinkMessage) -> Option<LandscapeInterface> {
         Some(name) => {
             let path = format!("/sys/class/net/{}/wireless", name);
             let is_wireless = Path::new(&path).exists();
-            Some(LandscapeInterface {
-                name,
+            Some(SysIface {
+                iface_name: name,
                 index: msg.header.index,
                 mac,
                 dev_type: convert_link_type(msg.header.link_layer_type),

@@ -447,7 +447,7 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
     let devs = landscape::get_all_devices().await;
     tracing::info!("Discovered {} total interfaces.", devs.len());
     for dev in devs {
-        interface_map.insert(dev.name.clone(), dev);
+        interface_map.insert(dev.iface_name.clone(), dev);
     }
 
     let default_configs = landscape::gen_default_config(&interface_map);

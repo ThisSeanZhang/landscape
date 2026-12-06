@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::wifi::LandscapeWifiInterface;
-use crate::domain::iface::LandscapeInterface;
+use crate::domain::iface::SysIface;
 use crate::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -43,31 +43,18 @@ pub struct ChangeZone {
 
 #[derive(Serialize, Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct IfaceTopology {
-    #[serde(flatten)]
-    pub config: NetworkIfaceConfig,
-    #[serde(flatten)]
-    pub status: LandscapeInterface,
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub wifi_info: Option<LandscapeWifiInterface>,
-    #[serde(default)]
-    pub managed: bool,
-}
-
-#[derive(Serialize, Debug, Clone)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct IfaceInfo {
+pub struct ManagedIface {
     pub config: NetworkIfaceConfig,
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
-    pub status: Option<LandscapeInterface>,
+    pub status: Option<SysIface>,
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub wifi_info: Option<LandscapeWifiInterface>,
 }
 
 #[derive(Serialize, Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct RawIfaceInfo {
-    pub status: LandscapeInterface,
+pub struct UnmanagedIface {
+    pub status: SysIface,
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub wifi_info: Option<LandscapeWifiInterface>,
 }
@@ -75,6 +62,6 @@ pub struct RawIfaceInfo {
 #[derive(Clone, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct IfacesInfo {
-    pub managed: Vec<IfaceInfo>,
-    pub unmanaged: Vec<RawIfaceInfo>,
+    pub managed: Vec<ManagedIface>,
+    pub unmanaged: Vec<UnmanagedIface>,
 }

@@ -1,7 +1,7 @@
 import { NetDev } from "@/lib/network/dev";
 import axios from "axios";
 import {
-  getIfacesOld,
+  getIfaces,
   setController as add_controller,
   createBridge,
   deleteBridge as delete_bridge,
@@ -30,8 +30,8 @@ export {
 };
 
 export async function ifaces(): Promise<NetDev[]> {
-  const data = await getIfacesOld();
-  return data.map((iface) => new NetDev(iface));
+  const data = await getIfaces();
+  return NetDev.fromIfacesInfo(data);
 }
 
 export async function create_bridge(name: string) {

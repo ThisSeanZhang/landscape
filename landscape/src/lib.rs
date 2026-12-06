@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use futures::stream::TryStreamExt;
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::domain::iface::{CreateDevType, IfaceZoneType, NetworkIfaceConfig, WifiMode};
-use landscape_common::domain::iface::{DevState, LandscapeInterface};
+use landscape_common::domain::iface::{DevState, SysIface};
 use tracing::error;
 
 pub mod boot;
@@ -44,11 +44,9 @@ pub use netlink::link::{
 };
 pub use netlink::wifi::{convert_wifi_type, get_all_wifi_devices, parse_wifi_message};
 
-pub fn gen_default_config(
-    interface_map: &HashMap<String, LandscapeInterface>,
-) -> Vec<NetworkIfaceConfig> {
+pub fn gen_default_config(interface_map: &HashMap<String, SysIface>) -> Vec<NetworkIfaceConfig> {
     tracing::info!("Scanning all interfaces: {:?}", interface_map.keys().collect::<Vec<&String>>());
-    let interfaces: Vec<&LandscapeInterface> = interface_map
+    let interfaces: Vec<&SysIface> = interface_map
         .values()
         .filter(|ifce| !ifce.is_lo())
         .filter(|d| !d.is_virtual_dev())
@@ -67,7 +65,7 @@ pub fn gen_default_config(
         if eth.controller_id.is_some() {
             tracing::info!(
                 "Skip interface {} because it already has a controller (index: {:?})",
-                eth.name,
+                eth.iface_name,
                 eth.controller_id
             );
             continue;
@@ -75,7 +73,7 @@ pub fn gen_default_config(
         let mut dev = config_service::iface_config::from_phy_dev(eth);
         dev.controller_name = Some(br.name.clone());
         dev.enable_in_boot = true;
-        added_ifaces.push(eth.name.clone());
+        added_ifaces.push(eth.iface_name.clone());
         dev_configs.push(dev);
     }
     tracing::info!("Interfaces added to bridge {}: {:?}", br.name, added_ifaces);
@@ -94,10 +92,10 @@ pub async fn init_devs(network_config: Vec<NetworkIfaceConfig>) {
     };
     let mut links = handle.link().get().execute();
 
-    let mut interface_map: HashMap<String, LandscapeInterface> = HashMap::new();
+    let mut interface_map: HashMap<String, SysIface> = HashMap::new();
     while let Some(msg) = links.try_next().await.unwrap() {
         if let Some(data) = netlink::convert::parse_link_message(msg) {
-            interface_map.insert(data.name.clone(), data);
+            interface_map.insert(data.iface_name.clone(), data);
         }
     }
 

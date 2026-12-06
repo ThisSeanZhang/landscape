@@ -13,12 +13,11 @@ pub use config::*;
 pub use error::{IfaceConfigError, IfaceError, IfaceServiceError};
 pub use zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 
-/// 当前硬件状态结构体
+/// 当前系统网卡硬件状态结构体
 #[derive(Debug, Serialize, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LandscapeInterface {
-    #[serde(rename = "iface_name")]
-    pub name: String,
+pub struct SysIface {
+    pub iface_name: String,
     pub index: u32,
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, nullable = false))]
     pub mac: Option<MacAddr>,
@@ -41,7 +40,7 @@ pub struct LandscapeInterface {
     pub is_wireless: bool,
 }
 
-impl LandscapeInterface {
+impl SysIface {
     pub fn is_virtual_dev(&self) -> bool {
         !matches!(self.dev_kind, DeviceKind::UnKnow)
     }
@@ -58,7 +57,7 @@ impl LandscapeInterface {
     }
 
     pub fn is_lo(&self) -> bool {
-        self.name == "lo"
+        self.iface_name == "lo"
     }
 
     /// Whether packets on this interface carry a 14-byte Ethernet header

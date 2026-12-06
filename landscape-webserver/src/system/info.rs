@@ -8,7 +8,7 @@ use landscape_ebpf::maps::LandscapeMapPath;
 use landscape::sys_service::routerstatus::get_sys_running_status;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::domain::iface::{
-    IfaceConfigError, IfaceError, LandscapeInterface, get_interface_index_by_name,
+    IfaceConfigError, IfaceError, SysIface, get_interface_index_by_name,
 };
 use landscape_common::system::capability::Capability;
 use landscape_common::system::info::{
@@ -55,9 +55,9 @@ pub fn get_sys_info_route(ebpf_paths: Arc<LandscapeMapPath>) -> Router {
     path = "/info/net_dev",
     tag = "System Info",
     operation_id = "get_net_dev",
-    responses((status = 200, description = "Success", body = CommonApiResp<Vec<LandscapeInterface>>))
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<SysIface>>))
 )]
-async fn net_dev() -> LandscapeApiResult<Vec<LandscapeInterface>> {
+async fn net_dev() -> LandscapeApiResult<Vec<SysIface>> {
     let devs = landscape::get_all_devices().await;
     LandscapeApiResp::success(devs)
 }
@@ -141,7 +141,7 @@ async fn get_xdp_redirect_able_all(
     let redirect_able = devs
         .into_iter()
         .map(|dev| XdpRedirectAbleInfo {
-            ifname: dev.name,
+            ifname: dev.iface_name,
             redirect_able: able_map.get(&dev.index).copied().unwrap_or(false),
         })
         .collect();

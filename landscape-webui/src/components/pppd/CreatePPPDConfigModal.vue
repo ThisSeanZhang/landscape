@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { new_ifaces } from "@/api/iface";
+import { ifaces } from "@/api/iface";
 import { create_wan_link, update_wan_link } from "@/api/services/wan_link";
 import {
   apply_pppd_form,
@@ -41,13 +41,10 @@ const isModified = computed(
 );
 
 async function init_conf_value() {
-  const iface_infos = (await new_ifaces()) as unknown as {
-    managed: Array<{ config: { name: string } }>;
-    unmanaged: Array<{ status: { name: string } }>;
-  };
+  const iface_infos = await ifaces();
   existingIfaceNames.value = [
     ...iface_infos.managed.map((iface) => iface.config.name),
-    ...iface_infos.unmanaged.map((iface) => iface.status.name),
+    ...iface_infos.unmanaged.map((iface) => iface.status.iface_name),
   ];
   value.value = pppd_form_from_link(
     props.origin_value ?? default_pppd_link(props.attach_iface_name),
