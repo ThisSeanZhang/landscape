@@ -527,3 +527,469 @@ fn tc_wan_pppoe_exit_encap() {
     drop(dummy);
     drop(skel);
 }
+
+#[test]
+#[ignore = "requires root and veth pairs; run with --include-ignored"]
+fn tc_wan_pppoe_exit_udp_gso_never_leaks_raw_ip() {
+    use std::os::fd::AsRawFd;
+
+    let env = TcEnv::two_pairs("tcppg");
+    {
+        let _e = env.test_ns.enter();
+        Command::new("ip")
+            .args(["addr", "add", "10.0.1.1/24", "dev", env.pair.host()])
+            .output()
+            .unwrap();
+        Command::new("ip")
+            .args(["-6", "addr", "add", "fd00:1::1/64", "dev", env.pair.host(), "nodad"])
+            .output()
+            .unwrap();
+        Command::new("ip")
+            .args([
+                "neigh",
+                "replace",
+                "10.0.1.2",
+                "lladdr",
+                "02:00:00:00:00:02",
+                "dev",
+                env.pair.host(),
+            ])
+            .output()
+            .unwrap();
+        Command::new("ip")
+            .args([
+                "-6",
+                "neigh",
+                "replace",
+                "fd00:1::2",
+                "lladdr",
+                "02:00:00:00:00:02",
+                "dev",
+                env.pair.host(),
+            ])
+            .output()
+            .unwrap();
+    }
+    let pin_root = crate::tests::isolated_pin_root("tc-pppoe-gso");
+
+    let mut b = TcWanPppoeExitSkelBuilder::default();
+    b.object_builder_mut().pin_root_path(&pin_root).unwrap();
+    let mut obj = MaybeUninit::uninit();
+    let mut open = b.open(&mut obj).unwrap();
+    open.maps.rodata_data.as_deref_mut().unwrap().pppoe_tmpl = pppoe_tmpl(0x2233);
+    let skel = open.load().unwrap();
+
+    let mut db = TestXdpDummySkelBuilder::default();
+    db.object_builder_mut().pin_root_path(&pin_root).unwrap();
+    let mut dobj = MaybeUninit::uninit();
+    let dummy = db.open(&mut dobj).unwrap().load().unwrap();
+
+    let _attach;
+    let _dl;
+    {
+        let _e = env.test_ns.enter();
+        _attach = TCAttach::attach_egress(&skel.progs.tc_wan_pppoe_exit_redirect, env.h_i as i32);
+    }
+    {
+        let _e = env.peer_ns.enter();
+        _dl = dummy.progs.xdp_test_dummy.attach_xdp(env.pair.peer_ifindex() as i32).unwrap();
+    }
+
+    dummy_reset(&dummy.maps.dummy_recv_map);
+    {
+        let _e = env.test_ns.enter();
+        const UDP_SEGMENT: libc::c_int = 103;
+        let gso_size: libc::c_int = 1200;
+        let payload = vec![0x42u8; 2400];
+
+        let sock4 = std::net::UdpSocket::bind("10.0.1.1:0").unwrap();
+        let rc4 = unsafe {
+            libc::setsockopt(
+                sock4.as_raw_fd(),
+                libc::SOL_UDP,
+                UDP_SEGMENT,
+                &gso_size as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(rc4, 0, "setsockopt(SOL_UDP, UDP_SEGMENT) IPv4");
+        let _ = sock4.send_to(&payload, "10.0.1.2:9999");
+
+        let sock6 = std::net::UdpSocket::bind("[fd00:1::1]:0").unwrap();
+        let rc6 = unsafe {
+            libc::setsockopt(
+                sock6.as_raw_fd(),
+                libc::SOL_UDP,
+                UDP_SEGMENT,
+                &gso_size as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(rc6, 0, "setsockopt(SOL_UDP, UDP_SEGMENT) IPv6");
+        let _ = sock6.send_to(&payload, "[fd00:1::2]:9999");
+    }
+
+    settle(150);
+    assert_eq!(
+        dummy_recv_count(&dummy.maps.dummy_recv_map, false),
+        0,
+        "UDP GSO IPv4 must never leak as plain unencapsulated IPv4"
+    );
+    assert_eq!(
+        dummy_recv_count(&dummy.maps.dummy_recv_map, true),
+        0,
+        "UDP GSO IPv6 must never leak as plain unencapsulated IPv6"
+    );
+
+    drop(dummy);
+    drop(skel);
+}
+
+fn open_peer_vlan_capture_socket(ifindex: u32) -> std::os::fd::OwnedFd {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let raw_fd = unsafe {
+        libc::socket(
+            libc::AF_PACKET,
+            libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            (libc::ETH_P_ALL as u16).to_be() as libc::c_int,
+        )
+    };
+    assert!(raw_fd >= 0, "AF_PACKET socket failed: {}", std::io::Error::last_os_error());
+    let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+
+    let aux: libc::c_int = 1;
+    let rc_aux = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_PACKET,
+            libc::PACKET_AUXDATA,
+            &aux as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(rc_aux, 0, "setsockopt(PACKET_AUXDATA) failed: {}", std::io::Error::last_os_error());
+
+    let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+    addr.sll_family = libc::AF_PACKET as u16;
+    addr.sll_protocol = (libc::ETH_P_ALL as u16).to_be();
+    addr.sll_ifindex = ifindex as i32;
+    let rc_bind = unsafe {
+        libc::bind(
+            fd.as_raw_fd(),
+            &addr as *const libc::sockaddr_ll as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(rc_bind, 0, "bind(AF_PACKET) failed: {}", std::io::Error::last_os_error());
+    fd
+}
+
+fn drain_captured_wire_frames(fd: std::os::fd::RawFd) -> Vec<Vec<u8>> {
+    const TP_STATUS_VLAN_VALID: u32 = 1 << 4;
+    const TP_STATUS_VLAN_TPID_VALID: u32 = 1 << 6;
+
+    let mut frames = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut ctrl = [0u8; 256];
+
+    loop {
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr() as *mut libc::c_void,
+            iov_len: buf.len(),
+        };
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ctrl.as_mut_ptr() as *mut libc::c_void;
+        msg.msg_controllen = ctrl.len();
+
+        let n = unsafe { libc::recvmsg(fd, &mut msg, 0) };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                break;
+            }
+            panic!("recvmsg(AF_PACKET) failed: {err}");
+        }
+        let n = n as usize;
+        if n < 14 {
+            continue;
+        }
+        // Ignore multicast/broadcast kernel noise (IPv6 DAD/RS/mDNS).
+        if buf[0] & 0x01 != 0 {
+            continue;
+        }
+
+        let mut outer_vlan: Option<(u16, u16)> = None;
+        unsafe {
+            let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+            while !cmsg.is_null() {
+                if (*cmsg).cmsg_level == libc::SOL_PACKET
+                    && (*cmsg).cmsg_type == libc::PACKET_AUXDATA
+                {
+                    let aux = std::ptr::read_unaligned(
+                        libc::CMSG_DATA(cmsg) as *const libc::tpacket_auxdata
+                    );
+                    if aux.tp_status & TP_STATUS_VLAN_VALID != 0 {
+                        let tpid = if aux.tp_status & TP_STATUS_VLAN_TPID_VALID != 0 {
+                            aux.tp_vlan_tpid
+                        } else {
+                            0x8100
+                        };
+                        outer_vlan = Some((tpid, aux.tp_vlan_tci));
+                    }
+                }
+                cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+            }
+        }
+
+        if let Some((tpid, tci)) = outer_vlan {
+            let mut wire = Vec::with_capacity(n + 4);
+            wire.extend_from_slice(&buf[..12]);
+            wire.extend_from_slice(&tpid.to_be_bytes());
+            wire.extend_from_slice(&tci.to_be_bytes());
+            wire.extend_from_slice(&buf[12..n]);
+            frames.push(wire);
+        } else {
+            frames.push(buf[..n].to_vec());
+        }
+    }
+
+    frames
+}
+
+#[test]
+#[ignore = "requires root and veth pairs; run with --include-ignored"]
+fn tc_wan_pppoe_exit_vlan_qinq_and_udp_gso_encap() {
+    use std::os::fd::AsRawFd;
+
+    use crate::chain::wan_ctrl::VlanEncap;
+
+    const UDP_SEGMENT: libc::c_int = 103;
+    const SESSION_ID: u16 = 0x2233;
+
+    struct VlanCase<'a> {
+        prefix: &'a str,
+        vlan: VlanEncap,
+        expected_tags: &'a [(u16, u16)],
+    }
+
+    let cases = [
+        VlanCase {
+            prefix: "tcppv1",
+            vlan: VlanEncap::Single { vid: 100, pcp: 3 },
+            expected_tags: &[(0x8100, (3u16 << 13) | 100)],
+        },
+        VlanCase {
+            prefix: "tcppv2",
+            vlan: VlanEncap::QinQ {
+                outer_tpid: 0x88a8,
+                s_vid: 200,
+                s_pcp: 2,
+                c_vid: 100,
+                c_pcp: 1,
+            },
+            expected_tags: &[(0x88a8, (2u16 << 13) | 200), (0x8100, (1u16 << 13) | 100)],
+        },
+    ];
+
+    for VlanCase { prefix, vlan, expected_tags } in cases {
+        let env = TcEnv::two_pairs(prefix);
+        {
+            let _e = env.test_ns.enter();
+            Command::new("ip")
+                .args(["addr", "add", "10.0.2.1/24", "dev", env.pair.host()])
+                .output()
+                .unwrap();
+            Command::new("ip")
+                .args(["-6", "addr", "add", "fd00:2::1/64", "dev", env.pair.host(), "nodad"])
+                .output()
+                .unwrap();
+            Command::new("ip")
+                .args([
+                    "neigh",
+                    "replace",
+                    "10.0.2.2",
+                    "lladdr",
+                    "02:00:00:00:00:02",
+                    "dev",
+                    env.pair.host(),
+                ])
+                .output()
+                .unwrap();
+            Command::new("ip")
+                .args([
+                    "-6",
+                    "neigh",
+                    "replace",
+                    "fd00:2::2",
+                    "lladdr",
+                    "02:00:00:00:00:02",
+                    "dev",
+                    env.pair.host(),
+                ])
+                .output()
+                .unwrap();
+        }
+        let pin_root = crate::tests::isolated_pin_root(prefix);
+
+        let mut b = TcWanPppoeExitSkelBuilder::default();
+        b.object_builder_mut().pin_root_path(&pin_root).unwrap();
+        let mut obj = MaybeUninit::uninit();
+        let mut open = b.open(&mut obj).unwrap();
+        let rodata = open.maps.rodata_data.as_deref_mut().unwrap();
+        rodata.pppoe_tmpl = pppoe_tmpl(SESSION_ID);
+        rodata.vlan_cfg.layers = vlan.layers();
+        rodata.vlan_cfg.outer_tpid = vlan.outer_tpid_be();
+        rodata.vlan_cfg.outer_tci = vlan.outer_tci_be();
+        rodata.vlan_cfg.inner_tci = vlan.inner_tci_be();
+        let skel = open.load().unwrap();
+
+        let _attach;
+        {
+            let _e = env.test_ns.enter();
+            _attach =
+                TCAttach::attach_egress(&skel.progs.tc_wan_pppoe_exit_redirect, env.h_i as i32);
+        }
+
+        let peer_sock = {
+            let _e = env.peer_ns.enter();
+            open_peer_vlan_capture_socket(env.pair.peer_ifindex())
+        };
+
+        {
+            let _e = env.test_ns.enter();
+
+            // 1. Plain IPv4 & IPv6 UDP
+            let plain_v4 = std::net::UdpSocket::bind("10.0.2.1:0").unwrap();
+            plain_v4.send_to(&[0x11u8; 64], "10.0.2.2:9001").unwrap();
+            let plain_v6 = std::net::UdpSocket::bind("[fd00:2::1]:0").unwrap();
+            plain_v6.send_to(&[0x22u8; 64], "[fd00:2::2]:9002").unwrap();
+
+            // 2. Real kernel SKB_GSO_UDP_L4 (UDP_SEGMENT) IPv4 & IPv6
+            let gso_size: libc::c_int = 1200;
+            let payload = vec![0x42u8; 2400];
+
+            let gso_v4 = std::net::UdpSocket::bind("10.0.2.1:0").unwrap();
+            let rc4 = unsafe {
+                libc::setsockopt(
+                    gso_v4.as_raw_fd(),
+                    libc::SOL_UDP,
+                    UDP_SEGMENT,
+                    &gso_size as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc4, 0, "setsockopt(UDP_SEGMENT) IPv4");
+            let _ = gso_v4.send_to(&payload, "10.0.2.2:9003");
+
+            let gso_v6 = std::net::UdpSocket::bind("[fd00:2::1]:0").unwrap();
+            let rc6 = unsafe {
+                libc::setsockopt(
+                    gso_v6.as_raw_fd(),
+                    libc::SOL_UDP,
+                    UDP_SEGMENT,
+                    &gso_size as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc6, 0, "setsockopt(UDP_SEGMENT) IPv6");
+            let _ = gso_v6.send_to(&payload, "[fd00:2::2]:9004");
+
+            // 3. Oversize non-GSO IPv4 UDP (1493B L3 > 1492B PPPoE MTU, DF set so kernel
+            //    does not fragment on the 1500B veth): must be dropped before VLAN push.
+            let over_v4 = std::net::UdpSocket::bind("10.0.2.1:0").unwrap();
+            let pmtud_do: libc::c_int = libc::IP_PMTUDISC_DO;
+            let rc_df = unsafe {
+                libc::setsockopt(
+                    over_v4.as_raw_fd(),
+                    libc::IPPROTO_IP,
+                    libc::IP_MTU_DISCOVER,
+                    &pmtud_do as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            };
+            assert_eq!(rc_df, 0, "setsockopt(IP_MTU_DISCOVER) IPv4");
+            let _ = over_v4.send_to(&vec![0xEEu8; 1465], "10.0.2.2:9998");
+        }
+
+        settle(150);
+        let frames = {
+            let _e = env.peer_ns.enter();
+            drain_captured_wire_frames(peer_sock.as_raw_fd())
+        };
+
+        let vlan_bytes = expected_tags.len() * 4;
+        let mut tagged_pppoe_v4 = 0usize;
+        let mut tagged_pppoe_v6 = 0usize;
+        let mut oversize_leaked = 0usize;
+
+        for frame in &frames {
+            let top_ethertype = u16::from_be_bytes([frame[12], frame[13]]);
+            assert_ne!(top_ethertype, 0x0800, "{prefix}: raw unencapsulated IPv4 leaked on wire");
+            assert_ne!(top_ethertype, 0x86DD, "{prefix}: raw unencapsulated IPv6 leaked on wire");
+
+            assert!(
+                frame.len() >= 14 + vlan_bytes + 8,
+                "{prefix}: unexpected short unicast frame ({} bytes)",
+                frame.len()
+            );
+            for (idx, &(exp_tpid, exp_tci)) in expected_tags.iter().enumerate() {
+                let off = 12 + idx * 4;
+                let tpid = u16::from_be_bytes([frame[off], frame[off + 1]]);
+                let tci = u16::from_be_bytes([frame[off + 2], frame[off + 3]]);
+                assert_eq!(tpid, exp_tpid, "{prefix}: VLAN layer {idx} TPID mismatch");
+                assert_eq!(tci, exp_tci, "{prefix}: VLAN layer {idx} TCI mismatch");
+            }
+
+            let pppoe_eth_off = 12 + vlan_bytes;
+            let inner_ethertype =
+                u16::from_be_bytes([frame[pppoe_eth_off], frame[pppoe_eth_off + 1]]);
+            assert_eq!(
+                inner_ethertype, 0x8864,
+                "{prefix}: VLAN-tagged frame must carry PPPoE session (0x8864), never raw IP"
+            );
+            assert_eq!(frame[pppoe_eth_off + 2], 0x11);
+            assert_eq!(frame[pppoe_eth_off + 3], 0x00);
+            assert_eq!(
+                u16::from_be_bytes([frame[pppoe_eth_off + 4], frame[pppoe_eth_off + 5]]),
+                SESSION_ID
+            );
+            let ppp_proto =
+                u16::from_be_bytes([frame[pppoe_eth_off + 8], frame[pppoe_eth_off + 9]]);
+            let l3_off = pppoe_eth_off + 10;
+            if ppp_proto == 0x0021 {
+                tagged_pppoe_v4 += 1;
+                if frame.len() >= l3_off + 28 {
+                    let ihl = ((frame[l3_off] & 0x0f) as usize) * 4;
+                    if frame.len() >= l3_off + ihl + 4 {
+                        let dport =
+                            u16::from_be_bytes([frame[l3_off + ihl + 2], frame[l3_off + ihl + 3]]);
+                        if dport == 9998 {
+                            oversize_leaked += 1;
+                        }
+                    }
+                }
+            } else if ppp_proto == 0x0057 {
+                tagged_pppoe_v6 += 1;
+            }
+        }
+
+        assert_eq!(
+            oversize_leaked, 0,
+            "{prefix}: oversize 1493B IPv4 UDP must be dropped fail-closed before VLAN push"
+        );
+        assert!(
+            tagged_pppoe_v4 >= 1,
+            "{prefix}: expected >= 1 VLAN+PPPoE IPv4 frame on peer, got {tagged_pppoe_v4}"
+        );
+        assert!(
+            tagged_pppoe_v6 >= 1,
+            "{prefix}: expected >= 1 VLAN+PPPoE IPv6 frame on peer, got {tagged_pppoe_v6}"
+        );
+
+        drop(peer_sock);
+        drop(skel);
+    }
+}
