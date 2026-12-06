@@ -336,4 +336,65 @@ describe("logical_topology", () => {
       edges.some((e) => e.source === "lan:ens5" && e.target === "clients:ens5"),
     ).toBe(true);
   });
+
+  it("renders offline managed bridge and member port with missing and canCreateDev flags", () => {
+    const devs = [
+      makeDev({
+        name: "br_missing",
+        index: -1,
+        dev_kind: "bridge",
+        create_dev_type: { t: "bridge" },
+        zone_type: IfaceZoneType.lan,
+        dev_status: { t: "notpresent" },
+        carrier: false,
+        present: false,
+      }),
+      makeDev({
+        name: "eth_missing",
+        index: -2,
+        create_dev_type: { t: "no_need_to_create" },
+        controller_name: "br_missing",
+        dev_status: { t: "notpresent" },
+        carrier: false,
+        present: false,
+      }),
+    ];
+
+    const { nodes, edges } = buildLogicalTopology({
+      devs,
+      wanLinks: [],
+      wanStatuses: new Map(),
+      wanHealths: new Map(),
+      ifaceStats: [],
+      lanDevices: [],
+      dhcpV4StatusOf: () => undefined,
+      lanIpv6StatusOf: () => undefined,
+    });
+
+    const lanNode = nodes.find((n) => n.id === "lan:br_missing");
+    expect(lanNode).toBeDefined();
+    const lanData = lanNode!.data as LogicalLanNetworkData;
+    expect(lanData.missing).toBe(true);
+    expect(lanData.canCreateDev).toBe(true);
+    expect(lanData.canDeleteOffline).toBe(true);
+    expect(lanData.online).toBe(false);
+    expect(lanData.memberCount).toBe(1);
+
+    const portNode = nodes.find((n) => n.id === "port:eth_missing");
+    expect(portNode).toBeDefined();
+    expect(portNode!.data.kind === "lan_port" && portNode!.data.missing).toBe(
+      true,
+    );
+    expect(
+      portNode!.data.kind === "lan_port" && portNode!.data.canCreateDev,
+    ).toBe(false);
+    expect(
+      portNode!.data.kind === "lan_port" && portNode!.data.canDeleteOffline,
+    ).toBe(true);
+    expect(
+      edges.some(
+        (e) => e.source === "lan:br_missing" && e.target === "port:eth_missing",
+      ),
+    ).toBe(true);
+  });
 });

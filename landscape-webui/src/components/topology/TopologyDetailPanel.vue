@@ -8,7 +8,9 @@ import {
   add_controller,
   change_iface_boot_status,
   change_iface_status,
+  create_dev,
   delete_bridge,
+  delete_iface,
   delete_vlan,
 } from "@/api/network";
 import { get_wan_link_runtime_status } from "@/api/services/wan_link";
@@ -300,15 +302,17 @@ const available_bridge_options = computed(() =>
     .filter((bridge) => bridge.ifindex !== props.node.index)
     .map((bridge) => ({ label: bridge.label, value: bridge.ifindex })),
 );
-const can_manage_controller = computed(() =>
-  canManageBridgeAttachment(props.node),
+const can_manage_controller = computed(
+  () => props.node.present && canManageBridgeAttachment(props.node),
 );
 const can_attach_bridge = computed(
   () =>
     can_manage_controller.value &&
     props.node.zone_type === IfaceZoneType.undefined,
 );
-const can_manage_device_state = computed(() => props.node.dev_type !== "ppp");
+const can_manage_device_state = computed(
+  () => props.node.present && props.node.dev_type !== "ppp",
+);
 const controller_hint = computed(() => {
   if (!can_attach_bridge.value) {
     return t("topology.panel.connect_unavailable");
@@ -331,6 +335,15 @@ const action_sections = computed(() => {
     menuLabel: string;
     label: string;
   }> = [];
+
+  if (props.node.can_create_dev) {
+    sections.push({
+      key: "create_dev",
+      menuLabel: t("topology.panel.create_dev"),
+      short_label: "NEW",
+      label: t("topology.panel.action_create_dev", { name: props.node.name }),
+    });
+  }
 
   if (can_manage_device_state.value) {
     sections.push({
@@ -372,14 +385,23 @@ const action_sections = computed(() => {
       }),
     });
   }
-  sections.push({
-    key: "cpu_balance",
-    menuLabel: t("topology.node.cpu_balance"),
-    short_label: "CPU",
-    label: t("topology.panel.action_cpu", { name: props.node.name }),
-  });
+  if (props.node.present) {
+    sections.push({
+      key: "cpu_balance",
+      menuLabel: t("topology.node.cpu_balance"),
+      short_label: "CPU",
+      label: t("topology.panel.action_cpu", { name: props.node.name }),
+    });
+  }
 
-  if (
+  if (props.node.can_delete_offline) {
+    sections.push({
+      key: "delete_offline",
+      menuLabel: t("topology.panel.delete_offline"),
+      short_label: "DEL",
+      label: t("topology.panel.action_del_offline", { name: props.node.name }),
+    });
+  } else if (
     props.node.dev_kind === "bridge" &&
     props.node.managed &&
     props.node.name !== "docker0"
@@ -550,6 +572,9 @@ async function refreshGraph() {
 
 function openQuickAction(action_key: string) {
   switch (action_key) {
+    case "create_dev":
+      void handleCreateDev();
+      break;
     case "toggle_device":
       dialog.warning({
         title: t("topology.panel.actions"),
@@ -587,6 +612,15 @@ function openQuickAction(action_key: string) {
     case "cpu_balance":
       show_cpu_balance_btn.value = true;
       break;
+    case "delete_offline":
+      dialog.error({
+        title: t("topology.panel.delete_offline"),
+        content: t("topology.panel.delete_offline_confirm"),
+        positiveText: t("topology.node.delete_btn"),
+        negativeText: t("topology.panel.close"),
+        onPositiveClick: () => handleDeleteOffline(),
+      });
+      break;
     case "delete_bridge":
       dialog.error({
         title: t("topology.panel.delete_bridge"),
@@ -605,6 +639,25 @@ function openQuickAction(action_key: string) {
         onPositiveClick: () => handleDeleteVlan(),
       });
       break;
+  }
+}
+
+async function handleCreateDev() {
+  await create_dev(props.node.name);
+  await Promise.all([wanLinkStore.UPDATE_INFO(), ifaceNodeStore.UPDATE_INFO()]);
+}
+
+async function handleDeleteOffline() {
+  try {
+    delete_loading.value = true;
+    await delete_iface(props.node.name);
+    await Promise.all([
+      wanLinkStore.UPDATE_INFO(),
+      ifaceNodeStore.UPDATE_INFO(),
+    ]);
+    emit("close");
+  } finally {
+    delete_loading.value = false;
   }
 }
 

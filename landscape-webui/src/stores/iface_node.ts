@@ -379,6 +379,9 @@ export const useIfaceNodeStore = defineStore(
         const new_eths: IfaceOption[] = [];
 
         for (const each of new_value) {
+          if (!each.present) {
+            continue;
+          }
           if (each.dev_kind === "bridge") {
             new_bridges.push({
               label: each.name,

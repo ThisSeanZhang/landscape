@@ -210,5 +210,55 @@ describe("physical_topology", () => {
     expect(isAdoptableIface(ppp)).toBe(false);
     expect(isAdoptableIface(veth)).toBe(false);
     expect(isAdoptableIface(placeholder)).toBe(false);
+    expect(
+      isAdoptableIface(
+        makeDev({
+          name: "br_missing",
+          index: -1,
+          dev_kind: "bridge",
+          present: false,
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("retains offline managed bridges, VLANs, and members using controller_name", () => {
+    const devs = [
+      makeDev({ name: "eth0", index: 2 }),
+      makeDev({
+        name: "br_missing",
+        index: -1,
+        dev_kind: "bridge",
+        create_dev_type: { t: "bridge" },
+        zone_type: IfaceZoneType.lan,
+        dev_status: { t: "notpresent" },
+        carrier: false,
+        present: false,
+      }),
+      makeDev({
+        name: "eth0.100",
+        index: -2,
+        dev_kind: "vlan",
+        create_dev_type: { t: "vlan", parent_iface_name: "eth0", vlan_id: 100 },
+        controller_name: "br_missing",
+        dev_status: { t: "notpresent" },
+        carrier: false,
+        present: false,
+      }),
+    ];
+
+    const inv = buildPhysicalInventory(devs, []);
+    expect(inv.bridges).toHaveLength(1);
+    expect(inv.bridges[0]!.dev.name).toBe("br_missing");
+    expect(inv.bridges[0]!.dev.can_create_dev).toBe(true);
+    expect(inv.bridges[0]!.members.map((m) => m.name)).toEqual(["eth0.100"]);
+
+    expect(inv.physicalNics[0]!.vlanDependents).toHaveLength(1);
+    expect(inv.physicalNics[0]!.vlanDependents[0]!.parentBridge?.name).toBe(
+      "br_missing",
+    );
+    expect(inv.physicalNics[0]!.vlanDependents[0]!.dev.can_create_dev).toBe(
+      true,
+    );
   });
 });

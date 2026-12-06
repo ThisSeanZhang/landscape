@@ -4,6 +4,8 @@ import {
   getIfaces,
   setController as add_controller,
   createBridge,
+  createDev as create_dev,
+  deleteIface as delete_iface,
   deleteBridge as delete_bridge,
   createVlan,
   deleteVlan as delete_vlan,
@@ -21,6 +23,8 @@ const networkAxios = applyInterceptors(
 
 export {
   add_controller,
+  create_dev,
+  delete_iface,
   delete_bridge,
   delete_vlan,
   manage_iface,

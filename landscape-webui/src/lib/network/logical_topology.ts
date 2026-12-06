@@ -36,6 +36,9 @@ export interface LogicalWanLinkData {
   isPppd: boolean;
   unconfigured: boolean;
   online: boolean;
+  missing?: boolean;
+  canCreateDev?: boolean;
+  canDeleteOffline?: boolean;
   carrier: boolean;
   defaultRoute: boolean;
   ipv4?: string;
@@ -67,6 +70,9 @@ export interface LogicalLanNetworkData {
   isBridge: boolean;
   isDocker: boolean;
   online: boolean;
+  missing?: boolean;
+  canCreateDev?: boolean;
+  canDeleteOffline?: boolean;
   carrier: boolean;
   subnetsV4: string[];
   subnetsV6: string[];
@@ -85,6 +91,9 @@ export interface LogicalLanPortData {
   manageIfaceName: string;
   parentLanName: string;
   online: boolean;
+  missing?: boolean;
+  canCreateDev?: boolean;
+  canDeleteOffline?: boolean;
   carrier: boolean;
   devType: string;
   wifiType?: string;
@@ -358,8 +367,13 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     }
 
     const metric = metricForIface(ifaceName);
+    const missing = !liveDev?.present && !attachDev?.present;
+    const canCreateDev = Boolean(attachDev?.can_create_dev);
+    const canDeleteOffline = Boolean(attachDev?.can_delete_offline);
     const online =
-      status?.session?.t === "running" || liveDev?.dev_status.t === "up";
+      !missing &&
+      (status?.session?.t === "running" ||
+        (Boolean(liveDev?.present) && liveDev?.dev_status.t === "up"));
     const carrier = liveDev?.carrier ?? attachDev?.carrier ?? false;
 
     const title = link.name?.trim() || ifaceName;
@@ -379,6 +393,9 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         isPppd,
         unconfigured: false,
         online,
+        missing,
+        canCreateDev,
+        canDeleteOffline,
         carrier,
         defaultRoute: Boolean(
           v4Route?.info.default_route || v6Route?.info.default_route,
@@ -418,7 +435,10 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         manageIfaceName: dev.name,
         isPppd: false,
         unconfigured: true,
-        online: dev.dev_status.t === "up",
+        online: dev.present && dev.dev_status.t === "up",
+        missing: !dev.present,
+        canCreateDev: dev.can_create_dev,
+        canDeleteOffline: dev.can_delete_offline,
         carrier: dev.carrier,
         defaultRoute: false,
         services: [],
@@ -434,6 +454,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     realDevs.filter(
       (dev) =>
         dev.controller_id === undefined &&
+        (dev.present || dev.controller_name === undefined) &&
         (dev.zone_type === IfaceZoneType.lan || dev.name === "docker0"),
     ),
   ).sort((a, b) => {
@@ -465,7 +486,11 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   for (const lanDev of lanDevs) {
     const lanNodeId = `lan:${lanDev.name}`;
     const members = sortByName(
-      realDevs.filter((dev) => dev.controller_id === lanDev.index),
+      realDevs.filter((dev) =>
+        dev.controller_id !== undefined
+          ? dev.controller_id === lanDev.index
+          : !dev.present && dev.controller_name === lanDev.name,
+      ),
     );
     const lanDevicesForIface = devicesByIface.get(lanDev.name) ?? [];
     const onlineDevices = lanDevicesForIface.filter((d) => d.online);
@@ -477,8 +502,10 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
       .filter((entry) => entry.info.iface_name === lanDev.name)
       .map((entry) => `${entry.info.iface_ip}/${entry.info.prefix}`);
 
-    const lanMetric = statByIfindex.get(lanDev.index);
-    const lanOnline = lanDev.dev_status.t === "up";
+    const lanMetric = lanDev.present
+      ? statByIfindex.get(lanDev.index)
+      : undefined;
+    const lanOnline = lanDev.present && lanDev.dev_status.t === "up";
 
     lanNodes.push({
       id: lanNodeId,
@@ -494,6 +521,9 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         isBridge: lanDev.dev_kind === "bridge",
         isDocker: lanDev.name === "docker0",
         online: lanOnline,
+        missing: !lanDev.present,
+        canCreateDev: lanDev.can_create_dev,
+        canDeleteOffline: lanDev.can_delete_offline,
         carrier: lanDev.carrier,
         subnetsV4,
         subnetsV6,
@@ -519,8 +549,10 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     if (showMemberPorts) {
       for (const member of members) {
         const portId = `port:${member.name}`;
-        const portMetric = statByIfindex.get(member.index);
-        const portOnline = member.dev_status.t === "up";
+        const portMetric = member.present
+          ? statByIfindex.get(member.index)
+          : undefined;
+        const portOnline = member.present && member.dev_status.t === "up";
 
         downstreamNodes.push({
           id: portId,
@@ -535,6 +567,9 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
             manageIfaceName: member.name,
             parentLanName: lanDev.name,
             online: portOnline,
+            missing: !member.present,
+            canCreateDev: member.can_create_dev,
+            canDeleteOffline: member.can_delete_offline,
             carrier: member.carrier,
             devType: member.dev_type,
             wifiType: member.wifi_info?.wifi_type.t,

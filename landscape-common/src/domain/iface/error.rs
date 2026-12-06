@@ -64,6 +64,16 @@ pub enum IfaceConfigError {
     #[api_error(id = "iface.not_a_vlan", status = 422)]
     NotAVlan { name: String },
 
+    #[error("Interface '{name}' is not a creatable virtual device (bridge or VLAN)")]
+    #[api_error(id = "iface.cannot_create_dev", status = 422)]
+    CannotCreateDev { name: String },
+
+    #[error(
+        "Interface '{name}' still exists in the system and cannot be deleted as an offline config"
+    )]
+    #[api_error(id = "iface.still_present", status = 409)]
+    IfaceStillPresent { name: String },
+
     #[error(
         "Interface '{name}' cannot be managed; only physical NICs, bridges and VLANs are supported"
     )]

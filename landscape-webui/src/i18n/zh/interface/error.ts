@@ -14,6 +14,9 @@ export default {
   "iface.invalid_vlan_parent": "无效的 VLAN 父网卡 '{name}'",
   "iface.vlan_already_exists": "VLAN 网卡 '{name}' 已存在",
   "iface.not_a_vlan": "网卡 '{name}' 不是受管 VLAN 网卡，不能按 VLAN 删除",
+  "iface.cannot_create_dev":
+    "网卡 '{name}' 不是可创建的内核虚拟设备（仅支持网桥和 VLAN）",
+  "iface.still_present": "网卡 '{name}' 仍存在于系统中，不能作为离线配置删除",
   "iface.not_manageable":
     "网卡 '{name}' 不能纳入管理（仅支持物理网卡、网桥和 VLAN 网卡）",
   "iface.invalid_cpu_balance_mask": "无效的 {field} CPU 掩码 '{value}'",

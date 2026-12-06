@@ -62,7 +62,7 @@ function isPhysicalNic(dev: NetDev): boolean {
  * doing so leaves orphan config rows that no service owns.
  */
 export function isAdoptableIface(dev: NetDev): boolean {
-  if (dev.virtual) {
+  if (dev.virtual || !dev.present) {
     return false;
   }
   return isBridge(dev) || isVlan(dev) || isPhysicalNic(dev);
@@ -149,11 +149,18 @@ export function buildPhysicalInventory(
       });
   }
 
+  const resolveParentBridge = (dev: NetDev): NetDev | undefined => {
+    if (dev.controller_id !== undefined) {
+      return devByIndex.get(dev.controller_id);
+    }
+    if (!dev.present && dev.controller_name) {
+      return devByName.get(dev.controller_name);
+    }
+    return undefined;
+  };
+
   const physicalNics: PhysicalNicEntry[] = physicalDevs.map((dev) => {
-    const parentBridge =
-      dev.controller_id !== undefined
-        ? devByIndex.get(dev.controller_id)
-        : undefined;
+    const parentBridge = resolveParentBridge(dev);
 
     const ethernetLink = wanLinks.find(
       (link) => link.attach_iface_name === dev.name && link.kind.t !== "pppd",
@@ -165,10 +172,7 @@ export function buildPhysicalInventory(
     ).map((vlanDev) => ({
       dev: vlanDev,
       vlanId: vlanDev.vlan_id,
-      parentBridge:
-        vlanDev.controller_id !== undefined
-          ? devByIndex.get(vlanDev.controller_id)
-          : undefined,
+      parentBridge: resolveParentBridge(vlanDev),
       ethernetLink: wanLinks.find(
         (link) =>
           link.attach_iface_name === vlanDev.name && link.kind.t !== "pppd",
@@ -188,7 +192,11 @@ export function buildPhysicalInventory(
   const bridges: VirtualBridgeEntry[] = bridgeDevs.map((bridge) => ({
     dev: bridge,
     members: sortByName(
-      nonLoopback.filter((d) => d.controller_id === bridge.index),
+      nonLoopback.filter((d) =>
+        d.controller_id !== undefined
+          ? d.controller_id === bridge.index
+          : !d.present && d.controller_name === bridge.name,
+      ),
     ),
   }));
 

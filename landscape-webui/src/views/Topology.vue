@@ -185,7 +185,8 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 14px;
   width: 100%;
-  min-height: calc(100vh - 96px);
+  height: 100%;
+  min-height: 0;
   min-width: 0;
 }
 

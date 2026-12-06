@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Close, Launch, Settings } from "@vicons/carbon";
+import { Add, Close, Launch, Settings, TrashCan } from "@vicons/carbon";
 import type {
   PdLease,
   WanLinkSectionsSnapshot,
@@ -10,6 +10,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
+import { create_dev, delete_iface } from "@/api/network";
 import { get_wan_link_runtime_status } from "@/api/services/wan_link";
 import type { LogicalNodeData } from "@/lib/network/logical_topology";
 import { formatPackets, formatRate } from "@/lib/util";
@@ -23,6 +24,8 @@ import {
   type RuntimeT,
 } from "@/lib/wan/wan_runtime";
 import { useFrontEndStore } from "@/stores/front_end_config";
+import { useIfaceNodeStore } from "@/stores/iface_node";
+import { useWanLinkStore } from "@/stores/wan_link";
 
 const props = defineProps<{
   node: LogicalNodeData;
@@ -38,6 +41,10 @@ const { t } = useI18n();
 const router = useRouter();
 const themeVars = useThemeVars();
 const frontEndStore = useFrontEndStore();
+const ifaceNodeStore = useIfaceNodeStore();
+const wanLinkStore = useWanLinkStore();
+const creatingDev = ref(false);
+const deletingOffline = ref(false);
 
 const runtimeSnapshot = ref<WanLinkSectionsSnapshot | undefined>(undefined);
 const runtimeState = ref<"pending" | "ok" | "not_running" | "unavailable">(
@@ -172,6 +179,57 @@ const manageTarget = computed(() => {
   }
   return undefined;
 });
+
+const canCreateDev = computed(() => {
+  if (
+    props.node.kind === "wan_link" ||
+    props.node.kind === "lan_network" ||
+    props.node.kind === "lan_port"
+  ) {
+    return Boolean(props.node.canCreateDev);
+  }
+  return false;
+});
+
+const canDeleteOffline = computed(() => {
+  if (
+    props.node.kind === "wan_link" ||
+    props.node.kind === "lan_network" ||
+    props.node.kind === "lan_port"
+  ) {
+    return Boolean(props.node.canDeleteOffline);
+  }
+  return false;
+});
+
+async function handleCreateDev() {
+  if (!manageTarget.value) return;
+  try {
+    creatingDev.value = true;
+    await create_dev(manageTarget.value);
+    await Promise.all([
+      wanLinkStore.UPDATE_INFO(),
+      ifaceNodeStore.UPDATE_INFO(),
+    ]);
+  } finally {
+    creatingDev.value = false;
+  }
+}
+
+async function handleDeleteOffline() {
+  if (!manageTarget.value) return;
+  try {
+    deletingOffline.value = true;
+    await delete_iface(manageTarget.value);
+    await Promise.all([
+      wanLinkStore.UPDATE_INFO(),
+      ifaceNodeStore.UPDATE_INFO(),
+    ]);
+    emit("close");
+  } finally {
+    deletingOffline.value = false;
+  }
+}
 
 function mask(value?: string | null) {
   if (!value) return "N/A";
@@ -493,6 +551,35 @@ const panelStyle = computed(() => ({
     </div>
 
     <div v-if="manageTarget" class="logical-detail__footer">
+      <n-button
+        v-if="canCreateDev"
+        type="primary"
+        block
+        :loading="creatingDev"
+        style="margin-bottom: 8px"
+        @click="handleCreateDev"
+      >
+        <template #icon><n-icon :component="Add" /></template>
+        {{ t("topology.physical.create_dev") }}
+      </n-button>
+      <n-popconfirm
+        v-if="canDeleteOffline"
+        @positive-click="handleDeleteOffline"
+      >
+        <template #trigger>
+          <n-button
+            type="error"
+            secondary
+            block
+            :loading="deletingOffline"
+            style="margin-bottom: 8px"
+          >
+            <template #icon><n-icon :component="TrashCan" /></template>
+            {{ t("topology.physical.delete_offline") }}
+          </n-button>
+        </template>
+        {{ t("topology.physical.delete_offline_confirm") }}
+      </n-popconfirm>
       <n-button
         type="primary"
         secondary

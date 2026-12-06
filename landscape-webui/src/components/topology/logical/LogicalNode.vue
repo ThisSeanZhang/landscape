@@ -149,7 +149,11 @@ function deviceMonogram(dev: LanDeviceView) {
     class="logical-node"
     :class="[
       `is-${data.kind}`,
-      { 'is-selected': selected, 'is-dimmed': dimmed },
+      {
+        'is-selected': selected,
+        'is-dimmed': dimmed,
+        'is-missing': 'missing' in data && Boolean(data.missing),
+      },
     ]"
     :style="nodeStyle"
   >
@@ -179,6 +183,9 @@ function deviceMonogram(dev: LanDeviceView) {
       </div>
 
       <div class="logical-node__tags">
+        <n-tag v-if="data.missing" size="tiny" type="error" round>
+          {{ t("topology.link_state.notpresent") }}
+        </n-tag>
         <n-tag v-if="data.defaultRoute" size="tiny" type="warning" round>
           {{ t("topology.logical.default_route") }}
         </n-tag>
@@ -295,6 +302,9 @@ function deviceMonogram(dev: LanDeviceView) {
       </div>
 
       <div class="logical-node__tags">
+        <n-tag v-if="data.missing" size="tiny" type="error" round>
+          {{ t("topology.link_state.notpresent") }}
+        </n-tag>
         <span
           v-if="data.dhcpV4Status"
           class="logical-node__svc-chip"
@@ -348,7 +358,11 @@ function deviceMonogram(dev: LanDeviceView) {
           <div class="logical-node__title-col">
             <span class="logical-node__title">{{ data.title }}</span>
             <span class="logical-node__subtitle">
-              {{ data.wifiType || data.devType }}
+              {{
+                data.missing
+                  ? t("topology.link_state.notpresent")
+                  : data.wifiType || data.devType
+              }}
             </span>
           </div>
         </div>
@@ -557,6 +571,11 @@ function deviceMonogram(dev: LanDeviceView) {
 .logical-node.is-dimmed {
   opacity: 0.3;
   filter: saturate(0.5);
+}
+
+.logical-node.is-missing .logical-node__card {
+  border-style: dashed;
+  opacity: 0.86;
 }
 
 .logical-node__card {

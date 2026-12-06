@@ -25,6 +25,8 @@ pub fn get_iface_paths() -> OpenApiRouter<LandscapeApp> {
         .routes(routes!(get_wan_ifaces))
         .routes(routes!(get_wan_candidates))
         .routes(routes!(manage_ifaces))
+        .routes(routes!(create_dev))
+        .routes(routes!(delete_iface))
         .routes(routes!(create_bridge))
         .routes(routes!(delete_bridge))
         .routes(routes!(create_vlan))
@@ -116,6 +118,40 @@ async fn manage_ifaces(
     Path(iface_name): Path<String>,
 ) -> LandscapeApiResult<()> {
     state.managed.iface_config_service.manage_dev(iface_name).await?;
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    post,
+    path = "/{iface_name}/create_dev",
+    tag = "Interfaces",
+    operation_id = "create_dev",
+    params(("iface_name" = String, Path, description = "Interface name")),
+    responses((status = 200, description = "Success"))
+)]
+async fn create_dev(
+    State(state): State<LandscapeApp>,
+    Path(iface_name): Path<String>,
+) -> LandscapeApiResult<()> {
+    state.managed.iface_config_service.create_dev(iface_name).await?;
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    delete,
+    path = "/{iface_name}",
+    tag = "Interfaces",
+    operation_id = "delete_iface",
+    params(("iface_name" = String, Path, description = "Interface name")),
+    responses((status = 200, description = "Success"))
+)]
+async fn delete_iface(
+    State(state): State<LandscapeApp>,
+    Path(iface_name): Path<String>,
+) -> LandscapeApiResult<()> {
+    state.managed.iface_config_service.ensure_deletable_offline_iface(&iface_name).await?;
+    state.remove_iface_services(&iface_name).await;
+    state.managed.iface_config_service.delete_offline_iface(iface_name).await?;
     LandscapeApiResp::success(())
 }
 

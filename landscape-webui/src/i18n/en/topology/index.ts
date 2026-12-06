@@ -139,6 +139,13 @@ export default {
     action_cpu: "Tune the soft-irq CPU affinity of {name}. Click to edit",
     action_del_bridge: "Delete bridge {name}. Click to delete",
     action_del_vlan: "Delete VLAN interface {name}. Click to delete",
+    action_create_dev: "Kernel device for {name} is missing. Click to create",
+    create_dev: "Create Device",
+    action_del_offline:
+      "Delete config and attached services of missing interface {name}. Click to delete",
+    delete_offline: "Delete Config",
+    delete_offline_confirm:
+      "Delete this missing interface's config and its attached services?",
     switch_to_ap: "Switch to AP",
     switch_to_client: "Switch to Client",
     confirm_switch_wifi_mode: "Are you sure to switch Wi-Fi mode?",
@@ -204,6 +211,10 @@ export default {
     create_bridge: "Create Bridge",
     unmanaged: "Unmanaged",
     manage_iface: "Manage",
+    create_dev: "Create Device",
+    delete_offline: "Delete Config",
+    delete_offline_confirm:
+      "Delete this missing interface's config and its attached services?",
     create_dependent: "Create sub-interface / config",
     create_vlan_option: "New VLAN Interface",
     create_pppd_option: "New PPPD Config",

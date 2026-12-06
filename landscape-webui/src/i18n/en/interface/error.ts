@@ -14,6 +14,10 @@ export default {
   "iface.invalid_vlan_parent": "Invalid VLAN parent interface '{name}'",
   "iface.vlan_already_exists": "VLAN interface '{name}' already exists",
   "iface.not_a_vlan": "Interface '{name}' is not a managed VLAN",
+  "iface.cannot_create_dev":
+    "Interface '{name}' is not a creatable virtual device (bridge or VLAN)",
+  "iface.still_present":
+    "Interface '{name}' still exists in the system and cannot be deleted as an offline config",
   "iface.not_manageable":
     "Interface '{name}' cannot be managed; only physical NICs, bridges and VLANs are supported",
   "iface.invalid_cpu_balance_mask": "Invalid {field} CPU mask '{value}'",
