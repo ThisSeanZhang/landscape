@@ -73,6 +73,24 @@ impl NetworkIfaceConfig {
             update_at: get_f64_timestamp(),
         }
     }
+
+    pub fn create_vlan(
+        name: String,
+        parent_iface_name: String,
+        vlan_id: u16,
+        zone_type: Option<IfaceZoneType>,
+    ) -> NetworkIfaceConfig {
+        NetworkIfaceConfig {
+            name,
+            create_dev_type: CreateDevType::Vlan { parent_iface_name, vlan_id },
+            controller_name: None,
+            enable_in_boot: true,
+            zone_type: zone_type.unwrap_or_default(),
+            wifi_mode: WifiMode::default(),
+            xps_rps: None,
+            update_at: get_f64_timestamp(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -82,6 +100,10 @@ pub enum CreateDevType {
     #[default]
     NoNeedToCreate,
     Bridge,
+    Vlan {
+        parent_iface_name: String,
+        vlan_id: u16,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -136,6 +158,43 @@ pub fn validate_bridge_name(name: &str) -> Result<(), IfaceConfigError> {
     Ok(())
 }
 
+pub const VLAN_ID_MIN: u16 = 1;
+pub const VLAN_ID_MAX: u16 = 4094;
+
+pub fn validate_vlan_name(name: &str) -> Result<(), IfaceConfigError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(IfaceConfigError::EmptyVlanName);
+    }
+    if trimmed != name
+        || matches!(name, "lo" | "." | "..")
+        || name.len() > IFACE_NAME_MAX_LEN
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(IfaceConfigError::InvalidVlanName {
+            name: name.to_string(),
+            max_len: IFACE_NAME_MAX_LEN,
+        });
+    }
+    Ok(())
+}
+
+pub fn validate_vlan_config(
+    name: &str,
+    parent_iface_name: &str,
+    vlan_id: u16,
+) -> Result<(), IfaceConfigError> {
+    validate_vlan_name(name)?;
+    let parent_trimmed = parent_iface_name.trim();
+    if parent_trimmed.is_empty() || parent_trimmed != parent_iface_name || parent_trimmed == name {
+        return Err(IfaceConfigError::InvalidVlanParent { name: parent_iface_name.to_string() });
+    }
+    if !(VLAN_ID_MIN..=VLAN_ID_MAX).contains(&vlan_id) {
+        return Err(IfaceConfigError::InvalidVlanId { vlan_id });
+    }
+    Ok(())
+}
+
 pub fn validate_cpu_soft_balance(balance: &IfaceCpuSoftBalance) -> Result<(), IfaceConfigError> {
     fn check_mask(field: &'static str, value: &str) -> Result<(), IfaceConfigError> {
         let trimmed = value.trim();
@@ -159,8 +218,12 @@ pub fn validate_cpu_soft_balance(balance: &IfaceCpuSoftBalance) -> Result<(), If
 
 impl ValidatableConfig for NetworkIfaceConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
-        if matches!(self.create_dev_type, CreateDevType::Bridge) {
-            validate_bridge_name(&self.name)?;
+        match &self.create_dev_type {
+            CreateDevType::Bridge => validate_bridge_name(&self.name)?,
+            CreateDevType::Vlan { parent_iface_name, vlan_id } => {
+                validate_vlan_config(&self.name, parent_iface_name, *vlan_id)?;
+            }
+            CreateDevType::NoNeedToCreate => {}
         }
         if let Some(ref balance) = self.xps_rps {
             validate_cpu_soft_balance(balance)?;
@@ -228,5 +291,43 @@ mod tests {
             .unwrap(),
             CreateDevType::NoNeedToCreate
         );
+        let vlan = CreateDevType::Vlan { parent_iface_name: "eth0".into(), vlan_id: 100 };
+        assert_eq!(
+            serde_json::to_value(&vlan).unwrap(),
+            serde_json::json!({ "t": "vlan", "parent_iface_name": "eth0", "vlan_id": 100 })
+        );
+        assert_eq!(
+            serde_json::from_value::<CreateDevType>(
+                serde_json::json!({ "t": "vlan", "parent_iface_name": "eth0", "vlan_id": 100 })
+            )
+            .unwrap(),
+            vlan
+        );
+    }
+
+    #[test]
+    fn vlan_validation_checks_name_parent_and_id_bounds() {
+        assert!(validate_vlan_config("eth0.100", "eth0", 100).is_ok());
+        assert!(validate_vlan_config("vlan_4094", "eth0", 4094).is_ok());
+        assert!(matches!(
+            validate_vlan_config("  ", "eth0", 100),
+            Err(IfaceConfigError::EmptyVlanName)
+        ));
+        assert!(matches!(
+            validate_vlan_config("eth0.10000000000", "eth0", 100),
+            Err(IfaceConfigError::InvalidVlanName { .. })
+        ));
+        assert!(matches!(
+            validate_vlan_config("eth0.0", "eth0", 0),
+            Err(IfaceConfigError::InvalidVlanId { vlan_id: 0 })
+        ));
+        assert!(matches!(
+            validate_vlan_config("eth0.4095", "eth0", 4095),
+            Err(IfaceConfigError::InvalidVlanId { vlan_id: 4095 })
+        ));
+        assert!(matches!(
+            validate_vlan_config("eth0", "eth0", 10),
+            Err(IfaceConfigError::InvalidVlanParent { .. })
+        ));
     }
 }

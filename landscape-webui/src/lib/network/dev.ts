@@ -1,5 +1,6 @@
 import { IfaceZoneType, WifiMode } from "@landscape-router/types/api/schemas";
 import type {
+  CreateDevType,
   DeviceKind,
   DeviceType,
   DevState,
@@ -30,6 +31,7 @@ export class NetDev {
   perm_mac: string | undefined;
   dev_type: DeviceType;
   dev_kind: DeviceKind | undefined;
+  create_dev_type: CreateDevType | undefined;
   dev_status: DevState;
   controller_name: string | undefined;
   controller_id: number | undefined;
@@ -39,6 +41,8 @@ export class NetDev {
 
   netns_id: number | undefined;
   peer_link_id: number | undefined;
+  live_vlan_id: number | undefined;
+  managed: boolean;
 
   wifi_info: LandscapeWifiInterface | undefined;
   wifi_mode: WifiMode | undefined;
@@ -54,6 +58,7 @@ export class NetDev {
     this.perm_mac = obj.perm_mac;
     this.dev_type = obj.dev_type;
     this.dev_kind = obj.dev_kind;
+    this.create_dev_type = obj.create_dev_type;
     this.dev_status = { ...obj.dev_status };
 
     const controller_id = obj.controller_id ?? undefined;
@@ -68,6 +73,8 @@ export class NetDev {
     this.enable_in_boot = obj.enable_in_boot;
     this.netns_id = obj.netns_id;
     this.peer_link_id = obj.peer_link_id;
+    this.live_vlan_id = obj.vlan_id;
+    this.managed = obj.managed ?? true;
     this.wifi_info =
       obj.wifi_info == null
         ? undefined
@@ -80,6 +87,18 @@ export class NetDev {
     this.wan_link = obj.wan_link;
     this.virtual = obj.virtual ?? false;
   }
+  get vlan_id(): number | undefined {
+    return this.create_dev_type?.t === "vlan"
+      ? this.create_dev_type.vlan_id
+      : this.live_vlan_id;
+  }
+
+  get vlan_parent_name(): string | undefined {
+    return this.create_dev_type?.t === "vlan"
+      ? this.create_dev_type.parent_iface_name
+      : undefined;
+  }
+
   // left Handle
   has_target_hook() {
     if (this.virtual) {

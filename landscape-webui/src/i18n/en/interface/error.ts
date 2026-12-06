@@ -7,9 +7,20 @@ export default {
     "Invalid bridge interface name '{name}' (1..={max_len} ASCII letters, digits, '-' or '_', not 'lo', and without surrounding whitespace)",
   "iface.bridge_already_exists": "Interface '{name}' already exists",
   "iface.not_a_bridge": "Interface '{name}' is not a managed bridge",
+  "iface.empty_vlan_name": "VLAN interface name must not be empty",
+  "iface.invalid_vlan_name":
+    "Invalid VLAN interface name '{name}' (1..={max_len} ASCII letters, digits, '.', '-' or '_', not 'lo', and without surrounding whitespace)",
+  "iface.invalid_vlan_id": "Invalid VLAN ID {vlan_id} (expected 1..=4094)",
+  "iface.invalid_vlan_parent": "Invalid VLAN parent interface '{name}'",
+  "iface.vlan_already_exists": "VLAN interface '{name}' already exists",
+  "iface.not_a_vlan": "Interface '{name}' is not a managed VLAN",
+  "iface.not_manageable":
+    "Interface '{name}' cannot be managed; only physical NICs, bridges and VLANs are supported",
   "iface.invalid_cpu_balance_mask": "Invalid {field} CPU mask '{value}'",
   "iface.create_bridge_failed": "Failed to create bridge '{name}'",
   "iface.delete_bridge_failed": "Failed to delete bridge '{name}'",
+  "iface.create_vlan_failed": "Failed to create VLAN '{name}'",
+  "iface.delete_vlan_failed": "Failed to delete VLAN '{name}'",
   "iface.set_controller_failed":
     "Failed to update bridge controller for interface '{iface_name}'",
   "iface.change_status_failed":

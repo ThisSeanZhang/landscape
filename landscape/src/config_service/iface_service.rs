@@ -6,17 +6,17 @@ pub use landscape_common::domain::iface::api::{
 };
 use landscape_common::{
     database::store::ConfigStore,
-    domain::iface::api::{AddController, BridgeCreate, ChangeZone},
+    domain::iface::api::{AddController, BridgeCreate, ChangeZone, VlanCreate},
     domain::iface::{
-        CreateDevType, IfaceConfigError, IfaceCpuSoftBalance, IfaceError, IfaceServiceError,
-        IfaceZoneType, NetworkIfaceConfig, WifiMode, validate_bridge_name,
-        validate_cpu_soft_balance,
+        CreateDevType, DeviceKind, IfaceConfigError, IfaceCpuSoftBalance, IfaceError,
+        IfaceServiceError, IfaceZoneType, NetworkIfaceConfig, WifiMode, validate_bridge_name,
+        validate_cpu_soft_balance, validate_vlan_config,
     },
 };
 use landscape_database::iface::repository::NetIfaceRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 
-use super::iface_config::from_phy_dev;
+use super::iface_config::{from_live_iface, from_phy_dev};
 use crate::get_iface_by_name;
 use crate::wan_service::setting_iface_balance;
 
@@ -44,7 +44,8 @@ impl IfaceManagerService {
             return Ok(config);
         }
         if let Some(iface) = get_iface_by_name(iface_name).await {
-            return Ok(from_phy_dev(&iface));
+            let all_devs = crate::get_all_devices().await;
+            return Ok(from_live_iface(&iface, &all_devs));
         }
         Err(IfaceConfigError::NotFound(iface_name.to_string()).into())
     }
@@ -67,6 +68,20 @@ impl IfaceManagerService {
         Ok(())
     }
 
+    pub async fn ensure_deletable_vlan(&self, name: &str) -> Result<(), IfaceError> {
+        let stored = self.store.find_by_id(name.to_string()).await?;
+        if let Some(ref cfg) = stored {
+            if !matches!(cfg.create_dev_type, CreateDevType::Vlan { .. }) {
+                return Err(IfaceConfigError::NotAVlan { name: name.to_string() }.into());
+            }
+            return Ok(());
+        }
+        if get_iface_by_name(name).await.is_some() {
+            return Err(IfaceConfigError::NotAVlan { name: name.to_string() }.into());
+        }
+        Err(IfaceConfigError::NotFound(name.to_string()).into())
+    }
+
     pub async fn manage_dev(&self, dev_name: String) -> Result<(), IfaceError> {
         if self.store.find_by_id(dev_name.clone()).await?.is_some() {
             return Ok(());
@@ -74,7 +89,11 @@ impl IfaceManagerService {
         let iface = get_iface_by_name(&dev_name)
             .await
             .ok_or_else(|| IfaceConfigError::NotFound(dev_name.clone()))?;
-        let config = from_phy_dev(&iface);
+        if !iface.can_be_managed() {
+            return Err(IfaceConfigError::NotManageable { name: dev_name }.into());
+        }
+        let all_devs = crate::get_all_devices().await;
+        let config = from_live_iface(&iface, &all_devs);
         self.store.upsert(config).await?;
         Ok(())
     }
@@ -94,14 +113,14 @@ impl IfaceManagerService {
             if each.is_lo() {
                 continue;
             }
-            let config = if let Some(config) = comfig_map.remove(&each.name) {
-                config
+            let (config, managed) = if let Some(config) = comfig_map.remove(&each.name) {
+                (config, true)
             } else {
-                from_phy_dev(&each)
+                (from_phy_dev(&each), false)
             };
 
             let wifi_info = add_wifi_dev.get(&config.name).cloned();
-            info.push(IfaceTopology { config, status: each, wifi_info });
+            info.push(IfaceTopology { config, status: each, wifi_info, managed });
         }
 
         Ok(info)
@@ -162,6 +181,54 @@ impl IfaceManagerService {
         Ok(())
     }
 
+    pub async fn create_vlan(&self, vlan_config: VlanCreate) -> Result<(), IfaceError> {
+        let name = match vlan_config.name {
+            Some(ref n) if !n.trim().is_empty() => n.clone(),
+            _ => format!("{}.{}", vlan_config.parent_iface_name, vlan_config.vlan_id),
+        };
+        validate_vlan_config(&name, &vlan_config.parent_iface_name, vlan_config.vlan_id)?;
+
+        let parent = get_iface_by_name(&vlan_config.parent_iface_name)
+            .await
+            .ok_or_else(|| IfaceConfigError::NotFound(vlan_config.parent_iface_name.clone()))?;
+        if !parent.has_eth_header()
+            || matches!(parent.dev_kind, DeviceKind::Bridge | DeviceKind::Vlan)
+        {
+            return Err(IfaceConfigError::InvalidVlanParent {
+                name: vlan_config.parent_iface_name,
+            }
+            .into());
+        }
+
+        if self.store.find_by_id(name.clone()).await?.is_some()
+            || get_iface_by_name(&name).await.is_some()
+        {
+            return Err(IfaceConfigError::VlanAlreadyExists { name }.into());
+        }
+
+        if !crate::create_vlan(name.clone(), parent.index, vlan_config.vlan_id).await {
+            return Err(IfaceServiceError::CreateVlanFailed { name }.into());
+        }
+
+        let vlan_info = NetworkIfaceConfig::create_vlan(
+            name,
+            vlan_config.parent_iface_name,
+            vlan_config.vlan_id,
+            None,
+        );
+        self.store.upsert(vlan_info).await?;
+        Ok(())
+    }
+
+    pub async fn delete_vlan(&self, name: String) -> Result<(), IfaceError> {
+        self.ensure_deletable_vlan(&name).await?;
+        if get_iface_by_name(&name).await.is_some() && !crate::delete_vlan(name.clone()).await {
+            return Err(IfaceServiceError::DeleteVlanFailed { name }.into());
+        }
+        let _ = self.delete(name).await?;
+        Ok(())
+    }
+
     pub async fn set_controller(
         &self,
         AddController {
@@ -183,7 +250,8 @@ impl IfaceManagerService {
         let mut link_config = if let Some(link_config) = self.store.find_by_id(link_name).await? {
             link_config
         } else {
-            from_phy_dev(&iface_info)
+            let all_devs = crate::get_all_devices().await;
+            from_live_iface(&iface_info, &all_devs)
         };
         link_config.controller_name = master_name;
         self.store.upsert(link_config).await?;
@@ -384,6 +452,58 @@ mod tests {
             )
             .await,
             Err(IfaceError::Config(IfaceConfigError::InvalidCpuBalanceMask { field: "xps", .. }))
+        ));
+    }
+
+    #[tokio::test]
+    async fn vlan_guards_reject_non_vlan_delete_invalid_id_and_missing_parent() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let svc = service_without_boot_init(provider);
+
+        svc.store
+            .upsert(NetworkIfaceConfig {
+                name: "eth_mock0".to_string(),
+                create_dev_type: CreateDevType::NoNeedToCreate,
+                controller_name: None,
+                zone_type: IfaceZoneType::Wan,
+                enable_in_boot: true,
+                wifi_mode: WifiMode::Undefined,
+                xps_rps: None,
+                update_at: 0.0,
+            })
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            svc.ensure_deletable_vlan("eth_mock0").await,
+            Err(IfaceError::Config(IfaceConfigError::NotAVlan { .. }))
+        ));
+        assert!(matches!(
+            svc.create_vlan(VlanCreate {
+                name: None,
+                parent_iface_name: "eth0".to_string(),
+                vlan_id: 0,
+            })
+            .await,
+            Err(IfaceError::Config(IfaceConfigError::InvalidVlanId { vlan_id: 0 }))
+        ));
+        assert!(matches!(
+            svc.create_vlan(VlanCreate {
+                name: None,
+                parent_iface_name: "nonexistent_parent_xyz".to_string(),
+                vlan_id: 100,
+            })
+            .await,
+            Err(IfaceError::Config(IfaceConfigError::InvalidVlanName { .. }))
+        ));
+        assert!(matches!(
+            svc.create_vlan(VlanCreate {
+                name: Some("vlan100".to_string()),
+                parent_iface_name: "nonexistent_parent_xyz".to_string(),
+                vlan_id: 100,
+            })
+            .await,
+            Err(IfaceError::Config(IfaceConfigError::NotFound(_)))
         ));
     }
 }

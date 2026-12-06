@@ -35,12 +35,26 @@ pub struct LandscapeInterface {
     pub netns_id: Option<i32>,
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub peer_link_id: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub vlan_id: Option<u16>,
     pub is_wireless: bool,
 }
 
 impl LandscapeInterface {
     pub fn is_virtual_dev(&self) -> bool {
         !matches!(self.dev_kind, DeviceKind::UnKnow)
+    }
+
+    /// Whether this interface is a valid target for "adopt into management".
+    /// Only physical NICs, bridges and VLANs are manage-able; dynamic L3
+    /// interfaces (e.g. PPP) and other virtual links must never be adopted.
+    pub fn can_be_managed(&self) -> bool {
+        match &self.dev_kind {
+            DeviceKind::Bridge | DeviceKind::Vlan => true,
+            DeviceKind::UnKnow => matches!(&self.dev_type, DeviceType::Ethernet),
+            _ => false,
+        }
     }
 
     pub fn is_lo(&self) -> bool {

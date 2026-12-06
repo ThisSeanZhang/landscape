@@ -7,10 +7,19 @@ export interface PhysicalPppDependent {
   dev?: NetDev;
 }
 
+export interface PhysicalVlanDependent {
+  dev: NetDev;
+  vlanId?: number;
+  parentBridge?: NetDev;
+  ethernetLink?: WanLink;
+  pppDependents: PhysicalPppDependent[];
+}
+
 export interface PhysicalNicEntry {
   dev: NetDev;
   parentBridge?: NetDev;
   ethernetLink?: WanLink;
+  vlanDependents: PhysicalVlanDependent[];
   pppDependents: PhysicalPppDependent[];
 }
 
@@ -30,8 +39,33 @@ function isBridge(dev: NetDev): boolean {
   return dev.dev_kind === "bridge" || dev.name === "docker0";
 }
 
+function isVlan(dev: NetDev): boolean {
+  return dev.dev_kind === "vlan" || dev.create_dev_type?.t === "vlan";
+}
+
 function isPpp(dev: NetDev): boolean {
   return dev.dev_type === "ppp" || dev.virtual;
+}
+
+function isPhysicalNic(dev: NetDev): boolean {
+  return (
+    dev.dev_type === "ethernet" &&
+    (dev.dev_kind === undefined || dev.dev_kind === "unknow")
+  );
+}
+
+/**
+ * Interfaces that make sense to adopt into Landscape's config store.
+ *
+ * Only physical NICs, bridges and VLANs are manage-able. Dynamic L3
+ * interfaces (e.g. PPP) and other virtual links must never be adopted —
+ * doing so leaves orphan config rows that no service owns.
+ */
+export function isAdoptableIface(dev: NetDev): boolean {
+  if (dev.virtual) {
+    return false;
+  }
+  return isBridge(dev) || isVlan(dev) || isPhysicalNic(dev);
 }
 
 function sortByName<T extends { name: string }>(list: T[]): T[] {
@@ -46,8 +80,8 @@ function sortByName<T extends { name: string }>(list: T[]): T[] {
 /**
  * Organizes interfaces from a physical-hardware-first perspective:
  * 1. Physical NICs, each listing what depends on it (bridge membership,
- *    attached PPPoE links, Ethernet WAN links).
- * 2. Virtual bridges, each listing which physical NICs it aggregates.
+ *    VLAN sub-interfaces, attached PPPoE links, Ethernet WAN links).
+ * 2. Virtual bridges, each listing which physical/VLAN interfaces it aggregates.
  * 3. Any remaining virtual/orphan devices so nothing is silently dropped.
  */
 export function buildPhysicalInventory(
@@ -66,24 +100,44 @@ export function buildPhysicalInventory(
     return 0;
   });
 
-  const physicalDevs = sortByName(
-    nonLoopback.filter((d) => !isBridge(d) && !isPpp(d)),
+  const vlanDevs = sortByName(
+    nonLoopback.filter((d) => !isBridge(d) && isVlan(d)),
   );
 
+  const physicalDevs = sortByName(
+    nonLoopback.filter((d) => !isBridge(d) && !isVlan(d) && !isPpp(d)),
+  );
+  const physicalNameSet = new Set(physicalDevs.map((d) => d.name));
+
+  // Map each VLAN to its parent physical NIC name (if present).
+  const vlansByParentName = new Map<string, NetDev[]>();
+  const coveredVlanNames = new Set<string>();
+  for (const vlan of vlanDevs) {
+    const parentName =
+      vlan.vlan_parent_name ??
+      (vlan.peer_link_id !== undefined
+        ? devByIndex.get(vlan.peer_link_id)?.name
+        : undefined);
+    if (parentName && physicalNameSet.has(parentName)) {
+      const list = vlansByParentName.get(parentName) ?? [];
+      list.push(vlan);
+      vlansByParentName.set(parentName, list);
+      coveredVlanNames.add(vlan.name);
+    }
+  }
+
   const coveredPppNames = new Set<string>();
-  const physicalNics: PhysicalNicEntry[] = physicalDevs.map((dev) => {
-    const parentBridge =
-      dev.controller_id !== undefined
-        ? devByIndex.get(dev.controller_id)
-        : undefined;
 
-    const attachedLinks = wanLinks.filter(
-      (link) => link.attach_iface_name === dev.name,
-    );
-
-    const ethernetLink = attachedLinks.find((link) => link.kind.t !== "pppd");
-    const pppDependents: PhysicalPppDependent[] = attachedLinks
-      .filter((link) => link.kind.t === "pppd" && link.ppp_iface_name)
+  function collectPppDependents(
+    attachIfaceName: string,
+  ): PhysicalPppDependent[] {
+    return wanLinks
+      .filter(
+        (link) =>
+          link.attach_iface_name === attachIfaceName &&
+          link.kind.t === "pppd" &&
+          link.ppp_iface_name,
+      )
       .map((link) => {
         const pppIfaceName = link.ppp_iface_name!;
         coveredPppNames.add(pppIfaceName);
@@ -93,11 +147,40 @@ export function buildPhysicalInventory(
           dev: devByName.get(pppIfaceName),
         };
       });
+  }
+
+  const physicalNics: PhysicalNicEntry[] = physicalDevs.map((dev) => {
+    const parentBridge =
+      dev.controller_id !== undefined
+        ? devByIndex.get(dev.controller_id)
+        : undefined;
+
+    const ethernetLink = wanLinks.find(
+      (link) => link.attach_iface_name === dev.name && link.kind.t !== "pppd",
+    );
+    const pppDependents = collectPppDependents(dev.name);
+
+    const vlanDependents: PhysicalVlanDependent[] = (
+      vlansByParentName.get(dev.name) ?? []
+    ).map((vlanDev) => ({
+      dev: vlanDev,
+      vlanId: vlanDev.vlan_id,
+      parentBridge:
+        vlanDev.controller_id !== undefined
+          ? devByIndex.get(vlanDev.controller_id)
+          : undefined,
+      ethernetLink: wanLinks.find(
+        (link) =>
+          link.attach_iface_name === vlanDev.name && link.kind.t !== "pppd",
+      ),
+      pppDependents: collectPppDependents(vlanDev.name),
+    }));
 
     return {
       dev,
       parentBridge,
       ethernetLink,
+      vlanDependents,
       pppDependents,
     };
   });
@@ -111,6 +194,7 @@ export function buildPhysicalInventory(
 
   const existingAttachNames = new Set([
     ...physicalDevs.map((d) => d.name),
+    ...vlanDevs.map((d) => d.name),
     ...bridgeDevs.map((d) => d.name),
   ]);
 
@@ -133,7 +217,10 @@ export function buildPhysicalInventory(
 
   const otherDevices = sortByName(
     nonLoopback.filter(
-      (d) => !isBridge(d) && isPpp(d) && !coveredPppNames.has(d.name),
+      (d) =>
+        !isBridge(d) &&
+        ((isPpp(d) && !coveredPppNames.has(d.name)) ||
+          (isVlan(d) && !coveredVlanNames.has(d.name))),
     ),
   );
 

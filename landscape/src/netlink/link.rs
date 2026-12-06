@@ -58,11 +58,32 @@ pub async fn create_bridge(name: String) -> bool {
     }
 }
 
-pub async fn delete_bridge(name: String) -> bool {
+pub async fn create_vlan(name: String, parent_index: u32, vlan_id: u16) -> bool {
+    use rtnetlink::LinkVlan;
+
     let handle = match create_handle() {
         Ok(h) => h,
         Err(e) => {
-            tracing::error!("create netlink handle for deleting bridge '{name}' failed: {e:?}");
+            tracing::error!("create netlink handle for vlan '{name}' failed: {e:?}");
+            return false;
+        }
+    };
+    match handle.link().add(LinkVlan::new(&name, parent_index, vlan_id).build()).execute().await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::error!(
+                "create vlan '{name}' (parent_index={parent_index}, vlan_id={vlan_id}) failed: {e:?}"
+            );
+            false
+        }
+    }
+}
+
+pub async fn delete_link(name: String) -> bool {
+    let handle = match create_handle() {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::error!("create netlink handle for deleting link '{name}' failed: {e:?}");
             return false;
         }
     };
@@ -73,7 +94,7 @@ pub async fn delete_bridge(name: String) -> bool {
                 Some(link) => match handle.link().del(link.header.index).execute().await {
                     Ok(()) => return true,
                     Err(e) => {
-                        tracing::error!("delete bridge '{name}' failed: {e:?}");
+                        tracing::error!("delete link '{name}' failed: {e:?}");
                     }
                 },
                 None => {
@@ -81,11 +102,19 @@ pub async fn delete_bridge(name: String) -> bool {
                 }
             },
             Err(e) => {
-                tracing::error!("lookup bridge '{name}' for delete failed: {e:?}");
+                tracing::error!("lookup link '{name}' for delete failed: {e:?}");
                 return false;
             }
         }
     }
+}
+
+pub async fn delete_bridge(name: String) -> bool {
+    delete_link(name).await
+}
+
+pub async fn delete_vlan(name: String) -> bool {
+    delete_link(name).await
 }
 
 /// Attach the link to a bridge (its controller).

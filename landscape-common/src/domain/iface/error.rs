@@ -38,6 +38,38 @@ pub enum IfaceConfigError {
     #[api_error(id = "iface.not_a_bridge", status = 422)]
     NotABridge { name: String },
 
+    #[error("VLAN interface name must not be empty")]
+    #[api_error(id = "iface.empty_vlan_name", status = 422)]
+    EmptyVlanName,
+
+    #[error(
+        "Invalid VLAN interface name '{name}' (1..={max_len} ASCII letters, digits, '.', '-' or '_', without surrounding whitespace)"
+    )]
+    #[api_error(id = "iface.invalid_vlan_name", status = 422)]
+    InvalidVlanName { name: String, max_len: usize },
+
+    #[error("Invalid VLAN ID {vlan_id} (expected 1..=4094)")]
+    #[api_error(id = "iface.invalid_vlan_id", status = 422)]
+    InvalidVlanId { vlan_id: u16 },
+
+    #[error("Invalid VLAN parent interface '{name}'")]
+    #[api_error(id = "iface.invalid_vlan_parent", status = 422)]
+    InvalidVlanParent { name: String },
+
+    #[error("VLAN interface '{name}' already exists")]
+    #[api_error(id = "iface.vlan_already_exists", status = 409)]
+    VlanAlreadyExists { name: String },
+
+    #[error("Interface '{name}' is not a managed VLAN")]
+    #[api_error(id = "iface.not_a_vlan", status = 422)]
+    NotAVlan { name: String },
+
+    #[error(
+        "Interface '{name}' cannot be managed; only physical NICs, bridges and VLANs are supported"
+    )]
+    #[api_error(id = "iface.not_manageable", status = 422)]
+    NotManageable { name: String },
+
     #[error("Invalid {field} CPU mask '{value}'")]
     #[api_error(id = "iface.invalid_cpu_balance_mask", status = 422)]
     InvalidCpuBalanceMask { field: &'static str, value: String },
@@ -54,6 +86,14 @@ pub enum IfaceServiceError {
     #[error("Failed to delete bridge '{name}'")]
     #[api_error(id = "iface.delete_bridge_failed", status = 500)]
     DeleteBridgeFailed { name: String },
+
+    #[error("Failed to create VLAN '{name}'")]
+    #[api_error(id = "iface.create_vlan_failed", status = 500)]
+    CreateVlanFailed { name: String },
+
+    #[error("Failed to delete VLAN '{name}'")]
+    #[api_error(id = "iface.delete_vlan_failed", status = 500)]
+    DeleteVlanFailed { name: String },
 
     #[error("Failed to update bridge controller for interface '{iface_name}'")]
     #[api_error(id = "iface.set_controller_failed", status = 500)]

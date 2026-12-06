@@ -39,7 +39,8 @@ pub use netlink::convert::{
     convert_link_kind, convert_link_state, convert_link_type, parse_link_message,
 };
 pub use netlink::link::{
-    change_dev_status, create_bridge, delete_bridge, get_all_devices, set_controller,
+    change_dev_status, create_bridge, create_vlan, delete_bridge, delete_vlan, get_all_devices,
+    set_controller,
 };
 pub use netlink::wifi::{convert_wifi_type, get_all_wifi_devices, parse_wifi_message};
 
@@ -131,15 +132,43 @@ pub async fn init_devs(network_config: Vec<NetworkIfaceConfig>) {
             {
                 current_iface
             } else {
-                // TODO 依据网卡类型创建网卡
-                if matches!(&ifconfig.create_dev_type, CreateDevType::Bridge) {
-                    // 目前仅处理桥接设别的创建
-                    use rtnetlink::LinkBridge;
-                    if let Err(e) =
-                        handle.link().add(LinkBridge::new(&ifconfig.name).build()).execute().await
-                    {
-                        tracing::error!("create bridge error: {e:?}");
+                match &ifconfig.create_dev_type {
+                    CreateDevType::Bridge => {
+                        use rtnetlink::LinkBridge;
+                        if let Err(e) = handle
+                            .link()
+                            .add(LinkBridge::new(&ifconfig.name).build())
+                            .execute()
+                            .await
+                        {
+                            tracing::error!("create bridge error: {e:?}");
+                        }
                     }
+                    CreateDevType::Vlan { parent_iface_name, vlan_id } => {
+                        if let Some(parent_iface) = get_iface_by_name(parent_iface_name).await {
+                            use rtnetlink::LinkVlan;
+                            if let Err(e) = handle
+                                .link()
+                                .add(
+                                    LinkVlan::new(&ifconfig.name, parent_iface.index, *vlan_id)
+                                        .build(),
+                                )
+                                .execute()
+                                .await
+                            {
+                                tracing::error!(
+                                    "create vlan '{}' on '{}' (id={}) error: {e:?}",
+                                    ifconfig.name,
+                                    parent_iface_name,
+                                    vlan_id
+                                );
+                            }
+                        } else {
+                            dev_tx.send((time + 1, ifconfig)).unwrap();
+                            continue;
+                        }
+                    }
+                    CreateDevType::NoNeedToCreate => {}
                 }
                 // 创建后重新进行获取, 如果获取不到 进行下一轮
                 let Some(mut current_iface) = get_iface_by_name(&ifconfig.name).await else {

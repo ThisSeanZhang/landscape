@@ -9,6 +9,7 @@ import {
   change_iface_boot_status,
   change_iface_status,
   delete_bridge,
+  delete_vlan,
 } from "@/api/network";
 import { get_wan_link_runtime_status } from "@/api/services/wan_link";
 import { NetDev } from "@/lib/network/dev";
@@ -378,12 +379,27 @@ const action_sections = computed(() => {
     label: t("topology.panel.action_cpu", { name: props.node.name }),
   });
 
-  if (props.node.dev_kind === "bridge" && props.node.name !== "docker0") {
+  if (
+    props.node.dev_kind === "bridge" &&
+    props.node.managed &&
+    props.node.name !== "docker0"
+  ) {
     sections.push({
       key: "delete_bridge",
       menuLabel: t("topology.panel.delete_bridge"),
       short_label: "DEL",
       label: t("topology.panel.action_del_bridge", { name: props.node.name }),
+    });
+  } else if (
+    props.node.dev_kind === "vlan" &&
+    props.node.managed &&
+    props.node.zone_type === IfaceZoneType.undefined
+  ) {
+    sections.push({
+      key: "delete_vlan",
+      menuLabel: t("topology.panel.delete_vlan"),
+      short_label: "DEL",
+      label: t("topology.panel.action_del_vlan", { name: props.node.name }),
     });
   }
 
@@ -580,6 +596,15 @@ function openQuickAction(action_key: string) {
         onPositiveClick: () => handleDeleteBridge(),
       });
       break;
+    case "delete_vlan":
+      dialog.error({
+        title: t("topology.panel.delete_vlan"),
+        content: t("topology.panel.delete_vlan_confirm"),
+        positiveText: t("topology.node.delete_btn"),
+        negativeText: t("topology.panel.close"),
+        onPositiveClick: () => handleDeleteVlan(),
+      });
+      break;
   }
 }
 
@@ -646,6 +671,20 @@ async function handleDeleteBridge() {
   try {
     delete_loading.value = true;
     await delete_bridge(props.node.name);
+    await refreshGraph();
+    message.info(t("topology.node.delete_success"));
+    closePanel();
+  } catch (_error) {
+    message.error(t("topology.node.delete_failed"));
+  } finally {
+    delete_loading.value = false;
+  }
+}
+
+async function handleDeleteVlan() {
+  try {
+    delete_loading.value = true;
+    await delete_vlan(props.node.name);
     await refreshGraph();
     message.info(t("topology.node.delete_success"));
     closePanel();

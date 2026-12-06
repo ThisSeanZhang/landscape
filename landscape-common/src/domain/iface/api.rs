@@ -12,6 +12,17 @@ pub struct BridgeCreate {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VlanCreate {
+    /// Optional custom interface name. Defaults to `{parent_iface_name}.{vlan_id}` when omitted or empty.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = true))]
+    pub name: Option<String>,
+    pub parent_iface_name: String,
+    pub vlan_id: u16,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct AddController {
     pub link_name: String,
     pub link_ifindex: u32,
@@ -39,6 +50,8 @@ pub struct IfaceTopology {
     pub status: LandscapeInterface,
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub wifi_info: Option<LandscapeWifiInterface>,
+    #[serde(default)]
+    pub managed: bool,
 }
 
 #[derive(Serialize, Debug, Clone)]
