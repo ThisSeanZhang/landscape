@@ -1,0 +1,267 @@
+<script setup lang="ts">
+import { Network3, Renew, Settings } from "@vicons/carbon";
+import type { RouteStatusView } from "@landscape-router/types/api/schemas";
+import { useThemeVars } from "naive-ui";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { useI18n } from "vue-i18n";
+import { useRoute, useRouter } from "vue-router";
+
+import { get_route_status } from "@/api/route/status";
+import LogicalTopologyView from "@/components/topology/logical/LogicalTopologyView.vue";
+import PhysicalInterfaceManager from "@/components/topology/physical/PhysicalInterfaceManager.vue";
+import { useIfaceNodeStore } from "@/stores/iface_node";
+import { useLanDeviceStore } from "@/stores/lan_device";
+import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
+import { useLanIPv6Store } from "@/stores/status_lan_ipv6";
+import { useTopologyMetricsStore } from "@/stores/topologyMetrics";
+import { useWanLinkStore } from "@/stores/wan_link";
+
+type TopologyMode = "logical" | "physical";
+
+const props = withDefaults(
+  defineProps<{
+    mode?: TopologyMode;
+  }>(),
+  {
+    mode: "logical",
+  },
+);
+
+const { t } = useI18n();
+const route = useRoute();
+const router = useRouter();
+const themeVars = useThemeVars();
+
+const ifaceNodeStore = useIfaceNodeStore();
+const wanLinkStore = useWanLinkStore();
+const topologyMetrics = useTopologyMetricsStore();
+const lanDeviceStore = useLanDeviceStore();
+const dhcpv4Store = useDHCPv4ConfigStore();
+const lanIpv6Store = useLanIPv6Store();
+
+const mode = computed<TopologyMode>(() => props.mode);
+const focusIfaceName = computed(() =>
+  typeof route.query.iface === "string" && route.query.iface.length > 0
+    ? route.query.iface
+    : null,
+);
+const routeStatus = ref<RouteStatusView | undefined>(undefined);
+const refreshing = ref(false);
+let routeTimer: ReturnType<typeof setInterval> | undefined;
+
+function setMode(next: TopologyMode) {
+  const targetName =
+    next === "logical" ? "routes.topology-logical" : "routes.topology-physical";
+  if (route.name !== targetName) {
+    void router.push({ name: targetName });
+  }
+}
+
+function handleManageIface(ifaceName: string) {
+  void router.push({
+    name: "routes.topology-physical",
+    query: { iface: ifaceName },
+  });
+}
+
+function clearFocusQuery() {
+  if (route.query.iface !== undefined) {
+    const rest = { ...route.query };
+    delete rest.iface;
+    void router.replace({ name: route.name as string, query: rest });
+  }
+}
+
+async function fetchRouteStatus() {
+  try {
+    routeStatus.value = await get_route_status();
+  } catch {
+    // Keep last known route status on transient errors.
+  }
+}
+
+async function refreshAll() {
+  refreshing.value = true;
+  try {
+    await Promise.allSettled([
+      ifaceNodeStore.UPDATE_INFO(),
+      wanLinkStore.UPDATE_INFO(),
+      lanDeviceStore.UPDATE_INFO(),
+      dhcpv4Store.UPDATE_INFO(),
+      lanIpv6Store.UPDATE_INFO(),
+      topologyMetrics.UPDATE_INFO(),
+      fetchRouteStatus(),
+    ]);
+  } finally {
+    refreshing.value = false;
+  }
+}
+
+onMounted(() => {
+  topologyMetrics.active = true;
+  void refreshAll();
+  routeTimer = setInterval(() => void fetchRouteStatus(), 5000);
+});
+
+onUnmounted(() => {
+  topologyMetrics.active = false;
+  if (routeTimer !== undefined) {
+    clearInterval(routeTimer);
+  }
+});
+</script>
+
+<template>
+  <div class="topology-page">
+    <header class="topology-page__header">
+      <div class="topology-page__heading">
+        <h2>{{ t("routes.topology") }}</h2>
+        <span class="topology-page__desc">
+          {{
+            mode === "logical"
+              ? t("topology.mode_logical_desc")
+              : t("topology.mode_physical_desc")
+          }}
+        </span>
+      </div>
+
+      <div class="topology-page__controls">
+        <div
+          class="mode-switch"
+          role="tablist"
+          :aria-label="t('routes.topology')"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="mode === 'logical'"
+            :class="{ 'is-active': mode === 'logical' }"
+            @click="setMode('logical')"
+          >
+            <n-icon :component="Network3" size="15" />
+            <span>{{ t("topology.mode_logical") }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="mode === 'physical'"
+            :class="{ 'is-active': mode === 'physical' }"
+            @click="setMode('physical')"
+          >
+            <n-icon :component="Settings" size="15" />
+            <span>{{ t("topology.mode_physical") }}</span>
+          </button>
+        </div>
+
+        <n-button
+          size="small"
+          secondary
+          :loading="refreshing"
+          @click="refreshAll"
+        >
+          <template #icon><n-icon :component="Renew" /></template>
+        </n-button>
+      </div>
+    </header>
+
+    <div class="topology-page__content">
+      <LogicalTopologyView
+        v-if="mode === 'logical'"
+        :route-status="routeStatus"
+        @manage="handleManageIface"
+      />
+      <PhysicalInterfaceManager
+        v-else
+        :focus-iface-name="focusIfaceName"
+        @focus-consumed="clearFocusQuery"
+      />
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.topology-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  min-height: calc(100vh - 96px);
+  min-width: 0;
+}
+
+.topology-page__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.topology-page__heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.topology-page__heading h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  color: v-bind("themeVars.textColor1");
+}
+
+.topology-page__desc {
+  font-size: 12.5px;
+  color: v-bind("themeVars.textColor3");
+}
+
+.topology-page__controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mode-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid v-bind("themeVars.borderColor");
+  background: v-bind("themeVars.cardColor");
+}
+
+.mode-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: v-bind("themeVars.textColor2");
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.mode-switch button.is-active {
+  background: color-mix(
+    in srgb,
+    v-bind("themeVars.primaryColor") 14%,
+    transparent
+  );
+  color: v-bind("themeVars.primaryColor");
+  font-weight: 600;
+}
+
+.topology-page__content {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+</style>

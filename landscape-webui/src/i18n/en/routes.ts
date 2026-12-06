@@ -1,5 +1,8 @@
 export default {
   dashboard: "Dashboard",
+  topology: "Network Topology",
+  "topology-logical": "Logical Topology",
+  "topology-physical": "Physical Interfaces",
   status: "Service Status",
   "network-status": "Network Status",
   dns: "DNS",

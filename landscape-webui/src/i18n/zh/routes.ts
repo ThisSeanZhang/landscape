@@ -1,5 +1,8 @@
 export default {
   dashboard: "系统概览",
+  topology: "网络拓扑",
+  "topology-logical": "逻辑拓扑",
+  "topology-physical": "物理接口",
   status: "服务状态",
   "network-status": "网络状态",
   dns: "DNS",

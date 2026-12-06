@@ -9,6 +9,7 @@ import {
   Dashboard,
   Certificate,
   Gateway,
+  Network3,
 } from "@vicons/carbon";
 import { Wall } from "@vicons/tabler";
 import { Docker } from "@vicons/fa";
@@ -25,6 +26,10 @@ export const navigation: NavigationItem[] = [
   {
     name: "routes.dashboard",
     icon: CicsSystemGroup,
+  },
+  {
+    name: "routes.topology",
+    icon: Network3,
   },
   {
     name: "routes.flow",

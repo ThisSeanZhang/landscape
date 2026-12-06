@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, RouteRecordRaw } from "vue-router";
 
 import Landscape from "@/views/Landscape.vue";
+import Topology from "@/views/Topology.vue";
 import MainLayout from "@/layouts/MainLayout.vue";
 import Flow from "@/views/Flow.vue";
 import Docker from "@/views/Docker.vue";
@@ -34,6 +35,25 @@ const inner_zone: Array<RouteRecordRaw> = [
     path: "/",
     name: "routes.dashboard",
     component: Landscape,
+  },
+  {
+    path: "/topology",
+    name: "routes.topology",
+    redirect: { name: "routes.topology-logical" },
+  },
+  {
+    path: "/topology/logical",
+    name: "routes.topology-logical",
+    component: Topology,
+    props: { mode: "logical" },
+    meta: { activeMenu: "routes.topology" },
+  },
+  {
+    path: "/topology/physical",
+    name: "routes.topology-physical",
+    component: Topology,
+    props: { mode: "physical" },
+    meta: { activeMenu: "routes.topology" },
   },
   {
     path: "/dns/redirect",
