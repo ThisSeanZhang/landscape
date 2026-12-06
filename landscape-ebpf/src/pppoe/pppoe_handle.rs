@@ -24,9 +24,9 @@ pub fn create_pppoe_handle(
     dp: Arc<WanLinkDataplane>,
     _ifindex: u32,
     tmpl: PppoeEgressTmpl,
-    _mtu: u16,
+    mtu: u16,
 ) -> LdEbpfResult<PppoeHandle> {
-    let tc = dp.install_tc_pppoe_exit(&tmpl)?;
+    let tc = dp.install_tc_pppoe_exit(&tmpl, mtu)?;
     let xdp = crate::stages::pppoe::init_xdp_pppoe(&dp, &tmpl)?;
     Ok(PppoeHandle { _tc: tc, _xdp: xdp })
 }
