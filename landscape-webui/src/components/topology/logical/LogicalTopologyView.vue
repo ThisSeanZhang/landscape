@@ -2,7 +2,7 @@
 import { VueFlow, useVueFlow } from "@vue-flow/core";
 import { MiniMap } from "@vue-flow/minimap";
 import { useElementSize } from "@vueuse/core";
-import { Devices, FitToScreen, Network3 } from "@vicons/carbon";
+import { Devices, FitToScreen, View, ViewOff } from "@vicons/carbon";
 import type { RouteStatusView } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
@@ -61,7 +61,7 @@ const containerRef = ref<HTMLElement | null>(null);
 const { width } = useElementSize(containerRef);
 const isDrawerMode = computed(() => width.value > 0 && width.value < 960);
 
-const showMemberPorts = ref(true);
+const hideMissing = ref(true);
 const showClientSummary = ref(true);
 const selectedNodeId = ref<string | null>(null);
 const measuredHeights = ref<Map<string, number>>(new Map());
@@ -82,7 +82,7 @@ const graphData = computed(() =>
     dhcpV4StatusOf: (name) => dhcpv4Store.GET_STATUS_BY_IFACE_NAME(name).value,
     lanIpv6StatusOf: (name) =>
       lanIpv6Store.GET_STATUS_BY_IFACE_NAME(name).value,
-    showMemberPorts: showMemberPorts.value,
+    hideMissing: hideMissing.value,
     showClientSummary: showClientSummary.value,
   }),
 );
@@ -309,15 +309,21 @@ const flowStyle = computed(() => ({
           <template #trigger>
             <n-button
               size="small"
-              :type="showMemberPorts ? 'primary' : 'default'"
+              :type="hideMissing ? 'primary' : 'default'"
               secondary
-              @click="showMemberPorts = !showMemberPorts"
+              @click="hideMissing = !hideMissing"
             >
-              <template #icon><n-icon :component="Network3" /></template>
-              {{ t("topology.logical.toggle_ports") }}
+              <template #icon>
+                <n-icon :component="hideMissing ? View : ViewOff" />
+              </template>
+              {{
+                hideMissing
+                  ? t("topology.logical.show_missing")
+                  : t("topology.logical.hide_missing")
+              }}
             </n-button>
           </template>
-          {{ t("topology.logical.toggle_ports_hint") }}
+          {{ t("topology.logical.toggle_missing_hint") }}
         </n-tooltip>
 
         <n-tooltip trigger="hover">

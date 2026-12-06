@@ -12,12 +12,7 @@ import {
 } from "@landscape-router/types/api/schemas";
 
 export type LogicalNodeKind =
-  | "wan_link"
-  | "router"
-  | "lan_network"
-  | "lan_port"
-  | "lan_client"
-  | "lan_clients";
+  "wan_link" | "router" | "lan_network" | "lan_client" | "lan_clients";
 
 export interface LogicalServiceBadge {
   key: string;
@@ -69,6 +64,7 @@ export interface LogicalLanNetworkData {
   manageIfaceName: string;
   isBridge: boolean;
   isDocker: boolean;
+  wifiType?: string;
   online: boolean;
   missing?: boolean;
   canCreateDev?: boolean;
@@ -81,23 +77,6 @@ export interface LogicalLanNetworkData {
   memberCount: number;
   onlineClientCount: number;
   totalClientCount: number;
-  metric?: IfaceRealtimeStat;
-}
-
-export interface LogicalLanPortData {
-  kind: "lan_port";
-  title: string;
-  ifaceName: string;
-  manageIfaceName: string;
-  parentLanName: string;
-  online: boolean;
-  missing?: boolean;
-  canCreateDev?: boolean;
-  canDeleteOffline?: boolean;
-  carrier: boolean;
-  devType: string;
-  wifiType?: string;
-  mac?: string;
   metric?: IfaceRealtimeStat;
 }
 
@@ -134,7 +113,6 @@ export type LogicalNodeData =
   | LogicalWanLinkData
   | LogicalRouterData
   | LogicalLanNetworkData
-  | LogicalLanPortData
   | LogicalLanClientData
   | LogicalLanClientsData;
 
@@ -167,7 +145,7 @@ export interface LogicalGraphInput {
   lanDevices: LanDeviceView[];
   dhcpV4StatusOf: (ifaceName: string) => ServiceStatus | undefined;
   lanIpv6StatusOf: (ifaceName: string) => ServiceStatus | undefined;
-  showMemberPorts?: boolean;
+  hideMissing?: boolean;
   showClientSummary?: boolean;
   clientAggregateThreshold?: number;
 }
@@ -185,7 +163,6 @@ export const LOGICAL_NODE_WIDTHS: Record<LogicalNodeKind, number> = {
   wan_link: 268,
   router: 244,
   lan_network: 260,
-  lan_port: 210,
   lan_client: 210,
   lan_clients: 256,
 };
@@ -194,7 +171,6 @@ const DEFAULT_NODE_HEIGHTS: Record<LogicalNodeKind, number> = {
   wan_link: 146,
   router: 152,
   lan_network: 138,
-  lan_port: 74,
   lan_client: 62,
   lan_clients: 112,
 };
@@ -267,7 +243,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   nodes: LogicalGraphNode[];
   edges: LogicalGraphEdge[];
 } {
-  const showMemberPorts = input.showMemberPorts ?? true;
+  const hideMissing = input.hideMissing ?? false;
   const showClientSummary = input.showClientSummary ?? true;
   const clientAggregateThreshold =
     input.clientAggregateThreshold ?? CLIENT_AGGREGATE_THRESHOLD;
@@ -368,6 +344,9 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
 
     const metric = metricForIface(ifaceName);
     const missing = !liveDev?.present && !attachDev?.present;
+    if (hideMissing && missing) {
+      continue;
+    }
     const canCreateDev = Boolean(attachDev?.can_create_dev);
     const canDeleteOffline = Boolean(attachDev?.can_delete_offline);
     const online =
@@ -421,6 +400,9 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     ),
   );
   for (const dev of unconfiguredWanDevs) {
+    if (hideMissing && !dev.present) {
+      continue;
+    }
     wanNodes.push({
       id: `wan-iface:${dev.name}`,
       column: 0,
@@ -484,6 +466,9 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   const downstreamNodes: LogicalGraphNode[] = [];
 
   for (const lanDev of lanDevs) {
+    if (hideMissing && !lanDev.present) {
+      continue;
+    }
     const lanNodeId = `lan:${lanDev.name}`;
     const members = sortByName(
       realDevs.filter((dev) =>
@@ -520,6 +505,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         manageIfaceName: lanDev.name,
         isBridge: lanDev.dev_kind === "bridge",
         isDocker: lanDev.name === "docker0",
+        wifiType: lanDev.wifi_info?.wifi_type.t,
         online: lanOnline,
         missing: !lanDev.present,
         canCreateDev: lanDev.can_create_dev,
@@ -545,50 +531,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
       tone: "lan",
     });
 
-    // ── Column 3: Bridge Member Ports & Client Summary ───────────────────
-    if (showMemberPorts) {
-      for (const member of members) {
-        const portId = `port:${member.name}`;
-        const portMetric = member.present
-          ? statByIfindex.get(member.index)
-          : undefined;
-        const portOnline = member.present && member.dev_status.t === "up";
-
-        downstreamNodes.push({
-          id: portId,
-          column: 3,
-          parentId: lanNodeId,
-          width: LOGICAL_NODE_WIDTHS.lan_port,
-          height: DEFAULT_NODE_HEIGHTS.lan_port,
-          data: {
-            kind: "lan_port",
-            title: member.name,
-            ifaceName: member.name,
-            manageIfaceName: member.name,
-            parentLanName: lanDev.name,
-            online: portOnline,
-            missing: !member.present,
-            canCreateDev: member.can_create_dev,
-            canDeleteOffline: member.can_delete_offline,
-            carrier: member.carrier,
-            devType: member.dev_type,
-            wifiType: member.wifi_info?.wifi_type.t,
-            mac: member.mac,
-            metric: portMetric,
-          },
-        });
-
-        edges.push({
-          id: `${lanNodeId}->${portId}`,
-          source: lanNodeId,
-          target: portId,
-          active: portOnline && member.carrier,
-          animated: portOnline && hasTraffic(portMetric),
-          tone: "port",
-        });
-      }
-    }
-
+    // ── Column 3: LAN Clients ────────────────────────────────────────────
     if (showClientSummary && lanDevicesForIface.length > 0) {
       const sortedDevices = [...lanDevicesForIface].sort((a, b) => {
         if (a.online !== b.online) return a.online ? -1 : 1;

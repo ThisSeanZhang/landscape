@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { Handle, Position } from "@vue-flow/core";
-import { Devices, Network3, NetworkPublic, Router, Wifi } from "@vicons/carbon";
+import { Devices, Laptop, Router } from "@vicons/carbon";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import type { LanDeviceView } from "@landscape-router/types/api/schemas";
+import { ifaceIcon } from "@/components/topology/ifaceIcon";
 import type { LogicalNodeData } from "@/lib/network/logical_topology";
 import { get_service_status_color } from "@/lib/network/services";
 import { formatRate } from "@/lib/util";
@@ -63,8 +64,6 @@ const accentColor = computed(() => {
       return props.data.isDocker
         ? themeVars.value.successColor
         : themeVars.value.infoColor;
-    case "lan_port":
-      return themeVars.value.textColor2;
     case "lan_client":
     case "lan_clients":
       return themeVars.value.infoColor;
@@ -169,7 +168,7 @@ function deviceMonogram(dev: LanDeviceView) {
       <div class="logical-node__header">
         <div class="logical-node__title-wrap">
           <span class="logical-node__icon">
-            <n-icon :component="NetworkPublic" />
+            <n-icon :component="ifaceIcon({ wan: true })" />
           </span>
           <div class="logical-node__title-col">
             <span class="logical-node__title">{{ data.title }}</span>
@@ -272,7 +271,15 @@ function deviceMonogram(dev: LanDeviceView) {
       <div class="logical-node__header">
         <div class="logical-node__title-wrap">
           <span class="logical-node__icon">
-            <n-icon :component="data.isBridge ? Network3 : Router" />
+            <n-icon
+              :component="
+                ifaceIcon({
+                  docker: data.isDocker,
+                  wifi: Boolean(data.wifiType),
+                  bridge: data.isBridge,
+                })
+              "
+            />
           </span>
           <div class="logical-node__title-col">
             <span class="logical-node__title">{{ data.title }}</span>
@@ -345,47 +352,6 @@ function deviceMonogram(dev: LanDeviceView) {
       </div>
     </div>
 
-    <!-- LAN Bridge Member Port Node -->
-    <div
-      v-else-if="data.kind === 'lan_port'"
-      class="logical-node__card is-compact"
-    >
-      <div class="logical-node__header">
-        <div class="logical-node__title-wrap">
-          <span class="logical-node__icon is-small">
-            <n-icon :component="data.wifiType ? Wifi : Router" />
-          </span>
-          <div class="logical-node__title-col">
-            <span class="logical-node__title">{{ data.title }}</span>
-            <span class="logical-node__subtitle">
-              {{
-                data.missing
-                  ? t("topology.link_state.notpresent")
-                  : data.wifiType || data.devType
-              }}
-            </span>
-          </div>
-        </div>
-        <span
-          class="logical-node__dot"
-          :class="{
-            'is-online': data.online && data.carrier,
-            'is-offline': !data.online || !data.carrier,
-          }"
-        />
-      </div>
-      <div v-if="hasRate(data.metric)" class="logical-node__rates">
-        <span class="logical-node__rate">
-          <b class="is-egress">↑</b>
-          {{ formatRate(data.metric!.stats.egress_bps || 0) }}
-        </span>
-        <span class="logical-node__rate">
-          <b class="is-ingress">↓</b>
-          {{ formatRate(data.metric!.stats.ingress_bps || 0) }}
-        </span>
-      </div>
-    </div>
-
     <!-- Single LAN Client Node (when count <= threshold) -->
     <div
       v-else-if="data.kind === 'lan_client'"
@@ -394,7 +360,7 @@ function deviceMonogram(dev: LanDeviceView) {
       <div class="logical-node__header">
         <div class="logical-node__title-wrap">
           <span class="logical-node__icon is-small">
-            <n-icon :component="Devices" />
+            <n-icon :component="Laptop" />
           </span>
           <div class="logical-node__title-col">
             <span class="logical-node__title">

@@ -5,16 +5,10 @@ import {
   ChevronDown,
   ChevronRight,
   Edit,
-  Layers,
-  Link,
-  Network3,
-  NetworkPublic,
-  Router,
   Search,
   TrashCan,
   View,
   ViewOff,
-  Wifi,
 } from "@vicons/carbon";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
@@ -33,6 +27,7 @@ import BridgeCreateModal from "@/components/iface/BridgeCreateModal.vue";
 import VlanCreateModal from "@/components/iface/VlanCreateModal.vue";
 import PPPDCreateConfigModal from "@/components/pppd/CreatePPPDConfigModal.vue";
 import InterfaceServices from "@/components/topology/InterfaceServices.vue";
+import { ifaceIcon } from "@/components/topology/ifaceIcon";
 import TopologyDetailDrawer from "@/components/topology/TopologyDetailDrawer.vue";
 import TopologyDetailPanel from "@/components/topology/TopologyDetailPanel.vue";
 import WifiModeChange from "@/components/wifi/WifiModeChange.vue";
@@ -92,6 +87,10 @@ function isHiddenDown(dev: NetDev) {
   return (
     ifaceNodeStore.hide_down_dev && !dev.virtual && dev.dev_status.t === "down"
   );
+}
+
+function isVlanDev(dev: NetDev) {
+  return dev.dev_kind === "vlan" || dev.create_dev_type?.t === "vlan";
 }
 
 function toggleCollapse(key: string) {
@@ -486,11 +485,10 @@ const shellStyle = computed(() => ({
                   >
                     <n-icon
                       :component="
-                        entry.dev.wifi_info
-                          ? Wifi
-                          : entry.dev.zone_type === IfaceZoneType.wan
-                            ? NetworkPublic
-                            : Router
+                        ifaceIcon({
+                          wifi: Boolean(entry.dev.wifi_info),
+                          wan: entry.dev.zone_type === IfaceZoneType.wan,
+                        })
                       "
                     />
                   </span>
@@ -523,7 +521,15 @@ const shellStyle = computed(() => ({
                         class="tree-bridge-pill"
                         @click.stop="selectDev(entry.parentBridge)"
                       >
-                        <n-icon :component="Network3" size="12" />
+                        <n-icon
+                          :component="
+                            ifaceIcon({
+                              docker: entry.parentBridge?.name === 'docker0',
+                              bridge: true,
+                            })
+                          "
+                          size="12"
+                        />
                         <span>{{ entry.parentBridge.name }}</span>
                       </button>
                       <n-tag
@@ -670,7 +676,7 @@ const shellStyle = computed(() => ({
                           'is-lan': vlan.dev.zone_type === IfaceZoneType.lan,
                         }"
                       >
-                        <n-icon :component="Layers" />
+                        <n-icon :component="ifaceIcon({ vlan: true })" />
                       </span>
                       <div class="tree-identity">
                         <div class="tree-identity__main">
@@ -707,7 +713,15 @@ const shellStyle = computed(() => ({
                             class="tree-bridge-pill"
                             @click.stop="selectDev(vlan.parentBridge)"
                           >
-                            <n-icon :component="Network3" size="12" />
+                            <n-icon
+                              :component="
+                                ifaceIcon({
+                                  docker: vlan.parentBridge?.name === 'docker0',
+                                  bridge: true,
+                                })
+                              "
+                              size="12"
+                            />
                             <span>{{ vlan.parentBridge.name }}</span>
                           </button>
                           <n-tag
@@ -829,7 +843,7 @@ const shellStyle = computed(() => ({
                   >
                     <div class="tree-row__left">
                       <span class="tree-icon is-wan is-small">
-                        <n-icon :component="Link" />
+                        <n-icon :component="ifaceIcon({ wan: true })" />
                       </span>
                       <div class="tree-identity">
                         <div class="tree-identity__main">
@@ -892,7 +906,7 @@ const shellStyle = computed(() => ({
                 >
                   <div class="tree-row__left">
                     <span class="tree-icon is-wan is-small">
-                      <n-icon :component="Link" />
+                      <n-icon :component="ifaceIcon({ wan: true })" />
                     </span>
                     <div class="tree-identity">
                       <div class="tree-identity__main">
@@ -992,7 +1006,14 @@ const shellStyle = computed(() => ({
                     :class="{ 'is-up': bridge.dev.carrier }"
                   />
                   <span class="tree-icon is-lan">
-                    <n-icon :component="Network3" />
+                    <n-icon
+                      :component="
+                        ifaceIcon({
+                          docker: bridge.dev.name === 'docker0',
+                          bridge: true,
+                        })
+                      "
+                    />
                   </span>
 
                   <div class="tree-identity">
@@ -1109,7 +1130,14 @@ const shellStyle = computed(() => ({
                       :class="{ 'is-up': member.carrier }"
                     />
                     <span class="tree-icon is-small">
-                      <n-icon :component="member.wifi_info ? Wifi : Router" />
+                      <n-icon
+                        :component="
+                          ifaceIcon({
+                            wifi: Boolean(member.wifi_info),
+                            vlan: isVlanDev(member),
+                          })
+                        "
+                      />
                     </span>
                     <div class="tree-identity">
                       <div class="tree-identity__main">
@@ -1155,7 +1183,7 @@ const shellStyle = computed(() => ({
                 <div class="tree-row__left">
                   <span class="tree-toggle-spacer" />
                   <span class="tree-icon is-wan">
-                    <n-icon :component="Link" />
+                    <n-icon :component="ifaceIcon({ wan: true })" />
                   </span>
                   <div class="tree-identity">
                     <div class="tree-identity__main">
@@ -1231,7 +1259,15 @@ const shellStyle = computed(() => ({
                 <div class="tree-row__left">
                   <span class="tree-toggle-spacer" />
                   <span class="tree-icon">
-                    <n-icon :component="Router" />
+                    <n-icon
+                      :component="
+                        ifaceIcon({
+                          wifi: Boolean(dev.wifi_info),
+                          vlan: isVlanDev(dev),
+                          wan: dev.dev_type === 'ppp' || dev.virtual,
+                        })
+                      "
+                    />
                   </span>
                   <div class="tree-identity">
                     <div class="tree-identity__main">

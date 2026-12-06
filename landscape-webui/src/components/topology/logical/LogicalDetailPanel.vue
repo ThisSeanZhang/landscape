@@ -170,33 +170,21 @@ const runtimeRows = computed(() => {
 });
 
 const manageTarget = computed(() => {
-  if (
-    props.node.kind === "wan_link" ||
-    props.node.kind === "lan_network" ||
-    props.node.kind === "lan_port"
-  ) {
+  if (props.node.kind === "wan_link" || props.node.kind === "lan_network") {
     return props.node.manageIfaceName;
   }
   return undefined;
 });
 
 const canCreateDev = computed(() => {
-  if (
-    props.node.kind === "wan_link" ||
-    props.node.kind === "lan_network" ||
-    props.node.kind === "lan_port"
-  ) {
+  if (props.node.kind === "wan_link" || props.node.kind === "lan_network") {
     return Boolean(props.node.canCreateDev);
   }
   return false;
 });
 
 const canDeleteOffline = computed(() => {
-  if (
-    props.node.kind === "wan_link" ||
-    props.node.kind === "lan_network" ||
-    props.node.kind === "lan_port"
-  ) {
+  if (props.node.kind === "wan_link" || props.node.kind === "lan_network") {
     return Boolean(props.node.canDeleteOffline);
   }
   return false;
@@ -395,30 +383,6 @@ const panelStyle = computed(() => ({
         </div>
       </template>
 
-      <!-- LAN Port Detail -->
-      <template v-else-if="node.kind === 'lan_port'">
-        <div class="logical-detail__section">
-          <div class="logical-detail__kv">
-            <span>{{ t("topology.logical.parent_lan") }}</span>
-            <span class="mono">{{ node.parentLanName }}</span>
-          </div>
-          <div class="logical-detail__kv">
-            <span>{{ t("topology.logical.carrier") }}</span>
-            <span>
-              {{
-                node.carrier
-                  ? t("topology.panel.carrier_connected")
-                  : t("topology.panel.carrier_disconnected")
-              }}
-            </span>
-          </div>
-          <div v-if="node.mac" class="logical-detail__kv">
-            <span>MAC</span>
-            <span class="mono">{{ mask(node.mac) }}</span>
-          </div>
-        </div>
-      </template>
-
       <!-- Single LAN Client Detail -->
       <template v-else-if="node.kind === 'lan_client'">
         <div class="logical-detail__section">
@@ -525,9 +489,7 @@ const panelStyle = computed(() => ({
       <!-- Live Traffic Section (if available on node) -->
       <div
         v-if="
-          (node.kind === 'wan_link' ||
-            node.kind === 'lan_network' ||
-            node.kind === 'lan_port') &&
+          (node.kind === 'wan_link' || node.kind === 'lan_network') &&
           node.metric
         "
         class="logical-detail__section"
