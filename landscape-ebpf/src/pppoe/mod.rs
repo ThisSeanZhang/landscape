@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::chain::wan_ctrl::{CtrlKind, VlanKey, WanCtrlHub};
+use crate::chain::wan_ctrl::{CtrlKind, VlanEncap, WanCtrlHub};
 use crate::skel::pppoe_client::*;
 use landscape_common::concurrency::{spawn_task, task_label};
 use libbpf_rs::skel::{OpenSkel, SkelBuilder};
@@ -269,11 +269,14 @@ pub async fn start(index: u32) -> std::io::Result<PppoeChannels> {
 
 /// Start PPPoE control-plane channels backed by the global [`WanCtrlHub`]
 /// ringbuf (RX) and a TX-only `AF_PACKET` socket bound with `sll_protocol = 0`
-/// (zero RX/clone overhead).
+/// (zero RX/clone overhead). Transparently wraps outbound frames and strips
+/// inbound inline VLAN tags according to `vlan_encap`.
 pub async fn start_on_ctrl_hub(
     hub: &Arc<WanCtrlHub>,
-    vlan: VlanKey,
+    ifindex: u32,
+    vlan_encap: VlanEncap,
 ) -> std::io::Result<PppoeChannels> {
+    let vlan = vlan_encap.to_vlan_key(ifindex);
     let tx_socket = open_tx_only_raw_socket(vlan.ifindex)?;
     let tx_async_fd = AsyncFd::new(tx_socket).map_err(|e| {
         tracing::error!("pppoe tx-only async fd init failed: {e:?}");
@@ -301,7 +304,8 @@ pub async fn start_on_ctrl_hub(
                     let Some(data) = maybe_data else {
                         break;
                     };
-                    if let Err(e) = send_raw_frame(&tx_async_fd, &data).await {
+                    let wire = vlan_encap.wrap_eth_frame(&data);
+                    if let Err(e) = send_raw_frame(&tx_async_fd, &wire).await {
                         tracing::error!("pppoe tx-only socket send failed: {e:?}");
                         return;
                     }
@@ -310,7 +314,8 @@ pub async fn start_on_ctrl_hub(
                     let Some(frame) = maybe_disc else {
                         break;
                     };
-                    if !try_forward(&disc_tx, frame.data.to_vec(), &mut disc_dropped, "discovery") {
+                    let plain = VlanEncap::strip_inline_vlans(&frame.data);
+                    if !try_forward(&disc_tx, plain, &mut disc_dropped, "discovery") {
                         return;
                     }
                 }
@@ -318,7 +323,8 @@ pub async fn start_on_ctrl_hub(
                     let Some(frame) = maybe_ses else {
                         break;
                     };
-                    if !try_forward(&ses_tx, frame.data.to_vec(), &mut ses_dropped, "session") {
+                    let plain = VlanEncap::strip_inline_vlans(&frame.data);
+                    if !try_forward(&ses_tx, plain, &mut ses_dropped, "session") {
                         return;
                     }
                 }

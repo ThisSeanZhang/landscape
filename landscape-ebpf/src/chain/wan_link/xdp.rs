@@ -117,10 +117,18 @@ impl FromLanRoot {
 impl WanLinkDataplane {
     /// Load this chain's from-LAN XDP exit program into an unpinned exit map.
     /// The PROG_ARRAY slot keeps the program alive after the skeleton drops.
-    pub(super) fn create_xdp_lan_exit_map() -> LdEbpfResult<libbpf_rs::MapHandle> {
+    pub(super) fn create_xdp_lan_exit_map(
+        vlan: crate::chain::wan_ctrl::VlanEncap,
+    ) -> LdEbpfResult<libbpf_rs::MapHandle> {
         let builder = crate::skel::xdp_lan_exit::XdpLanExitSkelBuilder::default();
         let (backing, obj) = OwnedOpenObject::new();
-        let open_skel = bpf_ctx!(builder.open(obj), "open xdp_lan_exit skeleton")?;
+        let mut open_skel = bpf_ctx!(builder.open(obj), "open xdp_lan_exit skeleton")?;
+        if let Some(rodata) = open_skel.maps.rodata_data.as_deref_mut() {
+            rodata.vlan_cfg.layers = vlan.layers();
+            rodata.vlan_cfg.outer_tpid = vlan.outer_tpid_be();
+            rodata.vlan_cfg.outer_tci = vlan.outer_tci_be();
+            rodata.vlan_cfg.inner_tci = vlan.inner_tci_be();
+        }
         let skel = bpf_ctx!(open_skel.load(), "load xdp_lan_exit skeleton")?;
 
         let map = create_prog_array_map("xdp_from_lan_exit_map", 1)?;

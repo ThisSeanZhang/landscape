@@ -34,6 +34,7 @@ use libbpf_rs::MapCore;
 
 use crate::bpf_error::LandscapeEbpfError;
 use crate::bpf_error::LdEbpfResult;
+use crate::chain::wan_ctrl::{VlanEncap, VlanKey};
 use crate::maps::wan_trie::dispatcher::WanTrieDispatcher;
 use crate::route_backbone::RouteBackbone;
 use crate::route_backbone::pinned_map;
@@ -108,6 +109,7 @@ struct Inner {
 pub struct WanLinkDataplane {
     backbone: Arc<RouteBackbone>,
     id: u16,
+    vlan: VlanEncap,
     inner: Mutex<Inner>,
     /// Chain-private from-LAN exits, shared by this chain's roots and stages.
     xdp_lan_exit_map: libbpf_rs::MapHandle,
@@ -124,13 +126,25 @@ impl WanLinkDataplane {
         ifindex: Option<u32>,
         has_eth_header: bool,
     ) -> LdEbpfResult<Arc<Self>> {
-        let xdp_lan_exit_map = Self::create_xdp_lan_exit_map()?;
-        let (tc_wan_egress_exit_map, tc_plain_exit) = Self::create_tc_wan_egress_exit()?;
+        Self::new_with_vlan(backbone, id, ifindex, has_eth_header, VlanEncap::None)
+    }
+
+    /// Construct a per-link dataplane with optional native VLAN encapsulation.
+    pub fn new_with_vlan(
+        backbone: Arc<RouteBackbone>,
+        id: u16,
+        ifindex: Option<u32>,
+        has_eth_header: bool,
+        vlan: VlanEncap,
+    ) -> LdEbpfResult<Arc<Self>> {
+        let xdp_lan_exit_map = Self::create_xdp_lan_exit_map(vlan)?;
+        let (tc_wan_egress_exit_map, tc_plain_exit) = Self::create_tc_wan_egress_exit(vlan)?;
         let mut inner = Inner { ifindex, has_eth_header, ..Inner::default() };
         inner.tc.plain_exit = Some(tc_plain_exit);
         let dp = Arc::new(Self {
             backbone,
             id,
+            vlan,
             inner: Mutex::new(inner),
             xdp_lan_exit_map,
             tc_wan_egress_exit_map,
@@ -143,6 +157,16 @@ impl WanLinkDataplane {
             dp.refresh_from_lan_roots(&mut inner)?;
         }
         Ok(dp)
+    }
+
+    /// Native VLAN encapsulation configured for this link.
+    pub fn vlan(&self) -> VlanEncap {
+        self.vlan
+    }
+
+    /// Build the [`VlanKey`] for this link on `ifindex`.
+    pub fn vlan_key(&self, ifindex: u32) -> VlanKey {
+        self.vlan.to_vlan_key(ifindex)
     }
 
     /// This link's chain id.
@@ -308,15 +332,20 @@ impl WanLinkDataplane {
         // The trie is keyed by the numeric (host-order) session id;
         // `tmpl.session_id` is network byte order like every wire field.
         let session = tmpl.session_id_host();
+        let vlan_key = self.vlan_key(ifindex);
         if self.id != 0 {
-            self.backbone.trie().set_ppp_session(ifindex, session, self.id as u32);
+            if let Err(e) =
+                self.backbone.trie().set_ppp_session_vlan(vlan_key, session, self.id as u32)
+            {
+                tracing::warn!(chain = self.id, ifindex, session, error = %e, "wan trie ppp publish failed");
+            }
         } else {
             tracing::warn!(ifindex, "pppoe session with unassigned chain 0; trie publish skipped");
         }
         Ok(Box::new(PppTrieGuard {
             _inner: Box::new(handle),
             wan_trie: self.backbone.trie().clone(),
-            ifindex,
+            vlan_key,
             session,
         }))
     }
@@ -457,16 +486,22 @@ impl WanLinkDataplane {
             tracing::warn!("wan bind with unassigned chain 0; trie publish skipped");
             return;
         }
+        let vlan_key = self.vlan_key(bind.ifindex);
         match bind.addr {
             IpAddr::V4(addr) => {
-                if let Err(e) = self.backbone.trie().set_ipv4_prefix(addr, 32, self.id as u32) {
+                if let Err(e) =
+                    self.backbone.trie().set_ipv4_prefix_vlan(vlan_key, addr, 32, self.id as u32)
+                {
                     tracing::warn!(chain = self.id, %addr, error = %e, "wan trie v4 publish failed");
                 }
             }
             IpAddr::V6(addr) => {
-                if let Err(e) =
-                    self.backbone.trie().set_ipv6_prefix(addr, bind.mask, self.id as u32)
-                {
+                if let Err(e) = self.backbone.trie().set_ipv6_prefix_vlan(
+                    vlan_key,
+                    addr,
+                    bind.mask,
+                    self.id as u32,
+                ) {
                     tracing::warn!(chain = self.id, %addr, error = %e, "wan trie v6 publish failed");
                 }
             }
@@ -474,9 +509,12 @@ impl WanLinkDataplane {
     }
 
     fn unpublish_bind(&self, bind: &AddrBind) {
+        let vlan_key = self.vlan_key(bind.ifindex);
         match bind.addr {
-            IpAddr::V4(addr) => self.backbone.trie().del_ipv4_prefix(addr, 32),
-            IpAddr::V6(addr) => self.backbone.trie().del_ipv6_prefix(addr, bind.mask),
+            IpAddr::V4(addr) => self.backbone.trie().del_ipv4_prefix_vlan(vlan_key, addr, 32),
+            IpAddr::V6(addr) => {
+                self.backbone.trie().del_ipv6_prefix_vlan(vlan_key, addr, bind.mask)
+            }
         }
     }
 
@@ -548,7 +586,7 @@ impl WanLinkDataplane {
 struct PppTrieGuard {
     _inner: Box<dyn DataplaneGuard>,
     wan_trie: Arc<WanTrieDispatcher>,
-    ifindex: u32,
+    vlan_key: VlanKey,
     session: u16,
 }
 
@@ -556,7 +594,7 @@ impl DataplaneGuard for PppTrieGuard {}
 
 impl Drop for PppTrieGuard {
     fn drop(&mut self) {
-        self.wan_trie.del_ppp_session(self.ifindex, self.session);
+        self.wan_trie.del_ppp_session_vlan(self.vlan_key, self.session);
     }
 }
 

@@ -5,7 +5,6 @@ use landscape_common::domain::wan::link::{
 };
 use landscape_common::net_proto::udp::dhcp::DhcpV4Message;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
-use landscape_ebpf::chain::wan_ctrl::VlanKey;
 use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -74,7 +73,8 @@ pub(crate) async fn run(
 ) {
     let io = AdaptiveDhcpV4Socket::new(
         services.chain_dataplane.ctrl_hub().clone(),
-        VlanKey::untagged(config.ifindex),
+        config.ifindex,
+        services.chain_dataplane.vlan(),
         config.chain_id,
         config.mac_addr.octets(),
         config.client_port,

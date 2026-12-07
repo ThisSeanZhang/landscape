@@ -99,4 +99,36 @@ mod tests {
         arp.extend_from_slice(&[0u8; 28]);
         assert!(decode_raw_frame(&arp, 68, 67).is_none());
     }
+
+    #[test]
+    fn decode_handles_single_vlan_and_qinq_frames() {
+        use landscape_ebpf::chain::wan_ctrl::VlanEncap;
+
+        let msg = sample_msg();
+        let plain = build_raw_frame(
+            [0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::BROADCAST,
+            67,
+            68,
+            &msg,
+        )
+        .unwrap();
+
+        let single = VlanEncap::Single { vid: 41, pcp: 3 }.wrap_eth_frame(&plain);
+        let decoded_single =
+            decode_raw_frame(&single, 68, 67).expect("single-VLAN frame should decode");
+        assert_eq!(decoded_single.xid(), 0x1234_5678);
+
+        let qinq = VlanEncap::QinQ {
+            outer_tpid: 0x88a8,
+            s_vid: 100,
+            s_pcp: 2,
+            c_vid: 41,
+            c_pcp: 1,
+        }
+        .wrap_eth_frame(&plain);
+        let decoded_qinq = decode_raw_frame(&qinq, 68, 67).expect("QinQ frame should decode");
+        assert_eq!(decoded_qinq.xid(), 0x1234_5678);
+    }
 }

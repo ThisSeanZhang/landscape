@@ -1,5 +1,5 @@
 use landscape_common::net_proto::udp::dhcp::DhcpV4Message;
-use landscape_ebpf::chain::wan_ctrl::{CtrlFrame, CtrlKind, CtrlSubGuard, VlanKey, WanCtrlHub};
+use landscape_ebpf::chain::wan_ctrl::{CtrlFrame, CtrlKind, CtrlSubGuard, VlanEncap, WanCtrlHub};
 use libc::{AF_PACKET, SOCK_CLOEXEC, SOCK_NONBLOCK, SOCK_RAW};
 use socket2::{SockAddr, Socket};
 use std::io;
@@ -20,7 +20,8 @@ pub(crate) struct RawPacketSocket {
     tx: AsyncFd<Socket>,
     rx: mpsc::Receiver<CtrlFrame>,
     _sub_guard: CtrlSubGuard,
-    vlan: VlanKey,
+    ifindex: u32,
+    vlan_encap: VlanEncap,
     mac: [u8; 6],
     client_port: u16,
     server_port: u16,
@@ -29,7 +30,8 @@ pub(crate) struct RawPacketSocket {
 impl RawPacketSocket {
     pub(crate) fn new(
         hub: &Arc<WanCtrlHub>,
-        vlan: VlanKey,
+        ifindex: u32,
+        vlan_encap: VlanEncap,
         mac: [u8; 6],
         client_port: u16,
         server_port: u16,
@@ -42,18 +44,20 @@ impl RawPacketSocket {
 
         let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
         addr.sll_family = AF_PACKET as u16;
-        addr.sll_ifindex = vlan.ifindex as i32;
+        addr.sll_ifindex = ifindex as i32;
         addr.sll_protocol = 0;
         socket.bind(&sockaddr_ll_to_sockaddr(addr))?;
 
-        let (rx, sub_guard) =
-            hub.subscribe(vlan, CtrlKind::Ipv4Ctrl, DHCP4_CTRL_RX_CAP).map_err(io::Error::other)?;
+        let (rx, sub_guard) = hub
+            .subscribe(vlan_encap.to_vlan_key(ifindex), CtrlKind::Ipv4Ctrl, DHCP4_CTRL_RX_CAP)
+            .map_err(io::Error::other)?;
 
         Ok(Self {
             tx: AsyncFd::new(socket)?,
             rx,
             _sub_guard: sub_guard,
-            vlan,
+            ifindex,
+            vlan_encap,
             mac,
             client_port,
             server_port,
@@ -65,7 +69,7 @@ impl RawPacketSocket {
         msg: &DhcpV4Message,
         dest_ip: Ipv4Addr,
     ) -> io::Result<()> {
-        let packet = build_raw_frame(
+        let plain = build_raw_frame(
             self.mac,
             Ipv4Addr::UNSPECIFIED,
             dest_ip,
@@ -73,10 +77,11 @@ impl RawPacketSocket {
             self.server_port,
             msg,
         )?;
+        let packet = self.vlan_encap.wrap_eth_frame(&plain);
 
         let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
         addr.sll_family = AF_PACKET as u16;
-        addr.sll_ifindex = self.vlan.ifindex as i32;
+        addr.sll_ifindex = self.ifindex as i32;
         addr.sll_protocol = 0;
         addr.sll_halen = 6;
         addr.sll_addr[..6].copy_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);

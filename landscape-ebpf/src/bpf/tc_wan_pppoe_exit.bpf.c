@@ -7,6 +7,7 @@
 #include "base/pppoe_def.h"
 
 #include "chain/tc_exit_redirect.h"
+#include "chain/vlan_encap.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -22,6 +23,7 @@ struct pppoe_egress_tmpl {
 } __attribute__((packed));
 
 const volatile struct pppoe_egress_tmpl pppoe_tmpl = {};
+const volatile struct vlan_egress_cfg vlan_cfg = {};
 
 // Native PPPoE terminal: the dedicated exit encapsulates with the
 // per-link session template before the shared neighbour finish.
@@ -52,5 +54,9 @@ static __always_inline void tc_pppoe_encap(struct __sk_buff *skb) {
 SEC("tc/egress")
 int tc_wan_pppoe_exit_redirect(struct __sk_buff *skb) {
     tc_pppoe_encap(skb);
+    struct vlan_egress_cfg cfg = vlan_cfg;
+    if (cfg.layers != 0 && tc_vlan_encap(skb, &cfg) != 0) {
+        return TC_ACT_SHOT;
+    }
     return tc_exit_neigh4(skb);
 }

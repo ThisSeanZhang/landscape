@@ -9,7 +9,6 @@ use landscape_common::domain::wan::link::{
 use landscape_common::net_proto::ppp::{PPPOption, PointToPoint};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_common::utils::time::now_ms;
-use landscape_ebpf::chain::wan_ctrl::VlanKey;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 use super::PPPoEClientConfig;
@@ -51,8 +50,10 @@ pub async fn run(
 ) {
     status_rx.just_change_status(ServiceStatus::Staring);
 
-    let vlan_key = VlanKey::untagged(config.index);
-    let Ok(chans) = landscape_ebpf::pppoe::start_on_ctrl_hub(dataplane.ctrl_hub(), vlan_key).await
+    let vlan_encap = dataplane.vlan();
+    let Ok(chans) =
+        landscape_ebpf::pppoe::start_on_ctrl_hub(dataplane.ctrl_hub(), config.index, vlan_encap)
+            .await
     else {
         tracing::error!(
             iface_name = %config.iface_name,
@@ -107,7 +108,13 @@ pub async fn run(
         }
 
         if disc_rx.is_closed() || ses_rx.is_closed() {
-            match landscape_ebpf::pppoe::start_on_ctrl_hub(dataplane.ctrl_hub(), vlan_key).await {
+            match landscape_ebpf::pppoe::start_on_ctrl_hub(
+                dataplane.ctrl_hub(),
+                config.index,
+                vlan_encap,
+            )
+            .await
+            {
                 Ok(new_chans) => {
                     tx = new_chans.tx;
                     disc_rx = new_chans.disc_rx;

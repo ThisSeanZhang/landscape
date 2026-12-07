@@ -18,9 +18,11 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::bpf_error::{LandscapeEbpfError, LdEbpfResult};
+use crate::chain::wan_ctrl::VlanKey;
 
 use super::builder::{
-    PrefixEntry, masked_key, ppp_entry, reference_lpm, v4_entry, v6_entry, wan_trie_publish,
+    PrefixEntry, masked_key, pad8, ppp_entry, reference_lpm, v4_entry, v6_entry, vlan_ppp_entry,
+    vlan_v4_entry, vlan_v6_entry, wan_trie_publish,
 };
 use super::types::WanTrieTbl;
 
@@ -34,12 +36,12 @@ pub(crate) enum Op {
     /// Insert or replace (same masked key + plen).
     Set(PrefixEntry),
     /// Remove by (masked key, plen); missing keys are ignored.
-    Del { prefix: [u8; 8], plen: u8 },
+    Del { prefix: [u8; 16], plen: u8 },
 }
 
 /// Dedup identity of an entry.
 #[derive(Hash, PartialEq, Eq, Clone, Copy)]
-struct TrieKey([u8; 8], u8);
+struct TrieKey([u8; 16], u8);
 
 impl TrieKey {
     fn of(e: &PrefixEntry) -> Self {
@@ -145,8 +147,26 @@ impl WanTrieDispatcher {
     }
 
     pub(crate) fn del_ipv6_prefix(&self, addr: Ipv6Addr, plen: u8) {
-        let prefix: [u8; 8] = addr.octets()[..8].try_into().unwrap();
+        let prefix = pad8(addr.octets()[..8].try_into().unwrap());
         self.apply(&[Op::Del { prefix, plen }]);
+    }
+
+    /// VLAN-scoped IPv6 WAN prefix (`vlan.vlan_layers == 0` is untagged).
+    pub(crate) fn set_ipv6_prefix_vlan(
+        &self,
+        vlan: VlanKey,
+        addr: Ipv6Addr,
+        plen: u8,
+        root: u32,
+    ) -> Result<(), String> {
+        let e = vlan_v6_entry(vlan, addr, plen, root)?;
+        self.apply(&[Op::Set(e)]);
+        Ok(())
+    }
+
+    pub(crate) fn del_ipv6_prefix_vlan(&self, vlan: VlanKey, addr: Ipv6Addr, plen: u8) {
+        let Ok(e) = vlan_v6_entry(vlan, addr, plen, 0) else { return };
+        self.apply(&[Op::Del { prefix: e.prefix, plen: e.plen }]);
     }
 
     /// IPv4 WAN prefix.
@@ -164,7 +184,25 @@ impl WanTrieDispatcher {
     pub(crate) fn del_ipv4_prefix(&self, addr: Ipv4Addr, plen: u8) {
         // An invalid plen addresses nothing: deleting it is a no-op.
         let Ok(e) = v4_entry(addr, plen, 0) else { return };
-        self.apply(&[Op::Del { prefix: e.prefix, plen: 8 + plen }]);
+        self.apply(&[Op::Del { prefix: e.prefix, plen: e.plen }]);
+    }
+
+    /// VLAN-scoped IPv4 WAN prefix (`vlan.vlan_layers == 0` is untagged).
+    pub(crate) fn set_ipv4_prefix_vlan(
+        &self,
+        vlan: VlanKey,
+        addr: Ipv4Addr,
+        plen: u8,
+        root: u32,
+    ) -> Result<(), String> {
+        let e = vlan_v4_entry(vlan, addr, plen, root)?;
+        self.apply(&[Op::Set(e)]);
+        Ok(())
+    }
+
+    pub(crate) fn del_ipv4_prefix_vlan(&self, vlan: VlanKey, addr: Ipv4Addr, plen: u8) {
+        let Ok(e) = vlan_v4_entry(vlan, addr, plen, 0) else { return };
+        self.apply(&[Op::Del { prefix: e.prefix, plen: e.plen }]);
     }
 
     /// PPPoE session binding: `(ifindex, session)` — session ids are
@@ -178,6 +216,23 @@ impl WanTrieDispatcher {
             prefix: ppp_entry(ifindex, session, 0).prefix,
             plen: 56,
         }]);
+    }
+
+    /// VLAN-scoped PPPoE session binding (`vlan.vlan_layers == 0` is untagged).
+    pub(crate) fn set_ppp_session_vlan(
+        &self,
+        vlan: VlanKey,
+        session: u16,
+        root: u32,
+    ) -> Result<(), String> {
+        let e = vlan_ppp_entry(vlan, session, root)?;
+        self.apply(&[Op::Set(e)]);
+        Ok(())
+    }
+
+    pub(crate) fn del_ppp_session_vlan(&self, vlan: VlanKey, session: u16) {
+        let Ok(e) = vlan_ppp_entry(vlan, session, 0) else { return };
+        self.apply(&[Op::Del { prefix: e.prefix, plen: e.plen }]);
     }
 
     /// Userspace mirror lookup over the authoritative set (tests/debug).
@@ -263,7 +318,7 @@ mod tests {
     use super::*;
     use std::str::FromStr;
 
-    use super::super::builder::wan_trie_resolve;
+    use super::super::builder::{wan_trie_resolve, wan_trie_resolve_slice};
 
     use super::super::builder::tests::{d, tbl};
 
@@ -286,9 +341,9 @@ mod tests {
 
         assert_eq!(wan_trie_resolve(&t1, &d("fd22:2222:33ab::1")), 71);
         let v4_key = v4_entry(Ipv4Addr::new(203, 0, 113, 9), 32, 0).unwrap().prefix;
-        assert_eq!(wan_trie_resolve(&t1, &v4_key), 72);
-        assert_eq!(wan_trie_resolve(&t1, &ppp_entry(9, 0x1234, 0).prefix), 73);
-        assert_eq!(wan_trie_resolve(&t1, &ppp_entry(8, 0x1234, 0).prefix), 0);
+        assert_eq!(wan_trie_resolve_slice(&t1, &v4_key), 72);
+        assert_eq!(wan_trie_resolve_slice(&t1, &ppp_entry(9, 0x1234, 0).prefix), 73);
+        assert_eq!(wan_trie_resolve_slice(&t1, &ppp_entry(8, 0x1234, 0).prefix), 0);
         assert_eq!(wan_trie_resolve(&t1, &d("fd99::1")), 0);
 
         assert_eq!(disp.resolve(&d("fd22:2222:33ab::1")), 71);
@@ -304,9 +359,9 @@ mod tests {
         let _g = disp.register(&mut t1).unwrap();
 
         disp.set_ppp_session(3, 0x4321, 9);
-        assert_eq!(wan_trie_resolve(&t1, &ppp_entry(3, 0x4321, 0).prefix), 9);
+        assert_eq!(wan_trie_resolve_slice(&t1, &ppp_entry(3, 0x4321, 0).prefix), 9);
         disp.del_ppp_session(3, 0x4321);
-        assert_eq!(wan_trie_resolve(&t1, &ppp_entry(3, 0x4321, 0).prefix), 0);
+        assert_eq!(wan_trie_resolve_slice(&t1, &ppp_entry(3, 0x4321, 0).prefix), 0);
 
         disp.set_ipv6_prefix(Ipv6Addr::from_str("fd00:aa::").unwrap(), 48, 11).unwrap();
         assert_eq!(wan_trie_resolve(&t1, &d("fd00:aa::1")), 11);
@@ -317,9 +372,9 @@ mod tests {
 
         disp.set_ipv4_prefix(Ipv4Addr::new(198, 51, 100, 0), 24, 12).unwrap();
         let v4_key = v4_entry(Ipv4Addr::new(198, 51, 100, 7), 32, 0).unwrap().prefix;
-        assert_eq!(wan_trie_resolve(&t1, &v4_key), 12);
+        assert_eq!(wan_trie_resolve_slice(&t1, &v4_key), 12);
         disp.del_ipv4_prefix(Ipv4Addr::new(198, 51, 100, 199), 24);
-        assert_eq!(wan_trie_resolve(&t1, &v4_key), 0, "del_ipv4_prefix must remove");
+        assert_eq!(wan_trie_resolve_slice(&t1, &v4_key), 0, "del_ipv4_prefix must remove");
         disp.del_ipv4_prefix(Ipv4Addr::new(198, 51, 100, 0), 24);
 
         assert!(disp.set_ipv6_prefix(Ipv6Addr::from_str("::").unwrap(), 0, 1).is_err());
@@ -336,16 +391,21 @@ mod tests {
 
         let mut t1 = tbl();
         let g1 = disp.register(&mut t1).unwrap();
-        assert_eq!(wan_trie_resolve(&t1, &ppp_entry(3, 0x1234, 0).prefix), 30, "initial publish");
+        assert_eq!(
+            wan_trie_resolve_slice(&t1, &ppp_entry(3, 0x1234, 0).prefix),
+            30,
+            "initial publish"
+        );
 
         drop(g1);
         disp.set_ppp_session(4, 0x4321, 40);
         assert_eq!(
-            wan_trie_resolve(&t1, &ppp_entry(4, 0x4321, 0).prefix),
+            wan_trie_resolve_slice(&t1, &ppp_entry(4, 0x4321, 0).prefix),
             0,
             "detached target must not update"
         );
-        assert_eq!(wan_trie_resolve(&t1, &ppp_entry(3, 0x1234, 0).prefix), 30);
-        assert_eq!(disp.resolve(&ppp_entry(4, 0x4321, 0).prefix), 40);
+        assert_eq!(wan_trie_resolve_slice(&t1, &ppp_entry(3, 0x1234, 0).prefix), 30);
+        let p4: [u8; 8] = ppp_entry(4, 0x4321, 0).prefix[..8].try_into().unwrap();
+        assert_eq!(disp.resolve(&p4), 40);
     }
 }

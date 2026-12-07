@@ -101,6 +101,115 @@ impl VlanKey {
     }
 }
 
+/// Per-link native VLAN encapsulation configuration (used by both the egress
+/// exit programs and userspace control-plane frame builders).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum VlanEncap {
+    #[default]
+    None,
+    Single {
+        vid: u16,
+        pcp: u8,
+    },
+    QinQ {
+        outer_tpid: u16,
+        s_vid: u16,
+        s_pcp: u8,
+        c_vid: u16,
+        c_pcp: u8,
+    },
+}
+
+impl VlanEncap {
+    pub const fn layers(&self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Single { .. } => 1,
+            Self::QinQ { .. } => 2,
+        }
+    }
+
+    pub const fn to_vlan_key(&self, ifindex: u32) -> VlanKey {
+        match *self {
+            Self::None => VlanKey::untagged(ifindex),
+            Self::Single { vid, .. } => VlanKey::single(ifindex, vid),
+            Self::QinQ { s_vid, c_vid, .. } => VlanKey::qinq(ifindex, s_vid, c_vid),
+        }
+    }
+
+    pub const fn outer_tpid_be(&self) -> u16 {
+        match *self {
+            Self::None => 0,
+            Self::Single { .. } => 0x8100u16.to_be(),
+            Self::QinQ { outer_tpid, .. } => outer_tpid.to_be(),
+        }
+    }
+
+    pub const fn outer_tci_be(&self) -> u16 {
+        match *self {
+            Self::None => 0,
+            Self::Single { vid, pcp } => ((((pcp & 0x07) as u16) << 13) | (vid & 0x0fff)).to_be(),
+            Self::QinQ { s_vid, s_pcp, .. } => {
+                ((((s_pcp & 0x07) as u16) << 13) | (s_vid & 0x0fff)).to_be()
+            }
+        }
+    }
+
+    pub const fn inner_tci_be(&self) -> u16 {
+        match *self {
+            Self::QinQ { c_vid, c_pcp, .. } => {
+                ((((c_pcp & 0x07) as u16) << 13) | (c_vid & 0x0fff)).to_be()
+            }
+            _ => 0,
+        }
+    }
+
+    /// Insert 1 or 2 VLAN tags right after the 12-byte MAC pair of an untagged
+    /// Ethernet frame. Returns the original frame unchanged when `None`.
+    pub fn wrap_eth_frame(&self, frame: &[u8]) -> Vec<u8> {
+        if matches!(self, Self::None) || frame.len() < 14 {
+            return frame.to_vec();
+        }
+        let extra = (self.layers() as usize) * 4;
+        let mut out = Vec::with_capacity(frame.len() + extra);
+        out.extend_from_slice(&frame[..12]);
+        out.extend_from_slice(&self.outer_tpid_be().to_ne_bytes());
+        out.extend_from_slice(&self.outer_tci_be().to_ne_bytes());
+        if self.layers() == 2 {
+            out.extend_from_slice(&0x8100u16.to_be_bytes());
+            out.extend_from_slice(&self.inner_tci_be().to_ne_bytes());
+        }
+        out.extend_from_slice(&frame[12..]);
+        out
+    }
+
+    /// Strip up to 2 inline VLAN tags (0x8100 / 0x88a8) from a received frame
+    /// so upper-layer parsers always see a plain 14-byte Ethernet header.
+    pub fn strip_inline_vlans(frame: &[u8]) -> Vec<u8> {
+        if frame.len() < 14 {
+            return frame.to_vec();
+        }
+        let mut offset = 12usize;
+        let mut stripped = 0usize;
+        while stripped < 2 && offset + 4 <= frame.len() {
+            let tpid = u16::from_be_bytes([frame[offset], frame[offset + 1]]);
+            if tpid == 0x8100 || tpid == 0x88a8 {
+                offset += 4;
+                stripped += 1;
+            } else {
+                break;
+            }
+        }
+        if stripped == 0 {
+            return frame.to_vec();
+        }
+        let mut out = Vec::with_capacity(frame.len() - stripped * 4);
+        out.extend_from_slice(&frame[..12]);
+        out.extend_from_slice(&frame[offset..]);
+        out
+    }
+}
+
 /// One received control-plane frame delivered to subscribers.
 #[derive(Debug, Clone)]
 pub struct CtrlFrame {
@@ -363,5 +472,33 @@ mod tests {
         assert!(r0.try_recv().is_err());
         assert_eq!(&*r1.try_recv().unwrap().data, &[1]);
         assert_eq!(&*r2.try_recv().unwrap().data, &[2]);
+    }
+
+    #[test]
+    fn vlan_encap_wrap_and_strip_roundtrip() {
+        let mut plain = vec![0xaa; 6];
+        plain.extend_from_slice(&[0xbb; 6]);
+        plain.extend_from_slice(&0x8863u16.to_be_bytes());
+        plain.extend_from_slice(&[0x11, 0x09, 0x00, 0x00]);
+
+        let single = VlanEncap::Single { vid: 41, pcp: 3 };
+        let wrapped1 = single.wrap_eth_frame(&plain);
+        assert_eq!(wrapped1.len(), plain.len() + 4);
+        assert_eq!(&wrapped1[12..14], &0x8100u16.to_be_bytes());
+        assert_eq!(&wrapped1[14..16], &((3u16 << 13) | 41).to_be_bytes());
+        assert_eq!(VlanEncap::strip_inline_vlans(&wrapped1), plain);
+
+        let qinq = VlanEncap::QinQ {
+            outer_tpid: 0x88a8,
+            s_vid: 100,
+            s_pcp: 2,
+            c_vid: 41,
+            c_pcp: 1,
+        };
+        let wrapped2 = qinq.wrap_eth_frame(&plain);
+        assert_eq!(wrapped2.len(), plain.len() + 8);
+        assert_eq!(&wrapped2[12..14], &0x88a8u16.to_be_bytes());
+        assert_eq!(&wrapped2[16..18], &0x8100u16.to_be_bytes());
+        assert_eq!(VlanEncap::strip_inline_vlans(&wrapped2), plain);
     }
 }

@@ -5,7 +5,7 @@ use bytes::BytesMut;
 use landscape_common::domain::flow::mark::{MarkType, SocketMark};
 use landscape_common::net_proto::NetProtoCodec;
 use landscape_common::net_proto::udp::dhcp::{DhcpV4Message, try_decode_dhcpv4};
-use landscape_ebpf::chain::wan_ctrl::{VlanKey, WanCtrlHub};
+use landscape_ebpf::chain::wan_ctrl::{VlanEncap, WanCtrlHub};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -17,7 +17,8 @@ use raw::RawPacketSocket;
 
 pub(crate) struct AdaptiveDhcpV4Socket {
     ctrl_hub: Arc<WanCtrlHub>,
-    vlan: VlanKey,
+    ifindex: u32,
+    vlan_encap: VlanEncap,
     chain_id: u16,
     mac_addr: [u8; 6],
     client_port: u16,
@@ -29,7 +30,8 @@ pub(crate) struct AdaptiveDhcpV4Socket {
 impl AdaptiveDhcpV4Socket {
     pub(crate) fn new(
         ctrl_hub: Arc<WanCtrlHub>,
-        vlan: VlanKey,
+        ifindex: u32,
+        vlan_encap: VlanEncap,
         chain_id: u16,
         mac_addr: [u8; 6],
         client_port: u16,
@@ -37,7 +39,8 @@ impl AdaptiveDhcpV4Socket {
     ) -> Self {
         Self {
             ctrl_hub,
-            vlan,
+            ifindex,
+            vlan_encap,
             chain_id,
             mac_addr,
             client_port,
@@ -54,7 +57,8 @@ impl AdaptiveDhcpV4Socket {
                 self.udp = None;
                 self.raw = Some(RawPacketSocket::new(
                     &self.ctrl_hub,
-                    self.vlan,
+                    self.ifindex,
+                    self.vlan_encap,
                     self.mac_addr,
                     self.client_port,
                     self.server_port,

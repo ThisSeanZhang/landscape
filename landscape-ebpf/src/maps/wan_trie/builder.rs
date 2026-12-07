@@ -15,28 +15,56 @@
 use zerocopy::IntoBytes;
 
 use super::types::{WAN_TRIE_POOL_NODES, WanTrieHalf, WanTrieNode, WanTrieTbl};
+use crate::chain::wan_ctrl::VlanKey;
 
 /// One WAN prefix: `prefix` in network order (bits at or beyond `plen` are
-/// ignored, the builder masks them off), `plen` 0..=64, `root` the dispatch
+/// ignored, the builder masks them off), `plen` 0..=128, `root` the dispatch
 /// root. A `root` of 0 means "miss"; such entries are skipped.
 ///
 /// Prefer the namespace constructors ([`v4_entry`], [`ppp_entry`],
-/// [`v6_entry`]): a raw `PrefixEntry` can accidentally collide with the
-/// tag namespaces (first key byte < 0x04).
+/// [`v6_entry`], [`vlan_v4_entry`], [`vlan_v6_entry`], [`vlan_ppp_entry`]):
+/// a raw `PrefixEntry` can accidentally collide with the tag namespaces
+/// (first key byte < 0x04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PrefixEntry {
-    pub prefix: [u8; 8],
+    pub prefix: [u8; 16],
     pub plen: u8,
     pub root: u32,
 }
 
 /// Namespace tag constants, mirroring `WAN_TRIE_TAG_*` in the header: the
 /// first key byte of every non-IPv6 key. All live in IETF-reserved IPv6
-/// space, so they never collide with a real v6 prefix.  (The 0x02 tag
-/// once keyed a standalone ifindex namespace used as an ingress fallback;
-/// it is retired — the PPP key itself now carries ifindex.)
+/// space, so they never collide with a real v6 prefix.
 pub(crate) const TAG_V4: u8 = 0x00;
+pub(crate) const TAG_VLAN1: u8 = 0x01;
+pub(crate) const TAG_VLAN2: u8 = 0x02;
 pub(crate) const TAG_PPP: u8 = 0x03;
+
+/// Pad an 8-byte key into a 16-byte `PrefixEntry` array.
+pub(crate) const fn pad8(k: [u8; 8]) -> [u8; 16] {
+    [k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// Encode the 5-byte single-VLAN prefix: `[0x01 | (ifindex_20b << 12 | vid_12b)(4B BE)]`.
+pub(crate) fn vlan1_prefix(ifindex: u32, vid: u16) -> Result<[u8; 5], String> {
+    if ifindex >= (1 << 20) {
+        return Err(format!("wan_trie: vlan1 ifindex {ifindex} exceeds 20-bit limit"));
+    }
+    let packed = (ifindex << 12) | u32::from(vid & 0x0fff);
+    let b = packed.to_be_bytes();
+    Ok([TAG_VLAN1, b[0], b[1], b[2], b[3]])
+}
+
+/// Encode the 7-byte QinQ prefix: `[0x02 | ifindex_24b(3B BE) | (s_vid << 12 | c_vid)(3B BE)]`.
+pub(crate) fn vlan2_prefix(ifindex: u32, s_vid: u16, c_vid: u16) -> Result<[u8; 7], String> {
+    if ifindex >= (1 << 24) {
+        return Err(format!("wan_trie: vlan2 ifindex {ifindex} exceeds 24-bit limit"));
+    }
+    let if_b = ifindex.to_be_bytes();
+    let vids = (u32::from(s_vid & 0x0fff) << 12) | u32::from(c_vid & 0x0fff);
+    let v_b = vids.to_be_bytes();
+    Ok([TAG_VLAN2, if_b[1], if_b[2], if_b[3], v_b[1], v_b[2], v_b[3]])
+}
 
 /// IPv4 entry: daddr at trie bytes 1..4 behind the tag; trie plen = 8 + plen
 /// (so a v4 /24 sits at plen 32, exact /32 at plen 40). Mid-byte lengths
@@ -51,7 +79,7 @@ pub(crate) fn v4_entry(
     }
     let o = addr.octets();
     Ok(PrefixEntry {
-        prefix: [TAG_V4, o[0], o[1], o[2], o[3], 0, 0, 0],
+        prefix: pad8([TAG_V4, o[0], o[1], o[2], o[3], 0, 0, 0]),
         plen: 8 + plen,
         root,
     })
@@ -64,7 +92,7 @@ pub(crate) fn v4_entry(
 /// Exact match at plen 56 (7 hops).
 pub(crate) fn ppp_entry(ifindex: u32, session: u16, root: u32) -> PrefixEntry {
     PrefixEntry {
-        prefix: [
+        prefix: pad8([
             TAG_PPP,
             (ifindex >> 24) as u8,
             (ifindex >> 16) as u8,
@@ -73,7 +101,7 @@ pub(crate) fn ppp_entry(ifindex: u32, session: u16, root: u32) -> PrefixEntry {
             (session >> 8) as u8,
             session as u8,
             0,
-        ],
+        ]),
         plen: 56,
         root,
     }
@@ -98,7 +126,74 @@ pub(crate) fn v6_entry(
             "wan_trie: v6 prefix byte0 {masked_b0:#04x} falls in the tag namespaces (< 0x04)"
         ));
     }
-    Ok(PrefixEntry { prefix: o[..8].try_into().unwrap(), plen, root })
+    Ok(PrefixEntry {
+        prefix: pad8(o[..8].try_into().unwrap()),
+        plen,
+        root,
+    })
+}
+
+fn prepend_vlan(vlan: VlanKey, inner: &PrefixEntry) -> Result<PrefixEntry, String> {
+    match vlan.vlan_layers {
+        0 => Ok(*inner),
+        1 => {
+            let p5 = vlan1_prefix(vlan.ifindex, vlan.vid1)?;
+            let mut prefix = [0u8; 16];
+            prefix[..5].copy_from_slice(&p5);
+            prefix[5..13].copy_from_slice(&inner.prefix[..8]);
+            Ok(PrefixEntry { prefix, plen: 40 + inner.plen, root: inner.root })
+        }
+        2 => {
+            let p7 = vlan2_prefix(vlan.ifindex, vlan.vid1, vlan.vid2)?;
+            let mut prefix = [0u8; 16];
+            prefix[..7].copy_from_slice(&p7);
+            prefix[7..15].copy_from_slice(&inner.prefix[..8]);
+            Ok(PrefixEntry { prefix, plen: 56 + inner.plen, root: inner.root })
+        }
+        n => Err(format!("wan_trie: unsupported vlan_layers {n}")),
+    }
+}
+
+/// VLAN-aware IPv4 entry (`vlan_layers == 0` produces the exact untagged key).
+pub(crate) fn vlan_v4_entry(
+    vlan: VlanKey,
+    addr: std::net::Ipv4Addr,
+    plen: u8,
+    root: u32,
+) -> Result<PrefixEntry, String> {
+    let inner = v4_entry(addr, plen, root)?;
+    prepend_vlan(vlan, &inner)
+}
+
+/// VLAN-aware IPv6 entry (`vlan_layers == 0` produces the exact untagged key).
+pub(crate) fn vlan_v6_entry(
+    vlan: VlanKey,
+    addr: std::net::Ipv6Addr,
+    plen: u8,
+    root: u32,
+) -> Result<PrefixEntry, String> {
+    let inner = v6_entry(addr, plen, root)?;
+    prepend_vlan(vlan, &inner)
+}
+
+/// VLAN-aware PPPoE session entry:
+/// - untagged: `[0x03 | ifindex(4B) | session(2B)]` (plen 56)
+/// - single VLAN: `[0x01 | packed(4B) | 0x03 | session(2B)]` (plen 64, 8B exact!)
+/// - QinQ: `[0x02 | ifindex24(3B) | vids(3B) | 0x03 | session(2B)]` (plen 80)
+pub(crate) fn vlan_ppp_entry(
+    vlan: VlanKey,
+    session: u16,
+    root: u32,
+) -> Result<PrefixEntry, String> {
+    if vlan.vlan_layers == 0 {
+        return Ok(ppp_entry(vlan.ifindex, session, root));
+    }
+    let inner = PrefixEntry {
+        prefix: pad8([TAG_PPP, (session >> 8) as u8, session as u8, 0, 0, 0, 0, 0]),
+        plen: 24,
+        root,
+    };
+    prepend_vlan(vlan, &inner)
 }
 
 /// High `r` bits of a byte, low `8 - r` bits zero.
@@ -107,14 +202,14 @@ fn hi_mask(r: u8) -> u8 {
 }
 
 /// Prefix canonicalized to its plen: bits at or beyond `plen` zeroed.
-pub(crate) fn masked_key(prefix: [u8; 8], plen: u8) -> [u8; 8] {
+pub(crate) fn masked_key(prefix: [u8; 16], plen: u8) -> [u8; 16] {
     let mut p = prefix;
     let k = (plen / 8) as usize;
     let r = plen % 8;
     if r > 0 {
         p[k + 1..].fill(0);
         p[k] &= hi_mask(r);
-    } else {
+    } else if k < p.len() {
         p[k..].fill(0);
     }
     p
@@ -156,13 +251,13 @@ pub(crate) fn wan_trie_publish(
     h.as_mut_bytes().fill(0);
 
     // Expand to virtual byte-aligned entries...
-    let mut virt: Vec<([u8; 8], u8, u8, u32)> = Vec::new(); // (prefix, plen, depth, root)
+    let mut virt: Vec<([u8; 16], u8, u8, u32)> = Vec::new(); // (prefix, plen, depth, root)
     for e in entries {
         if e.root == 0 {
             continue;
         }
-        if e.plen > 64 {
-            return Err(format!("wan_trie: plen {} exceeds 64", e.plen));
+        if e.plen > 128 {
+            return Err(format!("wan_trie: plen {} exceeds 128", e.plen));
         }
         let k = e.plen / 8;
         let r = e.plen % 8;
@@ -170,7 +265,7 @@ pub(crate) fn wan_trie_publish(
         if r > 0 {
             p[k as usize + 1..].fill(0);
             p[k as usize] &= hi_mask(r);
-        } else {
+        } else if (k as usize) < p.len() {
             p[k as usize..].fill(0);
         }
         if r > 0 {
@@ -240,6 +335,11 @@ pub(crate) fn wan_trie_publish(
 /// cross-checks). `dst` is the first 8 bytes of the destination address,
 /// network order.
 pub(crate) fn wan_trie_resolve(tbl: &WanTrieTbl, dst: &[u8; 8]) -> u32 {
+    wan_trie_resolve_slice(tbl, dst)
+}
+
+/// Userspace mirror for arbitrary key slice (up to 16 bytes, e.g. VLAN keys).
+pub(crate) fn wan_trie_resolve_slice(tbl: &WanTrieTbl, dst: &[u8]) -> u32 {
     let h = &tbl.halves[(tbl.cur & 1) as usize];
     let mut idx = 0usize;
     for &b in dst {
@@ -258,10 +358,15 @@ pub(crate) fn wan_trie_resolve(tbl: &WanTrieTbl, dst: &[u8; 8]) -> u32 {
 /// builder), and ties (same prefix and plen) resolve to the later entry,
 /// matching the builder's overwrite order.
 pub(crate) fn reference_lpm(entries: &[PrefixEntry], dst: &[u8; 8]) -> u32 {
+    reference_lpm_slice(entries, dst)
+}
+
+pub(crate) fn reference_lpm_slice(entries: &[PrefixEntry], dst: &[u8]) -> u32 {
+    let max_bits = dst.len() * 8;
     let mut best_plen: i32 = -1;
     let mut best_root = 0;
     for e in entries {
-        if e.root == 0 || e.plen > 64 {
+        if e.root == 0 || (e.plen as usize) > max_bits {
             continue;
         }
         let k = (e.plen / 8) as usize;
@@ -287,7 +392,7 @@ pub(crate) mod tests {
     pub(crate) fn p(addr: &str, root: u32) -> PrefixEntry {
         let (addr, plen) = addr.split_once('/').expect("prefix needs a /plen");
         PrefixEntry {
-            prefix: Ipv6Addr::from_str(addr).unwrap().octets()[..8].try_into().unwrap(),
+            prefix: pad8(Ipv6Addr::from_str(addr).unwrap().octets()[..8].try_into().unwrap()),
             plen: plen.parse().unwrap(),
             root,
         }
@@ -509,7 +614,7 @@ pub(crate) mod tests {
         assert_eq!(
             v4_entry(Ipv4Addr::new(203, 0, 113, 7), 32, 1).unwrap(),
             PrefixEntry {
-                prefix: [0x00, 0xcb, 0x00, 0x71, 0x07, 0, 0, 0],
+                prefix: pad8([0x00, 0xcb, 0x00, 0x71, 0x07, 0, 0, 0]),
                 plen: 40,
                 root: 1
             }
@@ -520,7 +625,7 @@ pub(crate) mod tests {
         assert_eq!(
             ppp_entry(9, 0x1234, 3),
             PrefixEntry {
-                prefix: [0x03, 0, 0, 0, 9, 0x12, 0x34, 0],
+                prefix: pad8([0x03, 0, 0, 0, 9, 0x12, 0x34, 0]),
                 plen: 56,
                 root: 3
             }
@@ -530,7 +635,7 @@ pub(crate) mod tests {
         assert_eq!(
             v6_entry(Ipv6Addr::from_str("fd00::").unwrap(), 8, 5).unwrap(),
             PrefixEntry {
-                prefix: [0xfd, 0, 0, 0, 0, 0, 0, 0],
+                prefix: pad8([0xfd, 0, 0, 0, 0, 0, 0, 0]),
                 plen: 8,
                 root: 5
             }
@@ -566,8 +671,8 @@ pub(crate) mod tests {
         let kifx = 0x02u64 | (7u32.swap_bytes() as u64) << 8;
 
         // The BPF key math must land exactly on the entry prefixes.
-        assert_eq!(key(kv4), v4_entry(Ipv4Addr::new(203, 0, 113, 7), 32, 0).unwrap().prefix);
-        assert_eq!(key(kppp), entries[2].prefix);
+        assert_eq!(pad8(key(kv4)), v4_entry(Ipv4Addr::new(203, 0, 113, 7), 32, 0).unwrap().prefix);
+        assert_eq!(pad8(key(kppp)), entries[2].prefix);
 
         assert_eq!(wan_trie_resolve(&tbl, &key(kv4)), 61);
         assert_eq!(wan_trie_resolve(&tbl, &key(kv4 ^ (1 << 24))), 0); // outside /24

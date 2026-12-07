@@ -58,6 +58,81 @@ int test_wan_trie_probe(struct xdp_md *ctx) {
         key = wan_trie_key_ppp(bpf_ntohl(ifindex_be), session);
         break;
     }
+    case 3: {
+        /* Single-VLAN + IPv4: [8..12]=ifindex_be, [12..14]=vid_be, [16..20]=daddr */
+        if ((void *)(data + 24) > data_end) return PROBE_BAD_KEY;
+        __be32 ifindex_be, daddr;
+        __be16 vid_be;
+        __builtin_memcpy(&ifindex_be, data + 8, 4);
+        __builtin_memcpy(&vid_be, data + 12, 2);
+        __builtin_memcpy(&daddr, data + 16, 4);
+        u64 k0 = wan_trie_key_vlan1_5b(bpf_ntohl(ifindex_be), bpf_ntohs(vid_be));
+        return wan_trie_resolve_vlan1(wan_trie_table(&wan_trie_arena), k0, wan_trie_key_v4(daddr));
+    }
+    case 4: {
+        /* Single-VLAN + IPv6: [8..12]=ifindex_be, [12..14]=vid_be, [16..24]=prefix64 */
+        if ((void *)(data + 24) > data_end) return PROBE_BAD_KEY;
+        __be32 ifindex_be;
+        __be16 vid_be;
+        u64 p64 = 0;
+        __builtin_memcpy(&ifindex_be, data + 8, 4);
+        __builtin_memcpy(&vid_be, data + 12, 2);
+        __builtin_memcpy(&p64, data + 16, 8);
+        u64 k0 = wan_trie_key_vlan1_5b(bpf_ntohl(ifindex_be), bpf_ntohs(vid_be));
+        return wan_trie_resolve_vlan1(wan_trie_table(&wan_trie_arena), k0, p64);
+    }
+    case 5: {
+        /* Single-VLAN + PPPoE (8B single-walk!): [8..12]=ifindex_be, [12..14]=vid_be,
+         * [14..16]=session */
+        __be32 ifindex_be;
+        __be16 vid_be, session;
+        __builtin_memcpy(&ifindex_be, data + 8, 4);
+        __builtin_memcpy(&vid_be, data + 12, 2);
+        __builtin_memcpy(&session, data + 14, 2);
+        key = wan_trie_key_vlan1_ppp(bpf_ntohl(ifindex_be), bpf_ntohs(vid_be), session);
+        break;
+    }
+    case 6: {
+        /* QinQ + IPv4: [8..12]=ifindex_be, [12..14]=svid_be, [14..16]=cvid_be, [16..20]=daddr */
+        if ((void *)(data + 24) > data_end) return PROBE_BAD_KEY;
+        __be32 ifindex_be, daddr;
+        __be16 svid_be, cvid_be;
+        __builtin_memcpy(&ifindex_be, data + 8, 4);
+        __builtin_memcpy(&svid_be, data + 12, 2);
+        __builtin_memcpy(&cvid_be, data + 14, 2);
+        __builtin_memcpy(&daddr, data + 16, 4);
+        u64 k0 =
+            wan_trie_key_vlan2_7b(bpf_ntohl(ifindex_be), bpf_ntohs(svid_be), bpf_ntohs(cvid_be));
+        return wan_trie_resolve_vlan2(wan_trie_table(&wan_trie_arena), k0, wan_trie_key_v4(daddr));
+    }
+    case 7: {
+        /* QinQ + IPv6: [8..12]=ifindex_be, [12..14]=svid_be, [14..16]=cvid_be, [16..24]=prefix64 */
+        if ((void *)(data + 24) > data_end) return PROBE_BAD_KEY;
+        __be32 ifindex_be;
+        __be16 svid_be, cvid_be;
+        u64 p64 = 0;
+        __builtin_memcpy(&ifindex_be, data + 8, 4);
+        __builtin_memcpy(&svid_be, data + 12, 2);
+        __builtin_memcpy(&cvid_be, data + 14, 2);
+        __builtin_memcpy(&p64, data + 16, 8);
+        u64 k0 =
+            wan_trie_key_vlan2_7b(bpf_ntohl(ifindex_be), bpf_ntohs(svid_be), bpf_ntohs(cvid_be));
+        return wan_trie_resolve_vlan2(wan_trie_table(&wan_trie_arena), k0, p64);
+    }
+    case 8: {
+        /* QinQ + PPPoE: [8..12]=ifindex_be, [12..14]=svid_be, [14..16]=cvid_be, [16..18]=session */
+        if ((void *)(data + 24) > data_end) return PROBE_BAD_KEY;
+        __be32 ifindex_be;
+        __be16 svid_be, cvid_be, session;
+        __builtin_memcpy(&ifindex_be, data + 8, 4);
+        __builtin_memcpy(&svid_be, data + 12, 2);
+        __builtin_memcpy(&cvid_be, data + 14, 2);
+        __builtin_memcpy(&session, data + 16, 2);
+        u64 k0 =
+            wan_trie_key_vlan2_7b(bpf_ntohl(ifindex_be), bpf_ntohs(svid_be), bpf_ntohs(cvid_be));
+        return wan_trie_resolve_vlan2(wan_trie_table(&wan_trie_arena), k0,
+                                      wan_trie_key_vlan_ppp(session));
+    }
     default:
         return PROBE_BAD_KEY;
     }
