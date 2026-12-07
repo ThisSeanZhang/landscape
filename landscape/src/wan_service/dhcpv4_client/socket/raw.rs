@@ -1,16 +1,26 @@
 use landscape_common::net_proto::udp::dhcp::DhcpV4Message;
-use libc::{AF_PACKET, ETH_P_IP, SO_ATTACH_FILTER, SOL_SOCKET, sock_filter, sock_fprog};
-use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use landscape_ebpf::chain::wan_ctrl::{CtrlFrame, CtrlKind, CtrlSubGuard, VlanKey, WanCtrlHub};
+use libc::{AF_PACKET, SOCK_CLOEXEC, SOCK_NONBLOCK, SOCK_RAW};
+use socket2::{SockAddr, Socket};
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+use std::sync::Arc;
 use tokio::io::unix::AsyncFd;
+use tokio::sync::mpsc;
 
 use super::frame::build_raw_frame;
 
+const DHCP4_CTRL_RX_CAP: usize = 256;
+
+/// Initial-phase DHCPv4 transport: TX via a TX-only `AF_PACKET` socket
+/// (`sll_protocol = 0`, zero RX/clone overhead) and RX via the global
+/// [`WanCtrlHub`] ringbuf demultiplexer.
 pub(crate) struct RawPacketSocket {
-    inner: AsyncFd<Socket>,
-    ifindex: u32,
+    tx: AsyncFd<Socket>,
+    rx: mpsc::Receiver<CtrlFrame>,
+    _sub_guard: CtrlSubGuard,
+    vlan: VlanKey,
     mac: [u8; 6],
     client_port: u16,
     server_port: u16,
@@ -18,28 +28,32 @@ pub(crate) struct RawPacketSocket {
 
 impl RawPacketSocket {
     pub(crate) fn new(
-        iface_name: &str,
-        ifindex: u32,
+        hub: &Arc<WanCtrlHub>,
+        vlan: VlanKey,
         mac: [u8; 6],
         client_port: u16,
         server_port: u16,
     ) -> io::Result<Self> {
-        let protocol = (ETH_P_IP as u16).to_be() as i32;
-        let socket = Socket::new(Domain::PACKET, Type::RAW, Some(Protocol::from(protocol)))?;
-        socket.bind_device(Some(iface_name.as_bytes()))?;
-        socket.set_nonblocking(true)?;
+        let raw_fd = unsafe { libc::socket(AF_PACKET, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
+        if raw_fd == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        let socket = unsafe { Socket::from_raw_fd(raw_fd) };
 
         let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
         addr.sll_family = AF_PACKET as u16;
-        addr.sll_ifindex = ifindex as i32;
-        addr.sll_protocol = (ETH_P_IP as u16).to_be();
+        addr.sll_ifindex = vlan.ifindex as i32;
+        addr.sll_protocol = 0;
         socket.bind(&sockaddr_ll_to_sockaddr(addr))?;
 
-        attach_dhcp_filter(&socket, client_port)?;
+        let (rx, sub_guard) =
+            hub.subscribe(vlan, CtrlKind::Ipv4Ctrl, DHCP4_CTRL_RX_CAP).map_err(io::Error::other)?;
 
         Ok(Self {
-            inner: AsyncFd::new(socket)?,
-            ifindex,
+            tx: AsyncFd::new(socket)?,
+            rx,
+            _sub_guard: sub_guard,
+            vlan,
             mac,
             client_port,
             server_port,
@@ -62,14 +76,14 @@ impl RawPacketSocket {
 
         let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
         addr.sll_family = AF_PACKET as u16;
-        addr.sll_ifindex = self.ifindex as i32;
-        addr.sll_protocol = (ETH_P_IP as u16).to_be();
+        addr.sll_ifindex = self.vlan.ifindex as i32;
+        addr.sll_protocol = 0;
         addr.sll_halen = 6;
         addr.sll_addr[..6].copy_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
         let dest = sockaddr_ll_to_sockaddr(addr);
 
         loop {
-            let mut guard = self.inner.writable().await?;
+            let mut guard = self.tx.writable().await?;
             match guard.try_io(|inner| inner.get_ref().send_to(&packet, &dest)) {
                 Ok(result) => {
                     result?;
@@ -80,21 +94,10 @@ impl RawPacketSocket {
         }
     }
 
-    pub(crate) async fn recv_frame(&self) -> io::Result<Vec<u8>> {
-        let mut buf = vec![0u8; 2048];
-        loop {
-            let mut guard = self.inner.readable().await?;
-            match guard.try_io(|inner| {
-                let mut sock = inner.get_ref();
-                std::io::Read::read(&mut sock, &mut buf)
-            }) {
-                Ok(Ok(len)) => {
-                    buf.truncate(len);
-                    return Ok(buf);
-                }
-                Ok(Err(e)) => return Err(e),
-                Err(_would_block) => continue,
-            }
+    pub(crate) async fn recv_frame(&mut self) -> io::Result<Vec<u8>> {
+        match self.rx.recv().await {
+            Some(frame) => Ok(frame.data.to_vec()),
+            None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "wan_ctrl_hub channel closed")),
         }
     }
 }
@@ -105,37 +108,4 @@ fn sockaddr_ll_to_sockaddr(addr: libc::sockaddr_ll) -> SockAddr {
         std::ptr::copy_nonoverlapping(&addr, &mut storage as *mut _ as *mut libc::sockaddr_ll, 1);
         SockAddr::new(storage, std::mem::size_of::<libc::sockaddr_ll>() as u32)
     }
-}
-
-fn attach_dhcp_filter(socket: &Socket, client_port: u16) -> io::Result<()> {
-    let filter = [
-        sock_filter { code: 0x28, jt: 0, jf: 0, k: 0x0000000c }, // Ld ethertype
-        sock_filter { code: 0x15, jt: 0, jf: 6, k: 0x00000800 }, // Jeq IP
-        sock_filter { code: 0x30, jt: 0, jf: 0, k: 0x00000017 }, // Ld proto
-        sock_filter { code: 0x15, jt: 0, jf: 4, k: 0x00000011 }, // Jeq UDP
-        sock_filter { code: 0x28, jt: 0, jf: 0, k: 0x00000014 }, // Ld flags/off
-        sock_filter { code: 0x45, jt: 2, jf: 0, k: 0x00001fff }, // Jset offset -> skip frag
-        sock_filter { code: 0xb1, jt: 0, jf: 0, k: 0x0000000e }, // Ldxb 4*([14]&0xf)
-        sock_filter { code: 0x48, jt: 0, jf: 0, k: 0x00000010 }, // Ld dst port (offset 14+2)
-        sock_filter { code: 0x15, jt: 0, jf: 1, k: client_port as u32 }, // Jeq client_port
-        sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x0000ffff }, // Ret all
-        sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x00000000 }, // Ret 0
-    ];
-
-    let prog = sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_ptr() as *mut sock_filter,
-    };
-
-    let ret = unsafe {
-        libc::setsockopt(
-            socket.as_raw_fd(),
-            SOL_SOCKET,
-            SO_ATTACH_FILTER,
-            &prog as *const _ as *const libc::c_void,
-            std::mem::size_of::<sock_fprog>() as libc::socklen_t,
-        )
-    };
-
-    if ret == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }

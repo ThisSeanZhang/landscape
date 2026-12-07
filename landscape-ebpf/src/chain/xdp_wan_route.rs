@@ -66,6 +66,7 @@ pub fn init_xdp_wan_route(
     );
 
     rt.backbone().reuse_wan_trie_map(&mut intro_open_skel.maps.wan_trie_arena)?;
+    rt.backbone().reuse_wan_ctrl_ringbuf(&mut intro_open_skel.maps.wan_ctrl_ringbuf)?;
 
     let intro_skel = bpf_ctx!(intro_open_skel.load(), "load tc_wan_ingress_intro")?;
 

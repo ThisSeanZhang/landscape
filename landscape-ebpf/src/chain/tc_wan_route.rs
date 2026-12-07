@@ -52,6 +52,7 @@ pub fn init_tc_wan_route(
         &paths.tc_pipe_root_progs_path(),
     );
     rt.backbone().reuse_wan_trie_map(&mut open_skel.maps.wan_trie_arena)?;
+    rt.backbone().reuse_wan_ctrl_ringbuf(&mut open_skel.maps.wan_ctrl_ringbuf)?;
 
     let intro_skel = bpf_ctx!(open_skel.load(), "load per-if tc_wan_ingress_intro")?;
 

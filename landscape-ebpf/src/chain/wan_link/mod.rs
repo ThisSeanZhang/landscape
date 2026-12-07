@@ -154,6 +154,11 @@ impl WanLinkDataplane {
         &self.backbone
     }
 
+    /// Shared WAN control-plane ringbuf demultiplexer.
+    pub fn ctrl_hub(&self) -> &Arc<crate::chain::wan_ctrl::WanCtrlHub> {
+        self.backbone.ctrl_hub()
+    }
+
     /// Point a skeleton's from-LAN XDP exit slot at this chain's exit map.
     pub(crate) fn reuse_xdp_lan_exit_map(
         &self,

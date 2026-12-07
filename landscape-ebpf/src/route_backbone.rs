@@ -34,6 +34,7 @@ use crate::LandscapeMapPath;
 use crate::bpf_ctx;
 use crate::bpf_error::LandscapeEbpfError;
 use crate::bpf_error::LdEbpfResult;
+use crate::chain::wan_ctrl::{WanCtrlHub, clone_map_handle};
 use crate::landscape::OwnedOpenObject;
 use crate::landscape::pin_and_reuse_map;
 use crate::maps::route::cache::RouteCache;
@@ -133,6 +134,8 @@ pub struct RouteBackbone {
     /// `rt_cache_arena`), declared last so its userspace mmaps outlive
     /// the skeletons above.
     route_cache: Arc<RouteCache>,
+    /// Shared WAN control-plane ringbuf demultiplexer (`wan_ctrl_ringbuf`).
+    ctrl_hub: Arc<WanCtrlHub>,
 }
 
 impl RouteBackbone {
@@ -184,6 +187,10 @@ impl RouteBackbone {
         clear_map_entries(&skel.maps.xdp_lan_pipe_root_progs);
         clear_map_entries(&skel.maps.xdp_pipe_exits_wan);
 
+        let ctrl_ringbuf_handle =
+            bpf_ctx!(clone_map_handle(&skel.maps.wan_ctrl_ringbuf), "clone wan_ctrl_ringbuf fd")?;
+        let ctrl_hub = Arc::new(WanCtrlHub::new(ctrl_ringbuf_handle));
+
         // ── Shared unpinned route verdict cache (`rt_cache_ctrl_map` + `rt_cache_arena`) ──
         let route_cache = Arc::new(RouteCache::new()?);
 
@@ -229,7 +236,22 @@ impl RouteBackbone {
             _route_wi: route_wi,
             _back_wi: back_wi,
             route_cache,
+            ctrl_hub,
         })
+    }
+
+    /// Bind another program's `wan_ctrl_ringbuf` to the seed's shared ringbuf.
+    pub(crate) fn reuse_wan_ctrl_ringbuf(&self, map: &mut OpenMapMut<'_>) -> LdEbpfResult<()> {
+        let fd = self._seed.skel.maps.wan_ctrl_ringbuf.as_fd();
+        map.reuse_fd(fd).map_err(|source| LandscapeEbpfError::Context {
+            context: "reuse shared wan_ctrl_ringbuf fd failed".to_string(),
+            source,
+        })
+    }
+
+    /// Shared WAN control-plane ringbuf demultiplexer.
+    pub fn ctrl_hub(&self) -> &Arc<WanCtrlHub> {
+        &self.ctrl_hub
     }
 
     /// Bind another program's `wan_trie_arena` to the seed's shared arena.

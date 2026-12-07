@@ -12,6 +12,7 @@
 #include "chain/xdp_wan_maps.h"
 #include "chain/xdp_from_wan_exit_maps.h"
 #include "chain/xdp_lan_maps.h"
+#include "map/wan_ctrl.h"
 #include "map/wan_trie.h"
 
 char LICENSE[] SEC("license") = "GPL";
@@ -82,6 +83,7 @@ int xdp_wan_intro(struct xdp_md *ctx) {
         }
 
         if (unlikely(is_broadcast_ip4(iph->daddr))) {
+            wan_ctrl_emit_xdp(ctx, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_IPV4_CTRL);
             return XDP_PASS;
         }
 
@@ -95,6 +97,7 @@ int xdp_wan_intro(struct xdp_md *ctx) {
         }
 
         if (unlikely(is_broadcast_ip6(ip6h->daddr.in6_u.u6_addr8))) {
+            wan_ctrl_emit_xdp(ctx, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_IPV6_CTRL);
             return XDP_PASS;
         }
 
@@ -103,16 +106,23 @@ int xdp_wan_intro(struct xdp_md *ctx) {
         return wan_intro_dispatch(ctx, prefix64);
     }
 
-    if (eth->h_proto != ETH_P_PPP_SES) {
+    if (unlikely(eth->h_proto != ETH_P_PPP_SES)) {
+        if (eth->h_proto == ETH_P_PPP_DISC) {
+            wan_ctrl_emit_xdp(ctx, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_PPPOE_DISC);
+        } else if (eth->h_proto == bpf_htons(0x0806)) {
+            wan_ctrl_emit_xdp(ctx, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_ARP);
+        }
         return XDP_PASS;
     }
 
     struct pppoe_header *pppoe = (struct pppoe_header *)(eth + 1);
-    if ((void *)(pppoe + 1) > data_end) {
+    if (unlikely((void *)(pppoe + 1) > data_end)) {
+        wan_ctrl_emit_xdp(ctx, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_PPPOE_CTRL);
         return XDP_PASS;
     }
 
-    if (pppoe->protocol != ETH_P_PPP_IPV4 && pppoe->protocol != ETH_P_PPP_IPV6) {
+    if (unlikely(pppoe->protocol != ETH_P_PPP_IPV4 && pppoe->protocol != ETH_P_PPP_IPV6)) {
+        wan_ctrl_emit_xdp(ctx, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_PPPOE_CTRL);
         return XDP_PASS;
     }
 

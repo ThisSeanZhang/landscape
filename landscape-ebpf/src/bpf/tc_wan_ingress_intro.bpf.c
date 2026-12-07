@@ -8,6 +8,7 @@
 
 #include "chain/tc_cb.h"
 #include "chain/tc_handoff.h"
+#include "map/wan_ctrl.h"
 #include "map/wan_trie.h"
 
 char LICENSE[] SEC("license") = "GPL";
@@ -35,7 +36,13 @@ static __always_inline int tc_intro_pppoe(struct __sk_buff *skb) {
     if (data + l3 > data_end) {
         /* Pull enough for either family while bringing the session header in. */
         u32 len = skb->len;
-        if (len < l3 || bpf_skb_pull_data(skb, len < max_head ? len : max_head)) return TC_ACT_OK;
+        if (len < l3) {
+            if (!xdp_handoff_enabled) {
+                wan_ctrl_emit_tc(skb, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_PPPOE_CTRL);
+            }
+            return TC_ACT_OK;
+        }
+        if (bpf_skb_pull_data(skb, len < max_head ? len : max_head)) return TC_ACT_OK;
         data = (void *)(long)skb->data;
         data_end = (void *)(long)skb->data_end;
         if (data + l3 > data_end) return TC_ACT_OK;
@@ -43,7 +50,12 @@ static __always_inline int tc_intro_pppoe(struct __sk_buff *skb) {
 
     const struct pppoe_header *ppp = data + sizeof(struct ethhdr);
     __be16 protocol = ppp->protocol;
-    if (protocol != ETH_P_PPP_IPV4 && protocol != ETH_P_PPP_IPV6) return TC_ACT_OK;
+    if (protocol != ETH_P_PPP_IPV4 && protocol != ETH_P_PPP_IPV6) {
+        if (!xdp_handoff_enabled) {
+            wan_ctrl_emit_tc(skb, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_PPPOE_CTRL);
+        }
+        return TC_ACT_OK;
+    }
 
     u64 key = wan_trie_key_ppp(skb->ifindex, ppp->session_id);
     u32 root = wan_trie_resolve(wan_trie_table(&wan_trie_arena), key);
@@ -99,8 +111,21 @@ int tc_wan_ingress_intro(struct __sk_buff *skb) {
     int handoff_ret = xdp_handoff_check(skb, false);
     if (handoff_ret != TC_ACT_OK) return handoff_ret;
 
-    if (current_l3_offset == sizeof(struct ethhdr) && skb->protocol == ETH_P_PPP_SES)
-        return tc_intro_pppoe(skb);
+    if (current_l3_offset == sizeof(struct ethhdr)) {
+        if (skb->protocol == ETH_P_PPP_SES) return tc_intro_pppoe(skb);
+        if (unlikely(skb->protocol == ETH_P_PPP_DISC)) {
+            if (!xdp_handoff_enabled) {
+                wan_ctrl_emit_tc(skb, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_PPPOE_DISC);
+            }
+            return TC_ACT_OK;
+        }
+        if (unlikely(skb->protocol == bpf_htons(0x0806))) {
+            if (!xdp_handoff_enabled) {
+                wan_ctrl_emit_tc(skb, 0, 0, 0, sizeof(struct ethhdr), WAN_CTRL_KIND_ARP);
+            }
+            return TC_ACT_OK;
+        }
+    }
 
     u64 key64 = 0;
     bool is_ipv4;
@@ -125,6 +150,9 @@ int tc_wan_ingress_intro(struct __sk_buff *skb) {
         }
 
         if (unlikely(is_broadcast_ip4(iph->daddr))) {
+            if (!xdp_handoff_enabled) {
+                wan_ctrl_emit_tc(skb, 0, 0, 0, current_l3_offset, WAN_CTRL_KIND_IPV4_CTRL);
+            }
             return TC_ACT_OK;
         }
 
@@ -142,6 +170,9 @@ int tc_wan_ingress_intro(struct __sk_buff *skb) {
         }
 
         if (unlikely(is_broadcast_ip6(ip6h->daddr.in6_u.u6_addr8))) {
+            if (!xdp_handoff_enabled) {
+                wan_ctrl_emit_tc(skb, 0, 0, 0, current_l3_offset, WAN_CTRL_KIND_IPV6_CTRL);
+            }
             return TC_ACT_OK;
         }
 

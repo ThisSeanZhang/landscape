@@ -2,19 +2,23 @@ mod frame;
 mod raw;
 
 use bytes::BytesMut;
+use landscape_common::domain::flow::mark::{MarkType, SocketMark};
 use landscape_common::net_proto::NetProtoCodec;
 use landscape_common::net_proto::udp::dhcp::{DhcpV4Message, try_decode_dhcpv4};
+use landscape_ebpf::chain::wan_ctrl::{VlanKey, WanCtrlHub};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use tokio::net::UdpSocket;
 
 use frame::decode_raw_frame;
 use raw::RawPacketSocket;
 
 pub(crate) struct AdaptiveDhcpV4Socket {
-    iface_name: String,
-    ifindex: u32,
+    ctrl_hub: Arc<WanCtrlHub>,
+    vlan: VlanKey,
+    chain_id: u16,
     mac_addr: [u8; 6],
     client_port: u16,
     server_port: u16,
@@ -24,15 +28,17 @@ pub(crate) struct AdaptiveDhcpV4Socket {
 
 impl AdaptiveDhcpV4Socket {
     pub(crate) fn new(
-        iface_name: &str,
-        ifindex: u32,
+        ctrl_hub: Arc<WanCtrlHub>,
+        vlan: VlanKey,
+        chain_id: u16,
         mac_addr: [u8; 6],
         client_port: u16,
         server_port: u16,
     ) -> Self {
         Self {
-            iface_name: iface_name.to_string(),
-            ifindex,
+            ctrl_hub,
+            vlan,
+            chain_id,
             mac_addr,
             client_port,
             server_port,
@@ -44,11 +50,11 @@ impl AdaptiveDhcpV4Socket {
     pub(crate) async fn update_mode(&mut self, is_initial: bool) -> io::Result<()> {
         if is_initial {
             if self.raw.is_none() {
-                tracing::info!("AdaptiveSocket: Switching to RAW mode (Broadcast/Init)");
+                tracing::info!("AdaptiveSocket: Switching to RAW/CtrlHub mode (Broadcast/Init)");
                 self.udp = None;
                 self.raw = Some(RawPacketSocket::new(
-                    &self.iface_name,
-                    self.ifindex,
+                    &self.ctrl_hub,
+                    self.vlan,
                     self.mac_addr,
                     self.client_port,
                     self.server_port,
@@ -57,7 +63,7 @@ impl AdaptiveDhcpV4Socket {
         } else if self.udp.is_none() {
             tracing::info!("AdaptiveSocket: Switching to UDP mode (Unicast/Bound)");
             self.raw = None;
-            self.udp = Some(bind_udp_socket(self.client_port)?);
+            self.udp = Some(bind_udp_socket(self.client_port, self.chain_id)?);
         }
         Ok(())
     }
@@ -83,7 +89,7 @@ impl AdaptiveDhcpV4Socket {
         loop {
             tokio::select! {
                 res = async {
-                    match &self.raw {
+                    match &mut self.raw {
                         Some(raw) => raw.recv_frame().await,
                         None => std::future::pending().await,
                     }
@@ -114,13 +120,17 @@ impl AdaptiveDhcpV4Socket {
     }
 }
 
-fn bind_udp_socket(client_port: u16) -> io::Result<UdpSocket> {
+fn bind_udp_socket(client_port: u16, chain_id: u16) -> io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;
     socket.set_reuse_port(true)?;
-    socket.set_nonblocking(true)?;
     socket.set_broadcast(true)?;
-    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), client_port);
-    socket.bind(&addr.into())?;
+    if chain_id != 0 {
+        // Carry SkipRouteAndStage so outbound renew packets ride the link's
+        // terminal exit prog (e.g. VLAN/PPPoE encap) directly.
+        socket.set_mark(u32::from(SocketMark::new(MarkType::SkipRouteAndStage { chain_id }, 0)))?;
+    }
+    socket.set_nonblocking(true)?;
+    socket.bind(&SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), client_port).into())?;
     UdpSocket::from_std(socket.into())
 }

@@ -172,7 +172,8 @@ export default {
     online_clients: "{online}/{total} online",
     hide_missing: "Hide Missing",
     show_missing: "Show Missing",
-    toggle_missing_hint: "Show or hide configured interfaces missing from the OS",
+    toggle_missing_hint:
+      "Show or hide configured interfaces missing from the OS",
     toggle_clients: "Clients",
     toggle_clients_hint: "Show or hide LAN client summary nodes",
     kind_wan_link: "WAN Uplink",

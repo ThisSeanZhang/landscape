@@ -35,7 +35,7 @@ fmt *args:
     ./fmt.sh "$@"
 
 # Run all Containerlab cases in sequence
-e2e: e2e-lan e2e-wan-gateway-arp e2e-wan-gateway-ns e2e-gateway e2e-acme e2e-pppoe e2e-dns-negative-cache
+e2e: e2e-lan e2e-wan-gateway-arp e2e-wan-gateway-ns e2e-wan-dhcp-client e2e-gateway e2e-acme e2e-pppoe e2e-dns-negative-cache
 
 # Check active gateway ARP and forwarded IPv4 Ethernet headers on the WAN
 e2e-wan-gateway-arp:
@@ -44,6 +44,9 @@ e2e-wan-gateway-arp:
 # Check active gateway NS and forwarded IPv6 Ethernet headers on the WAN
 e2e-wan-gateway-ns:
     ./tests/e2e/containerlab/cases/wan/gateway-ns/run.sh
+
+e2e-wan-dhcp-client:
+    ./tests/e2e/containerlab/cases/wan/dhcp-client/run.sh
 
 # Run LAN forwarding, DHCP acquisition and renewal cases
 e2e-lan: e2e-lan-static e2e-lan-dhcp e2e-lan-dhcp-renew

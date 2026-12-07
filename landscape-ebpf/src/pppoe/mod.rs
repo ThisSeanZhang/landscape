@@ -5,8 +5,10 @@ use std::{
         fd::{AsFd, AsRawFd, FromRawFd},
         raw::c_void,
     },
+    sync::Arc,
 };
 
+use crate::chain::wan_ctrl::{CtrlKind, VlanKey, WanCtrlHub};
 use crate::skel::pppoe_client::*;
 use landscape_common::concurrency::{spawn_task, task_label};
 use libbpf_rs::skel::{OpenSkel, SkelBuilder};
@@ -237,6 +239,18 @@ pub(crate) fn start_with_filter_fd(index: u32, prog_fd: i32) -> std::io::Result<
     start_with_sockets(disc_socket, ses_socket)
 }
 
+fn open_tx_only_raw_socket(ifindex: u32) -> std::io::Result<Socket> {
+    // Bind with sll_protocol = 0 so the kernel never registers this socket on
+    // ptype_all or ptype_base: zero RX overhead, zero dev_queue_xmit_nit clones.
+    let raw_fd = unsafe { socket(AF_PACKET, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
+    if raw_fd == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let socket = unsafe { Socket::from_raw_fd(raw_fd) };
+    bind_raw_socket(&socket, ifindex, 0)?;
+    Ok(socket)
+}
+
 pub async fn start(index: u32) -> std::io::Result<PppoeChannels> {
     let pppoe_builder = PppoeClientSkelBuilder::default();
 
@@ -251,6 +265,68 @@ pub async fn start(index: u32) -> std::io::Result<PppoeChannels> {
 
     let pppoe_pnet_filter_fd = pppoe_skel.progs.pppoe_pnet_filter.as_fd().as_raw_fd();
     start_with_filter_fd(index, pppoe_pnet_filter_fd)
+}
+
+/// Start PPPoE control-plane channels backed by the global [`WanCtrlHub`]
+/// ringbuf (RX) and a TX-only `AF_PACKET` socket bound with `sll_protocol = 0`
+/// (zero RX/clone overhead).
+pub async fn start_on_ctrl_hub(
+    hub: &Arc<WanCtrlHub>,
+    vlan: VlanKey,
+) -> std::io::Result<PppoeChannels> {
+    let tx_socket = open_tx_only_raw_socket(vlan.ifindex)?;
+    let tx_async_fd = AsyncFd::new(tx_socket).map_err(|e| {
+        tracing::error!("pppoe tx-only async fd init failed: {e:?}");
+        e
+    })?;
+
+    let (mut hub_disc_rx, disc_guard) =
+        hub.subscribe(vlan, CtrlKind::PppoeDisc, DISC_RX_CAP).map_err(std::io::Error::other)?;
+    let (mut hub_ses_rx, ses_guard) =
+        hub.subscribe(vlan, CtrlKind::PppoeCtrl, SES_RX_CAP).map_err(std::io::Error::other)?;
+
+    let (in_tx, mut in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1024);
+    let (disc_tx, disc_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(DISC_RX_CAP);
+    let (ses_tx, ses_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(SES_RX_CAP);
+
+    spawn_task(task_label::task::PPPOE_CLIENT_RUN, async move {
+        let _disc_guard = disc_guard;
+        let _ses_guard = ses_guard;
+        let mut disc_dropped: u64 = 0;
+        let mut ses_dropped: u64 = 0;
+
+        loop {
+            tokio::select! {
+                maybe_data = in_rx.recv() => {
+                    let Some(data) = maybe_data else {
+                        break;
+                    };
+                    if let Err(e) = send_raw_frame(&tx_async_fd, &data).await {
+                        tracing::error!("pppoe tx-only socket send failed: {e:?}");
+                        return;
+                    }
+                }
+                maybe_disc = hub_disc_rx.recv() => {
+                    let Some(frame) = maybe_disc else {
+                        break;
+                    };
+                    if !try_forward(&disc_tx, frame.data.to_vec(), &mut disc_dropped, "discovery") {
+                        return;
+                    }
+                }
+                maybe_ses = hub_ses_rx.recv() => {
+                    let Some(frame) = maybe_ses else {
+                        break;
+                    };
+                    if !try_forward(&ses_tx, frame.data.to_vec(), &mut ses_dropped, "session") {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(PppoeChannels { tx: in_tx, disc_rx, ses_rx })
 }
 
 #[cfg(test)]
