@@ -31,7 +31,7 @@ use landscape_common::domain::wan::link::{
     LinkState, LinkStateHandle, RuntimeWanLinkConfig, SectionKind, SessionIface, SessionPhase,
     SessionState, V4Runtime, WanHealthProbeConfig, WanLinkConfig, WanLinkKind,
     WanLinkRuntimeStatusStore, WanLinkSectionsSnapshot, WanLinkSectionsStatus, WanLinkStatus,
-    WanLinkStatusHandle, WanLinkStatusStore, WanLinkV4Config, WanLinkV4Model,
+    WanLinkStatusHandle, WanLinkStatusStore, WanLinkV4Config, WanLinkV4Model, WanLinkVlanConfig,
 };
 use landscape_common::event::hub::iface::IfaceObserverAction;
 use landscape_common::event::hub::{IAPrefixEventSender, IfaceEventReader};
@@ -44,6 +44,7 @@ use landscape_core::pd_prefix::IAPrefixMap;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use landscape_database::static_nat_mapping_v4::repository::StaticNatMappingV4Repository;
 use landscape_database::wan_link::repository::WanLinkRepository;
+use landscape_ebpf::chain::wan_ctrl::VlanEncap;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 use landscape_ebpf::runtime::EbpfRuntime;
 
@@ -157,6 +158,16 @@ impl WanLinkService {
     }
 }
 
+fn to_vlan_encap(vlan: WanLinkVlanConfig) -> VlanEncap {
+    match vlan {
+        WanLinkVlanConfig::None => VlanEncap::None,
+        WanLinkVlanConfig::Single { vid, pcp } => VlanEncap::Single { vid, pcp },
+        WanLinkVlanConfig::QinQ { outer_tpid, s_vid, s_pcp, c_vid, c_pcp } => {
+            VlanEncap::QinQ { outer_tpid, s_vid, s_pcp, c_vid, c_pcp }
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl ServiceStarterTrait for WanLinkService {
     type Config = WanLinkConfig;
@@ -186,11 +197,12 @@ impl ServiceStarterTrait for WanLinkService {
             None => (None, false),
         };
         let (link_state, state_rx) = LinkStateHandle::new(carrier);
-        let dataplane = match WanLinkDataplane::new(
+        let dataplane = match WanLinkDataplane::new_with_vlan(
             self.ebpf_rt.backbone().clone(),
             config.link_chain_id,
             dp_ifindex,
             dp_has_eth,
+            to_vlan_encap(config.vlan),
         ) {
             Ok(dp) => dp,
             Err(e) => {
@@ -720,6 +732,7 @@ fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<Secti
     let mut tags = Vec::new();
 
     let v4_relevant = new.kind != applied.kind
+        || new.vlan != applied.vlan
         || new.attach_iface_name != applied.attach_iface_name
         || new.v4 != applied.v4
         || new.active() != applied.active();

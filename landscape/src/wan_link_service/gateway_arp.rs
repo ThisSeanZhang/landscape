@@ -1,37 +1,79 @@
 use std::future::Future;
 use std::io;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use landscape_common::domain::wan::link::{GatewayArpTarget, GatewayNsTarget};
 use landscape_common::net::MacAddr;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
+use netlink_packet_route::neighbour::NeighbourState;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::arp::{probe_gateway_mac, probe_gateway_mac6};
+use crate::arp::{probe_gateway_mac, probe_gateway_mac_vlan, probe_gateway_mac6};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
+async fn sync_vlan_kernel_neigh(ifindex: u32, gateway_ip: Ipv4Addr, mac: MacAddr) {
+    let Ok((connection, handle, _)) = rtnetlink::new_connection() else {
+        return;
+    };
+    let conn_task = tokio::spawn(connection);
+    let res = handle
+        .neighbours()
+        .add(ifindex, IpAddr::V4(gateway_ip))
+        .link_layer_address(&mac.octets())
+        .state(NeighbourState::Permanent)
+        .replace()
+        .execute()
+        .await;
+    if let Err(err) = res {
+        tracing::debug!(ifindex, %gateway_ip, %mac, %err, "failed to sync VLAN gateway neighbor");
+    }
+    conn_task.abort();
+}
+
 pub(super) async fn run(dataplane: Arc<WanLinkDataplane>, stop: CancellationToken) {
     let arp = {
-        let dataplane = dataplane.clone();
+        let probe_dp = dataplane.clone();
+        let confirm_dp = dataplane.clone();
         run_probes(
             dataplane.subscribe_gateway_arp(),
-            |target: GatewayArpTarget| {
-                probe_gateway_mac(
-                    target.ifindex,
-                    target.local_mac,
-                    target.local_ip,
-                    target.gateway_ip,
-                    PROBE_TIMEOUT,
-                )
+            move |target: GatewayArpTarget| {
+                let dp = probe_dp.clone();
+                async move {
+                    if dp.vlan().layers() > 0 {
+                        probe_gateway_mac_vlan(
+                            dp.ctrl_hub(),
+                            dp.vlan(),
+                            dp.vlan_key(target.ifindex),
+                            target,
+                            PROBE_TIMEOUT,
+                        )
+                        .await
+                    } else {
+                        probe_gateway_mac(
+                            target.ifindex,
+                            target.local_mac,
+                            target.local_ip,
+                            target.gateway_ip,
+                            PROBE_TIMEOUT,
+                        )
+                        .await
+                    }
+                }
             },
             move |target: &Arc<GatewayArpTarget>, mac| {
-                if dataplane.confirm_gateway_mac(target, mac) {
-                    tracing::info!(chain = dataplane.id(), ifindex = target.ifindex, gateway = %target.gateway_ip, %mac, "confirmed WAN gateway MAC");
+                if confirm_dp.confirm_gateway_mac(target, mac) {
+                    tracing::info!(chain = confirm_dp.id(), ifindex = target.ifindex, gateway = %target.gateway_ip, %mac, "confirmed WAN gateway MAC");
+                }
+                if confirm_dp.vlan().layers() > 0 {
+                    let ifindex = target.ifindex;
+                    let gateway_ip = target.gateway_ip;
+                    tokio::spawn(sync_vlan_kernel_neigh(ifindex, gateway_ip, mac));
                 }
             },
         )

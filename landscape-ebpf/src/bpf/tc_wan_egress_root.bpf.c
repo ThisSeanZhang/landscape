@@ -66,9 +66,15 @@ static __always_inline int prepare_forwarded_ipv4(struct __sk_buff *skb) {
             struct mac_key_v4 key = {.addr = next_hop};
             struct mac_value_v4 *entry = bpf_map_lookup_elem(&ip_mac_v4, &key);
             if (!entry || entry->ifindex != skb->ifindex || (entry->mac[0] & 1) ||
-                is_zero_mac(entry->mac))
-                goto pending;
-            dmac = entry->mac;
+                is_zero_mac(entry->mac)) {
+                if (next_hop == egress_binding.gateway_ip4 && confirmed_gateway_mac) {
+                    gateway_mac = confirmed_gateway_mac;
+                } else {
+                    goto pending;
+                }
+            } else {
+                dmac = entry->mac;
+            }
         }
         u8 src[6];
 #pragma unroll

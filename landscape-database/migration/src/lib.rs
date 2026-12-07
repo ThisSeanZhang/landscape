@@ -62,6 +62,7 @@ mod m20261031_053957_ddns_per_record_limit;
 mod m20261127_000000_wan_link_pd_default_router;
 mod m20261127_000001_flow_balance_mode;
 mod m20261204_000000_iface_create_dev_type_json;
+mod m20261207_000000_wan_link_vlan;
 mod tables;
 
 pub struct Migrator;
@@ -130,6 +131,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261127_000000_wan_link_pd_default_router::Migration),
             Box::new(m20261127_000001_flow_balance_mode::Migration),
             Box::new(m20261204_000000_iface_create_dev_type_json::Migration),
+            Box::new(m20261207_000000_wan_link_vlan::Migration),
         ]
     }
 }

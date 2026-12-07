@@ -11,7 +11,7 @@ mod gateway;
 mod gateway6;
 pub mod scan;
 
-pub use gateway::probe_gateway_mac;
+pub use gateway::{probe_gateway_mac, probe_gateway_mac_vlan};
 pub use gateway6::probe_gateway_mac6;
 
 fn open_l2_socket(ifindex: u32, protocol: u16) -> io::Result<AsyncFd<Socket>> {

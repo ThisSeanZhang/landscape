@@ -404,6 +404,7 @@ mod wan_link_ref_tests {
             attach_iface_name: attach.to_string(),
             link_chain_id: 0,
             kind,
+            vlan: Default::default(),
             v4: Default::default(),
             pd: Default::default(),
             nat: Default::default(),

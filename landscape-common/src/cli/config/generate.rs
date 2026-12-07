@@ -224,6 +224,7 @@ impl ConfigCliArgs {
             attach_iface_name: wan_iface.to_string(),
             link_chain_id: 0,
             kind: WanLinkKind::Ethernet,
+            vlan: Default::default(),
             v4: WanLinkV4Config::default(),
             pd: Default::default(),
             nat: WanLinkNatConfig::default(),

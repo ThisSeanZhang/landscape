@@ -50,6 +50,13 @@ export default {
     "Attach interface '{iface_name}' cannot be an existing PPP interface",
   "wan_link.ppp_iface_conflict":
     "PPPoE interface '{ppp_iface_name}' conflicts with an existing interface",
+  "wan_link.vlan.invalid_vid":
+    "VLAN {field} ({vid}) must be between 1 and 4094",
+  "wan_link.vlan.invalid_pcp": "VLAN {field} ({pcp}) must be between 0 and 7",
+  "wan_link.vlan.invalid_tpid":
+    "QinQ outer_tpid ({tpid}) must be 0x88a8 (802.1ad) or 0x8100 (802.1Q)",
+  "wan_link.vlan.unsupported_for_pppd":
+    "Native VLAN on WAN link is not supported in PPPD mode; attach PPPD to a kernel VLAN interface instead",
   "wan_link.delete_enabled_pppd":
     "Disable the PPPD link '{0}' before deleting it",
 };

@@ -282,6 +282,7 @@ mod tests {
                 attach_iface_name: attach.to_string(),
                 link_chain_id: 0,
                 kind: WanLinkKind::Ethernet,
+                vlan: Default::default(),
                 v4: Default::default(),
                 pd: Default::default(),
                 nat: WanLinkNatConfig {
@@ -540,6 +541,7 @@ mod tests {
                 attach_iface_name: "eth0".to_string(),
                 link_chain_id: 0,
                 kind: landscape_common::domain::wan::link::WanLinkKind::Ethernet,
+                vlan: Default::default(),
                 v4: Default::default(),
                 pd: Default::default(),
                 nat: Default::default(),

@@ -1,13 +1,15 @@
 use std::io::{self, Read};
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use landscape_common::domain::wan::link::GatewayArpTarget;
 use landscape_common::net::MacAddr;
+use landscape_ebpf::chain::wan_ctrl::{CtrlKind, VlanEncap, VlanKey, WanCtrlHub};
 use tokio::io::Interest;
 use tokio::time::{Instant, timeout_at};
 
-use super::{build_arp_request_packet, open_arp_socket, parse_arp_reply};
+use super::{build_arp_request_packet, open_arp_socket, open_l2_socket, parse_arp_reply};
 
 /// Broadcast one IPv4 ARP request on the given WAN interface.
 /// Returns the gateway's advertised MAC, or `None` if no matching reply arrives in time.
@@ -40,6 +42,45 @@ pub async fn probe_gateway_mac(
             Err(_) => break,
         };
         if let Some(mac) = gateway_reply(&frame[..len], local_mac, local_ip, gateway_ip) {
+            return Ok(Some(mac));
+        }
+    }
+    Ok(None)
+}
+
+/// Broadcast one VLAN-tagged IPv4 ARP request over a TX-only `AF_PACKET` socket
+/// and receive the ARP reply from the eBPF `WanCtrlHub` (`CtrlKind::Arp`).
+pub async fn probe_gateway_mac_vlan(
+    ctrl_hub: &Arc<WanCtrlHub>,
+    vlan: VlanEncap,
+    vlan_key: VlanKey,
+    target: GatewayArpTarget,
+    timeout: Duration,
+) -> io::Result<Option<MacAddr>> {
+    target.validate()?;
+    let GatewayArpTarget { ifindex, local_mac, local_ip, gateway_ip } = target;
+
+    let (mut rx, _guard) =
+        ctrl_hub.subscribe(vlan_key, CtrlKind::Arp, 64).map_err(io::Error::other)?;
+    let socket = open_l2_socket(ifindex, 0)?;
+    let untagged = build_arp_request_packet(gateway_ip, local_mac, local_ip);
+    let request = vlan.wrap_eth_frame(&untagged);
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "ARP timeout is too large"))?;
+    let sent =
+        timeout_at(deadline, socket.async_io(Interest::WRITABLE, |s| s.send(&request))).await??;
+    if sent != request.len() {
+        return Err(io::Error::new(io::ErrorKind::WriteZero, "incomplete ARP request"));
+    }
+
+    while Instant::now() < deadline {
+        let frame = match timeout_at(deadline, rx.recv()).await {
+            Ok(Some(frame)) => frame,
+            Ok(None) | Err(_) => break,
+        };
+        let stripped = VlanEncap::strip_inline_vlans(&frame.data);
+        if let Some(mac) = gateway_reply(stripped.as_ref(), local_mac, local_ip, gateway_ip) {
             return Ok(Some(mac));
         }
     }

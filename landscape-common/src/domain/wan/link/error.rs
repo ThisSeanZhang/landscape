@@ -122,6 +122,24 @@ pub enum WanLinkConfigError {
     #[error("PPPoE interface '{ppp_iface_name}' conflicts with an existing interface")]
     #[api_error(id = "wan_link.ppp_iface_conflict", status = 409)]
     PppIfaceConflictsWithExisting { ppp_iface_name: String },
+
+    #[error("VLAN {field} ({vid}) must be between 1 and 4094")]
+    #[api_error(id = "wan_link.vlan.invalid_vid", status = 422)]
+    InvalidVlanId { field: &'static str, vid: u16 },
+
+    #[error("VLAN {field} ({pcp}) must be between 0 and 7")]
+    #[api_error(id = "wan_link.vlan.invalid_pcp", status = 422)]
+    InvalidVlanPcp { field: &'static str, pcp: u8 },
+
+    #[error("QinQ outer_tpid (0x{tpid:04x}) must be 0x88a8 (802.1ad) or 0x8100 (802.1Q)")]
+    #[api_error(id = "wan_link.vlan.invalid_tpid", status = 422)]
+    InvalidVlanTpid { tpid: u16 },
+
+    #[error(
+        "Native VLAN on WAN link is not supported in PPPD mode; attach PPPD to a kernel VLAN interface instead"
+    )]
+    #[api_error(id = "wan_link.vlan.unsupported_for_pppd", status = 422)]
+    VlanUnsupportedForPppd,
 }
 
 /// Runtime / live-interface WAN link error.

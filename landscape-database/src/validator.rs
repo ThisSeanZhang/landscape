@@ -163,6 +163,7 @@ mod tests {
                 ac: None,
                 plugin: Default::default(),
             },
+            vlan: Default::default(),
             v4: Default::default(),
             pd: Default::default(),
             nat: Default::default(),

@@ -51,13 +51,18 @@ static __always_inline int prepare_forwarded_ipv4(struct xdp_md *ctx) {
 
     if (unlikely((dst & mask) == (egress_binding.wan_ip4 & mask))) {
         // On-link: resolve the neighbour MAC like the TC egress root. XDP has
-        // no neighbour-pending exit, so an unresolved peer is dropped.
+        // no neighbour-pending exit, so an unresolved peer is dropped (with a
+        // fallback to confirmed_gateway_mac when targeting the gateway itself).
         struct mac_key_v4 key = {.addr = dst};
         struct mac_value_v4 *entry = bpf_map_lookup_elem(&ip_mac_v4, &key);
         if (!entry || entry->ifindex != egress_binding.ifindex || (entry->mac[0] & 1) ||
-            is_zero_mac(entry->mac))
-            return XDP_DROP;
-        __builtin_memcpy(eth->h_dest, entry->mac, sizeof(eth->h_dest));
+            is_zero_mac(entry->mac)) {
+            __u64 mac = (dst == egress_binding.gateway_ip4) ? confirmed_gateway_mac : 0;
+            if (unlikely(!mac)) return XDP_DROP;
+            __builtin_memcpy(eth->h_dest, &mac, sizeof(eth->h_dest));
+        } else {
+            __builtin_memcpy(eth->h_dest, entry->mac, sizeof(eth->h_dest));
+        }
     } else {
         __u64 mac = confirmed_gateway_mac;
         if (unlikely(!mac)) return XDP_DROP;

@@ -53,6 +53,9 @@ pub struct WanLinkConfig {
     pub link_chain_id: u16,
     #[serde(default)]
     pub kind: WanLinkKind,
+    /// Optional native eBPF VLAN encapsulation (single 802.1Q or double QinQ).
+    #[serde(default)]
+    pub vlan: WanLinkVlanConfig,
     #[serde(default)]
     pub v4: WanLinkV4Config,
     #[serde(default)]
@@ -132,6 +135,41 @@ pub enum WanLinkKind {
         #[serde(default)]
         redial_backoff_base_secs: Option<u64>,
     },
+}
+
+fn default_qinq_tpid() -> u16 {
+    0x88a8
+}
+
+/// Optional native eBPF VLAN encapsulation for a WAN link.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum WanLinkVlanConfig {
+    #[default]
+    None,
+    Single {
+        vid: u16,
+        #[serde(default)]
+        pcp: u8,
+    },
+    #[serde(rename = "qinq")]
+    QinQ {
+        #[serde(default = "default_qinq_tpid")]
+        outer_tpid: u16,
+        s_vid: u16,
+        #[serde(default)]
+        s_pcp: u8,
+        c_vid: u16,
+        #[serde(default)]
+        c_pcp: u8,
+    },
+}
+
+impl WanLinkVlanConfig {
+    pub fn is_tagged(&self) -> bool {
+        !matches!(self, Self::None)
+    }
 }
 
 /// IPv4 acquisition section of a link.
@@ -365,6 +403,9 @@ impl ValidatableConfig for WanLinkConfig {
         match &self.kind {
             WanLinkKind::Ethernet => {}
             WanLinkKind::Pppd { ppp_iface_name, peer_id, password, ac, plugin } => {
+                if self.vlan.is_tagged() {
+                    return Err(WanLinkConfigError::VlanUnsupportedForPppd.into());
+                }
                 crate::domain::wan::pppd::validate_ppp_iface_name(ppp_iface_name)?;
                 if ppp_iface_name == &self.attach_iface_name {
                     return Err(WanLinkConfigError::PppSameAsAttachIface {
@@ -383,6 +424,43 @@ impl ValidatableConfig for WanLinkConfig {
                 .validate()?;
             }
             WanLinkKind::PppoeNative { .. } => {}
+        }
+
+        match self.vlan {
+            WanLinkVlanConfig::None => {}
+            WanLinkVlanConfig::Single { vid, pcp } => {
+                if !(1..=4094).contains(&vid) {
+                    return Err(WanLinkConfigError::InvalidVlanId { field: "vid", vid }.into());
+                }
+                if pcp > 7 {
+                    return Err(WanLinkConfigError::InvalidVlanPcp { field: "pcp", pcp }.into());
+                }
+            }
+            WanLinkVlanConfig::QinQ { outer_tpid, s_vid, s_pcp, c_vid, c_pcp } => {
+                if outer_tpid != 0x88a8 && outer_tpid != 0x8100 {
+                    return Err(WanLinkConfigError::InvalidVlanTpid { tpid: outer_tpid }.into());
+                }
+                if !(1..=4094).contains(&s_vid) {
+                    return Err(
+                        WanLinkConfigError::InvalidVlanId { field: "s_vid", vid: s_vid }.into()
+                    );
+                }
+                if !(1..=4094).contains(&c_vid) {
+                    return Err(
+                        WanLinkConfigError::InvalidVlanId { field: "c_vid", vid: c_vid }.into()
+                    );
+                }
+                if s_pcp > 7 {
+                    return Err(
+                        WanLinkConfigError::InvalidVlanPcp { field: "s_pcp", pcp: s_pcp }.into()
+                    );
+                }
+                if c_pcp > 7 {
+                    return Err(
+                        WanLinkConfigError::InvalidVlanPcp { field: "c_pcp", pcp: c_pcp }.into()
+                    );
+                }
+            }
         }
 
         if let Some(expected_pd_len) = self.pd.expected_pd_len

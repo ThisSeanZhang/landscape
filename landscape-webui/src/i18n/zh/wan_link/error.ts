@@ -46,5 +46,11 @@ export default {
     "挂载网卡 '{iface_name}' 不能是已有的 PPP 接口",
   "wan_link.ppp_iface_conflict":
     "PPPoE 接口 '{ppp_iface_name}' 与现有网卡名称冲突",
+  "wan_link.vlan.invalid_vid": "VLAN {field} ({vid}) 必须介于 1～4094 之间",
+  "wan_link.vlan.invalid_pcp": "VLAN {field} ({pcp}) 必须介于 0～7 之间",
+  "wan_link.vlan.invalid_tpid":
+    "QinQ outer_tpid ({tpid}) 必须为 0x88a8 (802.1ad) 或 0x8100 (802.1Q)",
+  "wan_link.vlan.unsupported_for_pppd":
+    "WAN 链路在 PPPD 模式下不支持原生 VLAN；请将 PPPD 挂载到内核 VLAN 接口",
   "wan_link.delete_enabled_pppd": "请先停用 PPPD 链路 (ID: {0}) 后再删除",
 };

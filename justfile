@@ -35,7 +35,7 @@ fmt *args:
     ./fmt.sh "$@"
 
 # Run all Containerlab cases in sequence
-e2e: e2e-lan e2e-wan-gateway-arp e2e-wan-gateway-ns e2e-wan-dhcp-client e2e-gateway e2e-acme e2e-pppoe e2e-dns-negative-cache
+e2e: e2e-lan e2e-wan-gateway-arp e2e-wan-gateway-ns e2e-wan-dhcp-client e2e-wan-dhcp-vlan e2e-gateway e2e-acme e2e-pppoe e2e-dns-negative-cache
 
 # Check active gateway ARP and forwarded IPv4 Ethernet headers on the WAN
 e2e-wan-gateway-arp:
@@ -47,6 +47,10 @@ e2e-wan-gateway-ns:
 
 e2e-wan-dhcp-client:
     ./tests/e2e/containerlab/cases/wan/dhcp-client/run.sh
+
+# Verify native eBPF VLAN + WAN DHCPv4 client DORA, gateway ARP, NAT, and T1 renew
+e2e-wan-dhcp-vlan:
+    ./tests/e2e/containerlab/cases/wan/dhcp-vlan/run.sh
 
 # Run LAN forwarding, DHCP acquisition and renewal cases
 e2e-lan: e2e-lan-static e2e-lan-dhcp e2e-lan-dhcp-renew
@@ -68,11 +72,15 @@ e2e-dns-negative-cache:
     ./tests/e2e/containerlab/cases/dns/negative-cache/run.sh
 
 # Run all PPPoE cases
-e2e-pppoe: e2e-pppoe-redial-udp
+e2e-pppoe: e2e-pppoe-redial-udp e2e-pppoe-vlan
 
 # Verify an existing UDP socket recovers after a forced PPPoE redial
 e2e-pppoe-redial-udp:
     ./tests/e2e/containerlab/cases/pppoe/redial-udp/run.sh
+
+# Verify native eBPF VLAN + PPPoE dial, UDP NAT forwarding, and forced redial
+e2e-pppoe-vlan:
+    ./tests/e2e/containerlab/cases/pppoe/vlan/run.sh
 
 # Run all Gateway cases
 e2e-gateway: e2e-gateway-rewrite e2e-gateway-sni e2e-gateway-update e2e-gateway-ipv6-tls

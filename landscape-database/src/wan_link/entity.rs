@@ -23,6 +23,7 @@ pub struct Model {
     pub attach_iface_name: String,
     pub link_chain_id: u16,
     pub kind: DBJson,
+    pub vlan: DBJson,
     pub v4: DBJson,
     pub pd: DBJson,
     pub nat: DBJson,
@@ -107,6 +108,7 @@ impl From<Model> for WanLinkConfig {
             attach_iface_name: entity.attach_iface_name,
             link_chain_id: entity.link_chain_id,
             kind: serde_json::from_value(entity.kind).unwrap(),
+            vlan: serde_json::from_value(entity.vlan).unwrap_or_default(),
             v4: serde_json::from_value(entity.v4).unwrap(),
             pd: serde_json::from_value(entity.pd).unwrap(),
             nat: serde_json::from_value(entity.nat).unwrap(),
@@ -132,6 +134,7 @@ impl UpdateActiveModel<ActiveModel> for WanLinkConfig {
         active.attach_iface_name = Set(self.attach_iface_name);
         active.link_chain_id = Set(self.link_chain_id);
         active.kind = Set(serde_json::to_value(&self.kind).unwrap());
+        active.vlan = Set(serde_json::to_value(self.vlan).unwrap());
         active.v4 = Set(serde_json::to_value(&self.v4).unwrap());
         active.pd = Set(serde_json::to_value(&self.pd).unwrap());
         active.nat = Set(serde_json::to_value(&self.nat).unwrap());
@@ -157,6 +160,7 @@ mod tests {
                 attach_iface_name TEXT NOT NULL,
                 link_chain_id INTEGER NOT NULL DEFAULT 0,
                 kind TEXT NOT NULL,
+                vlan TEXT NOT NULL DEFAULT '{"t":"none"}',
                 v4 TEXT NOT NULL,
                 pd TEXT NOT NULL,
                 nat TEXT NOT NULL,
