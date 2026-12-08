@@ -40,7 +40,7 @@ static __always_inline void tc_pppoe_encap(struct __sk_buff *skb) {
     if ((void *)(eth + 1) > data_end) return;
 
     u64 adj_flag = is_v6 ? BPF_F_ADJ_ROOM_ENCAP_L3_IPV6 : BPF_F_ADJ_ROOM_ENCAP_L3_IPV4;
-
+    adj_flag = adj_flag | BPF_F_ADJ_ROOM_FIXED_GSO;
     struct pppoe_egress_tmpl hdr = pppoe_tmpl;
     hdr.length = bpf_htons(skb->len - 14 + 2);
     hdr.protocol = is_v6 ? ETH_P_PPP_IPV6 : ETH_P_PPP_IPV4;

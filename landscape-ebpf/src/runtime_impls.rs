@@ -322,6 +322,10 @@ fn kernel_default_route_args(
     nexthops: &[landscape_common::route::RouteTargetInfo],
 ) -> Vec<String> {
     let mut args: Vec<String> = prefix.iter().map(|arg| (*arg).to_string()).collect();
+    if let Some(mtu) = nexthops.iter().filter_map(|n| n.mtu).filter(|&m| m > 0).min() {
+        args.push("mtu".to_string());
+        args.push(mtu.to_string());
+    }
     for nexthop in nexthops {
         args.push("nexthop".to_string());
         if nexthop.dev_only_nexthop {
@@ -486,6 +490,38 @@ mod kernel_default_tests {
                 "nexthop",
                 "dev",
                 "ppp0",
+                "weight",
+                "1",
+            ])
+        );
+    }
+
+    #[test]
+    fn route_mtu_uses_minimum_non_zero_target_mtu() {
+        let args = kernel_default_ipv4_args(&[
+            target("eth0", "192.168.1.1", 1, false).with_mtu(Some(1492)),
+            target("eth1", "192.168.2.1", 1, false).with_mtu(Some(1480)),
+        ]);
+        assert_eq!(
+            args,
+            strs(&[
+                "route",
+                "replace",
+                "default",
+                "mtu",
+                "1480",
+                "nexthop",
+                "via",
+                "192.168.1.1",
+                "dev",
+                "eth0",
+                "weight",
+                "1",
+                "nexthop",
+                "via",
+                "192.168.2.1",
+                "dev",
+                "eth1",
                 "weight",
                 "1",
             ])

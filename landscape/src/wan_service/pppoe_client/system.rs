@@ -26,6 +26,7 @@ pub(crate) struct SessionHandle {
     server_mac: Vec<u8>,
     ipv6cp_server_id: Option<Vec<u8>>,
     pub(crate) ipv6cp_client_linklocal: Option<std::net::Ipv6Addr>,
+    pub(crate) mtu: u16,
     prev_ipv6_linklocal: Option<std::net::Ipv6Addr>,
     iface_name: String,
     connected_at: std::time::Instant,
@@ -83,10 +84,6 @@ impl SessionHandle {
         route_service.remove_ipv4_lan_route(&self.iface_name).await;
         dataplane.unbind_wan_ipv4();
 
-        let _ = std::process::Command::new("ip")
-            .args(["link", "set", "dev", &self.iface_name, "mtu", "1500"])
-            .output();
-
         // Withdraw the session key and detach the per-link stages.
         drop(self._session_guard);
 
@@ -106,7 +103,10 @@ pub(crate) async fn create_session(
     route_service: &IpRouteService,
     dataplane: &Arc<WanLinkDataplane>,
 ) -> Result<SessionHandle, PppoeError> {
-    let mru = lcp.mru.min(config.requested_mru);
+    let mut mru = lcp.mru.min(config.requested_mru);
+    if lcp.peer_mru > 0 {
+        mru = mru.min(lcp.peer_mru);
+    }
     let client_ip = nego.client_ip;
     let server_ip = nego.server_ip;
     let iface_name = &config.iface_name;
@@ -123,13 +123,6 @@ pub(crate) async fn create_session(
     );
 
     dataplane.bind_pppoe_ipv4(index, client_ip, server_ip, iface_mac);
-
-    if let Err(e) = std::process::Command::new("ip")
-        .args(["link", "set", "dev", iface_name, "mtu", &format!("{}", mru)])
-        .output()
-    {
-        tracing::error!("failed to set iface MTU for native PPPoE: {e:?}");
-    }
 
     if let Err(e) = std::process::Command::new("ip")
         .args([
@@ -167,7 +160,8 @@ pub(crate) async fn create_session(
                     client_ip,
                     server_ip,
                     config.default_router,
-                ),
+                )
+                .with_mtu(Some(mru)),
             ),
         )
         .await;
@@ -300,6 +294,7 @@ pub(crate) async fn create_session(
         server_mac: lcp.server_mac.clone(),
         ipv6cp_server_id: nego.ipv6cp_server_id.clone(),
         ipv6cp_client_linklocal: client_linklocal_v6,
+        mtu: mru,
         prev_ipv6_linklocal: prev_linklocal_v6,
         iface_name: iface_name.clone(),
         connected_at: std::time::Instant::now(),

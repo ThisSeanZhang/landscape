@@ -20,7 +20,7 @@ use landscape_common::domain::flow::mark::SocketMark;
 use landscape_common::route::WanRouteTarget;
 use netlink_packet_route::AddressFamily;
 use netlink_packet_route::route::{
-    RouteAttribute, RouteHeader, RouteMessage, RouteProtocol, RouteScope,
+    RouteAttribute, RouteHeader, RouteMessage, RouteMetric, RouteProtocol, RouteScope,
 };
 use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleHeader, RuleMessage};
 use rtnetlink::{IpVersion, RouteMessageBuilder};
@@ -103,6 +103,9 @@ pub fn build_skip_route_route_message(target: &WanRouteTarget) -> Option<RouteMe
     }
 
     let mut msg = builder.build();
+    if let Some(mtu) = target.info.mtu.filter(|&m| m > 0) {
+        msg.attributes.push(RouteAttribute::Metrics(vec![RouteMetric::Mtu(u32::from(mtu))]));
+    }
     // Match iproute2 wire format: `RTA_TABLE` holds IDs > 255 while `rtm_table` stays 0.
     if table_id > u32::from(u8::MAX) {
         msg.header.table = RouteHeader::RT_TABLE_UNSPEC;
@@ -445,7 +448,8 @@ mod tests {
                 Ipv4Addr::new(100, 65, 247, 59),
                 Ipv4Addr::new(100, 65, 0, 1),
                 false,
-            ),
+            )
+            .with_mtu(Some(1492)),
         );
         let msg = build_skip_route_route_message(&pppoe).expect("pppoe route message");
         assert_eq!(msg.header.address_family, AddressFamily::Inet);
@@ -463,6 +467,7 @@ mod tests {
         assert!(msg.attributes.contains(&RouteAttribute::PrefSource(RouteAddress::Inet(
             Ipv4Addr::new(100, 65, 247, 59)
         ))));
+        assert!(msg.attributes.contains(&RouteAttribute::Metrics(vec![RouteMetric::Mtu(1492)])));
 
         let pppd = WanRouteTarget::link(
             4,

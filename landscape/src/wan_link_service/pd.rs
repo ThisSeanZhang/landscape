@@ -69,6 +69,7 @@ fn wan_route_info(iface: &SessionIface, default_router: bool) -> RouteTargetInfo
         Ipv6Addr::UNSPECIFIED,
         default_router,
     )
+    .with_mtu(iface.mtu)
 }
 
 #[cfg(test)]
@@ -84,5 +85,11 @@ mod tests {
     fn default_router_flag_is_published() {
         assert!(wan_route_info(&iface(), true).default_route);
         assert!(!wan_route_info(&iface(), false).default_route);
+    }
+
+    #[test]
+    fn session_mtu_is_propagated() {
+        assert_eq!(wan_route_info(&iface(), true).mtu, None);
+        assert_eq!(wan_route_info(&iface().with_mtu(Some(1492)), true).mtu, Some(1492));
     }
 }

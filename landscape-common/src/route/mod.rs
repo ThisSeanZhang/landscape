@@ -36,6 +36,12 @@ pub struct RouteTargetInfo {
     /// e.g. point-to-point links whose peer may be unnumbered.
     #[serde(default)]
     pub dev_only_nexthop: bool,
+
+    /// Optional per-route MTU (`RTAX_MTU`), used by native PPPoE links so
+    /// host-originated traffic stays within the negotiated MRU while the
+    /// underlying physical NIC keeps its native 1500-byte MTU for XDP.
+    #[serde(default)]
+    pub mtu: Option<u16>,
 }
 
 impl RouteTargetInfo {
@@ -57,6 +63,7 @@ impl RouteTargetInfo {
             iface_ip: IpAddr::V4(iface_ip),
             gateway_ip: IpAddr::V4(gateway_ip),
             dev_only_nexthop: false,
+            mtu: None,
         }
     }
 
@@ -78,6 +85,7 @@ impl RouteTargetInfo {
             iface_ip: IpAddr::V6(iface_ip),
             gateway_ip: IpAddr::V6(gateway_ip),
             dev_only_nexthop: false,
+            mtu: None,
         }
     }
 
@@ -99,7 +107,14 @@ impl RouteTargetInfo {
             iface_ip: IpAddr::V4(local),
             gateway_ip: IpAddr::V4(peer),
             dev_only_nexthop: true,
+            mtu: None,
         }
+    }
+
+    /// Attach an optional per-route MTU (`RTAX_MTU`).
+    pub fn with_mtu(mut self, mtu: Option<u16>) -> Self {
+        self.mtu = mtu;
+        self
     }
 
     /// Test-support only.
@@ -114,6 +129,7 @@ impl RouteTargetInfo {
             iface_ip: ip,
             gateway_ip: ip,
             dev_only_nexthop: false,
+            mtu: None,
         }
     }
 
@@ -129,6 +145,7 @@ impl RouteTargetInfo {
                 iface_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
                 gateway_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
                 dev_only_nexthop: false,
+                mtu: None,
             },
             RouteTargetInfo {
                 weight: 0,
@@ -140,6 +157,7 @@ impl RouteTargetInfo {
                 iface_ip: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
                 gateway_ip: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
                 dev_only_nexthop: false,
+                mtu: None,
             },
         )
     }

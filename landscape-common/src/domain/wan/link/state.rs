@@ -15,6 +15,9 @@ pub struct SessionIface {
     pub mac: Option<MacAddr>,
     /// IPv6CP link-local (native PPPoE); stable DHCPv6 source when present.
     pub v6_linklocal: Option<Ipv6Addr>,
+    /// Negotiated session L3 MTU (e.g. native PPPoE MRU) when narrower than
+    /// the physical carrier MTU; propagated to IPv6 PD routes and MSS clamp.
+    pub mtu: Option<u16>,
 }
 
 impl SessionIface {
@@ -24,11 +27,17 @@ impl SessionIface {
             iface_name: iface_name.into(),
             mac,
             v6_linklocal: None,
+            mtu: None,
         }
     }
 
     pub fn with_v6_linklocal(mut self, addr: Option<Ipv6Addr>) -> Self {
         self.v6_linklocal = addr;
+        self
+    }
+
+    pub fn with_mtu(mut self, mtu: Option<u16>) -> Self {
+        self.mtu = mtu;
         self
     }
 

@@ -289,7 +289,8 @@ pub async fn run(
                             session_handle
                                 .as_ref()
                                 .and_then(|handle| handle.ipv6cp_client_linklocal),
-                        ),
+                        )
+                        .with_mtu(session_handle.as_ref().map(|handle| handle.mtu)),
                         Some(WanV4Lease::new(config.index, nego_result.client_ip)),
                     );
                 }
