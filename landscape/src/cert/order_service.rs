@@ -168,8 +168,6 @@ struct GeneratedCertMaterial {
 }
 
 impl CertService {
-    const ACCOUNT_STATUS_HINT_PREFIX: &'static str = "ACME account status:";
-
     pub async fn new(
         store_provider: LandscapeDBServiceProvider,
         account_service: CertAccountService,
@@ -494,59 +492,14 @@ impl CertService {
         Ok(())
     }
 
-    pub async fn ensure_account_mutation_allowed(&self, account_id: Uuid) -> Result<(), CertError> {
-        let certs = self.list().await?;
-        let mut blockers = Vec::new();
-
-        for cert in certs {
-            let CertType::Acme(acme) = &cert.cert_type else {
-                continue;
-            };
-            if acme.account_id != account_id {
-                continue;
-            }
-
-            if matches!(
-                cert.status,
-                CertStatus::Processing
-                    | CertStatus::Ready
-                    | CertStatus::Valid
-                    | CertStatus::Expired
-            ) {
-                blockers.push(format!("{}({:?})", cert.id, cert.status));
-            }
-        }
-
-        if blockers.is_empty() {
-            return Ok(());
-        }
-
-        blockers.sort_unstable();
-        Err(CertError::Config(CertConfigError::AccountHasActiveCertificates(blockers.join(", "))))
-    }
-
-    pub async fn sync_account_status_hint(&self, account_id: Uuid, account_status: &AccountStatus) {
-        let tx_result = match self
-            .store
-            .sync_account_status_hint_tx(
-                account_id,
-                account_status,
-                Self::ACCOUNT_STATUS_HINT_PREFIX,
-            )
-            .await
-        {
-            Ok(result) => result,
-            Err(e) => {
-                tracing::warn!("Failed to sync cert/account status hint in transaction: {e}");
-                return;
-            }
-        };
-
-        for cert_id in &tx_result.cancelled_cert_ids {
+    /// Applies post-commit runtime side effects after an atomic account status
+    /// transition cancelled in-flight certificates in the database.
+    pub async fn apply_account_status_sync(&self, cancelled_cert_ids: Vec<Uuid>) {
+        for cert_id in &cancelled_cert_ids {
             self.tasks.cancel_task(*cert_id);
         }
 
-        if !tx_result.changed_cert_ids.is_empty() && self.reload_api_tls_mapping().await.is_err() {
+        if !cancelled_cert_ids.is_empty() && self.reload_api_tls_mapping().await.is_err() {
             tracing::warn!("Failed to reload API TLS mapping after account status sync");
         }
     }
@@ -669,7 +622,9 @@ impl CertService {
                 ))));
             }
 
-            let verified_account = self.account_service.verify_account(acme.account_id).await?;
+            let verify_outcome = self.account_service.verify_account(acme.account_id).await?;
+            self.apply_account_status_sync(verify_outcome.cancelled_cert_ids).await;
+            let verified_account = verify_outcome.account;
 
             if !matches!(verified_account.status, AccountStatus::Registered) {
                 return Err(CertError::Service(CertServiceError::IssuanceFailed(format!(

@@ -98,9 +98,9 @@ async fn register_cert_account(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<CertAccountConfig> {
-    let result = state.managed.cert_account_service.register_account(id).await?;
-    state.managed.cert_service.sync_account_status_hint(id, &result.status).await;
-    LandscapeApiResp::success(result)
+    let outcome = state.managed.cert_account_service.register_account(id).await?;
+    state.managed.cert_service.apply_account_status_sync(outcome.cancelled_cert_ids).await;
+    LandscapeApiResp::success(outcome.account)
 }
 
 #[utoipa::path(
@@ -118,9 +118,9 @@ async fn verify_cert_account(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<CertAccountConfig> {
-    let result = state.managed.cert_account_service.verify_account(id).await?;
-    state.managed.cert_service.sync_account_status_hint(id, &result.status).await;
-    LandscapeApiResp::success(result)
+    let outcome = state.managed.cert_account_service.verify_account(id).await?;
+    state.managed.cert_service.apply_account_status_sync(outcome.cancelled_cert_ids).await;
+    LandscapeApiResp::success(outcome.account)
 }
 
 #[utoipa::path(
@@ -138,8 +138,7 @@ async fn deactivate_cert_account(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<CertAccountConfig> {
-    state.managed.cert_service.ensure_account_mutation_allowed(id).await?;
-    let result = state.managed.cert_account_service.deactivate_account(id).await?;
-    state.managed.cert_service.sync_account_status_hint(id, &result.status).await;
-    LandscapeApiResp::success(result)
+    let outcome = state.managed.cert_account_service.deactivate_account(id).await?;
+    state.managed.cert_service.apply_account_status_sync(outcome.cancelled_cert_ids).await;
+    LandscapeApiResp::success(outcome.account)
 }

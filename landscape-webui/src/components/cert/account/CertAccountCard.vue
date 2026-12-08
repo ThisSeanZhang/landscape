@@ -43,6 +43,7 @@ function status_type(status?: string) {
     case "registered":
       return "success";
     case "registering":
+    case "deactivating":
       return "warning";
     case "error":
       return "error";
@@ -59,6 +60,8 @@ function status_label(status?: string) {
       return t("cert.status_registering");
     case "registered":
       return t("cert.status_registered");
+    case "deactivating":
+      return t("cert.status_deactivating");
     case "error":
       return t("cert.status_error");
     default:

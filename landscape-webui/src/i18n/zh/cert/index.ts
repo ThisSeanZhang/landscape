@@ -65,6 +65,7 @@ export default {
   status_unregistered: "未注册",
   status_registering: "注册中",
   status_registered: "已注册",
+  status_deactivating: "注销中",
   status_error: "错误",
   status_pending: "待处理",
   status_ready: "已就绪",
@@ -117,6 +118,9 @@ export default {
   cert_parse_failed: "证书解析失败",
   cert_private_key: "私钥",
   cert_status_message: "状态详情",
+  account_status_alert_title: "关联 ACME 账户状态异常",
+  account_status_alert_desc:
+    "账户 {name} 当前状态为「{status}」，可能影响证书签发或续期。",
   raw_pem_title: "原始 PEM（折叠）",
   download_cert: "下载证书",
   download_key: "下载 KEY",

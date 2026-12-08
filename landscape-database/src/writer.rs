@@ -11,7 +11,7 @@ use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelBehavior, ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction,
     DbErr, EntityTrait, FromQueryResult, IdenStatic, IntoActiveModel, Iterable, PrimaryKeyToColumn,
-    QueryFilter, TransactionTrait,
+    QueryFilter,
 };
 
 use crate::repository::UpdateActiveModel;
@@ -33,6 +33,7 @@ type IdTypeOf<E> = <<E as EntityTrait>::PrimaryKey as sea_orm::PrimaryKeyTrait>:
 /// `$body` takes `&DatabaseTransaction` and returns `Result<T, UpsertErr>`.
 macro_rules! txn_retry_loop {
     ($self:expr, $body:expr) => {{
+        use sea_orm::TransactionTrait as _;
         let mut retries = 0u32;
         loop {
             let txn = $self.db.begin().await?;
@@ -72,6 +73,8 @@ macro_rules! txn_retry_loop {
         }
     }};
 }
+
+pub(crate) use txn_retry_loop;
 
 /// Max attempts for a retryable write race.
 ///

@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { CertConfig } from "@landscape-router/types/api/schemas";
-import type { CertParsedInfo } from "@landscape-router/types/api/schemas";
+import type {
+  CertAccountConfig,
+  CertConfig,
+  CertParsedInfo,
+} from "@landscape-router/types/api/schemas";
+import { get_cert_account } from "@/api/cert/account";
 import { get_cert_info } from "@/api/cert/order";
 import { useI18n } from "vue-i18n";
 import { useFrontEndStore } from "@/stores/front_end_config";
@@ -17,6 +21,7 @@ const frontEndStore = useFrontEndStore();
 const parsed_info = ref<CertParsedInfo | null>(null);
 const parsed_loading = ref(false);
 const parsed_error = ref("");
+const acme_account = ref<CertAccountConfig | null>(null);
 const collapse_names = ref<string[]>([]);
 
 function format_ts(ts?: number | null) {
@@ -96,11 +101,31 @@ async function fetch_parsed_info() {
   }
 }
 
+const acme_account_status_label = computed(() => {
+  const status = acme_account.value?.status;
+  if (!status) return "";
+  return t(`cert.status_${status}`);
+});
+
+async function fetch_acme_account() {
+  const ct = props.cert?.cert_type;
+  if (!ct || ct.t !== "acme" || !ct.account_id) {
+    acme_account.value = null;
+    return;
+  }
+  try {
+    acme_account.value = await get_cert_account(ct.account_id);
+  } catch {
+    acme_account.value = null;
+  }
+}
+
 watch(
   [show, () => props.cert?.id],
   ([visible]) => {
     if (visible) {
       fetch_parsed_info();
+      fetch_acme_account();
     }
   },
   { immediate: true },
@@ -271,6 +296,23 @@ watch(
           </n-flex>
         </n-collapse-item>
       </n-collapse>
+
+      <n-alert
+        v-if="acme_account && acme_account.status !== 'registered'"
+        type="warning"
+        :show-icon="true"
+      >
+        <template #header>{{ t("cert.account_status_alert_title") }}</template>
+        {{
+          t("cert.account_status_alert_desc", {
+            name: mask_display(acme_account.name),
+            status: acme_account_status_label,
+          })
+        }}
+        <template v-if="acme_account.status_message">
+          ({{ mask_display(acme_account.status_message) }})
+        </template>
+      </n-alert>
 
       <n-alert v-if="cert.status_message" type="warning" :show-icon="true">
         <template #header>{{ t("cert.cert_status_message") }}</template>

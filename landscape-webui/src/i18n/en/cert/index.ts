@@ -65,6 +65,7 @@ export default {
   status_unregistered: "Unregistered",
   status_registering: "Registering",
   status_registered: "Registered",
+  status_deactivating: "Deactivating",
   status_error: "Error",
   status_pending: "Pending",
   status_ready: "Ready",
@@ -118,6 +119,9 @@ export default {
   cert_parse_failed: "Failed to parse certificate",
   cert_private_key: "Private Key",
   cert_status_message: "Status Details",
+  account_status_alert_title: "Associated ACME Account Not Ready",
+  account_status_alert_desc:
+    "Account {name} is currently {status}, which may prevent issuance or renewal.",
   raw_pem_title: "Raw PEM (collapsed)",
   download_cert: "Download Cert",
   download_key: "Download Key",
