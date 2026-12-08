@@ -1129,6 +1129,28 @@ impl ConfigStoreServiceController for WanLinkServiceManagerService {
         .map_err(|err| DbError::Internal(err.to_string()))?
     }
 
+    async fn apply_deleted(&self, old: Self::Config) -> Option<ServiceStatus> {
+        let service = self.clone();
+        let id = old.id;
+        match spawn_task_with_resource(task_label::task::WAN_LINK_CONFIG, id, async move {
+            let _delete = service.config_gate.write().await;
+            let status = service.get_service().stop_service(id.to_string()).await;
+            service.status_store.write().await.remove(&id);
+            service.runtime_status_store.remove(&id);
+            service.config_updates.remove(id);
+            service.notify_deleted(old).await;
+            status
+        })
+        .await
+        {
+            Ok(status) => status,
+            Err(err) => {
+                tracing::error!("failed to apply wan link deletion for {id}: {err}");
+                None
+            }
+        }
+    }
+
     async fn delete_and_stop_service(
         &self,
         id: Self::Id,

@@ -12,6 +12,7 @@ use landscape_common::{
     },
 };
 use landscape_database::iface::repository::NetIfaceRepository;
+use landscape_database::ops::iface::IfaceCascadeDeleted;
 use landscape_database::provider::LandscapeDBServiceProvider;
 
 use super::iface_config::from_live_iface;
@@ -91,10 +92,13 @@ impl IfaceManagerService {
         Ok(())
     }
 
-    pub async fn delete_offline_iface(&self, name: String) -> Result<(), IfaceError> {
+    pub async fn delete_offline_iface(
+        &self,
+        name: String,
+    ) -> Result<IfaceCascadeDeleted, IfaceError> {
         self.ensure_deletable_offline_iface(&name).await?;
-        let _ = self.delete(name).await?;
-        Ok(())
+        let (_, deleted) = self.store_service.iface_ops().delete_iface_cascade(name).await?;
+        Ok(deleted)
     }
 
     pub async fn manage_dev(&self, dev_name: String) -> Result<(), IfaceError> {
@@ -167,13 +171,13 @@ impl IfaceManagerService {
         Ok(())
     }
 
-    pub async fn delete_bridge(&self, name: String) -> Result<(), IfaceError> {
+    pub async fn delete_bridge(&self, name: String) -> Result<IfaceCascadeDeleted, IfaceError> {
         self.ensure_deletable_bridge(&name).await?;
         if get_iface_by_name(&name).await.is_some() && !crate::delete_bridge(name.clone()).await {
             return Err(IfaceServiceError::DeleteBridgeFailed { name }.into());
         }
-        let _ = self.delete(name).await?;
-        Ok(())
+        let (_, deleted) = self.store_service.iface_ops().delete_iface_cascade(name).await?;
+        Ok(deleted)
     }
 
     pub async fn create_vlan(&self, vlan_config: VlanCreate) -> Result<(), IfaceError> {
@@ -272,13 +276,13 @@ impl IfaceManagerService {
         Ok(())
     }
 
-    pub async fn delete_vlan(&self, name: String) -> Result<(), IfaceError> {
+    pub async fn delete_vlan(&self, name: String) -> Result<IfaceCascadeDeleted, IfaceError> {
         self.ensure_deletable_vlan(&name).await?;
         if get_iface_by_name(&name).await.is_some() && !crate::delete_vlan(name.clone()).await {
             return Err(IfaceServiceError::DeleteVlanFailed { name }.into());
         }
-        let _ = self.delete(name).await?;
-        Ok(())
+        let (_, deleted) = self.store_service.iface_ops().delete_iface_cascade(name).await?;
+        Ok(deleted)
     }
 
     pub async fn set_controller(
@@ -313,7 +317,7 @@ impl IfaceManagerService {
     pub async fn change_zone(
         &self,
         ChangeZone { iface_name, zone }: ChangeZone,
-    ) -> Result<(), IfaceError> {
+    ) -> Result<IfaceCascadeDeleted, IfaceError> {
         let mut link_config = self.resolve_existing_or_live_config(&iface_name).await?;
 
         if matches!(zone, IfaceZoneType::Wan) {
@@ -325,8 +329,8 @@ impl IfaceManagerService {
             link_config.controller_name = None;
         }
         link_config.zone_type = zone;
-        self.checked_set(link_config).await?;
-        Ok(())
+        let (_, deleted) = self.store_service.iface_ops().change_zone_cascade(link_config).await?;
+        Ok(deleted)
     }
 
     pub async fn change_wifi_mode(

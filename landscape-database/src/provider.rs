@@ -53,7 +53,7 @@ pub async fn rollback_interactive(config: &StoreRuntimeConfig) -> Result<(), DbE
 /// Storage provider; to be abstracted further if needed.
 #[derive(Clone)]
 pub struct LandscapeDBServiceProvider {
-    database: DatabaseConnection,
+    pub(crate) database: DatabaseConnection,
 }
 
 /// All connection failures are retried with the bounded backoff below: during

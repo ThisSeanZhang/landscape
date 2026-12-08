@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use landscape_common::{
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::error::DbError,
-    database::store::{Change, ConfigStore},
+    database::store::Change,
     domain::dns::rule::{DNSRuleConfig, DnsRuleConfigError},
     event::dns::DnsEvent,
 };
@@ -13,37 +13,22 @@ use landscape_database::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::dns::upstream_service::DnsUpstreamService;
-
 #[derive(Clone)]
 pub struct DNSRuleService {
     store: DNSRuleRepository,
     dns_events_tx: mpsc::Sender<DnsEvent>,
-    dns_upstream_service: DnsUpstreamService,
 }
 
 impl DNSRuleService {
     pub async fn new(
-        store: LandscapeDBServiceProvider,
+        store_provider: LandscapeDBServiceProvider,
         dns_events_tx: mpsc::Sender<DnsEvent>,
-        dns_upstream_service: DnsUpstreamService,
     ) -> Result<Self, DbError> {
-        let store = store.dns_rule_store();
-        let dns_rule_service = Self { store, dns_events_tx, dns_upstream_service };
+        let store = store_provider.dns_rule_store();
+        let (rule, upstream) = landscape_common::domain::dns::gen_default_dns_rule_and_upstream();
+        store_provider.dns_seed_ops().seed_default_if_empty(rule, upstream).await?;
 
-        let rules = dns_rule_service.list().await?;
-
-        if rules.is_empty() {
-            let (rule, upstream) =
-                landscape_common::domain::dns::gen_default_dns_rule_and_upstream();
-            // Upstream first so a failure can never leave a rule referencing a
-            // missing upstream; an orphan upstream (write succeeded, rule
-            // failed) is harmless and converges on the next boot's re-seed.
-            dns_rule_service.dns_upstream_service.upsert_seed(upstream).await?;
-            dns_rule_service.store.upsert(rule).await?;
-        }
-
-        Ok(dns_rule_service)
+        Ok(Self { store, dns_events_tx })
     }
 
     pub async fn get_flow_hashmap(&self) -> Result<HashMap<u32, Vec<DNSRuleConfig>>, DbError> {

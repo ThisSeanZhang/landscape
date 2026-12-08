@@ -114,12 +114,7 @@ pub(crate) async fn build_app(
 
     let dns_rule_service = startup_phase!(
         "dns_rule_service.new",
-        DNSRuleService::new(
-            db_store_provider.clone(),
-            dns_service_tx.clone(),
-            dns_upstream_service.clone(),
-        )
-        .await?
+        DNSRuleService::new(db_store_provider.clone(), dns_service_tx.clone()).await?
     );
 
     let route_service =

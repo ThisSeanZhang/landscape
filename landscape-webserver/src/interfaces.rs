@@ -149,9 +149,8 @@ async fn delete_iface(
     State(state): State<LandscapeApp>,
     Path(iface_name): Path<String>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.ensure_deletable_offline_iface(&iface_name).await?;
-    state.remove_iface_services(&iface_name).await;
-    state.managed.iface_config_service.delete_offline_iface(iface_name).await?;
+    let deleted = state.managed.iface_config_service.delete_offline_iface(iface_name).await?;
+    state.apply_iface_cascade_deleted(deleted).await;
     LandscapeApiResp::success(())
 }
 
@@ -184,8 +183,9 @@ async fn delete_bridge(
     Path(bridge_name): Path<String>,
 ) -> LandscapeApiResult<()> {
     state.managed.iface_config_service.ensure_deletable_bridge(&bridge_name).await?;
-    state.remove_iface_services(&bridge_name).await;
-    state.managed.iface_config_service.delete_bridge(bridge_name).await?;
+    state.stop_iface_services(&bridge_name).await;
+    let deleted = state.managed.iface_config_service.delete_bridge(bridge_name).await?;
+    state.apply_iface_cascade_deleted(deleted).await;
     LandscapeApiResp::success(())
 }
 
@@ -218,8 +218,9 @@ async fn delete_vlan(
     Path(vlan_name): Path<String>,
 ) -> LandscapeApiResult<()> {
     state.managed.iface_config_service.ensure_deletable_vlan(&vlan_name).await?;
-    state.remove_iface_services(&vlan_name).await;
-    state.managed.iface_config_service.delete_vlan(vlan_name).await?;
+    state.stop_iface_services(&vlan_name).await;
+    let deleted = state.managed.iface_config_service.delete_vlan(vlan_name).await?;
+    state.apply_iface_cascade_deleted(deleted).await;
     LandscapeApiResp::success(())
 }
 
@@ -252,20 +253,14 @@ async fn change_zone(
     State(state): State<LandscapeApp>,
     JsonBody(change_zone): JsonBody<ChangeZone>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.ensure_exists(&change_zone.iface_name).await?;
-
-    let should_cleanup_dhcp_v4 = matches!(change_zone.zone.clone(), IfaceZoneType::Undefined);
-    let dhcp_v4_cleanup = if should_cleanup_dhcp_v4 {
-        state.managed.dhcp_v4_server_service.find_by_id(change_zone.iface_name.clone()).await?
-    } else {
-        None
-    };
-
-    state.remove_iface_services(&change_zone.iface_name).await;
+    let deleted = state.managed.iface_config_service.change_zone(change_zone.clone()).await?;
+    let dhcp_v4_cleanup = matches!(change_zone.zone, IfaceZoneType::Undefined)
+        .then(|| deleted.dhcp_v4.clone())
+        .flatten();
+    state.apply_iface_cascade_deleted(deleted).await;
     if let Some(config) = dhcp_v4_cleanup.as_ref() {
         state.managed.dhcp_v4_server_service.cleanup_lingering_iface_addr_if_present(config).await;
     }
-    state.managed.iface_config_service.change_zone(change_zone.clone()).await?;
     if matches!(change_zone.zone, IfaceZoneType::Wan)
         && get_existing_linklocal(&change_zone.iface_name).is_none()
         && let Some(iface) = get_iface_by_name(&change_zone.iface_name).await

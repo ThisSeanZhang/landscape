@@ -26,11 +26,6 @@ impl DnsUpstreamService {
         Self { store, dns_events_tx }
     }
 
-    /// Blind server-authoritative write (startup seeding), no event dispatch.
-    pub async fn upsert_seed(&self, config: DnsUpstreamConfig) -> Result<(), DbError> {
-        self.store.upsert(config).await.map(|_| ())
-    }
-
     /// Batch reads by id used by the DNS runtime builder.
     pub async fn find_ids(&self, ids: Vec<Uuid>) -> Result<Vec<DnsUpstreamConfig>, DbError> {
         self.store.find_ids(ids).await

@@ -198,7 +198,7 @@ where
 
     /// Blind upsert; `update_at` is refreshed to now.
     pub(crate) async fn upsert(&self, config: D) -> Result<Change<D>, DbError> {
-        txn_retry_loop!(self, |txn| self.upsert_inner(txn, config.clone(), false))
+        txn_retry_loop!(self, |txn| Self::upsert_in_tx(txn, config.clone()))
     }
 
     /// Validated optimistic-lock write: pure `ValidatableConfig` runs first,
@@ -215,11 +215,8 @@ where
     {
         <D as ValidatableConfig>::validate(&config)?;
         let config_ref = &config;
-        txn_retry_loop!(self, |txn| async move {
-            let mut candidate = config_ref.clone();
-            validator.check_zone(txn, &candidate).await?;
-            validator.validate_cross(txn, &mut candidate).await?;
-            self.upsert_inner(txn, candidate, true).await
+        txn_retry_loop!(self, |txn| {
+            Self::checked_upsert_in_tx(txn, validator, config_ref.clone())
         })
     }
 
@@ -247,10 +244,7 @@ where
         txn_retry_loop!(self, |txn| async move {
             let mut changes = Vec::with_capacity(configs_ref.len());
             for config in configs_ref {
-                let mut candidate = config.clone();
-                validator.check_zone(txn, &candidate).await?;
-                validator.validate_cross(txn, &mut candidate).await?;
-                changes.push(self.upsert_inner(txn, candidate, true).await?);
+                changes.push(Self::checked_upsert_in_tx(txn, validator, config.clone()).await?);
             }
             Ok(changes)
         })
@@ -267,17 +261,52 @@ where
         V: RepoValidator<D>,
     {
         let id_ref = &id;
-        txn_retry_loop!(self, |txn| async move {
-            let model = <E as EntityTrait>::find_by_id(id_ref.clone()).one(txn).await?;
-            if let Some(model) = model {
-                let old: D = model.into();
-                validator.before_delete(txn, &old).await?;
-                <E as EntityTrait>::delete_by_id(id_ref.clone()).exec(txn).await?;
-                Ok::<_, UpsertErr>(Some(old))
-            } else {
-                Ok(None)
-            }
-        })
+        txn_retry_loop!(self, |txn| Self::delete_and_get_in_tx(txn, validator, id_ref.clone()))
+    }
+
+    /// Transaction-scoped blind upsert for composite multi-table operations.
+    pub(crate) async fn upsert_in_tx(
+        txn: &DatabaseTransaction,
+        config: D,
+    ) -> Result<Change<D>, UpsertErr> {
+        Self::upsert_inner(txn, config, false).await
+    }
+
+    /// Transaction-scoped validated optimistic-lock write for composite
+    /// multi-table operations. Callers should run `ValidatableConfig::validate`
+    /// once before entering `txn_retry_loop!`.
+    pub(crate) async fn checked_upsert_in_tx<V>(
+        txn: &DatabaseTransaction,
+        validator: &V,
+        mut config: D,
+    ) -> Result<Change<D>, UpsertErr>
+    where
+        V: RepoValidator<D>,
+    {
+        validator.check_zone(txn, &config).await?;
+        validator.validate_cross(txn, &mut config).await?;
+        Self::upsert_inner(txn, config, true).await
+    }
+
+    /// Transaction-scoped read + `before_delete` + delete for composite
+    /// multi-table operations.
+    pub(crate) async fn delete_and_get_in_tx<V>(
+        txn: &DatabaseTransaction,
+        validator: &V,
+        id: IdTypeOf<E>,
+    ) -> Result<Option<D>, UpsertErr>
+    where
+        V: RepoValidator<D>,
+    {
+        let model = <E as EntityTrait>::find_by_id(id.clone()).one(txn).await?;
+        if let Some(model) = model {
+            let old: D = model.into();
+            validator.before_delete(txn, &old).await?;
+            <E as EntityTrait>::delete_by_id(id).exec(txn).await?;
+            Ok(Some(old))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Batch read by id with a single `IN` query; preserves input order and
@@ -313,13 +342,12 @@ where
     ) -> Result<Vec<Change<D>>, UpsertErr> {
         let mut changes = Vec::with_capacity(configs.len());
         for config in configs {
-            changes.push(self.upsert_inner(txn, config.clone(), checked).await?);
+            changes.push(Self::upsert_inner(txn, config.clone(), checked).await?);
         }
         Ok(changes)
     }
 
     async fn upsert_inner(
-        &self,
         txn: &DatabaseTransaction,
         mut config: D,
         checked: bool,

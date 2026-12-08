@@ -62,6 +62,15 @@ where
         Ok(saved)
     }
 
+    /// Applies post-commit runtime cleanup after the config row has already
+    /// been deleted from the store (for example inside a multi-table cascade
+    /// transaction). Stops the running service and dispatches `notify_deleted`.
+    async fn apply_deleted(&self, old: Self::Config) -> Option<ServiceStatus> {
+        let status = self.get_service().stop_service(old.service_key()).await;
+        self.notify_deleted(old).await;
+        status
+    }
+
     /// Delete from the store, stop the running service, then notify;
     /// `Ok(None)` if the id was missing (the store is left untouched).
     async fn delete_and_stop_service(
@@ -70,9 +79,7 @@ where
     ) -> Result<Option<ServiceStatus>, DbError> {
         let old = self.get_store().delete_and_get(id).await?;
         let Some(old) = old else { return Ok(None) };
-        let status = self.get_service().stop_service(old.service_key()).await;
-        self.notify_deleted(old).await;
-        Ok(status)
+        Ok(self.apply_deleted(old).await)
     }
 
     /// Status snapshot of every running service, keyed by service key.
