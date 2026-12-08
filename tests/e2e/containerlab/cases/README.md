@@ -13,6 +13,7 @@
 | [wan/gateway-ns](wan/gateway-ns/README.md) | 通过 scapy PD 应答器分配前缀，抓包验证 IPv6 网关 NS 探测、转发 MAC、超时和关闭清理 |
 | [wan/dhcp-client](wan/dhcp-client/README.md) | 通过 WAN 侧 `dnsmasq` 验证 WAN DHCPv4 客户端初始 DORA 获取、LAN→WAN NAT 转发和单播 T1 续租 |
 | [wan/dhcp-vlan](wan/dhcp-vlan/README.md) | 通过 API 热切换为原生 eBPF VLAN 41 + DHCPv4，验证无内核 `wan0.41` 设备下的 DORA、VLAN 网关 ARP、NAT 转发与单播 T1 续租 |
+| [wan/dhcp-qinq](wan/dhcp-qinq/README.md) | 通过 API 热切换为原生 eBPF 802.1ad QinQ（`0x88a8` S-VID 100 + C-VID 41）+ DHCPv4，验证无内核 VLAN 设备下的双层标签 DORA、网关 ARP、NAT 转发与单播 T1 续租 |
 | [wan/pd-vlan](wan/pd-vlan/README.md) | 通过 API 热切换为原生 eBPF VLAN 41 + DHCPv6-PD，验证入站 VLAN NS 应答、PD 获租、VLAN 网关 NS、IPv6 转发与停用时内核邻居清理 |
 | [dns/negative-cache](dns/negative-cache/README.md) | LAN 查询 CNAME 指向的空答案，核对负缓存命中及到期后的 A 记录 |
 | [pppoe/redial-udp](pppoe/redial-udp/README.md) | 接入端强制断开会话，重拨换址后已有 UDP 流恢复 |

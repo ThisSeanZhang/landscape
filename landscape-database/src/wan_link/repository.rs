@@ -378,6 +378,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn duplicate_vlan_ethernet_links_on_same_iface_rejected() {
+        use landscape_common::domain::wan::link::{WanLinkConfigError, WanLinkVlanConfig};
+
+        let provider = setup().await;
+        let repo = provider.wan_link_store();
+
+        let mut first = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
+        first.vlan = WanLinkVlanConfig::Single { vid: 41, pcp: 0 };
+        repo.checked_upsert(first).await.unwrap();
+
+        let mut second = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
+        second.vlan = WanLinkVlanConfig::Single { vid: 42, pcp: 0 };
+        let err = repo.checked_upsert(second).await.expect_err(
+            "multiple native VLAN IPoE links on the same attach iface must be rejected",
+        );
+        assert!(
+            matches!(
+                err,
+                DbError::Validation(ServiceConfigError::WanLink(
+                    WanLinkConfigError::DuplicateEthernetLink { .. }
+                ))
+            ),
+            "expected DuplicateEthernetLink, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn attach_iface_equal_to_foreign_ppp_device_rejected() {
         let provider = setup().await;
         let repo = provider.wan_link_store();
