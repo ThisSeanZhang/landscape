@@ -398,6 +398,54 @@ mod tests {
     }
 
     #[test]
+    fn builds_na_reply_for_multicast_unicast_and_dad_ns() {
+        let local_ips = [WAN_IP];
+
+        // 1. Multicast solicited-node NS -> unicast NA with Solicited | Override (0x60).
+        let mcast_ns = build_ns_packet(GATEWAY_IP, GATEWAY_MAC, WAN_IP);
+        let na = build_na_reply_for_ns(&mcast_ns, WAN_MAC, &local_ips).expect("multicast NS");
+        assert_eq!(na.len(), 86);
+        assert_eq!(&na[0..6], &GATEWAY_MAC.octets());
+        assert_eq!(&na[6..12], &WAN_MAC.octets());
+        assert_eq!(na[54], 136);
+        assert_eq!(na[58], 0x60);
+        assert_eq!(&na[62..78], &WAN_IP.octets());
+        assert_eq!(&na[78..86], &[2, 1, 2, 0, 0, 0, 0, 10]);
+        assert_eq!(gateway_reply6(&na, GATEWAY_MAC, GATEWAY_IP, WAN_IP), Some(WAN_MAC));
+
+        // 2. Unicast NUD NS -> unicast NA with Solicited | Override (0x60).
+        let mut ucast_ns = mcast_ns.clone();
+        ucast_ns[0..6].copy_from_slice(&WAN_MAC.octets());
+        ucast_ns[38..54].copy_from_slice(&WAN_IP.octets());
+        let ucast_na = build_na_reply_for_ns(&ucast_ns, WAN_MAC, &local_ips).expect("unicast NS");
+        assert_eq!(&ucast_na[0..6], &GATEWAY_MAC.octets());
+        assert_eq!(ucast_na[58], 0x60);
+        assert_eq!(gateway_reply6(&ucast_na, GATEWAY_MAC, GATEWAY_IP, WAN_IP), Some(WAN_MAC));
+
+        // 3. DAD NS (source = ::) -> multicast ff02::1 NA with Solicited = 0, Override = 1 (0x20).
+        let dad_ns = build_ns_packet(Ipv6Addr::UNSPECIFIED, GATEWAY_MAC, WAN_IP);
+        let dad_na = build_na_reply_for_ns(&dad_ns, WAN_MAC, &local_ips).expect("DAD NS");
+        assert_eq!(&dad_na[0..6], &[0x33, 0x33, 0x00, 0x00, 0x00, 0x01]);
+        assert_eq!(&dad_na[38..54], &Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1).octets());
+        assert_eq!(dad_na[58], 0x20);
+        let stored = u16::from_be_bytes([dad_na[56], dad_na[57]]);
+        let mut msg = dad_na[54..].to_vec();
+        msg[2..4].copy_from_slice(&[0, 0]);
+        assert_eq!(
+            stored,
+            icmpv6_checksum(WAN_IP, Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1), &msg)
+        );
+
+        // 4. Rejects non-matching target, truncated frame, bad hop limit, and non-NS.
+        assert!(build_na_reply_for_ns(&mcast_ns, WAN_MAC, &[GATEWAY_IP]).is_none());
+        assert!(build_na_reply_for_ns(&mcast_ns[..77], WAN_MAC, &local_ips).is_none());
+        let mut bad_hop = mcast_ns.clone();
+        bad_hop[21] = 64;
+        assert!(build_na_reply_for_ns(&bad_hop, WAN_MAC, &local_ips).is_none());
+        assert!(build_na_reply_for_ns(&na, WAN_MAC, &local_ips).is_none());
+    }
+
+    #[test]
     #[ignore = "requires network namespace privileges, CAP_NET_RAW and iproute2"]
     fn veth_resolves_gateway_mac_over_ns_and_times_out_for_another_address() {
         // The namespace and both links disappear when this thread exits, including on panic.

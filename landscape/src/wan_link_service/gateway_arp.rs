@@ -1,7 +1,8 @@
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use landscape_common::domain::wan::link::{GatewayArpTarget, GatewayNsTarget, LinkState};
@@ -10,7 +11,7 @@ use landscape_ebpf::chain::wan_ctrl::{CtrlKind, VlanEncap};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 use netlink_packet_route::neighbour::NeighbourState;
 use tokio::io::Interest;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::arp::{
@@ -54,40 +55,150 @@ async fn delete_vlan_kernel_neigh(ifindex: u32, gateway_ip: IpAddr) {
     conn_task.abort();
 }
 
-/// Tracks the last kernel `Permanent` neighbor installed for a native VLAN WAN
-/// gateway so rebind and shutdown remove stale entries.
-#[derive(Default)]
-struct VlanKernelNeighTracker {
-    current: Mutex<Option<(u32, IpAddr)>>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct NeighOwner {
+    chain_id: u16,
+    is_v6: bool,
 }
 
-impl VlanKernelNeighTracker {
-    fn sync(&self, ifindex: u32, gateway_ip: IpAddr, mac: MacAddr) {
-        let prev = {
-            let mut guard = self.current.lock().unwrap();
-            let next = (ifindex, gateway_ip);
-            let old = guard.filter(|&old| old != next);
-            *guard = Some(next);
-            old
-        };
-        tokio::spawn(async move {
-            if let Some((old_ifindex, old_ip)) = prev {
-                delete_vlan_kernel_neigh(old_ifindex, old_ip).await;
-            }
-            upsert_vlan_kernel_neigh(ifindex, gateway_ip, mac).await;
-        });
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KernelNeighAction {
+    Upsert { ifindex: u32, gateway_ip: IpAddr, mac: MacAddr },
+    Delete { ifindex: u32, gateway_ip: IpAddr },
+}
+
+/// Process-wide reference-counted tracker for kernel `Permanent` neighbors
+/// installed by native VLAN WAN links. An entry is deleted only when the last
+/// link referencing `(ifindex, gateway_ip)` releases it.
+#[derive(Default)]
+struct VlanNeighRegistry {
+    owner_entry: HashMap<NeighOwner, (u32, IpAddr)>,
+    holders: HashMap<(u32, IpAddr), HashSet<NeighOwner>>,
+}
+
+impl VlanNeighRegistry {
+    fn sync(
+        &mut self,
+        owner: NeighOwner,
+        ifindex: u32,
+        gateway_ip: IpAddr,
+        mac: MacAddr,
+    ) -> Vec<KernelNeighAction> {
+        let mut actions = Vec::with_capacity(2);
+        let next = (ifindex, gateway_ip);
+        if let Some(old) = self.owner_entry.get(&owner).copied()
+            && old != next
+            && self.release_holder(old, owner)
+        {
+            actions.push(KernelNeighAction::Delete { ifindex: old.0, gateway_ip: old.1 });
+        }
+        self.owner_entry.insert(owner, next);
+        self.holders.entry(next).or_default().insert(owner);
+        actions.push(KernelNeighAction::Upsert { ifindex, gateway_ip, mac });
+        actions
     }
 
-    fn clear_async(&self) {
-        if let Some((ifindex, ip)) = self.current.lock().unwrap().take() {
-            tokio::spawn(delete_vlan_kernel_neigh(ifindex, ip));
+    fn clear(&mut self, owner: NeighOwner) -> Option<KernelNeighAction> {
+        let old = self.owner_entry.remove(&owner)?;
+        if self.release_holder(old, owner) {
+            Some(KernelNeighAction::Delete { ifindex: old.0, gateway_ip: old.1 })
+        } else {
+            None
         }
     }
 
-    async fn clear_now(&self) {
-        let prev = self.current.lock().unwrap().take();
-        if let Some((ifindex, ip)) = prev {
-            delete_vlan_kernel_neigh(ifindex, ip).await;
+    fn release_holder(&mut self, key: (u32, IpAddr), owner: NeighOwner) -> bool {
+        let Some(set) = self.holders.get_mut(&key) else {
+            return false;
+        };
+        set.remove(&owner);
+        if set.is_empty() {
+            self.holders.remove(&key);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+enum NeighCmd {
+    Sync { owner: NeighOwner, ifindex: u32, gateway_ip: IpAddr, mac: MacAddr },
+    Clear { owner: NeighOwner, ack: Option<oneshot::Sender<()>> },
+}
+
+fn global_vlan_neigh_tx() -> &'static mpsc::UnboundedSender<NeighCmd> {
+    static TX: OnceLock<mpsc::UnboundedSender<NeighCmd>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, mut rx) = mpsc::unbounded_channel::<NeighCmd>();
+        tokio::spawn(async move {
+            let mut registry = VlanNeighRegistry::default();
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    NeighCmd::Sync { owner, ifindex, gateway_ip, mac } => {
+                        for action in registry.sync(owner, ifindex, gateway_ip, mac) {
+                            match action {
+                                KernelNeighAction::Delete { ifindex, gateway_ip } => {
+                                    delete_vlan_kernel_neigh(ifindex, gateway_ip).await;
+                                }
+                                KernelNeighAction::Upsert { ifindex, gateway_ip, mac } => {
+                                    upsert_vlan_kernel_neigh(ifindex, gateway_ip, mac).await;
+                                }
+                            }
+                        }
+                    }
+                    NeighCmd::Clear { owner, ack } => {
+                        if let Some(KernelNeighAction::Delete { ifindex, gateway_ip }) =
+                            registry.clear(owner)
+                        {
+                            delete_vlan_kernel_neigh(ifindex, gateway_ip).await;
+                        }
+                        if let Some(ack) = ack {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
+#[derive(Clone, Copy)]
+struct VlanKernelNeighHandle {
+    enabled: bool,
+    owner: NeighOwner,
+}
+
+impl VlanKernelNeighHandle {
+    fn new(enabled: bool, chain_id: u16, is_v6: bool) -> Self {
+        Self { enabled, owner: NeighOwner { chain_id, is_v6 } }
+    }
+
+    fn sync(&self, ifindex: u32, gateway_ip: IpAddr, mac: MacAddr) {
+        if self.enabled {
+            let _ = global_vlan_neigh_tx().send(NeighCmd::Sync {
+                owner: self.owner,
+                ifindex,
+                gateway_ip,
+                mac,
+            });
+        }
+    }
+
+    fn clear(&self) {
+        if self.enabled {
+            let _ = global_vlan_neigh_tx().send(NeighCmd::Clear { owner: self.owner, ack: None });
+        }
+    }
+
+    async fn clear_and_wait(&self) {
+        if !self.enabled {
+            return;
+        }
+        let (tx, rx) = oneshot::channel();
+        if global_vlan_neigh_tx().send(NeighCmd::Clear { owner: self.owner, ack: Some(tx) }).is_ok()
+        {
+            let _ = rx.await;
         }
     }
 }
@@ -176,13 +287,14 @@ pub(super) async fn run(
     state_rx: watch::Receiver<LinkState>,
     stop: CancellationToken,
 ) {
-    let v4_neigh = Arc::new(VlanKernelNeighTracker::default());
-    let v6_neigh = Arc::new(VlanKernelNeighTracker::default());
+    let vlan_tagged = dataplane.vlan().layers() > 0;
+    let v4_neigh = VlanKernelNeighHandle::new(vlan_tagged, dataplane.id(), false);
+    let v6_neigh = VlanKernelNeighHandle::new(vlan_tagged, dataplane.id(), true);
     let arp = {
         let probe_dp = dataplane.clone();
         let confirm_dp = dataplane.clone();
-        let neigh_confirm = v4_neigh.clone();
-        let neigh_clear = v4_neigh.clone();
+        let neigh_confirm = v4_neigh;
+        let neigh_clear = v4_neigh;
         run_probes_with_cleanup(
             dataplane.subscribe_gateway_arp(),
             move |target: GatewayArpTarget| {
@@ -213,18 +325,16 @@ pub(super) async fn run(
                 if confirm_dp.confirm_gateway_mac(target, mac) {
                     tracing::info!(chain = confirm_dp.id(), ifindex = target.ifindex, gateway = %target.gateway_ip, %mac, "confirmed WAN gateway MAC");
                 }
-                if confirm_dp.vlan().layers() > 0 {
-                    neigh_confirm.sync(target.ifindex, IpAddr::V4(target.gateway_ip), mac);
-                }
+                neigh_confirm.sync(target.ifindex, IpAddr::V4(target.gateway_ip), mac);
             },
-            move || neigh_clear.clear_async(),
+            move || neigh_clear.clear(),
         )
     };
     let ns = {
         let probe_dp = dataplane.clone();
         let confirm_dp = dataplane.clone();
-        let neigh_confirm = v6_neigh.clone();
-        let neigh_clear = v6_neigh.clone();
+        let neigh_confirm = v6_neigh;
+        let neigh_clear = v6_neigh;
         run_probes_with_cleanup(
             dataplane.subscribe_gateway_ns(),
             move |target: GatewayNsTarget| {
@@ -256,11 +366,9 @@ pub(super) async fn run(
                 if confirm_dp.confirm_gateway_mac6(target, mac) {
                     tracing::info!(chain = confirm_dp.id(), ifindex = target.ifindex, gateway = %target.gateway_ip, %mac, "confirmed WAN gateway MAC over NS");
                 }
-                if confirm_dp.vlan().layers() > 0 {
-                    neigh_confirm.sync(target.ifindex, IpAddr::V6(target.gateway_ip), mac);
-                }
+                neigh_confirm.sync(target.ifindex, IpAddr::V6(target.gateway_ip), mac);
             },
-            move || neigh_clear.clear_async(),
+            move || neigh_clear.clear(),
         )
     };
     let responder = run_vlan_arp_ndp_responder(dataplane.clone(), state_rx);
@@ -271,8 +379,8 @@ pub(super) async fn run(
         _ = ns => {},
         _ = responder => {},
     }
-    v4_neigh.clear_now().await;
-    v6_neigh.clear_now().await;
+    v4_neigh.clear_and_wait().await;
+    v6_neigh.clear_and_wait().await;
     dataplane.clear_gateway_arp();
 }
 
@@ -431,5 +539,43 @@ mod tests {
 
         drop(bindings);
         worker.await.unwrap();
+    }
+
+    #[test]
+    fn vlan_neigh_registry_deletes_only_when_last_holder_releases() {
+        let mut reg = VlanNeighRegistry::default();
+        let link_a = NeighOwner { chain_id: 1, is_v6: false };
+        let link_b = NeighOwner { chain_id: 2, is_v6: false };
+        let gw1 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
+        let gw2 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2));
+        let mac = MacAddr(2, 0, 0, 0, 0, 1);
+
+        assert_eq!(
+            reg.sync(link_a, 7, gw1, mac),
+            vec![KernelNeighAction::Upsert { ifindex: 7, gateway_ip: gw1, mac }]
+        );
+        assert_eq!(
+            reg.sync(link_b, 7, gw1, mac),
+            vec![KernelNeighAction::Upsert { ifindex: 7, gateway_ip: gw1, mac }]
+        );
+
+        // Link A stops while Link B still holds (7, gw1): must NOT delete.
+        assert_eq!(reg.clear(link_a), None);
+
+        // Link B moves to gw2: last holder of gw1 released -> delete gw1, upsert gw2.
+        assert_eq!(
+            reg.sync(link_b, 7, gw2, mac),
+            vec![
+                KernelNeighAction::Delete { ifindex: 7, gateway_ip: gw1 },
+                KernelNeighAction::Upsert { ifindex: 7, gateway_ip: gw2, mac },
+            ]
+        );
+
+        // Link B stops -> delete gw2; second clear is a no-op.
+        assert_eq!(
+            reg.clear(link_b),
+            Some(KernelNeighAction::Delete { ifindex: 7, gateway_ip: gw2 })
+        );
+        assert_eq!(reg.clear(link_b), None);
     }
 }

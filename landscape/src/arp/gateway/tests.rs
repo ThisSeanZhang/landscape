@@ -43,6 +43,26 @@ fn matches_only_an_ethernet_ipv4_reply_for_this_exchange() {
 }
 
 #[test]
+fn builds_arp_reply_only_for_matching_request() {
+    let req = build_arp_request_packet(WAN_IP, GATEWAY_MAC, GATEWAY_IP);
+    let reply = build_arp_reply_for_request(&req, WAN_MAC, WAN_IP).expect("matching ARP request");
+    assert_eq!(reply.len(), 42);
+    assert_eq!(&reply[0..6], &GATEWAY_MAC.octets());
+    assert_eq!(&reply[6..12], &WAN_MAC.octets());
+    assert_eq!(&reply[12..14], &[0x08, 0x06]);
+    assert_eq!(&reply[20..22], &[0x00, 0x02]); // ARP Reply
+    assert_eq!(&reply[22..28], &WAN_MAC.octets());
+    assert_eq!(&reply[28..32], &WAN_IP.octets());
+    assert_eq!(&reply[32..38], &GATEWAY_MAC.octets());
+    assert_eq!(&reply[38..42], &GATEWAY_IP.octets());
+
+    // Wrong target IP, truncated frame, and ARP reply (opcode 2) must be ignored.
+    assert!(build_arp_reply_for_request(&req, WAN_MAC, GATEWAY_IP).is_none());
+    assert!(build_arp_reply_for_request(&req[..41], WAN_MAC, WAN_IP).is_none());
+    assert!(build_arp_reply_for_request(&reply, WAN_MAC, GATEWAY_IP).is_none());
+}
+
+#[test]
 #[ignore = "requires network namespace privileges, CAP_NET_RAW and iproute2"]
 fn veth_resolves_gateway_mac_and_times_out_for_another_address() {
     // The namespace and both links disappear when this thread exits, including on panic.
