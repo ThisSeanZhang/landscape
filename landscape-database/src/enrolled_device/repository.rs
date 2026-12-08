@@ -14,6 +14,7 @@ use sea_orm::{
 
 use crate::DBId;
 use crate::dhcp_v4_server::repository::is_ip_in_subnet_in;
+use crate::repository::TryFromModel;
 use crate::validator::{RepoValidator, reject};
 
 use super::entity::{Column, EnrolledDeviceActiveModel, EnrolledDeviceEntity, EnrolledDeviceModel};
@@ -36,7 +37,7 @@ pub(crate) async fn find_devices_by_ids<C: ConnectionTrait>(
         .all(db)
         .await
         .map_err(DbError::database)?;
-    Ok(models.into_iter().map(EnrolledDevice::from).map(|d| (d.id, d)).collect())
+    models.into_iter().map(|m| EnrolledDevice::try_from_model(m).map(|d| (d.id, d))).collect()
 }
 
 async fn find_by_ipv4_in<C: ConnectionTrait>(
@@ -49,7 +50,7 @@ async fn find_by_ipv4_in<C: ConnectionTrait>(
         .one(db)
         .await
         .map_err(DbError::database)?;
-    Ok(model.map(Into::into))
+    model.map(EnrolledDevice::try_from_model).transpose()
 }
 
 async fn find_by_ipv6_in<C: ConnectionTrait>(
@@ -61,7 +62,7 @@ async fn find_by_ipv6_in<C: ConnectionTrait>(
         .one(db)
         .await
         .map_err(DbError::database)?;
-    Ok(model.map(Into::into))
+    model.map(EnrolledDevice::try_from_model).transpose()
 }
 
 async fn find_by_hostname_in<C: ConnectionTrait>(
@@ -73,7 +74,7 @@ async fn find_by_hostname_in<C: ConnectionTrait>(
         .one(db)
         .await
         .map_err(DbError::database)?;
-    Ok(model.map(Into::into))
+    model.map(EnrolledDevice::try_from_model).transpose()
 }
 
 async fn find_by_mac_in<C: ConnectionTrait>(
@@ -85,7 +86,7 @@ async fn find_by_mac_in<C: ConnectionTrait>(
         .one(db)
         .await
         .map_err(DbError::database)?;
-    Ok(model.map(Into::into))
+    model.map(EnrolledDevice::try_from_model).transpose()
 }
 
 impl EnrolledDeviceRepository {
@@ -119,7 +120,7 @@ impl EnrolledDeviceRepository {
             .all(self.db())
             .await
             .map_err(DbError::database)?;
-        Ok(models.into_iter().map(|m| m.into()).collect())
+        models.into_iter().map(EnrolledDevice::try_from_model).collect::<Result<Vec<_>, _>>()
     }
 
     pub async fn find_dhcp_bindings(
@@ -149,7 +150,7 @@ impl EnrolledDeviceRepository {
             .await
             .map_err(DbError::database)?;
 
-        Ok(models.into_iter().map(|m| m.into()).collect())
+        models.into_iter().map(EnrolledDevice::try_from_model).collect::<Result<Vec<_>, _>>()
     }
 
     /// Find devices bound to a given interface (for SLAAC/DHCPv6). Devices
@@ -172,7 +173,7 @@ impl EnrolledDeviceRepository {
             .await
             .map_err(DbError::database)?;
 
-        Ok(models.into_iter().map(|m| m.into()).collect())
+        models.into_iter().map(EnrolledDevice::try_from_model).collect::<Result<Vec<_>, _>>()
     }
 
     /// 查找属于指定网卡，但 IP 不在给定范围内的绑定记录
@@ -200,7 +201,7 @@ impl EnrolledDeviceRepository {
             .await
             .map_err(DbError::database)?;
 
-        Ok(models.into_iter().map(|m| m.into()).collect())
+        models.into_iter().map(EnrolledDevice::try_from_model).collect::<Result<Vec<_>, _>>()
     }
 }
 
@@ -272,7 +273,8 @@ impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
                 .one(txn)
                 .await
                 .map_err(DbError::database)?
-                .map(Into::into);
+                .map(EnrolledDevice::try_from_model)
+                .transpose()?;
             if should_validate_static_ipv6_suffix(old.and_then(|device| device.ipv6), *ipv6) {
                 validate_static_ipv6_suffix(*ipv6).map_err(reject)?;
             }

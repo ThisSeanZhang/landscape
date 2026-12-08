@@ -19,12 +19,13 @@ impl DdnsJobRepository {
     }
 
     pub async fn find_enabled(&self) -> Result<Vec<DdnsJob>, DbError> {
+        use crate::repository::TryFromModel;
         let models = DdnsJobEntity::find()
             .filter(Column::Enable.eq(true))
             .all(self.db())
             .await
             .map_err(DbError::database)?;
-        Ok(models.into_iter().map(Into::into).collect())
+        models.into_iter().map(DdnsJob::try_from_model).collect()
     }
 }
 

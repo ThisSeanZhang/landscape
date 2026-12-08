@@ -14,7 +14,7 @@ use sea_orm::{
     QueryFilter,
 };
 
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel};
 use crate::validator::RepoValidator;
 
 type IdTypeOf<E> = <<E as EntityTrait>::PrimaryKey as sea_orm::PrimaryKeyTrait>::ValueType;
@@ -184,10 +184,10 @@ impl<'a, E, D> StoreWriter<'a, E, D> {
 impl<E, D> StoreWriter<'_, E, D>
 where
     E: EntityTrait,
-    E::Model: Into<D> + FromQueryResult + IntoActiveModel<E::ActiveModel> + Clone + Send,
+    E::Model: FromQueryResult + IntoActiveModel<E::ActiveModel> + Clone + Send,
     E::ActiveModel: ActiveModelTrait<Entity = E> + ActiveModelBehavior + Send,
     D: Into<E::ActiveModel>
-        + From<E::Model>
+        + TryFromModel<E::Model>
         + UpdateActiveModel<E::ActiveModel>
         + LandscapeDBStore<IdTypeOf<E>>
         + Clone
@@ -200,14 +200,14 @@ where
     /// Lists all rows.
     pub(crate) async fn list(&self) -> Result<Vec<D>, DbError> {
         let models = <E as EntityTrait>::find().all(self.db).await.map_err(DbError::database)?;
-        Ok(models.into_iter().map(Into::into).collect())
+        models.into_iter().map(D::try_from_model).collect()
     }
 
     /// Reads a single row; `Ok(None)` if the id is missing.
     pub(crate) async fn find_by_id(&self, id: IdTypeOf<E>) -> Result<Option<D>, DbError> {
         let model =
             <E as EntityTrait>::find_by_id(id).one(self.db).await.map_err(DbError::database)?;
-        Ok(model.map(Into::into))
+        model.map(D::try_from_model).transpose()
     }
 
     /// Blind upsert; `update_at` is refreshed to now.
@@ -314,7 +314,7 @@ where
     {
         let model = <E as EntityTrait>::find_by_id(id.clone()).one(txn).await?;
         if let Some(model) = model {
-            let old: D = model.into();
+            let old: D = D::try_from_model(model)?;
             validator.before_delete(txn, &old).await?;
             <E as EntityTrait>::delete_by_id(id).exec(txn).await?;
             Ok(Some(old))
@@ -342,7 +342,7 @@ where
 
         let mut by_id: HashMap<IdTypeOf<E>, D> = HashMap::with_capacity(models.len());
         for model in models {
-            let d: D = model.into();
+            let d: D = D::try_from_model(model)?;
             by_id.insert(d.get_id(), d);
         }
 
@@ -370,7 +370,8 @@ where
         checked: bool,
     ) -> Result<Change<D>, UpsertErr> {
         let old_model = <E as EntityTrait>::find_by_id(config.get_id()).one(txn).await?;
-        let old: Option<D> = old_model.as_ref().map(|model| model.clone().into());
+        let old: Option<D> =
+            old_model.as_ref().map(|model| D::try_from_model(model.clone())).transpose()?;
 
         // Client-echoed version, used only for the optimistic-lock comparison.
         let incoming_ts = config.get_update_at();
@@ -412,14 +413,14 @@ where
             let mut active: E::ActiveModel = model.into_active_model();
             config.update(&mut active);
             let saved = active.update(txn).await?;
-            Ok(Change { old, new: saved.into() })
+            Ok(Change { old, new: D::try_from_model(saved)? })
         } else {
             let active: E::ActiveModel = config.into();
             // `?` converts through `From<DbErr>`: a primary-key race or WAL
             // lock/snapshot contention surfaces as `UpsertErr::Retry`, anything
             // else as `UpsertErr::Database`.
             let saved = active.insert(txn).await?;
-            Ok(Change { old: None, new: saved.into() })
+            Ok(Change { old: None, new: D::try_from_model(saved)? })
         }
     }
 }

@@ -1,4 +1,5 @@
-use crate::repository::{FlowFilterExpr, UpdateActiveModel};
+use crate::repository::{FlowFilterExpr, TryFromModel, UpdateActiveModel, decode_json};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::dns::rule::DNSRuleConfig;
 use landscape_common::domain::flow::mark::FlowMark;
 use migration::SimpleExpr;
@@ -51,20 +52,22 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl From<Model> for DNSRuleConfig {
-    fn from(entity: Model) -> Self {
-        DNSRuleConfig {
+impl TryFromModel<Model> for DNSRuleConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(DNSRuleConfig {
             id: entity.id,
             name: entity.name,
             index: entity.index,
             enable: entity.enable,
-            filter: serde_json::from_value(entity.filter).unwrap(),
+            filter: decode_json(entity.filter, "filter")?,
             upstream_id: entity.upstream_id,
             mark: FlowMark::from(entity.mark as u16),
-            source: serde_json::from_str(&entity.source).unwrap(),
+            source: serde_json::from_str(&entity.source).map_err(|e| {
+                DbError::database_msg(format!("failed to decode column 'source': {e}"))
+            })?,
             flow_id: entity.flow_id,
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

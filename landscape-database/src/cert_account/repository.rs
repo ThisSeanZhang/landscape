@@ -12,7 +12,7 @@ use super::entity::{CertAccountActiveModel, CertAccountEntity, CertAccountModel}
 use crate::DBId;
 use crate::cert::entity::CertEntity;
 use crate::cert::repository::cancel_processing_certs_for_account_in_tx;
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel};
 use crate::validator::{RepoValidator, reject};
 use crate::writer::{UpsertErr, txn_retry_loop};
 
@@ -57,7 +57,7 @@ impl CertAccountRepository {
             let Some(model) = CertAccountEntity::find_by_id(id).one(txn).await? else {
                 return Err(UpsertErr::Database(reject(CertConfigError::AccountNotFound(id))));
             };
-            let mut config: CertAccountConfig = model.clone().into();
+            let mut config: CertAccountConfig = CertAccountConfig::try_from_model(model.clone())?;
             if !matches!(config.status, AccountStatus::Unregistered | AccountStatus::Error) {
                 return Ok::<_, UpsertErr>(Err(config.status));
             }
@@ -70,7 +70,7 @@ impl CertAccountRepository {
             let mut active = model.into_active_model();
             config.update(&mut active);
             let saved = active.update(txn).await?;
-            Ok(Ok(saved.into()))
+            Ok(Ok(CertAccountConfig::try_from_model(saved)?))
         })
     }
 
@@ -86,7 +86,7 @@ impl CertAccountRepository {
             let Some(model) = CertAccountEntity::find_by_id(id).one(txn).await? else {
                 return Err(UpsertErr::Database(reject(CertConfigError::AccountNotFound(id))));
             };
-            let mut config: CertAccountConfig = model.clone().into();
+            let mut config: CertAccountConfig = CertAccountConfig::try_from_model(model.clone())?;
             if !matches!(config.status, AccountStatus::Registered) {
                 return Ok::<_, UpsertErr>(Err(config.status));
             }
@@ -100,7 +100,7 @@ impl CertAccountRepository {
             let mut active = model.into_active_model();
             config.update(&mut active);
             let saved = active.update(txn).await?;
-            Ok(Ok(saved.into()))
+            Ok(Ok(CertAccountConfig::try_from_model(saved)?))
         })
     }
 
@@ -119,7 +119,7 @@ impl CertAccountRepository {
             let Some(model) = CertAccountEntity::find_by_id(id).one(txn).await? else {
                 return Err(UpsertErr::Database(reject(CertConfigError::AccountNotFound(id))));
             };
-            let mut config: CertAccountConfig = model.clone().into();
+            let mut config: CertAccountConfig = CertAccountConfig::try_from_model(model.clone())?;
             config.status = update_ref.status.clone();
             config.status_message = update_ref.status_message.clone();
             match &update_ref.credentials {
@@ -137,7 +137,8 @@ impl CertAccountRepository {
 
             let mut active = model.into_active_model();
             config.update(&mut active);
-            let saved: CertAccountConfig = active.update(txn).await?.into();
+            let saved: CertAccountConfig =
+                CertAccountConfig::try_from_model(active.update(txn).await?)?;
 
             let cancelled_cert_ids =
                 cancel_processing_certs_for_account_in_tx(txn, id, &saved.status).await?;
@@ -156,8 +157,8 @@ pub(crate) async fn ensure_no_active_certs_for_account<C: ConnectionTrait>(
         .await
         .map_err(DbError::database)?
         .into_iter()
-        .map(Into::into)
-        .collect();
+        .map(CertConfig::try_from_model)
+        .collect::<Result<Vec<_>, _>>()?;
     let mut blockers = Vec::new();
 
     for cert in certs {

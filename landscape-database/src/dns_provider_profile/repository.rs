@@ -34,12 +34,13 @@ async fn find_by_name_in<C: ConnectionTrait>(
     db: &C,
     name: &str,
 ) -> Result<Option<DnsProviderProfile>, DbError> {
+    use crate::repository::TryFromModel;
     let model = DnsProviderProfileEntity::find()
         .filter(Column::Name.eq(name))
         .one(db)
         .await
         .map_err(DbError::database)?;
-    Ok(model.map(Into::into))
+    model.map(DnsProviderProfile::try_from_model).transpose()
 }
 
 crate::impl_repository!(
@@ -92,12 +93,15 @@ impl RepoValidator<DnsProviderProfile> for DnsProviderProfileRepository {
             return Err(reject(DnsProviderProfileConfigError::InUseByDdns(ddns_refs.join(", "))));
         }
 
+        use crate::repository::TryFromModel;
         let cert_refs: Vec<String> = CertEntity::find()
             .all(txn)
             .await
             .map_err(DbError::database)?
             .into_iter()
-            .map(CertConfig::from)
+            .map(CertConfig::try_from_model)
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
             .filter(|cert| {
                 matches!(
                     &cert.cert_type,

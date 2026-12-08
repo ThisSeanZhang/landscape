@@ -11,6 +11,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTr
 use super::entity::{WanLinkConfigActiveModel, WanLinkConfigEntity, WanLinkConfigModel};
 use crate::DBId;
 use crate::iface::entity::NetIfaceConfigEntity;
+use crate::repository::TryFromModel;
 use crate::static_nat_mapping_v4::entity::StaticNatMappingV4ConfigEntity;
 use crate::validator::{RepoValidator, reject};
 
@@ -31,14 +32,14 @@ impl WanLinkRepository {
 pub(crate) async fn net_iface_map<C: ConnectionTrait>(
     db: &C,
 ) -> Result<HashMap<DBId, String>, DbError> {
-    Ok(WanLinkConfigEntity::find()
+    let links: Vec<WanLinkConfig> = WanLinkConfigEntity::find()
         .all(db)
         .await
         .map_err(DbError::database)?
         .into_iter()
-        .map(WanLinkConfig::from)
-        .map(|link| (link.id, link.section_iface_name().to_string()))
-        .collect())
+        .map(WanLinkConfig::try_from_model)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(links.into_iter().map(|link| (link.id, link.section_iface_name().to_string())).collect())
 }
 
 /// Strict wan-link reference resolution: the link must exist, otherwise
@@ -115,8 +116,8 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
             .await
             .map_err(DbError::database)?
             .into_iter()
-            .map(Into::into)
-            .collect();
+            .map(WanLinkConfig::try_from_model)
+            .collect::<Result<Vec<_>, _>>()?;
         let mut existing_self: Option<WanLinkConfig> = None;
         let mut others = Vec::with_capacity(all_links.len());
         for link in all_links {
@@ -205,7 +206,9 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
                 .await
                 .map_err(DbError::database)?
                 .into_iter()
-                .map(StaticNatMappingV4Config::from)
+                .map(StaticNatMappingV4Config::try_from_model)
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
                 .filter(|mapping| mapping.enable)
                 .collect::<Vec<_>>();
             for (proto, range) in [(6u8, &nat.tcp_range), (17u8, &nat.udp_range)] {

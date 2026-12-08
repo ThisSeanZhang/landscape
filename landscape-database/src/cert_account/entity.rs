@@ -1,4 +1,5 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json, decode_json_str};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::cert::account::CertAccountConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -42,21 +43,21 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl From<Model> for CertAccountConfig {
-    fn from(entity: Model) -> Self {
-        CertAccountConfig {
+impl TryFromModel<Model> for CertAccountConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(CertAccountConfig {
             id: entity.id,
             name: entity.name,
-            provider_config: serde_json::from_value(entity.provider_config).unwrap(),
+            provider_config: decode_json(entity.provider_config, "provider_config")?,
             email: entity.email,
             account_private_key: entity.account_private_key,
             acme_account_url: entity.acme_account_url,
             use_staging: entity.use_staging,
             terms_agreed: entity.terms_agreed,
-            status: serde_json::from_value(serde_json::Value::String(entity.status)).unwrap(),
+            status: decode_json_str(entity.status, "status")?,
             status_message: entity.status_message,
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

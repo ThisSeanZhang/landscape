@@ -1,4 +1,5 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::wan::firewall::blacklist::FirewallBlacklistConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -39,16 +40,16 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl From<Model> for FirewallBlacklistConfig {
-    fn from(entity: Model) -> Self {
-        FirewallBlacklistConfig {
+impl TryFromModel<Model> for FirewallBlacklistConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(FirewallBlacklistConfig {
             id: entity.id,
             name: entity.name,
             enable: entity.enable,
-            source: serde_json::from_value(entity.source).unwrap(),
+            source: decode_json(entity.source, "source")?,
             remark: entity.remark,
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

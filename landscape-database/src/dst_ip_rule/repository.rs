@@ -50,7 +50,8 @@ async fn ensure_flow_port_rule_limit(
         if row.id == candidate.id {
             continue;
         }
-        let rule: WanIpRuleConfig = row.into();
+        use crate::repository::TryFromModel;
+        let rule: WanIpRuleConfig = WanIpRuleConfig::try_from_model(row)?;
         for src in rule.source {
             if let WanIPRuleSource::Port(p) = src {
                 unique_ports.insert((p.protocol, p.start_port, p.end_port));

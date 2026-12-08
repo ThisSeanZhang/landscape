@@ -1,4 +1,5 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::dns::config::DnsUpstreamConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -54,20 +55,20 @@ impl ActiveModelBehavior for ActiveModel {
 }
 
 /// Model -> DnsUpstreamConfig
-impl From<Model> for DnsUpstreamConfig {
-    fn from(entity: Model) -> Self {
-        DnsUpstreamConfig {
+impl TryFromModel<Model> for DnsUpstreamConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(DnsUpstreamConfig {
             id: entity.id,
             name: entity.name,
             remark: entity.remark,
-            mode: serde_json::from_value(entity.mode).unwrap(),
-            ips: serde_json::from_value(entity.ips).unwrap(),
+            mode: decode_json(entity.mode, "mode")?,
+            ips: decode_json(entity.ips, "ips")?,
             port: entity.port,
             update_at: entity.update_at,
             enable_ip_validation: entity.enable_ip_validation,
             use_experimental_pool: entity.use_experimental_pool,
-            bind_config: serde_json::from_value(entity.bind_config).unwrap(),
-        }
+            bind_config: decode_json(entity.bind_config, "bind_config")?,
+        })
     }
 }
 

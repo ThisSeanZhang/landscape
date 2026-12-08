@@ -86,8 +86,19 @@ pub enum GatewayError {
     Service(#[from] GatewayServiceError),
     #[error(transparent)]
     #[api_error(transparent)]
-    Database(#[from] crate::database::error::DbError),
+    Database(crate::database::error::DbError),
     #[error(transparent)]
     #[api_error(transparent)]
     Certificate(#[from] crate::domain::cert::CertError),
+}
+
+impl From<crate::database::error::DbError> for GatewayError {
+    fn from(err: crate::database::error::DbError) -> Self {
+        match err {
+            crate::database::error::DbError::Validation(
+                crate::database::ServiceConfigError::Gateway(rule_err),
+            ) => Self::Rule(rule_err),
+            other => Self::Database(other),
+        }
+    }
 }

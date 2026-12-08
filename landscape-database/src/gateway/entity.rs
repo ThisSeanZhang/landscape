@@ -1,4 +1,5 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::gateway::{
     GatewayRuleConfigError, HttpUpstreamConfig, HttpUpstreamMatchRule, HttpUpstreamRuleConfig,
 };
@@ -68,11 +69,9 @@ impl Model {
     }
 }
 
-impl From<Model> for HttpUpstreamRuleConfig {
-    fn from(entity: Model) -> Self {
-        // Generic writers retain their infallible repository contract. Gateway
-        // service reads use the checked decoder before attempting a mutation.
-        entity.into_config_checked().expect("invalid persisted gateway rule")
+impl TryFromModel<Model> for HttpUpstreamRuleConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        entity.into_config_checked().map_err(|e| DbError::Validation(e.into()))
     }
 }
 

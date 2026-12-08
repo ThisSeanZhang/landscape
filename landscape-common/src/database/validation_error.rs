@@ -80,4 +80,8 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Firewall(#[from] crate::domain::wan::firewall::error::FirewallError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Gateway(#[from] crate::domain::gateway::error::GatewayRuleConfigError),
 }

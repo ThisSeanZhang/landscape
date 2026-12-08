@@ -11,6 +11,7 @@ use sea_orm::{
 
 use super::entity::{CertActiveModel, CertEntity, CertModel, Column};
 use crate::DBId;
+use crate::repository::TryFromModel;
 
 #[derive(Clone)]
 pub struct CertRepository {
@@ -39,7 +40,7 @@ pub(crate) async fn cancel_processing_certs_for_account_in_tx(
     let mut cancelled_cert_ids = HashSet::new();
 
     for cert_model in cert_models {
-        let mut cert: CertConfig = cert_model.clone().into();
+        let mut cert: CertConfig = CertConfig::try_from_model(cert_model.clone())?;
         let CertType::Acme(acme) = &cert.cert_type else {
             continue;
         };
@@ -87,7 +88,8 @@ impl crate::validator::RepoValidator<CertConfig> for CertRepository {
                 .one(txn)
                 .await
                 .map_err(DbError::database)?
-                .map(CertConfig::from)
+                .map(CertConfig::try_from_model)
+                .transpose()?
             && let CertType::Acme(existing_acme) = &existing.cert_type
         {
             let has_valid_certificate = matches!(existing.status, CertStatus::Valid)
@@ -112,8 +114,8 @@ impl crate::validator::RepoValidator<CertConfig> for CertRepository {
                     .await
                     .map_err(DbError::database)?
                     .into_iter()
-                    .map(Into::into)
-                    .collect();
+                    .map(CertConfig::try_from_model)
+                    .collect::<Result<Vec<_>, _>>()?;
                 let mut conflicts: HashSet<String> = HashSet::new();
                 for cert in other_api_certs {
                     for domain in cert.domains {

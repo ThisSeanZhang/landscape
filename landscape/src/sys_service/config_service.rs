@@ -1,7 +1,6 @@
 use arc_swap::ArcSwap;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::domain::gateway::GatewayRuleConfigError;
 use landscape_common::domain::init::{InitConfig, InitConfigError};
 use landscape_common::system::config::{
     AuthRuntimeConfig, CacheRuntimeConfig, ChangePasswordRequest, ConfigUpdateError,
@@ -307,14 +306,7 @@ impl LandscapeConfigService {
             lan_ipv6s: self.store.lan_ipv6_v2_service_store().list().await?,
             cert_accounts: self.store.cert_account_store().list().await?,
             certs: self.store.cert_store().list().await?,
-            gateway_rules: self
-                .store
-                .gateway_http_upstream_store()
-                .list_models()
-                .await?
-                .into_iter()
-                .map(landscape_database::gateway::entity::GatewayHttpUpstreamModel::into_config_checked)
-                .collect::<Result<Vec<_>, GatewayRuleConfigError>>()?,
+            gateway_rules: self.store.gateway_http_upstream_store().list().await?,
             ddns_jobs: self.store.ddns_job_store().list().await?,
             dns_provider_profiles: self.store.dns_provider_profile_store().list().await?,
         })

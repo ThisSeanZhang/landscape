@@ -71,13 +71,14 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
             }
         }
 
+        use crate::repository::TryFromModel;
         let existing: Vec<LanIPv6ServiceConfigV2> = LanIPv6ServiceConfigV2Entity::find()
             .all(txn)
             .await
             .map_err(DbError::database)?
             .into_iter()
-            .map(Into::into)
-            .collect();
+            .map(LanIPv6ServiceConfigV2::try_from_model)
+            .collect::<Result<Vec<_>, _>>()?;
         validate_global_prefix_conflicts(config, &existing, None).map_err(reject)?;
         Ok(())
     }

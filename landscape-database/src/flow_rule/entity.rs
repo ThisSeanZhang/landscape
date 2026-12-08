@@ -1,4 +1,5 @@
-use crate::repository::{FlowFilterExpr, UpdateActiveModel};
+use crate::repository::{FlowFilterExpr, TryFromModel, UpdateActiveModel, decode_json};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::flow::config::{FlowBalanceMode, FlowConfig};
 use migration::SimpleExpr;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
@@ -45,19 +46,19 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl From<Model> for FlowConfig {
-    fn from(entity: Model) -> Self {
-        FlowConfig {
+impl TryFromModel<Model> for FlowConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(FlowConfig {
             id: entity.id,
             enable: entity.enable,
             flow_id: entity.flow_id,
-            flow_match_rules: serde_json::from_value(entity.flow_match_rules).unwrap(),
-            flow_targets: serde_json::from_value(entity.packet_handle_iface_name).unwrap(),
+            flow_match_rules: decode_json(entity.flow_match_rules, "flow_match_rules")?,
+            flow_targets: decode_json(entity.packet_handle_iface_name, "packet_handle_iface_name")?,
             balance_mode: FlowBalanceMode::from_db_json(entity.balance_mode),
             name: entity.name,
             remark: entity.remark,
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

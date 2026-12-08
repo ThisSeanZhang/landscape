@@ -18,6 +18,7 @@ use super::entity::{
 };
 use crate::DBId;
 use crate::enrolled_device::repository::find_devices_by_ids;
+use crate::repository::TryFromModel;
 use crate::validator::{RepoValidator, reject};
 use crate::wan_link::entity::WanLinkConfigEntity;
 
@@ -120,12 +121,15 @@ async fn validate_runtime_target_v4<C: ConnectionTrait>(
 async fn enabled_link_nats_in<C: ConnectionTrait>(
     db: &C,
 ) -> Result<Vec<(String, NatConfig)>, DbError> {
-    Ok(WanLinkConfigEntity::find()
+    let links: Vec<WanLinkConfig> = WanLinkConfigEntity::find()
         .all(db)
         .await
         .map_err(DbError::database)?
         .into_iter()
-        .map(WanLinkConfig::from)
+        .map(WanLinkConfig::try_from_model)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(links
+        .into_iter()
         .filter(|link| link.nat.enable)
         .map(|link| {
             let nat = RuntimeWanLinkConfig::from_config(&link).nat;
@@ -150,8 +154,8 @@ async fn validate_no_static_port_overlap<C: ConnectionTrait>(
         .await
         .map_err(DbError::database)?
         .into_iter()
-        .map(Into::into)
-        .collect();
+        .map(StaticNatMappingV4Config::try_from_model)
+        .collect::<Result<Vec<_>, _>>()?;
     for other in others.iter().filter(|m| m.enable && m.id != config.id) {
         for proto in &config.l4_protocols {
             if !other.l4_protocols.contains(proto) {

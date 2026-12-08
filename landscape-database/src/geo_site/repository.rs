@@ -29,7 +29,8 @@ impl GeoSiteConfigRepository {
             .all(&self.db)
             .await
             .map_err(DbError::database)?;
-        Ok(result.into_iter().map(From::from).collect())
+        use crate::repository::TryFromModel;
+        result.into_iter().map(GeoSiteSourceConfig::try_from_model).collect()
     }
 
     /// Task-only schedule write-back; UPDATE-only, `Ok(false)` when the row

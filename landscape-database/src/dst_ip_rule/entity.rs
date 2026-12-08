@@ -1,4 +1,5 @@
-use crate::repository::{FlowFilterExpr, UpdateActiveModel};
+use crate::repository::{FlowFilterExpr, TryFromModel, UpdateActiveModel, decode_json};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
 use landscape_common::domain::flow::mark::FlowMark;
 use migration::SimpleExpr;
@@ -46,20 +47,20 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl From<Model> for WanIpRuleConfig {
-    fn from(entity: Model) -> Self {
-        WanIpRuleConfig {
+impl TryFromModel<Model> for WanIpRuleConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(WanIpRuleConfig {
             id: entity.id,
             name: entity.name,
             index: entity.index,
             enable: entity.enable,
             mark: FlowMark::from(entity.mark as u16),
-            source: serde_json::from_value(entity.source).unwrap(),
+            source: decode_json(entity.source, "source")?,
             remark: entity.remark,
             flow_id: entity.flow_id,
             override_dns: entity.override_dns,
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

@@ -5,7 +5,7 @@ use landscape_macro::LdApiError;
 pub enum InitConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
-    Database(#[from] crate::database::error::DbError),
+    Database(crate::database::error::DbError),
 
     #[error(transparent)]
     #[api_error(transparent)]
@@ -32,4 +32,15 @@ pub enum InitConfigError {
     )]
     #[api_error(id = "init_config.version_mismatch", status = 409)]
     VersionMismatch { file_version: String, current_version: String },
+}
+
+impl From<crate::database::error::DbError> for InitConfigError {
+    fn from(err: crate::database::error::DbError) -> Self {
+        match err {
+            crate::database::error::DbError::Validation(
+                crate::database::ServiceConfigError::Gateway(rule_err),
+            ) => Self::Gateway(rule_err),
+            other => Self::Database(other),
+        }
+    }
 }

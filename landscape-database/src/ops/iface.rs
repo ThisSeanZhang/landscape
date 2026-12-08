@@ -152,8 +152,13 @@ async fn delete_attached_services_in_tx(
 ) -> Result<IfaceCascadeDeleted, UpsertErr> {
     let mut deleted = IfaceCascadeDeleted::default();
 
-    let all_links: Vec<WanLinkConfig> =
-        WanLinkConfigEntity::find().all(txn).await?.into_iter().map(Into::into).collect();
+    use crate::repository::TryFromModel;
+    let all_links: Vec<WanLinkConfig> = WanLinkConfigEntity::find()
+        .all(txn)
+        .await?
+        .into_iter()
+        .map(WanLinkConfig::try_from_model)
+        .collect::<Result<Vec<_>, _>>()?;
     for link in all_links {
         if link.attach_iface_name != iface_name {
             continue;

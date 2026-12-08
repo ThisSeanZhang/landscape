@@ -1,4 +1,5 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::lan::route::RouteLanServiceConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -27,9 +28,9 @@ pub enum Relation {}
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {}
 
-impl From<Model> for RouteLanServiceConfig {
-    fn from(entity: Model) -> Self {
-        RouteLanServiceConfig {
+impl TryFromModel<Model> for RouteLanServiceConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(RouteLanServiceConfig {
             iface_name: entity.iface_name,
             enable: entity.enable,
             update_at: entity.update_at,
@@ -39,7 +40,7 @@ impl From<Model> for RouteLanServiceConfig {
                 .transpose()
                 .ok()
                 .flatten(),
-        }
+        })
     }
 }
 

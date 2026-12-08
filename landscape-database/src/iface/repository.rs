@@ -16,14 +16,14 @@ impl NetIfaceRepository {
     }
 
     pub async fn get_all_wan_iface(&self) -> Result<Vec<NetworkIfaceConfig>, DbError> {
-        use crate::repository::Repository;
+        use crate::repository::{Repository, TryFromModel};
         let result = NetIfaceConfigEntity::find()
             .filter(Column::ZoneType.eq("wan"))
             .all(self.db())
             .await
             .map_err(DbError::database)?;
 
-        Ok(result.into_iter().map(From::from).collect())
+        result.into_iter().map(NetworkIfaceConfig::try_from_model).collect()
     }
 }
 

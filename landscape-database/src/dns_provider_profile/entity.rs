@@ -1,5 +1,6 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
 use crate::{DBId, DBJson, DBTimestamp};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::dns::provider_profile::DnsProviderProfile;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -36,16 +37,16 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl From<Model> for DnsProviderProfile {
-    fn from(entity: Model) -> Self {
-        Self {
+impl TryFromModel<Model> for DnsProviderProfile {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(Self {
             id: entity.id,
             name: entity.name,
-            provider_config: serde_json::from_value(entity.provider_config).unwrap(),
+            provider_config: decode_json(entity.provider_config, "provider_config")?,
             remark: entity.remark,
             ddns_default_ttl: entity.ddns_default_ttl,
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

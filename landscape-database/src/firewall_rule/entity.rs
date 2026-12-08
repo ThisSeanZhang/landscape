@@ -1,4 +1,5 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::flow::mark::FlowMark;
 use landscape_common::domain::wan::firewall::FirewallRuleConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
@@ -43,18 +44,18 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl From<Model> for FirewallRuleConfig {
-    fn from(entity: Model) -> Self {
-        FirewallRuleConfig {
+impl TryFromModel<Model> for FirewallRuleConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(FirewallRuleConfig {
             id: entity.id,
             name: entity.name,
             index: entity.index,
             enable: entity.enable,
             remark: entity.remark,
-            items: serde_json::from_value(entity.items).unwrap(),
+            items: decode_json(entity.items, "items")?,
             mark: FlowMark::from(entity.mark as u16),
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

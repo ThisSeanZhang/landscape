@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::wan::link::{
     LINK_CHAIN_ID_MAX, LINK_CHAIN_ID_MIN, WanLinkConfig, allocate_link_chain_id,
 };
@@ -100,23 +101,23 @@ where
     Ok(())
 }
 
-impl From<Model> for WanLinkConfig {
-    fn from(entity: Model) -> Self {
-        WanLinkConfig {
+impl TryFromModel<Model> for WanLinkConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(WanLinkConfig {
             id: entity.id,
             name: entity.name,
             attach_iface_name: entity.attach_iface_name,
             link_chain_id: entity.link_chain_id,
-            kind: serde_json::from_value(entity.kind).unwrap(),
+            kind: decode_json(entity.kind, "kind")?,
             vlan: serde_json::from_value(entity.vlan).unwrap_or_default(),
-            v4: serde_json::from_value(entity.v4).unwrap(),
-            pd: serde_json::from_value(entity.pd).unwrap(),
-            nat: serde_json::from_value(entity.nat).unwrap(),
-            firewall: serde_json::from_value(entity.firewall).unwrap(),
-            mss: serde_json::from_value(entity.mss).unwrap(),
-            health_check: serde_json::from_value(entity.health_check).unwrap(),
+            v4: decode_json(entity.v4, "v4")?,
+            pd: decode_json(entity.pd, "pd")?,
+            nat: decode_json(entity.nat, "nat")?,
+            firewall: decode_json(entity.firewall, "firewall")?,
+            mss: decode_json(entity.mss, "mss")?,
+            health_check: decode_json(entity.health_check, "health_check")?,
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

@@ -1,4 +1,5 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::lan::dhcpv4::config::{DHCPv4ServerConfig, DHCPv4ServiceConfig};
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -40,22 +41,35 @@ pub enum Relation {}
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {}
 
-impl From<Model> for DHCPv4ServiceConfig {
-    fn from(entity: Model) -> Self {
+impl TryFromModel<Model> for DHCPv4ServiceConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
         let config = DHCPv4ServerConfig {
-            ip_range_start: entity.ip_range_start.parse().expect("Invalid IP format"),
-            ip_range_end: entity.ip_range_end.map(|ip| ip.parse().expect("Invalid IP format")),
-            server_ip_addr: entity.server_ip_addr.parse().expect("Invalid IP format"),
+            ip_range_start: entity.ip_range_start.parse().map_err(|e| {
+                DbError::database_msg(format!("failed to decode column 'ip_range_start': {e}"))
+            })?,
+            ip_range_end: entity
+                .ip_range_end
+                .map(|ip| {
+                    ip.parse().map_err(|e| {
+                        DbError::database_msg(format!(
+                            "failed to decode column 'ip_range_end': {e}"
+                        ))
+                    })
+                })
+                .transpose()?,
+            server_ip_addr: entity.server_ip_addr.parse().map_err(|e| {
+                DbError::database_msg(format!("failed to decode column 'server_ip_addr': {e}"))
+            })?,
             network_mask: entity.network_mask,
             address_lease_time: entity.address_lease_time,
             custom_options: serde_json::from_value(entity.custom_options).unwrap_or_default(),
         };
-        DHCPv4ServiceConfig {
+        Ok(DHCPv4ServiceConfig {
             iface_name: entity.iface_name,
             enable: entity.enable,
             update_at: entity.update_at,
             config,
-        }
+        })
     }
 }
 

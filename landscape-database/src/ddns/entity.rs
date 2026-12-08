@@ -1,5 +1,6 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel};
 use crate::{DBId, DBJson, DBTimestamp};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::ddns::DdnsJob;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -40,9 +41,9 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl From<Model> for DdnsJob {
-    fn from(entity: Model) -> Self {
-        Self {
+impl TryFromModel<Model> for DdnsJob {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(Self {
             id: entity.id,
             name: entity.name,
             enable: entity.enable,
@@ -53,7 +54,7 @@ impl From<Model> for DdnsJob {
             max_ips_per_record: entity.max_ips_per_record,
             records: serde_json::from_value(entity.records).unwrap_or_default(),
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

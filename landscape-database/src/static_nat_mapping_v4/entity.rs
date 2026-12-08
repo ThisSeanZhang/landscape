@@ -1,3 +1,4 @@
+use landscape_common::database::error::DbError;
 use landscape_common::domain::static_nat::config4::{StaticNatMappingV4Config, StaticNatV4Target};
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -5,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::DBId;
 use crate::DBJson;
 use crate::DBTimestamp;
+use crate::repository::{TryFromModel, decode_json};
 
 pub type StaticNatMappingV4ConfigModel = Model;
 pub type StaticNatMappingV4ConfigEntity = Entity;
@@ -36,24 +38,24 @@ pub enum Relation {}
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {}
 
-impl From<Model> for StaticNatMappingV4Config {
-    fn from(model: Model) -> Self {
+impl TryFromModel<Model> for StaticNatMappingV4Config {
+    fn try_from_model(model: Model) -> Result<Self, DbError> {
         let lan_ipv4 = model.lan_ipv4.and_then(|e| e.parse().ok());
-        StaticNatMappingV4Config {
+        Ok(StaticNatMappingV4Config {
             id: model.id,
             name: model.name,
             enable: model.enable,
             remark: model.remark,
-            mapping_pair_ports: serde_json::from_value(model.mapping_pair_ports).unwrap(),
+            mapping_pair_ports: decode_json(model.mapping_pair_ports, "mapping_pair_ports")?,
             wan_link_id: model.wan_link_id,
             wan_iface_name: model.wan_iface_name,
             lan_target: model
                 .lan_target
                 .and_then(|target| serde_json::from_value(target).ok())
                 .or_else(|| lan_ipv4.map(StaticNatV4Target::address)),
-            l4_protocols: serde_json::from_value(model.l4_protocols).unwrap(),
+            l4_protocols: decode_json(model.l4_protocols, "l4_protocols")?,
             update_at: model.update_at,
-        }
+        })
     }
 }
 

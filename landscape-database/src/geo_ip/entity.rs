@@ -1,4 +1,5 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::geo::GeoIpSourceConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -38,15 +39,15 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl From<Model> for GeoIpSourceConfig {
-    fn from(entity: Model) -> Self {
-        GeoIpSourceConfig {
+impl TryFromModel<Model> for GeoIpSourceConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(GeoIpSourceConfig {
             id: entity.id,
             update_at: entity.update_at,
             name: entity.name,
             enable: entity.enable,
-            source: serde_json::from_value(entity.source).unwrap(),
-        }
+            source: decode_json(entity.source, "source")?,
+        })
     }
 }
 

@@ -16,20 +16,6 @@ impl GatewayHttpUpstreamRepository {
         Self { db }
     }
 
-    /// Read every stored row without decoding it. Callers decode with
-    /// [`GatewayHttpUpstreamModel::into_config_checked`] so a malformed row is
-    /// reported as a config error instead of a storage error.
-    pub async fn list_models(&self) -> Result<Vec<GatewayHttpUpstreamModel>, DbError> {
-        GatewayHttpUpstreamEntity::find().all(&self.db).await.map_err(DbError::database)
-    }
-
-    pub async fn find_model_by_id(
-        &self,
-        id: DBId,
-    ) -> Result<Option<GatewayHttpUpstreamModel>, DbError> {
-        GatewayHttpUpstreamEntity::find_by_id(id).one(&self.db).await.map_err(DbError::database)
-    }
-
     pub async fn count(&self) -> Result<u64, DbError> {
         GatewayHttpUpstreamEntity::find().count(&self.db).await.map_err(DbError::database)
     }

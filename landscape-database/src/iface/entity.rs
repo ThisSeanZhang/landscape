@@ -1,4 +1,5 @@
-use crate::repository::UpdateActiveModel;
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json, decode_json_str};
+use landscape_common::database::error::DbError;
 use landscape_common::domain::iface::NetworkIfaceConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -30,18 +31,18 @@ pub enum Relation {}
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {}
 
-impl From<Model> for NetworkIfaceConfig {
-    fn from(entity: Model) -> Self {
-        NetworkIfaceConfig {
+impl TryFromModel<Model> for NetworkIfaceConfig {
+    fn try_from_model(entity: Model) -> Result<Self, DbError> {
+        Ok(NetworkIfaceConfig {
             name: entity.name,
-            create_dev_type: serde_json::from_value(entity.create_dev_type).unwrap(),
+            create_dev_type: decode_json(entity.create_dev_type, "create_dev_type")?,
             controller_name: entity.controller_name,
-            zone_type: serde_json::from_value(serde_json::Value::String(entity.zone_type)).unwrap(),
+            zone_type: decode_json_str(entity.zone_type, "zone_type")?,
             enable_in_boot: entity.enable_in_boot,
-            wifi_mode: serde_json::from_value(serde_json::Value::String(entity.wifi_mode)).unwrap(),
+            wifi_mode: decode_json_str(entity.wifi_mode, "wifi_mode")?,
             xps_rps: entity.xps_rps.and_then(|val| serde_json::from_value(val).ok()),
             update_at: entity.update_at,
-        }
+        })
     }
 }
 

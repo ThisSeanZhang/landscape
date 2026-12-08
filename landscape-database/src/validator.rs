@@ -6,6 +6,7 @@ use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, EntityTrait};
 
 use crate::iface::entity::NetIfaceConfigEntity;
+use crate::repository::TryFromModel;
 use crate::wan_link::entity::WanLinkConfigEntity;
 
 /// Wraps a domain config error into [`DbError::Validation`].
@@ -66,7 +67,8 @@ where
         .one(db)
         .await
         .map_err(DbError::database)?
-        .map(Into::into)
+        .map(NetworkIfaceConfig::try_from_model)
+        .transpose()?
         .ok_or_else(|| reject(IfaceConfigError::NotFound(iface_name.to_string())))?;
 
     let allowed = match requirement {
@@ -100,8 +102,8 @@ async fn ppp_iface_is_declared<C: ConnectionTrait>(
         .await
         .map_err(DbError::database)?
         .into_iter()
-        .map(Into::into)
-        .collect();
+        .map(WanLinkConfig::try_from_model)
+        .collect::<Result<Vec<_>, _>>()?;
     for link in links {
         let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind else {
             continue;

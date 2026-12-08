@@ -17,6 +17,7 @@ use crate::dns_rule::entity::{DNSRuleConfigColumn, DNSRuleConfigEntity};
 use crate::dst_ip_rule::entity::{DstIpRuleConfigColumn, DstIpRuleConfigEntity};
 use crate::enrolled_device::repository::find_devices_by_ids;
 use crate::flow_rule::entity::Column;
+use crate::repository::TryFromModel;
 use crate::validator::{RepoValidator, reject};
 
 use super::entity::{FlowConfigActiveModel, FlowConfigEntity, FlowConfigModel};
@@ -56,7 +57,7 @@ impl FlowConfigRepository {
             .await
             .map_err(DbError::database)?;
 
-        Ok(result.map(From::from))
+        result.map(FlowConfig::try_from_model).transpose()
     }
 }
 
@@ -92,8 +93,8 @@ async fn find_resolved_conflict_for_modes<C: ConnectionTrait>(
         .await
         .map_err(DbError::database)?
         .into_iter()
-        .map(Into::into)
-        .collect();
+        .map(FlowConfig::try_from_model)
+        .collect::<Result<Vec<_>, _>>()?;
     let mut devices = load_devices_for_configs(db, &configs).await?;
     devices.extend(load_devices_for_modes(db, modes).await?);
 
@@ -610,7 +611,11 @@ mod cascade_delete_tests {
             remark: String::new(),
             update_at: 0.0,
         };
-        assert_eq!(FlowConfig::from(model_with_extra).balance_mode, FlowBalanceMode::FiveTuple);
+        use crate::repository::TryFromModel;
+        assert_eq!(
+            FlowConfig::try_from_model(model_with_extra).unwrap().balance_mode,
+            FlowBalanceMode::FiveTuple
+        );
 
         let model_with_unknown = FlowConfigModel {
             balance_mode: serde_json::json!({ "t": "future_mode", "seed": 7 }),
@@ -626,6 +631,9 @@ mod cascade_delete_tests {
                 update_at: 0.0,
             }
         };
-        assert_eq!(FlowConfig::from(model_with_unknown).balance_mode, FlowBalanceMode::DstIp);
+        assert_eq!(
+            FlowConfig::try_from_model(model_with_unknown).unwrap().balance_mode,
+            FlowBalanceMode::DstIp
+        );
     }
 }

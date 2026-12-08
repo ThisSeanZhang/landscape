@@ -12,7 +12,6 @@ use landscape_common::domain::gateway::{
     routes::{CompiledGatewayRoutes as PreparedRoutes, SharedGatewayRoutes},
 };
 use landscape_common::error::LdApiErrorInfo;
-use landscape_database::gateway::entity::GatewayHttpUpstreamModel;
 use landscape_database::gateway::repository::GatewayHttpUpstreamRepository;
 use rules::{
     build_gateway_dynamic_dns_redirect_batch, normalize_persisted_gateway_rules,
@@ -41,12 +40,6 @@ impl PreparedGatewayRules {
             }),
         })
     }
-}
-
-fn decode_rules(
-    models: Vec<GatewayHttpUpstreamModel>,
-) -> Result<Vec<HttpUpstreamRuleConfig>, GatewayRuleConfigError> {
-    models.into_iter().map(GatewayHttpUpstreamModel::into_config_checked).collect()
 }
 
 /// Prepare imported rules using the same compatibility, validation and
@@ -116,7 +109,7 @@ impl GatewayRuleConfigService {
     }
 
     pub async fn list_rules(&self) -> Result<Vec<HttpUpstreamRuleConfig>, GatewayError> {
-        let mut rules = decode_rules(self.store.list_models().await?)?;
+        let mut rules = self.store.list().await?;
         normalize_persisted_gateway_rules(&mut rules);
         Ok(rules)
     }
@@ -126,7 +119,7 @@ impl GatewayRuleConfigService {
         rule: HttpUpstreamRuleConfig,
     ) -> Result<HttpUpstreamRuleConfig, GatewayError> {
         let mut published_dns = self.published_dns.lock().await;
-        let mut candidate = decode_rules(self.store.list_models().await?)?;
+        let mut candidate = self.store.list().await?;
         let repairing = self.initial_error.load().is_some();
         validate_gateway_rule(&rule, &candidate)?;
         // Repair mode still rejects a new rule that cannot compile on its own.
@@ -159,12 +152,7 @@ impl GatewayRuleConfigService {
         &self,
         id: ConfigId,
     ) -> Result<Option<HttpUpstreamRuleConfig>, GatewayError> {
-        let mut rule = self
-            .store
-            .find_model_by_id(id)
-            .await?
-            .map(GatewayHttpUpstreamModel::into_config_checked)
-            .transpose()?;
+        let mut rule = self.store.find_by_id(id).await?;
         if let Some(rule) = &mut rule {
             normalize_persisted_gateway_rules(std::slice::from_mut(rule));
         }
@@ -178,7 +166,7 @@ impl GatewayRuleConfigService {
             self.apply_repair(self.load_prepared_rules().await, &mut published_dns).await;
             return Ok(());
         }
-        let mut candidate = decode_rules(self.store.list_models().await?)?;
+        let mut candidate = self.store.list().await?;
         candidate.retain(|rule| rule.id != id);
         let prepared = PreparedGatewayRules::compile(&mut candidate)?;
         self.store.delete_and_get(id).await?;
@@ -200,7 +188,7 @@ impl GatewayRuleConfigService {
     }
 
     async fn load_prepared_rules(&self) -> Result<PreparedGatewayRules, GatewayError> {
-        let mut rules = decode_rules(self.store.list_models().await?)?;
+        let mut rules = self.store.list().await?;
         Ok(PreparedGatewayRules::compile(&mut rules)?)
     }
 
