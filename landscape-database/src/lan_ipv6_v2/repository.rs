@@ -73,7 +73,8 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
 
         let existing: Vec<LanIPv6ServiceConfigV2> = LanIPv6ServiceConfigV2Entity::find()
             .all(txn)
-            .await?
+            .await
+            .map_err(DbError::database)?
             .into_iter()
             .map(Into::into)
             .collect();

@@ -1,7 +1,5 @@
 use crate::repository::UpdateActiveModel;
-use landscape_common::{
-    domain::iface::IfaceZoneType, domain::iface::NetworkIfaceConfig, domain::iface::WifiMode,
-};
+use landscape_common::domain::iface::NetworkIfaceConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 
@@ -19,9 +17,9 @@ pub struct Model {
     pub name: String,
     pub create_dev_type: DBJson,
     pub controller_name: Option<String>,
-    pub zone_type: IfaceZoneType,
+    pub zone_type: String,
     pub enable_in_boot: bool,
-    pub wifi_mode: WifiMode,
+    pub wifi_mode: String,
     pub xps_rps: Option<DBJson>,
     pub update_at: DBTimestamp,
 }
@@ -38,9 +36,9 @@ impl From<Model> for NetworkIfaceConfig {
             name: entity.name,
             create_dev_type: serde_json::from_value(entity.create_dev_type).unwrap(),
             controller_name: entity.controller_name,
-            zone_type: entity.zone_type,
+            zone_type: serde_json::from_value(serde_json::Value::String(entity.zone_type)).unwrap(),
             enable_in_boot: entity.enable_in_boot,
-            wifi_mode: entity.wifi_mode,
+            wifi_mode: serde_json::from_value(serde_json::Value::String(entity.wifi_mode)).unwrap(),
             xps_rps: entity.xps_rps.and_then(|val| serde_json::from_value(val).ok()),
             update_at: entity.update_at,
         }
@@ -59,9 +57,11 @@ impl UpdateActiveModel<ActiveModel> for NetworkIfaceConfig {
     fn update(self, active: &mut ActiveModel) {
         active.create_dev_type = Set(serde_json::to_value(&self.create_dev_type).unwrap());
         active.controller_name = Set(self.controller_name);
-        active.zone_type = Set(self.zone_type);
+        active.zone_type =
+            Set(serde_json::to_value(&self.zone_type).unwrap().as_str().unwrap().to_string());
         active.enable_in_boot = Set(self.enable_in_boot);
-        active.wifi_mode = Set(self.wifi_mode);
+        active.wifi_mode =
+            Set(serde_json::to_value(&self.wifi_mode).unwrap().as_str().unwrap().to_string());
         active.xps_rps = Set(self.xps_rps.and_then(|val| serde_json::to_value(&val).ok()));
         active.update_at = Set(self.update_at);
     }

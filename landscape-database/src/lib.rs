@@ -156,7 +156,8 @@ macro_rules! impl_flow_store {
                 let models = <$entity as EntityTrait>::find()
                     .filter(<$model as FlowFilterExpr>::get_flow_filter(flow_id))
                     .all(self.db())
-                    .await?;
+                    .await
+                    .map_err(landscape_common::database::error::DbError::database)?;
                 Ok(models.into_iter().map(From::from).collect())
             }
         }

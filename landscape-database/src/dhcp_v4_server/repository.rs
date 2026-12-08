@@ -35,7 +35,8 @@ pub(crate) async fn is_ip_in_subnet_in<C: ConnectionTrait>(
         .filter(Column::NetworkStart.lte(ip))
         .filter(Column::NetworkEnd.gte(ip))
         .one(db)
-        .await?;
+        .await
+        .map_err(DbError::database)?;
 
     Ok(exists.is_some())
 }
@@ -56,7 +57,8 @@ async fn check_ip_range_conflict_in<C: ConnectionTrait>(
         .filter(Column::NetworkStart.lte(network_end))
         .filter(Column::NetworkEnd.gte(network_start))
         .one(db)
-        .await?;
+        .await
+        .map_err(DbError::database)?;
 
     Ok(conflict.map(|c| c.iface_name))
 }

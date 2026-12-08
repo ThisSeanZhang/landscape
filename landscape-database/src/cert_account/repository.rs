@@ -151,8 +151,13 @@ pub(crate) async fn ensure_no_active_certs_for_account<C: ConnectionTrait>(
     db: &C,
     account_id: DBId,
 ) -> Result<(), DbError> {
-    let certs: Vec<CertConfig> =
-        CertEntity::find().all(db).await?.into_iter().map(Into::into).collect();
+    let certs: Vec<CertConfig> = CertEntity::find()
+        .all(db)
+        .await
+        .map_err(DbError::database)?
+        .into_iter()
+        .map(Into::into)
+        .collect();
     let mut blockers = Vec::new();
 
     for cert in certs {

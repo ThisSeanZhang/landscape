@@ -19,7 +19,11 @@ impl DdnsJobRepository {
     }
 
     pub async fn find_enabled(&self) -> Result<Vec<DdnsJob>, DbError> {
-        let models = DdnsJobEntity::find().filter(Column::Enable.eq(true)).all(self.db()).await?;
+        let models = DdnsJobEntity::find()
+            .filter(Column::Enable.eq(true))
+            .all(self.db())
+            .await
+            .map_err(DbError::database)?;
         Ok(models.into_iter().map(Into::into).collect())
     }
 }

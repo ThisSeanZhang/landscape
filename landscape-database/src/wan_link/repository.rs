@@ -33,7 +33,8 @@ pub(crate) async fn net_iface_map<C: ConnectionTrait>(
 ) -> Result<HashMap<DBId, String>, DbError> {
     Ok(WanLinkConfigEntity::find()
         .all(db)
-        .await?
+        .await
+        .map_err(DbError::database)?
         .into_iter()
         .map(WanLinkConfig::from)
         .map(|link| (link.id, link.section_iface_name().to_string()))
@@ -109,8 +110,13 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         txn: &DatabaseTransaction,
         config: &mut WanLinkConfig,
     ) -> Result<(), DbError> {
-        let all_links: Vec<WanLinkConfig> =
-            WanLinkConfigEntity::find().all(txn).await?.into_iter().map(Into::into).collect();
+        let all_links: Vec<WanLinkConfig> = WanLinkConfigEntity::find()
+            .all(txn)
+            .await
+            .map_err(DbError::database)?
+            .into_iter()
+            .map(Into::into)
+            .collect();
         let mut existing_self: Option<WanLinkConfig> = None;
         let mut others = Vec::with_capacity(all_links.len());
         for link in all_links {
@@ -178,8 +184,11 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
             let existing_pppd = others.iter().any(|link| {
                 matches!(&link.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
             });
-            let managed_iface_exists =
-                NetIfaceConfigEntity::find_by_id(ppp_iface_name.clone()).one(txn).await?.is_some();
+            let managed_iface_exists = NetIfaceConfigEntity::find_by_id(ppp_iface_name.clone())
+                .one(txn)
+                .await
+                .map_err(DbError::database)?
+                .is_some();
             if !existing_pppd && !unchanged_name && managed_iface_exists {
                 return Err(reject(WanLinkConfigError::PppIfaceConflictsWithExisting {
                     ppp_iface_name: ppp_iface_name.clone(),
@@ -193,7 +202,8 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
             let nat = RuntimeWanLinkConfig::from_config(config).nat;
             let mappings = StaticNatMappingV4ConfigEntity::find()
                 .all(txn)
-                .await?
+                .await
+                .map_err(DbError::database)?
                 .into_iter()
                 .map(StaticNatMappingV4Config::from)
                 .filter(|mapping| mapping.enable)

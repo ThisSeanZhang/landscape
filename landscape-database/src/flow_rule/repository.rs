@@ -50,8 +50,11 @@ impl FlowConfigRepository {
     }
 
     pub async fn find_by_flow_id(&self, flow_id: FlowId) -> Result<Option<FlowConfig>, DbError> {
-        let result =
-            FlowConfigEntity::find().filter(Column::FlowId.eq(flow_id)).one(&self.db).await?;
+        let result = FlowConfigEntity::find()
+            .filter(Column::FlowId.eq(flow_id))
+            .one(&self.db)
+            .await
+            .map_err(DbError::database)?;
 
         Ok(result.map(From::from))
     }
@@ -84,8 +87,13 @@ async fn find_resolved_conflict_for_modes<C: ConnectionTrait>(
     exclude_id: DBId,
     modes: &[FlowEntryMatchMode],
 ) -> Result<Option<(FlowEntryMatchMode, FlowConfig)>, DbError> {
-    let configs: Vec<FlowConfig> =
-        FlowConfigEntity::find().all(db).await?.into_iter().map(Into::into).collect();
+    let configs: Vec<FlowConfig> = FlowConfigEntity::find()
+        .all(db)
+        .await
+        .map_err(DbError::database)?
+        .into_iter()
+        .map(Into::into)
+        .collect();
     let mut devices = load_devices_for_configs(db, &configs).await?;
     devices.extend(load_devices_for_modes(db, modes).await?);
 
@@ -369,11 +377,13 @@ impl RepoValidator<FlowConfig> for FlowConfigRepository {
         DNSRuleConfigEntity::delete_many()
             .filter(DNSRuleConfigColumn::FlowId.eq(old.flow_id))
             .exec(txn)
-            .await?;
+            .await
+            .map_err(DbError::database)?;
         DstIpRuleConfigEntity::delete_many()
             .filter(DstIpRuleConfigColumn::FlowId.eq(old.flow_id))
             .exec(txn)
-            .await?;
+            .await
+            .map_err(DbError::database)?;
         Ok(())
     }
 }

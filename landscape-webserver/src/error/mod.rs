@@ -148,7 +148,6 @@ mod tests {
     use landscape_common::domain::geo::{GeoConfigError, GeoError};
     use landscape_common::domain::lan::ipv6::{LanIPv6ConfigError, LanIPv6Error};
     use landscape_common::domain::static_nat::error::StaticNatError;
-    use sea_orm::DbErr;
 
     #[tokio::test]
     async fn unsupported_gateway_preserves_http_error_contract() {
@@ -482,7 +481,7 @@ mod tests {
 
     #[test]
     fn nested_db_error_database_is_redacted() {
-        let db_err = DbError::Database(DbErr::Custom("secret constraint detail".to_string()));
+        let db_err = DbError::database_msg("secret constraint detail");
         let e = LandscapeApiError::Ddns(DdnsError::Database(db_err));
         assert_eq!(e.error_id(), "database.error");
         assert_eq!(e.http_status(), StatusCode::INTERNAL_SERVER_ERROR);

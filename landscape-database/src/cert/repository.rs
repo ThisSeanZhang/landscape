@@ -35,7 +35,7 @@ pub(crate) async fn cancel_processing_certs_for_account_in_tx(
         return Ok(Vec::new());
     }
 
-    let cert_models = CertEntity::find().all(txn).await?;
+    let cert_models = CertEntity::find().all(txn).await.map_err(DbError::database)?;
     let mut cancelled_cert_ids = HashSet::new();
 
     for cert_model in cert_models {
@@ -50,7 +50,7 @@ pub(crate) async fn cancel_processing_certs_for_account_in_tx(
         cert.status = CertStatus::Cancelled;
         cert.refresh_update_at();
         let active: CertActiveModel = cert.into();
-        active.update(txn).await?;
+        active.update(txn).await.map_err(DbError::database)?;
         cancelled_cert_ids.insert(cert_model.id);
     }
 
@@ -83,8 +83,11 @@ impl crate::validator::RepoValidator<CertConfig> for CertRepository {
         }
 
         if let CertType::Acme(new_acme) = &config.cert_type
-            && let Some(existing) =
-                CertEntity::find_by_id(config.id).one(txn).await?.map(CertConfig::from)
+            && let Some(existing) = CertEntity::find_by_id(config.id)
+                .one(txn)
+                .await
+                .map_err(DbError::database)?
+                .map(CertConfig::from)
             && let CertType::Acme(existing_acme) = &existing.cert_type
         {
             let has_valid_certificate = matches!(existing.status, CertStatus::Valid)
@@ -106,7 +109,8 @@ impl crate::validator::RepoValidator<CertConfig> for CertRepository {
                     .filter(Column::ForApi.eq(true))
                     .filter(Column::Id.ne(config.id))
                     .all(txn)
-                    .await?
+                    .await
+                    .map_err(DbError::database)?
                     .into_iter()
                     .map(Into::into)
                     .collect();

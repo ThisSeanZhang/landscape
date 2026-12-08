@@ -69,9 +69,6 @@ utoipa-scalar = { workspace = true }
 # logs
 tracing = { workspace = true }
 
-[dev-dependencies]
-sea-orm = { workspace = true }
-
 [features]
 # Optional additional drivers; the application storage remains SQLite-based.
 postgres-driver = ["landscape-database/postgres-driver"]

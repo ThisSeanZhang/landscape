@@ -34,7 +34,11 @@ async fn find_by_name_in<C: ConnectionTrait>(
     db: &C,
     name: &str,
 ) -> Result<Option<DnsProviderProfile>, DbError> {
-    let model = DnsProviderProfileEntity::find().filter(Column::Name.eq(name)).one(db).await?;
+    let model = DnsProviderProfileEntity::find()
+        .filter(Column::Name.eq(name))
+        .one(db)
+        .await
+        .map_err(DbError::database)?;
     Ok(model.map(Into::into))
 }
 
@@ -79,7 +83,8 @@ impl RepoValidator<DnsProviderProfile> for DnsProviderProfileRepository {
         let ddns_refs: Vec<String> = DdnsJobEntity::find()
             .filter(DdnsColumn::ProviderProfileId.eq(old.id))
             .all(txn)
-            .await?
+            .await
+            .map_err(DbError::database)?
             .into_iter()
             .map(|job| job.name)
             .collect();
@@ -89,7 +94,8 @@ impl RepoValidator<DnsProviderProfile> for DnsProviderProfileRepository {
 
         let cert_refs: Vec<String> = CertEntity::find()
             .all(txn)
-            .await?
+            .await
+            .map_err(DbError::database)?
             .into_iter()
             .map(CertConfig::from)
             .filter(|cert| {

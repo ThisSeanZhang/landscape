@@ -29,8 +29,11 @@ pub(crate) async fn ensure_flow_exists(
     if flow_id == DEFAULT_FLOW_ID {
         return Ok(());
     }
-    let exists =
-        FlowConfigEntity::find().filter(FlowConfigColumn::FlowId.eq(flow_id)).one(txn).await?;
+    let exists = FlowConfigEntity::find()
+        .filter(FlowConfigColumn::FlowId.eq(flow_id))
+        .one(txn)
+        .await
+        .map_err(DbError::database)?;
     if exists.is_none() {
         return Err(reject(FlowRuleConfigError::FlowIdNotFound(flow_id)));
     }
@@ -64,7 +67,8 @@ impl RepoValidator<DNSRuleConfig> for DNSRuleRepository {
         config: &mut DNSRuleConfig,
     ) -> Result<(), DbError> {
         ensure_flow_exists(txn, config.flow_id).await?;
-        if let Some(existing) = DNSRuleConfigEntity::find_by_id(config.id).one(txn).await?
+        if let Some(existing) =
+            DNSRuleConfigEntity::find_by_id(config.id).one(txn).await.map_err(DbError::database)?
             && existing.flow_id != config.flow_id
         {
             return Err(reject(DnsRuleConfigError::CannotChangeFlow(config.id)));

@@ -122,7 +122,8 @@ async fn enabled_link_nats_in<C: ConnectionTrait>(
 ) -> Result<Vec<(String, NatConfig)>, DbError> {
     Ok(WanLinkConfigEntity::find()
         .all(db)
-        .await?
+        .await
+        .map_err(DbError::database)?
         .into_iter()
         .map(WanLinkConfig::from)
         .filter(|link| link.nat.enable)
@@ -144,8 +145,13 @@ async fn validate_no_static_port_overlap<C: ConnectionTrait>(
     db: &C,
     config: &StaticNatMappingV4Config,
 ) -> Result<(), DbError> {
-    let others: Vec<StaticNatMappingV4Config> =
-        StaticNatMappingV4ConfigEntity::find().all(db).await?.into_iter().map(Into::into).collect();
+    let others: Vec<StaticNatMappingV4Config> = StaticNatMappingV4ConfigEntity::find()
+        .all(db)
+        .await
+        .map_err(DbError::database)?
+        .into_iter()
+        .map(Into::into)
+        .collect();
     for other in others.iter().filter(|m| m.enable && m.id != config.id) {
         for proto in &config.l4_protocols {
             if !other.l4_protocols.contains(proto) {

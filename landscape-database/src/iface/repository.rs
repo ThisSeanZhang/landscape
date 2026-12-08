@@ -1,7 +1,4 @@
-use landscape_common::{
-    database::error::DbError,
-    domain::iface::{IfaceZoneType, NetworkIfaceConfig},
-};
+use landscape_common::{database::error::DbError, domain::iface::NetworkIfaceConfig};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::iface::entity::Column;
@@ -21,9 +18,10 @@ impl NetIfaceRepository {
     pub async fn get_all_wan_iface(&self) -> Result<Vec<NetworkIfaceConfig>, DbError> {
         use crate::repository::Repository;
         let result = NetIfaceConfigEntity::find()
-            .filter(Column::ZoneType.eq(IfaceZoneType::Wan))
+            .filter(Column::ZoneType.eq("wan"))
             .all(self.db())
-            .await?;
+            .await
+            .map_err(DbError::database)?;
 
         Ok(result.into_iter().map(From::from).collect())
     }

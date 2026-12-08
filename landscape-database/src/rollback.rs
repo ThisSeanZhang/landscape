@@ -58,7 +58,7 @@ pub const RELEASE_BOUNDARIES: &[ReleaseBoundary] = &[
 
 pub async fn interactive_rollback(config: &StoreRuntimeConfig) -> Result<(), DbError> {
     let opt: ConnectOptions = config.database_path.clone().into();
-    let database = Database::connect(opt).await?;
+    let database = Database::connect(opt).await.map_err(DbError::database)?;
     interactive_rollback_with_database(&database).await
 }
 
@@ -66,7 +66,7 @@ async fn interactive_rollback_with_database(database: &DatabaseConnection) -> Re
     let all_migrations = migration_names();
     validate_release_boundaries(&all_migrations, RELEASE_BOUNDARIES)?;
 
-    let applied = applied_migration_names(database).await?;
+    let applied = applied_migration_names(database).await.map_err(DbError::database)?;
     let Some(current_head) = applied.last().cloned() else {
         println!("Database has no applied migrations, nothing to roll back.");
         return Ok(());
@@ -217,7 +217,9 @@ pub async fn execute_rollback_plan(
     // Each rolled-back migration runs in its own transaction (schema change
     // and seaql_migrations row removed atomically), so an interrupted
     // rollback can be retried instead of leaving a half-rolled-back schema.
-    migration::runner::down_transactional::<Migrator, _>(database, Some(plan.steps)).await?;
+    migration::runner::down_transactional::<Migrator, _>(database, Some(plan.steps))
+        .await
+        .map_err(DbError::database)?;
     Ok(())
 }
 

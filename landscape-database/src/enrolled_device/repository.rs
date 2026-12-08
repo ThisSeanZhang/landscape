@@ -31,7 +31,11 @@ pub(crate) async fn find_devices_by_ids<C: ConnectionTrait>(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let models = EnrolledDeviceEntity::find().filter(Column::Id.is_in(ids)).all(db).await?;
+    let models = EnrolledDeviceEntity::find()
+        .filter(Column::Id.is_in(ids))
+        .all(db)
+        .await
+        .map_err(DbError::database)?;
     Ok(models.into_iter().map(EnrolledDevice::from).map(|d| (d.id, d)).collect())
 }
 
@@ -40,7 +44,11 @@ async fn find_by_ipv4_in<C: ConnectionTrait>(
     ipv4: Ipv4Addr,
 ) -> Result<Option<EnrolledDevice>, DbError> {
     let ip_u32 = u32::from(ipv4);
-    let model = EnrolledDeviceEntity::find().filter(Column::Ipv4Int.eq(ip_u32)).one(db).await?;
+    let model = EnrolledDeviceEntity::find()
+        .filter(Column::Ipv4Int.eq(ip_u32))
+        .one(db)
+        .await
+        .map_err(DbError::database)?;
     Ok(model.map(Into::into))
 }
 
@@ -48,8 +56,11 @@ async fn find_by_ipv6_in<C: ConnectionTrait>(
     db: &C,
     ipv6: Ipv6Addr,
 ) -> Result<Option<EnrolledDevice>, DbError> {
-    let model =
-        EnrolledDeviceEntity::find().filter(Column::Ipv6.eq(ipv6.to_string())).one(db).await?;
+    let model = EnrolledDeviceEntity::find()
+        .filter(Column::Ipv6.eq(ipv6.to_string()))
+        .one(db)
+        .await
+        .map_err(DbError::database)?;
     Ok(model.map(Into::into))
 }
 
@@ -57,7 +68,11 @@ async fn find_by_hostname_in<C: ConnectionTrait>(
     db: &C,
     hostname: String,
 ) -> Result<Option<EnrolledDevice>, DbError> {
-    let model = EnrolledDeviceEntity::find().filter(Column::Hostname.eq(hostname)).one(db).await?;
+    let model = EnrolledDeviceEntity::find()
+        .filter(Column::Hostname.eq(hostname))
+        .one(db)
+        .await
+        .map_err(DbError::database)?;
     Ok(model.map(Into::into))
 }
 
@@ -65,7 +80,11 @@ async fn find_by_mac_in<C: ConnectionTrait>(
     db: &C,
     mac: String,
 ) -> Result<Option<EnrolledDevice>, DbError> {
-    let model = EnrolledDeviceEntity::find().filter(Column::Mac.eq(mac)).one(db).await?;
+    let model = EnrolledDeviceEntity::find()
+        .filter(Column::Mac.eq(mac))
+        .one(db)
+        .await
+        .map_err(DbError::database)?;
     Ok(model.map(Into::into))
 }
 
@@ -98,7 +117,8 @@ impl EnrolledDeviceRepository {
         let models = EnrolledDeviceEntity::find()
             .filter(Column::IfaceName.eq(iface_name))
             .all(self.db())
-            .await?;
+            .await
+            .map_err(DbError::database)?;
         Ok(models.into_iter().map(|m| m.into()).collect())
     }
 
@@ -126,7 +146,8 @@ impl EnrolledDeviceRepository {
                     .add(Column::Ipv4Int.lte(network_end)),
             )
             .all(self.db())
-            .await?;
+            .await
+            .map_err(DbError::database)?;
 
         Ok(models.into_iter().map(|m| m.into()).collect())
     }
@@ -148,7 +169,8 @@ impl EnrolledDeviceRepository {
                 ),
             )
             .all(self.db())
-            .await?;
+            .await
+            .map_err(DbError::database)?;
 
         Ok(models.into_iter().map(|m| m.into()).collect())
     }
@@ -175,7 +197,8 @@ impl EnrolledDeviceRepository {
                 ),
             )
             .all(self.db())
-            .await?;
+            .await
+            .map_err(DbError::database)?;
 
         Ok(models.into_iter().map(|m| m.into()).collect())
     }
@@ -245,8 +268,11 @@ impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
         }
 
         if let Some(ipv6) = &config.ipv6 {
-            let old: Option<EnrolledDevice> =
-                EnrolledDeviceEntity::find_by_id(config.id).one(txn).await?.map(Into::into);
+            let old: Option<EnrolledDevice> = EnrolledDeviceEntity::find_by_id(config.id)
+                .one(txn)
+                .await
+                .map_err(DbError::database)?
+                .map(Into::into);
             if should_validate_static_ipv6_suffix(old.and_then(|device| device.ipv6), *ipv6) {
                 validate_static_ipv6_suffix(*ipv6).map_err(reject)?;
             }

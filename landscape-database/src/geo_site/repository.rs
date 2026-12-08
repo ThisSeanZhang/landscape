@@ -27,7 +27,8 @@ impl GeoSiteConfigRepository {
             .filter(Column::Name.contains(name.unwrap_or("".to_string())))
             .order_by_desc(Column::UpdateAt)
             .all(&self.db)
-            .await?;
+            .await
+            .map_err(DbError::database)?;
         Ok(result.into_iter().map(From::from).collect())
     }
 

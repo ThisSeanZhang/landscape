@@ -35,12 +35,16 @@ pub async fn db_action(
     steps: &u32,
 ) -> Result<(), DbError> {
     let opt: migration::sea_orm::ConnectOptions = config.database_path.clone().into();
-    let database = Database::connect(opt).await?;
+    let database = Database::connect(opt).await.map_err(DbError::database)?;
 
     if *rollback {
-        migration::runner::down_transactional::<Migrator, _>(&database, Some(*steps)).await?;
+        migration::runner::down_transactional::<Migrator, _>(&database, Some(*steps))
+            .await
+            .map_err(DbError::database)?;
     } else {
-        migration::runner::up_transactional::<Migrator, _>(&database, Some(*steps)).await?;
+        migration::runner::up_transactional::<Migrator, _>(&database, Some(*steps))
+            .await
+            .map_err(DbError::database)?;
     }
 
     Ok(())
@@ -88,7 +92,7 @@ async fn connect_with_retry(
         }
     }
 
-    Err(DbError::Database(last_err.expect("at least one attempt was made")))
+    Err(DbError::database(last_err.expect("at least one attempt was made")))
 }
 
 impl LandscapeDBServiceProvider {
@@ -110,7 +114,7 @@ impl LandscapeDBServiceProvider {
         if let Err(err) = migration::runner::up_transactional::<Migrator, _>(&database, None).await
         {
             tracing::error!("database migration failed: {err:?}");
-            return Err(err.into());
+            return Err(DbError::database(err));
         }
 
         Ok(Self { database })
@@ -156,7 +160,8 @@ macro_rules! truncate_tables_reverse {
         truncate_tables_reverse!($txn, $($rest)*);
         <<$repo_type as crate::repository::Repository>::Entity as EntityTrait>::delete_many()
             .exec($txn)
-            .await?;
+            .await
+            .map_err(DbError::database)?;
     }};
 }
 
@@ -182,7 +187,7 @@ macro_rules! define_store {
                     for each_config in cfg.$init_field {
                         let active_model: <$repo_type as crate::repository::Repository>::ActiveModel =
                             each_config.into();
-                        active_model.insert(txn).await?;
+                        active_model.insert(txn).await.map_err(DbError::database)?;
                     }
                 )*
 
@@ -197,7 +202,7 @@ macro_rules! define_store {
             where
                 F: FnOnce() -> Result<(), DbError>,
             {
-                let txn = self.database.begin().await?;
+                let txn = self.database.begin().await.map_err(DbError::database)?;
                 let result = async {
                     Self::import_init_config_in_transaction(&txn, config).await?;
                     before_commit()?;
@@ -207,7 +212,7 @@ macro_rules! define_store {
 
                 match result {
                     Ok(()) => {
-                        txn.commit().await?;
+                        txn.commit().await.map_err(DbError::database)?;
                         Ok(())
                     }
                     Err(e) => {

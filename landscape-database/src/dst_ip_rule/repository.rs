@@ -43,7 +43,8 @@ async fn ensure_flow_port_rule_limit(
         .filter(DstIpRuleConfigColumn::FlowId.eq(candidate.flow_id))
         .filter(DstIpRuleConfigColumn::Enable.eq(true))
         .all(txn)
-        .await?;
+        .await
+        .map_err(DbError::database)?;
     let mut unique_ports = HashSet::new();
     for row in rows {
         if row.id == candidate.id {
@@ -98,7 +99,10 @@ impl RepoValidator<WanIpRuleConfig> for DstIpRuleRepository {
         config: &mut WanIpRuleConfig,
     ) -> Result<(), DbError> {
         ensure_flow_exists(txn, config.flow_id).await?;
-        if let Some(existing) = DstIpRuleConfigEntity::find_by_id(config.id).one(txn).await?
+        if let Some(existing) = DstIpRuleConfigEntity::find_by_id(config.id)
+            .one(txn)
+            .await
+            .map_err(DbError::database)?
             && existing.flow_id != config.flow_id
         {
             return Err(reject(DstIpRuleConfigError::CannotChangeFlow(config.id)));

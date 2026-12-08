@@ -64,7 +64,8 @@ where
 
     let iface_config: NetworkIfaceConfig = NetIfaceConfigEntity::find_by_id(iface_name.to_string())
         .one(db)
-        .await?
+        .await
+        .map_err(DbError::database)?
         .map(Into::into)
         .ok_or_else(|| reject(IfaceConfigError::NotFound(iface_name.to_string())))?;
 
@@ -94,8 +95,13 @@ async fn ppp_iface_is_declared<C: ConnectionTrait>(
     db: &C,
     iface_name: &str,
 ) -> Result<bool, DbError> {
-    let links: Vec<WanLinkConfig> =
-        WanLinkConfigEntity::find().all(db).await?.into_iter().map(Into::into).collect();
+    let links: Vec<WanLinkConfig> = WanLinkConfigEntity::find()
+        .all(db)
+        .await
+        .map_err(DbError::database)?
+        .into_iter()
+        .map(Into::into)
+        .collect();
     for link in links {
         let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind else {
             continue;
@@ -103,8 +109,11 @@ async fn ppp_iface_is_declared<C: ConnectionTrait>(
         if ppp_iface_name != iface_name {
             continue;
         }
-        let attach_exists =
-            NetIfaceConfigEntity::find_by_id(link.attach_iface_name).one(db).await?.is_some();
+        let attach_exists = NetIfaceConfigEntity::find_by_id(link.attach_iface_name)
+            .one(db)
+            .await
+            .map_err(DbError::database)?
+            .is_some();
         if attach_exists {
             return Ok(true);
         }

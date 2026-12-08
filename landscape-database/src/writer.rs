@@ -36,7 +36,11 @@ macro_rules! txn_retry_loop {
         use sea_orm::TransactionTrait as _;
         let mut retries = 0u32;
         loop {
-            let txn = $self.db.begin().await?;
+            let txn = $self
+                .db
+                .begin()
+                .await
+                .map_err(::landscape_common::database::error::DbError::database)?;
             let result = $body(&txn).await;
             match result {
                 Ok(value) => match txn.commit().await {
@@ -51,7 +55,9 @@ macro_rules! txn_retry_loop {
                         }
                         tokio::time::sleep($crate::writer::retry_delay(retries)).await;
                     }
-                    Err(err) => return Err(err.into()),
+                    Err(err) => {
+                        return Err(::landscape_common::database::error::DbError::database(err));
+                    }
                 },
                 Err($crate::writer::UpsertErr::Conflict) => {
                     $crate::writer::rollback_txn(txn).await;
@@ -135,7 +141,7 @@ impl From<DbErr> for UpsertErr {
         if is_retryable_db_error(&err) {
             UpsertErr::Retry(retryable_code(&err).unwrap_or_default())
         } else {
-            UpsertErr::Database(err.into())
+            UpsertErr::Database(DbError::database(err))
         }
     }
 }
@@ -144,7 +150,14 @@ impl From<DbError> for UpsertErr {
     fn from(err: DbError) -> Self {
         match err {
             DbError::Conflict => UpsertErr::Conflict,
-            DbError::Database(db_err) => Self::from(db_err),
+            DbError::Database(ref inner) => {
+                if let Some(db_err) = inner.downcast_ref::<DbErr>()
+                    && is_retryable_db_error(db_err)
+                {
+                    return UpsertErr::Retry(retryable_code(db_err).unwrap_or_default());
+                }
+                UpsertErr::Database(err)
+            }
             other => UpsertErr::Database(other),
         }
     }
@@ -186,13 +199,14 @@ where
 {
     /// Lists all rows.
     pub(crate) async fn list(&self) -> Result<Vec<D>, DbError> {
-        let models = <E as EntityTrait>::find().all(self.db).await?;
+        let models = <E as EntityTrait>::find().all(self.db).await.map_err(DbError::database)?;
         Ok(models.into_iter().map(Into::into).collect())
     }
 
     /// Reads a single row; `Ok(None)` if the id is missing.
     pub(crate) async fn find_by_id(&self, id: IdTypeOf<E>) -> Result<Option<D>, DbError> {
-        let model = <E as EntityTrait>::find_by_id(id).one(self.db).await?;
+        let model =
+            <E as EntityTrait>::find_by_id(id).one(self.db).await.map_err(DbError::database)?;
         Ok(model.map(Into::into))
     }
 
@@ -320,8 +334,11 @@ where
             <E as EntityTrait>::PrimaryKey::iter().next().expect("entity must have a primary key");
         let pk_column = <E as EntityTrait>::PrimaryKey::into_column(pk);
 
-        let models =
-            <E as EntityTrait>::find().filter(pk_column.is_in(ids.clone())).all(self.db).await?;
+        let models = <E as EntityTrait>::find()
+            .filter(pk_column.is_in(ids.clone()))
+            .all(self.db)
+            .await
+            .map_err(DbError::database)?;
 
         let mut by_id: HashMap<IdTypeOf<E>, D> = HashMap::with_capacity(models.len());
         for model in models {
@@ -465,7 +482,7 @@ pub(crate) fn retryable_code(err: &DbErr) -> Option<String> {
 
 pub(crate) fn upsert_retry_exhausted(code: String) -> DbError {
     tracing::warn!("write retry exhausted after {MAX_RETRIES} attempts (last db code {code})");
-    DbError::Database(DbErr::Custom("concurrent write retry exhausted".to_string()))
+    DbError::database_msg("concurrent write retry exhausted")
 }
 
 pub(crate) async fn rollback_txn(txn: DatabaseTransaction) {
