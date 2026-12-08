@@ -72,7 +72,12 @@ def frames(packet_filter):
 def set_pd(enabled):
     path = f"wan-links/{link['id']}"
     config = api(path)
-    config["pd"] = {"enable": enabled, "mac": pd_mac, "expected_pd_len": 56}
+    config["pd"] = {
+        "enable": enabled,
+        "default_router": enabled,
+        "mac": pd_mac,
+        "expected_pd_len": 56,
+    }
     api(path, config)
 
 
@@ -139,9 +144,16 @@ wait_for("IPv6 teardown", lambda: root_id(slot) != root, 20)
 disabled_root = root_id(slot)
 assert confirmed(disabled_root) == zero_mac, "IPv6 disable left a MAC in the root"
 
+def confirmed_or_none():
+    try:
+        return confirmed(root_id(slot))
+    except RuntimeError:
+        return None
+
+
 # Rebind the same prefix while the gateway is reachable again.
 peer(wan, "ip", "-6", "addr", "add", f"{gateway}/64", "dev", "eth1", "nodad")
 set_pd(True)
-wait_for("fresh confirmation after re-enable", lambda: confirmed(root_id(slot)) == gateway_mac, 60)
+wait_for("fresh confirmation after re-enable", lambda: confirmed_or_none() == gateway_mac, 60)
 check_frame(offlink, 42003, gateway_mac)
 print("PASS explicit IPv6 disable cleared the MAC and re-enable learned it again")

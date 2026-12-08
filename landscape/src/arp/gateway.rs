@@ -102,5 +102,36 @@ fn gateway_reply(
     .then_some(mac)
 }
 
+/// If `frame` is an Ethernet/IPv4 ARP Request asking for `local_ip`, build an
+/// untagged ARP Reply advertising `local_mac`.
+pub fn build_arp_reply_for_request(
+    frame: &[u8],
+    local_mac: MacAddr,
+    local_ip: Ipv4Addr,
+) -> Option<Vec<u8>> {
+    if frame.len() < 42
+        || frame[12..14] != [0x08, 0x06]
+        || frame[14..20] != [0x00, 0x01, 0x08, 0x00, 0x06, 0x04]
+        || frame[20..22] != [0x00, 0x01]
+    {
+        return None;
+    }
+    if frame[38..42] != local_ip.octets() {
+        return None;
+    }
+    let sender_mac = &frame[22..28];
+    let sender_ip = &frame[28..32];
+    let mut reply = Vec::with_capacity(42);
+    reply.extend_from_slice(sender_mac);
+    reply.extend_from_slice(&local_mac.octets());
+    reply.extend_from_slice(&[0x08, 0x06]);
+    reply.extend_from_slice(&[0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x02]);
+    reply.extend_from_slice(&local_mac.octets());
+    reply.extend_from_slice(&local_ip.octets());
+    reply.extend_from_slice(sender_mac);
+    reply.extend_from_slice(sender_ip);
+    Some(reply)
+}
+
 #[cfg(test)]
 mod tests;

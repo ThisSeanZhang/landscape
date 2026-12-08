@@ -11,8 +11,14 @@ mod gateway;
 mod gateway6;
 pub mod scan;
 
-pub use gateway::{probe_gateway_mac, probe_gateway_mac_vlan};
-pub use gateway6::probe_gateway_mac6;
+pub use gateway::{build_arp_reply_for_request, probe_gateway_mac, probe_gateway_mac_vlan};
+pub use gateway6::{
+    build_na_reply_for_ns, interface_ipv6_addrs, probe_gateway_mac6, probe_gateway_mac6_vlan,
+};
+
+pub(crate) fn open_tx_l2_socket(ifindex: u32) -> io::Result<AsyncFd<Socket>> {
+    open_l2_socket(ifindex, 0)
+}
 
 fn open_l2_socket(ifindex: u32, protocol: u16) -> io::Result<AsyncFd<Socket>> {
     // Enable reception at bind time so only frames from this interface are queued.

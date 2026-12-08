@@ -241,7 +241,7 @@ impl ServiceStarterTrait for WanLinkService {
         link_status.spawn_task_with_resource(
             task_label::task::WAN_LINK_GATEWAY_ARP,
             &config.attach_iface_name,
-            gateway_arp::run(dataplane.clone(), link_status.stop_token()),
+            gateway_arp::run(dataplane.clone(), state_rx.clone(), link_status.stop_token()),
         );
 
         let (initial_v4_default, initial_v6_default) = link_default_intents(&config);

@@ -12,6 +12,7 @@ use landscape_common::net_proto::udp::dhcp::{
     Decodable, Decoder, Encodable, Encoder, get_solicit_options,
     v6::{self, DhcpOption, DhcpOptions, Message, OptionCode},
 };
+use landscape_ebpf::chain::wan_ctrl::CtrlKind;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 use arc_swap::ArcSwap;
@@ -391,9 +392,29 @@ pub async fn dhcp_v6_pd_client(
 
     // 接收数据
     let is_pppoe_session = session_ll.is_some();
+    let vlan_ctrl_sub = if chain_dataplane.vlan().layers() > 0 && !is_pppoe_session {
+        match chain_dataplane.ctrl_hub().subscribe(
+            chain_dataplane.vlan_key(ifindex),
+            CtrlKind::Ipv6Ctrl,
+            256,
+        ) {
+            Ok(sub) => Some(sub),
+            Err(err) => {
+                tracing::error!(iface = %iface_name, %err, "failed to subscribe WanCtrlHub for VLAN DHCPv6 PD");
+                service_status.just_change_status(ServiceStatus::Failed);
+                swap_if_changed(&pd_runtime, PdRuntime::Stopped);
+                return;
+            }
+        }
+    } else {
+        None
+    };
     service_status.spawn_task(task_label::task::WAN_IPV6PD_CLIENT_RENEW, async move {
         // 超时重发定时器
-
+        let (mut ctrl_rx, _ctrl_guard) = match vlan_ctrl_sub {
+            Some((rx, guard)) => (Some(rx), Some(guard)),
+            None => (None, None),
+        };
         let mut buf = vec![0u8; 65535];
 
         loop {
@@ -410,6 +431,24 @@ pub async fn dhcp_v6_pd_client(
                         Err(e) => {
                             tracing::error!("Error receiving data: {:?}", e);
                         }
+                    }
+                },
+                ctrl = async {
+                    match &mut ctrl_rx {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match ctrl {
+                        Some(frame) => {
+                            if let Some((message, addr)) =
+                                decode_dhcpv6_ctrl_frame(&frame.data, client_port, ifindex)
+                                && let Err(e) = message_tx.try_send((message, addr))
+                            {
+                                tracing::error!("Error sending VLAN DHCPv6 message to channel: {:?}", e);
+                            }
+                        }
+                        None => break,
                     }
                 },
                 _ = message_tx.closed() => {
@@ -1461,6 +1500,30 @@ fn derive_wan_pd_addr(
     Some(Ipv6Addr::from(prefix_bits | shared_wan_iid as u128))
 }
 
+/// Decode a raw Ethernet frame (with 0, 1, or 2 inline VLAN tags) received via
+/// `WanCtrlHub` into a DHCPv6 UDP payload and source `SocketAddrV6`.
+fn decode_dhcpv6_ctrl_frame(
+    frame: &[u8],
+    client_port: u16,
+    ifindex: u32,
+) -> Option<(Vec<u8>, SocketAddr)> {
+    let headers = etherparse::PacketHeaders::from_ethernet_slice(frame).ok()?;
+    let etherparse::NetHeaders::Ipv6(ip6, _) = headers.net? else {
+        return None;
+    };
+    let etherparse::TransportHeader::Udp(udp) = headers.transport? else {
+        return None;
+    };
+    if udp.destination_port != client_port {
+        return None;
+    }
+    let src_ip = Ipv6Addr::from(ip6.source);
+    let scope_id = if src_ip.is_unicast_link_local() { ifindex } else { 0 };
+    let src_addr =
+        SocketAddr::V6(std::net::SocketAddrV6::new(src_ip, udp.source_port, 0, scope_id));
+    Some((headers.payload.slice().to_vec(), src_addr))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1915,5 +1978,40 @@ mod tests {
         let new_wan: Ipv6Addr = "2001:db8:2000::1".parse().unwrap();
 
         assert!(plan_wan_addr_deprecation(Some(old_wan), Some(new_wan), Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn decode_dhcpv6_ctrl_frame_handles_single_vlan_and_qinq() {
+        use landscape_ebpf::chain::wan_ctrl::VlanEncap;
+
+        let src_ip: Ipv6Addr = "fe80::1".parse().unwrap();
+        let dst_ip: Ipv6Addr = "fe80::2".parse().unwrap();
+        let payload = b"\x02\xaa\xbb\xcc";
+        let builder =
+            etherparse::PacketBuilder::ethernet2([0x02, 0, 0, 0, 0, 1], [0x02, 0, 0, 0, 0, 2])
+                .ipv6(src_ip.octets(), dst_ip.octets(), 64)
+                .udp(LANDSCAPE_DEFAULE_DHCP_V6_SERVER_PORT, 546);
+        let mut untagged = Vec::with_capacity(builder.size(payload.len()));
+        builder.write(&mut untagged, payload).unwrap();
+
+        for encap in [
+            VlanEncap::None,
+            VlanEncap::Single { vid: 41, pcp: 0 },
+            VlanEncap::QinQ {
+                outer_tpid: 0x88a8,
+                s_vid: 100,
+                s_pcp: 0,
+                c_vid: 41,
+                c_pcp: 0,
+            },
+        ] {
+            let wire = encap.wrap_eth_frame(&untagged);
+            let (decoded, addr) = decode_dhcpv6_ctrl_frame(&wire, 546, 7).expect("decode dhcpv6");
+            assert_eq!(decoded, payload);
+            assert_eq!(addr, SocketAddr::V6(std::net::SocketAddrV6::new(src_ip, 547, 0, 7)));
+        }
+
+        // Wrong destination port is ignored.
+        assert!(decode_dhcpv6_ctrl_frame(&untagged, 548, 7).is_none());
     }
 }
