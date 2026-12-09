@@ -19,8 +19,9 @@ pub enum DbError {
     #[error("Database error: {0}")]
     Database(#[source] Box<dyn StdError + Send + Sync>),
 
-    /// Store-level validation rejected the config before any write happened;
-    /// mapping (id/status/args/public message) delegates to ServiceConfigError.
+    /// Store-level validation rejected the config; inside a composite write it
+    /// aborts the transaction before commit. Mapping (id/status/args/public
+    /// message) delegates to ServiceConfigError.
     #[error(transparent)]
     Validation(#[from] ServiceConfigError),
 

@@ -35,8 +35,8 @@ impl GeoIpSourceConfigRepository {
         result.into_iter().map(GeoIpSourceConfig::try_from_model).collect()
     }
 
-    /// Task-only schedule write-back; UPDATE-only, `Ok(false)` when the row
-    /// was deleted mid-task.
+    /// Refresh-path schedule write-back; UPDATE-only, `Ok(false)` when the row
+    /// was deleted mid-refresh.
     pub async fn bump_refresh_schedule(&self, id: DBId) -> Result<bool, DbError> {
         let Some(mut config) = self.find_by_id(id).await? else {
             return Ok(false);

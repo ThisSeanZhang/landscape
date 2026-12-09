@@ -38,7 +38,7 @@ impl DnsProviderProfile {
         self.ddns_default_ttl
     }
 
-    pub fn validate(&self) -> Result<(), DnsProviderProfileConfigError> {
+    pub fn validate_pure(&self) -> Result<(), DnsProviderProfileConfigError> {
         if matches!(self.provider_config, DnsProviderConfig::Manual) {
             return Err(DnsProviderProfileConfigError::ManualNotAllowed);
         }
@@ -70,6 +70,6 @@ impl LandscapeDBStore<Uuid> for DnsProviderProfile {
 
 impl crate::database::validator::ValidatableConfig for DnsProviderProfile {
     fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
-        DnsProviderProfile::validate(self).map_err(Into::into)
+        DnsProviderProfile::validate_pure(self).map_err(Into::into)
     }
 }

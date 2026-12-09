@@ -113,7 +113,7 @@ impl DdnsJob {
         })
     }
 
-    pub fn validate(&self) -> Result<(), super::DdnsConfigError> {
+    pub fn validate_pure(&self) -> Result<(), super::DdnsConfigError> {
         use super::DdnsConfigError;
 
         let zone_name = normalize_zone_name(&self.zone_name)?;
@@ -215,7 +215,7 @@ pub fn fqdn_for_zone_record(
 
 impl crate::database::validator::ValidatableConfig for DdnsJob {
     fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
-        DdnsJob::validate(self).map_err(crate::database::ServiceConfigError::from)
+        DdnsJob::validate_pure(self).map_err(crate::database::ServiceConfigError::from)
     }
 }
 
@@ -274,7 +274,7 @@ mod tests {
             update_at: 0.0,
         };
 
-        let err = job.validate().unwrap_err();
+        let err = job.validate_pure().unwrap_err();
         assert!(err.to_string().contains("Duplicate DDNS source"));
     }
 
@@ -297,11 +297,11 @@ mod tests {
             update_at: 0.0,
         };
 
-        let err = job.validate().unwrap_err();
+        let err = job.validate_pure().unwrap_err();
         assert!(err.to_string().contains("Max IPs per record"));
 
         job.max_ips_per_record = 1;
-        assert!(job.validate().is_ok());
+        assert!(job.validate_pure().is_ok());
     }
 
     #[test]

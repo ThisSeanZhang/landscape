@@ -30,12 +30,6 @@ use crate::service::manager::{ServiceKeyProvider, ServiceManager, ServiceStarter
 ///    the config stays stored and the service reports `Failed` through the
 ///    status API.
 ///
-/// Validation is an existence guarantee, not an atomicity guarantee: the
-/// validation reads happen before the write transaction, so concurrent
-/// writers may both pass cross-domain checks (same window as the previous
-/// handler-level validation). Moving validation inside the write
-/// transaction is a possible hardening, at the cost of longer write locks.
-///
 /// Every successful write notifies through the base trait's
 /// `notify_changed`/`notify_deleted` slots.
 #[async_trait::async_trait]

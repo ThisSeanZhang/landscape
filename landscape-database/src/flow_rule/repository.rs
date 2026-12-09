@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use landscape_common::database::FlowId;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::flow::config::FlowConfig;
@@ -16,7 +15,6 @@ use crate::DBId;
 use crate::dns_rule::entity::{DNSRuleConfigColumn, DNSRuleConfigEntity};
 use crate::dst_ip_rule::entity::{DstIpRuleConfigColumn, DstIpRuleConfigEntity};
 use crate::enrolled_device::repository::find_devices_by_ids;
-use crate::flow_rule::entity::Column;
 use crate::repository::TryFromModel;
 use crate::validator::{RepoValidator, reject};
 
@@ -48,16 +46,6 @@ impl FlowConfigRepository {
         }
 
         Ok(result)
-    }
-
-    pub async fn find_by_flow_id(&self, flow_id: FlowId) -> Result<Option<FlowConfig>, DbError> {
-        let result = FlowConfigEntity::find()
-            .filter(Column::FlowId.eq(flow_id))
-            .one(&self.db)
-            .await
-            .map_err(DbError::database)?;
-
-        result.map(FlowConfig::try_from_model).transpose()
     }
 }
 

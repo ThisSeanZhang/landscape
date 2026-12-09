@@ -61,7 +61,7 @@ impl CertAccountRepository {
             if !matches!(config.status, AccountStatus::Unregistered | AccountStatus::Error) {
                 return Ok::<_, UpsertErr>(Err(config.status));
             }
-            config.validate().map_err(|e| UpsertErr::Database(reject(e)))?;
+            config.validate_pure().map_err(|e| UpsertErr::Database(reject(e)))?;
 
             config.status = AccountStatus::Registering;
             config.status_message = None;
@@ -107,8 +107,8 @@ impl CertAccountRepository {
     /// Phase 2 of ACME account lifecycle (`register` / `verify` / `deactivate` /
     /// startup recovery): re-reads the latest account row in a write
     /// transaction, applies only status/credential updates (preserving any
-    /// concurrent edits to non-status fields), and synchronizes all dependent
-    /// ACME certificates' status hints atomically in the same transaction.
+    /// concurrent edits to non-status fields), and cancels dependent in-flight
+    /// `Processing` certificates atomically in the same transaction.
     pub async fn finish_status_transition(
         &self,
         id: DBId,

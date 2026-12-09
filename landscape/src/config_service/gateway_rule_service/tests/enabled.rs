@@ -802,7 +802,7 @@ mod initialization_failures {
         model.update(db).await.unwrap();
 
         // All normal service reads are checked; even a Ready instance rejects
-        // malformed stored JSON before calling an infallible generic writer.
+        // malformed stored JSON before the write path decodes it.
         let before_routes = initial.rules.routes.load_full();
         assert!(matches!(
             initial.rules.save_rule(good.clone()).await,

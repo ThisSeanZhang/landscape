@@ -21,7 +21,8 @@ impl GatewayHttpUpstreamRepository {
     }
 
     /// Remove a malformed row without deserializing its old JSON payload.
-    /// Only initialization recovery uses this path; live changes preflight all rules.
+    /// Used by initialization recovery and repair-mode deletes; normal live
+    /// changes preflight all rules.
     pub async fn delete_by_id_raw(&self, id: DBId) -> Result<(), DbError> {
         GatewayHttpUpstreamEntity::delete_by_id(id)
             .exec(&self.db)

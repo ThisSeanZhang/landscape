@@ -33,8 +33,8 @@ use syn::{DeriveInput, Lit, parse_macro_input};
 /// inner struct directly instead of producing `{"0": v0.to_string()}`. Useful to
 /// keep a stable named-key JSON shape while keeping the `Result` small.
 ///
-/// Optional variant flag `transparent`: for single-field `#[from]` variants
-/// wrapping an error that itself implements `LdApiErrorInfo` (e.g.
+/// Optional variant flag `transparent`: for single-field variants (optionally
+/// `#[from]`) wrapping an error that itself implements `LdApiErrorInfo` (e.g.
 /// `Internal(#[from] DbError)`). `error_id()`, `http_status_code()`,
 /// `error_args()` and `to_public_message()` all delegate to the wrapped error
 /// via method-call resolution (so an inherent `to_public_message` on the inner

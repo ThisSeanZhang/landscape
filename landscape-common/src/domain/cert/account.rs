@@ -66,7 +66,7 @@ pub struct CertAccountConfig {
 }
 
 impl CertAccountConfig {
-    pub fn validate(&self) -> Result<(), super::CertConfigError> {
+    pub fn validate_pure(&self) -> Result<(), super::CertConfigError> {
         if matches!(self.provider_config, ProviderConfig::ZeroSsl { .. }) && self.use_staging {
             return Err(super::CertConfigError::StagingNotSupported);
         }
@@ -88,6 +88,6 @@ impl LandscapeDBStore<Uuid> for CertAccountConfig {
 
 impl crate::database::validator::ValidatableConfig for CertAccountConfig {
     fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
-        Ok(CertAccountConfig::validate(self)?)
+        Ok(CertAccountConfig::validate_pure(self)?)
     }
 }

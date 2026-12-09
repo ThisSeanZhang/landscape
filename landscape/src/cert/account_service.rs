@@ -193,7 +193,7 @@ impl CertAccountService {
             }
         };
 
-        // Phase 2: atomically persist final account status + sync dependent cert hints
+        // Phase 2: atomically persist final account status + cancel in-flight certs
         Ok(self.store.finish_status_transition(id, update).await?)
     }
 
@@ -327,7 +327,7 @@ impl CertAccountService {
             }
         };
 
-        // Phase 2: atomically persist final account status + sync dependent cert hints
+        // Phase 2: atomically persist final account status + cancel in-flight certs
         Ok(self.store.finish_status_transition(id, update).await?)
     }
 }
