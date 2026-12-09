@@ -114,20 +114,18 @@ jobs:
   # 交叉编译（cargo-zigbuild + 发行版 sysroot，见 scripts/build_musl_static.sh
   # 与 scripts/build_gnu.sh）：
   #   - musl 目标：全静态单文件，无 so 依赖，产物 landscape-webserver-<arch>-static
-  #     （s390x 无 musl std，Rust Tier 3，不参与）
   #   - gnu 目标：动态链接 glibc（运行时依赖目标机 libc/libelf.so），产物
   #     landscape-webserver-<arch>，与原生发行版行为一致；sysroot 取 Ubuntu
-  #     noble ports（riscv64/s390x）与 Debian sid（loong64），替代原先的
+  #     noble ports（riscv64）与 Debian sid（loong64），替代原先的
   #     gcc 交叉工具链与源码编译 zlib/elfutils
   # Cross-compilation (cargo-zigbuild + distro sysroots, see
   # scripts/build_musl_static.sh and scripts/build_gnu.sh):
   #   - musl targets: fully static single-file artifacts with no .so deps,
-  #     named landscape-webserver-<arch>-static (s390x has no musl std and is
-  #     excluded)
+  #     named landscape-webserver-<arch>-static
   #   - gnu targets: dynamically linked glibc binaries (runtime deps on the
   #     target libc/libelf.so), named landscape-webserver-<arch>, matching
   #     native distro behavior; sysroots come from Ubuntu noble ports
-  #     (riscv64/s390x) and Debian sid (loong64), replacing the previous gcc
+  #     (riscv64) and Debian sid (loong64), replacing the previous gcc
   #     cross toolchains and from-source zlib/elfutils builds
   linux-cross-build:
     if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/build-all'
@@ -156,10 +154,6 @@ jobs:
           # ---- 动态 gnu / dynamic glibc ----
           - architecture: riscv64
             target: riscv64gc-unknown-linux-gnu
-            gateway: true
-
-          - architecture: s390x
-            target: s390x-unknown-linux-gnu
             gateway: true
 
           - architecture: loongarch64
