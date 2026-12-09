@@ -3078,6 +3078,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "landscape-dpi"
+version = "0.28.3"
+
+[[package]]
 name = "landscape-ebpf"
 version = "0.28.3"
 dependencies = [
@@ -3087,6 +3091,7 @@ dependencies = [
  "etherparse",
  "futures",
  "landscape-common",
+ "landscape-dpi",
  "libbpf-cargo",
  "libbpf-rs",
  "libbpf-sys",

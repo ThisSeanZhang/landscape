@@ -4,6 +4,7 @@ pub mod bpf_error;
 pub(crate) mod bpf_rs_shared;
 pub mod dao_ns;
 pub mod dns_result_sink;
+pub mod dpi;
 pub mod flow_socket_registrar;
 pub mod landscape;
 pub mod maps;
@@ -53,6 +54,9 @@ pub struct LandscapeMapPath {
     pub dns_flow_socks: PathBuf,
 
     pub nat_metric_events: PathBuf,
+
+    /// DPI first-packet sample ringbuf (PoC).
+    pub dpi_sample_events: PathBuf,
 
     /// route - LAN
     pub rt4_lan_map: PathBuf,
@@ -108,6 +112,7 @@ impl LandscapeMapPath {
             dns_flow_socks: root.join(dns::DNS_FLOW_SOCKS_PIN),
 
             nat_metric_events: root.join(nat::NAT_METRIC_EVENTS_PIN),
+            dpi_sample_events: root.join(nat::DPI_SAMPLE_EVENTS_PIN),
 
             // route - LAN
             rt4_lan_map: root.join(route::RT4_LAN_MAP_PIN),

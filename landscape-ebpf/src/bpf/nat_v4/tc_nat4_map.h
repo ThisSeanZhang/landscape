@@ -7,6 +7,7 @@
 #include <bpf/bpf_helpers.h>
 
 #include "base/ipv4.h"
+#include "dpi/dpi_types.h"
 
 #ifndef ENOENT
 #define ENOENT 2
@@ -99,6 +100,8 @@ struct napt_ct_value {
     __u8 flow_id;
     __u16 delete_report_failures;
     __u32 cleanup_retry_ns;
+    /* DPI sampler state (dpi/dpi_types.h). */
+    struct dpi_ct_state dpi;
 };
 
 _Static_assert(sizeof(struct napt_port_slot) == 8, "napt_port_slot must be 8 bytes");
@@ -106,6 +109,7 @@ _Static_assert(sizeof(struct napt_from_lan_key) == 8, "napt_from_lan_key must be
 _Static_assert(sizeof(struct napt_from_lan_value) == 16, "napt_from_lan_value must be 16 bytes");
 _Static_assert(sizeof(struct napt_from_wan_value) == 32, "napt_from_wan_value must be 32 bytes");
 _Static_assert(sizeof(struct napt_ct_key) == 16, "napt_ct_key must be 16 bytes");
+_Static_assert(sizeof(struct napt_ct_value) == 112, "napt_ct_value must be 112 bytes");
 
 struct {
     __uint(type, BPF_MAP_TYPE_QUEUE);

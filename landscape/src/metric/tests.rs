@@ -21,6 +21,9 @@ struct TestSourceFactory {
     starts: AtomicUsize,
     current_exit: StdMutex<Option<CancellationToken>>,
     stop_gate: StdMutex<Option<oneshot::Receiver<()>>>,
+    dpi_enabled: AtomicBool,
+    dpi_starts: AtomicUsize,
+    current_dpi_exit: StdMutex<Option<CancellationToken>>,
 }
 
 struct TestSource {
@@ -56,6 +59,17 @@ impl MetricSourceFactory for TestSourceFactory {
             exit,
             stop_gate: self.stop_gate.lock().unwrap().take(),
         }))
+    }
+
+    fn dpi_enabled(&self) -> bool {
+        self.dpi_enabled.load(Ordering::SeqCst)
+    }
+
+    fn spawn_dpi(&self) -> Result<Option<Box<dyn MetricSourceHandle>>, String> {
+        self.dpi_starts.fetch_add(1, Ordering::SeqCst);
+        let exit = CancellationToken::new();
+        *self.current_dpi_exit.lock().unwrap() = Some(exit.clone());
+        Ok(Some(Box::new(TestSource { exit, stop_gate: None })))
     }
 }
 
@@ -225,6 +239,36 @@ async fn dns_restarts_without_touching_connect() {
     assert!(Arc::ptr_eq(&connect, &service.connect.engine()));
     assert_eq!(factory.starts.load(Ordering::SeqCst), 1);
     service.stop_service().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn dpi_source_is_independently_supervised_and_restarted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, _connect, _dns, factory) = service(&dir);
+    factory.dpi_enabled.store(true, Ordering::SeqCst);
+    service.start_service().await.unwrap();
+    assert_eq!(service.connect.status(), ServiceStatus::Running);
+    wait_until(|| factory.dpi_starts.load(Ordering::SeqCst) == 1).await;
+
+    // An unsolicited DPI exit restarts only the DPI source; connect is untouched.
+    factory.current_dpi_exit.lock().unwrap().as_ref().unwrap().cancel();
+    wait_until(|| factory.dpi_starts.load(Ordering::SeqCst) == 2).await;
+    assert_eq!(factory.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(service.connect.status(), ServiceStatus::Running);
+
+    service.stop_service().await.unwrap();
+    assert_eq!(service.status(), ServiceStatus::Stop);
+}
+
+#[tokio::test]
+async fn dpi_status_is_folded_into_service_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, _connect, _dns, _factory) = service(&dir);
+    assert_eq!(service.status(), ServiceStatus::Stop);
+    service.dpi_status.set(ServiceStatus::Failed);
+    assert_eq!(service.status(), ServiceStatus::Failed);
+    service.dpi_status.set(ServiceStatus::Stop);
+    assert_eq!(service.status(), ServiceStatus::Stop);
 }
 
 #[tokio::test]

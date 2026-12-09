@@ -41,6 +41,19 @@ pub trait MetricSourceFactory: Send + Sync {
         &self,
         connect_msg_tx: mpsc::Sender<ConnectMetric>,
     ) -> Result<Box<dyn MetricSourceHandle>, String>;
+
+    /// Whether an independent DPI sample source should be supervised. Only the
+    /// eBPF-backed factory opts in (and only when the PoC env switch is on).
+    fn dpi_enabled(&self) -> bool {
+        false
+    }
+
+    /// Spawn the independent DPI sample source, if configured. Supervised
+    /// separately from the connect source so a parser bug cannot stall connect
+    /// metric ingestion; `Ok(None)` means DPI is disabled.
+    fn spawn_dpi(&self) -> Result<Option<Box<dyn MetricSourceHandle>>, String> {
+        Ok(None)
+    }
 }
 
 pub struct EbpfMetricSourceFactory {
@@ -59,6 +72,17 @@ impl MetricSourceFactory for EbpfMetricSourceFactory {
         connect_msg_tx: mpsc::Sender<ConnectMetric>,
     ) -> Result<Box<dyn MetricSourceHandle>, String> {
         Ok(Box::new(ConnectMetricEventSource::spawn(self.paths.clone(), connect_msg_tx)?))
+    }
+
+    fn dpi_enabled(&self) -> bool {
+        crate::dpi::poc_enabled()
+    }
+
+    fn spawn_dpi(&self) -> Result<Option<Box<dyn MetricSourceHandle>>, String> {
+        if !crate::dpi::poc_enabled() {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(crate::dpi::DpiSampleSource::spawn(self.paths.clone())?)))
     }
 }
 

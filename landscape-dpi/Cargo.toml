@@ -1,0 +1,14 @@
+[package]
+name = "landscape-dpi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# Pure, dependency-free L7 classifier fed by eBPF first-packet samples.
+# No eBPF / tokio here so it stays unit-testable on any host.
+[dependencies]

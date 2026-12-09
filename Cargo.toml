@@ -17,6 +17,7 @@ members = [
     "landscape-macro",
     "landscape-database/migration",
     "landscape-dns",
+    "landscape-dpi",
     "landscape-ebpf",
     "landscape-protobuf",
     "landscape-webserver",

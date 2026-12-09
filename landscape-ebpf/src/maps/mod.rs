@@ -543,6 +543,7 @@ pub(crate) fn init_path(paths: &LandscapeMapPath) {
     // NAT
     nat::init_nat6_static_map(&paths.nat6_static_map).expect("init nat6_static_map failed");
     nat::init_nat_metric_events(&paths.nat_metric_events).expect("init nat_metric_events failed");
+    nat::init_dpi_sample_events(&paths.dpi_sample_events).expect("init dpi_sample_events failed");
     frag::init_frag4_cache_lan_map(&paths.frag4_cache_lan).expect("init frag4_cache_lan failed");
     frag::init_frag4_cache_wan_map(&paths.frag4_cache_wan).expect("init frag4_cache_wan failed");
     frag::init_frag6_cache_lan_map(&paths.frag6_cache_lan).expect("init frag6_cache_lan failed");
@@ -595,6 +596,7 @@ pub(crate) fn init_path(paths: &LandscapeMapPath) {
 pub(crate) fn init_maps_for_test(paths: &LandscapeMapPath) {
     nat::init_nat6_static_map(&paths.nat6_static_map).expect("test init nat6_static_map");
     nat::init_nat_metric_events(&paths.nat_metric_events).expect("test init nat_metric_events");
+    nat::init_dpi_sample_events(&paths.dpi_sample_events).expect("test init dpi_sample_events");
     frag::init_frag4_cache_lan_map(&paths.frag4_cache_lan).expect("test init frag4_cache_lan");
     frag::init_frag4_cache_wan_map(&paths.frag4_cache_wan).expect("test init frag4_cache_wan");
     frag::init_frag6_cache_lan_map(&paths.frag6_cache_lan).expect("test init frag6_cache_lan");
@@ -1107,6 +1109,7 @@ mod tests {
                 flow::FLOW_MATCH_MAP_PIN,
                 dns::DNS_FLOW_SOCKS_PIN,
                 nat::NAT_METRIC_EVENTS_PIN,
+                nat::DPI_SAMPLE_EVENTS_PIN,
                 frag::FRAG4_CACHE_LAN_PIN,
                 frag::FRAG4_CACHE_WAN_PIN,
                 frag::FRAG6_CACHE_LAN_PIN,

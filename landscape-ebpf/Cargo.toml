@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 landscape-common = { path = "../landscape-common" }
+landscape-dpi = { path = "../landscape-dpi" }
 
 thiserror = { workspace = true }
 async-trait = { workspace = true }

@@ -7,6 +7,7 @@
 #include <bpf/bpf_helpers.h>
 
 #include "base/ipv4.h"
+#include "dpi/dpi_sample.h"
 #include "frag/frag.h"
 #include "reader/tc_nat_view.h"
 #include "reader/tc_nat_read4.h"
@@ -118,6 +119,18 @@ static __always_inline int napt_lan_state(struct __sk_buff *skb, const struct tc
     if (!icmp_error && !non_initial) {
         if (napt_ct_advance(view, NAPT_GRESS_LAN, ct) != TC_ACT_OK) return TC_ACT_SHOT;
         napt_metric_accumulate(skb, NAPT_GRESS_LAN, ct);
+        /* DPI: sample the originator direction only (LAN-created CT). */
+        if (dpi_enabled && proto != IPV4_PROTO_ICMP && ct->gress == NAPT_GRESS_LAN &&
+            dpi_ct_sampling(&ct->dpi)) {
+            struct dpi_tuple4 tuple = {
+                .internal_addr = src_addr,
+                .remote_addr = dst_addr,
+                .internal_port = internal_port,
+                .remote_port = remote_port,
+            };
+            dpi_sample_tc4(skb, view->l3_offset, view->l4_offset, proto, &tuple, DPI_DIR_FROM_LAN,
+                           &ct->dpi, ct->create_time, ct->ifindex);
+        }
     }
 
     *new_addr = land_nat_external_addr;
@@ -174,6 +187,18 @@ static __always_inline int napt_wan_state(struct __sk_buff *skb, const struct tc
     if (!icmp_error && !non_initial) {
         if (napt_ct_advance(view, NAPT_GRESS_WAN, ct) != TC_ACT_OK) return TC_ACT_SHOT;
         napt_metric_accumulate(skb, NAPT_GRESS_WAN, ct);
+        /* DPI: inbound connection (WAN-created CT), originator is remote. */
+        if (dpi_enabled && proto != IPV4_PROTO_ICMP && ct->gress == NAPT_GRESS_WAN &&
+            dpi_ct_sampling(&ct->dpi)) {
+            struct dpi_tuple4 tuple = {
+                .internal_addr = target_addr,
+                .remote_addr = src_addr,
+                .internal_port = mapping->internal_port,
+                .remote_port = remote_port,
+            };
+            dpi_sample_tc4(skb, view->l3_offset, view->l4_offset, proto, &tuple, DPI_DIR_FROM_WAN,
+                           &ct->dpi, ct->create_time, ct->ifindex);
+        }
     }
 
     *new_addr = target_addr;

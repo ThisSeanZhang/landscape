@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 mod connect;
 mod dns;
+mod dpi;
 mod self_monitor;
 mod state;
 mod supervisor;
@@ -75,6 +76,8 @@ pub struct MetricService {
     connect: Arc<ConnectMetricService>,
     dns: Arc<DnsMetricService>,
     self_monitor: Arc<SelfMonitorService>,
+    source_factory: Arc<dyn MetricSourceFactory>,
+    dpi_status: Arc<state::MetricStatus>,
     run: Arc<Mutex<Option<MetricRun>>>,
 }
 
@@ -88,9 +91,15 @@ impl MetricService {
     ) -> Self {
         let path = home_path.join(LANDSCAPE_METRIC_DIR_NAME);
         Self {
-            connect: Arc::new(ConnectMetricService::new(path.clone(), connect, source_factory)),
+            connect: Arc::new(ConnectMetricService::new(
+                path.clone(),
+                connect,
+                source_factory.clone(),
+            )),
             dns: Arc::new(DnsMetricService::new(path.clone(), dns)),
             self_monitor: Arc::new(SelfMonitorService::new(path, self_monitor)),
+            source_factory,
+            dpi_status: Arc::new(state::MetricStatus::default()),
             run: Arc::new(Mutex::new(None)),
         }
     }
@@ -99,7 +108,12 @@ impl MetricService {
     }
 
     pub fn status(&self) -> ServiceStatus {
-        let states = [self.connect.status(), self.dns.status(), self.self_monitor.status()];
+        let states = [
+            self.connect.status(),
+            self.dns.status(),
+            self.self_monitor.status(),
+            self.dpi_status.current(),
+        ];
         [
             ServiceStatus::Failed,
             ServiceStatus::Stopping,
@@ -129,7 +143,7 @@ impl MetricService {
         let connect_stop = stop.clone();
         let dns_stop = stop.clone();
         let monitor_stop = stop.clone();
-        let tasks = vec![
+        let mut tasks = vec![
             spawn_task(task_label::task::METRIC_CONNECT_SERVICE, async move {
                 connect.supervise(&connect_stop, connect_tx).await
             }),
@@ -140,6 +154,15 @@ impl MetricService {
                 monitor.supervise(&monitor_stop, monitor_tx).await
             }),
         ];
+        if self.source_factory.dpi_enabled() {
+            let factory = self.source_factory.clone();
+            let status = self.dpi_status.clone();
+            let dpi_stop = stop.clone();
+            tasks.push(spawn_task(
+                task_label::task::METRIC_EBPF_DPI_SOURCE_SUPERVISOR,
+                async move { dpi::supervise(factory, status, dpi_stop).await },
+            ));
+        }
         *slot = Some(MetricRun { stop, tasks });
         drop(slot);
         let _ = tokio::join!(connect_rx, dns_rx, monitor_rx);

@@ -20,6 +20,8 @@ pub const STATIC_NAT_MAPPING_CACHE_SIZE: u32 = 1024 * 64;
 /// Pin 文件名 = C map 符号名（见 `nat6_static.h` / `nat_metric.h`）。
 pub(crate) const NAT6_STATIC_MAP_PIN: &str = "nat6_static_map";
 pub(crate) const NAT_METRIC_EVENTS_PIN: &str = "nat_metric_events";
+/// Pin file name for the DPI first-packet sample ringbuf (`dpi/dpi_sample.h`).
+pub(crate) const DPI_SAMPLE_EVENTS_PIN: &str = "dpi_sample_events";
 
 /// `nat6_static_map`: `BPF_MAP_TYPE_HASH`, key `static_nat6_mapping_key` (12),
 /// value `static_nat6_mapping_value` (8), `STATIC_NAT_MAPPING_CACHE_SIZE`
@@ -45,6 +47,17 @@ pub(crate) const NAT_METRIC_EVENTS_SPEC: MapCreateSpec = MapCreateSpec {
     inner: None,
 };
 
+/// `dpi_sample_events`: `BPF_MAP_TYPE_RINGBUF`, `1 << 23` bytes.
+pub(crate) const DPI_SAMPLE_EVENTS_SPEC: MapCreateSpec = MapCreateSpec {
+    map_type: MapType::RingBuf,
+    name: DPI_SAMPLE_EVENTS_PIN,
+    key_size: 0,
+    value_size: 0,
+    max_entries: 1 << 23,
+    map_flags: 0,
+    inner: None,
+};
+
 /// Create or reuse the pinned `nat6_static_map` at `path`.
 pub fn init_nat6_static_map(path: &Path) -> LdEbpfResult<MapHandle> {
     ensure_pinned_map(&NAT6_STATIC_MAP_SPEC, path)
@@ -53,6 +66,11 @@ pub fn init_nat6_static_map(path: &Path) -> LdEbpfResult<MapHandle> {
 /// Create or reuse the pinned `nat_metric_events` ringbuf at `path`.
 pub fn init_nat_metric_events(path: &Path) -> LdEbpfResult<MapHandle> {
     ensure_pinned_map(&NAT_METRIC_EVENTS_SPEC, path)
+}
+
+/// Create or reuse the pinned `dpi_sample_events` ringbuf at `path`.
+pub fn init_dpi_sample_events(path: &Path) -> LdEbpfResult<MapHandle> {
+    ensure_pinned_map(&DPI_SAMPLE_EVENTS_SPEC, path)
 }
 
 #[cfg(test)]
@@ -69,6 +87,14 @@ mod tests {
         crate::maps::assert_skel_map_matches(
             &open4.maps.nat_metric_events,
             &NAT_METRIC_EVENTS_SPEC,
+        );
+        let mut obj = std::mem::MaybeUninit::uninit();
+        let open_tc4 = crate::skel::tc_nat4_v4::TcNat4V4SkelBuilder::default()
+            .open(&mut obj)
+            .expect("open tc_nat4_v4 skel");
+        crate::maps::assert_skel_map_matches(
+            &open_tc4.maps.dpi_sample_events,
+            &DPI_SAMPLE_EVENTS_SPEC,
         );
         let mut obj = std::mem::MaybeUninit::uninit();
         let open6 = XdpNat6SkelBuilder::default().open(&mut obj).expect("open anchor skel");

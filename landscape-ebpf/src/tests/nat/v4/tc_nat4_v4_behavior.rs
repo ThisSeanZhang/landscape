@@ -57,6 +57,16 @@ fn with_skel<R>(
     icmp_ids: &[u16],
     f: impl FnOnce(&TcNat4V4Skel<'_>) -> R,
 ) -> R {
+    with_skel_opts(false, udp_ports, tcp_ports, icmp_ids, f)
+}
+
+fn with_skel_opts<R>(
+    dpi_enabled: bool,
+    udp_ports: &[u16],
+    tcp_ports: &[u16],
+    icmp_ids: &[u16],
+    f: impl FnOnce(&TcNat4V4Skel<'_>) -> R,
+) -> R {
     let builder = TcNat4V4SkelBuilder::default();
     let mut open_object = MaybeUninit::uninit();
     let mut open = builder.open(&mut open_object).unwrap();
@@ -68,7 +78,10 @@ fn with_skel<R>(
         rodata.land_nat_udp_range_end = 65535;
         rodata.land_nat_tcp_range_start = 32768;
         rodata.land_nat_tcp_range_end = 65535;
+        rodata.dpi_enabled = dpi_enabled;
     }
+    // Keep test memory small; the production ringbuf is pinned and larger.
+    open.maps.dpi_sample_events.set_max_entries(1 << 16).unwrap();
     let skel = open.load().unwrap();
 
     for &port in udp_ports {
@@ -810,5 +823,294 @@ fn skip_route_wan_icmp_probe_is_tracked_with_strict_reuse_and_reply_restores_id(
         let (dst, id) = parse_icmp_dst_id(&out);
         assert_eq!(dst, WAN_IP);
         assert_eq!(id, ICMP_INTERNAL_ID);
+    });
+}
+
+// ── DPI first-bytes sampler (dpi/dpi_sample.h) ───────────────────────────────
+
+const DPI_TCP_PORT: u16 = 443;
+
+#[derive(Clone, Copy)]
+enum Seg {
+    Syn,
+    SynAck,
+    Data,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tcp_seg(
+    src: Ipv4Addr,
+    dst: Ipv4Addr,
+    sport: u16,
+    dport: u16,
+    seq: u32,
+    kind: Seg,
+    payload: &[u8],
+) -> Vec<u8> {
+    let builder = PacketBuilder::ethernet2(MAC_SRC, MAC_DST)
+        .ipv4(src.octets(), dst.octets(), 64)
+        .tcp(sport, dport, seq, 4096);
+    let builder = match kind {
+        Seg::Syn => builder.syn(),
+        Seg::SynAck => builder.syn().ack(1),
+        Seg::Data => builder.ack(1).psh(),
+    };
+    let mut pkt = Vec::with_capacity(builder.size(payload.len()));
+    builder.write(&mut pkt, payload).unwrap();
+    pkt
+}
+
+/// Outbound (LAN-originated) segment towards REMOTE_IP:443.
+fn lan_seg(seq: u32, kind: Seg, payload: &[u8]) -> Vec<u8> {
+    tcp_seg(LAN_HOST, REMOTE_IP, LAN_PORT, DPI_TCP_PORT, seq, kind, payload)
+}
+
+/// Minimal TLS ClientHello record: padding extension first (to push SNI into
+/// the second segment), then server_name.
+fn dpi_client_hello(sni: &str, pad: usize) -> Vec<u8> {
+    let mut exts = Vec::new();
+    exts.extend_from_slice(&0x0015u16.to_be_bytes());
+    exts.extend_from_slice(&(pad as u16).to_be_bytes());
+    exts.extend_from_slice(&vec![0u8; pad]);
+    exts.extend_from_slice(&0x0000u16.to_be_bytes());
+    exts.extend_from_slice(&((sni.len() + 5) as u16).to_be_bytes());
+    exts.extend_from_slice(&((sni.len() + 3) as u16).to_be_bytes());
+    exts.push(0);
+    exts.extend_from_slice(&(sni.len() as u16).to_be_bytes());
+    exts.extend_from_slice(sni.as_bytes());
+
+    let mut body = vec![0x03, 0x03];
+    body.extend_from_slice(&[0x11; 32]);
+    body.push(0);
+    body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01, 0x01, 0x00]);
+    body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+    body.extend_from_slice(&exts);
+
+    let mut hs = vec![0x01];
+    hs.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+    hs.extend_from_slice(&body);
+    let mut rec = vec![0x16, 0x03, 0x01];
+    rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+    rec.extend_from_slice(&hs);
+    rec
+}
+
+fn drain_dpi_samples(skel: &TcNat4V4Skel<'_>) -> Vec<landscape_dpi::Sample> {
+    let samples = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = samples.clone();
+    let mut builder = libbpf_rs::RingBufferBuilder::new();
+    builder
+        .add(&skel.maps.dpi_sample_events, move |raw: &[u8]| {
+            sink.borrow_mut().push(crate::dpi::decode_sample(raw).expect("decode dpi sample"));
+            0
+        })
+        .unwrap();
+    builder.build().unwrap().consume().unwrap();
+    samples.take()
+}
+
+fn feed_all(samples: Vec<landscape_dpi::Sample>) -> Vec<landscape_dpi::Verdict> {
+    let mut engine = landscape_dpi::DpiEngine::default();
+    samples.into_iter().filter_map(|s| engine.feed(s)).collect()
+}
+
+fn ct_create_time(skel: &TcNat4V4Skel<'_>, key: &[u8]) -> u64 {
+    let ct = skel.maps.napt_ct.lookup(key, MapFlags::ANY).unwrap().unwrap();
+    let off =
+        std::mem::offset_of!(crate::tests::tc_nat4_v4_skel::types::napt_ct_value, create_time);
+    u64::from_ne_bytes(ct[off..off + 8].try_into().unwrap())
+}
+
+#[test]
+fn dpi_outbound_tcp_samples_by_stream_offset() {
+    with_skel_opts(true, &[], &[TCP_NAT_PORT], &[], |skel| {
+        let lan = &skel.progs.tc_v4_from_lan;
+        let wan = &skel.progs.tc_v4_from_wan;
+        let isn = 0xffff_fe00u32; // stream offsets wrap the raw seq space
+        let hello = dpi_client_hello("dpi.example.org", 1500);
+        let (seg1, seg2) = hello.split_at(1200);
+        let off2 = seg1.len() as u32;
+
+        assert_eq!(run(lan, &lan_seg(isn, Seg::Syn, &[])).0, TC_ACT_UNSPEC);
+        // Server SYN-ACK and a server data segment: responder direction.
+        let synack = tcp_seg(REMOTE_IP, WAN_IP, DPI_TCP_PORT, TCP_NAT_PORT, 7, Seg::SynAck, &[]);
+        assert_eq!(run(wan, &synack).0, TC_ACT_OK);
+        assert_eq!(run(lan, &lan_seg(isn.wrapping_add(1), Seg::Data, &[])).0, TC_ACT_UNSPEC);
+        assert!(drain_dpi_samples(skel).is_empty(), "SYN / SYN-ACK / pure ACK not sampled");
+
+        // Second segment first (reordered), then the first one.
+        for (off, data) in [(off2, seg2), (0, seg1)] {
+            let (ret, out) = run(lan, &lan_seg(isn.wrapping_add(1 + off), Seg::Data, data));
+            assert_eq!(ret, TC_ACT_UNSPEC);
+            assert_eq!(parse_tcp_ports(&out), (TCP_NAT_PORT, DPI_TCP_PORT), "NAT still applied");
+        }
+        let reply = tcp_seg(REMOTE_IP, WAN_IP, DPI_TCP_PORT, TCP_NAT_PORT, 8, Seg::Data, b"hi");
+        assert_eq!(run(wan, &reply).0, TC_ACT_OK);
+        // Beyond the 4 KiB window: not sampled, and it ends sampling.
+        run(lan, &lan_seg(isn.wrapping_add(1 + 5000), Seg::Data, b"far"));
+        run(lan, &lan_seg(isn.wrapping_add(1), Seg::Data, seg1));
+
+        let samples = drain_dpi_samples(skel);
+        assert_eq!(
+            samples.iter().map(|s| (s.pkt_idx, s.stream_off)).collect::<Vec<_>>(),
+            vec![(0, Some(off2)), (1, Some(0))],
+            "only originator data inside the window"
+        );
+        let s0 = &samples[0];
+        assert_eq!(s0.dir, landscape_dpi::Direction::FromLan);
+        assert_eq!(s0.key.src_addr, std::net::IpAddr::V4(LAN_HOST));
+        assert_eq!(s0.key.dst_addr, std::net::IpAddr::V4(REMOTE_IP));
+        assert_eq!((s0.key.src_port, s0.key.dst_port), (LAN_PORT, DPI_TCP_PORT));
+        assert_eq!(s0.tcp_seq, isn.wrapping_add(1 + off2));
+        let key = ct_key(LAN_HOST, LAN_PORT, REMOTE_IP, DPI_TCP_PORT, PROTO_TCP);
+        assert_eq!(s0.key.create_time, ct_create_time(skel, &key), "sample joins the CT");
+
+        let verdicts = feed_all(samples);
+        assert_eq!(verdicts.len(), 1);
+        assert_eq!(verdicts[0].class.proto, landscape_dpi::L7Proto::Tls);
+        assert_eq!(verdicts[0].class.server_name.as_deref(), Some("dpi.example.org"));
+    });
+}
+
+#[test]
+fn dpi_tcp_sample_cap_and_truncation() {
+    with_skel_opts(true, &[], &[TCP_NAT_PORT], &[], |skel| {
+        let lan = &skel.progs.tc_v4_from_lan;
+        run(lan, &lan_seg(1000, Seg::Syn, &[]));
+        let big = vec![0x17u8; 2500];
+        // (seq, payload): retransmitted first segment still counts towards the cap.
+        let segs: [(u32, &[u8]); 5] = [
+            (1001, b"aaaa"),
+            (1001, b"aaaa"),
+            (1005, &big),
+            (1005 + 2500, b"bbbb"),
+            (1005 + 2504, b"cccc"),
+        ];
+        for (seq, data) in segs {
+            assert_eq!(run(lan, &lan_seg(seq, Seg::Data, data)).0, TC_ACT_UNSPEC);
+        }
+
+        let samples = drain_dpi_samples(skel);
+        assert_eq!(samples.len(), 4, "DPI_TCP_MAX_SAMPLES");
+        assert_eq!(samples[2].stream_off, Some(4));
+        assert!(samples[2].truncated);
+        assert_eq!(samples[2].payload_len, 2500);
+        assert_eq!(samples[2].data.len(), crate::dpi::DPI_SNAP_LEN);
+    });
+}
+
+#[test]
+fn dpi_tcp_without_seen_syn_falls_back_to_raw_seq() {
+    with_skel_opts(true, &[], &[], &[], |skel| {
+        // CT already established (seeded), so the sampler never saw the SYN.
+        seed_dynamic(skel, PROTO_TCP, LAN_HOST, LAN_PORT, TCP_NAT_PORT, REMOTE_IP, DPI_TCP_PORT, 1);
+        let key = ct_key(LAN_HOST, LAN_PORT, REMOTE_IP, DPI_TCP_PORT, PROTO_TCP);
+        let value = crate::tests::tc_nat4_v4_skel::types::napt_ct_value {
+            external_port: TCP_NAT_PORT.to_be(),
+            status: CT_ACTIVE,
+            gress: 1, // NAPT_GRESS_LAN
+            ..Default::default()
+        };
+        skel.maps
+            .napt_ct
+            .update(&key, crate::tests::helper::map::as_bytes(&value), MapFlags::ANY)
+            .unwrap();
+
+        let hello = dpi_client_hello("noisn.example", 0);
+        let (ret, _) = run(&skel.progs.tc_v4_from_lan, &lan_seg(77, Seg::Data, &hello));
+        assert_eq!(ret, TC_ACT_UNSPEC);
+
+        let samples = drain_dpi_samples(skel);
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].stream_off, None);
+        assert_eq!(samples[0].tcp_seq, 77);
+        let verdicts = feed_all(samples);
+        assert_eq!(verdicts[0].class.server_name.as_deref(), Some("noisn.example"));
+    });
+}
+
+#[test]
+fn dpi_inbound_static_mapping_samples_wan_originator() {
+    with_skel_opts(true, &[], &[], &[], |skel| {
+        const EXT: u16 = 8443;
+        const SRV: u16 = 443;
+        seed_static(skel, PROTO_TCP, LAN_HOST, SRV, EXT);
+        let wan = &skel.progs.tc_v4_from_wan;
+        let lan = &skel.progs.tc_v4_from_lan;
+        let isn = 5000u32;
+        let client = |seq, kind, data: &[u8]| {
+            tcp_seg(REMOTE_IP, WAN_IP, TCP_REMOTE_PORT, EXT, seq, kind, data)
+        };
+
+        assert_eq!(run(wan, &client(isn, Seg::Syn, &[])).0, TC_ACT_OK);
+        let synack = tcp_seg(LAN_HOST, REMOTE_IP, SRV, TCP_REMOTE_PORT, 9, Seg::SynAck, &[]);
+        assert_eq!(run(lan, &synack).0, TC_ACT_UNSPEC);
+        let req = b"GET / HTTP/1.1\r\nHost: nas.example\r\n\r\n";
+        let (ret, out) = run(wan, &client(isn + 1, Seg::Data, req));
+        assert_eq!(ret, TC_ACT_OK);
+        assert_eq!(parse_ipv4_dst(&out), LAN_HOST, "inbound DNAT still applied");
+        // Server response (responder direction) must not be sampled.
+        let resp =
+            tcp_seg(LAN_HOST, REMOTE_IP, SRV, TCP_REMOTE_PORT, 10, Seg::Data, b"HTTP/1.1 200");
+        assert_eq!(run(lan, &resp).0, TC_ACT_UNSPEC);
+
+        let samples = drain_dpi_samples(skel);
+        assert_eq!(samples.len(), 1, "only the WAN originator's request");
+        let s = &samples[0];
+        assert_eq!(s.dir, landscape_dpi::Direction::FromWan);
+        assert_eq!(s.stream_off, Some(0));
+        assert_eq!(s.key.src_addr, std::net::IpAddr::V4(LAN_HOST), "src stays the LAN side");
+        assert_eq!((s.key.src_port, s.key.dst_port), (SRV, TCP_REMOTE_PORT));
+
+        let verdicts = feed_all(samples);
+        assert_eq!(verdicts[0].dir, landscape_dpi::Direction::FromWan);
+        assert_eq!(verdicts[0].class.server_name.as_deref(), Some("nas.example"));
+    });
+}
+
+#[test]
+fn dpi_udp_samples_first_three_datagrams() {
+    with_skel_opts(true, &[UDP_NAT_PORT], &[], &[], |skel| {
+        for _ in 0..5 {
+            let (ret, _) =
+                run(&skel.progs.tc_v4_from_lan, &udp_pkt(LAN_HOST, REMOTE_IP, LAN_PORT, 443));
+            assert_eq!(ret, TC_ACT_UNSPEC);
+        }
+        let samples = drain_dpi_samples(skel);
+        assert_eq!(samples.iter().map(|s| s.pkt_idx).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert!(samples.iter().all(|s| s.stream_off.is_none() && s.key.l4_proto == PROTO_UDP));
+    });
+}
+
+#[test]
+fn dpi_disabled_emits_nothing() {
+    with_skel(&[], &[TCP_NAT_PORT], &[], |skel| {
+        let prog = &skel.progs.tc_v4_from_lan;
+        run(prog, &lan_seg(100, Seg::Syn, &[]));
+        let (ret, _) = run(prog, &lan_seg(101, Seg::Data, &dpi_client_hello("off.example", 0)));
+        assert_eq!(ret, TC_ACT_UNSPEC);
+        assert!(drain_dpi_samples(skel).is_empty());
+    });
+}
+
+#[test]
+fn dpi_stops_inspecting_pure_ack_stream() {
+    with_skel_opts(true, &[], &[TCP_NAT_PORT], &[], |skel| {
+        let lan = &skel.progs.tc_v4_from_lan;
+        let isn = 100u32;
+        run(lan, &lan_seg(isn, Seg::Syn, &[]));
+        // Download-style flow: originator only ACKs, never sends payload.
+        for _ in 0..20 {
+            assert_eq!(run(lan, &lan_seg(isn + 1, Seg::Data, &[])).0, TC_ACT_UNSPEC);
+        }
+        // Payload after the inspection budget is no longer sampled.
+        run(lan, &lan_seg(isn + 1, Seg::Data, b"late request"));
+        assert!(drain_dpi_samples(skel).is_empty());
+
+        let key = ct_key(LAN_HOST, LAN_PORT, REMOTE_IP, DPI_TCP_PORT, PROTO_TCP);
+        let ct = skel.maps.napt_ct.lookup(&key, MapFlags::ANY).unwrap().unwrap();
+        let off = std::mem::offset_of!(crate::tests::tc_nat4_v4_skel::types::napt_ct_value, dpi);
+        assert_eq!(ct[off + 4], 0xff, "dpi.pkts == DPI_CT_DONE");
+        assert_eq!(ct[off + 6], 16, "dpi.seen stops at DPI_MAX_INSPECT");
     });
 }

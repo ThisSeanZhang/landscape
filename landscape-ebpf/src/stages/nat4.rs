@@ -190,6 +190,7 @@ pub fn attach_nat4(
         rodata.land_nat_udp_range_end = config.udp_range.end;
         rodata.land_nat_tcp_range_start = config.tcp_range.start;
         rodata.land_nat_tcp_range_end = config.tcp_range.end;
+        rodata.dpi_enabled = crate::dpi::poc_enabled();
     }
 
     pin_and_reuse_map(
@@ -198,6 +199,7 @@ pub fn attach_nat4(
     )?;
     dp.reuse_tc_wan_egress_exit_map(&mut open.maps.tc_from_lan_exit_map)?;
     pin_and_reuse_map(&mut open.maps.nat_metric_events, &paths.nat_metric_events)?;
+    pin_and_reuse_map(&mut open.maps.dpi_sample_events, &paths.dpi_sample_events)?;
     pin_and_reuse_map(&mut open.maps.frag4_cache_lan, &paths.frag4_cache_lan)?;
     pin_and_reuse_map(&mut open.maps.frag4_cache_wan, &paths.frag4_cache_wan)?;
 

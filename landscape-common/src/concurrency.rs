@@ -99,6 +99,10 @@ pub mod task_label {
         pub const ROUTE_KERNEL_DEFAULT_SYNC: &str = "route.kernel_default.sync";
         /// eBPF connect metric event source task that feeds userspace connect metric channels.
         pub const METRIC_EBPF_CONNECT_EVENT_SOURCE: &str = "metric.ebpf.connect.event.source";
+        /// eBPF DPI sample consumer (PoC): first-packet payloads -> L7 classifier.
+        pub const METRIC_EBPF_DPI_SAMPLE_SOURCE: &str = "metric.ebpf.dpi.sample.source";
+        /// Supervisor for the independent DPI sample source (spawn + restart + graceful stop).
+        pub const METRIC_EBPF_DPI_SOURCE_SUPERVISOR: &str = "metric.ebpf.dpi.source.supervisor";
         /// Background task that refreshes cached connect global stats.
         pub const METRIC_GLOBAL_STATS_REFRESH: &str = "metric.global_stats.refresh";
         /// Metric query executor task name used inside the dedicated query runtime.
