@@ -233,6 +233,20 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
 
         Ok(())
     }
+
+    async fn before_delete(
+        &self,
+        txn: &DatabaseTransaction,
+        old: &WanLinkConfig,
+    ) -> Result<(), DbError> {
+        if let WanLinkKind::Pppd { ppp_iface_name, .. } = &old.kind {
+            NetIfaceConfigEntity::delete_by_id(ppp_iface_name.clone())
+                .exec(txn)
+                .await
+                .map_err(DbError::database)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

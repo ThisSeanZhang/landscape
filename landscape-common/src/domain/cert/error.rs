@@ -117,5 +117,16 @@ pub enum CertError {
     Service(#[from] CertServiceError),
     #[error(transparent)]
     #[api_error(transparent)]
-    Database(#[from] DbError),
+    Database(DbError),
+}
+
+impl From<DbError> for CertError {
+    fn from(err: DbError) -> Self {
+        match err {
+            DbError::Validation(crate::database::ServiceConfigError::Cert(config_err)) => {
+                Self::Config(config_err)
+            }
+            other => Self::Database(other),
+        }
+    }
 }

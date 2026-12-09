@@ -32,7 +32,9 @@ use landscape_core::cert::{
     CertSnapshotProvider, CertUsage, SharedSniResolver, build_certified_key_from_pem,
     extract_cert_dns_names_from_pem, reload_tls_resolver, validate_certified_key_from_pem,
 };
-use landscape_database::cert::repository::CertRepository;
+use landscape_database::cert::repository::{
+    CertIssuanceOutcome, CertRepository, CertTransitionReject,
+};
 use landscape_database::dns_provider_profile::repository::DnsProviderProfileRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use rcgen::{
@@ -69,7 +71,7 @@ pub struct CertService {
 #[derive(Clone)]
 struct CertTaskEntry {
     cancel: CancellationToken,
-    progress: CertTaskProgress,
+    progress: Option<CertTaskProgress>,
 }
 
 #[derive(Clone, Default)]
@@ -79,6 +81,21 @@ struct CertTaskRegistry {
 
 impl CertTaskRegistry {
     fn insert(&self, id: Uuid) -> Result<CancellationToken, CertError> {
+        self.insert_inner(id, Some(CertTaskProgress::new(id)))
+    }
+
+    /// Claims mutual exclusion for `id` without exposing a fake issuance
+    /// progress entry in `progress_snapshot` (used by synchronous operations
+    /// such as `revoke_cert`).
+    fn insert_exclusive(&self, id: Uuid) -> Result<(), CertError> {
+        self.insert_inner(id, None).map(|_| ())
+    }
+
+    fn insert_inner(
+        &self,
+        id: Uuid,
+        progress: Option<CertTaskProgress>,
+    ) -> Result<CancellationToken, CertError> {
         let cancel = CancellationToken::new();
         let mut duplicate = false;
         self.entries.rcu(|current| {
@@ -88,18 +105,12 @@ impl CertTaskRegistry {
             }
             duplicate = false;
             let mut next = HashMap::clone(current);
-            next.insert(
-                id,
-                CertTaskEntry {
-                    cancel: cancel.clone(),
-                    progress: CertTaskProgress::new(id),
-                },
-            );
+            next.insert(id, CertTaskEntry { cancel: cancel.clone(), progress: progress.clone() });
             Arc::new(next)
         });
         if duplicate {
             return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                "issuance task is already running; cancel it first".to_string(),
+                "certificate task is already running; cancel it first".to_string(),
             )));
         }
         Ok(cancel)
@@ -127,10 +138,18 @@ impl CertTaskRegistry {
             let Some(entry) = current.get(&id) else {
                 return current.clone();
             };
+            let Some(mut progress) = entry.progress.clone() else {
+                return current.clone();
+            };
             let mut next = HashMap::clone(current);
-            let mut progress = entry.progress.clone();
             progress.advance(phase, detail.clone(), deadline);
-            next.insert(id, CertTaskEntry { cancel: entry.cancel.clone(), progress });
+            next.insert(
+                id,
+                CertTaskEntry {
+                    cancel: entry.cancel.clone(),
+                    progress: Some(progress),
+                },
+            );
             Arc::new(next)
         });
     }
@@ -151,7 +170,31 @@ impl CertTaskRegistry {
     }
 
     fn progress_snapshot(&self) -> Vec<CertTaskProgress> {
-        self.entries.load().values().map(|entry| entry.progress.clone()).collect()
+        self.entries.load().values().filter_map(|entry| entry.progress.clone()).collect()
+    }
+}
+
+struct CertTaskGuard {
+    tasks: CertTaskRegistry,
+    id: Uuid,
+    armed: bool,
+}
+
+impl CertTaskGuard {
+    fn new(tasks: CertTaskRegistry, id: Uuid) -> Self {
+        Self { tasks, id, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CertTaskGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.tasks.remove(self.id);
+        }
     }
 }
 
@@ -165,6 +208,26 @@ struct GeneratedCertMaterial {
     certificate_pem: String,
     issued_at: f64,
     expires_at: f64,
+}
+
+fn is_already_revoked_error(err: &instant_acme::Error) -> bool {
+    if let instant_acme::Error::Api(problem) = err
+        && let Some(ref t) = problem.r#type
+    {
+        return t == "urn:ietf:params:acme:error:alreadyRevoked";
+    }
+    false
+}
+
+fn map_transition_reject(reject: CertTransitionReject) -> CertError {
+    match reject {
+        CertTransitionReject::NotAcme => CertError::Service(
+            CertServiceError::InvalidStatusTransition("not an ACME certificate".to_string()),
+        ),
+        CertTransitionReject::InvalidStatus(status) => {
+            CertError::Service(CertServiceError::InvalidStatusTransition(format!("{status:?}")))
+        }
+    }
 }
 
 impl CertService {
@@ -289,13 +352,8 @@ impl CertService {
             .map_err(|e| CertError::Service(CertServiceError::IssuanceFailed(e)))
     }
 
-    /// Server-authoritative persist (state-machine transitions) followed by the
-    /// same notification the controller trait dispatches on client writes.
-    async fn set_and_notify(&self, config: CertConfig) -> Result<CertConfig, CertError> {
-        let change = self.store.upsert(config).await?;
-        let saved = change.new.clone();
-        ConfigStoreController::notify_changed(self, vec![change]).await;
-        Ok(saved)
+    async fn notify_tls_mappings_changed(&self) {
+        ConfigStoreController::notify_changed(self, Vec::new()).await;
     }
 
     async fn sync_api_dynamic_dns_redirects(&self) {
@@ -335,20 +393,21 @@ impl CertService {
             };
             let renew_threshold = expires_at - (acme.renew_before_days as f64 * 86400.0);
             if now >= renew_threshold {
+                let Ok(cancel) = self.tasks.insert(cert.id) else {
+                    tracing::debug!(cert_id = %cert.id, "Auto-renewal skipped: task already active");
+                    continue;
+                };
+                let mut guard = CertTaskGuard::new(self.tasks.clone(), cert.id);
                 tracing::info!("Auto-renewing cert {}", cert.id);
-                // Reset to Processing and enqueue
-                let mut config = cert;
-                config.status = CertStatus::Processing;
-                config.status_message = None;
-                match self.set_and_notify(config).await {
-                    Ok(saved) => {
-                        let svc = self.clone();
-                        let id = saved.id;
-                        self.spawn_tracked(task_label::task::CERT_ORDER_REFRESH, async move {
-                            if let Err(e) = svc.enqueue_issuance_task(id).await {
-                                tracing::error!("Auto-renewal failed for cert {id}: {e}");
-                            }
-                        });
+                // Atomically transition Valid -> Processing and enqueue
+                match self.store.begin_processing(cert.id, &[CertStatus::Valid]).await {
+                    Ok(Ok(saved)) => {
+                        self.notify_tls_mappings_changed().await;
+                        guard.disarm();
+                        self.spawn_claimed_issuance_task(saved.id, cancel);
+                    }
+                    Ok(Err(reason)) => {
+                        tracing::debug!(cert_id = %cert.id, ?reason, "Auto-renewal skipped");
                     }
                     Err(e) => tracing::error!("Auto-renewal persist failed: {e}"),
                 }
@@ -480,15 +539,18 @@ impl CertService {
         }
     }
 
-    async fn enqueue_issuance_task(&self, id: Uuid) -> Result<(), CertError> {
-        let cancel = self.tasks.insert(id)?;
-
+    fn spawn_claimed_issuance_task(&self, id: Uuid, cancel: CancellationToken) {
         let svc = self.clone();
         self.spawn_tracked(task_label::task::CERT_ORDER_REFRESH, async move {
             if let Err(e) = svc.run_issue_task(id, cancel).await {
                 tracing::error!("Issue task failed for cert {id}: {e}");
             }
         });
+    }
+
+    async fn enqueue_issuance_task(&self, id: Uuid) -> Result<(), CertError> {
+        let cancel = self.tasks.insert(id)?;
+        self.spawn_claimed_issuance_task(id, cancel);
         Ok(())
     }
 
@@ -513,7 +575,11 @@ impl CertService {
     /// Validate, set status to Processing, enqueue to background worker.
     /// Returns immediately with the Processing config.
     pub async fn issue_cert(&self, id: Uuid) -> Result<CertConfig, CertError> {
-        let mut config = self.find_or_err(id).await?;
+        // Mutual exclusion: only one active cert task per cert_id at a time
+        let cancel = self.tasks.insert(id)?;
+        let mut guard = CertTaskGuard::new(self.tasks.clone(), id);
+
+        let config = self.find_or_err(id).await?;
 
         // Guard: must be ACME type
         match &config.cert_type {
@@ -527,52 +593,38 @@ impl CertService {
             }
         };
 
-        // Status guard
-        match config.status {
-            CertStatus::Pending
-            | CertStatus::Invalid
-            | CertStatus::Expired
-            | CertStatus::Revoked
-            | CertStatus::Cancelled => {}
-            ref s => {
-                return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                    format!("{s:?}"),
-                )));
-            }
-        }
+        // Atomically claim Processing from an issuable status
+        let saved = self
+            .store
+            .begin_processing(
+                id,
+                &[
+                    CertStatus::Pending,
+                    CertStatus::Invalid,
+                    CertStatus::Expired,
+                    CertStatus::Revoked,
+                    CertStatus::Cancelled,
+                ],
+            )
+            .await?
+            .map_err(map_transition_reject)?;
+        self.notify_tls_mappings_changed().await;
 
-        // Set to Processing and return immediately
-        config.status = CertStatus::Processing;
-        config.status_message = None;
-        let saved = self.set_and_notify(config).await?;
-
-        self.enqueue_issuance_task(id).await?;
+        guard.disarm();
+        self.spawn_claimed_issuance_task(id, cancel);
 
         Ok(saved)
     }
 
     pub async fn cancel_cert(&self, id: Uuid) -> Result<CertConfig, CertError> {
-        let mut config = self.find_or_err(id).await?;
-        match &config.cert_type {
-            CertType::Acme(_) => {}
-            _ => {
-                return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                    "not an ACME certificate".to_string(),
-                )));
-            }
-        }
-        if !matches!(config.status, CertStatus::Processing) {
-            return Err(CertError::Service(CertServiceError::InvalidStatusTransition(format!(
-                "{:?}",
-                config.status
-            ))));
-        }
+        let saved = self
+            .store
+            .cancel_processing(id, "cancelled by user".to_string())
+            .await?
+            .map_err(map_transition_reject)?;
 
         self.tasks.cancel_task(id);
-
-        config.status = CertStatus::Cancelled;
-        config.status_message = Some("cancelled by user".to_string());
-        let saved = self.set_and_notify(config).await?;
+        self.notify_tls_mappings_changed().await;
         Ok(saved)
     }
 
@@ -582,7 +634,7 @@ impl CertService {
 
     /// The actual ACME issuance logic (runs in background worker).
     async fn do_issue_cert(&self, id: Uuid, cancel: &CancellationToken) -> Result<(), CertError> {
-        let mut config = self.find_or_err(id).await?;
+        let config = self.find_or_err(id).await?;
 
         let acme = match &config.cert_type {
             CertType::Acme(a) => a.clone(),
@@ -657,36 +709,36 @@ impl CertService {
         }
         .await;
 
-        match result {
+        let outcome = match result {
             Ok(DoIssueResult::Issued { private_key_pem, cert_chain_pem, expires_at }) => {
                 let (certificate, certificate_chain) = split_cert_chain(&cert_chain_pem);
-
-                config.status = CertStatus::Valid;
-                config.status_message = None;
-                config.private_key = Some(private_key_pem);
-                config.certificate = Some(certificate);
-                config.certificate_chain =
-                    if certificate_chain.is_empty() { None } else { Some(certificate_chain) };
-                config.expires_at = Some(expires_at);
-                config.issued_at = Some(
-                    std::time::SystemTime::now()
+                CertIssuanceOutcome::Issued {
+                    private_key: private_key_pem,
+                    certificate,
+                    certificate_chain: if certificate_chain.is_empty() {
+                        None
+                    } else {
+                        Some(certificate_chain)
+                    },
+                    issued_at: std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_secs() as f64,
-                );
+                    expires_at,
+                }
             }
             Ok(DoIssueResult::Cancelled) => {
-                config.status = CertStatus::Cancelled;
-                config.status_message = Some("cancelled by user".to_string());
+                CertIssuanceOutcome::Cancelled { message: "cancelled by user".to_string() }
             }
             Err(e) => {
-                config.status = CertStatus::Invalid;
-                config.status_message = Some(e.to_string());
                 tracing::error!("Certificate issuance failed for cert {id}: {e}");
+                CertIssuanceOutcome::Failed { message: e.to_string() }
             }
-        }
+        };
 
-        self.set_and_notify(config).await?;
+        if self.store.finish_issuance(id, outcome).await?.is_some() {
+            self.notify_tls_mappings_changed().await;
+        }
         Ok(())
     }
 
@@ -881,7 +933,11 @@ impl CertService {
     }
 
     pub async fn revoke_cert(&self, id: Uuid) -> Result<CertConfig, CertError> {
-        let mut config = self.find_or_err(id).await?;
+        // Mutual exclusion: block concurrent issuance/renewal/revocation on the same cert
+        self.tasks.insert_exclusive(id)?;
+        let _guard = CertTaskGuard::new(self.tasks.clone(), id);
+
+        let config = self.find_or_err(id).await?;
 
         // Guard: must be ACME type
         let acme = match &config.cert_type {
@@ -939,55 +995,44 @@ impl CertService {
         match account.revoke(&RevocationRequest { certificate: &cert_der_ref, reason: None }).await
         {
             Ok(()) => {
-                config.status = CertStatus::Revoked;
-                config.private_key = None;
-                config.certificate = None;
-                config.certificate_chain = None;
-                config.status_message = None;
                 tracing::info!("Certificate revoked for cert {id}");
             }
+            Err(ref e) if is_already_revoked_error(e) => {
+                tracing::warn!("Certificate {id} already revoked on CA, cleaning up locally");
+            }
             Err(e) => {
-                config.status_message = Some(e.to_string());
-                tracing::error!("Certificate revocation failed for cert {id}: {e}");
-                return Err(CertError::Service(CertServiceError::RevocationFailed(e.to_string())));
+                let msg = e.to_string();
+                tracing::error!("Certificate revocation failed for cert {id}: {msg}");
+                if let Err(db_err) =
+                    self.store.finish_revocation(id, cert_pem, Err(msg.clone())).await
+                {
+                    tracing::warn!(%db_err, cert_id = %id, "failed to persist revocation error");
+                }
+                return Err(CertError::Service(CertServiceError::RevocationFailed(msg)));
             }
         }
 
-        let saved = self.set_and_notify(config).await?;
+        let saved = self.store.finish_revocation(id, cert_pem, Ok(())).await?;
+        self.notify_tls_mappings_changed().await;
         Ok(saved)
     }
 
     /// Validate, set Processing, enqueue to background worker.
     /// Returns immediately with the Processing config.
     pub async fn renew_cert(&self, id: Uuid) -> Result<CertConfig, CertError> {
-        let mut config = self.find_or_err(id).await?;
+        // Mutual exclusion: only one active cert task per cert_id at a time
+        let cancel = self.tasks.insert(id)?;
+        let mut guard = CertTaskGuard::new(self.tasks.clone(), id);
 
-        // Guard: must be ACME type
-        match &config.cert_type {
-            CertType::Acme(_) => {}
-            _ => {
-                return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                    "not an ACME certificate".to_string(),
-                )));
-            }
-        };
+        let saved = self
+            .store
+            .begin_processing(id, &[CertStatus::Valid, CertStatus::Expired])
+            .await?
+            .map_err(map_transition_reject)?;
+        self.notify_tls_mappings_changed().await;
 
-        // Status guard: only Valid or Expired allowed
-        match config.status {
-            CertStatus::Valid | CertStatus::Expired => {}
-            ref s => {
-                return Err(CertError::Service(CertServiceError::InvalidStatusTransition(
-                    format!("{s:?}"),
-                )));
-            }
-        }
-
-        // Set to Processing, keep current cert data until renewal succeeds
-        config.status = CertStatus::Processing;
-        config.status_message = None;
-        let saved = self.set_and_notify(config).await?;
-
-        self.enqueue_issuance_task(id).await?;
+        guard.disarm();
+        self.spawn_claimed_issuance_task(id, cancel);
 
         Ok(saved)
     }

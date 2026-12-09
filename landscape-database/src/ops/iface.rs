@@ -74,7 +74,6 @@ impl IfaceCascadeOps {
             let deleted = delete_attached_services_in_tx(
                 txn,
                 &config_ref.name,
-                iface_repo,
                 wan_link_repo,
                 route_wan_repo,
                 dhcp_v4_repo,
@@ -115,7 +114,6 @@ impl IfaceCascadeOps {
             let deleted = delete_attached_services_in_tx(
                 txn,
                 iface_name_ref,
-                iface_repo,
                 wan_link_repo,
                 route_wan_repo,
                 dhcp_v4_repo,
@@ -142,7 +140,6 @@ impl IfaceCascadeOps {
 async fn delete_attached_services_in_tx(
     txn: &DatabaseTransaction,
     iface_name: &str,
-    iface_repo: &NetIfaceRepository,
     wan_link_repo: &WanLinkRepository,
     route_wan_repo: &RouteWanServiceRepository,
     dhcp_v4_repo: &DHCPv4ServerRepository,
@@ -163,6 +160,15 @@ async fn delete_attached_services_in_tx(
         if link.attach_iface_name != iface_name {
             continue;
         }
+        let ppp_iface_before_delete = if let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind {
+            NetIfaceConfigEntity::find_by_id(ppp_iface_name.clone())
+                .one(txn)
+                .await?
+                .map(NetworkIfaceConfig::try_from_model)
+                .transpose()?
+        } else {
+            None
+        };
         if let Some(removed_link) =
             StoreWriter::<WanLinkConfigEntity, WanLinkConfig>::delete_and_get_in_tx(
                 txn,
@@ -171,15 +177,7 @@ async fn delete_attached_services_in_tx(
             )
             .await?
         {
-            if let WanLinkKind::Pppd { ppp_iface_name, .. } = &removed_link.kind
-                && let Some(removed_ppp) =
-                    StoreWriter::<NetIfaceConfigEntity, NetworkIfaceConfig>::delete_and_get_in_tx(
-                        txn,
-                        iface_repo,
-                        ppp_iface_name.clone(),
-                    )
-                    .await?
-            {
+            if let Some(removed_ppp) = ppp_iface_before_delete {
                 deleted.ppp_ifaces.push(removed_ppp);
             }
             deleted.wan_links.push(removed_link);

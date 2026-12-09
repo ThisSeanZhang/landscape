@@ -357,7 +357,7 @@ impl GeoIpService {
             }
             GeoIpSource::Direct { data } => {
                 let result = self.write_direct_to_cache(&config.name, data).await;
-                self.store.upsert(config.clone()).await?;
+                self.store.bump_refresh_schedule(config.id).await?;
                 self.notify_dst_ip_updated(result.changed_keys);
             }
         }
