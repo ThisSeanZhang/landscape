@@ -138,7 +138,7 @@ impl WanLinkDataplane {
         vlan: VlanEncap,
     ) -> LdEbpfResult<Arc<Self>> {
         let xdp_lan_exit_map = Self::create_xdp_lan_exit_map(vlan)?;
-        let (tc_wan_egress_exit_map, tc_plain_exit) = Self::create_tc_wan_egress_exit(vlan)?;
+        let (tc_wan_egress_exit_map, tc_plain_exit) = Self::create_tc_wan_egress_exit(id, vlan)?;
         let mut inner = Inner { ifindex, has_eth_header, ..Inner::default() };
         inner.tc.plain_exit = Some(tc_plain_exit);
         let dp = Arc::new(Self {

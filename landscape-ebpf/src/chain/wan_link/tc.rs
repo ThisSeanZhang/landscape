@@ -182,19 +182,24 @@ impl WanLinkDataplane {
     /// The skeleton is returned (and held by the chain) so a later PPPoE
     /// session can switch back to this exact program.
     pub(super) fn create_tc_wan_egress_exit(
+        chain_id: u16,
         vlan: crate::chain::wan_ctrl::VlanEncap,
     ) -> LdEbpfResult<(libbpf_rs::MapHandle, TcPlainExit)> {
         let map = create_prog_array_map("tc_from_lan_exit_map", 1)?;
-        let plain = Self::load_plain_tc_exit(vlan)?;
+        let plain = Self::load_plain_tc_exit(chain_id, vlan)?;
         map.update(&0u32.to_ne_bytes(), &plain.prog_fd().to_ne_bytes(), MapFlags::ANY)?;
         Ok((map, plain))
     }
 
-    fn load_plain_tc_exit(vlan: crate::chain::wan_ctrl::VlanEncap) -> LdEbpfResult<TcPlainExit> {
+    fn load_plain_tc_exit(
+        chain_id: u16,
+        vlan: crate::chain::wan_ctrl::VlanEncap,
+    ) -> LdEbpfResult<TcPlainExit> {
         let builder = crate::skel::tc_wan_egress_exit::TcWanEgressExitSkelBuilder::default();
         let (backing, obj) = OwnedOpenObject::new();
         let mut open_skel = bpf_ctx!(builder.open(obj), "open tc_wan_egress_exit skeleton")?;
         if let Some(rodata) = open_skel.maps.rodata_data.as_deref_mut() {
+            rodata.current_chain = chain_id as u32;
             rodata.vlan_cfg.layers = vlan.layers();
             rodata.vlan_cfg.outer_tpid = vlan.outer_tpid_be();
             rodata.vlan_cfg.outer_tci = vlan.outer_tci_be();
@@ -206,6 +211,7 @@ impl WanLinkDataplane {
 
     fn load_pppoe_tc_exit(
         tmpl: &BpfPppoeTmpl,
+        chain_id: u16,
         vlan: crate::chain::wan_ctrl::VlanEncap,
     ) -> LdEbpfResult<(crate::skel::tc_wan_pppoe_exit::TcWanPppoeExitSkel<'static>, OwnedOpenObject)>
     {
@@ -213,6 +219,7 @@ impl WanLinkDataplane {
         let (backing, obj) = OwnedOpenObject::new();
         let mut open_skel = bpf_ctx!(builder.open(obj), "open tc_wan_pppoe_exit skeleton")?;
         let rodata = open_skel.maps.rodata_data.as_deref_mut().unwrap();
+        rodata.current_chain = chain_id as u32;
         rodata.pppoe_tmpl = *tmpl;
         rodata.vlan_cfg.layers = vlan.layers();
         rodata.vlan_cfg.outer_tpid = vlan.outer_tpid_be();
@@ -243,7 +250,7 @@ impl WanLinkDataplane {
             });
         }
 
-        let (skel, backing) = Self::load_pppoe_tc_exit(tmpl, self.vlan)?;
+        let (skel, backing) = Self::load_pppoe_tc_exit(tmpl, self.id, self.vlan)?;
         let prog_fd = skel.progs.tc_wan_pppoe_exit_redirect.as_fd().as_raw_fd();
         self.tc_wan_egress_exit_map.update(
             &0u32.to_ne_bytes(),
