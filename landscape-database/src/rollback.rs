@@ -526,10 +526,12 @@ mod tests {
                 .find(|target| target.version == "0.28.3")
                 .unwrap();
         let plan_0283 = build_rollback_plan(&current_state, &target_0283, &all_migrations).unwrap();
-        assert_eq!(plan_0283.steps, 4);
+        assert_eq!(plan_0283.steps, 6);
         assert_eq!(
             plan_0283.rollback_migrations,
             vec![
+                "m20261210_000001_flow_rule_qos",
+                "m20261210_000000_wan_link_shaper",
                 "m20261207_000000_wan_link_vlan",
                 "m20261204_000000_iface_create_dev_type_json",
                 "m20261127_000001_flow_balance_mode",

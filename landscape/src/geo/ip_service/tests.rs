@@ -53,16 +53,19 @@ fn runtime_dedup_keeps_lowest_priority_number() {
             mark: FlowMark::default(),
             cidr: cidr.clone(),
             priority: 20,
+            qos: 0,
         },
         IpMarkInfo {
             mark: FlowMark::default(),
             cidr: cidr.clone(),
             priority: 5,
+            qos: 0,
         },
         IpMarkInfo {
             mark: FlowMark::default(),
             cidr: IpConfig { ip: "2001:db8::".parse().unwrap(), prefix: 32 },
             priority: 10,
+            qos: 0,
         },
     ];
 

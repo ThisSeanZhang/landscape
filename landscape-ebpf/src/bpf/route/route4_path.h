@@ -276,8 +276,10 @@ tc_route4_lan_redirect_check_in_wan_egress(struct __sk_buff *skb, u32 current_l3
 
 static __always_inline int route4_flow_verdict(struct __sk_buff *skb, u32 current_l3_offset,
                                                const struct route4_context *context,
-                                               u32 *init_flow_id_, bool *force_l2_out) {
+                                               u32 *init_flow_id_, u8 *qos_out,
+                                               bool *force_l2_out) {
     if (force_l2_out) *force_l2_out = false;
+    if (qos_out) *qos_out = 0;
     volatile u32 flow_id = *init_flow_id_ & 0xff;
     u8 flow_action;
 
@@ -288,6 +290,7 @@ static __always_inline int route4_flow_verdict(struct __sk_buff *skb, u32 curren
 
     volatile u32 flow_mark_action = *init_flow_id_;
     volatile u16 priority = 0xFFFF;
+    u8 qos = 0;
 
     struct flow_ip_trie_key_v4 ip_trie_key = {0};
     ip_trie_key.prefixlen = 32;
@@ -300,6 +303,10 @@ static __always_inline int route4_flow_verdict(struct __sk_buff *skb, u32 curren
         if (ip_flow_mark_value != NULL) {
             flow_mark_action = ip_flow_mark_value->mark;
             priority = ip_flow_mark_value->priority;
+            // `qos` is `QOS_UNSET` (255) when the rule has none configured;
+            // only a valid tin class overrides the inherited value.
+            if (ip_flow_mark_value->qos >= 1U && ip_flow_mark_value->qos <= 4U)
+                qos = ip_flow_mark_value->qos;
             //     ld_log("find ip map mark: %d", flow_mark_action);
             //     ld_log("get_flow_allow_reuse_port: %d",
             //                  get_flow_allow_reuse_port(flow_mark_action));
@@ -326,6 +333,8 @@ static __always_inline int route4_flow_verdict(struct __sk_buff *skb, u32 curren
             if (dns_rule_value->priority <= priority) {
                 flow_mark_action = dns_rule_value->mark;
                 priority = dns_rule_value->priority;
+                if (dns_rule_value->qos >= 1U && dns_rule_value->qos <= 4U)
+                    qos = dns_rule_value->qos;
             }
             // ld_log("dns_flow_mark is:%d for: %pI4", flow_mark_action,
             // &cache_key.dst_addr.in6_u.u6_addr32[0]);
@@ -339,13 +348,15 @@ static __always_inline int route4_flow_verdict(struct __sk_buff *skb, u32 curren
 
     u32 l4_mark = flow_mark_action;
     u16 l4_prio = priority;
+    u8 l4_qos = qos;
     if (unlikely(flow_eval_l4_rules(src_flow_id, context->l4_protocol, context->dport,
-                                    context->frag_flags, &l4_mark, &l4_prio,
+                                    context->frag_flags, &l4_mark, &l4_prio, &l4_qos,
                                     force_l2_out) == FLOW_L4_EVAL_FRAG_DROP)) {
         return TC_ACT_SHOT;
     }
     flow_mark_action = l4_mark;
     priority = l4_prio;
+    qos = l4_qos;
 
     // ld_log("flow_id %d, flow_mark_action: %u", flow_id, flow_mark_action);
     flow_action = get_flow_action(flow_mark_action);
@@ -377,6 +388,7 @@ keep_going:
     //     ld_log("dst ip: %pI4", context->daddr.in6_u.u6_addr32);
     // }
     *init_flow_id_ = flow_mark_action;
+    if (qos_out) *qos_out = qos;
     return TC_ACT_OK;
 }
 
@@ -386,6 +398,8 @@ static __always_inline int route4_redirect_by_cached_target(struct __sk_buff *sk
     if (target->ifindex == skb->ifindex) {
         return TC_ACT_UNSPEC;
     }
+
+    tc_apply_qos_priority(skb, target->qos);
 
     // stamp cb like pick_wan: tc_wan_egress_route enters the target link's
     // chain through these flags; without them the skb carries stale cb from
@@ -428,6 +442,7 @@ static __always_inline int route4_search_cache_in_lan(struct __sk_buff *skb,
         }
         if (current_l3_offset == 0 && target.has_mac && prepend_dummy_mac(skb, target.is_docker))
             return TC_ACT_SHOT;
+        tc_apply_qos_priority(skb, target.qos);
         tc_cb_mark_forwarded(skb, target.link_chain_id);
         return bpf_redirect(target.ifindex, 0);
     }
@@ -446,12 +461,12 @@ static __always_inline int route4_set_cache_in_wan(const struct route4_context *
     if (unlikely(context->l4_protocol == 0U)) return TC_ACT_OK;
     rt4_write_entry(context->daddr, context->saddr, context->dport, context->sport,
                     context->l4_protocol, true, true, 0, ifindex, current_l3_offset > 0 ? 1U : 0U,
-                    0U, (u16)link_chain_id, true);
+                    0U, (u16)link_chain_id, true, 0U);
     return TC_ACT_OK;
 }
 
 static __always_inline int route4_set_cache_in_lan(const struct route4_context *context,
-                                                   u32 flow_mark,
+                                                   u32 flow_mark, u8 qos,
                                                    const struct route4_target_info *picked,
                                                    bool use_l2) {
     if (unlikely(use_l2 && context->l4_protocol == 0U)) return TC_ACT_OK;
@@ -459,7 +474,7 @@ static __always_inline int route4_set_cache_in_lan(const struct route4_context *
     rt4_write_entry(context->saddr, context->daddr, context->sport, context->dport,
                     context->l4_protocol, use_l2, false, flow_mark, valid ? picked->ifindex : 0U,
                     valid ? picked->has_mac : 0U, valid ? picked->is_docker : 0U,
-                    valid ? picked->link_chain_id : 0U, valid);
+                    valid ? picked->link_chain_id : 0U, valid, qos);
     return TC_ACT_OK;
 }
 

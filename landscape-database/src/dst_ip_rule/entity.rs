@@ -2,6 +2,7 @@ use crate::repository::{FlowFilterExpr, TryFromModel, UpdateActiveModel, decode_
 use landscape_common::database::error::DbError;
 use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
 use landscape_common::domain::flow::mark::FlowMark;
+use landscape_common::domain::flow::qos::QosClass;
 use migration::SimpleExpr;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,8 @@ pub struct Model {
     pub remark: String,
     pub flow_id: u32,
     pub override_dns: bool,
+    /// CAKE tin minor (`1..=4`); `NULL` = unclassified.
+    pub qos: Option<i16>,
     pub update_at: DBTimestamp,
 }
 
@@ -55,6 +58,7 @@ impl TryFromModel<Model> for WanIpRuleConfig {
             index: entity.index,
             enable: entity.enable,
             mark: FlowMark::from(entity.mark as u16),
+            qos: entity.qos.and_then(|v| QosClass::from_minor(v as u8)),
             source: decode_json(entity.source, "source")?,
             remark: entity.remark,
             flow_id: entity.flow_id,
@@ -82,6 +86,7 @@ impl UpdateActiveModel<ActiveModel> for WanIpRuleConfig {
         active.remark = Set(self.remark);
         active.flow_id = Set(self.flow_id);
         active.override_dns = Set(self.override_dns);
+        active.qos = Set(self.qos.map(|q| q.minor() as i16));
         active.update_at = Set(self.update_at);
     }
 }

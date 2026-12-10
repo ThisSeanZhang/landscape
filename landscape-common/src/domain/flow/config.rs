@@ -8,6 +8,7 @@ use crate::database::repository::LandscapeDBStore;
 use crate::domain::flow::DEFAULT_FLOW_ID;
 use crate::domain::flow::error::{DstIpRuleConfigError, FlowRuleConfigError};
 use crate::domain::flow::mark::{FLOW_ID_MASK, FlowMark};
+use crate::domain::flow::qos::QosClass;
 use crate::domain::geo::GeoConfigKey;
 use crate::net::MacAddr;
 use crate::utils::id::gen_database_uuid;
@@ -251,6 +252,10 @@ pub struct WanIpRuleConfig {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub mark: FlowMark,
+    /// Optional CAKE traffic class for traffic matched by this rule.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true, nullable = true))]
+    pub qos: Option<QosClass>,
     /// 匹配规则列表
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
@@ -584,6 +589,7 @@ mod tests {
             index: 10,
             enable: true,
             mark: FlowMark::default(),
+            qos: None,
             source: vec![WanIPRuleSource::Port(PortRuleConfig {
                 protocol: L4ProtoMatch::Tcp,
                 start_port,

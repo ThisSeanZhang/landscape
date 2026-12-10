@@ -20,7 +20,8 @@ pub(crate) struct FlowDnsMatchKeyV6 {
 pub(crate) struct FlowDnsMatchValueV4 {
     pub mark: u32,
     pub priority: u16,
-    pub _pad: [u8; 2],
+    pub qos: u8,
+    pub _pad: [u8; 1],
 }
 
 #[repr(C)]
@@ -28,7 +29,8 @@ pub(crate) struct FlowDnsMatchValueV4 {
 pub(crate) struct FlowDnsMatchValueV6 {
     pub mark: u32,
     pub priority: u16,
-    pub _pad: [u8; 2],
+    pub qos: u8,
+    pub _pad: [u8; 1],
 }
 
 #[cfg(test)]
@@ -47,9 +49,11 @@ mod tests {
         assert_size!(FlowDnsMatchValueV4, share::flow_dns_match_value_v4);
         assert_field!(FlowDnsMatchValueV4, share::flow_dns_match_value_v4, mark);
         assert_field!(FlowDnsMatchValueV4, share::flow_dns_match_value_v4, priority);
+        assert_field!(FlowDnsMatchValueV4, share::flow_dns_match_value_v4, qos);
 
         assert_size!(FlowDnsMatchValueV6, share::flow_dns_match_value_v6);
         assert_field!(FlowDnsMatchValueV6, share::flow_dns_match_value_v6, mark);
         assert_field!(FlowDnsMatchValueV6, share::flow_dns_match_value_v6, priority);
+        assert_field!(FlowDnsMatchValueV6, share::flow_dns_match_value_v6, qos);
     }
 }

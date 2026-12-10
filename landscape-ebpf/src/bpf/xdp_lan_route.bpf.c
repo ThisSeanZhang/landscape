@@ -141,7 +141,7 @@ static __always_inline int xdp_route4_flow_verdict(struct xdp_md *ctx,
     u32 l4_mark = flow_mark_action;
     u16 l4_prio = priority;
     if (unlikely(flow_eval_l4_rules(src_flow_id, context->l4_protocol, context->dport,
-                                    context->frag_flags, &l4_mark, &l4_prio,
+                                    context->frag_flags, &l4_mark, &l4_prio, NULL,
                                     force_l2_out) == FLOW_L4_EVAL_FRAG_DROP)) {
         return XDP_DROP;
     }
@@ -205,7 +205,7 @@ static __always_inline int xdp_route6_flow_verdict(struct xdp_md *ctx,
     u32 l4_mark = flow_mark_action;
     u16 l4_prio = priority;
     if (unlikely(flow_eval_l4_rules(src_flow_id, context->l4_protocol, context->dport,
-                                    context->frag_flags, &l4_mark, &l4_prio,
+                                    context->frag_flags, &l4_mark, &l4_prio, NULL,
                                     force_l2_out) == FLOW_L4_EVAL_FRAG_DROP)) {
         return XDP_DROP;
     }
@@ -452,7 +452,7 @@ static __noinline int xdp_lan_route_v4_cold(struct xdp_md *ctx, struct route4_co
     if (likely(!cache_l2 || context->l4_protocol != 0U)) {
         rt4_write_entry(context->saddr, context->daddr, context->sport, context->dport,
                         context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
-                        picked.has_mac, picked.is_docker, picked.link_chain_id, true);
+                        picked.has_mac, picked.is_docker, picked.link_chain_id, true, 0U);
     }
 
     if (picked.is_docker) {
@@ -494,7 +494,7 @@ static __noinline int xdp_lan_route_v6_cold(struct xdp_md *ctx, struct route6_co
     if (likely(!cache_l2 || context->l4_protocol != 0U)) {
         rt6_write_entry(&context->saddr, &context->daddr, context->sport, context->dport,
                         context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
-                        picked.has_mac, picked.is_docker, picked.link_chain_id, true);
+                        picked.has_mac, picked.is_docker, picked.link_chain_id, true, 0U);
     }
 
     if (picked.is_docker) {

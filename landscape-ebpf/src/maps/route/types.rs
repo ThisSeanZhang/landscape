@@ -85,7 +85,8 @@ pub(crate) struct Route4CacheValue {
     pub is_pinned: u8,
     pub ifindex: u32,
     pub link_chain_id: u16,
-    pub _pad_tail: [u8; 2],
+    pub qos: u8,
+    pub _pad_tail: [u8; 1],
 }
 
 #[repr(C)]
@@ -98,7 +99,8 @@ pub(crate) struct Route6CacheValue {
     pub is_pinned: u8,
     pub ifindex: u32,
     pub link_chain_id: u16,
-    pub _pad_tail: [u8; 2],
+    pub qos: u8,
+    pub _pad_tail: [u8; 1],
 }
 
 pub(crate) const RT_CACHE_SLOTS: usize = 65536;

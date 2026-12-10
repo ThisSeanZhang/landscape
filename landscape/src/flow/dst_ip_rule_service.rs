@@ -6,7 +6,7 @@ use landscape_common::{
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::store::Change,
     domain::flow::{
-        WanIPRuleSource,
+        QOS_UNSET, WanIPRuleSource,
         dataplane::FlowRuleDataplane,
         ip_mark::{PortMarkInfo, WanIpRuleConfig},
     },
@@ -198,6 +198,7 @@ fn extract_port_marks(enabled_rules: &[WanIpRuleConfig]) -> Vec<PortMarkInfo> {
     for config in enabled_rules {
         let priority = u16::try_from(config.index).unwrap_or(u16::MAX - 1);
         let mark = config.mark;
+        let qos = config.qos.map_or(QOS_UNSET, |q| q.minor());
         for src in &config.source {
             if let WanIPRuleSource::Port(p) = src {
                 ports.push(PortMarkInfo {
@@ -206,6 +207,7 @@ fn extract_port_marks(enabled_rules: &[WanIpRuleConfig]) -> Vec<PortMarkInfo> {
                     start_port: p.start_port,
                     end_port: p.end_port,
                     priority,
+                    qos,
                 });
             }
         }
@@ -264,6 +266,7 @@ mod tests {
             index: 0,
             enable,
             mark: FlowMark::default(),
+            qos: None,
             source,
             remark: String::new(),
             flow_id,

@@ -195,7 +195,7 @@ xdp_route4_set_cache_in_wan(struct xdp_md *ctx, struct route4_context *context, 
     if (unlikely(context->l4_protocol == 0U)) return 0;
     rt4_write_entry(context->daddr, context->saddr, context->dport, context->sport,
                     context->l4_protocol, true, true, 0, ctx->ingress_ifindex, 1U, 0U,
-                    (u16)link_chain_id, true);
+                    (u16)link_chain_id, true, 0U);
     return 0;
 }
 
@@ -205,7 +205,7 @@ xdp_route6_set_cache_in_wan(struct xdp_md *ctx, struct route6_context *context, 
     if (unlikely(context->l4_protocol == 0U)) return 0;
     rt6_write_entry(&context->daddr, &context->saddr, context->dport, context->sport,
                     context->l4_protocol, true, true, 0, ctx->ingress_ifindex, 1U, 0U,
-                    (u16)link_chain_id, true);
+                    (u16)link_chain_id, true, 0U);
     return 0;
 }
 

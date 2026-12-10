@@ -873,7 +873,8 @@ unsafe fn lookup_raw_v4(
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
             link_chain_id: sl.link_chain_id,
-            _pad_tail: [0; 2],
+            qos: 0,
+            _pad_tail: [0; 1],
         });
     }
     None
@@ -940,7 +941,8 @@ unsafe fn lookup_raw_v6(
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
             link_chain_id: sl.link_chain_id,
-            _pad_tail: [0; 2],
+            qos: 0,
+            _pad_tail: [0; 1],
         });
     }
     None
@@ -1030,7 +1032,8 @@ unsafe fn lookup_raw_v4_l2(
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
             link_chain_id: sl.link_chain_id,
-            _pad_tail: [0; 2],
+            qos: 0,
+            _pad_tail: [0; 1],
         });
     }
     None
@@ -1108,7 +1111,8 @@ unsafe fn lookup_raw_v6_l2(
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
             link_chain_id: sl.link_chain_id,
-            _pad_tail: [0; 2],
+            qos: 0,
+            _pad_tail: [0; 1],
         });
     }
     None

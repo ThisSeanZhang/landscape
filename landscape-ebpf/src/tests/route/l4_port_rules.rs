@@ -491,6 +491,7 @@ fn xdp_lan_v4_and_v6_l4_port_rules_populate_l2_without_l1_pollution() {
             start_port: 443,
             end_port: 443,
             priority: 50,
+            qos: 0,
         },
         PortMarkInfo {
             mark: redirect_mark(6),
@@ -498,6 +499,7 @@ fn xdp_lan_v4_and_v6_l4_port_rules_populate_l2_without_l1_pollution() {
             start_port: 8443,
             end_port: 8443,
             priority: 60,
+            qos: 0,
         },
         PortMarkInfo {
             mark: redirect_mark(5),
@@ -505,6 +507,7 @@ fn xdp_lan_v4_and_v6_l4_port_rules_populate_l2_without_l1_pollution() {
             start_port: 9000,
             end_port: 9002,
             priority: 70,
+            qos: 0,
         },
     ];
     set_flow_l4_rules_with_map(&maps.flow_l4_rule_map, 0, &port_rules).unwrap();
@@ -582,6 +585,7 @@ fn tc_lan_ingress_and_tc_wan_egress_v4_and_v6_l4_port_rules() {
             start_port: 443,
             end_port: 443,
             priority: 50,
+            qos: 0,
         },
         PortMarkInfo {
             mark: redirect_mark(6),
@@ -589,6 +593,7 @@ fn tc_lan_ingress_and_tc_wan_egress_v4_and_v6_l4_port_rules() {
             start_port: 5353,
             end_port: 5353,
             priority: 60,
+            qos: 0,
         },
     ];
 
@@ -675,6 +680,7 @@ fn priority_interplay_with_ip_and_dns_rules_v4_and_v6() {
             start_port: 443,
             end_port: 443,
             priority: 50,
+            qos: 0,
         }],
     )
     .unwrap();
@@ -690,11 +696,13 @@ fn priority_interplay_with_ip_and_dns_rules_v4_and_v6() {
                 mark: redirect_mark(6),
                 cidr: IpConfig { ip: IpAddr::V4(V4_DST), prefix: 32 },
                 priority: 10,
+                qos: 0,
             },
             IpMarkInfo {
                 mark: redirect_mark(6),
                 cidr: IpConfig { ip: IpAddr::V4(V4_DST_B), prefix: 32 },
                 priority: 100,
+                qos: 0,
             },
         ],
     )
@@ -707,11 +715,13 @@ fn priority_interplay_with_ip_and_dns_rules_v4_and_v6() {
                 mark: redirect_mark(6),
                 cidr: IpConfig { ip: IpAddr::V6(V6_DST), prefix: 128 },
                 priority: 10,
+                qos: 0,
             },
             IpMarkInfo {
                 mark: redirect_mark(6),
                 cidr: IpConfig { ip: IpAddr::V6(V6_DST_B), prefix: 128 },
                 priority: 100,
+                qos: 0,
             },
         ],
     )
@@ -728,11 +738,13 @@ fn priority_interplay_with_ip_and_dns_rules_v4_and_v6() {
                 ip: IpAddr::V4(V4_DST_C),
                 mark: u32::from(redirect_mark(6)),
                 priority: 50,
+                qos: 0,
             },
             FlowMarkInfo {
                 ip: IpAddr::V4(V4_DST_D),
                 mark: u32::from(redirect_mark(6)),
                 priority: 30,
+                qos: 0,
             },
         ],
     );
@@ -744,11 +756,13 @@ fn priority_interplay_with_ip_and_dns_rules_v4_and_v6() {
                 ip: IpAddr::V6(V6_DST_C),
                 mark: u32::from(redirect_mark(6)),
                 priority: 50,
+                qos: 0,
             },
             FlowMarkInfo {
                 ip: IpAddr::V6(V6_DST_D),
                 mark: u32::from(redirect_mark(6)),
                 priority: 30,
+                qos: 0,
             },
         ],
     );
@@ -805,6 +819,7 @@ fn protocol_safety_icmp_echo_id_443_and_portless_gre_never_match_any_port_rule()
         start_port: 443,
         end_port: 443,
         priority: 50,
+        qos: 0,
     }];
 
     // TC LAN Ingress (v4 + v6)
@@ -884,6 +899,7 @@ fn flow_drop_and_fragment_fail_closed_security_tc_and_xdp() {
             start_port: 443,
             end_port: 443,
             priority: 40,
+            qos: 0,
         },
         PortMarkInfo {
             mark: redirect_mark(5),
@@ -891,6 +907,7 @@ fn flow_drop_and_fragment_fail_closed_security_tc_and_xdp() {
             start_port: 9001,
             end_port: 9001,
             priority: 50,
+            qos: 0,
         },
     ];
 
@@ -1050,6 +1067,7 @@ fn invalidate_lan_and_trace_flow_verdict_l4_consistency() {
             start_port: 443,
             end_port: 443,
             priority: 50,
+            qos: 0,
         }],
     );
 
@@ -1143,6 +1161,7 @@ fn invalidate_lan_and_trace_flow_verdict_l4_consistency() {
             mark: drop_mark(),
             cidr: IpConfig { ip: IpAddr::V4(V4_DST), prefix: 32 },
             priority: 100,
+            qos: 0,
         }],
     )
     .unwrap();
@@ -1184,6 +1203,7 @@ fn invalidate_lan_and_trace_flow_verdict_l4_consistency() {
             ip: IpAddr::V4(V4_DST_B),
             mark: u32::from(redirect_mark(6)),
             priority: 30,
+            qos: 0,
         }],
     );
     let res_dns_wins = trace_flow_verdict(
@@ -1239,6 +1259,7 @@ fn invalidate_lan_and_trace_flow_verdict_l4_consistency() {
             start_port: 443,
             end_port: 443,
             priority: 50,
+            qos: 0,
         }],
     );
     assert_eq!(run_tc_lan_v4(&skel, &ipv4_tcp(V4_SRC, V4_DST, 12345, 443)).0, RET_SHOT);
@@ -1307,6 +1328,7 @@ fn icmp_error_quoted_tcp_ports_match_l4_rule_and_preserve_l2_isolation() {
         start_port: 443,
         end_port: 443,
         priority: 50,
+        qos: 0,
     }];
 
     // TC LAN Ingress (v4 + v6)
@@ -1407,6 +1429,7 @@ fn non_default_src_flow_32nd_slot_and_high_prio_ip_allows_frag_miss() {
             start_port: port,
             end_port: port,
             priority: 50 + i as u16,
+            qos: 0,
         });
     }
     set_flow_l4_rules_with_map(&skel.maps.flow_l4_rule_map, 3, &rules_32).unwrap();
@@ -1419,6 +1442,7 @@ fn non_default_src_flow_32nd_slot_and_high_prio_ip_allows_frag_miss() {
             mark: redirect_mark(6),
             cidr: IpConfig { ip: IpAddr::V4(V4_DST_B), prefix: 32 },
             priority: 10,
+            qos: 0,
         }],
     )
     .unwrap();
@@ -1429,6 +1453,7 @@ fn non_default_src_flow_32nd_slot_and_high_prio_ip_allows_frag_miss() {
             mark: redirect_mark(6),
             cidr: IpConfig { ip: IpAddr::V6(V6_DST_B), prefix: 128 },
             priority: 10,
+            qos: 0,
         }],
     )
     .unwrap();

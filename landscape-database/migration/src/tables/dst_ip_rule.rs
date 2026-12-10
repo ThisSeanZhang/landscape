@@ -13,4 +13,5 @@ pub enum DstIpRuleConfigs {
     FlowId,
     OverrideDns,
     UpdateAt,
+    Qos,
 }

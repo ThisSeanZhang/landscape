@@ -85,6 +85,7 @@ mod flow_existence_tests {
     use landscape_common::database::store::ConfigStore;
     use landscape_common::domain::dns::rule::{DNSRuleConfig, DnsRuleConfigError, FilterResult};
     use landscape_common::domain::flow::config::FlowConfig;
+    use landscape_common::domain::flow::qos::QosClass;
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;
@@ -112,10 +113,32 @@ mod flow_existence_tests {
             filter: FilterResult::default(),
             upstream_id: Uuid::new_v4(),
             mark: Default::default(),
+            qos: None,
             source: vec![],
             flow_id,
             update_at: 0.0,
         }
+    }
+
+    #[tokio::test]
+    async fn qos_round_trips_through_storage() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
+
+        let mut rule = dns_rule(7);
+        rule.qos = Some(QosClass::Bulk);
+        provider.dns_rule_store().checked_upsert(rule.clone()).await.unwrap();
+        let stored = provider.dns_rule_store().find_by_id(rule.id).await.unwrap().unwrap();
+        assert_eq!(stored.qos, Some(QosClass::Bulk));
+
+        // Unset must persist as NULL and decode back to None, not to the
+        // default class (BestEffort).
+        let mut plain = dns_rule(7);
+        plain.index = 1;
+        plain.name = "dns-7-plain".to_string();
+        provider.dns_rule_store().checked_upsert(plain.clone()).await.unwrap();
+        let stored = provider.dns_rule_store().find_by_id(plain.id).await.unwrap().unwrap();
+        assert_eq!(stored.qos, None);
     }
 
     #[tokio::test]

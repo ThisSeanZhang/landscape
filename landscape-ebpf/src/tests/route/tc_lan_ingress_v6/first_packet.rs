@@ -221,6 +221,7 @@ fn lan6_ingress_flow_direct_resets_flow_id_to_default() {
         mark: FlowMark::from(FLOW_DIRECT_MARK as u16),
         cidr: IpConfig { ip: IpAddr::V6(remote_addr()), prefix: 128 },
         priority: 100,
+        qos: 0,
     }];
     create_inner_flow_match_map_v6(&skel.maps.flow6_ip_map, 5, &rules).unwrap();
     seed_wan_slots(&skel, 0, TARGET_IFINDEX, false, None);
@@ -417,6 +418,7 @@ fn lan6_ingress_dns_rule_redirects_when_no_ip_rule() {
             ip: IpAddr::V6(remote_addr()),
             mark: FLOW_REDIRECT_MARK,
             priority: 100,
+            qos: 0,
         }],
     );
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);
@@ -443,6 +445,7 @@ fn lan6_ingress_dns_rule_lower_or_equal_priority_wins() {
             ip: IpAddr::V6(remote_addr()),
             mark: FLOW_DROP_MARK,
             priority: 100, // equal → dns wins (`dns.priority <= priority`)
+            qos: 0,
         }],
     );
 
@@ -465,6 +468,7 @@ fn lan6_ingress_dns_rule_higher_priority_loses_to_ip_rule() {
             ip: IpAddr::V6(remote_addr()),
             mark: FLOW_DROP_MARK,
             priority: 200, // higher → ip rule wins
+            qos: 0,
         }],
     );
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None);

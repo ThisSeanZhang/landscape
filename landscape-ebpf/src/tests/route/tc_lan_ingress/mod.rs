@@ -166,6 +166,7 @@ fn seed_flow_rule(skel: &TcLanIngressRouteSkel<'_>, dst: Ipv4Addr, mark: u32) {
         mark: FlowMark::from(mark as u16),
         cidr: IpConfig { ip: IpAddr::V4(dst), prefix: 32 },
         priority: 100,
+        qos: 0,
     }];
     create_inner_flow_match_map_v4(&skel.maps.flow4_ip_map, 0, &rules).unwrap();
 }

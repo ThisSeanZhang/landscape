@@ -16,6 +16,14 @@ const volatile u32 current_chain = 0;
 // for tc_wan_pppoe_exit_redirect while it is active.
 SEC("tc/egress")
 int tc_wan_egress_exit_redirect(struct __sk_buff *skb) {
+    // The rule path wrote the CAKE tin minor into the low bits of
+    // skb->priority. Fold this link's cake handle (0x100 + chain id) into
+    // the high half so the leaf cake selects the matching tin. 0 means
+    // "unclassified": leave priority untouched.
+    u32 qos = skb->priority & 0xFu;
+    if (qos >= 1 && qos <= 4) {
+        skb->priority = ((0x100u + current_chain) << 16) | qos;
+    }
     skb->mark = current_chain;
     struct vlan_egress_cfg cfg = vlan_cfg;
     if (cfg.layers != 0 && tc_vlan_encap(skb, &cfg) != 0) {

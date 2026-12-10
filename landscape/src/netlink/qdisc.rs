@@ -79,7 +79,6 @@ fn leaf_handle(chain_id: u16) -> String {
 fn diffserv_arg(mode: DiffservMode) -> &'static str {
     match mode {
         DiffservMode::Diffserv4 => "diffserv4",
-        DiffservMode::Diffserv3 => "diffserv3",
         DiffservMode::BestEffort => "besteffort",
     }
 }

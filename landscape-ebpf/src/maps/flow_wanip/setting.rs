@@ -66,7 +66,7 @@ where
     let mut values = vec![];
 
     let mut count = 0;
-    for IpMarkInfo { mark, cidr, priority } in ips.iter() {
+    for IpMarkInfo { mark, cidr, priority, qos } in ips.iter() {
         let ipv4_addr = match cidr.ip {
             std::net::IpAddr::V4(addr) => addr,
             std::net::IpAddr::V6(_) => continue,
@@ -76,6 +76,7 @@ where
         let mut value = FlowIpTrieValueV4::default();
         value.mark = mark;
         value.priority = *priority;
+        value.qos = *qos;
 
         let mut key = FlowIpTrieKeyV4::default();
         key.addr = ipv4_addr.to_bits().to_be();
@@ -150,7 +151,7 @@ where
     let mut values = vec![];
 
     let mut count = 0;
-    for IpMarkInfo { mark, cidr, priority } in ips.iter() {
+    for IpMarkInfo { mark, cidr, priority, qos } in ips.iter() {
         let ipv6_addr = match cidr.ip {
             std::net::IpAddr::V4(_) => continue,
             std::net::IpAddr::V6(addr) => addr,
@@ -160,6 +161,7 @@ where
         let mut value = FlowIpTrieValueV6::default();
         value.mark = mark;
         value.priority = *priority;
+        value.qos = *qos;
 
         let mut key = FlowIpTrieKeyV6::default();
         key.addr.copy_from_slice(&ipv6_addr.to_bits().to_be_bytes());
@@ -220,6 +222,7 @@ where
             end_port: src.end_port,
             priority: src.priority,
             l4_proto: src.protocol.to_ipproto(),
+            qos: src.qos,
             ..Default::default()
         };
     }

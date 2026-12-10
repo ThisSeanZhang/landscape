@@ -31,12 +31,16 @@ pub struct FlowMarkInfo {
     pub ip: IpAddr,
     pub mark: u32,
     pub priority: u16,
+    /// CAKE tin minor: `1..=4` selects a class, `QOS_UNSET` means unset.
+    pub qos: u8,
 }
 
 #[derive(Debug, Clone)]
 pub struct DnsRuntimeMarkInfo {
     pub mark: FlowMark,
     pub priority: u16,
+    /// CAKE tin minor: `1..=4` selects a class, `QOS_UNSET` means unset.
+    pub qos: u8,
 }
 
 /// IP 标记最小单元
@@ -46,6 +50,8 @@ pub struct IpMarkInfo {
     pub cidr: IpConfig,
     // pub override_dns: bool,
     pub priority: u16,
+    /// CAKE tin minor: `1..=4` selects a class, `QOS_UNSET` means unset.
+    pub qos: u8,
 }
 
 /// L4 协议 + 目的端口范围标记最小单元
@@ -56,4 +62,6 @@ pub struct PortMarkInfo {
     pub start_port: u16,
     pub end_port: u16,
     pub priority: u16,
+    /// CAKE tin minor: `1..=4` selects a class, `QOS_UNSET` means unset.
+    pub qos: u8,
 }

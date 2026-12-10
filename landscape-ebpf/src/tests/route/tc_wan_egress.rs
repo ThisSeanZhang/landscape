@@ -158,6 +158,7 @@ fn seed_flow_rule_under(skel: &TcWanEgressRouteSkel<'_>, flow_id: u32, dst: Ipv4
         mark: FlowMark::from(mark as u16),
         cidr: IpConfig { ip: IpAddr::V4(dst), prefix: 32 },
         priority: 100,
+        qos: 0,
     }];
     create_inner_flow_match_map_v4(&skel.maps.flow4_ip_map, flow_id, &rules).unwrap();
 }
@@ -735,6 +736,7 @@ fn wan_egress_dns_rule_redirects_when_no_ip_rule() {
             ip: IpAddr::V4(remote_wan_addr()),
             mark: FLOW_REDIRECT_MARK,
             priority: 100,
+            qos: 0,
         }],
     );
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None, 0);
@@ -760,6 +762,7 @@ fn wan_egress_dns_rule_lower_or_equal_priority_wins() {
             ip: IpAddr::V4(remote_wan_addr()),
             mark: FLOW_DROP_MARK,
             priority: 100, // equal → dns wins
+            qos: 0,
         }],
     );
 
@@ -781,6 +784,7 @@ fn wan_egress_dns_rule_higher_priority_loses_to_ip_rule() {
             ip: IpAddr::V4(remote_wan_addr()),
             mark: FLOW_DROP_MARK,
             priority: 200, // higher → ip rule wins
+            qos: 0,
         }],
     );
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None, 0);

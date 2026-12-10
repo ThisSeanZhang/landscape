@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use crate::database::repository::LandscapeDBStore;
 use crate::domain::flow::mark::FlowMark;
+use crate::domain::flow::qos::QosClass;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
@@ -27,6 +28,10 @@ pub struct DNSRuleConfig {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub mark: FlowMark,
+    /// Optional CAKE traffic class for domains matched by this rule.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true, nullable = true))]
+    pub qos: Option<QosClass>,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub source: Vec<RuleSource>,

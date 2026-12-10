@@ -71,6 +71,11 @@ pub struct WanLinkShaperConfig {
 }
 
 /// CAKE diffserv bucket mode.
+///
+/// Only the four-tin layout is offered: classification maps the semantic
+/// `QosClass` directly to a tin minor (`Bulk=1`, `BestEffort=2`, `Video=3`,
+/// `Voice=4`). The three-tin layout has no separate Video tin and would need
+/// mode-aware folding, so it is intentionally not supported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
@@ -78,9 +83,7 @@ pub enum DiffservMode {
     /// Bulk / BestEffort / Video / Voice (four tins, `1:1`..`1:4`).
     #[default]
     Diffserv4,
-    /// Bulk / BestEffort / Latency (three tins, `1:1`..`1:3`).
-    Diffserv3,
-    /// Single fair-queue tin, DSCP ignored.
+    /// Single fair-queue tin, `skb->priority` ignored.
     BestEffort,
 }
 

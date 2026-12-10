@@ -292,6 +292,7 @@ fn seed_v4_flow_rule<T: MapCore>(flow4_ip_map: &T, dst: Ipv4Addr, mark: u32) {
         mark: FlowMark::from(mark as u16),
         cidr: IpConfig { ip: IpAddr::V4(dst), prefix: 32 },
         priority: 100,
+        qos: 0,
     }];
     create_inner_flow_match_map_v4(flow4_ip_map, 0, &rules).unwrap();
 }
@@ -301,6 +302,7 @@ fn seed_v6_flow_rule<T: MapCore>(flow6_ip_map: &T, dst: Ipv6Addr, mark: u32) {
         mark: FlowMark::from(mark as u16),
         cidr: IpConfig { ip: IpAddr::V6(dst), prefix: 128 },
         priority: 100,
+        qos: 0,
     }];
     create_inner_flow_match_map_v6(flow6_ip_map, 0, &rules).unwrap();
 }

@@ -29,6 +29,7 @@ pub fn gen_default_dns_rule_and_upstream() -> (DNSRuleConfig, DnsUpstreamConfig)
         enable: true,
         filter: FilterResult::default(),
         mark: Default::default(),
+        qos: None,
         source: vec![],
         flow_id: default_flow_id(),
         update_at: get_f64_timestamp(),

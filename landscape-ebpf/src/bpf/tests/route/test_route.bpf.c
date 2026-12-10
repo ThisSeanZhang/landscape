@@ -184,7 +184,7 @@ int test_route4_set_cache_in_lan(struct __sk_buff *skb) {
         return TC_ACT_OK;
     }
     route4_frag_cache_store_first(&context);
-    return route4_set_cache_in_lan(&context, skb->mark, &picked, use_l2);
+    return route4_set_cache_in_lan(&context, skb->mark, 0, &picked, use_l2);
 }
 
 SEC("tc")
@@ -201,5 +201,5 @@ int test_route6_set_cache_in_lan(struct __sk_buff *skb) {
         return TC_ACT_OK;
     }
     route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
-    return route6_set_cache_in_lan(&context, skb->mark, &picked, use_l2);
+    return route6_set_cache_in_lan(&context, skb->mark, 0, &picked, use_l2);
 }

@@ -121,11 +121,12 @@ where
     let mut values = vec![];
     let mut count = 0;
 
-    for FlowMarkInfo { ip, mark, priority } in ips.iter() {
+    for FlowMarkInfo { ip, mark, priority, qos } in ips.iter() {
         let mut key = FlowDnsMatchKeyV4::default();
         let mut value = FlowDnsMatchValueV4::default();
         value.mark = *mark;
         value.priority = *priority;
+        value.qos = *qos;
         match ip {
             std::net::IpAddr::V4(ipv4_addr) => {
                 key.addr = ipv4_addr.to_bits().to_be();
@@ -213,11 +214,12 @@ where
     let mut values = vec![];
     let mut count = 0;
 
-    for FlowMarkInfo { ip, mark, priority } in ips.iter() {
+    for FlowMarkInfo { ip, mark, priority, qos } in ips.iter() {
         let mut key = FlowDnsMatchKeyV6::default();
         let mut value = FlowDnsMatchValueV6::default();
         value.mark = *mark;
         value.priority = *priority;
+        value.qos = *qos;
         match ip {
             std::net::IpAddr::V4(_) => {
                 continue;
@@ -242,6 +244,7 @@ struct DedupMarkV4 {
     ip: Ipv4Addr,
     mark: u32,
     priority: u16,
+    qos: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +252,7 @@ struct DedupMarkV6 {
     ip: Ipv6Addr,
     mark: u32,
     priority: u16,
+    qos: u8,
 }
 
 /// Partition `data` into deduplicated IPv4 and IPv6 lists using last-write-wins
@@ -259,22 +263,34 @@ fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<DedupMarkV4>, Vec<DedupM
     let mut v6: Vec<DedupMarkV6> = Vec::new();
 
     if data.len() <= 32 {
-        for FlowMarkInfo { ip, mark, priority } in data {
+        for FlowMarkInfo { ip, mark, priority, qos } in data {
             match *ip {
                 IpAddr::V4(addr) => {
                     if let Some(existing) = v4.iter_mut().find(|e| e.ip == addr) {
                         existing.mark = *mark;
                         existing.priority = *priority;
+                        existing.qos = *qos;
                     } else {
-                        v4.push(DedupMarkV4 { ip: addr, mark: *mark, priority: *priority });
+                        v4.push(DedupMarkV4 {
+                            ip: addr,
+                            mark: *mark,
+                            priority: *priority,
+                            qos: *qos,
+                        });
                     }
                 }
                 IpAddr::V6(addr) => {
                     if let Some(existing) = v6.iter_mut().find(|e| e.ip == addr) {
                         existing.mark = *mark;
                         existing.priority = *priority;
+                        existing.qos = *qos;
                     } else {
-                        v6.push(DedupMarkV6 { ip: addr, mark: *mark, priority: *priority });
+                        v6.push(DedupMarkV6 {
+                            ip: addr,
+                            mark: *mark,
+                            priority: *priority,
+                            qos: *qos,
+                        });
                     }
                 }
             }
@@ -282,24 +298,36 @@ fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<DedupMarkV4>, Vec<DedupM
     } else {
         let mut idx4: HashMap<Ipv4Addr, usize> = HashMap::new();
         let mut idx6: HashMap<Ipv6Addr, usize> = HashMap::new();
-        for FlowMarkInfo { ip, mark, priority } in data {
+        for FlowMarkInfo { ip, mark, priority, qos } in data {
             match *ip {
                 IpAddr::V4(addr) => {
                     if let Some(&pos) = idx4.get(&addr) {
                         v4[pos].mark = *mark;
                         v4[pos].priority = *priority;
+                        v4[pos].qos = *qos;
                     } else {
                         idx4.insert(addr, v4.len());
-                        v4.push(DedupMarkV4 { ip: addr, mark: *mark, priority: *priority });
+                        v4.push(DedupMarkV4 {
+                            ip: addr,
+                            mark: *mark,
+                            priority: *priority,
+                            qos: *qos,
+                        });
                     }
                 }
                 IpAddr::V6(addr) => {
                     if let Some(&pos) = idx6.get(&addr) {
                         v6[pos].mark = *mark;
                         v6[pos].priority = *priority;
+                        v6[pos].qos = *qos;
                     } else {
                         idx6.insert(addr, v6.len());
-                        v6.push(DedupMarkV6 { ip: addr, mark: *mark, priority: *priority });
+                        v6.push(DedupMarkV6 {
+                            ip: addr,
+                            mark: *mark,
+                            priority: *priority,
+                            qos: *qos,
+                        });
                     }
                 }
             }
@@ -333,12 +361,14 @@ where
         if let Some(current) = lookup(&key)
             && current.mark == entry.mark
             && current.priority == entry.priority
+            && current.qos == entry.qos
         {
             continue;
         }
         let mut value = FlowDnsMatchValueV4::default();
         value.mark = entry.mark;
         value.priority = entry.priority;
+        value.qos = entry.qos;
         keys.extend_from_slice(key.as_bytes());
         values.extend_from_slice(value.as_bytes());
         changed.push(IpAddr::V4(entry.ip));
@@ -376,12 +406,14 @@ where
         if let Some(current) = lookup(&key)
             && current.mark == entry.mark
             && current.priority == entry.priority
+            && current.qos == entry.qos
         {
             continue;
         }
         let mut value = FlowDnsMatchValueV6::default();
         value.mark = entry.mark;
         value.priority = entry.priority;
+        value.qos = entry.qos;
         keys.extend_from_slice(key.as_bytes());
         values.extend_from_slice(value.as_bytes());
         changed.push(IpAddr::V6(entry.ip));
@@ -489,6 +521,7 @@ pub fn update_flow_dns_rule(
                             ip: IpAddr::V4(e.ip),
                             mark: e.mark,
                             priority: e.priority,
+                            qos: e.qos,
                         })
                         .collect();
                     if let Err(e) =
@@ -528,6 +561,7 @@ pub fn update_flow_dns_rule(
                             ip: IpAddr::V6(e.ip),
                             mark: e.mark,
                             priority: e.priority,
+                            qos: e.qos,
                         })
                         .collect();
                     if let Err(e) =
@@ -601,8 +635,18 @@ mod tests {
 
         // 1. Initial insert writes both IPs and returns both as changed.
         let (v4, _) = partition_dedup_marks(&[
-            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0305, priority: 100 },
-            FlowMarkInfo { ip: IpAddr::V4(ip2), mark: 0x0100, priority: 200 },
+            FlowMarkInfo {
+                ip: IpAddr::V4(ip1),
+                mark: 0x0305,
+                priority: 100,
+                qos: 0,
+            },
+            FlowMarkInfo {
+                ip: IpAddr::V4(ip2),
+                mark: 0x0100,
+                priority: 200,
+                qos: 0,
+            },
         ]);
         let mut write_calls = 0usize;
         let changed = diff_and_update_v4_with(
@@ -636,10 +680,30 @@ mod tests {
         // 3. Mixed batch: ip1 mark changes, ip2 priority changes, ip3 is new,
         //    plus duplicate ip1 entry (last-write-wins).
         let (v4_mixed, _) = partition_dedup_marks(&[
-            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0200, priority: 100 },
-            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0307, priority: 100 },
-            FlowMarkInfo { ip: IpAddr::V4(ip2), mark: 0x0100, priority: 50 },
-            FlowMarkInfo { ip: IpAddr::V4(ip3), mark: 0x0305, priority: 100 },
+            FlowMarkInfo {
+                ip: IpAddr::V4(ip1),
+                mark: 0x0200,
+                priority: 100,
+                qos: 0,
+            },
+            FlowMarkInfo {
+                ip: IpAddr::V4(ip1),
+                mark: 0x0307,
+                priority: 100,
+                qos: 0,
+            },
+            FlowMarkInfo {
+                ip: IpAddr::V4(ip2),
+                mark: 0x0100,
+                priority: 50,
+                qos: 0,
+            },
+            FlowMarkInfo {
+                ip: IpAddr::V4(ip3),
+                mark: 0x0305,
+                priority: 100,
+                qos: 0,
+            },
         ]);
         write_calls = 0;
         let changed = diff_and_update_v4_with(
@@ -660,8 +724,18 @@ mod tests {
 
         // 4. Duplicate ip1 whose final value equals existing value causes zero writes.
         let (v4_noop, _) = partition_dedup_marks(&[
-            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0200, priority: 100 },
-            FlowMarkInfo { ip: IpAddr::V4(ip1), mark: 0x0307, priority: 100 },
+            FlowMarkInfo {
+                ip: IpAddr::V4(ip1),
+                mark: 0x0200,
+                priority: 100,
+                qos: 0,
+            },
+            FlowMarkInfo {
+                ip: IpAddr::V4(ip1),
+                mark: 0x0307,
+                priority: 100,
+                qos: 0,
+            },
         ]);
         write_calls = 0;
         let changed = diff_and_update_v4_with(
@@ -684,8 +758,18 @@ mod tests {
         let ip2 = Ipv6Addr::from_str("2001:db8:feed::2").unwrap();
 
         let (_, v6) = partition_dedup_marks(&[
-            FlowMarkInfo { ip: IpAddr::V6(ip1), mark: 0x0305, priority: 100 },
-            FlowMarkInfo { ip: IpAddr::V6(ip2), mark: 0x0100, priority: 150 },
+            FlowMarkInfo {
+                ip: IpAddr::V6(ip1),
+                mark: 0x0305,
+                priority: 100,
+                qos: 0,
+            },
+            FlowMarkInfo {
+                ip: IpAddr::V6(ip2),
+                mark: 0x0100,
+                priority: 150,
+                qos: 0,
+            },
         ]);
         let mut write_calls = 0usize;
         let changed = diff_and_update_v6_with(
@@ -718,8 +802,18 @@ mod tests {
 
         // Only ip2 changes mark; ip1 is unchanged -> batch count must be 1.
         let (_, v6_partial) = partition_dedup_marks(&[
-            FlowMarkInfo { ip: IpAddr::V6(ip1), mark: 0x0305, priority: 100 },
-            FlowMarkInfo { ip: IpAddr::V6(ip2), mark: 0x0308, priority: 150 },
+            FlowMarkInfo {
+                ip: IpAddr::V6(ip1),
+                mark: 0x0305,
+                priority: 100,
+                qos: 0,
+            },
+            FlowMarkInfo {
+                ip: IpAddr::V6(ip2),
+                mark: 0x0308,
+                priority: 150,
+                qos: 0,
+            },
         ]);
         write_calls = 0;
         let changed = diff_and_update_v6_with(
@@ -746,6 +840,8 @@ mod tests {
                 ip: IpAddr::V4(Ipv4Addr::new(198, 18, 0, i)),
                 mark: 0x0100,
                 priority: 200,
+
+                qos: 0,
             });
         }
         // Overwrite entry 5 via HashMap dedup path (> 32 entries).
@@ -753,11 +849,15 @@ mod tests {
             ip: IpAddr::V4(Ipv4Addr::new(198, 18, 0, 5)),
             mark: 0x0305,
             priority: 10,
+
+            qos: 0,
         });
         batch.push(FlowMarkInfo {
             ip: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
             mark: 0x0306,
             priority: 20,
+
+            qos: 0,
         });
 
         let (v4, v6) = partition_dedup_marks(&batch);
@@ -777,15 +877,83 @@ mod tests {
                 ip: IpAddr::V4(Ipv4Addr::new(198, 18, 9, 9)),
                 mark: 0x0305,
                 priority: 100,
+
+                qos: 0,
             },
             FlowMarkInfo {
                 ip: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0x9, 0, 0, 0, 0, 9)),
                 mark: 0x0305,
                 priority: 100,
+
+                qos: 0,
             },
         ];
 
         assert!(update_flow_dns_rule(&paths, 0, sample.clone()).is_empty());
         refreash_flow_dns_inner_map(&paths, 0, sample);
+    }
+
+    #[test]
+    fn diff_and_update_v4_rewrites_when_only_qos_changes() {
+        // A rule that keeps its mark and priority but changes its CAKE class
+        // must still be re-pushed; otherwise the map keeps the stale tin.
+        let store: RefCell<HashMap<u32, FlowDnsMatchValueV4>> = RefCell::new(HashMap::new());
+        let ip = Ipv4Addr::new(198, 18, 5, 5);
+
+        let (v4, _) = partition_dedup_marks(&[FlowMarkInfo {
+            ip: IpAddr::V4(ip),
+            mark: 0x0305,
+            priority: 100,
+            qos: 2,
+        }]);
+        let mut write_calls = 0usize;
+        let changed = diff_and_update_v4_with(
+            &v4,
+            |k| store.borrow().get(&k.addr).copied(),
+            |ks, vs, cnt| {
+                write_calls += 1;
+                assert_eq!(cnt, 1);
+                apply_v4_batch(&mut store.borrow_mut(), ks, vs, cnt);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 1);
+        assert_eq!(changed, vec![IpAddr::V4(ip)]);
+
+        // Same mark/priority, only the qos (tin) changes from BestEffort to Voice.
+        let (v4_qos, _) = partition_dedup_marks(&[FlowMarkInfo {
+            ip: IpAddr::V4(ip),
+            mark: 0x0305,
+            priority: 100,
+            qos: 4,
+        }]);
+        write_calls = 0;
+        let changed = diff_and_update_v4_with(
+            &v4_qos,
+            |k| store.borrow().get(&k.addr).copied(),
+            |ks, vs, cnt| {
+                write_calls += 1;
+                apply_v4_batch(&mut store.borrow_mut(), ks, vs, cnt);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 1, "qos-only change must trigger a map write");
+        assert_eq!(changed, vec![IpAddr::V4(ip)]);
+        assert_eq!(store.borrow().get(&ip.to_bits().to_be()).unwrap().qos, 4);
+
+        write_calls = 0;
+        let changed = diff_and_update_v4_with(
+            &v4_qos,
+            |k| store.borrow().get(&k.addr).copied(),
+            |_, _, _| {
+                write_calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(write_calls, 0);
+        assert!(changed.is_empty());
     }
 }

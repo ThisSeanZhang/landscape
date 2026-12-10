@@ -15,6 +15,7 @@ pub enum DNSRuleConfigs {
     BindConfig,
     FlowId,
     UpdateAt,
+    Qos,
 }
 
 #[derive(Iden)]

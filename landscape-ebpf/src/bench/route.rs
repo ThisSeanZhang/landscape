@@ -364,6 +364,7 @@ fn build_ip4_rules(total: usize) -> Vec<IpMarkInfo> {
                 prefix: 8,
             },
             priority: 500,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
@@ -372,6 +373,7 @@ fn build_ip4_rules(total: usize) -> Vec<IpMarkInfo> {
                 prefix: 14,
             },
             priority: 400,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
@@ -380,6 +382,7 @@ fn build_ip4_rules(total: usize) -> Vec<IpMarkInfo> {
                 prefix: 16,
             },
             priority: 350,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
@@ -388,6 +391,7 @@ fn build_ip4_rules(total: usize) -> Vec<IpMarkInfo> {
                 prefix: 20,
             },
             priority: 300,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
@@ -396,6 +400,7 @@ fn build_ip4_rules(total: usize) -> Vec<IpMarkInfo> {
                 prefix: 22,
             },
             priority: 250,
+            qos: 0,
         },
         IpMarkInfo {
             mark: hit,
@@ -404,6 +409,7 @@ fn build_ip4_rules(total: usize) -> Vec<IpMarkInfo> {
                 prefix: 24,
             },
             priority: 200,
+            qos: 0,
         },
         // Deeper /28 children that do NOT cover .42 or .84 force deeper trie walk.
         IpMarkInfo {
@@ -413,6 +419,7 @@ fn build_ip4_rules(total: usize) -> Vec<IpMarkInfo> {
                 prefix: 28,
             },
             priority: 150,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
@@ -421,6 +428,7 @@ fn build_ip4_rules(total: usize) -> Vec<IpMarkInfo> {
                 prefix: 28,
             },
             priority: 150,
+            qos: 0,
         },
     ];
 
@@ -434,6 +442,7 @@ fn build_ip4_rules(total: usize) -> Vec<IpMarkInfo> {
                 prefix: 24,
             },
             priority: 300,
+            qos: 0,
         });
     }
     assert_eq!(rules.len(), total);
@@ -449,6 +458,7 @@ fn build_dns4_rules(total: usize) -> Vec<FlowMarkInfo> {
         ip: IpAddr::V4(COLD_DNS_DST_V4),
         mark: MARK_DNS_WIN,
         priority: 50,
+        qos: 0,
     });
     for i in 1..total {
         let b1 = ((i >> 8) & 0xff) as u8;
@@ -457,6 +467,7 @@ fn build_dns4_rules(total: usize) -> Vec<FlowMarkInfo> {
             ip: IpAddr::V4(Ipv4Addr::new(198, 18, b1, b2)),
             mark: MARK_DISTRACT,
             priority: 100,
+            qos: 0,
         });
     }
     rules
@@ -475,41 +486,49 @@ fn build_ip6_rules(total: usize) -> Vec<IpMarkInfo> {
             mark: distract,
             cidr: IpConfig { ip: parse("2001:db8::"), prefix: 32 },
             priority: 500,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
             cidr: IpConfig { ip: parse("2001:db8:ab00::"), prefix: 40 },
             priority: 400,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
             cidr: IpConfig { ip: parse("2001:db8:abcd::"), prefix: 48 },
             priority: 350,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
             cidr: IpConfig { ip: parse("2001:db8:abcd:1200::"), prefix: 56 },
             priority: 300,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
             cidr: IpConfig { ip: parse("2001:db8:abcd:1230::"), prefix: 60 },
             priority: 250,
+            qos: 0,
         },
         IpMarkInfo {
             mark: hit,
             cidr: IpConfig { ip: parse("2001:db8:abcd:1234::"), prefix: 64 },
             priority: 200,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
             cidr: IpConfig { ip: parse("2001:db8:abcd:1234:1000::"), prefix: 80 },
             priority: 150,
+            qos: 0,
         },
         IpMarkInfo {
             mark: distract,
             cidr: IpConfig { ip: parse("2001:db8:abcd:1234:8000::"), prefix: 80 },
             priority: 150,
+            qos: 0,
         },
     ];
 
@@ -521,6 +540,7 @@ fn build_ip6_rules(total: usize) -> Vec<IpMarkInfo> {
             mark: distract,
             cidr: IpConfig { ip: IpAddr::V6(ip), prefix: 64 },
             priority: 300,
+            qos: 0,
         });
     }
     assert_eq!(rules.len(), total);
@@ -534,6 +554,7 @@ fn build_dns6_rules(total: usize) -> Vec<FlowMarkInfo> {
         ip: IpAddr::V6(cold_dns_dst_v6()),
         mark: MARK_DNS_WIN,
         priority: 50,
+        qos: 0,
     });
     for i in 1..total {
         let ip = Ipv6Addr::new(0x2001, 0x0db8, 0x9999, (i >> 16) as u16, i as u16, 0, 0, 1);
@@ -541,6 +562,7 @@ fn build_dns6_rules(total: usize) -> Vec<FlowMarkInfo> {
             ip: IpAddr::V6(ip),
             mark: MARK_DISTRACT,
             priority: 100,
+            qos: 0,
         });
     }
     rules

@@ -110,6 +110,7 @@ static __noinline int tc_route4_wan_egress_search_sub(struct __sk_buff *skb,
 
     if (target.ifindex != 0) {
         *flow_mark = target.mark_value;
+        tc_apply_qos_priority(skb, target.qos);
         skb_set_mark(skb, target.mark_value);
         disp->ifindex = target.ifindex;
         disp->link_chain_id = target.link_chain_id;
@@ -133,13 +134,19 @@ static __noinline int tc_route4_wan_egress_cold(struct __sk_buff *skb, struct ro
 
     u32 flow_mark = *flow_mark_io;
     bool force_l2 = false;
+    u8 qos = 0;
     if (run_verdict) {
-        ret = route4_flow_verdict(skb, current_l3_offset, ctx, &flow_mark, &force_l2);
+        ret = route4_flow_verdict(skb, current_l3_offset, ctx, &flow_mark, &qos, &force_l2);
         if (ret != TC_ACT_OK) {
             return ret;
         }
         *flow_mark_io = flow_mark;
+        tc_apply_qos_priority(skb, qos);
         skb_set_mark(skb, flow_mark);
+    } else {
+        // Already classified upstream (LAN path); preserve the tin minor it
+        // wrote into skb->priority.
+        qos = (u8)(skb->priority & 0xF);
     }
 
     const u32 resolved_flow_id = get_flow_id(flow_mark);
@@ -160,7 +167,7 @@ static __noinline int tc_route4_wan_egress_cold(struct __sk_buff *skb, struct ro
     // Record the selected egress target BEFORE returning to `bpf_tail_call`
     // (which never returns on same-device dispatch), pinning local/forwarded
     // egress flows to the chosen WAN chain across multipath default routes.
-    route4_set_cache_in_lan(ctx, flow_mark, &picked, use_l2 || force_l2);
+    route4_set_cache_in_lan(ctx, flow_mark, qos, &picked, use_l2 || force_l2);
 
     disp->ifindex = picked.ifindex;
     disp->link_chain_id = picked.link_chain_id;
@@ -222,6 +229,7 @@ static __noinline int tc_route6_wan_egress_search_sub(struct __sk_buff *skb,
 
     if (target.ifindex != 0) {
         *flow_mark = target.mark_value;
+        tc_apply_qos_priority(skb, target.qos);
         skb_set_mark(skb, target.mark_value);
         disp->ifindex = target.ifindex;
         disp->link_chain_id = target.link_chain_id;
@@ -245,13 +253,17 @@ static __noinline int tc_route6_wan_egress_cold(struct __sk_buff *skb, struct ro
 
     u32 flow_mark = *flow_mark_io;
     bool force_l2 = false;
+    u8 qos = 0;
     if (run_verdict) {
-        ret = route6_flow_verdict(skb, current_l3_offset, ctx, &flow_mark, &force_l2);
+        ret = route6_flow_verdict(skb, current_l3_offset, ctx, &flow_mark, &qos, &force_l2);
         if (ret != TC_ACT_OK) {
             return ret;
         }
         *flow_mark_io = flow_mark;
+        tc_apply_qos_priority(skb, qos);
         skb_set_mark(skb, flow_mark);
+    } else {
+        qos = (u8)(skb->priority & 0xF);
     }
 
     const u32 resolved_flow_id = get_flow_id(flow_mark);
@@ -266,7 +278,7 @@ static __noinline int tc_route6_wan_egress_cold(struct __sk_buff *skb, struct ro
         return TC_ACT_SHOT;
     }
 
-    route6_set_cache_in_lan(ctx, flow_mark, &picked, use_l2 || force_l2);
+    route6_set_cache_in_lan(ctx, flow_mark, qos, &picked, use_l2 || force_l2);
 
     disp->ifindex = picked.ifindex;
     disp->link_chain_id = picked.link_chain_id;

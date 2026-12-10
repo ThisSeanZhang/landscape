@@ -21,7 +21,8 @@ struct route6_cache_value {
     u8 is_pinned;
     __u32 ifindex;
     __u16 link_chain_id;
-    u8 _pad_tail[2];
+    u8 qos;
+    u8 _pad_tail[1];
 };
 
 _Static_assert(sizeof(struct route6_cache_key) == 32, "route6_cache_key must be 32 bytes");
@@ -104,6 +105,7 @@ static __always_inline int rt6_probe_bucket(struct rt_cache_ctrl_state *st, u32 
                     snap.is_pinned = is_pin ? 1U : 0U;
                     snap.ifindex = ifidx;
                     snap.link_chain_id = sl->link_chain_id;
+                    snap.qos = (u8)((fl >> 4) & 0x7U);
                     found_way = w;
                     found_last = ls;
                     break;
@@ -173,7 +175,7 @@ static __always_inline void rt6_write_entry(const struct in6_addr *local_addr,
                                             const struct in6_addr *remote_addr, __be16 local_port,
                                             __be16 remote_port, u8 proto, bool is_l2, bool is_wan,
                                             u32 flow_mark, u32 ifindex, u8 has_mac, u8 is_docker,
-                                            u16 link_chain_id, bool has_valid_target) {
+                                            u16 link_chain_id, bool has_valid_target, u8 qos) {
     struct rt_cache_ctrl_state *st = rt_cache_ctrl();
     if (unlikely(!st)) return;
 
@@ -266,6 +268,7 @@ static __always_inline void rt6_write_entry(const struct in6_addr *local_addr,
                     if (has_mac) fl |= RT_SLOT_FLAG_HAS_MAC;
                     if (is_docker) fl |= RT_SLOT_FLAG_IS_DOCKER;
                     if (xdp_redirect_target_able(ifindex)) fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+                    if (qos) fl |= (u8)((qos & 7U) << 4);
                     sl->ifindex = ifindex;
                     sl->flags = fl;
                     sl->link_chain_id = link_chain_id;
@@ -351,6 +354,7 @@ static __always_inline void rt6_write_entry(const struct in6_addr *local_addr,
         if (has_mac) fl |= RT_SLOT_FLAG_HAS_MAC;
         if (is_docker) fl |= RT_SLOT_FLAG_IS_DOCKER;
         if (xdp_redirect_target_able(ifindex)) fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+        if (qos) fl |= (u8)((qos & 7U) << 4);
 
         u32 target_gen = is_wan ? wan_gen : lan_gen;
         sl->gen = target_gen;

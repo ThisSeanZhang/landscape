@@ -337,11 +337,13 @@ fn issue_252_dns_answer_selectively_invalidates_v4_and_v6_l1_l2_preserving_unrel
             ip: IpAddr::V4(fake_v4),
             mark: MARK_REDIRECT_5,
             priority: 100,
+            qos: 0,
         },
         FlowMarkInfo {
             ip: IpAddr::V6(fake_v6),
             mark: MARK_REDIRECT_5,
             priority: 100,
+            qos: 0,
         },
     ];
     sink.record_dns_answer(0, marks.clone());
@@ -447,11 +449,13 @@ fn issue_252_dns_answer_selectively_invalidates_v4_and_v6_l1_l2_preserving_unrel
                 ip: IpAddr::V4(fake_v4),
                 mark: MARK_DROP,
                 priority: 100,
+                qos: 0,
             },
             FlowMarkInfo {
                 ip: IpAddr::V6(fake_v6),
                 mark: MARK_DROP,
                 priority: 100,
+                qos: 0,
             },
         ],
     );

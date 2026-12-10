@@ -64,6 +64,7 @@ mod m20261127_000001_flow_balance_mode;
 mod m20261204_000000_iface_create_dev_type_json;
 mod m20261207_000000_wan_link_vlan;
 mod m20261210_000000_wan_link_shaper;
+mod m20261210_000001_flow_rule_qos;
 mod tables;
 
 pub struct Migrator;
@@ -134,6 +135,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261204_000000_iface_create_dev_type_json::Migration),
             Box::new(m20261207_000000_wan_link_vlan::Migration),
             Box::new(m20261210_000000_wan_link_shaper::Migration),
+            Box::new(m20261210_000001_flow_rule_qos::Migration),
         ]
     }
 }

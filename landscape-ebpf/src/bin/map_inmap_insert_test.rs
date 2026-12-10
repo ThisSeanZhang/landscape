@@ -19,6 +19,7 @@ pub fn main() {
             mark: FlowMark::default().into(),
             ip: std::net::IpAddr::V4(Ipv4Addr::BROADCAST),
             priority: 0,
+            qos: 0,
         }],
     );
 
@@ -29,6 +30,7 @@ pub fn main() {
             mark: FlowMark::default().into(),
             ip: std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
             priority: 1,
+            qos: 0,
         }],
     );
 

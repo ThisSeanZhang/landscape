@@ -843,6 +843,7 @@ mod mem_probe {
             mark: FlowMark::default(),
             cidr,
             priority: 0,
+            qos: 0,
         })
         .await
         .unwrap();

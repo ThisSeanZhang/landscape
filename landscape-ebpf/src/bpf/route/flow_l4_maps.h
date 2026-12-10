@@ -23,7 +23,8 @@ struct flow_l4_rule_entry {
     u16 end_port;
     u16 priority;
     u8 l4_proto;
-    u8 _pad[5];
+    u8 qos;
+    u8 _pad[4];
 } __flow_l4_rule_entry;
 
 _Static_assert(sizeof(struct flow_l4_rule_entry) == 16, "flow_l4_rule_entry must be 16 bytes");
@@ -45,7 +46,7 @@ struct {
 
 static __always_inline int flow_eval_l4_rules(u32 src_flow_id, u8 l4_protocol, __be16 dport_be,
                                               u8 frag_flags, u32 *flow_mark_action_io,
-                                              u16 *priority_io, bool *force_l2_out) {
+                                              u16 *priority_io, u8 *qos_io, bool *force_l2_out) {
     const struct flow_l4_rule_set *l4_set = bpf_map_lookup_elem(&flow_l4_rule_map, &src_flow_id);
     if (unlikely(l4_set == NULL)) {
         return FLOW_L4_EVAL_OK;
@@ -91,6 +92,9 @@ static __always_inline int flow_eval_l4_rules(u32 src_flow_id, u8 l4_protocol, _
             host_dport >= e->start_port && host_dport <= e->end_port) {
             *flow_mark_action_io = e->mark;
             *priority_io = e->priority;
+            // `e->qos` is `QOS_UNSET` (255) when this port rule has none
+            // configured; inherit the qos resolved by IP/DNS instead.
+            if (qos_io && e->qos >= 1U && e->qos <= 4U) *qos_io = e->qos;
             break;
         }
     }

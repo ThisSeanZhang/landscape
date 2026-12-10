@@ -66,6 +66,7 @@ mod tests {
             mark: FlowMark::from(0x0305),
             cidr: IpConfig { ip: IpAddr::V6(remote_addr()), prefix: 128 },
             priority: 100,
+            qos: 0,
         }];
         create_inner_flow_match_map_v6(&skel.maps.flow6_ip_map, 0, &rules).unwrap();
 
@@ -129,6 +130,7 @@ mod tests {
             mark: FlowMark::from(0x0305),
             cidr: IpConfig { ip: IpAddr::V4(remote_v4_addr()), prefix: 32 },
             priority: 100,
+            qos: 0,
         }];
         create_inner_flow_match_map_v4(&skel.maps.flow4_ip_map, 0, &rules).unwrap();
 

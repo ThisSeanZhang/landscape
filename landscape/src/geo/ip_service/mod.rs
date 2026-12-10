@@ -2,6 +2,7 @@ use landscape_common::{
     concurrency::task_label,
     database::controller::ConfigStoreController,
     database::store::{Change, ConfigStore},
+    domain::flow::QOS_UNSET,
     domain::flow::ip_mark::{IpMarkInfo, WanIPRuleSource, WanIpRuleConfig},
     domain::geo::{
         GeoConfigError, GeoError, GeoFileCacheKey, GeoIpConfig, GeoIpLookupResult, GeoIpSource,
@@ -172,13 +173,14 @@ impl GeoIpService {
         for config in configs.into_iter() {
             let priority = config.index as u16;
             let mark = config.mark;
+            let qos = config.qos.map_or(QOS_UNSET, |q| q.minor());
             for each in config.source.into_iter() {
                 match each {
                     WanIPRuleSource::GeoKey(config_key) => {
                         if let Err(e) = self
                             .cache
                             .extend_cidrs(&config_key.name, &config_key.key, &mut result, |cidr| {
-                                IpMarkInfo { mark, cidr, priority }
+                                IpMarkInfo { mark, cidr, priority, qos }
                             })
                             .await
                         {
@@ -191,7 +193,7 @@ impl GeoIpService {
                         }
                     }
                     WanIPRuleSource::Config(cidr) => {
-                        result.push(IpMarkInfo { mark, cidr, priority });
+                        result.push(IpMarkInfo { mark, cidr, priority, qos });
                     }
                     WanIPRuleSource::Port(_) => {}
                 }

@@ -9,6 +9,7 @@ use landscape_common::domain::dns::{
     redirect::{DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS, DNSRedirectRule, DynamicDnsRedirectBatch},
     rule::{DNSRuleConfig, DomainConfig, RuleSource},
 };
+use landscape_common::domain::flow::QOS_UNSET;
 use landscape_core::geo_cache::SiteMatcherRegistry;
 use uuid::Uuid;
 
@@ -106,6 +107,7 @@ impl EngineBuilder {
                 order: rule.index,
                 filter: rule.filter,
                 mark: rule.mark,
+                qos: rule.qos.map_or(QOS_UNSET, |q| q.minor()),
                 upstream: upstream.clone(),
                 matcher,
                 flow_id,
@@ -279,6 +281,7 @@ mod tests {
             filter: Default::default(),
             upstream_id,
             mark: Default::default(),
+            qos: None,
             source,
             flow_id: 7,
             update_at: 0.0,
@@ -314,6 +317,7 @@ mod tests {
             filter: Default::default(),
             upstream_id: upstream.id,
             mark: Default::default(),
+            qos: None,
             source: vec![
                 RuleSource::GeoKey(missing_a.clone()),
                 RuleSource::GeoKey(missing_b.clone()),
@@ -505,6 +509,7 @@ mod tests {
             upstream_id,
             // Direct action: SO_MARK stays 0x8000 regardless of the flow.
             mark: FlowMark::from(0x0100),
+            qos: None,
             source,
             flow_id: 7,
             update_at: 0.0,

@@ -2,6 +2,7 @@ use crate::repository::{FlowFilterExpr, TryFromModel, UpdateActiveModel, decode_
 use landscape_common::database::error::DbError;
 use landscape_common::domain::dns::rule::DNSRuleConfig;
 use landscape_common::domain::flow::mark::FlowMark;
+use landscape_common::domain::flow::qos::QosClass;
 use migration::SimpleExpr;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,8 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub source: String,
     pub flow_id: u32,
+    /// CAKE tin minor (`1..=4`); `NULL` = unclassified.
+    pub qos: Option<i16>,
     pub update_at: DBTimestamp,
 }
 
@@ -62,6 +65,7 @@ impl TryFromModel<Model> for DNSRuleConfig {
             filter: decode_json(entity.filter, "filter")?,
             upstream_id: entity.upstream_id,
             mark: FlowMark::from(entity.mark as u16),
+            qos: entity.qos.and_then(|v| QosClass::from_minor(v as u8)),
             source: serde_json::from_str(&entity.source).map_err(|e| {
                 DbError::database_msg(format!("failed to decode column 'source': {e}"))
             })?,
@@ -89,6 +93,7 @@ impl UpdateActiveModel<ActiveModel> for DNSRuleConfig {
         active.mark = Set(self.mark.into());
         active.source = Set(serde_json::to_string(&self.source).unwrap());
         active.flow_id = Set(self.flow_id);
+        active.qos = Set(self.qos.map(|q| q.minor() as i16));
         active.update_at = Set(self.update_at);
     }
 }

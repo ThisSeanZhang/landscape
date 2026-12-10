@@ -57,6 +57,7 @@ impl CacheDNSItem {
                         mark: info.mark.into(),
                         ip: std::net::IpAddr::V4(a.0),
                         priority: info.priority,
+                        qos: info.qos,
                     });
                 }
                 RData::AAAA(a) => {
@@ -64,6 +65,7 @@ impl CacheDNSItem {
                         mark: info.mark.into(),
                         ip: std::net::IpAddr::V6(a.0),
                         priority: info.priority,
+                        qos: info.qos,
                     });
                 }
                 // the ipv4hint / ipv6hint in HTTPS records may be used by the
@@ -78,6 +80,7 @@ impl CacheDNSItem {
                                         mark: info.mark.into(),
                                         ip: std::net::IpAddr::V4(a.0),
                                         priority: info.priority,
+                                        qos: info.qos,
                                     });
                                 }
                             }
@@ -87,6 +90,7 @@ impl CacheDNSItem {
                                         mark: info.mark.into(),
                                         ip: std::net::IpAddr::V6(aaaa.0),
                                         priority: info.priority,
+                                        qos: info.qos,
                                     });
                                 }
                             }
