@@ -1,0 +1,282 @@
+//! WAN egress shaper service layer.
+//!
+//! * [`WanShaperDataplane`] — the executor abstraction (implemented by
+//!   [`TcShaperDataplane`]); it only turns per-iface plans into kernel state.
+//! * [`WanShaperService`] — the entry point: reads the shaper + WAN link
+//!   stores, builds per-iface plans, and drives the dataplane.
+//!
+//! The webserver calls [`WanShaperService::reconcile_once`] at boot and on
+//! every iface-up event (a `pppX` device can appear after boot), and tears the
+//! tree down at shutdown. Config-write hooks (shaper / WAN link changes) are
+//! not wired yet because there is no shaper write API.
+
+use std::sync::Arc;
+
+use landscape_common::database::store::ConfigStore;
+use landscape_common::domain::wan::link::WanLinkConfig;
+use landscape_common::domain::wan::shaper::WanLinkShaperConfig;
+use landscape_database::provider::LandscapeDBServiceProvider;
+
+use crate::netlink::qdisc::{self, IfaceShaperPlan, LinkShaperSpec};
+
+mod tc;
+pub use tc::TcShaperDataplane;
+
+/// Build the desired per-iface plans. Disabled shapers, shapers whose link is
+/// missing, and links without an assigned chain id are skipped.
+pub fn build_iface_plans(
+    shapers: &[WanLinkShaperConfig],
+    links: &[WanLinkConfig],
+) -> Vec<IfaceShaperPlan> {
+    let by_id: std::collections::HashMap<_, _> = links.iter().map(|l| (l.id, l)).collect();
+    let mut plans: std::collections::BTreeMap<String, IfaceShaperPlan> =
+        std::collections::BTreeMap::new();
+
+    for shaper in shapers.iter().filter(|s| s.enable && s.egress_kbps > 0) {
+        let Some(link) = by_id.get(&shaper.link_id) else {
+            continue;
+        };
+        if link.link_chain_id == 0 {
+            continue;
+        }
+        // Shape the device packets actually egress from: the pppX device for
+        // pppd links, the attach iface otherwise.
+        let egress_iface = link.section_iface_name();
+        if egress_iface.is_empty() {
+            continue;
+        }
+        let (derived_overhead, derived_mpu) = qdisc::derive_overhead_mpu(&link.kind, &link.vlan);
+        let spec = LinkShaperSpec {
+            chain_id: link.link_chain_id,
+            egress_kbps: shaper.egress_kbps,
+            overhead: shaper.overhead.unwrap_or(derived_overhead),
+            mpu: shaper.mpu.unwrap_or(derived_mpu),
+            diffserv: shaper.diffserv,
+            ack_filter: shaper.ack_filter,
+            wash: shaper.wash,
+        };
+        let plan = plans.entry(egress_iface.to_string()).or_insert_with(|| IfaceShaperPlan {
+            iface: egress_iface.to_string(),
+            aggregate_kbps: 0,
+            links: Vec::new(),
+        });
+        plan.aggregate_kbps = plan.aggregate_kbps.saturating_add(shaper.egress_kbps);
+        plan.links.push(spec);
+    }
+
+    for plan in plans.values_mut() {
+        plan.links.sort_by_key(|l| l.chain_id);
+    }
+    plans.into_values().collect()
+}
+
+/// Executor for a set of per-iface shaper plans.
+#[async_trait::async_trait]
+pub trait WanShaperDataplane: Send + Sync {
+    /// Apply `plans` and tear down any iface that is no longer desired.
+    /// Failures are returned as `(iface, error)` and do not abort the rest.
+    async fn reconcile(&self, plans: &[IfaceShaperPlan]) -> Vec<(String, String)>;
+
+    /// Tear down every iface currently managed.
+    async fn teardown_all(&self) -> Vec<(String, String)>;
+}
+
+/// Entry point that turns stored config into dataplane state.
+#[derive(Clone)]
+pub struct WanShaperService {
+    db: LandscapeDBServiceProvider,
+    dataplane: Arc<dyn WanShaperDataplane>,
+}
+
+impl WanShaperService {
+    pub fn new(db: LandscapeDBServiceProvider, dataplane: Arc<dyn WanShaperDataplane>) -> Self {
+        Self { db, dataplane }
+    }
+
+    /// Read shapers + WAN links, rebuild plans, and reconcile onto the kernel.
+    /// Returns `(iface, error)` entries for failures.
+    pub async fn reconcile_once(&self) -> Vec<(String, String)> {
+        let shapers = match self.db.wan_link_shaper_store().list().await {
+            Ok(shapers) => shapers,
+            Err(err) => {
+                tracing::error!(error = %err, "list wan link shapers failed");
+                return Vec::new();
+            }
+        };
+        let links = match self.db.wan_link_store().list().await {
+            Ok(links) => links,
+            Err(err) => {
+                tracing::error!(error = %err, "list wan links failed");
+                return Vec::new();
+            }
+        };
+        let plans = build_iface_plans(&shapers, &links);
+        self.dataplane.reconcile(&plans).await
+    }
+
+    /// Remove all shaper state (shutdown).
+    pub async fn shutdown(&self) -> Vec<(String, String)> {
+        self.dataplane.teardown_all().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use landscape_common::domain::wan::link::{WanLinkKind, WanLinkVlanConfig};
+    use landscape_common::domain::wan::shaper::DiffservMode;
+    use std::sync::Mutex as StdMutex;
+    use uuid::Uuid;
+
+    fn link(
+        id: Uuid,
+        iface: &str,
+        chain: u16,
+        kind: WanLinkKind,
+        vlan: WanLinkVlanConfig,
+    ) -> WanLinkConfig {
+        WanLinkConfig {
+            id,
+            name: String::new(),
+            attach_iface_name: iface.to_string(),
+            link_chain_id: chain,
+            kind,
+            vlan,
+            v4: Default::default(),
+            pd: Default::default(),
+            nat: Default::default(),
+            firewall: Default::default(),
+            mss: Default::default(),
+            health_check: Default::default(),
+            update_at: 0.0,
+        }
+    }
+
+    fn shaper(link_id: Uuid, enable: bool, kbps: u32) -> WanLinkShaperConfig {
+        WanLinkShaperConfig {
+            id: Uuid::new_v4(),
+            link_id,
+            name: String::new(),
+            remark: String::new(),
+            enable,
+            egress_kbps: kbps,
+            overhead: None,
+            mpu: None,
+            diffserv: DiffservMode::Diffserv4,
+            ack_filter: false,
+            wash: false,
+            update_at: 0.0,
+        }
+    }
+
+    #[test]
+    fn groups_links_by_iface_and_sums_aggregate() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let links = vec![
+            link(a, "eth0", 3, WanLinkKind::Ethernet, WanLinkVlanConfig::None),
+            link(b, "eth0", 4, WanLinkKind::Ethernet, WanLinkVlanConfig::None),
+        ];
+        let shapers = vec![shaper(a, true, 50_000), shaper(b, true, 100_000)];
+
+        let plans = build_iface_plans(&shapers, &links);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].iface, "eth0");
+        assert_eq!(plans[0].aggregate_kbps, 150_000);
+        assert_eq!(plans[0].links.len(), 2);
+    }
+
+    #[test]
+    fn derives_overhead_from_link_kind_and_vlan() {
+        let a = Uuid::new_v4();
+        let links = vec![link(
+            a,
+            "eth0",
+            5,
+            WanLinkKind::PppoeNative {
+                username: String::new(),
+                password: String::new(),
+                requested_mru: 1492,
+                ac_name: None,
+                lcp_echo_interval: None,
+                redial_backoff_base_secs: None,
+            },
+            WanLinkVlanConfig::Single { vid: 10, pcp: 0 },
+        )];
+        let plans = build_iface_plans(&[shaper(a, true, 100_000)], &links);
+        assert_eq!(plans[0].links[0].overhead, 38);
+        assert_eq!(plans[0].links[0].mpu, 84);
+    }
+
+    #[test]
+    fn pppd_links_shape_the_ppp_device() {
+        let a = Uuid::new_v4();
+        let links = vec![link(
+            a,
+            "eth0",
+            6,
+            WanLinkKind::Pppd {
+                ppp_iface_name: "ppp0".into(),
+                peer_id: String::new(),
+                password: String::new(),
+                ac: None,
+                plugin: Default::default(),
+            },
+            WanLinkVlanConfig::None,
+        )];
+        let plans = build_iface_plans(&[shaper(a, true, 80_000)], &links);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].iface, "ppp0");
+    }
+
+    #[test]
+    fn skips_disabled_unknown_and_unassigned() {
+        let a = Uuid::new_v4();
+        let links = vec![link(a, "eth0", 0, WanLinkKind::Ethernet, WanLinkVlanConfig::None)];
+        assert!(build_iface_plans(&[shaper(a, false, 100_000)], &links).is_empty());
+        assert!(build_iface_plans(&[shaper(a, true, 100_000)], &links).is_empty());
+        let links2 = vec![link(a, "eth0", 3, WanLinkKind::Ethernet, WanLinkVlanConfig::None)];
+        assert!(build_iface_plans(&[shaper(Uuid::new_v4(), true, 100_000)], &links2).is_empty());
+    }
+
+    #[derive(Default)]
+    struct MockDataplane {
+        seen: StdMutex<Vec<IfaceShaperPlan>>,
+        torn_down: StdMutex<bool>,
+    }
+
+    #[async_trait::async_trait]
+    impl WanShaperDataplane for MockDataplane {
+        async fn reconcile(&self, plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
+            *self.seen.lock().unwrap() = plans.to_vec();
+            Vec::new()
+        }
+        async fn teardown_all(&self) -> Vec<(String, String)> {
+            *self.torn_down.lock().unwrap() = true;
+            Vec::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn service_reads_stores_and_drives_dataplane() {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let link_id = Uuid::new_v4();
+        // Blind upsert: `before_save` still assigns a chain id.
+        db.wan_link_store()
+            .upsert(link(link_id, "eth0", 0, WanLinkKind::Ethernet, WanLinkVlanConfig::None))
+            .await
+            .unwrap();
+        db.wan_link_shaper_store().upsert(shaper(link_id, true, 100_000)).await.unwrap();
+
+        let mock = Arc::new(MockDataplane::default());
+        let service = WanShaperService::new(db, mock.clone());
+        assert!(service.reconcile_once().await.is_empty());
+
+        let seen = mock.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].iface, "eth0");
+        assert_eq!(seen[0].links.len(), 1);
+        assert_eq!(seen[0].links[0].egress_kbps, 100_000);
+        assert_ne!(seen[0].links[0].chain_id, 0);
+    }
+}

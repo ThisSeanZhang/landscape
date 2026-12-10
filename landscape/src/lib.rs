@@ -23,6 +23,7 @@ pub mod netlink;
 pub use crate::netlink::observer;
 pub mod wan_link_service;
 pub mod wan_service;
+pub mod wan_shaper;
 pub mod wifi;
 
 pub mod lan_service;

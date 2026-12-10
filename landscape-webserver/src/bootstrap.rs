@@ -31,13 +31,15 @@ use landscape::{
     wan_link_service::probe::IcmpV4Probe,
     wan_service::generate_wan_iid,
     wan_service::wan_route_service::RouteWanServiceManagerService,
+    wan_shaper::{TcShaperDataplane, WanShaperService},
     wifi::WifiServiceManagerService,
 };
 
 use landscape_common::{
     cli::web::LAND_ARGS,
+    concurrency::{spawn_task, task_label},
     database::{error::DbError, store::ConfigStore},
-    event::hub::EventHub,
+    event::hub::{EventHub, iface::IfaceObserverAction},
     system::config::{AuthRuntimeConfig, RuntimeConfig},
 };
 use landscape_core::lan_device::LanDeviceDirectory;
@@ -47,7 +49,7 @@ use landscape_database::provider::LandscapeDBServiceProvider;
 use landscape_ebpf::chain::ip6_dao_event::Ip6DaoEventSource;
 use landscape_ebpf::maps::LandscapeMapPath;
 use landscape_ebpf::runtime::EbpfRuntime;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::app::{LandscapeApp, ManagedServices, SystemServices};
 use crate::{DNS_EVENT_CHANNEL_SIZE, DST_IP_EVENT_CHANNEL_SIZE, StartupError, log_startup_phase};
@@ -321,6 +323,33 @@ pub(crate) async fn build_app(
     )
     .await;
 
+    // WAN egress shaper: tc-backed reconciler over the shaper + WAN link stores.
+    // Applied at startup (main), on iface-up events, and torn down at shutdown.
+    let wan_shaper_service =
+        WanShaperService::new(db_store_provider.clone(), Arc::new(TcShaperDataplane::new()));
+
+    // A device can appear after boot (notably the pppX interface of a pppd
+    // link); `tc` cannot install a qdisc on a missing device, so reapply on
+    // every iface-up event.
+    {
+        let shaper = wan_shaper_service.clone();
+        let mut iface_events = event_handle.subscribe_iface();
+        spawn_task(task_label::task::WAN_SHAPER_OBSERVER, async move {
+            loop {
+                match iface_events.recv().await {
+                    Ok(IfaceObserverAction::Up(_)) => {
+                        for (iface, error) in shaper.reconcile_once().await {
+                            tracing::warn!(iface = %iface, error = %error, "wan shaper apply failed");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
     let wifi_service = WifiServiceManagerService::new(db_store_provider.clone()).await?;
 
     let iface_config_service = IfaceManagerService::new(db_store_provider.clone()).await;
@@ -372,6 +401,7 @@ pub(crate) async fn build_app(
             route_wan_service,
             iface_config_service,
             wan_link_service,
+            wan_shaper_service,
             lan_ipv6_service,
             static_nat4_mapping_service,
             static_nat6_mapping_service,

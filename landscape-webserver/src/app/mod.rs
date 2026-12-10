@@ -35,6 +35,7 @@ use landscape::{
     },
     wan_link_service::WanLinkServiceManagerService,
     wan_service::wan_route_service::RouteWanServiceManagerService,
+    wan_shaper::WanShaperService,
     wifi::WifiServiceManagerService,
 };
 
@@ -119,6 +120,8 @@ pub(crate) struct ManagedServices {
     /// WAN Link Service: owns the per-link WAN service set (v4 / nat / mss /
     /// firewall / pd) that replaced the per-iface service managers.
     pub wan_link_service: WanLinkServiceManagerService,
+    /// WAN egress shaper (HTB dispatcher + per-link cake), tc-backed.
+    pub wan_shaper_service: WanShaperService,
     /// ipv6
     pub lan_ipv6_service: LanIPv6ManagerService,
     // Static NAT Mapping

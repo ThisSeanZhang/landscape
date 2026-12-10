@@ -170,6 +170,10 @@ async fn run_system(
 
     landscape_app_status.managed.gateway_rules.sync_dynamic_dns_redirects().await;
 
+    for (iface, error) in landscape_app_status.managed.wan_shaper_service.reconcile_once().await {
+        tracing::warn!(iface = %iface, error = %error, "wan shaper apply failed");
+    }
+
     // 初始化结束
     let tls_config = build_tls_server_config_with_shared_resolver(
         landscape_app_status.managed.cert_service.api_tls_resolver(),

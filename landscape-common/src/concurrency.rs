@@ -197,6 +197,8 @@ pub mod task_label {
         pub const WAN_LINK_SECTION_SUPERVISOR: &str = "wan.link.section.supervisor";
         /// WAN link health-check probe loop.
         pub const WAN_LINK_HEALTH_CHECK: &str = "wan.link.health.check";
+        /// WAN egress shaper listener; reapplies after an iface comes up.
+        pub const WAN_SHAPER_OBSERVER: &str = "wan.shaper.observer";
         /// LAN hostname registry listener for device/DHCP events.
         pub const DNS_HOSTNAME_OBSERVER: &str = "dns.hostname.observer";
         /// LAN device directory projection listener for device/DHCP/discovery events.

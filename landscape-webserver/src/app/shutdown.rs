@@ -64,6 +64,14 @@ impl LandscapeApp {
         })
         .await;
 
+        run_shutdown_phase("wan_shaper_teardown", || async {
+            for (iface, error) in self.managed.wan_shaper_service.shutdown().await {
+                tracing::warn!(iface = %iface, error = %error, "WAN shaper teardown failed");
+            }
+            tracing::info!("WAN shaper torn down");
+        })
+        .await;
+
         run_shutdown_phase("preserve_critical_ips_after_stop", || async {
             self.preserve_critical_ips().await;
             tracing::info!("Critical IPs preserved after service stop");
