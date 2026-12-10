@@ -1,3 +1,4 @@
+use landscape_macro::{LdCreate, LdUpdate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,7 +24,7 @@ pub const MAX_MPU: u16 = 1500;
 /// compensation), attached under the iface's HTB dispatcher. Classification
 /// (which tin a packet enters) is NOT configured here — it comes from the
 /// `qos_class` produced by the DNS/IP/port flow rules.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, LdCreate, LdUpdate)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WanLinkShaperConfig {
     #[serde(default = "gen_database_uuid")]

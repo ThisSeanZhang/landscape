@@ -10,3 +10,4 @@ pub mod lan;
 pub mod routing;
 pub mod wan;
 pub mod wan_link;
+pub mod wan_shaper;

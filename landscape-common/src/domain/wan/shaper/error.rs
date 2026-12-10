@@ -6,6 +6,10 @@ use crate::database::ConfigId;
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
 pub enum WanShaperConfigError {
+    #[error("WAN link shaper '{0}' not found")]
+    #[api_error(id = "wan_shaper.not_found", status = 404)]
+    NotFound(ConfigId),
+
     #[error("Referenced WAN link '{link_id}' does not exist")]
     #[api_error(id = "wan_shaper.unknown_reference", status = 422)]
     UnknownReference { link_id: ConfigId },

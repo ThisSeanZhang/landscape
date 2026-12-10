@@ -12,10 +12,16 @@
 
 use std::sync::Arc;
 
-use landscape_common::database::store::ConfigStore;
+use landscape_common::database::ServiceConfigError;
+use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::domain::wan::link::WanLinkConfig;
 use landscape_common::domain::wan::shaper::WanLinkShaperConfig;
+use landscape_common::domain::wan::shaper::error::WanShaperConfigError;
 use landscape_database::provider::LandscapeDBServiceProvider;
+use landscape_database::wan_link::repository::WanLinkRepository;
+use landscape_database::wan_link_shaper::repository::WanLinkShaperRepository;
+use uuid::Uuid;
 
 use crate::netlink::qdisc::{self, IfaceShaperPlan, LinkShaperSpec};
 
@@ -84,26 +90,31 @@ pub trait WanShaperDataplane: Send + Sync {
 /// Entry point that turns stored config into dataplane state.
 #[derive(Clone)]
 pub struct WanShaperService {
-    db: LandscapeDBServiceProvider,
+    shaper_store: WanLinkShaperRepository,
+    link_store: WanLinkRepository,
     dataplane: Arc<dyn WanShaperDataplane>,
 }
 
 impl WanShaperService {
     pub fn new(db: LandscapeDBServiceProvider, dataplane: Arc<dyn WanShaperDataplane>) -> Self {
-        Self { db, dataplane }
+        Self {
+            shaper_store: db.wan_link_shaper_store(),
+            link_store: db.wan_link_store(),
+            dataplane,
+        }
     }
 
     /// Read shapers + WAN links, rebuild plans, and reconcile onto the kernel.
     /// Returns `(iface, error)` entries for failures.
     pub async fn reconcile_once(&self) -> Vec<(String, String)> {
-        let shapers = match self.db.wan_link_shaper_store().list().await {
+        let shapers = match self.shaper_store.list().await {
             Ok(shapers) => shapers,
             Err(err) => {
                 tracing::error!(error = %err, "list wan link shapers failed");
                 return Vec::new();
             }
         };
-        let links = match self.db.wan_link_store().list().await {
+        let links = match self.link_store.list().await {
             Ok(links) => links,
             Err(err) => {
                 tracing::error!(error = %err, "list wan links failed");
@@ -117,6 +128,37 @@ impl WanShaperService {
     /// Remove all shaper state (shutdown).
     pub async fn shutdown(&self) -> Vec<(String, String)> {
         self.dataplane.teardown_all().await
+    }
+
+    async fn reconcile_and_log(&self, reason: &str) {
+        for (iface, error) in self.reconcile_once().await {
+            tracing::warn!(iface = %iface, error = %error, reason, "wan shaper apply failed");
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ConfigStoreController for WanShaperService {
+    type Id = Uuid;
+    type Config = WanLinkShaperConfig;
+    type Store = WanLinkShaperRepository;
+
+    fn get_store(&self) -> &Self::Store {
+        &self.shaper_store
+    }
+
+    fn not_found(id: Self::Id) -> ServiceConfigError {
+        WanShaperConfigError::NotFound(id).into()
+    }
+
+    /// The shaper is a single reconciler over the whole set, so any persisted
+    /// write re-reads all rows and re-applies the tc tree.
+    async fn notify_changed(&self, _changes: Vec<Change<Self::Config>>) {
+        self.reconcile_and_log("shaper change").await;
+    }
+
+    async fn notify_deleted(&self, _old: Self::Config) {
+        self.reconcile_and_log("shaper delete").await;
     }
 }
 
