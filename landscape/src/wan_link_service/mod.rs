@@ -23,7 +23,7 @@ use uuid::Uuid;
 use landscape_common::concurrency::{spawn_task, spawn_task_with_resource, task_label};
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::error::DbError;
-use landscape_common::database::store::ConfigStore;
+use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::domain::lan::ipv6::{PdPrefixContext, PdPrefixContextMap};
 use landscape_common::domain::wan::ipv6_pd::config::DEFAULT_EXPECTED_PD_LEN;
 use landscape_common::domain::wan::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
@@ -50,6 +50,7 @@ use landscape_ebpf::runtime::EbpfRuntime;
 
 use crate::get_iface_by_name;
 use crate::sys_service::route::IpRouteService;
+use crate::wan_shaper::WanShaperService;
 
 use self::config_updates::LinkConfigUpdates;
 use self::probe::WanHealthProbe;
@@ -1087,6 +1088,9 @@ pub struct WanLinkServiceManagerService {
     config_updates: Arc<LinkConfigUpdates>,
     status_store: WanLinkStatusStore,
     runtime_status_store: WanLinkRuntimeStatusStore,
+    // Reapplies the per-link tc tree after a WAN link is created, edited, or
+    // deleted (its chain id / egress iface / kind feed the shaper plan).
+    wan_shaper: WanShaperService,
 }
 
 #[async_trait::async_trait]
@@ -1101,6 +1105,14 @@ impl ConfigStoreController for WanLinkServiceManagerService {
 
     fn not_found(id: Self::Id) -> landscape_common::database::ServiceConfigError {
         landscape_common::domain::wan::link::WanLinkConfigError::NotFound(id).into()
+    }
+
+    async fn notify_changed(&self, _changes: Vec<Change<Self::Config>>) {
+        self.reconcile_shaper("wan link change").await;
+    }
+
+    async fn notify_deleted(&self, _old: Self::Config) {
+        self.reconcile_shaper("wan link delete").await;
     }
 }
 
@@ -1182,6 +1194,7 @@ impl WanLinkServiceManagerService {
         prefix_map: IAPrefixMap,
         prefix_sender: IAPrefixEventSender,
         shared_wan_iid: Arc<u64>,
+        wan_shaper: WanShaperService,
     ) -> Self {
         let store = store_service.wan_link_store();
         let static_nat4_store = store_service.static_nat_mapping_v4_store();
@@ -1231,6 +1244,16 @@ impl WanLinkServiceManagerService {
             config_updates,
             status_store,
             runtime_status_store,
+            wan_shaper,
+        }
+    }
+
+    /// Reapply the tc shaper tree after the WAN link store changed. Best-effort:
+    /// failures are logged (a pppX device may not exist yet; the iface-up
+    /// observer retries once it appears).
+    async fn reconcile_shaper(&self, reason: &str) {
+        for (iface, error) in self.wan_shaper.reconcile_once().await {
+            tracing::warn!(iface = %iface, error = %error, reason, "wan shaper apply failed");
         }
     }
 

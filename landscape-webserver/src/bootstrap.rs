@@ -309,8 +309,15 @@ pub(crate) async fn build_app(
     )
     .await?;
 
+    // WAN egress shaper: tc-backed reconciler over the shaper + WAN link stores.
+    // Applied at startup (main), on iface-up events, after WAN link writes, and
+    // torn down at shutdown.
+    let wan_shaper_service =
+        WanShaperService::new(db_store_provider.clone(), Arc::new(TcShaperDataplane::new()));
+
     // WAN link service: replaces the former per-iface WAN service managers
-    // (ipconfig / nat / mss clamp / firewall / ipv6-pd / pppd).
+    // (ipconfig / nat / mss clamp / firewall / ipv6-pd / pppd). It owns a shaper
+    // handle so link writes/deletes reapply the tc tree immediately.
     let wan_link_service = WanLinkServiceManagerService::new(
         db_store_provider.clone(),
         event_handle.subscribe_iface(),
@@ -320,13 +327,9 @@ pub(crate) async fn build_app(
         prefix_map.clone(),
         ipv6_prefix_sender.clone(),
         shared_wan_iid,
+        wan_shaper_service.clone(),
     )
     .await;
-
-    // WAN egress shaper: tc-backed reconciler over the shaper + WAN link stores.
-    // Applied at startup (main), on iface-up events, and torn down at shutdown.
-    let wan_shaper_service =
-        WanShaperService::new(db_store_provider.clone(), Arc::new(TcShaperDataplane::new()));
 
     // A device can appear after boot (notably the pppX interface of a pppd
     // link); `tc` cannot install a qdisc on a missing device, so reapply on
