@@ -52,19 +52,39 @@ impl TcHookProxy {
         Self { hook: Some(hook) }
     }
 
-    pub fn attach(&mut self) {
-        if let Some(hook) = self.hook.as_mut() {
-            let result = hook.query();
-            tracing::debug!("1 - the hook is exist? {:?}", result);
-            hook.create().unwrap();
-
-            let result = hook.query();
-            tracing::debug!("2 - the hook is exist? {:?}", result);
-            hook.attach().unwrap();
-
-            let result = hook.query();
-            tracing::debug!("3 - the hook is exist? {:?}", result);
+    pub fn try_attach(&mut self) -> crate::bpf_error::LdEbpfResult<()> {
+        let Some(hook) = self.hook.as_mut() else {
+            return Ok(());
+        };
+        let result = hook.query();
+        tracing::debug!("1 - the hook is exist? {:?}", result);
+        if let Err(source) = hook.create() {
+            // Clear the hook so Drop does not query/detach an already-vanished
+            // interface (e.g. -ENODEV on a short-lived container peer veth).
+            self.hook = None;
+            return Err(crate::bpf_error::LandscapeEbpfError::Context {
+                context: "tc hook create failed".to_string(),
+                source,
+            });
         }
+
+        let result = hook.query();
+        tracing::debug!("2 - the hook is exist? {:?}", result);
+        if let Err(source) = hook.attach() {
+            self.hook = None;
+            return Err(crate::bpf_error::LandscapeEbpfError::Context {
+                context: "tc hook attach failed".to_string(),
+                source,
+            });
+        }
+
+        let result = hook.query();
+        tracing::debug!("3 - the hook is exist? {:?}", result);
+        Ok(())
+    }
+
+    pub fn attach(&mut self) {
+        self.try_attach().unwrap();
     }
 }
 

@@ -12,6 +12,13 @@ pub async fn get_iface_by_name(name: &str) -> Option<SysIface> {
     if let Ok(Some(msg)) = links.try_next().await { parse_link_message(msg) } else { None }
 }
 
+pub async fn get_iface_by_index(ifindex: u32) -> Option<SysIface> {
+    let handle = create_handle().ok()?;
+    let mut links = handle.link().get().match_index(ifindex).execute();
+
+    if let Ok(Some(msg)) = links.try_next().await { parse_link_message(msg) } else { None }
+}
+
 pub async fn get_iface_by_name_with_handle(handle: &Handle, name: &str) -> Option<SysIface> {
     let mut links = handle.link().get().match_name(name.to_string()).execute();
 

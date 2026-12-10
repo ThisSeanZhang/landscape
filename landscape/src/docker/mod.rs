@@ -4,8 +4,9 @@ use bollard::{
     query_parameters::{EventsOptions, InspectContainerOptions, InspectNetworkOptions},
 };
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::system::docker::DockerTargetEnroll;
-use landscape_common::system::docker::error::DockerError;
+use landscape_common::system::docker::{
+    DockerError, DockerTargetEnroll, dataplane::ContainerIngressDataplane,
+};
 use landscape_common::{
     route::{RouteOwner, RouteTargetInfo, WanRouteTarget},
     service::ServiceStatus,
@@ -20,11 +21,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{docker::image::PullManager, sys_service::route::IpRouteService};
 
+pub mod bridge;
 pub mod image;
 pub mod network;
 mod run;
 pub mod unix_sock;
 
+use bridge::{ContainerBridgeRegistry, ProtectedHostIfaceSource};
 use run::DockerRun;
 
 /// Docker Service
@@ -37,10 +40,18 @@ pub struct LandscapeDockerService {
     home_path: PathBuf,
     pub pull_manager: PullManager,
     docker_client: Arc<RwLock<Option<Docker>>>,
+    bridge_registry: Arc<Mutex<ContainerBridgeRegistry>>,
+    container_ingress_dataplane: Arc<dyn ContainerIngressDataplane>,
+    protected_ifaces: Arc<dyn ProtectedHostIfaceSource>,
 }
 
 impl LandscapeDockerService {
-    pub fn new(home_path: PathBuf, route_service: IpRouteService) -> Self {
+    pub fn new(
+        home_path: PathBuf,
+        route_service: IpRouteService,
+        container_ingress_dataplane: Arc<dyn ContainerIngressDataplane>,
+        protected_ifaces: Arc<dyn ProtectedHostIfaceSource>,
+    ) -> Self {
         let docker_client = Arc::new(RwLock::new(
             Docker::connect_with_unix_defaults()
                 .map_err(|e| tracing::warn!("Docker Connect Fail on init: {e:?}"))
@@ -53,6 +64,9 @@ impl LandscapeDockerService {
             home_path,
             pull_manager,
             docker_client,
+            bridge_registry: Arc::new(Mutex::new(ContainerBridgeRegistry::new())),
+            container_ingress_dataplane,
+            protected_ifaces,
         }
     }
 
@@ -72,10 +86,12 @@ impl LandscapeDockerService {
     /// 的 unlink+rebind 不与新 run 重叠。
     pub async fn stop(&self) -> ServiceStatus {
         let mut run = self.run.lock().await;
-        match run.take() {
+        let status = match run.take() {
             Some(current) => current.wait_stop().await,
             None => ServiceStatus::Stop,
-        }
+        };
+        self.bridge_registry.lock().await.clear_enrolled_containers(&self.route_service).await;
+        status
     }
 
     /// 启动 docker 事件监听:先确定性等待上一轮运行结束,再以全新运行
@@ -92,8 +108,13 @@ impl LandscapeDockerService {
         let route_service = self.route_service.clone();
         let path = self.home_path.clone();
         let docker_client = self.docker_client.clone();
+        let bridge_registry = self.bridge_registry.clone();
+        let container_ingress_dataplane = self.container_ingress_dataplane.clone();
+        let protected_ifaces = self.protected_ifaces.clone();
         let scan_route_service = route_service.clone();
         let scan_docker_client = docker_client.clone();
+        let scan_bridge_registry = bridge_registry.clone();
+        let scan_protected_ifaces = protected_ifaces.clone();
 
         // supervisor 块持有自己的克隆,外层保留 `current` 供存回与死亡监视
         let spawn_run = current.clone();
@@ -112,11 +133,15 @@ impl LandscapeDockerService {
                 };
 
                 route_service.remove_all_wan_docker().await;
+                bridge_registry.lock().await.clear_enrolled_containers(&route_service).await;
 
                 let unix_run = spawn_run.clone();
                 let unix_route_service = route_service.clone();
                 let event_docker_client = docker_client.clone();
                 let unix_docker_client = docker_client;
+                let unix_bridge_registry = bridge_registry.clone();
+                let unix_dataplane = container_ingress_dataplane.clone();
+                let unix_protected_ifaces = protected_ifaces.clone();
                 let mut unix_listener =
                     spawn_run.spawn_task(task_label::task::DOCKER_EVENT_UNIX, async move {
                         run_unix_registration_listener(
@@ -124,16 +149,27 @@ impl LandscapeDockerService {
                             unix_route_service,
                             unix_socket,
                             unix_docker_client,
+                            unix_bridge_registry,
+                            unix_dataplane,
+                            unix_protected_ifaces,
                         )
                         .await;
                     });
 
                 let event_run = spawn_run.clone();
                 let docker_route_service = route_service.clone();
+                let event_bridge_registry = bridge_registry.clone();
+                let event_protected_ifaces = protected_ifaces;
                 let mut docker_event_listener =
                     spawn_run.spawn_task(task_label::task::DOCKER_EVENT_LISTENER, async move {
-                        run_docker_event_loop(event_run, docker_route_service, event_docker_client)
-                            .await;
+                        run_docker_event_loop(
+                            event_run,
+                            docker_route_service,
+                            event_docker_client,
+                            event_bridge_registry,
+                            event_protected_ifaces,
+                        )
+                        .await;
                     });
 
                 // token 为水平触发,先取后置 Running 不存在漏事件问题;
@@ -183,7 +219,13 @@ impl LandscapeDockerService {
         let _ =
             tokio::time::timeout(std::time::Duration::from_secs(5), wait_run.wait_started()).await;
 
-        scan_all_lan_net(&scan_route_service, &scan_docker_client).await;
+        scan_all_lan_net(
+            &scan_route_service,
+            &scan_docker_client,
+            &scan_bridge_registry,
+            &scan_protected_ifaces,
+        )
+        .await;
     }
 }
 
@@ -235,6 +277,9 @@ async fn run_unix_registration_listener(
     route_service: IpRouteService,
     unix_socket: UnixListener,
     docker_client: Arc<RwLock<Option<Docker>>>,
+    bridge_registry: Arc<Mutex<ContainerBridgeRegistry>>,
+    container_ingress_dataplane: Arc<dyn ContainerIngressDataplane>,
+    protected_ifaces: Arc<dyn ProtectedHostIfaceSource>,
 ) {
     let stop_token = run.stop_token();
 
@@ -250,11 +295,21 @@ async fn run_unix_registration_listener(
                     Ok(conn) => {
                         let ip_route_service = route_service.clone();
                         let registration_client = docker_client.clone();
+                        let registration_registry = bridge_registry.clone();
+                        let registration_dataplane = container_ingress_dataplane.clone();
+                        let registration_protected = protected_ifaces.clone();
                         // 注册处理纳入 run tracker:wait_stop 可确定性等待
                         // in-flight 注册(上限 5s 读超时)
                         run.spawn_task(task_label::task::DOCKER_EVENT_UNIX, async move {
-                            accept_docker_info(&ip_route_service, conn, &registration_client)
-                                .await;
+                            accept_docker_info(
+                                &ip_route_service,
+                                conn,
+                                &registration_client,
+                                &registration_registry,
+                                &registration_dataplane,
+                                &registration_protected,
+                            )
+                            .await;
                         });
                     }
                     Err(e) => {
@@ -275,6 +330,8 @@ async fn run_docker_event_loop(
     run: DockerRun,
     route_service: IpRouteService,
     docker_client: Arc<RwLock<Option<Docker>>>,
+    bridge_registry: Arc<Mutex<ContainerBridgeRegistry>>,
+    protected_ifaces: Arc<dyn ProtectedHostIfaceSource>,
 ) {
     let stop_token = run.stop_token();
     let retry_interval = tokio::time::Duration::from_secs(300);
@@ -315,7 +372,7 @@ async fn run_docker_event_loop(
             continue;
         }
 
-        scan_all_lan_net(&route_service, &docker_client).await;
+        scan_all_lan_net(&route_service, &docker_client, &bridge_registry, &protected_ifaces).await;
 
         let query: Option<EventsOptions> = None;
         let mut event_stream = docker.events(query);
@@ -327,7 +384,14 @@ async fn run_docker_event_loop(
                 event_msg = event_stream.next() => {
                     match event_msg {
                         Some(Ok(msg)) => {
-                            handle_event(&route_service, &docker, msg).await;
+                            handle_event(
+                                &route_service,
+                                &docker,
+                                &bridge_registry,
+                                &protected_ifaces,
+                                msg,
+                            )
+                            .await;
                         }
                         Some(Err(e)) => {
                             tracing::warn!(
@@ -382,11 +446,83 @@ async fn run_docker_event_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn commit_container_enrollment<F>(
+    container_name: String,
+    ifindex: u32,
+    pre_stop_seq: u64,
+    probe: bridge::PeerVethProbe,
+    ip_route_service: &IpRouteService,
+    bridge_registry: &Arc<Mutex<ContainerBridgeRegistry>>,
+    container_ingress_dataplane: &dyn ContainerIngressDataplane,
+    protected_ifaces: &dyn ProtectedHostIfaceSource,
+    iface_exists_by_index: F,
+) -> bool
+where
+    F: FnOnce(u32) -> bool,
+{
+    let mut registry = bridge_registry.lock().await;
+    if registry.was_stopped_since(&container_name, pre_stop_seq) {
+        tracing::info!(
+            container = %container_name,
+            ifindex,
+            "skipping stale docker registration superseded by stop/die event"
+        );
+        return false;
+    }
+    if !iface_exists_by_index(ifindex) {
+        tracing::warn!(
+            container = %container_name,
+            ifindex,
+            "container peer interface disappeared before enrollment commit; skipping WAN target"
+        );
+        return false;
+    }
+
+    let outcome = registry
+        .enroll_container(
+            &container_name,
+            probe,
+            ip_route_service,
+            container_ingress_dataplane,
+            protected_ifaces,
+        )
+        .await;
+    if outcome != bridge::EnrollOutcome::Enrolled {
+        return false;
+    }
+
+    let (ipv4, ipv6) = RouteTargetInfo::new_docker(ifindex, &container_name);
+    let owner = RouteOwner::Netns(container_name);
+    ip_route_service.insert_ipv4_wan_route(&owner, WanRouteTarget::netns(ipv4)).await;
+    ip_route_service.insert_ipv6_wan_route(&owner, WanRouteTarget::netns(ipv6)).await;
+    true
+}
+
+async fn handle_container_stop<F>(
+    container_name: &str,
+    ip_route_service: &IpRouteService,
+    bridge_registry: &Arc<Mutex<ContainerBridgeRegistry>>,
+    bridge_still_exists: F,
+) where
+    F: FnOnce(&str) -> bool,
+{
+    let mut registry = bridge_registry.lock().await;
+    registry.record_container_stop(container_name);
+    let owner = RouteOwner::Netns(container_name.to_string());
+    ip_route_service.remove_ipv4_wan_route(&owner).await;
+    ip_route_service.remove_ipv6_wan_route(&owner).await;
+    registry.unenroll_container(container_name, ip_route_service, bridge_still_exists).await;
+}
+
 /// 处理一次 docker 注册上报(由调用方负责以追踪式任务包裹)。
 pub async fn accept_docker_info(
     ip_route_service: &IpRouteService,
     (stream, _addr): (UnixStream, SocketAddr),
     docker_client: &Arc<RwLock<Option<Docker>>>,
+    bridge_registry: &Arc<Mutex<ContainerBridgeRegistry>>,
+    container_ingress_dataplane: &Arc<dyn ContainerIngressDataplane>,
+    protected_ifaces: &Arc<dyn ProtectedHostIfaceSource>,
 ) {
     let docker = match docker_client.read().unwrap().clone() {
         Some(d) => d,
@@ -427,11 +563,21 @@ pub async fn accept_docker_info(
                 return;
             }
 
+            let pre_stop_seq = bridge_registry.lock().await.current_stop_seq();
+
             let query: Option<InspectContainerOptions> = None;
             let Ok(container_info) = docker.inspect_container(&id, query).await else {
                 tracing::error!("can not inspect container id: {id}");
                 return;
             };
+
+            if container_info.state.as_ref().and_then(|s| s.running) != Some(true) {
+                tracing::info!(
+                    container_id = %id,
+                    "ignoring docker registration for non-running container"
+                );
+                return;
+            }
 
             let mut container_name = if let Some(container_name) = container_info.name {
                 container_name
@@ -447,12 +593,34 @@ pub async fn accept_docker_info(
             }
             tracing::info!("container_name: {container_name:?}");
 
-            let (ipv4, ipv6) = RouteTargetInfo::new_docker(ifindex, &container_name);
-            let owner = RouteOwner::Netns(container_name);
+            // Probe host Netlink for the peer veth's master bridge and attach
+            // tc_container_ingress BEFORE exposing the WAN route target so the
+            // very first redirected packet already has a working return path.
+            let probe = bridge::probe_peer_veth_netlink(ifindex).await;
+            if matches!(probe, bridge::PeerVethProbe::NotFound { .. }) {
+                tracing::warn!(
+                    container = %container_name,
+                    ifindex,
+                    "peer interface missing during netlink probe; skipping dead WAN target"
+                );
+                return;
+            }
 
-            ip_route_service.insert_ipv4_wan_route(&owner, WanRouteTarget::netns(ipv4)).await;
-            ip_route_service.insert_ipv6_wan_route(&owner, WanRouteTarget::netns(ipv6)).await;
-            ip_route_service.print_wan_ifaces().await;
+            if commit_container_enrollment(
+                container_name,
+                ifindex,
+                pre_stop_seq,
+                probe,
+                &ip_route_service,
+                bridge_registry,
+                container_ingress_dataplane.as_ref(),
+                protected_ifaces.as_ref(),
+                bridge::host_iface_exists_by_index,
+            )
+            .await
+            {
+                ip_route_service.print_wan_ifaces().await;
+            }
         }
         Ok(Err(e)) => {
             tracing::error!("Failed to read from socket: {:?}", e);
@@ -466,42 +634,29 @@ pub async fn accept_docker_info(
 pub async fn handle_event(
     ip_route_service: &IpRouteService,
     docker: &Docker,
+    bridge_registry: &Arc<Mutex<ContainerBridgeRegistry>>,
+    protected_ifaces: &Arc<dyn ProtectedHostIfaceSource>,
     emsg: bollard::models::EventMessage,
 ) {
     match emsg.typ {
         Some(EventMessageTypeEnum::CONTAINER) => {
-            //
-            // println!("{:?}", emsg);
-            if let Some(action) = emsg.action {
-                // "start" => {
-                //     if let Some(actor) = emsg.actor {
-                //         if let Some(attr) = actor.attributes {
-                //             //
-                //             if let Some(name) = attr.get("name") {
-                //                 inspect_container_and_set_route(name, ip_route_service, docker)
-                //                     .await;
-                //             }
-                //         }
-                //     }
-                // }
-                if action.as_str() == "stop" {
-                    // tracing::info!("docker stop");
-                    if let Some(actor) = emsg.actor
-                        && let Some(attr) = actor.attributes
-                    {
-                        //
-                        if let Some(name) = attr.get("name") {
-                            // tracing::info!("docker stop name: {name}");
-                            let owner = RouteOwner::Netns(name.clone());
-                            ip_route_service.remove_ipv4_wan_route(&owner).await;
-                            ip_route_service.remove_ipv6_wan_route(&owner).await;
-                        }
-                    }
-                }
+            if let Some(action) = emsg.action
+                && matches!(action.as_str(), "stop" | "die")
+                && let Some(actor) = emsg.actor
+                && let Some(attr) = actor.attributes
+                && let Some(name) = attr.get("name")
+            {
+                handle_container_stop(
+                    name,
+                    ip_route_service,
+                    bridge_registry,
+                    bridge::host_iface_exists,
+                )
+                .await;
             }
         }
         Some(EventMessageTypeEnum::NETWORK) => {
-            println!("{:?}", emsg);
+            tracing::debug!("docker network event: {:?}", emsg);
 
             let Some(action) = emsg.action else {
                 return;
@@ -516,32 +671,42 @@ pub async fn handle_event(
             };
 
             match action.as_str() {
-                "create" => {
+                "create" | "connect" => {
                     let Ok(net_info) =
                         docker.inspect_network(&net_id, None::<InspectNetworkOptions>).await
                     else {
                         return;
                     };
 
-                    // println!("net_info: {:?}", net_info);
                     if let Some(network_info) = network::convert_network(net_info)
-                        && let Some(info) = network_info.convert_to_lan_info()
+                        && let Some(bridge_snapshot) =
+                            bridge::resolve_api_network_bridge_netlink(&network_info).await
                     {
-                        ip_route_service.insert_ipv4_lan_route(&network_info.id, info).await;
+                        bridge_registry
+                            .lock()
+                            .await
+                            .register_api_network(
+                                &network_info.id,
+                                bridge_snapshot,
+                                ip_route_service,
+                                protected_ifaces.as_ref(),
+                            )
+                            .await;
                     }
                 }
                 "destroy" => {
-                    println!();
-                    // println!("{:?}", emsg);
-                    ip_route_service.remove_ipv4_lan_route(&net_id).await;
+                    bridge_registry
+                        .lock()
+                        .await
+                        .unregister_api_network(&net_id, ip_route_service)
+                        .await;
                     ip_route_service.print_lan_ifaces().await;
-                    println!();
                 }
                 _ => {}
             }
         }
         _ => {
-            tracing::error!("{:?}", emsg);
+            tracing::debug!("{:?}", emsg);
         }
     }
 }
@@ -549,6 +714,8 @@ pub async fn handle_event(
 async fn scan_all_lan_net(
     ip_route_service: &IpRouteService,
     docker_client: &Arc<RwLock<Option<Docker>>>,
+    bridge_registry: &Arc<Mutex<ContainerBridgeRegistry>>,
+    protected_ifaces: &Arc<dyn ProtectedHostIfaceSource>,
 ) {
     let Some(docker) = docker_client.read().unwrap().clone() else {
         tracing::warn!("Docker client not available for LAN network scan");
@@ -559,8 +726,19 @@ async fn scan_all_lan_net(
         return;
     };
     for network_info in networks {
-        if let Some(info) = network_info.convert_to_lan_info() {
-            ip_route_service.insert_ipv4_lan_route(&network_info.id, info).await;
+        if let Some(bridge_snapshot) =
+            bridge::resolve_api_network_bridge_netlink(&network_info).await
+        {
+            bridge_registry
+                .lock()
+                .await
+                .register_api_network(
+                    &network_info.id,
+                    bridge_snapshot,
+                    ip_route_service,
+                    protected_ifaces.as_ref(),
+                )
+                .await;
         }
     }
 }
@@ -613,5 +791,105 @@ mod tests {
         token.cancel();
 
         assert!(!supervise_children(&token, &mut unix_listener, &mut docker_event_listener).await);
+    }
+
+    #[tokio::test]
+    async fn out_of_order_die_event_prevents_zombie_wan_target_and_allows_subsequent_restart() {
+        use landscape_common::route::LanRouteInfo;
+        use landscape_common::system::docker::dataplane::NoopContainerIngressDataplane;
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let route_service = landscape_core::route::test_used_ip_route();
+        let bridge_registry = Arc::new(Mutex::new(ContainerBridgeRegistry::new()));
+        let dataplane = NoopContainerIngressDataplane;
+        let protected = bridge::StaticProtectedHostIfaceSource::empty();
+
+        let podman_bridge = bridge::BridgeSnapshot {
+            ifindex: 12,
+            name: "podman0".to_string(),
+            mac: None,
+            ipv4_routes: vec![LanRouteInfo::docker_lan(
+                12,
+                "podman0",
+                IpAddr::V4(Ipv4Addr::new(10, 89, 0, 1)),
+                24,
+            )],
+            ipv6_routes: vec![],
+        };
+
+        // 1. Registration starts and snapshots pre_stop_seq before async inspect/probe.
+        let pre_stop_seq = bridge_registry.lock().await.current_stop_seq();
+
+        // 2. Container dies quickly and `handle_event("die")` overtakes registration.
+        handle_container_stop("ephemeral-box", &route_service, &bridge_registry, |_| false).await;
+
+        // 3. Stale in-flight registration arrives later -> MUST abort without inserting
+        //    zombie WanRouteTarget::netns or leaking bridge refs.
+        let committed = commit_container_enrollment(
+            "ephemeral-box".to_string(),
+            15,
+            pre_stop_seq,
+            bridge::PeerVethProbe::Veth {
+                veth_ifindex: 15,
+                master_bridge: Some(podman_bridge.clone()),
+            },
+            &route_service,
+            &bridge_registry,
+            &dataplane,
+            &protected,
+            |_| true,
+        )
+        .await;
+        assert!(!committed);
+        assert!(route_service.get_all_ipv4_wan_routes().await.is_empty());
+        assert!(route_service.get_all_ipv6_wan_routes().await.is_empty());
+        assert!(bridge_registry.lock().await.managed_bridge_names().is_empty());
+
+        // 4. Vanished peer ifindex at commit time -> MUST also abort without zombie WAN target.
+        let pre_stop_seq_2 = bridge_registry.lock().await.current_stop_seq();
+        let committed_vanished = commit_container_enrollment(
+            "ephemeral-box".to_string(),
+            16,
+            pre_stop_seq_2,
+            bridge::PeerVethProbe::Veth {
+                veth_ifindex: 16,
+                master_bridge: Some(podman_bridge.clone()),
+            },
+            &route_service,
+            &bridge_registry,
+            &dataplane,
+            &protected,
+            |_| false,
+        )
+        .await;
+        assert!(!committed_vanished);
+        assert!(route_service.get_all_ipv4_wan_routes().await.is_empty());
+
+        // 5. Subsequent restart with live peer ifindex -> commits cleanly.
+        let committed_restart = commit_container_enrollment(
+            "ephemeral-box".to_string(),
+            17,
+            pre_stop_seq_2,
+            bridge::PeerVethProbe::Veth {
+                veth_ifindex: 17,
+                master_bridge: Some(podman_bridge),
+            },
+            &route_service,
+            &bridge_registry,
+            &dataplane,
+            &protected,
+            |_| true,
+        )
+        .await;
+        assert!(committed_restart);
+        let owner = RouteOwner::Netns("ephemeral-box".to_string());
+        assert_eq!(
+            route_service.get_all_ipv4_wan_routes().await.get(&owner).map(|t| t.info.ifindex),
+            Some(17)
+        );
+        assert_eq!(
+            route_service.get_all_ipv6_wan_routes().await.get(&owner).map(|t| t.info.ifindex),
+            Some(17)
+        );
     }
 }

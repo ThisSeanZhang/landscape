@@ -296,7 +296,11 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
     run_async_test(async {
         let service = test_used_ip_route();
         let mut routes = service.ipv6_lan_ifaces.write().await;
-        routes.insert(
+        let mut insert_v6 = |iface: &str, key: LanIPv6RouteKey, info: LanRouteInfo| {
+            routes.entry(iface.to_string()).or_default().insert(key, info);
+        };
+        insert_v6(
+            "lan0",
             LanIPv6RouteKey {
                 iface_name: "lan0".to_string(),
                 subnet: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
@@ -311,7 +315,8 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
                 mode: LanRouteMode::Reachable,
             },
         );
-        routes.insert(
+        insert_v6(
+            "lan1",
             LanIPv6RouteKey {
                 iface_name: "lan1".to_string(),
                 subnet: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
@@ -326,7 +331,8 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
                 mode: LanRouteMode::Reachable,
             },
         );
-        routes.insert(
+        insert_v6(
+            "lan2",
             LanIPv6RouteKey {
                 iface_name: "lan2".to_string(),
                 subnet: Ipv6Addr::UNSPECIFIED,
@@ -341,7 +347,8 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
                 mode: LanRouteMode::Reachable,
             },
         );
-        routes.insert(
+        insert_v6(
+            "lan3",
             LanIPv6RouteKey {
                 iface_name: "lan3".to_string(),
                 subnet: Ipv6Addr::LOCALHOST,
@@ -356,7 +363,8 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
                 mode: LanRouteMode::Reachable,
             },
         );
-        routes.insert(
+        insert_v6(
+            "lan4",
             LanIPv6RouteKey {
                 iface_name: "lan4".to_string(),
                 subnet: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
@@ -414,19 +422,28 @@ fn remove_ipv6_lan_route_by_key_state_update_keeps_other_routes_for_same_iface()
 
         {
             let mut routes = service.ipv6_lan_ifaces.write().await;
-            let update_a =
-                service.upsert_ipv6_lan_route_by_key(&mut routes, key_a.clone(), route_a.clone());
-            let update_b =
-                service.upsert_ipv6_lan_route_by_key(&mut routes, key_b.clone(), route_b.clone());
+            let update_a = service.upsert_ipv6_lan_route_for_owner(
+                &mut routes,
+                "lan0",
+                key_a.clone(),
+                route_a.clone(),
+            );
+            let update_b = service.upsert_ipv6_lan_route_for_owner(
+                &mut routes,
+                "lan0",
+                key_b.clone(),
+                route_b.clone(),
+            );
 
             assert!(matches!(update_a, Ipv6LanRouteUpdate::Changed { removed: None, .. }));
             assert!(matches!(update_b, Ipv6LanRouteUpdate::Changed { removed: None, .. }));
 
-            let removed = service.remove_ipv6_lan_route_by_key_inner(&mut routes, &key_a);
+            let removed =
+                service.remove_ipv6_lan_route_by_key_for_owner_inner(&mut routes, "lan0", &key_a);
 
             assert_eq!(removed, Some(route_a));
-            assert!(!routes.contains_key(&key_a));
-            assert_eq!(routes.get(&key_b), Some(&route_b));
+            assert!(!routes["lan0"].contains_key(&key_a));
+            assert_eq!(routes["lan0"].get(&key_b), Some(&route_b));
         }
         assert_eq!(
             service.local_addr_view().load_ipv6_addrs().as_ref(),
@@ -2433,5 +2450,132 @@ fn sync_flow_wan_targets_skips_cache_invalidation_on_weight_swing_and_invalidate
         assert_eq!(dataplane.lan_cache_invalidations(), inv_before_clear + 1);
         service.clear_flow_wan_targets(5).await;
         assert_eq!(dataplane.lan_cache_invalidations(), inv_before_clear + 1);
+    });
+}
+
+#[test]
+fn ipv6_multi_owner_isolates_container_bridge_from_system_lan_service() {
+    run_async_test(async {
+        let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());
+        let service = IpRouteService::new(dataplane.clone());
+        let key = LanIPv6RouteKey {
+            iface_name: "docker0".to_string(),
+            subnet: "2001:db8:42::".parse().unwrap(),
+            prefix_len: 64,
+        };
+        let sys_route = ipv6_lan_route(
+            8,
+            "docker0",
+            "2001:db8:42::1".parse().unwrap(),
+            64,
+            LanRouteMode::Reachable,
+        );
+        let container_route = LanRouteInfo {
+            iface_ip: IpAddr::V6("2001:db8:42::2".parse().unwrap()),
+            ..sys_route.clone()
+        };
+
+        // Container bridge inserts first, then system LanIPv6Service claims the same prefix.
+        service
+            .insert_ipv6_lan_route_for_owner(
+                "container-bridge:docker0",
+                key.clone(),
+                container_route.clone(),
+            )
+            .await;
+        service.insert_ipv6_lan_route(key.clone(), sys_route.clone()).await;
+        let _ = dataplane.take_lan_ops();
+
+        // Removing the container bridge owner must NOT delete the active system route
+        // from either control plane or eBPF dataplane; it restores sys_route in place.
+        service.remove_ipv6_lan_route_for_owner("container-bridge:docker0").await;
+        assert_eq!(dataplane.take_lan_ops(), vec![LanRouteOp::Add(sys_route.clone())]);
+        assert_eq!(service.get_all_ipv6_lan_routes().await.get(&key), Some(&sys_route));
+        assert!(service.get_all_ipv6_lan_routes_by_owner().await.contains_key("docker0"));
+        assert!(
+            !service
+                .get_all_ipv6_lan_routes_by_owner()
+                .await
+                .contains_key("container-bridge:docker0")
+        );
+
+        // Re-inserting container route later must NOT shadow the active system route in dataplane.
+        service
+            .insert_ipv6_lan_route_for_owner(
+                "container-bridge:docker0",
+                key.clone(),
+                container_route,
+            )
+            .await;
+        assert_eq!(dataplane.take_lan_ops(), vec![LanRouteOp::Add(sys_route.clone())]);
+        assert_eq!(service.get_all_ipv6_lan_routes().await.get(&key), Some(&sys_route));
+    });
+}
+
+#[test]
+fn replace_lan_routes_for_owner_withdraws_removed_subnets_on_hot_change() {
+    run_async_test(async {
+        let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());
+        let service = IpRouteService::new(dataplane.clone());
+        let owner = "container-bridge:podman0";
+
+        let v4_a =
+            ipv4_lan_route(12, "podman0", Ipv4Addr::new(10, 89, 0, 1), 24, LanRouteMode::Reachable);
+        let v4_b =
+            ipv4_lan_route(12, "podman0", Ipv4Addr::new(10, 89, 1, 1), 24, LanRouteMode::Reachable);
+        service.replace_ipv4_lan_routes_for_owner(owner, vec![v4_a.clone()]).await;
+        assert_eq!(dataplane.take_lan_ops(), vec![LanRouteOp::Add(v4_a.clone())]);
+
+        // Unchanged replace is a strict no-op (zero dataplane churn).
+        service.replace_ipv4_lan_routes_for_owner(owner, vec![v4_a.clone()]).await;
+        assert!(dataplane.take_lan_ops().is_empty());
+
+        // Hot subnet change withdraws old 10.89.0.0/24 and installs 10.89.1.0/24.
+        service.replace_ipv4_lan_routes_for_owner(owner, vec![v4_b.clone()]).await;
+        assert_eq!(
+            dataplane.take_lan_ops(),
+            vec![LanRouteOp::Del(v4_a), LanRouteOp::Add(v4_b.clone())]
+        );
+        assert_eq!(service.get_all_ipv4_lan_routes().await.get(owner), Some(&vec![v4_b]));
+
+        // Symmetric IPv6 hot prefix change.
+        let k6_a = LanIPv6RouteKey {
+            iface_name: "podman0".to_string(),
+            subnet: "fd00:89::".parse().unwrap(),
+            prefix_len: 64,
+        };
+        let r6_a = ipv6_lan_route(
+            12,
+            "podman0",
+            "fd00:89::1".parse().unwrap(),
+            64,
+            LanRouteMode::Reachable,
+        );
+        let k6_b = LanIPv6RouteKey {
+            iface_name: "podman0".to_string(),
+            subnet: "fd00:90::".parse().unwrap(),
+            prefix_len: 64,
+        };
+        let r6_b = ipv6_lan_route(
+            12,
+            "podman0",
+            "fd00:90::1".parse().unwrap(),
+            64,
+            LanRouteMode::Reachable,
+        );
+        service.replace_ipv6_lan_routes_for_owner(owner, vec![(k6_a.clone(), r6_a.clone())]).await;
+        assert_eq!(dataplane.take_lan_ops(), vec![LanRouteOp::Add(r6_a.clone())]);
+
+        service.replace_ipv6_lan_routes_for_owner(owner, vec![(k6_a, r6_a.clone())]).await;
+        assert!(dataplane.take_lan_ops().is_empty());
+
+        service.replace_ipv6_lan_routes_for_owner(owner, vec![(k6_b.clone(), r6_b.clone())]).await;
+        assert_eq!(
+            dataplane.take_lan_ops(),
+            vec![LanRouteOp::Del(r6_a), LanRouteOp::Add(r6_b.clone())]
+        );
+        let v6_all = service.get_all_ipv6_lan_routes().await;
+        assert_eq!(v6_all.len(), 1);
+        assert_eq!(v6_all.get(&k6_b), Some(&r6_b));
     });
 }
