@@ -59,6 +59,10 @@ pub enum ServiceConfigError {
 
     #[error(transparent)]
     #[api_error(transparent)]
+    WanShaper(#[from] crate::domain::wan::shaper::error::WanShaperConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
     Nat(#[from] crate::domain::wan::nat::error::NatConfigError),
 
     #[error(transparent)]

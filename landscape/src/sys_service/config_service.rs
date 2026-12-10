@@ -287,6 +287,7 @@ impl LandscapeConfigService {
             ifaces: self.store.iface_store().list().await?,
             marks: self.store.flow_wan_service_store().list().await?,
             wan_links: self.store.wan_link_store().list().await?,
+            wan_link_shapers: self.store.wan_link_shaper_store().list().await?,
             flow_rules: self.store.flow_rule_store().list().await?,
             dns_rules: self.store.dns_rule_store().list().await?,
             dst_ip_mark: self.store.dst_ip_rule_store().list().await?,

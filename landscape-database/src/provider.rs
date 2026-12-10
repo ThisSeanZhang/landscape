@@ -26,7 +26,8 @@ use crate::{
     route_wan::repository::RouteWanServiceRepository,
     static_nat_mapping_v4::repository::StaticNatMappingV4Repository,
     static_nat_mapping_v6::repository::StaticNatMappingV6Repository,
-    wan_link::repository::WanLinkRepository, wifi::repository::WifiServiceRepository,
+    wan_link::repository::WanLinkRepository, wan_link_shaper::repository::WanLinkShaperRepository,
+    wifi::repository::WifiServiceRepository,
 };
 
 pub async fn db_action(
@@ -242,6 +243,7 @@ define_store!(
     firewall_rule_store: (FirewallRuleRepository, firewall_rules),
     firewall_blacklist_store: (FirewallBlacklistRepository, firewall_blacklists),
     wan_link_store: (WanLinkRepository, wan_links),
+    wan_link_shaper_store: (WanLinkShaperRepository, wan_link_shapers),
     flow_rule_store: (FlowConfigRepository, flow_rules),
     flow_wan_service_store: (FlowWanServiceRepository, marks),
     dst_ip_rule_store: (DstIpRuleRepository, dst_ip_mark),

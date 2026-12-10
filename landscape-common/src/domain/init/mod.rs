@@ -28,6 +28,7 @@ use crate::domain::wan::firewall::FirewallRuleConfig;
 use crate::domain::wan::firewall::blacklist::FirewallBlacklistConfig;
 use crate::domain::wan::link::WanLinkConfig;
 use crate::domain::wan::route::RouteWanServiceConfig;
+use crate::domain::wan::shaper::WanLinkShaperConfig;
 use crate::system::config::LandscapeConfig;
 
 /// Boot/import config snapshot.
@@ -45,6 +46,8 @@ pub struct InitConfig {
     pub marks: Vec<FlowWanServiceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub wan_links: Vec<WanLinkConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wan_link_shapers: Vec<WanLinkShaperConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub flow_rules: Vec<FlowConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

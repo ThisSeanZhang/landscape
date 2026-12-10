@@ -15,6 +15,7 @@ pub mod ops;
 pub mod provider;
 pub mod rollback;
 pub mod wan_link;
+pub mod wan_link_shaper;
 pub mod wifi;
 
 pub mod dst_ip_rule;
