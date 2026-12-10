@@ -148,7 +148,7 @@ def cake_tin_bytes():
     raise RuntimeError("cake per-tin byte counters not found in tc output")
 
 
-def upload(size):
+def upload(size, host=WAN_IP):
     return float(
         peer(
             client,
@@ -156,7 +156,7 @@ def upload(size):
             "-c",
             SENDER,
             str(size),
-            WAN_IP,
+            host,
             str(SINK_PORT),
             timeout=40,
         )
@@ -251,6 +251,28 @@ assert delta[1] < PAYLOAD_BYTES // 4, (
     f"upload leaked into Best Effort instead of the configured tin ({delta[1]})"
 )
 print("PASS upload classified into the CAKE Voice tin", flush=True)
+
+# Unclassified traffic (no matching rule, fresh destination) must default to
+# Best Effort instead of falling back to DSCP (unreliable under native PPPoE).
+OTHER_IP = "198.51.100.7"
+peer(wan, "ip", "addr", "add", f"{OTHER_IP}/24", "dev", "eth1")
+time.sleep(0.5)
+before_unclassified = cake_tin_bytes()
+upload(PAYLOAD_BYTES, OTHER_IP)
+after_unclassified = cake_tin_bytes()
+unclassified = [a - b for a, b in zip(after_unclassified, before_unclassified)]
+print(
+    f"unclassified tin byte deltas: bulk={unclassified[0]} "
+    f"best_effort={unclassified[1]} video={unclassified[2]} voice={unclassified[3]}",
+    flush=True,
+)
+assert unclassified[1] > PAYLOAD_BYTES * 3 // 4, (
+    f"unclassified upload did not default to Best Effort (delta {unclassified[1]})"
+)
+assert unclassified[3] < PAYLOAD_BYTES // 4, (
+    f"unclassified upload leaked into Voice ({unclassified[3]})"
+)
+print("PASS unclassified upload defaults to the Best Effort tin", flush=True)
 
 # Deleting the WAN link must remove the tc tree via the shaper reconcile hook.
 print("deleting WAN link...", flush=True)

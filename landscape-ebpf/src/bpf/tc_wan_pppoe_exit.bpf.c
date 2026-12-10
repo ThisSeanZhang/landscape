@@ -58,10 +58,11 @@ SEC("tc/egress")
 int tc_wan_pppoe_exit_redirect(struct __sk_buff *skb) {
     // Fold the CAKE tin minor (already in skb->priority low bits) into the
     // leaf cake handle (0x100 + chain id) before stamping the chain id.
+    // Unclassified defaults to Best Effort so cake never falls back to DSCP,
+    // which is unreliable under native PPPoE encapsulation.
     u32 qos = skb->priority & 0xFu;
-    if (qos >= 1 && qos <= 4) {
-        skb->priority = ((0x100u + current_chain) << 16) | qos;
-    }
+    if (qos < 1 || qos > 4) qos = 2;
+    skb->priority = ((0x100u + current_chain) << 16) | qos;
     skb->mark = current_chain;
     tc_pppoe_encap(skb);
     struct vlan_egress_cfg cfg = vlan_cfg;
