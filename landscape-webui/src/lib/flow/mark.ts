@@ -14,6 +14,7 @@ export function createWanIpRule(
     remark: obj?.remark ?? "",
     flow_id: obj?.flow_id ?? 0,
     override_dns: obj?.override_dns ?? false,
+    qos: obj?.qos ?? null,
     update_at: obj?.update_at,
   };
 }

@@ -52,6 +52,9 @@ async function deleteRule() {
       <div class="egress">
         <span>{{ t("flow.rule_card.traffic_routing") }}</span>
         <FlowMarkExhibit :mark="rule.mark" :flow_id="rule.flow_id" />
+        <n-tag v-if="rule.qos" size="small" :bordered="false" type="info">
+          {{ t(`flow.qos.${rule.qos}`) }}
+        </n-tag>
       </div>
     </template>
     <template #source="{ source }">

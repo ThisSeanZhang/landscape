@@ -101,6 +101,7 @@ export function createDnsRule(obj: Partial<DNSRuleConfig> = {}): DNSRuleConfig {
     source: obj?.source ?? [],
     flow_id: obj?.flow_id ?? 0,
     filter: obj?.filter ?? "unfilter",
+    qos: obj?.qos ?? null,
     update_at: obj?.update_at,
     upstream_id: obj?.upstream_id ?? "",
   };

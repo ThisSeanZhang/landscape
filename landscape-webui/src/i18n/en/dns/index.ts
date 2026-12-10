@@ -2,6 +2,7 @@ export default {
   rule_edit: {
     title: "Rule Editor",
     priority: "Priority",
+    qos: "QoS class",
     remark: "Remark",
     filter_result: "Filter result",
     upstream_select: "DNS upstream",

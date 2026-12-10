@@ -24,6 +24,7 @@ import {
 import { useDialog, useMessage } from "naive-ui";
 import { computed, ref, watch } from "vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";
+import QosClassSelect from "@/components/common/QosClassSelect.vue";
 import DomainMatchInput from "@/components/dns/DomainMatchInput.vue";
 import FlowMarkEdit from "@/components/flow/FlowMarkEdit.vue";
 import {
@@ -321,6 +322,10 @@ async function append_import_rules() {
         </n-form-item-gi>
         <n-form-item-gi :span="5" :label="t('dns.rule_edit.remark')">
           <n-input v-model:value="rule.name" type="text" />
+        </n-form-item-gi>
+
+        <n-form-item-gi :span="5" :label="t('dns.rule_edit.qos')">
+          <QosClassSelect v-model:qos="rule.qos" style="max-width: 320px" />
         </n-form-item-gi>
 
         <n-form-item-gi :span="5" :label="t('flow.rule_card.traffic_routing')">

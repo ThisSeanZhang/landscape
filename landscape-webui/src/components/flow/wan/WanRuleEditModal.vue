@@ -5,6 +5,7 @@ import { useMessage } from "naive-ui";
 import { ChangeCatalog } from "@vicons/carbon";
 
 import ConfigModal from "@/components/common/ConfigModal.vue";
+import QosClassSelect from "@/components/common/QosClassSelect.vue";
 import FlowMarkEdit from "@/components/flow/FlowMarkEdit.vue";
 import GeoRuleKeySelect from "@/components/geo/GeoRuleKeySelect.vue";
 import IpEdit from "@/components/IpEdit.vue";
@@ -166,6 +167,10 @@ async function append_import_rules() {
             <template #unchecked> 不覆盖 </template>
           </n-switch>
         </n-form-item-gi> -->
+
+        <n-form-item-gi :span="5" :label="t('flow.wan_rule_edit.qos')">
+          <QosClassSelect v-model:qos="rule.qos" style="max-width: 320px" />
+        </n-form-item-gi>
 
         <n-form-item-gi
           :span="5"

@@ -1,4 +1,37 @@
 export default {
+  tabs: {
+    rules: "分流规则",
+    shaper: "出口整形",
+  },
+  qos: {
+    unset: "不设置",
+    bulk: "下载 / 大文件",
+    best_effort: "普通上网",
+    video: "视频 / 流媒体",
+    voice: "游戏 / 语音",
+  },
+  shaper: {
+    description:
+      "为每条 WAN 链路设置 CAKE 出口限速；分类（进入哪个 tin）由分流规则中的 QoS 分类决定。",
+    configured: "已配置",
+    unconfigured: "未配置",
+    egress_kbps: "出口限速",
+    diffserv: "队列调度模式",
+    diffserv4: "四队列",
+    best_effort: "单队列",
+    overhead: "封装开销",
+    mpu: "最小包长 (MPU)",
+    name: "名称",
+    name_placeholder: "可选，仅用于备注",
+    options: "CAKE 选项",
+    wash: "清除 DSCP (wash)",
+    ack_filter: "ACK 过滤",
+    rate_required: "启用整形时必须填写大于 0 的限速值",
+    saved: "已保存",
+    deleted: "已删除",
+    empty: "没有可用的 WAN 链路",
+    auto: "自动",
+  },
   default_card: {
     title: "默认 Flow",
     target_ip: "目标 IP",
@@ -114,6 +147,7 @@ export default {
   wan_rule_edit: {
     title: "规则编辑",
     priority: "优先级",
+    qos: "QoS 分类",
     enabled: "启用",
     egress_select: "选择流量出口",
     remark: "备注",

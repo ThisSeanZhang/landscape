@@ -1,4 +1,37 @@
 export default {
+  tabs: {
+    rules: "Flow Rules",
+    shaper: "Egress Shaping",
+  },
+  qos: {
+    unset: "Not set",
+    bulk: "Downloads",
+    best_effort: "General web",
+    video: "Video / streaming",
+    voice: "Gaming / voice",
+  },
+  shaper: {
+    description:
+      "Set the CAKE egress rate for each WAN link; the tin a packet enters is chosen by the QoS class on flow rules.",
+    configured: "Configured",
+    unconfigured: "Not configured",
+    egress_kbps: "Egress rate",
+    diffserv: "Diffserv mode",
+    diffserv4: "Diffserv4",
+    best_effort: "Best Effort",
+    overhead: "Overhead",
+    mpu: "Min packet size (MPU)",
+    name: "Name",
+    name_placeholder: "Optional, remark only",
+    options: "CAKE options",
+    wash: "Wash DSCP",
+    ack_filter: "ACK filter",
+    rate_required: "A rate greater than 0 is required when shaping is enabled",
+    saved: "Saved",
+    deleted: "Deleted",
+    empty: "No WAN link available",
+    auto: "Auto",
+  },
   default_card: {
     title: "Default Flow",
     target_ip: "Destination IP",
@@ -119,6 +152,7 @@ export default {
   wan_rule_edit: {
     title: "Rule Editor",
     priority: "Priority",
+    qos: "QoS class",
     enabled: "Enabled",
     egress_select: "Select traffic egress",
     remark: "Remark",

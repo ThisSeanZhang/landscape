@@ -2,6 +2,7 @@ export default {
   rule_edit: {
     title: "规则编辑",
     priority: "优先级",
+    qos: "QoS 分类",
     remark: "备注",
     filter_result: "是否过滤结果",
     upstream_select: "DNS 上游选择",

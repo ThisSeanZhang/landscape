@@ -70,6 +70,14 @@ async function deleteRule() {
         <dt>{{ t("flow.rule_card.traffic_routing") }}</dt>
         <dd><FlowMarkExhibit :mark="rule.mark" :flow_id="rule.flow_id" /></dd>
       </div>
+      <div v-if="rule.qos">
+        <dt>{{ t("dns.rule_edit.qos") }}</dt>
+        <dd>
+          <n-tag size="small" :bordered="false" type="info">
+            {{ t(`flow.qos.${rule.qos}`) }}
+          </n-tag>
+        </dd>
+      </div>
       <div>
         <dt>{{ t("dns.rule_card.answer_filter") }}</dt>
         <dd>
