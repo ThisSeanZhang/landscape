@@ -360,12 +360,12 @@ fn pppoe_exit_swap_restores_only_the_latest_session() {
         ..Default::default()
     };
 
-    let first = dp.install_tc_pppoe_exit(&tmpl).unwrap();
+    let first = dp.install_tc_pppoe_exit(&tmpl, 1492).unwrap();
     let first_id = tc_egress_exit_id(&dp);
     assert_ne!(first_id, plain);
     assert_eq!(root_egress_exit_id(&dp), first_id);
 
-    let second = dp.install_tc_pppoe_exit(&tmpl).unwrap();
+    let second = dp.install_tc_pppoe_exit(&tmpl, 1492).unwrap();
     let second_id = tc_egress_exit_id(&dp);
     assert_ne!(second_id, first_id);
     drop(first);

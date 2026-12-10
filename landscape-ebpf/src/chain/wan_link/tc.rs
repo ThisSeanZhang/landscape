@@ -207,6 +207,7 @@ impl WanLinkDataplane {
     fn load_pppoe_tc_exit(
         tmpl: &BpfPppoeTmpl,
         vlan: crate::chain::wan_ctrl::VlanEncap,
+        mtu: u16,
     ) -> LdEbpfResult<(crate::skel::tc_wan_pppoe_exit::TcWanPppoeExitSkel<'static>, OwnedOpenObject)>
     {
         let builder = crate::skel::tc_wan_pppoe_exit::TcWanPppoeExitSkelBuilder::default();
@@ -214,6 +215,9 @@ impl WanLinkDataplane {
         let mut open_skel = bpf_ctx!(builder.open(obj), "open tc_wan_pppoe_exit skeleton")?;
         let rodata = open_skel.maps.rodata_data.as_deref_mut().unwrap();
         rodata.pppoe_tmpl = *tmpl;
+        if mtu != 0 {
+            rodata.pppoe_mtu = mtu;
+        }
         rodata.vlan_cfg.layers = vlan.layers();
         rodata.vlan_cfg.outer_tpid = vlan.outer_tpid_be();
         rodata.vlan_cfg.outer_tci = vlan.outer_tci_be();
@@ -228,6 +232,7 @@ impl WanLinkDataplane {
     pub(crate) fn install_tc_pppoe_exit(
         self: &Arc<Self>,
         tmpl: &BpfPppoeTmpl,
+        mtu: u16,
     ) -> LdEbpfResult<TcPppoeExitGuard> {
         let mut inner = self.inner.lock().unwrap();
         if inner.closed {
@@ -243,7 +248,7 @@ impl WanLinkDataplane {
             });
         }
 
-        let (skel, backing) = Self::load_pppoe_tc_exit(tmpl, self.vlan)?;
+        let (skel, backing) = Self::load_pppoe_tc_exit(tmpl, self.vlan, mtu)?;
         let prog_fd = skel.progs.tc_wan_pppoe_exit_redirect.as_fd().as_raw_fd();
         self.tc_wan_egress_exit_map.update(
             &0u32.to_ne_bytes(),
