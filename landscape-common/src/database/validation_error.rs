@@ -88,4 +88,8 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Gateway(#[from] crate::domain::gateway::error::GatewayRuleConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Container(#[from] crate::system::container::ContainerApiError),
 }

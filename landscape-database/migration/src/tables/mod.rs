@@ -20,6 +20,7 @@ pub mod geo;
 pub mod route;
 
 pub mod cert;
+pub mod container;
 pub mod ddns;
 pub mod dns_provider_profile;
 pub mod enrolled_device;

@@ -310,6 +310,8 @@ impl LandscapeConfigService {
             gateway_rules: self.store.gateway_http_upstream_store().list().await?,
             ddns_jobs: self.store.ddns_job_store().list().await?,
             dns_provider_profiles: self.store.dns_provider_profile_store().list().await?,
+            container_networks: self.store.container_network_store().list().await?,
+            containers: self.store.container_store().list().await?,
         })
     }
 

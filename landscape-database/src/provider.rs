@@ -11,7 +11,9 @@ use sea_orm::{
 
 use crate::{
     cert::repository::CertRepository, cert_account::repository::CertAccountRepository,
-    ddns::repository::DdnsJobRepository, dhcp_v4_server::repository::DHCPv4ServerRepository,
+    container::repository::ContainerRepository,
+    container_network::repository::ContainerNetworkRepository, ddns::repository::DdnsJobRepository,
+    dhcp_v4_server::repository::DHCPv4ServerRepository,
     dns_provider_profile::repository::DnsProviderProfileRepository,
     dns_redirect::repository::DNSRedirectRuleRepository, dns_rule::repository::DNSRuleRepository,
     dns_upstream::repository::DnsUpstreamRepository, dst_ip_rule::repository::DstIpRuleRepository,
@@ -263,6 +265,8 @@ define_store!(
     gateway_http_upstream_store: (GatewayHttpUpstreamRepository, gateway_rules),
     dns_provider_profile_store: (DnsProviderProfileRepository, dns_provider_profiles),
     ddns_job_store: (DdnsJobRepository, ddns_jobs),
+    container_network_store: (ContainerNetworkRepository, container_networks),
+    container_store: (ContainerRepository, containers),
 );
 
 #[cfg(test)]

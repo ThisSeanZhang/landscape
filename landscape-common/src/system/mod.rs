@@ -4,6 +4,7 @@ pub mod auth;
 pub mod capability;
 pub mod client;
 pub mod config;
+pub mod container;
 pub mod dns;
 pub mod docker;
 pub mod gateway;

@@ -4,6 +4,8 @@ pub mod repository;
 pub(crate) mod validator;
 pub(crate) mod writer;
 
+pub mod container;
+pub mod container_network;
 pub mod ddns;
 pub mod dhcp_v4_server;
 pub mod dns_provider_profile;
