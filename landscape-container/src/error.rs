@@ -13,6 +13,9 @@ pub enum ContainerError {
 
     #[error("unsupported: {0}")]
     Unsupported(String),
+
+    #[error("user not found: {0}")]
+    UserNotFound(String),
 }
 
 pub type ContainerResult<T> = Result<T, ContainerError>;

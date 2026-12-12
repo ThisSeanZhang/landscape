@@ -20,33 +20,21 @@ futures = { workspace = true }
 tracing = { workspace = true }
 
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync", "macros", "fs", "io-util"] }
+nix = { workspace = true, features = ["fs", "mount", "user"] }
 
-# Heavy image stack, gated behind the `image` feature so builds that do not
-# need registry pulls stay lean.
-oci-client = { workspace = true, optional = true }
-oci-spec = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
-tar = { workspace = true, optional = true }
-flate2 = { workspace = true, optional = true }
-zstd = { workspace = true, optional = true }
-xattr = { workspace = true, optional = true }
+# Native container stack. This crate is itself an optional dependency of the
+# `landscape` service, which is where the opt-in happens.
+libcontainer = { workspace = true }
+oci-client = { workspace = true }
+oci-spec = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
+zstd = { workspace = true }
+xattr = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 
-[features]
-default = []
-# Registry pull + OCI image -> per-layer content store pipeline.
-image = [
-    "dep:oci-client",
-    "dep:oci-spec",
-    "dep:sha2",
-    "dep:tar",
-    "dep:flate2",
-    "dep:zstd",
-    "dep:xattr",
-]
-
 [[example]]
 name = "pull_busybox"
-required-features = ["image"]

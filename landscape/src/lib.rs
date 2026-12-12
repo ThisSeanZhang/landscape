@@ -12,6 +12,7 @@ pub mod boot;
 pub mod arp;
 pub mod cert;
 pub mod config_service;
+#[cfg(feature = "container")]
 pub mod container;
 pub mod ddns;
 pub mod dns;

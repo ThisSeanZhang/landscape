@@ -216,6 +216,13 @@ bollard = "0.21.1"
 # Native container image stack (see landscape-container).
 oci-client = "0.18.0"
 oci-spec = "0.10.0"
+# Embedded OCI runtime backend (libcontainer / youki core). `cgroupsv2_devices`
+# is required for linux.resources.devices to be enforced on cgroup v2.
+libcontainer = { version = "0.8.0", default-features = false, features = [
+    "v2",
+    "libseccomp",
+    "cgroupsv2_devices",
+] }
 tar = { version = "0.4.46", features = ["xattr"] }
 flate2 = "1.1.9"
 zstd = "0.13.3"

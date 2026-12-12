@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 landscape-ebpf = { path = "../landscape-ebpf" }
 landscape-common = { path = "../landscape-common" }
-landscape-container = { path = "../landscape-container", features = ["image"] }
+landscape-container = { path = "../landscape-container", optional = true }
 landscape-core = { path = "../landscape-core" }
 landscape-database = { path = "../landscape-database" }
 landscape-dns = { path = "../landscape-dns" }
@@ -100,6 +100,7 @@ postgres-driver = ["landscape-database/postgres-driver"]
 mysql-driver = ["landscape-database/mysql-driver"]
 e2e-acme = ["landscape-common/e2e-acme"]
 default = ["metric-persistent"]
+container = ["dep:landscape-container"]
 gateway = ["dep:landscape-gateway"]
 metric-persistent = ["landscape-metric/metric-persistent"]
 mem-track = ["landscape-common/mem-track", "landscape-metric/mem-track"]

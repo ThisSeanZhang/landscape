@@ -7,6 +7,7 @@ use crate::LandscapeApp;
 use crate::auth::get_auth_openapi_router;
 use crate::cert::accounts::get_cert_account_paths;
 use crate::cert::certs::get_cert_paths;
+#[cfg(feature = "container")]
 use crate::container::get_container_paths;
 use crate::devices::get_enrolled_device_config_paths;
 use crate::dns::ddns::get_ddns_paths;
@@ -240,6 +241,7 @@ pub fn build_docker_openapi_router() -> OpenApiRouter<LandscapeApp> {
 }
 
 /// /container — native container images
+#[cfg(feature = "container")]
 pub fn build_container_openapi_router() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new().merge(get_container_paths())
 }
@@ -343,9 +345,12 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
     spec.merge(docker_openapi);
 
     // /api/v1/container
-    let (_, mut container_openapi) = build_container_openapi_router().split_for_parts();
-    prefix_paths(&mut container_openapi, "/api/v1/container");
-    spec.merge(container_openapi);
+    #[cfg(feature = "container")]
+    {
+        let (_, mut container_openapi) = build_container_openapi_router().split_for_parts();
+        prefix_paths(&mut container_openapi, "/api/v1/container");
+        spec.merge(container_openapi);
+    }
 
     // /api/v1/metrics
     let (_, mut metrics_openapi) = build_metrics_openapi_router().split_for_parts();
@@ -470,6 +475,7 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "container")]
     #[test]
     fn container_image_paths_are_registered() {
         let spec = build_full_openapi_spec();

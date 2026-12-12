@@ -8,6 +8,8 @@ use landscape_core::time::SyncTimeService;
 use landscape_ebpf::maps::LandscapeMapPath;
 use landscape_ebpf::maps::route::cache::RouteCache;
 
+#[cfg(feature = "container")]
+use landscape::container::LandscapeContainerService;
 use landscape::{
     cert::{account_service::CertAccountService, order_service::CertService},
     config_service::enrolled_device_service::EnrolledDeviceService,
@@ -15,7 +17,6 @@ use landscape::{
     config_service::iface_service::IfaceManagerService,
     config_service::static_nat4_mapping_service::StaticNat4MappingService,
     config_service::static_nat6_mapping_service::StaticNat6MappingService,
-    container::LandscapeContainerService,
     ddns::DdnsService,
     dns::{
         provider_profile_service::DnsProviderProfileService, redirect_service::DNSRedirectService,
@@ -58,6 +59,7 @@ pub struct LandscapeApp {
     /// (identity + addresses) for API point reads.
     pub(crate) lan_device_directory: Arc<LanDeviceDirectory>,
     pub(crate) docker_service: LandscapeDockerService,
+    #[cfg(feature = "container")]
     pub(crate) container_service: LandscapeContainerService,
     pub(crate) ebpf_service: LandscapeEbpfService,
 
