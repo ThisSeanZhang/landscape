@@ -31,7 +31,7 @@ use landscape::{
     wan_link_service::probe::IcmpV4Probe,
     wan_service::generate_wan_iid,
     wan_service::wan_route_service::RouteWanServiceManagerService,
-    wan_shaper::{TcShaperDataplane, WanShaperService},
+    wan_shaper::{TcShaperDataplane, WanShaperService, XdpShaperDataplane},
     wifi::WifiServiceManagerService,
 };
 
@@ -312,8 +312,13 @@ pub(crate) async fn build_app(
     // WAN egress shaper: tc-backed reconciler over the shaper + WAN link stores.
     // Applied at startup (main), on iface-up events, after WAN link writes, and
     // torn down at shutdown.
-    let wan_shaper_service =
-        WanShaperService::new(db_store_provider.clone(), Arc::new(TcShaperDataplane::new()));
+    let wan_shaper_service = WanShaperService::new(
+        db_store_provider.clone(),
+        Arc::new(XdpShaperDataplane::new(
+            TcShaperDataplane::new(),
+            ebpf_rt.backbone().shaped_chains.clone(),
+        )),
+    );
 
     // WAN link service: replaces the former per-iface WAN service managers
     // (ipconfig / nat / mss clamp / firewall / ipv6-pd / pppd). It owns a shaper

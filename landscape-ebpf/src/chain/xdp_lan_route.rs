@@ -129,6 +129,7 @@ pub fn init_xdp_lan_route(
         "xdp_lan_route pin frag6_cache_lan"
     )?;
 
+    rt.backbone().shaped_chains.reuse(&mut open_skel.maps.shaped_chains)?;
     let skel = bpf_ctx!(open_skel.load(), "load xdp_lan_route skeleton")?;
 
     let link = rt.xdp_attach().attach_native(&skel.progs.xdp_lan_route, ifindex)?;
