@@ -24,6 +24,8 @@ static __always_inline int xdp_handoff_check(struct __sk_buff *skb, bool from_la
         }
         if (ho->magic == XDP_HANDOFF_TC_REDIRECT_MAGIC) {
             skb->mark = ho->payload.tc_redirect.mark;
+            if (from_lan && ho->payload.tc_redirect.qos)
+                tc_apply_qos_priority(skb, ho->payload.tc_redirect.qos);
             // Stamp cb like pick_wan does: the target's tc egress entry enters the
             // link chain through these flags. Without them the skb carries stale cb
             // from recycled sk_buffs and dies at the egress root tail call.

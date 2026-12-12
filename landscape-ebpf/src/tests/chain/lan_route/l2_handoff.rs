@@ -84,8 +84,15 @@ struct XdpTcRedirectMeta {
     mark: u32,
     target_ifindex: u32,
     link_chain_id: u16,
-    _pad: u16,
+    qos: u8,
+    _pad: u8,
     _reserved: [u8; 8],
+}
+
+#[test]
+fn tc_redirect_qos_uses_existing_handoff_padding() {
+    assert_eq!(std::mem::size_of::<XdpTcRedirectMeta>(), 24);
+    assert_eq!(std::mem::offset_of!(XdpTcRedirectMeta, qos), 14);
 }
 
 fn mac_word(mac: [u8; 6]) -> u64 {
@@ -497,6 +504,7 @@ fn run_tc_egress_stage(
     let mut ctx_in = TestSkb {
         ifindex: meta.target_ifindex,
         mark: meta.mark,
+        priority: u32::from(meta.qos),
         cb: [1, u32::from(meta.link_chain_id) << 16, 0, 0, 0],
         ..Default::default()
     };
@@ -592,4 +600,99 @@ fn xdp_to_tc_cold_vs_warm_staged_v4() {
 #[test]
 fn xdp_to_tc_cold_vs_warm_staged_v6() {
     run_staged_test_run(Family::V6);
+}
+
+#[test]
+fn shaped_chain_switch_replays_qos_from_warm_xdp_routes() {
+    use crate::maps::flow_dns::{create_flow_dns_inner_map_v4, create_flow_dns_inner_map_v6};
+    use crate::route_backbone::ShapedChains;
+    use crate::skel::xdp_lan_exit::XdpLanExitSkelBuilder;
+    use landscape_common::domain::flow::FlowMarkInfo;
+
+    const WAN: u32 = 1;
+    let lan = find_non_lo_ifindex();
+    for family in [Family::V4, Family::V6] {
+        let pin = crate::tests::isolated_pin_root("shaped-handoff");
+        let case = seed_route(&pin, family, WAN, CHAIN);
+        let shaped = ShapedChains::new().unwrap();
+        let mut obj = MaybeUninit::uninit();
+        let mut builder = XdpLanRouteSkelBuilder::default();
+        builder.object_builder_mut().pin_root_path(&pin).unwrap();
+        let mut open = builder.open(&mut obj).unwrap();
+        case.reuse_cache(&mut open.maps.rt_cache_ctrl_map, &mut open.maps.rt_cache_arena);
+        shaped.reuse(&mut open.maps.shaped_chains).unwrap();
+        let route = open.load().unwrap();
+        let mut exit_obj = MaybeUninit::uninit();
+        let exit = XdpLanExitSkelBuilder::default().open(&mut exit_obj).unwrap().load().unwrap();
+        route
+            .maps
+            .xdp_lan_pipe_root_progs
+            .update(
+                &u32::from(CHAIN).to_ne_bytes(),
+                &exit.progs.xdp_lan_exit.as_fd().as_raw_fd().to_ne_bytes(),
+                MapFlags::ANY,
+            )
+            .unwrap();
+        route
+            .maps
+            .xdp_redirect_able
+            .update(&WAN.to_ne_bytes(), &1u32.to_ne_bytes(), MapFlags::ANY)
+            .unwrap();
+        let rule = FlowMarkInfo {
+            ip: match family {
+                Family::V4 => "203.0.113.9",
+                Family::V6 => "2001:db8:113::9",
+            }
+            .parse()
+            .unwrap(),
+            mark: 0x0300,
+            priority: 100,
+            qos: 4,
+        };
+        match family {
+            Family::V4 => create_flow_dns_inner_map_v4(&route.maps.flow4_dns_map, 0, &[rule]),
+            Family::V6 => create_flow_dns_inner_map_v6(&route.maps.flow6_dns_map, 0, &[rule]),
+        }
+        let prog = &route.progs.xdp_lan_route;
+        let direct = || {
+            let mut ctx = HandoffXdpMd {
+                data_end: case.packet.len() as u32,
+                ingress_ifindex: lan,
+                ..Default::default()
+            };
+            let result = prog
+                .test_run(ProgramInput {
+                    data_in: Some(&case.packet),
+                    context_in: Some(ctx.as_mut_bytes()),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(result.return_value, 4, "XDP_REDIRECT");
+        };
+        shaped.set(CHAIN + 1, true).unwrap();
+        direct();
+        assert_eq!(case.cached_ifindex(), Some(WAN));
+        case.remove_slot();
+        shaped.set(CHAIN, true).unwrap();
+        let (action, meta, frame) = run_xdp_stage(prog, &case.packet, lan);
+        assert_eq!(action, XDP_PASS);
+        assert_eq!(meta.magic, XDP_HANDOFF_TC_REDIRECT_MAGIC);
+        assert_eq!(meta.mark, 0x0300);
+        assert_eq!((meta.target_ifindex, meta.link_chain_id, meta.qos), (WAN, CHAIN, 4));
+        assert_eq!(frame, case.packet);
+        shaped.set(CHAIN, false).unwrap();
+        direct();
+        // Capability can change without invalidating this route.
+        route.maps.xdp_redirect_able.delete(&WAN.to_ne_bytes()).unwrap();
+        let (action, meta, _) = run_xdp_stage(prog, &case.packet, lan);
+        assert_eq!(action, XDP_PASS);
+        assert_eq!(meta.magic, XDP_HANDOFF_TC_REDIRECT_MAGIC);
+        assert_eq!((meta.target_ifindex, meta.qos), (WAN, 0));
+        route
+            .maps
+            .xdp_redirect_able
+            .update(&WAN.to_ne_bytes(), &1u32.to_ne_bytes(), MapFlags::ANY)
+            .unwrap();
+        direct();
+    }
 }

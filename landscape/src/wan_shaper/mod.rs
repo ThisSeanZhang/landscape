@@ -10,6 +10,7 @@
 //! tree down at shutdown. Config-write hooks (shaper / WAN link changes) are
 //! not wired yet because there is no shaper write API.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use landscape_common::database::ServiceConfigError;
@@ -21,6 +22,8 @@ use landscape_common::domain::wan::shaper::error::WanShaperConfigError;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use landscape_database::wan_link::repository::WanLinkRepository;
 use landscape_database::wan_link_shaper::repository::WanLinkShaperRepository;
+use landscape_ebpf::route_backbone::ShapedChains;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::netlink::qdisc::{self, IfaceShaperPlan, LinkShaperSpec};
@@ -84,6 +87,89 @@ impl WanShaperService {
     /// permissions, legacy receipt migration, and `tc` JSON capability).
     pub async fn preflight(&self) -> Result<(), String> {
         self.dataplane.preflight().await
+    }
+}
+
+/// Serialize XDP switch changes around the executor, including shutdown.
+/// Keep all previous interfaces until their removal has been confirmed.
+pub struct XdpShaperDataplane {
+    inner: TcShaperDataplane,
+    shaped: Arc<ShapedChains>,
+    active: Mutex<HashMap<u16, HashSet<String>>>,
+}
+
+impl XdpShaperDataplane {
+    pub fn new(inner: TcShaperDataplane, shaped: Arc<ShapedChains>) -> Self {
+        Self { inner, shaped, active: Mutex::default() }
+    }
+
+    async fn apply(&self, plans: &[IfaceShaperPlan], shutdown: bool) -> Vec<(String, String)> {
+        let mut active = self.active.lock().await;
+        let mut desired = HashSet::new();
+        for plan in plans {
+            for link in &plan.links {
+                let chain = link.chain_id;
+                desired.insert((chain, plan.iface.as_str()));
+                if !active.contains_key(&chain)
+                    && let Err(err) = self.shaped.set(chain, true)
+                {
+                    return vec![(plan.iface.clone(), err.to_string())];
+                }
+                active.entry(chain).or_default().insert(plan.iface.clone());
+            }
+        }
+
+        // A missing device can be silently deferred by the executor. Check
+        // identity on both sides of a removal, only on the control path.
+        let mut retiring = HashMap::new();
+        for (chain, ifaces) in active.iter() {
+            for iface in ifaces {
+                if !desired.contains(&(*chain, iface.as_str())) && !retiring.contains_key(iface) {
+                    let index = crate::get_iface_by_name(iface).await.map(|d| d.index);
+                    retiring.insert(iface.clone(), index);
+                }
+            }
+        }
+        let mut errors = if shutdown {
+            self.inner.teardown_all().await
+        } else {
+            self.inner.reconcile(plans).await
+        };
+        // Errors can be global or follow a partial apply. Retry retirement
+        // on the next successful reconcile without guessing ownership.
+        if !errors.is_empty() {
+            return errors;
+        }
+        for (iface, index) in &mut retiring {
+            if *index != crate::get_iface_by_name(iface).await.map(|d| d.index) {
+                *index = None;
+            }
+        }
+        active.retain(|chain, ifaces| {
+            ifaces.retain(|iface| {
+                desired.contains(&(*chain, iface.as_str())) || retiring[iface].is_none()
+            });
+            if !ifaces.is_empty() {
+                return true;
+            }
+            if let Err(err) = self.shaped.set(*chain, false) {
+                errors.push((format!("chain {chain}"), err.to_string()));
+                return true;
+            }
+            false
+        });
+        errors
+    }
+}
+
+#[async_trait::async_trait]
+impl WanShaperDataplane for XdpShaperDataplane {
+    async fn reconcile(&self, plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
+        self.apply(plans, false).await
+    }
+
+    async fn teardown_all(&self) -> Vec<(String, String)> {
+        self.apply(&[], true).await
     }
 }
 

@@ -114,7 +114,47 @@ fn clear_map_entries(map: &libbpf_rs::MapMut<'_>) {
     }
 }
 
+/// One unpinned switch per WAN chain. Shared by the shaper and every LAN
+/// attachment in this runtime, independent of interface attach/detach.
+pub struct ShapedChains(MapHandle);
+
+impl ShapedChains {
+    pub(crate) fn new() -> LdEbpfResult<Self> {
+        let slots = u32::from(landscape_common::domain::wan::link::LINK_CHAIN_ID_MAX) + 1;
+        let map = bpf_ctx!(
+            MapHandle::create(
+                MapType::Array,
+                Some("shaped_chains"),
+                4,
+                4,
+                slots,
+                &bpf_create_opts()
+            ),
+            "create shaped_chains"
+        )?;
+        Ok(Self(map))
+    }
+
+    pub(crate) fn reuse(&self, map: &mut OpenMapMut<'_>) -> LdEbpfResult<()> {
+        bpf_ctx!(map.reuse_fd(self.0.as_fd()), "reuse shaped_chains")?;
+        Ok(())
+    }
+
+    pub fn set(&self, chain: u16, enabled: bool) -> LdEbpfResult<()> {
+        bpf_ctx!(
+            self.0.update(
+                &u32::from(chain).to_ne_bytes(),
+                &u32::from(enabled).to_ne_bytes(),
+                MapFlags::ANY,
+            ),
+            "update shaped_chains"
+        )?;
+        Ok(())
+    }
+}
+
 pub struct RouteBackbone {
+    pub shaped_chains: Arc<ShapedChains>,
     paths: Arc<LandscapeMapPath>,
     /// The one global WAN dispatch-trie controller: owns the
     /// authoritative entry set and publishes through the seed arena that
@@ -227,6 +267,7 @@ impl RouteBackbone {
         let (route_wi, back_wi) = Self::init_wan_ingress_route(&paths, &route_cache)?;
 
         Ok(Self {
+            shaped_chains: Arc::new(ShapedChains::new()?),
             paths,
             trie: wan_trie,
             _seed: crate::maps::wan_trie::dispatcher::TrieTarget::from_parts(wan_trie_guard, skel),
