@@ -39,6 +39,7 @@ mod app;
 mod auth;
 mod bootstrap;
 mod cert;
+mod container;
 mod devices;
 mod dns;
 mod docker;
@@ -208,6 +209,7 @@ async fn run_system(
     let (devices_router, _) = openapi::build_devices_openapi_router().split_for_parts();
     let (cert_router, _) = openapi::build_cert_openapi_router().split_for_parts();
     let (docker_router, _) = openapi::build_docker_openapi_router().split_for_parts();
+    let (container_router, _) = openapi::build_container_openapi_router().split_for_parts();
     let (metrics_router, _) = openapi::build_metrics_openapi_router().split_for_parts();
     let (self_monitor_router, _) = openapi::build_self_monitor_openapi_router().split_for_parts();
     let (gateway_router, _) = openapi::build_gateway_openapi_router().split_for_parts();
@@ -232,6 +234,7 @@ async fn run_system(
         .nest("/devices", devices_router)
         .nest("/cert", cert_router)
         .nest("/docker", docker_router)
+        .nest("/container", container_router)
         .nest("/metrics", metrics_router)
         .nest("/self-monitor", self_monitor_router)
         .nest("/gateway", gateway_router)
@@ -242,6 +245,7 @@ async fn run_system(
     // /api/ws — WebSocket routes (query string token auth)
     let ws_route = Router::new()
         .nest("/docker", websocket::docker_task::get_docker_images_socks_paths().await)
+        .nest("/container", websocket::container_task::get_container_images_socks_paths().await)
         .nest("/pty", websocket::web_pty::get_web_pty_socks_paths().await)
         .with_state(landscape_app_status.clone())
         .merge(dump::get_tump_router())

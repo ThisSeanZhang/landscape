@@ -1,0 +1,19 @@
+//! Native container primitives for Landscape.
+//!
+//! This crate sits *below* the service layer. The first piece is the OCI image
+//! pipeline: images are pulled from a registry and stored as a global,
+//! content-addressed set of per-layer directories so layers are shared between
+//! images instead of being merged into one rootfs per image.
+//!
+//! Platform & format baseline:
+//! - Images are OCI image spec / Docker schema2 only (including zstd layers);
+//!   legacy Docker schema1 manifests are rejected.
+//! - Deletions are encoded as overlayfs whiteouts so layers can be stacked by
+//!   the runtime without being re-merged.
+
+pub mod error;
+
+#[cfg(feature = "image")]
+pub mod image;
+
+pub use error::{ContainerError, ContainerResult};

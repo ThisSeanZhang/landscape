@@ -49,6 +49,10 @@ pub enum ContainerApiError {
     #[api_error(id = "container.image_pull_failed", status = 500)]
     PullImageFailed,
 
+    #[error("too many concurrent image pull tasks, try again later")]
+    #[api_error(id = "container.too_many_tasks", status = 429)]
+    TooManyTasks,
+
     #[error("image not found")]
     #[api_error(id = "container.image_not_found", status = 404)]
     ImageNotFound,

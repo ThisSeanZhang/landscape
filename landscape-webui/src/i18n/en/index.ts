@@ -17,6 +17,7 @@ import dnsUi from "./dns/index";
 import dnsErr from "./dns/error";
 import dockerUi from "./docker/index";
 import dockerErr from "./docker/error";
+import containerErr from "./container/error";
 import firewallUi from "./firewall/index";
 import firewallErr from "./firewall/error";
 import flowUi from "./flow/index";
@@ -96,6 +97,7 @@ export default {
     ...dhcpV4Err,
     ...dnsErr,
     ...dockerErr,
+    ...containerErr,
     ...firewallErr,
     ...flowErr,
     ...gatewayErr,

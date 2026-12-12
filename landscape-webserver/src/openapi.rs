@@ -7,6 +7,7 @@ use crate::LandscapeApp;
 use crate::auth::get_auth_openapi_router;
 use crate::cert::accounts::get_cert_account_paths;
 use crate::cert::certs::get_cert_paths;
+use crate::container::get_container_paths;
 use crate::devices::get_enrolled_device_config_paths;
 use crate::dns::ddns::get_ddns_paths;
 use crate::dns::provider_profiles::get_dns_provider_profile_paths;
@@ -102,6 +103,8 @@ impl Modify for SecurityAddon {
         (name = "Docker", description = "Docker container management"),
         (name = "Docker Images", description = "Docker image management"),
         (name = "Docker Networks", description = "Docker network management"),
+        (name = "Container", description = "Native container management"),
+        (name = "Container Images", description = "Native container image management"),
         (name = "Metric", description = "Metric data and statistics"),
         (name = "Gateway", description = "HTTP/HTTPS reverse proxy gateway"),
     ),
@@ -125,6 +128,12 @@ impl Modify for SecurityAddon {
         landscape_common::domain::dns::DnsServiceStatus,
         // WebSocket types (no endpoint, registered for ORVAL codegen)
         landscape_common::system::docker::image::ImgPullEvent,
+        // Native container image API/websocket types
+        landscape_common::system::container::ContainerImageSummary,
+        landscape_common::system::container::ContainerImagePullReq,
+        landscape_common::system::container::ContainerImageTask,
+        landscape_common::system::container::ContainerImageTaskItem,
+        landscape_common::system::container::ContainerImageEvent,
         landscape_common::system::pty::LandscapePtySize,
         landscape_common::system::pty::LandscapePtyConfig,
         landscape_common::system::pty::PtyInMessage,
@@ -230,6 +239,11 @@ pub fn build_docker_openapi_router() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new().merge(get_docker_paths())
 }
 
+/// /container — native container images
+pub fn build_container_openapi_router() -> OpenApiRouter<LandscapeApp> {
+    OpenApiRouter::new().merge(get_container_paths())
+}
+
 /// /metrics — monitoring metrics
 pub fn build_metrics_openapi_router() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new().merge(get_metric_paths())
@@ -328,6 +342,11 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
     prefix_paths(&mut docker_openapi, "/api/v1/docker");
     spec.merge(docker_openapi);
 
+    // /api/v1/container
+    let (_, mut container_openapi) = build_container_openapi_router().split_for_parts();
+    prefix_paths(&mut container_openapi, "/api/v1/container");
+    spec.merge(container_openapi);
+
     // /api/v1/metrics
     let (_, mut metrics_openapi) = build_metrics_openapi_router().split_for_parts();
     prefix_paths(&mut metrics_openapi, "/api/v1/metrics");
@@ -425,6 +444,13 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
             ]
         },
         {
+            "name": "Container",
+            "tags": [
+                "Container",
+                "Container Images"
+            ]
+        },
+        {
             "name": "Metrics",
             "tags": ["Metric"]
         },
@@ -443,6 +469,20 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_image_paths_are_registered() {
+        let spec = build_full_openapi_spec();
+        for path in [
+            "/api/v1/container/images",
+            "/api/v1/container/images/pull",
+            "/api/v1/container/images/gc",
+            "/api/v1/container/images/{id}",
+            "/api/v1/container/images/tasks",
+        ] {
+            assert!(spec.paths.paths.contains_key(path), "missing OpenAPI path {path}");
+        }
+    }
 
     #[test]
     #[ignore = "writes the OpenAPI schema for client generation"]

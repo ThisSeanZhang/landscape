@@ -233,6 +233,10 @@ pub mod task_label {
         pub const DOCKER_EVENT_LISTENER: &str = "docker.event.listen";
         /// Docker image pull/inspect background operation.
         pub const DOCKER_IMAGE_OP: &str = "docker.image.op";
+        /// Native container image pull background operation.
+        pub const CONTAINER_IMAGE_OP: &str = "container.image.op";
+        /// Long-lived native container task websocket fan-out loop.
+        pub const WS_CONTAINER_TASKS: &str = "ws.container.tasks";
 
         // ── metric 引擎内部 ─────────────────────────────────────────
         pub const METRIC_CONNECT_SERVICE: &str = "metric.connect.service";

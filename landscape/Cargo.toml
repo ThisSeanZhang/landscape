@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 landscape-ebpf = { path = "../landscape-ebpf" }
 landscape-common = { path = "../landscape-common" }
+landscape-container = { path = "../landscape-container", features = ["image"] }
 landscape-core = { path = "../landscape-core" }
 landscape-database = { path = "../landscape-database" }
 landscape-dns = { path = "../landscape-dns" }

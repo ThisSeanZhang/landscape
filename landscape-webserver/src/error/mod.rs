@@ -27,6 +27,7 @@ use landscape_common::domain::wan::link::WanLinkError;
 use landscape_common::error::LdApiErrorInfo;
 use landscape_common::system::auth::AuthError;
 use landscape_common::system::config::{ConfigUpdateError, LanHostnameError};
+use landscape_common::system::container::ContainerApiError;
 use landscape_common::system::docker::DockerError;
 use landscape_common::system::time::TimeSyncError;
 
@@ -109,6 +110,7 @@ define_landscape_api_error! {
     EnrolledDevice(EnrolledDeviceError),
     ServiceConfig(ServiceConfigError),
     Auth(AuthError),
+    Container(ContainerApiError),
     Docker(DockerError),
     Gateway(GatewayError),
     LanHostname(LanHostnameError),

@@ -9,12 +9,21 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 pub mod error;
+pub mod image;
 pub mod network;
 pub mod store;
 
 pub use error::ContainerApiError;
+pub use image::{
+    ContainerImageEvent, ContainerImagePullReq, ContainerImageSummary, ContainerImageTask,
+    ContainerImageTaskItem,
+};
 pub use network::{ContainerNetworkConfig, ContainerNetworkMode};
 pub use store::{Container, ContainerNetwork};
+
+/// Directory (under the Landscape home path) holding the native container
+/// image store (`images/`, `layers/`, `refs/`, `tmp/`).
+pub const LANDSCAPE_CONTAINER_DIR_NAME: &str = "container";
 
 /// Restart behaviour of a managed container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

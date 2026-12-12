@@ -10,6 +10,7 @@ rust-version = "1.98"
 members = [
     "landscape",
     "landscape-common",
+    "landscape-container",
     "landscape-core",
     "landscape-database",
     "landscape-gateway",
@@ -212,6 +213,13 @@ tempfile = "3.27.0"
 jemallocator = "0.5.4"
 jemalloc-ctl = "0.5.4"
 bollard = "0.21.1"
+# Native container image stack (see landscape-container).
+oci-client = "0.18.0"
+oci-spec = "0.10.0"
+tar = { version = "0.4.46", features = ["xattr"] }
+flate2 = "1.1.9"
+zstd = "0.13.3"
+xattr = "1.6.1"
 portable-pty = { version = "0.9.0" }
 pingora = { version = "0.9.0", default-features = false, features = [
     "proxy",

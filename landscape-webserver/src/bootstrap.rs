@@ -10,6 +10,7 @@ use landscape::{
     config_service::iface_service::IfaceManagerService,
     config_service::static_nat4_mapping_service::StaticNat4MappingService,
     config_service::static_nat6_mapping_service::StaticNat6MappingService,
+    container::LandscapeContainerService,
     ddns::DdnsService,
     dns::{
         provider_profile_service::DnsProviderProfileService, redirect_service::DNSRedirectService,
@@ -373,6 +374,9 @@ pub(crate) async fn build_app(
         docker_service.start_to_listen_event().await
     );
 
+    let container_service =
+        LandscapeContainerService::new(home_path.clone(), db_store_provider.container_store());
+
     let auth_share = config_service.shared_auth();
     let app = LandscapeApp {
         home_path,
@@ -381,6 +385,7 @@ pub(crate) async fn build_app(
         route_service,
         lan_device_directory,
         docker_service,
+        container_service,
         ebpf_service,
         system: SystemServices::new(config_service, dns_service, time_service, metric_service),
         managed: ManagedServices {
