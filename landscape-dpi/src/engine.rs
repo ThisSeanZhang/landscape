@@ -443,4 +443,117 @@ mod tests {
         assert!(e.feed(part(Some(1), 3, 0, &new)).is_none());
         assert_eq!(e.tracked_flows(), 3);
     }
+
+    #[test]
+    fn multi_generation_tombstone_and_collecting_ttl_eviction() {
+        let ttl = Duration::from_secs(10);
+        let mut e = DpiEngine::new(ttl);
+        let h0 = client_hello(Some("gen0.example"), &["h2"], true, 0);
+        let h1 = client_hello(Some("gen1.example"), &[], false, 1600);
+        let h2 = client_hello(Some("gen2.example"), &["h2"], true, 0);
+        let h3 = client_hello(Some("gen3.example"), &[], false, 1600);
+
+        let sample_gen = |generation, idx, off: usize, data: &[u8]| {
+            let mut s = tcp_at(idx, off as u32, data);
+            s.key.generation = Some(generation);
+            s
+        };
+
+        // gen 0: decided tombstone; gen 1: stalled collecting; gen 2: fresh tombstone;
+        // gen 3: fresh collecting.
+        assert_eq!(
+            e.feed(sample_gen(0, 0, 0, &h0)).unwrap().class.server_name.as_deref(),
+            Some("gen0.example")
+        );
+        assert!(e.feed(sample_gen(1, 0, 0, &h1[..1000])).is_none());
+        assert_eq!(
+            e.feed(sample_gen(2, 0, 0, &h2)).unwrap().class.server_name.as_deref(),
+            Some("gen2.example")
+        );
+        assert!(e.feed(sample_gen(3, 0, 0, &h3[..1000])).is_none());
+        assert_eq!(e.tracked_flows(), 4);
+
+        // Live tombstone swallows late samples for gen 0.
+        assert!(e.feed(sample_gen(0, 1, 0, &h0)).is_none());
+
+        // Age gen 0 (tombstone) and gen 1 (collecting) past TTL, keeping gen 2/3 fresh.
+        let expired_since = Instant::now() - ttl - Duration::from_secs(1);
+        for generation in [0u32, 1u32] {
+            let mut k = key(IPPROTO_TCP);
+            k.generation = Some(generation);
+            match e.flows.get_mut(&k).unwrap() {
+                FlowState::Done { since } | FlowState::Collecting { since, .. } => {
+                    *since = expired_since;
+                }
+            }
+        }
+        e.last_gc = Instant::now() - GC_INTERVAL;
+
+        // Without a new sample, idle GC has not run yet.
+        assert_eq!(e.tracked_flows(), 4);
+        assert!(e.drain_expired().is_empty());
+
+        // Next feed triggers GC: evicts gen 0 tombstone and force-decides gen 1 collecting.
+        let _ = e.feed(udp(b"\x00"));
+        let expired = e.drain_expired();
+        assert_eq!(expired.len(), 1);
+        assert!(expired[0].expired);
+        assert_eq!(expired[0].key.generation, Some(1));
+        assert_eq!(expired[0].class, Classification::proto_only(L7Proto::Tls));
+
+        // Fresh gen 2 tombstone still swallows duplicates; fresh gen 3 completes cleanly.
+        assert!(e.feed(sample_gen(2, 1, 0, &h2)).is_none());
+        let v3 = e.feed(sample_gen(3, 1, 1000, &h3[1000..])).unwrap();
+        assert_eq!(v3.key.generation, Some(3));
+        assert_eq!(v3.class.server_name.as_deref(), Some("gen3.example"));
+
+        // Evicted gen 0 key is no longer present in the map (re-inserting succeeds).
+        let mut k0 = key(IPPROTO_TCP);
+        k0.generation = Some(0);
+        assert!(!e.flows.contains_key(&k0));
+        assert_eq!(e.tracked_flows(), 3); // gen 2, gen 3, plus the UDP trigger flow
+    }
+
+    #[test]
+    fn multi_generation_capacity_cap_and_post_gc_recovery() {
+        let ttl = Duration::from_secs(10);
+        let mut e = DpiEngine::new(ttl);
+        let inflight = client_hello(Some("inflight.example"), &[], false, 1600);
+        let fresh = client_hello(Some("recovered.example"), &["h2"], true, 0);
+
+        let sample_gen = |generation, idx, off: usize, data: &[u8]| {
+            let mut s = tcp_at(idx, off as u32, data);
+            s.key.generation = Some(generation);
+            s
+        };
+
+        // Keep gen 0 collecting on the shared tuple.
+        assert!(e.feed(sample_gen(0, 0, 0, &inflight[..1000])).is_none());
+
+        // Fill remaining slots up to MAX_FLOWS with expired tombstones of distinct generations.
+        let expired_since = Instant::now() - ttl - Duration::from_secs(1);
+        e.flows.reserve(MAX_FLOWS - 1);
+        for generation in 1..MAX_FLOWS as u32 {
+            let mut k = key(IPPROTO_TCP);
+            k.generation = Some(generation);
+            e.flows.insert(k, FlowState::Done { since: expired_since });
+        }
+        assert_eq!(e.tracked_flows(), MAX_FLOWS);
+
+        // At capacity before GC interval: new generation is dropped, map stays bounded.
+        assert!(e.feed(sample_gen(MAX_FLOWS as u32, 0, 0, &fresh)).is_none());
+        assert_eq!(e.tracked_flows(), MAX_FLOWS);
+
+        // Already-tracked gen 0 still receives its remaining segment and classifies.
+        let v0 = e.feed(sample_gen(0, 1, 1000, &inflight[1000..])).unwrap();
+        assert_eq!(v0.key.generation, Some(0));
+        assert_eq!(v0.class.server_name.as_deref(), Some("inflight.example"));
+
+        // Once GC runs, expired tombstones are reclaimed and new generations are accepted again.
+        e.last_gc = Instant::now() - GC_INTERVAL;
+        let v_new = e.feed(sample_gen(MAX_FLOWS as u32, 0, 0, &fresh)).unwrap();
+        assert_eq!(v_new.key.generation, Some(MAX_FLOWS as u32));
+        assert_eq!(v_new.class.server_name.as_deref(), Some("recovered.example"));
+        assert_eq!(e.tracked_flows(), 2); // fresh gen 0 tombstone + fresh recovered tombstone
+    }
 }

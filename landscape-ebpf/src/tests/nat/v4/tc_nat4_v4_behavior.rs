@@ -1305,6 +1305,9 @@ fn reopen_control_retransmitted_syn_preserves_partial_hello() {
     });
 }
 
+// Covers concurrent TC/XDP SYN reopen racing on the same ISN followed by
+// sequential TC data classification; full packet+timer interleaving is outside
+// the scope of this single test.
 #[test]
 fn dpi_same_isn_reopens_once_across_tc_and_xdp() {
     use crate::skel::xdp_nat4_v4::XdpNat4V4SkelBuilder;
@@ -1314,8 +1317,11 @@ fn dpi_same_isn_reopens_once_across_tc_and_xdp() {
     with_skel_opts(true, &[], &[TCP_NAT_PORT], &[], |tc| {
         let mut object = MaybeUninit::uninit();
         let mut open = XdpNat4V4SkelBuilder::default().open(&mut object).unwrap();
-        open.maps.rodata_data.as_deref_mut().unwrap().land_nat_external_addr =
-            u32::from_ne_bytes(WAN_IP.octets());
+        {
+            let xdp_rodata = open.maps.rodata_data.as_deref_mut().unwrap();
+            xdp_rodata.land_nat_external_addr = u32::from_ne_bytes(WAN_IP.octets());
+            xdp_rodata.dpi_enabled = true;
+        }
         open.maps.napt_ct.reuse_fd(tc.maps.napt_ct.as_fd()).unwrap();
         open.maps.napt_from_lan.reuse_fd(tc.maps.napt_from_lan.as_fd()).unwrap();
         open.maps.napt_from_wan.reuse_fd(tc.maps.napt_from_wan.as_fd()).unwrap();
@@ -1402,5 +1408,167 @@ fn dpi_static_wan_ct_can_reopen_from_lan_without_flipping_accounting() {
         assert_eq!(samples[1].key.generation, Some(1));
         assert_eq!(samples[1].data, b"new");
         assert_eq!((samples[1].pkt_idx, samples[1].stream_off), (0, Some(0)));
+    });
+}
+
+fn ct_dpi_word(skel: &TcNat4V4Skel<'_>, key: &[u8]) -> u64 {
+    let ct = skel.maps.napt_ct.lookup(key, MapFlags::ANY).unwrap().unwrap();
+    let off = std::mem::offset_of!(crate::tests::tc_nat4_v4_skel::types::napt_ct_value, dpi);
+    u64::from_ne_bytes(ct[off..off + 8].try_into().unwrap())
+}
+
+fn run_xdp(prog: &ProgramMut<'_>, pkt: &[u8]) -> (i32, Vec<u8>) {
+    // Ingress static NAT prepends xdp_pipe_meta via bpf_xdp_adjust_meta, which
+    // BPF_PROG_TEST_RUN copies before the packet bytes into data_out.
+    let mut out = vec![0u8; pkt.len() + 64];
+    let input = ProgramInput {
+        data_in: Some(pkt),
+        data_out: Some(&mut out),
+        ..Default::default()
+    };
+    let res = prog.test_run(input).expect("xdp test_run failed");
+    let bytes = res.data.expect("xdp data_out");
+    let meta_prefix = bytes.len().saturating_sub(pkt.len());
+    (res.return_value as i32, bytes[meta_prefix..].to_vec())
+}
+
+#[test]
+fn xdp_dpi_disabled_skips_isn_anchor_and_reopen_generation() {
+    use crate::skel::xdp_nat4_v4::XdpNat4V4SkelBuilder;
+    use crate::tests::helper::map::read_unaligned;
+    use crate::tests::tc_nat4_v4_skel::types::napt_ct_value;
+    use std::os::fd::AsFd;
+
+    const XDP_PASS: i32 = 2;
+    const LAN_SYN: u64 = 1;
+    const STATIC_SRV: u16 = 8443;
+    const STATIC_EXT: u16 = 48443;
+
+    with_skel_opts(false, &[], &[TCP_NAT_PORT], &[], |tc| {
+        seed_static(tc, PROTO_TCP, LAN_HOST, STATIC_SRV, STATIC_EXT);
+
+        let mut object = MaybeUninit::uninit();
+        let mut open = XdpNat4V4SkelBuilder::default().open(&mut object).unwrap();
+        {
+            let xdp_rodata = open.maps.rodata_data.as_deref_mut().unwrap();
+            xdp_rodata.land_nat_external_addr = u32::from_ne_bytes(WAN_IP.octets());
+            xdp_rodata.dpi_enabled = false;
+        }
+        open.maps.napt_tcp_ports.reuse_fd(tc.maps.napt_tcp_ports.as_fd()).unwrap();
+        open.maps.napt_ct.reuse_fd(tc.maps.napt_ct.as_fd()).unwrap();
+        open.maps.napt_from_lan.reuse_fd(tc.maps.napt_from_lan.as_fd()).unwrap();
+        open.maps.napt_from_wan.reuse_fd(tc.maps.napt_from_wan.as_fd()).unwrap();
+        let xdp = open.load().unwrap();
+
+        // 1. Dynamic LAN initial SYN through XDP must leave ct->dpi.word untouched.
+        let dyn_key = ct_key(LAN_HOST, LAN_PORT, REMOTE_IP, DPI_TCP_PORT, PROTO_TCP);
+        let (act, out) = run_xdp(&xdp.progs.egress_nat_v4_v4, &lan_seg(0x1122_3344, Seg::Syn, &[]));
+        assert_eq!(act, XDP_PASS);
+        assert_eq!(parse_tcp_ports(&out), (TCP_NAT_PORT, DPI_TCP_PORT));
+        assert_eq!(ct_dpi_word(tc, &dyn_key), 0, "XDP SYN must not anchor ISN when DPI is off");
+
+        let synack = tcp_seg(REMOTE_IP, WAN_IP, DPI_TCP_PORT, TCP_NAT_PORT, 7, Seg::SynAck, &[]);
+        assert_eq!(run_xdp(&xdp.progs.ingress_nat_v4_v4, &synack).0, XDP_PASS);
+        let hello = dpi_client_hello("disabled.example", 0);
+        assert_eq!(
+            run(&tc.progs.tc_v4_from_lan, &lan_seg(0x1122_3345, Seg::Data, &hello)).0,
+            TC_ACT_UNSPEC
+        );
+        assert_eq!(ct_dpi_word(tc, &dyn_key), 0);
+        assert!(drain_dpi_samples(tc).is_empty());
+
+        // 2. RST -> LAN SYN reopen through XDP still reopens CT cleanly without touching DPI state.
+        let rst = tcp_seg(REMOTE_IP, WAN_IP, DPI_TCP_PORT, TCP_NAT_PORT, 8, Seg::Rst, &[]);
+        assert_eq!(run_xdp(&xdp.progs.ingress_nat_v4_v4, &rst).0, XDP_PASS);
+        let (act, out) = run_xdp(&xdp.progs.egress_nat_v4_v4, &lan_seg(0x5566_7788, Seg::Syn, &[]));
+        assert_eq!(act, XDP_PASS);
+        assert_eq!(parse_tcp_ports(&out), (TCP_NAT_PORT, DPI_TCP_PORT));
+        let raw = tc.maps.napt_ct.lookup(&dyn_key, MapFlags::ANY).unwrap().unwrap();
+        let ct = read_unaligned::<napt_ct_value>(&raw);
+        assert_eq!((ct.status, ct.tcp_flags), (CT_ACTIVE, LAN_SYN));
+        assert_eq!(
+            ct_dpi_word(tc, &dyn_key),
+            0,
+            "XDP reopen must not bump generation or anchor ISN when DPI is off"
+        );
+
+        // 3. Static WAN initial SYN through XDP also leaves ct->dpi.word untouched.
+        let static_key = ct_key(LAN_HOST, STATIC_SRV, REMOTE_IP, TCP_REMOTE_PORT, PROTO_TCP);
+        let wan_syn =
+            tcp_seg(REMOTE_IP, WAN_IP, TCP_REMOTE_PORT, STATIC_EXT, 0x99aa_bbcc, Seg::Syn, &[]);
+        let (act, out) = run_xdp(&xdp.progs.ingress_nat_v4_v4, &wan_syn);
+        assert_eq!(act, XDP_PASS);
+        assert_eq!(parse_tcp_ports(&out), (TCP_REMOTE_PORT, STATIC_SRV));
+        assert_eq!(ct_dpi_word(tc, &static_key), 0);
+    });
+}
+
+#[test]
+fn xdp_dpi_enabled_anchors_initial_syn_for_tc_sampling() {
+    use crate::skel::xdp_nat4_v4::XdpNat4V4SkelBuilder;
+    use std::os::fd::AsFd;
+
+    const XDP_PASS: i32 = 2;
+    const DPI_CT_HAS_ISN: u64 = 1 << 32;
+    const STATIC_SRV: u16 = 8443;
+    const STATIC_EXT: u16 = 48443;
+
+    with_skel_opts(true, &[], &[TCP_NAT_PORT], &[], |tc| {
+        seed_static(tc, PROTO_TCP, LAN_HOST, STATIC_SRV, STATIC_EXT);
+
+        let mut object = MaybeUninit::uninit();
+        let mut open = XdpNat4V4SkelBuilder::default().open(&mut object).unwrap();
+        {
+            let xdp_rodata = open.maps.rodata_data.as_deref_mut().unwrap();
+            xdp_rodata.land_nat_external_addr = u32::from_ne_bytes(WAN_IP.octets());
+            xdp_rodata.dpi_enabled = true;
+        }
+        open.maps.napt_tcp_ports.reuse_fd(tc.maps.napt_tcp_ports.as_fd()).unwrap();
+        open.maps.napt_ct.reuse_fd(tc.maps.napt_ct.as_fd()).unwrap();
+        open.maps.napt_from_lan.reuse_fd(tc.maps.napt_from_lan.as_fd()).unwrap();
+        open.maps.napt_from_wan.reuse_fd(tc.maps.napt_from_wan.as_fd()).unwrap();
+        let xdp = open.load().unwrap();
+
+        // 1. Dynamic LAN SYN via XDP anchors ISN so follow-up TC data starts at stream_off=0.
+        let lan_isn = 0x1122_3344u32;
+        let dyn_key = ct_key(LAN_HOST, LAN_PORT, REMOTE_IP, DPI_TCP_PORT, PROTO_TCP);
+        let (act, out) = run_xdp(&xdp.progs.egress_nat_v4_v4, &lan_seg(lan_isn, Seg::Syn, &[]));
+        assert_eq!(act, XDP_PASS);
+        assert_eq!(parse_tcp_ports(&out), (TCP_NAT_PORT, DPI_TCP_PORT));
+        assert_eq!(ct_dpi_word(tc, &dyn_key), DPI_CT_HAS_ISN | u64::from(lan_isn));
+
+        let synack = tcp_seg(REMOTE_IP, WAN_IP, DPI_TCP_PORT, TCP_NAT_PORT, 7, Seg::SynAck, &[]);
+        assert_eq!(run_xdp(&xdp.progs.ingress_nat_v4_v4, &synack).0, XDP_PASS);
+        let hello = dpi_client_hello("xdp-lan.example", 0);
+        assert_eq!(
+            run(&tc.progs.tc_v4_from_lan, &lan_seg(lan_isn + 1, Seg::Data, &hello)).0,
+            TC_ACT_UNSPEC
+        );
+        let samples = drain_dpi_samples(tc);
+        assert_eq!(samples.len(), 1);
+        assert_eq!((samples[0].stream_off, samples[0].key.generation), (Some(0), Some(0)));
+        let verdicts = feed_all(samples);
+        assert_eq!(verdicts[0].class.server_name.as_deref(), Some("xdp-lan.example"));
+
+        // 2. Static WAN SYN via XDP anchors ISN so follow-up TC WAN data starts at stream_off=0.
+        let wan_isn = 0x5566_7788u32;
+        let static_key = ct_key(LAN_HOST, STATIC_SRV, REMOTE_IP, TCP_REMOTE_PORT, PROTO_TCP);
+        let wan_syn =
+            tcp_seg(REMOTE_IP, WAN_IP, TCP_REMOTE_PORT, STATIC_EXT, wan_isn, Seg::Syn, &[]);
+        let (act, out) = run_xdp(&xdp.progs.ingress_nat_v4_v4, &wan_syn);
+        assert_eq!(act, XDP_PASS);
+        assert_eq!(parse_tcp_ports(&out), (TCP_REMOTE_PORT, STATIC_SRV));
+        assert_eq!(ct_dpi_word(tc, &static_key), DPI_CT_HAS_ISN | u64::from(wan_isn));
+
+        let req = b"GET / HTTP/1.1\r\nHost: xdp-wan.example\r\n\r\n";
+        let wan_data =
+            tcp_seg(REMOTE_IP, WAN_IP, TCP_REMOTE_PORT, STATIC_EXT, wan_isn + 1, Seg::Data, req);
+        assert_eq!(run(&tc.progs.tc_v4_from_wan, &wan_data).0, TC_ACT_OK);
+        let samples = drain_dpi_samples(tc);
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].dir, landscape_dpi::Direction::FromWan);
+        assert_eq!((samples[0].stream_off, samples[0].key.generation), (Some(0), Some(0)));
+        let verdicts = feed_all(samples);
+        assert_eq!(verdicts[0].class.server_name.as_deref(), Some("xdp-wan.example"));
     });
 }

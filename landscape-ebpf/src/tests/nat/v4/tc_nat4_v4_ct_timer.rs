@@ -295,6 +295,42 @@ fn run_packet_wakeup(skel: &TestNat4V4CtTimerSkel<'_>, proto: u8, tcp_phase: u8,
     skel.progs.napt_ct_packet_wakeup_test.test_run(run).unwrap().return_value
 }
 
+fn run_packet_arm(skel: &TestNat4V4CtTimerSkel<'_>, proto: u8, tcp_phase: u8, gress: u8) {
+    let input =
+        types::napt_ct_advance_test_input { key: ct_key(proto), tcp_phase, gress, pad: [0; 2] };
+    skel.maps
+        .napt_ct_advance_test_input
+        .update(&0u32.to_ne_bytes(), as_bytes(&input), MapFlags::ANY)
+        .unwrap();
+    let data = [0u8; 64];
+    let run = ProgramInput { data_in: Some(&data), ..Default::default() };
+    let ret = skel.progs.napt_ct_packet_arm_test.test_run(run).unwrap().return_value;
+    assert_eq!(ret, 0, "napt_ct_packet_arm_test failed");
+}
+
+fn assert_immediate_close_timer_fires(
+    skel: &TestNat4V4CtTimerSkel<'_>,
+    what: &str,
+) -> types::napt_ct_value {
+    use crate::tests::helper::net::wait_for;
+    use std::time::Duration;
+
+    let mut observed = None;
+    wait_for(what, Duration::from_millis(800), || {
+        if let Some(ct) = lookup_ct(skel, PROTO_TCP)
+            && ct.status == CT_WAIT_TCP_CLOSE
+            && ct.wait_deadline_ns != 0
+        {
+            observed = Some(ct);
+            return true;
+        }
+        false
+    });
+    let key = ct_key(PROTO_TCP);
+    skel.maps.napt_ct.delete(as_bytes(&key)).unwrap();
+    observed.unwrap()
+}
+
 fn lookup_ct(skel: &TestNat4V4CtTimerSkel<'_>, proto: u8) -> Option<types::napt_ct_value> {
     let key = ct_key(proto);
     skel.maps
@@ -726,18 +762,21 @@ mod tests {
                 assert_eq!(ret, armed, "ACK CT status {status}");
             }
 
-            for (status, armed) in [
-                (CT_READY, 1),
-                (CT_ACTIVE, 1),
-                (CT_IDLE_CHECK_1, 1),
-                (CT_IDLE_CHECK_2, 1),
-                (CT_WAIT_TIMEOUT, 1),
-                (CT_WAIT_TCP_CLOSE, 0),
-            ] {
+            for status in [CT_READY, CT_ACTIVE, CT_IDLE_CHECK_1, CT_IDLE_CHECK_2, CT_WAIT_TIMEOUT] {
                 put_ct(&skel.maps.napt_ct, PROTO_TCP, &ct_value(status, GENERATION, 1));
-                let ret = run_packet_wakeup(skel, PROTO_TCP, TCP_RST, GRESS_WAN);
-                assert_eq!(ret, armed, "first RST CT status {status}");
+                run_packet_arm(skel, PROTO_TCP, TCP_RST, GRESS_WAN);
+                let closed = assert_immediate_close_timer_fires(
+                    skel,
+                    &format!("first RST 1us timer from CT status {status}"),
+                );
+                assert_eq!(closed.tcp_flags, BOTH_SYN | RST_SEEN);
             }
+            put_ct(&skel.maps.napt_ct, PROTO_TCP, &ct_value(CT_WAIT_TCP_CLOSE, GENERATION, 1));
+            assert_eq!(
+                run_packet_wakeup(skel, PROTO_TCP, TCP_RST, GRESS_WAN),
+                0,
+                "first RST CT status {CT_WAIT_TCP_CLOSE}"
+            );
 
             for (status, armed) in [
                 (CT_ACTIVE, 0),
@@ -1497,17 +1536,30 @@ mod tests {
             assert_eq!(run_packet_wakeup(skel, PROTO_TCP, TCP_FIN, GRESS_LAN), 0);
             assert_eq!(lookup_ct(skel, PROTO_TCP).unwrap().tcp_flags, BOTH_SYN | LAN_FIN);
 
-            // Second FIN completes BOTH_FIN and arms the immediate closing step once.
-            assert_eq!(run_packet_wakeup(skel, PROTO_TCP, TCP_FIN, GRESS_WAN), 1);
-            assert_eq!(lookup_ct(skel, PROTO_TCP).unwrap().tcp_flags, BOTH_SYN | BOTH_FIN);
+            // Second FIN completes BOTH_FIN, arms the 1us immediate close step, and
+            // transitions CT into WAIT_TCP_CLOSE via the real timer callback (< 800ms).
+            run_packet_arm(skel, PROTO_TCP, TCP_FIN, GRESS_WAN);
+            let closed = assert_immediate_close_timer_fires(
+                skel,
+                "BOTH_FIN 1us closing timer to enter WAIT_TCP_CLOSE",
+            );
+            assert_eq!(closed.tcp_flags, BOTH_SYN | BOTH_FIN);
 
-            // Duplicate FIN or follow-up RST must not re-arm the closing edge.
+            // Duplicate FIN or follow-up RST on an already-closing ACTIVE CT must not
+            // re-arm the closing edge.
+            let mut closing_active = ct_value(CT_ACTIVE, GENERATION, 1);
+            closing_active.tcp_flags = BOTH_SYN | BOTH_FIN;
+            put_ct(&skel.maps.napt_ct, PROTO_TCP, &closing_active);
             assert_eq!(run_packet_wakeup(skel, PROTO_TCP, TCP_FIN, GRESS_WAN), 0);
             assert_eq!(run_packet_wakeup(skel, PROTO_TCP, TCP_RST, GRESS_WAN), 0);
 
-            // Reopening a closing ACTIVE CT with LAN SYN re-arms the 1s tick to cancel 1us close.
+            // Reopening a closing ACTIVE CT with LAN SYN re-arms the 1s report tick
+            // (1s margin avoids any 1us cancel race) and resets tcp_flags to LAN_SYN.
             assert_eq!(run_packet_wakeup(skel, PROTO_TCP, TCP_SYN, GRESS_LAN), 1);
-            assert_eq!(lookup_ct(skel, PROTO_TCP).unwrap().tcp_flags, LAN_SYN);
+            let reopened = lookup_ct(skel, PROTO_TCP).unwrap();
+            assert_eq!((reopened.status, reopened.tcp_flags), (CT_ACTIVE, LAN_SYN));
+            let next = run_step(skel, PROTO_TCP, false);
+            assert_eq!((next.status, next.next_timeout), (CT_IDLE_CHECK_1, REPORT_INTERVAL));
         });
     }
 

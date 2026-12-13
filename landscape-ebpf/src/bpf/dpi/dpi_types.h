@@ -5,10 +5,11 @@
 #include <vmlinux.h>
 
 /*
- * Per-connection DPI sampler state embedded in the NAT CT value.
- * Kept in its own header so CT users that never sample (XDP NAT) do not pull
- * in the sample ringbuf / rodata from `dpi_sample.h`.
+ * Per-connection DPI sampler state and load-time enable knob shared by TC
+ * and XDP NAT4. Kept in its own header so CT users that never emit samples
+ * (XDP NAT) do not pull in the sample ringbuf from `dpi_sample.h`.
  */
+const volatile bool dpi_enabled = false;
 
 /*
  * One atomic word shared by TC and XDP. From low to high: ISN (32),

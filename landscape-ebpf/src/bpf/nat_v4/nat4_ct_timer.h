@@ -79,11 +79,18 @@ static __always_inline bool napt4_tcp_track_flags(struct napt_ct_value *value, _
         __u64 seen = *(volatile __u64 *)flags;
         bool closing = napt4_tcp_flags_closing(seen);
         /* A simultaneous retransmit may still see the old sampler here. */
-        if (snapshot && (seen & NAPT4_REOPENING)) *snapshot = ~0ULL;
+        if (dpi_enabled && snapshot && (seen & NAPT4_REOPENING)) *snapshot = ~0ULL;
 
         if (napt_tcp_phase_is_syn(tcp_phase) && closing) {
             /* Only a LAN pure SYN may atomically reopen a closing TCP CT. */
             if (from_wan || tcp_phase != NAPT_TCP_PHASE_SYN) return false;
+            if (!dpi_enabled) {
+                if (__sync_bool_compare_and_swap(flags, seen, flag)) {
+                    *reopened = true;
+                    return true;
+                }
+                continue;
+            }
             if (seen & NAPT4_REOPENING) continue;
             if (__sync_bool_compare_and_swap(flags, seen, flag | NAPT4_REOPENING)) {
                 __u64 next = dpi_reopen(&value->dpi, from_wan);

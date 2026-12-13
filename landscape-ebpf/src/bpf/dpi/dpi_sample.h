@@ -96,8 +96,6 @@ struct {
     __uint(max_entries, 1 << 23);
 } dpi_sample_events SEC(".maps");
 
-const volatile bool dpi_enabled = false;
-
 /* Connection 4-tuple in CT orientation (internal = LAN side). */
 struct dpi_tuple4 {
     __be32 internal_addr;

@@ -112,6 +112,7 @@ fn report(name: &str, (min, med): (u128, u128), base: (u128, u128)) {
 #[test]
 #[ignore = "bench"]
 fn nat4_v4_steady_state_cost() {
+    let dpi_enabled = crate::dpi::poc_enabled();
     let builder = BenchNat4V4SkelBuilder::default();
     let mut open_object = MaybeUninit::uninit();
     let mut open = builder.open(&mut open_object).expect("open bench_nat4_v4");
@@ -119,6 +120,7 @@ fn nat4_v4_steady_state_cost() {
         let rodata = open.maps.rodata_data.as_deref_mut().unwrap();
         rodata.current_l3_offset = 14;
         rodata.land_nat_external_addr = be32(WAN_IP);
+        rodata.dpi_enabled = dpi_enabled;
     }
     let skel = open.load().expect("load bench_nat4_v4");
 
@@ -216,7 +218,7 @@ fn nat4_v4_steady_state_cost() {
         timing(p, &wan_miss_pkt)
     };
 
-    println!("--- NAT4 v4 reader baseline (kernel repeat={REPEAT}) ---");
+    println!("--- NAT4 v4 reader baseline (kernel repeat={REPEAT}, dpi_enabled={dpi_enabled}) ---");
     println!(
         "{:<18} per-run(min/med) {:>7.2}/{:>7.2} ns",
         "reader_baseline", base.0 as f64, base.1 as f64

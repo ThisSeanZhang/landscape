@@ -21,10 +21,11 @@ static __always_inline bool xdp_nat4_supported_protocol(__u8 proto) {
     return proto == IPV4_PROTO_TCP || proto == IPV4_PROTO_UDP || proto == IPV4_PROTO_ICMP;
 }
 
-/* XDP never emits payload. Preserve the anchor if the next packet takes TC. */
+/* XDP never emits payload. When DPI is enabled, preserve the ISN anchor for
+ * subsequent TC packets; when disabled, the verifier eliminates this branch. */
 static __always_inline int xdp_nat4_advance(const struct xdp_nat_view *view, __u8 gress,
                                             struct napt_ct_value *ct) {
-    if (view->tcp_phase != NAPT_TCP_PHASE_SYN)
+    if (!dpi_enabled || view->tcp_phase != NAPT_TCP_PHASE_SYN)
         return napt_ct_advance_pkt(view->l4_protocol, view->tcp_phase, gress, ct);
 
     __u64 snapshot = dpi_snapshot(&ct->dpi);

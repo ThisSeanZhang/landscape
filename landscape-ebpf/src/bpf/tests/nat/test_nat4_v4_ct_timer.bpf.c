@@ -99,8 +99,27 @@ int napt_ct_packet_wakeup_test(struct __sk_buff *skb) {
     if (bpf_timer_set_callback(&ct->timer, napt_ct_timer_cb) != 0) return TC_ACT_SHOT;
     if (napt_ct_advance_pkt(input->key.proto, input->tcp_phase, input->gress, ct) != TC_ACT_OK)
         return TC_ACT_SHOT;
-    /* The timer started disarmed. Cancel returns 1 only if the packet armed it. */
+    /* The timer started disarmed. Used for non-arming and 1s re-arm checks
+     * where bpf_timer_cancel() does not race with a 1us closing timer. */
     return bpf_timer_cancel(&ct->timer);
+}
+
+SEC("tc")
+int napt_ct_packet_arm_test(struct __sk_buff *skb) {
+    (void)skb;
+    __u32 index = 0;
+    struct napt_ct_advance_test_input *input =
+        bpf_map_lookup_elem(&napt_ct_advance_test_input, &index);
+    if (!input) return TC_ACT_SHOT;
+    struct napt_ct_value *ct = bpf_map_lookup_elem(&napt_ct, &input->key);
+    if (!ct) return TC_ACT_SHOT;
+    long init_ret = bpf_timer_init(&ct->timer, &napt_ct, 0);
+    if (init_ret != 0 && init_ret != -EBUSY) return TC_ACT_SHOT;
+    if (bpf_timer_set_callback(&ct->timer, napt_ct_timer_cb) != 0) return TC_ACT_SHOT;
+    if (napt_ct_advance_pkt(input->key.proto, input->tcp_phase, input->gress, ct) != TC_ACT_OK)
+        return TC_ACT_SHOT;
+    /* Leave the armed timer running so callers verify callback execution directly. */
+    return TC_ACT_OK;
 }
 
 SEC("tc")
