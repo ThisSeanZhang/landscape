@@ -778,19 +778,24 @@ mod tests {
                 "first RST CT status {CT_WAIT_TCP_CLOSE}"
             );
 
-            for (status, armed) in [
-                (CT_ACTIVE, 0),
-                (CT_IDLE_CHECK_1, 0),
-                (CT_IDLE_CHECK_2, 0),
-                (CT_WAIT_TIMEOUT, 1),
-                (CT_WAIT_TCP_CLOSE, 0),
-            ] {
+            for status in [CT_ACTIVE, CT_IDLE_CHECK_1, CT_IDLE_CHECK_2, CT_WAIT_TCP_CLOSE] {
                 let mut ct = ct_value(status, GENERATION, 1);
                 ct.tcp_flags = BOTH_SYN | RST_SEEN;
                 put_ct(&skel.maps.napt_ct, PROTO_TCP, &ct);
                 let ret = run_packet_wakeup(skel, PROTO_TCP, TCP_RST, GRESS_WAN);
-                assert_eq!(ret, armed, "duplicate RST CT status {status}");
+                assert_eq!(ret, 0, "duplicate RST CT status {status}");
             }
+            // Waking CT_WAIT_TIMEOUT with closing tcp_flags already set downgrades
+            // the 1s rearm inside napt_ct_timer_start() to NAPT_CLEAN_STEP_NS (1us).
+            let mut ct = ct_value(CT_WAIT_TIMEOUT, GENERATION, 1);
+            ct.tcp_flags = BOTH_SYN | RST_SEEN;
+            put_ct(&skel.maps.napt_ct, PROTO_TCP, &ct);
+            run_packet_arm(skel, PROTO_TCP, TCP_RST, GRESS_WAN);
+            let closed = assert_immediate_close_timer_fires(
+                skel,
+                "duplicate RST 1us timer waking CT_WAIT_TIMEOUT",
+            );
+            assert_eq!(closed.tcp_flags, BOTH_SYN | RST_SEEN);
 
             let mut ct = ct_value(CT_WAIT_TCP_CLOSE, GENERATION, 1);
             ct.tcp_flags = BOTH_SYN | BOTH_FIN;

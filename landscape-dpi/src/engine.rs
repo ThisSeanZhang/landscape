@@ -507,11 +507,15 @@ mod tests {
         assert_eq!(v3.key.generation, Some(3));
         assert_eq!(v3.class.server_name.as_deref(), Some("gen3.example"));
 
-        // Evicted gen 0 key is no longer present in the map (re-inserting succeeds).
+        // Evicted gen 0 key is no longer present in the map; feeding it again classifies anew.
         let mut k0 = key(IPPROTO_TCP);
         k0.generation = Some(0);
         assert!(!e.flows.contains_key(&k0));
         assert_eq!(e.tracked_flows(), 3); // gen 2, gen 3, plus the UDP trigger flow
+        let re_gen0 = e.feed(sample_gen(0, 0, 0, &h0)).unwrap();
+        assert_eq!(re_gen0.key.generation, Some(0));
+        assert_eq!(re_gen0.class.server_name.as_deref(), Some("gen0.example"));
+        assert_eq!(e.tracked_flows(), 4);
     }
 
     #[test]
@@ -530,17 +534,18 @@ mod tests {
         // Keep gen 0 collecting on the shared tuple.
         assert!(e.feed(sample_gen(0, 0, 0, &inflight[..1000])).is_none());
 
-        // Fill remaining slots up to MAX_FLOWS with expired tombstones of distinct generations.
-        let expired_since = Instant::now() - ttl - Duration::from_secs(1);
+        // Fill remaining slots up to MAX_FLOWS with unexpired tombstones so the capacity
+        // check never depends on table population finishing within GC_INTERVAL.
+        let live_since = Instant::now();
         e.flows.reserve(MAX_FLOWS - 1);
         for generation in 1..MAX_FLOWS as u32 {
             let mut k = key(IPPROTO_TCP);
             k.generation = Some(generation);
-            e.flows.insert(k, FlowState::Done { since: expired_since });
+            e.flows.insert(k, FlowState::Done { since: live_since });
         }
         assert_eq!(e.tracked_flows(), MAX_FLOWS);
 
-        // At capacity before GC interval: new generation is dropped, map stays bounded.
+        // At capacity with unexpired tombstones: new generation is dropped, map stays bounded.
         assert!(e.feed(sample_gen(MAX_FLOWS as u32, 0, 0, &fresh)).is_none());
         assert_eq!(e.tracked_flows(), MAX_FLOWS);
 
@@ -549,7 +554,15 @@ mod tests {
         assert_eq!(v0.key.generation, Some(0));
         assert_eq!(v0.class.server_name.as_deref(), Some("inflight.example"));
 
-        // Once GC runs, expired tombstones are reclaimed and new generations are accepted again.
+        // Age the filler tombstones past TTL (keeping gen 0 fresh) and trigger GC.
+        let expired_since = Instant::now() - ttl - Duration::from_secs(1);
+        for generation in 1..MAX_FLOWS as u32 {
+            let mut k = key(IPPROTO_TCP);
+            k.generation = Some(generation);
+            if let Some(FlowState::Done { since }) = e.flows.get_mut(&k) {
+                *since = expired_since;
+            }
+        }
         e.last_gc = Instant::now() - GC_INTERVAL;
         let v_new = e.feed(sample_gen(MAX_FLOWS as u32, 0, 0, &fresh)).unwrap();
         assert_eq!(v_new.key.generation, Some(MAX_FLOWS as u32));
