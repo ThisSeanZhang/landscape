@@ -83,7 +83,7 @@ struct xdp_tc_redirect_handoff_payload {
     // chain the target's tc egress entry (tc_wan_egress_route) must tail into;
     // TC stamps it into skb->cb because xdp_md has no cb of its own.
     u16 link_chain_id;
-    u8 qos; // Shaped LAN redirect only. Zero preserves the ordinary handoff.
+    u8 qos;  // Shaped LAN redirect only. Zero preserves the ordinary handoff.
 };
 
 struct xdp_tc_redirect_neigh_handoff_payload {
@@ -137,8 +137,7 @@ static __always_inline int xdp_set_docker_meta(struct xdp_md *ctx, u32 mark, u32
 }
 
 static __always_inline int xdp_set_tc_redirect_meta(struct xdp_md *ctx, u32 mark,
-                                                    u32 target_ifindex, u16 link_chain_id,
-                                                    u8 qos) {
+                                                    u32 target_ifindex, u16 link_chain_id, u8 qos) {
     struct xdp_handoff_meta ho = {
         .magic = XDP_HANDOFF_TC_REDIRECT_MAGIC,
         .payload.tc_redirect = {.mark = mark,

@@ -90,17 +90,81 @@ impl WanShaperService {
     }
 }
 
-/// Serialize XDP switch changes around the executor, including shutdown.
-/// Keep all previous interfaces until their removal has been confirmed.
-pub struct XdpShaperDataplane {
-    inner: TcShaperDataplane,
-    shaped: Arc<ShapedChains>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IfaceProbe {
+    Present(u32),
+    Missing,
+    Error,
+}
+
+impl IfaceProbe {
+    fn can_retire(before: Self, after: Self) -> bool {
+        match after {
+            // Confirmed absent from the kernel (`ENODEV` / no matching link): its qdisc tree is gone.
+            Self::Missing => true,
+            // Same interface index before and after a clean inner reconcile/teardown: safely removed.
+            Self::Present(after_idx) => {
+                matches!(before, Self::Present(before_idx) if before_idx == after_idx)
+            }
+            // Transient lookup failure: keep the chain routed via TC until verified.
+            Self::Error => false,
+        }
+    }
+}
+
+trait ShapedChainSwitch: Send + Sync {
+    fn set_chain(&self, chain: u16, enabled: bool) -> Result<(), String>;
+}
+
+impl ShapedChainSwitch for ShapedChains {
+    fn set_chain(&self, chain: u16, enabled: bool) -> Result<(), String> {
+        self.set(chain, enabled).map_err(|e| e.to_string())
+    }
+}
+
+#[async_trait::async_trait]
+trait IfaceProber: Send + Sync {
+    async fn probe(&self, iface: &str) -> IfaceProbe;
+}
+
+struct NetlinkIfaceProber;
+
+#[async_trait::async_trait]
+impl IfaceProber for NetlinkIfaceProber {
+    async fn probe(&self, iface: &str) -> IfaceProbe {
+        use futures::stream::TryStreamExt;
+        let Ok(handle) = crate::netlink::handle::create_handle() else {
+            return IfaceProbe::Error;
+        };
+        let mut links = handle.link().get().match_name(iface.to_string()).execute();
+        match links.try_next().await {
+            Ok(Some(msg)) => crate::netlink::convert::parse_link_message(msg)
+                .map(|d| IfaceProbe::Present(d.index))
+                .unwrap_or(IfaceProbe::Error),
+            Ok(None) => IfaceProbe::Missing,
+            Err(rtnetlink::Error::NetlinkError(err)) if err.raw_code() == -libc::ENODEV => {
+                IfaceProbe::Missing
+            }
+            Err(_) => IfaceProbe::Error,
+        }
+    }
+}
+
+struct XdpShaperInner<D, S, P> {
+    inner: D,
+    shaped: Arc<S>,
+    prober: P,
     active: Mutex<HashMap<u16, HashSet<String>>>,
 }
 
-impl XdpShaperDataplane {
-    pub fn new(inner: TcShaperDataplane, shaped: Arc<ShapedChains>) -> Self {
-        Self { inner, shaped, active: Mutex::default() }
+impl<D, S, P> XdpShaperInner<D, S, P>
+where
+    D: WanShaperDataplane,
+    S: ShapedChainSwitch,
+    P: IfaceProber,
+{
+    fn new(inner: D, shaped: Arc<S>, prober: P) -> Self {
+        Self { inner, shaped, prober, active: Mutex::default() }
     }
 
     async fn apply(&self, plans: &[IfaceShaperPlan], shutdown: bool) -> Vec<(String, String)> {
@@ -111,9 +175,9 @@ impl XdpShaperDataplane {
                 let chain = link.chain_id;
                 desired.insert((chain, plan.iface.as_str()));
                 if !active.contains_key(&chain)
-                    && let Err(err) = self.shaped.set(chain, true)
+                    && let Err(err) = self.shaped.set_chain(chain, true)
                 {
-                    return vec![(plan.iface.clone(), err.to_string())];
+                    return vec![(plan.iface.clone(), err)];
                 }
                 active.entry(chain).or_default().insert(plan.iface.clone());
             }
@@ -125,8 +189,7 @@ impl XdpShaperDataplane {
         for (chain, ifaces) in active.iter() {
             for iface in ifaces {
                 if !desired.contains(&(*chain, iface.as_str())) && !retiring.contains_key(iface) {
-                    let index = crate::get_iface_by_name(iface).await.map(|d| d.index);
-                    retiring.insert(iface.clone(), index);
+                    retiring.insert(iface.clone(), self.prober.probe(iface).await);
                 }
             }
         }
@@ -140,20 +203,21 @@ impl XdpShaperDataplane {
         if !errors.is_empty() {
             return errors;
         }
-        for (iface, index) in &mut retiring {
-            if *index != crate::get_iface_by_name(iface).await.map(|d| d.index) {
-                *index = None;
-            }
+        let mut retire_ok = HashMap::new();
+        for (iface, before) in &retiring {
+            let after = self.prober.probe(iface).await;
+            retire_ok.insert(iface.clone(), IfaceProbe::can_retire(*before, after));
         }
         active.retain(|chain, ifaces| {
             ifaces.retain(|iface| {
-                desired.contains(&(*chain, iface.as_str())) || retiring[iface].is_none()
+                desired.contains(&(*chain, iface.as_str()))
+                    || !retire_ok.get(iface).copied().unwrap_or(false)
             });
             if !ifaces.is_empty() {
                 return true;
             }
-            if let Err(err) = self.shaped.set(*chain, false) {
-                errors.push((format!("chain {chain}"), err.to_string()));
+            if let Err(err) = self.shaped.set_chain(*chain, false) {
+                errors.push((format!("chain {chain}"), err));
                 return true;
             }
             false
@@ -162,14 +226,24 @@ impl XdpShaperDataplane {
     }
 }
 
+/// Serialize XDP switch changes around the executor, including shutdown.
+/// Keep all previous interfaces until their removal has been confirmed.
+pub struct XdpShaperDataplane(XdpShaperInner<TcShaperDataplane, ShapedChains, NetlinkIfaceProber>);
+
+impl XdpShaperDataplane {
+    pub fn new(inner: TcShaperDataplane, shaped: Arc<ShapedChains>) -> Self {
+        Self(XdpShaperInner::new(inner, shaped, NetlinkIfaceProber))
+    }
+}
+
 #[async_trait::async_trait]
 impl WanShaperDataplane for XdpShaperDataplane {
     async fn reconcile(&self, plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
-        self.apply(plans, false).await
+        self.0.apply(plans, false).await
     }
 
     async fn teardown_all(&self) -> Vec<(String, String)> {
-        self.apply(&[], true).await
+        self.0.apply(&[], true).await
     }
 }
 
@@ -406,5 +480,108 @@ mod tests {
         assert_eq!(seen[0].links.len(), 1);
         assert_eq!(seen[0].links[0].egress_kbps, 100_000);
         assert_ne!(seen[0].links[0].chain_id, 0);
+    }
+
+    #[derive(Default)]
+    struct MockSwitch(StdMutex<Vec<(u16, bool)>>);
+    impl ShapedChainSwitch for MockSwitch {
+        fn set_chain(&self, chain: u16, enabled: bool) -> Result<(), String> {
+            self.0.lock().unwrap().push((chain, enabled));
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct MockProber(StdMutex<HashMap<String, std::collections::VecDeque<IfaceProbe>>>);
+    impl MockProber {
+        fn push(&self, iface: &str, seq: &[IfaceProbe]) {
+            self.0.lock().unwrap().insert(iface.to_string(), seq.iter().copied().collect());
+        }
+    }
+    #[async_trait::async_trait]
+    impl IfaceProber for MockProber {
+        async fn probe(&self, iface: &str) -> IfaceProbe {
+            self.0
+                .lock()
+                .unwrap()
+                .get_mut(iface)
+                .and_then(|q| if q.len() > 1 { q.pop_front() } else { q.front().copied() })
+                .unwrap_or(IfaceProbe::Missing)
+        }
+    }
+
+    #[derive(Default)]
+    struct ScriptedDataplane {
+        errors: StdMutex<Vec<(String, String)>>,
+    }
+    #[async_trait::async_trait]
+    impl WanShaperDataplane for ScriptedDataplane {
+        async fn reconcile(&self, _plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
+            std::mem::take(&mut *self.errors.lock().unwrap())
+        }
+        async fn teardown_all(&self) -> Vec<(String, String)> {
+            std::mem::take(&mut *self.errors.lock().unwrap())
+        }
+    }
+
+    fn iface_plan(iface: &str, chain_id: u16) -> IfaceShaperPlan {
+        IfaceShaperPlan {
+            iface: iface.to_string(),
+            aggregate_kbps: 100_000,
+            links: vec![LinkShaperSpec {
+                chain_id,
+                egress_kbps: 50_000,
+                overhead: 18,
+                mpu: 84,
+                diffserv: DiffservMode::Diffserv4,
+                ack_filter: false,
+                wash: false,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn xdp_shaper_retires_present_and_missing_enodev_interfaces() {
+        let switch = Arc::new(MockSwitch::default());
+        let prober = MockProber::default();
+        prober.push("eth0", &[IfaceProbe::Present(10), IfaceProbe::Present(10)]);
+        prober.push("ppp0", &[IfaceProbe::Present(11), IfaceProbe::Missing]);
+        let dp = XdpShaperInner::new(ScriptedDataplane::default(), switch.clone(), prober);
+
+        assert!(dp.apply(&[iface_plan("eth0", 3), iface_plan("ppp0", 4)], false).await.is_empty());
+        assert!(dp.apply(&[], false).await.is_empty());
+
+        let events = switch.0.lock().unwrap().clone();
+        assert!(events.contains(&(3, true)));
+        assert!(events.contains(&(4, true)));
+        assert!(events.contains(&(3, false)));
+        assert!(events.contains(&(4, false)));
+    }
+
+    #[tokio::test]
+    async fn xdp_shaper_retains_chain_on_error_recreate_or_inner_failure() {
+        let switch = Arc::new(MockSwitch::default());
+        let dp = XdpShaperInner::new(
+            ScriptedDataplane::default(),
+            switch.clone(),
+            MockProber::default(),
+        );
+
+        assert!(dp.apply(&[iface_plan("eth0", 5)], false).await.is_empty());
+        // 1) Inner failure must keep chain 5 active without retiring it.
+        dp.prober.push("eth0", &[IfaceProbe::Present(10)]);
+        *dp.inner.errors.lock().unwrap() = vec![("eth0".into(), "transient tc failure".into())];
+        assert!(!dp.apply(&[], false).await.is_empty());
+        // 2) Probe error must keep chain 5 active.
+        dp.prober.push("eth0", &[IfaceProbe::Present(10), IfaceProbe::Error]);
+        assert!(dp.apply(&[], false).await.is_empty());
+        // 3) Recreated ifindex (10 -> 20) must keep chain 5 active.
+        dp.prober.push("eth0", &[IfaceProbe::Present(10), IfaceProbe::Present(20)]);
+        assert!(dp.apply(&[], false).await.is_empty());
+        assert!(!switch.0.lock().unwrap().contains(&(5, false)));
+        // 4) Stable Present(20) -> Present(20) retires cleanly on teardown_all.
+        dp.prober.push("eth0", &[IfaceProbe::Present(20), IfaceProbe::Present(20)]);
+        assert!(dp.apply(&[], true).await.is_empty());
+        assert!(switch.0.lock().unwrap().contains(&(5, false)));
     }
 }
