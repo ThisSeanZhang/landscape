@@ -125,8 +125,7 @@ struct xdp_flow_result {
     bool force_l2;
 };
 
-__noinline int xdp_route4_flow_verdict(struct xdp_md *ctx,
-                                       const struct route4_context *context,
+__noinline int xdp_route4_flow_verdict(struct xdp_md *ctx, const struct route4_context *context,
                                        struct xdp_flow_result *result) {
     if (!context || !result) return XDP_DROP;
     u8 *qos = &result->qos;
@@ -162,8 +161,7 @@ __noinline int xdp_route4_flow_verdict(struct xdp_md *ctx,
         if (dns_rule_value != NULL && dns_rule_value->priority <= priority) {
             flow_mark_action = dns_rule_value->mark;
             priority = dns_rule_value->priority;
-            if (dns_rule_value->qos >= 1U && dns_rule_value->qos <= 4U)
-                *qos = dns_rule_value->qos;
+            if (dns_rule_value->qos >= 1U && dns_rule_value->qos <= 4U) *qos = dns_rule_value->qos;
         }
     }
 
@@ -192,8 +190,7 @@ keep_going:
     return 0;
 }
 
-__noinline int xdp_route6_flow_verdict(struct xdp_md *ctx,
-                                       const struct route6_context *context,
+__noinline int xdp_route6_flow_verdict(struct xdp_md *ctx, const struct route6_context *context,
                                        struct xdp_flow_result *result) {
     if (!context || !result) return XDP_DROP;
     u8 *qos = &result->qos;
@@ -231,8 +228,7 @@ __noinline int xdp_route6_flow_verdict(struct xdp_md *ctx,
         if (dns_rule_value != NULL && dns_rule_value->priority <= priority) {
             flow_mark_action = dns_rule_value->mark;
             priority = dns_rule_value->priority;
-            if (dns_rule_value->qos >= 1U && dns_rule_value->qos <= 4U)
-                *qos = dns_rule_value->qos;
+            if (dns_rule_value->qos >= 1U && dns_rule_value->qos <= 4U) *qos = dns_rule_value->qos;
         }
     }
 
