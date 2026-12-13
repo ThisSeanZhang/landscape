@@ -60,7 +60,9 @@ struct DpiSampleHeader {
     cap_len: u16,
     stream_off: u32,
     dir: u8,
-    _pad: [u8; 7],
+    version: u8,
+    reserved: [u8; 2],
+    generation: u32,
 }
 
 const _: () = assert!(std::mem::size_of::<DpiSampleHeader>() == DPI_SAMPLE_HEADER_LEN);
@@ -77,8 +79,8 @@ pub fn poc_enabled() -> bool {
 
 /// Decode one `struct dpi_sample_event` (native endian, as written by BPF).
 pub fn decode_sample(raw: &[u8]) -> Result<Sample, String> {
-    if raw.len() < DPI_SAMPLE_WIRE_LEN {
-        return Err(format!("short dpi sample: {} < {DPI_SAMPLE_WIRE_LEN}", raw.len()));
+    if raw.len() != DPI_SAMPLE_WIRE_LEN {
+        return Err(format!("invalid dpi sample length: {} != {DPI_SAMPLE_WIRE_LEN}", raw.len()));
     }
     let header = DpiSampleHeader::read_from_bytes(&raw[..DPI_SAMPLE_HEADER_LEN])
         .map_err(|error| format!("malformed dpi sample header: {error}"))?;
@@ -92,7 +94,16 @@ pub fn decode_sample(raw: &[u8]) -> Result<Sample, String> {
         }
     };
 
-    let cap_len = (header.cap_len as usize).min(DPI_SNAP_LEN);
+    // v0 zeroed the whole seven-byte tail. Never merge it with v1 stream 0.
+    let generation = match (header.version, header.generation, header.l4_proto) {
+        (0, 0, _) | (1, 0, landscape_dpi::IPPROTO_UDP) => None,
+        (1, n, landscape_dpi::IPPROTO_TCP) if n < (1 << 22) => Some(n),
+        _ => return Err("invalid dpi version or generation".into()),
+    };
+    let cap_len = header.cap_len as usize;
+    if header.reserved != [0; 2] || cap_len > DPI_SNAP_LEN || header.cap_len > header.payload_len {
+        return Err("invalid dpi reserved bytes or capture length".into());
+    }
     let flags = header.flags;
     Ok(Sample {
         key: FlowKey {
@@ -102,6 +113,7 @@ pub fn decode_sample(raw: &[u8]) -> Result<Sample, String> {
             dst_port: header.dst_port,
             l4_proto: header.l4_proto,
             create_time: header.create_time,
+            generation,
         },
         dir: if header.dir == DPI_DIR_FROM_WAN { Direction::FromWan } else { Direction::FromLan },
         pkt_idx: header.pkt_idx,
@@ -118,6 +130,8 @@ fn log_verdict(v: &Verdict) {
     tracing::info!(
         target: "landscape::dpi",
         flow = %v.key,
+        create_time = v.key.create_time,
+        generation = ?v.key.generation,
         dir = %v.dir,
         proto = %c.proto,
         server_name = c.server_name.as_deref().unwrap_or("-"),
@@ -253,5 +267,35 @@ mod tests {
         let s = decode_sample(&raw).unwrap();
         assert_eq!(s.stream_off, None, "no offset without DPI_FLAG_HAS_OFFSET");
         assert!(!s.truncated);
+    }
+
+    #[test]
+    fn decode_generation_checks_version_and_lengths() {
+        let mut raw = vec![0u8; DPI_SAMPLE_WIRE_LEN];
+        raw[37] = landscape_dpi::IPPROTO_TCP;
+        let legacy = decode_sample(&raw).unwrap();
+        assert_eq!(legacy.key.generation, None);
+        raw[65] = 1;
+        assert_ne!(decode_sample(&raw).unwrap().key, legacy.key);
+        raw[68..72].copy_from_slice(&12345u32.to_ne_bytes());
+        assert_eq!(decode_sample(&raw).unwrap().key.generation, Some(12345));
+        for version in [0, 2] {
+            raw[65] = version;
+            assert!(decode_sample(&raw).is_err());
+        }
+        raw[65] = 1;
+        raw[66] = 1;
+        assert!(decode_sample(&raw).is_err());
+        raw[66] = 0;
+        raw[58..60].copy_from_slice(&1u16.to_ne_bytes());
+        assert!(decode_sample(&raw).is_err());
+        raw[56..58].copy_from_slice(&3000u16.to_ne_bytes());
+        raw[58..60].copy_from_slice(&2049u16.to_ne_bytes());
+        assert!(decode_sample(&raw).is_err());
+        raw[58..60].copy_from_slice(&2048u16.to_ne_bytes());
+        assert!(decode_sample(&raw).is_ok());
+        assert!(decode_sample(&raw[1..]).is_err());
+        raw.push(0);
+        assert!(decode_sample(&raw).is_err());
     }
 }

@@ -23,7 +23,7 @@
  * Pure ACKs / SYNs never consume a sample, but every inspected originator
  * packet counts towards DPI_MAX_INSPECT. Once sampling is over the CT's
  * `pkts` is DPI_CT_DONE and NAT call sites skip the sampler via
- * dpi_ct_sampling() without touching the packet.
+ * dpi_packets() without touching the packet.
  *
  * The kernel never classifies: userspace reassembles by stream offset and
  * extracts SNI / Host / ALPN. Gated by the `dpi_enabled` rodata knob so a
@@ -83,7 +83,9 @@ struct dpi_sample_event {
     __u16 cap_len;     /* bytes valid in data[] */
     __u32 stream_off;  /* offset from originator ISN + 1 (DPI_FLAG_HAS_OFFSET) */
     __u8 dir;          /* DPI_DIR_* */
-    __u8 _pad[7];
+    __u8 version;      /* v0 had seven zero bytes after dir */
+    __u8 _pad[2];
+    __u32 generation;
     __u8 data[DPI_SNAP_LEN];
 };
 
@@ -107,27 +109,23 @@ struct dpi_tuple4 {
 /*
  * Sample one originator-direction IPv4 packet for a CT entry. Header fields
  * are read via direct packet access: the NAT reader already pulled L3 + the
- * fixed L4 header into the linear area. Counters are updated without atomics
- * on purpose: a race at worst emits one extra sample, which userspace dedups.
+ * fixed L4 header into the linear area. A losing CAS drops just this sample.
+ * Late ringbuf submissions retain the generation they committed against.
  */
 static __always_inline void dpi_sample_tc4(struct __sk_buff *skb, __u32 l3_offset, __u32 l4_offset,
                                            __u8 l4_proto, const struct dpi_tuple4 *tuple, __u8 dir,
-                                           struct dpi_ct_state *st, __u64 create_time,
-                                           __u32 ifindex) {
+                                           struct dpi_ct_state *st, __u64 snapshot,
+                                           __u64 create_time, __u32 ifindex) {
     if (!dpi_enabled) return;
 
     __u8 max = l4_proto == IPPROTO_TCP ? DPI_TCP_MAX_SAMPLES : DPI_UDP_MAX_SAMPLES;
-    __u8 idx = st->pkts;
-    if (idx == DPI_CT_DONE) return; /* call sites pre-check dpi_ct_sampling() */
-
-    /* Bound header reads: flows whose originator never sends payload inside
-     * the window (e.g. a download's pure-ACK stream) would otherwise be
-     * inspected forever. */
-    if (st->seen >= DPI_MAX_INSPECT) {
-        st->pkts = DPI_CT_DONE;
+    __u8 idx = dpi_packets(snapshot);
+    __u64 done = snapshot | (DPI_CT_DONE << DPI_CT_PKT_SHIFT);
+    if (((snapshot >> DPI_CT_SEEN_SHIFT) & 31) >= DPI_MAX_INSPECT) {
+        __sync_bool_compare_and_swap(&st->word, snapshot, done);
         return;
     }
-    st->seen++;
+    __u64 next = snapshot + (1ULL << DPI_CT_SEEN_SHIFT);
 
     void *data = (void *)(long)skb->data;
     void *data_end = (void *)(long)skb->data_end;
@@ -152,14 +150,15 @@ static __always_inline void dpi_sample_tc4(struct __sk_buff *skb, __u32 l3_offse
         payload_off = l4_offset + ((__u32)th->doff << 2);
 
         if (th->syn) {
-            st->isn = tcp_seq;
-            st->flags |= DPI_CT_HAS_ISN;
+            if ((snapshot & DPI_CT_HAS_ISN) && (__u32)snapshot != tcp_seq) return;
+            next |= DPI_CT_HAS_ISN | tcp_seq;
             flags |= DPI_FLAG_HAS_OFFSET; /* TFO data starts at offset 0 */
-        } else if (st->flags & DPI_CT_HAS_ISN) {
-            stream_off = tcp_seq - (st->isn + 1);
+        } else if (snapshot & DPI_CT_HAS_ISN) {
+            stream_off = tcp_seq - ((__u32)snapshot + 1);
             if (stream_off >= DPI_TCP_WINDOW) {
                 /* Past the window (or stale): sampling is finished. */
-                if (stream_off < 0x80000000U) st->pkts = DPI_CT_DONE;
+                if (stream_off < 0x80000000U) next |= DPI_CT_DONE << DPI_CT_PKT_SHIFT;
+                __sync_bool_compare_and_swap(&st->word, snapshot, next);
                 return;
             }
             flags |= DPI_FLAG_HAS_OFFSET;
@@ -170,15 +169,20 @@ static __always_inline void dpi_sample_tc4(struct __sk_buff *skb, __u32 l3_offse
         return;
     }
 
-    if (payload_off >= end) return; /* SYN / pure ACK / empty datagram */
+    if (payload_off >= end) {
+        __sync_bool_compare_and_swap(&st->word, snapshot, next);
+        return;
+    }
     __u32 payload_len = end - payload_off;
 
-    st->pkts = idx + 1 >= max ? DPI_CT_DONE : idx + 1;
+    next += 1ULL << DPI_CT_PKT_SHIFT;
+    if (idx + 1 >= max) next |= DPI_CT_DONE << DPI_CT_PKT_SHIFT;
+    if (!__sync_bool_compare_and_swap(&st->word, snapshot, next)) return;
 
     struct dpi_sample_event *ev = bpf_ringbuf_reserve(&dpi_sample_events, sizeof(*ev), 0);
     if (!ev) {
         /* Consumer is behind: give up on this flow rather than retrying. */
-        st->pkts = DPI_CT_DONE;
+        __sync_bool_compare_and_swap(&st->word, next, next | (DPI_CT_DONE << DPI_CT_PKT_SHIFT));
         return;
     }
 
@@ -213,6 +217,8 @@ static __always_inline void dpi_sample_tc4(struct __sk_buff *skb, __u32 l3_offse
     ev->cap_len = (__u16)copy;
     ev->stream_off = stream_off;
     ev->dir = dir;
+    ev->version = 1;
+    ev->generation = snapshot >> DPI_CT_GEN_SHIFT;
     __builtin_memset(ev->_pad, 0, sizeof(ev->_pad));
     bpf_ringbuf_submit(ev, 0);
 }

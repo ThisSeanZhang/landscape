@@ -28,6 +28,9 @@ pub struct FlowKey {
     pub dst_port: u16,
     pub l4_proto: u8,
     pub create_time: u64,
+    /// TCP stream within this CT. None for legacy events and datagrams.
+    /// Exclude this discriminator when correlating cumulative CT metrics.
+    pub generation: Option<u32>,
 }
 
 impl fmt::Display for FlowKey {

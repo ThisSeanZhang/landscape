@@ -23,6 +23,7 @@ struct xdp_nat_view {
     __u8 ports_valid;
     __u8 frag_cacheable;
     __be16 ip_id;
+    __u32 tcp_isn; /* IPv4 pure SYN, for a subsequent TC sample */
 };
 
 #endif /* LAND_XDP_NAT_VIEW_H */

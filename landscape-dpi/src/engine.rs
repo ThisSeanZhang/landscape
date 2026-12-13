@@ -253,6 +253,7 @@ mod tests {
             dst_port: 443,
             l4_proto: l4,
             create_time: 42,
+            generation: None,
         }
     }
 
@@ -414,5 +415,32 @@ mod tests {
         let v = e.feed(Sample { dir: Direction::FromWan, ..tcp_at(0, 0, req) }).expect("verdict");
         assert_eq!(v.dir, Direction::FromWan);
         assert_eq!(v.class.server_name.as_deref(), Some("nas.home"));
+    }
+
+    #[test]
+    fn interleaved_generations_survive_loss_reordering_and_late_samples() {
+        let mut e = DpiEngine::default();
+        let old = client_hello(Some("old.invalid"), &["h2"], true, 0);
+        let new = client_hello(Some("new.example"), &["h2"], true, 0);
+        let split = old.windows(11).position(|s| s == b"old.invalid").unwrap() + 3;
+        let part = |generation, idx, off: usize, data: &[u8]| {
+            let mut s = tcp_at(idx, off as u32, data);
+            s.key.generation = generation;
+            s
+        };
+        // Same tuple, CT creation time, ISN and offsets. Lose index zero
+        // of the new connection and receive its suffix before a retry.
+        for generation in [None, Some(0)] {
+            assert!(e.feed(part(generation, 0, 0, &old[..split])).is_none());
+        }
+        assert!(e.feed(part(Some(1), 1, split, &new[split..])).is_none());
+        let late = e.feed(part(Some(0), 1, split, &old[split..])).unwrap();
+        assert_eq!(late.class.server_name.as_deref(), Some("old.invalid"));
+        let current = e.feed(part(Some(1), 2, 0, &new[..split])).unwrap();
+        assert_eq!(current.class.server_name.as_deref(), Some("new.example"));
+        assert_eq!(current.key.generation, Some(1));
+        assert!(e.feed(part(Some(0), 2, 0, &old)).is_none());
+        assert!(e.feed(part(Some(1), 3, 0, &new)).is_none());
+        assert_eq!(e.tracked_flows(), 3);
     }
 }

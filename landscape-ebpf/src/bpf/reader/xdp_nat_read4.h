@@ -157,6 +157,7 @@ static __always_inline int xdp_nat_read4(void *data, void *data_end, struct xdp_
         view->sport = tcp->source;
         view->dport = tcp->dest;
         view->tcp_phase = napt_tcp_phase_from_flags(tcp_hdr_flags(tcp));
+        if (view->tcp_phase == NAPT_TCP_PHASE_SYN) view->tcp_isn = bpf_ntohl(tcp->seq);
         cacheable = 1;
     } else if (next == IPV4_PROTO_UDP) {
         if (payload < sizeof(struct udphdr)) return XDP_NAT4_READ_DROP;
