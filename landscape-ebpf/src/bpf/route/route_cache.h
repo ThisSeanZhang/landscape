@@ -72,7 +72,8 @@ struct rt_cache_cfg {
     __u32 lan_ttl;
     __u32 wan_ttl;
     __u32 refresh_ticks;
-    __u32 _pad[3];
+    __u32 lan_rule_seq;
+    __u32 _pad[2];
 };
 _Static_assert(sizeof(struct rt_cache_cfg) == 32, "rt_cache_cfg must be 32 bytes");
 
@@ -203,6 +204,25 @@ static __always_inline u32 rt_cache_active_gen(const __u32 *raw_gen_ptr) {
     u32 g = *(volatile const __u32 *)raw_gen_ptr;
     asm volatile("" ::: "memory");
     return g == 0xffffffffU ? 1U : (g + 1U);
+}
+
+/* Cold-path epoch snapshot captured BEFORE rule evaluation so concurrent
+ * rule/QoS updates (full `lan_gen` bump or selective `lan_rule_seq` bump)
+ * prevent stale verdicts from being written back into the new generation. */
+struct rt_cache_lan_epoch {
+    u32 lan_gen;
+    u32 rule_seq;
+};
+
+static __always_inline struct rt_cache_lan_epoch rt_cache_snapshot_lan_epoch(void) {
+    struct rt_cache_lan_epoch ep = {0, 0};
+    struct rt_cache_ctrl_state *st = rt_cache_ctrl();
+    if (unlikely(!st)) return ep;
+    ep.lan_gen = rt_cache_active_gen(&st->cfg.lan_gen);
+    asm volatile("" ::: "memory");
+    ep.rule_seq = *(volatile const __u32 *)&st->cfg.lan_rule_seq;
+    asm volatile("" ::: "memory");
+    return ep;
 }
 
 #define RT_SEQ_VER_MASK ((1ULL << 53) - 2ULL)

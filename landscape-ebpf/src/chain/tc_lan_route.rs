@@ -114,7 +114,7 @@ pub fn init_tc_lan_route(
         libbpf_rs::TC_INGRESS,
         crate::TC_LAN_INGRESS_INTRO_PRIORITY,
     );
-    ingress_hook.attach();
+    ingress_hook.try_attach()?;
 
     Ok(TcLanRouteHandle {
         _intro_skel: intro_skel,

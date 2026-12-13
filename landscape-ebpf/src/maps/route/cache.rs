@@ -10,13 +10,13 @@
 //! runtime startup, prefaults the Arena pages, and hands their FDs to every
 //! route BPF program via [`RouteCache::reuse_maps`].
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem::{align_of, offset_of, size_of};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, AsRawFd};
-#[cfg(test)]
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 use libbpf_rs::{AsRawLibbpf, MapMut, libbpf_sys};
@@ -51,6 +51,213 @@ const RT_SEQ_VER_MASK: u64 = (1u64 << 53) - 2;
 /// Maximum CAS retries for a contended bucket seqlock before safely falling
 /// back to O(1) global LAN generation invalidation.
 const SEQLOCK_MAX_ATTEMPTS: usize = 256;
+/// Bounded in-call compensation passes over buckets that experienced transient
+/// seqlock contention during an `xdp_redirect_able` sync scan.
+const REDIRECT_SYNC_COMPENSATION_PASSES: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ContendedBucket {
+    is_v6: bool,
+    tbl: usize,
+    base_off: usize,
+    bucket: usize,
+}
+
+#[derive(Debug, Clone)]
+struct PendingRedirectSync {
+    epoch: u64,
+    able: bool,
+    buckets: Vec<ContendedBucket>,
+}
+
+#[derive(Default)]
+struct RedirectSyncState {
+    entries: HashMap<u32, PendingRedirectSync>,
+    latest: HashMap<u32, (u64, bool)>,
+}
+
+/// Per-interface serializer and pending-bucket coordinator for
+/// `RT_SLOT_FLAG_XDP_REDIRECT` synchronization.
+///
+/// Acquiring `iface_lock(ifindex)` serializes BPF map updates, full 4-table
+/// scans, same-value dirty retries, and opportunistic pending-bucket flushes
+/// (including calls from DNS invalidation) for the same `ifindex`, guaranteeing
+/// that an older compensation snapshot can never overwrite a newer capability
+/// transition while keeping lock ordering strictly acyclic.
+#[derive(Default)]
+struct RedirectSyncCoordinator {
+    iface_locks: Mutex<HashMap<u32, Arc<Mutex<()>>>>,
+    state: Mutex<RedirectSyncState>,
+    has_pending_flag: AtomicBool,
+}
+
+impl RedirectSyncCoordinator {
+    fn iface_lock(&self, ifindex: u32) -> Arc<Mutex<()>> {
+        let mut locks = self.iface_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if locks.len() > 256 {
+            let active_keys: HashSet<u32> = {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.entries.keys().copied().collect()
+            };
+            locks.retain(|k, v| {
+                *k == ifindex || active_keys.contains(k) || Arc::strong_count(v) > 1
+            });
+        }
+        Arc::clone(locks.entry(ifindex).or_insert_with(|| Arc::new(Mutex::new(()))))
+    }
+
+    fn has_pending(&self, ifindex: u32) -> bool {
+        if !self.has_pending_flag.load(Ordering::Acquire) {
+            return false;
+        }
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).entries.contains_key(&ifindex)
+    }
+
+    fn has_any_pending(&self) -> bool {
+        self.has_pending_flag.load(Ordering::Acquire)
+    }
+
+    fn sync_with_map<F>(
+        &self,
+        ctrl_ptr: *mut RtCacheCtrlState,
+        arena_ptr: *mut u8,
+        ifindex: u32,
+        able: bool,
+        update_map: F,
+    ) -> usize
+    where
+        F: FnOnce() -> bool,
+    {
+        let mut updated = {
+            let lock = self.iface_lock(ifindex);
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let map_changed = update_map();
+
+            // Check whether a same-value retry can strictly revisit only the
+            // previously contended buckets in O(contended buckets).
+            let pending_same_value = if !map_changed {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                match st.entries.get(&ifindex) {
+                    Some(entry) if entry.able == able => Some((entry.epoch, entry.buckets.clone())),
+                    Some(_) => None,
+                    None => return 0,
+                }
+            } else {
+                None
+            };
+
+            if let Some((epoch, buckets)) = pending_same_value {
+                let (n, still_contended) = unsafe {
+                    retry_contended_redirect_able_buckets(
+                        ctrl_ptr, arena_ptr, ifindex, able, buckets,
+                    )
+                };
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if still_contended.is_empty() {
+                    st.entries.remove(&ifindex);
+                } else {
+                    st.entries.insert(
+                        ifindex,
+                        PendingRedirectSync { epoch, able, buckets: still_contended },
+                    );
+                }
+                self.has_pending_flag.store(!st.entries.is_empty(), Ordering::Release);
+                n
+            } else {
+                let epoch = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let next_epoch =
+                        st.latest.get(&ifindex).map_or(1, |(e, _)| e.saturating_add(1));
+                    st.latest.insert(ifindex, (next_epoch, able));
+                    next_epoch
+                };
+                let (n, remaining) = unsafe {
+                    update_raw_xdp_redirect_able_for_ifindex(ctrl_ptr, arena_ptr, ifindex, able)
+                };
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if remaining.is_empty() {
+                    st.entries.remove(&ifindex);
+                } else {
+                    st.entries
+                        .insert(ifindex, PendingRedirectSync { epoch, able, buckets: remaining });
+                }
+                self.has_pending_flag.store(!st.entries.is_empty(), Ordering::Release);
+                n
+            }
+        };
+
+        if self.has_any_pending() {
+            updated += self.flush_pending_with_hook(ctrl_ptr, arena_ptr, Some(ifindex), None);
+        }
+        updated
+    }
+
+    fn flush_pending_with_hook(
+        &self,
+        ctrl_ptr: *mut RtCacheCtrlState,
+        arena_ptr: *mut u8,
+        skip_ifindex: Option<u32>,
+        on_before_lock: Option<&dyn Fn(u32)>,
+    ) -> usize {
+        if !self.has_any_pending() {
+            return 0;
+        }
+        let candidate_ifindexes: Vec<u32> = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.entries.keys().copied().filter(|&idx| skip_ifindex != Some(idx)).collect()
+        };
+        if candidate_ifindexes.is_empty() {
+            return 0;
+        }
+
+        let mut total_updated = 0usize;
+        for ifindex in candidate_ifindexes {
+            if let Some(hook) = on_before_lock {
+                hook(ifindex);
+            }
+            let lock = self.iface_lock(ifindex);
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+            // Re-read the authoritative pending entry AFTER acquiring the
+            // per-interface lock: if a newer update already completed and
+            // cleared or replaced it, never write stale values!
+            let current_entry = {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.entries.get(&ifindex).cloned()
+            };
+            let Some(entry) = current_entry else {
+                continue;
+            };
+
+            let (n, still_contended) = unsafe {
+                retry_contended_redirect_able_buckets(
+                    ctrl_ptr,
+                    arena_ptr,
+                    ifindex,
+                    entry.able,
+                    entry.buckets,
+                )
+            };
+            total_updated += n;
+
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if still_contended.is_empty() {
+                st.entries.remove(&ifindex);
+            } else {
+                st.entries.insert(
+                    ifindex,
+                    PendingRedirectSync {
+                        epoch: entry.epoch,
+                        able: entry.able,
+                        buckets: still_contended,
+                    },
+                );
+            }
+            self.has_pending_flag.store(!st.entries.is_empty(), Ordering::Release);
+        }
+        total_updated
+    }
+}
 
 const _: () = assert!(offset_of!(RtCacheSlotV4, slot_gen).is_multiple_of(align_of::<AtomicU32>()));
 const _: () = assert!(offset_of!(RtCacheSlotV6, slot_gen).is_multiple_of(align_of::<AtomicU32>()));
@@ -64,6 +271,7 @@ pub struct RouteCache {
     arena_map: MapHandle,
     ctrl_ptr: *mut RtCacheCtrlState,
     arena_ptr: *mut u8,
+    redirect_sync: RedirectSyncCoordinator,
     #[cfg(test)]
     write_lock: Mutex<()>,
 }
@@ -147,6 +355,7 @@ impl RouteCache {
             arena_map,
             ctrl_ptr,
             arena_ptr,
+            redirect_sync: RedirectSyncCoordinator::default(),
             #[cfg(test)]
             write_lock: Mutex::new(()),
         })
@@ -170,11 +379,15 @@ impl RouteCache {
         Ok(())
     }
 
-    /// O(1) LAN verdict cache invalidation (`lan_gen += 1` in shared memory,
-    /// zero syscalls, 100% preserving `WAN_PIN` return entries).
+    /// O(1) LAN verdict cache invalidation (`lan_gen += 1` and `lan_rule_seq += 1`
+    /// in shared memory, zero syscalls, 100% preserving `WAN_PIN` return entries).
     pub fn invalidate_lan(&self) {
         unsafe {
             bump_gen_ptr(&raw mut (*self.ctrl_ptr).cfg.lan_gen);
+            bump_rule_seq_ptr(&raw mut (*self.ctrl_ptr).cfg.lan_rule_seq);
+        }
+        if self.has_any_pending_redirect_sync() {
+            self.flush_pending_redirect_able_sync();
         }
     }
 
@@ -188,10 +401,82 @@ impl RouteCache {
     ///
     /// Returns the number of invalidated LAN slots.
     pub fn invalidate_lan_for_remote_ips(&self, ips: &[IpAddr]) -> usize {
+        if self.has_any_pending_redirect_sync() {
+            self.flush_pending_redirect_able_sync();
+        }
         if ips.is_empty() {
             return 0;
         }
-        unsafe { invalidate_raw_lan_for_remote_ips(self.ctrl_ptr, self.arena_ptr, ips) }
+        unsafe {
+            invalidate_raw_lan_for_remote_ips_impl(self.ctrl_ptr, self.arena_ptr, ips, None::<fn()>)
+        }
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+    pub(crate) fn invalidate_lan_for_remote_ips_with_mid_scan_hook<F: FnOnce()>(
+        &self,
+        ips: &[IpAddr],
+        on_mid_scan: F,
+    ) -> usize {
+        if ips.is_empty() {
+            return 0;
+        }
+        unsafe {
+            invalidate_raw_lan_for_remote_ips_impl(
+                self.ctrl_ptr,
+                self.arena_ptr,
+                ips,
+                Some(on_mid_scan),
+            )
+        }
+    }
+
+    /// Atomically serialize a BPF `xdp_redirect_able` map mutation (`update_map`)
+    /// with userspace route-cache synchronization for `ifindex`, preventing
+    /// out-of-order capability flips or stale compensation flushes from
+    /// overwriting a newer state.
+    ///
+    /// When `update_map()` returns `true` (value changed), performs a full
+    /// 4-table scan; when `update_map()` returns `false` (same value already in
+    /// BPF map) while `ifindex` has pending contended buckets for the same
+    /// boolean, revisits only those contended buckets in O(contended buckets).
+    pub fn sync_xdp_redirect_able_with<F>(&self, ifindex: u32, able: bool, update_map: F) -> usize
+    where
+        F: FnOnce() -> bool,
+    {
+        self.redirect_sync.sync_with_map(self.ctrl_ptr, self.arena_ptr, ifindex, able, update_map)
+    }
+
+    /// Synchronize the cached `RT_SLOT_FLAG_XDP_REDIRECT` bit in place for all
+    /// live route-cache entries (`V4`/`V6`, `L1`/`L2`, both LAN and `WAN_PIN`)
+    /// targeting `ifindex`, WITHOUT bumping `wan_gen` or flushing multi-WAN
+    /// `WAN_PIN` return bindings.
+    ///
+    /// Must be called AFTER updating the kernel `xdp_redirect_able` BPF map so
+    /// the per-bucket seqlock linearizes concurrent BPF writes against this scan.
+    pub fn update_xdp_redirect_able_for_ifindex(&self, ifindex: u32, able: bool) -> usize {
+        self.redirect_sync.sync_with_map(self.ctrl_ptr, self.arena_ptr, ifindex, able, || true)
+    }
+
+    /// Returns `true` if a prior `xdp_redirect_able` sync for `ifindex` left
+    /// persistently contended buckets that still require compensation flush
+    /// even when the BPF map already holds the target boolean value.
+    pub fn has_pending_redirect_sync(&self, ifindex: u32) -> bool {
+        self.redirect_sync.has_pending(ifindex)
+    }
+
+    /// Fast O(1) check for whether ANY interface has pending redirect-bit
+    /// compensation buckets to revisit.
+    pub fn has_any_pending_redirect_sync(&self) -> bool {
+        self.redirect_sync.has_any_pending()
+    }
+
+    /// Revisit ONLY the previously contended buckets recorded in
+    /// `redirect_sync`, serialized per interface so stale snapshots can never
+    /// overwrite newer capability values, and without ever bumping `wan_gen`.
+    pub fn flush_pending_redirect_able_sync(&self) -> usize {
+        self.redirect_sync.flush_pending_with_hook(self.ctrl_ptr, self.arena_ptr, None, None)
     }
 
     /// O(1) WAN return-path cache invalidation (`wan_gen += 1` in shared
@@ -199,6 +484,27 @@ impl RouteCache {
     pub fn invalidate_wan(&self) {
         unsafe {
             bump_gen_ptr(&raw mut (*self.ctrl_ptr).cfg.wan_gen);
+        }
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+    pub(crate) fn wan_gen_for_test(&self) -> u32 {
+        unsafe {
+            AtomicU32::from_ptr(&raw mut (*self.ctrl_ptr).cfg.wan_gen).load(Ordering::Acquire)
+        }
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(not(feature = "bpf-test"), allow(dead_code))]
+    pub(crate) fn lan_epoch_for_test(&self) -> (u32, u32) {
+        unsafe {
+            let raw_gen =
+                AtomicU32::from_ptr(&raw mut (*self.ctrl_ptr).cfg.lan_gen).load(Ordering::Acquire);
+            let active_gen = if raw_gen == u32::MAX { 1 } else { raw_gen + 1 };
+            let rule_seq = AtomicU32::from_ptr(&raw mut (*self.ctrl_ptr).cfg.lan_rule_seq)
+                .load(Ordering::Acquire);
+            (active_gen, rule_seq)
         }
     }
 
@@ -405,7 +711,13 @@ unsafe fn init_raw_cache_state(ctrl_ptr: *mut RtCacheCtrlState, arena_ptr: *mut 
         (*cfg).lan_ttl = DEFAULT_LAN_TTL_TICKS;
         (*cfg).wan_ttl = DEFAULT_WAN_TTL_TICKS;
         (*cfg).refresh_ticks = DEFAULT_REFRESH_TICKS;
+        (*cfg).lan_rule_seq = 0;
     }
+}
+
+unsafe fn bump_rule_seq_ptr(seq_ptr: *mut u32) {
+    let atom = unsafe { AtomicU32::from_ptr(seq_ptr) };
+    atom.fetch_add(1, Ordering::AcqRel);
 }
 
 unsafe fn bump_gen_ptr(gen_ptr: *mut u32) {
@@ -515,13 +827,26 @@ impl Drop for BucketSeqGuard<'_> {
 /// Each table's control header is 8192 x 16 B = 128 KiB (L2-cache resident), so
 /// empty buckets (`tags == 0`) are skipped in microseconds without touching the
 /// 12 MiB arena backing pages.
-unsafe fn invalidate_raw_lan_for_remote_ips(
+///
+/// Advances `lan_rule_seq` **BEFORE** scanning any buckets so any concurrent
+/// cold-path BPF verdict that evaluated old rules prior to this call aborts its
+/// writeback even if it races with an already-scanned bucket.
+unsafe fn invalidate_raw_lan_for_remote_ips_impl<F: FnOnce()>(
     ctrl_ptr: *mut RtCacheCtrlState,
     arena_ptr: *mut u8,
     ips: &[IpAddr],
+    mut on_mid_scan: Option<F>,
 ) -> usize {
     let targets = RemoteIpTargets::from_ips(ips);
     let mut invalidated = 0usize;
+
+    // Publish the rule-epoch barrier FIRST (immediately after callers have
+    // updated DNS/rule maps under `sync_lock`) and BEFORE scanning buckets.
+    // This closes the mid-scan interleaved writeback race while keeping
+    // `lan_gen` untouched for unrelated warm cache entries.
+    unsafe {
+        bump_rule_seq_ptr(&raw mut (*ctrl_ptr).cfg.lan_rule_seq);
+    }
 
     if !targets.v4.is_empty() {
         for (tbl, base_off) in
@@ -535,9 +860,15 @@ unsafe fn invalidate_raw_lan_for_remote_ips(
                     );
                     unsafe {
                         bump_gen_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen);
+                        bump_rule_seq_ptr(&raw mut (*ctrl_ptr).cfg.lan_rule_seq);
                     }
                     return invalidated;
                 }
+            }
+            if tbl == RT_CACHE_TBL_V4_L1
+                && let Some(hook) = on_mid_scan.take()
+            {
+                hook();
             }
         }
     }
@@ -554,14 +885,369 @@ unsafe fn invalidate_raw_lan_for_remote_ips(
                     );
                     unsafe {
                         bump_gen_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen);
+                        bump_rule_seq_ptr(&raw mut (*ctrl_ptr).cfg.lan_rule_seq);
                     }
                     return invalidated;
                 }
+            }
+            if tbl == RT_CACHE_TBL_V6_L1
+                && let Some(hook) = on_mid_scan.take()
+            {
+                hook();
             }
         }
     }
 
     invalidated
+}
+
+unsafe fn retry_contended_redirect_able_buckets(
+    ctrl_ptr: *mut RtCacheCtrlState,
+    arena_ptr: *mut u8,
+    ifindex: u32,
+    able: bool,
+    mut contended: Vec<ContendedBucket>,
+) -> (usize, Vec<ContendedBucket>) {
+    let mut updated = 0usize;
+    for pass in 0..REDIRECT_SYNC_COMPENSATION_PASSES {
+        if contended.is_empty() {
+            break;
+        }
+        if pass > 0 {
+            std::thread::yield_now();
+        }
+        let mut next_contended = Vec::new();
+        for cb in contended {
+            let res = if cb.is_v6 {
+                unsafe {
+                    update_raw_v6_redirect_able_bucket(
+                        ctrl_ptr,
+                        arena_ptr,
+                        cb.tbl,
+                        cb.base_off,
+                        cb.bucket,
+                        ifindex,
+                        able,
+                    )
+                }
+            } else {
+                unsafe {
+                    update_raw_v4_redirect_able_bucket(
+                        ctrl_ptr,
+                        arena_ptr,
+                        cb.tbl,
+                        cb.base_off,
+                        cb.bucket,
+                        ifindex,
+                        able,
+                    )
+                }
+            };
+            match res {
+                Ok(n) => updated += n,
+                Err(()) => next_contended.push(cb),
+            }
+        }
+        contended = next_contended;
+    }
+    (updated, contended)
+}
+
+unsafe fn update_raw_xdp_redirect_able_for_ifindex(
+    ctrl_ptr: *mut RtCacheCtrlState,
+    arena_ptr: *mut u8,
+    ifindex: u32,
+    able: bool,
+) -> (usize, Vec<ContendedBucket>) {
+    // Abort any concurrent cold-path LAN writeback that snapshotted rules
+    // before the `xdp_redirect_able` map update, without bumping `wan_gen`.
+    unsafe {
+        bump_rule_seq_ptr(&raw mut (*ctrl_ptr).cfg.lan_rule_seq);
+    }
+
+    let mut updated = 0usize;
+    let mut contended = Vec::new();
+
+    for (tbl, base_off) in
+        [(RT_CACHE_TBL_V4_L1, RT_CACHE_OFF_V4_L1), (RT_CACHE_TBL_V4_L2, RT_CACHE_OFF_V4_L2)]
+    {
+        for b in 0..RT_CACHE_BUCKETS {
+            match unsafe {
+                update_raw_v4_redirect_able_bucket(
+                    ctrl_ptr, arena_ptr, tbl, base_off, b, ifindex, able,
+                )
+            } {
+                Ok(n) => updated += n,
+                Err(()) => {
+                    contended.push(ContendedBucket { is_v6: false, tbl, base_off, bucket: b })
+                }
+            }
+        }
+    }
+    for (tbl, base_off) in
+        [(RT_CACHE_TBL_V6_L1, RT_CACHE_OFF_V6_L1), (RT_CACHE_TBL_V6_L2, RT_CACHE_OFF_V6_L2)]
+    {
+        for b in 0..RT_CACHE_BUCKETS {
+            match unsafe {
+                update_raw_v6_redirect_able_bucket(
+                    ctrl_ptr, arena_ptr, tbl, base_off, b, ifindex, able,
+                )
+            } {
+                Ok(n) => updated += n,
+                Err(()) => {
+                    contended.push(ContendedBucket { is_v6: true, tbl, base_off, bucket: b })
+                }
+            }
+        }
+    }
+
+    if !contended.is_empty() {
+        std::thread::yield_now();
+        let (comp_updated, still_contended) = unsafe {
+            retry_contended_redirect_able_buckets(ctrl_ptr, arena_ptr, ifindex, able, contended)
+        };
+        updated += comp_updated;
+        if !still_contended.is_empty() {
+            tracing::warn!(
+                ifindex,
+                able,
+                contended_buckets = still_contended.len(),
+                "route cache bucket seqlock contention persisted during xdp_redirect_able sync; \
+                 invalidating LAN only (preserving WAN_PIN) and queueing dirty bucket compensation"
+            );
+            unsafe {
+                bump_gen_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen);
+                bump_rule_seq_ptr(&raw mut (*ctrl_ptr).cfg.lan_rule_seq);
+            }
+            return (updated, still_contended);
+        }
+    }
+
+    (updated, Vec::new())
+}
+
+unsafe fn update_raw_v4_redirect_able_bucket(
+    ctrl_ptr: *mut RtCacheCtrlState,
+    arena_ptr: *mut u8,
+    tbl: usize,
+    base_off: usize,
+    b: usize,
+    target_ifindex: u32,
+    able: bool,
+) -> Result<usize, ()> {
+    let lan_gen_atom = unsafe { AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen) };
+    let wan_gen_atom = unsafe { AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.wan_gen) };
+    let mut lan_gen = active_gen(lan_gen_atom.load(Ordering::Acquire));
+    let mut wan_gen = active_gen(wan_gen_atom.load(Ordering::Acquire));
+    let tbl_base = tbl * RT_CACHE_BUCKETS;
+    let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[tbl_base + b] };
+    let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).seq) };
+    let tags_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).tags) };
+    let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+
+    let mut needs_lock = false;
+    let s1 = seq_atom.load(Ordering::Acquire);
+    if (s1 & 1) != 0 {
+        needs_lock = true;
+    } else {
+        let tags = tags_atom.load(Ordering::Relaxed);
+        if tags != 0 {
+            let pbits = (s1 >> 56) as u8;
+            for w in 0..RT_CACHE_WAYS {
+                if ((tags >> (w * 8)) & 0x80) == 0 {
+                    continue;
+                }
+                let slot_ptr = unsafe {
+                    arena_ptr
+                        .add(bucket_off + w * size_of::<RtCacheSlotV4>())
+                        .cast::<RtCacheSlotV4>()
+                };
+                let slot_ifindex =
+                    unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).ifindex) };
+                if slot_ifindex != target_ifindex {
+                    continue;
+                }
+                let is_pin = (pbits & (1u8 << w)) != 0;
+                let slot_gen = unsafe {
+                    AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen).load(Ordering::Relaxed)
+                };
+                if slot_gen != if is_pin { wan_gen } else { lan_gen } {
+                    continue;
+                }
+                let fl = unsafe {
+                    AtomicU8::from_ptr(&raw mut (*slot_ptr).flags).load(Ordering::Relaxed)
+                };
+                if ((fl & RT_SLOT_FLAG_XDP_REDIRECT) != 0) != able {
+                    needs_lock = true;
+                    break;
+                }
+            }
+        }
+        if !needs_lock {
+            fence(Ordering::Acquire);
+            if seq_atom.load(Ordering::Relaxed) != s1 {
+                needs_lock = true;
+            }
+        }
+    }
+
+    if !needs_lock {
+        return Ok(0);
+    }
+
+    let Some(guard) = BucketSeqGuard::try_lock(seq_atom) else {
+        return Err(());
+    };
+    lan_gen = active_gen(lan_gen_atom.load(Ordering::Acquire));
+    wan_gen = active_gen(wan_gen_atom.load(Ordering::Acquire));
+    let tags = tags_atom.load(Ordering::Relaxed);
+    if tags == 0 {
+        return Ok(0);
+    }
+    let pbits = guard.pbits();
+    let mut updated = 0usize;
+    for w in 0..RT_CACHE_WAYS {
+        if ((tags >> (w * 8)) & 0x80) == 0 {
+            continue;
+        }
+        let slot_ptr = unsafe {
+            arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>()
+        };
+        let slot_ifindex = unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).ifindex) };
+        if slot_ifindex != target_ifindex {
+            continue;
+        }
+        let is_pin = (pbits & (1u8 << w)) != 0;
+        let slot_gen =
+            unsafe { AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen).load(Ordering::Relaxed) };
+        if slot_gen != if is_pin { wan_gen } else { lan_gen } {
+            continue;
+        }
+        let flags_atom = unsafe { AtomicU8::from_ptr(&raw mut (*slot_ptr).flags) };
+        let old_fl = flags_atom.load(Ordering::Relaxed);
+        let new_fl = if able {
+            old_fl | RT_SLOT_FLAG_XDP_REDIRECT
+        } else {
+            old_fl & !RT_SLOT_FLAG_XDP_REDIRECT
+        };
+        if new_fl != old_fl {
+            flags_atom.store(new_fl, Ordering::Release);
+            updated += 1;
+        }
+    }
+    Ok(updated)
+}
+
+unsafe fn update_raw_v6_redirect_able_bucket(
+    ctrl_ptr: *mut RtCacheCtrlState,
+    arena_ptr: *mut u8,
+    tbl: usize,
+    base_off: usize,
+    b: usize,
+    target_ifindex: u32,
+    able: bool,
+) -> Result<usize, ()> {
+    let lan_gen_atom = unsafe { AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen) };
+    let wan_gen_atom = unsafe { AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.wan_gen) };
+    let mut lan_gen = active_gen(lan_gen_atom.load(Ordering::Acquire));
+    let mut wan_gen = active_gen(wan_gen_atom.load(Ordering::Acquire));
+    let tbl_base = tbl * RT_CACHE_BUCKETS;
+    let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[tbl_base + b] };
+    let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).seq) };
+    let tags_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).tags) };
+    let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+
+    let mut needs_lock = false;
+    let s1 = seq_atom.load(Ordering::Acquire);
+    if (s1 & 1) != 0 {
+        needs_lock = true;
+    } else {
+        let tags = tags_atom.load(Ordering::Relaxed);
+        if tags != 0 {
+            let pbits = (s1 >> 56) as u8;
+            for w in 0..RT_CACHE_WAYS {
+                if ((tags >> (w * 8)) & 0x80) == 0 {
+                    continue;
+                }
+                let slot_ptr = unsafe {
+                    arena_ptr
+                        .add(bucket_off + w * size_of::<RtCacheSlotV6>())
+                        .cast::<RtCacheSlotV6>()
+                };
+                let slot_ifindex =
+                    unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).ifindex) };
+                if slot_ifindex != target_ifindex {
+                    continue;
+                }
+                let is_pin = (pbits & (1u8 << w)) != 0;
+                let slot_gen = unsafe {
+                    AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen).load(Ordering::Relaxed)
+                };
+                if slot_gen != if is_pin { wan_gen } else { lan_gen } {
+                    continue;
+                }
+                let fl = unsafe {
+                    AtomicU8::from_ptr(&raw mut (*slot_ptr).flags).load(Ordering::Relaxed)
+                };
+                if ((fl & RT_SLOT_FLAG_XDP_REDIRECT) != 0) != able {
+                    needs_lock = true;
+                    break;
+                }
+            }
+        }
+        if !needs_lock {
+            fence(Ordering::Acquire);
+            if seq_atom.load(Ordering::Relaxed) != s1 {
+                needs_lock = true;
+            }
+        }
+    }
+
+    if !needs_lock {
+        return Ok(0);
+    }
+
+    let Some(guard) = BucketSeqGuard::try_lock(seq_atom) else {
+        return Err(());
+    };
+    lan_gen = active_gen(lan_gen_atom.load(Ordering::Acquire));
+    wan_gen = active_gen(wan_gen_atom.load(Ordering::Acquire));
+    let tags = tags_atom.load(Ordering::Relaxed);
+    if tags == 0 {
+        return Ok(0);
+    }
+    let pbits = guard.pbits();
+    let mut updated = 0usize;
+    for w in 0..RT_CACHE_WAYS {
+        if ((tags >> (w * 8)) & 0x80) == 0 {
+            continue;
+        }
+        let slot_ptr = unsafe {
+            arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>()
+        };
+        let slot_ifindex = unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).ifindex) };
+        if slot_ifindex != target_ifindex {
+            continue;
+        }
+        let is_pin = (pbits & (1u8 << w)) != 0;
+        let slot_gen =
+            unsafe { AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen).load(Ordering::Relaxed) };
+        if slot_gen != if is_pin { wan_gen } else { lan_gen } {
+            continue;
+        }
+        let flags_atom = unsafe { AtomicU8::from_ptr(&raw mut (*slot_ptr).flags) };
+        let old_fl = flags_atom.load(Ordering::Relaxed);
+        let new_fl = if able {
+            old_fl | RT_SLOT_FLAG_XDP_REDIRECT
+        } else {
+            old_fl & !RT_SLOT_FLAG_XDP_REDIRECT
+        };
+        if new_fl != old_fl {
+            flags_atom.store(new_fl, Ordering::Release);
+            updated += 1;
+        }
+    }
+    Ok(updated)
 }
 
 /// Scan one 8192-bucket IPv4 table (`V4_L1` or `V4_L2`) and atomically zero
@@ -873,7 +1559,7 @@ unsafe fn lookup_raw_v4(
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
             link_chain_id: sl.link_chain_id,
-            qos: 0,
+            qos: (sl.flags >> 4) & 7,
             _pad_tail: [0; 1],
         });
     }
@@ -941,7 +1627,7 @@ unsafe fn lookup_raw_v6(
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
             link_chain_id: sl.link_chain_id,
-            qos: 0,
+            qos: (sl.flags >> 4) & 7,
             _pad_tail: [0; 1],
         });
     }
@@ -1032,7 +1718,7 @@ unsafe fn lookup_raw_v4_l2(
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
             link_chain_id: sl.link_chain_id,
-            qos: 0,
+            qos: (sl.flags >> 4) & 7,
             _pad_tail: [0; 1],
         });
     }
@@ -1111,7 +1797,7 @@ unsafe fn lookup_raw_v6_l2(
             is_pinned: u8::from(is_pin),
             ifindex: sl.ifindex,
             link_chain_id: sl.link_chain_id,
-            qos: 0,
+            qos: (sl.flags >> 4) & 7,
             _pad_tail: [0; 1],
         });
     }
@@ -1361,6 +2047,9 @@ unsafe fn put_raw_v4(
     if val.xdp_redirect_able != 0 {
         fl |= RT_SLOT_FLAG_XDP_REDIRECT;
     }
+    if val.qos != 0 {
+        fl |= (val.qos & 7) << 4;
+    }
 
     let slot = RtCacheSlotV4 {
         local_addr: l_be,
@@ -1484,6 +2173,9 @@ unsafe fn put_raw_v6(
     }
     if val.xdp_redirect_able != 0 {
         fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+    }
+    if val.qos != 0 {
+        fl |= (val.qos & 7) << 4;
     }
 
     let slot = RtCacheSlotV6 {
@@ -1636,6 +2328,9 @@ unsafe fn put_raw_v4_l2(
     }
     if val.xdp_redirect_able != 0 {
         fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+    }
+    if val.qos != 0 {
+        fl |= (val.qos & 7) << 4;
     }
 
     let slot = RtCacheSlotV4 {
@@ -1798,6 +2493,9 @@ unsafe fn put_raw_v6_l2(
     }
     if val.xdp_redirect_able != 0 {
         fl |= RT_SLOT_FLAG_XDP_REDIRECT;
+    }
+    if val.qos != 0 {
+        fl |= (val.qos & 7) << 4;
     }
 
     let slot = RtCacheSlotV6 {
@@ -2287,7 +2985,11 @@ mod tests {
         ctrl_layout: std::alloc::Layout,
         arena_ptr: *mut u8,
         arena_layout: std::alloc::Layout,
+        redirect_sync: RedirectSyncCoordinator,
     }
+
+    unsafe impl Send for MemoryRouteCache {}
+    unsafe impl Sync for MemoryRouteCache {}
 
     impl MemoryRouteCache {
         fn new() -> Self {
@@ -2308,7 +3010,13 @@ mod tests {
                 (*cfg).wan_ttl = DEFAULT_WAN_TTL_TICKS;
                 (*cfg).refresh_ticks = DEFAULT_REFRESH_TICKS;
             }
-            Self { ctrl_ptr, ctrl_layout, arena_ptr, arena_layout }
+            Self {
+                ctrl_ptr,
+                ctrl_layout,
+                arena_ptr,
+                arena_layout,
+                redirect_sync: RedirectSyncCoordinator::default(),
+            }
         }
 
         fn put_v4(&self, local: Ipv4Addr, remote: Ipv4Addr, val: Route4CacheValue) {
@@ -2438,7 +3146,57 @@ mod tests {
         }
 
         fn invalidate_for_remote_ips(&self, ips: &[IpAddr]) -> usize {
-            unsafe { invalidate_raw_lan_for_remote_ips(self.ctrl_ptr, self.arena_ptr, ips) }
+            if self.has_any_pending_redirect_sync() {
+                self.flush_pending_redirect_able_sync();
+            }
+            unsafe {
+                invalidate_raw_lan_for_remote_ips_impl(
+                    self.ctrl_ptr,
+                    self.arena_ptr,
+                    ips,
+                    None::<fn()>,
+                )
+            }
+        }
+
+        fn sync_xdp_redirect_able_with<F: FnOnce() -> bool>(
+            &self,
+            ifindex: u32,
+            able: bool,
+            update_map: F,
+        ) -> usize {
+            self.redirect_sync.sync_with_map(
+                self.ctrl_ptr,
+                self.arena_ptr,
+                ifindex,
+                able,
+                update_map,
+            )
+        }
+
+        fn update_xdp_redirect_able_for_ifindex(&self, ifindex: u32, able: bool) -> usize {
+            self.redirect_sync.sync_with_map(self.ctrl_ptr, self.arena_ptr, ifindex, able, || true)
+        }
+
+        fn has_pending_redirect_sync(&self, ifindex: u32) -> bool {
+            self.redirect_sync.has_pending(ifindex)
+        }
+
+        fn has_any_pending_redirect_sync(&self) -> bool {
+            self.redirect_sync.has_any_pending()
+        }
+
+        fn flush_pending_redirect_able_sync(&self) -> usize {
+            self.redirect_sync.flush_pending_with_hook(self.ctrl_ptr, self.arena_ptr, None, None)
+        }
+
+        fn flush_pending_redirect_able_sync_with_hook<F: Fn(u32)>(&self, hook: F) -> usize {
+            self.redirect_sync.flush_pending_with_hook(
+                self.ctrl_ptr,
+                self.arena_ptr,
+                None,
+                Some(&hook),
+            )
         }
 
         fn invalidate_lan(&self) {
@@ -3036,6 +3794,9 @@ mod tests {
                         Ordering::Relaxed,
                     );
                 }
+                // Yield outside the seqlock critical section to model inter-packet
+                // spacing so debug-mode busy-looping does not starve try_lock.
+                std::thread::yield_now();
             }
         });
 
@@ -3066,6 +3827,601 @@ mod tests {
                 .expect("unrelated LAN must survive")
                 .ifindex,
             21
+        );
+    }
+
+    #[test]
+    fn p1_316_02_selective_and_full_invalidation_bump_lan_rule_seq() {
+        let cache = MemoryRouteCache::new();
+        let ctrl_ptr = cache.ctrl_ptr;
+        let read_seq = move || unsafe {
+            AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.lan_rule_seq).load(Ordering::Acquire)
+        };
+        let read_gen = move || unsafe {
+            AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen).load(Ordering::Acquire)
+        };
+
+        let s0 = read_seq();
+        let g0 = read_gen();
+        let _ = cache.invalidate_for_remote_ips(&[IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1))]);
+        assert_eq!(read_gen(), g0, "selective invalidation must not bump global lan_gen");
+        assert_eq!(read_seq(), s0 + 1, "selective invalidation must bump lan_rule_seq");
+
+        unsafe {
+            bump_gen_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen);
+            bump_rule_seq_ptr(&raw mut (*ctrl_ptr).cfg.lan_rule_seq);
+        }
+        assert_eq!(read_gen(), g0 + 1);
+        assert_eq!(read_seq(), s0 + 2);
+    }
+
+    #[test]
+    fn redirect_able_sync_preserves_dual_stack_multi_wan_pins_and_updates_target_in_place() {
+        let cache = MemoryRouteCache::new();
+        let ctrl_ptr = cache.ctrl_ptr;
+        let read_wan_gen = move || unsafe {
+            AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.wan_gen).load(Ordering::Acquire)
+        };
+        let read_lan_gen = move || unsafe {
+            AtomicU32::from_ptr(&raw mut (*ctrl_ptr).cfg.lan_gen).load(Ordering::Acquire)
+        };
+
+        let src4 = Ipv4Addr::new(192, 168, 1, 10);
+        let dst4_a = Ipv4Addr::new(198, 51, 100, 10);
+        let dst4_b = Ipv4Addr::new(198, 51, 100, 20);
+        let src6 = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x10);
+        let dst6_a = Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 0x10);
+        let dst6_b = Ipv6Addr::new(0x2001, 0xdb8, 2, 0, 0, 0, 0, 0x20);
+
+        const WAN_A: u32 = 11;
+        const WAN_B: u32 = 12;
+        const UNRELATED_LAN: u32 = 25;
+
+        // Seed dual-stack multi-WAN LAN entries AND WAN_PIN return-path bindings.
+        cache.put_v4(
+            src4,
+            dst4_a,
+            Route4CacheValue {
+                ifindex: WAN_A,
+                link_chain_id: 3,
+                qos: 4,
+                xdp_redirect_able: 1,
+                has_mac: 1,
+                ..Default::default()
+            },
+        );
+        cache.put_v4_l2(
+            WAN_CACHE,
+            src4,
+            dst4_a,
+            8080,
+            51000,
+            6,
+            Route4CacheValue {
+                ifindex: WAN_A,
+                link_chain_id: 3,
+                xdp_redirect_able: 1,
+                has_mac: 1,
+                ..Default::default()
+            },
+        );
+        cache.put_v4_l2(
+            WAN_CACHE,
+            src4,
+            dst4_b,
+            8080,
+            52000,
+            6,
+            Route4CacheValue {
+                ifindex: WAN_B,
+                link_chain_id: 4,
+                xdp_redirect_able: 1,
+                has_mac: 1,
+                ..Default::default()
+            },
+        );
+        cache.put_v6(
+            src6,
+            dst6_a,
+            Route6CacheValue {
+                ifindex: WAN_A,
+                link_chain_id: 3,
+                qos: 2,
+                xdp_redirect_able: 1,
+                has_mac: 1,
+                ..Default::default()
+            },
+        );
+        cache.put_v6_l2(
+            WAN_CACHE,
+            src6,
+            dst6_a,
+            8080,
+            53000,
+            6,
+            Route6CacheValue {
+                ifindex: WAN_A,
+                link_chain_id: 3,
+                xdp_redirect_able: 1,
+                has_mac: 1,
+                ..Default::default()
+            },
+        );
+        cache.put_v6_l2(
+            WAN_CACHE,
+            src6,
+            dst6_b,
+            8080,
+            54000,
+            6,
+            Route6CacheValue {
+                ifindex: WAN_B,
+                link_chain_id: 4,
+                xdp_redirect_able: 1,
+                has_mac: 1,
+                ..Default::default()
+            },
+        );
+
+        let wg0 = read_wan_gen();
+        let lg0 = read_lan_gen();
+
+        // 1) Unrelated LAN interface toggles redirect_able -> 0 updates, wan_gen & lan_gen
+        //    unchanged, ALL V4 & V6 WAN_PIN return bindings 100% preserved!
+        assert_eq!(cache.update_xdp_redirect_able_for_ifindex(UNRELATED_LAN, false), 0);
+        assert_eq!(read_wan_gen(), wg0, "wan_gen must NEVER bump on redirect_able change");
+        assert_eq!(read_lan_gen(), lg0);
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), src4, dst4_a, 8080, 51000, 6).unwrap().ifindex,
+            WAN_A
+        );
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), src4, dst4_b, 8080, 52000, 6).unwrap().ifindex,
+            WAN_B
+        );
+        assert_eq!(
+            cache.lookup_v6_l2(Some(WAN_CACHE), src6, dst6_a, 8080, 53000, 6).unwrap().ifindex,
+            WAN_A
+        );
+        assert_eq!(
+            cache.lookup_v6_l2(Some(WAN_CACHE), src6, dst6_b, 8080, 54000, 6).unwrap().ifindex,
+            WAN_B
+        );
+
+        // 2) Target WAN_A disables redirect_able -> all 4 WAN_A slots (V4/V6 LAN + WAN_PIN)
+        //    flip xdp_redirect_able to 0 IN PLACE without losing WAN_PIN pinning or QoS,
+        //    and WAN_B remains untouched!
+        assert_eq!(cache.update_xdp_redirect_able_for_ifindex(WAN_A, false), 4);
+        assert_eq!(read_wan_gen(), wg0, "wan_gen must stay unchanged");
+        let v4_lan = cache.lookup_v4(Some(LAN_CACHE), src4, dst4_a).unwrap();
+        assert_eq!((v4_lan.xdp_redirect_able, v4_lan.qos, v4_lan.has_mac), (0, 4, 1));
+        let v4_pin_a = cache.lookup_v4_l2(Some(WAN_CACHE), src4, dst4_a, 8080, 51000, 6).unwrap();
+        assert_eq!(
+            (
+                v4_pin_a.ifindex,
+                v4_pin_a.link_chain_id,
+                v4_pin_a.is_pinned,
+                v4_pin_a.xdp_redirect_able
+            ),
+            (WAN_A, 3, 1, 0)
+        );
+        let v6_pin_a = cache.lookup_v6_l2(Some(WAN_CACHE), src6, dst6_a, 8080, 53000, 6).unwrap();
+        assert_eq!(
+            (
+                v6_pin_a.ifindex,
+                v6_pin_a.link_chain_id,
+                v6_pin_a.is_pinned,
+                v6_pin_a.xdp_redirect_able
+            ),
+            (WAN_A, 3, 1, 0)
+        );
+        assert_eq!(
+            cache
+                .lookup_v4_l2(Some(WAN_CACHE), src4, dst4_b, 8080, 52000, 6)
+                .unwrap()
+                .xdp_redirect_able,
+            1
+        );
+        assert_eq!(
+            cache
+                .lookup_v6_l2(Some(WAN_CACHE), src6, dst6_b, 8080, 54000, 6)
+                .unwrap()
+                .xdp_redirect_able,
+            1
+        );
+
+        // 3) Re-enable WAN_A -> all 4 WAN_A slots flip back to 1 cleanly.
+        assert_eq!(cache.update_xdp_redirect_able_for_ifindex(WAN_A, true), 4);
+        assert_eq!(
+            cache
+                .lookup_v4_l2(Some(WAN_CACHE), src4, dst4_a, 8080, 51000, 6)
+                .unwrap()
+                .xdp_redirect_able,
+            1
+        );
+        assert_eq!(
+            cache
+                .lookup_v6_l2(Some(WAN_CACHE), src6, dst6_a, 8080, 53000, 6)
+                .unwrap()
+                .xdp_redirect_able,
+            1
+        );
+
+        // 4) Bucket seqlock contention MUST NOT early-return across remaining tables:
+        //    lock V4_L2 bucket holding WAN_A's V4 WAN_PIN while V6_L2 holds WAN_A's
+        //    V6 WAN_PIN. The scan still updates V6_L2 in place, NEVER bumps wan_gen,
+        //    marks WAN_A dirty, and recovers the stalled V4_L2 WAN_PIN once unlocked!
+        let b_v4_pin = v4_l2_bucket(src4, dst4_a, 8080, 51000, 6);
+        let flat = RT_CACHE_TBL_V4_L2 * RT_CACHE_BUCKETS + b_v4_pin;
+        let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*cache.ctrl_ptr).buckets[flat].seq) };
+        let orig_seq = seq_atom.load(Ordering::Acquire);
+        seq_atom.store(orig_seq | 1, Ordering::Release);
+        let updated_during_contention = cache.update_xdp_redirect_able_for_ifindex(WAN_A, false);
+        seq_atom.store(orig_seq, Ordering::Release);
+
+        // V4_L1, V6_L1, and V6_L2 (after V4_L2!) were ALL updated despite V4_L2 contention.
+        assert_eq!(
+            updated_during_contention, 3,
+            "contention in V4_L2 must not skip V6_L1/V6_L2 WAN_PIN slots"
+        );
+        assert_eq!(read_wan_gen(), wg0, "contention fallback must NEVER bump wan_gen");
+        assert_eq!(read_lan_gen(), lg0 + 1, "contention fallback invalidates LAN only");
+        assert!(
+            cache.has_pending_redirect_sync(WAN_A),
+            "persistent contended bucket must mark WAN_A dirty for recovery"
+        );
+        // V6_L2 WAN_PIN for WAN_A already flipped to 0; V4_L2 WAN_PIN still held 1 while locked.
+        assert_eq!(
+            cache
+                .lookup_v6_l2(Some(WAN_CACHE), src6, dst6_a, 8080, 53000, 6)
+                .unwrap()
+                .xdp_redirect_able,
+            0
+        );
+        assert_eq!(
+            cache
+                .lookup_v4_l2(Some(WAN_CACHE), src4, dst4_a, 8080, 51000, 6)
+                .unwrap()
+                .xdp_redirect_able,
+            1
+        );
+
+        // Once the contended bucket unlocks, a same-value retry (bypassing the
+        // BPF-map unchanged short-circuit via `has_pending_redirect_sync`) OR
+        // `flush_pending_redirect_able_sync()` updates the remaining V4_L2 WAN_PIN
+        // slot cleanly and clears the dirty flag without bumping wan_gen!
+        assert_eq!(cache.flush_pending_redirect_able_sync(), 1);
+        assert!(!cache.has_pending_redirect_sync(WAN_A));
+        assert!(!cache.has_any_pending_redirect_sync());
+        assert_eq!(read_wan_gen(), wg0, "recovery flush must NEVER bump wan_gen");
+        assert_eq!(
+            cache
+                .lookup_v4_l2(Some(WAN_CACHE), src4, dst4_a, 8080, 51000, 6)
+                .unwrap()
+                .xdp_redirect_able,
+            0,
+            "stalled V4_L2 WAN_PIN must clear RT_SLOT_FLAG_XDP_REDIRECT after recovery"
+        );
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), src4, dst4_b, 8080, 52000, 6).unwrap().ifindex,
+            WAN_B
+        );
+        assert_eq!(
+            cache
+                .lookup_v4_l2(Some(WAN_CACHE), src4, dst4_b, 8080, 52000, 6)
+                .unwrap()
+                .xdp_redirect_able,
+            1
+        );
+
+        // 5) Same-value re-sync via `has_pending_redirect_sync` recovers after
+        //    persistent contention on re-enable as well.
+        let orig_seq2 = seq_atom.load(Ordering::Acquire);
+        seq_atom.store(orig_seq2 | 1, Ordering::Release);
+        assert_eq!(cache.update_xdp_redirect_able_for_ifindex(WAN_A, true), 1);
+        assert!(cache.has_pending_redirect_sync(WAN_A));
+        seq_atom.store(orig_seq2, Ordering::Release);
+
+        // Simulate `runtime_impls.rs`: `set_xdp_redirect_able` returned `false`
+        // (same value already in BPF map), and `sync_xdp_redirect_able_with`
+        // revisits ONLY the pending contended bucket in O(contended buckets).
+        assert!(cache.has_pending_redirect_sync(WAN_A));
+        assert_eq!(cache.sync_xdp_redirect_able_with(WAN_A, true, || false), 1);
+        assert!(!cache.has_pending_redirect_sync(WAN_A));
+        assert_eq!(read_wan_gen(), wg0);
+        assert_eq!(
+            cache
+                .lookup_v4_l2(Some(WAN_CACHE), src4, dst4_a, 8080, 51000, 6)
+                .unwrap()
+                .xdp_redirect_able,
+            1
+        );
+    }
+
+    #[test]
+    fn r4_316_02_stale_compensation_flush_cannot_overwrite_newer_capability_across_flips_and_dns() {
+        use std::sync::Barrier;
+
+        let cache = Arc::new(MemoryRouteCache::new());
+        let read_wan_gen = {
+            let c = Arc::clone(&cache);
+            move || unsafe {
+                AtomicU32::from_ptr(&raw mut (*c.ctrl_ptr).cfg.wan_gen).load(Ordering::Acquire)
+            }
+        };
+
+        let src4 = Ipv4Addr::new(192, 168, 10, 2);
+        let dst4_a = Ipv4Addr::new(198, 51, 100, 31);
+        let dst4_b = Ipv4Addr::new(198, 51, 100, 32);
+        let dst4_dns = Ipv4Addr::new(198, 51, 100, 99);
+        let src6 = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x22);
+        let dst6_a = Ipv6Addr::new(0x2001, 0xdb8, 3, 0, 0, 0, 0, 0x31);
+        let dst6_b = Ipv6Addr::new(0x2001, 0xdb8, 4, 0, 0, 0, 0, 0x32);
+
+        const WAN_A: u32 = 21;
+        const WAN_B: u32 = 22;
+
+        // Seed all 4 tables (V4/V6 L1 LAN + V4/V6 L2 WAN_PIN) for WAN_A & WAN_B + DNS target.
+        let seed_all = |c: &MemoryRouteCache, a_able: u8| {
+            c.put_v4(
+                src4,
+                dst4_a,
+                Route4CacheValue {
+                    ifindex: WAN_A,
+                    link_chain_id: 3,
+                    qos: 4,
+                    xdp_redirect_able: a_able,
+                    has_mac: 1,
+                    ..Default::default()
+                },
+            );
+            c.put_v4(
+                src4,
+                dst4_dns,
+                Route4CacheValue {
+                    ifindex: WAN_A,
+                    link_chain_id: 3,
+                    qos: 2,
+                    xdp_redirect_able: a_able,
+                    has_mac: 1,
+                    ..Default::default()
+                },
+            );
+            c.put_v4_l2(
+                WAN_CACHE,
+                src4,
+                dst4_a,
+                8080,
+                61000,
+                6,
+                Route4CacheValue {
+                    ifindex: WAN_A,
+                    link_chain_id: 3,
+                    xdp_redirect_able: a_able,
+                    has_mac: 1,
+                    ..Default::default()
+                },
+            );
+            c.put_v4_l2(
+                WAN_CACHE,
+                src4,
+                dst4_b,
+                8080,
+                62000,
+                6,
+                Route4CacheValue {
+                    ifindex: WAN_B,
+                    link_chain_id: 4,
+                    xdp_redirect_able: 1,
+                    has_mac: 1,
+                    ..Default::default()
+                },
+            );
+            c.put_v6(
+                src6,
+                dst6_a,
+                Route6CacheValue {
+                    ifindex: WAN_A,
+                    link_chain_id: 3,
+                    qos: 3,
+                    xdp_redirect_able: a_able,
+                    has_mac: 1,
+                    ..Default::default()
+                },
+            );
+            c.put_v6_l2(
+                WAN_CACHE,
+                src6,
+                dst6_a,
+                8080,
+                63000,
+                6,
+                Route6CacheValue {
+                    ifindex: WAN_A,
+                    link_chain_id: 3,
+                    xdp_redirect_able: a_able,
+                    has_mac: 1,
+                    ..Default::default()
+                },
+            );
+            c.put_v6_l2(
+                WAN_CACHE,
+                src6,
+                dst6_b,
+                8080,
+                64000,
+                6,
+                Route6CacheValue {
+                    ifindex: WAN_B,
+                    link_chain_id: 4,
+                    xdp_redirect_able: 1,
+                    has_mac: 1,
+                    ..Default::default()
+                },
+            );
+        };
+
+        let assert_all_wan_a_and_b = |c: &MemoryRouteCache, expect_a: u8, wg0: u32, label: &str| {
+            assert_eq!(read_wan_gen(), wg0, "{label}: wan_gen must NEVER bump");
+            assert_eq!(
+                c.lookup_v4_l2(Some(WAN_CACHE), src4, dst4_a, 8080, 61000, 6)
+                    .unwrap()
+                    .xdp_redirect_able,
+                expect_a,
+                "{label}: V4 WAN_PIN for WAN_A must hold latest capability {expect_a}"
+            );
+            assert_eq!(
+                c.lookup_v6_l2(Some(WAN_CACHE), src6, dst6_a, 8080, 63000, 6)
+                    .unwrap()
+                    .xdp_redirect_able,
+                expect_a,
+                "{label}: V6 WAN_PIN for WAN_A must hold latest capability {expect_a}"
+            );
+            assert_eq!(
+                c.lookup_v4_l2(Some(WAN_CACHE), src4, dst4_b, 8080, 62000, 6)
+                    .unwrap()
+                    .xdp_redirect_able,
+                1,
+                "{label}: WAN_B V4 WAN_PIN must remain untouched"
+            );
+            assert_eq!(
+                c.lookup_v6_l2(Some(WAN_CACHE), src6, dst6_b, 8080, 64000, 6)
+                    .unwrap()
+                    .xdp_redirect_able,
+                1,
+                "{label}: WAN_B V6 WAN_PIN must remain untouched"
+            );
+        };
+
+        let wg0 = read_wan_gen();
+        let b_v4_pin = v4_l2_bucket(src4, dst4_a, 8080, 61000, 6);
+        let flat = RT_CACHE_TBL_V4_L2 * RT_CACHE_BUCKETS + b_v4_pin;
+
+        // 1) `true -> false`: create a pending `able=true` bucket on WAN_A, pause a
+        //    stale compensation thread AFTER snapshotting candidates, flip WAN_A to
+        //    `false` completely, then let the stale compensation thread resume ->
+        //    stale `true` MUST NOT overwrite `false`!
+        seed_all(&cache, 0);
+        let orig_seq = unsafe {
+            let a = AtomicU64::from_ptr(&raw mut (*cache.ctrl_ptr).buckets[flat].seq);
+            let s = a.load(Ordering::Acquire);
+            a.store(s | 1, Ordering::Release);
+            s
+        };
+        assert_eq!(cache.update_xdp_redirect_able_for_ifindex(WAN_A, true), 4);
+        assert!(cache.has_pending_redirect_sync(WAN_A));
+        unsafe {
+            AtomicU64::from_ptr(&raw mut (*cache.ctrl_ptr).buckets[flat].seq)
+                .store(orig_seq, Ordering::Release);
+        }
+
+        let paused = Arc::new(Barrier::new(2));
+        let proceed = Arc::new(Barrier::new(2));
+        let stale_t1 = {
+            let c = Arc::clone(&cache);
+            let p1 = Arc::clone(&paused);
+            let p2 = Arc::clone(&proceed);
+            std::thread::spawn(move || {
+                c.flush_pending_redirect_able_sync_with_hook(move |_ifindex| {
+                    p1.wait();
+                    p2.wait();
+                })
+            })
+        };
+        paused.wait();
+        // Newer capability flip `true -> false` completes across all 4 tables!
+        assert!(cache.update_xdp_redirect_able_for_ifindex(WAN_A, false) >= 1);
+        assert!(!cache.has_pending_redirect_sync(WAN_A));
+        proceed.wait();
+        assert_eq!(stale_t1.join().unwrap(), 0, "stale true flush must perform 0 writes");
+        assert_all_wan_a_and_b(&cache, 0, wg0, "true->false stale flush");
+
+        // 2) `false -> true`: create a pending `able=false` bucket on WAN_A, pause a
+        //    stale compensation thread, flip WAN_A to `true`, then let stale flush
+        //    resume -> stale `false` MUST NOT overwrite `true`!
+        seed_all(&cache, 1);
+        let orig_seq2 = unsafe {
+            let a = AtomicU64::from_ptr(&raw mut (*cache.ctrl_ptr).buckets[flat].seq);
+            let s = a.load(Ordering::Acquire);
+            a.store(s | 1, Ordering::Release);
+            s
+        };
+        let _ = cache.update_xdp_redirect_able_for_ifindex(WAN_A, false);
+        assert!(cache.has_pending_redirect_sync(WAN_A));
+        unsafe {
+            AtomicU64::from_ptr(&raw mut (*cache.ctrl_ptr).buckets[flat].seq)
+                .store(orig_seq2, Ordering::Release);
+        }
+
+        let paused2 = Arc::new(Barrier::new(2));
+        let proceed2 = Arc::new(Barrier::new(2));
+        let stale_t2 = {
+            let c = Arc::clone(&cache);
+            let p1 = Arc::clone(&paused2);
+            let p2 = Arc::clone(&proceed2);
+            std::thread::spawn(move || {
+                c.flush_pending_redirect_able_sync_with_hook(move |_ifindex| {
+                    p1.wait();
+                    p2.wait();
+                })
+            })
+        };
+        paused2.wait();
+        assert!(cache.update_xdp_redirect_able_for_ifindex(WAN_A, true) >= 1);
+        assert!(!cache.has_pending_redirect_sync(WAN_A));
+        proceed2.wait();
+        assert_eq!(stale_t2.join().unwrap(), 0, "stale false flush must perform 0 writes");
+        assert_all_wan_a_and_b(&cache, 1, wg0, "false->true stale flush");
+
+        // 3) Same-value re-sync via `sync_xdp_redirect_able_with(..., || false)`
+        //    when dirty vs clean!
+        let orig_seq3 = unsafe {
+            let a = AtomicU64::from_ptr(&raw mut (*cache.ctrl_ptr).buckets[flat].seq);
+            let s = a.load(Ordering::Acquire);
+            a.store(s | 1, Ordering::Release);
+            s
+        };
+        let _ = cache.sync_xdp_redirect_able_with(WAN_A, false, || true);
+        assert!(cache.has_pending_redirect_sync(WAN_A));
+        unsafe {
+            AtomicU64::from_ptr(&raw mut (*cache.ctrl_ptr).buckets[flat].seq)
+                .store(orig_seq3, Ordering::Release);
+        }
+        assert_eq!(cache.sync_xdp_redirect_able_with(WAN_A, false, || false), 1);
+        assert!(!cache.has_pending_redirect_sync(WAN_A));
+        assert_eq!(cache.sync_xdp_redirect_able_with(WAN_A, false, || false), 0);
+        assert_all_wan_a_and_b(&cache, 0, wg0, "same-value retry");
+
+        // 4) Concurrent DNS selective invalidation racing with capability toggles:
+        //    final serialized capability value MUST win and all WAN_PIN entries
+        //    across V4/V6 stay preserved with zero wan_gen bump!
+        seed_all(&cache, 0);
+        let done = Arc::new(AtomicBool::new(false));
+        let dns_thread = {
+            let c = Arc::clone(&cache);
+            let d = Arc::clone(&done);
+            std::thread::spawn(move || {
+                let target = [IpAddr::V4(dst4_dns)];
+                while !d.load(Ordering::Acquire) {
+                    c.invalidate_for_remote_ips(&target);
+                    std::thread::yield_now();
+                }
+            })
+        };
+        for round in 0..8 {
+            let able = round % 2 == 0;
+            cache.sync_xdp_redirect_able_with(WAN_A, able, || true);
+        }
+        // Final authoritative state is `true`.
+        cache.sync_xdp_redirect_able_with(WAN_A, true, || true);
+        done.store(true, Ordering::Release);
+        dns_thread.join().unwrap();
+
+        assert!(!cache.has_pending_redirect_sync(WAN_A));
+        assert_all_wan_a_and_b(&cache, 1, wg0, "concurrent DNS invalidation + flips");
+        assert!(
+            cache.lookup_v4(Some(LAN_CACHE), src4, dst4_dns).is_none(),
+            "DNS target LAN slot must have been selectively invalidated"
         );
     }
 }

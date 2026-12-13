@@ -203,3 +203,71 @@ int test_route6_set_cache_in_lan(struct __sk_buff *skb) {
     route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
     return route6_set_cache_in_lan(&context, skb->mark, 0, &picked, use_l2);
 }
+
+SEC("tc")
+int test_route4_set_cache_in_lan_checked(struct __sk_buff *skb) {
+    struct route4_context context = {0};
+    int ret = read_route4_context(skb, &context);
+    if (ret != TC_ACT_OK) {
+        return ret;
+    }
+
+    struct route4_target_info picked = {0};
+    bool use_l2 = false;
+    if (!route4_pick_target(get_flow_id(skb->mark), &context, &picked, &use_l2)) {
+        return TC_ACT_OK;
+    }
+    struct rt_cache_lan_epoch epoch = {.lan_gen = skb->cb[0], .rule_seq = skb->cb[1]};
+    u8 qos = (u8)(skb->priority & 0xF);
+    return route4_set_cache_in_lan_checked(&context, skb->mark, qos, &picked, use_l2, epoch);
+}
+
+SEC("tc")
+int test_route6_set_cache_in_lan_checked(struct __sk_buff *skb) {
+    struct route6_context context = {0};
+    int ret = read_route6_context(skb, &context);
+    if (ret != TC_ACT_OK) {
+        return ret;
+    }
+
+    struct route6_target_info picked = {0};
+    bool use_l2 = false;
+    if (!route6_pick_target(get_flow_id(skb->mark), &context, &picked, &use_l2)) {
+        return TC_ACT_OK;
+    }
+    struct rt_cache_lan_epoch epoch = {.lan_gen = skb->cb[0], .rule_seq = skb->cb[1]};
+    u8 qos = (u8)(skb->priority & 0xF);
+    return route6_set_cache_in_lan_checked(&context, skb->mark, qos, &picked, use_l2, epoch);
+}
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PROG_ARRAY);
+    __uint(max_entries, 1);
+    __uint(key_size, sizeof(u32));
+    __uint(value_size, sizeof(u32));
+} test_xdp_tail_progs SEC(".maps");
+
+SEC("xdp")
+int test_xdp_exhaust_headroom_and_tailcall(struct xdp_md *ctx) {
+    /* Linux BPF_PROG_TEST_RUN gives XDP_PACKET_HEADROOM (256 B), of which
+     * sizeof(struct xdp_frame) (40 B on x86_64) is reserved at the start.
+     * Move ctx->data left by 200 bytes so only 16 bytes of headroom remain
+     * (< sizeof(struct xdp_handoff_meta) == 24), relocate the 96-byte test
+     * frame back to ctx->data, trim the trailing 200 bytes, and tail-call
+     * the real unmodified xdp_lan_route so bpf_xdp_adjust_meta(ctx, -24)
+     * deterministically fails in-kernel. */
+    if (bpf_xdp_adjust_head(ctx, -200) != 0) {
+        return XDP_ABORTED;
+    }
+    void *data = (void *)(long)ctx->data;
+    void *data_end = (void *)(long)ctx->data_end;
+    if (data + 200 + 96 > data_end) {
+        return XDP_ABORTED;
+    }
+    __builtin_memcpy(data, data + 200, 96);
+    if (bpf_xdp_adjust_tail(ctx, -200) != 0) {
+        return XDP_ABORTED;
+    }
+    bpf_tail_call(ctx, &test_xdp_tail_progs, 0);
+    return XDP_ABORTED;
+}

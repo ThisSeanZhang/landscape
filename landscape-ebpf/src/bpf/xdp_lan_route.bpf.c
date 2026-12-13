@@ -31,18 +31,51 @@
 
 char LICENSE[] SEC("license") = "GPL";
 
-// Shared by all LAN programs. The shaper follows WAN link chains, independently
-// of device XDP capability and of the lifetime of a cached route.
+// Shared by all LAN programs. A single mmap-able 136-byte state holds a
+// global active count, a fail-safe handoff flag (armed when startup preseed
+// cannot read desired shaper config), and a 1024-bit chain bitmap so unshaped
+// warm hits skip per-chain lookup in a single L1 load + predicted-not-taken branch.
+struct shaped_chains_state {
+    u32 active_count;
+    u32 fail_safe_all;
+    u64 bits[XDP_PIPE_MAX_ENTRIES / 64];
+};
+
+_Static_assert(sizeof(struct shaped_chains_state) == 136,
+               "shaped_chains_state layout must match Rust mirror");
+
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __type(key, u32);
-    __type(value, u32);
-    __uint(max_entries, XDP_PIPE_MAX_ENTRIES);
+    __type(value, struct shaped_chains_state);
+    __uint(max_entries, 1);
+    __uint(map_flags, BPF_F_MMAPABLE);
 } shaped_chains SEC(".maps");
 
+// Counts XDP->TC handoff metadata allocation failures on untouched LAN frames
+// that fell back safely to normal TC ingress classification via XDP_PASS.
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __type(key, u32);
+    __type(value, u64);
+    __uint(max_entries, 1);
+} xdp_meta_fail_cnt SEC(".maps");
+
+static __always_inline void xdp_handoff_meta_fail_inc(void) {
+    u32 zero = 0;
+    u64 *cnt = bpf_map_lookup_elem(&xdp_meta_fail_cnt, &zero);
+    if (cnt) (*cnt)++;
+}
+
 static __always_inline u8 shaped_tin(u32 chain, u8 qos) {
-    const u32 *enabled = bpf_map_lookup_elem(&shaped_chains, &chain);
-    if (!enabled || !*enabled) return 0;
+    u32 zero = 0;
+    const struct shaped_chains_state *sc = bpf_map_lookup_elem(&shaped_chains, &zero);
+    if (likely(!sc || *(volatile const u32 *)&sc->active_count == 0U)) return 0;
+    if (unlikely(*(volatile const u32 *)&sc->fail_safe_all != 0U))
+        return qos >= 1 && qos <= 4 ? qos : 2;
+    if (unlikely(chain >= XDP_PIPE_MAX_ENTRIES)) return 0;
+    u64 word = *(volatile const u64 *)&sc->bits[chain >> 6];
+    if (!(word & (1ULL << (chain & 63U)))) return 0;
     // Even unclassified traffic must traverse HTB and the default BE tin.
     return qos >= 1 && qos <= 4 ? qos : 2;
 }
@@ -121,6 +154,8 @@ static __always_inline int xdp_match_flow_id_v6(struct xdp_md *ctx, const struct
 // from the entry point to keep their stack frames disjoint.
 struct xdp_flow_result {
     u32 mark;
+    u32 lan_gen;
+    u32 lan_rule_seq;
     u8 qos;
     bool force_l2;
 };
@@ -411,10 +446,15 @@ static __noinline int xdp_route4_search_cache_sub(struct xdp_md *ctx,
             return XDP_PASS;
         }
         u8 tin = shaped_tin(target.link_chain_id, target.qos);
-        if (tin || !xdp_redirect_target_able(target.ifindex)) {
+        if (unlikely(tin || !target.xdp_redirect_able)) {
             int ret = xdp_set_tc_redirect_meta(ctx, target.mark_value, target.ifindex,
                                                target.link_chain_id, tin);
-            if (ret) return XDP_DROP;
+            if (unlikely(ret)) {
+                // Packet L2 headers are untouched and TC ingress is attached:
+                // fall back safely to full TC classification instead of dropping.
+                xdp_handoff_meta_fail_inc();
+                return XDP_PASS;
+            }
             return XDP_PASS;
         }
         struct xdp_pipe_meta meta = {};
@@ -445,10 +485,15 @@ static __noinline int xdp_route6_search_cache_sub(struct xdp_md *ctx,
             return XDP_PASS;
         }
         u8 tin = shaped_tin(target.link_chain_id, target.qos);
-        if (tin || !xdp_redirect_target_able(target.ifindex)) {
+        if (unlikely(tin || !target.xdp_redirect_able)) {
             int ret = xdp_set_tc_redirect_meta(ctx, target.mark_value, target.ifindex,
                                                target.link_chain_id, tin);
-            if (ret) return XDP_DROP;
+            if (unlikely(ret)) {
+                // Packet L2 headers are untouched and TC ingress is attached:
+                // fall back safely to full TC classification instead of dropping.
+                xdp_handoff_meta_fail_inc();
+                return XDP_PASS;
+            }
             return XDP_PASS;
         }
         struct xdp_pipe_meta meta = {};
@@ -481,9 +526,10 @@ static __noinline int xdp_lan_route_v4_cold(struct xdp_md *ctx, struct route4_co
     *store_frag_out = true;
     bool cache_l2 = use_l2 || result->force_l2;
     if (likely(!cache_l2 || context->l4_protocol != 0U)) {
-        rt4_write_entry(context->saddr, context->daddr, context->sport, context->dport,
-                        context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
-                        picked.has_mac, picked.is_docker, picked.link_chain_id, true, qos);
+        rt4_write_entry_checked(context->saddr, context->daddr, context->sport, context->dport,
+                                context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
+                                picked.has_mac, picked.is_docker, picked.link_chain_id, true, qos,
+                                result->lan_gen, result->lan_rule_seq);
     }
 
     if (picked.is_docker) {
@@ -492,8 +538,11 @@ static __noinline int xdp_lan_route_v4_cold(struct xdp_md *ctx, struct route4_co
     }
     u8 tin = shaped_tin(picked.link_chain_id, qos);
     if (tin || !xdp_redirect_target_able(picked.ifindex)) {
-        if (xdp_set_tc_redirect_meta(ctx, flow_mark, picked.ifindex, picked.link_chain_id, tin))
-            return XDP_DROP;
+        if (unlikely(xdp_set_tc_redirect_meta(ctx, flow_mark, picked.ifindex, picked.link_chain_id,
+                                              tin))) {
+            xdp_handoff_meta_fail_inc();
+            return XDP_PASS;
+        }
         return XDP_PASS;
     }
 
@@ -523,9 +572,10 @@ static __noinline int xdp_lan_route_v6_cold(struct xdp_md *ctx, struct route6_co
     *store_frag_out = true;
     bool cache_l2 = use_l2 || result->force_l2;
     if (likely(!cache_l2 || context->l4_protocol != 0U)) {
-        rt6_write_entry(&context->saddr, &context->daddr, context->sport, context->dport,
-                        context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
-                        picked.has_mac, picked.is_docker, picked.link_chain_id, true, qos);
+        rt6_write_entry_checked(&context->saddr, &context->daddr, context->sport, context->dport,
+                                context->l4_protocol, cache_l2, false, flow_mark, picked.ifindex,
+                                picked.has_mac, picked.is_docker, picked.link_chain_id, true, qos,
+                                result->lan_gen, result->lan_rule_seq);
     }
 
     if (picked.is_docker) {
@@ -534,8 +584,11 @@ static __noinline int xdp_lan_route_v6_cold(struct xdp_md *ctx, struct route6_co
     }
     u8 tin = shaped_tin(picked.link_chain_id, qos);
     if (tin || !xdp_redirect_target_able(picked.ifindex)) {
-        if (xdp_set_tc_redirect_meta(ctx, flow_mark, picked.ifindex, picked.link_chain_id, tin))
-            return XDP_DROP;
+        if (unlikely(xdp_set_tc_redirect_meta(ctx, flow_mark, picked.ifindex, picked.link_chain_id,
+                                              tin))) {
+            xdp_handoff_meta_fail_inc();
+            return XDP_PASS;
+        }
         return XDP_PASS;
     }
 
@@ -584,6 +637,9 @@ int xdp_lan_route(struct xdp_md *ctx) {
         ret = xdp_route4_lan_redirect_check_in_lan(ctx, &u.v4);
         if (ret) return ret;
 
+        struct rt_cache_lan_epoch epoch = rt_cache_snapshot_lan_epoch();
+        result.lan_gen = epoch.lan_gen;
+        result.lan_rule_seq = epoch.rule_seq;
         ret = xdp_route4_flow_verdict(ctx, &u.v4, &result);
         if (ret) return ret;
         ret = xdp_lan_route_v4_cold(ctx, &u.v4, &chain_id, &store_frag, &result);
@@ -610,6 +666,9 @@ int xdp_lan_route(struct xdp_md *ctx) {
         ret = xdp_route6_lan_redirect_check_in_lan(ctx, &u.v6);
         if (ret) return ret;
 
+        struct rt_cache_lan_epoch epoch = rt_cache_snapshot_lan_epoch();
+        result.lan_gen = epoch.lan_gen;
+        result.lan_rule_seq = epoch.rule_seq;
         ret = xdp_route6_flow_verdict(ctx, &u.v6, &result);
         if (ret) return ret;
         ret = xdp_lan_route_v6_cold(ctx, &u.v6, &chain_id, &store_frag, &result);

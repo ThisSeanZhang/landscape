@@ -158,11 +158,10 @@ static __always_inline bool rt_cache_lookup_v4(__be32 local_addr, __be32 remote_
                             addr_pair, 0U, 0U, now, lan_gen, wan_gen, out) == 0;
 }
 
-static __always_inline void rt4_write_entry(__be32 local_addr, __be32 remote_addr,
-                                            __be16 local_port, __be16 remote_port, u8 proto,
-                                            bool is_l2, bool is_wan, u32 flow_mark, u32 ifindex,
-                                            u8 has_mac, u8 is_docker, u16 link_chain_id,
-                                            bool has_valid_target, u8 qos) {
+static __always_inline void rt4_write_entry_checked(
+    __be32 local_addr, __be32 remote_addr, __be16 local_port, __be16 remote_port, u8 proto,
+    bool is_l2, bool is_wan, u32 flow_mark, u32 ifindex, u8 has_mac, u8 is_docker,
+    u16 link_chain_id, bool has_valid_target, u8 qos, u32 expected_lan_gen, u32 expected_rule_seq) {
     struct rt_cache_ctrl_state *st = rt_cache_ctrl();
     if (unlikely(!st)) return;
 
@@ -201,6 +200,18 @@ static __always_inline void rt4_write_entry(__be32 local_addr, __be32 remote_add
     u64 tags = ctrl->tags;
 
     u32 hit_way = RT_CACHE_WAYS;
+    u32 victim = RT_CACHE_WAYS;
+    bool advance_hand = false;
+    bool was_occupied = false;
+    u32 old_b1 = 0;
+
+    if (!is_wan && expected_lan_gen != 0U) {
+        u32 cur_rule_seq = *(volatile const __u32 *)&st->cfg.lan_rule_seq;
+        if (unlikely(lan_gen != expected_lan_gen || cur_rule_seq != expected_rule_seq)) {
+            goto unlock;
+        }
+    }
+
     u64 m = rt_cache_swar_match8(tags, want_tag);
 #pragma unroll
     for (u32 step = 0; step < RT_CACHE_WAYS; step++) {
@@ -215,11 +226,6 @@ static __always_inline void rt4_write_entry(__be32 local_addr, __be32 remote_add
             break;
         }
     }
-
-    u32 victim = RT_CACHE_WAYS;
-    bool advance_hand = false;
-    bool was_occupied = false;
-    u32 old_b1 = 0;
 
     if (hit_way < RT_CACHE_WAYS) {
         struct rt_cache_slot_v4 __arena *sl =
@@ -390,6 +396,16 @@ unlock:;
 
     if (is_l2 && hit_way == RT_CACHE_WAYS && was_occupied && old_b1 != new_b1)
         __sync_fetch_and_add(&st->l2_cnt_v4[old_b1], -1);
+}
+
+static __always_inline void rt4_write_entry(__be32 local_addr, __be32 remote_addr,
+                                            __be16 local_port, __be16 remote_port, u8 proto,
+                                            bool is_l2, bool is_wan, u32 flow_mark, u32 ifindex,
+                                            u8 has_mac, u8 is_docker, u16 link_chain_id,
+                                            bool has_valid_target, u8 qos) {
+    rt4_write_entry_checked(local_addr, remote_addr, local_port, remote_port, proto, is_l2, is_wan,
+                            flow_mark, ifindex, has_mac, is_docker, link_chain_id, has_valid_target,
+                            qos, 0U, 0U);
 }
 
 #endif /* __LD_ROUTE4_CACHE_H__ */

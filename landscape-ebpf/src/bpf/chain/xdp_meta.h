@@ -104,6 +104,16 @@ struct xdp_handoff_meta {
 
 _Static_assert(sizeof(struct xdp_handoff_meta) == 24,
                "xdp_handoff_meta must fit in the 32-byte XDP metadata limit");
+_Static_assert(__builtin_offsetof(struct xdp_handoff_meta, magic) == 0,
+               "xdp_handoff_meta.magic must be at offset 0");
+_Static_assert(__builtin_offsetof(struct xdp_handoff_meta, payload.tc_redirect.mark) == 4,
+               "xdp_handoff_meta.payload.tc_redirect.mark must be at offset 4");
+_Static_assert(__builtin_offsetof(struct xdp_handoff_meta, payload.tc_redirect.target_ifindex) == 8,
+               "xdp_handoff_meta.payload.tc_redirect.target_ifindex must be at offset 8");
+_Static_assert(__builtin_offsetof(struct xdp_handoff_meta, payload.tc_redirect.link_chain_id) == 12,
+               "xdp_handoff_meta.payload.tc_redirect.link_chain_id must be at offset 12");
+_Static_assert(__builtin_offsetof(struct xdp_handoff_meta, payload.tc_redirect.qos) == 14,
+               "xdp_handoff_meta.payload.tc_redirect.qos must be at offset 14");
 
 /* Write handoff metadata right before returning XDP_PASS to TC. Reuse any
  * existing xdp_pipe_meta area so total metadata stays within the kernel's

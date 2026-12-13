@@ -37,11 +37,12 @@ struct route_view {
 };
 
 /* Carry a rule-selected CAKE tin minor to the egress exit via skb->priority.
- * The exit later folds the chain id into the high half:
- *   skb->priority = ((0x100 + chain_id) << 16) | minor
- * Unclassified traffic (`qos == 0`) is normalized to `priority = 0` so the
- * exit never misreads a stale low nibble; cake still falls back to DSCP for
- * it because the major (`0`) does not match the leaf handle. */
+ * The egress exits (`tc_wan_egress_exit_redirect` / `tc_wan_pppoe_exit_redirect`)
+ * normalize unclassified (`0`) or out-of-range values to Best Effort (`2`) and
+ * fold the chain id into the high half:
+ *   skb->priority = ((0x100 + chain_id) << 16) | tin_minor
+ * Normalizing unclassified traffic to `priority = 0` at LAN ingress guarantees
+ * recycled skbs cannot leak a stale low nibble before egress maps it to BE. */
 static __always_inline void tc_apply_qos_priority(struct __sk_buff *skb, u8 qos) {
     skb->priority = (qos >= 1U && qos <= 4U) ? (u32)qos : 0U;
 }
