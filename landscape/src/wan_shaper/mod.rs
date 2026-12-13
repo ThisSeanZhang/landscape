@@ -76,15 +76,15 @@ pub fn build_iface_plans(
     plans.into_values().collect()
 }
 
-/// Executor for a set of per-iface shaper plans.
-#[async_trait::async_trait]
-pub trait WanShaperDataplane: Send + Sync {
-    /// Apply `plans` and tear down any iface that is no longer desired.
-    /// Failures are returned as `(iface, error)` and do not abort the rest.
-    async fn reconcile(&self, plans: &[IfaceShaperPlan]) -> Vec<(String, String)>;
+mod dataplane;
+pub use dataplane::{IfaceReconcileOutcome, ReconcileReport, WanShaperDataplane};
 
-    /// Tear down every iface currently managed.
-    async fn teardown_all(&self) -> Vec<(String, String)>;
+impl WanShaperService {
+    /// Run dataplane startup readiness checks (state directory writability,
+    /// permissions, legacy receipt migration, and `tc` JSON capability).
+    pub async fn preflight(&self) -> Result<(), String> {
+        self.dataplane.preflight().await
+    }
 }
 
 /// Entry point that turns stored config into dataplane state.

@@ -172,3 +172,33 @@ pub async fn change_dev_status(iface_name: &str, up: bool) -> Option<SysIface> {
         None
     }
 }
+
+/// Authoritative netlink interface lookup that distinguishes confirmed absence
+/// (`Ok(None)` on `ENODEV` or empty dump) from netlink or parse failures (`Err`).
+pub async fn probe_iface_by_name(name: &str) -> Result<Option<SysIface>, String> {
+    let handle = create_handle().map_err(|e| format!("create netlink handle failed: {e}"))?;
+    let mut links = handle.link().get().match_name(name.to_string()).execute();
+    match links.try_next().await {
+        Ok(Some(msg)) => parse_link_message(msg)
+            .map(Some)
+            .ok_or_else(|| format!("failed to parse netlink link message for '{name}'")),
+        Ok(None) => Ok(None),
+        Err(rtnetlink::Error::NetlinkError(err)) if err.raw_code() == -libc::ENODEV => Ok(None),
+        Err(err) => Err(format!("netlink lookup by name '{name}' failed: {err}")),
+    }
+}
+
+/// Authoritative netlink lookup by kernel `ifindex`, distinguishing confirmed
+/// absence (`Ok(None)` on `ENODEV`) from netlink or parse errors (`Err`).
+pub async fn probe_iface_by_index(index: u32) -> Result<Option<SysIface>, String> {
+    let handle = create_handle().map_err(|e| format!("create netlink handle failed: {e}"))?;
+    let mut links = handle.link().get().match_index(index).execute();
+    match links.try_next().await {
+        Ok(Some(msg)) => parse_link_message(msg)
+            .map(Some)
+            .ok_or_else(|| format!("failed to parse netlink link message for ifindex {index}")),
+        Ok(None) => Ok(None),
+        Err(rtnetlink::Error::NetlinkError(err)) if err.raw_code() == -libc::ENODEV => Ok(None),
+        Err(err) => Err(format!("netlink lookup by ifindex {index} failed: {err}")),
+    }
+}
