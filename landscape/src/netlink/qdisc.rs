@@ -179,6 +179,9 @@ impl Object {
 }
 
 fn objects(plan: &IfaceShaperPlan, default: u16) -> Result<Vec<Object>, String> {
+    if plan.links.is_empty() || plan.aggregate_kbps == 0 {
+        return Err("empty or zero-rate shaper plan".into());
+    }
     let mut tree = vec![Root(default), Class(default, plan.aggregate_kbps)];
     let mut seen = std::collections::HashSet::new();
     for link in &plan.links {
@@ -317,31 +320,46 @@ fn unconfigured(rows: &[Value]) -> bool {
         && matches!(r["kind"].as_str(), Some("noqueue" | "pfifo_fast" | "fq_codel" | "fq")))
 }
 
-// Only the kernel-created mq layout with a complete, implicit set of
-// default fq_codel leaves. Other defaults and unknown children fail closed.
+// Only the kernel-created mq layout whose implicit default leaves all keep
+// handle `0:`. Manual mq hierarchies or non-default children fail closed.
 fn implicit_mq(rows: &[Value], classes: &[Value]) -> bool {
-    !classes.is_empty()
-        && rows.len() == classes.len() + 1
-        && rows.iter().any(|r| {
+    if classes.is_empty() || rows.len() < 2 || rows.len() > classes.len() + 1 {
+        return false;
+    }
+    let root_ok = rows
+        .iter()
+        .filter(|r| {
             r["root"] == true
                 && r["kind"] == "mq"
                 && r["handle"] == "0:"
                 && r["options"] == serde_json::json!({})
         })
-        && (1..=classes.len()).all(|i| {
-            let id = format!(":{i:x}");
-            classes.iter().any(|c| c["class"] == "mq" && c["root"] == true && c["handle"] == id)
-                && rows.iter().any(|r| {
-                    r["parent"] == id
-                        && r["kind"] == "fq_codel"
-                        && r["handle"] == "0:"
-                        && r["options"]
-                            == serde_json::json!({
-                                "limit":10240,"flows":1024,"quantum":1514,"target":4999,
-                                "interval":99999,"memory_limit":33554432,"ecn":true,"drop_batch":64
-                            })
-                })
+        .count()
+        == 1;
+    if !root_ok {
+        return false;
+    }
+    let active_queues = rows.len() - 1;
+    let classes_ok = (1..=classes.len()).all(|i| {
+        let id = format!(":{i:x}");
+        classes.iter().any(|c| c["class"] == "mq" && c["root"] == true && c["handle"] == id)
+    });
+    if !classes_ok {
+        return false;
+    }
+    (1..=active_queues).all(|i| {
+        let id = format!(":{i:x}");
+        rows.iter().any(|r| {
+            r["parent"] == id
+                && r["handle"] == "0:"
+                && matches!(r["kind"].as_str(), Some("noqueue" | "pfifo_fast" | "fq_codel" | "fq"))
         })
+    })
+}
+
+// Linux sch_htb substitutes 1000 for direct_qlen when tx_queue_len == 0.
+fn expected_direct_qlen(tx_queue_len: u32) -> u32 {
+    if tx_queue_len == 0 { 1000 } else { tx_queue_len }
 }
 
 async fn available(iface: &str, rows: &[Value]) -> Result<bool, String> {
@@ -370,7 +388,7 @@ async fn verify_before(
     }
     let qlen = std::fs::read_to_string(format!("/sys/class/net/{iface}/tx_queue_len"))
         .map_err(|e| e.to_string())?;
-    let qlen = qlen.trim().parse::<u32>().map_err(|e| e.to_string())?;
+    let qlen = expected_direct_qlen(qlen.trim().parse::<u32>().map_err(|e| e.to_string())?);
     if !rows.iter().any(|r| r["root"] == true && r["options"]["direct_qlen"] == qlen) {
         return Err("unexpected HTB direct queue length".into());
     }
@@ -431,7 +449,7 @@ fn changes(old: &[Object], new: &[Object]) -> Vec<(Option<Object>, Option<Object
 async fn update(
     iface: &str,
     index: u32,
-    journal: &mut impl FnMut(Receipt) -> Result<(), String>,
+    journal: &mut impl FnMut(Option<Receipt>) -> Result<(), String>,
     current: &mut Vec<Object>,
     from: Option<Object>,
     to: Option<Object>,
@@ -454,11 +472,11 @@ async fn update(
         (None, Some(new)) => next.push(new),
         (None, None) => unreachable!(),
     }
-    journal(Receipt {
+    journal(Some(Receipt {
         index,
         tree: current.clone(),
         pending: Some(next.clone()),
-    })?;
+    }))?;
     run_tc(&args).await?;
     *current = next;
     Ok(())
@@ -468,7 +486,7 @@ pub(crate) async fn reconcile_iface(
     iface: &str,
     index: u32,
     receipt: Option<&Receipt>,
-    mut journal: impl FnMut(Receipt) -> Result<(), String>,
+    mut journal: impl FnMut(Option<Receipt>) -> Result<(), String>,
     plan: Option<&IfaceShaperPlan>,
 ) -> Result<Option<Receipt>, String> {
     let rows = managed_qdiscs(show("qdisc", iface, None).await?);
@@ -510,7 +528,12 @@ pub(crate) async fn reconcile_iface(
                     update(iface, index, &mut journal, &mut current, a, b).await?;
                 }
                 verify(iface, &old).await?;
-                journal(Receipt { index, tree: old, pending: None })
+                let next = if old.is_empty() {
+                    None
+                } else {
+                    Some(Receipt { index, tree: old, pending: None })
+                };
+                journal(next)
             }
             .await;
             return Err(format!("{err}; rollback: {rollback:?}"));
@@ -656,6 +679,10 @@ mod tests {
 
     #[test]
     fn reject_invalid_plan_before_any_writes() {
+        assert!(objects(&plan(vec![]), 0xabcd).is_err());
+        let mut zero_agg = plan(vec![spec(1, 4000)]);
+        zero_agg.aggregate_kbps = 0;
+        assert!(objects(&zero_agg, 0xabcd).is_err());
         for id in [0, 1024] {
             assert!(objects(&plan(vec![spec(id, 4000)]), 0xabcd).is_err());
         }
@@ -666,28 +693,55 @@ mod tests {
     }
 
     #[test]
-    fn mq_requires_one_implicit_default_per_queue() {
+    fn expected_direct_qlen_handles_zero_tx_queue_len() {
+        assert_eq!(expected_direct_qlen(0), 1000);
+        assert_eq!(expected_direct_qlen(1), 1);
+        assert_eq!(expected_direct_qlen(1000), 1000);
+    }
+
+    #[test]
+    fn mq_accepts_implicit_defaults_across_qdiscs_and_queue_counts() {
         use serde_json::json;
         let classes = [
             json!({"class":"mq","root":true,"handle":":1"}),
             json!({"class":"mq","root":true,"handle":":2"}),
+            json!({"class":"mq","root":true,"handle":":3"}),
+            json!({"class":"mq","root":true,"handle":":4"}),
         ];
-        let mut rows = vec![json!({"kind":"mq","root":true,"handle":"0:","options":{}})];
-        for parent in [":2", ":1"] {
-            rows.push(json!({"kind":"fq_codel","parent":parent,"handle":"0:","options":{
-                "limit":10240,"flows":1024,"quantum":1514,"target":4999,"interval":99999,
-                "memory_limit":33554432,"ecn":true,"drop_batch":64
-            }}));
-        }
-        assert!(implicit_mq(&rows, &classes));
-        assert!(!implicit_mq(&rows[..2], &classes));
+        // Partial active queues (e.g. 2 CPUs on 4 HW queues) and MTU-scaled quantum.
+        let fq_codel_1508 = vec![
+            json!({"kind":"mq","root":true,"handle":"0:","options":{}}),
+            json!({"kind":"fq_codel","parent":":2","handle":"0:","options":{"quantum":1522}}),
+            json!({"kind":"fq_codel","parent":":1","handle":"0:","options":{"quantum":1522}}),
+        ];
+        assert!(implicit_mq(&fq_codel_1508, &classes));
+
+        let fq_rows = vec![
+            json!({"kind":"mq","root":true,"handle":"0:","options":{}}),
+            json!({"kind":"fq","parent":":1","handle":"0:","options":{}}),
+            json!({"kind":"fq","parent":":2","handle":"0:","options":{}}),
+            json!({"kind":"fq","parent":":3","handle":"0:","options":{}}),
+            json!({"kind":"fq","parent":":4","handle":"0:","options":{}}),
+        ];
+        assert!(implicit_mq(&fq_rows, &classes));
+
+        let pfifo_rows = vec![
+            json!({"kind":"mq","root":true,"handle":"0:","options":{}}),
+            json!({"kind":"pfifo_fast","parent":":1","handle":"0:","options":{"bands":3}}),
+        ];
+        assert!(implicit_mq(&pfifo_rows, &classes));
+
+        // Missing all leaves or extra rows must still fail closed.
+        assert!(!implicit_mq(&fq_rows[..1], &classes));
+        assert!(!implicit_mq(&fq_rows[..2], &classes[..0]));
         for (key, value) in [("kind", "cake"), ("handle", "2:"), ("parent", ":1")] {
-            let mut other = rows.clone();
+            let mut other = fq_codel_1508.clone();
             other[1][key] = value.into();
             assert!(!implicit_mq(&other, &classes));
         }
-        rows[1]["options"]["limit"] = 55.into();
-        assert!(!implicit_mq(&rows, &classes));
+        let mut custom_root = fq_codel_1508.clone();
+        custom_root[0]["handle"] = "1:".into();
+        assert!(!implicit_mq(&custom_root, &classes));
     }
 
     #[test]
@@ -704,5 +758,158 @@ mod tests {
             assert!(!matches_object(&obj, &other));
         }
         assert_eq!(burst(124999875), 1607);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires CAP_NET_ADMIN and real kernel tc"]
+    async fn kernel_reconcile_lifecycle_zero_qlen_foreign_and_mq() {
+        struct DummyGuard(String);
+        impl Drop for DummyGuard {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("ip").args(["link", "del", &self.0]).status();
+            }
+        }
+
+        let dev = format!("ldqdisc{}", std::process::id());
+        let status = std::process::Command::new("ip")
+            .args(["link", "add", "dev", &dev, "type", "dummy"])
+            .status()
+            .expect("spawn ip link add");
+        assert!(status.success(), "ip link add dummy failed");
+        let _guard = DummyGuard(dev.clone());
+        assert!(
+            std::process::Command::new("ip")
+                .args(["link", "set", "dev", &dev, "txqueuelen", "0", "up"])
+                .status()
+                .expect("ip link set")
+                .success()
+        );
+        let idx: u32 = std::fs::read_to_string(format!("/sys/class/net/{dev}/ifindex"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        let mut owner: Option<Receipt> = None;
+        let mut updates = Vec::new();
+        let mut plan_a = IfaceShaperPlan {
+            iface: dev.clone(),
+            aggregate_kbps: 100_000,
+            links: vec![spec(10, 4000)],
+        };
+        let r1 = reconcile_iface(
+            &dev,
+            idx,
+            owner.as_ref(),
+            |r| {
+                updates.push(r.clone());
+                Ok(())
+            },
+            Some(&plan_a),
+        )
+        .await
+        .expect("install on tx_queue_len=0 dummy");
+        owner = r1;
+        assert!(owner.is_some());
+        assert!(!updates.is_empty());
+
+        // Idempotent replay produces zero tc changes.
+        updates.clear();
+        owner = reconcile_iface(
+            &dev,
+            idx,
+            owner.as_ref(),
+            |r| {
+                updates.push(r);
+                Ok(())
+            },
+            Some(&plan_a),
+        )
+        .await
+        .expect("idempotent replay");
+        assert!(updates.is_empty());
+
+        // In-place CAKE update + add second chain.
+        let mut updated = spec(10, 8000);
+        updated.ack_filter = false;
+        updated.wash = true;
+        plan_a.links = vec![updated, spec(11, 12000)];
+        owner = reconcile_iface(&dev, idx, owner.as_ref(), |_| Ok(()), Some(&plan_a))
+            .await
+            .expect("update and expand tree");
+
+        // Prune one chain and tear down completely.
+        plan_a.links.truncate(1);
+        owner = reconcile_iface(&dev, idx, owner.as_ref(), |_| Ok(()), Some(&plan_a))
+            .await
+            .expect("prune one chain");
+        let torn =
+            reconcile_iface(&dev, idx, owner.as_ref(), |_| Ok(()), None).await.expect("teardown");
+        assert!(torn.is_none());
+
+        // Foreign qdisc is refused without overwriting it.
+        assert!(
+            std::process::Command::new("tc")
+                .args(["qdisc", "replace", "dev", &dev, "root", "handle", "7:", "fq"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(reconcile_iface(&dev, idx, None, |_| Ok(()), Some(&plan_a)).await.is_err());
+        let show_out =
+            std::process::Command::new("tc").args(["qdisc", "show", "dev", &dev]).output().unwrap();
+        assert!(String::from_utf8_lossy(&show_out.stdout).contains("7:"));
+
+        // Rollback after a mid-install failure from an empty baseline clears the journal to None.
+        assert!(
+            std::process::Command::new("tc")
+                .args(["qdisc", "del", "dev", &dev, "root"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut step = 0usize;
+        let mut last_journal: Option<Option<Receipt>> = None;
+        let err = reconcile_iface(
+            &dev,
+            idx,
+            None,
+            |entry| {
+                step += 1;
+                if step == 3 {
+                    return Err("injected journal stop".into());
+                }
+                last_journal = Some(entry);
+                Ok(())
+            },
+            Some(&plan_a),
+        )
+        .await;
+        assert!(err.is_err());
+        assert!(
+            last_journal.flatten().is_none(),
+            "rollback from empty baseline must clear receipt"
+        );
+
+        // Optional real multi-queue hardware NIC test (e.g., igb eth1 in KVM).
+        if let Ok(mq_dev) = std::env::var("LANDSCAPE_TEST_MQ_IFACE") {
+            let mq_idx: u32 = std::fs::read_to_string(format!("/sys/class/net/{mq_dev}/ifindex"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let mq_plan = IfaceShaperPlan {
+                iface: mq_dev.clone(),
+                aggregate_kbps: 100_000,
+                links: vec![spec(10, 5000)],
+            };
+            let installed = reconcile_iface(&mq_dev, mq_idx, None, |_| Ok(()), Some(&mq_plan))
+                .await
+                .expect("install on real multi-queue mq NIC");
+            let removed = reconcile_iface(&mq_dev, mq_idx, installed.as_ref(), |_| Ok(()), None)
+                .await
+                .expect("teardown back to implicit mq NIC");
+            assert!(removed.is_none());
+        }
     }
 }

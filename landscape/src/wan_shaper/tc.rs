@@ -86,9 +86,16 @@ impl TcShaperDataplane {
                 continue;
             }
             let previous = owners.get(&iface).cloned();
-            let journal = |entry| {
+            let journal = |entry: Option<Receipt>| {
                 let mut staged = owners.clone();
-                staged.insert(iface.clone(), entry);
+                match entry {
+                    Some(receipt) => {
+                        staged.insert(iface.clone(), receipt);
+                    }
+                    None => {
+                        staged.remove(&iface);
+                    }
+                }
                 save(&path, &staged).map_err(|e| format!("write shaper intent: {e}"))?;
                 owners = staged;
                 Ok(())
