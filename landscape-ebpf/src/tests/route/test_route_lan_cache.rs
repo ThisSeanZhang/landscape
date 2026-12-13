@@ -566,3 +566,119 @@ fn issue_252_refresh_dns_marks_invalidates_stale_lan_verdict_and_preserves_wan_p
         12
     );
 }
+
+#[test]
+fn p1_316_02_stale_epoch_writeback_is_aborted_for_v4_and_v6() {
+    use std::net::{IpAddr, Ipv6Addr};
+    use std::sync::Arc;
+    use zerocopy::IntoBytes;
+
+    use crate::maps::route::cache::RouteCache;
+    use crate::tests::TestSkb;
+
+    let pin_root = isolated_pin_root("p1-316-02-stale-epoch");
+    let route_cache = Arc::new(RouteCache::new().unwrap());
+    let mut builder = TestRouteSkelBuilder::default();
+    builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
+    let mut obj = MaybeUninit::uninit();
+    let mut open = builder.open(&mut obj).unwrap();
+    route_cache
+        .reuse_maps(&mut open.maps.rt_cache_ctrl_map, &mut open.maps.rt_cache_arena)
+        .unwrap();
+    let skel = open.load().unwrap();
+
+    let src4 = Ipv4Addr::new(192, 168, 1, 10);
+    let dst4 = Ipv4Addr::new(10, 0, 0, 20);
+    let (src6, dst6) = (local_addr(), remote_addr());
+    let pkt4 = simple_ipv4_tcp(src4, dst4);
+    let pkt6 = simple_ipv6_tcp_syn(src6, dst6);
+
+    let t4 = WanRouteTarget::link(
+        5,
+        RouteTargetInfo::dummy(11, "wan1", IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+    );
+    let t6 = WanRouteTarget::link(
+        5,
+        RouteTargetInfo::dummy(11, "wan1", IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+    );
+    crate::maps::route::seed_flow_targets_v4(&skel.maps.rt4_flow_target_map, 0, &[(t4, 1)]);
+    crate::maps::route::seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, 0, &[(t6, 1)]);
+
+    let run_checked = |prog: &ProgramMut<'_>, pkt: &[u8], lan_gen: u32, rule_seq: u32, qos: u32| {
+        let mut ctx = TestSkb {
+            priority: qos,
+            cb: [lan_gen, rule_seq, 0, 0, 0],
+            ..Default::default()
+        };
+        let res = prog
+            .test_run(ProgramInput {
+                data_in: Some(pkt),
+                context_in: Some(ctx.as_mut_bytes()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(res.return_value, 0);
+    };
+
+    // Snapshot epoch (active lan_gen = 1, rule_seq = 0), then bump lan_gen via full invalidation.
+    let (gen0, seq0) = route_cache.lan_epoch_for_test();
+    route_cache.invalidate_lan();
+
+    // Stale writeback carrying Voice=4 from gen0 MUST be aborted!
+    run_checked(&skel.progs.test_route4_set_cache_in_lan_checked, &pkt4, gen0, seq0, 4);
+    run_checked(&skel.progs.test_route6_set_cache_in_lan_checked, &pkt6, gen0, seq0, 4);
+    assert!(route_cache.lookup_v4(Some(LAN_CACHE), src4, dst4).is_none());
+    assert!(route_cache.lookup_v6(Some(LAN_CACHE), src6, dst6).is_none());
+
+    // Snapshot fresh epoch, then trigger selective DNS invalidation (bumps rule_seq ONLY!).
+    let (gen1, seq1) = route_cache.lan_epoch_for_test();
+    let _ = route_cache.invalidate_lan_for_remote_ips(&[IpAddr::V4(dst4), IpAddr::V6(dst6)]);
+    let (gen2, seq2) = route_cache.lan_epoch_for_test();
+    assert_eq!(gen1, gen2, "selective invalidation must preserve global lan_gen");
+    assert_ne!(seq1, seq2, "selective invalidation must bump lan_rule_seq");
+
+    // Stale writeback from (gen1, seq1) MUST ALSO be aborted even though lan_gen matched!
+    run_checked(&skel.progs.test_route4_set_cache_in_lan_checked, &pkt4, gen1, seq1, 4);
+    run_checked(&skel.progs.test_route6_set_cache_in_lan_checked, &pkt6, gen1, seq1, 4);
+    assert!(route_cache.lookup_v4(Some(LAN_CACHE), src4, dst4).is_none());
+    assert!(route_cache.lookup_v6(Some(LAN_CACHE), src6, dst6).is_none());
+
+    // Matching (gen2, seq2) with new Bulk=1 writes cleanly!
+    run_checked(&skel.progs.test_route4_set_cache_in_lan_checked, &pkt4, gen2, seq2, 1);
+    run_checked(&skel.progs.test_route6_set_cache_in_lan_checked, &pkt6, gen2, seq2, 1);
+    assert_eq!(route_cache.lookup_v4(Some(LAN_CACHE), src4, dst4).unwrap().qos, 1);
+    assert_eq!(route_cache.lookup_v6(Some(LAN_CACHE), src6, dst6).unwrap().qos, 1);
+
+    // Deterministic mid-scan interleaved writeback test (P1-316-02):
+    // Snapshot (gen3, seq3) BEFORE selective invalidation begins, then execute
+    // real BPF checked writebacks INSIDE the mid-scan hook (right after V4_L1
+    // has ALREADY been scanned and cleared, before V4_L2/V6 finish). Because
+    // `lan_rule_seq` is bumped BEFORE scanning any bucket, both interleaved
+    // stale writebacks MUST abort instead of repopulating the scanned bucket!
+    let (gen3, seq3) = route_cache.lan_epoch_for_test();
+    let invalidated = route_cache.invalidate_lan_for_remote_ips_with_mid_scan_hook(
+        &[IpAddr::V4(dst4), IpAddr::V6(dst6)],
+        || {
+            // V4_L1 has already been cleared; simulate a racing cold path that
+            // evaluated old rules under (gen3, seq3) trying to write back QoS=4.
+            assert!(route_cache.lookup_v4(Some(LAN_CACHE), src4, dst4).is_none());
+            run_checked(&skel.progs.test_route4_set_cache_in_lan_checked, &pkt4, gen3, seq3, 4);
+            run_checked(&skel.progs.test_route6_set_cache_in_lan_checked, &pkt6, gen3, seq3, 4);
+        },
+    );
+    assert_eq!(invalidated, 2, "both pre-existing V4 and V6 entries must be cleared");
+    assert!(
+        route_cache.lookup_v4(Some(LAN_CACHE), src4, dst4).is_none(),
+        "mid-scan stale V4 writeback into already-scanned bucket must be aborted"
+    );
+    assert!(
+        route_cache.lookup_v6(Some(LAN_CACHE), src6, dst6).is_none(),
+        "mid-scan stale V6 writeback must be aborted"
+    );
+
+    let (gen4, seq4) = route_cache.lan_epoch_for_test();
+    assert_eq!(gen4, gen3);
+    assert_eq!(seq4, seq3 + 1);
+    run_checked(&skel.progs.test_route4_set_cache_in_lan_checked, &pkt4, gen4, seq4, 2);
+    assert_eq!(route_cache.lookup_v4(Some(LAN_CACHE), src4, dst4).unwrap().qos, 2);
+}

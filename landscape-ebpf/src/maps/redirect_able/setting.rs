@@ -4,34 +4,51 @@ use libbpf_rs::{MapCore, MapFlags};
 
 use crate::maps::LandscapeMapPath;
 
-pub fn set_xdp_redirect_able(paths: &LandscapeMapPath, ifindex: u32, able: bool) {
+/// Set `xdp_redirect_able[ifindex] = able`. Returns `true` if the stored state
+/// changed (or could not be confirmed unchanged) so callers can invalidate
+/// cached `RT_SLOT_FLAG_XDP_REDIRECT` bits without redundant bumps.
+pub fn set_xdp_redirect_able(paths: &LandscapeMapPath, ifindex: u32, able: bool) -> bool {
     let map = match libbpf_rs::MapHandle::from_pinned_path(&paths.xdp_redirect_able) {
         Ok(map) => map,
         Err(e) => {
             tracing::warn!("open xdp_redirect_able map failed: {e}");
-            return;
+            return false;
         }
     };
 
     let key = ifindex.to_ne_bytes();
+    let prev = map
+        .lookup(&key, MapFlags::ANY)
+        .ok()
+        .flatten()
+        .and_then(|v| v.get(..4).and_then(|b| b.try_into().ok()).map(u32::from_ne_bytes))
+        .map(|v| v != 0);
     let value = u32::from(able).to_ne_bytes();
     if let Err(e) = map.update(&key, &value, MapFlags::ANY) {
         tracing::warn!("set xdp_redirect_able ifindex={ifindex} able={able} failed: {e}");
+        return false;
     }
+    prev != Some(able)
 }
 
-pub fn del_xdp_redirect_able(paths: &LandscapeMapPath, ifindex: u32) {
+/// Remove `xdp_redirect_able[ifindex]`. Returns `true` if an entry existed and
+/// was removed so callers can invalidate stale cached `RT_SLOT_FLAG_XDP_REDIRECT` bits.
+pub fn del_xdp_redirect_able(paths: &LandscapeMapPath, ifindex: u32) -> bool {
     let map = match libbpf_rs::MapHandle::from_pinned_path(&paths.xdp_redirect_able) {
         Ok(map) => map,
         Err(e) => {
             tracing::warn!("open xdp_redirect_able map failed: {e}");
-            return;
+            return false;
         }
     };
 
     let key = ifindex.to_ne_bytes();
-    if let Err(e) = map.delete(&key) {
-        tracing::debug!("delete xdp_redirect_able ifindex={ifindex} failed: {e}");
+    match map.delete(&key) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::debug!("delete xdp_redirect_able ifindex={ifindex} failed: {e}");
+            false
+        }
     }
 }
 

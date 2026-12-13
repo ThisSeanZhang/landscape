@@ -14,12 +14,15 @@ use crate::skel::xdp_lan_route::XdpLanRouteSkelBuilder;
 use crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkelBuilder;
 
 pub struct XdpLanRouteHandle {
-    _link: NativeXdpLink,
+    // Drop order matters: detach the XDP producer BEFORE detaching the TC
+    // ingress handoff consumer so in-flight XDP_PASS metadata frames always
+    // have an active consumer.
+    link: Option<NativeXdpLink>,
     _skel: crate::skel::xdp_lan_route::XdpLanRouteSkel<'static>,
     _backing: OwnedOpenObject,
+    ingress_hook: Option<TcHookProxy>,
     _intro_skel: crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkel<'static>,
     _intro_backing: OwnedOpenObject,
-    ingress_hook: Option<TcHookProxy>,
     _ifindex: u32,
 }
 
@@ -28,6 +31,7 @@ unsafe impl Sync for XdpLanRouteHandle {}
 
 impl Drop for XdpLanRouteHandle {
     fn drop(&mut self) {
+        self.link.take();
         self.ingress_hook.take();
     }
 }
@@ -37,6 +41,9 @@ pub fn init_xdp_lan_route(
     ifindex: u32,
     has_eth_header: bool,
 ) -> LdEbpfResult<XdpLanRouteHandle> {
+    // Reject disabled interfaces before loading skeletons or touching TC hooks.
+    rt.xdp_attach().check_allowed(ifindex)?;
+
     let paths = &rt.paths;
     let l3_offset: u32 = if has_eth_header { 14 } else { 0 };
 
@@ -132,13 +139,7 @@ pub fn init_xdp_lan_route(
     rt.backbone().shaped_chains.reuse(&mut open_skel.maps.shaped_chains)?;
     let skel = bpf_ctx!(open_skel.load(), "load xdp_lan_route skeleton")?;
 
-    let link = rt.xdp_attach().attach_native(&skel.progs.xdp_lan_route, ifindex)?;
-
-    // LAN ifaces carry no chains of their own: xdp_lan_route is attached
-    // directly and reaches the WAN link chains through the tail-call
-    // arrays, whose roots the WAN link hub owns.
-
-    // ── TC ingress intro (XDP handoff + normal TC processing) ──
+    // ── TC ingress intro (attach handoff consumer BEFORE activating XDP producer) ──
 
     let (intro_backing, intro_obj) = OwnedOpenObject::new();
     let intro_builder = TcLanIngressRouteSkelBuilder::default();
@@ -229,15 +230,22 @@ pub fn init_xdp_lan_route(
         TC_INGRESS,
         crate::TC_LAN_INGRESS_INTRO_PRIORITY,
     );
-    ingress_hook.attach();
+    ingress_hook.try_attach()?;
+
+    // LAN ifaces carry no chains of their own: xdp_lan_route is attached only
+    // after the TC ingress consumer is live, and reaches WAN link chains
+    // through the tail-call arrays owned by the WAN link hub.
+    // If native XDP attach fails (e.g. driver lacks DRV_MODE), `ingress_hook`
+    // drops automatically and the caller falls back to TC-only mode.
+    let link = rt.xdp_attach().attach_native(&skel.progs.xdp_lan_route, ifindex)?;
 
     Ok(XdpLanRouteHandle {
-        _link: link,
+        link: Some(link),
         _skel: skel,
         _backing: backing,
+        ingress_hook: Some(ingress_hook),
         _intro_skel: intro_skel,
         _intro_backing: intro_backing,
-        ingress_hook: Some(ingress_hook),
         _ifindex: ifindex,
     })
 }

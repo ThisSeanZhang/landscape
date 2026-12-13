@@ -5,31 +5,39 @@
 //! * [`WanShaperService`] — the entry point: reads the shaper + WAN link
 //!   stores, builds per-iface plans, and drives the dataplane.
 //!
-//! The webserver calls [`WanShaperService::reconcile_once`] at boot and on
-//! every iface-up event (a `pppX` device can appear after boot), and tears the
-//! tree down at shutdown. Config-write hooks (shaper / WAN link changes) are
-//! not wired yet because there is no shaper write API.
+//! The webserver pre-publishes shaped chains via
+//! [`WanShaperService::preseed_shaped`] before LAN XDP hooks attach, reconciles
+//! at boot and on iface-up or config-write events (with bounded background
+//! retry on transient failures), and drains the observer before tearing down
+//! the tree at shutdown.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::ServiceConfigError;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::domain::wan::link::WanLinkConfig;
 use landscape_common::domain::wan::shaper::WanLinkShaperConfig;
 use landscape_common::domain::wan::shaper::error::WanShaperConfigError;
+use landscape_common::event::hub::IfaceEventReader;
+use landscape_common::event::hub::iface::IfaceObserverAction;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use landscape_database::wan_link::repository::WanLinkRepository;
 use landscape_database::wan_link_shaper::repository::WanLinkShaperRepository;
-use landscape_ebpf::route_backbone::ShapedChains;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::netlink::qdisc::{self, IfaceShaperPlan, LinkShaperSpec};
 
 mod tc;
+mod xdp;
 pub use tc::TcShaperDataplane;
+pub use xdp::XdpShaperDataplane;
 
 /// Build the desired per-iface plans. Disabled shapers, shapers whose link is
 /// missing, and links without an assigned chain id are skipped.
@@ -90,169 +98,13 @@ impl WanShaperService {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IfaceProbe {
-    Present(u32),
-    Missing,
-    Error,
-}
-
-impl IfaceProbe {
-    fn can_retire(before: Self, after: Self) -> bool {
-        match after {
-            // Confirmed absent from the kernel (`ENODEV` / no matching link): its qdisc tree is gone.
-            Self::Missing => true,
-            // Same interface index before and after a clean inner reconcile/teardown: safely removed.
-            Self::Present(after_idx) => {
-                matches!(before, Self::Present(before_idx) if before_idx == after_idx)
-            }
-            // Transient lookup failure: keep the chain routed via TC until verified.
-            Self::Error => false,
-        }
-    }
-}
-
-trait ShapedChainSwitch: Send + Sync {
-    fn set_chain(&self, chain: u16, enabled: bool) -> Result<(), String>;
-}
-
-impl ShapedChainSwitch for ShapedChains {
-    fn set_chain(&self, chain: u16, enabled: bool) -> Result<(), String> {
-        self.set(chain, enabled).map_err(|e| e.to_string())
-    }
-}
-
-#[async_trait::async_trait]
-trait IfaceProber: Send + Sync {
-    async fn probe(&self, iface: &str) -> IfaceProbe;
-}
-
-struct NetlinkIfaceProber;
-
-#[async_trait::async_trait]
-impl IfaceProber for NetlinkIfaceProber {
-    async fn probe(&self, iface: &str) -> IfaceProbe {
-        use futures::stream::TryStreamExt;
-        let Ok(handle) = crate::netlink::handle::create_handle() else {
-            return IfaceProbe::Error;
-        };
-        let mut links = handle.link().get().match_name(iface.to_string()).execute();
-        match links.try_next().await {
-            Ok(Some(msg)) => crate::netlink::convert::parse_link_message(msg)
-                .map(|d| IfaceProbe::Present(d.index))
-                .unwrap_or(IfaceProbe::Error),
-            Ok(None) => IfaceProbe::Missing,
-            Err(rtnetlink::Error::NetlinkError(err)) if err.raw_code() == -libc::ENODEV => {
-                IfaceProbe::Missing
-            }
-            Err(_) => IfaceProbe::Error,
-        }
-    }
-}
-
-struct XdpShaperInner<D, S, P> {
-    inner: D,
-    shaped: Arc<S>,
-    prober: P,
-    active: Mutex<HashMap<u16, HashSet<String>>>,
-}
-
-impl<D, S, P> XdpShaperInner<D, S, P>
-where
-    D: WanShaperDataplane,
-    S: ShapedChainSwitch,
-    P: IfaceProber,
-{
-    fn new(inner: D, shaped: Arc<S>, prober: P) -> Self {
-        Self { inner, shaped, prober, active: Mutex::default() }
-    }
-
-    async fn apply(&self, plans: &[IfaceShaperPlan], shutdown: bool) -> Vec<(String, String)> {
-        let mut active = self.active.lock().await;
-        let mut desired = HashSet::new();
-        for plan in plans {
-            for link in &plan.links {
-                let chain = link.chain_id;
-                desired.insert((chain, plan.iface.as_str()));
-                if !active.contains_key(&chain)
-                    && let Err(err) = self.shaped.set_chain(chain, true)
-                {
-                    return vec![(plan.iface.clone(), err)];
-                }
-                active.entry(chain).or_default().insert(plan.iface.clone());
-            }
-        }
-
-        // A missing device can be silently deferred by the executor. Check
-        // identity on both sides of a removal, only on the control path.
-        let mut retiring = HashMap::new();
-        for (chain, ifaces) in active.iter() {
-            for iface in ifaces {
-                if !desired.contains(&(*chain, iface.as_str())) && !retiring.contains_key(iface) {
-                    retiring.insert(iface.clone(), self.prober.probe(iface).await);
-                }
-            }
-        }
-        let mut errors = if shutdown {
-            self.inner.teardown_all().await
-        } else {
-            self.inner.reconcile(plans).await
-        };
-        // Errors can be global or follow a partial apply. Retry retirement
-        // on the next successful reconcile without guessing ownership.
-        if !errors.is_empty() {
-            return errors;
-        }
-        let mut retire_ok = HashMap::new();
-        for (iface, before) in &retiring {
-            let after = self.prober.probe(iface).await;
-            retire_ok.insert(iface.clone(), IfaceProbe::can_retire(*before, after));
-        }
-        active.retain(|chain, ifaces| {
-            ifaces.retain(|iface| {
-                desired.contains(&(*chain, iface.as_str()))
-                    || !retire_ok.get(iface).copied().unwrap_or(false)
-            });
-            if !ifaces.is_empty() {
-                return true;
-            }
-            if let Err(err) = self.shaped.set_chain(*chain, false) {
-                errors.push((format!("chain {chain}"), err));
-                return true;
-            }
-            false
-        });
-        errors
-    }
-}
-
-/// Serialize XDP switch changes around the executor, including shutdown.
-/// Keep all previous interfaces until their removal has been confirmed.
-pub struct XdpShaperDataplane(XdpShaperInner<TcShaperDataplane, ShapedChains, NetlinkIfaceProber>);
-
-impl XdpShaperDataplane {
-    pub fn new(inner: TcShaperDataplane, shaped: Arc<ShapedChains>) -> Self {
-        Self(XdpShaperInner::new(inner, shaped, NetlinkIfaceProber))
-    }
-}
-
-#[async_trait::async_trait]
-impl WanShaperDataplane for XdpShaperDataplane {
-    async fn reconcile(&self, plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
-        self.0.apply(plans, false).await
-    }
-
-    async fn teardown_all(&self) -> Vec<(String, String)> {
-        self.0.apply(&[], true).await
-    }
-}
-
 /// Entry point that turns stored config into dataplane state.
 #[derive(Clone)]
 pub struct WanShaperService {
     shaper_store: WanLinkShaperRepository,
     link_store: WanLinkRepository,
     dataplane: Arc<dyn WanShaperDataplane>,
+    gate: Arc<ReconcileGate>,
 }
 
 impl WanShaperService {
@@ -261,33 +113,190 @@ impl WanShaperService {
             shaper_store: db.wan_link_shaper_store(),
             link_store: db.wan_link_store(),
             dataplane,
+            gate: Arc::new(ReconcileGate::new()),
         }
     }
 
-    /// Read shapers + WAN links, rebuild plans, and reconcile onto the kernel.
-    /// Returns `(iface, error)` entries for failures.
-    pub async fn reconcile_once(&self) -> Vec<(String, String)> {
-        let shapers = match self.shaper_store.list().await {
-            Ok(shapers) => shapers,
-            Err(err) => {
-                tracing::error!(error = %err, "list wan link shapers failed");
-                return Vec::new();
-            }
-        };
-        let links = match self.link_store.list().await {
-            Ok(links) => links,
-            Err(err) => {
-                tracing::error!(error = %err, "list wan links failed");
-                return Vec::new();
-            }
-        };
-        let plans = build_iface_plans(&shapers, &links);
-        self.dataplane.reconcile(&plans).await
+    async fn load_plans_locked(&self) -> Result<Vec<IfaceShaperPlan>, (String, String)> {
+        #[cfg(test)]
+        if self.gate.inject_db_error.load(Ordering::Acquire) {
+            return Err(("wan-shaper".to_string(), "injected database read error".to_string()));
+        }
+        let shapers = self.shaper_store.list().await.map_err(|err| {
+            tracing::error!(error = %err, "list wan link shapers failed");
+            ("wan-shaper".to_string(), format!("list wan link shapers failed: {err}"))
+        })?;
+        let links = self.link_store.list().await.map_err(|err| {
+            tracing::error!(error = %err, "list wan links failed");
+            ("wan-shaper".to_string(), format!("list wan links failed: {err}"))
+        })?;
+        Ok(build_iface_plans(&shapers, &links))
     }
 
-    /// Remove all shaper state (shutdown).
+    /// Arm conservative startup fail-safe TC handoff and pre-publish desired
+    /// shaped chains before LAN XDP hooks attach.
+    ///
+    /// Keeping `fail_safe_handoff` armed until the first clean
+    /// [`Self::reconcile_once`] closes BOTH the DB-outage startup window AND
+    /// the crash-restart window where a shaper was disabled in DB while its
+    /// prior kernel tree (and persisted receipt) has not yet been confirmed
+    /// removed.
+    pub async fn preseed_shaped(&self) -> Vec<(String, String)> {
+        if self.gate.stopping.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let _guard = self.gate.lock.lock().await;
+        if self.gate.stopping.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut errors = Vec::new();
+        if let Err(fs_err) = self.dataplane.set_fail_safe_handoff(true).await {
+            errors.push((
+                "wan-shaper".to_string(),
+                format!("enable startup fail-safe handoff failed: {fs_err}"),
+            ));
+        }
+        match self.load_plans_locked().await {
+            Ok(plans) => errors.extend(self.dataplane.preseed_chains(&plans).await),
+            Err(err) => errors.push(err),
+        }
+        if !errors.is_empty() {
+            self.gate.schedule_retry();
+        }
+        errors
+    }
+
+    /// Read shapers + WAN links, rebuild plans, and reconcile onto the kernel
+    /// under a single serialization lock. Returns `(iface, error)` entries for
+    /// both DB read failures and dataplane failures, and arms bounded
+    /// background retry whenever any failure occurs.
+    pub async fn reconcile_once(&self) -> Vec<(String, String)> {
+        if self.gate.stopping.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let _guard = self.gate.lock.lock().await;
+        if self.gate.stopping.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut errors = match self.load_plans_locked().await {
+            Ok(plans) => self.dataplane.reconcile(&plans).await,
+            Err(err) => vec![err],
+        };
+        if errors.is_empty()
+            && let Err(fs_err) = self.dataplane.set_fail_safe_handoff(false).await
+        {
+            errors.push((
+                "wan-shaper".to_string(),
+                format!("clear fail-safe handoff failed: {fs_err}"),
+            ));
+        }
+        if errors.is_empty() {
+            self.gate.needs_retry.store(false, Ordering::Release);
+        } else {
+            self.gate.schedule_retry();
+        }
+        errors
+    }
+
+    /// Start the managed iface-up observer task with bounded steady-state
+    /// retry recovery (for startup preseed/reconcile failures, config-write
+    /// failures, and switch-compensation failures) and clean cancellation on
+    /// [`Self::shutdown`].
+    pub async fn start_iface_observer(&self, iface_events: IfaceEventReader) {
+        const RETRY_DELAYS: &[Duration] = &[
+            Duration::from_secs(2),
+            Duration::from_secs(4),
+            Duration::from_secs(8),
+            Duration::from_secs(30),
+        ];
+        self.start_iface_observer_with_delays(iface_events, RETRY_DELAYS).await;
+    }
+
+    async fn start_iface_observer_with_delays(
+        &self,
+        mut iface_events: IfaceEventReader,
+        retry_delays: &'static [Duration],
+    ) {
+        let shaper = self.clone();
+        let token = self.gate.shutdown_token.clone();
+        let retry_notify = self.gate.retry_notify.clone();
+        let handle = spawn_task(task_label::task::WAN_SHAPER_OBSERVER, async move {
+            let mut retry_idx: Option<usize> =
+                if shaper.gate.needs_retry.load(Ordering::Acquire) { Some(0) } else { None };
+            loop {
+                let trigger_reconcile = if let Some(idx) = retry_idx {
+                    let delay = retry_delays[idx];
+                    tokio::select! {
+                        _ = token.cancelled() => break,
+                        _ = tokio::time::sleep(delay) => true,
+                        recv = iface_events.recv() => match recv {
+                            Ok(IfaceObserverAction::Up(_)) => {
+                                retry_idx = None;
+                                true
+                            }
+                            Ok(_) => false,
+                            Err(broadcast::error::RecvError::Lagged(_)) => true,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                } else {
+                    tokio::select! {
+                        _ = token.cancelled() => break,
+                        _ = retry_notify.notified() => {
+                            if shaper.gate.needs_retry.load(Ordering::Acquire) {
+                                retry_idx = Some(0);
+                            }
+                            false
+                        }
+                        recv = iface_events.recv() => match recv {
+                            Ok(IfaceObserverAction::Up(_)) => true,
+                            Ok(_) => false,
+                            Err(broadcast::error::RecvError::Lagged(_)) => true,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                };
+                if !trigger_reconcile {
+                    continue;
+                }
+                let errors = shaper.reconcile_once().await;
+                if errors.is_empty() {
+                    retry_idx = None;
+                } else {
+                    for (iface, error) in errors {
+                        tracing::warn!(iface = %iface, error = %error, "wan shaper apply failed");
+                    }
+                    let next = match retry_idx {
+                        None => 0,
+                        Some(i) => (i + 1).min(retry_delays.len() - 1),
+                    };
+                    retry_idx = Some(next);
+                }
+            }
+        });
+        let prev = self.gate.observer_task.lock().await.replace(handle);
+        if let Some(old) = prev {
+            old.abort();
+        }
+    }
+
+    /// Permanently stop new reconciles, cancel and drain the iface observer,
+    /// wait for any in-flight reconcile to complete, and tear down all shaper state.
     pub async fn shutdown(&self) -> Vec<(String, String)> {
-        self.dataplane.teardown_all().await
+        self.gate.stopping.store(true, Ordering::Release);
+        self.gate.shutdown_token.cancel();
+
+        let observer = self.gate.observer_task.lock().await.take();
+        if let Some(handle) = observer {
+            let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+        }
+
+        let _guard = self.gate.lock.lock().await;
+        let errors = self.dataplane.teardown_all().await;
+        if errors.is_empty() {
+            let _ = self.dataplane.set_fail_safe_handoff(false).await;
+        }
+        errors
     }
 
     async fn reconcile_and_log(&self, reason: &str) {
@@ -319,6 +328,41 @@ impl ConfigStoreController for WanShaperService {
 
     async fn notify_deleted(&self, _old: Self::Config) {
         self.reconcile_and_log("shaper delete").await;
+    }
+}
+
+/// Shared serialization gate and lifecycle state for [`WanShaperService`].
+/// Serializes DB reads + plan construction + dataplane application so stale
+/// snapshots can never overwrite newer writes, and guarantees shutdown stops
+/// observers and drains in-flight reconciles before tearing down kernel state.
+struct ReconcileGate {
+    lock: Mutex<()>,
+    stopping: AtomicBool,
+    needs_retry: AtomicBool,
+    retry_notify: Arc<Notify>,
+    shutdown_token: CancellationToken,
+    observer_task: Mutex<Option<JoinHandle<()>>>,
+    #[cfg(test)]
+    inject_db_error: AtomicBool,
+}
+
+impl ReconcileGate {
+    fn new() -> Self {
+        Self {
+            lock: Mutex::new(()),
+            stopping: AtomicBool::new(false),
+            needs_retry: AtomicBool::new(false),
+            retry_notify: Arc::new(Notify::new()),
+            shutdown_token: CancellationToken::new(),
+            observer_task: Mutex::new(None),
+            #[cfg(test)]
+            inject_db_error: AtomicBool::new(false),
+        }
+    }
+
+    fn schedule_retry(&self) {
+        self.needs_retry.store(true, Ordering::Release);
+        self.retry_notify.notify_one();
     }
 }
 
@@ -482,106 +526,386 @@ mod tests {
         assert_ne!(seen[0].links[0].chain_id, 0);
     }
 
-    #[derive(Default)]
-    struct MockSwitch(StdMutex<Vec<(u16, bool)>>);
-    impl ShapedChainSwitch for MockSwitch {
-        fn set_chain(&self, chain: u16, enabled: bool) -> Result<(), String> {
-            self.0.lock().unwrap().push((chain, enabled));
-            Ok(())
-        }
-    }
-
-    #[derive(Default)]
-    struct MockProber(StdMutex<HashMap<String, std::collections::VecDeque<IfaceProbe>>>);
-    impl MockProber {
-        fn push(&self, iface: &str, seq: &[IfaceProbe]) {
-            self.0.lock().unwrap().insert(iface.to_string(), seq.iter().copied().collect());
-        }
-    }
-    #[async_trait::async_trait]
-    impl IfaceProber for MockProber {
-        async fn probe(&self, iface: &str) -> IfaceProbe {
-            self.0
-                .lock()
-                .unwrap()
-                .get_mut(iface)
-                .and_then(|q| if q.len() > 1 { q.pop_front() } else { q.front().copied() })
-                .unwrap_or(IfaceProbe::Missing)
-        }
-    }
-
-    #[derive(Default)]
-    struct ScriptedDataplane {
-        errors: StdMutex<Vec<(String, String)>>,
-    }
-    #[async_trait::async_trait]
-    impl WanShaperDataplane for ScriptedDataplane {
-        async fn reconcile(&self, _plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
-            std::mem::take(&mut *self.errors.lock().unwrap())
-        }
-        async fn teardown_all(&self) -> Vec<(String, String)> {
-            std::mem::take(&mut *self.errors.lock().unwrap())
-        }
-    }
-
-    fn iface_plan(iface: &str, chain_id: u16) -> IfaceShaperPlan {
-        IfaceShaperPlan {
-            iface: iface.to_string(),
-            aggregate_kbps: 100_000,
-            links: vec![LinkShaperSpec {
-                chain_id,
-                egress_kbps: 50_000,
-                overhead: 18,
-                mpu: 84,
-                diffserv: DiffservMode::Diffserv4,
-                ack_filter: false,
-                wash: false,
-            }],
-        }
-    }
-
     #[tokio::test]
-    async fn xdp_shaper_retires_present_and_missing_enodev_interfaces() {
-        let switch = Arc::new(MockSwitch::default());
-        let prober = MockProber::default();
-        prober.push("eth0", &[IfaceProbe::Present(10), IfaceProbe::Present(10)]);
-        prober.push("ppp0", &[IfaceProbe::Present(11), IfaceProbe::Missing]);
-        let dp = XdpShaperInner::new(ScriptedDataplane::default(), switch.clone(), prober);
+    async fn p0_316_02_service_serializes_reconcile_and_blocks_post_shutdown_reinstall() {
+        use tokio::sync::Notify;
 
-        assert!(dp.apply(&[iface_plan("eth0", 3), iface_plan("ppp0", 4)], false).await.is_empty());
-        assert!(dp.apply(&[], false).await.is_empty());
+        struct BlockingDataplane {
+            entered: Arc<Notify>,
+            release: Arc<Notify>,
+            history: StdMutex<Vec<Vec<u32>>>,
+            preseeded: StdMutex<Vec<Vec<u16>>>,
+            torn_down: StdMutex<usize>,
+        }
 
-        let events = switch.0.lock().unwrap().clone();
-        assert!(events.contains(&(3, true)));
-        assert!(events.contains(&(4, true)));
-        assert!(events.contains(&(3, false)));
-        assert!(events.contains(&(4, false)));
-    }
+        #[async_trait::async_trait]
+        impl WanShaperDataplane for BlockingDataplane {
+            async fn reconcile(&self, plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
+                let rates: Vec<u32> =
+                    plans.iter().flat_map(|p| p.links.iter().map(|l| l.egress_kbps)).collect();
+                let first = {
+                    let mut h = self.history.lock().unwrap();
+                    h.push(rates);
+                    h.len() == 1
+                };
+                if first {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                Vec::new()
+            }
 
-    #[tokio::test]
-    async fn xdp_shaper_retains_chain_on_error_recreate_or_inner_failure() {
-        let switch = Arc::new(MockSwitch::default());
-        let dp = XdpShaperInner::new(
-            ScriptedDataplane::default(),
-            switch.clone(),
-            MockProber::default(),
+            async fn teardown_all(&self) -> Vec<(String, String)> {
+                *self.torn_down.lock().unwrap() += 1;
+                Vec::new()
+            }
+
+            async fn preseed_chains(&self, plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
+                let chains: Vec<u16> =
+                    plans.iter().flat_map(|p| p.links.iter().map(|l| l.chain_id)).collect();
+                self.preseeded.lock().unwrap().push(chains);
+                Vec::new()
+            }
+        }
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let link_id = Uuid::new_v4();
+        db.wan_link_store()
+            .upsert(link(link_id, "eth0", 0, WanLinkKind::Ethernet, WanLinkVlanConfig::None))
+            .await
+            .unwrap();
+        let mut sh = shaper(link_id, true, 50_000);
+        db.wan_link_shaper_store().upsert(sh.clone()).await.unwrap();
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let dp = Arc::new(BlockingDataplane {
+            entered: entered.clone(),
+            release: release.clone(),
+            history: StdMutex::default(),
+            preseeded: StdMutex::default(),
+            torn_down: StdMutex::default(),
+        });
+        let service = WanShaperService::new(db.clone(), dp.clone());
+
+        // Preseed runs before XDP attach.
+        assert!(service.preseed_shaped().await.is_empty());
+        assert_eq!(dp.preseeded.lock().unwrap().len(), 1);
+
+        // Start reconcile #1 (50_000 kbps), wait until it is inside dataplane under the lock.
+        let svc1 = service.clone();
+        let t1 = tokio::spawn(async move { svc1.reconcile_once().await });
+        entered.notified().await;
+
+        // Update DB to 200_000 kbps while reconcile #1 holds the lock, and kick off reconcile #2.
+        sh.egress_kbps = 200_000;
+        db.wan_link_shaper_store().upsert(sh).await.unwrap();
+        let svc2 = service.clone();
+        let t2 = tokio::spawn(async move { svc2.reconcile_once().await });
+        tokio::task::yield_now().await;
+
+        // Release reconcile #1: reconcile #2 MUST read the newer DB snapshot AFTER #1 finishes!
+        release.notify_one();
+        assert!(t1.await.unwrap().is_empty());
+        assert!(t2.await.unwrap().is_empty());
+        assert_eq!(
+            *dp.history.lock().unwrap(),
+            vec![vec![50_000], vec![200_000]],
+            "final applied snapshot must be the newest config, never overwritten by stale read"
         );
 
-        assert!(dp.apply(&[iface_plan("eth0", 5)], false).await.is_empty());
-        // 1) Inner failure must keep chain 5 active without retiring it.
-        dp.prober.push("eth0", &[IfaceProbe::Present(10)]);
-        *dp.inner.errors.lock().unwrap() = vec![("eth0".into(), "transient tc failure".into())];
-        assert!(!dp.apply(&[], false).await.is_empty());
-        // 2) Probe error must keep chain 5 active.
-        dp.prober.push("eth0", &[IfaceProbe::Present(10), IfaceProbe::Error]);
-        assert!(dp.apply(&[], false).await.is_empty());
-        // 3) Recreated ifindex (10 -> 20) must keep chain 5 active.
-        dp.prober.push("eth0", &[IfaceProbe::Present(10), IfaceProbe::Present(20)]);
-        assert!(dp.apply(&[], false).await.is_empty());
-        assert!(!switch.0.lock().unwrap().contains(&(5, false)));
-        // 4) Stable Present(20) -> Present(20) retires cleanly on teardown_all.
-        dp.prober.push("eth0", &[IfaceProbe::Present(20), IfaceProbe::Present(20)]);
-        assert!(dp.apply(&[], true).await.is_empty());
-        assert!(switch.0.lock().unwrap().contains(&(5, false)));
+        // Start iface-up observer, then shut down: observer must exit and post-shutdown
+        // reconcile_once must never reinstall the tree.
+        let hub = landscape_common::event::hub::EventHub::new();
+        let iface_tx = hub.iface_sender();
+        let hub_handle = hub.spawn();
+        service.start_iface_observer(hub_handle.subscribe_iface()).await;
+        assert!(service.shutdown().await.is_empty());
+        assert_eq!(*dp.torn_down.lock().unwrap(), 1);
+
+        let _ = iface_tx.send(IfaceObserverAction::Up("eth0".into())).await;
+        tokio::task::yield_now().await;
+        assert!(service.reconcile_once().await.is_empty());
+        assert_eq!(dp.history.lock().unwrap().len(), 2, "post-shutdown reconcile must be a no-op");
+    }
+
+    #[tokio::test]
+    async fn p1_316_06_and_04_active_retry_recovers_preseed_startup_callback_and_sustained_failures()
+     {
+        use std::sync::atomic::AtomicUsize;
+
+        struct FlakyDataplane {
+            fail_preseed: AtomicBool,
+            fail_reconcile_remaining: AtomicUsize,
+            reconcile_calls: AtomicUsize,
+            recovered: Arc<Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl WanShaperDataplane for FlakyDataplane {
+            async fn reconcile(&self, _plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
+                self.reconcile_calls.fetch_add(1, Ordering::AcqRel);
+                let prev = self.fail_reconcile_remaining.fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    |n| if n > 0 { Some(n - 1) } else { None },
+                );
+                if prev.is_ok() {
+                    return vec![("eth0".to_string(), "transient tc failure".to_string())];
+                }
+                self.recovered.notify_one();
+                Vec::new()
+            }
+
+            async fn teardown_all(&self) -> Vec<(String, String)> {
+                Vec::new()
+            }
+
+            async fn preseed_chains(&self, _plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
+                if self.fail_preseed.load(Ordering::Acquire) {
+                    return vec![("eth0".to_string(), "transient preseed bpf error".to_string())];
+                }
+                Vec::new()
+            }
+        }
+
+        const FAST_DELAYS: &[Duration] =
+            &[Duration::from_millis(10), Duration::from_millis(10), Duration::from_millis(15)];
+
+        // Case 1: Startup `preseed_shaped()` fails BEFORE observer starts -> observer
+        // picks up `needs_retry` on startup and converges automatically.
+        {
+            let db = LandscapeDBServiceProvider::mem_test_db().await;
+            let recovered = Arc::new(Notify::new());
+            let dp = Arc::new(FlakyDataplane {
+                fail_preseed: AtomicBool::new(true),
+                fail_reconcile_remaining: AtomicUsize::new(0),
+                reconcile_calls: AtomicUsize::new(0),
+                recovered: recovered.clone(),
+            });
+            let service = WanShaperService::new(db, dp.clone());
+            assert!(!service.preseed_shaped().await.is_empty());
+
+            let hub = landscape_common::event::hub::EventHub::new();
+            let hub_handle = hub.spawn();
+            service
+                .start_iface_observer_with_delays(hub_handle.subscribe_iface(), FAST_DELAYS)
+                .await;
+            tokio::time::timeout(Duration::from_secs(2), recovered.notified())
+                .await
+                .expect("observer must automatically recover after preseed failure");
+            assert!(dp.reconcile_calls.load(Ordering::Acquire) >= 1);
+            assert!(service.shutdown().await.is_empty());
+        }
+
+        // Case 2: Initial `reconcile_once()` fails AND stays failing for 5 consecutive
+        // attempts (> 3 backoff steps) -> steady-state bounded retry NEVER gives up
+        // permanently and converges on attempt 6!
+        {
+            let db = LandscapeDBServiceProvider::mem_test_db().await;
+            let recovered = Arc::new(Notify::new());
+            let dp = Arc::new(FlakyDataplane {
+                fail_preseed: AtomicBool::new(false),
+                fail_reconcile_remaining: AtomicUsize::new(5),
+                reconcile_calls: AtomicUsize::new(0),
+                recovered: recovered.clone(),
+            });
+            let service = WanShaperService::new(db, dp.clone());
+            assert!(!service.reconcile_once().await.is_empty());
+
+            let hub = landscape_common::event::hub::EventHub::new();
+            let hub_handle = hub.spawn();
+            service
+                .start_iface_observer_with_delays(hub_handle.subscribe_iface(), FAST_DELAYS)
+                .await;
+            tokio::time::timeout(Duration::from_secs(2), recovered.notified())
+                .await
+                .expect("steady-state retry must recover even after >3 failures");
+            assert_eq!(dp.reconcile_calls.load(Ordering::Acquire), 6);
+            assert!(service.shutdown().await.is_empty());
+        }
+
+        // Case 3: Config write callback (`notify_changed` / `notify_deleted`) fails
+        // while observer is idle -> `retry_notify` wakes observer to retry & recover!
+        {
+            let db = LandscapeDBServiceProvider::mem_test_db().await;
+            let recovered = Arc::new(Notify::new());
+            let dp = Arc::new(FlakyDataplane {
+                fail_preseed: AtomicBool::new(false),
+                fail_reconcile_remaining: AtomicUsize::new(0),
+                reconcile_calls: AtomicUsize::new(0),
+                recovered: recovered.clone(),
+            });
+            let service = WanShaperService::new(db, dp.clone());
+            let hub = landscape_common::event::hub::EventHub::new();
+            let hub_handle = hub.spawn();
+            service
+                .start_iface_observer_with_delays(hub_handle.subscribe_iface(), FAST_DELAYS)
+                .await;
+            tokio::task::yield_now().await;
+
+            // Inject 2 transient failures right before a config write notification.
+            dp.fail_reconcile_remaining.store(2, Ordering::Release);
+            service.notify_changed(Vec::new()).await;
+            tokio::time::timeout(Duration::from_secs(2), recovered.notified())
+                .await
+                .expect("observer must wake on notify_changed failure and recover");
+            assert_eq!(dp.reconcile_calls.load(Ordering::Acquire), 3);
+
+            // Also verify `notify_deleted` failure wakes observer and recovers.
+            dp.fail_reconcile_remaining.store(1, Ordering::Release);
+            service.notify_deleted(shaper(Uuid::new_v4(), true, 10_000)).await;
+            tokio::time::timeout(Duration::from_secs(2), recovered.notified())
+                .await
+                .expect("observer must wake on notify_deleted failure and recover");
+            assert_eq!(dp.reconcile_calls.load(Ordering::Acquire), 5);
+            assert!(service.shutdown().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_316_06_preseed_db_failure_arms_fail_safe_handoff_until_reconcile_recovers() {
+        struct FailSafeTrackingDataplane {
+            fail_safe: AtomicBool,
+            history: StdMutex<Vec<bool>>,
+            recovered: Arc<Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl WanShaperDataplane for FailSafeTrackingDataplane {
+            async fn reconcile(&self, _plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
+                Vec::new()
+            }
+
+            async fn teardown_all(&self) -> Vec<(String, String)> {
+                Vec::new()
+            }
+
+            async fn set_fail_safe_handoff(&self, enabled: bool) -> Result<(), String> {
+                self.fail_safe.store(enabled, Ordering::Release);
+                self.history.lock().unwrap().push(enabled);
+                if !enabled {
+                    self.recovered.notify_one();
+                }
+                Ok(())
+            }
+        }
+
+        const FAST_DELAYS: &[Duration] = &[Duration::from_millis(10), Duration::from_millis(15)];
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let recovered = Arc::new(Notify::new());
+        let dp = Arc::new(FailSafeTrackingDataplane {
+            fail_safe: AtomicBool::new(false),
+            history: StdMutex::default(),
+            recovered: recovered.clone(),
+        });
+        let service = WanShaperService::new(db, dp.clone());
+
+        // Simulate transient DB outage during startup preseed BEFORE LAN XDP attaches.
+        service.gate.inject_db_error.store(true, Ordering::Release);
+        let errs = service.preseed_shaped().await;
+        assert!(!errs.is_empty(), "preseed must surface DB read failure");
+        assert!(
+            dp.fail_safe.load(Ordering::Acquire),
+            "preseed DB failure must immediately arm conservative fail-safe TC handoff"
+        );
+
+        // Start observer while DB is still failing -> fail-safe stays armed.
+        let hub = landscape_common::event::hub::EventHub::new();
+        let hub_handle = hub.spawn();
+        service.start_iface_observer_with_delays(hub_handle.subscribe_iface(), FAST_DELAYS).await;
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        assert!(
+            dp.fail_safe.load(Ordering::Acquire),
+            "fail-safe must remain armed while DB retries still fail"
+        );
+
+        // DB recovers -> background retry reconciles cleanly and disarms fail-safe!
+        service.gate.inject_db_error.store(false, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(2), recovered.notified())
+            .await
+            .expect("observer must clear fail-safe after DB recovers");
+        assert!(!dp.fail_safe.load(Ordering::Acquire));
+        assert_eq!(*dp.history.lock().unwrap(), vec![true, false]);
+        assert!(service.shutdown().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn r4_316_04_restart_db_disabled_residual_teardown_failure_keeps_fail_safe_until_cleaned()
+    {
+        struct ResidualTeardownDataplane {
+            fail_safe: AtomicBool,
+            fail_teardown: AtomicBool,
+            recovered: Arc<Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl WanShaperDataplane for ResidualTeardownDataplane {
+            async fn reconcile(&self, _plans: &[IfaceShaperPlan]) -> Vec<(String, String)> {
+                if self.fail_teardown.load(Ordering::Acquire) {
+                    return vec![(
+                        "wan0".to_string(),
+                        "external filter blocks residual tree teardown".to_string(),
+                    )];
+                }
+                Vec::new()
+            }
+
+            async fn teardown_all(&self) -> Vec<(String, String)> {
+                Vec::new()
+            }
+
+            async fn set_fail_safe_handoff(&self, enabled: bool) -> Result<(), String> {
+                self.fail_safe.store(enabled, Ordering::Release);
+                if !enabled {
+                    self.recovered.notify_one();
+                }
+                Ok(())
+            }
+        }
+
+        const FAST_DELAYS: &[Duration] = &[Duration::from_millis(10), Duration::from_millis(15)];
+
+        // Empty DB: user disabled chain 10 before abnormal exit, while old kernel
+        // tree + receipt remain on disk and fail initial teardown!
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let recovered = Arc::new(Notify::new());
+        let dp = Arc::new(ResidualTeardownDataplane {
+            fail_safe: AtomicBool::new(false),
+            fail_teardown: AtomicBool::new(true),
+            recovered: recovered.clone(),
+        });
+        let service = WanShaperService::new(db, dp.clone());
+
+        // 1) Preseed succeeds on empty DB, YET arms startup fail-safe before LAN XDP attaches!
+        assert!(service.preseed_shaped().await.is_empty());
+        assert!(
+            dp.fail_safe.load(Ordering::Acquire),
+            "startup preseed MUST keep fail-safe armed until initial reconcile confirms zero residual trees"
+        );
+
+        // 2) Initial reconcile tries to tear down residual disk receipt and FAILS ->
+        //    fail-safe MUST stay armed (no XDP bypass of residual kernel tree!).
+        let init_errs = service.reconcile_once().await;
+        assert!(!init_errs.is_empty());
+        assert!(
+            dp.fail_safe.load(Ordering::Acquire),
+            "fail-safe MUST remain armed while residual kernel tree teardown fails"
+        );
+
+        let hub = landscape_common::event::hub::EventHub::new();
+        let hub_handle = hub.spawn();
+        service.start_iface_observer_with_delays(hub_handle.subscribe_iface(), FAST_DELAYS).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(dp.fail_safe.load(Ordering::Acquire));
+
+        // 3) External blocker removed -> background observer cleans residual tree and disarms fail-safe!
+        dp.fail_teardown.store(false, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(2), recovered.notified())
+            .await
+            .expect("observer must clear fail-safe once residual teardown succeeds");
+        assert!(!dp.fail_safe.load(Ordering::Acquire));
+        assert!(service.shutdown().await.is_empty());
     }
 }

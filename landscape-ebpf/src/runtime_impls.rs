@@ -139,11 +139,15 @@ impl LanRouteDataplane for EbpfLanRouteDataplane {
     }
 
     fn set_redirect_able(&self, ifindex: u32, able: bool) {
-        maps::redirect_able::set_xdp_redirect_able(&self.rt.paths, ifindex, able);
+        self.rt.route_cache().sync_xdp_redirect_able_with(ifindex, able, || {
+            maps::redirect_able::set_xdp_redirect_able(&self.rt.paths, ifindex, able)
+        });
     }
 
     fn del_redirect_able(&self, ifindex: u32) {
-        maps::redirect_able::del_xdp_redirect_able(&self.rt.paths, ifindex);
+        self.rt.route_cache().sync_xdp_redirect_able_with(ifindex, false, || {
+            maps::redirect_able::del_xdp_redirect_able(&self.rt.paths, ifindex)
+        });
     }
 }
 
@@ -211,11 +215,15 @@ impl WanRouteDataplane for EbpfWanRouteDataplane {
     }
 
     fn set_redirect_able(&self, ifindex: u32, able: bool) {
-        maps::redirect_able::set_xdp_redirect_able(&self.rt.paths, ifindex, able);
+        self.rt.route_cache().sync_xdp_redirect_able_with(ifindex, able, || {
+            maps::redirect_able::set_xdp_redirect_able(&self.rt.paths, ifindex, able)
+        });
     }
 
     fn del_redirect_able(&self, ifindex: u32) {
-        maps::redirect_able::del_xdp_redirect_able(&self.rt.paths, ifindex);
+        self.rt.route_cache().sync_xdp_redirect_able_with(ifindex, false, || {
+            maps::redirect_able::del_xdp_redirect_able(&self.rt.paths, ifindex)
+        });
     }
 }
 

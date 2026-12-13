@@ -44,28 +44,30 @@ impl XdpAttach {
         Self { try_native }
     }
 
-    pub fn attach_native(&self, prog: &Program<'_>, ifindex: u32) -> LdEbpfResult<NativeXdpLink> {
+    pub fn check_allowed(&self, ifindex: u32) -> LdEbpfResult<()> {
         let ifindex = ifindex as i32;
         match &self.try_native {
-            None => {
-                return Err(crate::bpf_error::LandscapeEbpfError::Context {
+            None => Err(crate::bpf_error::LandscapeEbpfError::Context {
+                context: format!(
+                    "native XDP not enabled, use --try-xdp to enable (ifindex={ifindex})"
+                ),
+                source: libbpf_rs::Error::from_raw_os_error(libc::EOPNOTSUPP),
+            }),
+            Some(ifindices) if !ifindices.is_empty() && !ifindices.contains(&ifindex) => {
+                Err(crate::bpf_error::LandscapeEbpfError::Context {
                     context: format!(
-                        "native XDP not enabled, use --try-xdp to enable (ifindex={ifindex})"
+                        "native XDP not enabled for this interface (ifindex={ifindex})"
                     ),
                     source: libbpf_rs::Error::from_raw_os_error(libc::EOPNOTSUPP),
-                });
+                })
             }
-            Some(ifindices) => {
-                if !ifindices.is_empty() && !ifindices.contains(&ifindex) {
-                    return Err(crate::bpf_error::LandscapeEbpfError::Context {
-                        context: format!(
-                            "native XDP not enabled for this interface (ifindex={ifindex})"
-                        ),
-                        source: libbpf_rs::Error::from_raw_os_error(libc::EOPNOTSUPP),
-                    });
-                }
-            }
+            Some(_) => Ok(()),
         }
+    }
+
+    pub fn attach_native(&self, prog: &Program<'_>, ifindex: u32) -> LdEbpfResult<NativeXdpLink> {
+        self.check_allowed(ifindex)?;
+        let ifindex = ifindex as i32;
 
         let xdp = Xdp::new(prog.as_fd());
         let attach_flags = XdpFlags::DRV_MODE;

@@ -465,17 +465,27 @@ static __always_inline int route4_set_cache_in_wan(const struct route4_context *
     return TC_ACT_OK;
 }
 
+static __always_inline int route4_set_cache_in_lan_checked(const struct route4_context *context,
+                                                           u32 flow_mark, u8 qos,
+                                                           const struct route4_target_info *picked,
+                                                           bool use_l2,
+                                                           struct rt_cache_lan_epoch epoch) {
+    if (unlikely(use_l2 && context->l4_protocol == 0U)) return TC_ACT_OK;
+    bool valid = (picked != NULL && picked->ifindex != 0U);
+    rt4_write_entry_checked(context->saddr, context->daddr, context->sport, context->dport,
+                            context->l4_protocol, use_l2, false, flow_mark,
+                            valid ? picked->ifindex : 0U, valid ? picked->has_mac : 0U,
+                            valid ? picked->is_docker : 0U, valid ? picked->link_chain_id : 0U,
+                            valid, qos, epoch.lan_gen, epoch.rule_seq);
+    return TC_ACT_OK;
+}
+
 static __always_inline int route4_set_cache_in_lan(const struct route4_context *context,
                                                    u32 flow_mark, u8 qos,
                                                    const struct route4_target_info *picked,
                                                    bool use_l2) {
-    if (unlikely(use_l2 && context->l4_protocol == 0U)) return TC_ACT_OK;
-    bool valid = (picked != NULL && picked->ifindex != 0U);
-    rt4_write_entry(context->saddr, context->daddr, context->sport, context->dport,
-                    context->l4_protocol, use_l2, false, flow_mark, valid ? picked->ifindex : 0U,
-                    valid ? picked->has_mac : 0U, valid ? picked->is_docker : 0U,
-                    valid ? picked->link_chain_id : 0U, valid, qos);
-    return TC_ACT_OK;
+    struct rt_cache_lan_epoch unchecked = {0U, 0U};
+    return route4_set_cache_in_lan_checked(context, flow_mark, qos, picked, use_l2, unchecked);
 }
 
 #endif /* __LD_ROUTE4_PATH_H__ */

@@ -37,9 +37,8 @@ use landscape::{
 
 use landscape_common::{
     cli::web::LAND_ARGS,
-    concurrency::{spawn_task, task_label},
     database::{error::DbError, store::ConfigStore},
-    event::hub::{EventHub, iface::IfaceObserverAction},
+    event::hub::EventHub,
     system::config::{AuthRuntimeConfig, RuntimeConfig},
 };
 use landscape_core::lan_device::LanDeviceDirectory;
@@ -49,7 +48,7 @@ use landscape_database::provider::LandscapeDBServiceProvider;
 use landscape_ebpf::chain::ip6_dao_event::Ip6DaoEventSource;
 use landscape_ebpf::maps::LandscapeMapPath;
 use landscape_ebpf::runtime::EbpfRuntime;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 
 use crate::app::{LandscapeApp, ManagedServices, SystemServices};
 use crate::{DNS_EVENT_CHANNEL_SIZE, DST_IP_EVENT_CHANNEL_SIZE, StartupError, log_startup_phase};
@@ -295,6 +294,25 @@ pub(crate) async fn build_app(
     let enrolled_device_service =
         EnrolledDeviceService::new(db_store_provider.clone(), device_sender).await;
 
+    // WAN egress shaper: arm conservative fail-safe TC handoff and pre-publish
+    // desired `shaped_chains` BEFORE attaching LAN XDP programs so neither
+    // configured shaped chains nor residual kernel trees from a prior crash can
+    // bypass TC before the initial `reconcile_once()` succeeds.
+    let wan_shaper_service = WanShaperService::new(
+        db_store_provider.clone(),
+        Arc::new(XdpShaperDataplane::new(
+            TcShaperDataplane::new(),
+            ebpf_rt.backbone().shaped_chains.clone(),
+        )),
+    );
+    for (iface, error) in wan_shaper_service.preseed_shaped().await {
+        tracing::warn!(
+            iface = %iface,
+            error = %error,
+            "wan shaper preseed failed; fail-safe TC handoff remains armed until reconcile recovers"
+        );
+    }
+
     let route_lan_service = RouteLanServiceManagerService::new(
         db_store_provider.clone(),
         route_service.clone(),
@@ -308,17 +326,6 @@ pub(crate) async fn build_app(
         ebpf_rt.clone().wan_route(),
     )
     .await?;
-
-    // WAN egress shaper: tc-backed reconciler over the shaper + WAN link stores.
-    // Applied at startup (main), on iface-up events, after WAN link writes, and
-    // torn down at shutdown.
-    let wan_shaper_service = WanShaperService::new(
-        db_store_provider.clone(),
-        Arc::new(XdpShaperDataplane::new(
-            TcShaperDataplane::new(),
-            ebpf_rt.backbone().shaped_chains.clone(),
-        )),
-    );
 
     // WAN link service: replaces the former per-iface WAN service managers
     // (ipconfig / nat / mss clamp / firewall / ipv6-pd / pppd). It owns a shaper
@@ -338,25 +345,8 @@ pub(crate) async fn build_app(
 
     // A device can appear after boot (notably the pppX interface of a pppd
     // link); `tc` cannot install a qdisc on a missing device, so reapply on
-    // every iface-up event.
-    {
-        let shaper = wan_shaper_service.clone();
-        let mut iface_events = event_handle.subscribe_iface();
-        spawn_task(task_label::task::WAN_SHAPER_OBSERVER, async move {
-            loop {
-                match iface_events.recv().await {
-                    Ok(IfaceObserverAction::Up(_)) => {
-                        for (iface, error) in shaper.reconcile_once().await {
-                            tracing::warn!(iface = %iface, error = %error, "wan shaper apply failed");
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-    }
+    // every iface-up event under a managed observer that drains cleanly on shutdown.
+    wan_shaper_service.start_iface_observer(event_handle.subscribe_iface()).await;
 
     let wifi_service = WifiServiceManagerService::new(db_store_provider.clone()).await?;
 

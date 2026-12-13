@@ -101,32 +101,33 @@ pub async fn create_route_lan_service(
     dataplane.del_redirect_able(ifindex);
 
     let mut xdp_handle: Option<Box<dyn landscape_common::ebpf::DataplaneGuard>> = None;
+    let mut tc_handle: Option<Box<dyn landscape_common::ebpf::DataplaneGuard>> = None;
 
-    let xdp_ok = match dataplane.install_xdp_intro(ifindex, has_eth_header) {
+    match dataplane.install_xdp_intro(ifindex, has_eth_header) {
         Ok(handle) => {
+            // `XdpLanRouteHandle` attaches the TC ingress handoff consumer
+            // before activating XDP and detaches XDP before TC on drop, so it
+            // is the sole owner of the TC ingress hook on this interface.
             dataplane.set_redirect_able(ifindex, true);
             tracing::info!("xdp handoff enabled for {iface_name}");
             xdp_handle = Some(handle);
-            true
         }
         Err(err) => {
             tracing::warn!(
                 "failed to start xdp lan route for {iface_name}: {err}, starting TC only"
             );
             dataplane.set_redirect_able(ifindex, false);
-            false
+            match dataplane.install_tc_route(ifindex, has_eth_header, false) {
+                Ok(handle) => tc_handle = Some(handle),
+                Err(tc_err) => {
+                    tracing::error!("failed to start tc lan route for {iface_name}: {tc_err}");
+                    service_status.just_change_status(ServiceStatus::Failed);
+                    dataplane.del_redirect_able(ifindex);
+                    return;
+                }
+            }
         }
-    };
-
-    let tc_handle = match dataplane.install_tc_route(ifindex, has_eth_header, xdp_ok) {
-        Ok(handle) => handle,
-        Err(err) => {
-            tracing::error!("failed to start tc lan route for {iface_name}: {err}");
-            service_status.just_change_status(ServiceStatus::Failed);
-            dataplane.del_redirect_able(ifindex);
-            return;
-        }
-    };
+    }
 
     service_status.just_change_status(ServiceStatus::Running);
     tracing::info!("Waiting for external stop signal");

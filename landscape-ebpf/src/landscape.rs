@@ -52,18 +52,25 @@ impl TcHookProxy {
         Self { hook: Some(hook) }
     }
 
-    pub fn attach(&mut self) {
+    pub fn try_attach(&mut self) -> crate::bpf_error::LdEbpfResult<()> {
         if let Some(hook) = self.hook.as_mut() {
             let result = hook.query();
             tracing::debug!("1 - the hook is exist? {:?}", result);
-            hook.create().unwrap();
+            crate::bpf_ctx!(hook.create(), "tc hook create")?;
 
             let result = hook.query();
             tracing::debug!("2 - the hook is exist? {:?}", result);
-            hook.attach().unwrap();
+            crate::bpf_ctx!(hook.attach(), "tc hook attach")?;
 
             let result = hook.query();
             tracing::debug!("3 - the hook is exist? {:?}", result);
+        }
+        Ok(())
+    }
+
+    pub fn attach(&mut self) {
+        if let Err(err) = self.try_attach() {
+            panic!("tc hook attach failed: {err}");
         }
     }
 }

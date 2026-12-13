@@ -19,6 +19,8 @@ use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use libbpf_rs::MapCore;
 use libbpf_rs::MapFlags;
@@ -114,42 +116,167 @@ fn clear_map_entries(map: &libbpf_rs::MapMut<'_>) {
     }
 }
 
-/// One unpinned switch per WAN chain. Shared by the shaper and every LAN
-/// attachment in this runtime, independent of interface attach/detach.
-pub struct ShapedChains(MapHandle);
+const SHAPED_CHAIN_SLOTS: usize = 1024;
+const SHAPED_CHAIN_WORDS: usize = SHAPED_CHAIN_SLOTS / 64;
+
+const _: () =
+    assert!((landscape_common::domain::wan::link::LINK_CHAIN_ID_MAX as usize) < SHAPED_CHAIN_SLOTS);
+
+/// Mirror of `struct shaped_chains_state` in `xdp_lan_route.bpf.c`.
+#[repr(C)]
+struct ShapedChainsState {
+    active_count: u32,
+    fail_safe_all: u32,
+    bits: [u64; SHAPED_CHAIN_WORDS],
+}
+
+const _: () = assert!(std::mem::size_of::<ShapedChainsState>() == 136);
+
+/// Shared unpinned 136-byte mmap-able shaper bitmap across all LAN XDP
+/// attachments in this runtime. Unshaped warm cache hits check `active_count`
+/// directly in L1 without any per-chain lookup.
+pub struct ShapedChains {
+    map: MapHandle,
+    state_ptr: *mut ShapedChainsState,
+    write_lock: Mutex<()>,
+}
+
+// SAFETY: `map` owns the kernel FD and `state_ptr` points to a `MAP_SHARED`
+// kernel page valid for `ShapedChains`'s lifetime; writers serialize through
+// `write_lock` and publish updates with Release atomic stores matching BPF.
+unsafe impl Send for ShapedChains {}
+unsafe impl Sync for ShapedChains {}
+
+impl Drop for ShapedChains {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(
+                self.state_ptr.cast::<libc::c_void>(),
+                std::mem::size_of::<ShapedChainsState>(),
+            );
+        }
+    }
+}
 
 impl ShapedChains {
-    pub(crate) fn new() -> LdEbpfResult<Self> {
-        let slots = u32::from(landscape_common::domain::wan::link::LINK_CHAIN_ID_MAX) + 1;
+    pub fn new() -> LdEbpfResult<Self> {
+        let mut opts = bpf_create_opts();
+        opts.map_flags = libbpf_sys::BPF_F_MMAPABLE;
         let map = bpf_ctx!(
             MapHandle::create(
                 MapType::Array,
                 Some("shaped_chains"),
                 4,
-                4,
-                slots,
-                &bpf_create_opts()
+                std::mem::size_of::<ShapedChainsState>() as u32,
+                1,
+                &opts,
             ),
             "create shaped_chains"
         )?;
-        Ok(Self(map))
+        let raw = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                std::mem::size_of::<ShapedChainsState>(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                map.as_fd().as_raw_fd(),
+                0,
+            )
+        };
+        if raw == libc::MAP_FAILED {
+            return Err(LandscapeEbpfError::Context {
+                context: "mmap shaped_chains failed".to_string(),
+                source: std::io::Error::last_os_error().into(),
+            });
+        }
+        Ok(Self {
+            map,
+            state_ptr: raw.cast::<ShapedChainsState>(),
+            write_lock: Mutex::new(()),
+        })
     }
 
     pub(crate) fn reuse(&self, map: &mut OpenMapMut<'_>) -> LdEbpfResult<()> {
-        bpf_ctx!(map.reuse_fd(self.0.as_fd()), "reuse shaped_chains")?;
+        bpf_ctx!(map.reuse_fd(self.map.as_fd()), "reuse shaped_chains")?;
         Ok(())
     }
 
     pub fn set(&self, chain: u16, enabled: bool) -> LdEbpfResult<()> {
-        bpf_ctx!(
-            self.0.update(
-                &u32::from(chain).to_ne_bytes(),
-                &u32::from(enabled).to_ne_bytes(),
-                MapFlags::ANY,
-            ),
-            "update shaped_chains"
-        )?;
+        let idx = usize::from(chain);
+        if idx >= SHAPED_CHAIN_SLOTS {
+            return Err(LandscapeEbpfError::Context {
+                context: format!("chain_id {chain} out of shaped_chains range"),
+                source: libbpf_rs::Error::from_raw_os_error(libc::EINVAL),
+            });
+        }
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let word_idx = idx >> 6;
+        let mask = 1u64 << (idx & 63);
+        unsafe {
+            let word_atom = AtomicU64::from_ptr(&raw mut (*self.state_ptr).bits[word_idx]);
+            if enabled {
+                word_atom.fetch_or(mask, Ordering::Release);
+            } else {
+                word_atom.fetch_and(!mask, Ordering::Release);
+            }
+            let mut active = 0u32;
+            for w in 0..SHAPED_CHAIN_WORDS {
+                let w_atom = AtomicU64::from_ptr(&raw mut (*self.state_ptr).bits[w]);
+                active += w_atom.load(Ordering::Acquire).count_ones();
+            }
+            let fail_safe = AtomicU32::from_ptr(&raw mut (*self.state_ptr).fail_safe_all)
+                .load(Ordering::Acquire)
+                != 0;
+            let count_atom = AtomicU32::from_ptr(&raw mut (*self.state_ptr).active_count);
+            count_atom.store(if fail_safe { active.max(1) } else { active }, Ordering::Release);
+        }
         Ok(())
+    }
+
+    /// Arm or clear conservative fail-safe TC handoff for all WAN chains.
+    ///
+    /// When enabled, `fail_safe_all` is published BEFORE raising `active_count`
+    /// to `popcount.max(1)` so every warm XDP lookup routes via TC handoff until
+    /// startup reconciliation succeeds and clears fail-safe mode.
+    pub fn set_fail_safe_all(&self, enabled: bool) {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let fs_atom = AtomicU32::from_ptr(&raw mut (*self.state_ptr).fail_safe_all);
+            fs_atom.store(u32::from(enabled), Ordering::Release);
+            let mut active = 0u32;
+            for w in 0..SHAPED_CHAIN_WORDS {
+                let w_atom = AtomicU64::from_ptr(&raw mut (*self.state_ptr).bits[w]);
+                active += w_atom.load(Ordering::Acquire).count_ones();
+            }
+            let count_atom = AtomicU32::from_ptr(&raw mut (*self.state_ptr).active_count);
+            count_atom.store(if enabled { active.max(1) } else { active }, Ordering::Release);
+        }
+    }
+
+    pub fn is_fail_safe_all(&self) -> bool {
+        unsafe {
+            AtomicU32::from_ptr(&raw mut (*self.state_ptr).fail_safe_all).load(Ordering::Acquire)
+                != 0
+        }
+    }
+
+    pub fn is_enabled(&self, chain: u16) -> bool {
+        let idx = usize::from(chain);
+        if idx >= SHAPED_CHAIN_SLOTS {
+            return false;
+        }
+        let word_idx = idx >> 6;
+        let mask = 1u64 << (idx & 63);
+        unsafe {
+            let w_atom = AtomicU64::from_ptr(&raw mut (*self.state_ptr).bits[word_idx]);
+            (w_atom.load(Ordering::Acquire) & mask) != 0
+        }
+    }
+
+    pub fn active_count(&self) -> u32 {
+        unsafe {
+            AtomicU32::from_ptr(&raw mut (*self.state_ptr).active_count).load(Ordering::Acquire)
+        }
     }
 }
 

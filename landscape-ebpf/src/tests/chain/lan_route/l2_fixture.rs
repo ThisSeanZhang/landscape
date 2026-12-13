@@ -41,7 +41,7 @@ enum RouteEndpoint {
 pub(super) struct RouteCase {
     endpoint: RouteEndpoint,
     pub(super) packet: Vec<u8>,
-    route_cache: std::sync::Arc<RouteCache>,
+    pub(super) route_cache: std::sync::Arc<RouteCache>,
     slots: MapHandle,
 }
 

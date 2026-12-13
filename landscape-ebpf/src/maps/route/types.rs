@@ -169,7 +169,8 @@ pub(crate) struct RtCacheCfg {
     pub lan_ttl: u32,
     pub wan_ttl: u32,
     pub refresh_ticks: u32,
-    pub _pad: [u32; 3],
+    pub lan_rule_seq: u32,
+    pub _pad: [u32; 2],
 }
 
 #[repr(C)]
@@ -278,6 +279,7 @@ mod tests {
         assert_eq!(size_of::<RtCacheSlotV4>(), 32);
         assert_eq!(size_of::<RtCacheSlotV6>(), 64);
         assert_size!(RtCacheCfg, share::rt_cache_cfg);
+        assert_field!(RtCacheCfg, share::rt_cache_cfg, lan_rule_seq);
         assert_size!(RtCacheCtrlBucket, share::rt_cache_ctrl_bucket);
         assert_size!(RtCacheCtrlState, share::rt_cache_ctrl_state);
         assert_field!(RtCacheCtrlState, share::rt_cache_ctrl_state, cfg);
