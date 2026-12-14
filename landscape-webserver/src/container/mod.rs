@@ -112,7 +112,7 @@ async fn delete_container(
     post,
     path = "/containers/{id}/start",
     tag = "Container",
-    operation_id = "start_container",
+    operation_id = "start_native_container",
     params(("id" = Uuid, Path, description = "Container ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerRuntimeState>))
 )]
@@ -128,7 +128,7 @@ async fn start_container(
     post,
     path = "/containers/{id}/stop",
     tag = "Container",
-    operation_id = "stop_container",
+    operation_id = "stop_native_container",
     params(("id" = Uuid, Path, description = "Container ID")),
     responses((status = 200, description = "Success"))
 )]

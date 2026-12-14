@@ -1,0 +1,691 @@
+<script setup lang="ts">
+import {
+  delete_container,
+  delete_container_network,
+  list_container_images,
+  list_container_networks,
+  list_containers,
+  restart_container,
+  start_container,
+  stop_container,
+} from "@/api/container";
+import ContainerEditModal from "@/components/container/ContainerEditModal.vue";
+import ContainerImagePanel from "@/components/container/ContainerImagePanel.vue";
+import ContainerLogsModal from "@/components/container/ContainerLogsModal.vue";
+import ContainerNetworkEditModal from "@/components/container/ContainerNetworkEditModal.vue";
+import useContainerImgTask from "@/stores/container_img_task";
+import type {
+  Container,
+  ContainerDetail,
+  ContainerImageSummary,
+  ContainerNetwork,
+  ContainerRunStatus,
+} from "@landscape-router/types/api/schemas";
+import {
+  Add,
+  DocumentView,
+  Edit,
+  Play,
+  Renew,
+  Restart,
+  Stop,
+  TrashCan,
+} from "@vicons/carbon";
+import { useTimeoutPoll } from "@vueuse/core";
+import {
+  NButton,
+  NFlex,
+  NIcon,
+  NPopconfirm,
+  NTag,
+  NText,
+  useMessage,
+  type DataTableColumns,
+} from "naive-ui";
+import { computed, h, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { useI18n } from "vue-i18n";
+
+const { t } = useI18n();
+const message = useMessage();
+const imgTaskStore = useContainerImgTask();
+
+const activeTab = ref<"containers" | "networks" | "images">("containers");
+
+const containers = ref<ContainerDetail[]>([]);
+const networks = ref<ContainerNetwork[]>([]);
+const images = ref<ContainerImageSummary[]>([]);
+
+const loadingContainers = ref(false);
+const loadingNetworks = ref(false);
+const loadingImages = ref(false);
+const actionBusy = reactive<Record<string, boolean>>({});
+
+// Modals
+const showContainerModal = ref(false);
+const editingContainer = ref<Container | null>(null);
+
+const showLogsModal = ref(false);
+const logsContainerId = ref<string | undefined>(undefined);
+const logsContainerName = ref<string | undefined>(undefined);
+
+const showNetworkModal = ref(false);
+const editingNetwork = ref<ContainerNetwork | null>(null);
+
+const networkMap = computed(() => {
+  const map = new Map<string, ContainerNetwork>();
+  for (const n of networks.value) {
+    if (n.id) map.set(n.id, n);
+  }
+  return map;
+});
+
+async function refreshContainers(silent = false) {
+  if (!silent) loadingContainers.value = true;
+  try {
+    containers.value = await list_containers();
+  } finally {
+    if (!silent) loadingContainers.value = false;
+  }
+}
+
+async function refreshNetworks() {
+  loadingNetworks.value = true;
+  try {
+    networks.value = await list_container_networks();
+  } finally {
+    loadingNetworks.value = false;
+  }
+}
+
+async function refreshImages() {
+  loadingImages.value = true;
+  try {
+    images.value = await list_container_images();
+  } finally {
+    loadingImages.value = false;
+  }
+}
+
+async function refreshAll() {
+  await Promise.all([refreshContainers(), refreshNetworks(), refreshImages()]);
+}
+
+const poll = useTimeoutPoll(
+  () => {
+    if (activeTab.value === "containers") {
+      return refreshContainers(true).catch(() => {});
+    }
+    return Promise.resolve();
+  },
+  5000,
+  { immediate: false },
+);
+
+onMounted(async () => {
+  imgTaskStore.SET_ACTIVE(true);
+  imgTaskStore.SET_ON_TASK_COMPLETE(() => {
+    void refreshImages();
+  });
+  await refreshAll();
+  try {
+    await imgTaskStore.INIT();
+    imgTaskStore.CONNECT();
+  } catch (e) {
+    console.error("Failed to init container image tasks", e);
+  }
+  poll.resume();
+});
+
+onBeforeUnmount(() => {
+  poll.pause();
+  imgTaskStore.SET_ON_TASK_COMPLETE(undefined);
+  imgTaskStore.SET_ACTIVE(false);
+  imgTaskStore.DISCONNECT();
+});
+
+function statusTagType(
+  status: ContainerRunStatus,
+): "success" | "warning" | "info" | "default" {
+  switch (status) {
+    case "running":
+      return "success";
+    case "paused":
+      return "warning";
+    case "creating":
+    case "created":
+      return "info";
+    default:
+      return "default";
+  }
+}
+
+function isContainerActive(status: ContainerRunStatus): boolean {
+  return (
+    status === "running" ||
+    status === "paused" ||
+    status === "creating" ||
+    status === "created"
+  );
+}
+
+function formatNetworkSummary(c: Container): string {
+  const mode = c.network_mode ?? "none";
+  if (mode === "none") {
+    return t("container.network_mode.none");
+  }
+  if (mode === "veth") {
+    const parts: string[] = [];
+    if (c.ipv4) parts.push(c.ipv4);
+    if (c.host_ipv4) parts.push(`host: ${c.host_ipv4}`);
+    return parts.length > 0 ? `veth (${parts.join(", ")})` : "veth";
+  }
+  const net = c.network_id ? networkMap.value.get(c.network_id) : undefined;
+  const label = net
+    ? `${net.name} (${net.bridge_name})`
+    : (c.network_id ?? "bridge");
+  return c.ipv4 ? `${label} · ${c.ipv4}` : label;
+}
+
+function openCreateContainer() {
+  editingContainer.value = null;
+  showContainerModal.value = true;
+}
+
+function openEditContainer(c: Container) {
+  editingContainer.value = c;
+  showContainerModal.value = true;
+}
+
+function openLogs(detail: ContainerDetail) {
+  logsContainerId.value = detail.container.id;
+  logsContainerName.value = detail.container.config.name;
+  showLogsModal.value = true;
+}
+
+async function runContainerAction(
+  id: string | undefined,
+  fn: (containerId: string) => Promise<void>,
+) {
+  if (!id || actionBusy[id]) return;
+  actionBusy[id] = true;
+  try {
+    await fn(id);
+    await refreshContainers(true);
+  } finally {
+    actionBusy[id] = false;
+  }
+}
+
+async function handleStart(detail: ContainerDetail) {
+  await runContainerAction(detail.container.id, async (id) => {
+    await start_container(id);
+    message.success(t("container.container.start_success"));
+  });
+}
+
+async function handleStop(detail: ContainerDetail) {
+  await runContainerAction(detail.container.id, async (id) => {
+    await stop_container(id);
+    message.success(t("container.container.stop_success"));
+  });
+}
+
+async function handleRestart(detail: ContainerDetail) {
+  await runContainerAction(detail.container.id, async (id) => {
+    await restart_container(id);
+    message.success(t("container.container.restart_success"));
+  });
+}
+
+async function handleDeleteContainer(detail: ContainerDetail) {
+  const force = isContainerActive(detail.runtime.status);
+  await runContainerAction(detail.container.id, async (id) => {
+    await delete_container(id, force);
+    message.success(t("container.container.delete_success"));
+  });
+}
+
+function openCreateNetwork() {
+  editingNetwork.value = null;
+  showNetworkModal.value = true;
+}
+
+function openEditNetwork(net: ContainerNetwork) {
+  editingNetwork.value = net;
+  showNetworkModal.value = true;
+}
+
+async function handleDeleteNetwork(net: ContainerNetwork) {
+  if (!net.id) return;
+  const id = net.id;
+  actionBusy[id] = true;
+  try {
+    await delete_container_network(id);
+    message.success(t("container.network.delete_success"));
+    await refreshNetworks();
+  } finally {
+    actionBusy[id] = false;
+  }
+}
+
+const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
+  {
+    title: t("container.network.name"),
+    key: "name",
+    minWidth: 140,
+  },
+  {
+    title: t("container.network.bridge_name"),
+    key: "bridge_name",
+    width: 150,
+    render(row) {
+      return h(NText, { code: true }, { default: () => row.bridge_name });
+    },
+  },
+  {
+    title: t("container.network.gateway"),
+    key: "gateway",
+    width: 170,
+    render(row) {
+      return h(
+        NText,
+        { code: true },
+        { default: () => `${row.gateway}/${row.prefix}` },
+      );
+    },
+  },
+  {
+    title: t("container.network.enable"),
+    key: "enable",
+    width: 100,
+    render(row) {
+      const enabled = row.enable !== false;
+      return h(
+        NTag,
+        {
+          size: "small",
+          bordered: false,
+          type: enabled ? "success" : "default",
+        },
+        {
+          default: () => (enabled ? t("common.enabled") : t("common.disabled")),
+        },
+      );
+    },
+  },
+  {
+    title: t("container.network.remark"),
+    key: "remark",
+    ellipsis: { tooltip: true },
+  },
+  {
+    title: t("common.actions"),
+    key: "actions",
+    width: 170,
+    align: "right",
+    render(row) {
+      return h(
+        NFlex,
+        { justify: "end", size: 6 },
+        {
+          default: () => [
+            h(
+              NButton,
+              {
+                size: "small",
+                secondary: true,
+                onClick: () => openEditNetwork(row),
+              },
+              {
+                icon: () => h(NIcon, null, { default: () => h(Edit) }),
+                default: () => t("common.edit"),
+              },
+            ),
+            h(
+              NPopconfirm,
+              {
+                onPositiveClick: () => handleDeleteNetwork(row),
+              },
+              {
+                trigger: () =>
+                  h(
+                    NButton,
+                    {
+                      size: "small",
+                      type: "error",
+                      secondary: true,
+                      loading: row.id ? Boolean(actionBusy[row.id]) : false,
+                    },
+                    {
+                      icon: () =>
+                        h(NIcon, null, { default: () => h(TrashCan) }),
+                      default: () => t("container.actions.delete"),
+                    },
+                  ),
+                default: () =>
+                  t("container.network.delete_confirm", {
+                    name: row.name,
+                    bridge: row.bridge_name,
+                  }),
+              },
+            ),
+          ],
+        },
+      );
+    },
+  },
+]);
+</script>
+
+<template>
+  <n-layout :native-scrollbar="false" content-style="padding: 12px 16px;">
+    <n-flex vertical :size="12">
+      <n-tabs v-model:value="activeTab" type="line" animated>
+        <!-- Containers Tab -->
+        <n-tab-pane
+          name="containers"
+          :tab="`${t('container.tabs.containers')} (${containers.length})`"
+        >
+          <n-flex vertical :size="12">
+            <n-flex justify="space-between" align="center">
+              <n-button
+                type="primary"
+                size="small"
+                @click="openCreateContainer"
+              >
+                <template #icon><n-icon :component="Add" /></template>
+                {{ t("container.actions.create_container") }}
+              </n-button>
+              <n-button
+                size="small"
+                secondary
+                :loading="loadingContainers"
+                @click="refreshContainers()"
+              >
+                <template #icon><n-icon :component="Renew" /></template>
+                {{ t("container.actions.refresh") }}
+              </n-button>
+            </n-flex>
+
+            <n-spin :show="loadingContainers && containers.length === 0">
+              <n-empty
+                v-if="containers.length === 0"
+                :description="t('container.container.empty')"
+                style="padding: 48px 0"
+              />
+              <n-grid
+                v-else
+                cols="1 m:2 l:3"
+                responsive="screen"
+                :x-gap="12"
+                :y-gap="12"
+              >
+                <n-grid-item
+                  v-for="detail in containers"
+                  :key="detail.container.id || detail.container.config.name"
+                >
+                  <n-card size="small" hoverable>
+                    <template #header>
+                      <n-flex align="center" :size="8" :wrap="false">
+                        <n-ellipsis style="max-width: 180px">
+                          {{ detail.container.config.name }}
+                        </n-ellipsis>
+                        <n-tag
+                          size="small"
+                          :bordered="false"
+                          :type="statusTagType(detail.runtime.status)"
+                        >
+                          {{ t(`container.status.${detail.runtime.status}`) }}
+                        </n-tag>
+                        <n-tag
+                          v-if="detail.container.enable === false"
+                          size="small"
+                          :bordered="false"
+                          type="default"
+                        >
+                          {{ t("common.disabled") }}
+                        </n-tag>
+                      </n-flex>
+                    </template>
+
+                    <n-descriptions
+                      :column="1"
+                      label-placement="left"
+                      size="small"
+                      :label-style="{
+                        width: '76px',
+                        color: 'var(--n-text-color-3)',
+                      }"
+                    >
+                      <n-descriptions-item
+                        :label="t('container.container.image')"
+                      >
+                        <n-ellipsis style="max-width: 240px">
+                          {{ detail.container.config.image }}
+                        </n-ellipsis>
+                      </n-descriptions-item>
+                      <n-descriptions-item
+                        :label="t('container.container.network')"
+                      >
+                        <n-ellipsis style="max-width: 240px">
+                          {{ formatNetworkSummary(detail.container) }}
+                        </n-ellipsis>
+                      </n-descriptions-item>
+                      <n-descriptions-item
+                        :label="t('container.container.restart_policy')"
+                      >
+                        {{
+                          t(
+                            `container.restart_policy.${detail.container.config.restart ?? "no"}`,
+                          )
+                        }}
+                      </n-descriptions-item>
+                      <n-descriptions-item
+                        v-if="detail.runtime.pid"
+                        :label="t('container.container.pid')"
+                      >
+                        <n-text code>{{ detail.runtime.pid }}</n-text>
+                      </n-descriptions-item>
+                      <n-descriptions-item
+                        v-if="detail.container.remark"
+                        :label="t('container.container.remark')"
+                      >
+                        <n-ellipsis style="max-width: 240px">
+                          {{ detail.container.remark }}
+                        </n-ellipsis>
+                      </n-descriptions-item>
+                    </n-descriptions>
+
+                    <template #action>
+                      <n-flex justify="space-between" align="center" :size="6">
+                        <n-flex :size="6">
+                          <n-button
+                            v-if="detail.runtime.status !== 'running'"
+                            size="tiny"
+                            type="success"
+                            secondary
+                            :disabled="detail.container.enable === false"
+                            :loading="
+                              detail.container.id
+                                ? Boolean(actionBusy[detail.container.id])
+                                : false
+                            "
+                            @click="handleStart(detail)"
+                          >
+                            <template #icon
+                              ><n-icon :component="Play"
+                            /></template>
+                            {{ t("container.actions.start") }}
+                          </n-button>
+                          <n-button
+                            v-if="
+                              detail.runtime.status === 'running' ||
+                              detail.runtime.status === 'paused'
+                            "
+                            size="tiny"
+                            type="warning"
+                            secondary
+                            :loading="
+                              detail.container.id
+                                ? Boolean(actionBusy[detail.container.id])
+                                : false
+                            "
+                            @click="handleStop(detail)"
+                          >
+                            <template #icon
+                              ><n-icon :component="Stop"
+                            /></template>
+                            {{ t("container.actions.stop") }}
+                          </n-button>
+                          <n-button
+                            v-if="detail.runtime.status === 'running'"
+                            size="tiny"
+                            secondary
+                            :loading="
+                              detail.container.id
+                                ? Boolean(actionBusy[detail.container.id])
+                                : false
+                            "
+                            @click="handleRestart(detail)"
+                          >
+                            <template #icon
+                              ><n-icon :component="Restart"
+                            /></template>
+                            {{ t("container.actions.restart") }}
+                          </n-button>
+                        </n-flex>
+
+                        <n-flex :size="6">
+                          <n-button
+                            size="tiny"
+                            secondary
+                            @click="openLogs(detail)"
+                          >
+                            <template #icon>
+                              <n-icon :component="DocumentView" />
+                            </template>
+                            {{ t("container.actions.logs") }}
+                          </n-button>
+                          <n-button
+                            size="tiny"
+                            secondary
+                            @click="openEditContainer(detail.container)"
+                          >
+                            <template #icon
+                              ><n-icon :component="Edit"
+                            /></template>
+                            {{ t("common.edit") }}
+                          </n-button>
+                          <n-popconfirm
+                            @positive-click="handleDeleteContainer(detail)"
+                          >
+                            <template #trigger>
+                              <n-button
+                                size="tiny"
+                                type="error"
+                                secondary
+                                :loading="
+                                  detail.container.id
+                                    ? Boolean(actionBusy[detail.container.id])
+                                    : false
+                                "
+                              >
+                                <template #icon>
+                                  <n-icon :component="TrashCan" />
+                                </template>
+                              </n-button>
+                            </template>
+                            {{
+                              isContainerActive(detail.runtime.status)
+                                ? t(
+                                    "container.container.force_delete_confirm",
+                                    {
+                                      name: detail.container.config.name,
+                                    },
+                                  )
+                                : t("container.container.delete_confirm", {
+                                    name: detail.container.config.name,
+                                  })
+                            }}
+                          </n-popconfirm>
+                        </n-flex>
+                      </n-flex>
+                    </template>
+                  </n-card>
+                </n-grid-item>
+              </n-grid>
+            </n-spin>
+          </n-flex>
+        </n-tab-pane>
+
+        <!-- Networks Tab -->
+        <n-tab-pane
+          name="networks"
+          :tab="`${t('container.tabs.networks')} (${networks.length})`"
+        >
+          <n-flex vertical :size="12">
+            <n-flex justify="space-between" align="center">
+              <n-button type="primary" size="small" @click="openCreateNetwork">
+                <template #icon><n-icon :component="Add" /></template>
+                {{ t("container.actions.create_network") }}
+              </n-button>
+              <n-button
+                size="small"
+                secondary
+                :loading="loadingNetworks"
+                @click="refreshNetworks"
+              >
+                <template #icon><n-icon :component="Renew" /></template>
+                {{ t("container.actions.refresh") }}
+              </n-button>
+            </n-flex>
+
+            <n-data-table
+              :columns="networkColumns"
+              :data="networks"
+              :loading="loadingNetworks"
+              :bordered="false"
+              :row-key="(row: ContainerNetwork) => row.id || row.name"
+            >
+              <template #empty>
+                <n-empty :description="t('container.network.empty')" />
+              </template>
+            </n-data-table>
+          </n-flex>
+        </n-tab-pane>
+
+        <!-- Images Tab -->
+        <n-tab-pane
+          name="images"
+          :tab="`${t('container.tabs.images')} (${images.length})`"
+        >
+          <ContainerImagePanel
+            :images="images"
+            :loading="loadingImages"
+            @refresh="refreshImages"
+          />
+        </n-tab-pane>
+      </n-tabs>
+    </n-flex>
+
+    <ContainerEditModal
+      v-model:show="showContainerModal"
+      :container="editingContainer"
+      :networks="networks"
+      :images="images"
+      @saved="refreshContainers()"
+    />
+
+    <ContainerLogsModal
+      v-model:show="showLogsModal"
+      :container-id="logsContainerId"
+      :container-name="logsContainerName"
+    />
+
+    <ContainerNetworkEditModal
+      v-model:show="showNetworkModal"
+      :network="editingNetwork"
+      @saved="refreshNetworks()"
+    />
+  </n-layout>
+</template>

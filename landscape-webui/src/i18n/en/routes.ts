@@ -14,6 +14,7 @@ export default {
   "nat-v6": "IPv6 Static Mapping",
   flow: "Traffic Policies",
   docker: "Docker Management",
+  container: "Containers",
   firewall: "Firewall",
   geo: "Geo Databases",
   "geo-domain": "GeoSite Data",

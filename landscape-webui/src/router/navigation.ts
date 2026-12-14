@@ -10,6 +10,7 @@ import {
   Certificate,
   Gateway,
   Network3,
+  ContainerSoftware,
 } from "@vicons/carbon";
 import { Wall } from "@vicons/tabler";
 import { Docker } from "@vicons/fa";
@@ -87,6 +88,10 @@ export const navigation: NavigationItem[] = [
   {
     name: "routes.docker",
     icon: Docker,
+  },
+  {
+    name: "routes.container",
+    icon: ContainerSoftware,
   },
   {
     name: "routes.metric-group",
