@@ -207,6 +207,8 @@ pub mod task_label {
         pub const ARP_LEARN: &str = "arp.learn";
         /// Periodic ARP scan task.
         pub const ARP_SCAN: &str = "arp.scan";
+        /// Native container reconciler / restart-policy supervisor loop.
+        pub const CONTAINER_RECONCILER: &str = "container.reconciler";
 
         // ── 每连接/每请求任务 ───────────────────────────────────────
         /// DNS UDP/TCP socket serve loop.

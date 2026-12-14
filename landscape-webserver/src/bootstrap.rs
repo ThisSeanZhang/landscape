@@ -376,8 +376,15 @@ pub(crate) async fn build_app(
     );
 
     #[cfg(feature = "container")]
-    let container_service =
-        LandscapeContainerService::new(home_path.clone(), db_store_provider.container_store());
+    let container_service = LandscapeContainerService::new(
+        home_path.clone(),
+        db_store_provider.container_store(),
+        db_store_provider.container_network_store(),
+    )
+    .map_err(|e| StartupError::Config(format!("failed to initialize container service: {e}")))?;
+
+    #[cfg(feature = "container")]
+    container_service.start_reconciler();
 
     let auth_share = config_service.shared_auth();
     let app = LandscapeApp {

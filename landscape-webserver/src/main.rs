@@ -343,6 +343,14 @@ async fn run_system(
 }
 
 fn main() -> Result<(), StartupError> {
+    // Re-exec entrypoint for the embedded `libcontainer` runtime helper.
+    // Must run BEFORE creating the multi-threaded Tokio runtime so `clone`/`fork`
+    // inside `libcontainer` executes in a clean single-threaded process.
+    #[cfg(feature = "container")]
+    if let Some(exit_code) = landscape::container::try_exec_helper_from_env() {
+        std::process::exit(exit_code);
+    }
+
     let runtime = RuntimeBuilder::new_multi_thread()
         .enable_all()
         .thread_name_fn(runtime_thread_name_fn(thread_name::prefix::CORE_RUNTIME))

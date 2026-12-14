@@ -240,7 +240,7 @@ pub fn build_bundle(
 }
 
 /// Reject ids that could escape `bundles_root` or corrupt mount options.
-fn validate_container_id(container_id: &str) -> ContainerResult<()> {
+pub(crate) fn validate_container_id(container_id: &str) -> ContainerResult<()> {
     let valid = !container_id.is_empty()
         && container_id.len() <= 128
         && container_id != "."

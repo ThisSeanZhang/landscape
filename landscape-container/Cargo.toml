@@ -15,12 +15,14 @@ landscape-common = { path = "../landscape-common" }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
+chrono = { workspace = true }
 thiserror = { workspace = true }
 futures = { workspace = true }
 tracing = { workspace = true }
 
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync", "macros", "fs", "io-util"] }
-nix = { workspace = true, features = ["fs", "mount", "user"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync", "macros", "fs", "io-util", "process"] }
+nix = { workspace = true, features = ["fs", "mount", "user", "process", "signal"] }
+libc = { workspace = true }
 
 # Native container stack. This crate is itself an optional dependency of the
 # `landscape` service, which is where the opt-in happens.

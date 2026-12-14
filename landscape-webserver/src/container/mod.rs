@@ -1,12 +1,14 @@
-//! Native container image HTTP API.
+//! Native container, container network, and container image HTTP API.
 
 use axum::extract::{Path, Query, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::system::container::{
-    ContainerImagePullReq, ContainerImageSummary, ContainerImageTask,
+    Container, ContainerDetail, ContainerImagePullReq, ContainerImageSummary, ContainerImageTask,
+    ContainerLogsResp, ContainerNetwork, ContainerRuntimeState,
 };
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
+use uuid::Uuid;
 
 use crate::LandscapeApp;
 use crate::api::{JsonBody, LandscapeApiResp};
@@ -14,12 +16,238 @@ use crate::error::LandscapeApiResult;
 
 pub fn get_container_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
+        // Containers
+        .routes(routes!(list_containers, upsert_container))
+        .routes(routes!(get_container, delete_container))
+        .routes(routes!(start_container))
+        .routes(routes!(stop_container))
+        .routes(routes!(restart_container))
+        .routes(routes!(get_container_logs))
+        // Container networks
+        .routes(routes!(list_container_networks, upsert_container_network))
+        .routes(routes!(get_container_network, delete_container_network))
+        // Container images
         .routes(routes!(get_container_images))
         .routes(routes!(pull_container_image))
         .routes(routes!(gc_container_images))
         .routes(routes!(delete_container_image))
         .routes(routes!(get_container_image_tasks))
 }
+
+// ============================================================================
+// Containers
+// ============================================================================
+
+#[utoipa::path(
+    get,
+    path = "/containers",
+    tag = "Container",
+    operation_id = "list_containers",
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerDetail>>))
+)]
+async fn list_containers(
+    State(state): State<LandscapeApp>,
+) -> LandscapeApiResult<Vec<ContainerDetail>> {
+    LandscapeApiResp::success(state.container_service.list_containers().await?)
+}
+
+#[utoipa::path(
+    post,
+    path = "/containers",
+    tag = "Container",
+    operation_id = "upsert_container",
+    request_body = Container,
+    responses((status = 200, description = "Success", body = CommonApiResp<Container>))
+)]
+async fn upsert_container(
+    State(state): State<LandscapeApp>,
+    JsonBody(container): JsonBody<Container>,
+) -> LandscapeApiResult<Container> {
+    let saved = state.container_service.upsert_container(container).await?;
+    LandscapeApiResp::success(saved)
+}
+
+#[utoipa::path(
+    get,
+    path = "/containers/{id}",
+    tag = "Container",
+    operation_id = "get_container",
+    params(("id" = Uuid, Path, description = "Container ID")),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerDetail>))
+)]
+async fn get_container(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<ContainerDetail> {
+    LandscapeApiResp::success(state.container_service.get_container(id).await?)
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DeleteContainerQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+#[utoipa::path(
+    delete,
+    path = "/containers/{id}",
+    tag = "Container",
+    operation_id = "delete_container",
+    params(
+        ("id" = Uuid, Path, description = "Container ID"),
+        ("force" = Option<bool>, Query, description = "Force stop and remove if still active")
+    ),
+    responses((status = 200, description = "Success"))
+)]
+async fn delete_container(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DeleteContainerQuery>,
+) -> LandscapeApiResult<()> {
+    state.container_service.delete_container(id, query.force).await?;
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    post,
+    path = "/containers/{id}/start",
+    tag = "Container",
+    operation_id = "start_container",
+    params(("id" = Uuid, Path, description = "Container ID")),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerRuntimeState>))
+)]
+async fn start_container(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<ContainerRuntimeState> {
+    let runtime = state.container_service.start_container(id).await?;
+    LandscapeApiResp::success(runtime)
+}
+
+#[utoipa::path(
+    post,
+    path = "/containers/{id}/stop",
+    tag = "Container",
+    operation_id = "stop_container",
+    params(("id" = Uuid, Path, description = "Container ID")),
+    responses((status = 200, description = "Success"))
+)]
+async fn stop_container(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<()> {
+    state.container_service.stop_container(id).await?;
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    post,
+    path = "/containers/{id}/restart",
+    tag = "Container",
+    operation_id = "restart_container",
+    params(("id" = Uuid, Path, description = "Container ID")),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerRuntimeState>))
+)]
+async fn restart_container(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<ContainerRuntimeState> {
+    let runtime = state.container_service.restart_container(id).await?;
+    LandscapeApiResp::success(runtime)
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ContainerLogsQuery {
+    tail_bytes: Option<usize>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/containers/{id}/logs",
+    tag = "Container",
+    operation_id = "get_container_logs",
+    params(
+        ("id" = Uuid, Path, description = "Container ID"),
+        ("tail_bytes" = Option<usize>, Query, description = "Maximum trailing bytes to return (default 256 KiB, max 2 MiB)")
+    ),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerLogsResp>))
+)]
+async fn get_container_logs(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ContainerLogsQuery>,
+) -> LandscapeApiResult<ContainerLogsResp> {
+    let logs = state.container_service.container_logs(id, query.tail_bytes).await?;
+    LandscapeApiResp::success(ContainerLogsResp { logs })
+}
+
+// ============================================================================
+// Container Networks
+// ============================================================================
+
+#[utoipa::path(
+    get,
+    path = "/networks",
+    tag = "Container",
+    operation_id = "list_container_networks",
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerNetwork>>))
+)]
+async fn list_container_networks(
+    State(state): State<LandscapeApp>,
+) -> LandscapeApiResult<Vec<ContainerNetwork>> {
+    LandscapeApiResp::success(state.container_service.list_networks().await?)
+}
+
+#[utoipa::path(
+    post,
+    path = "/networks",
+    tag = "Container",
+    operation_id = "upsert_container_network",
+    request_body = ContainerNetwork,
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerNetwork>))
+)]
+async fn upsert_container_network(
+    State(state): State<LandscapeApp>,
+    JsonBody(network): JsonBody<ContainerNetwork>,
+) -> LandscapeApiResult<ContainerNetwork> {
+    let saved = state.container_service.upsert_network(network).await?;
+    LandscapeApiResp::success(saved)
+}
+
+#[utoipa::path(
+    get,
+    path = "/networks/{id}",
+    tag = "Container",
+    operation_id = "get_container_network",
+    params(("id" = Uuid, Path, description = "Container network ID")),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerNetwork>))
+)]
+async fn get_container_network(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<ContainerNetwork> {
+    LandscapeApiResp::success(state.container_service.get_network(id).await?)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/networks/{id}",
+    tag = "Container",
+    operation_id = "delete_container_network",
+    params(("id" = Uuid, Path, description = "Container network ID")),
+    responses((status = 200, description = "Success"))
+)]
+async fn delete_container_network(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<()> {
+    state.container_service.delete_network(id).await?;
+    LandscapeApiResp::success(())
+}
+
+// ============================================================================
+// Container Images
+// ============================================================================
 
 #[utoipa::path(
     get,
@@ -40,12 +268,12 @@ async fn get_container_images(
     tag = "Container Images",
     operation_id = "pull_container_image",
     request_body = ContainerImagePullReq,
-    responses((status = 200, description = "Success", body = CommonApiResp<uuid::Uuid>))
+    responses((status = 200, description = "Success", body = CommonApiResp<Uuid>))
 )]
 async fn pull_container_image(
     State(state): State<LandscapeApp>,
     JsonBody(pull): JsonBody<ContainerImagePullReq>,
-) -> LandscapeApiResult<uuid::Uuid> {
+) -> LandscapeApiResult<Uuid> {
     let store = state.container_service.image_store().clone();
     let task_id = state.container_service.pull_manager.pull_img(pull, store).await?;
     LandscapeApiResp::success(task_id)

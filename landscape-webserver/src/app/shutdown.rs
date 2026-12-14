@@ -26,6 +26,17 @@ impl LandscapeApp {
         })
         .await;
 
+        #[cfg(feature = "container")]
+        run_shutdown_phase("container_service", || async {
+            let failed = self.container_service.shutdown(Duration::from_secs(5)).await;
+            if failed == 0 {
+                tracing::info!("Container service stopped");
+            } else {
+                tracing::warn!("Container service shutdown completed with {failed} error(s)");
+            }
+        })
+        .await;
+
         run_shutdown_phase("ddns_service", || async {
             self.managed.ddns_service.shutdown_and_wait(Duration::from_secs(10)).await;
             tracing::info!("DDNS service stopped");

@@ -375,6 +375,50 @@ impl ImageStore {
         }))
     }
 
+    /// Load an already-pulled local image by reference or content digest
+    /// without contacting any remote registry.
+    ///
+    /// Acquires the maintenance read lock so a concurrent `remove`/`gc` cannot
+    /// delete the image or its layers while metadata is being read.
+    pub async fn load_local(
+        &self,
+        reference_or_digest: &str,
+    ) -> ContainerResult<Option<PulledImage>> {
+        let _guard = self.maintenance.read().await;
+        let store = self.clone();
+        let ref_owned = reference_or_digest.to_string();
+        tokio::task::spawn_blocking(move || store.load_local_sync(&ref_owned))
+            .await
+            .map_err(|_| ContainerError::Runtime("load_local task panicked".to_string()))?
+    }
+
+    fn load_local_sync(&self, reference_or_digest: &str) -> ContainerResult<Option<PulledImage>> {
+        let Some(digest) = self.digest_for_reference(reference_or_digest) else {
+            return Ok(None);
+        };
+        let image_dir = self.image_dir(&digest);
+        if !image_dir.join(READY_MARKER).exists() {
+            return Ok(None);
+        }
+        let manifest = self.read_manifest(&image_dir)?;
+        let config = ImageConfig::parse(&std::fs::read_to_string(image_dir.join(CONFIG_FILE))?)?;
+        if !self.all_layers_ready(&manifest) {
+            return Ok(None);
+        }
+        let layers = self.read_layers(&manifest);
+        let normalized = if parse_content_digest(reference_or_digest.trim()).is_some() {
+            digest.clone()
+        } else {
+            normalise_reference(reference_or_digest)
+        };
+        Ok(Some(PulledImage {
+            reference: normalized,
+            manifest_digest: digest,
+            config,
+            layers,
+        }))
+    }
+
     /// Pull (or reuse a cached copy of) `image_reference`.
     pub async fn pull(&self, image_reference: &str) -> ContainerResult<PulledImage> {
         self.pull_with_progress(image_reference, |_, _, _| {}).await

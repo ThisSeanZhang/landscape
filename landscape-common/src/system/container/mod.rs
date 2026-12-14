@@ -162,9 +162,51 @@ pub struct ContainerConfig {
     pub security: ContainerSecurity,
     #[serde(default)]
     pub resources: ContainerResources,
-    /// Max bytes of captured stdout/stderr to keep. `None` uses the 5 MiB
-    /// default; `Some(0)` disables capture (inherit Landscape stdio).
+    /// Max bytes per rotated log file (up to 3 files kept on disk). `None` uses
+    /// the 5 MiB default; `Some(0)` disables capture (redirect stdout/stderr to
+    /// `/dev/null`).
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub log_max_bytes: Option<u64>,
+}
+
+/// Live lifecycle status of a managed native container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum ContainerRunStatus {
+    #[default]
+    Stopped,
+    Creating,
+    Created,
+    Running,
+    Paused,
+}
+
+/// Runtime state snapshot returned alongside persisted container configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContainerRuntimeState {
+    pub status: ContainerRunStatus,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub pid: Option<i32>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub created: Option<String>,
+}
+
+/// Combined persisted configuration + live runtime state of a managed container.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContainerDetail {
+    pub container: Container,
+    pub runtime: ContainerRuntimeState,
+}
+
+/// Captured container stdout/stderr log payload.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContainerLogsResp {
+    pub logs: String,
 }

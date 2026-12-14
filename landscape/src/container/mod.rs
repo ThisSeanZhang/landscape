@@ -1,45 +1,646 @@
 //! Native container runtime service.
 //!
-//! Owns the content-addressed image store and the in-flight image pull task
-//! manager. Higher layers (webserver) call into this service for image
-//! list/pull/delete; container configuration persistence lives in
-//! `landscape-common`.
+//! Owns the content-addressed image store, the embedded per-container shim
+//! runtime, the in-flight image pull task manager, and event-driven
+//! per-container supervisor tasks for `RestartPolicy` enforcement.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::time::{Duration, Instant};
 
+use landscape_common::concurrency::{spawn_task, task_label};
+use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::system::container::{
-    ContainerImageSummary, LANDSCAPE_CONTAINER_DIR_NAME, error::ContainerApiError,
+    Container, ContainerDetail, ContainerImageSummary, ContainerNetwork, ContainerRunStatus,
+    ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy, error::ContainerApiError,
 };
+use landscape_container::bundle::BundleOptions;
 use landscape_container::image::ImageStore;
+use landscape_container::runtime::{
+    ContainerRuntime, ContainerStateInfo, ContainerStatus, StartedContainer,
+};
 use landscape_database::container::repository::ContainerRepository;
+use landscape_database::container_network::repository::ContainerNetworkRepository;
+use tokio::sync::{Mutex, watch};
+use uuid::Uuid;
 
 pub mod image;
 
+pub use landscape_container::runtime::try_exec_helper_from_env;
+
 use image::ContainerImagePullManager;
+
+const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_HTTP_LOG_TAIL_BYTES: usize = 256 * 1024;
+const MAX_HTTP_LOG_TAIL_BYTES: usize = 2 * 1024 * 1024;
+const BASE_RESTART_BACKOFF_SECS: u64 = 5;
+const MAX_RESTART_BACKOFF_SECS: u64 = 60;
+const HEALTHY_UPTIME_RESET: Duration = Duration::from_secs(30);
+
+struct SupervisorHandle {
+    stop_tx: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
 
 #[derive(Clone)]
 pub struct LandscapeContainerService {
     image_store: ImageStore,
-    /// Desired-state container configs, used to reject deleting an image that a
-    /// configured container still references.
+    runtime: ContainerRuntime,
+    /// Desired-state container configs.
     container_store: ContainerRepository,
+    /// Desired-state container bridge networks.
+    network_store: ContainerNetworkRepository,
     pub pull_manager: ContainerImagePullManager,
+    /// Per-container serialization for API/lifecycle operations.
+    op_locks: Arc<StdMutex<HashMap<Uuid, Weak<Mutex<()>>>>>,
+    /// Active event-driven supervisors keyed by container ID.
+    supervisors: Arc<Mutex<HashMap<Uuid, SupervisorHandle>>>,
+    /// One-shot boot startup task handle so `shutdown()` can await/abort it.
+    boot_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Global shutdown signal so boot startup and supervisors exit immediately
+    /// on shutdown.
+    shutdown_tx: Arc<watch::Sender<bool>>,
 }
 
 impl LandscapeContainerService {
-    pub fn new(home_path: PathBuf, container_store: ContainerRepository) -> Self {
-        Self {
-            image_store: ImageStore::new(home_path.join(LANDSCAPE_CONTAINER_DIR_NAME)),
+    pub fn new(
+        home_path: PathBuf,
+        container_store: ContainerRepository,
+        network_store: ContainerNetworkRepository,
+    ) -> Result<Self, landscape_container::ContainerError> {
+        let container_root = home_path.join(LANDSCAPE_CONTAINER_DIR_NAME);
+        let runtime = ContainerRuntime::new(&container_root)?;
+        let (shutdown_tx, _) = watch::channel(false);
+        Ok(Self {
+            image_store: ImageStore::new(container_root),
+            runtime,
             container_store,
+            network_store,
             pull_manager: ContainerImagePullManager::new(),
-        }
+            op_locks: Arc::new(StdMutex::new(HashMap::new())),
+            supervisors: Arc::new(Mutex::new(HashMap::new())),
+            boot_handle: Arc::new(Mutex::new(None)),
+            shutdown_tx: Arc::new(shutdown_tx),
+        })
     }
 
     pub fn image_store(&self) -> &ImageStore {
         &self.image_store
     }
+
+    pub fn runtime(&self) -> &ContainerRuntime {
+        &self.runtime
+    }
+
+    fn container_op_lock(&self, id: Uuid) -> Arc<Mutex<()>> {
+        let mut locks = self.op_locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = locks.get(&id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(id, Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Spawn the one-shot boot startup task:
+    /// 1. Cleans up any stale containers left behind by a previous crash
+    ///    (preserving each container's `upper/`).
+    /// 2. Starts all `enable == true` containers whose image is already local,
+    ///    each managed by its own event-driven supervisor task.
+    pub fn start_reconciler(&self) {
+        let service = self.clone();
+        let shutdown_rx = self.shutdown_tx.subscribe();
+        let handle = spawn_task(task_label::task::CONTAINER_RECONCILER, async move {
+            let failed = service.runtime.stop_all(Duration::from_secs(5)).await;
+            if failed > 0 {
+                tracing::warn!("container startup crash-recovery had {failed} error(s)");
+            }
+
+            if *shutdown_rx.borrow() {
+                return;
+            }
+
+            let containers = match service.container_store.list().await {
+                Ok(list) => list,
+                Err(error) => {
+                    tracing::warn!("failed to list containers on boot: {error}");
+                    return;
+                }
+            };
+
+            for container in containers {
+                if *shutdown_rx.borrow() {
+                    return;
+                }
+                if !container.enable {
+                    continue;
+                }
+                match service.start_container(container.id).await {
+                    Ok(_) => {
+                        tracing::info!(
+                            "boot started container '{}' ({})",
+                            container.config.name,
+                            container.id
+                        );
+                    }
+                    Err(ContainerApiError::ImageNotFound) => {
+                        tracing::debug!(
+                            "boot skipping container '{}' ({}): image '{}' not pulled locally",
+                            container.config.name,
+                            container.id,
+                            container.config.image
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "boot failed to start container '{}' ({}): {error}",
+                            container.config.name,
+                            container.id
+                        );
+                    }
+                }
+            }
+        });
+
+        if let Ok(mut guard) = self.boot_handle.try_lock() {
+            *guard = Some(handle);
+        }
+    }
+
+    /// Gracefully stop all active container supervisors and containers while
+    /// preserving each container's `upper/` writable layer. Returns the number
+    /// of stop failures.
+    pub async fn shutdown(&self, timeout: Duration) -> usize {
+        let _ = self.shutdown_tx.send(true);
+
+        if let Some(mut boot) = self.boot_handle.lock().await.take()
+            && tokio::time::timeout(Duration::from_secs(2), &mut boot).await.is_err()
+        {
+            boot.abort();
+            let _ = boot.await;
+        }
+
+        let handles: Vec<(Uuid, SupervisorHandle)> =
+            self.supervisors.lock().await.drain().collect();
+        let wait_limit = timeout.max(DEFAULT_STOP_TIMEOUT) + Duration::from_secs(3);
+        let tasks = handles.into_iter().map(|(id, sup)| async move {
+            let _ = sup.stop_tx.send(true);
+            let mut task = sup.task;
+            if tokio::time::timeout(wait_limit, &mut task).await.is_err() {
+                tracing::warn!("supervisor for container {id} timed out during shutdown; aborting");
+                task.abort();
+                let _ = task.await;
+            }
+        });
+        futures::future::join_all(tasks).await;
+
+        // Safety net for any container not currently owned by a supervisor.
+        self.runtime.stop_all(timeout).await
+    }
+
+    // -------------------------------------------------------------------------
+    // Container CRUD & Lifecycle
+    // -------------------------------------------------------------------------
+
+    pub async fn list_containers(&self) -> Result<Vec<ContainerDetail>, ContainerApiError> {
+        let containers = self.container_store.list().await.map_err(|error| {
+            tracing::error!("failed to list containers: {error}");
+            ContainerApiError::ListFailed
+        })?;
+        let states = self.runtime.list_states().await.unwrap_or_default();
+        let state_map: HashMap<String, ContainerStateInfo> =
+            states.into_iter().map(|s| (s.id.clone(), s)).collect();
+
+        Ok(containers
+            .into_iter()
+            .map(|container| {
+                let runtime = state_map
+                    .get(&container.id.to_string())
+                    .map(to_runtime_state)
+                    .unwrap_or_default();
+                ContainerDetail { container, runtime }
+            })
+            .collect())
+    }
+
+    pub async fn get_container(&self, id: Uuid) -> Result<ContainerDetail, ContainerApiError> {
+        let container = self
+            .container_store
+            .find_by_id(id)
+            .await
+            .map_err(|error| {
+                tracing::error!("failed to query container {id}: {error}");
+                ContainerApiError::ListFailed
+            })?
+            .ok_or(ContainerApiError::NotFound)?;
+
+        let runtime = self
+            .runtime
+            .state(&id.to_string())
+            .await
+            .ok()
+            .flatten()
+            .as_ref()
+            .map(to_runtime_state)
+            .unwrap_or_default();
+
+        Ok(ContainerDetail { container, runtime })
+    }
+
+    pub async fn upsert_container(&self, container: Container) -> Result<Container, DbError> {
+        let op_lock = self.container_op_lock(container.id);
+        let _guard = op_lock.lock().await;
+
+        let saved = self.container_store.checked_upsert(container).await?.new;
+        if !saved.enable
+            && let Err(error) = self.stop_supervisor_and_runtime(saved.id).await
+        {
+            tracing::warn!("failed to stop container {} after disabling it: {error}", saved.id);
+        }
+        Ok(saved)
+    }
+
+    pub async fn delete_container(&self, id: Uuid, force: bool) -> Result<(), ContainerApiError> {
+        let op_lock = self.container_op_lock(id);
+        let _guard = op_lock.lock().await;
+
+        let existing = self.container_store.find_by_id(id).await.map_err(|error| {
+            tracing::error!("failed to look up container {id} before delete: {error}");
+            ContainerApiError::RemoveFailed
+        })?;
+        if existing.is_none() {
+            return Err(ContainerApiError::NotFound);
+        }
+
+        let is_active = self.supervisors.lock().await.contains_key(&id)
+            || self.runtime.state(&id.to_string()).await.ok().flatten().is_some();
+        if is_active {
+            if !force {
+                return Err(ContainerApiError::RemoveFailed);
+            }
+            self.stop_supervisor_and_runtime(id).await.map_err(|error| {
+                tracing::error!("failed to stop container {id} during force delete: {error}");
+                ContainerApiError::RemoveFailed
+            })?;
+        }
+
+        self.runtime.remove(&id.to_string(), force).await.map_err(|error| {
+            tracing::error!("failed to remove container runtime {id}: {error}");
+            ContainerApiError::RemoveFailed
+        })?;
+
+        self.container_store.delete_and_get(id).await.map_err(|error| {
+            tracing::error!("failed to delete container {id} from db: {error}");
+            ContainerApiError::RemoveFailed
+        })?;
+
+        Ok(())
+    }
+
+    pub async fn start_container(
+        &self,
+        id: Uuid,
+    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+        let op_lock = self.container_op_lock(id);
+        let _guard = op_lock.lock().await;
+        self.start_container_locked(id).await
+    }
+
+    async fn start_container_locked(
+        &self,
+        id: Uuid,
+    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+        if *self.shutdown_tx.borrow() {
+            return Err(ContainerApiError::RuntimeUnavailable);
+        }
+
+        let container = self
+            .container_store
+            .find_by_id(id)
+            .await
+            .map_err(|error| {
+                tracing::error!("failed to load container {id} before start: {error}");
+                ContainerApiError::StartFailed
+            })?
+            .ok_or(ContainerApiError::NotFound)?;
+
+        if !container.enable {
+            return Err(ContainerApiError::InvalidConfig);
+        }
+
+        if self.supervisors.lock().await.contains_key(&id) {
+            if let Some(info) = self.runtime.state(&id.to_string()).await.ok().flatten() {
+                return Ok(to_runtime_state(&info));
+            }
+            // Stale supervisor entry without a live process; clean it up.
+            self.stop_supervisor_and_runtime(id).await.ok();
+        }
+
+        let started = self.launch_once(&container).await?;
+        let runtime_state = to_runtime_state(&started.state);
+
+        self.spawn_supervisor(id, started).await;
+        Ok(runtime_state)
+    }
+
+    async fn launch_once(
+        &self,
+        container: &Container,
+    ) -> Result<StartedContainer, ContainerApiError> {
+        let image = self
+            .image_store
+            .load_local(&container.config.image)
+            .await
+            .map_err(|error| {
+                tracing::error!(
+                    "failed to load local image '{}' for container {}: {error}",
+                    container.config.image,
+                    container.id
+                );
+                ContainerApiError::StartFailed
+            })?
+            .ok_or(ContainerApiError::ImageNotFound)?;
+
+        self.runtime
+            .start(&container.id.to_string(), &image, &container.config, &BundleOptions::default())
+            .await
+            .map_err(|error| {
+                tracing::error!("failed to start container {}: {error}", container.id);
+                ContainerApiError::StartFailed
+            })
+    }
+
+    /// Spawn and register an event-driven supervisor for a newly started container.
+    ///
+    /// Listens on `exit_rx` (no polling!) and enforces `RestartPolicy`:
+    /// - `No`: exits immediately after container exit.
+    /// - `OnFailure`: restarts with exponential backoff **only if `exit_code != 0`**.
+    /// - `Always`: restarts with exponential backoff on any exit unless stopped.
+    async fn spawn_supervisor(&self, id: Uuid, initial: StartedContainer) {
+        let service = self.clone();
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let mut shutdown_rx = self.shutdown_tx.subscribe();
+        let stop_tx_check = stop_tx.clone();
+
+        // Hold `supervisors` lock while spawning and inserting so the task's
+        // exit cleanup can never run before the handle is registered.
+        let mut supervisors = self.supervisors.lock().await;
+
+        let task = spawn_task(task_label::task::CONTAINER_RECONCILER, async move {
+            let mut current_exit_rx: Option<watch::Receiver<Option<i32>>> = Some(initial.exit_rx);
+            let mut started_at: Option<Instant> = Some(Instant::now());
+            let mut failures: u32 = 0;
+
+            loop {
+                if *stop_rx.borrow() || *shutdown_rx.borrow() {
+                    if let Err(error) =
+                        service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await
+                    {
+                        tracing::warn!("supervisor failed to stop container {id}: {error}");
+                    }
+                    break;
+                }
+
+                let exit_code = if let Some(ref mut exit_rx) = current_exit_rx {
+                    if let Some(code) = *exit_rx.borrow() {
+                        code
+                    } else {
+                        tokio::select! {
+                            _ = stop_rx.changed() => {
+                                if *stop_rx.borrow() {
+                                    if let Err(error) = service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
+                                        tracing::warn!("supervisor failed to stop container {id}: {error}");
+                                    }
+                                    break;
+                                }
+                                continue;
+                            }
+                            _ = shutdown_rx.changed() => {
+                                if *shutdown_rx.borrow() {
+                                    if let Err(error) = service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
+                                        tracing::warn!("supervisor failed to stop container {id}: {error}");
+                                    }
+                                    break;
+                                }
+                                continue;
+                            }
+                            res = exit_rx.changed() => {
+                                match res {
+                                    Ok(()) => match *exit_rx.borrow() {
+                                        Some(code) => code,
+                                        None => continue,
+                                    },
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    1
+                };
+                current_exit_rx = None;
+
+                if *stop_rx.borrow() || *shutdown_rx.borrow() {
+                    break;
+                }
+
+                // Reload latest config to honour updated `enable` / `restart` policy.
+                let container = match service.container_store.find_by_id(id).await {
+                    Ok(Some(c)) if c.enable => c,
+                    _ => break,
+                };
+
+                let should_restart = match container.config.restart {
+                    RestartPolicy::No => false,
+                    RestartPolicy::OnFailure => exit_code != 0,
+                    RestartPolicy::Always => true,
+                };
+
+                if !should_restart {
+                    tracing::info!(
+                        "container '{}' ({id}) exited with code {exit_code}; not restarting ({:?})",
+                        container.config.name,
+                        container.config.restart
+                    );
+                    break;
+                }
+
+                if started_at.take().is_some_and(|t| t.elapsed() >= HEALTHY_UPTIME_RESET) {
+                    failures = 0;
+                }
+                let delay_secs = BASE_RESTART_BACKOFF_SECS
+                    .saturating_mul(1u64 << failures.min(4))
+                    .min(MAX_RESTART_BACKOFF_SECS);
+                failures = failures.saturating_add(1);
+
+                tracing::info!(
+                    "container '{}' ({id}) exited with code {exit_code}; restarting in {delay_secs}s",
+                    container.config.name
+                );
+
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(delay_secs)) => {}
+                }
+
+                if *stop_rx.borrow() || *shutdown_rx.borrow() {
+                    break;
+                }
+
+                let latest = match service.container_store.find_by_id(id).await {
+                    Ok(Some(c)) if c.enable => c,
+                    _ => break,
+                };
+
+                match service.launch_once(&latest).await {
+                    Ok(restarted) => {
+                        current_exit_rx = Some(restarted.exit_rx);
+                        started_at = Some(Instant::now());
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "supervisor failed to restart container '{}' ({id}): {error}",
+                            latest.config.name
+                        );
+                    }
+                }
+            }
+
+            let mut map = service.supervisors.lock().await;
+            if map.get(&id).is_some_and(|entry| entry.stop_tx.same_channel(&stop_tx_check)) {
+                map.remove(&id);
+            }
+        });
+
+        supervisors.insert(id, SupervisorHandle { stop_tx, task });
+    }
+
+    async fn stop_supervisor_and_runtime(&self, id: Uuid) -> Result<(), ContainerApiError> {
+        let sup = self.supervisors.lock().await.remove(&id);
+        if let Some(sup) = sup {
+            let _ = sup.stop_tx.send(true);
+            let mut task = sup.task;
+            if tokio::time::timeout(DEFAULT_STOP_TIMEOUT + Duration::from_secs(4), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+        self.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await.map_err(|error| {
+            tracing::error!("failed to stop container {id}: {error}");
+            ContainerApiError::StopFailed
+        })
+    }
+
+    pub async fn stop_container(&self, id: Uuid) -> Result<(), ContainerApiError> {
+        let op_lock = self.container_op_lock(id);
+        let _guard = op_lock.lock().await;
+        self.stop_container_locked(id).await
+    }
+
+    async fn stop_container_locked(&self, id: Uuid) -> Result<(), ContainerApiError> {
+        let exists = self
+            .container_store
+            .find_by_id(id)
+            .await
+            .map_err(|error| {
+                tracing::error!("failed to look up container {id} before stop: {error}");
+                ContainerApiError::StopFailed
+            })?
+            .is_some();
+        if !exists {
+            return Err(ContainerApiError::NotFound);
+        }
+
+        self.stop_supervisor_and_runtime(id).await
+    }
+
+    pub async fn restart_container(
+        &self,
+        id: Uuid,
+    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+        let op_lock = self.container_op_lock(id);
+        let _guard = op_lock.lock().await;
+        self.stop_container_locked(id).await?;
+        self.start_container_locked(id).await
+    }
+
+    pub async fn container_logs(
+        &self,
+        id: Uuid,
+        tail_bytes: Option<usize>,
+    ) -> Result<String, ContainerApiError> {
+        let exists = self
+            .container_store
+            .find_by_id(id)
+            .await
+            .map_err(|error| {
+                tracing::error!("failed to look up container {id} for logs: {error}");
+                ContainerApiError::ListFailed
+            })?
+            .is_some();
+        if !exists {
+            return Err(ContainerApiError::NotFound);
+        }
+
+        let limit = tail_bytes.unwrap_or(DEFAULT_HTTP_LOG_TAIL_BYTES).min(MAX_HTTP_LOG_TAIL_BYTES);
+        Ok(self.runtime.logs(&id.to_string(), Some(limit)).await)
+    }
+
+    // -------------------------------------------------------------------------
+    // Container Network CRUD
+    // -------------------------------------------------------------------------
+
+    pub async fn list_networks(&self) -> Result<Vec<ContainerNetwork>, ContainerApiError> {
+        self.network_store.list().await.map_err(|error| {
+            tracing::error!("failed to list container networks: {error}");
+            ContainerApiError::ListNetworksFailed
+        })
+    }
+
+    pub async fn get_network(&self, id: Uuid) -> Result<ContainerNetwork, ContainerApiError> {
+        self.network_store
+            .find_by_id(id)
+            .await
+            .map_err(|error| {
+                tracing::error!("failed to query container network {id}: {error}");
+                ContainerApiError::ListNetworksFailed
+            })?
+            .ok_or(ContainerApiError::NetworkNotFound(id))
+    }
+
+    pub async fn upsert_network(
+        &self,
+        network: ContainerNetwork,
+    ) -> Result<ContainerNetwork, DbError> {
+        self.network_store.checked_upsert(network).await.map(|change| change.new)
+    }
+
+    pub async fn delete_network(&self, id: Uuid) -> Result<(), DbError> {
+        let deleted = self.network_store.delete_and_get(id).await?;
+        if deleted.is_none() {
+            return Err(DbError::Validation(ContainerApiError::NetworkNotFound(id).into()));
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Container Images
+    // -------------------------------------------------------------------------
 
     pub async fn list_images(&self) -> Result<Vec<ContainerImageSummary>, ContainerApiError> {
         let store = self.image_store.clone();
@@ -53,11 +654,6 @@ impl LandscapeContainerService {
     }
 
     /// Remove an image by tag/reference **or** manifest ID.
-    ///
-    /// Both inputs are resolved through the store's validated reference/digest
-    /// lookup before touching the filesystem, so a raw API string can never
-    /// become a path component. Deleting an image that is still referenced by a
-    /// configured container is rejected with [`ContainerApiError::ImageInUse`].
     pub async fn remove_image(&self, reference_or_id: &str) -> Result<(), ContainerApiError> {
         let store = self.image_store.clone();
         let ref_owned = reference_or_id.to_string();
@@ -100,11 +696,6 @@ impl LandscapeContainerService {
     }
 
     /// Explicit image GC. Never runs implicitly from [`Self::remove_image`].
-    ///
-    /// `all_unused = false` only removes orphaned images with no ref tag;
-    /// `true` also removes tagged images that no configured container uses.
-    /// Images referenced by container configs are always kept. Shared layers
-    /// are not touched.
     pub async fn gc_images(&self, all_unused: bool) -> Result<usize, ContainerApiError> {
         enum GcErr {
             Api(ContainerApiError),
@@ -167,5 +758,20 @@ impl LandscapeContainerService {
         })
         .await
         .map_err(|_| ContainerApiError::ListFailed)
+    }
+}
+
+fn to_runtime_state(info: &ContainerStateInfo) -> ContainerRuntimeState {
+    let status = match info.status {
+        ContainerStatus::Creating => ContainerRunStatus::Creating,
+        ContainerStatus::Created => ContainerRunStatus::Created,
+        ContainerStatus::Running => ContainerRunStatus::Running,
+        ContainerStatus::Stopped => ContainerRunStatus::Stopped,
+        ContainerStatus::Paused => ContainerRunStatus::Paused,
+    };
+    ContainerRuntimeState {
+        status,
+        pid: info.pid,
+        created: info.created.clone(),
     }
 }
