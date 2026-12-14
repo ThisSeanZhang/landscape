@@ -108,13 +108,16 @@ use std::net::Ipv4Addr;
 use crate::database::ServiceConfigError;
 use crate::database::validator::ValidatableConfig;
 use crate::system::container::ContainerApiError;
+use crate::system::container::network::{CONTAINER_BRIDGE_MAX_SUFFIX_LEN, CONTAINER_BRIDGE_PREFIX};
 
-fn is_valid_linux_ifname(name: &str) -> bool {
-    const IFNAMSIZ: usize = 16;
-    if name.is_empty() || name.len() >= IFNAMSIZ || name == "." || name == ".." {
+fn is_valid_container_bridge_name(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix(CONTAINER_BRIDGE_PREFIX) else {
+        return false;
+    };
+    if suffix.is_empty() || suffix.len() > CONTAINER_BRIDGE_MAX_SUFFIX_LEN {
         return false;
     }
-    name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    suffix.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn is_valid_container_name(name: &str) -> bool {
@@ -130,14 +133,39 @@ fn is_valid_container_name(name: &str) -> bool {
 
 fn is_valid_mac(mac: &str) -> bool {
     let mut parts = mac.split(':');
+    let mut bytes = [0u8; 6];
     let mut count = 0;
     for part in &mut parts {
-        if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if count >= 6 || part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
             return false;
         }
+        let Ok(byte) = u8::from_str_radix(part, 16) else {
+            return false;
+        };
+        bytes[count] = byte;
         count += 1;
     }
-    count == 6
+    count == 6 && bytes != [0u8; 6] && (bytes[0] & 1) == 0
+}
+
+fn is_valid_unicast_ipv4(ip: Ipv4Addr) -> bool {
+    !ip.is_unspecified() && !ip.is_broadcast() && !ip.is_multicast() && !ip.is_loopback()
+}
+
+fn is_valid_bridge_gateway(ip: Ipv4Addr, prefix: u8) -> bool {
+    if prefix == 0 || prefix > 32 || !is_valid_unicast_ipv4(ip) {
+        return false;
+    }
+    if prefix <= 30 {
+        let mask = !0u32 << (32 - prefix);
+        let ip_u32 = u32::from(ip);
+        let net_u32 = ip_u32 & mask;
+        let bcast_u32 = net_u32 | !mask;
+        if ip_u32 == net_u32 || ip_u32 == bcast_u32 {
+            return false;
+        }
+    }
+    true
 }
 
 impl ValidatableConfig for ContainerNetwork {
@@ -145,13 +173,13 @@ impl ValidatableConfig for ContainerNetwork {
         if self.name.trim().is_empty() {
             return Err(ContainerApiError::InvalidConfig.into());
         }
-        if !is_valid_linux_ifname(&self.bridge_name) {
+        if !is_valid_container_bridge_name(&self.bridge_name) {
             return Err(ContainerApiError::InvalidConfig.into());
         }
-        if self.gateway.parse::<Ipv4Addr>().is_err() {
+        let Ok(gateway) = self.gateway.parse::<Ipv4Addr>() else {
             return Err(ContainerApiError::InvalidConfig.into());
-        }
-        if self.prefix == 0 || self.prefix > 32 {
+        };
+        if !is_valid_bridge_gateway(gateway, self.prefix) {
             return Err(ContainerApiError::InvalidConfig.into());
         }
         Ok(())
@@ -199,16 +227,20 @@ impl ValidatableConfig for Container {
         {
             return Err(ContainerApiError::InvalidConfig.into());
         }
-        if let Some(ip) = &self.ipv4
-            && ip.parse::<Ipv4Addr>().is_err()
-        {
-            return Err(ContainerApiError::InvalidConfig.into());
-        }
-        if let Some(ip) = &self.host_ipv4
-            && ip.parse::<Ipv4Addr>().is_err()
-        {
-            return Err(ContainerApiError::InvalidConfig.into());
-        }
+        let parsed_ipv4 = match &self.ipv4 {
+            Some(ip) => match ip.parse::<Ipv4Addr>() {
+                Ok(addr) if is_valid_unicast_ipv4(addr) => Some(addr),
+                _ => return Err(ContainerApiError::InvalidConfig.into()),
+            },
+            None => None,
+        };
+        let parsed_host_ipv4 = match &self.host_ipv4 {
+            Some(ip) => match ip.parse::<Ipv4Addr>() {
+                Ok(addr) if is_valid_unicast_ipv4(addr) => Some(addr),
+                _ => return Err(ContainerApiError::InvalidConfig.into()),
+            },
+            None => None,
+        };
         if let Some(mac) = &self.mac
             && !is_valid_mac(mac)
         {
@@ -226,6 +258,11 @@ impl ValidatableConfig for Container {
             ContainerNetworkMode::Veth => {
                 if self.network_id.is_some() {
                     return Err(ContainerApiError::NetworkIdNotAllowed.into());
+                }
+                if let (Some(c_ip), Some(h_ip)) = (parsed_ipv4, parsed_host_ipv4)
+                    && c_ip == h_ip
+                {
+                    return Err(ContainerApiError::InvalidConfig.into());
                 }
             }
             ContainerNetworkMode::None => {

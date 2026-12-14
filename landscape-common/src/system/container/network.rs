@@ -29,6 +29,15 @@ impl ContainerNetworkMode {
     }
 }
 
+/// Required interface-name prefix for Landscape-managed container bridges.
+///
+/// Enforcing this prefix guarantees container networks can never collide with
+/// or accidentally delete host/LAN bridges such as `br_lan` or `docker0`.
+pub const CONTAINER_BRIDGE_PREFIX: &str = "br-ld";
+/// Maximum suffix length after [`CONTAINER_BRIDGE_PREFIX`] so the full name
+/// stays within Linux `IFNAMSIZ - 1` (15 bytes).
+pub const CONTAINER_BRIDGE_MAX_SUFFIX_LEN: usize = 15 - CONTAINER_BRIDGE_PREFIX.len();
+
 /// Definition of a managed container bridge network.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

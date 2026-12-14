@@ -69,6 +69,31 @@ impl crate::validator::RepoValidator<ContainerNetwork> for ContainerNetworkRepos
             )));
         }
 
+        // If this network is already referenced by containers, allow editing
+        // metadata (`name`/`remark`) but reject disabling it or changing its
+        // bridge/subnet fields.
+        if let Some(existing) = ContainerNetworkEntity::find_by_id(config.id)
+            .one(txn)
+            .await
+            .map_err(DbError::database)?
+        {
+            let core_changed = (existing.enable && !config.enable)
+                || existing.bridge_name != config.bridge_name
+                || existing.gateway != config.gateway
+                || existing.prefix != config.prefix;
+            if core_changed {
+                let in_use = ContainerEntity::find()
+                    .filter(ContainerColumn::NetworkId.eq(config.id))
+                    .one(txn)
+                    .await
+                    .map_err(DbError::database)?
+                    .is_some();
+                if in_use {
+                    return Err(reject(ContainerApiError::NetworkInUse));
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -143,6 +168,87 @@ mod tests {
         let err = provider.container_network_store().delete_and_get(network_id).await.unwrap_err();
 
         assert!(matches!(err, DbError::Validation(_)));
+    }
+
+    #[tokio::test]
+    async fn update_core_fields_rejected_while_referenced_by_container() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let saved = provider.container_network_store().checked_upsert(network()).await.unwrap().new;
+        let network_id = saved.id;
+        provider
+            .container_store()
+            .upsert(Container {
+                id: sea_orm::prelude::Uuid::new_v4(),
+                enable: true,
+                config: ContainerConfig {
+                    name: "c1".to_string(),
+                    image: "docker.io/library/busybox:latest".to_string(),
+                    ..Default::default()
+                },
+                network_mode: ContainerNetworkMode::Bridge,
+                network_id: Some(network_id),
+                ipv4: None,
+                host_ipv4: None,
+                mac: None,
+                remark: String::new(),
+                update_at: 0.0,
+            })
+            .await
+            .unwrap();
+
+        // Metadata-only update (name/remark) is allowed.
+        let mut meta_update = saved.clone();
+        meta_update.remark = "updated remark".to_string();
+        let saved =
+            provider.container_network_store().checked_upsert(meta_update).await.unwrap().new;
+
+        // Disabling or changing bridge/gateway/prefix while referenced is rejected.
+        let mut disable_update = saved.clone();
+        disable_update.enable = false;
+        assert!(matches!(
+            provider.container_network_store().checked_upsert(disable_update).await.unwrap_err(),
+            DbError::Validation(_)
+        ));
+
+        let mut gw_update = saved;
+        gw_update.gateway = "10.199.1.1".to_string();
+        assert!(matches!(
+            provider.container_network_store().checked_upsert(gw_update).await.unwrap_err(),
+            DbError::Validation(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn reenabling_disabled_referenced_network_succeeds() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let mut net = network();
+        net.enable = false;
+        let net_id = net.id;
+        let saved = provider.container_network_store().checked_upsert(net).await.unwrap().new;
+
+        let container = Container {
+            id: sea_orm::prelude::Uuid::new_v4(),
+            enable: true,
+            network_mode: ContainerNetworkMode::Bridge,
+            network_id: Some(net_id),
+            ipv4: Some("10.199.0.10".to_string()),
+            host_ipv4: None,
+            mac: None,
+            config: ContainerConfig {
+                name: "web".to_string(),
+                image: "docker.io/library/busybox:latest".to_string(),
+                ..Default::default()
+            },
+            remark: String::new(),
+            update_at: 0.0,
+        };
+        provider.container_store().upsert(container).await.unwrap();
+
+        let mut enable_update = saved;
+        enable_update.enable = true;
+        let reenabled =
+            provider.container_network_store().checked_upsert(enable_update).await.unwrap().new;
+        assert!(reenabled.enable);
     }
 
     #[tokio::test]

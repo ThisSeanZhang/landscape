@@ -700,8 +700,8 @@ impl ContainerRuntime {
 
     /// Gracefully stop all running containers and clean up any stale OCI state
     /// directories left behind by a previous crashed daemon (preserving `upper/`).
-    /// Returns the number of containers that failed to stop cleanly.
-    pub async fn stop_all(&self, per_container_timeout: Duration) -> usize {
+    /// Returns the IDs of any containers that failed to stop cleanly.
+    pub async fn stop_all(&self, per_container_timeout: Duration) -> Vec<String> {
         let mut ids: Vec<String> =
             self.running.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
 
@@ -731,7 +731,7 @@ impl ContainerRuntime {
         }
 
         if ids.is_empty() {
-            return 0;
+            return Vec::new();
         }
 
         let tasks = ids.into_iter().map(|id| {
@@ -739,13 +739,13 @@ impl ContainerRuntime {
             async move {
                 if let Err(error) = runtime.stop(&id, per_container_timeout).await {
                     tracing::warn!("failed to stop container '{id}': {error}");
-                    1usize
+                    Some(id)
                 } else {
-                    0usize
+                    None
                 }
             }
         });
-        futures::future::join_all(tasks).await.into_iter().sum()
+        futures::future::join_all(tasks).await.into_iter().flatten().collect()
     }
 
     /// Return captured stdout/stderr logs for `container_id` across rotated

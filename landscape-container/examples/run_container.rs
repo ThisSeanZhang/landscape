@@ -8,10 +8,13 @@
 
 use std::time::Duration;
 
-use landscape_common::system::container::ContainerConfig;
+use landscape_common::system::container::{ContainerConfig, ContainerNetworkConfig};
 use landscape_container::{
     bundle::BundleOptions,
     image::ImageStore,
+    network::{
+        NetworkAttachment, attach_container_network, delete_bridge, detach_container_network,
+    },
     runtime::{ContainerRuntime, try_exec_helper_from_env},
 };
 
@@ -77,6 +80,42 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let logs2 = runtime.logs(id, None).await;
     println!("run 2 exited cleanly (code={exit_code}), logs: {logs2:?}");
     assert!(logs2.contains("hello-from-run1"), "expected persisted file in run 2 logs: {logs2:?}");
+
+    // Run 3: verify bridge networking (netns + veth + eth0 IP + resolv.conf + ping gateway).
+    let bridge_cfg = ContainerNetworkConfig {
+        name: "e2e-net".to_string(),
+        bridge_name: "br-lde2e0".to_string(),
+        gateway: "10.251.99.1".to_string(),
+        prefix: 24,
+    };
+    let attachment = NetworkAttachment::Bridge {
+        network: bridge_cfg.clone(),
+        container_ipv4: Some("10.251.99.2".parse()?),
+        mac: Some([0x02, 0x42, 0x0a, 0xfb, 0x63, 0x02]),
+    };
+    let attached = attach_container_network(id, &attachment).await?.unwrap();
+    let net_opts = BundleOptions {
+        netns_path: Some(attached.netns_path.clone()),
+        dns_server: attached.dns_server.clone(),
+        ..Default::default()
+    };
+    config.security.cap_add = vec!["NET_RAW".to_string()];
+    config.args = vec![
+        "/bin/busybox ip addr show eth0 && /bin/busybox cat /etc/resolv.conf && /bin/busybox ping -c 1 -W 2 10.251.99.1"
+            .into(),
+    ];
+    let mut started3 = runtime.start(id, &image, &config, &net_opts).await?;
+    while started3.exit_rx.borrow().is_none() {
+        started3.exit_rx.changed().await?;
+    }
+    let net_exit = started3.exit_rx.borrow().unwrap();
+    let logs3 = runtime.logs(id, None).await;
+    detach_container_network(id).await?;
+    delete_bridge(&bridge_cfg.bridge_name).await?;
+    println!("run 3 (bridge net) exited code={net_exit}, logs:\n{logs3}");
+    assert_eq!(net_exit, 0, "expected bridge ping to succeed");
+    assert!(logs3.contains("10.251.99.2/24"), "expected eth0 IP in logs");
+    assert!(logs3.contains("nameserver 10.251.99.1"), "expected gateway DNS in resolv.conf");
 
     // Permanently remove.
     runtime.remove(id, false).await?;

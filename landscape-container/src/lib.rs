@@ -21,8 +21,10 @@ pub mod user;
 
 pub mod bundle;
 pub mod image;
+pub mod network;
 pub mod runtime;
 
 pub use error::{ContainerError, ContainerResult};
+pub use network::{AttachedNetwork, NetworkAttachment};
 pub use runtime::{ContainerRuntime, ContainerStateInfo, ContainerStatus, StartedContainer};
 pub use user::UserIdentity;

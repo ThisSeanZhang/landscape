@@ -13,11 +13,13 @@ use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::system::container::{
-    Container, ContainerDetail, ContainerImageSummary, ContainerNetwork, ContainerRunStatus,
-    ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy, error::ContainerApiError,
+    Container, ContainerDetail, ContainerImageSummary, ContainerNetwork, ContainerNetworkMode,
+    ContainerRunStatus, ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy,
+    error::ContainerApiError,
 };
 use landscape_container::bundle::BundleOptions;
 use landscape_container::image::ImageStore;
+use landscape_container::network;
 use landscape_container::runtime::{
     ContainerRuntime, ContainerStateInfo, ContainerStatus, StartedContainer,
 };
@@ -114,13 +116,35 @@ impl LandscapeContainerService {
         let service = self.clone();
         let shutdown_rx = self.shutdown_tx.subscribe();
         let handle = spawn_task(task_label::task::CONTAINER_RECONCILER, async move {
-            let failed = service.runtime.stop_all(Duration::from_secs(5)).await;
-            if failed > 0 {
-                tracing::warn!("container startup crash-recovery had {failed} error(s)");
+            let failed_ids = service.runtime.stop_all(Duration::from_secs(5)).await;
+            if !failed_ids.is_empty() {
+                tracing::warn!(
+                    "container startup crash-recovery had {} error(s): {:?}",
+                    failed_ids.len(),
+                    failed_ids
+                );
             }
+            network::cleanup_all_stale_container_networks(&failed_ids).await;
 
             if *shutdown_rx.borrow() {
                 return;
+            }
+
+            // Materialize all enabled managed bridges before starting containers.
+            if let Ok(networks) = service.network_store.list().await {
+                for net in networks {
+                    if *shutdown_rx.borrow() {
+                        return;
+                    }
+                    if net.enable
+                        && let Err(error) = network::ensure_bridge(&net.bridge_config()).await
+                    {
+                        tracing::warn!(
+                            "boot failed to materialize container bridge '{}': {error}",
+                            net.bridge_name
+                        );
+                    }
+                }
             }
 
             let containers = match service.container_store.list().await {
@@ -197,8 +221,12 @@ impl LandscapeContainerService {
         });
         futures::future::join_all(tasks).await;
 
-        // Safety net for any container not currently owned by a supervisor.
-        self.runtime.stop_all(timeout).await
+        // Safety net for any container not currently owned by a supervisor;
+        // sweep container-owned netns/veths while skipping any container that
+        // failed to stop so a stuck container does not lose its network.
+        let failed_ids = self.runtime.stop_all(timeout).await;
+        network::cleanup_all_stale_container_networks(&failed_ids).await;
+        failed_ids.len()
     }
 
     // -------------------------------------------------------------------------
@@ -291,6 +319,7 @@ impl LandscapeContainerService {
             tracing::error!("failed to remove container runtime {id}: {error}");
             ContainerApiError::RemoveFailed
         })?;
+        let _ = network::detach_container_network(&id.to_string()).await;
 
         self.container_store.delete_and_get(id).await.map_err(|error| {
             tracing::error!("failed to delete container {id} from db: {error}");
@@ -364,13 +393,59 @@ impl LandscapeContainerService {
             })?
             .ok_or(ContainerApiError::ImageNotFound)?;
 
-        self.runtime
-            .start(&container.id.to_string(), &image, &container.config, &BundleOptions::default())
-            .await
-            .map_err(|error| {
+        let bridge_cfg = match container.network_mode {
+            ContainerNetworkMode::Bridge => {
+                let net_id = container.network_id.ok_or(ContainerApiError::NetworkIdRequired)?;
+                let net = self
+                    .network_store
+                    .find_by_id(net_id)
+                    .await
+                    .map_err(|error| {
+                        tracing::error!("failed to load container network {net_id}: {error}");
+                        ContainerApiError::NetworkFailed
+                    })?
+                    .ok_or(ContainerApiError::NetworkNotFound(net_id))?;
+                if !net.enable {
+                    return Err(ContainerApiError::InvalidConfig);
+                }
+                Some(net.bridge_config())
+            }
+            ContainerNetworkMode::None | ContainerNetworkMode::Veth => None,
+        };
+
+        let attachment = network::build_attachment(
+            container.network_mode,
+            bridge_cfg,
+            container.ipv4.as_deref(),
+            container.host_ipv4.as_deref(),
+            container.mac.as_deref(),
+        )
+        .map_err(|error| {
+            tracing::error!("invalid network attachment for container {}: {error}", container.id);
+            ContainerApiError::InvalidConfig
+        })?;
+
+        let id_str = container.id.to_string();
+        let attached =
+            network::attach_container_network(&id_str, &attachment).await.map_err(|error| {
+                tracing::error!("failed to attach network for container {}: {error}", container.id);
+                ContainerApiError::NetworkFailed
+            })?;
+
+        let options = BundleOptions {
+            netns_path: attached.as_ref().map(|a| a.netns_path.clone()),
+            dns_server: attached.as_ref().and_then(|a| a.dns_server.clone()),
+            ..Default::default()
+        };
+
+        match self.runtime.start(&id_str, &image, &container.config, &options).await {
+            Ok(started) => Ok(started),
+            Err(error) => {
+                let _ = network::detach_container_network(&id_str).await;
                 tracing::error!("failed to start container {}: {error}", container.id);
-                ContainerApiError::StartFailed
-            })
+                Err(ContainerApiError::StartFailed)
+            }
+        }
     }
 
     /// Spawn and register an event-driven supervisor for a newly started container.
@@ -396,10 +471,13 @@ impl LandscapeContainerService {
 
             loop {
                 if *stop_rx.borrow() || *shutdown_rx.borrow() {
-                    if let Err(error) =
-                        service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await
-                    {
-                        tracing::warn!("supervisor failed to stop container {id}: {error}");
+                    match service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
+                        Ok(()) => {
+                            let _ = network::detach_container_network(&id.to_string()).await;
+                        }
+                        Err(error) => {
+                            tracing::warn!("supervisor failed to stop container {id}: {error}");
+                        }
                     }
                     break;
                 }
@@ -411,8 +489,13 @@ impl LandscapeContainerService {
                         tokio::select! {
                             _ = stop_rx.changed() => {
                                 if *stop_rx.borrow() {
-                                    if let Err(error) = service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
-                                        tracing::warn!("supervisor failed to stop container {id}: {error}");
+                                    match service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
+                                        Ok(()) => {
+                                            let _ = network::detach_container_network(&id.to_string()).await;
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!("supervisor failed to stop container {id}: {error}");
+                                        }
                                     }
                                     break;
                                 }
@@ -420,8 +503,13 @@ impl LandscapeContainerService {
                             }
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
-                                    if let Err(error) = service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
-                                        tracing::warn!("supervisor failed to stop container {id}: {error}");
+                                    match service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
+                                        Ok(()) => {
+                                            let _ = network::detach_container_network(&id.to_string()).await;
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!("supervisor failed to stop container {id}: {error}");
+                                        }
                                     }
                                     break;
                                 }
@@ -433,7 +521,10 @@ impl LandscapeContainerService {
                                         Some(code) => code,
                                         None => continue,
                                     },
-                                    Err(_) => break,
+                                    Err(_) => {
+                                        let _ = network::detach_container_network(&id.to_string()).await;
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -442,6 +533,8 @@ impl LandscapeContainerService {
                     1
                 };
                 current_exit_rx = None;
+                // Tear down the container's netns/veth now that it has exited.
+                let _ = network::detach_container_network(&id.to_string()).await;
 
                 if *stop_rx.borrow() || *shutdown_rx.borrow() {
                     break;
@@ -540,10 +633,15 @@ impl LandscapeContainerService {
                 let _ = task.await;
             }
         }
-        self.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await.map_err(|error| {
-            tracing::error!("failed to stop container {id}: {error}");
-            ContainerApiError::StopFailed
-        })
+        let stop_res =
+            self.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await.map_err(|error| {
+                tracing::error!("failed to stop container {id}: {error}");
+                ContainerApiError::StopFailed
+            });
+        if stop_res.is_ok() {
+            let _ = network::detach_container_network(&id.to_string()).await;
+        }
+        stop_res
     }
 
     pub async fn stop_container(&self, id: Uuid) -> Result<(), ContainerApiError> {
@@ -627,13 +725,44 @@ impl LandscapeContainerService {
         &self,
         network: ContainerNetwork,
     ) -> Result<ContainerNetwork, DbError> {
-        self.network_store.checked_upsert(network).await.map(|change| change.new)
+        let change = self.network_store.checked_upsert(network).await?;
+        let saved = change.new;
+
+        // `ensure_bridge` declaratively converges the bridge's IPv4 address
+        // (handling both gateway and prefix changes). Create/converge the new
+        // bridge before deleting a replaced old bridge.
+        let mut new_bridge_ready = true;
+        if saved.enable
+            && let Err(error) = network::ensure_bridge(&saved.bridge_config()).await
+        {
+            new_bridge_ready = false;
+            tracing::warn!(
+                "failed to materialize container bridge '{}': {error}",
+                saved.bridge_name
+            );
+        }
+
+        if let Some(old) = change.old {
+            let should_delete_old =
+                !saved.enable || (old.bridge_name != saved.bridge_name && new_bridge_ready);
+            if should_delete_old && let Err(error) = network::delete_bridge(&old.bridge_name).await
+            {
+                tracing::warn!(
+                    "failed to remove replaced/disabled container bridge '{}': {error}",
+                    old.bridge_name
+                );
+            }
+        }
+        Ok(saved)
     }
 
     pub async fn delete_network(&self, id: Uuid) -> Result<(), DbError> {
         let deleted = self.network_store.delete_and_get(id).await?;
-        if deleted.is_none() {
+        let Some(deleted) = deleted else {
             return Err(DbError::Validation(ContainerApiError::NetworkNotFound(id).into()));
+        };
+        if let Err(error) = network::delete_bridge(&deleted.bridge_name).await {
+            tracing::warn!("failed to remove container bridge '{}': {error}", deleted.bridge_name);
         }
         Ok(())
     }
