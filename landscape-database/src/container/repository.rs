@@ -1,8 +1,10 @@
 use landscape_common::database::error::DbError;
 use landscape_common::system::container::{Container, ContainerApiError, ContainerNetworkMode};
-use sea_orm::{DatabaseConnection, DatabaseTransaction, EntityTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter};
 
-use super::entity::{ContainerActiveModel, ContainerEntity, ContainerModel};
+use super::entity::{
+    Column as ContainerColumn, ContainerActiveModel, ContainerEntity, ContainerModel,
+};
 use crate::DBId;
 use crate::container_network::entity::ContainerNetworkEntity;
 use crate::validator::reject;
@@ -45,6 +47,17 @@ impl crate::validator::RepoValidator<Container> for ContainerRepository {
         txn: &DatabaseTransaction,
         config: &mut Container,
     ) -> Result<(), DbError> {
+        let name_taken = ContainerEntity::find()
+            .filter(ContainerColumn::Name.eq(&config.config.name))
+            .filter(ContainerColumn::Id.ne(config.id))
+            .one(txn)
+            .await
+            .map_err(DbError::database)?
+            .is_some();
+        if name_taken {
+            return Err(reject(ContainerApiError::NameAlreadyExists(config.config.name.clone())));
+        }
+
         match config.network_mode {
             ContainerNetworkMode::Bridge => {
                 let network_id = config

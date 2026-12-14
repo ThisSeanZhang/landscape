@@ -46,6 +46,17 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx-container-networks-bridge-name")
+                    .table(ContainerNetworks::Table)
+                    .col(ContainerNetworks::BridgeName)
+                    .unique()
+                    .to_owned(),
+            )
+            .await?;
+
         Ok(())
     }
 

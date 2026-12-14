@@ -2,7 +2,7 @@
 //! shared layer directories. The temporary store is removed on exit.
 //!
 //! Run with:
-//!   cargo run -p landscape-container --features image --example pull_busybox
+//!   cargo run -p landscape-container --example pull_busybox
 
 use landscape_container::image::ImageStore;
 

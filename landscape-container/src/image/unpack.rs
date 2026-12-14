@@ -2,25 +2,94 @@
 //! whiteout/opaque encoding used by the image store.
 
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{BufReader, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+
+use sha2::{Digest as _, Sha256};
 
 use super::{Compression, OVERLAY_OPAQUE, OVERLAY_WHITEOUT};
 use crate::error::{ContainerError, ContainerResult};
+
+/// Maximum uncompressed bytes accepted from a single image layer (4 GiB).
+const MAX_UNCOMPRESSED_LAYER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Maximum tar entries accepted from a single image layer.
+const MAX_LAYER_ENTRIES: usize = 200_000;
+
+/// Reader wrapper that hashes every decompressed byte with SHA-256 and aborts
+/// if the uncompressed stream exceeds `limit` bytes (decompression-bomb guard).
+struct HashingLimitedReader<R> {
+    inner: R,
+    hasher: Sha256,
+    read_bytes: u64,
+    limit: u64,
+}
+
+impl<R: Read> HashingLimitedReader<R> {
+    fn new(inner: R, limit: u64) -> Self {
+        Self { inner, hasher: Sha256::new(), read_bytes: 0, limit }
+    }
+
+    fn finish_and_verify(mut self, expected_diff_id: Option<&str>) -> ContainerResult<()> {
+        // Drain any remaining tar trailing zero blocks so the digest covers
+        // the complete uncompressed stream.
+        let mut buf = [0u8; 8192];
+        while self.read(&mut buf)? > 0 {}
+
+        if let Some(expected) = expected_diff_id {
+            let Some(expected_hex) = expected.strip_prefix("sha256:") else {
+                return Err(ContainerError::Unsupported(format!(
+                    "unsupported layer diff_id algorithm: {expected}"
+                )));
+            };
+            let actual = self.hasher.finalize();
+            let mut actual_hex = String::with_capacity(actual.len() * 2);
+            for byte in actual {
+                use std::fmt::Write as _;
+                let _ = write!(actual_hex, "{byte:02x}");
+            }
+            if !actual_hex.eq_ignore_ascii_case(expected_hex) {
+                return Err(ContainerError::Runtime(format!(
+                    "layer diff_id mismatch: expected sha256:{expected_hex}, got sha256:{actual_hex}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<R: Read> Read for HashingLimitedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.read_bytes = self.read_bytes.saturating_add(n as u64);
+            if self.read_bytes > self.limit {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("uncompressed layer exceeds maximum size of {} bytes", self.limit),
+                ));
+            }
+            self.hasher.update(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
 
 pub(super) fn unpack_layer(
     blob: &Path,
     compression: Compression,
     dest: &Path,
+    expected_diff_id: Option<&str>,
 ) -> ContainerResult<()> {
     std::fs::create_dir_all(dest)?;
 
-    let file = std::fs::File::open(blob)?;
+    let file = BufReader::new(std::fs::File::open(blob)?);
     let reader: Box<dyn Read> = match compression {
         Compression::None => Box::new(file),
-        Compression::Gzip => Box::new(flate2::read::GzDecoder::new(file)),
+        Compression::Gzip => Box::new(flate2::read::MultiGzDecoder::new(file)),
         Compression::Zstd => Box::new(zstd::stream::read::Decoder::new(file)?),
     };
+    let reader = HashingLimitedReader::new(reader, MAX_UNCOMPRESSED_LAYER_BYTES);
 
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(true);
@@ -34,23 +103,36 @@ pub(super) fn unpack_layer(
     // privileged attributes. We re-apply an allow-listed subset per entry.
     archive.set_unpack_xattrs(false);
 
+    let mut entry_count: usize = 0;
     for entry in archive.entries()? {
+        entry_count += 1;
+        if entry_count > MAX_LAYER_ENTRIES {
+            return Err(ContainerError::Unsupported(format!(
+                "image layer exceeds maximum entry count ({MAX_LAYER_ENTRIES})"
+            )));
+        }
+
         let mut entry = entry?;
-        let rel = entry.path()?.into_owned();
-        let file_name = rel.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        let raw_rel = entry.path()?.into_owned();
+        let rel = strip_leading_slashes(&raw_rel);
+        let file_name_bytes = rel.file_name().map(OsStr::as_bytes).unwrap_or_default();
 
         // OCI whiteouts are encoded for overlayfs instead of being applied.
         // `opaque=y` marks a fully opaque directory; `opaque=x` only marks a
         // directory as containing xattr whiteouts (it does NOT hide the whole
         // directory), matching the encoding the kernel's overlayfs understands.
-        if file_name == ".wh..wh..opq" {
+        if file_name_bytes == b".wh..wh..opq" {
             let parent_rel = rel.parent().unwrap_or_else(|| Path::new(""));
             let parent = create_dir_all_nofollow(dest, parent_rel)?;
             set_opaque_value(&parent, b"y")?;
             continue;
         }
-        if let Some(real_name) = file_name.strip_prefix(".wh.") {
-            let target_name = validate_whiteout_target_name(real_name)?;
+        // Ignore other AUFS internal metadata files (e.g. `.wh..wh.aufs`, `.wh..wh.plnk`).
+        if file_name_bytes.starts_with(b".wh..wh.") {
+            continue;
+        }
+        if let Some(real_name_bytes) = file_name_bytes.strip_prefix(b".wh.") {
+            let target_name = validate_whiteout_target_name(OsStr::from_bytes(real_name_bytes))?;
             let target_rel = rel.parent().unwrap_or_else(|| Path::new("")).join(target_name);
             write_whiteout(dest, &target_rel)?;
             continue;
@@ -66,12 +148,35 @@ pub(super) fn unpack_layer(
             )));
         }
 
+        // If a prior whiteout in the same layer created a regular file at this
+        // path and a directory entry now replaces it, remove the whiteout first.
+        // Use `resolve_nofollow` so an intermediate symlink (e.g. `escape -> /etc`)
+        // can never be traversed to delete a host file.
+        if matches!(entry_type, tar::EntryType::Directory)
+            && let Ok(target) = resolve_nofollow(dest, &rel)
+            && let Ok(meta) = std::fs::symlink_metadata(&target)
+            && meta.file_type().is_file()
+            && xattr::get(&target, OsStr::new(OVERLAY_WHITEOUT)).ok().flatten().is_some()
+        {
+            let _ = std::fs::remove_file(&target);
+        }
+
         let xattrs = allowed_pax_xattrs(&mut entry)?;
-        entry.unpack_in(dest)?;
+        let unpacked = entry.unpack_in(dest)?;
+        if !unpacked {
+            return Err(ContainerError::Unsupported(format!(
+                "refusing unsafe archive entry: {}",
+                raw_rel.display()
+            )));
+        }
 
         // Only regular files and directories can safely carry xattrs; skip
-        // symlinks/hardlinks so we never follow a link outside the layer.
-        if matches!(entry_type, tar::EntryType::Regular | tar::EntryType::Directory) {
+        // symlinks/hardlinks so we never follow a link outside the layer, and
+        // skip path resolution completely when the entry carries no xattrs so
+        // valid intra-layer symlinks (e.g. `lib -> usr/lib`) are not rejected.
+        if !xattrs.is_empty()
+            && matches!(entry_type, tar::EntryType::Regular | tar::EntryType::Directory)
+        {
             let target = resolve_nofollow(dest, &rel)?;
             for (name, value) in xattrs {
                 xattr::set(&target, OsStr::new(&name), &value)
@@ -80,7 +185,21 @@ pub(super) fn unpack_layer(
         }
     }
 
+    archive.into_inner().finish_and_verify(expected_diff_id)?;
     Ok(())
+}
+
+/// Strip leading `/` / `.` components from a tar entry path while preserving
+/// `..` so `safe_join` still rejects parent traversal.
+fn strip_leading_slashes(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Read `SCHILY.xattr.*` PAX records, keeping only attributes an image is
@@ -118,11 +237,18 @@ fn xattr_allowed(name: &str) -> bool {
 fn map_setxattr_error(name: &str, path: &Path, error: std::io::Error) -> ContainerError {
     match error.kind() {
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported => {
-            ContainerError::Unsupported(format!(
-                "cannot set xattr {name} on {}: {error} (trusted.* requires root/CAP_SYS_ADMIN \
-                 and a local filesystem)",
-                path.display()
-            ))
+            if name.starts_with("trusted.") {
+                ContainerError::Unsupported(format!(
+                    "cannot set xattr {name} on {}: {error} (trusted.* requires root/CAP_SYS_ADMIN \
+                     and a local filesystem)",
+                    path.display()
+                ))
+            } else {
+                ContainerError::Unsupported(format!(
+                    "cannot set xattr {name} on {}: {error}",
+                    path.display()
+                ))
+            }
         }
         _ => ContainerError::Io(error),
     }
@@ -131,7 +257,7 @@ fn map_setxattr_error(name: &str, path: &Path, error: std::io::Error) -> Contain
 /// A `.wh.<name>` entry must name exactly one regular path component. Rejecting
 /// empty / `.` / `..` / nested names prevents a crafted layer from deleting its
 /// own parent directory or escaping the extraction root.
-fn validate_whiteout_target_name(real_name: &str) -> ContainerResult<&str> {
+fn validate_whiteout_target_name(real_name: &OsStr) -> ContainerResult<&OsStr> {
     let mut components = Path::new(real_name).components();
     match (components.next(), components.next()) {
         (Some(Component::Normal(_)), None) => Ok(real_name),
@@ -294,7 +420,7 @@ mod tests {
         std::fs::write(&blob, &tar_bytes).unwrap();
 
         let dest = root.join("layer");
-        unpack_layer(&blob, Compression::None, &dest).unwrap();
+        unpack_layer(&blob, Compression::None, &dest, None).unwrap();
 
         assert_eq!(std::fs::read_to_string(dest.join("etc/hello.txt")).unwrap(), "hi there");
         let _ = std::fs::remove_dir_all(&root);
@@ -313,7 +439,7 @@ mod tests {
         std::fs::write(&blob, &tar_bytes).unwrap();
 
         let dest = root.join("layer");
-        if let Err(error) = unpack_layer(&blob, Compression::None, &dest) {
+        if let Err(error) = unpack_layer(&blob, Compression::None, &dest, None) {
             // Filesystems/hosts without trusted xattr support cannot run this
             // test; do not fail the suite.
             eprintln!("skipping whiteout xattr assertions: {error}");
@@ -361,7 +487,7 @@ mod tests {
         let blob = root.join("layer.blob");
         std::fs::write(&blob, &tar_bytes).unwrap();
         let dest = root.join("layer");
-        unpack_layer(&blob, Compression::None, &dest).unwrap();
+        unpack_layer(&blob, Compression::None, &dest, None).unwrap();
 
         let file = dest.join("etc/file");
         assert_eq!(std::fs::read(&file).unwrap(), b"data");
@@ -404,7 +530,7 @@ mod tests {
             std::fs::create_dir_all(dest.join("dir")).unwrap();
             std::fs::write(dest.join("dir/keep.txt"), b"keep").unwrap();
 
-            let error = unpack_layer(&blob, Compression::None, &dest)
+            let error = unpack_layer(&blob, Compression::None, &dest, None)
                 .expect_err("degenerate whiteout name must be rejected");
             assert!(matches!(error, ContainerError::Unsupported(_)), "unexpected error: {error}");
 
@@ -433,10 +559,47 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         symlink(&outside, dest.join("escape")).unwrap();
 
-        let error = unpack_layer(&blob, Compression::None, &dest)
+        let error = unpack_layer(&blob, Compression::None, &dest, None)
             .expect_err("whiteout through a symlinked directory must be rejected");
         assert!(matches!(error, ContainerError::Unsupported(_)), "unexpected error: {error}");
         assert!(!outside.join("victim").exists(), "whiteout escaped the extraction root");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_entry_cannot_delete_host_file_through_symlink() {
+        let root = test_root("dir-symlink-escape");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("victim");
+        std::fs::write(&victim, b"precious").unwrap();
+
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut link_hdr = tar::Header::new_gnu();
+        link_hdr.set_entry_type(tar::EntryType::Symlink);
+        link_hdr.set_size(0);
+        link_hdr.set_mode(0o777);
+        link_hdr.set_cksum();
+        builder.append_link(&mut link_hdr, "escape", &outside).unwrap();
+
+        let mut dir_hdr = tar::Header::new_gnu();
+        dir_hdr.set_entry_type(tar::EntryType::Directory);
+        dir_hdr.set_size(0);
+        dir_hdr.set_mode(0o755);
+        dir_hdr.set_cksum();
+        builder.append_data(&mut dir_hdr, "escape/victim/", std::io::empty()).unwrap();
+        let tar_bytes = builder.into_inner().unwrap();
+
+        let blob = root.join("layer.blob");
+        std::fs::write(&blob, &tar_bytes).unwrap();
+        let dest = root.join("layer");
+
+        let _ = unpack_layer(&blob, Compression::None, &dest, None);
+        assert!(victim.is_file(), "host file must not be deleted through a symlinked directory");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
 
         let _ = std::fs::remove_dir_all(&root);
     }

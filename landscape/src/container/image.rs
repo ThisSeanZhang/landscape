@@ -5,15 +5,19 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::system::container::{
     ContainerImageEvent, ContainerImagePullReq, ContainerImageTask, ContainerImageTaskItem,
     error::ContainerApiError,
 };
+use landscape_container::ContainerError;
 use landscape_container::image::{ImageStore, validate_image_reference};
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
+
+const PROGRESS_THROTTLE: Duration = Duration::from_millis(100);
 
 #[cfg(debug_assertions)]
 const TASK_MAX_SIZE: usize = 4;
@@ -58,35 +62,34 @@ impl ContainerImagePullManager {
         self.sock_tx.subscribe()
     }
 
-    /// Admit `task` into the queue, replacing the oldest completed task when the
-    /// queue is full.
+    /// Admit `task` into the queue, evicting the oldest *completed* task when
+    /// the queue is full.
     ///
     /// Admission and insertion happen under one write lock so concurrent pull
-    /// requests can never exceed [`TASK_MAX_SIZE`]. Returns `false` when the
-    /// queue is full and the oldest task is still running.
+    /// requests can never exceed [`TASK_MAX_SIZE`]. Returns `false` only when
+    /// every slot is occupied by an actively running task.
     async fn push_task(&self, task: TaskHandle) -> bool {
         let mut tasks = self.tasks.write().await;
         if tasks.len() >= TASK_MAX_SIZE {
-            let front_complete =
-                tasks.front().and_then(|front| front.lock().ok().map(|front| front.complete));
-            if front_complete != Some(true) {
+            let completed_idx =
+                tasks.iter().position(|entry| entry.lock().ok().is_some_and(|t| t.complete));
+            let Some(idx) = completed_idx else {
                 return false;
-            }
-            tasks.pop_front();
+            };
+            tasks.remove(idx);
         }
         tasks.push_back(task);
         true
     }
 
-    /// Validate and enqueue an image pull. Returns an error only for requests
-    /// that can be rejected synchronously (bad reference / empty name / a full
-    /// queue); actual pull failures are reported through the task + event
+    /// Validate and enqueue an image pull. Returns the created task ID on
+    /// acceptance; actual pull failures are reported through the task + event
     /// stream.
     pub async fn pull_img(
         &self,
         req: ContainerImagePullReq,
         store: ImageStore,
-    ) -> Result<(), ContainerApiError> {
+    ) -> Result<Uuid, ContainerApiError> {
         let reference = compose_image_reference(&req.image_name, req.tag.as_deref());
         if reference.is_empty() {
             return Err(ContainerApiError::InvalidConfig);
@@ -115,8 +118,22 @@ impl ContainerImagePullManager {
             let progress_task = task.clone();
             let progress_sock = sock_tx.clone();
             let progress_name = reference.clone();
+            let mut last_emit: HashMap<String, Instant> = HashMap::new();
             let result = store
                 .pull_with_progress(&reference, move |layer_id, current, total| {
+                    let is_terminal = current.is_some() && current == total;
+                    let is_start = current == Some(0);
+                    let now = Instant::now();
+                    let should_emit = is_start
+                        || is_terminal
+                        || last_emit
+                            .get(layer_id)
+                            .is_none_or(|prev| now.duration_since(*prev) >= PROGRESS_THROTTLE);
+                    if !should_emit {
+                        return;
+                    }
+                    last_emit.insert(layer_id.to_string(), now);
+
                     let item = ContainerImageTaskItem { id: layer_id.to_string(), current, total };
                     if let Ok(mut task) = progress_task.lock() {
                         task.layers.insert(layer_id.to_string(), item);
@@ -137,7 +154,13 @@ impl ContainerImagePullManager {
                 Ok(image) => (Some(image.manifest_digest), None),
                 Err(error) => {
                     tracing::error!("container image pull failed for {reference}: {error}");
-                    (None, Some(error.to_string()))
+                    let public_msg = match error {
+                        ContainerError::Unsupported(_) => {
+                            ContainerApiError::PlatformUnsupported.to_string()
+                        }
+                        _ => ContainerApiError::PullImageFailed.to_string(),
+                    };
+                    (None, Some(public_msg))
                 }
             };
 
@@ -158,7 +181,7 @@ impl ContainerImagePullManager {
             });
         });
 
-        Ok(())
+        Ok(task_id)
     }
 }
 

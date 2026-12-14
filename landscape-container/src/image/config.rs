@@ -16,14 +16,18 @@ pub enum Compression {
 }
 
 impl Compression {
-    pub(super) fn from_media_type(media_type: &str) -> Self {
-        let media_type = media_type.to_ascii_lowercase();
-        if media_type.contains("zstd") {
-            Compression::Zstd
-        } else if media_type.contains("gzip") {
-            Compression::Gzip
+    pub(super) fn from_media_type(media_type: &str) -> ContainerResult<Self> {
+        let mt = media_type.to_ascii_lowercase();
+        if mt.ends_with("+zstd") || mt.ends_with(".tar.zstd") {
+            Ok(Compression::Zstd)
+        } else if mt.ends_with("+gzip") || mt.ends_with(".tar.gzip") {
+            Ok(Compression::Gzip)
+        } else if mt.ends_with(".tar") || mt.ends_with("+tar") {
+            Ok(Compression::None)
         } else {
-            Compression::None
+            Err(ContainerError::Unsupported(format!(
+                "unsupported image layer mediaType: {media_type}"
+            )))
         }
     }
 }
@@ -65,6 +69,8 @@ struct RawImageConfig {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawRootFs {
+    #[serde(default, rename = "type")]
+    fs_type: String,
     #[serde(default)]
     diff_ids: Vec<String>,
 }
@@ -90,6 +96,12 @@ impl ImageConfig {
     pub(super) fn parse(json: &str) -> ContainerResult<Self> {
         let raw: RawImageConfig = serde_json::from_str(json)
             .map_err(|e| ContainerError::Runtime(format!("invalid image config: {e}")))?;
+        if !raw.rootfs.fs_type.is_empty() && raw.rootfs.fs_type != "layers" {
+            return Err(ContainerError::Unsupported(format!(
+                "unsupported image rootfs.type: {}",
+                raw.rootfs.fs_type
+            )));
+        }
         let container = raw.config.unwrap_or_default();
         Ok(Self {
             architecture: raw.architecture,

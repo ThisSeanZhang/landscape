@@ -31,7 +31,7 @@ pub fn get_container_paths() -> OpenApiRouter<LandscapeApp> {
 async fn get_container_images(
     State(state): State<LandscapeApp>,
 ) -> LandscapeApiResult<Vec<ContainerImageSummary>> {
-    LandscapeApiResp::success(state.container_service.list_images()?)
+    LandscapeApiResp::success(state.container_service.list_images().await?)
 }
 
 #[utoipa::path(
@@ -40,15 +40,15 @@ async fn get_container_images(
     tag = "Container Images",
     operation_id = "pull_container_image",
     request_body = ContainerImagePullReq,
-    responses((status = 200, description = "Success"))
+    responses((status = 200, description = "Success", body = CommonApiResp<uuid::Uuid>))
 )]
 async fn pull_container_image(
     State(state): State<LandscapeApp>,
     JsonBody(pull): JsonBody<ContainerImagePullReq>,
-) -> LandscapeApiResult<()> {
+) -> LandscapeApiResult<uuid::Uuid> {
     let store = state.container_service.image_store().clone();
-    state.container_service.pull_manager.pull_img(pull, store).await?;
-    LandscapeApiResp::success(())
+    let task_id = state.container_service.pull_manager.pull_img(pull, store).await?;
+    LandscapeApiResp::success(task_id)
 }
 
 #[derive(Debug, serde::Deserialize)]

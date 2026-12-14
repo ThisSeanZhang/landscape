@@ -92,4 +92,16 @@ pub enum ContainerApiError {
     #[error("network id is only allowed in bridge network mode")]
     #[api_error(id = "container.network_id_not_allowed", status = 422)]
     NetworkIdNotAllowed,
+
+    #[error("container name '{0}' already exists")]
+    #[api_error(id = "container.name_already_exists", status = 409)]
+    NameAlreadyExists(String),
+
+    #[error("container network name '{0}' already exists")]
+    #[api_error(id = "container.network_name_already_exists", status = 409)]
+    NetworkNameAlreadyExists(String),
+
+    #[error("container bridge '{0}' is already in use")]
+    #[api_error(id = "container.bridge_name_already_exists", status = 409)]
+    BridgeNameAlreadyExists(String),
 }

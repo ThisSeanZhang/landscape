@@ -41,11 +41,15 @@ impl LandscapeContainerService {
         &self.image_store
     }
 
-    pub fn list_images(&self) -> Result<Vec<ContainerImageSummary>, ContainerApiError> {
-        self.image_store.list().map_err(|error| {
-            tracing::error!("failed to list container images: {error}");
-            ContainerApiError::ListImagesFailed
-        })
+    pub async fn list_images(&self) -> Result<Vec<ContainerImageSummary>, ContainerApiError> {
+        let store = self.image_store.clone();
+        tokio::task::spawn_blocking(move || store.list())
+            .await
+            .map_err(|_| ContainerApiError::ListImagesFailed)?
+            .map_err(|error| {
+                tracing::error!("failed to list container images: {error}");
+                ContainerApiError::ListImagesFailed
+            })
     }
 
     /// Remove an image by tag/reference **or** manifest ID.
@@ -55,18 +59,43 @@ impl LandscapeContainerService {
     /// become a path component. Deleting an image that is still referenced by a
     /// configured container is rejected with [`ContainerApiError::ImageInUse`].
     pub async fn remove_image(&self, reference_or_id: &str) -> Result<(), ContainerApiError> {
-        let digest = self
-            .image_store
-            .digest_for_reference(reference_or_id)
+        let store = self.image_store.clone();
+        let ref_owned = reference_or_id.to_string();
+        let digest = tokio::task::spawn_blocking(move || store.digest_for_reference(&ref_owned))
+            .await
+            .map_err(|_| ContainerApiError::DeleteImageFailed)?
             .ok_or(ContainerApiError::ImageNotFound)?;
 
-        if self.image_is_referenced(&digest).await? {
-            return Err(ContainerApiError::ImageInUse);
+        enum RemoveErr {
+            Api(ContainerApiError),
+            Store(landscape_container::ContainerError),
+        }
+        impl From<landscape_container::ContainerError> for RemoveErr {
+            fn from(err: landscape_container::ContainerError) -> Self {
+                Self::Store(err)
+            }
         }
 
-        self.image_store.remove(&digest).await.map_err(|error| {
-            tracing::error!("failed to remove container image {digest}: {error}");
-            ContainerApiError::DeleteImageFailed
+        let this = self.clone();
+        let result: Result<(), RemoveErr> = self
+            .image_store
+            .remove_if(&digest, |resolved_digest| {
+                let resolved_digest = resolved_digest.to_string();
+                async move {
+                    if this.image_is_referenced(&resolved_digest).await.map_err(RemoveErr::Api)? {
+                        return Err(RemoveErr::Api(ContainerApiError::ImageInUse));
+                    }
+                    Ok(true)
+                }
+            })
+            .await;
+
+        result.map_err(|err| match err {
+            RemoveErr::Api(api) => api,
+            RemoveErr::Store(error) => {
+                tracing::error!("failed to remove container image {digest}: {error}");
+                ContainerApiError::DeleteImageFailed
+            }
         })
     }
 
@@ -77,21 +106,48 @@ impl LandscapeContainerService {
     /// Images referenced by container configs are always kept. Shared layers
     /// are not touched.
     pub async fn gc_images(&self, all_unused: bool) -> Result<usize, ContainerApiError> {
-        let containers = self.container_store.list().await.map_err(|error| {
-            tracing::error!("failed to list container configs before image gc: {error}");
-            ContainerApiError::ListFailed
-        })?;
-
-        let mut keep = HashSet::new();
-        for container in containers {
-            if let Some(digest) = self.image_store.digest_for_reference(&container.config.image) {
-                keep.insert(digest);
+        enum GcErr {
+            Api(ContainerApiError),
+            Store(landscape_container::ContainerError),
+        }
+        impl From<landscape_container::ContainerError> for GcErr {
+            fn from(err: landscape_container::ContainerError) -> Self {
+                Self::Store(err)
             }
         }
 
-        self.image_store.gc(&keep, all_unused).await.map_err(|error| {
-            tracing::error!("container image gc failed: {error}");
-            ContainerApiError::DeleteImageFailed
+        let this = self.clone();
+        let result: Result<usize, GcErr> = self
+            .image_store
+            .gc_with_keep_resolver(all_unused, move || async move {
+                let containers = this.container_store.list().await.map_err(|error| {
+                    tracing::error!("failed to list container configs before image gc: {error}");
+                    GcErr::Api(ContainerApiError::ListFailed)
+                })?;
+
+                let store = this.image_store.clone();
+                let keep = tokio::task::spawn_blocking(move || {
+                    let mut keep = HashSet::new();
+                    for container in containers {
+                        if let Some(digest) = store.digest_for_reference(&container.config.image) {
+                            keep.insert(digest);
+                        }
+                    }
+                    keep
+                })
+                .await
+                .map_err(|_| GcErr::Api(ContainerApiError::DeleteImageFailed))?;
+
+                Ok(keep)
+            })
+            .await;
+
+        result.map_err(|err| match err {
+            GcErr::Api(api) => api,
+            GcErr::Store(error) => {
+                tracing::error!("container image gc failed: {error}");
+                ContainerApiError::DeleteImageFailed
+            }
         })
     }
 
@@ -101,9 +157,15 @@ impl LandscapeContainerService {
             ContainerApiError::ListFailed
         })?;
 
-        Ok(containers.iter().any(|container| {
-            self.image_store.digest_for_reference(&container.config.image).as_deref()
-                == Some(manifest_digest)
-        }))
+        let store = self.image_store.clone();
+        let target = manifest_digest.to_string();
+        tokio::task::spawn_blocking(move || {
+            containers.iter().any(|container| {
+                store.digest_for_reference(&container.config.image).as_deref()
+                    == Some(target.as_str())
+            })
+        })
+        .await
+        .map_err(|_| ContainerApiError::ListFailed)
     }
 }

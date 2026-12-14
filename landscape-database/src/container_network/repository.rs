@@ -2,7 +2,10 @@ use landscape_common::database::error::DbError;
 use landscape_common::system::container::{ContainerApiError, ContainerNetwork};
 use sea_orm::{ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter};
 
-use super::entity::{ContainerNetworkActiveModel, ContainerNetworkEntity, ContainerNetworkModel};
+use super::entity::{
+    Column as ContainerNetworkColumn, ContainerNetworkActiveModel, ContainerNetworkEntity,
+    ContainerNetworkModel,
+};
 use crate::DBId;
 use crate::container::entity::{Column as ContainerColumn, ContainerEntity};
 use crate::validator::reject;
@@ -39,9 +42,33 @@ impl crate::validator::RepoValidator<ContainerNetwork> for ContainerNetworkRepos
 
     async fn validate_cross(
         &self,
-        _txn: &DatabaseTransaction,
-        _config: &mut ContainerNetwork,
+        txn: &DatabaseTransaction,
+        config: &mut ContainerNetwork,
     ) -> Result<(), DbError> {
+        let name_taken = ContainerNetworkEntity::find()
+            .filter(ContainerNetworkColumn::Name.eq(&config.name))
+            .filter(ContainerNetworkColumn::Id.ne(config.id))
+            .one(txn)
+            .await
+            .map_err(DbError::database)?
+            .is_some();
+        if name_taken {
+            return Err(reject(ContainerApiError::NetworkNameAlreadyExists(config.name.clone())));
+        }
+
+        let bridge_taken = ContainerNetworkEntity::find()
+            .filter(ContainerNetworkColumn::BridgeName.eq(&config.bridge_name))
+            .filter(ContainerNetworkColumn::Id.ne(config.id))
+            .one(txn)
+            .await
+            .map_err(DbError::database)?
+            .is_some();
+        if bridge_taken {
+            return Err(reject(ContainerApiError::BridgeNameAlreadyExists(
+                config.bridge_name.clone(),
+            )));
+        }
+
         Ok(())
     }
 

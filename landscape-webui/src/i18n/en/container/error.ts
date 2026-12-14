@@ -22,4 +22,9 @@ export default {
   "container.network_id_required": "Bridge network mode requires a network id",
   "container.network_id_not_allowed":
     "Network id is only allowed in bridge network mode",
+  "container.name_already_exists": "Container name already exists",
+  "container.network_name_already_exists":
+    "Container network name already exists",
+  "container.bridge_name_already_exists":
+    "Container bridge name is already in use",
 };

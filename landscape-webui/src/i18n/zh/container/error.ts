@@ -20,4 +20,7 @@ export default {
   "container.network_not_found": "容器网络不存在",
   "container.network_id_required": "桥接网络模式需要指定网络 ID",
   "container.network_id_not_allowed": "仅桥接网络模式允许指定网络 ID",
+  "container.name_already_exists": "容器名称已存在",
+  "container.network_name_already_exists": "容器网络名称已存在",
+  "container.bridge_name_already_exists": "容器网桥名称已被占用",
 };

@@ -68,9 +68,18 @@ pub(crate) fn read_to_string(rootfs: &Path, relative: &Path) -> ContainerResult<
                 )));
             }
 
-            let mut file = File::from(fd);
-            let mut content = String::new();
-            file.read_to_string(&mut content)?;
+            let file = File::from(fd);
+            let mut bytes = Vec::new();
+            let mut limited = file.take(MAX_METADATA_FILE_BYTES as u64 + 1);
+            limited.read_to_end(&mut bytes)?;
+            if bytes.len() as i64 > MAX_METADATA_FILE_BYTES {
+                return Err(ContainerError::Unsupported(format!(
+                    "rootfs metadata file is too large: {}",
+                    relative.display()
+                )));
+            }
+            let content = String::from_utf8(bytes)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
             Ok(Some(content))
         }
         Err(Errno::ENOENT) => Ok(None),
@@ -140,7 +149,10 @@ fn open_or_create_dir(root: &OwnedFd, relative: &Path) -> ContainerResult<OwnedF
         match openat2(&current, name, how) {
             Ok(fd) => current = fd,
             Err(Errno::ENOENT) => {
-                mkdirat(&current, name, dir_mode).map_err(io_error)?;
+                match mkdirat(&current, name, dir_mode) {
+                    Ok(()) | Err(Errno::EEXIST) => {}
+                    Err(error) => return Err(io_error(error)),
+                }
                 let fd = openat2(&current, name, how).map_err(io_error)?;
                 fchmod(&fd, dir_mode).map_err(io_error)?;
                 current = fd;

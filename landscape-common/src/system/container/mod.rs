@@ -50,6 +50,49 @@ fn default_true() -> bool {
     true
 }
 
+/// Default per-container PIDs limit to guard routers against fork bombs.
+pub const DEFAULT_PIDS_LIMIT: i64 = 512;
+
+fn default_pids_limit() -> Option<i64> {
+    Some(DEFAULT_PIDS_LIMIT)
+}
+
+/// Per-container cgroup v2 resource limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContainerResources {
+    /// Hard memory limit in bytes (`memory.max`). `None` leaves memory uncapped.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub memory_limit_bytes: Option<u64>,
+
+    /// Total memory + swap limit in bytes. Must be `>= memory_limit_bytes` when both are set.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub memory_swap_bytes: Option<u64>,
+
+    /// CPU quota in millicores (1000 = 1 full CPU core, mapped to `cpu.max`).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub cpu_quota_millicores: Option<u32>,
+
+    /// Maximum number of processes/threads (`pids.max`). Defaults to 512.
+    #[serde(default = "default_pids_limit")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub pids_limit: Option<i64>,
+}
+
+impl Default for ContainerResources {
+    fn default() -> Self {
+        Self {
+            memory_limit_bytes: None,
+            memory_swap_bytes: None,
+            cpu_quota_millicores: None,
+            pids_limit: default_pids_limit(),
+        }
+    }
+}
+
 /// Per-container security policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -104,7 +147,7 @@ pub struct ContainerConfig {
     /// OCI image reference, e.g. `docker.io/library/busybox:latest`.
     pub image: String,
     #[serde(default)]
-    pub entrypoint: Option<String>,
+    pub entrypoint: Option<Vec<String>>,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
@@ -117,6 +160,8 @@ pub struct ContainerConfig {
     pub restart: RestartPolicy,
     #[serde(default)]
     pub security: ContainerSecurity,
+    #[serde(default)]
+    pub resources: ContainerResources,
     /// Max bytes of captured stdout/stderr to keep. `None` uses the 5 MiB
     /// default; `Some(0)` disables capture (inherit Landscape stdio).
     #[serde(default)]

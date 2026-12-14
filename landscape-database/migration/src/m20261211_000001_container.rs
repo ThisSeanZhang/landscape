@@ -1,6 +1,6 @@
 use sea_orm_migration::prelude::*;
 
-use crate::tables::container::Containers;
+use crate::tables::container::{ContainerNetworks, Containers};
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -26,6 +26,14 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(Containers::Mac).string().null())
                     .col(ColumnDef::new(Containers::Remark).string().not_null().default(""))
                     .col(ColumnDef::new(Containers::UpdateAt).double().not_null().default(0.0))
+                    .foreign_key(
+                        ForeignKey::create()
+                            .name("fk-containers-network-id")
+                            .from(Containers::Table, Containers::NetworkId)
+                            .to(ContainerNetworks::Table, ContainerNetworks::Id)
+                            .on_delete(ForeignKeyAction::Restrict)
+                            .on_update(ForeignKeyAction::Restrict),
+                    )
                     .to_owned(),
             )
             .await?;

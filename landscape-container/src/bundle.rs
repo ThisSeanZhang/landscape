@@ -17,24 +17,26 @@
 //! The libcontainer dependency must enable its `cgroupsv2_devices` feature (or
 //! the `systemd` feature, which implies it) for `linux.resources.devices` to be
 //! enforced on cgroup v2.
-//!
-//! The libcontainer backend must enable its `cgroupsv2_devices` feature (or the
-//! `systemd` feature, which implies it) for `linux.resources.devices` to be
-//! enforced on cgroup v2.
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
+    io::Write as _,
+    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    path::{Component, Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use landscape_common::system::container::ContainerConfig;
 use oci_spec::runtime::{
-    Arch, Capabilities, Capability, LinuxBuilder, LinuxCapabilitiesBuilder, LinuxDevice,
-    LinuxDeviceBuilder, LinuxDeviceCgroup, LinuxDeviceCgroupBuilder, LinuxDeviceType,
-    LinuxNamespace, LinuxNamespaceBuilder, LinuxNamespaceType, LinuxResourcesBuilder, LinuxSeccomp,
-    LinuxSeccompAction, LinuxSeccompArg, LinuxSeccompArgBuilder, LinuxSeccompBuilder,
-    LinuxSeccompOperator, LinuxSyscallBuilder, MountBuilder, ProcessBuilder, RootBuilder, Spec,
-    SpecBuilder, UserBuilder,
+    Arch, Capabilities, Capability, LinuxBuilder, LinuxCapabilitiesBuilder, LinuxCpuBuilder,
+    LinuxDevice, LinuxDeviceBuilder, LinuxDeviceCgroup, LinuxDeviceCgroupBuilder, LinuxDeviceType,
+    LinuxMemoryBuilder, LinuxNamespace, LinuxNamespaceBuilder, LinuxNamespaceType,
+    LinuxPidsBuilder, LinuxResourcesBuilder, LinuxSeccomp, LinuxSeccompAction, LinuxSeccompArg,
+    LinuxSeccompArgBuilder, LinuxSeccompBuilder, LinuxSeccompOperator, LinuxSyscallBuilder,
+    MountBuilder, ProcessBuilder, RootBuilder, Spec, SpecBuilder, UserBuilder,
 };
 use serde::Deserialize;
 
@@ -79,36 +81,82 @@ pub struct BundleOptions {
     pub dns_server: Option<String>,
     /// Explicitly resolved run-as identity; when set it always wins.
     ///
-    /// Set this only for an explicit `security.run_as`. Leave it `None` when
-    /// the user did not configure one, otherwise the image's own `User` would
-    /// never be honoured. With `None` the image `User` is resolved against the
-    /// image rootfs, falling back to `landscape-app`. Root still needs
-    /// `security.run_as_root`.
+    /// Leave it `None` to resolve `config.security.run_as`, then the image's
+    /// own `User` against the image rootfs, falling back to `landscape-app`.
+    /// Root still needs `security.run_as_root`.
     pub run_as: Option<UserIdentity>,
+    /// Optional explicit cgroups path (defaults to `/landscape-containers/<container_id>`).
+    pub cgroups_path: Option<PathBuf>,
 }
 
-/// A materialised bundle on disk.
-#[derive(Debug, Clone)]
+/// An active OCI runtime bundle on disk.
+///
+/// The container's writable overlay layer (`upper/` and `work/`) lives under
+/// `dir` and survives [`Bundle::teardown`]. Only [`Bundle::destroy`] (or
+/// [`remove_container_dir`]) deletes the persistent writable layer.
+#[derive(Debug)]
 pub struct Bundle {
     pub dir: PathBuf,
     pub rootfs: PathBuf,
 }
 
 impl Bundle {
-    /// Unmount the overlay (if any) and remove the bundle directory.
+    /// Unmount the overlay rootfs and remove ephemeral runtime files
+    /// (`config.json`, `rootfs/`), **preserving** the persistent writable
+    /// layer (`upper/`, `work/`) so the container can be restarted later.
+    pub fn teardown(self) -> ContainerResult<()> {
+        teardown_runtime_dir(&self.dir)
+    }
+
+    /// Unmount the overlay (if any) and delete the entire container directory,
+    /// including its persistent writable layer (`upper/`, `work/`).
     pub fn destroy(self) -> ContainerResult<()> {
-        cleanup_bundle_dir(&self.dir)
+        remove_container_dir(&self.dir)
     }
 }
 
-/// Detach a possibly-mounted overlay rootfs, then remove the bundle directory.
+/// Strictly unmount `rootfs` using `MNT_DETACH`.
 ///
-/// Safe to call on a stale bundle left behind by a previous process.
-pub fn cleanup_bundle_dir(dir: &Path) -> ContainerResult<()> {
-    let rootfs = dir.join("rootfs");
-    if rootfs.exists() {
-        let _ = nix::mount::umount2(rootfs.as_path(), nix::mount::MntFlags::MNT_DETACH);
+/// Only `EINVAL` (not a mount point) and `ENOENT` (does not exist) are
+/// ignored; any other error aborts cleanup so we never recurse into a still-
+/// mounted filesystem.
+fn unmount_rootfs(rootfs: &Path) -> ContainerResult<()> {
+    if !rootfs.exists() {
+        return Ok(());
     }
+    match nix::mount::umount2(rootfs, nix::mount::MntFlags::MNT_DETACH) {
+        Ok(()) | Err(nix::errno::Errno::EINVAL) | Err(nix::errno::Errno::ENOENT) => Ok(()),
+        Err(error) => Err(ContainerError::Io(std::io::Error::from(error))),
+    }
+}
+
+/// Detach a mounted overlay rootfs and remove ephemeral runtime files
+/// (`config.json` and `rootfs/`), while preserving `upper/` and `work/`.
+pub fn teardown_runtime_dir(dir: &Path) -> ContainerResult<()> {
+    let rootfs = dir.join("rootfs");
+    unmount_rootfs(&rootfs)?;
+    if rootfs.exists() {
+        match std::fs::remove_dir(&rootfs) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let config_json = dir.join("config.json");
+    match std::fs::remove_file(&config_json) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+/// Detach a possibly-mounted overlay rootfs, then remove the entire container
+/// directory including its persistent `upper/` and `work/` directories.
+///
+/// Safe to call on a stale container directory left behind by a previous process.
+pub fn remove_container_dir(dir: &Path) -> ContainerResult<()> {
+    teardown_runtime_dir(dir)?;
     match std::fs::remove_dir_all(dir) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -116,7 +164,43 @@ pub fn cleanup_bundle_dir(dir: &Path) -> ContainerResult<()> {
     }
 }
 
-/// Build (or rebuild) the OCI bundle for `container_id` under `bundles_root`.
+/// Backwards-compatible alias for [`remove_container_dir`].
+pub fn cleanup_bundle_dir(dir: &Path) -> ContainerResult<()> {
+    remove_container_dir(dir)
+}
+
+static BUNDLE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Write `bytes` atomically with `0o600` permissions (temp file + rename) so
+/// sensitive runtime config (such as `process.env`) is never world-readable.
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let seq = BUNDLE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".config.json.tmp-{}-{seq}", std::process::id()));
+    let write_res = (|| {
+        let mut file =
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        file.write_all(bytes)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+    })();
+    if let Err(error) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(error)
+        }
+    }
+}
+
+/// Prepare (or re-prepare) the OCI runtime bundle for `container_id` under
+/// `bundles_root`.
+///
+/// If an earlier runtime mount exists it is torn down first, **without**
+/// deleting the container's persistent `upper/` writable layer.
 pub fn build_bundle(
     bundles_root: &Path,
     container_id: &str,
@@ -127,28 +211,29 @@ pub fn build_bundle(
     validate_container_id(container_id)?;
     let dir = bundles_root.join(container_id);
     if dir.exists() {
-        cleanup_bundle_dir(&dir)?;
+        teardown_runtime_dir(&dir)?;
     }
     std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
 
     let result = (|| {
-        let rootfs = materialize_rootfs(&image.layers, &dir)?;
+        let rootfs = materialize_rootfs(&image.layers, &dir, config.security.no_new_privileges)?;
 
         // The image's `User` is resolved against the mounted rootfs, so the
         // spec must be built after the overlay is in place.
         let run_as = resolve_identity(image, config, options, &rootfs)?;
-        let spec = build_spec(image, config, options, run_as)?;
         let hostname = resolve_hostname(config, options)?;
+        let spec = build_spec_for(container_id, image, config, options, &run_as, &hostname)?;
         write_container_files(&rootfs, &hostname, options.dns_server.as_deref())?;
         let spec_json = serde_json::to_vec_pretty(&spec)?;
-        std::fs::write(dir.join("config.json"), spec_json)?;
+        write_file_atomic(&dir.join("config.json"), &spec_json)?;
         Ok::<PathBuf, ContainerError>(rootfs)
     })();
 
     match result {
         Ok(rootfs) => Ok(Bundle { dir, rootfs }),
         Err(error) => {
-            let _ = cleanup_bundle_dir(&dir);
+            let _ = teardown_runtime_dir(&dir);
             Err(error)
         }
     }
@@ -219,7 +304,11 @@ fn escape_overlay_path(value: &str) -> String {
     out
 }
 
-fn materialize_rootfs(layers: &[PathBuf], bundle_dir: &Path) -> ContainerResult<PathBuf> {
+fn materialize_rootfs(
+    layers: &[PathBuf],
+    bundle_dir: &Path,
+    no_new_privileges: bool,
+) -> ContainerResult<PathBuf> {
     let merged = bundle_dir.join("rootfs");
     let upper = bundle_dir.join("upper");
     let work = bundle_dir.join("work");
@@ -228,7 +317,10 @@ fn materialize_rootfs(layers: &[PathBuf], bundle_dir: &Path) -> ContainerResult<
     std::fs::create_dir_all(&work)?;
 
     for layer in layers {
-        if !layer.join(LAYER_READY).exists() {
+        let ready = layer.is_dir()
+            && (layer.parent().is_some_and(|p| p.join(LAYER_READY).exists())
+                || layer.join(LAYER_READY).exists());
+        if !ready {
             return Err(ContainerError::Unsupported(format!(
                 "image layer is missing or incomplete: {}",
                 layer.display()
@@ -240,11 +332,15 @@ fn materialize_rootfs(layers: &[PathBuf], bundle_dir: &Path) -> ContainerResult<
     let upper = overlay_single_path(&upper, "upper")?;
     let work = overlay_single_path(&work, "work")?;
     let data = format!("lowerdir={lowerdir},upperdir={upper},workdir={work}");
+    let mut mount_flags = nix::mount::MsFlags::MS_NODEV;
+    if no_new_privileges {
+        mount_flags |= nix::mount::MsFlags::MS_NOSUID;
+    }
     nix::mount::mount(
         Some("overlay"),
         merged.as_path(),
         Some("overlay"),
-        nix::mount::MsFlags::empty(),
+        mount_flags,
         Some(data.as_str()),
     )
     .map_err(|error| {
@@ -278,31 +374,52 @@ fn write_resolv_conf(rootfs: &Path, nameserver: &str) -> ContainerResult<()> {
 
 /// Resolve who the container runs as.
 ///
-/// An explicit `options.run_as` always wins. Otherwise the image's own `User`
-/// is resolved against the mounted rootfs, and finally the dedicated
-/// `landscape-app` identity is used. Root still requires an explicit opt-in.
+/// Precedence:
+/// 1. Explicit `options.run_as` (already resolved by the caller)
+/// 2. `config.security.run_as` (resolved against host NSS / numeric id)
+/// 3. Image `User` (resolved against `<rootfs>/etc/passwd` + `/etc/group`)
+/// 4. Dedicated `landscape-app` default identity
+///
+/// Root (`uid == 0 || gid == 0`) still requires `config.security.run_as_root`.
 fn resolve_identity(
     image: &PulledImage,
     config: &ContainerConfig,
     options: &BundleOptions,
     rootfs: &Path,
 ) -> ContainerResult<UserIdentity> {
-    let identity = match options.run_as {
-        Some(identity) => identity,
-        None => match image.user().map(str::trim).filter(|user| !user.is_empty()) {
-            Some(user) => user::resolve_in_image(user, rootfs)?,
-            None => user::default_identity(),
-        },
+    let identity = if let Some(identity) = &options.run_as {
+        identity.clone()
+    } else if let Some(spec) =
+        config.security.run_as.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        user::resolve(spec)?
+    } else if let Some(user_spec) = image.user().map(str::trim).filter(|user| !user.is_empty()) {
+        user::resolve_in_image(user_spec, rootfs)?
+    } else {
+        user::default_identity()
     };
 
     user::ensure_identity(identity, config.security.run_as_root)
 }
 
+#[cfg(test)]
 fn build_spec(
     image: &PulledImage,
     config: &ContainerConfig,
     options: &BundleOptions,
     run_as: UserIdentity,
+) -> ContainerResult<Spec> {
+    let hostname = resolve_hostname(config, options)?;
+    build_spec_for(&hostname, image, config, options, &run_as, &hostname)
+}
+
+fn build_spec_for(
+    container_id: &str,
+    image: &PulledImage,
+    config: &ContainerConfig,
+    options: &BundleOptions,
+    run_as: &UserIdentity,
+    hostname: &str,
 ) -> ContainerResult<Spec> {
     let args = resolve_args(image, config);
     if args.is_empty() {
@@ -312,20 +429,36 @@ fn build_spec(
     }
 
     let (uid, gid) = (run_as.uid, run_as.gid);
-    let env = resolve_env(image, config);
-    let cwd = match image.working_dir() {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+    let env = resolve_env(image, config)?;
+    let cwd = match image.working_dir().map(str::trim) {
+        Some(dir) if !dir.is_empty() => {
+            let path = PathBuf::from(dir);
+            if !path.is_absolute() {
+                return Err(ContainerError::Runtime(format!(
+                    "image working_dir must be absolute: {dir:?}"
+                )));
+            }
+            path
+        }
         _ => PathBuf::from("/"),
     };
 
     // Root keeps the broad default set. Non-root starts empty and only gets
     // explicitly requested capabilities, granted through ambient caps.
+    // Validate `cap_drop` and apply drops *before* adds so `cap_drop: ["ALL"]`
+    // + `cap_add: ["NET_BIND_SERVICE"]` works per Docker/OCI convention.
     let mut caps = if uid == 0 { default_caps() } else { Vec::new() };
+    for drop in &config.security.cap_drop {
+        let normalized = normalize_cap(drop);
+        if normalized == "CAP_ALL" {
+            caps.clear();
+        } else {
+            validate_capability_name(&normalized)?;
+            remove_cap(&mut caps, &normalized);
+        }
+    }
     for extra in options.extra_caps.iter().chain(config.security.cap_add.iter()) {
         push_cap(&mut caps, extra);
-    }
-    for drop in &config.security.cap_drop {
-        remove_cap(&mut caps, drop);
     }
     let cap_names = caps;
     let caps = parse_capabilities(&cap_names)?;
@@ -350,7 +483,11 @@ fn build_spec(
             .map_err(oci_err)?
     };
 
-    let user = UserBuilder::default().uid(uid).gid(gid).build().map_err(oci_err)?;
+    let mut user_builder = UserBuilder::default().uid(uid).gid(gid);
+    if !run_as.additional_gids.is_empty() {
+        user_builder = user_builder.additional_gids(run_as.additional_gids.clone());
+    }
+    let user = user_builder.build().map_err(oci_err)?;
     let process = ProcessBuilder::default()
         .terminal(false)
         .user(user)
@@ -389,31 +526,58 @@ fn build_spec(
             &["nosuid", "noexec", "nodev", "mode=1777", "size=65536k"],
         )?,
         mount_config("/sys", "sysfs", "sysfs", &["nosuid", "noexec", "nodev", "ro"])?,
+        mount_config(
+            "/sys/fs/cgroup",
+            "cgroup",
+            "cgroup",
+            &["nosuid", "noexec", "nodev", "relatime", "ro"],
+        )?,
     ];
 
+    // Validate, normalize, and sort bind mounts by target depth so parent
+    // mounts always precede child mounts.
+    let mut user_mounts: Vec<(PathBuf, PathBuf, bool)> = Vec::with_capacity(config.mounts.len());
     for mount in &config.mounts {
-        let options = if mount.readonly {
-            vec!["rbind".to_string(), "ro".to_string()]
-        } else {
-            vec!["rbind".to_string(), "rw".to_string()]
-        };
+        let (source, target) = validate_bind_mount(&mount.source, &mount.target)?;
+        user_mounts.push((source, target, mount.readonly));
+    }
+    user_mounts.sort_by_key(|(_, target, _)| target.components().count());
+
+    for (source, target, readonly) in user_mounts {
+        let mut opts = vec![
+            "rbind".to_string(),
+            "rprivate".to_string(),
+            "nosuid".to_string(),
+            "nodev".to_string(),
+        ];
+        opts.push(if readonly { "ro".to_string() } else { "rw".to_string() });
         mounts.push(
             MountBuilder::default()
-                .destination(mount.target.as_str())
+                .destination(target)
                 .typ("bind")
-                .source(mount.source.as_str())
-                .options(options)
+                .source(source)
+                .options(opts)
                 .build()
                 .map_err(oci_err)?,
         );
     }
     if let Some(unix_link) = &options.unix_link {
+        let source_str = unix_link.source.to_str().ok_or_else(|| {
+            ContainerError::Runtime("non-UTF-8 unix_link source path".to_string())
+        })?;
+        let (source, target) = validate_bind_mount(source_str, &unix_link.target)?;
         mounts.push(
             MountBuilder::default()
-                .destination(unix_link.target.as_str())
+                .destination(target)
                 .typ("bind")
-                .source(unix_link.source.clone())
-                .options(vec!["rbind".to_string(), "ro".to_string()])
+                .source(source)
+                .options(vec![
+                    "rbind".to_string(),
+                    "rprivate".to_string(),
+                    "nosuid".to_string(),
+                    "nodev".to_string(),
+                    "ro".to_string(),
+                ])
                 .build()
                 .map_err(oci_err)?,
         );
@@ -430,18 +594,77 @@ fn build_spec(
         namespaces.push(namespace(namespace_type, None)?);
     }
     let network = match &options.netns_path {
-        Some(path) => namespace(LinuxNamespaceType::Network, Some(path.clone()))?,
+        Some(path) => {
+            if !path.is_absolute() {
+                return Err(ContainerError::Runtime(format!(
+                    "netns_path must be absolute: {}",
+                    path.display()
+                )));
+            }
+            namespace(LinuxNamespaceType::Network, Some(path.clone()))?
+        }
         None => namespace(LinuxNamespaceType::Network, None)?,
     };
     namespaces.push(network);
 
     let devices = default_devices()?;
     let device_rules = device_cgroup_rules(&devices)?;
-    let resources =
-        LinuxResourcesBuilder::default().devices(device_rules).build().map_err(oci_err)?;
+    let mut resources_builder = LinuxResourcesBuilder::default().devices(device_rules);
+
+    let res = &config.resources;
+    if res.memory_limit_bytes.is_some() || res.memory_swap_bytes.is_some() {
+        let mut mem_builder = LinuxMemoryBuilder::default();
+        if let Some(limit) = res.memory_limit_bytes {
+            if limit == 0 || limit > i64::MAX as u64 {
+                return Err(ContainerError::Runtime("invalid memory_limit_bytes".to_string()));
+            }
+            mem_builder = mem_builder.limit(limit as i64);
+        }
+        if let Some(swap) = res.memory_swap_bytes {
+            if swap == 0 || swap > i64::MAX as u64 {
+                return Err(ContainerError::Runtime("invalid memory_swap_bytes".to_string()));
+            }
+            if let Some(limit) = res.memory_limit_bytes
+                && swap < limit
+            {
+                return Err(ContainerError::Runtime(
+                    "memory_swap_bytes must be >= memory_limit_bytes".to_string(),
+                ));
+            }
+            mem_builder = mem_builder.swap(swap as i64);
+        }
+        resources_builder = resources_builder.memory(mem_builder.build().map_err(oci_err)?);
+    }
+    if let Some(millicores) = res.cpu_quota_millicores {
+        if millicores == 0 {
+            return Err(ContainerError::Runtime("cpu_quota_millicores must be > 0".to_string()));
+        }
+        const CPU_PERIOD_US: u64 = 100_000;
+        let quota_us = (millicores as i64).saturating_mul(100);
+        let cpu = LinuxCpuBuilder::default()
+            .period(CPU_PERIOD_US)
+            .quota(quota_us)
+            .build()
+            .map_err(oci_err)?;
+        resources_builder = resources_builder.cpu(cpu);
+    }
+    if let Some(pids_limit) = res.pids_limit {
+        if pids_limit <= 0 {
+            return Err(ContainerError::Runtime("pids_limit must be > 0".to_string()));
+        }
+        let pids = LinuxPidsBuilder::default().limit(pids_limit).build().map_err(oci_err)?;
+        resources_builder = resources_builder.pids(pids);
+    }
+    let resources = resources_builder.build().map_err(oci_err)?;
+
+    let cgroups_path = options
+        .cgroups_path
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(format!("/landscape-containers/{container_id}")));
 
     let seccomp = default_seccomp(&cap_names)?;
     let mut linux = LinuxBuilder::default()
+        .cgroups_path(cgroups_path)
         .namespaces(namespaces)
         .devices(devices)
         .resources(resources)
@@ -461,12 +684,51 @@ fn build_spec(
         .mounts(mounts)
         .linux(linux);
 
-    spec = spec.hostname(resolve_hostname(config, options)?);
+    spec = spec.hostname(hostname);
     if !config.labels.is_empty() {
         spec = spec.annotations(config.labels.clone());
     }
 
     spec.build().map_err(oci_err)
+}
+
+/// Normalize an absolute path by collapsing repeated `/` and `.` segments
+/// while rejecting relative paths, NUL bytes, and `..` traversal.
+fn normalize_absolute_path(raw: &str, kind: &str) -> ContainerResult<PathBuf> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err(ContainerError::Runtime(format!("invalid bind mount {kind}: {raw:?}")));
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(ContainerError::Runtime(format!("invalid bind mount {kind}: {raw:?}")));
+    }
+    let mut normalized = PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(part) => normalized.push(part),
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(ContainerError::Runtime(format!("invalid bind mount {kind}: {raw:?}")));
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+fn validate_bind_mount(source: &str, target: &str) -> ContainerResult<(PathBuf, PathBuf)> {
+    let norm_src = normalize_absolute_path(source, "source")?;
+    let norm_dst = normalize_absolute_path(target, "target")?;
+
+    let protected = matches!(
+        norm_dst.to_str(),
+        Some("/" | "/proc" | "/sys" | "/dev" | "/dev/pts" | "/dev/shm" | "/sys/fs/cgroup")
+    );
+    if protected {
+        return Err(ContainerError::Runtime(format!(
+            "refusing bind mount shadowing protected path: {target:?}"
+        )));
+    }
+    Ok((norm_src, norm_dst))
 }
 
 fn mount_config(
@@ -500,16 +762,23 @@ fn oci_err(error: impl std::fmt::Display) -> ContainerError {
 }
 
 fn resolve_args(image: &PulledImage, config: &ContainerConfig) -> Vec<String> {
-    let mut args = match &config.entrypoint {
-        Some(entrypoint) if !entrypoint.is_empty() => vec![entrypoint.clone()],
-        _ => image.entrypoint().to_vec(),
-    };
+    if let Some(entrypoint) = &config.entrypoint
+        && !entrypoint.is_empty()
+    {
+        // Per OCI/Docker semantics, overriding entrypoint clears the image's
+        // default Cmd unless args are also explicitly provided.
+        let mut args = entrypoint.clone();
+        args.extend(config.args.iter().cloned());
+        return args;
+    }
+
+    let mut args = image.entrypoint().to_vec();
     let cmd = if config.args.is_empty() { image.cmd().to_vec() } else { config.args.clone() };
     args.extend(cmd);
     args
 }
 
-fn resolve_env(image: &PulledImage, config: &ContainerConfig) -> Vec<String> {
+fn resolve_env(image: &PulledImage, config: &ContainerConfig) -> ContainerResult<Vec<String>> {
     let mut merged: Vec<(String, String)> = Vec::new();
 
     for item in image.env() {
@@ -518,7 +787,11 @@ fn resolve_env(image: &PulledImage, config: &ContainerConfig) -> Vec<String> {
             merged.push((key.to_string(), value.to_string()));
         }
     }
-    for (key, value) in &config.env {
+    let sorted_env: BTreeMap<&String, &String> = config.env.iter().collect();
+    for (key, value) in sorted_env {
+        if key.is_empty() || key.contains('=') || key.contains('\0') {
+            return Err(ContainerError::Runtime(format!("invalid env key: {key:?}")));
+        }
         merged.retain(|(existing, _)| existing != key);
         merged.push((key.clone(), value.clone()));
     }
@@ -530,15 +803,19 @@ fn resolve_env(image: &PulledImage, config: &ContainerConfig) -> Vec<String> {
         ));
     }
 
-    merged.into_iter().map(|(key, value)| format!("{key}={value}")).collect()
+    Ok(merged.into_iter().map(|(key, value)| format!("{key}={value}")).collect())
 }
 
 fn resolve_hostname(config: &ContainerConfig, options: &BundleOptions) -> ContainerResult<String> {
     let hostname = options.hostname.clone().unwrap_or_else(|| config.name.clone());
-    let invalid = hostname.is_empty()
-        || hostname.len() > HOSTNAME_MAX_BYTES
-        || hostname.chars().any(|ch| ch.is_whitespace() || ch.is_control());
-    if invalid {
+    let valid = !hostname.is_empty()
+        && hostname.len() <= HOSTNAME_MAX_BYTES
+        && hostname.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        && !hostname.starts_with('-')
+        && !hostname.starts_with('.')
+        && !hostname.ends_with('-')
+        && !hostname.ends_with('.');
+    if !valid {
         return Err(ContainerError::Runtime(format!("invalid hostname: {hostname:?}")));
     }
     Ok(hostname)
@@ -611,29 +888,34 @@ fn docker_arch() -> ContainerResult<(&'static str, Arch)> {
     Ok(mapped)
 }
 
+static PARSED_SECCOMP_PROFILE: OnceLock<Result<DockerSeccompProfile, String>> = OnceLock::new();
+
+fn cached_seccomp_profile() -> ContainerResult<&'static DockerSeccompProfile> {
+    PARSED_SECCOMP_PROFILE
+        .get_or_init(|| {
+            serde_json::from_str::<DockerSeccompProfile>(DEFAULT_SECCOMP_PROFILE)
+                .map_err(|error| format!("invalid default seccomp profile: {error}"))
+        })
+        .as_ref()
+        .map_err(|msg| ContainerError::Runtime(msg.clone()))
+}
+
 /// Build Docker's default seccomp profile filtered for this architecture and
 /// the container's bounding capability set. The supported kernel baseline is
 /// 6.12+, so every `minKernel` condition is already satisfied.
 fn default_seccomp(bounding: &[String]) -> ContainerResult<LinuxSeccomp> {
-    let profile: DockerSeccompProfile =
-        serde_json::from_str(DEFAULT_SECCOMP_PROFILE).map_err(|error| {
-            ContainerError::Runtime(format!("invalid default seccomp profile: {error}"))
-        })?;
+    let profile = cached_seccomp_profile()?;
     let (arch_name, native_arch) = docker_arch()?;
 
-    let arch_entry =
-        profile.arch_map.iter().find(|entry| entry.architecture == native_arch).ok_or_else(
-            || {
-                ContainerError::Unsupported(format!(
-                    "default seccomp profile has no entry for {arch_name}"
-                ))
-            },
-        )?;
-    let mut architectures = vec![arch_entry.architecture];
-    architectures.extend(arch_entry.sub_architectures.iter().flatten().copied());
+    let mut architectures = vec![native_arch];
+    if let Some(arch_entry) =
+        profile.arch_map.iter().find(|entry| entry.architecture == native_arch)
+    {
+        architectures.extend(arch_entry.sub_architectures.iter().flatten().copied());
+    }
 
     let mut syscalls = Vec::new();
-    for call in profile.syscalls {
+    for call in &profile.syscalls {
         if let Some(excludes) = &call.excludes {
             let arch_match = excludes
                 .arches
@@ -660,12 +942,13 @@ fn default_seccomp(bounding: &[String]) -> ContainerResult<LinuxSeccomp> {
             }
         }
 
-        let mut builder = LinuxSyscallBuilder::default().names(call.names).action(call.action);
+        let mut builder =
+            LinuxSyscallBuilder::default().names(call.names.clone()).action(call.action);
         if let Some(errno) = call.errno_ret {
             builder = builder.errno_ret(errno);
         }
-        if let Some(args) = call.args {
-            builder = builder.args(libcontainer_masked_eq_args(args)?);
+        if let Some(args) = &call.args {
+            builder = builder.args(libcontainer_masked_eq_args(args.clone())?);
         }
         syscalls.push(builder.build().map_err(oci_err)?);
     }
@@ -868,16 +1151,19 @@ fn remove_cap(caps: &mut Vec<String>, capability: &str) {
     caps.retain(|existing| existing != &capability);
 }
 
+fn validate_capability_name(normalized: &str) -> ContainerResult<Capability> {
+    let bare = normalized.strip_prefix("CAP_").unwrap_or(normalized);
+    bare.parse::<Capability>()
+        .map_err(|_| ContainerError::Unsupported(format!("unknown capability {normalized:?}")))
+}
+
 fn parse_capabilities(caps: &[String]) -> ContainerResult<Capabilities> {
     caps.iter()
         .map(|capability| {
             // `oci-spec`'s `FromStr` only knows the bare names ("CHOWN"), while
             // its JSON form accepts the `CAP_` prefix; normalize both ways.
             let normalized = normalize_cap(capability);
-            let bare = normalized.strip_prefix("CAP_").unwrap_or(&normalized);
-            bare.parse::<Capability>().map_err(|_| {
-                ContainerError::Unsupported(format!("unknown capability {normalized:?}"))
-            })
+            validate_capability_name(&normalized)
         })
         .collect()
 }
@@ -899,7 +1185,7 @@ mod tests {
     };
 
     fn identity() -> UserIdentity {
-        UserIdentity { uid: 1000, gid: 1000 }
+        UserIdentity::new(1000, 1000)
     }
 
     fn fake_image() -> PulledImage {
@@ -930,11 +1216,24 @@ mod tests {
         let config = ContainerConfig::default();
 
         let options = BundleOptions {
-            run_as: Some(UserIdentity { uid: 5000, gid: 5000 }),
+            run_as: Some(UserIdentity::new(5000, 5000)),
             ..Default::default()
         };
         let resolved = resolve_identity(&image, &config, &options, rootfs.path()).unwrap();
-        assert_eq!(resolved, UserIdentity { uid: 5000, gid: 5000 });
+        assert_eq!(resolved, UserIdentity::new(5000, 5000));
+    }
+
+    #[test]
+    fn config_security_run_as_is_honoured() {
+        let mut image = fake_image();
+        image.config.user = Some("nginx".to_string());
+        let rootfs = image_rootfs();
+        let mut config = ContainerConfig::default();
+        config.security.run_as = Some("2000:2001".to_string());
+
+        let resolved =
+            resolve_identity(&image, &config, &BundleOptions::default(), rootfs.path()).unwrap();
+        assert_eq!(resolved, UserIdentity::new(2000, 2001));
     }
 
     #[test]
@@ -950,7 +1249,7 @@ mod tests {
             rootfs.path(),
         )
         .unwrap();
-        assert_eq!(resolved, UserIdentity { uid: 101, gid: 102 });
+        assert_eq!(resolved, UserIdentity::new(101, 102));
     }
 
     #[test]
@@ -1240,8 +1539,10 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let layers = root.path().join("layers");
-        let base = layers.join("base");
-        let top = layers.join("top");
+        let base_dir = layers.join("base");
+        let top_dir = layers.join("top");
+        let base = base_dir.join("diff");
+        let top = top_dir.join("diff");
         std::fs::create_dir_all(&base).unwrap();
         std::fs::create_dir_all(&top).unwrap();
 
@@ -1252,8 +1553,8 @@ mod tests {
         std::fs::write(base.join("etc/passwd"), b"app:x:1234:1234::/:/bin/sh\n").unwrap();
         std::fs::write(top.join("top.txt"), b"top").unwrap();
         std::fs::write(top.join("override.txt"), b"top").unwrap();
-        std::fs::write(base.join(".ready"), b"").unwrap();
-        std::fs::write(top.join(".ready"), b"").unwrap();
+        std::fs::write(base_dir.join(".ready"), b"").unwrap();
+        std::fs::write(top_dir.join(".ready"), b"").unwrap();
 
         // Encode `rm gone.txt` as an overlayfs xattr whiteout in the top layer.
         let whiteout = top.join("gone.txt");
@@ -1319,13 +1620,108 @@ mod tests {
         assert_eq!(spec["process"]["user"]["uid"], json!(1234));
         assert_eq!(spec["process"]["user"]["gid"], json!(1234));
 
+        // `.ready` must not leak into container `/`.
+        assert!(!bundle.rootfs.join(".ready").exists());
+
         // Writes land in the per-container upper layer, never in the shared
         // image layers.
         std::fs::write(bundle.rootfs.join("new.txt"), b"new").unwrap();
         assert!(bundles.join("overlay-test/upper/new.txt").exists());
-        assert!(!layers.join("top/new.txt").exists());
+        assert!(!layers.join("top/diff/new.txt").exists());
 
-        bundle.destroy().unwrap();
+        // Teardown (stop) unmounts rootfs but preserves `upper/`.
+        bundle.teardown().unwrap();
+        assert!(bundles.join("overlay-test/upper/new.txt").exists());
+        assert!(!bundles.join("overlay-test/config.json").exists());
+
+        // Destroy (delete) removes everything including `upper/`.
+        super::remove_container_dir(&bundles.join("overlay-test")).unwrap();
+        assert!(!bundles.join("overlay-test").exists());
+    }
+
+    #[test]
+    fn cap_drop_all_then_cap_add_works_and_resources_are_emitted() {
+        let mut image = fake_image();
+        image.config.cmd = vec!["old-cmd".to_string()];
+        let config = ContainerConfig {
+            name: "res-test".to_string(),
+            image: "busybox".to_string(),
+            entrypoint: Some(vec!["/bin/sh".to_string(), "-c".to_string()]),
+            args: vec!["echo ok".to_string()],
+            security: landscape_common::system::container::ContainerSecurity {
+                run_as_root: true,
+                cap_drop: vec!["ALL".to_string()],
+                cap_add: vec!["NET_BIND_SERVICE".to_string()],
+                ..Default::default()
+            },
+            resources: landscape_common::system::container::ContainerResources {
+                memory_limit_bytes: Some(256 * 1024 * 1024),
+                memory_swap_bytes: Some(512 * 1024 * 1024),
+                cpu_quota_millicores: Some(500),
+                pids_limit: Some(128),
+            },
+            ..Default::default()
+        };
+
+        let spec = build_spec(&image, &config, &BundleOptions::default(), UserIdentity::new(0, 0))
+            .unwrap();
+        let value = serde_json::to_value(&spec).unwrap();
+        assert_eq!(value["process"]["args"], json!(["/bin/sh", "-c", "echo ok"]));
+        assert_eq!(value["process"]["capabilities"]["bounding"], json!(["CAP_NET_BIND_SERVICE"]));
+        assert_eq!(value["linux"]["resources"]["memory"]["limit"], json!(256 * 1024 * 1024));
+        assert_eq!(value["linux"]["resources"]["memory"]["swap"], json!(512 * 1024 * 1024));
+        assert_eq!(value["linux"]["resources"]["cpu"]["quota"], json!(50_000));
+        assert_eq!(value["linux"]["resources"]["cpu"]["period"], json!(100_000));
+        assert_eq!(value["linux"]["resources"]["pids"]["limit"], json!(128));
+    }
+
+    #[test]
+    fn entrypoint_override_clears_image_cmd() {
+        let mut image = fake_image();
+        image.config.cmd = vec!["default-arg".to_string()];
+        let config = ContainerConfig {
+            name: "ep-test".to_string(),
+            image: "busybox".to_string(),
+            entrypoint: Some(vec!["/usr/bin/env".to_string()]),
+            ..Default::default()
+        };
+        let spec = build_spec(&image, &config, &BundleOptions::default(), identity()).unwrap();
+        let value = serde_json::to_value(&spec).unwrap();
+        assert_eq!(value["process"]["args"], json!(["/usr/bin/env"]));
+    }
+
+    #[test]
+    fn bind_mount_rejects_traversal_and_protected_targets() {
+        let image = fake_image();
+        for (src, dst) in [
+            ("relative/src", "/data"),
+            ("/host/../etc", "/data"),
+            ("/host/data", "relative/dst"),
+            ("/host/data", "/"),
+            ("/host/data", "/."),
+            ("/host/data", "/proc"),
+            ("/host/data", "/proc/."),
+            ("/host/data", "//proc"),
+            ("/host/data", "/sys"),
+            ("/host/data", "/sys/./fs/cgroup"),
+            ("/host/data", "/dev//pts"),
+        ] {
+            let config = ContainerConfig {
+                name: "bad-mount".to_string(),
+                image: "busybox".to_string(),
+                args: vec!["true".to_string()],
+                mounts: vec![MountSpec {
+                    source: src.to_string(),
+                    target: dst.to_string(),
+                    readonly: true,
+                }],
+                ..Default::default()
+            };
+            assert!(
+                build_spec(&image, &config, &BundleOptions::default(), identity()).is_err(),
+                "expected ({src}, {dst}) to be rejected"
+            );
+        }
     }
 
     #[test]

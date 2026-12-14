@@ -7,10 +7,7 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use landscape_common::{
-    concurrency::{spawn_task, task_label},
-    system::container::ContainerImageEvent,
-};
+use landscape_common::system::container::ContainerImageEvent;
 use tokio::sync::broadcast;
 
 use crate::LandscapeApp;
@@ -37,50 +34,55 @@ async fn handle_socket(
         return;
     }
 
-    spawn_task(task_label::task::WS_CONTAINER_TASKS, async move {
-        loop {
-            let msg = tokio::select! {
-                msg = socket.recv() => {
-                    if let Some(msg) = msg {
-                        if let Ok(msg) = msg
-                            && handle_websocket_msg(msg).await {
-                                break;
-                            }
-                    } else {
+    loop {
+        let msg = tokio::select! {
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(msg)) => {
+                        if handle_websocket_msg(msg).await {
+                            break;
+                        }
+                    }
+                    Some(Err(e)) => {
+                        tracing::debug!("container task websocket recv error: {e}");
                         break;
                     }
+                    None => break,
+                }
+                continue;
+            }
+            data = image_task_sock.recv() => {
+                data
+            }
+        };
+        match msg {
+            Ok(msg) => {
+                let Ok(data) = serde_json::to_string(&msg) else {
                     continue;
-                }
-                data = image_task_sock.recv() => {
-                    data
-                }
-            };
-            match msg {
-                Ok(msg) => {
-                    let data = serde_json::to_string(&msg).unwrap();
-                    if let Err(e) = socket.send(Message::Text(Utf8Bytes::from(&data))).await {
-                        tracing::info!("send data error: {e:?}");
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    // ignore
-                }
-                Err(_) => {
-                    if let Err(e) = socket
-                        .send(Message::Close(Some(CloseFrame {
-                            code: axum::extract::ws::close_code::NORMAL,
-                            reason: Utf8Bytes::from("Goodbye"),
-                        })))
-                        .await
-                    {
-                        tracing::info!("Could not send Close due to {e}, probably it is ok?");
-                    }
+                };
+                if let Err(e) = socket.send(Message::Text(Utf8Bytes::from(&data))).await {
+                    tracing::debug!("container task websocket send error: {e:?}");
                     break;
                 }
             }
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                tracing::debug!("container task websocket lagged by {skipped} event(s)");
+            }
+            Err(_) => {
+                if let Err(e) = socket
+                    .send(Message::Close(Some(CloseFrame {
+                        code: axum::extract::ws::close_code::NORMAL,
+                        reason: Utf8Bytes::from("Goodbye"),
+                    })))
+                    .await
+                {
+                    tracing::info!("Could not send Close due to {e}, probably it is ok?");
+                }
+                break;
+            }
         }
-        tracing::info!("Websocket context destroyed");
-    });
+    }
+    tracing::info!("Websocket context destroyed");
 }
 
 async fn handle_websocket_msg(msg: Message) -> bool {

@@ -74,6 +74,9 @@ fn enabled_capabilities() -> Vec<Capability> {
     if cfg!(feature = "mem-track") {
         capabilities.push(Capability::MemTrack);
     }
+    if cfg!(feature = "container") {
+        capabilities.push(Capability::Container);
+    }
     capabilities
 }
 

@@ -15,4 +15,6 @@ pub enum Capability {
     MetricPersistent,
     /// Per-subsystem memory self-monitoring (cargo feature `mem-track`).
     MemTrack,
+    /// Native OCI container management (cargo feature `container`).
+    Container,
 }

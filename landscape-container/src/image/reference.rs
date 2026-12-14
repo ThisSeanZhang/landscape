@@ -43,12 +43,23 @@ pub fn validate_image_reference(reference: &str) -> ContainerResult<()> {
 
 /// Resolve docker-style short references into fully-qualified ones.
 pub fn normalise_reference(input: &str) -> String {
+    let input = input.trim();
     let input = input.strip_prefix("docker://").unwrap_or(input).trim();
     let mut reference = if input.contains('/') {
-        let first = input.split('/').next().unwrap_or_default();
+        let mut parts = input.splitn(2, '/');
+        let first = parts.next().unwrap_or_default();
+        let rest = parts.next().unwrap_or_default();
         let looks_like_registry =
             first.contains('.') || first.contains(':') || first == "localhost";
-        if looks_like_registry { input.to_string() } else { format!("docker.io/{input}") }
+        if looks_like_registry {
+            if (first == "docker.io" || first == "index.docker.io") && !rest.contains('/') {
+                format!("docker.io/library/{rest}")
+            } else {
+                input.to_string()
+            }
+        } else {
+            format!("docker.io/{input}")
+        }
     } else {
         format!("docker.io/library/{input}")
     };
@@ -86,5 +97,10 @@ mod tests {
     #[test]
     fn strips_docker_scheme() {
         assert_eq!(normalise_reference("docker://alpine:3.20"), "docker.io/library/alpine:3.20");
+        assert_eq!(
+            normalise_reference("  docker://alpine:3.20  "),
+            "docker.io/library/alpine:3.20"
+        );
+        assert_eq!(normalise_reference("docker.io/busybox"), "docker.io/library/busybox:latest");
     }
 }

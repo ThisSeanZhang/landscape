@@ -1,10 +1,11 @@
 //! OCI image pulling and a global, content-addressed **per-layer** store.
 //!
-//! Layout under `<store_root>/`:
+//! Layout under `<store_root>/` (all directories created `0700`):
 //!
 //! ```text
-//! layers/sha256-<layer-digest>/      extracted layer diff, shared by every image
-//!   .ready
+//! layers/sha256-<layer-digest>/
+//!   diff/                            extracted layer diff, shared by every image
+//!   .ready                           outside `diff/` so it never leaks into container `/`
 //! images/sha256-<manifest-digest>/   image metadata only
 //!   manifest.json
 //!   image-config.json
@@ -39,17 +40,20 @@ mod unpack;
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use futures::TryStreamExt;
 use landscape_common::system::container::ContainerImageSummary;
 use oci_client::{
     Client, Reference,
+    client::ClientConfig,
     manifest::{OciDescriptor, OciImageManifest},
     secrets::RegistryAuth,
 };
@@ -65,10 +69,56 @@ use reference::{hash_reference, parse_content_digest};
 use unpack::unpack_layer;
 
 const READY_MARKER: &str = ".ready";
+const DIFF_DIR: &str = "diff";
 const MANIFEST_FILE: &str = "manifest.json";
 const CONFIG_FILE: &str = "image-config.json";
 const OVERLAY_WHITEOUT: &str = "trusted.overlay.whiteout";
 const OVERLAY_OPAQUE: &str = "trusted.overlay.opaque";
+
+/// Maximum compressed blob size accepted for a single image layer (2 GiB).
+const MAX_LAYER_BLOB_BYTES: i64 = 2 * 1024 * 1024 * 1024;
+const REGISTRY_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const REGISTRY_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Create a directory and enforce `0o700` permissions so unprivileged local
+/// host users cannot traverse extracted layer trees containing setuid/cap files.
+fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
+struct TempPathGuard {
+    path: PathBuf,
+    is_dir: bool,
+    armed: bool,
+}
+
+impl TempPathGuard {
+    fn file(path: PathBuf) -> Self {
+        Self { path, is_dir: false, armed: true }
+    }
+
+    fn dir(path: PathBuf) -> Self {
+        Self { path, is_dir: true, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if self.is_dir {
+            let _ = std::fs::remove_dir_all(&self.path);
+        } else {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
 
 /// Per-process sequence used to make transient paths unique, so concurrent
 /// processes pulling the same layer never share a temp blob/directory.
@@ -77,6 +127,30 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 fn unique_tmp_id() -> String {
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{}-{seq}", std::process::id())
+}
+
+/// Extract the originating PID from a temp entry named `<key>.<pid>-<seq>.<ext>`.
+/// Returns `true` if the entry belongs to *another* currently-alive process,
+/// so cross-process GC does not delete an active pull's staging files.
+fn is_live_foreign_tmp(file_name: &str) -> bool {
+    let Some(stem) = file_name.strip_suffix(".blob").or_else(|| file_name.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    let Some((_, pid_seq)) = stem.rsplit_once('.') else {
+        return false;
+    };
+    let Some((pid_str, _seq)) = pid_seq.split_once('-') else {
+        return false;
+    };
+    let Ok(pid) = pid_str.parse::<u32>() else {
+        return false;
+    };
+    if pid == std::process::id() {
+        // Under `maintenance.write()`, no pull in this process can be active.
+        return false;
+    }
+    Path::new(&format!("/proc/{pid}")).exists()
 }
 
 /// Write `bytes` to `path` atomically (temp file in the same directory +
@@ -97,9 +171,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Probe whether `root` lives on a filesystem able to hold the `trusted.*`
 /// xattrs this store needs. The zero-size probe file is removed again; the
-/// result (including the error text) is cached by the caller.
+/// caller caches a success but retries after a failure.
 fn probe_xattr_support(root: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(root)
+    create_private_dir_all(root)
         .map_err(|error| format!("cannot create container store {}: {error}", root.display()))?;
 
     let probe = root.join(format!(".xattr-probe-{}", unique_tmp_id()));
@@ -141,6 +215,8 @@ struct RefEntry {
 #[derive(Clone)]
 pub struct ImageStore {
     root: PathBuf,
+    /// Shared OCI registry client with explicit connect/read timeouts.
+    client: Arc<Client>,
     /// In-process per-layer locks so concurrent pulls do not unpack the same
     /// layer twice.
     layer_locks: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -148,33 +224,37 @@ pub struct ImageStore {
     /// side for their whole duration; `remove`/`gc` take the write side, so
     /// deletes and GCs are mutually exclusive and never overlap a pull.
     maintenance: Arc<tokio::sync::RwLock<()>>,
-    /// Cached result of the store-filesystem xattr capability probe. Layers are
-    /// encoded with `trusted.overlay.*` xattrs, which require a filesystem that
-    /// supports them and (for the `trusted.` namespace) CAP_SYS_ADMIN.
-    xattr_support: Arc<OnceLock<Result<(), String>>>,
+    /// Set to `true` once the store-filesystem xattr capability probe succeeds.
+    /// Failures are intentionally not permanently cached so transient mount
+    /// readiness issues can recover on retry.
+    xattr_verified: Arc<AtomicBool>,
 }
 
 impl ImageStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        let config = ClientConfig {
+            connect_timeout: Some(REGISTRY_CONNECT_TIMEOUT),
+            read_timeout: Some(REGISTRY_READ_TIMEOUT),
+            ..Default::default()
+        };
         Self {
             root: root.into(),
+            client: Arc::new(Client::new(config)),
             layer_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             maintenance: Arc::new(tokio::sync::RwLock::new(())),
-            xattr_support: Arc::new(OnceLock::new()),
+            xattr_verified: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Verify that the store filesystem can hold the overlayfs xattr markers
     /// this store produces (`trusted.overlay.*`).
-    ///
-    /// The probe runs at most once per store (the result is cached, including a
-    /// failure) and is performed before a pull downloads any layer, so a missing
-    /// capability surfaces as a clear error instead of a half-finished pull.
     fn ensure_xattr_supported(&self) -> ContainerResult<()> {
-        match self.xattr_support.get_or_init(|| probe_xattr_support(&self.root)) {
-            Ok(()) => Ok(()),
-            Err(message) => Err(ContainerError::Unsupported(message.clone())),
+        if self.xattr_verified.load(Ordering::Acquire) {
+            return Ok(());
         }
+        probe_xattr_support(&self.root).map_err(ContainerError::Unsupported)?;
+        self.xattr_verified.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -215,6 +295,10 @@ impl ImageStore {
         self.layers_dir().join(Self::digest_key(layer_digest))
     }
 
+    fn layer_diff_dir(&self, layer_digest: &str) -> PathBuf {
+        self.layer_dir(layer_digest).join(DIFF_DIR)
+    }
+
     fn ref_index_path(&self, reference: &str) -> PathBuf {
         let sanitized: String = reference
             .chars()
@@ -240,12 +324,25 @@ impl ImageStore {
             .clone()
     }
 
+    async fn release_layer_lock(&self, key: &str, lock: Arc<tokio::sync::Mutex<()>>) {
+        let mut locks = self.layer_locks.lock().await;
+        // Evict if only this caller and the map hold references.
+        if Arc::strong_count(&lock) == 2 {
+            locks.remove(key);
+        }
+    }
+
     fn layer_ready(&self, layer_digest: &str) -> bool {
         self.layer_dir(layer_digest).join(READY_MARKER).exists()
+            && self.layer_diff_dir(layer_digest).is_dir()
     }
 
     fn read_layers(&self, manifest: &OciImageManifest) -> Vec<PathBuf> {
-        manifest.layers.iter().map(|layer| self.layer_dir(&layer.digest)).collect()
+        manifest.layers.iter().map(|layer| self.layer_diff_dir(&layer.digest)).collect()
+    }
+
+    fn all_layers_ready(&self, manifest: &OciImageManifest) -> bool {
+        manifest.layers.iter().all(|layer| self.layer_ready(&layer.digest))
     }
 
     fn read_manifest(&self, image_dir: &Path) -> ContainerResult<OciImageManifest> {
@@ -265,10 +362,10 @@ impl ImageStore {
 
         let manifest = self.read_manifest(&image_dir)?;
         let config = ImageConfig::parse(&std::fs::read_to_string(image_dir.join(CONFIG_FILE))?)?;
-        let layers = self.read_layers(&manifest);
-        if layers.iter().any(|dir| !dir.join(READY_MARKER).exists()) {
+        if !self.all_layers_ready(&manifest) {
             return Ok(None);
         }
+        let layers = self.read_layers(&manifest);
 
         Ok(Some(PulledImage {
             reference: reference.to_string(),
@@ -313,7 +410,7 @@ impl ImageStore {
             .parse()
             .map_err(|e| ContainerError::Runtime(format!("invalid image reference: {e}")))?;
 
-        let client = Client::new(Default::default());
+        let client = &self.client;
         let (manifest, manifest_digest, config_json) = client
             .pull_manifest_and_config(&reference, &RegistryAuth::Anonymous)
             .await
@@ -328,6 +425,12 @@ impl ImageStore {
         }
 
         let config = ImageConfig::parse(&config_json)?;
+        if !config.os.is_empty() && !config.os.eq_ignore_ascii_case("linux") {
+            return Err(ContainerError::Unsupported(format!(
+                "unsupported image OS '{}' (only linux is supported)",
+                config.os
+            )));
+        }
 
         if config.diff_ids.len() != manifest.layers.len() {
             return Err(ContainerError::Runtime(format!(
@@ -337,16 +440,19 @@ impl ImageStore {
             )));
         }
 
+        create_private_dir_all(&self.root)?;
+        create_private_dir_all(&self.images_dir())?;
+        create_private_dir_all(&self.layers_dir())?;
+        create_private_dir_all(&self.tmp_dir())?;
+        create_private_dir_all(&self.root.join("refs"))?;
+
         let image_dir = self.image_dir(&manifest_digest);
-        std::fs::create_dir_all(&image_dir)?;
-        std::fs::create_dir_all(self.layers_dir())?;
-        std::fs::create_dir_all(self.tmp_dir())?;
 
         // Fast path: already pulled and all referenced layers are present.
         if image_dir.join(READY_MARKER).exists() {
             let existing = self.read_manifest(&image_dir)?;
-            let layers = self.read_layers(&existing);
-            if layers.iter().all(|dir| dir.join(READY_MARKER).exists()) {
+            if self.all_layers_ready(&existing) {
+                let layers = self.read_layers(&existing);
                 self.write_ref(&reference_str, &manifest_digest)?;
                 return Ok(PulledImage {
                     reference: reference_str,
@@ -357,14 +463,34 @@ impl ImageStore {
             }
         }
 
-        for layer in &manifest.layers {
-            self.ensure_layer(&client, &reference, layer, &mut on_progress).await?;
+        for (layer, diff_id) in manifest.layers.iter().zip(config.diff_ids.iter()) {
+            self.ensure_layer(client, &reference, layer, diff_id, &mut on_progress).await?;
         }
 
         let layers = self.read_layers(&manifest);
-        write_atomic(&image_dir.join(MANIFEST_FILE), &serde_json::to_vec(&manifest)?)?;
-        write_atomic(&image_dir.join(CONFIG_FILE), config_json.as_bytes())?;
-        write_atomic(&image_dir.join(READY_MARKER), b"")?;
+        // Stage image metadata into a PID-tagged temp dir and publish via
+        // atomic rename so concurrent cross-process GC never deletes an
+        // in-progress image directory.
+        let key = Self::digest_key(&manifest_digest);
+        let tmp_image_dir = self.images_dir().join(format!("{key}.{}.tmp", unique_tmp_id()));
+        let mut tmp_image_guard = TempPathGuard::dir(tmp_image_dir.clone());
+        std::fs::create_dir_all(&tmp_image_dir)?;
+        write_atomic(&tmp_image_dir.join(MANIFEST_FILE), &serde_json::to_vec(&manifest)?)?;
+        write_atomic(&tmp_image_dir.join(CONFIG_FILE), config_json.as_bytes())?;
+        write_atomic(&tmp_image_dir.join(READY_MARKER), b"")?;
+
+        match std::fs::rename(&tmp_image_dir, &image_dir) {
+            Ok(()) => {
+                tmp_image_guard.disarm();
+            }
+            Err(error) => {
+                if image_dir.join(READY_MARKER).exists() {
+                    // Another process published the same manifest concurrently.
+                } else {
+                    return Err(error.into());
+                }
+            }
+        }
 
         self.write_ref(&reference_str, &manifest_digest)?;
 
@@ -391,6 +517,7 @@ impl ImageStore {
         client: &Client,
         reference: &Reference,
         layer: &OciDescriptor,
+        expected_diff_id: &str,
         on_progress: &mut F,
     ) -> ContainerResult<()>
     where
@@ -404,59 +531,61 @@ impl ImageStore {
 
         let key = Self::digest_key(&layer.digest);
         let lock = self.layer_lock(&key).await;
-        let _guard = lock.lock().await;
+        let result = {
+            let _guard = lock.lock().await;
 
-        // Another task may have finished this layer while we waited.
-        if self.layer_ready(&layer.digest) {
-            on_progress(layer_id, Some(layer.size), Some(layer.size));
-            return Ok(());
-        }
+            // Another task may have finished this layer while we waited.
+            if self.layer_ready(&layer.digest) {
+                on_progress(layer_id, Some(layer.size), Some(layer.size));
+                Ok(())
+            } else {
+                // Unique per attempt so concurrent processes never write into the same
+                // temporary blob/directory. The final directory is published with a
+                // single atomic `rename`.
+                let tmp_id = unique_tmp_id();
+                let final_dir = self.layer_dir(&layer.digest);
+                let tmp_blob = self.tmp_dir().join(format!("{key}.{tmp_id}.blob"));
+                let tmp_layer = self.layers_dir().join(format!("{key}.{tmp_id}.tmp"));
+                let tmp_diff = tmp_layer.join(DIFF_DIR);
 
-        // Unique per attempt so concurrent processes never write into the same
-        // temporary blob/directory. The final directory is published with a
-        // single atomic `rename`.
-        let tmp_id = unique_tmp_id();
-        let final_dir = self.layer_dir(&layer.digest);
-        let tmp_blob = self.tmp_dir().join(format!("{key}.{tmp_id}.blob"));
-        let tmp_layer = self.layers_dir().join(format!("{key}.{tmp_id}.tmp"));
+                let _blob_guard = TempPathGuard::file(tmp_blob.clone());
+                let mut layer_guard = TempPathGuard::dir(tmp_layer.clone());
 
-        let result = async {
-            // Defensive: `create`/`create_dir_all` below tolerate leftovers,
-            // which could otherwise mix stale content into the new layer.
-            let _ = std::fs::remove_file(&tmp_blob);
-            let _ = std::fs::remove_dir_all(&tmp_layer);
+                let _ = std::fs::remove_file(&tmp_blob);
+                let _ = std::fs::remove_dir_all(&tmp_layer);
 
-            self.download_layer(client, reference, layer, &tmp_blob, on_progress).await?;
+                let compression = Compression::from_media_type(&layer.media_type)?;
+                self.download_layer(client, reference, layer, &tmp_blob, on_progress).await?;
 
-            let blob = tmp_blob.clone();
-            let dest = tmp_layer.clone();
-            let compression = Compression::from_media_type(&layer.media_type);
-            tokio::task::spawn_blocking(move || unpack_layer(&blob, compression, &dest))
+                let blob = tmp_blob.clone();
+                let dest = tmp_diff.clone();
+                let diff_id = expected_diff_id.to_string();
+                tokio::task::spawn_blocking(move || {
+                    unpack_layer(&blob, compression, &dest, Some(&diff_id))
+                })
                 .await
                 .map_err(|_| ContainerError::Runtime("layer unpack task panicked".to_string()))??;
 
-            std::fs::write(tmp_layer.join(READY_MARKER), b"")?;
-            match std::fs::rename(&tmp_layer, &final_dir) {
-                Ok(()) => {}
-                // Another process may have published the same layer while we
-                // were extracting. If the published copy is ready, ours can be
-                // discarded; otherwise this is a genuine failure.
-                Err(error) => {
-                    if self.layer_ready(&layer.digest) {
-                        let _ = std::fs::remove_dir_all(&tmp_layer);
-                    } else {
-                        return Err(error.into());
+                std::fs::write(tmp_layer.join(READY_MARKER), b"")?;
+                match std::fs::rename(&tmp_layer, &final_dir) {
+                    Ok(()) => {
+                        layer_guard.disarm();
+                        Ok(())
+                    }
+                    // Another process may have published the same layer while we
+                    // were extracting. If the published copy is ready, ours can be
+                    // discarded; otherwise this is a genuine failure.
+                    Err(error) => {
+                        if self.layer_ready(&layer.digest) {
+                            Ok(())
+                        } else {
+                            Err(error.into())
+                        }
                     }
                 }
             }
-            Ok::<(), ContainerError>(())
-        }
-        .await;
-
-        let _ = std::fs::remove_file(&tmp_blob);
-        if result.is_err() {
-            let _ = std::fs::remove_dir_all(&tmp_layer);
-        }
+        };
+        self.release_layer_lock(&key, lock).await;
         result
     }
 
@@ -471,6 +600,13 @@ impl ImageStore {
     where
         F: FnMut(&str, Option<i64>, Option<i64>),
     {
+        if layer.size < 0 || layer.size > MAX_LAYER_BLOB_BYTES {
+            return Err(ContainerError::Unsupported(format!(
+                "layer {} size {} is out of allowed bounds (max {})",
+                layer.digest, layer.size, MAX_LAYER_BLOB_BYTES
+            )));
+        }
+
         let layer_id = layer.digest.as_str();
         let descriptor_total = Some(layer.size);
         let mut sized = client
@@ -488,8 +624,14 @@ impl ImageStore {
             .await
             .map_err(|e| ContainerError::Runtime(format!("pull layer failed: {e}")))?
         {
+            current = current.saturating_add(chunk.len() as i64);
+            if current > layer.size {
+                return Err(ContainerError::Runtime(format!(
+                    "layer {} stream exceeded declared size {}",
+                    layer.digest, layer.size
+                )));
+            }
             file.write_all(&chunk).await?;
-            current += chunk.len() as i64;
             on_progress(layer_id, Some(current), total);
         }
         file.flush().await?;
@@ -529,11 +671,23 @@ impl ImageStore {
 
         let mut images = Vec::new();
         for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() || !entry.path().join(READY_MARKER).exists() {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err.into()),
+            };
+            let is_dir = match entry.file_type() {
+                Ok(ft) => ft.is_dir(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if !is_dir || !entry.path().join(READY_MARKER).exists() {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".tmp") {
+                continue;
+            }
             // `digest_key` only replaces the first `:` with `-`, so reverse it
             // for any digest algorithm (not just sha256).
             let id = name.replacen('-', ":", 1);
@@ -567,15 +721,41 @@ impl ImageStore {
     /// This is serialised with pulls and [`Self::gc`] via the maintenance lock,
     /// so two deletes cannot race and a delete never overlaps a pull.
     pub async fn remove(&self, manifest_digest: &str) -> ContainerResult<()> {
+        self.remove_if(manifest_digest, |_| async { Ok::<bool, ContainerError>(true) }).await
+    }
+
+    /// Remove an image only if `allow` returns `Ok(true)` while the
+    /// maintenance write lock is held.
+    ///
+    /// Running the reference check under the write lock closes the TOCTOU race
+    /// where a concurrent pull or container insert happens between checking
+    /// usage and deleting the image.
+    pub async fn remove_if<F, Fut, E>(&self, manifest_digest: &str, allow: F) -> Result<(), E>
+    where
+        F: FnOnce(&str) -> Fut,
+        Fut: std::future::Future<Output = Result<bool, E>>,
+        E: From<ContainerError>,
+    {
         // Only accept a real content digest: `remove` is destructive, so never
         // let an arbitrary API string reach the filesystem layout.
         let digest = parse_content_digest(manifest_digest).ok_or_else(|| {
-            ContainerError::Unsupported(format!("invalid image digest: {manifest_digest}"))
+            E::from(ContainerError::Unsupported(format!("invalid image digest: {manifest_digest}")))
         })?;
-        let manifest_digest = digest.as_ref();
+        let manifest_digest = digest.as_ref().to_string();
 
         let _guard = self.maintenance.write().await;
+        if !allow(&manifest_digest).await? {
+            return Ok(());
+        }
 
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.remove_sync(&manifest_digest))
+            .await
+            .map_err(|_| E::from(ContainerError::Runtime("image remove task panicked".into())))?
+            .map_err(E::from)
+    }
+
+    fn remove_sync(&self, manifest_digest: &str) -> ContainerResult<()> {
         let dir = self.image_dir(manifest_digest);
         if dir.exists() {
             std::fs::remove_dir_all(&dir)?;
@@ -643,10 +823,54 @@ impl ImageStore {
             if referenced.contains(&digest) {
                 continue;
             }
-            std::fs::remove_dir_all(entry.path())?;
-            removed += 1;
+            match std::fs::remove_dir_all(entry.path()) {
+                Ok(()) => removed += 1,
+                Err(error) => {
+                    tracing::warn!(
+                        "failed to remove unreferenced layer {}: {error}",
+                        entry.path().display()
+                    );
+                }
+            }
         }
         Ok(removed)
+    }
+
+    /// Remove stale temporary blob files left in `tmp/` by cancelled/crashed pulls.
+    fn remove_stale_tmp_blobs(&self) {
+        let tmp_dir = self.tmp_dir();
+        if !tmp_dir.is_dir() {
+            return;
+        }
+        let entries = match std::fs::read_dir(&tmp_dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!("failed to scan tmp blob dir: {error}");
+                return;
+            }
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_live_foreign_tmp(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let res = if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            match res {
+                Ok(()) => removed += 1,
+                Err(error) => {
+                    tracing::warn!("failed to remove stale tmp entry {}: {error}", path.display());
+                }
+            }
+        }
+        if removed > 0 {
+            tracing::info!("reclaimed {removed} stale tmp entry/entries after image gc");
+        }
     }
 
     /// Remove transient layer staging directories (`*.tmp`) left behind by
@@ -670,7 +894,8 @@ impl ImageStore {
         let mut removed = 0;
         for entry in entries.flatten() {
             let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
-            if !is_dir || !entry.file_name().to_string_lossy().ends_with(".tmp") {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !is_dir || !name.ends_with(".tmp") || is_live_foreign_tmp(&name) {
                 continue;
             }
             match std::fs::remove_dir_all(entry.path()) {
@@ -726,8 +951,36 @@ impl ImageStore {
     ///
     /// Returns the number of image directories removed.
     pub async fn gc(&self, keep: &HashSet<String>, all_unused: bool) -> ContainerResult<usize> {
-        let _guard = self.maintenance.write().await;
+        let keep = keep.clone();
+        self.gc_with_keep_resolver(all_unused, move || async move {
+            Ok::<HashSet<String>, ContainerError>(keep)
+        })
+        .await
+    }
 
+    /// Run garbage collection while computing the `keep` digest set *under* the
+    /// maintenance write lock, preventing TOCTOU races with concurrent pulls.
+    pub async fn gc_with_keep_resolver<F, Fut, E>(
+        &self,
+        all_unused: bool,
+        resolve_keep: F,
+    ) -> Result<usize, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<HashSet<String>, E>>,
+        E: From<ContainerError>,
+    {
+        let _guard = self.maintenance.write().await;
+        let keep = resolve_keep().await?;
+
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.gc_sync(&keep, all_unused))
+            .await
+            .map_err(|_| E::from(ContainerError::Runtime("image gc task panicked".into())))?
+            .map_err(E::from)
+    }
+
+    fn gc_sync(&self, keep: &HashSet<String>, all_unused: bool) -> ContainerResult<usize> {
         // First pass: map manifest digest -> ref files pointing at it.
         let refs_dir = self.root.join("refs");
         let mut refs: HashMap<String, Vec<PathBuf>> = HashMap::new();
@@ -753,6 +1006,14 @@ impl ImageStore {
                 if !entry.file_type()?.is_dir() {
                     continue;
                 }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".tmp") {
+                    if !is_live_foreign_tmp(&name) {
+                        std::fs::remove_dir_all(entry.path())?;
+                        removed += 1;
+                    }
+                    continue;
+                }
                 // Incomplete images (failed/interrupted pulls) are unusable and
                 // have no committed ref, so reclaim them regardless of `keep`.
                 if !entry.path().join(READY_MARKER).exists() {
@@ -760,7 +1021,6 @@ impl ImageStore {
                     removed += 1;
                     continue;
                 }
-                let name = entry.file_name().to_string_lossy().to_string();
                 let digest = name.replacen('-', ":", 1);
                 if keep.contains(&digest) {
                     continue;
@@ -794,6 +1054,7 @@ impl ImageStore {
         }
 
         self.remove_stale_layer_staging();
+        self.remove_stale_tmp_blobs();
         self.reclaim_unreferenced_layers("image gc");
 
         Ok(removed)
@@ -885,7 +1146,7 @@ mod tests {
 
     fn create_layer(store: &ImageStore, digest: &str) {
         let dir = store.layer_dir(digest);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join(super::DIFF_DIR)).unwrap();
         std::fs::write(dir.join(super::READY_MARKER), b"").unwrap();
     }
 
@@ -1009,10 +1270,20 @@ mod tests {
         let staging = store.layers_dir().join("sha256-dead.tmp");
         std::fs::create_dir_all(&staging).unwrap();
 
+        // A stale tmp blob owned by this process and a live foreign blob owned
+        // by PID 1 (always alive on Linux).
+        std::fs::create_dir_all(store.tmp_dir()).unwrap();
+        let stale_blob = store.tmp_dir().join(format!("sha256-dead.{}-0.blob", std::process::id()));
+        let live_foreign_blob = store.tmp_dir().join("sha256-live.1-0.blob");
+        std::fs::write(&stale_blob, b"partial").unwrap();
+        std::fs::write(&live_foreign_blob, b"active").unwrap();
+
         let removed = store.gc(&HashSet::new(), false).await.unwrap();
         assert_eq!(removed, 1);
         assert!(!incomplete.exists());
         assert!(!staging.exists());
+        assert!(!stale_blob.exists());
+        assert!(live_foreign_blob.exists(), "must not delete active foreign process tmp blob");
         assert!(store.digest_for_reference("busybox:latest").is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
