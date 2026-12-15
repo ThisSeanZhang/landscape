@@ -65,7 +65,7 @@ impl TryFromModel<Model> for DNSRuleConfig {
             filter: decode_json(entity.filter, "filter")?,
             upstream_id: entity.upstream_id,
             mark: FlowMark::from(entity.mark as u16),
-            qos: entity.qos.and_then(|v| QosClass::from_minor(v as u8)),
+            qos: entity.qos.and_then(|v| u8::try_from(v).ok().and_then(QosClass::from_minor)),
             source: serde_json::from_str(&entity.source).map_err(|e| {
                 DbError::database_msg(format!("failed to decode column 'source': {e}"))
             })?,

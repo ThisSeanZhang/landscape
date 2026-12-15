@@ -58,7 +58,7 @@ impl TryFromModel<Model> for WanIpRuleConfig {
             index: entity.index,
             enable: entity.enable,
             mark: FlowMark::from(entity.mark as u16),
-            qos: entity.qos.and_then(|v| QosClass::from_minor(v as u8)),
+            qos: entity.qos.and_then(|v| u8::try_from(v).ok().and_then(QosClass::from_minor)),
             source: decode_json(entity.source, "source")?,
             remark: entity.remark,
             flow_id: entity.flow_id,

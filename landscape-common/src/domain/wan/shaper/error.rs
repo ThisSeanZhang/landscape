@@ -22,11 +22,11 @@ pub enum WanShaperConfigError {
     #[api_error(id = "wan_shaper.invalid_egress_kbps", status = 422)]
     InvalidEgressKbps { value: u32, max: u32 },
 
-    #[error("overhead ({value}) must be within -32768..=32767")]
+    #[error("overhead ({value}) must be within -64..=256")]
     #[api_error(id = "wan_shaper.invalid_overhead", status = 422)]
     InvalidOverhead { value: i32 },
 
-    #[error("mpu ({value}) must be at most 1500")]
+    #[error("mpu ({value}) must be at most 256")]
     #[api_error(id = "wan_shaper.invalid_mpu", status = 422)]
     InvalidMpu { value: u16 },
 }

@@ -39,9 +39,9 @@ const forms = ref<ShaperForm[]>([]);
 const saving = ref<Record<string, boolean>>({});
 
 const MAX_EGRESS_KBPS = 10_000_000;
-const OVERHEAD_MIN = -32_768;
-const OVERHEAD_MAX = 32_767;
-const MAX_MPU = 1500;
+const OVERHEAD_MIN = -64;
+const OVERHEAD_MAX = 256;
+const MAX_MPU = 256;
 
 const diffserv_options = computed<{ label: string; value: DiffservMode }[]>(
   () => [

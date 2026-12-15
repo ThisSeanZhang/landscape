@@ -59,4 +59,13 @@ export default {
     "Native VLAN on WAN link is not supported in PPPD mode; attach PPPD to a kernel VLAN interface instead",
   "wan_link.delete_enabled_pppd":
     "Disable the PPPD link '{0}' before deleting it",
+  "wan_shaper.not_found": "WAN link shaper '{0}' not found",
+  "wan_shaper.unknown_reference":
+    "Referenced WAN link '{link_id}' does not exist",
+  "wan_shaper.duplicate_link":
+    "WAN link '{link_id}' already has a shaper configured",
+  "wan_shaper.invalid_egress_kbps":
+    "egress_kbps ({value}) must be between 1 and {max} when enabled",
+  "wan_shaper.invalid_overhead": "overhead ({value}) must be within -64..=256",
+  "wan_shaper.invalid_mpu": "mpu ({value}) must be at most 256",
 };

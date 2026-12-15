@@ -1,4 +1,4 @@
-use crate::repository::{TryFromModel, UpdateActiveModel};
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
 use crate::{DBId, DBJson, DBTimestamp};
 use landscape_common::database::error::DbError;
 use landscape_common::domain::wan::shaper::WanLinkShaperConfig;
@@ -55,7 +55,7 @@ impl TryFromModel<Model> for WanLinkShaperConfig {
             egress_kbps: entity.egress_kbps,
             overhead: entity.overhead,
             mpu: entity.mpu,
-            diffserv: serde_json::from_value(entity.diffserv).unwrap_or_default(),
+            diffserv: decode_json(entity.diffserv, "diffserv")?,
             ack_filter: entity.ack_filter,
             wash: entity.wash,
             update_at: entity.update_at,

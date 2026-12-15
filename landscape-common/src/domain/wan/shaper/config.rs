@@ -12,11 +12,11 @@ use super::error::WanShaperConfigError;
 
 /// Maximum egress rate accepted in the config (10 Gbps in kbps).
 pub const MAX_EGRESS_KBPS: u32 = 10_000_000;
-/// CAKE stores the per-packet overhead as `s16`; keep the config within its range.
-pub const OVERHEAD_MIN: i32 = i16::MIN as i32;
-pub const OVERHEAD_MAX: i32 = i16::MAX as i32;
-/// Maximum minimum-packet-size compensation (CAKE stores it as `u16`).
-pub const MAX_MPU: u16 = 1500;
+/// CAKE's kernel `sch_cake` accepts per-packet overhead in `-64..=256` bytes.
+pub const OVERHEAD_MIN: i32 = -64;
+pub const OVERHEAD_MAX: i32 = 256;
+/// Maximum minimum-packet-size compensation accepted by kernel `sch_cake` (`0..=256`).
+pub const MAX_MPU: u16 = 256;
 
 /// Per-WAN-link egress shaper configuration (one row per `wan_links.id`).
 ///

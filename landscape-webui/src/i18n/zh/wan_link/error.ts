@@ -53,4 +53,11 @@ export default {
   "wan_link.vlan.unsupported_for_pppd":
     "WAN 链路在 PPPD 模式下不支持原生 VLAN；请将 PPPD 挂载到内核 VLAN 接口",
   "wan_link.delete_enabled_pppd": "请先停用 PPPD 链路 (ID: {0}) 后再删除",
+  "wan_shaper.not_found": "找不到 WAN 链路限速配置 '{0}'",
+  "wan_shaper.unknown_reference": "引用的 WAN 链路 '{link_id}' 不存在",
+  "wan_shaper.duplicate_link": "WAN 链路 '{link_id}' 已配置过限速规则",
+  "wan_shaper.invalid_egress_kbps":
+    "启用限速时 egress_kbps ({value}) 必须介于 1～{max} 之间",
+  "wan_shaper.invalid_overhead": "overhead ({value}) 必须介于 -64～256 之间",
+  "wan_shaper.invalid_mpu": "mpu ({value}) 不能超过 256",
 };
