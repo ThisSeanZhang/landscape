@@ -118,6 +118,7 @@ pub(crate) trait TcBackend: Send + Sync {
         parent: TcHandle,
         handle: TcHandle,
     ) -> Result<(), TcExecError>;
+    #[allow(clippy::too_many_arguments)]
     async fn delete_stale_filter(
         &self,
         id: &IfaceIdentity,
@@ -226,6 +227,7 @@ impl TcBackend for RealTcBackend {
         self.client.send_tc_request(msg, 0, &desc).await.map_err(map_exec_err)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn delete_stale_filter(
         &self,
         id: &IfaceIdentity,

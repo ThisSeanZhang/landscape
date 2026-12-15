@@ -258,6 +258,7 @@ impl TcBackend for MockTcBackend {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn delete_stale_filter(
         &self,
         _id: &IfaceIdentity,

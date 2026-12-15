@@ -24,6 +24,7 @@ $SUDO apt-get install -y --no-install-recommends \
     gnupg \
     jq \
     libelf-dev \
+    libseccomp-dev \
     libzstd-dev \
     make \
     pkg-config \
