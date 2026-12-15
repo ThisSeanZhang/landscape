@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { upsert_container } from "@/api/container";
+import { pull_container_image, upsert_container } from "@/api/container";
+import useContainerImgTask from "@/stores/container_img_task";
+import CapabilityPicker from "@/components/container/CapabilityPicker.vue";
 import type {
   Container,
   ContainerImageSummary,
@@ -9,8 +11,8 @@ import type {
   RestartPolicy,
 } from "@landscape-router/types/api/schemas";
 import { Add, TrashCan } from "@vicons/carbon";
-import { useMessage } from "naive-ui";
-import { computed, ref, watch } from "vue";
+import { NTag, useMessage, type SelectOption } from "naive-ui";
+import { computed, h, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 const MIB = 1024 * 1024;
@@ -40,6 +42,7 @@ const show = defineModel<boolean>("show", { required: true });
 
 const { t } = useI18n();
 const message = useMessage();
+const imgTaskStore = useContainerImgTask();
 
 const saving = ref(false);
 
@@ -116,18 +119,151 @@ const bridgeNetworkOptions = computed(() =>
     })),
 );
 
-const imageAutoCompleteOptions = computed(() => {
-  const query = image.value.trim().toLowerCase();
-  const refs: string[] = [];
+// Mirrors `normalise_reference` in landscape-container/src/image/reference.rs
+// so that `busybox` and `docker.io/library/busybox:latest` match.
+function normaliseImageRef(input: string): string {
+  let s = input.trim();
+  if (s.startsWith("docker://")) s = s.slice("docker://".length).trim();
+  let reference: string;
+  const slash = s.indexOf("/");
+  if (slash >= 0) {
+    const first = s.slice(0, slash);
+    const rest = s.slice(slash + 1);
+    const looksLikeRegistry =
+      first.includes(".") || first.includes(":") || first === "localhost";
+    if (looksLikeRegistry) {
+      reference =
+        (first === "docker.io" || first === "index.docker.io") &&
+        !rest.includes("/")
+          ? `docker.io/library/${rest}`
+          : s;
+    } else {
+      reference = `docker.io/${s}`;
+    }
+  } else {
+    reference = `docker.io/library/${s}`;
+  }
+  const last = reference.split("/").pop() ?? "";
+  if (!reference.includes("@") && !last.includes(":")) {
+    reference += ":latest";
+  }
+  return reference;
+}
+
+const localImageRefs = computed(() => {
+  const refs = new Set<string>();
   for (const img of props.images) {
     for (const r of img.references ?? []) {
-      if (!query || r.toLowerCase().includes(query)) {
-        refs.push(r);
-      }
+      refs.add(r);
     }
   }
-  return Array.from(new Set(refs)).map((r) => ({ label: r, value: r }));
+  return refs;
 });
+
+const localImageRefsNormalised = computed(
+  () => new Set(Array.from(localImageRefs.value).map(normaliseImageRef)),
+);
+
+function isLocalImage(ref: string): boolean {
+  const v = ref.trim();
+  if (!v) return false;
+  return (
+    localImageRefs.value.has(v) ||
+    localImageRefsNormalised.value.has(normaliseImageRef(v))
+  );
+}
+
+const imageSelectOptions = computed<SelectOption[]>(() => {
+  const options: SelectOption[] = Array.from(localImageRefs.value)
+    .sort()
+    .map((r) => ({ label: r, value: r }));
+  // Keep the current value visible even when it is not in the list as-is.
+  const current = image.value.trim();
+  if (current && !localImageRefs.value.has(current)) {
+    options.unshift({ label: current, value: current });
+  }
+  return options;
+});
+
+const imageIsLocal = computed(() => isLocalImage(image.value));
+
+const imagePullTask = computed(() => {
+  const v = image.value.trim();
+  if (!v) return undefined;
+  const norm = normaliseImageRef(v);
+  return imgTaskStore.tasks.find(
+    (task) =>
+      task.image_name === v || normaliseImageRef(task.image_name) === norm,
+  );
+});
+
+const submittingPull = ref(false);
+
+const imagePulling = computed(
+  () =>
+    submittingPull.value ||
+    (imagePullTask.value !== undefined &&
+      !imagePullTask.value.complete &&
+      !imagePullTask.value.error),
+);
+
+async function pullCurrentImage() {
+  const v = image.value.trim();
+  if (!v) return;
+  submittingPull.value = true;
+  try {
+    await pull_container_image({ image_name: v, tag: null });
+    message.success(t("container.image.pull_submitted"));
+    await imgTaskStore.INIT();
+    imgTaskStore.CONNECT();
+  } finally {
+    submittingPull.value = false;
+  }
+}
+
+const imageSelectValue = computed<string | null>({
+  get: () => (image.value ? image.value : null),
+  set: (v) => {
+    image.value = (v ?? "").trim();
+  },
+});
+
+function createImageOption(label: string): SelectOption {
+  const value = label.trim();
+  return { label: value, value };
+}
+
+function renderImageLabel(option: SelectOption) {
+  const isLocal = isLocalImage(String(option.value ?? ""));
+  return h(
+    "div",
+    { style: "display: flex; align-items: center; gap: 8px; min-width: 0" },
+    [
+      h(
+        "span",
+        {
+          style:
+            "overflow: hidden; text-overflow: ellipsis; white-space: nowrap",
+        },
+        String(option.label ?? ""),
+      ),
+      h(
+        NTag,
+        {
+          size: "tiny",
+          bordered: false,
+          type: isLocal ? "success" : "warning",
+        },
+        {
+          default: () =>
+            isLocal
+              ? t("container.container.image_local")
+              : t("container.container.image_not_local"),
+        },
+      ),
+    ],
+  );
+}
 
 function resetForm(c?: Container | null) {
   if (c) {
@@ -364,37 +500,86 @@ async function handleSave() {
     "
     :bordered="false"
   >
+    <template #header-extra>
+      <n-flex align="center" :size="8" class="header-enable">
+        <span>{{ t("container.container.enable") }}</span>
+        <n-switch v-model:value="enable" size="small" />
+      </n-flex>
+    </template>
+
     <n-scrollbar style="max-height: 70vh; padding-right: 12px">
-      <n-form label-placement="top" size="small">
+      <n-form label-placement="top" size="small" class="container-form">
         <!-- Basic -->
-        <n-divider title-placement="left">
-          {{ t("container.container.basic_section") }}
-        </n-divider>
-        <n-grid :cols="2" :x-gap="12">
-          <n-form-item-gi :label="t('container.container.name')" required>
+        <div class="section-header">
+          <span class="section-title">
+            {{ t("container.container.basic_section") }}
+          </span>
+        </div>
+        <n-grid :cols="24" :x-gap="12">
+          <n-form-item-gi
+            :span="14"
+            :label="t('container.container.image')"
+            required
+            :validation-status="
+              image.trim() && !imageIsLocal ? 'warning' : undefined
+            "
+          >
+            <n-select
+              v-model:value="imageSelectValue"
+              :options="imageSelectOptions"
+              :placeholder="t('container.container.image_placeholder')"
+              :render-label="renderImageLabel"
+              :on-create="createImageOption"
+              filterable
+              tag
+              clearable
+            >
+              <template #empty>
+                <span class="image-empty-hint">
+                  {{ t("container.container.image_empty_hint") }}
+                </span>
+              </template>
+            </n-select>
+            <template v-if="image.trim() && !imageIsLocal" #feedback>
+              <n-flex align="center" :size="6" :wrap="false">
+                <span>
+                  {{
+                    imagePullTask?.error
+                      ? t("container.container.image_pull_failed")
+                      : imagePulling
+                        ? t("container.container.image_pulling")
+                        : t("container.container.image_not_local_hint")
+                  }}
+                </span>
+                <n-button
+                  v-if="!imagePulling"
+                  text
+                  type="primary"
+                  size="tiny"
+                  @click="pullCurrentImage"
+                >
+                  {{ t("container.container.image_pull_now") }}
+                </n-button>
+              </n-flex>
+            </template>
+          </n-form-item-gi>
+          <n-form-item-gi
+            :span="10"
+            :label="t('container.container.name')"
+            required
+          >
             <n-input
               v-model:value="name"
               :placeholder="t('container.container.name_placeholder')"
             />
           </n-form-item-gi>
-          <n-form-item-gi :label="t('container.container.image')" required>
-            <n-auto-complete
-              v-model:value="image"
-              :options="imageAutoCompleteOptions"
-              :placeholder="t('container.container.image_placeholder')"
-              clearable
-            />
-          </n-form-item-gi>
-        </n-grid>
-
-        <n-grid :cols="3" :x-gap="12">
-          <n-form-item-gi :label="t('container.container.restart_policy')">
+          <n-form-item-gi
+            :span="8"
+            :label="t('container.container.restart_policy')"
+          >
             <n-select v-model:value="restart" :options="restartOptions" />
           </n-form-item-gi>
-          <n-form-item-gi :label="t('container.container.enable')">
-            <n-switch v-model:value="enable" />
-          </n-form-item-gi>
-          <n-form-item-gi :label="t('container.container.remark')">
+          <n-form-item-gi :span="16" :label="t('container.container.remark')">
             <n-input
               v-model:value="remark"
               :placeholder="t('container.container.remark_placeholder')"
@@ -403,11 +588,16 @@ async function handleSave() {
         </n-grid>
 
         <!-- Network -->
-        <n-divider title-placement="left">
-          {{ t("container.container.network_section") }}
-        </n-divider>
-        <n-grid :cols="2" :x-gap="12">
-          <n-form-item-gi :label="t('container.container.network_mode')">
+        <div class="section-header">
+          <span class="section-title">
+            {{ t("container.container.network_section") }}
+          </span>
+        </div>
+        <n-grid :cols="24" :x-gap="12">
+          <n-form-item-gi
+            :span="8"
+            :label="t('container.container.network_mode')"
+          >
             <n-select
               v-model:value="networkMode"
               :options="networkModeOptions"
@@ -415,6 +605,7 @@ async function handleSave() {
           </n-form-item-gi>
           <n-form-item-gi
             v-if="networkMode === 'bridge'"
+            :span="16"
             :label="t('container.container.bridge_network')"
             required
           >
@@ -425,36 +616,38 @@ async function handleSave() {
               clearable
             />
           </n-form-item-gi>
-        </n-grid>
-
-        <n-grid v-if="networkMode !== 'none'" :cols="3" :x-gap="12">
-          <n-form-item-gi :label="t('container.container.ipv4')">
-            <n-input
-              v-model:value="ipv4"
-              :placeholder="t('container.container.ipv4_placeholder')"
-            />
-          </n-form-item-gi>
-          <n-form-item-gi
-            v-if="networkMode === 'veth'"
-            :label="t('container.container.host_ipv4')"
-          >
-            <n-input
-              v-model:value="hostIpv4"
-              :placeholder="t('container.container.host_ipv4_placeholder')"
-            />
-          </n-form-item-gi>
-          <n-form-item-gi :label="t('container.container.mac')">
-            <n-input
-              v-model:value="mac"
-              :placeholder="t('container.container.mac_placeholder')"
-            />
-          </n-form-item-gi>
+          <template v-if="networkMode !== 'none'">
+            <n-form-item-gi :span="8" :label="t('container.container.ipv4')">
+              <n-input
+                v-model:value="ipv4"
+                :placeholder="t('container.container.ipv4_placeholder')"
+              />
+            </n-form-item-gi>
+            <n-form-item-gi
+              v-if="networkMode === 'veth'"
+              :span="8"
+              :label="t('container.container.host_ipv4')"
+            >
+              <n-input
+                v-model:value="hostIpv4"
+                :placeholder="t('container.container.host_ipv4_placeholder')"
+              />
+            </n-form-item-gi>
+            <n-form-item-gi :span="8" :label="t('container.container.mac')">
+              <n-input
+                v-model:value="mac"
+                :placeholder="t('container.container.mac_placeholder')"
+              />
+            </n-form-item-gi>
+          </template>
         </n-grid>
 
         <!-- Runtime -->
-        <n-divider title-placement="left">
-          {{ t("container.container.runtime_section") }}
-        </n-divider>
+        <div class="section-header">
+          <span class="section-title">
+            {{ t("container.container.runtime_section") }}
+          </span>
+        </div>
         <n-grid :cols="2" :x-gap="12">
           <n-form-item-gi :label="t('container.container.entrypoint')">
             <n-input
@@ -475,17 +668,23 @@ async function handleSave() {
         </n-grid>
 
         <!-- Env -->
-        <n-divider title-placement="left">
-          {{ t("container.container.env_section") }}
-        </n-divider>
-        <n-flex vertical :size="8" style="margin-bottom: 12px">
-          <n-flex
-            v-for="(row, idx) in envRows"
-            :key="idx"
-            align="center"
-            :wrap="false"
-            :size="8"
-          >
+        <div class="section-header">
+          <span class="section-title">
+            {{ t("container.container.env_section") }}
+            <span v-if="envRows.length" class="section-count">
+              {{ envRows.length }}
+            </span>
+          </span>
+          <n-button size="tiny" quaternary type="primary" @click="addEnvRow">
+            <template #icon><n-icon :component="Add" /></template>
+            {{ t("container.container.add_env") }}
+          </n-button>
+        </div>
+        <div class="row-list">
+          <div v-if="envRows.length === 0" class="row-empty" @click="addEnvRow">
+            {{ t("container.container.env_empty") }}
+          </div>
+          <div v-for="(row, idx) in envRows" :key="idx" class="env-row">
             <n-input
               v-model:value="row.key"
               size="small"
@@ -504,27 +703,31 @@ async function handleSave() {
             >
               <template #icon><n-icon :component="TrashCan" /></template>
             </n-button>
-          </n-flex>
-          <div>
-            <n-button size="small" dashed @click="addEnvRow">
-              <template #icon><n-icon :component="Add" /></template>
-              {{ t("container.container.add_env") }}
-            </n-button>
           </div>
-        </n-flex>
+        </div>
 
         <!-- Mounts -->
-        <n-divider title-placement="left">
-          {{ t("container.container.mounts_section") }}
-        </n-divider>
-        <n-flex vertical :size="8" style="margin-bottom: 12px">
-          <n-flex
-            v-for="(row, idx) in mountRows"
-            :key="idx"
-            align="center"
-            :wrap="false"
-            :size="8"
+        <div class="section-header">
+          <span class="section-title">
+            {{ t("container.container.mounts_section") }}
+            <span v-if="mountRows.length" class="section-count">
+              {{ mountRows.length }}
+            </span>
+          </span>
+          <n-button size="tiny" quaternary type="primary" @click="addMountRow">
+            <template #icon><n-icon :component="Add" /></template>
+            {{ t("container.container.add_mount") }}
+          </n-button>
+        </div>
+        <div class="row-list">
+          <div
+            v-if="mountRows.length === 0"
+            class="row-empty"
+            @click="addMountRow"
           >
+            {{ t("container.container.mounts_empty") }}
+          </div>
+          <div v-for="(row, idx) in mountRows" :key="idx" class="mount-row">
             <n-input
               v-model:value="row.source"
               size="small"
@@ -535,7 +738,7 @@ async function handleSave() {
               size="small"
               :placeholder="t('container.container.mount_target')"
             />
-            <n-checkbox v-model:checked="row.readonly" style="flex-shrink: 0">
+            <n-checkbox v-model:checked="row.readonly">
               {{ t("container.container.mount_readonly") }}
             </n-checkbox>
             <n-button
@@ -546,22 +749,16 @@ async function handleSave() {
             >
               <template #icon><n-icon :component="TrashCan" /></template>
             </n-button>
-          </n-flex>
-          <div>
-            <n-button size="small" dashed @click="addMountRow">
-              <template #icon><n-icon :component="Add" /></template>
-              {{ t("container.container.add_mount") }}
-            </n-button>
           </div>
-        </n-flex>
+        </div>
 
         <!-- Resources & Security (Collapsible) -->
-        <n-collapse>
+        <n-collapse class="advanced-collapse">
           <n-collapse-item
             :title="t('container.container.resources_section')"
             name="resources"
           >
-            <n-grid :cols="2" :x-gap="12">
+            <n-grid :cols="3" :x-gap="12">
               <n-form-item-gi :label="t('container.container.memory_limit_mb')">
                 <n-input-number
                   v-model:value="memoryLimitMb"
@@ -613,33 +810,64 @@ async function handleSave() {
             :title="t('container.container.security_section')"
             name="security"
           >
-            <n-grid :cols="3" :x-gap="12">
+            <div class="switch-list">
+              <label class="switch-item">
+                <n-switch v-model:value="noNewPrivileges" size="small" />
+                <span>{{ t("container.container.no_new_privileges") }}</span>
+              </label>
+              <label class="switch-item">
+                <n-switch v-model:value="readonlyRootfs" size="small" />
+                <span>{{ t("container.container.readonly_rootfs") }}</span>
+              </label>
+              <label class="switch-item">
+                <n-switch v-model:value="runAsRoot" size="small" />
+                <span>{{ t("container.container.run_as_root") }}</span>
+              </label>
+            </div>
+
+            <n-grid :cols="24" :x-gap="12">
               <n-form-item-gi
-                :label="t('container.container.no_new_privileges')"
+                :span="24"
+                :label="t('container.container.run_as')"
               >
-                <n-switch v-model:value="noNewPrivileges" />
+                <n-input
+                  v-model:value="runAs"
+                  :placeholder="t('container.container.run_as_placeholder')"
+                />
               </n-form-item-gi>
-              <n-form-item-gi :label="t('container.container.readonly_rootfs')">
-                <n-switch v-model:value="readonlyRootfs" />
+              <n-form-item-gi :span="24" :show-feedback="false">
+                <template #label>
+                  <span>{{ t("container.container.cap_add") }}</span>
+                  <span v-if="capAdd.length" class="cap-count">
+                    {{ t("container.cap.selected", { n: capAdd.length }) }}
+                  </span>
+                </template>
+                <n-flex vertical :size="8" style="width: 100%">
+                  <div class="cap-hint">{{ t("container.cap.hint") }}</div>
+                  <CapabilityPicker
+                    v-model:value="capAdd"
+                    v-model:other="capDrop"
+                    mode="add"
+                  />
+                </n-flex>
               </n-form-item-gi>
-              <n-form-item-gi :label="t('container.container.run_as_root')">
-                <n-switch v-model:value="runAsRoot" />
-              </n-form-item-gi>
-            </n-grid>
-
-            <n-form-item :label="t('container.container.run_as')">
-              <n-input
-                v-model:value="runAs"
-                :placeholder="t('container.container.run_as_placeholder')"
-              />
-            </n-form-item>
-
-            <n-grid :cols="2" :x-gap="12">
-              <n-form-item-gi :label="t('container.container.cap_add')">
-                <n-dynamic-tags v-model:value="capAdd" />
-              </n-form-item-gi>
-              <n-form-item-gi :label="t('container.container.cap_drop')">
-                <n-dynamic-tags v-model:value="capDrop" />
+              <n-form-item-gi :span="24" style="margin-top: 16px">
+                <template #label>
+                  <span>{{ t("container.container.cap_drop") }}</span>
+                  <span v-if="capDrop.length" class="cap-count">
+                    {{ t("container.cap.selected", { n: capDrop.length }) }}
+                  </span>
+                </template>
+                <n-flex vertical :size="8" style="width: 100%">
+                  <div class="cap-hint">
+                    {{ t("container.cap.drop_hint") }}
+                  </div>
+                  <CapabilityPicker
+                    v-model:value="capDrop"
+                    v-model:other="capAdd"
+                    mode="drop"
+                  />
+                </n-flex>
               </n-form-item-gi>
             </n-grid>
           </n-collapse-item>
@@ -657,3 +885,118 @@ async function handleSave() {
     </template>
   </n-modal>
 </template>
+
+<style scoped>
+.image-empty-hint {
+  display: block;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--n-option-text-color-disabled, #888);
+  text-align: center;
+}
+
+.header-enable {
+  margin-right: 12px;
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+}
+
+.container-form > .section-header:first-child {
+  margin-top: 0;
+}
+
+.section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.section-count {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  text-align: center;
+  background: rgba(128, 128, 128, 0.2);
+}
+
+.row-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 22px;
+}
+
+.row-empty {
+  padding: 10px;
+  border: 1px dashed rgba(128, 128, 128, 0.3);
+  border-radius: 4px;
+  font-size: 12px;
+  text-align: center;
+  opacity: 0.6;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.row-empty:hover {
+  opacity: 1;
+}
+
+.env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 28px;
+  gap: 8px;
+  align-items: center;
+}
+
+.mount-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto 28px;
+  gap: 8px;
+  align-items: center;
+}
+
+.advanced-collapse {
+  margin-top: 4px;
+}
+
+.switch-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  margin-bottom: 16px;
+}
+
+.cap-count {
+  margin-left: 8px;
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+.cap-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0.6;
+}
+
+.switch-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+</style>
