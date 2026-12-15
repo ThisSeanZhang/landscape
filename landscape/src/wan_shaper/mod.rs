@@ -91,8 +91,7 @@ mod dataplane;
 pub use dataplane::{IfaceReconcileOutcome, ReconcileReport, WanShaperDataplane};
 
 impl WanShaperService {
-    /// Run dataplane startup readiness checks (state directory writability,
-    /// permissions, legacy receipt migration, and `tc` JSON capability).
+    /// Run dataplane startup readiness checks (netlink TC support).
     pub async fn preflight(&self) -> Result<(), String> {
         self.dataplane.preflight().await
     }
@@ -139,8 +138,7 @@ impl WanShaperService {
     /// Keeping `fail_safe_handoff` armed until the first clean
     /// [`Self::reconcile_once`] closes BOTH the DB-outage startup window AND
     /// the crash-restart window where a shaper was disabled in DB while its
-    /// prior kernel tree (and persisted receipt) has not yet been confirmed
-    /// removed.
+    /// prior kernel tree has not yet been confirmed removed.
     pub async fn preseed_shaped(&self) -> Vec<(String, String)> {
         if self.gate.stopping.load(Ordering::Acquire) {
             return Vec::new();
@@ -868,7 +866,7 @@ mod tests {
         const FAST_DELAYS: &[Duration] = &[Duration::from_millis(10), Duration::from_millis(15)];
 
         // Empty DB: user disabled chain 10 before abnormal exit, while old kernel
-        // tree + receipt remain on disk and fail initial teardown!
+        // tree remains installed and fails initial teardown!
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let recovered = Arc::new(Notify::new());
         let dp = Arc::new(ResidualTeardownDataplane {
@@ -885,7 +883,7 @@ mod tests {
             "startup preseed MUST keep fail-safe armed until initial reconcile confirms zero residual trees"
         );
 
-        // 2) Initial reconcile tries to tear down residual disk receipt and FAILS ->
+        // 2) Initial reconcile tries to tear down residual kernel tree and FAILS ->
         //    fail-safe MUST stay armed (no XDP bypass of residual kernel tree!).
         let init_errs = service.reconcile_once().await;
         assert!(!init_errs.is_empty());

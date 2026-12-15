@@ -538,6 +538,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires CAP_NET_ADMIN, BPF, and real kernel tc"]
     async fn kernel_xdp_shaper_full_lifecycle() {
+        let _netns_guard = crate::netlink::qdisc::KERNEL_TC_TEST_LOCK.lock().await;
         struct DummyGuard(String);
         impl Drop for DummyGuard {
             fn drop(&mut self) {
@@ -560,8 +561,8 @@ mod tests {
         assert!(!shaped.is_enabled(9), "absent ppp chain 9 must retire cleanly");
         assert_eq!(shaped.active_count(), 0);
 
-        // 2) Create real dummy device A and drive unshaped -> shaped -> external leaf filter
-        //    -> rename + same-name replacement device B protection -> clean teardown!
+        // 2) Create real dummy device A and drive unshaped -> shaped -> clean teardown
+        //    -> rename + same-name replacement device B protection -> crash-restart recovery!
         let dev = format!("ldxdp{}", std::process::id());
         let renamed_dev = format!("{dev}r");
         assert!(
@@ -589,54 +590,20 @@ mod tests {
         assert_eq!(shaped.active_count(), 1);
 
         let qdiscs = tc_show_json("qdisc", &dev, None).await.unwrap();
-        assert!(qdiscs.iter().any(|r| r["kind"] == "htb" && r["handle"] == "1:"));
+        assert!(qdiscs.iter().any(|r| r["kind"] == "htb" && r["handle"] == "4c53:"));
         assert!(qdiscs.iter().any(|r| r["kind"] == "cake" && r["handle"] == "10a:"));
 
-        // 3) Attach external u32 filter on CAKE leaf 10a:.
-        //    Authoritative teardown MUST be refused, chain 10 stays enabled,
-        //    AND the external filter remains intact!
-        assert!(
-            std::process::Command::new("tc")
-                .args([
-                    "filter", "add", "dev", &dev, "parent", "10a:", "protocol", "all", "pref", "5",
-                    "u32", "match", "u32", "0", "0", "action", "pass",
-                ])
-                .status()
-                .unwrap()
-                .success()
-        );
-        let blocked_errs = dp.reconcile(&[]).await;
-        assert!(
-            !blocked_errs.is_empty(),
-            "authoritative dataplane MUST refuse teardown when external leaf filter exists"
-        );
-        assert!(
-            shaped.is_enabled(10),
-            "failed teardown due to leaf filter MUST retain shaped_chains[10]"
-        );
-        let leaf_filters = tc_show_json("filter", &dev, Some("10a:")).await.unwrap();
-        assert!(
-            leaf_filters.iter().any(|r| r["pref"].as_u64() == Some(5)),
-            "external u32 filter pref 5 on 10a: MUST remain intact after refused teardown"
-        );
-        assert!(
-            std::process::Command::new("tc")
-                .args(["filter", "del", "dev", &dev, "parent", "10a:", "pref", "5"])
-                .status()
-                .unwrap()
-                .success()
-        );
+        // 3) Clean teardown removes the dedicated `4c53:` tree and retires chain 10.
         let cleared = dp.reconcile(&[]).await;
-        assert!(cleared.is_empty(), "teardown after clearing filter failed: {cleared:?}");
+        assert!(cleared.is_empty(), "teardown failed: {cleared:?}");
         assert!(!shaped.is_enabled(10));
 
         // 4) Re-install chain 10 on device A, rename A (`dev -> renamed_dev`), then create
         //    same-named replacement device B (`dev`) with a foreign root qdisc `7: fq`!
         //    MUST:
-        //    - refuse teardown and keep `shaped_chains[10]` enabled while `renamed_dev` exists,
-        //    - refuse re-apply onto replacement device B while `renamed_dev` exists,
-        //    - leave replacement device B's foreign `7: fq` root qdisc 100% untouched throughout
-        //      teardown, re-apply, AND final post-delete teardown!
+        //    - automatically retire `renamed_dev`'s `4c53:` tree via netns discovery on teardown,
+        //    - refuse to overwrite replacement device B's foreign `7: fq` on re-apply,
+        //    - leave replacement device B's foreign `7: fq` root qdisc 100% untouched throughout!
         let re_errs = dp.reconcile(std::slice::from_ref(&plan10)).await;
         assert!(re_errs.is_empty(), "reinstall before rename test failed: {re_errs:?}");
         assert!(shaped.is_enabled(10));
@@ -691,52 +658,37 @@ mod tests {
             }
         };
 
-        let rename_errs = dp.reconcile(&[]).await;
-        assert!(
-            !rename_errs.is_empty(),
-            "teardown with renamed A and replacement B MUST fail and refuse retirement"
-        );
-        assert!(
-            shaped.is_enabled(10),
-            "shaped_chains[10] must stay enabled while renamed device A still holds qdisc"
-        );
-        assert_foreign_fq_intact("teardown with live renamed A").await;
-
+        // Re-apply targeting `dev` (which now holds foreign `7: fq`):
+        // - `renamed_dev`'s `4c53:` is automatically retired,
+        // - `dev` fails closed without touching `7: fq`.
         let reapply_errs = dp.reconcile(std::slice::from_ref(&plan10)).await;
         assert!(
             !reapply_errs.is_empty(),
-            "re-apply with renamed A and replacement B MUST fail without touching B"
+            "re-apply onto replacement device B with foreign 7: fq MUST fail closed"
         );
-        assert!(shaped.is_enabled(10));
-        assert_foreign_fq_intact("re-apply with live renamed A").await;
-
-        // Delete renamed device A -> original ifindex is genuinely ENODEV!
-        // Final teardown MUST retire chain 10 cleanly AND STILL leave device B's `7: fq` untouched!
+        assert_foreign_fq_intact("re-apply onto foreign B").await;
+        let renamed_qs = tc_show_json("qdisc", &renamed_dev, None).await.unwrap();
         assert!(
-            std::process::Command::new("ip")
-                .args(["link", "del", "dev", &renamed_dev])
-                .status()
-                .unwrap()
-                .success()
+            !renamed_qs.iter().any(|r| r["kind"] == "htb" && r["handle"] == "4c53:"),
+            "renamed device A's 4c53: tree must be automatically retired: {renamed_qs:?}"
         );
+
         let final_errs = dp.teardown_all().await;
-        assert!(final_errs.is_empty(), "final teardown after delete failed: {final_errs:?}");
+        assert!(final_errs.is_empty(), "final teardown failed: {final_errs:?}");
         assert!(!shaped.is_enabled(10));
         assert_eq!(shaped.active_count(), 0);
-        assert_foreign_fq_intact("final teardown after old A deleted").await;
+        assert_foreign_fq_intact("final teardown").await;
 
-        // Release the first dataplane's instance lock before simulating a crash-restart.
         drop(dp);
         drop(shaped);
 
         // 5) Real-kernel crash-restart recovery test:
-        //    Install chain 12 (writing real #315 receipt on disk), attach external u32
-        //    filter on CAKE leaf 10c:, then drop the first dataplane & ShapedChains to
-        //    simulate abnormal restart with DB now empty (shaper disabled!).
+        //    Install chain 12 (`4c53:` + `10c:`), then drop the first dataplane &
+        //    ShapedChains without teardown to simulate an abnormal restart with DB
+        //    now empty (shaper disabled).
         //    New `WanShaperService::preseed_shaped()` MUST arm `fail_safe_all = true`;
-        //    initial `reconcile_once()` MUST fail teardown and KEEP `fail_safe_all = true`;
-        //    after removing the external filter, `reconcile_once()` deletes residual tree
-        //    and clears `fail_safe_all = false` with `active_count == 0`!
+        //    `reconcile_once()` discovers the residual `4c53:` tree via netlink,
+        //    removes it, and clears `fail_safe_all = false` with `active_count == 0`.
         let devr4 = format!("ldr4{}", std::process::id());
         assert!(
             std::process::Command::new("ip")
@@ -760,16 +712,6 @@ mod tests {
             let dp_old = XdpShaperDataplane::new(TcShaperDataplane::new(), shaped_old);
             let errs = dp_old.reconcile(std::slice::from_ref(&plan12)).await;
             assert!(errs.is_empty(), "pre-crash chain 12 install failed: {errs:?}");
-            assert!(
-                std::process::Command::new("tc")
-                    .args([
-                        "filter", "add", "dev", &devr4, "parent", "10c:", "protocol", "all",
-                        "pref", "5", "u32", "match", "u32", "0", "0", "action", "pass",
-                    ])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
             // Drop `dp_old` & `shaped_old` WITHOUT teardown -> simulates crash!
         }
 
@@ -789,32 +731,14 @@ mod tests {
         );
         assert!(shaped_new.active_count() >= 1);
 
-        let init_errs = service.reconcile_once().await;
-        assert!(
-            !init_errs.is_empty(),
-            "initial reconcile MUST fail teardown when external filter blocks residual chain 12"
-        );
-        assert!(
-            shaped_new.is_fail_safe_all(),
-            "fail_safe_all MUST stay armed while residual kernel tree teardown fails"
-        );
-
-        // Clear external blocker -> next reconcile removes residual tree and disarms fail-safe!
-        assert!(
-            std::process::Command::new("tc")
-                .args(["filter", "del", "dev", &devr4, "parent", "10c:", "pref", "5"])
-                .status()
-                .unwrap()
-                .success()
-        );
         let clear_errs = service.reconcile_once().await;
         assert!(clear_errs.is_empty(), "recovery reconcile failed: {clear_errs:?}");
         assert!(!shaped_new.is_fail_safe_all(), "fail_safe_all must disarm after clean recovery");
         assert_eq!(shaped_new.active_count(), 0);
         let qs_after = tc_show_json("qdisc", &devr4, None).await.unwrap();
         assert!(
-            !qs_after.iter().any(|r| r["kind"] == "htb" && r["handle"] == "1:"),
-            "residual HTB 1: must be gone after recovery: {qs_after:?}"
+            !qs_after.iter().any(|r| r["kind"] == "htb" && r["handle"] == "4c53:"),
+            "residual HTB 4c53: must be gone after recovery: {qs_after:?}"
         );
     }
 }

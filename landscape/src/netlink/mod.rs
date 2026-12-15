@@ -1,4 +1,5 @@
 pub mod address;
+pub mod client;
 pub mod convert;
 pub mod ethtool;
 pub mod handle;
@@ -7,3 +8,5 @@ pub mod link;
 pub mod observer;
 pub mod qdisc;
 pub mod wifi;
+
+pub use client::NetlinkClient;

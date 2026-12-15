@@ -1,17 +1,33 @@
-//! Journaled incremental transaction engine with unified rollback and recovery.
+//! Declarative netlink TC reconciler keyed by Landscape's magic root HTB
+//! handle (`0x4c53:` + `default 0x4cff`).
+//!
+//! Ownership contract (assuming a single Landscape instance per netns):
+//! - Unconfigured interfaces (empty, kernel default leaf, or implicit `mq`)
+//!   are safe to install onto.
+//! - Interfaces carrying our dedicated `0x4c53:` (`default 0x4cff`) root HTB
+//!   are exclusively owned by Landscape: root-level HTB classes, leaf CAKE
+//!   qdiscs, and root `fw` filters are declaratively converged to the desired
+//!   plan with no disk receipt files or rollback WAL. Any filters attached to
+//!   child classes or CAKE leaves are cleared when their parent object is
+//!   rebuilt/removed or during full-tree teardown.
+//! - Any other root qdisc (including a degraded/altered `4c53:` root or
+//!   third-party qdiscs) fails closed and is never modified.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use serde::{Deserialize, Serialize};
+use netlink_packet_route::tc::TcHandle;
 
 use super::backend::{
-    RealTcBackend, RollbackSnapshot, TcBackend, TcExecError, VerifyError, available,
-    capture_installed_object, has_legacy_root_htb, managed_qdiscs, verify_identity_or_err,
-    verify_rollback_ownership, verify_tree,
+    RealTcBackend, TcAction, TcBackend, TcExecError, VerifyError, available,
+    has_landscape_root_handle, has_managed_root_htb, live_class_matches, live_filter_matches,
+    managed_qdiscs, verify_identity_or_err,
 };
-use super::model::{
-    IfaceShaperPlan, Object, ObjectKey, carry_forward_observed, changes, expand_transition, objects,
+use super::model::{IfaceShaperPlan, Object, ROOT_HTB_MAJOR, objects};
+use super::nla::{
+    LiveCakeQdisc, LiveClass, LiveFilter, LiveFwFilter, LiveHtbClass, LiveQdisc, ROOT_HTB_HANDLE,
+    cake_leaf_handle, class_handle,
 };
+use crate::netlink::NetlinkClient;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IfaceIdentity {
@@ -19,356 +35,67 @@ pub(crate) struct IfaceIdentity {
     pub index: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Receipt {
-    pub index: u32,
-    pub tree: Vec<Object>,
-    // The only other possible state if the process died around a tc call.
-    pub pending: Option<Vec<Object>>,
-}
-
-impl Receipt {
-    pub(crate) fn chains(&self) -> Vec<u16> {
-        let mut out: Vec<u16> = self
-            .tree
-            .iter()
-            .filter_map(|o| match o {
-                Object::Cake(link) => Some(link.chain_id),
-                _ => None,
-            })
-            .collect();
-        out.sort_unstable();
-        out.dedup();
-        out
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReconcileOutcome {
-    /// Target plan is active and verified on the interface.
-    /// `dirty == false` guarantees zero disk writes are required.
-    Applied { receipt: Receipt, dirty: bool, chains: Vec<u16> },
-    /// Shaper tree was confirmed removed from the still-present interface.
-    /// `dirty == false` guarantees no disk write/unlink is required.
-    Removed { dirty: bool },
+    /// Target plan is active on the interface.
+    Applied { chains: Vec<u16> },
+    /// Shaper tree was confirmed removed (or already absent) on the interface.
+    Removed,
     /// Interface disappeared (`ENODEV`) during teardown; qdisc tree is gone.
     ConfirmedGone,
-}
-
-#[async_trait::async_trait]
-pub(crate) trait ReceiptJournal: Send {
-    async fn write(&mut self, receipt: Option<Receipt>) -> Result<(), String>;
-}
-
-enum StepFailure {
-    DeviceGone(String),
-    IdentityChanged(String),
-    ForeignDrift(String),
-    Transient(String),
-    /// Command timed out (outcome unknown): halt conservatively without
-    /// destructive rollback and preserve the diagnostic receipt on disk.
-    UnknownOutcome(String),
-    RollbackEligible(String),
-}
-
-impl StepFailure {
-    fn message(&self) -> &str {
-        match self {
-            Self::DeviceGone(m)
-            | Self::IdentityChanged(m)
-            | Self::ForeignDrift(m)
-            | Self::Transient(m)
-            | Self::UnknownOutcome(m)
-            | Self::RollbackEligible(m) => m,
-        }
-    }
-}
-
-async fn write_committed_receipt(
-    journal: &mut dyn ReceiptJournal,
-    index: u32,
-    current: &[Object],
-) -> Result<(), String> {
-    let next = if current.is_empty() {
-        None
-    } else {
-        Some(Receipt { index, tree: current.to_vec(), pending: None })
-    };
-    journal.write(next).await
-}
-
-fn from_verify_err(err: VerifyError) -> StepFailure {
-    match err {
-        VerifyError::DeviceGone(m) => StepFailure::DeviceGone(m),
-        VerifyError::IdentityChanged(m) => StepFailure::IdentityChanged(m),
-        VerifyError::Transient(m) => StepFailure::Transient(m),
-        VerifyError::Mismatch { reason, foreign_detected: true } => {
-            StepFailure::ForeignDrift(reason)
-        }
-        VerifyError::Mismatch { reason, foreign_detected: false } => {
-            StepFailure::RollbackEligible(reason)
-        }
-    }
-}
-
-struct StepError {
-    failure: StepFailure,
-    /// When `backend.run_tc` succeeded before post-step readback capture failed,
-    /// carry the reverse transition so rollback never loses track of the kernel
-    /// mutation that already occurred.
-    mutated_undo: Option<(Option<Object>, Option<Object>)>,
-}
-
-impl StepError {
-    fn pre_mutation(failure: StepFailure) -> Self {
-        Self { failure, mutated_undo: None }
-    }
-}
-
-/// Build the strict set of live object states attributable to this transaction.
-///
-/// Every object in `old` and every completed step in `current` retains its
-/// exact captured runtime attributes (`direct_qlen`, `buffer_ticks`,
-/// `cbuffer_ticks`, `quantum`). Only an optional `in_flight_unobserved` object
-/// whose `tc` command was just invoked without completing initial capture is
-/// permitted to match without captured attributes.
-fn build_allowed_states(
-    old: &[Object],
-    current: &[Object],
-    in_flight_unobserved: Option<&Object>,
-) -> BTreeMap<ObjectKey, Vec<Object>> {
-    let mut allowed: BTreeMap<ObjectKey, Vec<Object>> = BTreeMap::new();
-    let mut push_unique = |obj: Object| {
-        let entry = allowed.entry(obj.key()).or_default();
-        if !entry.contains(&obj) {
-            entry.push(obj);
-        }
-    };
-    for obj in old {
-        push_unique(obj.clone());
-    }
-    for obj in current {
-        push_unique(obj.clone());
-    }
-    if let Some(in_flight) = in_flight_unobserved {
-        push_unique(in_flight.without_observed());
-    }
-    allowed
-}
-
-async fn apply_step(
-    backend: &dyn TcBackend,
-    id: &IfaceIdentity,
-    journal: &mut dyn ReceiptJournal,
-    current: &mut Vec<Object>,
-    from: Option<Object>,
-    to: Option<Object>,
-    rollback_audit: Option<(&BTreeMap<ObjectKey, Vec<Object>>, bool)>,
-) -> Result<Option<Object>, StepError> {
-    verify_identity_or_err(backend, id)
-        .await
-        .map_err(|e| StepError::pre_mutation(from_verify_err(e)))?;
-
-    let (action, target_obj) = match (&from, &to) {
-        (Some(_), Some(obj)) => ("change", obj),
-        (None, Some(obj)) => ("add", obj),
-        (Some(obj), None) => {
-            if let Some((allowed, allow_unconfigured)) = rollback_audit {
-                verify_rollback_ownership(backend, id, allowed, allow_unconfigured)
-                    .await
-                    .map_err(|e| StepError::pre_mutation(from_verify_err(e)))?;
-            } else {
-                verify_tree(backend, id, current, Some(obj))
-                    .await
-                    .map_err(|e| StepError::pre_mutation(from_verify_err(e)))?;
-            }
-            ("del", obj)
-        }
-        (None, None) => unreachable!(),
-    };
-    let args = target_obj.command(&id.name, action);
-
-    let mut pending_next = current.clone();
-    match (&from, &to) {
-        (Some(old_obj), Some(new_obj)) => {
-            let slot =
-                pending_next.iter_mut().find(|o| o.key() == old_obj.key()).ok_or_else(|| {
-                    StepError::pre_mutation(StepFailure::RollbackEligible(
-                        "missing change target".into(),
-                    ))
-                })?;
-            *slot = new_obj.without_observed();
-        }
-        (Some(old_obj), None) => pending_next.retain(|o| o.key() != old_obj.key()),
-        (None, Some(new_obj)) => pending_next.push(new_obj.without_observed()),
-        (None, None) => unreachable!(),
-    }
-
-    journal
-        .write(Some(Receipt {
-            index: id.index,
-            tree: current.clone(),
-            pending: Some(pending_next.clone()),
-        }))
-        .await
-        .map_err(|e| {
-            StepError::pre_mutation(StepFailure::RollbackEligible(format!(
-                "journal write failed: {e}"
-            )))
-        })?;
-
-    // Re-verify interface identity right before invoking `tc` to minimize the
-    // race window after the async disk journal write.
-    if let Err(err) = verify_identity_or_err(backend, id).await {
-        let _ = write_committed_receipt(journal, id.index, current).await;
-        return Err(StepError::pre_mutation(from_verify_err(err)));
-    }
-
-    if let Err(tc_err) = backend.run_tc(&args).await {
-        match tc_err {
-            TcExecError::SpawnFailed(m) | TcExecError::CommandFailed(m) => {
-                // Subprocess never started or exited non-zero (explicit rejection):
-                // this step did NOT commit. Never register `mutated_undo` and never
-                // open an unobserved ownership candidate for `to`, and clear the
-                // uncommitted `pending` intent on disk so neither rollback nor the
-                // next restart can claim or delete an external same-key object.
-                let _ = write_committed_receipt(journal, id.index, current).await;
-                return Err(StepError::pre_mutation(StepFailure::RollbackEligible(m)));
-            }
-            TcExecError::TimedOut(m) => {
-                // Kernel outcome is genuinely unknown: keep the diagnostic pending
-                // receipt written before `run_tc` and halt without destructive
-                // rollback rather than guessing ownership.
-                return Err(StepError::pre_mutation(StepFailure::UnknownOutcome(m)));
-            }
-        }
-    }
-
-    let applied_obj = match to {
-        Some(obj @ (Object::Root { .. } | Object::Class { .. })) => {
-            let unobs = obj.without_observed();
-            match capture_installed_object(backend, id, &unobs).await {
-                Ok(captured) => {
-                    if let Some(slot) = pending_next.iter_mut().find(|o| o.key() == captured.key())
-                    {
-                        *slot = captured.clone();
-                    }
-                    *current = pending_next;
-                    Some(captured)
-                }
-                Err(err) => {
-                    // `tc` already mutated the kernel! Advance `current` AND
-                    // return the undo transition so rollback/recovery includes it.
-                    *current = pending_next;
-                    return Err(StepError {
-                        failure: from_verify_err(err),
-                        mutated_undo: Some((Some(unobs), from)),
-                    });
-                }
-            }
-        }
-        Some(other) => {
-            *current = pending_next;
-            Some(other)
-        }
-        None => {
-            *current = pending_next;
-            None
-        }
-    };
-
-    Ok(applied_obj)
-}
-
-fn live_matches_object(live: Option<&Object>, expected: Option<&Object>) -> bool {
-    match (live, expected) {
-        (None, None) => true,
-        (Some(a), Some(b)) => {
-            a == b
-                || (a.semantic_eq(b)
-                    && matches!(
-                        b,
-                        Object::Root { direct_qlen: None, .. }
-                            | Object::Class { observed: None, .. }
-                    ))
-        }
-        _ => false,
-    }
-}
-
-struct RollbackPlan<'a> {
-    old: &'a [Object],
-    allowed: &'a BTreeMap<ObjectKey, Vec<Object>>,
-    snapshot: RollbackSnapshot,
-}
-
-async fn run_rollback(
-    backend: &dyn TcBackend,
-    id: &IfaceIdentity,
-    journal: &mut dyn ReceiptJournal,
-    current: &mut Vec<Object>,
-    plan: RollbackPlan<'_>,
-    undo: Vec<(Option<Object>, Option<Object>)>,
-) -> Result<(), String> {
-    let allow_unconfigured = plan.old.is_empty() || plan.allowed.is_empty();
-
-    // Sync `current` to the proven live snapshot before stepping backward.
-    *current = plan.snapshot.present.values().cloned().collect();
-    current.sort_by_key(Object::install_order);
-
-    for (from, to) in undo.into_iter().rev() {
-        let key = from.as_ref().or(to.as_ref()).expect("undo transition has object").key();
-        let live_obj = current.iter().find(|o| o.key() == key).cloned();
-        if live_matches_object(live_obj.as_ref(), to.as_ref()) {
-            // Already matches the baseline state (e.g., partial apply never
-            // materialized this object); nothing to undo for this key.
-            continue;
-        }
-        let actual_from = live_obj;
-        for (sub_from, sub_to) in expand_transition(actual_from, to) {
-            apply_step(
-                backend,
-                id,
-                journal,
-                current,
-                sub_from,
-                sub_to,
-                Some((plan.allowed, allow_unconfigured)),
-            )
-            .await
-            .map_err(|e| e.failure.message().to_string())?;
-        }
-    }
-
-    let verified_old = verify_tree(backend, id, plan.old, None).await.map_err(|e| e.to_string())?;
-    let next = if verified_old.is_empty() {
-        None
-    } else {
-        Some(Receipt { index: id.index, tree: verified_old, pending: None })
-    };
-    journal.write(next).await
 }
 
 pub(crate) async fn preflight_tc_support(backend: &dyn TcBackend) -> Result<(), String> {
     backend.check_tc_support().await
 }
 
-pub(crate) async fn reconcile_iface(
+pub(crate) async fn reconcile_iface_with_client(
+    client: &NetlinkClient,
     id: &IfaceIdentity,
-    receipt: Option<&Receipt>,
-    journal: &mut dyn ReceiptJournal,
     plan: Option<&IfaceShaperPlan>,
 ) -> Result<ReconcileOutcome, String> {
-    static BACKEND: std::sync::OnceLock<RealTcBackend> = std::sync::OnceLock::new();
-    let backend = BACKEND.get_or_init(RealTcBackend::new);
-    reconcile_iface_with_backend(backend, id, receipt, journal, plan).await
+    let backend = RealTcBackend::with_client(client.clone());
+    reconcile_iface_with_backend(&backend, id, plan).await
+}
+
+#[cfg(test)]
+pub(crate) async fn reconcile_iface(
+    id: &IfaceIdentity,
+    plan: Option<&IfaceShaperPlan>,
+) -> Result<ReconcileOutcome, String> {
+    let backend = RealTcBackend::new();
+    reconcile_iface_with_backend(&backend, id, plan).await
+}
+
+fn plan_chains(desired: &[Object]) -> Vec<u16> {
+    let mut chains: Vec<u16> = desired
+        .iter()
+        .filter_map(|o| match o {
+            Object::Cake(link) => Some(link.chain_id),
+            _ => None,
+        })
+        .collect();
+    chains.sort_unstable();
+    chains.dedup();
+    chains
+}
+
+async fn apply_checked(
+    backend: &dyn TcBackend,
+    id: &IfaceIdentity,
+    action: TcAction,
+    obj: &Object,
+) -> Result<(), TcExecError> {
+    match verify_identity_or_err(backend, id).await {
+        Ok(()) => backend.apply_object(id, action, obj).await,
+        Err(VerifyError::DeviceGone(m)) => Err(TcExecError::DeviceGone(m)),
+        Err(other) => Err(TcExecError::Failed(other.to_string())),
+    }
 }
 
 pub(crate) async fn reconcile_iface_with_backend(
     backend: &dyn TcBackend,
     id: &IfaceIdentity,
-    receipt: Option<&Receipt>,
-    journal: &mut dyn ReceiptJournal,
     plan: Option<&IfaceShaperPlan>,
 ) -> Result<ReconcileOutcome, String> {
     if let Err(err) = verify_identity_or_err(backend, id).await {
@@ -378,234 +105,285 @@ pub(crate) async fn reconcile_iface_with_backend(
         return Err(err.to_string());
     }
 
-    let rows =
-        managed_qdiscs(backend.show("qdisc", &id.name, None).await.map_err(|e| e.to_string())?);
-    let mut recovered_dirty = false;
-    let mut old = if available(backend, &id.name, &rows, true).await.map_err(|e| e.to_string())? {
-        if receipt.is_some() {
-            recovered_dirty = true;
-        }
-        Vec::new()
-    } else {
-        let Some(owner) = receipt.filter(|r| r.index == id.index) else {
-            if has_legacy_root_htb(&rows) {
+    let qdiscs = managed_qdiscs(backend.list_qdiscs(id).await.map_err(|e| e.to_string())?);
+    let is_owned = has_managed_root_htb(&qdiscs);
+
+    // ---- Teardown path (`plan == None`) ----
+    let Some(plan) = plan else {
+        if !is_owned {
+            if has_landscape_root_handle(&qdiscs) {
                 return Err(format!(
-                    "unowned legacy root qdisc (handle 1: default 0xfff) on '{}'; \
-                     remove it manually before enabling managed reconciliation",
+                    "degraded or modified 4c53: root qdisc on '{}'; refusing to assume removed",
                     id.name
                 ));
             }
-            return Err("unowned root qdisc".into());
-        };
-        if let Some(next) = &owner.pending
-            && let Ok(captured) = verify_tree(backend, id, next, None).await
-        {
-            recovered_dirty = true;
-            captured
-        } else {
-            let captured =
-                verify_tree(backend, id, &owner.tree, None).await.map_err(|e| e.to_string())?;
-            if owner.pending.is_some() || captured != owner.tree {
-                recovered_dirty = true;
-            }
-            captured
+            // No `0x4c53:` root is present (interface is unconfigured or holds
+            // an unrelated foreign root qdisc); leave kernel state untouched.
+            return Ok(ReconcileOutcome::Removed);
+        }
+        match apply_checked(backend, id, TcAction::Del, &Object::Root).await {
+            Ok(()) => return Ok(ReconcileOutcome::Removed),
+            Err(TcExecError::DeviceGone(_)) => return Ok(ReconcileOutcome::ConfirmedGone),
+            Err(TcExecError::Failed(msg)) => return Err(msg),
         }
     };
 
-    old.sort_by_key(Object::install_order);
-    let default = match old.first() {
-        Some(Object::Root { default, .. }) => *default,
-        None => rand::random_range(0x1000..0xffff),
-        _ => return Err("invalid root receipt".into()),
+    let is_unconfigured = if is_owned {
+        false
+    } else {
+        available(backend, id, &qdiscs, true).await.map_err(|e| e.to_string())?
     };
-    let mut new = match plan {
-        Some(p) => objects(p, default)?,
-        None => Vec::new(),
-    };
-    carry_forward_observed(&old, &mut new);
 
-    let ops = changes(&old, &new);
-    if ops.is_empty() {
-        return match plan {
-            Some(_) => {
-                let final_receipt = Receipt { index: id.index, tree: old, pending: None };
-                let chains = final_receipt.chains();
-                Ok(ReconcileOutcome::Applied {
-                    receipt: final_receipt,
-                    dirty: recovered_dirty,
-                    chains,
-                })
-            }
-            None => Ok(ReconcileOutcome::Removed { dirty: recovered_dirty }),
-        };
+    if !is_owned && !is_unconfigured {
+        return Err(format!("unowned root qdisc on '{}'", id.name));
     }
 
-    // Verify local `tc` JSON capability before performing any kernel write.
-    backend.check_tc_support().await?;
+    // ---- Validate desired plan ----
+    let desired = objects(plan)?;
+    let chains = plan_chains(&desired);
 
-    let mut current = old.clone();
-    let mut undo: Vec<(Option<Object>, Option<Object>)> = Vec::new();
-    let allow_unconfigured = old.is_empty() || new.is_empty();
+    // ---- Fresh install onto unconfigured interface ----
+    if !is_owned {
+        backend.check_tc_support().await?;
+        for obj in &desired {
+            apply_checked(backend, id, TcAction::Add, obj).await.map_err(|e| e.to_string())?;
+        }
+        return Ok(ReconcileOutcome::Applied { chains });
+    }
 
-    for (from, to) in ops {
-        match apply_step(backend, id, journal, &mut current, from.clone(), to.clone(), None).await {
-            Ok(applied) => {
-                undo.push((applied, from));
+    // ---- Declarative convergence against live `0x4c53:` tree ----
+    let live_classes =
+        backend.list_classes(id, Some(ROOT_HTB_HANDLE)).await.map_err(|e| e.to_string())?;
+    let live_filters =
+        backend.list_filters(id, ROOT_HTB_HANDLE).await.map_err(|e| e.to_string())?;
+
+    let mut htb_classes: BTreeMap<u16, &LiveHtbClass> = BTreeMap::new();
+    let mut extra_classes: Vec<(TcHandle, TcHandle)> = Vec::new();
+    for cls in &live_classes {
+        match cls {
+            LiveClass::Htb(c) if c.handle.major == ROOT_HTB_MAJOR => {
+                htb_classes.insert(c.handle.minor, c);
             }
-            Err(step_err) => {
-                let was_mutated = step_err.mutated_undo.is_some();
-                if let Some(mutated) = step_err.mutated_undo {
-                    undo.push(mutated);
-                }
-                match step_err.failure {
-                    StepFailure::DeviceGone(msg) => {
-                        if plan.is_none() {
-                            return Ok(ReconcileOutcome::ConfirmedGone);
-                        }
-                        return Err(format!("interface disappeared mid-reconcile: {msg}"));
-                    }
-                    StepFailure::IdentityChanged(msg) => {
-                        return Err(format!(
-                            "interface identity changed mid-reconcile (halted without rollback): {msg}"
-                        ));
-                    }
-                    StepFailure::ForeignDrift(msg) => {
-                        if !was_mutated {
-                            let _ = journal
-                                .write(Some(Receipt {
-                                    index: id.index,
-                                    tree: current.clone(),
-                                    pending: None,
-                                }))
-                                .await;
-                        }
-                        return Err(format!(
-                            "external drift detected mid-reconcile (halted without rollback): {msg}"
-                        ));
-                    }
-                    StepFailure::Transient(msg) => {
-                        if !was_mutated {
-                            let _ = journal
-                                .write(Some(Receipt {
-                                    index: id.index,
-                                    tree: old,
-                                    pending: Some(current),
-                                }))
-                                .await;
-                        }
-                        return Err(format!(
-                            "transient observation error mid-reconcile (receipt preserved): {msg}"
-                        ));
-                    }
-                    StepFailure::UnknownOutcome(msg) => {
-                        return Err(format!(
-                            "command outcome unknown mid-reconcile (halted without rollback, receipt preserved for diagnosis): {msg}"
-                        ));
-                    }
-                    StepFailure::RollbackEligible(err) => {
-                        let in_flight = if was_mutated { to.as_ref() } else { None };
-                        let allowed = build_allowed_states(&old, &current, in_flight);
-                        match verify_rollback_ownership(backend, id, &allowed, allow_unconfigured)
+            LiveClass::Htb(c) => extra_classes.push((c.parent, c.handle)),
+            LiveClass::Other { parent, handle, .. } => extra_classes.push((*parent, *handle)),
+            LiveClass::Mq { .. } => {}
+        }
+    }
+
+    let mut cakes_by_class: BTreeMap<u16, &LiveCakeQdisc> = BTreeMap::new();
+    let mut non_cake_leaves: Vec<(TcHandle, TcHandle)> = Vec::new();
+    for q in &qdiscs {
+        match q {
+            LiveQdisc::RootHtb(_) => {}
+            LiveQdisc::Cake(c) if c.parent.major == ROOT_HTB_MAJOR => {
+                cakes_by_class.insert(c.parent.minor, c);
+            }
+            LiveQdisc::Cake(c) => non_cake_leaves.push((c.parent, c.handle)),
+            LiveQdisc::Other { parent, handle, .. }
+                if parent.major == ROOT_HTB_MAJOR && *handle != TcHandle::UNSPEC =>
+            {
+                non_cake_leaves.push((*parent, *handle));
+            }
+            LiveQdisc::DefaultLeaf { parent, handle, .. }
+                if parent.major == ROOT_HTB_MAJOR && *handle != TcHandle::UNSPEC =>
+            {
+                non_cake_leaves.push((*parent, *handle));
+            }
+            _ => {}
+        }
+    }
+
+    let mut fw_filters: BTreeMap<u16, Vec<&LiveFwFilter>> = BTreeMap::new();
+    let mut foreign_filters: Vec<(u16, u16, u32, String, TcHandle)> = Vec::new();
+    for flt in &live_filters {
+        match flt {
+            LiveFilter::Fw(f) => {
+                fw_filters.entry(f.pref).or_default().push(f);
+            }
+            LiveFilter::FwProtoHeader { .. } => {}
+            LiveFilter::Other { kind, pref, protocol, chain, handle } => {
+                foreign_filters.push((*pref, *protocol, *chain, kind.clone(), *handle));
+            }
+        }
+    }
+
+    let mut desired_classes: HashSet<u16> = HashSet::new();
+    let mut desired_cakes: HashSet<u16> = HashSet::new();
+    let mut desired_filters: HashSet<u16> = HashSet::new();
+    let mut mutated = false;
+
+    // 0. Remove any foreign/malformed root filters BEFORE adding desired `fw`
+    //    filters so same-pref classifier conflicts or `handle=0` proto deletions
+    //    cannot interfere with newly installed desired filters.
+    for (pref, protocol, chain, kind, handle) in foreign_filters {
+        verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+        backend
+            .delete_stale_filter(id, ROOT_HTB_HANDLE, pref, protocol, chain, &kind, handle)
+            .await
+            .map_err(|e| e.to_string())?;
+        mutated = true;
+    }
+
+    // 1. Add / update desired objects (classes -> cakes -> filters).
+    for obj in &desired {
+        match obj {
+            Object::Root => {}
+            Object::Class { id: minor, rate_kbps } => {
+                desired_classes.insert(*minor);
+                match htb_classes.get(minor) {
+                    Some(live) if live_class_matches(live, *minor, *rate_kbps) => {}
+                    Some(_) => {
+                        apply_checked(backend, id, TcAction::Change, obj)
                             .await
-                        {
-                            Ok(snap) => {
-                                let rollback = run_rollback(
-                                    backend,
-                                    id,
-                                    journal,
-                                    &mut current,
-                                    RollbackPlan { old: &old, allowed: &allowed, snapshot: snap },
-                                    undo,
-                                )
-                                .await;
-                                return Err(format!("{err}; rollback: {rollback:?}"));
-                            }
-                            Err(VerifyError::Transient(t_err)) => {
-                                return Err(format!(
-                                    "{err}; transient failure during rollback audit (receipt preserved): {t_err}"
-                                ));
-                            }
-                            Err(audit_err) => {
-                                return Err(format!(
-                                    "{err}; rollback halted due to external drift: {audit_err}"
-                                ));
-                            }
-                        }
+                            .map_err(|e| e.to_string())?;
+                        mutated = true;
+                    }
+                    None => {
+                        apply_checked(backend, id, TcAction::Add, obj)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        mutated = true;
                     }
                 }
             }
+            Object::Cake(link) => {
+                desired_cakes.insert(link.chain_id);
+                // If an unexpected non-CAKE qdisc sits on this class, remove it first.
+                let class_parent = class_handle(link.chain_id);
+                non_cake_leaves.retain(|&(parent, _)| parent != class_parent);
+                for q in &qdiscs {
+                    match q {
+                        LiveQdisc::Other { parent, handle, .. }
+                        | LiveQdisc::DefaultLeaf { parent, handle, .. }
+                            if *parent == class_parent && *handle != TcHandle::UNSPEC =>
+                        {
+                            verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+                            backend
+                                .delete_stale_qdisc(id, *parent, *handle)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            mutated = true;
+                        }
+                        _ => {}
+                    }
+                }
+
+                match cakes_by_class.get(&link.chain_id) {
+                    Some(live) if live.matches_spec(link) => {}
+                    Some(live) => {
+                        // Rebuild CAKE if its handle differs or when clearing MPU back to 0.
+                        let needs_rebuild = live.handle != cake_leaf_handle(link.chain_id)
+                            || (live.mpu != 0 && link.mpu == 0);
+                        if needs_rebuild {
+                            verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+                            backend
+                                .delete_stale_qdisc(id, live.parent, live.handle)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            apply_checked(backend, id, TcAction::Add, obj)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                        } else {
+                            apply_checked(backend, id, TcAction::Change, obj)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                        }
+                        mutated = true;
+                    }
+                    None => {
+                        apply_checked(backend, id, TcAction::Add, obj)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        mutated = true;
+                    }
+                }
+            }
+            Object::Filter(fid) => {
+                desired_filters.insert(*fid);
+                let live_list = fw_filters.get(fid).map(Vec::as_slice).unwrap_or(&[]);
+                let exact_match = live_list.len() == 1 && live_filter_matches(live_list[0], *fid);
+                if !exact_match {
+                    for stale in live_list {
+                        verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+                        backend
+                            .delete_stale_filter(
+                                id,
+                                ROOT_HTB_HANDLE,
+                                stale.pref,
+                                stale.protocol,
+                                stale.chain,
+                                "fw",
+                                TcHandle::from(stale.mark),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
+                    apply_checked(backend, id, TcAction::Add, obj)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    mutated = true;
+                }
+            }
         }
     }
 
-    // Unified final verification handling (P0-315-03):
-    // 1. Transient read failures retry once, then preserve pending receipt.
-    // 2. Any mismatch MUST pass `verify_rollback_ownership` proving every live
-    //    object belongs to `{old, new}` with zero foreign root/child/leaf filters;
-    //    unattributable third-party changes halt conservatively without rollback.
-    let final_check = match verify_tree(backend, id, &current, None).await {
-        Ok(captured) => Ok(captured),
-        Err(VerifyError::Transient(_)) => verify_tree(backend, id, &current, None).await,
-        Err(other) => Err(other),
-    };
-
-    match final_check {
-        Ok(captured) => match plan {
-            Some(_) => {
-                let final_receipt = Receipt { index: id.index, tree: captured, pending: None };
-                let chains = final_receipt.chains();
-                Ok(ReconcileOutcome::Applied { receipt: final_receipt, dirty: true, chains })
-            }
-            None => Ok(ReconcileOutcome::Removed { dirty: true }),
-        },
-        Err(VerifyError::DeviceGone(_)) if plan.is_none() => Ok(ReconcileOutcome::ConfirmedGone),
-        Err(VerifyError::DeviceGone(msg)) => {
-            Err(format!("interface disappeared before final verification: {msg}"))
-        }
-        Err(VerifyError::IdentityChanged(msg)) => Err(format!(
-            "interface identity changed before final verification (halted without rollback): {msg}"
-        )),
-        Err(VerifyError::Transient(msg)) => {
-            let _ = journal
-                .write(Some(Receipt { index: id.index, tree: old, pending: Some(current) }))
-                .await;
-            Err(format!(
-                "final verification transient failure (receipt preserved for recovery): {msg}"
-            ))
-        }
-        Err(VerifyError::Mismatch { reason, .. }) => {
-            // Every step in `ops` already completed initial capture, so final
-            // verification rollback audit permits ZERO unobserved candidates.
-            let allowed = build_allowed_states(&old, &current, None);
-            match verify_rollback_ownership(backend, id, &allowed, allow_unconfigured).await {
-                Ok(snap) => {
-                    let rollback = run_rollback(
-                        backend,
+    // 2. Prune stale objects under our `0x4c53:` root (filters -> leaf qdiscs -> classes).
+    for (pref, list) in &fw_filters {
+        if !desired_filters.contains(pref) {
+            for stale in list {
+                verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+                backend
+                    .delete_stale_filter(
                         id,
-                        journal,
-                        &mut current,
-                        RollbackPlan { old: &old, allowed: &allowed, snapshot: snap },
-                        undo,
+                        ROOT_HTB_HANDLE,
+                        stale.pref,
+                        stale.protocol,
+                        stale.chain,
+                        "fw",
+                        TcHandle::from(stale.mark),
                     )
-                    .await;
-                    Err(format!("final verification failed ({reason}); rollback: {rollback:?}"))
-                }
-                Err(VerifyError::Transient(t_err)) => {
-                    let _ = journal
-                        .write(Some(Receipt { index: id.index, tree: old, pending: Some(current) }))
-                        .await;
-                    Err(format!(
-                        "final verification transient failure during rollback audit (receipt preserved for recovery): {t_err}"
-                    ))
-                }
-                Err(drift_err) => {
-                    let _ = journal
-                        .write(Some(Receipt { index: id.index, tree: old, pending: Some(current) }))
-                        .await;
-                    Err(format!(
-                        "final verification detected external drift (halted without rollback): {reason}; {drift_err}"
-                    ))
-                }
+                    .await
+                    .map_err(|e| e.to_string())?;
+                mutated = true;
             }
         }
     }
+
+    for (minor, cake) in &cakes_by_class {
+        if !desired_cakes.contains(minor) {
+            verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+            backend
+                .delete_stale_qdisc(id, cake.parent, cake.handle)
+                .await
+                .map_err(|e| e.to_string())?;
+            mutated = true;
+        }
+    }
+    for (parent, handle) in non_cake_leaves {
+        verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+        backend.delete_stale_qdisc(id, parent, handle).await.map_err(|e| e.to_string())?;
+        mutated = true;
+    }
+
+    for (minor, cls) in &htb_classes {
+        if !desired_classes.contains(minor) {
+            verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+            backend
+                .delete_stale_class(id, cls.parent, cls.handle)
+                .await
+                .map_err(|e| e.to_string())?;
+            mutated = true;
+        }
+    }
+    for (parent, handle) in extra_classes {
+        verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+        backend.delete_stale_class(id, parent, handle).await.map_err(|e| e.to_string())?;
+        mutated = true;
+    }
+
+    if mutated {
+        verify_identity_or_err(backend, id).await.map_err(|e| e.to_string())?;
+    }
+
+    Ok(ReconcileOutcome::Applied { chains })
 }

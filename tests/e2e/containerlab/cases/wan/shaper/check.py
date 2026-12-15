@@ -126,7 +126,7 @@ def cake_installed(chain):
     text = qdisc_text()
     return (
         f"cake {leaf}:" in text
-        and f"parent 1:{chain:x}" in text
+        and f"parent 4c53:{chain:x}" in text
         and "diffserv4" in text
     )
 

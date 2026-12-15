@@ -24,6 +24,7 @@ use landscape::{
     lan_service::lan_ipv6_service::LanIPv6ManagerService,
     lan_service::lan_route_service::RouteLanServiceManagerService,
     metric::MetricService,
+    netlink::NetlinkClient,
     sys_service::route::IpRouteService,
     sys_service::{
         config_service::LandscapeConfigService, dns_service::LandscapeDnsService,
@@ -300,10 +301,11 @@ pub(crate) async fn build_app(
     // desired `shaped_chains` BEFORE attaching LAN XDP programs so neither
     // configured shaped chains nor residual kernel trees from a prior crash can
     // bypass TC before the initial `reconcile_once()` succeeds.
+    let netlink_client = NetlinkClient::new();
     let wan_shaper_service = WanShaperService::new(
         db_store_provider.clone(),
         Arc::new(XdpShaperDataplane::new(
-            TcShaperDataplane::new(),
+            TcShaperDataplane::with_netlink(netlink_client),
             ebpf_rt.backbone().shaped_chains.clone(),
         )),
     );

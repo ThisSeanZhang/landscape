@@ -92,15 +92,15 @@ pub trait WanShaperDataplane: Send + Sync {
         Vec::new()
     }
 
-    /// Startup/readiness preflight validating runtime state storage and kernel
-    /// tool support before shaper traffic depends on it.
+    /// Startup/readiness preflight validating kernel netlink TC support before
+    /// shaper traffic depends on it.
     async fn preflight(&self) -> Result<(), String> {
         Ok(())
     }
 
     /// Apply `plans` and authoritatively evaluate any additional `retire_ifaces`
     /// that upper layers (such as XDP pre-published switches) are waiting to
-    /// retire even if no receipt exists on disk yet.
+    /// retire even if no managed qdisc exists on the interface yet.
     async fn reconcile_report_with_retirements(
         &self,
         plans: &[IfaceShaperPlan],
