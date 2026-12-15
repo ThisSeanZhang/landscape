@@ -215,8 +215,11 @@ struct RefEntry {
 #[derive(Clone)]
 pub struct ImageStore {
     root: PathBuf,
-    /// Shared OCI registry client with explicit connect/read timeouts.
-    client: Arc<Client>,
+    /// Lazily initialized OCI registry client with explicit connect/read
+    /// timeouts. Constructed on first uncached pull so environments without
+    /// system CA certificates can still boot and run local images without
+    /// panicking inside `oci_client::Client::new`.
+    client: Arc<tokio::sync::OnceCell<Client>>,
     /// In-process per-layer locks so concurrent pulls do not unpack the same
     /// layer twice.
     layer_locks: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -232,18 +235,30 @@ pub struct ImageStore {
 
 impl ImageStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        let config = ClientConfig {
-            connect_timeout: Some(REGISTRY_CONNECT_TIMEOUT),
-            read_timeout: Some(REGISTRY_READ_TIMEOUT),
-            ..Default::default()
-        };
         Self {
             root: root.into(),
-            client: Arc::new(Client::new(config)),
+            client: Arc::new(tokio::sync::OnceCell::new()),
             layer_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             maintenance: Arc::new(tokio::sync::RwLock::new(())),
             xattr_verified: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    async fn registry_client(&self) -> ContainerResult<&Client> {
+        self.client
+            .get_or_try_init(|| async {
+                let config = ClientConfig {
+                    connect_timeout: Some(REGISTRY_CONNECT_TIMEOUT),
+                    read_timeout: Some(REGISTRY_READ_TIMEOUT),
+                    ..Default::default()
+                };
+                Client::try_from(config).map_err(|e| {
+                    ContainerError::Runtime(format!(
+                        "failed to initialize OCI registry client: {e}"
+                    ))
+                })
+            })
+            .await
     }
 
     /// Verify that the store filesystem can hold the overlayfs xattr markers
@@ -454,7 +469,7 @@ impl ImageStore {
             .parse()
             .map_err(|e| ContainerError::Runtime(format!("invalid image reference: {e}")))?;
 
-        let client = &self.client;
+        let client = self.registry_client().await?;
         let (manifest, manifest_digest, config_json) = client
             .pull_manifest_and_config(&reference, &RegistryAuth::Anonymous)
             .await
