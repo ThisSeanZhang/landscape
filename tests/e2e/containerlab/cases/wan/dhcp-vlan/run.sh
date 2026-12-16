@@ -34,11 +34,23 @@ prepare_peers() {
         --log-dhcp \
         --log-facility=/tmp/dnsmasq.log
 
+    # Reuse the inner VID on a second link over QinQ, with a separate DHCP pool.
+    docker exec "$wan" sh -ec '
+        ip link add link eth1 name eth1.100 type vlan protocol 802.1ad id 100
+        ip link set eth1.100 up
+        ip link add link eth1.100 name eth1.100.41 type vlan id 41
+        ip link set eth1.100.41 up
+        ip addr add 203.0.113.1/24 dev eth1.100.41
+    '
+    docker exec -d "$wan" dnsmasq --no-daemon --port=0 --bind-interfaces \
+        --interface=eth1.100.41 --dhcp-range=203.0.113.50,203.0.113.60,255.255.255.0,2m \
+        --dhcp-leasefile=/tmp/qinq.leases --log-dhcp --log-facility=/tmp/qinq.log
+
     start_capture "$wan" 'vlan 41'
 }
 
 case_diagnostics() {
-    docker exec "$wan" sh -c 'cat /tmp/dnsmasq.log 2>/dev/null || true'
+    docker exec "$wan" sh -c 'cat /tmp/dnsmasq.log /tmp/qinq.log 2>/dev/null || true'
     docker exec "$wan" sh -c 'cat /tmp/dnsmasq.leases 2>/dev/null || true'
     docker exec "$wan" tcpdump -nn -e -c 60 -r /tmp/exchange.pcap || true
     docker exec "$router" ip -br link || true

@@ -17,3 +17,6 @@ unicast T1 lease renewal without creating a kernel `wan0.41` VLAN device.
    completes a unicast T1 renew (`DHCPACK(eth1.41)`).
 4. `tcpdump -e` on `wan` `eth1` confirms `802.1Q vlan 41` on ARP, DHCP, and
    HTTP frames.
+5. A second Ethernet WanLink on the same `wan0` obtains a separate DHCP lease
+   over QinQ 100/41. Both routes must coexist. Deleting the second link must
+   leave the first address, route and LAN-to-WAN HTTP forwarding intact.

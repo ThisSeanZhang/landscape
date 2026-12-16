@@ -1603,6 +1603,30 @@ fn ipv4_wan_reachable_updates_withdraw_old_host_32_and_preserve_unrelated_bucket
 }
 
 #[test]
+fn shared_wan_iface_renews_and_withdraws_only_its_own_link() {
+    run_async_test(async {
+        let service = IpRouteService::new(std::sync::Arc::new(RecordingRouteDataplane::default()));
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let route = |n| {
+            ipv4_lan_route(2, "wan0", Ipv4Addr::new(192, 0, 2, n), 24, LanRouteMode::WanReachable)
+        };
+        service.insert_ipv4_wan_reachable(a, route(1)).await;
+        service.insert_ipv4_wan_reachable(b, route(2)).await;
+        service.insert_ipv4_wan_reachable(a, route(3)).await;
+        let all = service.get_all_ipv4_lan_routes().await;
+        assert_eq!(all.len(), 2);
+        assert!(all.values().flatten().any(|info| info == &route(3)));
+        service.remove_ipv4_wan_reachable(a).await;
+        let remaining: Vec<_> =
+            service.get_all_ipv4_lan_routes().await.into_values().flatten().collect();
+        assert_eq!(remaining, vec![route(2)]);
+        service.remove_ipv4_wan_reachable(b).await;
+        assert!(service.get_all_ipv4_lan_routes().await.is_empty());
+    });
+}
+
+#[test]
 fn ipv4_wan_reachable_two_owners_same_host_ip_survivor_handoff() {
     run_async_test(async {
         let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());

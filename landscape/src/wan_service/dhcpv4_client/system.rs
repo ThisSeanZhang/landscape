@@ -76,7 +76,7 @@ pub(crate) async fn apply_lease(
     if !run_ip_cmd(&args).await {
         if changed {
             services.route_service.remove_ipv4_link_route(config.link_id).await;
-            services.route_service.remove_ipv4_lan_route(&config.iface_name).await;
+            services.route_service.remove_ipv4_wan_reachable(config.link_id).await;
             services.chain_dataplane.unbind_wan_ipv4();
         } else {
             *applied = prev;
@@ -95,7 +95,7 @@ pub(crate) async fn apply_lease(
         prefix: params.prefix as u8,
         mode: LanRouteMode::WanReachable,
     };
-    services.route_service.insert_ipv4_lan_route(&config.iface_name, lan_info).await;
+    services.route_service.insert_ipv4_wan_reachable(config.link_id, lan_info).await;
 
     let gateway_ip = match params.options.get(OptionCode::Router) {
         Some(DhcpOption::Router(router_ips)) => router_ips.first().copied(),
@@ -144,7 +144,7 @@ pub(crate) async fn release(
     }
 
     services.route_service.remove_ipv4_link_route(config.link_id).await;
-    services.route_service.remove_ipv4_lan_route(&config.iface_name).await;
+    services.route_service.remove_ipv4_wan_reachable(config.link_id).await;
     services.chain_dataplane.unbind_wan_ipv4();
 }
 

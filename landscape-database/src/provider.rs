@@ -187,6 +187,7 @@ macro_rules! define_store {
                 for iface in &cfg.ifaces {
                     iface.validate()?;
                 }
+                crate::wan_link::repository::validate_carrier_bindings(&cfg.wan_links)?;
                 for route in &cfg.static_routes {route.validate()?;}
                 crate::lan_network::orphan::replace(txn, cfg.orphan_lan_services).await?;
                 truncate_tables_reverse!(

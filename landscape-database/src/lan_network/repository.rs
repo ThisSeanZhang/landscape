@@ -61,16 +61,6 @@ crate::impl_repository!(
     (DBId, String)
 );
 
-pub(crate) fn wan_vids(vlan: &WanLinkVlanConfig) -> impl Iterator<Item = u16> {
-    match *vlan {
-        WanLinkVlanConfig::None => [None, None],
-        WanLinkVlanConfig::Single { vid, .. } => [Some(vid), None],
-        WanLinkVlanConfig::QinQ { s_vid, c_vid, .. } => [Some(s_vid), Some(c_vid)],
-    }
-    .into_iter()
-    .flatten()
-}
-
 /// Wire tags may repeat on isolated ports. No switch VID may use any of them.
 async fn wire_vids(txn: &DatabaseTransaction) -> Result<HashMap<u16, String>, DbError> {
     let mut tags = HashMap::new();
@@ -94,7 +84,8 @@ async fn wire_vids(txn: &DatabaseTransaction) -> Result<HashMap<u16, String>, Db
         .await
         .map_err(DbError::database)?;
     for (name, vlan) in links {
-        for vid in wan_vids(&decode_json(vlan, "vlan")?) {
+        let vlan: WanLinkVlanConfig = decode_json(vlan, "vlan")?;
+        for vid in vlan.ingress_vids().into_iter().flatten() {
             tags.insert(vid, name.clone());
         }
     }

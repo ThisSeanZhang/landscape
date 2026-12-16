@@ -162,6 +162,17 @@ impl IpRouteService {
         removed
     }
 
+    // Multiple VLAN links share a Linux interface. Their addresses must be
+    // replaced and withdrawn independently, even when the prefixes overlap.
+    pub async fn insert_ipv4_wan_reachable(&self, link_id: uuid::Uuid, info: LanRouteInfo) {
+        debug_assert_eq!(info.mode, LanRouteMode::WanReachable);
+        self.insert_ipv4_lan_route(&format!("wan:{link_id}"), info).await;
+    }
+
+    pub async fn remove_ipv4_wan_reachable(&self, link_id: uuid::Uuid) {
+        self.remove_ipv4_lan_route(&format!("wan:{link_id}")).await;
+    }
+
     pub async fn insert_ipv4_lan_route(&self, key: &str, info: LanRouteInfo) {
         let mut routes = self.ipv4_lan_ifaces.write().await;
         let update = self.upsert_ipv4_lan_routes_for_owner(&mut routes, key, info);

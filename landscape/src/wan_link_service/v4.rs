@@ -234,7 +234,7 @@ async fn run_static_v4(
         prefix: ipv4_mask,
         mode: LanRouteMode::WanReachable,
     };
-    route_service.insert_ipv4_lan_route(&iface_name, lan_info).await;
+    route_service.insert_ipv4_wan_reachable(link_id, lan_info).await;
 
     if let Some(default_router_ip) = default_router_ip
         && !default_router_ip.is_broadcast()
@@ -283,7 +283,7 @@ async fn run_static_v4(
         .output();
 
     route_service.remove_ipv4_link_route(link_id).await;
-    route_service.remove_ipv4_lan_route(&iface_name).await;
+    route_service.remove_ipv4_wan_reachable(link_id).await;
     chain_dataplane.unbind_wan_ipv4();
     swap_if_changed(&v4_runtime, V4Runtime::Stopped);
     service_status.just_change_status(ServiceStatus::Stop);

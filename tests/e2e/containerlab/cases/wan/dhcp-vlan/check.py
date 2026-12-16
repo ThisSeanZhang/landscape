@@ -21,11 +21,14 @@ def peer(node, *args):
     return command("docker", "exec", node, *args)
 
 
-def api(path, update=None):
+def api(path, update=None, method="PUT"):
     args = ["bash", api_script, router, f"services/{path}"]
+    if method == "DELETE":
+        command(*args, "-X", method)
+        return
     if update is None:
         return json.loads(command(*args))["data"]
-    return json.loads(command(*args, "-X", "PUT", "--json", "@-", body=json.dumps(update)))["data"]
+    return json.loads(command(*args, "-X", method, "--json", "@-", body=json.dumps(update)))["data"]
 
 
 def wait_for(description, predicate, timeout=20):
@@ -127,3 +130,46 @@ assert any("BOOTP/DHCP" in line or ".67" in line or ".68" in line for line in vl
 )
 assert any(".8080" in line for line in vlan_lines), "No VLAN 41 HTTP frames captured on WAN eth1"
 print(f"PASS wire capture confirmed VLAN 41 on ARP, DHCP, and HTTP ({len(vlan_lines)} tagged frames)", flush=True)
+
+# Keep the working default link up while adding another DHCP client on wan0.
+second = api(
+    "wan-links",
+    {
+        "name": "qinq-secondary",
+        "attach_iface_name": "wan0",
+        "kind": {"t": "ethernet"},
+        "vlan": {"t": "qinq", "s_vid": 100, "c_vid": 41},
+        "v4": {"enable": True, "model": {**config["v4"]["model"], "default_router": False}},
+    },
+    method="POST",
+)
+assert second["link_chain_id"] != link["link_chain_id"]
+second_ip = wait_for(
+    "QinQ 100/41 lease alongside VLAN 41",
+    lambda: next((ip for ip in wan0_ipv4s() if ip.startswith("203.0.113.")), None),
+    timeout=25,
+)
+
+
+def wan_addresses():
+    return {
+        entry["info"]["iface_ip"]
+        for entry in api("routing/status")["ipv4_lan"]
+        if entry["info"]["iface_name"] == "wan0"
+    }
+
+
+wait_for("both WAN routes", lambda: wan_addresses() == {leased_ip, second_ip})
+assert second_ip in peer(wan, "cat", "/tmp/qinq.leases")
+ack_count = dnsmasq_ack_count()
+wait_for("VLAN 41 renewal while QinQ is active", lambda: dnsmasq_ack_count() > ack_count)
+assert wan_addresses() == {leased_ip, second_ip}
+check_lan_to_wan_http()
+api(f"wan-links/{second['id']}", method="DELETE")
+wait_for(
+    "withdraw only the QinQ address and route",
+    lambda: second_ip not in wan0_ipv4s() and wan_addresses() == {leased_ip},
+)
+assert leased_ip in wan0_ipv4s()
+check_lan_to_wan_http()
+print("PASS independent VLAN 41 and QinQ 100/41 DHCP clients and route teardown", flush=True)

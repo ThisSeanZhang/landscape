@@ -167,6 +167,16 @@ pub enum WanLinkVlanConfig {
 }
 
 impl WanLinkVlanConfig {
+    /// Ordered ingress tags used by both the WAN trie and control-plane demux.
+    /// PCP and outer TPID do not distinguish two links on the same interface.
+    pub fn ingress_vids(&self) -> [Option<u16>; 2] {
+        match *self {
+            Self::None => [None, None],
+            Self::Single { vid, .. } => [Some(vid), None],
+            Self::QinQ { s_vid, c_vid, .. } => [Some(s_vid), Some(c_vid)],
+        }
+    }
+
     pub fn is_tagged(&self) -> bool {
         !matches!(self, Self::None)
     }

@@ -90,8 +90,35 @@ crate::impl_repository!(
     DBId
 );
 
-fn is_ethernet_class(kind: &WanLinkKind) -> bool {
-    !matches!(kind, WanLinkKind::Pppd { .. })
+fn check_carrier_pair(a: &WanLinkConfig, b: &WanLinkConfig) -> Result<(), DbError> {
+    use WanLinkKind::{Ethernet, Pppd, PppoeNative};
+
+    if a.attach_iface_name != b.attach_iface_name {
+        return Ok(());
+    }
+    match (&a.kind, &b.kind) {
+        (Pppd { .. }, PppoeNative { .. }) | (PppoeNative { .. }, Pppd { .. }) => {
+            Err(reject(WanLinkConfigError::PppoeModeConflict {
+                iface_name: a.attach_iface_name.clone(),
+            }))
+        }
+        // PPPD has its own Linux PPP device. Native PPPoE still needs exclusive
+        // use of the carrier, even across different VLANs.
+        (Pppd { .. }, _) | (_, Pppd { .. }) => Ok(()),
+        (Ethernet, Ethernet) if a.vlan.ingress_vids() != b.vlan.ingress_vids() => Ok(()),
+        _ => Err(reject(WanLinkConfigError::DuplicateEthernetLink {
+            iface_name: a.attach_iface_name.clone(),
+        })),
+    }
+}
+
+pub(crate) fn validate_carrier_bindings(links: &[WanLinkConfig]) -> Result<(), DbError> {
+    for (i, link) in links.iter().enumerate() {
+        for other in &links[..i] {
+            check_carrier_pair(link, other)?;
+        }
+    }
+    Ok(())
 }
 
 #[async_trait::async_trait]
@@ -111,7 +138,7 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         txn: &DatabaseTransaction,
         config: &mut WanLinkConfig,
     ) -> Result<(), DbError> {
-        for vid in crate::lan_network::repository::wan_vids(&config.vlan) {
+        for vid in config.vlan.ingress_vids().into_iter().flatten() {
             crate::lan_network::repository::check_lan_vid(txn, vid, None).await?;
         }
         let all_links: Vec<WanLinkConfig> = WanLinkConfigEntity::find()
@@ -137,25 +164,7 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         config.link_chain_id = existing_self.as_ref().map_or(0, |old| old.link_chain_id);
 
         for link in &others {
-            if link.attach_iface_name == config.attach_iface_name {
-                // At most one ethernet-class link (ethernet / pppoe_native) per
-                // attach iface; PPPD links may stack alongside.
-                if is_ethernet_class(&config.kind) && is_ethernet_class(&link.kind) {
-                    return Err(reject(WanLinkConfigError::DuplicateEthernetLink {
-                        iface_name: config.attach_iface_name.clone(),
-                    }));
-                }
-                // Native PPPoE and PPPD cannot share an attach iface (legacy rule).
-                if (matches!(config.kind, WanLinkKind::Pppd { .. })
-                    && matches!(link.kind, WanLinkKind::PppoeNative { .. }))
-                    || (matches!(config.kind, WanLinkKind::PppoeNative { .. })
-                        && matches!(link.kind, WanLinkKind::Pppd { .. }))
-                {
-                    return Err(reject(WanLinkConfigError::PppoeModeConflict {
-                        iface_name: config.attach_iface_name.clone(),
-                    }));
-                }
-            }
+            check_carrier_pair(config, link)?;
 
             if let (
                 WanLinkKind::Pppd { ppp_iface_name, .. },
@@ -264,7 +273,9 @@ mod tests {
     use landscape_common::domain::static_nat::config4::{
         StaticNatMappingV4Config, StaticNatV4Target,
     };
-    use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind, WanLinkNatConfig};
+    use landscape_common::domain::wan::link::{
+        WanLinkConfig, WanLinkConfigError, WanLinkKind, WanLinkNatConfig,
+    };
     use sea_orm::prelude::Uuid;
     use sea_orm::{ConnectionTrait, Database, DbErr};
 
@@ -379,22 +390,46 @@ mod tests {
         assert!(result.is_ok(), "PPPD may stack alongside an ethernet-class link");
     }
 
-    #[tokio::test]
-    async fn pppd_and_native_pppoe_on_same_iface_rejected() {
-        let provider = setup().await;
-        let repo = provider.wan_link_store();
-        let native = WanLinkKind::PppoeNative {
+    fn native_pppoe() -> WanLinkKind {
+        WanLinkKind::PppoeNative {
             username: "u".to_string(),
             password: "p".to_string(),
             requested_mru: 1480,
             ac_name: None,
             lcp_echo_interval: None,
             redial_backoff_base_secs: None,
-        };
-        repo.upsert(link(Uuid::new_v4(), "eth0", native)).await.unwrap();
+        }
+    }
 
-        let result = repo.checked_upsert(link(Uuid::new_v4(), "eth0", pppd("ppp0"))).await;
-        assert!(result.is_err(), "PPPD and native PPPoE cannot share an attach iface");
+    #[tokio::test]
+    async fn native_pppoe_still_requires_an_exclusive_carrier() {
+        use landscape_common::domain::wan::link::WanLinkVlanConfig::Single;
+        let provider = setup().await;
+        let repo = provider.wan_link_store();
+        let mut native = link(Uuid::new_v4(), "eth0", native_pppoe());
+        native.vlan = Single { vid: 41, pcp: 0 };
+        repo.checked_upsert(native).await.unwrap();
+        for kind in [WanLinkKind::Ethernet, native_pppoe()] {
+            let mut other = link(Uuid::new_v4(), "eth0", kind);
+            other.vlan = Single { vid: 42, pcp: 0 };
+            assert!(matches!(
+                repo.checked_upsert(other).await,
+                Err(DbError::Validation(ServiceConfigError::WanLink(
+                    WanLinkConfigError::DuplicateEthernetLink { .. }
+                )))
+            ));
+        }
+        for (iface, kind) in [("eth0", pppd("ppp0")), ("eth1", native_pppoe())] {
+            if iface == "eth1" {
+                repo.checked_upsert(link(Uuid::new_v4(), iface, pppd("ppp1"))).await.unwrap();
+            }
+            assert!(matches!(
+                repo.checked_upsert(link(Uuid::new_v4(), iface, kind)).await,
+                Err(DbError::Validation(ServiceConfigError::WanLink(
+                    WanLinkConfigError::PppoeModeConflict { .. }
+                )))
+            ));
+        }
     }
 
     #[tokio::test]
@@ -448,30 +483,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn duplicate_vlan_ethernet_links_on_same_iface_rejected() {
-        use landscape_common::domain::wan::link::{WanLinkConfigError, WanLinkVlanConfig};
-
+    async fn carrier_is_shared_only_across_distinct_ingress_tags() {
+        use landscape_common::domain::wan::link::WanLinkVlanConfig::{
+            None as Untagged, QinQ, Single,
+        };
         let provider = setup().await;
         let repo = provider.wan_link_store();
-
-        let mut first = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
-        first.vlan = WanLinkVlanConfig::Single { vid: 41, pcp: 0 };
-        repo.checked_upsert(first).await.unwrap();
-
-        let mut second = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
-        second.vlan = WanLinkVlanConfig::Single { vid: 42, pcp: 0 };
-        let err = repo.checked_upsert(second).await.expect_err(
-            "multiple native VLAN IPoE links on the same attach iface must be rejected",
-        );
-        assert!(
-            matches!(
-                err,
-                DbError::Validation(ServiceConfigError::WanLink(
+        let tagged = |vlan| {
+            let mut config = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
+            config.vlan = vlan;
+            config
+        };
+        let qinq = |s_vid, c_vid| QinQ {
+            outer_tpid: 0x88a8,
+            s_vid,
+            s_pcp: 0,
+            c_vid,
+            c_pcp: 0,
+        };
+        for vlan in [Untagged, Single { vid: 41, pcp: 0 }, Single { vid: 42, pcp: 0 }] {
+            repo.checked_upsert(tagged(vlan)).await.unwrap();
+        }
+        for vlan in [qinq(41, 42), qinq(41, 43), qinq(42, 41)] {
+            repo.checked_upsert(tagged(vlan)).await.unwrap();
+        }
+        for vlan in [
+            Single { vid: 41, pcp: 7 },
+            qinq(41, 42),
+            QinQ {
+                outer_tpid: 0x8100,
+                s_vid: 41,
+                s_pcp: 4,
+                c_vid: 42,
+                c_pcp: 3,
+            },
+        ] {
+            assert!(matches!(
+                repo.checked_upsert(tagged(vlan)).await,
+                Err(DbError::Validation(ServiceConfigError::WanLink(
                     WanLinkConfigError::DuplicateEthernetLink { .. }
-                ))
-            ),
-            "expected DuplicateEthernetLink, got {err:?}"
-        );
+                )))
+            ));
+        }
+        let saved = repo.list().await.unwrap();
+        let mut changed = saved.iter().find(|l| l.vlan == qinq(42, 41)).unwrap().clone();
+        changed.vlan = qinq(41, 42);
+        assert!(repo.checked_upsert(changed.clone()).await.is_err());
+        assert_eq!(repo.find_by_id(changed.id).await.unwrap().unwrap().vlan, qinq(42, 41));
+        changed.vlan = qinq(41, 44);
+        let updated = repo.checked_upsert(changed.clone()).await.unwrap().new;
+        assert_eq!(updated.link_chain_id, changed.link_chain_id);
+        assert_eq!(repo.list().await.unwrap().len(), 6);
+        let mut snapshot = landscape_common::domain::init::InitConfig {
+            ifaces: vec![iface("eth0", IfaceZoneType::Wan)],
+            wan_links: saved,
+            ..Default::default()
+        };
+        provider.truncate_and_fit_from(Some(snapshot.clone())).await.unwrap();
+        snapshot.wan_links.push(tagged(Single { vid: 42, pcp: 5 }));
+        assert!(provider.truncate_and_fit_from(Some(snapshot)).await.is_err());
+        assert_eq!(repo.list().await.unwrap().len(), 6);
     }
 
     #[tokio::test]
