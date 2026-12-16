@@ -378,7 +378,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
 </script>
 
 <template>
-  <n-layout :native-scrollbar="false" content-style="padding: 12px 16px;">
+  <div class="page-stack">
     <n-flex vertical :size="12">
       <n-tabs v-model:value="activeTab" type="line" animated>
         <!-- Containers Tab -->
@@ -687,5 +687,5 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
       :network="editingNetwork"
       @saved="refreshNetworks()"
     />
-  </n-layout>
+  </div>
 </template>

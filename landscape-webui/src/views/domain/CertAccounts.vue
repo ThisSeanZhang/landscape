@@ -18,17 +18,21 @@ onMounted(async () => {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1">
+  <div class="page-stack">
     <n-flex>
       <n-button @click="show_edit_modal = true">
         {{ t("common.create") }}
       </n-button>
     </n-flex>
-    <n-flex v-if="items.length === 0" justify="center" style="padding: 40px">
+    <n-flex
+      v-if="items.length === 0"
+      justify="center"
+      style="padding-block: 40px"
+    >
       <n-empty :description="t('cert.no_accounts')" />
     </n-flex>
     <n-flex v-else>
-      <n-grid x-gap="12" y-gap="10" cols="1 600:2 1200:3">
+      <n-grid x-gap="12" y-gap="12" cols="1 600:2 1200:3">
         <n-grid-item v-for="item in items" :key="item.id">
           <CertAccountCard @refresh="refresh()" :rule="item" />
         </n-grid-item>
@@ -40,5 +44,5 @@ onMounted(async () => {
       @refresh="refresh"
       v-model:show="show_edit_modal"
     />
-  </n-flex>
+  </div>
 </template>

@@ -179,7 +179,7 @@ onMounted(refresh);
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1">
+  <div class="page-stack">
     <n-flex>
       <n-button :loading="loading" @click="refresh">{{
         t("common.refresh")
@@ -231,5 +231,5 @@ onMounted(refresh);
         </n-flex>
       </n-tab-pane>
     </n-tabs>
-  </n-flex>
+  </div>
 </template>

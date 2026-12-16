@@ -121,13 +121,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1; overflow: hidden">
+  <div class="page-stack">
     <!-- History global summary -->
-    <n-card
-      size="small"
-      :bordered="false"
-      style="margin-bottom: 12px; background-color: #f9f9f910"
-    >
+    <n-card size="small" :bordered="false" style="background-color: #f9f9f910">
       <n-flex align="center" justify="space-between">
         <ConnectViewSwitcher />
 
@@ -174,12 +170,7 @@ onMounted(() => {
     </n-card>
 
     <!-- Filter toolbar -->
-    <n-flex
-      align="center"
-      :wrap="true"
-      style="margin-bottom: 12px"
-      size="small"
-    >
+    <n-flex align="center" :wrap="true" size="small">
       <n-input
         v-model:value="ipSearch"
         :placeholder="$t(`metric.connect.filter.search_${direction}`)"
@@ -239,5 +230,5 @@ onMounted(() => {
         @search:ip="(ip) => (ipSearch = ip)"
       />
     </n-spin>
-  </n-flex>
+  </div>
 </template>

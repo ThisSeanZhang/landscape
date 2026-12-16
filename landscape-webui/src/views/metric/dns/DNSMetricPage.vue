@@ -74,7 +74,7 @@ onMounted(loadConfig);
 </script>
 
 <template>
-  <n-flex vertical :wrap="false" class="dns-metric-page">
+  <div class="page-stack dns-metric-page">
     <n-flex align="center" justify="space-between">
       <div
         class="view-switch"
@@ -153,14 +153,10 @@ onMounted(loadConfig);
       </template>
     </n-empty>
     <DNSHistory v-else ref="historyView" v-model:flow-id="flowId" />
-  </n-flex>
+  </div>
 </template>
 
 <style scoped>
-.dns-metric-page {
-  flex: 1;
-  min-width: 0;
-}
 .view-switch {
   display: inline-flex;
   gap: 2px;

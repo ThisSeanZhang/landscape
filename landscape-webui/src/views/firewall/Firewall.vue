@@ -19,7 +19,7 @@ onMounted(async () => {
 });
 </script>
 <template>
-  <n-flex vertical style="flex: 1; padding: 10px">
+  <div class="page-stack">
     <n-flex align="center">
       <n-button @click="show_create_modal = true">{{
         t("common.create")
@@ -29,12 +29,12 @@ onMounted(async () => {
       </n-text>
     </n-flex>
 
-    <n-divider />
+    <n-divider style="margin: 0" />
 
     <n-grid
       v-if="configs.length > 0"
       x-gap="12"
-      y-gap="10"
+      y-gap="12"
       cols="1 600:2 900:3 1200:4 1600:5"
     >
       <n-grid-item
@@ -49,7 +49,7 @@ onMounted(async () => {
     <n-empty
       v-else
       :description="t('common.no_firewall_rules')"
-      style="margin-top: 100px"
+      style="padding-block: 40px"
     />
 
     <FirewallBlacklistEditModal
@@ -57,5 +57,5 @@ onMounted(async () => {
       :id="null"
       @refresh="read_configs()"
     />
-  </n-flex>
+  </div>
 </template>

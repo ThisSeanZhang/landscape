@@ -210,16 +210,14 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .config-container {
-  --config-spacing: 24px;
   container-type: inline-size;
   box-sizing: border-box;
   align-self: flex-start;
-  padding: var(--config-spacing);
   width: 100%;
   display: flex;
   flex-direction: row;
   align-items: flex-start;
-  gap: var(--config-spacing);
+  gap: var(--page-gap);
 }
 
 .main-content {
@@ -227,13 +225,9 @@ onBeforeUnmount(() => {
   min-width: 0; /* 防止内容撑破 flex 容器 */
 }
 
-.main-content :deep([id$="-config"]) {
-  scroll-margin-top: var(--config-spacing);
-}
-
 .side-nav {
   position: sticky;
-  top: var(--config-spacing);
+  top: 0;
   width: 224px;
   flex-shrink: 0;
 }

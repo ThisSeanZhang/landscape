@@ -121,7 +121,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="topology-page">
+  <div class="page-stack topology-page">
     <header class="topology-page__header">
       <div class="topology-page__heading">
         <h2>{{ t("routes.topology") }}</h2>
@@ -191,13 +191,7 @@ onUnmounted(() => {
 
 <style scoped>
 .topology-page {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  width: 100%;
-  height: 100%;
   min-height: 0;
-  min-width: 0;
 }
 
 .topology-page__header {

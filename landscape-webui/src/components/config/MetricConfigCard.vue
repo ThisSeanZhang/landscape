@@ -112,7 +112,7 @@ async function handleSaveMetric() {
         <n-divider title-placement="left">
           {{ t("config.conn_retention_mins") }}
         </n-divider>
-        <n-grid x-gap="12" :cols="2">
+        <n-grid x-gap="12" cols="1 600:2">
           <n-gi>
             <n-form-item :label="t('config.connect_second_window_mins')">
               <n-input-number
@@ -190,7 +190,7 @@ async function handleSaveMetric() {
         <n-divider title-placement="left">
           {{ t("config.conn_detail_settings") }}
         </n-divider>
-        <n-grid x-gap="12" :cols="2">
+        <n-grid x-gap="12" cols="1 600:2">
           <n-gi>
             <n-form-item :label="t('config.conn_summary_retention_days')">
               <n-input-number
@@ -261,13 +261,13 @@ async function handleSaveMetric() {
             :min="1"
             :max="365"
             placeholder="7"
-            style="width: 200px"
+            style="width: min(100%, 200px)"
           />
           <template #feedback>
             {{ t("config.dns_retention_days_desc") }}
           </template>
         </n-form-item>
-        <n-grid x-gap="12" :cols="2">
+        <n-grid x-gap="12" cols="1 600:2">
           <n-gi>
             <n-form-item :label="t('config.dns_1m_retention_days')">
               <n-input-number
@@ -307,7 +307,7 @@ async function handleSaveMetric() {
       <n-divider title-placement="left">
         {{ t("config.performance_settings") }}
       </n-divider>
-      <n-grid x-gap="12" :cols="2">
+      <n-grid x-gap="12" cols="1 600:2">
         <n-gi>
           <n-form-item :label="t('config.write_flush_interval')">
             <n-input-number
@@ -349,7 +349,7 @@ async function handleSaveMetric() {
       <n-divider title-placement="left">
         {{ t("config.maintenance_settings") }}
       </n-divider>
-      <n-grid x-gap="12" :cols="2">
+      <n-grid x-gap="12" cols="1 600:2">
         <n-gi>
           <n-form-item :label="t('config.cleanup_interval')">
             <n-input-number

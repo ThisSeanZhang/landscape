@@ -476,7 +476,7 @@ const columns = computed<DataTableColumns<CertConfig>>(() => [
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1">
+  <div class="page-stack">
     <n-flex>
       <n-button @click="open_edit(null)">
         {{ t("common.create") }}
@@ -498,5 +498,5 @@ const columns = computed<DataTableColumns<CertConfig>>(() => [
       v-model:show="show_edit_modal"
     />
     <CertInfoModal :cert="current_info_cert" v-model:show="show_info_modal" />
-  </n-flex>
+  </div>
 </template>

@@ -20,7 +20,7 @@ const compact = computed(() => mobile.value && !showDetails.value);
 </script>
 
 <template>
-  <n-flex vertical :wrap="false" class="dashboard">
+  <div class="page-stack dashboard">
     <div v-if="mobile && showDetails" class="section-heading">
       <h2>{{ t("routes.dashboard") }}</h2>
       <n-button
@@ -54,7 +54,7 @@ const compact = computed(() => mobile.value && !showDetails.value);
       <DnsStatusCard :compact="compact" />
     </div>
 
-    <div v-if="mobile" class="section-heading network-heading">
+    <div v-if="mobile" class="section-heading">
       <h2>{{ t("topology.interfaces") }}</h2>
       <div
         class="view-switch"
@@ -74,13 +74,11 @@ const compact = computed(() => mobile.value && !showDetails.value);
     }}</n-divider>
     <MobileInterfaceList v-if="mobile && !mapOpen" />
     <NetFlow v-else class="topology" />
-  </n-flex>
+  </div>
 </template>
 
 <style scoped>
 .dashboard {
-  width: 100%;
-  min-width: 0;
   container-type: inline-size;
 }
 .dashboard > .overview,
@@ -90,7 +88,7 @@ const compact = computed(() => mobile.value && !showDetails.value);
 .overview {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--page-gap);
 }
 .overview > * {
   min-height: 280px;
@@ -165,9 +163,6 @@ const compact = computed(() => mobile.value && !showDetails.value);
   margin: 0;
   font-size: 17px;
   font-weight: 600;
-}
-.network-heading {
-  margin-top: 6px;
 }
 .view-switch {
   display: flex;

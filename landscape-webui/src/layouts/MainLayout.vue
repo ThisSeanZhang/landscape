@@ -47,8 +47,9 @@ watch(
       >
         <main class="page-content">
           <n-scrollbar
+            style="height: calc(100% - var(--page-gutter-block))"
             container-class="main-body"
-            container-style="width: calc(100% - var(--page-gutter))"
+            container-style="width: calc(100% - var(--page-gutter-inline))"
             content-style="display: flex; height: 100%"
           >
             <RouterView :key="route.name" />
@@ -63,7 +64,9 @@ watch(
 <style scoped>
 .app-layout {
   --app-header-height: 30px;
-  --page-gutter: 15px;
+  --page-gutter-inline: 24px;
+  --page-gutter-block: 12px;
+  --page-gap: 12px;
   height: 100%;
 }
 .app-main {
@@ -76,7 +79,8 @@ watch(
   display: flex;
   flex: 1;
   min-height: 0;
-  margin: 10px 0 0 25px;
+  margin-block-start: var(--page-gutter-block);
+  margin-inline-start: var(--page-gutter-inline);
   gap: 8px;
 }
 .workspace.dock-bottom {
@@ -91,10 +95,8 @@ watch(
 @media (max-width: 768px) {
   .app-layout {
     --app-header-height: 44px;
-    --page-gutter: 12px;
-  }
-  .workspace {
-    margin-left: 12px;
+    --page-gutter-inline: 12px;
+    --page-gutter-block: 8px;
   }
 }
 </style>

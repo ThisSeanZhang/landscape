@@ -191,13 +191,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1; overflow: hidden">
+  <div class="page-stack">
     <!-- 系统全局活跃连接统计 -->
-    <n-card
-      size="small"
-      :bordered="false"
-      style="margin-bottom: 12px; background-color: #f9f9f910"
-    >
+    <n-card size="small" :bordered="false" style="background-color: #f9f9f910">
       <n-flex align="center" justify="space-between">
         <ConnectViewSwitcher />
 
@@ -241,12 +237,7 @@ onMounted(() => {
     />
 
     <!-- 过滤器工具栏 -->
-    <n-flex
-      align="center"
-      :wrap="true"
-      style="margin-bottom: 12px"
-      size="small"
-    >
+    <n-flex align="center" :wrap="true" size="small">
       <n-input
         v-model:value="ipFilter"
         :placeholder="$t(`metric.connect.filter.search_${direction}`)"
@@ -266,5 +257,5 @@ onMounted(() => {
       :ip-label="$t(`metric.connect.col.${direction}_ip`)"
       @search:ip="(ip) => (ipFilter = ip)"
     />
-  </n-flex>
+  </div>
 </template>

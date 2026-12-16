@@ -318,7 +318,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1; overflow: hidden; min-height: 0">
+  <div class="page-stack" style="overflow: hidden">
     <n-empty
       v-if="trackingDisabled"
       :description="t('self_monitor.mem.need_mem_track')"
@@ -328,7 +328,7 @@ onMounted(() => {
       v-else
       size="small"
       :bordered="false"
-      style="margin-bottom: 12px; background-color: #f9f9f910; flex-shrink: 0"
+      style="background-color: #f9f9f910; flex-shrink: 0"
     >
       <n-flex align="center" justify="space-between">
         <n-flex align="center" size="small">
@@ -650,5 +650,5 @@ onMounted(() => {
         </n-flex>
       </n-tab-pane>
     </n-tabs>
-  </n-flex>
+  </div>
 </template>

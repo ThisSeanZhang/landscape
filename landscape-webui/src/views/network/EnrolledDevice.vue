@@ -36,7 +36,7 @@ async function manualRefresh() {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1; padding: 24px">
+  <div class="page-stack">
     <n-flex align="center">
       <n-button type="primary" @click="show_edit_modal = true">
         <template #icon>
@@ -52,7 +52,7 @@ async function manualRefresh() {
       </n-button>
     </n-flex>
 
-    <n-divider />
+    <n-divider style="margin: 0" />
 
     <n-spin :show="enrolledDeviceStore.loading">
       <n-grid x-gap="12" y-gap="12" cols="1 600:2 1000:3 1400:4">
@@ -70,7 +70,7 @@ async function manualRefresh() {
           !enrolledDeviceStore.loading
         "
         :description="t('device.empty_desc')"
-        style="margin-top: 100px"
+        style="padding-block: 40px"
       >
         <template #extra>
           <n-button @click="show_edit_modal = true">{{
@@ -81,7 +81,7 @@ async function manualRefresh() {
     </n-spin>
 
     <EnrolledDeviceEditModal :rule_id="null" v-model:show="show_edit_modal" />
-  </n-flex>
+  </div>
 </template>
 
 <style scoped>

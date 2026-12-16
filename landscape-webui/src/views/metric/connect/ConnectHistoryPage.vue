@@ -31,7 +31,7 @@ onMounted(load);
     <HistoryIpMetric v-if="direction" :direction="direction" />
     <HistoryMetric v-else />
   </template>
-  <n-flex v-else vertical style="flex: 1">
+  <div v-else class="page-stack">
     <ConnectViewSwitcher />
     <n-spin v-if="state === 'loading'" />
     <n-empty v-else :description="$t('metric.connect.history_state.' + state)">
@@ -47,5 +47,5 @@ onMounted(load);
         </RouterLink>
       </template>
     </n-empty>
-  </n-flex>
+  </div>
 </template>

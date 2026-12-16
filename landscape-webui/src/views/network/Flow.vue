@@ -21,14 +21,14 @@ async function refresh() {
 }
 </script>
 <template>
-  <n-layout :native-scrollbar="false" content-style="padding: 10px;">
+  <div class="page-stack">
     <n-tabs
       type="line"
       v-model:value="active_tab"
       display-directive="show:lazy"
     >
       <n-tab-pane name="rules" :tab="t('flow.tabs.rules')">
-        <n-grid x-gap="12" y-gap="10" cols="1 600:1 900:2 1200:3 1600:4">
+        <n-grid x-gap="12" y-gap="12" cols="1 600:1 900:2 1200:3 1600:4">
           <n-grid-item style="display: flex">
             <DefaultFlowConfigCard @create-flow="show_edit = true" />
           </n-grid-item>
@@ -46,5 +46,5 @@ async function refresh() {
       </n-tab-pane>
     </n-tabs>
     <FlowEditModal @refresh="refresh" v-model:show="show_edit" />
-  </n-layout>
+  </div>
 </template>

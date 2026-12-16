@@ -206,7 +206,7 @@ function quickBind(device: LanDeviceView) {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1; overflow: hidden; min-height: 0">
+  <div class="page-stack" style="overflow: hidden">
     <div class="device-toolbar">
       <div class="device-filters">
         <label>
@@ -510,7 +510,7 @@ function quickBind(device: LanDeviceView) {
         >
       </template>
     </n-empty>
-  </n-flex>
+  </div>
 
   <EnrolledDeviceEditModal
     v-model:show="showQuickBind"

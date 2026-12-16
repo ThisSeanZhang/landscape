@@ -333,7 +333,7 @@ onMounted(refresh);
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1">
+  <div class="page-stack">
     <n-flex justify="space-between">
       <n-button
         @click="
@@ -499,5 +499,5 @@ onMounted(refresh);
         </n-flex>
       </template>
     </n-modal>
-  </n-flex>
+  </div>
 </template>

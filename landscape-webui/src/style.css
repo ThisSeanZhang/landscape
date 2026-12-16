@@ -23,6 +23,14 @@ body {
   height: 100dvh;
 }
 
+.page-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: var(--page-gap);
+}
+
 .n-drawer {
   max-width: 100vw;
 }

@@ -1,5 +1,53 @@
 import { expect, test } from "./fixtures";
 
+test("content and toolbars share page margins across screen sizes", async ({
+  page,
+}) => {
+  for (const [width, horizontal, vertical] of [
+    [1360, 24, 12],
+    [390, 12, 8],
+  ]) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.goto("/mac-binding");
+    const divider = page.locator("main .n-divider");
+    await expect(divider).toBeVisible();
+    const header = (await page.getByRole("banner").boundingBox())!;
+    const toolbar = (await page.locator("main .n-flex").first().boundingBox())!;
+    const line = (await divider.boundingBox())!;
+    expect(toolbar.x - header.x).toBe(horizontal);
+    expect(width - toolbar.x - toolbar.width).toBe(horizontal);
+    expect(toolbar.y - header.y - header.height).toBe(vertical);
+    expect(line.y - toolbar.y - toolbar.height).toBeCloseTo(12, 0);
+
+    await page.goto("/geo/ip");
+    const panes = page.locator(".geo-page .panes");
+    await expect(panes).toBeVisible();
+    const box = (await panes.boundingBox())!;
+    expect(box.x).toBe(toolbar.x);
+    expect(box.width).toBe(toolbar.width);
+    expect(720 - box.y - box.height).toBeCloseTo(vertical, 0);
+  }
+});
+
+test("narrow screens keep settings and topology inside the page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  for (const [path, selector] of [
+    ["/config", "#backup-config"],
+    ["/topology/logical", ".logical-flow"],
+  ]) {
+    await page.goto(path);
+    await expect(page.locator(selector)).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    expect(
+      await page
+        .locator(".main-body")
+        .evaluate((body) => body.scrollWidth - body.clientWidth),
+    ).toBe(0);
+  }
+});
+
 test("settings scroll independently of the header, sidebar and directory", async ({
   page,
 }) => {
@@ -151,7 +199,7 @@ test("settings highlight the last section on scroll and respect explicit links a
     .evaluate(
       (card) => window.innerHeight - card.getBoundingClientRect().bottom,
     );
-  expect(bottomGap).toBeCloseTo(24, 0);
+  expect(bottomGap).toBeCloseTo(12, 0);
 
   await password.click();
   await expect(password).toHaveAttribute("aria-current", "location");

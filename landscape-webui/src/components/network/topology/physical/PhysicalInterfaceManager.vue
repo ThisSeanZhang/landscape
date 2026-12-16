@@ -1599,13 +1599,19 @@ const shellStyle = computed(() => ({
 <style scoped>
 .physical-shell {
   display: flex;
-  gap: 16px;
+  gap: var(--page-gap);
   align-items: stretch;
   width: 100%;
   height: 100%;
   min-height: 0;
 }
 
+.inventory {
+  gap: var(--page-gap);
+}
+.inventory > .lan-actions {
+  padding: 0;
+}
 .inventory,
 .drawer-detail {
   display: flex;
@@ -1637,11 +1643,9 @@ const shellStyle = computed(() => ({
 }
 
 .physical-main {
-  padding-right: 12px;
-  padding-bottom: 16px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--page-gap);
 }
 
 .physical-toolbar {
@@ -1977,14 +1981,11 @@ const shellStyle = computed(() => ({
 
 .physical-detail-aside {
   width: 420px;
-  margin-inline-start: 56px;
   flex-shrink: 0;
   height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-bottom: 12px;
-  box-sizing: border-box;
 }
 
 .physical-detail-aside :deep(.topology-detail-shell) {
@@ -1994,6 +1995,7 @@ const shellStyle = computed(() => ({
 }
 
 .physical-detail-aside :deep(.topology-detail) {
+  box-sizing: border-box;
   max-height: 100%;
 }
 </style>

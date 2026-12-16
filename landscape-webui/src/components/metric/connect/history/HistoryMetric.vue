@@ -247,13 +247,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <n-flex vertical :wrap="false" style="flex: 1; overflow: hidden">
+  <div class="page-stack" style="overflow: hidden">
     <!-- History global summary -->
-    <n-card
-      size="small"
-      :bordered="false"
-      style="margin-bottom: 12px; background-color: #f9f9f910"
-    >
+    <n-card size="small" :bordered="false" style="background-color: #f9f9f910">
       <n-flex align="center" justify="space-between">
         <ConnectViewSwitcher />
 
@@ -323,12 +319,7 @@ onMounted(() => {
     </n-card>
 
     <!-- Toolbar for history mode -->
-    <n-flex
-      align="center"
-      :wrap="true"
-      style="margin-bottom: 12px"
-      size="small"
-    >
+    <n-flex align="center" :wrap="true" size="small">
       <n-input
         v-model:value="historyFilter.src_ip"
         :placeholder="$t('metric.connect.filter.src_ip')"
@@ -411,7 +402,7 @@ onMounted(() => {
       </n-button-group>
     </n-flex>
 
-    <n-grid v-if="hasResult" x-gap="12" :cols="5" style="margin-bottom: 12px">
+    <n-grid v-if="hasResult" x-gap="12" :cols="5">
       <n-gi>
         <n-card
           size="small"
@@ -495,7 +486,7 @@ onMounted(() => {
     <n-pagination
       v-if="pagination.itemCount > pagination.pageSize"
       v-bind="pagination"
-      style="align-self: flex-end; margin-top: 12px"
+      style="align-self: flex-end"
     />
-  </n-flex>
+  </div>
 </template>

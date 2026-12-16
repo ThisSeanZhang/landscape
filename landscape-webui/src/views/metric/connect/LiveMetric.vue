@@ -201,13 +201,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <n-flex vertical :wrap="false" class="live-page">
+  <div class="page-stack live-page">
     <!-- System-wide active connection stats -->
-    <n-card
-      size="small"
-      :bordered="false"
-      style="margin-bottom: 12px; background-color: #f9f9f910"
-    >
+    <n-card size="small" :bordered="false" style="background-color: #f9f9f910">
       <n-flex align="center" justify="space-between">
         <ConnectViewSwitcher />
 
@@ -326,13 +322,7 @@ onMounted(() => {
       </n-button-group>
     </div>
 
-    <n-grid
-      v-if="showFilters"
-      x-gap="8"
-      y-gap="8"
-      cols="2 480:3 820:5"
-      style="margin-bottom: 12px"
-    >
+    <n-grid v-if="showFilters" x-gap="12" y-gap="12" cols="2 480:3 820:5">
       <n-gi>
         <n-card
           size="small"
@@ -409,7 +399,7 @@ onMounted(() => {
       v-model:sort-order="frontEndStore.conn_sort_order"
       @filter="handleSearchTuple"
     />
-  </n-flex>
+  </div>
 </template>
 
 <style scoped>
@@ -418,11 +408,8 @@ onMounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-  margin-bottom: 12px;
 }
 .live-page {
-  flex: 1;
-  min-width: 0;
   overflow: hidden;
 }
 @media (max-width: 768px) {

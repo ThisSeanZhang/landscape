@@ -37,14 +37,14 @@ async function get_info() {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1">
+  <div class="page-stack">
     <n-flex>
       <n-button :loading="loading" @click="get_info">{{
         t("common.refresh")
       }}</n-button>
     </n-flex>
     <n-flex v-if="infos.length > 0">
-      <n-grid x-gap="12" y-gap="10" cols="1 600:2 1200:3 1600:3">
+      <n-grid x-gap="12" y-gap="12" cols="1 600:2 1200:3 1600:3">
         <n-grid-item v-for="(data, index) in infos" :key="index">
           <IAPrefixInfoCard
             :prefix_status="data.value"
@@ -53,8 +53,8 @@ async function get_info() {
         </n-grid-item>
       </n-grid>
     </n-flex>
-    <n-empty style="flex: 1" v-else></n-empty
-  ></n-flex>
+    <n-empty style="flex: 1" v-else></n-empty>
+  </div>
 
   <!-- {{ infos }} -->
 </template>

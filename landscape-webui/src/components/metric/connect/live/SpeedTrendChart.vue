@@ -75,11 +75,7 @@ const chartSeries = computed(() => {
 </script>
 
 <template>
-  <n-card
-    size="small"
-    :bordered="false"
-    style="margin-bottom: 12px; background-color: #f9f9f910"
-  >
+  <n-card size="small" :bordered="false" style="background-color: #f9f9f910">
     <n-flex
       align="center"
       justify="space-between"

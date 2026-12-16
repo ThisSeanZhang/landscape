@@ -155,7 +155,7 @@ watch(
 );
 </script>
 <template>
-  <n-flex vertical style="flex: 1">
+  <div class="page-stack">
     <n-flex align="center" justify="space-between">
       <n-flex>
         <n-button @click="show_edit_modal = true">{{
@@ -263,7 +263,7 @@ watch(
       </n-flex>
     </n-alert>
     <n-flex>
-      <n-grid x-gap="12" y-gap="10" cols="1 600:2 1200:3 1600:3">
+      <n-grid x-gap="12" y-gap="12" cols="1 600:2 1200:3 1600:3">
         <n-grid-item v-for="rule in rules" :key="rule.id">
           <GatewayRuleCard @refresh="refreshAll" :rule="rule" />
         </n-grid-item>
@@ -274,5 +274,5 @@ watch(
       @refresh="refreshAll"
       v-model:show="show_edit_modal"
     />
-  </n-flex>
+  </div>
 </template>

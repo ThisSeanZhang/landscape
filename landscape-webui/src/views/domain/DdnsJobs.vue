@@ -777,7 +777,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1">
+  <div class="page-stack">
     <n-flex justify="space-between">
       <n-button
         @click="
@@ -1028,7 +1028,7 @@ onMounted(async () => {
         </n-flex>
       </template>
     </ConfigModal>
-  </n-flex>
+  </div>
 </template>
 
 <style scoped>

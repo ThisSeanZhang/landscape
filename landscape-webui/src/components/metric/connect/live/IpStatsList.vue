@@ -225,8 +225,8 @@ const processedData = computed(() => {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1; overflow: hidden">
-    <n-flex align="center" justify="space-between" style="margin-bottom: 12px">
+  <div class="page-stack">
+    <n-flex align="center" justify="space-between">
       <n-h3 style="margin: 0">{{ title }}</n-h3>
       <n-text depth="3">
         {{ $t("metric.connect.stats.total_nodes", { count: stats.length }) }}
@@ -242,5 +242,5 @@ const processedData = computed(() => {
       :max-height="'calc(100vh - 350px)'"
       @update:sorter="handleSort"
     />
-  </n-flex>
+  </div>
 </template>

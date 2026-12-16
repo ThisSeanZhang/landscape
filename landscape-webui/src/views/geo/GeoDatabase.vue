@@ -77,7 +77,7 @@ async function refreshCache() {
 const showSources = ref(false);
 </script>
 <template>
-  <div class="geo-page">
+  <div class="page-stack geo-page">
     <div class="toolbar">
       <n-button @click="showSources = true">{{
         t(
@@ -237,13 +237,7 @@ const showSources = ref(false);
 </template>
 <style scoped>
 .geo-page {
-  flex: 1;
-  min-width: 0;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 12px;
 }
 .toolbar {
   display: flex;
@@ -253,7 +247,7 @@ const showSources = ref(false);
 .filters {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
-  gap: 10px;
+  gap: var(--page-gap);
 }
 .filters > * {
   min-width: 0;
@@ -263,7 +257,7 @@ const showSources = ref(false);
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  gap: 12px;
+  gap: var(--page-gap);
 }
 .pane {
   display: flex;

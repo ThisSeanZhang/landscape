@@ -69,11 +69,10 @@ function logout() {
   gap: 12px;
   flex: none;
   min-height: var(--app-header-height);
-  padding-inline: 10px;
+  padding-inline: var(--page-gutter-inline);
 }
 @media (max-width: 768px) {
   .app-header {
-    padding-inline: 8px;
     gap: 8px;
   }
 }

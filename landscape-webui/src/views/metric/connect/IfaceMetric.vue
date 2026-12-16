@@ -130,12 +130,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <n-flex vertical style="flex: 1; overflow: hidden">
-    <n-card
-      size="small"
-      :bordered="false"
-      style="margin-bottom: 12px; background-color: #f9f9f910"
-    >
+  <div class="page-stack">
+    <n-card size="small" :bordered="false" style="background-color: #f9f9f910">
       <n-flex align="center" justify="space-between">
         <ConnectViewSwitcher />
 
@@ -186,7 +182,7 @@ onMounted(async () => {
       @clear-target="selectedIfindex = null"
     />
 
-    <n-flex align="center" justify="space-between" style="margin-bottom: 12px">
+    <n-flex align="center" justify="space-between">
       <n-h3 style="margin: 0">{{ t("metric.connect.stats.live_iface") }}</n-h3>
       <n-button @click="refresh()" :loading="isLoading" type="primary">
         {{ t("metric.connect.stats.refresh_sample") }}
@@ -260,5 +256,5 @@ onMounted(async () => {
         </n-card>
       </n-gi>
     </n-grid>
-  </n-flex>
+  </div>
 </template>

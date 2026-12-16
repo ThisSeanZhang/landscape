@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue";
+import { useElementSize } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { BookIcon, GithubIcon, RefreshIcon, UserIcon } from "@/icons";
 
@@ -36,20 +37,12 @@ const contributors = ref<GitHubContributor[]>([]);
 const loading = ref(false);
 const failed = ref(false);
 let requestController: AbortController | undefined;
-const windowWidth = ref(window.innerWidth);
-
+const { width } = useElementSize(useTemplateRef("aboutPage"));
 const skeletonCount = computed(() => {
-  const width = windowWidth.value;
-  if (width < 360) return 1;
-  if (width < 680) return 2;
-  const containerWidth = Math.min(width, 1180);
-  const innerWidth = containerWidth - 56;
-  return Math.floor((innerWidth + 12) / 162);
+  if (width.value <= 336) return 1;
+  if (width.value <= 656) return 2;
+  return Math.floor((width.value + 12) / 162);
 });
-
-function onResize() {
-  windowWidth.value = window.innerWidth;
-}
 
 const versionLabel = computed(() =>
   t("about.version", { version: __APP_VERSION__ }),
@@ -189,18 +182,12 @@ async function loadContributors() {
   }
 }
 
-onMounted(() => {
-  loadContributors();
-  window.addEventListener("resize", onResize);
-});
-onBeforeUnmount(() => {
-  requestController?.abort();
-  window.removeEventListener("resize", onResize);
-});
+onMounted(loadContributors);
+onBeforeUnmount(() => requestController?.abort());
 </script>
 
 <template>
-  <article class="about-page">
+  <article ref="aboutPage" class="page-stack about-page">
     <section class="product-section">
       <div class="product-copy">
         <n-text depth="3" class="section-label">LANDSCAPE ROUTER</n-text>
@@ -258,7 +245,7 @@ onBeforeUnmount(() => {
       </n-flex>
     </section>
 
-    <n-divider />
+    <n-divider style="margin: 0" />
 
     <section class="contributors-section">
       <div class="section-header">
@@ -368,18 +355,14 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .about-page {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 36px 28px 48px;
+  container-type: inline-size;
 }
 
 .product-section {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 32px;
+  gap: var(--page-gap);
 }
 
 .product-copy {
@@ -424,11 +407,7 @@ h2 {
 }
 
 .product-actions {
-  flex-shrink: 0;
-}
-
-.contributors-section {
-  padding-top: 4px;
+  max-width: 100%;
 }
 
 .section-header {
@@ -436,7 +415,7 @@ h2 {
   align-items: flex-start;
   justify-content: space-between;
   gap: 24px;
-  margin-bottom: 22px;
+  margin-bottom: var(--page-gap);
 }
 
 .section-header p {
@@ -447,7 +426,7 @@ h2 {
 .contributors-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 12px;
+  gap: var(--page-gap);
 }
 
 .contributor-link {
@@ -492,15 +471,10 @@ a.contributor-link:focus-visible {
   opacity: 0.58;
 }
 
-@media (max-width: 680px) {
-  .about-page {
-    padding: 24px 16px 36px;
-  }
-
+@container (max-width: 656px) {
   .product-section {
     align-items: flex-start;
     flex-direction: column;
-    gap: 20px;
   }
 
   .product-actions {
@@ -516,7 +490,7 @@ a.contributor-link:focus-visible {
   }
 }
 
-@media (max-width: 360px) {
+@container (max-width: 336px) {
   .contributors-grid {
     grid-template-columns: 1fr;
   }
