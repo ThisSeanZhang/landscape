@@ -20,7 +20,7 @@ fn slot(ctx: Option<LanMemberContext>) -> types::lan_member_context {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "test-chain", feature = "test-route")))]
 pub(crate) fn load_tc_lan_member<'a>(
     object: &'a mut MaybeUninit<OpenObject>,
     config: &LanMemberConfig,
