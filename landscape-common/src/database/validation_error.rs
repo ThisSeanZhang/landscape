@@ -39,6 +39,10 @@ pub enum ServiceConfigError {
 
     #[error(transparent)]
     #[api_error(transparent)]
+    LanNetwork(#[from] crate::domain::lan::network::error::LanNetworkConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
     Dhcp(#[from] crate::domain::lan::dhcpv4::error::DhcpConfigError),
 
     #[error(transparent)]

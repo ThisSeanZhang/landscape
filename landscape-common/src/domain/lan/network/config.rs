@@ -1,0 +1,184 @@
+use landscape_macro::{LdCreate, LdUpdate};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::error::LanNetworkConfigError;
+use crate::database::ServiceConfigError;
+use crate::database::repository::LandscapeDBStore;
+use crate::database::validator::ValidatableConfig;
+use crate::domain::iface::{
+    CreateDevType, IfaceZoneType, NetworkIfaceConfig, VLAN_ID_MAX, VLAN_ID_MIN, WifiMode,
+};
+use crate::net::MacAddr;
+use crate::utils::id::gen_database_uuid;
+use crate::utils::time::get_f64_timestamp;
+
+/// Stable LAN identity. Membership and each LAN service are stored separately.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, LdCreate, LdUpdate)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct LanNetworkConfig {
+    #[serde(default = "gen_database_uuid")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub id: Uuid,
+    /// Display name only. Changing it or the VID keeps all references intact.
+    #[serde(default)]
+    pub name: String,
+    /// Unique switch VID, disjoint from existing Linux VLAN IDs.
+    pub vid: u16,
+    #[serde(default)]
+    pub pcp: u8,
+    #[serde(default)]
+    pub mac: Option<MacAddr>,
+    #[serde(default = "get_f64_timestamp")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub update_at: f64,
+}
+
+/// One port on a LAN. A port can carry multiple tagged LANs and one untagged LAN.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct LanNetworkMemberConfig {
+    pub lan_network_id: Uuid,
+    pub iface_name: String,
+    /// False assigns the switch PVID. Linux VLAN devices and WiFi APs
+    /// must join untagged, leaving wire encapsulation to the device.
+    #[serde(default)]
+    pub tagged: bool,
+    #[serde(default = "get_f64_timestamp")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub update_at: f64,
+}
+
+impl LanNetworkMemberConfig {
+    /// Check both membership writes and changes to an existing member device.
+    pub fn validate_iface(&self, iface: &NetworkIfaceConfig) -> Result<(), LanNetworkConfigError> {
+        // Legacy bridge ports keep their Undefined zone until the topology cutover.
+        let legacy_port =
+            iface.zone_type == IfaceZoneType::Undefined && iface.controller_name.is_some();
+        if self.iface_name != iface.name
+            || iface.create_dev_type == CreateDevType::Bridge
+            || !(iface.zone_type == IfaceZoneType::Lan || legacy_port)
+        {
+            return Err(LanNetworkConfigError::InvalidMember {
+                iface_name: self.iface_name.clone(),
+            });
+        }
+        if self.tagged
+            && (matches!(iface.create_dev_type, CreateDevType::Vlan { .. })
+                || iface.wifi_mode == WifiMode::AP)
+        {
+            return Err(LanNetworkConfigError::UntaggedOnly {
+                iface_name: self.iface_name.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl LandscapeDBStore<Uuid> for LanNetworkConfig {
+    fn get_id(&self) -> Uuid {
+        self.id
+    }
+
+    fn get_update_at(&self) -> f64 {
+        self.update_at
+    }
+
+    fn set_update_at(&mut self, ts: f64) {
+        self.update_at = ts;
+    }
+}
+
+impl LandscapeDBStore<(Uuid, String)> for LanNetworkMemberConfig {
+    fn get_id(&self) -> (Uuid, String) {
+        (self.lan_network_id, self.iface_name.clone())
+    }
+
+    fn get_update_at(&self) -> f64 {
+        self.update_at
+    }
+
+    fn set_update_at(&mut self, ts: f64) {
+        self.update_at = ts;
+    }
+}
+
+impl ValidatableConfig for LanNetworkConfig {
+    fn validate(&self) -> Result<(), ServiceConfigError> {
+        if self.id.is_nil() {
+            return Err(LanNetworkConfigError::InvalidId.into());
+        }
+        if !(VLAN_ID_MIN..=VLAN_ID_MAX).contains(&self.vid) {
+            return Err(LanNetworkConfigError::InvalidVid { vid: self.vid }.into());
+        }
+        if self.pcp > 7 {
+            return Err(LanNetworkConfigError::InvalidPcp { pcp: self.pcp }.into());
+        }
+        if self.mac.is_some_and(|mac| mac.is_zero() || mac.is_multicast()) {
+            return Err(LanNetworkConfigError::InvalidMac.into());
+        }
+        Ok(())
+    }
+}
+
+impl ValidatableConfig for LanNetworkMemberConfig {
+    fn validate(&self) -> Result<(), ServiceConfigError> {
+        if self.lan_network_id.is_nil() {
+            return Err(LanNetworkConfigError::InvalidId.into());
+        }
+        let name = self.iface_name.as_str();
+        if matches!(name, "" | "." | ".." | "lo")
+            || name.len() > 15
+            || name.contains(['/', ':', '\0'])
+            || name.chars().any(char::is_whitespace)
+        {
+            return Err(LanNetworkConfigError::InvalidIfaceName {
+                iface_name: self.iface_name.clone(),
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn independent_network_and_member_keys() {
+        let network: LanNetworkConfig = serde_json::from_value(json!({"vid": 1})).unwrap();
+        network.validate().unwrap();
+        assert_eq!((network.pcp, network.mac), (0, None));
+        let mut member: LanNetworkMemberConfig = serde_json::from_value(json!({
+            "lan_network_id": network.id, "iface_name": "eth0"
+        }))
+        .unwrap();
+        member.validate().unwrap();
+        assert!(!member.tagged);
+        member.tagged = true;
+        assert_eq!(member.get_id(), (network.get_id(), "eth0".into()));
+        for name in ["", "eth 0", "lo", "too-long-for-linux"] {
+            member.iface_name = name.into();
+            assert!(member.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn validate_vlan_fields_and_mac() {
+        let mut network: LanNetworkConfig = serde_json::from_value(json!({
+            "vid": 4094, "pcp": 7, "mac": "02:00:00:00:00:01"
+        }))
+        .unwrap();
+        network.validate().unwrap();
+        for vid in [0, 4095] {
+            assert!(LanNetworkConfig { vid, ..network.clone() }.validate().is_err());
+        }
+        assert!(LanNetworkConfig { pcp: 8, ..network.clone() }.validate().is_err());
+        for mac in [MacAddr::zero(), MacAddr::broadcast()] {
+            network.mac = Some(mac);
+            assert!(network.validate().is_err());
+        }
+    }
+}

@@ -111,6 +111,9 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         txn: &DatabaseTransaction,
         config: &mut WanLinkConfig,
     ) -> Result<(), DbError> {
+        for vid in crate::lan_network::repository::wan_vids(&config.vlan) {
+            crate::lan_network::repository::check_lan_vid(txn, vid, None).await?;
+        }
         let all_links: Vec<WanLinkConfig> = WanLinkConfigEntity::find()
             .all(txn)
             .await
@@ -402,6 +405,45 @@ mod tests {
 
         let result = repo.checked_upsert(link(Uuid::new_v4(), "eth1", pppd("ppp0"))).await;
         assert!(result.is_err(), "ppp iface names must be unique across links");
+    }
+
+    #[tokio::test]
+    async fn lan_vid_cannot_overlap_either_wan_qinq_tag() {
+        use landscape_common::domain::lan::network::{
+            LanNetworkConfig, error::LanNetworkConfigError,
+        };
+        use landscape_common::domain::wan::link::WanLinkVlanConfig;
+
+        let provider = setup().await;
+        let networks = provider.lan_network_store();
+        let mut wan = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
+        wan.vlan = WanLinkVlanConfig::QinQ {
+            outer_tpid: 0x88a8,
+            s_vid: 80,
+            c_vid: 90,
+            s_pcp: 0,
+            c_pcp: 0,
+        };
+        let mut wan = provider.wan_link_store().checked_upsert(wan).await.unwrap().new;
+        let network = |vid: u16| -> LanNetworkConfig {
+            serde_json::from_value(serde_json::json!({"vid":vid})).unwrap()
+        };
+        for vid in [80, 90] {
+            assert!(matches!(
+                networks.checked_upsert(network(vid)).await,
+                Err(DbError::Validation(ServiceConfigError::LanNetwork(
+                    LanNetworkConfigError::VidInUse { .. }
+                )))
+            ));
+        }
+        networks.checked_upsert(network(100)).await.unwrap();
+        wan.vlan = WanLinkVlanConfig::Single { vid: 100, pcp: 0 };
+        assert!(matches!(
+            provider.wan_link_store().checked_upsert(wan).await,
+            Err(DbError::Validation(ServiceConfigError::LanNetwork(
+                LanNetworkConfigError::VidInUse { vid: 100, .. }
+            )))
+        ));
     }
 
     #[tokio::test]

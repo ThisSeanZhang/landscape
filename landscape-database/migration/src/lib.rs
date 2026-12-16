@@ -67,6 +67,7 @@ mod m20261210_000000_wan_link_shaper;
 mod m20261210_000001_flow_rule_qos;
 mod m20261211_000000_container_network;
 mod m20261211_000001_container;
+mod m20261216_000000_lan_networks;
 mod tables;
 
 pub struct Migrator;
@@ -140,6 +141,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261210_000001_flow_rule_qos::Migration),
             Box::new(m20261211_000000_container_network::Migration),
             Box::new(m20261211_000001_container::Migration),
+            Box::new(m20261216_000000_lan_networks::Migration),
         ]
     }
 }

@@ -28,6 +28,7 @@ pub mod firewall_blacklist;
 pub mod gateway;
 pub mod lan_ipv6;
 pub mod lan_ipv6_v2;
+pub mod lan_network;
 
 pub mod wan_link;
 pub mod wan_link_shaper;

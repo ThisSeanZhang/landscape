@@ -13,6 +13,7 @@ pub mod enrolled_device;
 pub mod flow_wan;
 pub mod iface;
 pub mod lan_ipv6_v2;
+pub mod lan_network;
 pub mod ops;
 pub mod provider;
 pub mod rollback;

@@ -9,6 +9,7 @@ use sea_orm::{
     TransactionTrait,
 };
 
+use crate::lan_network::repository::{LanNetworkMemberRepository, LanNetworkRepository};
 use crate::{
     cert::repository::CertRepository, cert_account::repository::CertAccountRepository,
     container::repository::ContainerRepository,
@@ -208,6 +209,7 @@ macro_rules! define_store {
                 let txn = self.database.begin().await.map_err(DbError::database)?;
                 let result = async {
                     Self::import_init_config_in_transaction(&txn, config).await?;
+                    crate::lan_network::repository::validate_import(&txn).await?;
                     before_commit()?;
                     Ok::<(), DbError>(())
                 }
@@ -240,6 +242,8 @@ macro_rules! define_store {
 
 define_store!(
     iface_store: (NetIfaceRepository, ifaces),
+    lan_network_store: (LanNetworkRepository, lan_networks),
+    lan_network_member_store: (LanNetworkMemberRepository, lan_network_members),
     dhcp_v4_server_store: (DHCPv4ServerRepository, dhcpv4_services),
     wifi_service_store: (WifiServiceRepository, wifi_configs),
     firewall_rule_store: (FirewallRuleRepository, firewall_rules),

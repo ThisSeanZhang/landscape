@@ -7,7 +7,7 @@ use landscape_common::database::repository::LandscapeDBStore;
 use landscape_common::database::store::Change;
 use landscape_common::database::validator::ValidatableConfig;
 use sea_orm::error::RuntimeErr;
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, IntoValueTuple};
 use sea_orm::{
     ActiveModelBehavior, ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction,
     DbErr, EntityTrait, FromQueryResult, IdenStatic, IntoActiveModel, Iterable, PrimaryKeyToColumn,
@@ -195,7 +195,6 @@ where
         + Sync
         + Debug,
     IdTypeOf<E>: Clone + Eq + std::hash::Hash + Send + Sync,
-    sea_orm::Value: From<IdTypeOf<E>>,
 {
     /// Lists all rows.
     pub(crate) async fn list(&self) -> Result<Vec<D>, DbError> {
@@ -330,15 +329,14 @@ where
             return Ok(Vec::new());
         }
 
-        let pk =
-            <E as EntityTrait>::PrimaryKey::iter().next().expect("entity must have a primary key");
-        let pk_column = <E as EntityTrait>::PrimaryKey::into_column(pk);
-
-        let models = <E as EntityTrait>::find()
-            .filter(pk_column.is_in(ids.clone()))
-            .all(self.db)
-            .await
-            .map_err(DbError::database)?;
+        let columns: Vec<_> = E::PrimaryKey::iter().map(PrimaryKeyToColumn::into_column).collect();
+        let filter = if let [column] = columns.as_slice() {
+            column.is_in(ids.iter().cloned().flat_map(|id| id.into_value_tuple()))
+        } else {
+            Expr::tuple(columns.into_iter().map(|col| Expr::col(col).into()))
+                .in_tuples(ids.iter().cloned())
+        };
+        let models = E::find().filter(filter).all(self.db).await.map_err(DbError::database)?;
 
         let mut by_id: HashMap<IdTypeOf<E>, D> = HashMap::with_capacity(models.len());
         for model in models {
@@ -393,19 +391,12 @@ where
                 // incoming_ts) closes the read-then-write race; a concurrent
                 // committed write makes it affect zero rows → DbError::Conflict.
                 let update_at_col = update_at_column::<E>();
-                let locked = <E as EntityTrait>::update_many()
-                    .col_expr(update_at_col, Expr::value(new_ts))
-                    .filter(
-                        <E as EntityTrait>::PrimaryKey::into_column(
-                            <E as EntityTrait>::PrimaryKey::iter()
-                                .next()
-                                .expect("entity must have a primary key"),
-                        )
-                        .eq(config.get_id()),
-                    )
-                    .filter(update_at_col.eq(incoming_ts))
-                    .exec(txn)
-                    .await?;
+                // Include every key column so one member cannot lock a sibling row.
+                let mut update = E::update_many().col_expr(update_at_col, Expr::value(new_ts));
+                for (key, value) in E::PrimaryKey::iter().zip(config.get_id().into_value_tuple()) {
+                    update = update.filter(key.into_column().eq(value));
+                }
+                let locked = update.filter(update_at_col.eq(incoming_ts)).exec(txn).await?;
                 if locked.rows_affected == 0 {
                     return Err(UpsertErr::Conflict);
                 }
