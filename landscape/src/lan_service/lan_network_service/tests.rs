@@ -373,53 +373,58 @@ async fn member_tc_tracks_route_changes_and_link_recreation() -> Result<()> {
     });
     let networks = service.list().await?;
     let state = service.initialize(MAC).await?.unwrap().state;
+    let root = "/sys/fs/bpf/landscape";
+    std::fs::create_dir_all(root)?;
+    let pins = tempfile::Builder::new().prefix("test-lan-member-").tempdir_in(root)?;
+    let space = pins.path().file_name().unwrap().to_str().unwrap();
+    let rt = landscape_ebpf::runtime::EbpfRuntime::init(space, None)?;
     let mut manager = LanMemberManager::default();
     // One unavailable member must not block the others. Retry on a fresh snapshot.
     let mut stale = state.clone();
     stale.ports.get_mut("p0").unwrap().link.index = 99999;
-    assert!(manager.reconcile(&stale, &networks, &routes).is_err());
+    assert!(manager.reconcile(&rt, &stale, &networks, &routes).is_err());
     let healthy = ids("p1");
     assert_eq!(healthy.len(), 1);
-    manager.reconcile(&state, &networks, &routes)?;
+    manager.reconcile(&rt, &state, &networks, &routes)?;
     assert_eq!(ids("p1"), healthy);
     let p0 = ids("p0");
     let p1 = ids("p1");
     assert_eq!((p0.len(), p1.len()), (1, 1));
     assert!(ids("ld_sw").is_empty() && ids("ld_sw.10").is_empty());
-    manager.reconcile(&state, &networks, &routes)?;
+    manager.reconcile(&rt, &state, &networks, &routes)?;
     assert_eq!(ids("p0"), p0);
 
     routes[1].enable = false;
-    manager.reconcile(&state, &networks, &routes)?;
+    manager.reconcile(&rt, &state, &networks, &routes)?;
     assert_eq!(ids("p0").len(), 1);
     assert_ne!(ids("p0"), p0);
     assert_eq!(ids("p1"), p1);
     routes[0].enable = false;
-    manager.reconcile(&state, &networks, &routes)?;
+    manager.reconcile(&rt, &state, &networks, &routes)?;
     assert!(ids("p0").is_empty() && ids("p1").is_empty());
 
     // A lost clsact or a recreated device must be repaired even with identical LANs.
     routes[0].enable = true;
-    manager.reconcile(&state, &networks, &routes)?;
+    manager.reconcile(&rt, &state, &networks, &routes)?;
     tc("qdisc del dev p0 clsact");
     assert!(manager.needs_repair());
-    manager.reconcile(&state, &networks, &routes)?;
+    manager.reconcile(&rt, &state, &networks, &routes)?;
     assert_eq!(ids("p0").len(), 1);
     let stable = ids("p1");
     ip("link del p0");
     let missing = service.reconcile(MAC).await?;
-    manager.reconcile(&missing.state, &networks, &routes)?;
+    manager.reconcile(&rt, &missing.state, &networks, &routes)?;
     assert!(!manager.needs_repair());
     ip("link add p0 type dummy");
     let restored = service.reconcile(MAC).await?.state;
     assert_ne!(state.ports["p0"].link.index, restored.ports["p0"].link.index);
-    manager.reconcile(&restored, &networks, &routes)?;
+    manager.reconcile(&rt, &restored, &networks, &routes)?;
     assert_eq!(ids("p0").len(), 1);
     assert_eq!(ids("p1"), stable);
 
     service.remove_member(home.id, "p0".into()).await?;
     let updated = service.reconcile(MAC).await?.state;
-    manager.reconcile(&updated, &networks, &routes)?;
+    manager.reconcile(&rt, &updated, &networks, &routes)?;
     assert!(ids("p0").is_empty());
     assert_eq!(ids("p1"), stable);
     manager.clear();

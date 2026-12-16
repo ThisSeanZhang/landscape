@@ -171,7 +171,6 @@ impl LandscapeMapPath {
 }
 
 // LAN ingress TC classifier priorities (smaller runs first)
-pub(crate) const TC_LAN_INGRESS_INTRO_PRIORITY: u32 = 1;
 pub(crate) const TC_LAN_INGRESS_DAO_PRIORITY: u32 = 2;
 
 // const FLOW_EGRESS_PRIORITY: u32 = 4;

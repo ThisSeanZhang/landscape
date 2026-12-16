@@ -5,16 +5,52 @@ use landscape_common::{
     net::MacAddr,
 };
 use libbpf_rs::{
-    ProgramInput,
+    MapHandle, ProgramInput,
     skel::{OpenSkel, SkelBuilder},
 };
 use zerocopy::IntoBytes;
 
-use crate::chain::tc_lan_member::load_tc_lan_member;
+use crate::chain::{tc_lan_member::load_tc_lan_member, tc_lan_route::TcLanMemberRoutes};
 use crate::tests::{TestSkb, test_tc_lan_member::TestTcLanMemberSkelBuilder};
 
 const NATIVE: MacAddr = MacAddr(2, 0, 0, 0, 0, 1);
 const TAGGED: MacAddr = MacAddr(2, 0, 0, 0, 0, 2);
+
+pub(super) fn native_member<'a>(
+    obj: &'a mut MaybeUninit<libbpf_rs::OpenObject>,
+    workers: &crate::skel::tc_lan_route::TcLanRouteSkel<'_>,
+    svi_ifindex: u32,
+) -> crate::skel::tc_lan_member::TcLanMemberSkel<'a> {
+    // Destination of the common Ethernet packet fixtures.
+    let config = LanMemberConfig {
+        native: Some(LanMemberContext { svi_ifindex, lan_vid: 1, gateway_mac: TAGGED }),
+        ..Default::default()
+    };
+    let routes = TcLanMemberRoutes::from_workers(workers).unwrap();
+    load_tc_lan_member(obj, &config, &routes).unwrap()
+}
+
+pub(super) fn test_adapter<'a>(
+    obj: &'a mut MaybeUninit<libbpf_rs::OpenObject>,
+    tun: Option<&crate::skel::tc_lan_route::TcLanRouteSkel<'_>>,
+) -> crate::tests::test_tc_lan_member::TestTcLanMemberSkel<'a> {
+    use std::os::fd::AsFd;
+    let mut open = TestTcLanMemberSkelBuilder::default().open(obj).unwrap();
+    open.maps.rodata_data.as_deref_mut().unwrap().xdp_handoff_enabled = true;
+    if let Some(workers) = tun {
+        let routes = TcLanMemberRoutes::from_workers(workers).unwrap();
+        open.maps.ls_lan_ingress_tails.reuse_fd(routes.tails.as_fd()).unwrap();
+    }
+    open.load().unwrap()
+}
+
+fn empty_routes() -> TcLanMemberRoutes {
+    TcLanMemberRoutes {
+        tails: crate::route_backbone::create_prog_array_map("ls_lan_ingress_tails", 2)
+            .unwrap()
+            .into(),
+    }
+}
 
 fn frame(dst: MacAddr, tags: &[u16]) -> Vec<u8> {
     let mut bytes = dst.octets().to_vec();
@@ -29,7 +65,7 @@ fn frame(dst: MacAddr, tags: &[u16]) -> Vec<u8> {
 }
 
 #[test]
-fn member_loader_sets_rodata_and_keeps_packets_intact() {
+fn member_loader_passes_unmatched_frames_and_drops_if_worker_missing() {
     let mut config = LanMemberConfig {
         native: Some(LanMemberContext { svi_ifindex: 21, lan_vid: 1, gateway_mac: NATIVE }),
         ..Default::default()
@@ -40,7 +76,8 @@ fn member_loader_sets_rodata_and_keeps_packets_intact() {
         gateway_mac: TAGGED,
     });
     let mut obj = MaybeUninit::uninit();
-    let skel = load_tc_lan_member(&mut obj, &config).unwrap();
+    let routes = empty_routes();
+    let skel = load_tc_lan_member(&mut obj, &config, &routes).unwrap();
     let loaded = &skel.maps.rodata_data.unwrap().member_config;
     assert_eq!(std::mem::size_of_val(loaded), 108);
     assert_eq!(loaded.native.svi_ifindex, 21);
@@ -48,7 +85,12 @@ fn member_loader_sets_rodata_and_keeps_packets_intact() {
     assert_eq!(loaded.tagged[0].lan_vid, 0);
     assert_eq!(loaded.tagged[7].lan_vid, 4094);
     assert_eq!(loaded.tagged[7].gateway_mac, TAGGED.octets());
-    for packet in [frame(NATIVE, &[]), frame(TAGGED, &[4094]), frame(TAGGED, &[8])] {
+    for packet in [
+        frame(TAGGED, &[]),
+        frame(NATIVE, &[4094]),
+        frame(TAGGED, &[8]),
+        frame(TAGGED, &[4094, 10]),
+    ] {
         let mut out = [0; 128];
         let result = skel
             .progs
@@ -61,6 +103,14 @@ fn member_loader_sets_rodata_and_keeps_packets_intact() {
             .unwrap();
         assert_eq!(result.return_value, 0);
         assert_eq!(&out[..packet.len()], &packet);
+    }
+    for packet in [frame(NATIVE, &[]), frame(TAGGED, &[4094])] {
+        let result = skel
+            .progs
+            .tc_lan_member
+            .test_run(ProgramInput { data_in: Some(&packet), ..Default::default() })
+            .unwrap();
+        assert_eq!(result.return_value, 2);
     }
 }
 
@@ -123,11 +173,12 @@ fn member_filter_replacement_and_drop_preserve_other_programs() {
         native: Some(LanMemberContext { svi_ifindex: 21, lan_vid: 1, gateway_mac: NATIVE }),
         ..Default::default()
     };
-    let old = TcLanMemberHandle::install(index, &config).unwrap();
+    let routes = empty_routes();
+    let old = TcLanMemberHandle::install(index, &config, &routes).unwrap();
     assert!(old.is_attached());
     let mut changed = config;
     changed.native.as_mut().unwrap().svi_ifindex = 22;
-    let new = TcLanMemberHandle::install(index, &changed).unwrap();
+    let new = TcLanMemberHandle::install(index, &changed, &routes).unwrap();
     assert!(!old.is_attached());
     drop(old);
     assert!(new.is_attached());
@@ -143,12 +194,259 @@ fn member_filter_replacement_and_drop_preserve_other_programs() {
         .replace(true);
     hook.attach().unwrap();
     let foreign_id = Program::id_from_fd(fd).unwrap();
-    assert!(TcLanMemberHandle::install(index, &config).is_err());
+    assert!(TcLanMemberHandle::install(index, &config, &routes).is_err());
     drop(new);
     assert_eq!(hook.query().unwrap(), foreign_id);
     hook.detach().unwrap();
-    let active = TcLanMemberHandle::install(index, &config).unwrap();
+    let active = TcLanMemberHandle::install(index, &config, &routes).unwrap();
     assert!(active.is_attached());
     drop(active);
     assert!(hook.query().is_err());
+}
+
+#[test]
+fn member_routes_both_families_via_shared_workers() {
+    use crate::{
+        maps::route::{seed_flow_targets_v4, seed_flow_targets_v6},
+        skel::tc_lan_route::TcLanRouteSkelBuilder,
+        tests::{
+            helper::map::*,
+            isolated_pin_root,
+            pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn},
+        },
+    };
+    use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    let pin = isolated_pin_root("tc-member-workers");
+    let mut builder = TcLanRouteSkelBuilder::default();
+    builder.object_builder_mut().pin_root_path(&pin).unwrap();
+    let mut object = MaybeUninit::uninit();
+    let open = builder.open(&mut object).unwrap();
+    let workers = open.load().unwrap();
+    let maps = &workers.maps;
+    create_route4_cache_inner_map(maps, LAN_CACHE);
+    create_route6_cache_inner_map(maps, LAN_CACHE);
+    let routes = TcLanMemberRoutes::from_workers(&workers).unwrap();
+    let mut config = LanMemberConfig {
+        native: Some(LanMemberContext { svi_ifindex: 21, lan_vid: 1, gateway_mac: NATIVE }),
+        ..Default::default()
+    };
+    config.tagged[0] = Some(LanMemberContext { svi_ifindex: 90, lan_vid: 10, gateway_mac: TAGGED });
+    let mut obj = MaybeUninit::uninit();
+    let member = load_tc_lan_member(&mut obj, &config, &routes).unwrap();
+
+    let run = |mut packet: Vec<u8>, tagged: bool, action: i32| {
+        let mac = if tagged { TAGGED } else { NATIVE };
+        packet[..6].copy_from_slice(&mac.octets());
+        packet[11] = 9;
+        let plain = packet.clone();
+        if tagged {
+            packet.splice(12..12, [0x81, 0, 0xa0, 10]);
+        }
+        let mut input = TestSkb { ifindex: 6, ..Default::default() };
+        let mut output = TestSkb::default();
+        let mut out = [0; 128];
+        let result = member
+            .progs
+            .tc_lan_member
+            .test_run(ProgramInput {
+                data_in: Some(&packet),
+                data_out: Some(&mut out),
+                context_in: Some(input.as_mut_bytes()),
+                context_out: Some(output.as_mut_bytes()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(result.return_value as i32, action);
+        if action == 7 {
+            assert_eq!(result.data.unwrap(), plain);
+        } else {
+            assert_eq!(result.data.unwrap(), packet, "local and dropped frames keep the wire tag");
+        }
+        let cb = output.cb;
+        assert_eq!(&cb[3..], &[0, 0]);
+        if action == 7 {
+            assert_eq!(cb[1] & 0xff, 14);
+            assert_eq!(cb[0], 1);
+            assert_eq!(cb[1] >> 16, 3);
+        }
+    };
+
+    let src4 = Ipv4Addr::new(10, 0, 0, 9);
+    let gw4 = Ipv4Addr::new(10, 0, 0, 1);
+    let dst4 = Ipv4Addr::new(203, 0, 113, 42);
+    let src6 = "fd00::9".parse().unwrap();
+    let gw6 = "fd00::1".parse().unwrap();
+    let dst6 = "2001:db8::42".parse().unwrap();
+    insert_route4_lan_entry(&maps.rt4_lan_map, 24, gw4, gw4, 0, 21, true, NATIVE.octets());
+    insert_route6_lan_entry(&maps.rt6_lan_map, 64, gw6, gw6, 0, 90, true, TAGGED.octets());
+
+    // Local and same-subnet misses return to the bridge instead of redirecting
+    // to a different LAN. The physical ingress ifindex is 6 in both cases.
+    run(simple_ipv4_tcp(src4, gw4), false, -1);
+    run(simple_ipv6_tcp_syn(src6, gw6), true, -1);
+    run(simple_ipv4_tcp(src4, Ipv4Addr::new(10, 0, 0, 42)), false, -1);
+    run(simple_ipv6_tcp_syn(src6, "fd00::42".parse().unwrap()), true, -1);
+    let src_mac = [2, 0, 0, 0, 0, 9];
+    assert_eq!(lookup_ip_mac_v4(&maps.ip_mac_v4, src4), Some((src_mac, NATIVE.octets(), 21)));
+    assert_eq!(lookup_ip_mac_v6(&maps.ip_mac_v6, src6), Some((src_mac, TAGGED.octets(), 90)));
+
+    // Missing targets drop without consuming VLAN headers.
+    run(simple_ipv6_tcp_syn(src6, dst6), true, 2);
+    let pinned = Ipv4Addr::new(203, 0, 113, 43);
+    put_rt4_cache_l2_entry(
+        maps,
+        WAN_CACHE,
+        src4,
+        pinned,
+        12345,
+        443,
+        6,
+        crate::maps::Route4CacheValue {
+            ifindex: 11,
+            link_chain_id: 3,
+            ..Default::default()
+        },
+    );
+    run(simple_ipv4_tcp(src4, pinned), true, 7);
+
+    let target = |addr| (WanRouteTarget::link(3, RouteTargetInfo::dummy(11, "wan", addr)), 1);
+    seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[target(Ipv4Addr::UNSPECIFIED.into())]);
+    seed_flow_targets_v6(&maps.rt6_flow_target_map, 0, &[target(Ipv6Addr::UNSPECIFIED.into())]);
+    run(simple_ipv4_tcp(src4, dst4), false, 7);
+    run(simple_ipv6_tcp_syn(src6, dst6), true, 7);
+    assert_eq!(lookup_rt4_cache_value(maps, LAN_CACHE, src4, dst4).unwrap().ifindex, 11);
+    assert_eq!(lookup_rt6_cache_value(maps, LAN_CACHE, src6, dst6).unwrap().ifindex, 11);
+    // A second packet must take the cache path even after target removal.
+    seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[]);
+    seed_flow_targets_v6(&maps.rt6_flow_target_map, 0, &[]);
+    run(simple_ipv4_tcp(src4, dst4), false, 7);
+    run(simple_ipv6_tcp_syn(src6, dst6), true, 7);
+}
+
+#[test]
+#[ignore = "requires CAP_NET_ADMIN, a private network namespace, ip and bridge"]
+fn member_preserves_local_vlan_and_replaces_tags_for_lan_and_docker() {
+    use crate::maps::route::seed_flow_targets_v4;
+    use crate::tests::helper::map::{LAN_CACHE, create_route4_cache_inner_map};
+    use crate::{
+        chain::tc_lan_member::TcLanMemberHandle,
+        skel::tc_lan_route::TcLanRouteSkelBuilder,
+        tests::{
+            helper::{
+                map::{insert_ip_mac_v4, insert_route4_lan_entry, lookup_ip_mac_v4},
+                net::send_raw_packet,
+            },
+            isolated_pin_root,
+            pkt::simple_ipv4_udp,
+        },
+    };
+    use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
+    use nix::net::if_::if_nametoindex;
+    use std::{
+        net::{Ipv4Addr, UdpSocket},
+        process::Command,
+        time::Duration,
+    };
+
+    nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET).unwrap();
+    for cmd in [
+        "ip link add ld_sw address 02:00:00:00:00:02 type bridge vlan_filtering 1 vlan_default_pvid 0",
+        "ip link add port type veth peer name client",
+        "ip link set port master ld_sw",
+        "bridge vlan add dev port vid 10",
+        "bridge vlan add dev ld_sw vid 10 self",
+        "ip link add link ld_sw name ld_sw.10 type vlan id 10",
+        "ip addr add 10.0.0.1/24 dev ld_sw.10",
+        "ip link set ld_sw up",
+        "ip link set ld_sw.10 up",
+        "ip link set port up",
+        "ip link set client up",
+        "ip link add access type veth peer name host address 02:00:00:00:00:03",
+        "ip link set access master ld_sw",
+        "bridge vlan add dev access vid 20 pvid untagged",
+        "bridge vlan add dev ld_sw vid 20 self",
+        "ip link add link ld_sw name ld_sw.20 type vlan id 20",
+        "ip addr add 10.0.1.1/24 dev ld_sw.20",
+        "ip link set ld_sw.20 up",
+        "ip link set access up",
+        "ip link set host up",
+        "ip addr add 10.0.1.9/24 dev host",
+        "ip link add docker type veth peer name container address 02:00:00:00:00:02",
+        "ip link add link container name flow0 type vlan id 3072",
+        "ip addr add 192.0.2.9/24 dev flow0",
+        "ip link set docker up",
+        "ip link set container up",
+        "ip link set flow0 up",
+    ] {
+        let mut args = cmd.split_whitespace();
+        let result = Command::new(args.next().unwrap()).args(args).output().unwrap();
+        assert!(result.status.success(), "{cmd}: {}", String::from_utf8_lossy(&result.stderr));
+    }
+    let svi = if_nametoindex("ld_sw.10").unwrap();
+    let src = Ipv4Addr::new(10, 0, 0, 9);
+    let gw = Ipv4Addr::new(10, 0, 0, 1);
+    let pin = isolated_pin_root("tc-member-dns");
+    let mut builder = TcLanRouteSkelBuilder::default();
+    builder.object_builder_mut().pin_root_path(&pin).unwrap();
+    let mut object = MaybeUninit::uninit();
+    let open = builder.open(&mut object).unwrap();
+    let workers = open.load().unwrap();
+    insert_route4_lan_entry(&workers.maps.rt4_lan_map, 24, gw, gw, 0, svi, true, TAGGED.octets());
+    let dst = Ipv4Addr::new(10, 0, 1, 9);
+    let gw20 = Ipv4Addr::new(10, 0, 1, 1);
+    let svi20 = if_nametoindex("ld_sw.20").unwrap();
+    insert_route4_lan_entry(
+        &workers.maps.rt4_lan_map,
+        24,
+        gw20,
+        gw20,
+        0,
+        svi20,
+        true,
+        TAGGED.octets(),
+    );
+    insert_ip_mac_v4(&workers.maps.ip_mac_v4, dst, MacAddr(2, 0, 0, 0, 0, 3), TAGGED, svi20);
+    let docker = Ipv4Addr::new(192, 0, 2, 9);
+    let mut target = RouteTargetInfo::dummy(
+        if_nametoindex("docker").unwrap(),
+        "docker",
+        Ipv4Addr::UNSPECIFIED.into(),
+    );
+    target.is_docker = true;
+    create_route4_cache_inner_map(&workers.maps, LAN_CACHE);
+    let slots = MapHandle::try_from(&workers.maps.rt4_flow_target_map).unwrap();
+    seed_flow_targets_v4(&slots, 0, &[(WanRouteTarget::link(0, target), 1)]);
+    let neighbors = MapHandle::try_from(&workers.maps.ip_mac_v4).unwrap();
+    let routes = TcLanMemberRoutes::from_workers(&workers).unwrap();
+    drop(workers);
+
+    let mut config = LanMemberConfig::default();
+    config.tagged[0] =
+        Some(LanMemberContext { svi_ifindex: svi, lan_vid: 10, gateway_mac: TAGGED });
+    let _filter =
+        TcLanMemberHandle::install(if_nametoindex("port").unwrap(), &config, &routes).unwrap();
+    // The installed filter must keep the shared program array alive.
+    drop(routes);
+    // The access port emits untagged frames. A leaked ingress VID would
+    // leave a stacked VLAN header and the UDP socket on host would not match.
+    // Only the Docker flow tag (0xc00) can reach flow0. Remove the target
+    // after the first delivery to force the next packet through the cache.
+    for (ip, dev) in [(gw, "ld_sw.10"), (dst, "host"), (docker, "flow0"), (docker, "flow0")] {
+        let socket = UdpSocket::bind((ip, 53)).unwrap();
+        socket2::SockRef::from(&socket).bind_device(Some(dev.as_bytes())).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut packet = simple_ipv4_udp(src, ip);
+        packet.splice(12..12, [0x81, 0, 0xa0, 10]);
+        send_raw_packet("client", &packet);
+        let mut payload = [0; 4];
+        let received = socket.recv_from(&mut payload).unwrap_or_else(|e| panic!("{dev}: {e}"));
+        assert_eq!(received, (4, (src, 10000).into()));
+        assert_eq!(payload, [0x11, 0x22, 0x33, 0x44]);
+        if ip == docker {
+            seed_flow_targets_v4(&slots, 0, &[]);
+        }
+    }
+    assert_eq!(lookup_ip_mac_v4(&neighbors, src), Some((NATIVE.octets(), TAGGED.octets(), svi)));
 }

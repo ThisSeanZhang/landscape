@@ -14,14 +14,28 @@
 #include "route/neigh_learn.h"
 
 #include "chain/tc_cb.h"
-#include "chain/tc_handoff.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
-const volatile u32 current_l3_offset = 14;
+// The member has already verified the inner EtherType for tagged frames.
+// Read the offset independently of protocol detection, keeping a bounded
+// packet offset even after the parser pulls a non-linear skb.
+static __always_inline int lan_route_scan(struct __sk_buff *skb, u8 family,
+                                          struct route_view *view) {
+    view->l3_protocol = family;
+    if (!(skb->cb[3] & TC_LAN_TAG_PRESENT)) {
+        int ret = current_l3_protocol(skb, tc_cb_l3_offset(skb), &view->l3_protocol);
+        if (ret != TC_ACT_OK) return ret;
+    }
+    view->l3_offset = (*(volatile u32 *)&skb->cb[1]) & 0xff;
+    return TC_ACT_OK;
+}
 
-#define TC_LAN_INGRESS_V4_SLOT 0
-#define TC_LAN_INGRESS_V6_SLOT 1
+static __always_inline int lan_ingress_finish(struct __sk_buff *skb, int action) {
+    skb->cb[3] = 0;
+    skb->cb[4] = 0;
+    return action;
+}
 
 static __always_inline int tc_route4_pick_wan_in_lan(struct __sk_buff *skb, u32 current_l3_offset,
                                                      const struct route4_context *context,
@@ -41,26 +55,13 @@ static __always_inline int tc_route4_pick_wan_in_lan(struct __sk_buff *skb, u32 
         return TC_ACT_SHOT;
     }
 
-    if (target_info->ifindex != skb->ingress_ifindex) {
-        if (current_l3_offset == 0 && target_info->has_mac) {
-            if (prepend_dummy_mac(skb, target_info->is_docker) != 0) {
-                ld_from_lan_log("add dummy_mac fail");
-                return TC_ACT_SHOT;
-            }
-        }
+    bool different_link = target_info->ifindex != skb->ingress_ifindex;
+    if (different_link && current_l3_offset == 0 && target_info->has_mac &&
+        prepend_dummy_mac(skb, target_info->is_docker))
+        return TC_ACT_SHOT;
 
-        if (target_info->is_docker) {
-            int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, get_flow_vlan_id(resolved_flow_id));
-            if (ret) ld_from_lan_log("bpf_skb_vlan_push error");
-            return bpf_redirect(target_info->ifindex, 0);
-        }
-    }
-
-    // The target link's from-LAN root owns the Ethernet rewrite and the
-    // neighbour fallback.  LAN ingress only selects the link and hands the
-    // packet to that link's egress chain.
-    tc_cb_mark_forwarded(skb, target_info->link_chain_id);
-    return bpf_redirect(target_info->ifindex, 0);
+    return lan_redirect_wan(skb, target_info->ifindex, target_info->link_chain_id,
+                            different_link && target_info->is_docker, flow_id);
 }
 
 static __always_inline int tc_route6_pick_wan_in_lan(struct __sk_buff *skb, u32 current_l3_offset,
@@ -79,34 +80,23 @@ static __always_inline int tc_route6_pick_wan_in_lan(struct __sk_buff *skb, u32 
         return TC_ACT_SHOT;
     }
 
-    if (target_info->ifindex != skb->ingress_ifindex) {
-        if (current_l3_offset == 0 && target_info->has_mac) {
-            if (prepend_dummy_mac_v6(skb) != 0) {
-                ld_from_lan_log("add dummy_mac fail");
-                return TC_ACT_SHOT;
-            }
-        }
+    bool different_link = target_info->ifindex != skb->ingress_ifindex;
+    if (different_link && current_l3_offset == 0 && target_info->has_mac &&
+        prepend_dummy_mac_v6(skb))
+        return TC_ACT_SHOT;
 
-        if (target_info->is_docker) {
-            int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, get_flow_vlan_id(resolved_flow_id));
-            if (ret) ld_from_lan_log("bpf_skb_vlan_push error");
-            return bpf_redirect(target_info->ifindex, 0);
-        }
-    }
-
-    // The target link's from-LAN root owns the Ethernet rewrite.
-    tc_cb_mark_forwarded(skb, target_info->link_chain_id);
-    return bpf_redirect(target_info->ifindex, 0);
+    return lan_redirect_wan(skb, target_info->ifindex, target_info->link_chain_id,
+                            different_link && target_info->is_docker, flow_id);
 }
 
-SEC("tc/ingress")
-int tc_route4_lan_ingress(struct __sk_buff *skb) {
+static __always_inline int route4_lan_ingress(struct __sk_buff *skb) {
+    u32 current_l3_offset = tc_cb_l3_offset(skb);
     int ret = 0;
     u32 flow_mark = skb_mark(skb);
     struct route4_context context = {0};
     struct route_view view = {0};
 
-    ret = scan_route_packet(skb, current_l3_offset, &view);
+    ret = lan_route_scan(skb, LANDSCAPE_IPV4_TYPE, &view);
     if (ret == TC_ACT_SHOT) {
         return TC_ACT_SHOT;
     }
@@ -130,9 +120,10 @@ int tc_route4_lan_ingress(struct __sk_buff *skb) {
         return ret;
     }
 
-    learn_src_ip_mac_v4_tc(skb, &context, current_l3_offset);
+    u32 lan_ifindex = skb->cb[4];
+    learn_src_ip_mac_v4_tc(skb, &context, current_l3_offset, lan_ifindex);
 
-    ret = tc_route4_lan_redirect_check_in_lan(skb, current_l3_offset, &context);
+    ret = tc_route4_lan_redirect_check_in_lan(skb, current_l3_offset, &context, lan_ifindex);
     if (ret != TC_ACT_OK) {
         return ret;
     }
@@ -161,17 +152,19 @@ int tc_route4_lan_ingress(struct __sk_buff *skb) {
 
 static __noinline int tc_route6_lan_search_sub(struct __sk_buff *skb,
                                                const struct route6_context *ctx, u32 *flow_mark) {
-    return route6_search_cache_in_lan(skb, current_l3_offset, ctx, flow_mark);
+    return route6_search_cache_in_lan(skb, tc_cb_l3_offset(skb), ctx, flow_mark);
 }
 
 static __noinline int tc_route6_lan_ingress_cold(struct __sk_buff *skb, struct route6_context *ctx,
                                                  u32 *flow_mark_io, bool *did_redirect_out) {
     int ret;
+    u32 current_l3_offset = tc_cb_l3_offset(skb);
     u32 flow_mark = *flow_mark_io;
 
-    learn_src_ip_mac_v6_tc(skb, ctx, current_l3_offset);
+    u32 lan_ifindex = skb->cb[4];
+    learn_src_ip_mac_v6_tc(skb, ctx, current_l3_offset, lan_ifindex);
 
-    ret = tc_route6_lan_redirect_check_in_lan(skb, current_l3_offset, ctx);
+    ret = tc_route6_lan_redirect_check_in_lan(skb, current_l3_offset, ctx, lan_ifindex);
     if (ret != TC_ACT_OK) {
         return ret;
     }
@@ -197,14 +190,13 @@ static __noinline int tc_route6_lan_ingress_cold(struct __sk_buff *skb, struct r
     return ret;
 }
 
-SEC("tc/ingress")
-int tc_route6_lan_ingress(struct __sk_buff *skb) {
+static __always_inline int route6_lan_ingress(struct __sk_buff *skb) {
     int ret = 0;
     u32 flow_mark = skb_mark(skb);
     struct route6_context context = {0};
     struct route_view view = {0};
 
-    ret = scan_route_packet(skb, current_l3_offset, &view);
+    ret = lan_route_scan(skb, LANDSCAPE_IPV6_TYPE, &view);
     if (ret == TC_ACT_SHOT) {
         return TC_ACT_SHOT;
     }
@@ -224,7 +216,7 @@ int tc_route6_lan_ingress(struct __sk_buff *skb) {
     ret = tc_route6_lan_search_sub(skb, &context, &flow_mark);
     if (ret != TC_ACT_OK) {
         if (ret == TC_ACT_REDIRECT)
-            route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
+            route6_frag_cache_store_first_tc(skb, tc_cb_l3_offset(skb), &context);
         skb_set_mark(skb, flow_mark);
         return ret;
     }
@@ -232,52 +224,17 @@ int tc_route6_lan_ingress(struct __sk_buff *skb) {
     bool did_redirect = false;
     ret = tc_route6_lan_ingress_cold(skb, &context, &flow_mark, &did_redirect);
     if (did_redirect) {
-        route6_frag_cache_store_first_tc(skb, current_l3_offset, &context);
+        route6_frag_cache_store_first_tc(skb, tc_cb_l3_offset(skb), &context);
     }
     return ret;
 }
 
-struct {
-    __uint(type, BPF_MAP_TYPE_PROG_ARRAY);
-    __uint(max_entries, 2);
-    __uint(key_size, sizeof(u32));
-    __uint(value_size, sizeof(__u32));
-    __array(values, int());
-} ls_lan_ingress_tails SEC(".maps") = {
-    .values =
-        {
-            [TC_LAN_INGRESS_V4_SLOT] = (void *)&tc_route4_lan_ingress,
-            [TC_LAN_INGRESS_V6_SLOT] = (void *)&tc_route6_lan_ingress,
-        },
-};
+SEC("tc/ingress")
+int tc_route4_lan_ingress(struct __sk_buff *skb) {
+    return lan_ingress_finish(skb, route4_lan_ingress(skb));
+}
 
 SEC("tc/ingress")
-int tc_lan_ingress_route(struct __sk_buff *skb) {
-    bool is_ipv4;
-    int ret;
-
-    int handoff_ret = xdp_handoff_check(skb, true);
-    if (handoff_ret != TC_ACT_OK) return handoff_ret;
-
-    if (likely(current_l3_offset > 0)) {
-        ret = is_broadcast_mac(skb);
-        if (unlikely(ret != TC_ACT_OK)) {
-            return ret;
-        }
-    }
-
-    ret = current_pkg_type(skb, current_l3_offset, &is_ipv4);
-    if (unlikely(ret != TC_ACT_OK)) {
-        return TC_ACT_OK;
-    }
-
-    if (is_ipv4) {
-        bpf_tail_call_static(skb, &ls_lan_ingress_tails, TC_LAN_INGRESS_V4_SLOT);
-        ld_from_lan_log("bpf_tail_call_static error");
-    } else {
-        bpf_tail_call_static(skb, &ls_lan_ingress_tails, TC_LAN_INGRESS_V6_SLOT);
-        ld_from_lan_log("bpf_tail_call_static error");
-    }
-
-    return TC_ACT_SHOT;
+int tc_route6_lan_ingress(struct __sk_buff *skb) {
+    return lan_ingress_finish(skb, route6_lan_ingress(skb));
 }

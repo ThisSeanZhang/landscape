@@ -9,7 +9,13 @@ use landscape_common::domain::lan::{
         dataplane::{LanMemberConfig, LanMemberContext},
     },
 };
-use landscape_ebpf::chain::tc_lan_member::TcLanMemberHandle;
+use landscape_ebpf::{
+    chain::{
+        tc_lan_member::TcLanMemberHandle,
+        tc_lan_route::{TcLanMemberRoutes, load_tc_lan_member_routes},
+    },
+    runtime::EbpfRuntime,
+};
 use netlink_packet_route::link::BridgeVlanInfoFlags as Flags;
 
 use crate::netlink::lan_switch::LanSwitchState;
@@ -62,6 +68,7 @@ pub fn build_member_configs(
 #[derive(Default)]
 pub struct LanMemberManager {
     active: BTreeMap<u32, (LanMemberConfig, TcLanMemberHandle)>,
+    workers: Option<TcLanMemberRoutes>,
 }
 
 impl LanMemberManager {
@@ -71,10 +78,12 @@ impl LanMemberManager {
 
     pub fn clear(&mut self) {
         self.active.clear();
+        self.workers = None;
     }
 
     pub fn reconcile(
         &mut self,
+        rt: &EbpfRuntime,
         state: &LanSwitchState,
         networks: &[LanNetworkConfig],
         routes: &[RouteLanServiceConfig],
@@ -99,13 +108,20 @@ impl LanMemberManager {
             {
                 continue;
             }
-            match TcLanMemberHandle::install(index, &config) {
+            let workers = match &self.workers {
+                Some(workers) => workers,
+                None => self.workers.insert(load_tc_lan_member_routes(rt)?),
+            };
+            match TcLanMemberHandle::install(index, &config, workers) {
                 Ok(handle) => {
                     // A failed load/attach leaves the previous guard and configuration intact.
                     self.active.insert(index, (config, handle));
                 }
                 Err(error) => failures.push(format!("install ifindex {index}: {error}")),
             }
+        }
+        if self.active.is_empty() {
+            self.workers = None;
         }
         ensure!(failures.is_empty(), "LAN member TC: {}", failures.join(", "));
         Ok(())

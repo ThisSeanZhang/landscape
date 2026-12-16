@@ -133,7 +133,7 @@ struct {
  *  LAN INGRESS CHAIN
  *  ─────────────────────────────────────────────────────────────────────────
  *
- *    tc_lan_ingress_route  (Route logic, selects WAN or LAN)
+ *    tc_lan_member → tc_lan_route  (Route logic, selects WAN or LAN)
  *      ├─ tc_route4/6_lan_redirect_check_in_lan → LAN (direct LAN redirect)
  *      └─ tc_route4/6_pick_wan_in_lan → sets FORWARDED + bpf_redirect(target_wan, 0)
  *
@@ -188,7 +188,7 @@ struct {
  *    Rust-side it registers no from-LAN stage row, so it can never join
  *    the WAN ingress chain.
  *
- *    Example — LAN ingress chain:  tc_lan_ingress_route → bpf_redirect (bypass)
+ *    Example — LAN ingress chain:  tc_lan_member → tc_lan_route → bpf_redirect (bypass)
  *      intro → route → pick_wan → FORWARDED + bpf_redirect(target_wan, 0)
  *      (LAN ingress stages no longer injected; processing moved to WAN egress)
  *

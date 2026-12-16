@@ -1,45 +1,50 @@
-use libbpf_rs::skel::{OpenSkel, SkelBuilder};
+use std::{
+    mem::MaybeUninit,
+    os::fd::{AsFd, AsRawFd},
+    sync::Arc,
+};
 
-use std::sync::Arc;
+use libbpf_rs::{
+    MapCore, MapFlags, MapHandle,
+    skel::{OpenSkel, SkelBuilder},
+};
 
 use crate::bpf_ctx;
 use crate::bpf_error::LdEbpfResult;
-use crate::landscape::{OwnedOpenObject, TcHookProxy, pin_and_reuse_map};
+use crate::landscape::pin_and_reuse_map;
 use crate::runtime::EbpfRuntime;
+use crate::skel::tc_lan_route::{TcLanRouteSkel, TcLanRouteSkelBuilder};
 
-use crate::skel::tc_lan_ingress_route::{TcLanIngressRouteSkel, TcLanIngressRouteSkelBuilder};
-
-pub struct TcLanRouteHandle {
-    _intro_skel: TcLanIngressRouteSkel<'static>,
-    _intro_backing: OwnedOpenObject,
-    ingress_hook: Option<TcHookProxy>,
-    _ifindex: u32,
+/// One worker pair per LAN manager. Keep a userspace FD open for the entire
+/// lifetime of the filters or the kernel will clear the PROG_ARRAY slots.
+#[derive(Clone)]
+pub struct TcLanMemberRoutes {
+    pub(crate) tails: Arc<MapHandle>,
 }
 
-unsafe impl Send for TcLanRouteHandle {}
-unsafe impl Sync for TcLanRouteHandle {}
-
-impl Drop for TcLanRouteHandle {
-    fn drop(&mut self) {
-        self.ingress_hook.take();
+impl TcLanMemberRoutes {
+    pub(crate) fn from_workers(skel: &TcLanRouteSkel<'_>) -> LdEbpfResult<Self> {
+        let tails = crate::route_backbone::create_prog_array_map("ls_lan_ingress_tails", 2)?;
+        // Slot order matches TC_SLOT_V4 / TC_SLOT_V6 in chain/tc_cb.h.
+        for (slot, worker) in [&skel.progs.tc_route4_lan_ingress, &skel.progs.tc_route6_lan_ingress]
+            .into_iter()
+            .enumerate()
+        {
+            tails.update(
+                &(slot as u32).to_ne_bytes(),
+                &worker.as_fd().as_raw_fd().to_ne_bytes(),
+                MapFlags::ANY,
+            )?;
+        }
+        Ok(Self { tails: Arc::new(tails) })
     }
 }
 
-pub fn init_tc_lan_route(
-    rt: &Arc<EbpfRuntime>,
-    ifindex: u32,
-    has_eth_header: bool,
-    xdp_handoff_enabled: bool,
-) -> LdEbpfResult<TcLanRouteHandle> {
+pub fn load_tc_lan_member_routes(rt: &EbpfRuntime) -> LdEbpfResult<TcLanMemberRoutes> {
     let paths = &rt.paths;
-
-    let l3_offset: u32 = if has_eth_header { 14 } else { 0 };
-
-    let (intro_backing, obj) = OwnedOpenObject::new();
-    let builder = TcLanIngressRouteSkelBuilder::default();
-    let mut open_skel = bpf_ctx!(builder.open(obj), "open per-if tc_lan_ingress_route")?;
-    open_skel.maps.rodata_data.as_deref_mut().unwrap().current_l3_offset = l3_offset;
-    open_skel.maps.rodata_data.as_deref_mut().unwrap().xdp_handoff_enabled = xdp_handoff_enabled;
+    let mut obj = MaybeUninit::uninit();
+    let builder = TcLanRouteSkelBuilder::default();
+    let mut open_skel = bpf_ctx!(builder.open(&mut obj), "open LAN route workers")?;
     crate::bpf_ctx!(
         pin_and_reuse_map(&mut open_skel.maps.flow_match_map, &paths.flow_match_map),
         "tc_lan_route pin flow_match_map"
@@ -107,19 +112,6 @@ pub fn init_tc_lan_route(
         pin_and_reuse_map(&mut open_skel.maps.frag6_cache_lan, &paths.frag6_cache_lan),
         "tc_lan_route pin frag6_cache_lan"
     )?;
-    let intro_skel = bpf_ctx!(open_skel.load(), "load per-if tc_lan_ingress_route")?;
-    let mut ingress_hook = TcHookProxy::new(
-        &intro_skel.progs.tc_lan_ingress_route,
-        ifindex as i32,
-        libbpf_rs::TC_INGRESS,
-        crate::TC_LAN_INGRESS_INTRO_PRIORITY,
-    );
-    ingress_hook.try_attach()?;
-
-    Ok(TcLanRouteHandle {
-        _intro_skel: intro_skel,
-        _intro_backing: intro_backing,
-        ingress_hook: Some(ingress_hook),
-        _ifindex: ifindex,
-    })
+    let skel = bpf_ctx!(open_skel.load(), "load LAN route workers")?;
+    TcLanMemberRoutes::from_workers(&skel)
 }

@@ -2,6 +2,7 @@
 //! DB writes commit first. A failed kernel update is retried from a fresh
 //! snapshot, including any service restarts left pending by a partial apply.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use landscape::lan_service::lan_network_service::LanMemberManager;
@@ -14,6 +15,7 @@ use landscape_common::domain::lan::route::RouteLanServiceConfig;
 use landscape_common::event::hub::IfaceEventReader;
 use landscape_common::net::MacAddr;
 use landscape_common::service::controller::ConfigStoreServiceController;
+use landscape_ebpf::runtime::EbpfRuntime;
 use tokio::sync::{Mutex, broadcast::error::RecvError, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -21,6 +23,7 @@ use uuid::Uuid;
 use super::LandscapeApp;
 
 pub(crate) struct LanLifecycle {
+    rt: Arc<EbpfRuntime>,
     mac: MacAddr,
     pub state: Mutex<Applied>,
     stop: watch::Sender<bool>,
@@ -59,6 +62,7 @@ impl Applied {
 
 impl LanLifecycle {
     pub fn new(
+        rt: Arc<EbpfRuntime>,
         mac: MacAddr,
         networks: Vec<LanNetworkConfig>,
         routes: &[RouteLanServiceConfig],
@@ -67,8 +71,7 @@ impl LanLifecycle {
         let mut state = Applied::default();
         if let Some(update) = initial {
             state.missing_ports = update.missing_ports;
-            if let Err(error) = state.members.reconcile(&update.state, &networks, routes) {
-                // The SVI route remains available. Retry members via the observer.
+            if let Err(error) = state.members.reconcile(&rt, &update.state, &networks, routes) {
                 tracing::error!(%error, "initial LAN member TC setup pending retry");
                 state.pending = true;
             }
@@ -80,6 +83,7 @@ impl LanLifecycle {
         }
         let (stop, _) = watch::channel(false);
         Self {
+            rt,
             mac,
             state: Mutex::new(state),
             stop,
@@ -188,7 +192,7 @@ impl LandscapeApp {
             }
             applied.active.insert(id, (network.vid, link.clone()));
         }
-        applied.members.reconcile(&update.state, &networks, &routes)
+        applied.members.reconcile(&managed.lan_lifecycle.rt, &update.state, &networks, &routes)
     }
 }
 

@@ -20,7 +20,8 @@ use crate::tests::helper::net::{
 };
 use crate::tests::test_xdp_dummy::TestXdpDummySkelBuilder;
 
-use crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkelBuilder;
+use super::tc_lan_member::{native_member, test_adapter};
+use crate::skel::tc_lan_route::TcLanRouteSkelBuilder;
 
 use crate::skel::tc_wan_pppoe_exit::TcWanPppoeExitSkelBuilder;
 use crate::skel::tc_wan_pppoe_exit::types::pppoe_egress_tmpl;
@@ -81,7 +82,7 @@ fn lan_key_v4(dst: [u8; 4]) -> [u8; 8] {
     k
 }
 
-// ── 1: tc_lan_ingress_route on a real veth redirects to the out pair ──
+// ── 1: tc_lan_member on a real veth redirects to the out pair ──
 
 #[test]
 #[ignore = "requires root and veth pairs; run with --include-ignored"]
@@ -89,10 +90,13 @@ fn tc_lan_ingress_redirect() {
     let env = TcEnv::two_pairs("tclin");
     let pin_root = crate::tests::isolated_pin_root("tc-lan-redir");
 
-    let mut b = TcLanIngressRouteSkelBuilder::default();
+    let mut b = TcLanRouteSkelBuilder::default();
     b.object_builder_mut().pin_root_path(&pin_root).unwrap();
     let mut obj = MaybeUninit::uninit();
     let skel = b.open(&mut obj).unwrap().load().unwrap();
+
+    let mut member_obj = MaybeUninit::uninit();
+    let member = native_member(&mut member_obj, &skel, env.h_i);
 
     // LAN route → out-pair host veth (must differ from the ingress device)
     let mut lan_val = [0u8; 16];
@@ -109,7 +113,7 @@ fn tc_lan_ingress_redirect() {
     let _dl;
     {
         let _e = env.test_ns.enter();
-        _attach = TCAttach::attach_ingress(&skel.progs.tc_lan_ingress_route, env.h_i as i32);
+        _attach = TCAttach::attach_ingress(&member.progs.tc_lan_member, env.h_i as i32);
         _dl = dummy.progs.xdp_test_dummy.attach_xdp(env.out_pair.peer_ifindex() as i32).unwrap();
     }
 
@@ -142,28 +146,14 @@ fn tc_handoff_bridge() {
     let env = TcEnv::two_pairs("tchof");
     let pin_root = crate::tests::isolated_pin_root("tc-handoff");
 
-    // XDP lan_route pins the shared maps first; the TC program reuses them.
+    // Only metadata from XDP can select the test adapter redirect.
     let mut xb = XdpLanRouteSkelBuilder::default();
     xb.object_builder_mut().pin_root_path(&pin_root).unwrap();
     let mut xobj = MaybeUninit::uninit();
     let xskel = xb.open(&mut xobj).unwrap().load().unwrap();
 
-    let mut tb = TcLanIngressRouteSkelBuilder::default();
-    tb.object_builder_mut().pin_root_path(&pin_root).unwrap();
     let mut tobj = MaybeUninit::uninit();
-    let mut topen = tb.open(&mut tobj).unwrap();
-    topen.maps.rodata_data.as_deref_mut().unwrap().xdp_handoff_enabled = true;
-    topen
-        .maps
-        .rt_cache_ctrl_map
-        .reuse_fd(std::os::fd::AsFd::as_fd(&xskel.maps.rt_cache_ctrl_map))
-        .unwrap();
-    topen
-        .maps
-        .rt_cache_arena
-        .reuse_fd(std::os::fd::AsFd::as_fd(&xskel.maps.rt_cache_arena))
-        .unwrap();
-    let tskel = topen.load().unwrap();
+    let tskel = test_adapter(&mut tobj, None);
 
     // LAN route → out-pair host veth; xdp_redirect_able stays EMPTY so the
     // XDP program takes the TC-handoff path (writes XDP_HANDOFF_TC_REDIRECT_MAGIC).
@@ -183,7 +173,7 @@ fn tc_handoff_bridge() {
     {
         let _e = env.test_ns.enter();
         _xl = xskel.progs.xdp_lan_route.attach_xdp(env.h_i as i32).unwrap();
-        _attach = TCAttach::attach_ingress(&tskel.progs.tc_lan_ingress_route, env.h_i as i32);
+        _attach = TCAttach::attach_ingress(&tskel.progs.test_lan_handoff, env.h_i as i32);
         _dl = dummy.progs.xdp_test_dummy.attach_xdp(env.out_pair.peer_ifindex() as i32).unwrap();
     }
 

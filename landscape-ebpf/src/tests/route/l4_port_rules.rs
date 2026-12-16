@@ -1,7 +1,7 @@
 //! End-to-end BPF tests for L4 protocol and destination port-range flow rules
 //! (`flow_l4_rule_map`) adapted onto Arena `L2` caching
 //! and eager L4/fragment extraction across `xdp_lan_route`,
-//! `tc_lan_ingress_route`, and `tc_wan_egress_route`.
+//! `tc_lan_route`, and `tc_wan_egress_route`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -39,7 +39,7 @@ use crate::{
         },
     },
     skel::{
-        tc_lan_ingress_route::{TcLanIngressRouteSkel, TcLanIngressRouteSkelBuilder},
+        tc_lan_route::{TcLanRouteSkel, TcLanRouteSkelBuilder},
         tc_wan_egress_route::{TcWanEgressRouteSkel, TcWanEgressRouteSkelBuilder},
         xdp_lan_route::{XdpLanRouteSkel, XdpLanRouteSkelBuilder},
     },
@@ -375,13 +375,9 @@ fn run_xdp(lr: &XdpLanRouteSkel<'_>, pkt: &[u8]) -> (u32, u16) {
     (ret, chain)
 }
 
-fn run_tc_lan_v4(skel: &TcLanIngressRouteSkel<'_>, pkt: &[u8]) -> (i32, u16, u32) {
+fn run_tc_lan_v4(skel: &TcLanRouteSkel<'_>, pkt: &[u8]) -> (i32, u16, u32) {
     let mut out = vec![0u8; pkt.len()];
-    let mut ctx_in = TestSkb {
-        ifindex: LOOPBACK_IFINDEX,
-        ingress_ifindex: WAN_IFINDEX,
-        ..Default::default()
-    };
+    let mut ctx_in = TestSkb::lan_worker(LOOPBACK_IFINDEX, WAN_IFINDEX);
     let mut ctx_out = TestSkb::default();
     let ret = skel
         .progs
@@ -398,13 +394,9 @@ fn run_tc_lan_v4(skel: &TcLanIngressRouteSkel<'_>, pkt: &[u8]) -> (i32, u16, u32
     (ret, (ctx_out.cb[1] >> 16) as u16, ctx_out.mark)
 }
 
-fn run_tc_lan_v6(skel: &TcLanIngressRouteSkel<'_>, pkt: &[u8]) -> (i32, u16, u32) {
+fn run_tc_lan_v6(skel: &TcLanRouteSkel<'_>, pkt: &[u8]) -> (i32, u16, u32) {
     let mut out = vec![0u8; pkt.len()];
-    let mut ctx_in = TestSkb {
-        ifindex: LOOPBACK_IFINDEX,
-        ingress_ifindex: WAN_IFINDEX,
-        ..Default::default()
-    };
+    let mut ctx_in = TestSkb::lan_worker(LOOPBACK_IFINDEX, WAN_IFINDEX);
     let mut ctx_out = TestSkb::default();
     let ret = skel
         .progs
@@ -599,7 +591,7 @@ fn tc_lan_ingress_and_tc_wan_egress_v4_and_v6_l4_port_rules() {
 
     // Part A: TC LAN Ingress (v4 + v6)
     let pin_lan = isolated_pin_root("l4-tc-lan");
-    let mut b_lan = TcLanIngressRouteSkelBuilder::default();
+    let mut b_lan = TcLanRouteSkelBuilder::default();
     b_lan.object_builder_mut().pin_root_path(&pin_lan).unwrap();
     let mut obj_lan = std::mem::MaybeUninit::uninit();
     let skel_lan = b_lan.open(&mut obj_lan).unwrap().load().unwrap();
@@ -661,7 +653,7 @@ fn tc_lan_ingress_and_tc_wan_egress_v4_and_v6_l4_port_rules() {
 #[test]
 fn priority_interplay_with_ip_and_dns_rules_v4_and_v6() {
     let pin = isolated_pin_root("l4-prio-interplay");
-    let mut b = TcLanIngressRouteSkelBuilder::default();
+    let mut b = TcLanRouteSkelBuilder::default();
     b.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
     let skel = b.open(&mut obj).unwrap().load().unwrap();
@@ -824,7 +816,7 @@ fn protocol_safety_icmp_echo_id_443_and_portless_gre_never_match_any_port_rule()
 
     // TC LAN Ingress (v4 + v6)
     let pin_tc = isolated_pin_root("l4-proto-safety-tc");
-    let mut b_tc = TcLanIngressRouteSkelBuilder::default();
+    let mut b_tc = TcLanRouteSkelBuilder::default();
     b_tc.object_builder_mut().pin_root_path(&pin_tc).unwrap();
     let mut obj_tc = std::mem::MaybeUninit::uninit();
     let skel_tc = b_tc.open(&mut obj_tc).unwrap().load().unwrap();
@@ -913,7 +905,7 @@ fn flow_drop_and_fragment_fail_closed_security_tc_and_xdp() {
 
     // Part A: TC LAN Ingress (v4 + v6)
     let pin_tc = isolated_pin_root("l4-drop-frag-tc");
-    let mut b_tc = TcLanIngressRouteSkelBuilder::default();
+    let mut b_tc = TcLanRouteSkelBuilder::default();
     b_tc.object_builder_mut().pin_root_path(&pin_tc).unwrap();
     let mut obj_tc = std::mem::MaybeUninit::uninit();
     let skel_tc = b_tc.open(&mut obj_tc).unwrap().load().unwrap();
@@ -1046,7 +1038,7 @@ fn invalidate_lan_and_trace_flow_verdict_l4_consistency() {
     let paths = LandscapeMapPath::from_root(&pin);
     let route_cache = RouteCache::new().unwrap();
 
-    let mut b = TcLanIngressRouteSkelBuilder::default();
+    let mut b = TcLanRouteSkelBuilder::default();
     b.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
     let mut open_skel = b.open(&mut obj).unwrap();
@@ -1333,7 +1325,7 @@ fn icmp_error_quoted_tcp_ports_match_l4_rule_and_preserve_l2_isolation() {
 
     // TC LAN Ingress (v4 + v6)
     let pin_tc = isolated_pin_root("l4-icmp-quoted-tc");
-    let mut b_tc = TcLanIngressRouteSkelBuilder::default();
+    let mut b_tc = TcLanRouteSkelBuilder::default();
     b_tc.object_builder_mut().pin_root_path(&pin_tc).unwrap();
     let mut obj_tc = std::mem::MaybeUninit::uninit();
     let skel_tc = b_tc.open(&mut obj_tc).unwrap().load().unwrap();
@@ -1391,7 +1383,7 @@ fn non_default_src_flow_32nd_slot_and_high_prio_ip_allows_frag_miss() {
     use landscape_common::domain::flow::ip_mark::FLOW_L4_MAX_RULES_PER_FLOW;
 
     let pin = isolated_pin_root("l4-slot32-srcflow");
-    let mut b = TcLanIngressRouteSkelBuilder::default();
+    let mut b = TcLanRouteSkelBuilder::default();
     b.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
     let skel = b.open(&mut obj).unwrap().load().unwrap();

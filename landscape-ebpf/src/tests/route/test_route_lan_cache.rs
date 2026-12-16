@@ -94,7 +94,7 @@ fn issue_252_dns_answer_selectively_invalidates_v4_and_v6_l1_l2_preserving_unrel
         seed_flow_targets_v4_with_mode, seed_flow_targets_v6_with_mode, trace_flow_verdict,
     };
     use crate::maps::{Route4CacheValue, Route6CacheValue};
-    use crate::skel::tc_lan_ingress_route::{TcLanIngressRouteSkel, TcLanIngressRouteSkelBuilder};
+    use crate::skel::tc_lan_route::{TcLanRouteSkel, TcLanRouteSkelBuilder};
     use crate::tests::{
         TestSkb,
         helper::map::{WAN_IFINDEX, seed_flow_match_mac},
@@ -133,13 +133,9 @@ fn issue_252_dns_answer_selectively_invalidates_v4_and_v6_l1_l2_preserving_unrel
             builder.write(&mut pkt, &payload).unwrap();
             pkt
         };
-    let run_v4 = |skel: &TcLanIngressRouteSkel<'_>, pkt: &[u8]| -> (i32, u16) {
+    let run_v4 = |skel: &TcLanRouteSkel<'_>, pkt: &[u8]| -> (i32, u16) {
         let mut out = vec![0u8; pkt.len()];
-        let mut ctx_in = TestSkb {
-            ifindex: LOOPBACK_IFINDEX,
-            ingress_ifindex: WAN_IFINDEX,
-            ..Default::default()
-        };
+        let mut ctx_in = TestSkb::lan_worker(LOOPBACK_IFINDEX, WAN_IFINDEX);
         let mut ctx_out = TestSkb::default();
         let ret = skel
             .progs
@@ -155,13 +151,9 @@ fn issue_252_dns_answer_selectively_invalidates_v4_and_v6_l1_l2_preserving_unrel
             .return_value as i32;
         (ret, (ctx_out.cb[1] >> 16) as u16)
     };
-    let run_v6 = |skel: &TcLanIngressRouteSkel<'_>, pkt: &[u8]| -> (i32, u16) {
+    let run_v6 = |skel: &TcLanRouteSkel<'_>, pkt: &[u8]| -> (i32, u16) {
         let mut out = vec![0u8; pkt.len()];
-        let mut ctx_in = TestSkb {
-            ifindex: LOOPBACK_IFINDEX,
-            ingress_ifindex: WAN_IFINDEX,
-            ..Default::default()
-        };
+        let mut ctx_in = TestSkb::lan_worker(LOOPBACK_IFINDEX, WAN_IFINDEX);
         let mut ctx_out = TestSkb::default();
         let ret = skel
             .progs
@@ -182,7 +174,7 @@ fn issue_252_dns_answer_selectively_invalidates_v4_and_v6_l1_l2_preserving_unrel
     let paths = Arc::new(LandscapeMapPath::from_root(&pin));
     let route_cache = Arc::new(RouteCache::new().unwrap());
 
-    let mut builder = TcLanIngressRouteSkelBuilder::default();
+    let mut builder = TcLanRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = MaybeUninit::uninit();
     let mut open_skel = builder.open(&mut obj).unwrap();

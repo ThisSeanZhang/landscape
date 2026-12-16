@@ -7,6 +7,7 @@ use libbpf_rs::{
     skel::{OpenSkel, SkelBuilder},
 };
 
+use super::tc_lan_route::TcLanMemberRoutes;
 use crate::bpf_error::LdEbpfResult;
 use crate::skel::tc_lan_member::{TcLanMemberSkel, TcLanMemberSkelBuilder, types};
 
@@ -19,11 +20,13 @@ fn slot(ctx: Option<LanMemberContext>) -> types::lan_member_context {
     }
 }
 
-pub fn load_tc_lan_member<'a>(
+pub(crate) fn load_tc_lan_member<'a>(
     object: &'a mut MaybeUninit<OpenObject>,
     config: &LanMemberConfig,
+    routes: &TcLanMemberRoutes,
 ) -> LdEbpfResult<TcLanMemberSkel<'a>> {
     let mut open = TcLanMemberSkelBuilder::default().open(object)?;
+    open.maps.ls_lan_ingress_tails.reuse_fd(routes.tails.as_fd())?;
     // Array assignment also checks the C and Rust slot counts at compile time.
     open.maps.rodata_data.as_deref_mut().expect("tc_lan_member rodata").member_config =
         types::lan_member_config {
@@ -33,7 +36,7 @@ pub fn load_tc_lan_member<'a>(
     Ok(open.load()?)
 }
 
-// The pass-through member program runs after other ingress classifiers.
+// The member program runs after other ingress classifiers.
 // Keep it separate from the SVI route and DAO priorities, even on an ifindex reuse.
 const MEMBER_PRIORITY: u32 = u16::MAX as u32;
 const MEMBER_HANDLE: u32 = 0x4c44;
@@ -41,6 +44,8 @@ const MEMBER_HANDLE: u32 = 0x4c44;
 pub struct TcLanMemberHandle {
     ifindex: Option<u32>,
     program: ProgramHandle,
+    // Tail-call slots are cleared when the last userspace map FD is closed.
+    _routes: TcLanMemberRoutes,
 }
 
 // Keep the owned program fd across tasks. TcHook itself is a short-lived
@@ -57,9 +62,13 @@ fn member_hook(program: &ProgramHandle, ifindex: u32) -> TcHook {
 impl TcLanMemberHandle {
     /// Load first, then atomically replace only our own filter. Until attach
     /// succeeds there is no guard whose Drop could remove the previous filter.
-    pub fn install(ifindex: u32, config: &LanMemberConfig) -> LdEbpfResult<Self> {
+    pub fn install(
+        ifindex: u32,
+        config: &LanMemberConfig,
+        routes: &TcLanMemberRoutes,
+    ) -> LdEbpfResult<Self> {
         let mut object = MaybeUninit::uninit();
-        let skel = load_tc_lan_member(&mut object, config)?;
+        let skel = load_tc_lan_member(&mut object, config, routes)?;
         let program = ProgramHandle::try_from(&skel.progs.tc_lan_member)?;
         let mut hook = member_hook(&program, ifindex);
         hook.create()?;
@@ -76,7 +85,11 @@ impl TcLanMemberHandle {
             hook.replace(true);
         }
         hook.attach()?;
-        Ok(Self { ifindex: Some(ifindex), program })
+        Ok(Self {
+            ifindex: Some(ifindex),
+            program,
+            _routes: routes.clone(),
+        })
     }
 
     pub fn is_attached(&self) -> bool {

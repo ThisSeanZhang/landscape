@@ -124,7 +124,8 @@ int test_route4_lan_redirect_check_in_lan(struct __sk_buff *skb) {
         return ret;
     }
 
-    return tc_route4_lan_redirect_check_in_lan(skb, current_l3_offset, &context);
+    return tc_route4_lan_redirect_check_in_lan(skb, current_l3_offset, &context,
+                                               skb->ingress_ifindex);
 }
 
 SEC("tc")
@@ -156,7 +157,8 @@ int test_route6_lan_redirect_check_in_lan(struct __sk_buff *skb) {
         return ret;
     }
 
-    return tc_route6_lan_redirect_check_in_lan(skb, current_l3_offset, &context);
+    return tc_route6_lan_redirect_check_in_lan(skb, current_l3_offset, &context,
+                                               skb->ingress_ifindex);
 }
 
 SEC("tc")

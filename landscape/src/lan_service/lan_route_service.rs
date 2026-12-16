@@ -75,14 +75,7 @@ impl ServiceStarterTrait for RouteLanService {
                     task_label::task::ROUTE_LAN_RUN,
                     iface_name.clone(),
                     async move {
-                        create_route_lan_service(
-                            iface_name,
-                            iface.index,
-                            iface.has_eth_header(),
-                            task_status,
-                            dataplane,
-                        )
-                        .await;
+                        create_route_lan_service(iface.index, task_status, dataplane).await;
                         route_service.remove_ipv4_lan_route(&route_name).await;
                     },
                 );
@@ -100,32 +93,21 @@ impl ServiceStarterTrait for RouteLanService {
 }
 
 pub async fn create_route_lan_service(
-    iface_name: String,
     ifindex: u32,
-    has_eth_header: bool,
     service_status: ServiceHandle,
     dataplane: Arc<dyn LanRouteDataplane>,
 ) {
     tracing::info!("start route lan at ifindex: {ifindex}");
     dataplane.del_redirect_able(ifindex);
 
-    // Transitional SVI ingress. The member-port dataplane will have its own lifecycle.
+    // The LAN member manager owns TC ingress. Keep SVI egress on the kernel
+    // VLAN/bridge path, including when more than one port shares this LAN.
     dataplane.set_redirect_able(ifindex, false);
-    let tc_handle = match dataplane.install_tc_route(ifindex, has_eth_header, false) {
-        Ok(handle) => handle,
-        Err(error) => {
-            tracing::error!(%iface_name, %error, "failed to start LAN TC route");
-            service_status.just_change_status(ServiceStatus::Failed);
-            dataplane.del_redirect_able(ifindex);
-            return;
-        }
-    };
 
     service_status.just_change_status(ServiceStatus::Running);
     tracing::info!("Waiting for external stop signal");
     service_status.stop_token().cancelled().await;
     tracing::info!("Receiving external stop signal");
-    drop(tc_handle);
     dataplane.del_redirect_able(ifindex);
 
     service_status.just_change_status(ServiceStatus::Stop);
@@ -178,38 +160,28 @@ impl RouteLanServiceManagerService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::ebpf::DataplaneGuard;
+    use std::sync::Mutex;
 
-    struct TcOnly;
+    #[derive(Default)]
+    struct SviState(Mutex<Vec<(u32, Option<bool>)>>);
 
-    impl LanRouteDataplane for TcOnly {
-        fn install_xdp_intro(&self, _: u32, _: bool) -> Result<Box<dyn DataplaneGuard>, String> {
-            panic!("LAN SVIs must never attempt XDP");
+    impl LanRouteDataplane for SviState {
+        fn set_redirect_able(&self, index: u32, enabled: bool) {
+            self.0.lock().unwrap().push((index, Some(enabled)));
         }
-        fn install_tc_route(
-            &self,
-            index: u32,
-            ethernet: bool,
-            handoff: bool,
-        ) -> Result<Box<dyn DataplaneGuard>, String> {
-            assert_eq!(index, 42);
-            assert!(ethernet && !handoff);
-            Ok(Box::new(()))
+        fn del_redirect_able(&self, index: u32) {
+            self.0.lock().unwrap().push((index, None));
         }
-        fn set_redirect_able(&self, _: u32, enabled: bool) {
-            assert!(!enabled);
-        }
-        fn del_redirect_able(&self, _: u32) {}
     }
 
     #[tokio::test]
-    async fn svi_route_starts_tc_without_xdp_or_handoff() {
+    async fn svi_route_keeps_kernel_egress_until_stop() {
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
-        let token = status.stop_token();
-        token.cancel();
-        create_route_lan_service("ld_sw.10".into(), 42, true, status.clone(), Arc::new(TcOnly))
-            .await;
+        status.stop_token().cancel();
+        let state = Arc::new(SviState::default());
+        create_route_lan_service(42, status.clone(), state.clone()).await;
         assert_eq!(status.current(), ServiceStatus::Stop);
+        assert_eq!(*state.0.lock().unwrap(), [(42, None), (42, Some(false)), (42, None)]);
     }
 }

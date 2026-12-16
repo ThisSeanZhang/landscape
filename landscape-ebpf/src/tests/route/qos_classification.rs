@@ -44,7 +44,7 @@ use crate::{
     },
 };
 
-use crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkel;
+use crate::skel::tc_lan_route::TcLanRouteSkel;
 
 const RET_REDIRECT: i32 = 7;
 const LOOPBACK_IFINDEX: u32 = 1;
@@ -68,18 +68,13 @@ fn wan_gateway() -> Ipv4Addr {
 }
 
 fn lan_ctx() -> TestSkb {
-    TestSkb {
-        ifindex: LOOPBACK_IFINDEX,
-        ingress_ifindex: WAN_IFINDEX,
-        ..Default::default()
-    }
+    TestSkb::lan_worker(LOOPBACK_IFINDEX, WAN_IFINDEX)
 }
 
 macro_rules! load_skel {
     ($pin:expr, $skel:ident) => {
         let pin_root = isolated_pin_root($pin);
-        let mut builder =
-            crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkelBuilder::default();
+        let mut builder = crate::skel::tc_lan_route::TcLanRouteSkelBuilder::default();
         builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
         let mut open_object = std::mem::MaybeUninit::uninit();
         let $skel = builder.open(&mut open_object).unwrap().load().unwrap();
@@ -88,7 +83,7 @@ macro_rules! load_skel {
 }
 
 /// Run the v4 LAN-ingress worker once; return (verdict, mark, skb->priority).
-fn run(skel: &TcLanIngressRouteSkel<'_>, pkt: &[u8], ctx: &mut TestSkb) -> (i32, u32, u32) {
+fn run(skel: &TcLanRouteSkel<'_>, pkt: &[u8], ctx: &mut TestSkb) -> (i32, u32, u32) {
     let mut out = vec![0_u8; pkt.len()];
     let mut ctx_out = TestSkb::default();
     let ret = skel
@@ -141,7 +136,7 @@ fn l4_rules(qos: u8) -> Vec<PortMarkInfo> {
 }
 
 /// Fill every slot of `flow_id` with a single WAN target so REDIRECT succeeds.
-fn seed_target(skel: &TcLanIngressRouteSkel<'_>, flow_id: u32) {
+fn seed_target(skel: &TcLanRouteSkel<'_>, flow_id: u32) {
     let mut info =
         RouteTargetInfo::dummy(TARGET_IFINDEX, "test-wan", IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     info.gateway_ip = IpAddr::V4(wan_gateway());

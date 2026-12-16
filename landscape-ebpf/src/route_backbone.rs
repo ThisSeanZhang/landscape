@@ -136,12 +136,12 @@ const _: () = assert!(std::mem::size_of::<ShapedChainsState>() == 136);
 /// attachments in this runtime. Unshaped warm cache hits check `active_count`
 /// directly in L1 without any per-chain lookup.
 pub struct ShapedChains {
-    map: MapHandle,
+    _map: MapHandle,
     state_ptr: *mut ShapedChainsState,
     write_lock: Mutex<()>,
 }
 
-// SAFETY: `map` owns the kernel FD and `state_ptr` points to a `MAP_SHARED`
+// SAFETY: `_map` owns the kernel FD and `state_ptr` points to a `MAP_SHARED`
 // kernel page valid for `ShapedChains`'s lifetime; writers serialize through
 // `write_lock` and publish updates with Release atomic stores matching BPF.
 unsafe impl Send for ShapedChains {}
@@ -190,14 +190,15 @@ impl ShapedChains {
             });
         }
         Ok(Self {
-            map,
+            _map: map,
             state_ptr: raw.cast::<ShapedChainsState>(),
             write_lock: Mutex::new(()),
         })
     }
 
+    #[cfg(all(test, feature = "test-chain"))]
     pub(crate) fn reuse(&self, map: &mut OpenMapMut<'_>) -> LdEbpfResult<()> {
-        bpf_ctx!(map.reuse_fd(self.map.as_fd()), "reuse shaped_chains")?;
+        bpf_ctx!(map.reuse_fd(self._map.as_fd()), "reuse shaped_chains")?;
         Ok(())
     }
 

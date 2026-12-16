@@ -34,7 +34,7 @@ mod tests {
         },
     };
 
-    use crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkelBuilder;
+    use crate::skel::tc_lan_route::TcLanRouteSkelBuilder;
 
     fn local_addr() -> Ipv6Addr {
         Ipv6Addr::from_str("fd00::10").unwrap()
@@ -49,7 +49,7 @@ mod tests {
     /// redirect — the same behavior as the old route_lan_ingress.
     #[test]
     fn tc_route6_lan_ingress_populates_lan_cache_on_redirect() {
-        let mut builder = TcLanIngressRouteSkelBuilder::default();
+        let mut builder = TcLanRouteSkelBuilder::default();
         let pin_root = isolated_pin_root("tc-lan-ingress-route-v6-cache");
         builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
 
@@ -81,7 +81,7 @@ mod tests {
         seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, 5, &targets);
 
         let packet = simple_ipv6_tcp_syn(local_addr(), remote_addr());
-        let mut ctx = TestSkb { ifindex: 6, ..Default::default() };
+        let mut ctx = TestSkb::lan_worker(6, 6);
 
         let result = skel
             .progs
@@ -116,7 +116,7 @@ mod tests {
     /// architecture) populates the LAN cache after a successful WAN redirect.
     #[test]
     fn tc_route4_lan_ingress_populates_lan_cache_on_redirect() {
-        let mut builder = TcLanIngressRouteSkelBuilder::default();
+        let mut builder = TcLanRouteSkelBuilder::default();
         let pin_root = isolated_pin_root("tc-lan-ingress-route-v4-cache");
         builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
 
@@ -144,7 +144,7 @@ mod tests {
         seed_flow_targets_v4(&skel.maps.rt4_flow_target_map, 5, &targets);
 
         let packet = simple_ipv4_tcp(local_v4_addr(), remote_v4_addr());
-        let mut ctx = TestSkb { ifindex: 6, ..Default::default() };
+        let mut ctx = TestSkb::lan_worker(6, 6);
 
         let result = skel
             .progs

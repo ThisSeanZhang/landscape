@@ -180,12 +180,7 @@ fn lan_ingress_flow_direct_resets_flow_id_to_default() {
     seed_wan_slots(&skel, 0, TARGET_IFINDEX, false, None);
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
-    let mut ctx = TestSkb {
-        ifindex: LOOPBACK_IFINDEX,
-        ingress_ifindex: WAN_IFINDEX,
-        mark: 5, // incoming flow id from an earlier stage
-        ..Default::default()
-    };
+    let mut ctx = TestSkb { mark: 5, ..lan_ctx() };
     let (ret, _out, mark, _forwarded) = run_lan_ingress(&skel, &pkt, &mut ctx);
 
     assert_eq!(ret, RET_REDIRECT);
@@ -275,7 +270,7 @@ fn lan_ingress_flow_redirect_zero_flag_stays_disabled() {
 // including the harmless mac[4..6] union-tail leak (see notes there).
 
 /// Seed flow `flow_id`'s ip-trie with a single dst rule.
-fn seed_flow_rule_under(skel: &TcLanIngressRouteSkel<'_>, flow_id: u32, dst: Ipv4Addr, mark: u32) {
+fn seed_flow_rule_under(skel: &TcLanRouteSkel<'_>, flow_id: u32, dst: Ipv4Addr, mark: u32) {
     let rules = vec![IpMarkInfo {
         mark: FlowMark::from(mark as u16),
         cidr: IpConfig { ip: IpAddr::V4(dst), prefix: 32 },
@@ -522,7 +517,7 @@ fn lan_ingress_flow_slot_with_mac_defers_rewrite_to_link_root() {
 #[test]
 fn lan_ingress_flow_slot_on_ingress_iface_sets_cb_and_redirects() {
     // First-packet pick_wan row: a slot target on the ingress device itself
-    // skips the whole rewrite block (guard at tc_lan_ingress_route.bpf.c:50)
+    // skips the Docker and raw-IP header handling
     // but the forwarded cb flag and the plain redirect still happen.
     load_skel!("tc-lan-flow-sameif-slot", skel);
     create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
@@ -569,15 +564,17 @@ fn lan_ingress_flow_slot_with_mac_gateway_miss_defers_to_root() {
 
 #[test]
 fn lan_ingress_runt_ipv4_frame_passes_to_stack() {
-    // read_context truncation row: the rodata l3 offset overruns the L3
+    // read_context truncation row: the member L3 offset overruns the L3
     // header read → SHOT, mapped to "pass" (PROG_TEST_RUN rejects short
     // frames, see NOTE above).
-    load_skel!("tc-lan-flow-runt", skel, 15);
+    load_skel!("tc-lan-flow-runt", skel);
+    let mut ctx = lan_ctx();
+    ctx.cb[1] = 15;
     let mut pkt = vec![0xff_u8; 14 + 20]; // eth + full-size "IP" payload
     pkt[12] = 0x08;
     pkt[13] = 0x00;
 
-    let (ret, out, mark, _forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
+    let (ret, out, mark, _forwarded) = run_lan_ingress(&skel, &pkt, &mut ctx);
 
     assert_eq!(ret, RET_OK, "truncated IP header must pass, not drop");
     assert_eq!(out, pkt);

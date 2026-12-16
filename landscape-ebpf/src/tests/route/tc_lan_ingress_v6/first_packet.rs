@@ -86,15 +86,17 @@ fn lan6_ingress_fe_non_link_local_dst_routes_normally() {
 
 #[test]
 fn lan6_ingress_runt_ipv6_frame_passes_to_stack() {
-    // read_context truncation row (v6): the rodata l3 offset overruns the L3
+    // read_context truncation row (v6): the member L3 offset overruns the L3
     // header read → SHOT, mapped to "pass" (PROG_TEST_RUN rejects short
     // frames).
-    load_skel!("tc-lan6-runt", skel, 15);
+    load_skel!("tc-lan6-runt", skel);
+    let mut ctx = lan_ctx();
+    ctx.cb[1] = 15;
     let mut pkt = vec![0xff_u8; 14 + 40]; // eth + full-size "ip6" payload
     pkt[12] = 0x86;
     pkt[13] = 0xdd;
 
-    let (ret, out, mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
+    let (ret, out, mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut ctx);
 
     assert_eq!(ret, RET_OK, "truncated ip6 header must pass, not drop");
     assert_eq!(out, pkt);
@@ -227,12 +229,7 @@ fn lan6_ingress_flow_direct_resets_flow_id_to_default() {
     seed_wan_slots(&skel, 0, TARGET_IFINDEX, false, None);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
-    let mut ctx = TestSkb {
-        ifindex: LOOPBACK_IFINDEX,
-        ingress_ifindex: WAN_IFINDEX,
-        mark: 5,
-        ..Default::default()
-    };
+    let mut ctx = TestSkb { mark: 5, ..lan_ctx() };
     let (ret, _out, mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut ctx);
 
     assert_eq!(ret, RET_REDIRECT);
@@ -346,7 +343,7 @@ fn lan6_ingress_flow_slot_with_mac_ignores_missing_gateway_mac() {
 /// 16 address bytes (COPY_ADDR_FROM), so there is no mac[4..6] union leak —
 /// plain ipv6 entries match.
 #[allow(clippy::field_reassign_with_default)]
-fn seed_flow_match_ip(skel: &TcLanIngressRouteSkel<'_>, addr: Ipv6Addr, flow_id: u32) {
+fn seed_flow_match_ip(skel: &TcLanRouteSkel<'_>, addr: Ipv6Addr, flow_id: u32) {
     let mut key = FlowMatchKey::default();
     key.prefixlen = 160; // FLOW_IP_IPV6_MATCH_LEN
     key.l3_protocol = 1; // LANDSCAPE_IPV6_TYPE

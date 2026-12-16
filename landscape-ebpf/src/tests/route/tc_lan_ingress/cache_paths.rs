@@ -218,7 +218,7 @@ fn lan_ingress_lan_cache_zero_ifindex_default_flow_without_slot_drops() {
 }
 
 fn put_wan_cache_with_chain(
-    skel: &TcLanIngressRouteSkel<'_>,
+    skel: &TcLanRouteSkel<'_>,
     ifindex: u32,
     has_mac: bool,
     link_chain_id: u16,
@@ -282,18 +282,19 @@ fn lan_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
 // WAN-cache hit (reply-learned reverse fast path)
 // ---------------------------------------------------------------------------
 
-fn seed_wan_cache(skel: &TcLanIngressRouteSkel<'_>) {
+fn seed_wan_cache(skel: &TcLanRouteSkel<'_>) {
     create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
     put_wan_cache_with_chain(skel, TARGET_IFINDEX, true, 0);
 }
 
 #[test]
 fn wan_cache_raw_ipv4_prepends_a_unicast_header_for_neighbour_fallback() {
-    load_skel!("tc-lan-cache-raw4", skel, 0);
+    load_skel!("tc-lan-cache-raw4", skel);
     seed_wan_cache(&skel);
     let frame = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let ip = &frame[14..];
     let mut ctx = lan_ctx();
+    ctx.cb[1] = 0;
     let mut out = vec![0; frame.len()];
     let result = skel
         .progs

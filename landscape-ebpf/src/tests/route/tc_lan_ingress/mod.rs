@@ -1,12 +1,12 @@
 //! IPv4 whole-flow baseline for the LAN-ingress route worker
-//! `tc_route4_lan_ingress` (tc_lan_ingress_route.bpf.c).
+//! `tc_route4_lan_ingress` (tc_lan_route.bpf.c).
 //!
 //! Each test runs the complete worker pipeline once — scan → cache search →
 //! neighbour learn → lan_redirect_check → flow_verdict → pick_wan →
 //! set_cache_in_lan — and locks the current behaviour (including the TC-only
 //! divergences noted below) before any route rewrite.
 //!
-//! Baseline quirks locked here (see tc_lan_ingress_route.bpf.c):
+//! Baseline quirks locked here (see tc_lan_route.bpf.c):
 //!   * no slot target + default flow (mark id 0) → TC_ACT_SHOT;
 //!   * skb->mark is written only on two paths: search-cache non-OK returns
 //!     and after a OK verdict — lan_redirect and flow-verdict short returns
@@ -70,7 +70,7 @@ use crate::{
     },
 };
 
-use crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkel;
+use crate::skel::tc_lan_route::TcLanRouteSkel;
 
 const RET_OK: i32 = 0;
 const RET_UNSPEC: i32 = -1;
@@ -98,36 +98,21 @@ fn wan_gateway() -> Ipv4Addr {
 }
 
 fn lan_ctx() -> TestSkb {
-    TestSkb {
-        ifindex: LOOPBACK_IFINDEX,
-        ingress_ifindex: WAN_IFINDEX,
-        ..Default::default()
-    }
+    TestSkb::lan_worker(LOOPBACK_IFINDEX, WAN_IFINDEX)
 }
 
 macro_rules! load_skel {
     ($pin:expr, $skel:ident) => {
         let pin_root = isolated_pin_root($pin);
-        let mut builder =
-            crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkelBuilder::default();
+        let mut builder = crate::skel::tc_lan_route::TcLanRouteSkelBuilder::default();
         builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
         let mut open_object = std::mem::MaybeUninit::uninit();
         let $skel = builder.open(&mut open_object).unwrap().load().unwrap();
     };
-    ($pin:expr, $skel:ident, $l3_offset:expr) => {
-        let pin_root = isolated_pin_root($pin);
-        let mut builder =
-            crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkelBuilder::default();
-        builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
-        let mut open_object = std::mem::MaybeUninit::uninit();
-        let mut open_skel = builder.open(&mut open_object).unwrap();
-        open_skel.maps.rodata_data.as_deref_mut().unwrap().current_l3_offset = $l3_offset;
-        let $skel = open_skel.load().unwrap();
-    };
 }
 
 fn run_lan_ingress_with_cb(
-    skel: &TcLanIngressRouteSkel<'_>,
+    skel: &TcLanRouteSkel<'_>,
     pkt: &[u8],
     ctx: &mut TestSkb,
 ) -> (i32, Vec<u8>, u32, [u32; 5]) {
@@ -152,7 +137,7 @@ fn run_lan_ingress_with_cb(
 }
 
 fn run_lan_ingress(
-    skel: &TcLanIngressRouteSkel<'_>,
+    skel: &TcLanRouteSkel<'_>,
     pkt: &[u8],
     ctx: &mut TestSkb,
 ) -> (i32, Vec<u8>, u32, u32) {
@@ -161,7 +146,7 @@ fn run_lan_ingress(
 }
 
 /// Seed flow id 0's ip-trie with a single dst rule.
-fn seed_flow_rule(skel: &TcLanIngressRouteSkel<'_>, dst: Ipv4Addr, mark: u32) {
+fn seed_flow_rule(skel: &TcLanRouteSkel<'_>, dst: Ipv4Addr, mark: u32) {
     let rules = vec![IpMarkInfo {
         mark: FlowMark::from(mark as u16),
         cidr: IpConfig { ip: IpAddr::V4(dst), prefix: 32 },
@@ -173,7 +158,7 @@ fn seed_flow_rule(skel: &TcLanIngressRouteSkel<'_>, dst: Ipv4Addr, mark: u32) {
 
 /// Fill every slot of `flow_id` with a single WAN target.
 fn seed_wan_slots(
-    skel: &TcLanIngressRouteSkel<'_>,
+    skel: &TcLanRouteSkel<'_>,
     flow_id: u32,
     ifindex: u32,
     is_docker: bool,

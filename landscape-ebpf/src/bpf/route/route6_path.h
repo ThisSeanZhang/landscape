@@ -15,6 +15,7 @@
 
 #include "chain/redirect_able.h"
 #include "chain/tc_cb.h"
+#include "lan/forward.h"
 #include "route/flow_match.h"
 #include "neigh/neigh_ip6.h"
 
@@ -121,7 +122,8 @@ static __always_inline int tc_route6_lan_redirect_check_in_wan(struct __sk_buff 
 
 static __always_inline int tc_route6_lan_redirect_check_in_lan(struct __sk_buff *skb,
                                                                u32 current_l3_offset,
-                                                               struct route6_context *context) {
+                                                               struct route6_context *context,
+                                                               u32 lan_ifindex) {
     int ret;
     struct route6_lan_key lan_search_key = {0};
     struct mac_key_v6 mac_key_search = {0};
@@ -139,15 +141,15 @@ static __always_inline int tc_route6_lan_redirect_check_in_lan(struct __sk_buff 
         return TC_ACT_OK;
     }
 
-    if (unlikely(lan_info->ifindex == skb->ingress_ifindex)) {
+    if (unlikely(lan_info->ifindex == lan_ifindex)) {
         if (lan_info->has_mac && !ip_addr_is_zero_in6(&lan_info->addr) &&
             !ip_addr_equal_in6(&lan_info->addr, &context->daddr)) {
             COPY_ADDR_FROM(mac_key_search.addr.in6_u.u6_addr32, context->daddr.in6_u.u6_addr32);
             mac_value = bpf_map_lookup_elem(&ip_mac_v6, &mac_key_search);
             if (mac_value) {
-                if (!bpf_skb_store_bytes(skb, 0, &mac_value->mac, 14, 0)) {
-                    return bpf_redirect(lan_info->ifindex, 0);
-                }
+                if (lan_prepare_redirect(skb) != TC_ACT_OK) return TC_ACT_SHOT;
+                if (bpf_skb_store_bytes(skb, 0, &mac_value->mac, 14, 0)) return TC_ACT_SHOT;
+                return bpf_redirect(lan_info->ifindex, 0);
             }
         }
         return TC_ACT_UNSPEC;
@@ -157,6 +159,8 @@ static __always_inline int tc_route6_lan_redirect_check_in_lan(struct __sk_buff 
         ip_addr_equal_in6(&lan_info->addr, &context->daddr))
         return TC_ACT_UNSPEC;
 
+    // Cross-LAN forwarding rewrites the Ethernet header or resolves a neighbour.
+    if (lan_prepare_redirect(skb) != TC_ACT_OK) return TC_ACT_SHOT;
     if (current_l3_offset == 0 && lan_info->has_mac) {
         unsigned char ethhdr[14];
         ethhdr[12] = 0x86;
@@ -399,28 +403,14 @@ static __always_inline int route6_redirect_by_cached_target(struct __sk_buff *sk
 
     tc_apply_qos_priority(skb, target->qos);
 
-    // stamp cb like pick_wan: tc_wan_egress_route enters the target link's
-    // chain through these flags; without them the skb carries stale cb from
-    // recycled sk_buffs and dies at the WAN egress root tail call.
-    tc_cb_mark_forwarded(skb, target->link_chain_id);
-
     if (current_l3_offset == 0 && target->has_mac) {
         if (prepend_dummy_mac_v6(skb) != 0) {
             return TC_ACT_SHOT;
         }
     }
 
-    if (target->is_docker) {
-        int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, route_flow_mark_vlan_id(target->mark_value));
-        if (ret) {
-            return ret;
-        }
-        ret = bpf_redirect(target->ifindex, 0);
-        return ret;
-    }
-
-    // As on a slot hit, the selected WAN root owns the Ethernet header.
-    return bpf_redirect(target->ifindex, 0);
+    return lan_redirect_wan(skb, target->ifindex, target->link_chain_id, target->is_docker,
+                            target->mark_value);
 }
 
 static __always_inline int route6_search_cache_in_lan(struct __sk_buff *skb,
@@ -440,8 +430,7 @@ static __always_inline int route6_search_cache_in_lan(struct __sk_buff *skb,
         if (current_l3_offset == 0 && target.has_mac && prepend_dummy_mac_v6(skb))
             return TC_ACT_SHOT;
         tc_apply_qos_priority(skb, target.qos);
-        tc_cb_mark_forwarded(skb, target.link_chain_id);
-        return bpf_redirect(target.ifindex, 0);
+        return lan_redirect_wan(skb, target.ifindex, target.link_chain_id, false, 0);
     }
 
     if (target.ifindex != 0) {

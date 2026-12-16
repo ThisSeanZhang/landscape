@@ -194,7 +194,7 @@ fn lan6_ingress_lan_cache_zero_ifindex_default_flow_without_slot_drops() {
 }
 
 fn put_wan_cache_with_chain(
-    skel: &TcLanIngressRouteSkel<'_>,
+    skel: &TcLanRouteSkel<'_>,
     ifindex: u32,
     has_mac: bool,
     link_chain_id: u16,
@@ -258,7 +258,7 @@ fn lan6_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
 // WAN-cache hit (reply-learned reverse fast path)
 // ---------------------------------------------------------------------------
 
-fn seed_wan_cache(skel: &TcLanIngressRouteSkel<'_>) {
+fn seed_wan_cache(skel: &TcLanRouteSkel<'_>) {
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     put_wan_cache_with_chain(skel, TARGET_IFINDEX, true, 0);
 }

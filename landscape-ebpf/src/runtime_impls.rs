@@ -34,9 +34,7 @@ impl DataplaneGuard for crate::stages::nat4::Nat4Handle {}
 impl DataplaneGuard for crate::stages::nat6::Nat6Handle {}
 impl DataplaneGuard for crate::stages::mss::MssHandle {}
 impl DataplaneGuard for crate::pppoe::pppoe_handle::PppoeHandle {}
-impl DataplaneGuard for crate::chain::tc_lan_route::TcLanRouteHandle {}
 impl DataplaneGuard for crate::dao_ns::TcLanDaoHandle {}
-impl DataplaneGuard for crate::chain::xdp_lan_route::XdpLanRouteHandle {}
 impl DataplaneGuard for crate::chain::tc_wan_route::TcWanRouteHandle {}
 impl DataplaneGuard for crate::chain::xdp_wan_route::XdpWanRouteHandle {}
 
@@ -112,32 +110,6 @@ impl EbpfLanRouteDataplane {
 }
 
 impl LanRouteDataplane for EbpfLanRouteDataplane {
-    fn install_xdp_intro(
-        &self,
-        ifindex: u32,
-        has_eth_header: bool,
-    ) -> Result<Box<dyn DataplaneGuard>, String> {
-        crate::chain::xdp_lan_route::init_xdp_lan_route(&self.rt, ifindex, has_eth_header)
-            .map(|handle| Box::new(handle) as Box<dyn DataplaneGuard>)
-            .map_err(|e| e.to_string())
-    }
-
-    fn install_tc_route(
-        &self,
-        ifindex: u32,
-        has_eth_header: bool,
-        xdp_handoff_enabled: bool,
-    ) -> Result<Box<dyn DataplaneGuard>, String> {
-        crate::chain::tc_lan_route::init_tc_lan_route(
-            &self.rt,
-            ifindex,
-            has_eth_header,
-            xdp_handoff_enabled,
-        )
-        .map(|handle| Box::new(handle) as Box<dyn DataplaneGuard>)
-        .map_err(|e| e.to_string())
-    }
-
     fn set_redirect_able(&self, ifindex: u32, able: bool) {
         self.rt.route_cache().sync_xdp_redirect_able_with(ifindex, able, || {
             maps::redirect_able::set_xdp_redirect_able(&self.rt.paths, ifindex, able)

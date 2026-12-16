@@ -102,14 +102,14 @@ static __always_inline int bench_read6(struct __sk_buff *skb, struct route6_cont
     return 1;
 }
 
-/* Matches tc_route6_lan_search_sub in tc_lan_ingress_route.bpf.c so entry
+/* Matches tc_route6_lan_search_sub in tc_lan_route.bpf.c so entry
  * frames that combine bpf_tail_call + BPF subprograms stay well below 256B. */
 static __noinline int bench_search_cache6(struct __sk_buff *skb,
                                           const struct route6_context *context, u32 *flow_mark) {
     return route6_search_cache_in_lan(skb, current_l3_offset, context, flow_mark);
 }
 
-/* Equivalent to tc_route4_pick_wan_in_lan in tc_lan_ingress_route.bpf.c. */
+/* Equivalent to tc_route4_pick_wan_in_lan in tc_lan_route.bpf.c. */
 static __always_inline int bench_tc_route4_pick_wan(struct __sk_buff *skb, u32 l3_offset,
                                                     const struct route4_context *context,
                                                     const u32 flow_id) {
@@ -117,23 +117,15 @@ static __always_inline int bench_tc_route4_pick_wan(struct __sk_buff *skb, u32 l
 
     struct route4_target_info picked = {0};
     if (unlikely(!route4_pick_target(resolved_flow_id, context, &picked, NULL))) return TC_ACT_SHOT;
-    struct route4_target_info *target_info = &picked;
-
-    if (target_info->ifindex != skb->ingress_ifindex) {
-        if (l3_offset == 0 && target_info->has_mac) {
-            if (prepend_dummy_mac(skb, target_info->is_docker) != 0) return TC_ACT_SHOT;
-        }
-        if (target_info->is_docker) {
-            bpf_skb_vlan_push(skb, ETH_P_8021Q, get_flow_vlan_id(resolved_flow_id));
-            return bpf_redirect(target_info->ifindex, 0);
-        }
-    }
-
-    tc_cb_mark_forwarded(skb, target_info->link_chain_id);
-    return bpf_redirect(target_info->ifindex, 0);
+    bool different_link = picked.ifindex != skb->ingress_ifindex;
+    if (different_link && l3_offset == 0 && picked.has_mac &&
+        prepend_dummy_mac(skb, picked.is_docker))
+        return TC_ACT_SHOT;
+    return lan_redirect_wan(skb, picked.ifindex, picked.link_chain_id,
+                            different_link && picked.is_docker, flow_id);
 }
 
-/* Equivalent to tc_route6_pick_wan_in_lan in tc_lan_ingress_route.bpf.c. */
+/* Equivalent to tc_route6_pick_wan_in_lan in tc_lan_route.bpf.c. */
 static __always_inline int bench_tc_route6_pick_wan(struct __sk_buff *skb, u32 l3_offset,
                                                     const struct route6_context *context,
                                                     const u32 flow_id) {
@@ -141,20 +133,11 @@ static __always_inline int bench_tc_route6_pick_wan(struct __sk_buff *skb, u32 l
 
     struct route6_target_info picked = {0};
     if (unlikely(!route6_pick_target(resolved_flow_id, context, &picked, NULL))) return TC_ACT_SHOT;
-    struct route6_target_info *target_info = &picked;
-
-    if (target_info->ifindex != skb->ingress_ifindex) {
-        if (l3_offset == 0 && target_info->has_mac) {
-            if (prepend_dummy_mac_v6(skb) != 0) return TC_ACT_SHOT;
-        }
-        if (target_info->is_docker) {
-            bpf_skb_vlan_push(skb, ETH_P_8021Q, get_flow_vlan_id(resolved_flow_id));
-            return bpf_redirect(target_info->ifindex, 0);
-        }
-    }
-
-    tc_cb_mark_forwarded(skb, target_info->link_chain_id);
-    return bpf_redirect(target_info->ifindex, 0);
+    bool different_link = picked.ifindex != skb->ingress_ifindex;
+    if (different_link && l3_offset == 0 && picked.has_mac && prepend_dummy_mac_v6(skb))
+        return TC_ACT_SHOT;
+    return lan_redirect_wan(skb, picked.ifindex, picked.link_chain_id,
+                            different_link && picked.is_docker, flow_id);
 }
 
 static __always_inline __be32 bench_wan_ipv4_next_hop(__be32 dst, __u64 *gateway_mac) {
@@ -389,7 +372,8 @@ int bench_route4_lan_cold_full(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    if (tc_route4_lan_redirect_check_in_lan(skb, current_l3_offset, &context) != TC_ACT_OK) {
+    if (tc_route4_lan_redirect_check_in_lan(skb, current_l3_offset, &context,
+                                            skb->ingress_ifindex) != TC_ACT_OK) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
@@ -508,7 +492,8 @@ int bench_route6_lan_cold_full(struct __sk_buff *skb) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }
-    if (tc_route6_lan_redirect_check_in_lan(skb, current_l3_offset, &context) != TC_ACT_OK) {
+    if (tc_route6_lan_redirect_check_in_lan(skb, current_l3_offset, &context,
+                                            skb->ingress_ifindex) != TC_ACT_OK) {
         bench_sink_add(BENCH_FAIL);
         return TC_ACT_OK;
     }

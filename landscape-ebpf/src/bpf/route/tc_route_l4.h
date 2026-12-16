@@ -95,6 +95,8 @@ __noinline __u64 route6_extract_l4_slow_tc(struct __sk_buff *skb, __u64 l3_off_r
         l3_offset = 0U;
     else if (l3_off_raw == sizeof(struct ethhdr))
         l3_offset = sizeof(struct ethhdr);
+    else if (l3_off_raw == sizeof(struct ethhdr) + sizeof(struct vlan_hdr))
+        l3_offset = sizeof(struct ethhdr) + sizeof(struct vlan_hdr);
     else
         return route_pack_l4_res(0, 0, 0, ROUTE_FRAG_MISS);
 

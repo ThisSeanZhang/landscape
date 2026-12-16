@@ -10,11 +10,10 @@
 //! The XDP handoff cases run at two levels:
 //!
 //! 1. **Live veth end-to-end (`#[ignore]`, run with `--include-ignored`)**:
-//!    Runs the full production chain on real veth pairs with zero simulated
+//!    Runs the handoff helper on real veth pairs with zero simulated
 //!    metadata or `skb->cb`:
 //!    `xdp_lan_route` (XDP_PASS + real `data_meta`)
-//!    -> `tc_lan_ingress_route` (`xdp_handoff_enabled = true`, `ls_lan_ingress_tails`
-//!    cleared so missing metadata cannot fall back to normal TC routing)
+//!    -> `test_lan_handoff` (missing metadata cannot fall back to ordinary routing)
 //!    -> `tc_wan_egress_route` (`ls_wan_e_tails` cleared so only `tc_cb_forwarded`
 //!    and matching `CHAIN` can enter `tc_wan_egress_roots[CHAIN]`)
 //!    -> `tc_wan_egress_root` (reuses `ip_mac_v4` with conflicting `NEIGH_MAC`,
@@ -27,7 +26,7 @@
 //!      `xdp_handoff_meta` written via `bpf_xdp_adjust_meta`, and asserting both
 //!      cold and warm handoffs preserve the original Ethernet frame.
 //!    - **Simulated bridge**: Linux `bpf_prog_test_run_skb` does not populate
-//!      `skb->data_meta`, so `tc_lan_ingress_route::xdp_handoff_check` cannot be
+//!      `skb->data_meta`, so `xdp_handoff_check` cannot be
 //!      driven with XDP metadata under `test_run`. We translate the real
 //!      `xdp_handoff_meta` observed from Stage 1 into the exact `TestSkb` that
 //!      `tc_cb_mark_forwarded` stamps (`cb[0] = 1`, `cb[1] = chain << 16`).
@@ -51,11 +50,12 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
 use super::l2_fixture::*;
 use crate::LandscapeMapPath;
 use crate::landscape::pin_and_reuse_map;
-use crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkelBuilder;
+use crate::skel::tc_lan_route::TcLanRouteSkelBuilder;
 use crate::skel::tc_wan_egress_root::{TcWanEgressRootSkelBuilder, types::wan_egress_binding};
 use crate::skel::tc_wan_egress_route::TcWanEgressRouteSkelBuilder;
 use crate::skel::xdp_lan_route::XdpLanRouteSkelBuilder;
 use crate::tests::TestSkb;
+use crate::tests::chain::tc_lan_member::{native_member, test_adapter};
 use crate::tests::helper::net::{NetNsGuard, TCAttach, VethPair, send_raw_packet};
 
 const CHAIN: u16 = 9;
@@ -336,27 +336,24 @@ fn run_live_veth(ingress: LanIngress) {
     });
 
     let mut tobj = MaybeUninit::uninit();
-    let mut tb = TcLanIngressRouteSkelBuilder::default();
+    let mut tb = TcLanRouteSkelBuilder::default();
     tb.object_builder_mut().pin_root_path(&pin_root).unwrap();
-    let mut topen = tb.open(&mut tobj).expect("open tc_lan_ingress_route");
-    {
-        let rodata = topen.maps.rodata_data.as_deref_mut().unwrap();
-        rodata.xdp_handoff_enabled = handoff;
-        if pure_l3 {
-            rodata.current_l3_offset = 0;
-        }
-    }
+    let mut topen = tb.open(&mut tobj).expect("open tc_lan_route");
     case.reuse_cache(&mut topen.maps.rt_cache_ctrl_map, &mut topen.maps.rt_cache_arena);
     pin_and_reuse_map(&mut topen.maps.ip_mac_v4, &paths.ip_mac_v4).unwrap();
     pin_and_reuse_map(&mut topen.maps.ip_mac_v6, &paths.ip_mac_v6).unwrap();
     pin_and_reuse_map(&mut topen.maps.xdp_redirect_able, &paths.xdp_redirect_able).unwrap();
-    let tskel = topen.load().expect("load tc_lan_ingress_route");
-    if handoff {
-        // With XDP attached, a missing handoff must not be masked by ordinary TC routing.
-        for slot in 0u32..2 {
-            tskel.maps.ls_lan_ingress_tails.delete(&slot.to_ne_bytes()).unwrap();
-        }
-    }
+    let tskel = topen.load().expect("load tc_lan_route");
+    let mut obj = MaybeUninit::uninit();
+    let member;
+    let adapter;
+    let ingress_prog = if handoff || pure_l3 {
+        adapter = test_adapter(&mut obj, pure_l3.then_some(&tskel));
+        if handoff { &adapter.progs.test_lan_handoff } else { &adapter.progs.test_lan_tun6 }
+    } else {
+        member = native_member(&mut obj, &tskel, lan_ifindex);
+        &member.progs.tc_lan_member
+    };
 
     // WAN egress root + route (strictly gated on tc_cb_forwarded + CHAIN).
     let mut root_obj = MaybeUninit::uninit();
@@ -365,7 +362,7 @@ fn run_live_veth(ingress: LanIngress) {
     let mut route_obj = MaybeUninit::uninit();
     let route_skel = load_wan_egress_route(&pin_root, root_fd, &mut route_obj);
 
-    let _tc_in = TCAttach::attach_ingress(&tskel.progs.tc_lan_ingress_route, lan_ifindex as i32);
+    let _tc_in = TCAttach::attach_ingress(ingress_prog, lan_ifindex as i32);
     let _tc_out =
         TCAttach::attach_egress(&route_skel.progs.tc_wan_egress_route, wan_ifindex as i32);
 
@@ -498,7 +495,7 @@ fn run_tc_egress_stage(
     frame: &[u8],
     meta: XdpTcRedirectMeta,
 ) -> (i32, Vec<u8>, [u32; 5]) {
-    // Simulated TC-intro handoff bridge: mirrors `tc_lan_ingress_route`'s
+    // Simulated TC-intro handoff bridge: mirrors `test_lan_handoff`'s
     // `xdp_handoff_check` (`skb->mark = meta.mark`, `tc_cb_mark_forwarded(skb,
     // meta.link_chain_id)`, `bpf_redirect(meta.target_ifindex, 0)`), because
     // `bpf_prog_test_run_skb` cannot carry `skb->data_meta`.
@@ -944,19 +941,16 @@ fn p1_316_05_xdp_meta_adjust_failure_falls_back_to_xdp_pass_and_counts() {
             "{family:?}: warm meta adjust failure must increment xdp_meta_fail_cnt"
         );
 
-        // 3) Verify the untouched `XDP_PASS` frame (with NO XDP metadata!) cleanly
-        //    falls through `tc_lan_ingress_route` (`xdp_handoff_enabled = true`,
-        //    intact TC worker tails) -> `TC_ACT_REDIRECT` with valid forwarded CB!
+        // 3) Feed the untouched XDP_PASS frame to the real TC member classifier.
         let mut tobj = MaybeUninit::uninit();
-        let mut tb = TcLanIngressRouteSkelBuilder::default();
+        let mut tb = TcLanRouteSkelBuilder::default();
         tb.object_builder_mut().pin_root_path(&pin_root).unwrap();
-        let mut topen = tb.open(&mut tobj).expect("open tc_lan_ingress_route");
-        topen.maps.rodata_data.as_deref_mut().unwrap().xdp_handoff_enabled = true;
+        let mut topen = tb.open(&mut tobj).expect("open tc_lan_route");
         case.reuse_cache(&mut topen.maps.rt_cache_ctrl_map, &mut topen.maps.rt_cache_arena);
         pin_and_reuse_map(&mut topen.maps.ip_mac_v4, &paths.ip_mac_v4).unwrap();
         pin_and_reuse_map(&mut topen.maps.ip_mac_v6, &paths.ip_mac_v6).unwrap();
         pin_and_reuse_map(&mut topen.maps.xdp_redirect_able, &paths.xdp_redirect_able).unwrap();
-        let tskel = topen.load().expect("load tc_lan_ingress_route");
+        let tskel = topen.load().expect("load tc_lan_route");
 
         let mut tc_in = TestSkb {
             ifindex: lan,
@@ -965,9 +959,11 @@ fn p1_316_05_xdp_meta_adjust_failure_falls_back_to_xdp_pass_and_counts() {
         };
         let mut tc_out = TestSkb::default();
         let mut tc_data_out = vec![0u8; warm_frame.len()];
-        let tc_res = tskel
+        let mut member_obj = MaybeUninit::uninit();
+        let member = native_member(&mut member_obj, &tskel, lan);
+        let tc_res = member
             .progs
-            .tc_lan_ingress_route
+            .tc_lan_member
             .test_run(ProgramInput {
                 data_in: Some(&warm_frame),
                 data_out: Some(&mut tc_data_out),
@@ -975,7 +971,7 @@ fn p1_316_05_xdp_meta_adjust_failure_falls_back_to_xdp_pass_and_counts() {
                 context_out: Some(tc_out.as_mut_bytes()),
                 ..Default::default()
             })
-            .expect("test_run tc_lan_ingress_route fallback");
+            .expect("test_run tc_lan_member fallback");
         assert_eq!(
             tc_res.return_value as i32, TC_ACT_REDIRECT,
             "{family:?}: fallback TC ingress must classify & redirect untouched XDP_PASS frame"
@@ -1315,20 +1311,9 @@ fn xdp_warm_cache_live_veth_real_cake_tin_e2e_v4() {
         .update(&wan_ifindex.to_ne_bytes(), &1u32.to_ne_bytes(), MapFlags::ANY)
         .unwrap();
 
-    // Load TC LAN ingress consumer (tails cleared -> ONLY real xdp_handoff_check can forward).
+    // Only real XDP metadata can forward through the test adapter.
     let mut tobj = MaybeUninit::uninit();
-    let mut tb = TcLanIngressRouteSkelBuilder::default();
-    tb.object_builder_mut().pin_root_path(&pin_root).unwrap();
-    let mut topen = tb.open(&mut tobj).unwrap();
-    topen.maps.rodata_data.as_deref_mut().unwrap().xdp_handoff_enabled = true;
-    case.reuse_cache(&mut topen.maps.rt_cache_ctrl_map, &mut topen.maps.rt_cache_arena);
-    pin_and_reuse_map(&mut topen.maps.ip_mac_v4, &paths.ip_mac_v4).unwrap();
-    pin_and_reuse_map(&mut topen.maps.ip_mac_v6, &paths.ip_mac_v6).unwrap();
-    pin_and_reuse_map(&mut topen.maps.xdp_redirect_able, &paths.xdp_redirect_able).unwrap();
-    let tskel = topen.load().unwrap();
-    for slot in 0u32..2 {
-        tskel.maps.ls_lan_ingress_tails.delete(&slot.to_ne_bytes()).unwrap();
-    }
+    let tskel = test_adapter(&mut tobj, None);
 
     // Load WAN egress exit + root + route so skb->priority folds into ((0x100+CHAIN)<<16)|qos.
     let mut exit_obj = MaybeUninit::uninit();
@@ -1349,7 +1334,7 @@ fn xdp_warm_cache_live_veth_real_cake_tin_e2e_v4() {
     let route_skel = load_wan_egress_route(&pin_root, root_fd, &mut route_obj);
 
     // Attach TC consumer BEFORE XDP producer!
-    let _tc_in = TCAttach::attach_ingress(&tskel.progs.tc_lan_ingress_route, lan_ifindex as i32);
+    let _tc_in = TCAttach::attach_ingress(&tskel.progs.test_lan_handoff, lan_ifindex as i32);
     let _tc_out =
         TCAttach::attach_egress(&route_skel.progs.tc_wan_egress_route, wan_ifindex as i32);
     let _xdp_link = xskel.progs.xdp_lan_route.attach_xdp(lan_ifindex as i32).unwrap();

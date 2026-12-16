@@ -240,12 +240,6 @@ pub(crate) async fn build_app(
             .await
             .map_err(|e| StartupError::Config(format!("LAN topology: {e:#}")))?
     );
-    let lan_lifecycle = Arc::new(crate::app::lan_lifecycle::LanLifecycle::new(
-        bridge_mac,
-        lan_network_service.list().await?,
-        &db_store_provider.route_lan_service_store().list().await?,
-        initial,
-    ));
     let dao_event_source = match Ip6DaoEventSource::spawn(ebpf_paths.clone()) {
         Ok(source) => {
             tracing::info!("ip6_dao_event ringbuf consumer started");
@@ -384,6 +378,15 @@ pub(crate) async fn build_app(
         ebpf_rt.clone().mac_binding(),
     )
     .await;
+
+    // Start member forwarding after the SVI services have begun publishing routes.
+    let lan_lifecycle = Arc::new(crate::app::lan_lifecycle::LanLifecycle::new(
+        ebpf_rt.clone(),
+        bridge_mac,
+        lan_network_service.list().await?,
+        &db_store_provider.route_lan_service_store().list().await?,
+        initial,
+    ));
 
     let docker_service = LandscapeDockerService::new(home_path.clone(), route_service.clone());
 

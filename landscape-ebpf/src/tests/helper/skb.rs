@@ -42,3 +42,17 @@ pub struct TestSkb {
     pub _padding: [u8; 3],
     pub hwtstamp: u64,
 }
+
+#[cfg(any(feature = "test-route", feature = "test-chain"))]
+impl TestSkb {
+    /// Simulate tc_lan_member selecting an untagged frame on native VID 1
+    /// for tests that invoke a family worker directly.
+    pub(crate) fn lan_worker(ifindex: u32, svi_ifindex: u32) -> Self {
+        Self {
+            ifindex,
+            ingress_ifindex: svi_ifindex,
+            cb: [0, 14, 0, 1, svi_ifindex],
+            ..Default::default()
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! End-to-end BPF tests for `FlowBalanceMode` (`DstIp` vs `FiveTuple`),
 //! Arena `L2` 5-tuple route caching, unified `0xFF` `L2` mapping for portless
 //! L3 protocols, `WAN_PIN` coexistence, and IPv4/IPv6 fragment port tracking
-//! (`frag4_cache_lan` / `frag6_cache_lan`) across `tc_lan_ingress_route`,
+//! (`frag4_cache_lan` / `frag6_cache_lan`) across `tc_lan_route`,
 //! `tc_wan_egress_route`, and `xdp_lan_route`.
 
 use std::{
@@ -31,7 +31,7 @@ use crate::{
         route::{seed_flow_targets_v4_with_mode, seed_flow_targets_v6_with_mode},
     },
     skel::{
-        tc_lan_ingress_route::{TcLanIngressRouteSkel, TcLanIngressRouteSkelBuilder},
+        tc_lan_route::{TcLanRouteSkel, TcLanRouteSkelBuilder},
         tc_wan_egress_route::{TcWanEgressRouteSkel, TcWanEgressRouteSkelBuilder},
         xdp_lan_route::XdpLanRouteSkelBuilder,
     },
@@ -307,13 +307,9 @@ fn seed_v6_flow_rule<T: MapCore>(flow6_ip_map: &T, dst: Ipv6Addr, mark: u32) {
     create_inner_flow_match_map_v6(flow6_ip_map, 0, &rules).unwrap();
 }
 
-fn run_tc_lan_v4(skel: &TcLanIngressRouteSkel<'_>, pkt: &[u8]) -> (i32, u16) {
+fn run_tc_lan_v4(skel: &TcLanRouteSkel<'_>, pkt: &[u8]) -> (i32, u16) {
     let mut out = vec![0u8; pkt.len()];
-    let mut ctx_in = TestSkb {
-        ifindex: LOOPBACK_IFINDEX,
-        ingress_ifindex: WAN_IFINDEX,
-        ..Default::default()
-    };
+    let mut ctx_in = TestSkb::lan_worker(LOOPBACK_IFINDEX, WAN_IFINDEX);
     let mut ctx_out = TestSkb::default();
     let ret = skel
         .progs
@@ -330,13 +326,9 @@ fn run_tc_lan_v4(skel: &TcLanIngressRouteSkel<'_>, pkt: &[u8]) -> (i32, u16) {
     (ret, (ctx_out.cb[1] >> 16) as u16)
 }
 
-fn run_tc_lan_v6(skel: &TcLanIngressRouteSkel<'_>, pkt: &[u8]) -> (i32, u16) {
+fn run_tc_lan_v6(skel: &TcLanRouteSkel<'_>, pkt: &[u8]) -> (i32, u16) {
     let mut out = vec![0u8; pkt.len()];
-    let mut ctx_in = TestSkb {
-        ifindex: LOOPBACK_IFINDEX,
-        ingress_ifindex: WAN_IFINDEX,
-        ..Default::default()
-    };
+    let mut ctx_in = TestSkb::lan_worker(LOOPBACK_IFINDEX, WAN_IFINDEX);
     let mut ctx_out = TestSkb::default();
     let ret = skel
         .progs
@@ -405,7 +397,7 @@ fn run_tc_wan_egress_v6(skel: &TcWanEgressRouteSkel<'_>, pkt: &[u8]) -> (i32, u1
 fn tc_lan_ingress_v4_dst_ip_vs_five_tuple_and_l2_pinning() {
     // Part A: DstIp mode -> all source ports hash daddr only and cache in L1.
     let pin_a = isolated_pin_root("ft-tc-lan4-dstip");
-    let mut b_a = TcLanIngressRouteSkelBuilder::default();
+    let mut b_a = TcLanRouteSkelBuilder::default();
     b_a.object_builder_mut().pin_root_path(&pin_a).unwrap();
     let mut obj_a = std::mem::MaybeUninit::uninit();
     let skel_a = b_a.open(&mut obj_a).unwrap().load().unwrap();
@@ -437,7 +429,7 @@ fn tc_lan_ingress_v4_dst_ip_vs_five_tuple_and_l2_pinning() {
 
     // Part B: FiveTuple mode -> distinct source ports spread across WAN1 & WAN2 and cache in L2.
     let pin_b = isolated_pin_root("ft-tc-lan4-5t");
-    let mut b_b = TcLanIngressRouteSkelBuilder::default();
+    let mut b_b = TcLanRouteSkelBuilder::default();
     b_b.object_builder_mut().pin_root_path(&pin_b).unwrap();
     let mut obj_b = std::mem::MaybeUninit::uninit();
     let skel_b = b_b.open(&mut obj_b).unwrap().load().unwrap();
@@ -488,7 +480,7 @@ fn tc_lan_ingress_v4_dst_ip_vs_five_tuple_and_l2_pinning() {
 #[test]
 fn tc_lan_ingress_v6_dst_ip_vs_five_tuple_and_l2_pinning() {
     let pin_a = isolated_pin_root("ft-tc-lan6-dstip");
-    let mut b_a = TcLanIngressRouteSkelBuilder::default();
+    let mut b_a = TcLanRouteSkelBuilder::default();
     b_a.object_builder_mut().pin_root_path(&pin_a).unwrap();
     let mut obj_a = std::mem::MaybeUninit::uninit();
     let skel_a = b_a.open(&mut obj_a).unwrap().load().unwrap();
@@ -513,7 +505,7 @@ fn tc_lan_ingress_v6_dst_ip_vs_five_tuple_and_l2_pinning() {
     assert!(lookup_rt6_cache_value(&skel_a.maps, LAN_CACHE, V6_SRC, V6_DST).is_some());
 
     let pin_b = isolated_pin_root("ft-tc-lan6-5t");
-    let mut b_b = TcLanIngressRouteSkelBuilder::default();
+    let mut b_b = TcLanRouteSkelBuilder::default();
     b_b.object_builder_mut().pin_root_path(&pin_b).unwrap();
     let mut obj_b = std::mem::MaybeUninit::uninit();
     let skel_b = b_b.open(&mut obj_b).unwrap().load().unwrap();
@@ -560,7 +552,7 @@ fn tc_lan_ingress_v6_dst_ip_vs_five_tuple_and_l2_pinning() {
 #[test]
 fn tc_lan_ingress_v4_fragments_in_order_and_out_of_order() {
     let pin = isolated_pin_root("ft-tc-lan4-frag");
-    let mut builder = TcLanIngressRouteSkelBuilder::default();
+    let mut builder = TcLanRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
     let skel = builder.open(&mut obj).unwrap().load().unwrap();
@@ -611,9 +603,57 @@ fn tc_lan_ingress_v4_fragments_in_order_and_out_of_order() {
 }
 
 #[test]
+fn tc_lan_tagged_v6_fragment_offsets_before_and_after_redirect() {
+    use crate::chain::{tc_lan_member::load_tc_lan_member, tc_lan_route::TcLanMemberRoutes};
+    use landscape_common::domain::lan::route::dataplane::{LanMemberConfig, LanMemberContext};
+    let pin = isolated_pin_root("ft-tc-lan6-tagged-frag");
+    let mut builder = TcLanRouteSkelBuilder::default();
+    builder.object_builder_mut().pin_root_path(&pin).unwrap();
+    let mut obj = std::mem::MaybeUninit::uninit();
+    let skel = builder.open(&mut obj).unwrap().load().unwrap();
+    create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
+    let routes = TcLanMemberRoutes::from_workers(&skel).unwrap();
+    let mut config = LanMemberConfig::default();
+    config.tagged[0] = Some(LanMemberContext {
+        svi_ifindex: 90,
+        lan_vid: 10,
+        gateway_mac: DST_MAC.into(),
+    });
+    let mut member_obj = std::mem::MaybeUninit::uninit();
+    let member = load_tc_lan_member(&mut member_obj, &config, &routes).unwrap();
+    let run = |mut frame: Vec<u8>| {
+        frame.splice(12..12, [0x81, 0, 0, 10]);
+        member
+            .progs
+            .tc_lan_member
+            .test_run(ProgramInput { data_in: Some(&frame), ..Default::default() })
+            .unwrap()
+            .return_value as i32
+    };
+    seed_v6_flow_rule(&skel.maps.flow6_ip_map, V6_DST, FLOW_REDIRECT_MARK);
+    seed_flow_targets_v6_with_mode(
+        &skel.maps.rt6_flow_target_map,
+        5,
+        FlowBalanceMode::FiveTuple,
+        &two_v6_targets(),
+    );
+    // The second first fragment takes the cache path with a fresh fragment ID.
+    for id in [1, 2] {
+        assert_eq!(run(ipv6_udp_frag_first(V6_SRC, V6_DST, id, 40002, 9000)), RET_REDIRECT);
+        seed_flow_targets_v6_with_mode(
+            &skel.maps.rt6_flow_target_map,
+            5,
+            FlowBalanceMode::FiveTuple,
+            &[],
+        );
+        assert_eq!(run(ipv6_udp_frag_nonfirst(V6_SRC, V6_DST, id)), RET_REDIRECT);
+    }
+}
+
+#[test]
 fn tc_lan_ingress_v6_fragments_in_order_and_out_of_order() {
     let pin = isolated_pin_root("ft-tc-lan6-frag");
-    let mut builder = TcLanIngressRouteSkelBuilder::default();
+    let mut builder = TcLanRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
     let skel = builder.open(&mut obj).unwrap().load().unwrap();
@@ -667,7 +707,7 @@ fn tc_lan_ingress_portless_protocols_map_to_0xff_in_l2_without_pinning_5tuple() 
     const ROUTE_L4_PROTO_PORTLESS: u8 = 0xff;
 
     let pin = isolated_pin_root("ft-tc-lan-gre");
-    let mut builder = TcLanIngressRouteSkelBuilder::default();
+    let mut builder = TcLanRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
     let skel = builder.open(&mut obj).unwrap().load().unwrap();
@@ -760,7 +800,7 @@ fn tc_lan_ingress_portless_protocols_map_to_0xff_in_l2_without_pinning_5tuple() 
 #[test]
 fn tc_lan_ingress_wan_pin_l2_steers_reply_without_pinning_other_5tuples() {
     let pin = isolated_pin_root("ft-tc-lan-wanpin");
-    let mut builder = TcLanIngressRouteSkelBuilder::default();
+    let mut builder = TcLanRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
     let skel = builder.open(&mut obj).unwrap().load().unwrap();
@@ -817,7 +857,7 @@ fn tc_lan_ingress_wan_pin_l2_steers_reply_without_pinning_other_5tuples() {
     // 2. Clear L1 DstIp entry: with L2 WAN_PIN still active on (8080, 60000), 32 brand-new
     //    outbound 5-tuple TCP connections to V4_DST:443 must NOT be pinned to chain 144!
     let pin2 = isolated_pin_root("ft-tc-lan-wanpin-nopollute");
-    let mut builder2 = TcLanIngressRouteSkelBuilder::default();
+    let mut builder2 = TcLanRouteSkelBuilder::default();
     builder2.object_builder_mut().pin_root_path(&pin2).unwrap();
     let mut obj2 = std::mem::MaybeUninit::uninit();
     let skel2 = builder2.open(&mut obj2).unwrap().load().unwrap();
@@ -1165,7 +1205,7 @@ async fn tc_lan_ingress_weight_swing_preserves_l2_pin_until_targets_change() {
     let pin = isolated_pin_root("ft-tc-lan-weight-pin");
     let paths = crate::LandscapeMapPath::from_root(&pin);
     let route_cache = crate::maps::route::cache::RouteCache::new().unwrap();
-    let mut builder = TcLanIngressRouteSkelBuilder::default();
+    let mut builder = TcLanRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
     let mut open_skel = builder.open(&mut obj).unwrap();
@@ -1257,7 +1297,7 @@ fn trace_flow_verdict_matches_dataplane_five_tuple_hash_lan_short_circuit_and_l2
     let pin = isolated_pin_root("ft-trace-full-pipeline");
     let paths = crate::LandscapeMapPath::from_root(&pin);
     let route_cache = crate::maps::route::cache::RouteCache::new().unwrap();
-    let mut builder = TcLanIngressRouteSkelBuilder::default();
+    let mut builder = TcLanRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(&pin).unwrap();
     let mut obj = std::mem::MaybeUninit::uninit();
     let mut open_skel = builder.open(&mut obj).unwrap();

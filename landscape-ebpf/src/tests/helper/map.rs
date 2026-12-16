@@ -430,7 +430,7 @@ macro_rules! impl_skel_route_cache_maps {
     };
 }
 
-impl_skel_route_cache_maps!(crate::skel::tc_lan_ingress_route::TcLanIngressRouteMaps<'a>);
+impl_skel_route_cache_maps!(crate::skel::tc_lan_route::TcLanRouteMaps<'a>);
 impl_skel_route_cache_maps!(crate::skel::tc_wan_ingress_route::TcWanIngressRouteMaps<'a>);
 impl_skel_route_cache_maps!(crate::skel::tc_wan_egress_route::TcWanEgressRouteMaps<'a>);
 impl_skel_route_cache_maps!(crate::skel::xdp_wan_route::XdpWanRouteMaps<'a>);

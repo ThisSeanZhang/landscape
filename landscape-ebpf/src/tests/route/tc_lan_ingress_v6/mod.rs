@@ -45,7 +45,7 @@ use crate::{
     },
 };
 
-use crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkel;
+use crate::skel::tc_lan_route::TcLanRouteSkel;
 
 const RET_OK: i32 = 0;
 const RET_UNSPEC: i32 = -1;
@@ -62,36 +62,21 @@ const FLOW_DIRECT_MARK: u32 = 0x0100; // action DIRECT
 const CLIENT_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
 
 fn lan_ctx() -> TestSkb {
-    TestSkb {
-        ifindex: LOOPBACK_IFINDEX,
-        ingress_ifindex: WAN_IFINDEX,
-        ..Default::default()
-    }
+    TestSkb::lan_worker(LOOPBACK_IFINDEX, WAN_IFINDEX)
 }
 
 macro_rules! load_skel {
     ($pin:expr, $skel:ident) => {
         let pin_root = isolated_pin_root($pin);
-        let mut builder =
-            crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkelBuilder::default();
+        let mut builder = crate::skel::tc_lan_route::TcLanRouteSkelBuilder::default();
         builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
         let mut open_object = std::mem::MaybeUninit::uninit();
         let $skel = builder.open(&mut open_object).unwrap().load().unwrap();
     };
-    ($pin:expr, $skel:ident, $l3_offset:expr) => {
-        let pin_root = isolated_pin_root($pin);
-        let mut builder =
-            crate::skel::tc_lan_ingress_route::TcLanIngressRouteSkelBuilder::default();
-        builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
-        let mut open_object = std::mem::MaybeUninit::uninit();
-        let mut open_skel = builder.open(&mut open_object).unwrap();
-        open_skel.maps.rodata_data.as_deref_mut().unwrap().current_l3_offset = $l3_offset;
-        let $skel = open_skel.load().unwrap();
-    };
 }
 
 fn run_lan6_ingress_with_cb(
-    skel: &TcLanIngressRouteSkel<'_>,
+    skel: &TcLanRouteSkel<'_>,
     pkt: &[u8],
     ctx: &mut TestSkb,
 ) -> (i32, Vec<u8>, u32, [u32; 5]) {
@@ -115,7 +100,7 @@ fn run_lan6_ingress_with_cb(
 }
 
 fn run_lan6_ingress(
-    skel: &TcLanIngressRouteSkel<'_>,
+    skel: &TcLanRouteSkel<'_>,
     pkt: &[u8],
     ctx: &mut TestSkb,
 ) -> (i32, Vec<u8>, u32, u32) {
@@ -123,7 +108,7 @@ fn run_lan6_ingress(
     (ret, out, mark, cb[0])
 }
 
-fn seed_flow_rule_under(skel: &TcLanIngressRouteSkel<'_>, flow_id: u32, dst: Ipv6Addr, mark: u32) {
+fn seed_flow_rule_under(skel: &TcLanRouteSkel<'_>, flow_id: u32, dst: Ipv6Addr, mark: u32) {
     let rules = vec![IpMarkInfo {
         mark: FlowMark::from(mark as u16),
         cidr: IpConfig { ip: IpAddr::V6(dst), prefix: 128 },
@@ -134,7 +119,7 @@ fn seed_flow_rule_under(skel: &TcLanIngressRouteSkel<'_>, flow_id: u32, dst: Ipv
 }
 
 fn seed_wan_slots(
-    skel: &TcLanIngressRouteSkel<'_>,
+    skel: &TcLanRouteSkel<'_>,
     flow_id: u32,
     ifindex: u32,
     is_docker: bool,
