@@ -5,7 +5,6 @@ use uuid::Uuid;
 
 use super::dhcpv6_config::DHCPv6ServerConfig;
 use crate::database::repository::LandscapeDBStore;
-use crate::domain::iface::zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 use crate::service::manager::ServiceKeyProvider;
 use crate::utils::time::get_f64_timestamp;
 
@@ -200,7 +199,7 @@ impl LanIPv6ConfigV2 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LanIPv6ServiceConfigV2 {
-    pub iface_name: String,
+    pub lan_network_id: Uuid,
     pub enable: bool,
     pub config: LanIPv6ConfigV2,
 
@@ -211,13 +210,13 @@ pub struct LanIPv6ServiceConfigV2 {
 
 impl ServiceKeyProvider for LanIPv6ServiceConfigV2 {
     fn service_key(&self) -> String {
-        self.iface_name.clone()
+        self.lan_network_id.to_string()
     }
 }
 
-impl LandscapeDBStore<String> for LanIPv6ServiceConfigV2 {
-    fn get_id(&self) -> String {
-        self.iface_name.clone()
+impl LandscapeDBStore<Uuid> for LanIPv6ServiceConfigV2 {
+    fn get_id(&self) -> Uuid {
+        self.lan_network_id
     }
     fn get_update_at(&self) -> f64 {
         self.update_at
@@ -229,18 +228,6 @@ impl LandscapeDBStore<String> for LanIPv6ServiceConfigV2 {
 
 pub fn ra_flag_default() -> RouterFlags {
     0xc0.into()
-}
-
-impl ZoneAwareConfig for LanIPv6ServiceConfigV2 {
-    fn iface_name(&self) -> &str {
-        &self.iface_name
-    }
-    fn zone_requirement() -> ZoneRequirement {
-        ZoneRequirement::LanOnly
-    }
-    fn service_kind() -> ServiceKind {
-        ServiceKind::LanIpv6
-    }
 }
 
 impl crate::database::validator::ValidatableConfig for LanIPv6ServiceConfigV2 {

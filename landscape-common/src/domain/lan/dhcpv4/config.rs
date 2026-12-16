@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use crate::LANDSCAPE_DEFAULT_LAN_NAME;
 use crate::database::repository::LandscapeDBStore;
 use crate::net_proto::udp::dhcp::{DhcpV4Option, Encodable};
 use crate::service::manager::ServiceKeyProvider;
@@ -363,7 +363,7 @@ pub fn validate_filter_options(filters: &[u8]) -> Result<(), DhcpConfigError> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DHCPv4ServiceConfig {
-    pub iface_name: String,
+    pub lan_network_id: Uuid,
     pub enable: bool,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
@@ -374,10 +374,10 @@ pub struct DHCPv4ServiceConfig {
     pub update_at: f64,
 }
 
-impl Default for DHCPv4ServiceConfig {
-    fn default() -> Self {
+impl DHCPv4ServiceConfig {
+    pub fn new(lan_network_id: Uuid) -> Self {
         Self {
-            iface_name: LANDSCAPE_DEFAULT_LAN_NAME.into(),
+            lan_network_id,
             enable: true,
             config: DHCPv4ServerConfig::default(),
             update_at: get_f64_timestamp(),
@@ -387,31 +387,19 @@ impl Default for DHCPv4ServiceConfig {
 
 impl ServiceKeyProvider for DHCPv4ServiceConfig {
     fn service_key(&self) -> String {
-        self.iface_name.clone()
+        self.lan_network_id.to_string()
     }
 }
 
-impl LandscapeDBStore<String> for DHCPv4ServiceConfig {
-    fn get_id(&self) -> String {
-        self.iface_name.clone()
+impl LandscapeDBStore<Uuid> for DHCPv4ServiceConfig {
+    fn get_id(&self) -> Uuid {
+        self.lan_network_id
     }
     fn get_update_at(&self) -> f64 {
         self.update_at
     }
     fn set_update_at(&mut self, ts: f64) {
         self.update_at = ts;
-    }
-}
-
-impl crate::domain::iface::zone::ZoneAwareConfig for DHCPv4ServiceConfig {
-    fn iface_name(&self) -> &str {
-        &self.iface_name
-    }
-    fn zone_requirement() -> crate::domain::iface::zone::ZoneRequirement {
-        crate::domain::iface::zone::ZoneRequirement::LanOnly
-    }
-    fn service_kind() -> crate::domain::iface::zone::ServiceKind {
-        crate::domain::iface::zone::ServiceKind::DhcpV4
     }
 }
 

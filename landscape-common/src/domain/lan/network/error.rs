@@ -47,7 +47,11 @@ pub enum LanNetworkConfigError {
     #[api_error(id = "lan_network.iface_in_use", status = 409)]
     IfaceInUse { iface_name: String },
 
-    #[error("LAN network '{id}' is still in use")]
-    #[api_error(id = "lan_network.network_in_use", status = 409)]
-    NetworkInUse { id: uuid::Uuid },
+    #[error("Orphan LAN service '{id}' no longer exists")]
+    #[api_error(id = "lan_network.orphan_not_found", status = 404)]
+    OrphanNotFound { id: uuid::Uuid },
+
+    #[error("LAN network '{id}' already has a {kind} configuration")]
+    #[api_error(id = "lan_network.service_exists", status = 409)]
+    ServiceExists { id: uuid::Uuid, kind: String },
 }

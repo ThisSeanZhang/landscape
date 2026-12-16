@@ -10,7 +10,7 @@ use crate::database::error::DbError;
 
 #[derive(Debug, Serialize)]
 pub struct WanReservedPrefixConflictDetails {
-    pub iface_name: String,
+    pub lan_network_id: Uuid,
     pub group_id: String,
     pub service_kind: String,
     pub index_range: String,
@@ -21,8 +21,8 @@ impl fmt::Display for WanReservedPrefixConflictDetails {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "LAN IPv6 prefix conflict: iface={}, group={}, {} index={} pool_len=/{} overlaps WAN-reserved /64 slot 0",
-            self.iface_name, self.group_id, self.service_kind, self.index_range, self.pool_len
+            "LAN IPv6 prefix conflict: network={}, group={}, {} index={} pool_len=/{} overlaps WAN-reserved /64 slot 0",
+            self.lan_network_id, self.group_id, self.service_kind, self.index_range, self.pool_len
         )
     }
 }
@@ -30,12 +30,12 @@ impl fmt::Display for WanReservedPrefixConflictDetails {
 #[derive(Debug, Serialize)]
 pub struct PrefixSlotOverlapDetails {
     pub slot_range: String,
-    pub left_iface_name: String,
+    pub left_lan_network_id: Uuid,
     pub left_group_id: String,
     pub left_service_kind: String,
     pub left_index_range: String,
     pub left_pool_len: u8,
-    pub right_iface_name: String,
+    pub right_lan_network_id: Uuid,
     pub right_group_id: String,
     pub right_service_kind: String,
     pub right_index_range: String,
@@ -46,14 +46,14 @@ impl fmt::Display for PrefixSlotOverlapDetails {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "LAN IPv6 prefix conflict at /64 slot range {}: iface={}, group={}, {} index={} pool_len=/{} overlaps iface={}, group={}, {} index={} pool_len=/{}",
+            "LAN IPv6 prefix conflict at /64 slot range {}: network={}, group={}, {} index={} pool_len=/{} overlaps network={}, group={}, {} index={} pool_len=/{}",
             self.slot_range,
-            self.left_iface_name,
+            self.left_lan_network_id,
             self.left_group_id,
             self.left_service_kind,
             self.left_index_range,
             self.left_pool_len,
-            self.right_iface_name,
+            self.right_lan_network_id,
             self.right_group_id,
             self.right_service_kind,
             self.right_index_range,

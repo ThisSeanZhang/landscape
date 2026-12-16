@@ -2,9 +2,10 @@ import { expect, it } from "vitest";
 import { createDhcpV4Config } from "./dhcp_v4";
 
 it("fills form defaults using the saved subnet and preserves explicit settings", () => {
-  const saved = createDhcpV4Config("lan0");
+  const id = "00000000-0000-4000-8000-000000000001";
+  const saved = createDhcpV4Config(id);
   expect(saved.config.ip_range_start).toBe("192.168.5.2");
-  const form = createDhcpV4Config("lan0", {
+  const form = createDhcpV4Config(id, {
     ...saved,
     enable: false,
     update_at: 12,
@@ -17,6 +18,7 @@ it("fills form defaults using the saved subnet and preserves explicit settings",
       address_lease_time: 3600,
     },
   });
+  expect(form.lan_network_id).toBe(id);
   expect(form.enable).toBe(false);
   expect(form.update_at).toBe(12);
   expect(form.config).toMatchObject({

@@ -23,7 +23,7 @@ fn enrolled(
     EnrolledDevice {
         id,
         update_at: 0.0,
-        iface_name: Some("lan0".to_string()),
+        lan_network_id: Some(Uuid::new_v4()),
         name: "device".to_string(),
         fake_name: None,
         remark: None,
@@ -1047,4 +1047,23 @@ fn dhcp_lease_clock_cleared_only_for_matching_ip() {
     dir.apply_ipv4_event(ipv4_expired(mac, ip2, None));
     let entry = dir.entry_by_mac(&v4(mac)).unwrap();
     assert_eq!(entry.dhcp_lease, None);
+}
+
+#[test]
+fn unassigned_enrollment_does_not_seed_or_retain_an_active_binding() {
+    let mac = [2, 0, 0, 0, 0, 7];
+    let bound = enrolled(Uuid::new_v4(), mac, Some("office"), Some(ipv4("10.0.0.7")));
+    let mut unbound = bound.clone();
+    unbound.lan_network_id = None;
+    let dir = directory(&[unbound.clone()]);
+    assert!(dir.entry_by_mac(&v4(mac)).is_none());
+    dir.apply_device_event(EnrolledDeviceEvent::Updated {
+        old: Some(unbound.clone()),
+        new: bound.clone(),
+    });
+    assert_eq!(dir.entry_by_mac(&v4(mac)).unwrap().device_id, Some(bound.id));
+    dir.apply_device_event(EnrolledDeviceEvent::Updated { old: Some(bound), new: unbound });
+    let entry = dir.entry_by_mac(&v4(mac)).unwrap();
+    assert!(entry.device_id.is_none());
+    assert!(entry.ipv4.is_none());
 }

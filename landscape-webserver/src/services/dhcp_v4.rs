@@ -35,10 +35,10 @@ async fn get_all_iface_service_status(
 
 #[utoipa::path(
     get,
-    path = "/dhcp_v4/{iface_name}",
+    path = "/dhcp_v4/{lan_network_id}",
     tag = "DHCPv4",
     operation_id = "get_dhcp_v4_service_config",
-    params(("iface_name" = String, Path, description = "Interface name")),
+    params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<DHCPv4ServiceConfig>),
         (status = 404, description = "Not found")
@@ -46,9 +46,11 @@ async fn get_all_iface_service_status(
 )]
 async fn get_iface_service_config(
     State(state): State<LandscapeApp>,
-    Path(service_name): Path<String>,
+    Path(lan_network_id): Path<uuid::Uuid>,
 ) -> LandscapeApiResult<DHCPv4ServiceConfig> {
-    LandscapeApiResp::success(state.managed.dhcp_v4_server_service.find_or_err(service_name).await?)
+    LandscapeApiResp::success(
+        state.managed.dhcp_v4_server_service.find_or_err(lan_network_id).await?,
+    )
 }
 
 #[utoipa::path(
@@ -69,17 +71,17 @@ async fn handle_service_config(
 
 #[utoipa::path(
     delete,
-    path = "/dhcp_v4/{iface_name}",
+    path = "/dhcp_v4/{lan_network_id}",
     tag = "DHCPv4",
     operation_id = "delete_and_stop_dhcp_v4_service",
-    params(("iface_name" = String, Path, description = "Interface name")),
+    params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<ServiceStatus>>))
 )]
 async fn delete_and_stop_iface_service(
     State(state): State<LandscapeApp>,
-    Path(iface_name): Path<String>,
+    Path(lan_network_id): Path<uuid::Uuid>,
 ) -> LandscapeApiResult<Option<ServiceStatus>> {
     LandscapeApiResp::success(
-        state.managed.dhcp_v4_server_service.delete_and_stop_service(iface_name).await?,
+        state.managed.dhcp_v4_server_service.delete_and_stop_service(lan_network_id).await?,
     )
 }

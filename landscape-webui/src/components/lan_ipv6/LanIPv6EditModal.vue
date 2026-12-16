@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLanNetworkStore } from "@/stores/lan_network";
 import type { ServiceKind } from "@/lib/ipv6/lan_ipv6_v2_helpers";
 import { computed, ref } from "vue";
 import { FormInst, useMessage } from "naive-ui";
@@ -19,6 +20,7 @@ import PrefixGroupCard from "@/components/lan_ipv6/PrefixGroupCard.vue";
 import PrefixGroupEditorModal from "@/components/lan_ipv6/PrefixGroupEditorModal.vue";
 import { useWanLinkStore } from "@/stores/wan_link";
 
+const networks = useLanNetworkStore();
 const { t } = useI18n({ useScope: "global" });
 const message = useMessage();
 
@@ -53,9 +55,9 @@ const config_dirty = computed(
     origin_config_json.value !== JSON.stringify(service_config.value),
 );
 
-function default_config(): LanIPv6ServiceConfigV2 {
+function default_config(lanNetworkId: string): LanIPv6ServiceConfigV2 {
   return {
-    iface_name: iface_info.iface_name,
+    lan_network_id: lanNetworkId,
     enable: true,
     config: {
       mode: "slaac" as IPv6ServiceMode,
@@ -93,6 +95,13 @@ function allowed_service_kinds_for_type(): ServiceKind[] {
 }
 
 async function on_modal_enter() {
+  await networks.load(true);
+  const lanNetworkId = networks.idForIface(iface_info.iface_name);
+  if (!lanNetworkId) {
+    message.warning(t("device.missing_lan"));
+    show_model.value = false;
+    return;
+  }
   const wanLinkStore = useWanLinkStore();
   await wanLinkStore.UPDATE_INFO();
   expectedPdLens.value = new Map(
@@ -101,11 +110,11 @@ async function on_modal_enter() {
       .map((each) => [each.id, each.pd.expected_pd_len]),
   );
   try {
-    let config = await get_lan_ipv6_config(iface_info.iface_name);
+    let config = await get_lan_ipv6_config(lanNetworkId);
     if (config) {
       service_config.value = config;
     } else {
-      service_config.value = default_config();
+      service_config.value = default_config(lanNetworkId);
     }
     if (!service_config.value.config.prefix_groups) {
       service_config.value.config.prefix_groups = [];
@@ -124,7 +133,7 @@ async function on_modal_enter() {
       service_config.value.config.lifetime = 300;
     }
   } catch (e) {
-    service_config.value = default_config();
+    service_config.value = default_config(lanNetworkId);
   }
 
   origin_config_json.value = service_config.value
@@ -356,7 +365,7 @@ function replace_group_sources(
             source-type="static"
             :parent-label="t('lan_ipv6.add_static_prefix')"
             :group="undefined"
-            :current-iface-name="service_config.iface_name"
+            :current-iface-name="iface_info.iface_name"
             :current-groups="all_groups"
             :current-mode="service_config.config.mode"
           />
@@ -367,7 +376,7 @@ function replace_group_sources(
             source-type="pd"
             :parent-label="t('lan_ipv6.add_pd_prefix')"
             :group="undefined"
-            :current-iface-name="service_config.iface_name"
+            :current-iface-name="iface_info.iface_name"
             :current-groups="all_groups"
             :current-mode="service_config.config.mode"
           />
@@ -379,7 +388,7 @@ function replace_group_sources(
             :key="group.group_id"
             :group="group"
             :allowed-service-kinds="allowed_service_kinds_for_type()"
-            :iface-name="service_config.iface_name"
+            :iface-name="iface_info.iface_name"
             :current-groups="all_groups"
             :current-mode="service_config.config.mode"
             :expected-pd-lens="expectedPdLens"

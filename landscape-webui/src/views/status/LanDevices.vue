@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { useLanNetworkStore } from "@/stores/lan_network";
 import type {
   LanDeviceView,
   EnrolledDevice,
@@ -18,6 +19,7 @@ import { useLanDeviceStore } from "@/stores/lan_device";
 import EnrolledDeviceEditModal from "@/components/device/EnrolledDeviceEditModal.vue";
 import PresenceDots from "@/components/lan_device/PresenceDots.vue";
 
+const networks = useLanNetworkStore();
 const { t } = useI18n();
 const frontEndStore = useFrontEndStore();
 const prefStore = usePreferenceStore();
@@ -32,6 +34,7 @@ async function refresh() {
   loading.value = true;
   try {
     await Promise.all([
+      networks.load(),
       lanDeviceStore.UPDATE_INFO(),
       enrolledDeviceStore.UPDATE_INFO(),
     ]);
@@ -80,7 +83,10 @@ function bindingAppliesToIface(
   iface_name?: string,
 ): boolean {
   if (!binding) return false;
-  return !binding.iface_name || binding.iface_name === iface_name;
+  return (
+    !!binding.lan_network_id &&
+    binding.lan_network_id === networks.idForIface(iface_name)
+  );
 }
 
 function hasConfiguredIpv4Mismatch(
@@ -176,7 +182,7 @@ const initialValues = ref<{
   mac?: string;
   ipv4?: string;
   name?: string;
-  iface_name?: string;
+  lan_network_id?: string;
 }>({});
 const bindRuleId = ref<string | null>(null);
 
@@ -188,7 +194,7 @@ function quickBind(device: LanDeviceView) {
     mac: targetMac,
     ipv4: device.ipv4?.ip,
     name: device.display_name || device.hostname || "",
-    iface_name: device.iface_name,
+    lan_network_id: networks.idForIface(device.iface_name),
   };
   showQuickBind.value = true;
 }

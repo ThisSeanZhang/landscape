@@ -105,6 +105,7 @@ export const useEnrolledDeviceStore = defineStore("enrolled_device", () => {
   const ipMap = computed(() => {
     const map = new Map<string, EnrolledDevice>();
     bindings.value.forEach((b) => {
+      if (!b.lan_network_id) return;
       if (b.ipv4) map.set(b.ipv4, b);
       if (b.ipv6) {
         map.set(b.ipv6.toLowerCase(), b);
@@ -132,7 +133,9 @@ export const useEnrolledDeviceStore = defineStore("enrolled_device", () => {
     const normalizedKey = normalizeLookupKey(key);
     if (!normalizedKey) return undefined;
 
-    return macMap.value.get(normalizedKey) || ipMap.value.get(normalizedKey);
+    const binding =
+      macMap.value.get(normalizedKey) ?? ipMap.value.get(normalizedKey);
+    return binding?.lan_network_id ? binding : undefined;
   }
 
   function UPDATE_INFO(): Promise<void> {
@@ -200,7 +203,9 @@ export const useEnrolledDeviceStore = defineStore("enrolled_device", () => {
    */
   function GET_BINDING_ID(key: string | undefined | null): string | null {
     if (!key) return null;
-    const binding = lookupBinding(key);
+    // An inactive record can still be edited by MAC to assign it to a LAN.
+    const binding =
+      macMap.value.get(normalizeLookupKey(key)) ?? lookupBinding(key);
     return binding ? (binding.id ?? null) : null;
   }
 

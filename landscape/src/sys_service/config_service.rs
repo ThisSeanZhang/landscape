@@ -287,6 +287,8 @@ impl LandscapeConfigService {
             ifaces: self.store.iface_store().list().await?,
             lan_networks: self.store.lan_network_store().list().await?,
             lan_network_members: self.store.lan_network_member_store().list().await?,
+            lan_legacy_interfaces: self.store.lan_network_store().legacy_interfaces().await?,
+            orphan_lan_services: self.store.lan_network_store().list_orphans().await?,
             marks: self.store.flow_wan_service_store().list().await?,
             wan_links: self.store.wan_link_store().list().await?,
             wan_link_shapers: self.store.wan_link_shaper_store().list().await?,

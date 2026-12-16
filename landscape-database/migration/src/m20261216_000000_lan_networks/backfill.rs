@@ -169,7 +169,7 @@ pub(super) async fn write(
             db.execute(backend.build(&insert)).await?;
         }
         // Match the original logical interface exactly. A NULL binding is
-        // global; a stale name remains available for manual reconciliation.
+        // unassigned. A stale service name is retained for manual reassignment.
         for table in bindings() {
             let update = Query::update()
                 .table(Alias::new(table))

@@ -1,4 +1,5 @@
 use landscape_common::database::controller::ConfigStoreController;
+use landscape_database::lan_network::repository::LanNetworkRepository;
 use std::sync::Arc;
 
 use landscape_common::database::error::DbError;
@@ -24,13 +25,18 @@ use crate::sys_service::route::IpRouteService;
 #[derive(Clone)]
 #[allow(dead_code)]
 pub struct RouteLanService {
+    networks: LanNetworkRepository,
     route_service: IpRouteService,
     dataplane: Arc<dyn LanRouteDataplane>,
 }
 
 impl RouteLanService {
-    pub fn new(route_service: IpRouteService, dataplane: Arc<dyn LanRouteDataplane>) -> Self {
-        RouteLanService { route_service, dataplane }
+    pub fn new(
+        networks: LanNetworkRepository,
+        route_service: IpRouteService,
+        dataplane: Arc<dyn LanRouteDataplane>,
+    ) -> Self {
+        RouteLanService { networks, route_service, dataplane }
     }
 }
 
@@ -40,10 +46,16 @@ impl ServiceStarterTrait for RouteLanService {
 
     async fn start(&self, config: RouteLanServiceConfig) -> ServiceHandle {
         let service_status = ServiceHandle::new();
+        let Ok(iface_name) = self.networks.iface_for_network(config.lan_network_id).await else {
+            tracing::warn!(network = %config.lan_network_id, "LAN network unavailable");
+            service_status.just_change_status(ServiceStatus::Staring);
+            service_status.just_change_status(ServiceStatus::Failed);
+            return service_status;
+        };
 
         if config.enable {
-            if let Some(iface) = get_iface_by_name(&config.iface_name).await {
-                let route_name = format!("{}-static", config.iface_name);
+            if let Some(iface) = get_iface_by_name(&iface_name).await {
+                let route_name = format!("{}-static", iface_name);
                 let route_service = self.route_service.clone();
                 let static_routes: Vec<_> = config
                     .static_routes
@@ -56,7 +68,6 @@ impl ServiceStarterTrait for RouteLanService {
                     route_service.insert_ipv4_lan_route(&route_name, info).await;
                 }
 
-                let iface_name = config.iface_name.clone();
                 let dataplane = self.dataplane.clone();
                 // 契约:返回前进入 Staring,任务内直接 Staring → Running/Failed
                 service_status.just_change_status(ServiceStatus::Staring);
@@ -78,7 +89,7 @@ impl ServiceStarterTrait for RouteLanService {
                     },
                 );
             } else {
-                tracing::error!("Interface {} not found", config.iface_name);
+                tracing::error!("Interface {} not found", iface_name);
                 service_status.just_change_status(ServiceStatus::Staring);
                 service_status.just_change_status(ServiceStatus::Failed);
             }
@@ -148,7 +159,7 @@ pub struct RouteLanServiceManagerService {
 
 #[async_trait::async_trait]
 impl ConfigStoreController for RouteLanServiceManagerService {
-    type Id = String;
+    type Id = uuid::Uuid;
     type Config = RouteLanServiceConfig;
     type Store = RouteLanServiceRepository;
 
@@ -177,9 +188,11 @@ impl RouteLanServiceManagerService {
         dataplane: Arc<dyn LanRouteDataplane>,
     ) -> Result<Self, DbError> {
         let store = store_service.route_lan_service_store();
-        let server_starter = RouteLanService::new(route_service, dataplane);
+        let server_starter =
+            RouteLanService::new(store_service.lan_network_store(), route_service, dataplane);
         let service = ServiceManager::init(store.list().await?, server_starter.clone()).await;
 
+        let networks = store_service.lan_network_store();
         let service_clone = service.clone();
         spawn_task(task_label::task::ROUTE_LAN_OBSERVER, async move {
             while let Ok(msg) = dev_observer.recv().await {
@@ -187,8 +200,10 @@ impl RouteLanServiceManagerService {
                     continue;
                 };
                 tracing::info!("restart {iface_name} RouteLan service");
-                let Some(service_config) = store.find_by_id(iface_name.clone()).await.unwrap()
-                else {
+                let Ok(Some(id)) = networks.network_for_iface(&iface_name).await else {
+                    continue;
+                };
+                let Ok(Some(service_config)) = store.find_by_id(id).await else {
                     continue;
                 };
 

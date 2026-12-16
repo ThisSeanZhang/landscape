@@ -18,8 +18,9 @@ export default {
   mac_invalid: "Please enter a valid MAC address (XX:XX:XX:XX:XX:XX)",
 
   iface: "Network",
-  iface_placeholder: "Select interface (optional)",
-  iface_none: "No restriction (global)",
+  iface_placeholder: "Select LAN (optional)",
+  missing_lan: "No LAN assigned",
+  unbound_hint: "Bindings stay inactive until a LAN is assigned.",
 
   fake_name: "Privacy Name",
   fake_name_placeholder: "Optional: display name in privacy mode",
@@ -27,7 +28,7 @@ export default {
   ipv4: "IPv4 Binding",
   ipv4_placeholder: "Optional: 192.168.x.x",
   ipv4_invalid: "Please enter a valid IP address",
-  ipv4_out_of_range: "IP is outside DHCP range of interface {iface}",
+  ipv4_out_of_range: "IP is outside DHCP range of LAN {iface}",
 
   ipv6: "IPv6 Binding",
   ipv6_placeholder: "Optional: IPv6 address",
@@ -55,7 +56,7 @@ export default {
   invalid_status: "Invalid Configuration",
   invalid_bindings_title: "Detected invalid IP-MAC bindings",
   invalid_bindings_warning:
-    "After DHCP changes on interface {iface}, {count} IP-MAC bindings are out of current subnet. Please update them.",
+    "After DHCP changes on LAN {iface}, {count} IP-MAC bindings are out of current subnet. Please update them.",
   lease_ip_mismatch: "Current IP does not match configured device IP",
   configured_ip: "Configured IP",
   observed_ip: "Current IP",

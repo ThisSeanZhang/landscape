@@ -28,7 +28,7 @@ crate::impl_repository!(
     LanIPv6ServiceConfigV2Entity,
     LanIPv6ServiceConfigV2ActiveModel,
     LanIPv6ServiceConfigV2,
-    String
+    crate::DBId
 );
 
 #[async_trait::async_trait]
@@ -38,7 +38,7 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
         txn: &DatabaseTransaction,
         config: &LanIPv6ServiceConfigV2,
     ) -> Result<(), DbError> {
-        crate::validator::check_zone(txn, config).await
+        crate::lan_network::repository::require_network(txn, config.lan_network_id).await
     }
 
     /// PD prefix-group parents reference wan links by uuid
@@ -87,7 +87,6 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
 #[cfg(test)]
 mod tests {
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
     use landscape_common::domain::lan::ipv6::{
         IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig,
         PrefixParentSource, RaPrefixConfig, RouterFlags,
@@ -97,17 +96,17 @@ mod tests {
 
     use crate::provider::LandscapeDBServiceProvider;
 
-    fn lan_iface(name: &str) -> NetworkIfaceConfig {
-        NetworkIfaceConfig {
-            name: name.to_string(),
-            create_dev_type: Default::default(),
-            controller_name: None,
-            zone_type: IfaceZoneType::Lan,
-            enable_in_boot: true,
-            wifi_mode: Default::default(),
-            xps_rps: None,
-            update_at: 0.0,
-        }
+    async fn add_network(provider: &LandscapeDBServiceProvider, vid: u16) {
+        provider
+            .lan_network_store()
+            .checked_upsert(
+                serde_json::from_value(serde_json::json!({
+                    "vid":vid, "id":Uuid::from_u128(vid.into())
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
     }
 
     fn link(id: Uuid, attach: &str, kind: WanLinkKind) -> WanLinkConfig {
@@ -140,14 +139,14 @@ mod tests {
 
     async fn setup() -> LandscapeDBServiceProvider {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.iface_store().upsert(lan_iface("br0")).await.unwrap();
+        add_network(&provider, 1).await;
         provider.wan_link_store().upsert(link(Uuid::new_v4(), "eth9", pppd("ppp9"))).await.unwrap();
         provider
     }
 
     fn pd_config(link_id: Uuid, depend_iface: &str) -> LanIPv6ServiceConfigV2 {
         LanIPv6ServiceConfigV2 {
-            iface_name: "br0".to_string(),
+            lan_network_id: Uuid::from_u128(1),
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Slaac,
@@ -266,13 +265,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cross_interface_prefix_slot_conflict_is_rejected_by_checked_upsert() {
+    async fn cross_network_prefix_slot_conflict_is_rejected_by_checked_upsert() {
         use landscape_common::database::ServiceConfigError;
         use landscape_common::database::error::DbError;
         use landscape_common::domain::lan::ipv6::LanIPv6ConfigError;
 
         let provider = setup().await;
-        provider.iface_store().upsert(lan_iface("br1")).await.unwrap();
+        add_network(&provider, 2).await;
 
         let mut first = pd_config(Uuid::nil(), "");
         first.config.prefix_groups[0].parent = PrefixParentSource::Static {
@@ -282,7 +281,7 @@ mod tests {
         provider.lan_ipv6_v2_service_store().checked_upsert(first.clone()).await.unwrap();
 
         let mut second = first;
-        second.iface_name = "br1".to_string();
+        second.lan_network_id = Uuid::from_u128(2);
         let err = provider.lan_ipv6_v2_service_store().checked_upsert(second).await.unwrap_err();
         assert!(matches!(
             err,

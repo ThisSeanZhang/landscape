@@ -124,13 +124,20 @@ impl LandscapeApp {
 
         for config in &dhcp_configs {
             if config.enable {
+                let Ok(iface_name) = self
+                    .managed
+                    .iface_config_service
+                    .store_service
+                    .lan_network_store()
+                    .iface_for_network(config.lan_network_id)
+                    .await
+                else {
+                    continue;
+                };
                 let ip = IpAddr::V4(config.config.server_ip_addr);
                 let prefix_len = config.config.network_mask;
-                tracing::info!(
-                    "Re-applying DHCPv4 server IP: {ip}/{prefix_len} on {}",
-                    config.iface_name
-                );
-                landscape::netlink::address::set_iface_ip(&config.iface_name, ip, prefix_len).await;
+                tracing::info!("Re-applying DHCPv4 server IP: {ip}/{prefix_len} on {}", iface_name);
+                landscape::netlink::address::set_iface_ip(&iface_name, ip, prefix_len).await;
             }
         }
 

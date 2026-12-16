@@ -14,7 +14,7 @@ pub type RouteLanServiceConfigActiveModel = ActiveModel;
 #[sea_orm(table_name = "route_lan_service_configs")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub iface_name: String,
+    pub lan_network_id: Uuid,
     pub enable: bool,
 
     pub update_at: DBTimestamp,
@@ -31,7 +31,7 @@ impl ActiveModelBehavior for ActiveModel {}
 impl TryFromModel<Model> for RouteLanServiceConfig {
     fn try_from_model(entity: Model) -> Result<Self, DbError> {
         Ok(RouteLanServiceConfig {
-            iface_name: entity.iface_name,
+            lan_network_id: entity.lan_network_id,
             enable: entity.enable,
             update_at: entity.update_at,
             static_routes: entity
@@ -47,7 +47,7 @@ impl TryFromModel<Model> for RouteLanServiceConfig {
 impl From<RouteLanServiceConfig> for ActiveModel {
     fn from(val: RouteLanServiceConfig) -> Self {
         let mut active = ActiveModel {
-            iface_name: Set(val.iface_name.clone()),
+            lan_network_id: Set(val.lan_network_id),
             ..Default::default()
         };
         val.update(&mut active);

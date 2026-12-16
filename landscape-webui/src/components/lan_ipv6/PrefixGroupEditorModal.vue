@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLanNetworkStore } from "@/stores/lan_network";
 import type { SourceType, ServiceKind } from "@/lib/ipv6/lan_ipv6_v2_helpers";
 import type {
   LDIAPrefix,
@@ -26,6 +27,7 @@ import { useWanLinkStore } from "@/stores/wan_link";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
+const networks = useLanNetworkStore();
 const { t } = useI18n({ useScope: "global" });
 
 interface PlannerInteractionPayload {
@@ -644,7 +646,8 @@ async function loadPlannerContext() {
   prefixInfos.value = await get_current_ip_prefix_info();
   const allConfigs = await get_all_lan_ipv6_configs();
   otherLanConfigsV2.value = allConfigs.filter(
-    (config) => config.iface_name !== props.currentIfaceName,
+    (config) =>
+      config.lan_network_id !== networks.idForIface(props.currentIfaceName),
   );
 }
 

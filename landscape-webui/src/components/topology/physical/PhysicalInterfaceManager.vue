@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OrphanLanServices from "./OrphanLanServices.vue";
 import { useElementSize } from "@vueuse/core";
 import {
   Add,
@@ -64,6 +65,7 @@ const { width } = useElementSize(containerRef);
 const isDrawerMode = computed(() => width.value > 0 && width.value < 1080);
 
 const searchQuery = ref("");
+const filteredOrphanLanCount = ref(0);
 const selectedIfaceId = ref<number | null>(null);
 const showCreateBridge = ref(false);
 const collapsedKeys = ref<Set<string>>(new Set());
@@ -1163,6 +1165,11 @@ const shellStyle = computed(() => ({
           </div>
         </section>
 
+        <OrphanLanServices
+          :query="searchQuery"
+          @count="filteredOrphanLanCount = $event"
+        />
+
         <!-- Tree 3: Orphan WAN Links (Missing Physical NIC, delete-only) -->
         <section v-if="filteredOrphanWanLinks.length" class="tree-section">
           <header class="tree-section__header">
@@ -1356,6 +1363,7 @@ const shellStyle = computed(() => ({
             !filteredPhysicalNics.length &&
             !filteredBridges.length &&
             !filteredOrphanWanLinks.length &&
+            !filteredOrphanLanCount &&
             !filteredOtherDevices.length
           "
           :description="t('topology.empty_interfaces')"

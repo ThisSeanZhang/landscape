@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLanNetworkStore } from "@/stores/lan_network";
 import { useMessage } from "naive-ui";
 import { isIP, isIPv4 } from "is-ip";
 import { computed, ref, watch } from "vue";
@@ -10,8 +11,6 @@ import {
   update_enrolled_device,
   validate_enrolled_device_ip,
 } from "@/api/enrolled_device";
-import { get_all_dhcp_v4_status } from "@/api/services/dhcp_v4";
-import { get_all_lan_ipv6_configs } from "@/api/services/lan_ipv6";
 import { useI18n } from "vue-i18n";
 import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
 import CustomDhcpOptionEditor from "@/components/dhcp_v4/options/CustomDhcpOptionEditor.vue";
@@ -26,12 +25,13 @@ type Props = {
     mac?: string;
     ipv4?: string;
     name?: string;
-    iface_name?: string;
+    lan_network_id?: string;
   };
 };
 
 const props = defineProps<Props>();
 const message = useMessage();
+const networks = useLanNetworkStore();
 const { t } = useI18n();
 const emit = defineEmits(["refresh"]);
 
@@ -49,7 +49,7 @@ const rule = ref<EnrolledDevice>({
 
 const commit_spin = ref(false);
 const optionEditorRef = ref<InstanceType<typeof CustomDhcpOptionEditor>>();
-const ifaceOptions = ref<{ label: string; value: string }[]>([]);
+
 const ipv4RangeStatus = ref<"success" | "error" | undefined>(undefined);
 const ipv4RangeFeedback = ref("");
 const ipv4ValidationToken = ref(0);
@@ -138,9 +138,9 @@ function resetIpv4RangeValidation() {
 
 async function syncIpv4RangeValidation() {
   const ipv4 = rule.value.ipv4;
-  const ifaceName = rule.value.iface_name;
+  const lanNetworkId = rule.value.lan_network_id;
 
-  if (!show.value || !ipv4 || !ifaceName || !isIPv4(ipv4)) {
+  if (!show.value || !ipv4 || !lanNetworkId || !isIPv4(ipv4)) {
     resetIpv4RangeValidation();
     return;
   }
@@ -148,7 +148,7 @@ async function syncIpv4RangeValidation() {
   const token = ++ipv4ValidationToken.value;
 
   try {
-    const isValid = await validate_enrolled_device_ip(ifaceName, ipv4);
+    const isValid = await validate_enrolled_device_ip(lanNetworkId, ipv4);
     if (token !== ipv4ValidationToken.value) return;
 
     if (isValid) {
@@ -158,7 +158,7 @@ async function syncIpv4RangeValidation() {
 
     ipv4RangeStatus.value = "error";
     ipv4RangeFeedback.value = t("device.ipv4_out_of_range", {
-      iface: ifaceName,
+      iface: networks.label(lanNetworkId),
     });
   } catch (e) {
     if (token !== ipv4ValidationToken.value) return;
@@ -173,7 +173,7 @@ function exit() {
   commit_spin.value = false;
   origin_rule_json.value = "";
   originalIpv6.value = undefined;
-  ifaceOptions.value = [];
+
   rule.value = {
     name: "",
     mac: "",
@@ -190,33 +190,14 @@ async function enter() {
   const token = ++enterToken.value;
 
   try {
-    const [dhcpV4StatusMap, lanIpv6Configs, fetched] = await Promise.all([
-      get_all_dhcp_v4_status(),
-      get_all_lan_ipv6_configs(),
+    const [, fetched] = await Promise.all([
+      networks.load(true),
       props.rule_id
         ? get_enrolled_device_by_id(props.rule_id)
         : Promise.resolve(null),
     ]);
 
     if (token !== enterToken.value || !show.value) return;
-
-    const ifaceNames = new Set(dhcpV4StatusMap.keys());
-    for (const config of lanIpv6Configs) {
-      if (config.enable) {
-        ifaceNames.add(config.iface_name);
-      }
-    }
-    ifaceOptions.value = Array.from(ifaceNames)
-      .sort((left, right) =>
-        left.localeCompare(right, undefined, {
-          numeric: true,
-          sensitivity: "base",
-        }),
-      )
-      .map((name) => ({
-        label: name,
-        value: name,
-      }));
 
     if (fetched) {
       rule.value = fetched;
@@ -239,7 +220,7 @@ async function enter() {
         hostname: undefined,
         ipv4: props.initialValues?.ipv4 ?? undefined,
         ipv6: undefined,
-        iface_name: props.initialValues?.iface_name ?? undefined,
+        lan_network_id: props.initialValues?.lan_network_id ?? undefined,
       };
       originalIpv6.value = undefined;
     }
@@ -275,7 +256,7 @@ const macRule = {
 };
 
 watch(
-  () => [show.value, rule.value.iface_name, rule.value.ipv4],
+  () => [show.value, rule.value.lan_network_id, rule.value.ipv4],
   () => {
     void syncIpv4RangeValidation();
   },
@@ -286,16 +267,16 @@ const ipRule = {
   async validator(_: unknown, value: string) {
     if (value && !isIP(value)) return new Error(t("device.ipv4_invalid"));
 
-    if (value && rule.value.iface_name && isIPv4(value)) {
+    if (value && rule.value.lan_network_id && isIPv4(value)) {
       try {
         const isValid = await validate_enrolled_device_ip(
-          rule.value.iface_name,
+          rule.value.lan_network_id,
           value,
         );
         if (!isValid) {
           return new Error(
             t("device.ipv4_out_of_range", {
-              iface: rule.value.iface_name,
+              iface: networks.label(rule.value.lan_network_id),
             }),
           );
         }
@@ -423,10 +404,15 @@ async function saveRule() {
           />
         </n-form-item-gi>
 
-        <n-form-item-gi :span="2" :label="t('device.iface')" path="iface_name">
+        <n-form-item-gi
+          :span="2"
+          :label="t('device.iface')"
+          path="lan_network_id"
+          :feedback="rule.lan_network_id ? undefined : t('device.unbound_hint')"
+        >
           <n-select
-            v-model:value="rule.iface_name"
-            :options="ifaceOptions"
+            v-model:value="rule.lan_network_id"
+            :options="networks.options"
             :placeholder="t('device.iface_placeholder')"
             clearable
           />

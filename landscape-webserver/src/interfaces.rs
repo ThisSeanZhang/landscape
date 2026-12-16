@@ -254,13 +254,7 @@ async fn change_zone(
     JsonBody(change_zone): JsonBody<ChangeZone>,
 ) -> LandscapeApiResult<()> {
     let deleted = state.managed.iface_config_service.change_zone(change_zone.clone()).await?;
-    let dhcp_v4_cleanup = matches!(change_zone.zone, IfaceZoneType::Undefined)
-        .then(|| deleted.dhcp_v4.clone())
-        .flatten();
     state.apply_iface_cascade_deleted(deleted).await;
-    if let Some(config) = dhcp_v4_cleanup.as_ref() {
-        state.managed.dhcp_v4_server_service.cleanup_lingering_iface_addr_if_present(config).await;
-    }
     if matches!(change_zone.zone, IfaceZoneType::Wan)
         && get_existing_linklocal(&change_zone.iface_name).is_none()
         && let Some(iface) = get_iface_by_name(&change_zone.iface_name).await

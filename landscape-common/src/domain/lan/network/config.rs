@@ -182,3 +182,16 @@ mod tests {
         }
     }
 }
+
+/// One legacy service whose original interface did not map to a LAN.
+/// Retained across export/import and excluded from service startup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrphanLanService {
+    pub id: Uuid,
+    pub kind: String,
+    pub iface_name: String,
+    pub enable: bool,
+    /// Original JSON retained verbatim, including disabled or obsolete settings.
+    pub config: String,
+    pub update_at: f64,
+}

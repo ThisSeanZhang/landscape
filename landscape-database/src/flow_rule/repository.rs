@@ -181,6 +181,7 @@ fn resolve_flow_entry_rule(
     match rule.mode {
         FlowEntryMatchMode::Device { device_id } => {
             let device = devices.get(&device_id)?;
+            device.lan_network_id?;
             Some(ResolvedFlowEntryRule {
                 qos: rule.qos,
                 mode: ResolvedFlowEntryMatchMode::Mac { mac_addr: device.mac },
@@ -275,7 +276,7 @@ mod tests {
             EnrolledDevice {
                 id: device_id,
                 update_at: 0.0,
-                iface_name: None,
+                lan_network_id: None,
                 name: "device".to_string(),
                 fake_name: None,
                 remark: None,
@@ -290,6 +291,12 @@ mod tests {
         )]);
 
         assert_eq!(find_missing_device_id(modes.iter(), &devices), None);
+        // It is still a valid stored reference, but not a runtime MAC rule.
+        let rule = super::FlowEntryRule { mode: modes[0].clone(), qos: None };
+        assert!(super::resolve_flow_entry_rule(rule.clone(), &devices).is_none());
+        let mut bound = devices;
+        bound.get_mut(&device_id).unwrap().lan_network_id = Some(Uuid::new_v4());
+        assert!(super::resolve_flow_entry_rule(rule, &bound).is_some());
     }
 }
 

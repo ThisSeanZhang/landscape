@@ -1,3 +1,4 @@
+import { useLanNetworkStore } from "@/stores/lan_network";
 import type {
   ServiceStatus,
   RouteLanServiceConfig,
@@ -14,7 +15,7 @@ export async function get_all_route_lan_status(): Promise<
   Map<string, ServiceStatus>
 > {
   const data = await getAllRouteLanStatus();
-  return new Map(Object.entries(data));
+  return useLanNetworkStore().statusByIface(data);
 }
 
 export async function get_route_lan_config(
@@ -30,5 +31,8 @@ export async function update_route_lans_config(
 }
 
 export async function del_route_lans(iface_name: string): Promise<void> {
-  await deleteAndStopRouteLan(iface_name);
+  const networks = useLanNetworkStore();
+  await networks.load();
+  const id = networks.idForIface(iface_name);
+  if (id) await deleteAndStopRouteLan(id);
 }

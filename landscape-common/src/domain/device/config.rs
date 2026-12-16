@@ -24,10 +24,10 @@ pub struct EnrolledDevice {
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,
 
-    /// Optional interface name this binding belongs to
+    /// None means unassigned. No DHCP or IPv6 service consumes this binding.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
-    pub iface_name: Option<String>,
+    pub lan_network_id: Option<Uuid>,
 
     /// The display name chosen by the user
     pub name: String,

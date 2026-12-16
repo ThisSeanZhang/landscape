@@ -7,6 +7,7 @@ use crate::{
     domain::init::InitConfig,
     domain::lan::{
         dhcpv4::config::{DHCPv4ServerConfig, DHCPv4ServiceConfig},
+        network::{LanNetworkConfig, LanNetworkMemberConfig},
         route::RouteLanServiceConfig,
     },
     domain::static_nat::{
@@ -186,10 +187,37 @@ impl ConfigCliArgs {
             init.static_nat_mappings_v4.push(mapping);
         }
 
-        if let Some(lan_iface) = &lan_iface
-            && !self.no_lan_dhcp
-        {
-            init.dhcpv4_services.push(self.build_dhcp_config(lan_iface, now)?);
+        if let Some(name) = lan_iface {
+            let lan_network_id = gen_database_uuid();
+            init.lan_legacy_interfaces.insert(lan_network_id, name.clone());
+            init.lan_networks.push(LanNetworkConfig {
+                id: lan_network_id,
+                name,
+                vid: 1,
+                pcp: 0,
+                mac: None,
+                update_at: now,
+            });
+            init.lan_network_members = members
+                .into_iter()
+                .map(|iface_name| LanNetworkMemberConfig {
+                    lan_network_id,
+                    iface_name,
+                    tagged: false,
+                    update_at: now,
+                })
+                .collect();
+            if !self.no_lan_dhcp {
+                init.dhcpv4_services.push(self.build_dhcp_config(lan_network_id, now)?);
+            }
+            if enabled.contains(&"route-lan") {
+                init.route_lans.push(RouteLanServiceConfig {
+                    lan_network_id,
+                    enable: true,
+                    static_routes: None,
+                    update_at: now,
+                });
+            }
         }
 
         if let Some(iface) = &wan_service_iface
@@ -200,11 +228,6 @@ impl ConfigCliArgs {
                 enable: true,
                 update_at: now,
             });
-        }
-        if let Some(lan_iface) = lan_iface.as_deref()
-            && enabled.contains(&"route-lan")
-        {
-            push_route_lan(&mut init, lan_iface, now);
         }
 
         Ok(init)
@@ -329,7 +352,7 @@ impl ConfigCliArgs {
 
     fn build_dhcp_config(
         &self,
-        lan_iface: &str,
+        lan_network_id: uuid::Uuid,
         now: f64,
     ) -> Result<DHCPv4ServiceConfig, ConfigCliError> {
         let (server_ip, network_mask) = parse_ipv4_cidr(&self.lan_ip)?;
@@ -349,7 +372,7 @@ impl ConfigCliArgs {
         config.validate().map_err(|e| ConfigCliError::InvalidDhcpConfig(e.to_string()))?;
 
         Ok(DHCPv4ServiceConfig {
-            iface_name: lan_iface.to_string(),
+            lan_network_id,
             enable: true,
             config,
             update_at: now,
@@ -416,15 +439,6 @@ fn parse_static_nat_pair(raw: &str) -> Result<StaticMapPair, ConfigCliError> {
     Ok(StaticMapPair { wan_port, lan_port })
 }
 
-fn push_route_lan(init: &mut InitConfig, lan_iface: &str, now: f64) {
-    init.route_lans.push(RouteLanServiceConfig {
-        iface_name: lan_iface.to_string(),
-        enable: true,
-        static_routes: None,
-        update_at: now,
-    });
-}
-
 fn default_dhcp_range_start(server_ip: Ipv4Addr, network_mask: u8) -> Ipv4Addr {
     let mask_bits = if network_mask == 0 { 0 } else { u32::MAX << (32 - network_mask) };
     let network = u32::from(server_ip) & mask_bits;
@@ -471,6 +485,11 @@ mod tests {
         assert!(link.v4.enable);
         assert!(matches!(&link.v4.model, WanLinkV4Model::DhcpClient { default_router: true, .. }));
 
+        assert_eq!(init.lan_networks.len(), 1);
+        let restored: InitConfig = toml::from_str(&toml::to_string(&init).unwrap()).unwrap();
+        assert_eq!(restored.lan_legacy_interfaces[&init.lan_networks[0].id], "br_lan");
+        assert_eq!(init.dhcpv4_services[0].lan_network_id, init.lan_networks[0].id);
+        assert_eq!(init.route_lans[0].lan_network_id, init.lan_networks[0].id);
         assert_eq!(init.dhcpv4_services.len(), 1);
         let dhcp = &init.dhcpv4_services[0].config;
         assert_eq!(dhcp.server_ip_addr, Ipv4Addr::new(192, 168, 5, 1));

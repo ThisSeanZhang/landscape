@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useMessage } from "naive-ui";
+import { useLanNetworkStore } from "@/stores/lan_network";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -13,6 +15,8 @@ import {
 } from "@/api/route/lan";
 import { useRouteLanConfigStore } from "@/stores/status_route_lan";
 
+const message = useMessage();
+const networks = useLanNetworkStore();
 const { t } = useI18n();
 const routeLanConfigStore = useRouteLanConfigStore();
 const show_model = defineModel<boolean>("show", { required: true });
@@ -36,14 +40,19 @@ const service_enabled = computed({
 });
 
 async function on_modal_enter() {
+  await networks.load(true);
+  const lanNetworkId = networks.idForIface(iface_info.iface_name);
+  if (!lanNetworkId) {
+    message.warning(t("device.missing_lan"));
+    show_model.value = false;
+    return;
+  }
   try {
-    let config = await get_route_lan_config(iface_info.iface_name);
-    console.log(config);
-    // iface_service_type.value = config.t;
+    let config = await get_route_lan_config(lanNetworkId);
     service_config.value = config;
   } catch (e) {
     service_config.value = {
-      iface_name: iface_info.iface_name,
+      lan_network_id: lanNetworkId,
       enable: true,
       update_at: 0,
       static_routes: null,

@@ -230,6 +230,13 @@ export default {
       "Interface name '{name}' exceeds Linux's 15-character limit; please enter a shorter name",
     group_physical_nics: "Physical NICs & Dependents",
     group_bridges: "Virtual Bridges",
+    orphan_lan: "Orphan LAN configurations",
+    orphan_lan_hint:
+      "These services remain inactive until assigned. Assignment restores the original enable setting.",
+    orphan_enabled: "Previously enabled",
+    orphan_disabled: "Previously disabled",
+    target_lan: "Select a LAN",
+    assign_lan: "Reassign",
     group_orphan_wan_links: "Orphan WAN Links (Missing Physical NIC)",
     group_other_virtual: "Other Virtual Interfaces",
     missing_iface: "Missing NIC: {name}",

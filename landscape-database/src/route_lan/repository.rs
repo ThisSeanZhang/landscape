@@ -22,7 +22,24 @@ crate::impl_repository!(
     RouteLanServiceConfigEntity,
     RouteLanServiceConfigActiveModel,
     RouteLanServiceConfig,
-    String
+    crate::DBId
 );
 
-crate::impl_zone_validator!(RouteLanServiceRepository, RouteLanServiceConfig);
+#[async_trait::async_trait]
+impl crate::validator::RepoValidator<RouteLanServiceConfig> for RouteLanServiceRepository {
+    async fn check_zone(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+        config: &RouteLanServiceConfig,
+    ) -> Result<(), landscape_common::database::error::DbError> {
+        crate::lan_network::repository::require_network(txn, config.lan_network_id).await
+    }
+
+    async fn validate_cross(
+        &self,
+        _: &sea_orm::DatabaseTransaction,
+        _: &mut RouteLanServiceConfig,
+    ) -> Result<(), landscape_common::database::error::DbError> {
+        Ok(())
+    }
+}

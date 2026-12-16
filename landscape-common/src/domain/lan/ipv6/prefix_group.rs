@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::net::Ipv6Addr;
+use uuid::Uuid;
 
 use super::config::{
     IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig,
@@ -524,7 +525,7 @@ pub fn validate_cross_interface_v2_with_pd_context(
     let new_entries = new_config.config.active_entries_with_pd_context(pd_contexts);
 
     for other in other_configs {
-        if other.iface_name == new_config.iface_name || !other.enable {
+        if other.lan_network_id == new_config.lan_network_id || !other.enable {
             continue;
         }
 
@@ -546,7 +547,7 @@ fn build_merged_configs(
     existing: &[LanIPv6ServiceConfigV2],
 ) -> Vec<LanIPv6ServiceConfigV2> {
     let mut merged: Vec<LanIPv6ServiceConfigV2> =
-        existing.iter().filter(|c| c.iface_name != pending.iface_name).cloned().collect();
+        existing.iter().filter(|c| c.lan_network_id != pending.lan_network_id).cloned().collect();
     merged.push(pending.clone());
     merged
 }
@@ -554,7 +555,7 @@ fn build_merged_configs(
 #[derive(Debug, Clone)]
 struct SourcedEntry {
     group_instance: usize,
-    iface_name: String,
+    lan_network_id: Uuid,
     group_id: String,
     entry: ExpandedPrefixEntry,
 }
@@ -604,7 +605,7 @@ pub fn validate_global_prefix_conflicts(
             for entry in entries {
                 sourced_entries.push(SourcedEntry {
                     group_instance,
-                    iface_name: config.iface_name.clone(),
+                    lan_network_id: config.lan_network_id,
                     group_id: group.group_id.clone(),
                     entry,
                 });
@@ -619,7 +620,7 @@ pub fn validate_global_prefix_conflicts(
         if start == 0 {
             return Err(LanIPv6ConfigError::WanReservedPrefixConflict(Box::new(
                 WanReservedPrefixConflictDetails {
-                    iface_name: sourced.iface_name.clone(),
+                    lan_network_id: sourced.lan_network_id,
                     group_id: sourced.group_id.clone(),
                     service_kind: sourced.service_kind_label().to_string(),
                     index_range: sourced.index_range(),
@@ -665,12 +666,12 @@ pub fn validate_global_prefix_conflicts(
             return Err(LanIPv6ConfigError::PrefixSlotOverlap(Box::new(
                 PrefixSlotOverlapDetails {
                     slot_range,
-                    left_iface_name: left.iface_name.clone(),
+                    left_lan_network_id: left.lan_network_id,
                     left_group_id: left.group_id.clone(),
                     left_service_kind: left.service_kind_label().to_string(),
                     left_index_range: left.index_range(),
                     left_pool_len: left.entry.pool_len,
-                    right_iface_name: right.iface_name.clone(),
+                    right_lan_network_id: right.lan_network_id,
                     right_group_id: right.group_id.clone(),
                     right_service_kind: right.service_kind_label().to_string(),
                     right_index_range: right.index_range(),
@@ -695,7 +696,8 @@ mod tests {
     use crate::domain::wan::ipv6_pd::LDIAPrefix;
     use crate::error::LdApiErrorInfo;
     use std::collections::HashMap;
-    use uuid::Uuid;
+    const LAN_A: Uuid = Uuid::from_u128(1);
+    const LAN_B: Uuid = Uuid::from_u128(2);
 
     fn pd_context(
         link_id: Uuid,
@@ -1068,7 +1070,7 @@ mod tests {
         let wan0_link = Uuid::new_v4();
         let wan1_link = Uuid::new_v4();
         let new_config = LanIPv6ServiceConfigV2 {
-            iface_name: "lan-a".to_string(),
+            lan_network_id: LAN_A,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Slaac,
@@ -1097,7 +1099,7 @@ mod tests {
         };
 
         let other_configs = vec![LanIPv6ServiceConfigV2 {
-            iface_name: "lan-b".to_string(),
+            lan_network_id: LAN_B,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Stateful,
@@ -1184,7 +1186,7 @@ mod tests {
     #[test]
     fn v2_cross_interface_ra_and_na_cannot_share_same_prefix() {
         let new_config = LanIPv6ServiceConfigV2 {
-            iface_name: "lan-a".to_string(),
+            lan_network_id: LAN_A,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Slaac,
@@ -1212,7 +1214,7 @@ mod tests {
         };
 
         let other_configs = vec![LanIPv6ServiceConfigV2 {
-            iface_name: "lan-b".to_string(),
+            lan_network_id: LAN_B,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Stateful,
@@ -1251,13 +1253,13 @@ mod tests {
     // ── Global /64 slot conflict validation tests ──
 
     fn config_slaac_ra(
-        iface_name: &str,
+        lan_network_id: Uuid,
         base_prefix: &str,
         parent_len: u8,
         pool_index: u32,
     ) -> LanIPv6ServiceConfigV2 {
         LanIPv6ServiceConfigV2 {
-            iface_name: iface_name.to_string(),
+            lan_network_id,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Slaac,
@@ -1286,7 +1288,7 @@ mod tests {
     }
 
     fn config_pd_range(
-        iface_name: &str,
+        lan_network_id: Uuid,
         depend_iface: &str,
         snapshot_len: u8,
         pool_len: u8,
@@ -1294,7 +1296,7 @@ mod tests {
         end: u32,
     ) -> LanIPv6ServiceConfigV2 {
         LanIPv6ServiceConfigV2 {
-            iface_name: iface_name.to_string(),
+            lan_network_id,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Stateful,
@@ -1348,7 +1350,7 @@ mod tests {
     #[test]
     fn global_same_group_ra_na_share_allowed() {
         let config = LanIPv6ServiceConfigV2 {
-            iface_name: "lan0".to_string(),
+            lan_network_id: LAN_A,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::SlaacDhcpv6,
@@ -1390,8 +1392,8 @@ mod tests {
 
     #[test]
     fn global_same_parent_same_slot_conflicts() {
-        let pending = config_slaac_ra("lan-a", "fd00::", 56, 1);
-        let existing = vec![config_slaac_ra("lan-b", "fd00::", 56, 1)];
+        let pending = config_slaac_ra(LAN_A, "fd00::", 56, 1);
+        let existing = vec![config_slaac_ra(LAN_B, "fd00::", 56, 1)];
 
         assert!(validate_global_prefix_conflicts(&pending, &existing, None).is_err());
     }
@@ -1399,7 +1401,7 @@ mod tests {
     #[test]
     fn global_different_parent_prefix_len_same_64_slot_conflicts() {
         let pending = LanIPv6ServiceConfigV2 {
-            iface_name: "lan-a".to_string(),
+            lan_network_id: LAN_A,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Slaac,
@@ -1427,7 +1429,7 @@ mod tests {
         };
 
         let existing = vec![LanIPv6ServiceConfigV2 {
-            iface_name: "lan-b".to_string(),
+            lan_network_id: LAN_B,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Slaac,
@@ -1459,16 +1461,16 @@ mod tests {
 
     #[test]
     fn global_different_parents_no_conflict() {
-        let pending = config_slaac_ra("lan-a", "fd00::", 56, 2);
-        let existing = vec![config_slaac_ra("lan-b", "fd00:0:0:1::", 56, 1)];
+        let pending = config_slaac_ra(LAN_A, "fd00::", 56, 2);
+        let existing = vec![config_slaac_ra(LAN_B, "fd00:0:0:1::", 56, 1)];
 
         assert!(validate_global_prefix_conflicts(&pending, &existing, None).is_ok());
     }
 
     #[test]
     fn global_different_parent_addresses_same_slot_conflict() {
-        let pending = config_slaac_ra("lan-a", "fd00::", 56, 1);
-        let existing = vec![config_slaac_ra("lan-b", "2001:db8::", 56, 1)];
+        let pending = config_slaac_ra(LAN_A, "fd00::", 56, 1);
+        let existing = vec![config_slaac_ra(LAN_B, "2001:db8::", 56, 1)];
 
         assert!(validate_global_prefix_conflicts(&pending, &existing, None).is_err());
     }
@@ -1476,7 +1478,7 @@ mod tests {
     #[test]
     fn global_pd_range_at_60_overlaps_ra_at_64_same_parent_prefix() {
         let pending = LanIPv6ServiceConfigV2 {
-            iface_name: "lan-a".to_string(),
+            lan_network_id: LAN_A,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Slaac,
@@ -1504,7 +1506,7 @@ mod tests {
         };
 
         let existing = vec![LanIPv6ServiceConfigV2 {
-            iface_name: "lan-b".to_string(),
+            lan_network_id: LAN_B,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Stateful,
@@ -1541,15 +1543,15 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("/64 slot"), "Error should mention /64 slot: {}", err);
-        assert!(err.contains("lan-a"), "Error should mention lan-a: {}", err);
-        assert!(err.contains("lan-b"), "Error should mention lan-b: {}", err);
+        assert!(err.contains(&LAN_A.to_string()), "Error should mention lan-a: {}", err);
+        assert!(err.contains(&LAN_B.to_string()), "Error should mention lan-b: {}", err);
     }
 
     #[test]
     fn global_disabled_interface_still_checked() {
-        let pending = config_slaac_ra("lan-a", "fd00::", 56, 1);
+        let pending = config_slaac_ra(LAN_A, "fd00::", 56, 1);
         let existing = vec![LanIPv6ServiceConfigV2 {
-            iface_name: "lan-b".to_string(),
+            lan_network_id: LAN_B,
             enable: false,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::Slaac,
@@ -1581,31 +1583,27 @@ mod tests {
 
     #[test]
     fn global_merge_replaces_same_iface_old_config() {
-        let existing = vec![
-            config_slaac_ra("lan-a", "fd00::", 48, 2),
-            config_slaac_ra("lan-b", "fd00::", 48, 1),
-        ];
+        let existing =
+            vec![config_slaac_ra(LAN_A, "fd00::", 48, 2), config_slaac_ra(LAN_B, "fd00::", 48, 1)];
 
-        let pending = config_slaac_ra("lan-a", "fd00::", 48, 2);
+        let pending = config_slaac_ra(LAN_A, "fd00::", 48, 2);
 
         assert!(validate_global_prefix_conflicts(&pending, &existing, None).is_ok());
     }
 
     #[test]
     fn global_merge_keeps_conflict_when_replaced_iface_conflicts() {
-        let existing = vec![
-            config_slaac_ra("lan-a", "fd00::", 48, 1),
-            config_slaac_ra("lan-b", "fd00::", 48, 2),
-        ];
-        let pending = config_slaac_ra("lan-a", "fd00::", 48, 2);
+        let existing =
+            vec![config_slaac_ra(LAN_A, "fd00::", 48, 1), config_slaac_ra(LAN_B, "fd00::", 48, 2)];
+        let pending = config_slaac_ra(LAN_A, "fd00::", 48, 2);
 
         assert!(validate_global_prefix_conflicts(&pending, &existing, None).is_err());
     }
 
     #[test]
     fn global_pd_runtime_context_uses_resolved_prefixes() {
-        let pending = config_pd_range("lan-a", "wan0", 60, 64, 1, 1);
-        let existing = config_pd_range("lan-b", "wan0", 60, 64, 1, 1);
+        let pending = config_pd_range(LAN_A, "wan0", 60, 64, 1, 1);
+        let existing = config_pd_range(LAN_B, "wan0", 60, 64, 1, 1);
         let contexts = make_pd_context(Uuid::nil(), 60, 56);
 
         assert!(
@@ -1620,24 +1618,24 @@ mod tests {
 
     #[test]
     fn global_unresolved_pd_parents_still_conflict_by_slot() {
-        let pending = config_pd_range("lan-a", "wan-a", 60, 64, 1, 1);
-        let existing = config_pd_range("lan-b", "wan-b", 60, 64, 1, 1);
+        let pending = config_pd_range(LAN_A, "wan-a", 60, 64, 1, 1);
+        let existing = config_pd_range(LAN_B, "wan-b", 60, 64, 1, 1);
 
         assert!(validate_global_prefix_conflicts(&pending, &[existing], None).is_err());
     }
 
     #[test]
     fn global_pd_range_covers_every_expanded_slot() {
-        let pending = config_slaac_ra("lan-a", "fd00::", 56, 20);
-        let existing = vec![config_pd_range("lan-b", "wan0", 56, 60, 1, 1)];
+        let pending = config_slaac_ra(LAN_A, "fd00::", 56, 20);
+        let existing = vec![config_pd_range(LAN_B, "wan0", 56, 60, 1, 1)];
 
         assert!(validate_global_prefix_conflicts(&pending, &existing, None).is_err());
     }
 
     #[test]
     fn global_same_group_ra_na_share_only_on_same_interface() {
-        let pending = config_slaac_ra("lan-a", "fd00::", 56, 1);
-        let mut existing = config_slaac_ra("lan-b", "2001:db8::", 56, 1);
+        let pending = config_slaac_ra(LAN_A, "fd00::", 56, 1);
+        let mut existing = config_slaac_ra(LAN_B, "2001:db8::", 56, 1);
         let group = &mut existing.config.prefix_groups[0];
         group.group_id = "ra-group".to_string();
         group.ra = None;
@@ -1649,7 +1647,7 @@ mod tests {
     #[test]
     fn global_ra_na_different_groups_same_slot_conflicts() {
         let config = LanIPv6ServiceConfigV2 {
-            iface_name: "lan0".to_string(),
+            lan_network_id: LAN_A,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::SlaacDhcpv6,
@@ -1704,7 +1702,7 @@ mod tests {
     #[test]
     fn global_duplicate_group_ids_do_not_enable_ra_na_sharing() {
         let config = LanIPv6ServiceConfigV2 {
-            iface_name: "lan0".to_string(),
+            lan_network_id: LAN_A,
             enable: true,
             config: LanIPv6ConfigV2 {
                 mode: IPv6ServiceMode::SlaacDhcpv6,
@@ -1758,8 +1756,8 @@ mod tests {
 
     #[test]
     fn global_error_message_includes_slot_range_and_sources() {
-        let pending = config_slaac_ra("lan-alpha", "fc00::", 7, 1);
-        let existing = vec![config_slaac_ra("lan-beta", "fc00::", 7, 1)];
+        let pending = config_slaac_ra(LAN_A, "fc00::", 7, 1);
+        let existing = vec![config_slaac_ra(LAN_B, "fc00::", 7, 1)];
 
         let error = validate_global_prefix_conflicts(&pending, &existing, None).unwrap_err();
         let args = error.error_args();
@@ -1768,19 +1766,19 @@ mod tests {
         assert_eq!(error.error_id(), "lan_ipv6.prefix_conflict.overlap");
         assert_eq!(error.http_status_code(), 409);
         assert_eq!(args["slot_range"], "1");
-        assert_eq!(args["left_iface_name"], "lan-beta");
+        assert_eq!(args["left_lan_network_id"], LAN_B.to_string());
         assert_eq!(args["left_service_kind"], "RA");
-        assert_eq!(args["right_iface_name"], "lan-alpha");
+        assert_eq!(args["right_lan_network_id"], LAN_A.to_string());
         assert_eq!(args["right_service_kind"], "RA");
         assert!(message.contains("/64 slot"));
-        assert!(message.contains("lan-alpha"));
-        assert!(message.contains("lan-beta"));
+        assert!(message.contains(&LAN_A.to_string()));
+        assert!(message.contains(&LAN_B.to_string()));
     }
 
     #[test]
     fn global_rejects_wan_reserved_slot_from_existing_config() {
-        let pending = config_slaac_ra("lan-current", "fd00::", 56, 2);
-        let existing = vec![config_slaac_ra("lan-legacy", "2001:db8::", 56, 0)];
+        let pending = config_slaac_ra(LAN_A, "fd00::", 56, 2);
+        let existing = vec![config_slaac_ra(LAN_B, "2001:db8::", 56, 0)];
 
         let error = validate_global_prefix_conflicts(&pending, &existing, None).unwrap_err();
         let args = error.error_args();
@@ -1788,7 +1786,7 @@ mod tests {
 
         assert_eq!(error.error_id(), "lan_ipv6.prefix_conflict.wan_reserved");
         assert_eq!(error.http_status_code(), 409);
-        assert_eq!(args["iface_name"], "lan-legacy");
+        assert_eq!(args["lan_network_id"], LAN_B.to_string());
         assert_eq!(args["group_id"], "ra-group");
         assert_eq!(args["service_kind"], "RA");
         assert_eq!(args["index_range"], "0");
@@ -1798,14 +1796,14 @@ mod tests {
 
     #[test]
     fn global_returns_domain_error_for_pending_wan_reserved_slot() {
-        let pending = config_slaac_ra("lan-current", "fd00::", 56, 0);
+        let pending = config_slaac_ra(LAN_A, "fd00::", 56, 0);
 
         let error = validate_global_prefix_conflicts(&pending, &[], None).unwrap_err();
         let args = error.error_args();
 
         assert_eq!(error.error_id(), "lan_ipv6.prefix_conflict.wan_reserved");
         assert_eq!(error.http_status_code(), 409);
-        assert_eq!(args["iface_name"], "lan-current");
+        assert_eq!(args["lan_network_id"], LAN_A.to_string());
         assert_eq!(args["group_id"], "ra-group");
         assert_eq!(args["service_kind"], "RA");
         assert_eq!(args["index_range"], "0");

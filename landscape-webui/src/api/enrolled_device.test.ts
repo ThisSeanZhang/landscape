@@ -23,6 +23,7 @@ it("omits optional blanks on create and update while retaining meaningful empty 
     tag: [],
     hostname: " router ",
     ipv4: " ",
+    lan_network_id: " ",
     dhcp_custom_options: [],
     dhcp_filter_options: [0],
     update_at: 0,

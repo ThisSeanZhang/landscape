@@ -484,28 +484,55 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
     }
 
     let db_store_provider = LandscapeDBServiceProvider::new(&config.store).await?;
+    // Persist the default network, members and services with the same UUID.
+    use landscape_common::domain::lan::network::{LanNetworkConfig, LanNetworkMemberConfig};
+    let lan_network_id = uuid::Uuid::new_v4();
+    let now = landscape_common::utils::time::get_f64_timestamp();
+    let name = landscape_common::LANDSCAPE_DEFAULT_LAN_NAME.to_string();
     let store = db_store_provider.iface_store();
-    for cfg in default_configs {
-        store.upsert(cfg).await.unwrap();
+    for cfg in &default_configs {
+        store.upsert(cfg.clone()).await?;
     }
-
-    // 创建 lock 文件 避免重复进行初始化
-    write_init_lock(home_path)?;
-
-    // 初始化 br_lan 的服务
-    let dhcp_store = db_store_provider.dhcp_v4_server_store();
-    dhcp_store.upsert(DHCPv4ServiceConfig::default()).await.unwrap();
-
-    let route_lan_store = db_store_provider.route_lan_service_store();
-    route_lan_store
-        .upsert(RouteLanServiceConfig {
-            iface_name: landscape_common::LANDSCAPE_DEFAULT_LAN_NAME.to_string(),
+    db_store_provider
+        .lan_network_store()
+        .checked_upsert(LanNetworkConfig {
+            id: lan_network_id,
+            name: name.clone(),
+            vid: 1,
+            pcp: 0,
+            mac: None,
+            update_at: now,
+        })
+        .await?;
+    db_store_provider
+        .lan_network_store()
+        .attach_legacy_interface(lan_network_id, name.clone())
+        .await?;
+    let members = default_configs
+        .into_iter()
+        .filter(|c| c.controller_name.as_ref() == Some(&name))
+        .map(|c| LanNetworkMemberConfig {
+            lan_network_id,
+            iface_name: c.name,
+            tagged: false,
+            update_at: now,
+        })
+        .collect();
+    db_store_provider.lan_network_member_store().checked_upsert_many(members).await?;
+    db_store_provider
+        .dhcp_v4_server_store()
+        .checked_upsert(DHCPv4ServiceConfig::new(lan_network_id))
+        .await?;
+    db_store_provider
+        .route_lan_service_store()
+        .checked_upsert(RouteLanServiceConfig {
+            lan_network_id,
             enable: true,
-            update_at: landscape_common::utils::time::get_f64_timestamp(),
+            update_at: now,
             static_routes: None,
         })
-        .await
-        .unwrap();
+        .await?;
+    write_init_lock(home_path)?;
 
     tracing::info!(
         "Auto init: bridge, IP, DHCP and Route services configuration saved to database."

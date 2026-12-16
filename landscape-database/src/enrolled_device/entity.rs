@@ -17,7 +17,7 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: DBId,
     pub update_at: DBTimestamp,
-    pub iface_name: Option<String>,
+    pub lan_network_id: Option<Uuid>,
     pub name: String,
     pub fake_name: Option<String>,
     pub remark: Option<String>,
@@ -42,7 +42,7 @@ impl TryFromModel<Model> for EnrolledDevice {
         Ok(EnrolledDevice {
             id: entity.id,
             update_at: entity.update_at,
-            iface_name: entity.iface_name,
+            lan_network_id: entity.lan_network_id,
             name: entity.name,
             fake_name: entity.fake_name,
             remark: entity.remark,
@@ -90,7 +90,7 @@ impl UpdateActiveModel<ActiveModel> for EnrolledDevice {
 
 pub(crate) fn update(data: EnrolledDevice, active: &mut ActiveModel) {
     active.update_at = Set(data.update_at);
-    active.iface_name = Set(data.iface_name);
+    active.lan_network_id = Set(data.lan_network_id);
     active.name = Set(data.name);
     active.fake_name = Set(data.fake_name);
     active.remark = Set(data.remark);

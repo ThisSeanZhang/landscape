@@ -302,6 +302,12 @@ impl LanDeviceDirectory {
 
     pub(super) fn apply_device_event(&self, event: EnrolledDeviceEvent) {
         match event {
+            EnrolledDeviceEvent::Updated { old, new } if new.lan_network_id.is_none() => {
+                if let Some(old) = old.filter(|device| device.lan_network_id.is_some()) {
+                    self.apply_device_event(EnrolledDeviceEvent::Deleted { old });
+                }
+            }
+            EnrolledDeviceEvent::Deleted { old } if old.lan_network_id.is_none() => {}
             EnrolledDeviceEvent::Updated { old, new } => {
                 // The user's explicit binding is the highest authority: when
                 // the device_id holder and the new MAC's entry disagree (the
@@ -396,7 +402,7 @@ impl LanDeviceDirectory {
                             }
                         }
                     }
-                    e.iface_name = new.iface_name.clone();
+                    // The observed interface comes from lease/discovery events.
                 });
             }
             EnrolledDeviceEvent::Deleted { old } => {

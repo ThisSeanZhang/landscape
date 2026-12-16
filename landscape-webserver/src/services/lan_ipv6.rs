@@ -52,9 +52,9 @@ async fn get_all_lan_ipv6_configs(
 
 #[utoipa::path(
     get,
-    path = "/lan_ipv6/{iface_name}",
+    path = "/lan_ipv6/{lan_network_id}",
     tag = "LAN IPv6",
-    params(("iface_name" = String, Path, description = "Interface name")),
+    params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<ApiLanIPv6ServiceConfigV2>),
         (status = 404, description = "Not found")
@@ -62,9 +62,11 @@ async fn get_all_lan_ipv6_configs(
 )]
 async fn get_lan_ipv6_config(
     State(state): State<LandscapeApp>,
-    Path(iface_name): Path<String>,
+    Path(lan_network_id): Path<uuid::Uuid>,
 ) -> LandscapeApiResult<ApiLanIPv6ServiceConfigV2> {
-    LandscapeApiResp::success(state.managed.lan_ipv6_service.find_or_err(iface_name).await?.into())
+    LandscapeApiResp::success(
+        state.managed.lan_ipv6_service.find_or_err(lan_network_id).await?.into(),
+    )
 }
 
 #[utoipa::path(
@@ -89,16 +91,16 @@ async fn handle_lan_ipv6(
 
 #[utoipa::path(
     delete,
-    path = "/lan_ipv6/{iface_name}",
+    path = "/lan_ipv6/{lan_network_id}",
     tag = "LAN IPv6",
-    params(("iface_name" = String, Path, description = "Interface name")),
+    params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<ServiceStatus>>))
 )]
 async fn delete_and_stop_lan_ipv6(
     State(state): State<LandscapeApp>,
-    Path(iface_name): Path<String>,
+    Path(lan_network_id): Path<uuid::Uuid>,
 ) -> LandscapeApiResult<Option<ServiceStatus>> {
-    let result = state.managed.lan_ipv6_service.delete_and_stop_service(iface_name).await?;
+    let result = state.managed.lan_ipv6_service.delete_and_stop_service(lan_network_id).await?;
     state.managed.static_nat6_mapping_service.request_refresh();
     LandscapeApiResp::success(result)
 }

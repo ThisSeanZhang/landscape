@@ -1,3 +1,4 @@
+import { useLanNetworkStore } from "@/stores/lan_network";
 import type {
   ServiceStatus,
   ApiLanIPv6ServiceConfigV2 as LanIPv6ServiceConfigV2,
@@ -15,13 +16,13 @@ export async function get_all_lan_ipv6_status(): Promise<
   Map<string, ServiceStatus>
 > {
   const data = await getAllLanIpv6Status();
-  return new Map(Object.entries(data));
+  return useLanNetworkStore().statusByIface(data);
 }
 
 export async function get_lan_ipv6_config(
-  iface_name: string,
+  lanNetworkId: string,
 ): Promise<LanIPv6ServiceConfigV2> {
-  return await getLanIpv6Config(iface_name);
+  return await getLanIpv6Config(lanNetworkId);
 }
 
 export async function get_all_lan_ipv6_configs(): Promise<
@@ -37,5 +38,8 @@ export async function update_lan_ipv6_config(
 }
 
 export async function stop_and_del_lan_ipv6(name: string): Promise<void> {
-  await deleteAndStopLanIpv6(name);
+  const networks = useLanNetworkStore();
+  await networks.load();
+  const id = networks.idForIface(name);
+  if (id) await deleteAndStopLanIpv6(id);
 }

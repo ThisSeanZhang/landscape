@@ -13,10 +13,10 @@ pub enum DhcpConfigError {
     ConfigNotFound { id: String },
 
     #[error(
-        "DHCP IP range conflict with interface '{conflict_iface}': {range_start} - {range_end}"
+        "DHCP IP range conflict with LAN network '{conflict_network_id}': {range_start} - {range_end}"
     )]
     #[api_error(id = "dhcp.ip_conflict", status = 409)]
-    IpConflict { conflict_iface: String, range_start: Ipv4Addr, range_end: Ipv4Addr },
+    IpConflict { conflict_network_id: uuid::Uuid, range_start: Ipv4Addr, range_end: Ipv4Addr },
 
     #[error("network_mask ({mask}) must be between 1 and 30")]
     #[api_error(id = "dhcp.invalid_network_mask", status = 422)]

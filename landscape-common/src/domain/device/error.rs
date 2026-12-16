@@ -46,9 +46,9 @@ pub enum EnrolledDeviceConfigError {
     #[api_error(id = "enrolled_device.reserved_ipv4", status = 422)]
     ReservedIpv4 { ipv4: Ipv4Addr },
 
-    #[error("IPv4 address {ipv4} is not within the DHCP range of interface '{iface_name}'")]
+    #[error("IPv4 address {ipv4} is not within the DHCP range of LAN network '{lan_network_id}'")]
     #[api_error(id = "enrolled_device.ipv4_out_of_range", status = 422)]
-    Ipv4OutOfDhcpRange { ipv4: Ipv4Addr, iface_name: String },
+    Ipv4OutOfDhcpRange { ipv4: Ipv4Addr, lan_network_id: ConfigId },
 
     #[error("IPv4 address {ipv4} is already assigned to MAC {existing_mac}")]
     #[api_error(id = "enrolled_device.ipv4_conflict", status = 409)]

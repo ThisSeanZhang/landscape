@@ -830,7 +830,7 @@ function buildGroupOccupancyRecords(
       // would not currently activate that kind.
       .flatMap((group) => buildEntriesForGroup(group, undefined))
       .map((entry) =>
-        buildGroupOccupancyRecord(config.iface_name, "other", entry),
+        buildGroupOccupancyRecord(config.lan_network_id, "other", entry),
       ),
   );
 

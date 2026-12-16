@@ -56,6 +56,7 @@ impl IfaceManagerService {
     }
 
     pub async fn ensure_deletable_bridge(&self, name: &str) -> Result<(), IfaceError> {
+        self.store_service.lan_network_store().ensure_iface_deletable(name).await?;
         let stored = self.find_by_id(name.to_string()).await?;
         if let Some(ref cfg) = stored
             && !matches!(cfg.create_dev_type, CreateDevType::Bridge)
@@ -69,6 +70,7 @@ impl IfaceManagerService {
     }
 
     pub async fn ensure_deletable_vlan(&self, name: &str) -> Result<(), IfaceError> {
+        self.store_service.lan_network_store().ensure_iface_deletable(name).await?;
         let stored = self.find_by_id(name.to_string()).await?;
         if let Some(ref cfg) = stored {
             if !matches!(cfg.create_dev_type, CreateDevType::Vlan { .. }) {
@@ -298,6 +300,9 @@ impl IfaceManagerService {
             return Err(IfaceConfigError::NotFound(link_name).into());
         }
 
+        if master_name.is_some() {
+            self.store_service.lan_network_store().ensure_not_legacy_iface(&link_name).await?;
+        }
         let iface_info =
             crate::set_controller(&link_name, master_ifindex).await.ok_or_else(|| {
                 IfaceServiceError::SetControllerFailed { iface_name: link_name.clone() }

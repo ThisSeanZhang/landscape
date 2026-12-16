@@ -1,7 +1,7 @@
 export default {
   "dhcp.config_not_found": "找不到 '{id}' 的 DHCPv4 服务配置",
   "dhcp.ip_conflict":
-    "DHCP IP 地址范围与接口 '{conflict_iface}' 冲突: {range_start} - {range_end}",
+    "DHCP IP 地址范围与 LAN '{conflict_network_id}' 冲突: {range_start} - {range_end}",
   "dhcp.invalid_network_mask": "子网掩码长度 ({mask}) 必须在 1 到 30 之间",
   "dhcp.invalid_server_ip":
     "服务端 IP ({ip}) 不是 /{mask} 子网内的可用主机地址",

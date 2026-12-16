@@ -25,8 +25,10 @@ import {
   watchEffect,
 } from "vue";
 import { scaleColor } from "seemly";
+import { useLanNetworkStore } from "@/stores/lan_network";
 import { useI18n } from "vue-i18n";
 
+const networks = useLanNetworkStore();
 const { t } = useI18n({ useScope: "global" });
 const themeVars = useThemeVars();
 
@@ -579,7 +581,8 @@ onBeforeUnmount(() => {
           :type="occupant.conflictsWithSelection ? 'error' : 'default'"
           :bordered="false"
         >
-          {{ occupant.ifaceName }} · {{ occupant.serviceKind.toUpperCase() }} ·
+          {{ networks.label(occupant.ifaceName) ?? occupant.ifaceName }} ·
+          {{ occupant.serviceKind.toUpperCase() }} ·
           {{ occupantRangeLabel(occupant) }}
         </n-tag>
       </n-flex>

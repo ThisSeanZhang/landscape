@@ -1,7 +1,7 @@
 export default {
   "dhcp.config_not_found": "DHCPv4 service config for '{id}' not found",
   "dhcp.ip_conflict":
-    "DHCP IP range conflict with interface '{conflict_iface}': {range_start} - {range_end}",
+    "DHCP IP range conflict with LAN '{conflict_network_id}': {range_start} - {range_end}",
   "dhcp.invalid_network_mask": "Network mask ({mask}) must be between 1 and 30",
   "dhcp.invalid_server_ip":
     "Server IP ({ip}) is not a usable host in the /{mask} subnet",

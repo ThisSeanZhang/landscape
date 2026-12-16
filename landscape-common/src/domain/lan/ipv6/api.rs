@@ -161,7 +161,7 @@ impl From<ApiLanIPv6ConfigV2> for LanIPv6ConfigV2 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ApiLanIPv6ServiceConfigV2 {
-    pub iface_name: String,
+    pub lan_network_id: Uuid,
     pub enable: bool,
     pub config: ApiLanIPv6ConfigV2,
     #[serde(default = "get_f64_timestamp")]
@@ -172,7 +172,7 @@ pub struct ApiLanIPv6ServiceConfigV2 {
 impl From<LanIPv6ServiceConfigV2> for ApiLanIPv6ServiceConfigV2 {
     fn from(value: LanIPv6ServiceConfigV2) -> Self {
         Self {
-            iface_name: value.iface_name,
+            lan_network_id: value.lan_network_id,
             enable: value.enable,
             config: value.config.into(),
             update_at: value.update_at,
@@ -183,7 +183,7 @@ impl From<LanIPv6ServiceConfigV2> for ApiLanIPv6ServiceConfigV2 {
 impl From<ApiLanIPv6ServiceConfigV2> for LanIPv6ServiceConfigV2 {
     fn from(value: ApiLanIPv6ServiceConfigV2) -> Self {
         Self {
-            iface_name: value.iface_name,
+            lan_network_id: value.lan_network_id,
             enable: value.enable,
             config: value.config.into(),
             update_at: value.update_at,

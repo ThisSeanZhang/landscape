@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLanNetworkStore } from "@/stores/lan_network";
 import { computed, h, ref } from "vue";
 import { NButton, useMessage, useNotification } from "naive-ui";
 import { isIPv4 } from "is-ip";
@@ -20,6 +21,7 @@ import { useRouter } from "vue-router";
 const message = useMessage();
 const notification = useNotification();
 const router = useRouter();
+const networks = useLanNetworkStore();
 const { t } = useI18n();
 
 const dhcpv4ConfigStore = useDHCPv4ConfigStore();
@@ -38,17 +40,22 @@ const iface_info = defineProps<{
 }>();
 const origin_service_enable = ref(false);
 
-const service_config = ref(createDhcpV4Config(iface_info.iface_name));
+const service_config = ref(createDhcpV4Config(""));
 
 async function on_modal_enter() {
+  await networks.load(true);
+  const lanNetworkId = networks.idForIface(iface_info.iface_name);
+  if (!lanNetworkId) {
+    message.warning(t("device.missing_lan"));
+    show_model.value = false;
+    return;
+  }
   try {
-    let config = await get_iface_dhcp_v4_config(iface_info.iface_name);
-    console.log(config);
-    // iface_service_type.value = config.t;
-    service_config.value = createDhcpV4Config(iface_info.iface_name, config);
+    let config = await get_iface_dhcp_v4_config(lanNetworkId);
+    service_config.value = createDhcpV4Config(lanNetworkId, config);
     origin_service_enable.value = config.enable;
   } catch (e) {
-    service_config.value = createDhcpV4Config(iface_info.iface_name);
+    service_config.value = createDhcpV4Config(lanNetworkId);
     origin_service_enable.value = false;
   }
 }
@@ -87,13 +94,13 @@ async function persist_config() {
 
     // Check enrolled device binding validity after successful save.
     const invalidBindings = await check_iface_enrolled_devices_validity(
-      iface_info.iface_name,
+      service_config.value.lan_network_id,
     );
     if (invalidBindings.length > 0) {
       notification.warning({
         title: t("device.invalid_bindings_title"),
         content: t("device.invalid_bindings_warning", {
-          iface: iface_info.iface_name,
+          iface: networks.label(service_config.value.lan_network_id),
           count: invalidBindings.length,
         }),
         duration: 15000,

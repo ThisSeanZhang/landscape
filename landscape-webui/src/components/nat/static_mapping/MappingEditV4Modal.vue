@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLanNetworkStore } from "@/stores/lan_network";
 import { useMessage } from "naive-ui";
 import type {
   StaticNatMappingV4ConfigView,
@@ -38,6 +39,7 @@ const origin_rule_json = ref<string>("");
 const rule = ref<StaticNatMappingV4ConfigView>();
 const portInputRefs = ref<any[]>([]);
 
+const networks = useLanNetworkStore();
 const enrolledDeviceStore = useEnrolledDeviceStore();
 type TargetMode = "address" | "local" | "device";
 const targetMode = ref<TargetMode>("device");
@@ -45,6 +47,7 @@ const selectedDeviceId = ref<string | null>(null);
 
 const deviceOptions = computed(() =>
   enrolledDeviceStore.bindings.map((d) => ({
+    disabled: !d.lan_network_id,
     label: `${d.name} (${d.mac})`,
     value: d.id!,
   })),
@@ -173,6 +176,7 @@ const ipv4Pattern =
 const rules = {};
 
 async function enter() {
+  await networks.load();
   if (props.rule_id) {
     rule.value = await get_static_nat_mapping_v4(props.rule_id);
   } else {
@@ -542,8 +546,11 @@ const mappingPortsRule = {
                 @update:value="syncRuleTarget"
               />
               <n-text v-if="selectedDevice" depth="3">
-                {{ selectedDevice.iface_name || "-" }} /
-                {{ selectedDevice.ipv4 || "-" }} /
+                {{
+                  networks.label(selectedDevice.lan_network_id) ??
+                  t("device.missing_lan")
+                }}
+                / {{ selectedDevice.ipv4 || "-" }} /
                 {{ selectedDevice.ipv6 || "-" }}
               </n-text>
             </n-flex>

@@ -1,3 +1,4 @@
+import { useLanNetworkStore } from "@/stores/lan_network";
 import type {
   DHCPv4ServiceConfig,
   ServiceStatus,
@@ -14,13 +15,13 @@ export async function get_all_dhcp_v4_status(): Promise<
   Map<string, ServiceStatus>
 > {
   const data = await getAllDhcpV4ServiceStatus();
-  return new Map(Object.entries(data));
+  return useLanNetworkStore().statusByIface(data);
 }
 
 export async function get_iface_dhcp_v4_config(
-  iface_name: string,
+  lanNetworkId: string,
 ): Promise<DHCPv4ServiceConfig> {
-  return getDhcpV4ServiceConfig(iface_name);
+  return getDhcpV4ServiceConfig(lanNetworkId);
 }
 
 export async function update_dhcp_v4_config(
@@ -30,5 +31,8 @@ export async function update_dhcp_v4_config(
 }
 
 export async function stop_and_del_iface_dhcp_v4(name: string): Promise<void> {
-  await deleteAndStopDhcpV4Service(name);
+  const networks = useLanNetworkStore();
+  await networks.load();
+  const id = networks.idForIface(name);
+  if (id) await deleteAndStopDhcpV4Service(id);
 }

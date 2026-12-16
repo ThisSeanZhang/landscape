@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { useLanNetworkStore } from "@/stores/lan_network";
 import { ref, onMounted, onUnmounted } from "vue";
 import { useI18n } from "vue-i18n";
 import EnrolledDeviceCard from "@/components/device/EnrolledDeviceCard.vue";
@@ -7,13 +8,14 @@ import { Add, Renew } from "@vicons/carbon";
 import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
 import { useFetchIntervalStore } from "@/stores/fetch_interval";
 
+const networks = useLanNetworkStore();
 const { t } = useI18n();
 const enrolledDeviceStore = useEnrolledDeviceStore();
 const fetchIntervalStore = useFetchIntervalStore();
 
 onMounted(async () => {
   fetchIntervalStore.enable_interval = false;
-  await enrolledDeviceStore.UPDATE_INFO();
+  await Promise.all([networks.load(true), enrolledDeviceStore.UPDATE_INFO()]);
 });
 
 onUnmounted(() => {
@@ -26,7 +28,7 @@ const refresh_loading = ref(false);
 async function manualRefresh() {
   refresh_loading.value = true;
   try {
-    await enrolledDeviceStore.UPDATE_INFO();
+    await Promise.all([networks.load(true), enrolledDeviceStore.UPDATE_INFO()]);
   } finally {
     refresh_loading.value = false;
   }

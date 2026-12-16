@@ -15,7 +15,7 @@ export function normalizeEnrolledDevice(
   return {
     ...device,
     hostname: device.hostname?.trim() || undefined,
-    iface_name: device.iface_name?.trim() || undefined,
+    lan_network_id: device.lan_network_id?.trim() || undefined,
     fake_name: device.fake_name?.trim() || undefined,
     remark: device.remark?.trim() || undefined,
     ipv4: device.ipv4?.trim() || undefined,
@@ -57,14 +57,14 @@ export async function delete_enrolled_device(id: string): Promise<void> {
 }
 
 export async function validate_enrolled_device_ip(
-  iface_name: string,
+  lan_network_id: string,
   ipv4: string,
 ): Promise<boolean> {
-  return handleValidateIp({ iface_name, ipv4 });
+  return handleValidateIp({ lan_network_id, ipv4 });
 }
 
 export async function check_iface_enrolled_devices_validity(
-  iface_name: string,
+  lan_network_id: string,
 ): Promise<EnrolledDevice[]> {
-  return checkIfaceValidity(iface_name);
+  return checkIfaceValidity(lan_network_id);
 }

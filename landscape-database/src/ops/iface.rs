@@ -2,23 +2,14 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::Change;
 use landscape_common::database::validator::ValidatableConfig;
 use landscape_common::domain::iface::NetworkIfaceConfig;
-use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
-use landscape_common::domain::lan::ipv6::LanIPv6ServiceConfigV2;
-use landscape_common::domain::lan::route::RouteLanServiceConfig;
 use landscape_common::domain::lan::wifi::WifiServiceConfig;
 use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
 use landscape_common::domain::wan::route::RouteWanServiceConfig;
 use sea_orm::{DatabaseConnection, DatabaseTransaction, EntityTrait};
 
-use crate::dhcp_v4_server::entity::DHCPv4ServiceConfigEntity;
-use crate::dhcp_v4_server::repository::DHCPv4ServerRepository;
 use crate::iface::entity::NetIfaceConfigEntity;
 use crate::iface::repository::NetIfaceRepository;
-use crate::lan_ipv6_v2::entity::LanIPv6ServiceConfigV2Entity;
-use crate::lan_ipv6_v2::repository::LanIPv6V2ServiceRepository;
 use crate::provider::LandscapeDBServiceProvider;
-use crate::route_lan::entity::RouteLanServiceConfigEntity;
-use crate::route_lan::repository::RouteLanServiceRepository;
 use crate::route_wan::entity::RouteWanServiceConfigEntity;
 use crate::route_wan::repository::RouteWanServiceRepository;
 use crate::wan_link::entity::WanLinkConfigEntity;
@@ -35,9 +26,6 @@ pub struct IfaceCascadeDeleted {
     pub wan_links: Vec<WanLinkConfig>,
     pub ppp_ifaces: Vec<NetworkIfaceConfig>,
     pub route_wan: Option<RouteWanServiceConfig>,
-    pub dhcp_v4: Option<DHCPv4ServiceConfig>,
-    pub lan_ipv6: Option<LanIPv6ServiceConfigV2>,
-    pub route_lan: Option<RouteLanServiceConfig>,
     pub wifi: Option<WifiServiceConfig>,
 }
 
@@ -65,9 +53,6 @@ impl IfaceCascadeOps {
         let iface_repo = &NetIfaceRepository::new(self.db.clone());
         let wan_link_repo = &WanLinkRepository::new(self.db.clone());
         let route_wan_repo = &RouteWanServiceRepository::new(self.db.clone());
-        let dhcp_v4_repo = &DHCPv4ServerRepository::new(self.db.clone());
-        let lan_ipv6_repo = &LanIPv6V2ServiceRepository::new(self.db.clone());
-        let route_lan_repo = &RouteLanServiceRepository::new(self.db.clone());
         let wifi_repo = &WifiServiceRepository::new(self.db.clone());
 
         txn_retry_loop!(self, |txn| async move {
@@ -76,9 +61,6 @@ impl IfaceCascadeOps {
                 &config_ref.name,
                 wan_link_repo,
                 route_wan_repo,
-                dhcp_v4_repo,
-                lan_ipv6_repo,
-                route_lan_repo,
                 wifi_repo,
             )
             .await?;
@@ -105,9 +87,6 @@ impl IfaceCascadeOps {
         let iface_repo = &NetIfaceRepository::new(self.db.clone());
         let wan_link_repo = &WanLinkRepository::new(self.db.clone());
         let route_wan_repo = &RouteWanServiceRepository::new(self.db.clone());
-        let dhcp_v4_repo = &DHCPv4ServerRepository::new(self.db.clone());
-        let lan_ipv6_repo = &LanIPv6V2ServiceRepository::new(self.db.clone());
-        let route_lan_repo = &RouteLanServiceRepository::new(self.db.clone());
         let wifi_repo = &WifiServiceRepository::new(self.db.clone());
 
         txn_retry_loop!(self, |txn| async move {
@@ -116,9 +95,6 @@ impl IfaceCascadeOps {
                 iface_name_ref,
                 wan_link_repo,
                 route_wan_repo,
-                dhcp_v4_repo,
-                lan_ipv6_repo,
-                route_lan_repo,
                 wifi_repo,
             )
             .await?;
@@ -136,15 +112,11 @@ impl IfaceCascadeOps {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn delete_attached_services_in_tx(
     txn: &DatabaseTransaction,
     iface_name: &str,
     wan_link_repo: &WanLinkRepository,
     route_wan_repo: &RouteWanServiceRepository,
-    dhcp_v4_repo: &DHCPv4ServerRepository,
-    lan_ipv6_repo: &LanIPv6V2ServiceRepository,
-    route_lan_repo: &RouteLanServiceRepository,
     wifi_repo: &WifiServiceRepository,
 ) -> Result<IfaceCascadeDeleted, UpsertErr> {
     let mut deleted = IfaceCascadeDeleted::default();
@@ -192,30 +164,6 @@ async fn delete_attached_services_in_tx(
         )
         .await?;
 
-    deleted.dhcp_v4 =
-        StoreWriter::<DHCPv4ServiceConfigEntity, DHCPv4ServiceConfig>::delete_and_get_in_tx(
-            txn,
-            dhcp_v4_repo,
-            iface_name.to_string(),
-        )
-        .await?;
-
-    deleted.lan_ipv6 =
-        StoreWriter::<LanIPv6ServiceConfigV2Entity, LanIPv6ServiceConfigV2>::delete_and_get_in_tx(
-            txn,
-            lan_ipv6_repo,
-            iface_name.to_string(),
-        )
-        .await?;
-
-    deleted.route_lan =
-        StoreWriter::<RouteLanServiceConfigEntity, RouteLanServiceConfig>::delete_and_get_in_tx(
-            txn,
-            route_lan_repo,
-            iface_name.to_string(),
-        )
-        .await?;
-
     deleted.wifi = StoreWriter::<WifiServiceConfigEntity, WifiServiceConfig>::delete_and_get_in_tx(
         txn,
         wifi_repo,
@@ -247,6 +195,18 @@ mod tests {
 
     use crate::provider::LandscapeDBServiceProvider;
 
+    async fn independent_network(provider: &LandscapeDBServiceProvider) -> Uuid {
+        provider
+            .lan_network_store()
+            .checked_upsert(
+                serde_json::from_value(serde_json::json!({"vid":1,"name":"br0"})).unwrap(),
+            )
+            .await
+            .unwrap()
+            .new
+            .id
+    }
+
     fn pppd_link(attach: &str, ppp: &str) -> WanLinkConfig {
         WanLinkConfig {
             id: Uuid::new_v4(),
@@ -274,6 +234,7 @@ mod tests {
     #[tokio::test]
     async fn change_zone_cascade_atomically_deletes_services_and_updates_iface() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let lan_network_id = independent_network(&provider).await;
         let iface = provider
             .iface_store()
             .upsert(NetworkIfaceConfig::crate_bridge("br0".to_string(), Some(IfaceZoneType::Wan)))
@@ -300,8 +261,8 @@ mod tests {
             .unwrap();
         provider
             .dhcp_v4_server_store()
-            .upsert(DHCPv4ServiceConfig {
-                iface_name: "br0".to_string(),
+            .checked_upsert(DHCPv4ServiceConfig {
+                lan_network_id,
                 enable: true,
                 config: Default::default(),
                 update_at: 0.0,
@@ -310,8 +271,8 @@ mod tests {
             .unwrap();
         provider
             .route_lan_service_store()
-            .upsert(RouteLanServiceConfig {
-                iface_name: "br0".to_string(),
+            .checked_upsert(RouteLanServiceConfig {
+                lan_network_id,
                 enable: true,
                 static_routes: None,
                 update_at: 0.0,
@@ -339,21 +300,20 @@ mod tests {
         assert_eq!(deleted.ppp_ifaces.len(), 1);
         assert_eq!(deleted.ppp_ifaces[0].name, "ppp-br0");
         assert!(deleted.route_wan.is_some());
-        assert!(deleted.dhcp_v4.is_some());
-        assert!(deleted.route_lan.is_some());
         assert!(deleted.wifi.is_some());
 
         assert!(provider.wan_link_store().list().await.unwrap().is_empty());
         assert!(provider.iface_store().find_by_id("ppp-br0".to_string()).await.unwrap().is_none());
         assert!(provider.route_wan_service_store().list().await.unwrap().is_empty());
-        assert!(provider.dhcp_v4_server_store().list().await.unwrap().is_empty());
-        assert!(provider.route_lan_service_store().list().await.unwrap().is_empty());
+        assert_eq!(provider.dhcp_v4_server_store().list().await.unwrap().len(), 1);
+        assert_eq!(provider.route_lan_service_store().list().await.unwrap().len(), 1);
         assert!(provider.wifi_service_store().list().await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn change_zone_cascade_rolls_back_all_child_deletes_on_iface_conflict() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let lan_network_id = independent_network(&provider).await;
         let iface = provider
             .iface_store()
             .upsert(NetworkIfaceConfig::crate_bridge("br0".to_string(), Some(IfaceZoneType::Lan)))
@@ -362,8 +322,8 @@ mod tests {
             .new;
         provider
             .dhcp_v4_server_store()
-            .upsert(DHCPv4ServiceConfig {
-                iface_name: "br0".to_string(),
+            .checked_upsert(DHCPv4ServiceConfig {
+                lan_network_id,
                 enable: true,
                 config: Default::default(),
                 update_at: 0.0,
@@ -372,7 +332,7 @@ mod tests {
             .unwrap();
 
         // Stale update_at causes checked_upsert_in_tx to fail with Conflict;
-        // the child DHCPv4 row deleted earlier in the same txn must roll back.
+        // LAN services belong to the network even when the device has the same name.
         let mut stale = iface.clone();
         stale.zone_type = IfaceZoneType::Wan;
         stale.set_update_at(iface.get_update_at() - 1.0);
@@ -384,14 +344,15 @@ mod tests {
             IfaceZoneType::Lan
         );
         assert!(
-            provider.dhcp_v4_server_store().find_by_id("br0".to_string()).await.unwrap().is_some(),
-            "child service delete must roll back when iface update conflicts"
+            provider.dhcp_v4_server_store().find_by_id(lan_network_id).await.unwrap().is_some(),
+            "interface changes must leave network services untouched"
         );
     }
 
     #[tokio::test]
     async fn delete_iface_cascade_removes_iface_and_attached_services_atomically() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let lan_network_id = independent_network(&provider).await;
         provider
             .iface_store()
             .upsert(NetworkIfaceConfig::crate_bridge("br0".to_string(), Some(IfaceZoneType::Lan)))
@@ -399,8 +360,8 @@ mod tests {
             .unwrap();
         provider
             .route_lan_service_store()
-            .upsert(RouteLanServiceConfig {
-                iface_name: "br0".to_string(),
+            .checked_upsert(RouteLanServiceConfig {
+                lan_network_id,
                 enable: true,
                 static_routes: None,
                 update_at: 0.0,
@@ -408,12 +369,11 @@ mod tests {
             .await
             .unwrap();
 
-        let (deleted_iface, deleted) =
+        let (deleted_iface, _deleted) =
             provider.iface_ops().delete_iface_cascade("br0".to_string()).await.unwrap();
 
         assert_eq!(deleted_iface.unwrap().name, "br0");
-        assert!(deleted.route_lan.is_some());
         assert!(provider.iface_store().find_by_id("br0".to_string()).await.unwrap().is_none());
-        assert!(provider.route_lan_service_store().list().await.unwrap().is_empty());
+        assert_eq!(provider.route_lan_service_store().list().await.unwrap().len(), 1);
     }
 }

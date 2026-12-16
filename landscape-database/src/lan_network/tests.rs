@@ -106,7 +106,9 @@ async fn check_port_modes_in_both_directions_and_lock_both_member_keys() {
     members.checked_upsert(update.clone()).await.unwrap();
     assert!(matches!(members.checked_upsert(update).await, Err(DbError::Conflict)));
     assert!(interfaces.delete_and_get("p0".into()).await.is_err());
-    assert!(networks.delete_and_get(lan.id).await.is_err());
+    networks.delete_and_get(lan.id).await.unwrap();
+    assert!(members.list().await.unwrap().is_empty());
+    assert!(interfaces.find_by_id("p0".into()).await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -124,4 +126,154 @@ async fn importing_conflicting_vlan_or_tagged_subinterface_rolls_back_snapshot()
         assert!(matches!(db.truncate_and_fit_from(Some(cfg)).await, Err(DbError::Validation(_))));
         assert_eq!(db.lan_network_store().list().await.unwrap(), vec![initial.clone()]);
     }
+}
+
+#[tokio::test]
+async fn orphan_services_are_inactive_until_assigned_and_never_replace_existing_services() {
+    use landscape_common::domain::lan::{
+        dhcpv4::config::DHCPv4ServerConfig, network::OrphanLanService,
+    };
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let lan = network(8);
+    let orphan = |name: &str, kind: &str, enable: bool, config: String| OrphanLanService {
+        id: crate::DBId::new_v4(),
+        kind: kind.into(),
+        iface_name: name.into(),
+        enable,
+        config,
+        update_at: 123.0,
+    };
+    let route = orphan("lost0", "route", true, "null".into());
+    let other = orphan("lost1", "route", false, "null".into());
+    let dhcp = orphan(
+        "lost0",
+        "dhcp_v4",
+        false,
+        serde_json::to_string(&DHCPv4ServerConfig::default()).unwrap(),
+    );
+    let ipv6 = orphan(
+        "lost0",
+        "ipv6",
+        true,
+        json!({
+            "ad_interval": 300, "lifetime": 300, "mode": "slaac", "dhcpv6": {"enable":false},
+            "prefix_groups": [{"group_id": "lan-v6",
+                "parent": {"t":"static","base_prefix":"fd00::","parent_prefix_len":60},
+                "ra": {"pool_index": 1, "preferred_lifetime": 300, "valid_lifetime": 600}}],
+            "ra_flag": {"home_agent":false,"managed_address_config":false,"nd_proxy":false,
+              "other_config":false,"prf":0,"reserved":0}
+        })
+        .to_string(),
+    );
+    db.truncate_and_fit_from(Some(InitConfig {
+        lan_networks: vec![lan.clone()],
+        orphan_lan_services: vec![route.clone(), other.clone(), dhcp.clone(), ipv6.clone()],
+        ..Default::default()
+    }))
+    .await
+    .unwrap();
+    let networks = db.lan_network_store();
+    let routes = db.route_lan_service_store();
+    assert!(routes.list().await.unwrap().is_empty());
+    assert!(db.lan_ipv6_v2_service_store().list().await.unwrap().is_empty());
+    assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
+    assert!(networks.assign_orphan(route.id, crate::DBId::new_v4()).await.is_err());
+    assert_eq!(networks.list_orphans().await.unwrap().len(), 4);
+    networks.assign_orphan(route.id, lan.id).await.unwrap();
+    assert!(networks.assign_orphan(other.id, lan.id).await.is_err());
+    assert!(routes.find_by_id(lan.id).await.unwrap().unwrap().enable);
+    networks.assign_orphan(dhcp.id, lan.id).await.unwrap();
+    assert!(!db.dhcp_v4_server_store().find_by_id(lan.id).await.unwrap().unwrap().enable);
+    networks.assign_orphan(ipv6.id, lan.id).await.unwrap();
+    assert!(db.lan_ipv6_v2_service_store().find_by_id(lan.id).await.unwrap().unwrap().enable);
+    assert_eq!(networks.list_orphans().await.unwrap()[0].id, other.id);
+    networks.delete_orphan(other.id).await.unwrap();
+    assert!(networks.list_orphans().await.unwrap().is_empty());
+    networks.delete_and_get(lan.id).await.unwrap();
+    assert!(routes.list().await.unwrap().is_empty());
+    assert!(db.lan_ipv6_v2_service_store().list().await.unwrap().is_empty());
+    assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unbound_devices_are_excluded_from_each_lan_and_survive_lan_deletion() {
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let networks = db.lan_network_store();
+    let lan = networks.checked_upsert(network(3)).await.unwrap().new;
+    let other = networks.checked_upsert(network(4)).await.unwrap().new;
+    db.dhcp_v4_server_store()
+        .checked_upsert(landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig::new(
+            lan.id,
+        ))
+        .await
+        .unwrap();
+    let devices = db.enrolled_device_store();
+    for (id, suffix) in [(Some(lan.id), 2), (None, 3)] {
+        devices
+            .checked_upsert(
+                serde_json::from_value(json!({
+                    "mac":format!("02:00:00:00:00:0{suffix}"), "name":format!("dev{suffix}"),
+                    "ipv4": format!("192.168.5.{suffix}"), "lan_network_id":id
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    for (id, count) in [(lan.id, 1), (other.id, 0)] {
+        assert_eq!(devices.find_ipv6_bindings(id).await.unwrap().len(), count);
+        assert_eq!(
+            devices.find_dhcp_bindings(id, "192.168.5.1".parse().unwrap(), 24).await.unwrap().len(),
+            count
+        );
+    }
+    let bound = devices.find_ipv6_bindings(lan.id).await.unwrap().pop().unwrap();
+    networks.delete_and_get(lan.id).await.unwrap();
+    let saved = devices.find_by_id(bound.id).await.unwrap().unwrap();
+    assert_eq!(saved.lan_network_id, None);
+    assert_eq!(saved.ipv4, bound.ipv4);
+    assert!(saved.update_at > bound.update_at);
+    assert_eq!(devices.list().await.unwrap().len(), 2);
+    assert!(devices.find_ipv6_bindings(lan.id).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
+    use migration::{
+        Migrator,
+        runner::{down_transactional, up_transactional},
+    };
+    use sea_orm::ConnectionTrait;
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    down_transactional::<Migrator, _>(&db.database, Some(2)).await.unwrap();
+    db.database.execute_unprepared(r#"
+        INSERT INTO net_iface_configs(name,zone_type,create_dev_type) VALUES ('office','lan','{"t":"bridge"}');
+        INSERT INTO dhcp_v4_server_configs (iface_name,enable,ip_range_start,server_ip_addr,network_mask,update_at,custom_options)
+        VALUES ('missing',1,'10.0.1.12','10.0.1.1',24,123,'[]');
+    "#).await.unwrap();
+    up_transactional::<Migrator, _>(&db.database, Some(2)).await.unwrap();
+    let networks = db.lan_network_store();
+    let mut lan = networks.list().await.unwrap().pop().unwrap();
+    lan.name = "renamed".into();
+    networks.checked_upsert(lan.clone()).await.unwrap();
+    assert!(networks.ensure_iface_deletable("office").await.is_err());
+    assert_eq!(networks.iface_for_network(lan.id).await.unwrap(), "office");
+    let pending = networks.list_orphans().await.unwrap();
+    let id = pending[0].id;
+    let snapshot = InitConfig {
+        lan_networks: networks.list().await.unwrap(),
+        ifaces: db.iface_store().list().await.unwrap(),
+        lan_legacy_interfaces: networks.legacy_interfaces().await.unwrap(),
+        orphan_lan_services: pending,
+        ..Default::default()
+    };
+    db.truncate_and_fit_from(Some(snapshot)).await.unwrap();
+    assert_eq!(networks.network_for_iface("office").await.unwrap(), Some(lan.id));
+    assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
+    networks.assign_orphan(id, lan.id).await.unwrap();
+    let active = db.dhcp_v4_server_store().find_by_id(lan.id).await.unwrap().unwrap();
+    assert!(active.enable);
+    assert_eq!(active.config.ip_range_start.to_string(), "10.0.1.12");
+    networks.delete_and_get(lan.id).await.unwrap();
+    networks.ensure_iface_deletable("office").await.unwrap();
 }

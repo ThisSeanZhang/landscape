@@ -20,7 +20,7 @@ use crate::domain::geo::{GeoIpSourceConfig, GeoSiteSourceConfig};
 use crate::domain::iface::NetworkIfaceConfig;
 use crate::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
 use crate::domain::lan::ipv6::LanIPv6ServiceConfigV2;
-use crate::domain::lan::network::{LanNetworkConfig, LanNetworkMemberConfig};
+use crate::domain::lan::network::{LanNetworkConfig, LanNetworkMemberConfig, OrphanLanService};
 use crate::domain::lan::route::RouteLanServiceConfig;
 use crate::domain::lan::wifi::WifiServiceConfig;
 use crate::domain::static_nat::config4::StaticNatMappingV4Config;
@@ -48,6 +48,11 @@ pub struct InitConfig {
     pub lan_networks: Vec<LanNetworkConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lan_network_members: Vec<LanNetworkMemberConfig>,
+    /// Original L3 devices retained until the switch topology is activated.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub lan_legacy_interfaces: std::collections::BTreeMap<uuid::Uuid, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub orphan_lan_services: Vec<OrphanLanService>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<FlowWanServiceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -133,7 +138,7 @@ mod tests {
         let config: InitConfig = toml::from_str(
             r#"
                 [[lan_ipv6s]]
-                iface_name = "lan0"
+                lan_network_id = "00000000-0000-0000-0000-000000000001"
                 enable = true
                 update_at = 0.0
 

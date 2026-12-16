@@ -39,7 +39,7 @@ function lanConfig(
   groups: LanPrefixGroupConfig[],
 ): LanIPv6ServiceConfigV2 {
   return {
-    iface_name: ifaceName,
+    lan_network_id: ifaceName,
     enable: true,
     config: {
       mode: "slaac_dhcpv6",

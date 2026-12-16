@@ -28,7 +28,7 @@ impl EnrolledDeviceService {
 
     pub async fn validate_ip_range(
         &self,
-        iface_name: String,
+        lan_network_id: Uuid,
         ipv4_str: String,
     ) -> Result<bool, EnrolledDeviceError> {
         let ipv4 = ipv4_str
@@ -36,16 +36,16 @@ impl EnrolledDeviceService {
             .map_err(|_| EnrolledDeviceConfigError::InvalidIpv4 { ipv4: ipv4_str })?;
 
         let ip_u32 = u32::from(ipv4);
-        Ok(self.dhcp_repo.is_ip_in_subnet(iface_name, ip_u32).await?)
+        Ok(self.dhcp_repo.is_ip_in_subnet(lan_network_id, ip_u32).await?)
     }
 
     pub async fn find_out_of_range_bindings(
         &self,
-        iface_name: String,
+        lan_network_id: Uuid,
         server_ip: std::net::Ipv4Addr,
         mask: u8,
     ) -> Result<Vec<EnrolledDevice>, EnrolledDeviceError> {
-        Ok(self.store.find_out_of_range_bindings(iface_name, server_ip, mask).await?)
+        Ok(self.store.find_out_of_range_bindings(lan_network_id, server_ip, mask).await?)
     }
 }
 

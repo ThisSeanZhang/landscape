@@ -9,7 +9,7 @@ export default {
   "enrolled_device.reserved_ipv4":
     "IPv4 地址 {ipv4} 为保留地址，不能用于静态绑定",
   "enrolled_device.ipv4_out_of_range":
-    "IPv4 地址 {ipv4} 不在接口 '{iface_name}' 的 DHCP 范围内",
+    "IPv4 地址 {ipv4} 不在 LAN '{lan_network_id}' 的 DHCP 范围内",
   "enrolled_device.ipv4_conflict":
     "IPv4 地址 {ipv4} 已分配给 MAC {existing_mac}",
   "enrolled_device.reserved_ipv6": "IPv6 地址 :: 为保留地址，不能用于静态绑定",

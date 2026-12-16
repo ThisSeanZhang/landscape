@@ -182,6 +182,7 @@ macro_rules! define_store {
                 txn: &DatabaseTransaction,
                 cfg: InitConfig,
             ) -> Result<(), DbError> {
+                crate::lan_network::orphan::replace(txn, cfg.orphan_lan_services).await?;
                 truncate_tables_reverse!(
                     txn,
                     $( $store_name : ($repo_type, $init_field), )*
@@ -194,7 +195,7 @@ macro_rules! define_store {
                         active_model.insert(txn).await.map_err(DbError::database)?;
                     }
                 )*
-
+                crate::lan_network::legacy::replace(txn, cfg.lan_legacy_interfaces).await?;
                 Ok(())
             }
 

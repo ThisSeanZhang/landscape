@@ -2,7 +2,7 @@ import { IPv4, IPv4CidrRange } from "ip-num";
 import type { DHCPv4ServiceConfig } from "@landscape-router/types/api/schemas";
 
 export function createDhcpV4Config(
-  ifaceName: string,
+  lanNetworkId: string,
   stored?: DHCPv4ServiceConfig,
 ) {
   const config = stored?.config;
@@ -10,7 +10,7 @@ export function createDhcpV4Config(
   const mask = config?.network_mask ?? 24;
   const [start, end] = get_dhcp_range(`${serverIp}/${mask}`);
   return {
-    iface_name: stored?.iface_name ?? ifaceName,
+    lan_network_id: stored?.lan_network_id ?? lanNetworkId,
     enable: stored?.enable ?? true,
     update_at: stored?.update_at,
     config: {

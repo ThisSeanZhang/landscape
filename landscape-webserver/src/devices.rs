@@ -19,23 +19,27 @@ pub fn get_enrolled_device_config_paths() -> OpenApiRouter<LandscapeApp> {
 
 #[utoipa::path(
     get,
-    path = "/check_invalid/{iface_name}",
+    path = "/check_invalid/{lan_network_id}",
     tag = "Enrolled Devices",
-    params(("iface_name" = String, Path, description = "Interface name")),
+    params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<EnrolledDevice>>))
 )]
 async fn check_iface_validity(
     State(app): State<LandscapeApp>,
-    Path(iface_name): Path<String>,
+    Path(lan_network_id): Path<uuid::Uuid>,
 ) -> LandscapeApiResult<Vec<EnrolledDevice>> {
-    // 获取该网卡的 DHCP 范围用于校验
-    let config = app.managed.dhcp_v4_server_service.find_by_id(iface_name.clone()).await?;
+    // 获取该网络的 DHCP 范围用于校验
+    let config = app.managed.dhcp_v4_server_service.find_by_id(lan_network_id).await?;
 
     if let Some(c) = config {
         let invalid = app
             .managed
             .enrolled_device_service
-            .find_out_of_range_bindings(iface_name, c.config.server_ip_addr, c.config.network_mask)
+            .find_out_of_range_bindings(
+                lan_network_id,
+                c.config.server_ip_addr,
+                c.config.network_mask,
+            )
             .await?;
 
         LandscapeApiResp::success(invalid)
@@ -60,7 +64,7 @@ async fn handle_validate_ip(
     let result = app
         .managed
         .enrolled_device_service
-        .validate_ip_range(payload.iface_name, payload.ipv4)
+        .validate_ip_range(payload.lan_network_id, payload.ipv4)
         .await?;
     LandscapeApiResp::success(result)
 }

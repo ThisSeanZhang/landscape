@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLanNetworkStore } from "@/stores/lan_network";
 import { ref, watch } from "vue";
 import type { EnrolledDevice } from "@landscape-router/types/api/schemas";
 import {
@@ -14,6 +15,7 @@ import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
 
 const enrolledDeviceStore = useEnrolledDeviceStore();
 
+const networks = useLanNetworkStore();
 const { t } = useI18n();
 const frontEndStore = useFrontEndStore();
 const isValid = ref<boolean | null>(null);
@@ -37,10 +39,10 @@ const props = withDefaults(defineProps<Props>(), {
 const show_edit_modal = ref(false);
 
 async function validate() {
-  if (props.rule.iface_name && props.rule.ipv4) {
+  if (props.rule.lan_network_id && props.rule.ipv4) {
     try {
       isValid.value = await validate_enrolled_device_ip(
-        props.rule.iface_name,
+        props.rule.lan_network_id,
         props.rule.ipv4,
       );
     } catch (e) {
@@ -52,7 +54,7 @@ async function validate() {
 }
 
 watch(
-  () => [props.rule.iface_name, props.rule.ipv4],
+  () => [props.rule.lan_network_id, props.rule.ipv4],
   () => {
     void validate();
   },
@@ -91,7 +93,11 @@ async function del() {
               {{ t("device.invalid_status") }}
             </n-tag>
           </template>
-          {{ t("device.ipv4_out_of_range", { iface: rule.iface_name }) }}
+          {{
+            t("device.ipv4_out_of_range", {
+              iface: networks.label(rule.lan_network_id),
+            })
+          }}
         </n-tooltip>
       </n-space>
     </template>
@@ -107,9 +113,17 @@ async function del() {
         <code>{{ frontEndStore.MASK_INFO(rule.mac) }}</code>
       </n-descriptions-item>
 
-      <n-descriptions-item v-if="rule.iface_name" :label="t('device.iface')">
-        <n-tag size="small" type="primary" :bordered="false">{{
-          rule.iface_name
+      <n-descriptions-item :label="t('device.iface')">
+        <n-tag
+          v-if="rule.lan_network_id"
+          size="small"
+          type="primary"
+          :bordered="false"
+        >
+          {{ networks.label(rule.lan_network_id) ?? rule.lan_network_id }}
+        </n-tag>
+        <n-tag v-else size="small" type="warning">{{
+          t("device.missing_lan")
         }}</n-tag>
       </n-descriptions-item>
 

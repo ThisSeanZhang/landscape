@@ -290,7 +290,7 @@ impl From<DirectorySeedDevice> for EnrolledDevice {
         Self {
             id: Uuid::new_v4(),
             update_at: 0.0,
-            iface_name: None,
+            lan_network_id: Some(Uuid::new_v4()),
             name: "seed".to_string(),
             fake_name: None,
             remark: None,

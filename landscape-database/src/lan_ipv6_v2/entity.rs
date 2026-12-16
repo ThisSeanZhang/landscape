@@ -15,7 +15,7 @@ pub type LanIPv6ServiceConfigV2ActiveModel = ActiveModel;
 #[cfg_attr(feature = "postgres", sea_orm(schema_name = "public"))]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub iface_name: String,
+    pub lan_network_id: Uuid,
     pub enable: bool,
     pub config: DBJson,
     pub update_at: DBTimestamp,
@@ -30,7 +30,7 @@ impl ActiveModelBehavior for ActiveModel {}
 impl TryFromModel<Model> for LanIPv6ServiceConfigV2 {
     fn try_from_model(entity: Model) -> Result<Self, DbError> {
         Ok(LanIPv6ServiceConfigV2 {
-            iface_name: entity.iface_name,
+            lan_network_id: entity.lan_network_id,
             enable: entity.enable,
             update_at: entity.update_at,
             config: decode_json(entity.config, "config")?,
@@ -41,7 +41,7 @@ impl TryFromModel<Model> for LanIPv6ServiceConfigV2 {
 impl From<LanIPv6ServiceConfigV2> for ActiveModel {
     fn from(val: LanIPv6ServiceConfigV2) -> Self {
         let mut active = ActiveModel {
-            iface_name: Set(val.iface_name.clone()),
+            lan_network_id: Set(val.lan_network_id),
             ..Default::default()
         };
         val.update(&mut active);

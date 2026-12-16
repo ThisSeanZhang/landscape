@@ -28,9 +28,6 @@ impl LandscapeApp {
 
         let key = iface_name.to_string();
         self.managed.route_wan_service.get_service().stop_service(key.clone()).await;
-        self.managed.dhcp_v4_server_service.get_service().stop_service(key.clone()).await;
-        self.managed.lan_ipv6_service.get_service().stop_service(key.clone()).await;
-        self.managed.route_lan_service.get_service().stop_service(key.clone()).await;
         self.managed.wifi_service.get_service().stop_service(key).await;
     }
 
@@ -42,15 +39,6 @@ impl LandscapeApp {
         }
         if let Some(old) = deleted.route_wan {
             self.managed.route_wan_service.apply_deleted(old).await;
-        }
-        if let Some(old) = deleted.dhcp_v4 {
-            self.managed.dhcp_v4_server_service.apply_deleted(old).await;
-        }
-        if let Some(old) = deleted.lan_ipv6 {
-            self.managed.lan_ipv6_service.apply_deleted(old).await;
-        }
-        if let Some(old) = deleted.route_lan {
-            self.managed.route_lan_service.apply_deleted(old).await;
         }
         if let Some(old) = deleted.wifi {
             self.managed.wifi_service.apply_deleted(old).await;

@@ -12,7 +12,7 @@ export default {
   "enrolled_device.reserved_ipv4":
     "IPv4 address {ipv4} is reserved and cannot be used for static binding",
   "enrolled_device.ipv4_out_of_range":
-    "IPv4 address {ipv4} is not within the DHCP range of interface '{iface_name}'",
+    "IPv4 address {ipv4} is not within the DHCP range of LAN '{lan_network_id}'",
   "enrolled_device.ipv4_conflict":
     "IPv4 address {ipv4} is already assigned to MAC {existing_mac}",
   "enrolled_device.reserved_ipv6":

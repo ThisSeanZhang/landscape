@@ -113,10 +113,13 @@ impl EnrolledDeviceRepository {
         find_by_mac_in(&self.db, mac).await
     }
 
-    pub async fn find_by_iface(&self, iface_name: String) -> Result<Vec<EnrolledDevice>, DbError> {
+    pub async fn find_by_lan_network(
+        &self,
+        lan_network_id: DBId,
+    ) -> Result<Vec<EnrolledDevice>, DbError> {
         use crate::repository::Repository;
         let models = EnrolledDeviceEntity::find()
-            .filter(Column::IfaceName.eq(iface_name))
+            .filter(Column::LanNetworkId.eq(lan_network_id))
             .all(self.db())
             .await
             .map_err(DbError::database)?;
@@ -125,7 +128,7 @@ impl EnrolledDeviceRepository {
 
     pub async fn find_dhcp_bindings(
         &self,
-        iface_name: String,
+        lan_network_id: DBId,
         server_ip: Ipv4Addr,
         mask: u8,
     ) -> Result<Vec<EnrolledDevice>, DbError> {
@@ -136,16 +139,9 @@ impl EnrolledDeviceRepository {
         let network_end = network_start | !mask_u32;
 
         let models = EnrolledDeviceEntity::find()
-            .filter(
-                sea_orm::Condition::all()
-                    .add(
-                        sea_orm::Condition::any()
-                            .add(Column::IfaceName.eq(iface_name))
-                            .add(Column::IfaceName.is_null()),
-                    )
-                    .add(Column::Ipv4Int.gte(network_start))
-                    .add(Column::Ipv4Int.lte(network_end)),
-            )
+            .filter(Column::LanNetworkId.eq(lan_network_id))
+            .filter(Column::Ipv4Int.gte(network_start))
+            .filter(Column::Ipv4Int.lte(network_end))
             .all(self.db())
             .await
             .map_err(DbError::database)?;
@@ -153,33 +149,20 @@ impl EnrolledDeviceRepository {
         models.into_iter().map(EnrolledDevice::try_from_model).collect::<Result<Vec<_>, _>>()
     }
 
-    /// Find devices bound to a given interface (for SLAAC/DHCPv6). Devices
+    /// Find devices bound to a given LAN network (for SLAAC/DHCPv6). Devices
     /// without a static IPv6 suffix are included so that dynamic addresses can
     /// still be attributed back to them.
     pub async fn find_ipv6_bindings(
         &self,
-        iface_name: String,
+        lan_network_id: DBId,
     ) -> Result<Vec<EnrolledDevice>, DbError> {
-        use crate::repository::Repository;
-        let models = EnrolledDeviceEntity::find()
-            .filter(
-                sea_orm::Condition::all().add(
-                    sea_orm::Condition::any()
-                        .add(Column::IfaceName.eq(iface_name))
-                        .add(Column::IfaceName.is_null()),
-                ),
-            )
-            .all(self.db())
-            .await
-            .map_err(DbError::database)?;
-
-        models.into_iter().map(EnrolledDevice::try_from_model).collect::<Result<Vec<_>, _>>()
+        self.find_by_lan_network(lan_network_id).await
     }
 
-    /// 查找属于指定网卡，但 IP 不在给定范围内的绑定记录
+    /// 查找属于指定网络，但 IP 不在给定范围内的绑定记录
     pub async fn find_out_of_range_bindings(
         &self,
-        iface_name: String,
+        lan_network_id: DBId,
         server_ip: std::net::Ipv4Addr,
         mask: u8,
     ) -> Result<Vec<EnrolledDevice>, DbError> {
@@ -191,7 +174,7 @@ impl EnrolledDeviceRepository {
 
         let models = EnrolledDeviceEntity::find()
             .filter(
-                sea_orm::Condition::all().add(Column::IfaceName.eq(iface_name)).add(
+                sea_orm::Condition::all().add(Column::LanNetworkId.eq(lan_network_id)).add(
                     sea_orm::Condition::any()
                         .add(Column::Ipv4Int.lt(network_start))
                         .add(Column::Ipv4Int.gt(network_end)),
@@ -218,9 +201,12 @@ crate::impl_repository!(
 impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
     async fn check_zone(
         &self,
-        _txn: &DatabaseTransaction,
-        _config: &EnrolledDevice,
+        txn: &DatabaseTransaction,
+        config: &EnrolledDevice,
     ) -> Result<(), DbError> {
+        if let Some(id) = config.lan_network_id {
+            crate::lan_network::repository::require_network(txn, id).await?;
+        }
         Ok(())
     }
 
@@ -242,12 +228,12 @@ impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
             }
         }
 
-        if let (Some(iface), Some(ipv4)) = (&config.iface_name, &config.ipv4) {
-            let is_valid = is_ip_in_subnet_in(txn, iface.clone(), u32::from(*ipv4)).await?;
+        if let (Some(lan_network_id), Some(ipv4)) = (config.lan_network_id, config.ipv4) {
+            let is_valid = is_ip_in_subnet_in(txn, lan_network_id, u32::from(ipv4)).await?;
             if !is_valid {
                 return Err(reject(EnrolledDeviceConfigError::Ipv4OutOfDhcpRange {
-                    ipv4: *ipv4,
-                    iface_name: iface.clone(),
+                    ipv4,
+                    lan_network_id,
                 }));
             }
         }
@@ -314,7 +300,7 @@ mod tests {
         EnrolledDevice {
             id: Uuid::new_v4(),
             update_at: 0.0,
-            iface_name: None,
+            lan_network_id: None,
             name: "dev".to_string(),
             fake_name: None,
             remark: None,
@@ -389,18 +375,21 @@ mod tests {
     #[tokio::test]
     async fn checked_upsert_checks_dhcp_subnet_and_preserves_unchanged_legacy_ipv6() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let network = provider
+            .lan_network_store()
+            .checked_upsert(serde_json::from_value(serde_json::json!({"vid":1})).unwrap())
+            .await
+            .unwrap()
+            .new;
         provider
             .dhcp_v4_server_store()
-            .upsert(DHCPv4ServiceConfig {
-                iface_name: "br_lan".to_string(),
-                ..Default::default()
-            })
+            .checked_upsert(DHCPv4ServiceConfig::new(network.id))
             .await
             .unwrap();
         let repo = provider.enrolled_device_store();
 
         let mut out_of_range = device(0x21);
-        out_of_range.iface_name = Some("br_lan".to_string());
+        out_of_range.lan_network_id = Some(network.id);
         out_of_range.ipv4 = Some(Ipv4Addr::new(10, 0, 0, 50));
         assert!(matches!(
             repo.checked_upsert(out_of_range).await,

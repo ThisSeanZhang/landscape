@@ -15,7 +15,7 @@ pub type DHCPv4ServiceConfigActiveModel = ActiveModel;
 #[cfg_attr(feature = "postgres", sea_orm(schema_name = "public"))]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub iface_name: String,
+    pub lan_network_id: Uuid,
     pub enable: bool,
 
     pub ip_range_start: String,
@@ -65,7 +65,7 @@ impl TryFromModel<Model> for DHCPv4ServiceConfig {
             custom_options: serde_json::from_value(entity.custom_options).unwrap_or_default(),
         };
         Ok(DHCPv4ServiceConfig {
-            iface_name: entity.iface_name,
+            lan_network_id: entity.lan_network_id,
             enable: entity.enable,
             update_at: entity.update_at,
             config,
@@ -76,10 +76,10 @@ impl TryFromModel<Model> for DHCPv4ServiceConfig {
 impl From<DHCPv4ServiceConfig> for ActiveModel {
     fn from(val: DHCPv4ServiceConfig) -> Self {
         let mut active = ActiveModel {
-            iface_name: Set(val.iface_name.clone()),
+            lan_network_id: Set(val.lan_network_id),
             ..Default::default()
         };
-        update(val, &mut active);
+        val.update(&mut active);
         active
     }
 }
@@ -106,26 +106,4 @@ impl UpdateActiveModel<ActiveModel> for DHCPv4ServiceConfig {
             .unwrap_or(serde_json::Value::Array(vec![])));
         active.update_at = Set(self.update_at);
     }
-}
-
-pub(crate) fn update(config: DHCPv4ServiceConfig, active: &mut ActiveModel) {
-    active.enable = Set(config.enable);
-    active.ip_range_start = Set(config.config.ip_range_start.to_string());
-    active.ip_range_end = Set(config.config.ip_range_end.map(|ip| ip.to_string()));
-    active.server_ip_addr = Set(config.config.server_ip_addr.to_string());
-    active.network_mask = Set(config.config.network_mask);
-    let ip_u32 = u32::from(config.config.server_ip_addr);
-    let mask_u32 = if config.config.network_mask == 0 {
-        0
-    } else {
-        0xFFFFFFFFu32 << (32 - config.config.network_mask)
-    };
-    active.network_start = Set(ip_u32 & mask_u32);
-    active.network_end = Set((ip_u32 & mask_u32) | !mask_u32);
-    active.address_lease_time = Set(config.config.address_lease_time);
-    // Deprecated (>= 0.19.0): always write empty array; column retained for schema compat.
-    active.mac_binding_records = Set(serde_json::Value::Array(vec![]));
-    active.custom_options = Set(serde_json::to_value(&config.config.custom_options)
-        .unwrap_or(serde_json::Value::Array(vec![])));
-    active.update_at = Set(config.update_at);
 }

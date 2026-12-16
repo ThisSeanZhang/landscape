@@ -196,6 +196,7 @@ fn resolve_static_nat_v4_target(
         Some(StaticNatV4Target::Local) => Some(std::net::Ipv4Addr::UNSPECIFIED),
         Some(StaticNatV4Target::Device { device_id }) => {
             let device = devices.get(device_id)?;
+            device.lan_network_id?;
             device.ipv4
         }
         None => None,
