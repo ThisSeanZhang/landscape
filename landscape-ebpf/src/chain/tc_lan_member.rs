@@ -1,9 +1,9 @@
-//! Load a per-member TC program without attaching it to a live interface.
-use std::mem::MaybeUninit;
+//! Per-member TC ingress. The filter owns a dedicated slot on the shared clsact qdisc.
+use std::{io, mem::MaybeUninit, os::fd::AsFd};
 
 use landscape_common::domain::lan::route::dataplane::{LanMemberConfig, LanMemberContext};
 use libbpf_rs::{
-    OpenObject,
+    OpenObject, ProgramHandle, TC_INGRESS, TcHook,
     skel::{OpenSkel, SkelBuilder},
 };
 
@@ -31,4 +31,77 @@ pub fn load_tc_lan_member<'a>(
             tagged: config.tagged.map(slot),
         };
     Ok(open.load()?)
+}
+
+// The pass-through member program runs after other ingress classifiers.
+// Keep it separate from the SVI route and DAO priorities, even on an ifindex reuse.
+const MEMBER_PRIORITY: u32 = u16::MAX as u32;
+const MEMBER_HANDLE: u32 = 0x4c44;
+
+pub struct TcLanMemberHandle {
+    ifindex: Option<u32>,
+    program: ProgramHandle,
+}
+
+// Keep the owned program fd across tasks. TcHook itself is a short-lived
+// libbpf request and contains raw pointers that must not cross an await.
+fn member_hook(program: &ProgramHandle, ifindex: u32) -> TcHook {
+    let mut hook = TcHook::new(program.as_fd());
+    hook.ifindex(ifindex as i32)
+        .attach_point(TC_INGRESS)
+        .priority(MEMBER_PRIORITY)
+        .handle(MEMBER_HANDLE);
+    hook
+}
+
+impl TcLanMemberHandle {
+    /// Load first, then atomically replace only our own filter. Until attach
+    /// succeeds there is no guard whose Drop could remove the previous filter.
+    pub fn install(ifindex: u32, config: &LanMemberConfig) -> LdEbpfResult<Self> {
+        let mut object = MaybeUninit::uninit();
+        let skel = load_tc_lan_member(&mut object, config)?;
+        let program = ProgramHandle::try_from(&skel.progs.tc_lan_member)?;
+        let mut hook = member_hook(&program, ifindex);
+        hook.create()?;
+        if let Ok(id) = hook.query() {
+            // An unclean daemon exit leaves a classic TC filter in the kernel.
+            let previous = ProgramHandle::from_prog_id(id)?;
+            if previous.name() != program.name() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("TC member slot on ifindex {ifindex} belongs to {:?}", previous.name()),
+                )
+                .into());
+            }
+            hook.replace(true);
+        }
+        hook.attach()?;
+        Ok(Self { ifindex: Some(ifindex), program })
+    }
+
+    pub fn is_attached(&self) -> bool {
+        self.ifindex.is_some_and(|index| {
+            member_hook(&self.program, index).query().is_ok_and(|id| id == self.program.id())
+        })
+    }
+
+    pub fn detach(&mut self) -> LdEbpfResult<()> {
+        // A successful replace changes the program ID before the old guard drops.
+        if let Some(index) = self.ifindex {
+            let mut hook = member_hook(&self.program, index);
+            if hook.query().is_ok_and(|id| id == self.program.id()) {
+                hook.detach()?;
+            }
+            self.ifindex = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TcLanMemberHandle {
+    fn drop(&mut self) {
+        if let Err(error) = self.detach() {
+            tracing::warn!(%error, program = self.program.id(), "failed to detach LAN member TC");
+        }
+    }
 }

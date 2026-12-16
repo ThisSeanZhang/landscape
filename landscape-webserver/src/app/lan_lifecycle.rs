@@ -4,11 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use landscape::lan_service::lan_network_service::LanMemberManager;
 use landscape::netlink::lan_switch::{self, SwitchLink, SwitchUpdate, svi_name};
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::error::DbError;
 use landscape_common::domain::lan::network::{LanNetworkConfig, error::LanNetworkConfigError};
+use landscape_common::domain::lan::route::RouteLanServiceConfig;
 use landscape_common::event::hub::IfaceEventReader;
 use landscape_common::net::MacAddr;
 use landscape_common::service::controller::ConfigStoreServiceController;
@@ -29,6 +31,7 @@ pub(crate) struct LanLifecycle {
 pub(crate) struct Applied {
     // Service keys stay stable when a VID, MAC or kernel ifindex changes.
     active: BTreeMap<Uuid, (u16, SwitchLink)>,
+    members: LanMemberManager,
     pub missing_ports: BTreeSet<String>,
     pub pending: bool,
 }
@@ -58,11 +61,17 @@ impl LanLifecycle {
     pub fn new(
         mac: MacAddr,
         networks: Vec<LanNetworkConfig>,
+        routes: &[RouteLanServiceConfig],
         initial: Option<SwitchUpdate>,
     ) -> Self {
         let mut state = Applied::default();
         if let Some(update) = initial {
             state.missing_ports = update.missing_ports;
+            if let Err(error) = state.members.reconcile(&update.state, &networks, routes) {
+                // The SVI route remains available. Retry members via the observer.
+                tracing::error!(%error, "initial LAN member TC setup pending retry");
+                state.pending = true;
+            }
             for network in networks {
                 if let Some(link) = update.state.interfaces.get(&network.vid) {
                     state.active.insert(network.id, (network.vid, link.clone()));
@@ -83,6 +92,7 @@ impl LanLifecycle {
         if let Some(worker) = self.worker.lock().await.take() {
             let _ = worker.await;
         }
+        self.state.lock().await.members.clear();
     }
 }
 
@@ -108,7 +118,9 @@ impl LandscapeApp {
                         // Check after waking: an API write can fail without
                         // generating a single link event.
                         let state = lifecycle.state.lock().await;
-                        if !state.pending && state.missing_ports.is_empty() { continue; }
+                        if !state.pending && state.missing_ports.is_empty() && !state.members.needs_repair() {
+                            continue;
+                        }
                     }
                 }
                 let mut state = lifecycle.state.lock().await;
@@ -148,12 +160,14 @@ impl LandscapeApp {
             applied.active.remove(&id);
         }
         if networks.is_empty() && current.is_none() {
+            applied.members.clear();
             applied.missing_ports.clear();
             return Ok(());
         }
         let update = service.reconcile(mac).await?;
         applied.missing_ports = update.missing_ports;
-        for network in networks {
+        let routes = managed.route_lan_service.list().await?;
+        for network in &networks {
             let id = network.id;
             if applied.active.contains_key(&id) {
                 continue;
@@ -163,8 +177,8 @@ impl LandscapeApp {
                 .interfaces
                 .get(&network.vid)
                 .ok_or_else(|| anyhow::anyhow!("missing SVI for LAN {id}"))?;
-            if let Some(config) = managed.route_lan_service.find_by_id(id).await? {
-                managed.route_lan_service.get_service().update_service_wait(config).await;
+            if let Some(config) = routes.iter().find(|c| c.lan_network_id == id) {
+                managed.route_lan_service.get_service().update_service_wait(config.clone()).await;
             }
             if let Some(config) = managed.lan_ipv6_service.find_by_id(id).await? {
                 managed.lan_ipv6_service.get_service().update_service_wait(config).await;
@@ -174,7 +188,7 @@ impl LandscapeApp {
             }
             applied.active.insert(id, (network.vid, link.clone()));
         }
-        Ok(())
+        applied.members.reconcile(&update.state, &networks, &routes)
     }
 }
 

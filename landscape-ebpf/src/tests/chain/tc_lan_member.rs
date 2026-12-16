@@ -104,3 +104,51 @@ fn member_matches_native_inline_and_metadata_tags_by_gateway_mac() {
     assert_eq!(classify(&frame(TAGGED, &[11]), 10), 0);
     assert_eq!(classify(&frame(TAGGED, &[10])[..16], 0), 0);
 }
+
+#[test]
+fn member_filter_replacement_and_drop_preserve_other_programs() {
+    use crate::chain::tc_lan_member::TcLanMemberHandle;
+    use libbpf_rs::{Program, TC_INGRESS, TcHook};
+    use std::{os::fd::AsFd, process::Command};
+    nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET).unwrap();
+    assert!(
+        Command::new("ip")
+            .args(["link", "add", "member0", "type", "dummy"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let index = nix::net::if_::if_nametoindex("member0").unwrap();
+    let config = LanMemberConfig {
+        native: Some(LanMemberContext { svi_ifindex: 21, lan_vid: 1, gateway_mac: NATIVE }),
+        ..Default::default()
+    };
+    let old = TcLanMemberHandle::install(index, &config).unwrap();
+    assert!(old.is_attached());
+    let mut changed = config;
+    changed.native.as_mut().unwrap().svi_ifindex = 22;
+    let new = TcLanMemberHandle::install(index, &changed).unwrap();
+    assert!(!old.is_attached());
+    drop(old);
+    assert!(new.is_attached());
+
+    let mut obj = MaybeUninit::uninit();
+    let foreign = TestTcLanMemberSkelBuilder::default().open(&mut obj).unwrap().load().unwrap();
+    let fd = foreign.progs.test_tc_lan_member.as_fd();
+    let mut hook = TcHook::new(fd);
+    hook.ifindex(index as i32)
+        .attach_point(TC_INGRESS)
+        .priority(65535)
+        .handle(0x4c44)
+        .replace(true);
+    hook.attach().unwrap();
+    let foreign_id = Program::id_from_fd(fd).unwrap();
+    assert!(TcLanMemberHandle::install(index, &config).is_err());
+    drop(new);
+    assert_eq!(hook.query().unwrap(), foreign_id);
+    hook.detach().unwrap();
+    let active = TcLanMemberHandle::install(index, &config).unwrap();
+    assert!(active.is_attached());
+    drop(active);
+    assert!(hook.query().is_err());
+}

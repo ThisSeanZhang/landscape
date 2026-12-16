@@ -335,3 +335,94 @@ async fn member_configs_use_live_svis_and_only_enabled_routes() -> Result<()> {
     assert!(build_member_configs(&state, &networks, &[])?.is_empty());
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires BPF, CAP_NET_ADMIN, a private network namespace and iproute2"]
+async fn member_tc_tracks_route_changes_and_link_recreation() -> Result<()> {
+    use landscape_common::domain::lan::route::RouteLanServiceConfig;
+
+    fn tc(args: &str) -> String {
+        let out = std::process::Command::new("tc").args(args.split_whitespace()).output().unwrap();
+        assert!(out.status.success(), "{args}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    }
+    fn ids(name: &str) -> Vec<u64> {
+        let output = tc(&format!("-j -d filter show dev {name} ingress"));
+        let filters: Vec<serde_json::Value> = serde_json::from_str(&output).unwrap();
+        filters.iter().filter_map(|f| f["options"]["prog"]["id"].as_u64()).collect()
+    }
+
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let service = LanNetworkService::new(&db);
+    let home = service.create(network(10)).await?;
+    let guest = service.create(network(20)).await?;
+    for name in ["p0", "p1"] {
+        let mut iface = NetworkIfaceConfig::crate_bridge(name.into(), Some(IfaceZoneType::Lan));
+        iface.create_dev_type = CreateDevType::NoNeedToCreate;
+        db.iface_store().checked_upsert(iface).await?;
+        service.save_member(home.id, name.into(), false, None).await?;
+        ip(&format!("link add {name} type dummy"));
+    }
+    service.save_member(guest.id, "p0".into(), true, None).await?;
+    let mut routes = [home.id, guest.id].map(|lan_network_id| RouteLanServiceConfig {
+        lan_network_id,
+        enable: true,
+        static_routes: None,
+        update_at: 0.,
+    });
+    let networks = service.list().await?;
+    let state = service.initialize(MAC).await?.unwrap().state;
+    let mut manager = LanMemberManager::default();
+    // One unavailable member must not block the others. Retry on a fresh snapshot.
+    let mut stale = state.clone();
+    stale.ports.get_mut("p0").unwrap().link.index = 99999;
+    assert!(manager.reconcile(&stale, &networks, &routes).is_err());
+    let healthy = ids("p1");
+    assert_eq!(healthy.len(), 1);
+    manager.reconcile(&state, &networks, &routes)?;
+    assert_eq!(ids("p1"), healthy);
+    let p0 = ids("p0");
+    let p1 = ids("p1");
+    assert_eq!((p0.len(), p1.len()), (1, 1));
+    assert!(ids("ld_sw").is_empty() && ids("ld_sw.10").is_empty());
+    manager.reconcile(&state, &networks, &routes)?;
+    assert_eq!(ids("p0"), p0);
+
+    routes[1].enable = false;
+    manager.reconcile(&state, &networks, &routes)?;
+    assert_eq!(ids("p0").len(), 1);
+    assert_ne!(ids("p0"), p0);
+    assert_eq!(ids("p1"), p1);
+    routes[0].enable = false;
+    manager.reconcile(&state, &networks, &routes)?;
+    assert!(ids("p0").is_empty() && ids("p1").is_empty());
+
+    // A lost clsact or a recreated device must be repaired even with identical LANs.
+    routes[0].enable = true;
+    manager.reconcile(&state, &networks, &routes)?;
+    tc("qdisc del dev p0 clsact");
+    assert!(manager.needs_repair());
+    manager.reconcile(&state, &networks, &routes)?;
+    assert_eq!(ids("p0").len(), 1);
+    let stable = ids("p1");
+    ip("link del p0");
+    let missing = service.reconcile(MAC).await?;
+    manager.reconcile(&missing.state, &networks, &routes)?;
+    assert!(!manager.needs_repair());
+    ip("link add p0 type dummy");
+    let restored = service.reconcile(MAC).await?.state;
+    assert_ne!(state.ports["p0"].link.index, restored.ports["p0"].link.index);
+    manager.reconcile(&restored, &networks, &routes)?;
+    assert_eq!(ids("p0").len(), 1);
+    assert_eq!(ids("p1"), stable);
+
+    service.remove_member(home.id, "p0".into()).await?;
+    let updated = service.reconcile(MAC).await?.state;
+    manager.reconcile(&updated, &networks, &routes)?;
+    assert!(ids("p0").is_empty());
+    assert_eq!(ids("p1"), stable);
+    manager.clear();
+    assert!(ids("p1").is_empty());
+    Ok(())
+}

@@ -243,6 +243,7 @@ pub(crate) async fn build_app(
     let lan_lifecycle = Arc::new(crate::app::lan_lifecycle::LanLifecycle::new(
         bridge_mac,
         lan_network_service.list().await?,
+        &db_store_provider.route_lan_service_store().list().await?,
         initial,
     ));
     let dao_event_source = match Ip6DaoEventSource::spawn(ebpf_paths.clone()) {

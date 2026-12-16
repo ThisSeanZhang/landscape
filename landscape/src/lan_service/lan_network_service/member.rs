@@ -9,6 +9,7 @@ use landscape_common::domain::lan::{
         dataplane::{LanMemberConfig, LanMemberContext},
     },
 };
+use landscape_ebpf::chain::tc_lan_member::TcLanMemberHandle;
 use netlink_packet_route::link::BridgeVlanInfoFlags as Flags;
 
 use crate::netlink::lan_switch::LanSwitchState;
@@ -54,4 +55,59 @@ pub fn build_member_configs(
         }
     }
     Ok(members)
+}
+
+/// One TC filter per live interface, shared by all of its routed LANs.
+/// The caller serializes this with topology changes and SVI service restarts.
+#[derive(Default)]
+pub struct LanMemberManager {
+    active: BTreeMap<u32, (LanMemberConfig, TcLanMemberHandle)>,
+}
+
+impl LanMemberManager {
+    pub fn needs_repair(&self) -> bool {
+        self.active.values().any(|(_, handle)| !handle.is_attached())
+    }
+
+    pub fn clear(&mut self) {
+        self.active.clear();
+    }
+
+    pub fn reconcile(
+        &mut self,
+        state: &LanSwitchState,
+        networks: &[LanNetworkConfig],
+        routes: &[RouteLanServiceConfig],
+    ) -> Result<()> {
+        let desired = build_member_configs(state, networks, routes)?;
+        let mut failures = Vec::new();
+        self.active.retain(|index, (_, handle)| {
+            if desired.contains_key(index) {
+                return true;
+            }
+            if let Err(error) = handle.detach() {
+                failures.push(format!("detach ifindex {index}: {error}"));
+                return true;
+            }
+            false
+        });
+        for (index, config) in desired {
+            if self
+                .active
+                .get(&index)
+                .is_some_and(|(old, handle)| *old == config && handle.is_attached())
+            {
+                continue;
+            }
+            match TcLanMemberHandle::install(index, &config) {
+                Ok(handle) => {
+                    // A failed load/attach leaves the previous guard and configuration intact.
+                    self.active.insert(index, (config, handle));
+                }
+                Err(error) => failures.push(format!("install ifindex {index}: {error}")),
+            }
+        }
+        ensure!(failures.is_empty(), "LAN member TC: {}", failures.join(", "));
+        Ok(())
+    }
 }
