@@ -14,6 +14,35 @@ use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
 pub const LAN_BRIDGE_NAME: &str = "ld_sw";
+/// The optional native LAN has its own slot.
+pub const MAX_TAGGED_LANS_PER_PORT: usize = 8;
+
+/// Validate the complete membership of one interface, including mode changes.
+pub fn validate_port_modes(
+    iface_name: &str,
+    modes: impl IntoIterator<Item = bool>,
+) -> Result<(), LanNetworkConfigError> {
+    let mut tagged_count = 0;
+    let mut has_untagged = false;
+    for tagged in modes {
+        if tagged {
+            tagged_count += 1;
+            if tagged_count > MAX_TAGGED_LANS_PER_PORT {
+                return Err(LanNetworkConfigError::TooManyTagged {
+                    iface_name: iface_name.to_owned(),
+                    max: MAX_TAGGED_LANS_PER_PORT,
+                });
+            }
+        } else if has_untagged {
+            return Err(LanNetworkConfigError::DuplicateUntagged {
+                iface_name: iface_name.to_owned(),
+            });
+        } else {
+            has_untagged = true;
+        }
+    }
+    Ok(())
+}
 
 pub fn is_switch_iface(name: &str) -> bool {
     name == LAN_BRIDGE_NAME

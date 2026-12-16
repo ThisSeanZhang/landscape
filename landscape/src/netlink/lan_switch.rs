@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 use landscape_common::{
     domain::iface::{VLAN_ID_MAX, VLAN_ID_MIN},
+    domain::lan::network::validate_port_modes,
     net::MacAddr,
 };
 use netlink_packet_route::link::{BridgeVlanInfoFlags as Flags, InfoKind, VlanProtocol};
@@ -79,10 +80,7 @@ impl LanSwitchPlan {
                 "invalid LAN port {name}"
             );
             ensure!(!memberships.is_empty(), "no VLANs for {name}");
-            ensure!(
-                memberships.values().filter(|&&mode| mode == PortMode::Untagged).count() <= 1,
-                "multiple PVIDs for {name}"
-            );
+            validate_port_modes(name, memberships.values().map(|&mode| mode == PortMode::Tagged))?;
             for vid in memberships.keys() {
                 ensure!(self.vlans.contains_key(vid), "unknown VID {vid} for {name}");
             }

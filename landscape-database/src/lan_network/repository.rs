@@ -4,6 +4,7 @@ use landscape_common::database::{error::DbError, validator::ValidatableConfig};
 use landscape_common::domain::iface::{CreateDevType, IfaceConfigError, NetworkIfaceConfig};
 use landscape_common::domain::lan::network::{
     LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError as Error, svi_name,
+    validate_port_modes,
 };
 use landscape_common::domain::wan::link::WanLinkVlanConfig;
 use sea_orm::{
@@ -192,7 +193,7 @@ pub(crate) async fn require_network(txn: &DatabaseTransaction, id: DBId) -> Resu
     Ok(())
 }
 
-async fn check_member(
+pub(super) async fn check_member(
     txn: &DatabaseTransaction,
     config: &LanNetworkMemberConfig,
 ) -> Result<(), DbError> {
@@ -221,19 +222,18 @@ impl RepoValidator<LanNetworkMemberConfig> for LanNetworkMemberRepository {
         txn: &DatabaseTransaction,
         config: &mut LanNetworkMemberConfig,
     ) -> Result<(), DbError> {
-        if !config.tagged
-            && member::Entity::find()
-                .filter(member::Column::IfaceName.eq(&config.iface_name))
-                .filter(member::Column::LanNetworkId.ne(config.lan_network_id))
-                .filter(member::Column::Tagged.eq(false))
-                .one(txn)
-                .await
-                .map_err(DbError::database)?
-                .is_some()
-        {
-            return Err(reject(Error::DuplicateUntagged { iface_name: config.iface_name.clone() }));
-        }
-        Ok(())
+        // Updating a membership replaces its old mode, including at capacity.
+        let others = member::Entity::find()
+            .select_only()
+            .column(member::Column::Tagged)
+            .filter(member::Column::IfaceName.eq(&config.iface_name))
+            .filter(member::Column::LanNetworkId.ne(config.lan_network_id))
+            .into_tuple::<bool>()
+            .all(txn)
+            .await
+            .map_err(DbError::database)?;
+        validate_port_modes(&config.iface_name, others.into_iter().chain([config.tagged]))
+            .map_err(reject)
     }
 }
 
@@ -287,10 +287,15 @@ pub(crate) async fn validate_import(txn: &DatabaseTransaction) -> Result<(), DbE
             LanNetworkConfig::try_from_model(row)?.validate()?;
         }
     }
+    let mut modes_by_port = HashMap::<String, Vec<bool>>::new();
     for row in member::Entity::find().all(txn).await.map_err(DbError::database)? {
         let config = LanNetworkMemberConfig::try_from_model(row)?;
         config.validate()?;
         check_member(txn, &config).await?;
+        modes_by_port.entry(config.iface_name).or_default().push(config.tagged);
+    }
+    for (name, modes) in modes_by_port {
+        validate_port_modes(&name, modes).map_err(reject)?;
     }
     Ok(())
 }

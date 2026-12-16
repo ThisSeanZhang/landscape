@@ -46,6 +46,17 @@ fn reject_invalid_switch_plans_before_opening_netlink() {
 }
 
 #[test]
+fn switch_plan_allows_eight_tags_plus_a_native_lan_per_port() {
+    let mut p = plan();
+    p.vlans = (1..=10).map(|vid| (vid, None)).collect();
+    p.ports.insert("trunk".into(), (1..=8).map(|vid| (vid, Tagged)).collect());
+    p.ports.get_mut("trunk").unwrap().insert(9, Untagged);
+    p.validate().unwrap();
+    p.ports.get_mut("trunk").unwrap().insert(10, Tagged);
+    assert!(p.validate().is_err());
+}
+
+#[test]
 fn decode_compressed_vlan_ranges_and_independent_pvid_flags() {
     let vlan = |vid, flags| AfSpecBridge::VlanInfo(BridgeVlanInfo { vid, flags });
     let input = [

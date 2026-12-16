@@ -3,6 +3,8 @@ export default {
     "The LAN configuration was saved. Landscape will retry applying it automatically.",
   "lan_network.duplicate_untagged":
     "Interface {iface_name} already has an untagged LAN.",
+  "lan_network.too_many_tagged":
+    "Interface {iface_name} supports at most {max} tagged LANs.",
   "lan_network.invalid_id": "Select a valid LAN.",
   "lan_network.invalid_iface_name": "Invalid LAN interface name {iface_name}.",
   "lan_network.invalid_mac": "Enter a non-zero unicast MAC address.",

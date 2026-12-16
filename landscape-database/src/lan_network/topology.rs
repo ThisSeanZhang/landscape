@@ -5,6 +5,7 @@ use landscape_common::domain::{
         dhcpv4::config::DHCPv4ServiceConfig,
         network::{
             LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError, svi_name,
+            validate_port_modes,
         },
     },
 };
@@ -15,7 +16,7 @@ use std::collections::BTreeMap;
 
 use super::{
     entity as network, member,
-    repository::{LanNetworkMemberRepository, LanNetworkRepository, require_network},
+    repository::{LanNetworkMemberRepository, LanNetworkRepository, check_member, require_network},
 };
 use crate::{
     DBId,
@@ -217,6 +218,9 @@ impl LanNetworkMemberRepository {
             {
                 return Err(UpsertErr::Conflict);
             }
+            // A full port can swap its PVID with a tagged LAN. Check the final
+            // set once, before the old PVID is temporarily promoted to tagged.
+            validate_port_modes(name, tagged.values().copied()).map_err(reject)?;
             for m in &current {
                 if !tagged.contains_key(&m.lan_network_id) {
                     Writer::delete_and_get_in_tx(txn, self, (m.lan_network_id, name.to_owned()))
@@ -242,7 +246,9 @@ impl LanNetworkMemberRepository {
                         update_at: versions.get(&id).copied().unwrap_or_default(),
                     };
                     config.validate().map_err(DbError::from)?;
-                    let change = Writer::checked_upsert_in_tx(txn, self, config).await?;
+                    check_member(txn, &config).await?;
+                    // Versions and modes were checked for the whole port in this transaction.
+                    let change = Writer::upsert_in_tx(txn, config).await?;
                     result.insert(id, change.new);
                 }
             }

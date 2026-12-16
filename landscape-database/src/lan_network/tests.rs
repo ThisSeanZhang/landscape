@@ -374,3 +374,87 @@ async fn warm_upgrade_reads_gateways_with_null_legacy_mac_bindings() {
     assert!(networks.pending_handover().await.unwrap().is_none());
     assert_eq!(db.dhcp_v4_server_store().list().await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn tagged_limit_is_per_port_and_allows_swapping_a_full_ports_native_lan() {
+    use std::collections::BTreeMap;
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    db.iface_store().checked_upsert_many(vec![port("p0"), port("p1")]).await.unwrap();
+    let lans: Vec<_> = (1..=10).map(network).collect();
+    db.lan_network_store().checked_upsert_many(lans.clone()).await.unwrap();
+    let ports = db.lan_network_member_store();
+    let limit = |err: DbError| {
+        assert!(
+            matches!(&err, DbError::Validation(ServiceConfigError::LanNetwork(
+            Error::TooManyTagged { iface_name, max: 8 }
+        )) if iface_name == "p0"),
+            "{err:?}"
+        );
+    };
+    for lan in &lans[..8] {
+        ports.save_member(lan.id, "p0".into(), true, None).await.unwrap();
+    }
+    let native = ports.save_member(lans[8].id, "p0".into(), false, None).await.unwrap();
+    limit(ports.save_member(lans[9].id, "p0".into(), true, None).await.unwrap_err());
+    limit(
+        ports
+            .save_member(native.lan_network_id, "p0".into(), true, Some(native.update_at))
+            .await
+            .unwrap_err(),
+    );
+    // Updating an existing tag doesn't consume an additional slot.
+    let first = ports.find_by_id((lans[0].id, "p0".to_owned())).await.unwrap().unwrap();
+    ports.checked_upsert(first).await.unwrap();
+    let before = ports.port_memberships("p0").await.unwrap();
+    let versions = before.iter().map(|m| (m.lan_network_id, m.update_at)).collect();
+    let mut modes: BTreeMap<_, _> = before.iter().map(|m| (m.lan_network_id, true)).collect();
+    limit(ports.replace_port("p0", &versions, &modes).await.unwrap_err());
+    assert_eq!(ports.port_memberships("p0").await.unwrap(), before);
+    modes.insert(lans[0].id, false);
+    let swapped = ports.replace_port("p0", &versions, &modes).await.unwrap();
+    assert_eq!(swapped.len(), 9);
+    assert!(swapped.iter().all(|m| modes[&m.lan_network_id] == m.tagged));
+
+    // An overflow must roll back earlier writes on a different port too.
+    let other = member(&lans[9], "p1", true);
+    limit(
+        ports
+            .checked_upsert_many(vec![other.clone(), member(&lans[9], "p0", true)])
+            .await
+            .unwrap_err(),
+    );
+    assert!(ports.port_memberships("p1").await.unwrap().is_empty());
+    ports.checked_upsert(other).await.unwrap();
+}
+
+#[tokio::test]
+async fn import_rejects_a_ninth_tag_without_replacing_the_previous_snapshot() {
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let lans: Vec<_> = (1..=9).map(network).collect();
+    for overflow in [false, true] {
+        let cfg = InitConfig {
+            ifaces: vec![port("p0")],
+            lan_networks: lans.clone(),
+            lan_network_members: lans
+                .iter()
+                .map(|lan| member(lan, "p0", overflow || lan.vid != 9))
+                .collect(),
+            ..Default::default()
+        };
+        let result = db.truncate_and_fit_from(Some(cfg)).await;
+        if overflow {
+            assert!(matches!(
+                result,
+                Err(DbError::Validation(ServiceConfigError::LanNetwork(Error::TooManyTagged {
+                    max: 8,
+                    ..
+                })))
+            ));
+        } else {
+            result.unwrap();
+        }
+        let rows = db.lan_network_member_store().port_memberships("p0").await.unwrap();
+        assert_eq!(rows.len(), 9);
+        assert_eq!(rows.iter().filter(|m| m.tagged).count(), 8);
+    }
+}

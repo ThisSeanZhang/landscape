@@ -1,6 +1,8 @@
 export default {
   "lan_network.apply_pending": "LAN 配置已保存，暂未生效，系统将自动重试。",
   "lan_network.duplicate_untagged": "接口 {iface_name} 已有一个 Untagged LAN。",
+  "lan_network.too_many_tagged":
+    "接口 {iface_name} 最多可加入 {max} 个 Tagged LAN。",
   "lan_network.invalid_id": "请选择有效的 LAN。",
   "lan_network.invalid_iface_name": "LAN 接口名称 {iface_name} 无效。",
   "lan_network.invalid_mac": "请输入非零的单播 MAC 地址。",

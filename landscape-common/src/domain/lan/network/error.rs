@@ -47,6 +47,10 @@ pub enum LanNetworkConfigError {
     #[api_error(id = "lan_network.duplicate_untagged", status = 409)]
     DuplicateUntagged { iface_name: String },
 
+    #[error("Interface '{iface_name}' supports at most {max} tagged LANs")]
+    #[api_error(id = "lan_network.too_many_tagged", status = 422)]
+    TooManyTagged { iface_name: String, max: usize },
+
     #[error("Interface '{iface_name}' is still a LAN member")]
     #[api_error(id = "lan_network.iface_in_use", status = 409)]
     IfaceInUse { iface_name: String },
