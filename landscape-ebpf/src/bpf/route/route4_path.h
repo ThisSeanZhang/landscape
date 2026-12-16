@@ -77,7 +77,7 @@ static __always_inline int tc_route4_lan_redirect_check_in_wan(struct __sk_buff 
             if (mac_value) {
                 ret = store_mac_v4(skb, mac_value->mac, lan_info->mac_addr);
                 if (!ret) {
-                    return bpf_redirect(lan_info->ifindex, 0);
+                    return lan_redirect_member(skb, lan_info->ifindex, lan_info->vid, mac_value);
                 }
                 ld_from_wan_log("store_mac_v4 err: %d", ret);
             } else {
@@ -185,7 +185,7 @@ static __always_inline int tc_route4_lan_redirect_check_in_lan(struct __sk_buff 
         mac_value = bpf_map_lookup_elem(&ip4_vmac, &mac_key_search);
         if (mac_value) {
             ret = store_mac_v4(skb, mac_value->mac, lan_info->mac_addr);
-            if (!ret) return bpf_redirect(lan_info->ifindex, 0);
+            if (!ret) return lan_redirect_member(skb, lan_info->ifindex, lan_info->vid, mac_value);
             ld_from_lan_log("store_mac_v4 err: %d", ret);
         } else {
             ld_from_lan_log("can't find mac, IP: %pI4, target ifindex: %d", &mac_key_search.addr,
@@ -258,7 +258,7 @@ tc_route4_lan_redirect_check_in_wan_egress(struct __sk_buff *skb, u32 current_l3
         mac_value = bpf_map_lookup_elem(&ip4_vmac, &mac_key_search);
         if (mac_value) {
             ret = store_mac_v4(skb, mac_value->mac, lan_info->mac_addr);
-            if (!ret) return bpf_redirect(lan_info->ifindex, 0);
+            if (!ret) return lan_redirect_member(skb, lan_info->ifindex, lan_info->vid, mac_value);
             ld_from_wan_log("store_mac_v4 err: %d", ret);
         } else {
             ld_from_wan_log("can't find mac, IP: %pI4, target ifindex: %d", &mac_key_search.addr,

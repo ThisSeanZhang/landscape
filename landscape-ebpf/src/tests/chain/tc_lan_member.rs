@@ -461,3 +461,181 @@ fn member_preserves_local_vlan_and_replaces_tags_for_lan_and_docker() {
     assert_eq!((learned.member_ifindex, learned.tagged), (if_nametoindex("port").unwrap(), 1));
     assert_ne!(learned.member_sec, 0);
 }
+
+#[test]
+#[ignore = "requires a private network namespace, veth, XDP and TC"]
+fn direct_member_exits_from_wan_and_other_lans() {
+    use crate::{
+        maps::{
+            Route4LanInfo, Route4LanKey, Route6LanInfo, Route6LanKey, Vmac4Key, Vmac6Key, VmacValue,
+        },
+        skel::{
+            tc_lan_route::TcLanRouteSkelBuilder,
+            tc_wan_ingress_route::TcWanIngressRouteSkelBuilder,
+            xdp_wan_route::XdpWanRouteSkelBuilder,
+        },
+        tests::{
+            helper::net::{TCAttach, send_raw_packet},
+            isolated_pin_root,
+            pkt::{simple_ipv4_udp, simple_ipv6_udp},
+        },
+    };
+    use libbpf_rs::{MapCore, MapFlags};
+    use nix::net::if_::if_nametoindex;
+    use std::{
+        net::{Ipv4Addr, Ipv6Addr, UdpSocket},
+        os::fd::{AsFd, AsRawFd},
+        process::Command,
+        time::Duration,
+    };
+
+    nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET).unwrap();
+    // No SVI or bridge exists. Delivery requires the actual egress ifindex.
+    for cmd in [
+        "link add ingress type veth peer name source",
+        "link add egress type veth peer name host address 02:00:00:00:00:09",
+        "link add link host name host.20 type vlan id 20",
+        "link set ingress up",
+        "link set source up",
+        "link set egress up",
+        "link set host up",
+        "link set host.20 up",
+        "addr add 10.2.0.9/24 dev host",
+        "route add 192.0.2.0/24 dev host",
+        "-6 addr add 2001:db8:20::9/64 dev host.20 nodad",
+    ] {
+        assert!(
+            Command::new("ip").args(cmd.split_whitespace()).status().unwrap().success(),
+            "{cmd}"
+        );
+    }
+    let ingress = if_nametoindex("ingress").unwrap();
+    let egress = if_nametoindex("egress").unwrap();
+    let dst4 = Ipv4Addr::new(10, 2, 0, 9);
+    let dst6 = "2001:db8:20::9".parse::<Ipv6Addr>().unwrap();
+    let hop = "fe80::1".parse::<Ipv6Addr>().unwrap();
+    let pin = isolated_pin_root("vmac-exit");
+    let mut b = TcLanRouteSkelBuilder::default();
+    b.object_builder_mut().pin_root_path(&pin).unwrap();
+    let mut obj = MaybeUninit::uninit();
+    let lan = b.open(&mut obj).unwrap().load().unwrap();
+    let maps = &lan.maps;
+    let route4 = Route4LanInfo {
+        vid: 30,
+        ifindex: 130,
+        has_mac: true,
+        mac_addr: TAGGED.octets(),
+        ..Default::default()
+    };
+    let route6 = Route6LanInfo {
+        vid: 20,
+        ifindex: 120,
+        has_mac: true,
+        mac_addr: TAGGED.octets(),
+        route_type: 1,
+        addr: hop.octets(),
+        ..Default::default()
+    };
+    maps.rt4_lan_map
+        .update(
+            Route4LanKey { prefixlen: 24, addr: dst4.to_bits().to_be() }.as_bytes(),
+            route4.as_bytes(),
+            MapFlags::ANY,
+        )
+        .unwrap();
+    maps.rt6_lan_map
+        .update(
+            Route6LanKey { prefixlen: 64, addr: dst6.octets() }.as_bytes(),
+            route6.as_bytes(),
+            MapFlags::ANY,
+        )
+        .unwrap();
+    let client = VmacValue {
+        mac: [2, 0, 0, 0, 0, 9],
+        member_ifindex: egress,
+        ..Default::default()
+    };
+    maps.ip4_vmac
+        .update(
+            Vmac4Key {
+                addr: dst4.to_bits().to_be(),
+                ifindex: route4.ifindex,
+            }
+            .as_bytes(),
+            client.as_bytes(),
+            MapFlags::ANY,
+        )
+        .unwrap();
+    maps.ip6_vmac
+        .update(
+            Vmac6Key { addr: hop.octets(), ifindex: route6.ifindex }.as_bytes(),
+            VmacValue { tagged: 1, ..client }.as_bytes(),
+            MapFlags::ANY,
+        )
+        .unwrap();
+
+    let send = |from_lan: bool| {
+        let v4 = UdpSocket::bind((dst4, 53)).unwrap();
+        let v6 = UdpSocket::bind((dst6, 53)).unwrap();
+        for (sock, dev, mut frame) in [
+            (&v4, "host", simple_ipv4_udp(Ipv4Addr::new(192, 0, 2, 1), dst4)),
+            (&v6, "host.20", simple_ipv6_udp("2001:db8:10::1".parse().unwrap(), dst6)),
+        ] {
+            socket2::SockRef::from(sock).bind_device(Some(dev.as_bytes())).unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            if from_lan {
+                frame.splice(12..12, [0x81, 0, 0, 10]);
+            }
+            send_raw_packet("source", &frame);
+            let mut data = [0; 4];
+            sock.recv_from(&mut data).unwrap_or_else(|e| panic!("{dev}: {e}"));
+            assert_eq!(data, [0x11, 0x22, 0x33, 0x44]);
+        }
+    };
+    {
+        let routes = TcLanMemberRoutes::from_workers(&lan).unwrap();
+        let mut config = LanMemberConfig::default();
+        config.tagged[0] =
+            Some(LanMemberContext { svi_ifindex: 110, lan_vid: 10, gateway_mac: TAGGED });
+        let _filter =
+            crate::chain::tc_lan_member::TcLanMemberHandle::install(ingress, &config, &routes)
+                .unwrap();
+        send(true);
+    }
+    {
+        let mut b = TcWanIngressRouteSkelBuilder::default();
+        b.object_builder_mut().pin_root_path(&pin).unwrap();
+        let mut obj = MaybeUninit::uninit();
+        let mut open = b.open(&mut obj).unwrap();
+        open.maps.ip4_vmac.reuse_fd(maps.ip4_vmac.as_fd()).unwrap();
+        open.maps.ip6_vmac.reuse_fd(maps.ip6_vmac.as_fd()).unwrap();
+        let wan = open.load().unwrap();
+        let mut obj = MaybeUninit::uninit();
+        let adapter = TestTcLanMemberSkelBuilder::default().open(&mut obj).unwrap().load().unwrap();
+        adapter
+            .maps
+            .ls_lan_ingress_tails
+            .update(
+                &0u32.to_ne_bytes(),
+                &wan.progs.tc_wan_ingress_route.as_fd().as_raw_fd().to_ne_bytes(),
+                MapFlags::ANY,
+            )
+            .unwrap();
+        let _filter = TCAttach::attach_ingress(&adapter.progs.test_wan_member_exit, ingress as i32);
+        send(false);
+    }
+    {
+        let mut b = XdpWanRouteSkelBuilder::default();
+        b.object_builder_mut().pin_root_path(&pin).unwrap();
+        let mut obj = MaybeUninit::uninit();
+        let mut open = b.open(&mut obj).unwrap();
+        open.maps.ip4_vmac.reuse_fd(maps.ip4_vmac.as_fd()).unwrap();
+        open.maps.ip6_vmac.reuse_fd(maps.ip6_vmac.as_fd()).unwrap();
+        let wan = open.load().unwrap();
+        let mut obj = MaybeUninit::uninit();
+        let adapter = test_adapter(&mut obj, None);
+        let _filter = TCAttach::attach_ingress(&adapter.progs.test_wan_member_exit, ingress as i32);
+        let _xdp = wan.progs.xdp_wan_route_ingress.attach_xdp(ingress as i32).unwrap();
+        send(false);
+    }
+}

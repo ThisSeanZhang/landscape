@@ -83,7 +83,8 @@ struct xdp_tc_redirect_handoff_payload {
     // chain the target's tc egress entry (tc_wan_egress_route) must tail into;
     // TC stamps it into skb->cb because xdp_md has no cb of its own.
     u16 link_chain_id;
-    u8 qos;  // Shaped LAN redirect only. Zero preserves the ordinary handoff.
+    u8 qos;       // Shaped LAN redirect only. Zero preserves the ordinary handoff.
+    u16 lan_vid;  // Nonzero only for a tagged member exit on WAN ingress.
 };
 
 struct xdp_tc_redirect_neigh_handoff_payload {

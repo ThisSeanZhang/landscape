@@ -32,6 +32,20 @@
 
 char LICENSE[] SEC("license") = "GPL";
 
+// LAN members use TC egress. Pass the final member and optional wire
+// tag directly to TC so it never needs a second VMAC lookup.
+static __always_inline int xdp_lan_exit(struct xdp_md *ctx, u32 svi, u16 vid, u32 mark,
+                                        const struct vmac_value *value) {
+    if (!vid || !value->member_ifindex) return xdp_redirect_or_tc_handoff(ctx, svi, mark, 0);
+    struct xdp_handoff_meta ho = {
+        .magic = XDP_HANDOFF_TC_REDIRECT_MAGIC,
+        .payload.tc_redirect = {.mark = mark,
+                                .target_ifindex = value->member_ifindex,
+                                .lan_vid = value->tagged ? vid : 0},
+    };
+    return xdp_set_handoff_meta(ctx, &ho) ? XDP_DROP : XDP_PASS;
+}
+
 // ── lan_redirect_check_in_wan: lan_map lookup with MAC resolution via cache or FIB ──
 
 // Keep the FIB scratch space off the stack of the reverse-cache writer.
@@ -112,7 +126,7 @@ static __always_inline int xdp_route4_lan_redirect_check_in_wan(struct xdp_md *c
         if ((void *)(eth + 1) > data_end) return XDP_PASS;
         __builtin_memcpy(eth->h_dest, mac_val->mac, 6);
         __builtin_memcpy(eth->h_source, lan_info->mac_addr, 6);
-        return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, meta->mark, 0);
+        return xdp_lan_exit(ctx, lan_info->ifindex, lan_info->vid, meta->mark, mac_val);
     }
 
     return resolve_v4_neighbour(ctx, context, lan_info, &hop_key, meta->mark);
@@ -198,7 +212,7 @@ static __always_inline int xdp_route6_lan_redirect_check_in_wan(struct xdp_md *c
         if ((void *)(eth + 1) > data_end) return XDP_PASS;
         __builtin_memcpy(eth->h_dest, mac_val->mac, 6);
         __builtin_memcpy(eth->h_source, lan_info->mac_addr, 6);
-        return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, meta->mark, 0);
+        return xdp_lan_exit(ctx, lan_info->ifindex, lan_info->vid, meta->mark, mac_val);
     }
 
     return resolve_v6_neighbour(ctx, context, lan_info, &hop_key, meta->mark);

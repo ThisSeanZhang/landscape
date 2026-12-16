@@ -4,6 +4,17 @@
 #include "base/landscape.h"
 #include "chain/tc_cb.h"
 #include "route/route_common.h"
+#include "neigh/vmac.h"
+
+// The route selects the logical LAN. Only a resolved member bypasses the
+// SVI, which otherwise performs VLAN encapsulation and bridge forwarding.
+static __always_inline int lan_redirect_member(struct __sk_buff *skb, u32 svi, u16 vid,
+                                               const struct vmac_value *value) {
+    u32 member = value->member_ifindex;
+    if (!vid || !member) return bpf_redirect(svi, 0);
+    if (value->tagged && bpf_skb_vlan_push(skb, bpf_htons(ETH_P_8021Q), vid)) return TC_ACT_SHOT;
+    return bpf_redirect(member, 0);
+}
 
 // Call only once a forwarding destination is known. No path may return to
 // the bridge after this point: the original VLAN may already be gone.

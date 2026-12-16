@@ -38,3 +38,15 @@ int test_lan_tun6(struct __sk_buff *skb) {
     bpf_tail_call_static(skb, &ls_lan_ingress_tails, TC_SLOT_V6);
     return TC_ACT_SHOT;
 }
+
+// Stamp the same L3 offset as the WAN root, or consume the actual XDP handoff.
+SEC("tc/ingress")
+int test_wan_member_exit(struct __sk_buff *skb) {
+    if (xdp_handoff_enabled) {
+        int ret = xdp_handoff_check(skb, false);
+        return ret == TC_ACT_REDIRECT ? ret : TC_ACT_SHOT;
+    }
+    tc_cb_ingress_stamp(skb, sizeof(struct ethhdr), 0);
+    bpf_tail_call_static(skb, &ls_lan_ingress_tails, TC_SLOT_V4);
+    return TC_ACT_SHOT;
+}

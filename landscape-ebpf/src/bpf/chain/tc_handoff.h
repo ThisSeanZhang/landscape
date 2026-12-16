@@ -1,6 +1,7 @@
 #ifndef __LD_TC_HANDOFF_H_
 #define __LD_TC_HANDOFF_H_
 
+#include <bpf/bpf_endian.h>
 #include "chain/xdp_meta.h"
 #include "chain/tc_cb.h"
 #include "route/route_common.h"
@@ -30,7 +31,11 @@ static __always_inline int xdp_handoff_check(struct __sk_buff *skb, bool from_la
             // link chain through these flags. Without them the skb carries stale cb
             // from recycled sk_buffs and dies at the egress root tail call.
             tc_cb_mark_forwarded(skb, ho->payload.tc_redirect.link_chain_id);
-            return bpf_redirect(ho->payload.tc_redirect.target_ifindex, 0);
+            u32 target = ho->payload.tc_redirect.target_ifindex;
+            u16 vid = ho->payload.tc_redirect.lan_vid;
+            if (!from_lan && vid && bpf_skb_vlan_push(skb, bpf_htons(ETH_P_8021Q), vid))
+                return TC_ACT_SHOT;
+            return bpf_redirect(target, 0);
         }
         if (ho->magic == XDP_HANDOFF_TC_REDIRECT_NEIGH_MAGIC) {
             struct bpf_redir_neigh param = {};
