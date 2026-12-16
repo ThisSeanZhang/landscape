@@ -78,7 +78,7 @@ impl Modify for SecurityAddon {
         (name = "Self-Monitor", description = "Router process self-monitoring (memory, CPU later)"),
         (name = "Route", description = "Route tracing and cache management"),
         (name = "Route WAN", description = "WAN route service management"),
-        (name = "LAN Network", description = "LAN network and port membership configuration"),
+        (name = "LAN Network", description = "LAN network and interface membership configuration"),
         (name = "Route LAN", description = "LAN route service management"),
         (name = "WAN Link", description = "WAN link service (aggregated per-link WAN services)"),
         (name = "WAN Shaper", description = "Per-WAN-link egress shaper (HTB + cake)"),
@@ -486,8 +486,8 @@ mod tests {
         let networks = &paths["/api/v1/services/lan-networks"];
         assert!(networks.get.is_some() && networks.post.is_some());
         assert!(paths["/api/v1/services/lan-networks/status"].get.is_some());
-        let port = &paths["/api/v1/services/lan-networks/ports/{iface_name}"];
-        assert!(port.get.is_some() && port.put.is_some());
+        let iface = &paths["/api/v1/services/lan-networks/ifaces/{iface_name}"];
+        assert!(iface.get.is_some() && iface.put.is_some());
         let network = &paths["/api/v1/services/lan-networks/{id}"];
         assert!(network.get.is_some() && network.put.is_some() && network.delete.is_some());
         assert!(paths["/api/v1/services/lan-networks/{id}/members"].get.is_some());

@@ -3,7 +3,8 @@ use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
 use landscape_common::domain::lan::network::{
-    CreateLanNetworkConfig, LanNetworkConfig, LanNetworkMemberConfig, UpdateLanNetworkConfig,
+    CreateLanNetworkConfig, LanIfaceStatus, LanNetworkConfig, LanNetworkMemberConfig,
+    UpdateLanNetworkConfig,
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -16,7 +17,7 @@ use crate::{
 pub fn get_lan_network_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(lan_switch_status))
-        .routes(routes!(get_lan_port_memberships, replace_lan_port_memberships))
+        .routes(routes!(get_lan_iface_memberships, replace_lan_iface_memberships))
         .routes(routes!(list_lan_networks, create_lan_network))
         .routes(routes!(get_lan_network, update_lan_network, delete_lan_network))
         .routes(routes!(list_lan_network_members))
@@ -98,7 +99,7 @@ async fn list_lan_network_members(
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 struct SaveLanNetworkMember {
     tagged: bool,
-    /// Omit when adding a port. Echo its last version when changing its mode.
+    /// Omit when adding an interface. Echo its last version when changing its mode.
     update_at: Option<f64>,
 }
 
@@ -135,52 +136,83 @@ async fn remove_lan_network_member(
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
+struct LanSviStatus {
+    vid: u16,
+    ifindex: u32,
+    up: bool,
+    mac: String,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
 struct LanSwitchStatus {
+    ifaces: Vec<LanIfaceStatus>,
+    svis: Vec<LanSviStatus>,
     pending: bool,
-    missing_ports: Vec<String>,
+    missing_ifaces: Vec<String>,
 }
 
 #[utoipa::path(get, path="/lan-networks/status", tag="LAN Network",
     responses((status=200, description="Switch reconciliation status", body=CommonApiResp<LanSwitchStatus>)))]
 async fn lan_switch_status(State(app): State<LandscapeApp>) -> LandscapeApiResult<LanSwitchStatus> {
     let state = app.managed.lan_lifecycle.state.lock().await;
+    let live = landscape::netlink::lan_switch::snapshot()
+        .await
+        .map_err(|error| landscape_common::database::error::DbError::Internal(error.to_string()))?;
+    let (ifaces, svis) = live
+        .as_ref()
+        .map(|state_live| {
+            let svis = state_live
+                .interfaces
+                .iter()
+                .map(|(&vid, link)| LanSviStatus {
+                    vid,
+                    ifindex: link.index,
+                    up: link.up,
+                    mac: link.mac.to_string(),
+                })
+                .collect();
+            (state.members.iface_status(state_live), svis)
+        })
+        .unwrap_or_default();
     LandscapeApiResp::success(LanSwitchStatus {
+        ifaces,
+        svis,
         pending: state.pending,
-        missing_ports: state.missing_ports.iter().cloned().collect(),
+        missing_ifaces: state.missing_ifaces.iter().cloned().collect(),
     })
 }
 
 #[derive(serde::Deserialize, utoipa::ToSchema)]
-struct ReplaceLanPortMemberships {
+struct ReplaceLanIfaceMemberships {
     /// Original LAN IDs and their last-seen update_at values.
     versions: std::collections::BTreeMap<uuid::Uuid, f64>,
-    /// Complete desired set. True means tagged, false selects the port PVID.
+    /// Complete desired set. True means tagged, false selects the interface PVID.
     tagged_by_network: std::collections::BTreeMap<uuid::Uuid, bool>,
 }
 
-#[utoipa::path(get, path="/lan-networks/ports/{iface_name}", tag="LAN Network",
+#[utoipa::path(get, path="/lan-networks/ifaces/{iface_name}", tag="LAN Network",
     params(("iface_name" = String, Path)),
-    responses((status=200, description="Port memberships", body=CommonApiResp<Vec<LanNetworkMemberConfig>>)))]
-async fn get_lan_port_memberships(
+    responses((status=200, description="Interface memberships", body=CommonApiResp<Vec<LanNetworkMemberConfig>>)))]
+async fn get_lan_iface_memberships(
     State(app): State<LandscapeApp>,
     Path(name): Path<String>,
 ) -> LandscapeApiResult<Vec<LanNetworkMemberConfig>> {
-    LandscapeApiResp::success(app.managed.lan_network_service.port_memberships(&name).await?)
+    LandscapeApiResp::success(app.managed.lan_network_service.iface_memberships(&name).await?)
 }
 
-#[utoipa::path(put, path="/lan-networks/ports/{iface_name}", tag="LAN Network",
-    params(("iface_name" = String, Path)), request_body=ReplaceLanPortMemberships,
-    responses((status=200, description="Saved port memberships", body=CommonApiResp<Vec<LanNetworkMemberConfig>>)))]
-async fn replace_lan_port_memberships(
+#[utoipa::path(put, path="/lan-networks/ifaces/{iface_name}", tag="LAN Network",
+    params(("iface_name" = String, Path)), request_body=ReplaceLanIfaceMemberships,
+    responses((status=200, description="Saved interface memberships", body=CommonApiResp<Vec<LanNetworkMemberConfig>>)))]
+async fn replace_lan_iface_memberships(
     State(app): State<LandscapeApp>,
     Path(name): Path<String>,
-    JsonBody(body): JsonBody<ReplaceLanPortMemberships>,
+    JsonBody(body): JsonBody<ReplaceLanIfaceMemberships>,
 ) -> LandscapeApiResult<Vec<LanNetworkMemberConfig>> {
     let mut state = app.managed.lan_lifecycle.state.lock().await;
     let members = app
         .managed
         .lan_network_service
-        .replace_port(&name, &body.versions, &body.tagged_by_network)
+        .replace_iface_memberships(&name, &body.versions, &body.tagged_by_network)
         .await?;
     app.apply_lan(&mut state).await?;
     LandscapeApiResp::success(members)

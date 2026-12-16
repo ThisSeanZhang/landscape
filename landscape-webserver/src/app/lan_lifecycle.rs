@@ -34,8 +34,8 @@ pub(crate) struct LanLifecycle {
 pub(crate) struct Applied {
     // Service keys stay stable when a VID, MAC or kernel ifindex changes.
     active: BTreeMap<Uuid, (u16, SwitchLink)>,
-    members: LanMemberManager,
-    pub missing_ports: BTreeSet<String>,
+    pub(crate) members: LanMemberManager,
+    pub missing_ifaces: BTreeSet<String>,
     pub pending: bool,
 }
 
@@ -70,7 +70,7 @@ impl LanLifecycle {
     ) -> Self {
         let mut state = Applied::default();
         if let Some(update) = initial {
-            state.missing_ports = update.missing_ports;
+            state.missing_ifaces = update.missing_ifaces;
             if let Err(error) = state.members.reconcile(&rt, &update.state, &networks, routes) {
                 tracing::error!(%error, "initial LAN member TC setup pending retry");
                 state.pending = true;
@@ -122,7 +122,7 @@ impl LandscapeApp {
                         // Check after waking: an API write can fail without
                         // generating a single link event.
                         let state = lifecycle.state.lock().await;
-                        if !state.pending && state.missing_ports.is_empty() && !state.members.needs_repair() {
+                        if !state.pending && state.missing_ifaces.is_empty() && !state.members.needs_repair() {
                             continue;
                         }
                     }
@@ -166,13 +166,13 @@ impl LandscapeApp {
         if networks.is_empty() && current.is_none() {
             applied.members.clear();
             managed.lan_lifecycle.rt.set_vmac_topology(Default::default())?;
-            applied.missing_ports.clear();
+            applied.missing_ifaces.clear();
             return Ok(());
         }
         let update = service
             .reconcile_live(mac, &managed.lan_lifecycle.rt, &mut applied.members, current.as_ref())
             .await?;
-        applied.missing_ports = update.missing_ports;
+        applied.missing_ifaces = update.missing_ifaces;
         let routes = managed.route_lan_service.list().await?;
         for network in &networks {
             let id = network.id;

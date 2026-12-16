@@ -102,7 +102,7 @@ async fn kernel_switch_lifecycle() -> Result<()> {
     assert!(snapshot().await?.is_none());
     let update = reconcile(&p).await?;
     assert!(update.changed);
-    assert_eq!(update.missing_ports, BTreeSet::from(["trunk".to_owned()]));
+    assert_eq!(update.missing_ifaces, BTreeSet::from(["trunk".to_owned()]));
     let initial = update.state;
     assert_eq!(initial.bridge.mac, MAC);
     assert!(initial.bridge.up && initial.vlan_filtering);
@@ -119,7 +119,7 @@ async fn kernel_switch_lifecycle() -> Result<()> {
 
     run("ip link add trunk type dummy");
     let update = reconcile(&p).await?;
-    assert!(update.missing_ports.is_empty());
+    assert!(update.missing_ifaces.is_empty());
     assert_eq!(
         update.state.ports["trunk"].vlans,
         BTreeMap::from([(20, Flags::empty()), (21, Flags::empty()), (22, Flags::empty()),])

@@ -264,7 +264,7 @@ def change_membership(tagged, untagged):
     path = f"lan-networks/{LAN20}/members/lan2"
     index = ifindex("ld_sw.20")
     api(path, "DELETE")
-    assert not api("lan-networks/ports/lan2")
+    assert not api("lan-networks/ifaces/lan2")
     link, = json.loads(peer(router, "ip", "-j", "link", "show", "lan2"))
     assert not link.get("xdp"), link
     assert "tc_lan_member" not in peer(router, "tc", "filter", "show", "dev", "lan2", "ingress")
@@ -380,7 +380,7 @@ def duplicate_link_local():
 
 
 def port_limits(tagged):
-    access_path = "lan-networks/ports/lan0"
+    access_path = "lan-networks/ifaces/lan0"
     old = api(access_path)
     api(f"lan-networks/{LAN20}/members/lan0", "PUT", {"tagged": False},
         error=(409, "lan_network.duplicate_untagged"))
@@ -392,7 +392,7 @@ def port_limits(tagged):
     # tagged slots using the same atomic port update as the UI.
     extra = [api("lan-networks", "POST", {"vid": vid, "name": f"Extra {vid}"})["id"]
              for vid in range(12, 19)]
-    path = "lan-networks/ports/lan1"
+    path = "lan-networks/ifaces/lan1"
     original = api(path)
     desired = {m["lan_network_id"]: m["tagged"] for m in original}
     desired.update(dict.fromkeys(extra[:6], True))

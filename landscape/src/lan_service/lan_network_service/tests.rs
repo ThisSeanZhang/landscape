@@ -117,7 +117,7 @@ async fn reconcile_database_in_private_netns() -> Result<()> {
     let mut network = service.create(network(10)).await?;
     service.save_member(network.id, "p0".into(), false, None).await?;
     assert!(lan_switch::snapshot().await?.is_none());
-    assert!(service.reconcile(MAC).await?.missing_ports.contains("p0"));
+    assert!(service.reconcile(MAC).await?.missing_ifaces.contains("p0"));
     assert!(
         std::process::Command::new("ip")
             .args(["link", "add", "p0", "type", "dummy"])
@@ -201,11 +201,11 @@ async fn hotplug_restores_vlan_member_after_parent_appears() -> Result<()> {
         .await?;
     service.save_member(office.id, "p0.10".into(), false, None).await?;
     let boot = service.initialize(MAC).await?.unwrap();
-    assert!(boot.missing_ports.contains("p0.10"));
+    assert!(boot.missing_ifaces.contains("p0.10"));
     ip("link add p0 type dummy");
     ip("link set p0 up");
     let restored = service.reconcile(MAC).await?;
-    assert!(restored.missing_ports.is_empty());
+    assert!(restored.missing_ifaces.is_empty());
     assert!(restored.state.ports["p0.10"].vlans.contains_key(&30));
     assert!(!restored.state.ports.contains_key("p0"));
     assert_eq!(boot.state.interfaces, restored.state.interfaces);

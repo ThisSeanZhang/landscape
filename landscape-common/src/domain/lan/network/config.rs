@@ -15,10 +15,10 @@ use crate::utils::time::get_f64_timestamp;
 
 pub const LAN_BRIDGE_NAME: &str = "ld_sw";
 /// The optional native LAN has its own slot.
-pub const MAX_TAGGED_LANS_PER_PORT: usize = 8;
+pub const MAX_TAGGED_LANS_PER_IFACE: usize = 8;
 
 /// Validate the complete membership of one interface, including mode changes.
-pub fn validate_port_modes(
+pub fn validate_iface_modes(
     iface_name: &str,
     modes: impl IntoIterator<Item = bool>,
 ) -> Result<(), LanNetworkConfigError> {
@@ -27,10 +27,10 @@ pub fn validate_port_modes(
     for tagged in modes {
         if tagged {
             tagged_count += 1;
-            if tagged_count > MAX_TAGGED_LANS_PER_PORT {
+            if tagged_count > MAX_TAGGED_LANS_PER_IFACE {
                 return Err(LanNetworkConfigError::TooManyTagged {
                     iface_name: iface_name.to_owned(),
-                    max: MAX_TAGGED_LANS_PER_PORT,
+                    max: MAX_TAGGED_LANS_PER_IFACE,
                 });
             }
         } else if has_untagged {
@@ -82,7 +82,7 @@ pub struct LanNetworkConfig {
     pub update_at: f64,
 }
 
-/// One port on a LAN. A port can carry multiple tagged LANs and one untagged LAN.
+/// One interface on a LAN. An interface can carry multiple tagged LANs and one untagged LAN.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LanNetworkMemberConfig {

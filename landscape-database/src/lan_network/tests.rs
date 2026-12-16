@@ -294,7 +294,7 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
 }
 
 #[tokio::test]
-async fn replace_port_moves_pvid_atomically_and_detects_stale_sets() {
+async fn replace_iface_memberships_moves_pvid_atomically_and_detects_stale_sets() {
     use std::collections::BTreeMap;
     let db = LandscapeDBServiceProvider::mem_test_db().await;
     db.iface_store().checked_upsert(port("p0")).await.unwrap();
@@ -303,26 +303,26 @@ async fn replace_port_moves_pvid_atomically_and_detects_stale_sets() {
     let b = networks.checked_upsert(network(20)).await.unwrap().new.id;
     let ports = db.lan_network_member_store();
     let before = ports
-        .replace_port("p0", &BTreeMap::new(), &BTreeMap::from([(a, false), (b, true)]))
+        .replace_iface_memberships("p0", &BTreeMap::new(), &BTreeMap::from([(a, false), (b, true)]))
         .await
         .unwrap();
     let versions = before.iter().map(|m| (m.lan_network_id, m.update_at)).collect();
     for invalid in
         [BTreeMap::from([(a, false), (b, false)]), BTreeMap::from([(crate::DBId::new_v4(), false)])]
     {
-        assert!(ports.replace_port("p0", &versions, &invalid).await.is_err());
-        assert_eq!(ports.port_memberships("p0").await.unwrap(), before);
+        assert!(ports.replace_iface_memberships("p0", &versions, &invalid).await.is_err());
+        assert_eq!(ports.iface_memberships("p0").await.unwrap(), before);
     }
     let result = ports
-        .replace_port("p0", &versions, &BTreeMap::from([(a, true), (b, false)]))
+        .replace_iface_memberships("p0", &versions, &BTreeMap::from([(a, true), (b, false)]))
         .await
         .unwrap();
     assert!(result.iter().all(|m| m.tagged == (m.lan_network_id == a)));
     assert!(matches!(
-        ports.replace_port("p0", &versions, &BTreeMap::new()).await,
+        ports.replace_iface_memberships("p0", &versions, &BTreeMap::new()).await,
         Err(DbError::Conflict)
     ));
-    assert_eq!(ports.port_memberships("p0").await.unwrap(), result);
+    assert_eq!(ports.iface_memberships("p0").await.unwrap(), result);
 }
 
 #[tokio::test]
@@ -405,13 +405,13 @@ async fn tagged_limit_is_per_port_and_allows_swapping_a_full_ports_native_lan() 
     // Updating an existing tag doesn't consume an additional slot.
     let first = ports.find_by_id((lans[0].id, "p0".to_owned())).await.unwrap().unwrap();
     ports.checked_upsert(first).await.unwrap();
-    let before = ports.port_memberships("p0").await.unwrap();
+    let before = ports.iface_memberships("p0").await.unwrap();
     let versions = before.iter().map(|m| (m.lan_network_id, m.update_at)).collect();
     let mut modes: BTreeMap<_, _> = before.iter().map(|m| (m.lan_network_id, true)).collect();
-    limit(ports.replace_port("p0", &versions, &modes).await.unwrap_err());
-    assert_eq!(ports.port_memberships("p0").await.unwrap(), before);
+    limit(ports.replace_iface_memberships("p0", &versions, &modes).await.unwrap_err());
+    assert_eq!(ports.iface_memberships("p0").await.unwrap(), before);
     modes.insert(lans[0].id, false);
-    let swapped = ports.replace_port("p0", &versions, &modes).await.unwrap();
+    let swapped = ports.replace_iface_memberships("p0", &versions, &modes).await.unwrap();
     assert_eq!(swapped.len(), 9);
     assert!(swapped.iter().all(|m| modes[&m.lan_network_id] == m.tagged));
 
@@ -423,7 +423,7 @@ async fn tagged_limit_is_per_port_and_allows_swapping_a_full_ports_native_lan() 
             .await
             .unwrap_err(),
     );
-    assert!(ports.port_memberships("p1").await.unwrap().is_empty());
+    assert!(ports.iface_memberships("p1").await.unwrap().is_empty());
     ports.checked_upsert(other).await.unwrap();
 }
 
@@ -453,7 +453,7 @@ async fn import_rejects_a_ninth_tag_without_replacing_the_previous_snapshot() {
         } else {
             result.unwrap();
         }
-        let rows = db.lan_network_member_store().port_memberships("p0").await.unwrap();
+        let rows = db.lan_network_member_store().iface_memberships("p0").await.unwrap();
         assert_eq!(rows.len(), 9);
         assert_eq!(rows.iter().filter(|m| m.tagged).count(), 8);
     }

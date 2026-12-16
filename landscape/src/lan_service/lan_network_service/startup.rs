@@ -43,8 +43,8 @@ impl LanNetworkService {
         } else {
             lan_switch::reconcile(&plan).await?
         };
-        if !update.missing_ports.is_empty() {
-            tracing::warn!(ports = ?update.missing_ports, "waiting for LAN members");
+        if !update.missing_ifaces.is_empty() {
+            tracing::warn!(ifaces = ?update.missing_ifaces, "waiting for LAN members");
         }
         Ok(Some(update))
     }

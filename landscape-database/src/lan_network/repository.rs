@@ -4,7 +4,7 @@ use landscape_common::database::{error::DbError, validator::ValidatableConfig};
 use landscape_common::domain::iface::{CreateDevType, IfaceConfigError, NetworkIfaceConfig};
 use landscape_common::domain::lan::network::{
     LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError as Error, svi_name,
-    validate_port_modes,
+    validate_iface_modes,
 };
 use landscape_common::domain::wan::link::WanLinkVlanConfig;
 use sea_orm::{
@@ -232,7 +232,7 @@ impl RepoValidator<LanNetworkMemberConfig> for LanNetworkMemberRepository {
             .all(txn)
             .await
             .map_err(DbError::database)?;
-        validate_port_modes(&config.iface_name, others.into_iter().chain([config.tagged]))
+        validate_iface_modes(&config.iface_name, others.into_iter().chain([config.tagged]))
             .map_err(reject)
     }
 }
@@ -295,7 +295,7 @@ pub(crate) async fn validate_import(txn: &DatabaseTransaction) -> Result<(), DbE
         modes_by_port.entry(config.iface_name).or_default().push(config.tagged);
     }
     for (name, modes) in modes_by_port {
-        validate_port_modes(&name, modes).map_err(reject)?;
+        validate_iface_modes(&name, modes).map_err(reject)?;
     }
     Ok(())
 }

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 use landscape_common::{
     domain::iface::{VLAN_ID_MAX, VLAN_ID_MIN},
-    domain::lan::network::validate_port_modes,
+    domain::lan::network::validate_iface_modes,
     net::MacAddr,
 };
 use netlink_packet_route::link::{BridgeVlanInfoFlags as Flags, InfoKind, VlanProtocol};
@@ -61,7 +61,7 @@ pub struct SwitchUpdate {
     pub state: LanSwitchState,
     pub changed: bool,
     /// Reapply on hotplug. An unplugged port does not block unrelated LANs.
-    pub missing_ports: BTreeSet<String>,
+    pub missing_ifaces: BTreeSet<String>,
 }
 
 impl LanSwitchPlan {
@@ -80,7 +80,7 @@ impl LanSwitchPlan {
                 "invalid LAN port {name}"
             );
             ensure!(!memberships.is_empty(), "no VLANs for {name}");
-            validate_port_modes(name, memberships.values().map(|&mode| mode == PortMode::Tagged))?;
+            validate_iface_modes(name, memberships.values().map(|&mode| mode == PortMode::Tagged))?;
             for vid in memberships.keys() {
                 ensure!(self.vlans.contains_key(vid), "unknown VID {vid} for {name}");
             }
@@ -321,7 +321,7 @@ async fn apply(plan: &LanSwitchPlan, moves: &handover::Moves) -> Result<SwitchUp
     }
     let current = current.context("ld_sw disappeared during setup")?;
     ensure!(bridge_matches(&current, plan.bridge_mac), "ld_sw settings did not take effect");
-    let mut missing_ports = BTreeSet::new();
+    let mut missing_ifaces = BTreeSet::new();
     // On a port swap, withdraw all obsolete memberships before opening any
     // new ones. This also keeps a failed move from joining the two LANs.
     for (name, port) in &current.ports {
@@ -338,7 +338,7 @@ async fn apply(plan: &LanSwitchPlan, moves: &handover::Moves) -> Result<SwitchUp
     let empty = VlanTable::new();
     for (name, memberships) in &plan.ports {
         let Some(link) = links.get(name) else {
-            missing_ports.insert(name.clone());
+            missing_ifaces.insert(name.clone());
             continue;
         };
         let existing = current.ports.get(name);
@@ -382,7 +382,7 @@ async fn apply(plan: &LanSwitchPlan, moves: &handover::Moves) -> Result<SwitchUp
         );
     }
     ensure!(
-        state.ports.len() + missing_ports.len() == plan.ports.len(),
+        state.ports.len() + missing_ifaces.len() == plan.ports.len(),
         "LAN port count changed during reconciliation"
     );
     for (name, port) in &state.ports {
@@ -394,5 +394,5 @@ async fn apply(plan: &LanSwitchPlan, moves: &handover::Moves) -> Result<SwitchUp
             "unexpected VLAN configuration on {name}"
         );
     }
-    Ok(SwitchUpdate { state, changed, missing_ports })
+    Ok(SwitchUpdate { state, changed, missing_ifaces })
 }

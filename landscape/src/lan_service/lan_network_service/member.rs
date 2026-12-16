@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
 use landscape_common::domain::lan::{
-    network::LanNetworkConfig,
+    network::{LanIfaceStatus, LanNetworkConfig, LanXdpFallback},
     route::{
         RouteLanServiceConfig,
         dataplane::{LanMemberConfig, LanMemberContext},
@@ -90,6 +90,7 @@ struct MemberHandle {
     // Stop the producer before restoring hardware stripping and removing TC.
     native: Option<(XdpLanMemberHandle, VlanRxGuard)>,
     tc: TcLanMemberHandle,
+    fallback: Option<LanXdpFallback>,
 }
 
 impl MemberHandle {
@@ -114,6 +115,42 @@ pub struct LanMemberManager {
 }
 
 impl LanMemberManager {
+    /// Match the live link and query our program IDs, including when a hook
+    /// has been detached externally since the last reconciliation.
+    pub fn iface_status(&self, state: &LanSwitchState) -> Vec<LanIfaceStatus> {
+        state
+            .ports
+            .iter()
+            .map(|(name, port)| {
+                let mut status = LanIfaceStatus {
+                    iface_name: name.clone(),
+                    ifindex: port.link.index,
+                    up: port.link.up,
+                    routed_vids: Vec::new(),
+                    tc: false,
+                    xdp: false,
+                    xdp_fallback: Some(LanXdpFallback::RouteInactive),
+                };
+                if let Some((config, handle)) = self.active.get(&port.link.index) {
+                    status.tc = handle.tc.is_attached();
+                    status.xdp = handle.native.as_ref().is_some_and(|(xdp, _)| xdp.is_attached());
+                    status.xdp_fallback = if status.xdp {
+                        None
+                    } else {
+                        Some(handle.fallback.unwrap_or(LanXdpFallback::Detached))
+                    };
+                    status.routed_vids = config
+                        .native
+                        .iter()
+                        .chain(config.tagged.iter().flatten())
+                        .map(|ctx| ctx.lan_vid)
+                        .collect();
+                }
+                status
+            })
+            .collect()
+    }
+
     pub fn needs_repair(&self) -> bool {
         self.active.values().any(|(_, handle)| !handle.is_attached())
     }
@@ -213,26 +250,33 @@ impl LanMemberManager {
                     continue;
                 }
             };
-            let mut handle = MemberHandle { native: None, tc };
-            if rt.xdp_attach().check_allowed(index).is_ok()
-                && state.ports.values().any(|p| p.link.index == index && !p.is_vlan_device)
-            {
+            let mut handle = MemberHandle { native: None, tc, fallback: None };
+            if state.ports.values().any(|p| p.link.index == index && p.is_vlan_device) {
+                handle.fallback = Some(LanXdpFallback::VlanDevice);
+            } else if rt.xdp_attach().check_allowed(index).is_err() {
+                handle.fallback = Some(LanXdpFallback::NotRequested);
+            } else {
+                let mut stage = LanXdpFallback::LoadFailed;
                 let mut install = || -> Result<_> {
                     let routes = match &self.xdp_workers {
                         Some(workers) => workers,
                         None => self.xdp_workers.insert(XdpLanMemberRoutes::load(rt)?),
                     };
+                    stage = LanXdpFallback::VlanOffload;
                     let guard = VlanRxGuard::disable(index)?;
+                    stage = LanXdpFallback::AttachFailed;
                     let native = XdpLanMemberHandle::install(rt, index, &config, routes)?;
+                    stage = LanXdpFallback::HandoffFailed;
                     // Until the handoff consumer is active, intact XDP_PASS
                     // frames are still correctly classified by ordinary TC.
                     let tc =
                         TcLanMemberHandle::install_with_handoff(index, &config, workers, true)?;
-                    Ok(MemberHandle { native: Some((native, guard)), tc })
+                    Ok(MemberHandle { native: Some((native, guard)), tc, fallback: None })
                 };
                 match install() {
                     Ok(accelerated) => handle = accelerated,
                     Err(error) => {
+                        handle.fallback = Some(stage);
                         tracing::warn!(index, %error, "native LAN XDP unavailable, keeping TC")
                     }
                 }

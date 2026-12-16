@@ -96,21 +96,21 @@ impl LanNetworkService {
         Ok(())
     }
 
-    pub async fn port_memberships(
+    pub async fn iface_memberships(
         &self,
         name: &str,
     ) -> Result<Vec<LanNetworkMemberConfig>, DbError> {
-        self.members.port_memberships(name).await
+        self.members.iface_memberships(name).await
     }
 
-    pub async fn replace_port(
+    pub async fn replace_iface_memberships(
         &self,
         name: &str,
         versions: &std::collections::BTreeMap<Uuid, f64>,
         tagged: &std::collections::BTreeMap<Uuid, bool>,
     ) -> Result<Vec<LanNetworkMemberConfig>, DbError> {
         let _guard = self.topology_lock.lock().await;
-        self.members.replace_port(name, versions, tagged).await
+        self.members.replace_iface_memberships(name, versions, tagged).await
     }
 
     pub async fn interfaces(&self) -> Result<Vec<LanInterface>, DbError> {

@@ -32,5 +32,5 @@ pub struct LanMemberContext {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LanMemberConfig {
     pub native: Option<LanMemberContext>,
-    pub tagged: [Option<LanMemberContext>; crate::domain::lan::network::MAX_TAGGED_LANS_PER_PORT],
+    pub tagged: [Option<LanMemberContext>; crate::domain::lan::network::MAX_TAGGED_LANS_PER_IFACE],
 }

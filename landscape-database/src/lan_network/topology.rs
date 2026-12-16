@@ -5,7 +5,7 @@ use landscape_common::domain::{
         dhcpv4::config::DHCPv4ServiceConfig,
         network::{
             LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError, svi_name,
-            validate_port_modes,
+            validate_iface_modes,
         },
     },
 };
@@ -186,7 +186,7 @@ pub(super) async fn clear_dependencies(
 }
 
 impl LanNetworkMemberRepository {
-    pub async fn port_memberships(
+    pub async fn iface_memberships(
         &self,
         name: &str,
     ) -> Result<Vec<LanNetworkMemberConfig>, DbError> {
@@ -203,7 +203,7 @@ impl LanNetworkMemberRepository {
 
     /// Check the entire original set so that additions by another editor
     /// cannot be deleted implicitly. Release the previous PVID first.
-    pub async fn replace_port(
+    pub async fn replace_iface_memberships(
         &self,
         name: &str,
         versions: &BTreeMap<DBId, f64>,
@@ -218,9 +218,9 @@ impl LanNetworkMemberRepository {
             {
                 return Err(UpsertErr::Conflict);
             }
-            // A full port can swap its PVID with a tagged LAN. Check the final
+            // An interface at capacity can swap its PVID with a tagged LAN. Check the final
             // set once, before the old PVID is temporarily promoted to tagged.
-            validate_port_modes(name, tagged.values().copied()).map_err(reject)?;
+            validate_iface_modes(name, tagged.values().copied()).map_err(reject)?;
             for m in &current {
                 if !tagged.contains_key(&m.lan_network_id) {
                     Writer::delete_and_get_in_tx(txn, self, (m.lan_network_id, name.to_owned()))
@@ -247,7 +247,7 @@ impl LanNetworkMemberRepository {
                     };
                     config.validate().map_err(DbError::from)?;
                     check_member(txn, &config).await?;
-                    // Versions and modes were checked for the whole port in this transaction.
+                    // Versions and modes were checked for the whole interface in this transaction.
                     let change = Writer::upsert_in_tx(txn, config).await?;
                     result.insert(id, change.new);
                 }
