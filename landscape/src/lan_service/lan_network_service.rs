@@ -1,4 +1,6 @@
 //! LAN configuration and switch lifecycle.
+mod member;
+pub use member::build_member_configs;
 mod startup;
 pub use startup::bridge_mac;
 use std::collections::HashMap;

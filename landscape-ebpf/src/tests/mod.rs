@@ -54,6 +54,11 @@ pub(crate) mod test_xdp_chain_stage {
 }
 
 #[cfg(feature = "test-chain")]
+pub(crate) mod test_tc_lan_member {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bpf_rs/test_tc_lan_member.skel.rs"));
+}
+
+#[cfg(feature = "test-chain")]
 pub(crate) mod test_tc_egress_root_proto {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bpf_rs/test_tc_egress_root_proto.skel.rs"));
 }

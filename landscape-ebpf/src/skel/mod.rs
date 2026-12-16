@@ -29,6 +29,9 @@ pub mod tc_lan_dao;
 #[path = "../bpf_rs/tc_lan_ingress_route.skel.rs"]
 pub mod tc_lan_ingress_route;
 #[rustfmt::skip]
+#[path = "../bpf_rs/tc_lan_member.skel.rs"]
+pub mod tc_lan_member;
+#[rustfmt::skip]
 #[path = "../bpf_rs/tc_mss.skel.rs"]
 pub mod tc_mss;
 #[rustfmt::skip]

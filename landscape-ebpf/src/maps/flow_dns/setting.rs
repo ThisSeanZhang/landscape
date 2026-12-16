@@ -94,7 +94,7 @@ where
     flow_dns_outer_map.update(key_value, value_value, MapFlags::ANY)
 }
 
-#[cfg(all(test, any(feature = "test-route", feature = "bench")))]
+#[cfg(all(test, any(feature = "test-route", feature = "test-chain", feature = "bench")))]
 pub(crate) fn create_flow_dns_inner_map_v4<T>(
     flow_dns_outer_map: &T,
     flow_id: u32,
@@ -187,7 +187,7 @@ where
     flow_dns_outer_map.update(key_value, value_value, MapFlags::ANY)
 }
 
-#[cfg(all(test, any(feature = "test-route", feature = "bench")))]
+#[cfg(all(test, any(feature = "test-route", feature = "test-chain", feature = "bench")))]
 pub(crate) fn create_flow_dns_inner_map_v6<T>(
     flow_dns_outer_map: &T,
     flow_id: u32,

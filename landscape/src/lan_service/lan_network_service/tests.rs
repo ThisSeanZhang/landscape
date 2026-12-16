@@ -293,3 +293,45 @@ async fn upgrade_moves_only_recorded_ports_and_keeps_gateway_across_restart() ->
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
+async fn member_configs_use_live_svis_and_only_enabled_routes() -> Result<()> {
+    use landscape_common::domain::lan::route::RouteLanServiceConfig;
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let service = setup().await;
+    ip("link add p0 type dummy");
+    let mut routes = Vec::new();
+    for vid in (1..=9).rev() {
+        let mut lan = network(vid);
+        lan.mac = Some(MacAddr(2, 0, 0, 0, 1, vid as u8));
+        let lan = service.create(lan).await?;
+        service.save_member(lan.id, "p0".into(), vid != 1, None).await?;
+        routes.push(RouteLanServiceConfig {
+            lan_network_id: lan.id,
+            enable: true,
+            update_at: 0.,
+            static_routes: None,
+        });
+    }
+    let state = service.initialize(MAC).await?.unwrap().state;
+    let networks = service.list().await?;
+    let index = state.ports["p0"].link.index;
+    let configs = build_member_configs(&state, &networks, &routes)?;
+    assert_eq!(configs.len(), 1);
+    let config = configs[&index];
+    assert_eq!(config.native.unwrap().lan_vid, 1);
+    for (idx, slot) in config.tagged.iter().enumerate() {
+        let vid = idx as u16 + 2;
+        let ctx = slot.unwrap();
+        assert_eq!(ctx.lan_vid, vid);
+        assert_eq!(ctx.svi_ifindex, state.interfaces[&vid].index);
+        assert_eq!(ctx.gateway_mac, state.interfaces[&vid].mac);
+    }
+    routes[0].enable = false;
+    routes.pop();
+    let config = build_member_configs(&state, &networks, &routes)?[&index];
+    assert!(config.native.is_none() && config.tagged[7].is_none());
+    assert!(build_member_configs(&state, &networks, &[])?.is_empty());
+    Ok(())
+}
