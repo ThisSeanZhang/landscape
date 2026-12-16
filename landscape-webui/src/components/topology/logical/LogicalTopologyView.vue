@@ -74,7 +74,7 @@ let fitRafHandle: number | null = null;
 const graphData = computed(() =>
   buildLogicalTopology({
     devs: ifaceNodeStore.net_devs,
-    topology: lanTopology.snapshot?.topology ?? { networks: [], members: [] },
+    topology: lanTopology.snapshot ?? { networks: [], members: [] },
     svis: lanTopology.status?.svis,
     wanLinks: wanLinkStore.links,
     wanStatuses: wanLinkStore.status,

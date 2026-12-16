@@ -2,26 +2,34 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { NetDev } from "@/lib/network/dev";
-import { nativeOnly, svi } from "@/lib/network/lan";
+import { nativeOnly, lanIface, lanVid } from "@/lib/network/lan";
 import { useLanEditor } from "./useLanEditor";
 import MembershipMode from "./MembershipMode.vue";
 import IfaceStatus from "./IfaceStatus.vue";
 
 const props = defineProps<{ dev: NetDev }>();
 const { t } = useI18n();
-const { base, draft, dirty, selected } = useLanEditor();
+const { base, topology, dirty, selected } = useLanEditor();
 const rows = computed(() =>
-  draft.value.networks.map((n) => {
-    const member = draft.value.members.find(
-      (m) => m.lan_network_id === n.id && m.iface_name === props.dev.name,
-    );
-    return {
-      id: n.id,
-      vid: n.vid,
-      label: n.name || svi(n.vid),
-      mode: member ? (member.tagged ? "tagged" : "native") : "off",
-    };
-  }),
+  topology.value.networks
+    .filter(
+      (n) =>
+        n.mode.t === "vlan_filtering" ||
+        n.mode.create_bridge ||
+        n.mode.iface_name === props.dev.name,
+    )
+    .map((n) => {
+      const member = topology.value.members.find(
+        (m) => m.lan_network_id === n.id && m.iface_name === props.dev.name,
+      );
+      return {
+        id: n.id,
+        vid: lanVid(n),
+        direct: n.mode.t === "interface" && !n.mode.create_bridge,
+        label: n.name || lanIface(n),
+        mode: member ? (member.tagged ? "tagged" : "native") : "off",
+      };
+    }),
 );
 </script>
 <template>
@@ -40,21 +48,21 @@ const rows = computed(() =>
       <n-flex align="center" justify="space-between" size="small">
         <n-flex align="center" justify="space-between" style="width: 100%">
           <n-button text type="primary" @click="selected = row.id"
-            >{{ row.label }} · VID {{ row.vid }}</n-button
+            >{{ row.label }}{{ row.vid ? " · VID " + row.vid : "" }}</n-button
           >
           <IfaceStatus
-            v-if="!dirty && row.mode !== 'off'"
+            v-if="!dirty && row.vid && row.mode !== 'off'"
             :name="dev.name"
             :vid="row.vid"
           />
         </n-flex>
         <MembershipMode
-          v-if="row.id"
+          v-if="row.id && !row.direct"
           :id="row.id"
           :label="row.label"
           :name="dev.name"
           :mode="row.mode"
-          :only-native="nativeOnly(dev)"
+          :only-native="!row.vid || nativeOnly(dev)"
           available
         />
       </n-flex>

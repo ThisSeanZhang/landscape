@@ -18,7 +18,9 @@ const { t } = useI18n();
 
 const topology = useLanTopologyStore();
 const conflict = computed(() =>
-  topology.snapshot?.topology.networks.find((n) => n.vid === vlanId.value),
+  topology.snapshot?.networks.find(
+    (n) => n.mode.t === "vlan_filtering" && n.mode.vid === vlanId.value,
+  ),
 );
 const loading = ref(false);
 const vlanId = ref<number | null>(100);
@@ -93,7 +95,7 @@ async function submit() {
           :feedback="
             conflict
               ? t('lan.issue.conflict', {
-                  vid: conflict.vid,
+                  vid: vlanId,
                   owner: conflict.name || 'LAN',
                 })
               : undefined

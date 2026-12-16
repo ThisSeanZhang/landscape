@@ -26,9 +26,15 @@ export const useLanNetworkStore = defineStore("lan_network", () => {
   }
 
   const options = computed(() =>
-    networks.value.map(({ id, name, vid }) => ({
+    networks.value.map(({ id, name, vid, iface_name }) => ({
       value: id,
-      label: name ? `${name} · VID ${vid}` : `VID ${vid}`,
+      label: !vid
+        ? name && name !== iface_name
+          ? name + " · " + iface_name
+          : iface_name
+        : name
+          ? `${name} · VID ${vid}`
+          : `VID ${vid}`,
     })),
   );
   function label(id?: string | null) {

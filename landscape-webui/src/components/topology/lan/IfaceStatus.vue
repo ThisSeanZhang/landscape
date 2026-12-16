@@ -8,7 +8,11 @@ const store = useLanTopologyStore();
 const iface = computed(() =>
   store.status?.ifaces.find((p) => p.iface_name === props.name),
 );
-const routed = computed(() => iface.value?.routed_vids.includes(props.vid));
+const routed = computed(() =>
+  props.vid === 0
+    ? iface.value?.tc
+    : iface.value?.routed_vids.includes(props.vid),
+);
 </script>
 <template>
   <div class="runtime">

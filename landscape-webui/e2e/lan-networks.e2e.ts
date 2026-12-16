@@ -1,22 +1,26 @@
 import { expect, test } from "./fixtures";
-import type {
-  LanTopologySnapshot,
-  ReplaceLanTopology,
-} from "@landscape-router/types/api/schemas";
+import type { LanTopology } from "@landscape-router/types/api/schemas";
 
-test("edits LAN membership as a draft and applies a single topology", async ({
+test("saves one LAN or one interface and blocks occupied VIDs", async ({
   page,
 }) => {
   const id = "00000000-0000-4000-8000-000000000010";
   const ifaces = ["lan0", "lan1", "lan1.30"];
-  let saved: LanTopologySnapshot = {
-    revision: "a",
-    topology: {
-      networks: [{ id, vid: 10, name: "Office", pcp: 0 }],
-      members: [{ lan_network_id: id, iface_name: "lan0", tagged: false }],
-    },
+  const saved: LanTopology = {
+    networks: [
+      {
+        id,
+        mode: { t: "vlan_filtering", vid: 10, pcp: 0 },
+        name: "Office",
+        update_at: 1,
+      },
+    ],
+    members: [
+      { lan_network_id: id, iface_name: "lan0", tagged: false, update_at: 1 },
+    ],
   };
-  const changes: ReplaceLanTopology[] = [];
+  const changes: string[] = [];
+  const guest = "00000000-0000-4000-8000-000000000020";
   let stale = false;
   let assigned = false;
   const routeRequests: string[] = [];
@@ -53,21 +57,45 @@ test("edits LAN membership as a draft and applies a single topology", async ({
     const path = new URL(req.url()).pathname.split("/services/")[1];
     let data: unknown = [];
     if (path === "lan-networks/topology") {
-      if (req.method() === "PUT") {
-        if (stale)
-          return route.fulfill({
-            status: 409,
-            json: { error_id: "config.conflict" },
-          });
-        const change = req.postDataJSON() as ReplaceLanTopology;
-        changes.push(change);
-        saved = { revision: String(changes.length), topology: change.topology };
-      }
+      expect(req.method()).toBe("GET");
       data = saved;
+    } else if (path === "lan-networks" && req.method() === "POST") {
+      const lan = { ...req.postDataJSON(), id: guest, update_at: 2 };
+      saved.networks.push(lan);
+      changes.push(path);
+      data = lan;
+    } else if (path.startsWith("lan-networks/ifaces/")) {
+      const name = path.split("/").pop()!;
+      const { versions, tagged_by_network } = req.postDataJSON();
+      expect(versions).toEqual(name === "lan0" ? { [id]: 1 } : {});
+      saved.members = saved.members.filter((m) => m.iface_name !== name);
+      for (const [lan_network_id, tagged] of Object.entries(
+        tagged_by_network,
+      )) {
+        saved.members.push({
+          iface_name: name,
+          lan_network_id,
+          tagged: !!tagged,
+          update_at: 3,
+        });
+      }
+      data = saved.members.filter((m) => m.iface_name === name);
+      changes.push(path);
+    } else if (path === "lan-networks/" + guest && req.method() === "DELETE") {
+      saved.networks.pop();
+      saved.members = saved.members.filter((m) => m.lan_network_id !== guest);
+      changes.push(path);
+    } else if (path === "lan-networks/" + id && stale) {
+      return route.fulfill({
+        status: 409,
+        json: { error_id: "config.conflict" },
+      });
     } else if (path === "lan/networks")
-      data = saved.topology.networks.map((n) => ({
+      data = saved.networks.map((n) => ({
         ...n,
-        iface_name: "ld_sw." + n.vid,
+        vid: n.mode.t === "vlan_filtering" ? n.mode.vid : undefined,
+        iface_name:
+          n.mode.t === "interface" ? n.mode.iface_name : "ld_sw." + n.mode.vid,
       }));
     else if (path === "lan-networks/status")
       data = {
@@ -87,7 +115,7 @@ test("edits LAN membership as a draft and applies a single topology", async ({
       };
     else if (path === "lan/orphans" && !assigned)
       data = [
-        { id: "orphan", kind: "route", enable: true, iface_name: "old-lan" },
+        { id: "orphan", kind: "dhcp_v4", enable: true, iface_name: "old-lan" },
       ];
     else if (path === "lan/orphans/orphan/" + id && req.method() === "PUT")
       assigned = true;
@@ -109,7 +137,7 @@ test("edits LAN membership as a draft and applies a single topology", async ({
     app.getByText("XDP not enabled for this interface"),
   ).toBeVisible();
   const btn = (name: string) => app.getByRole("button", { name, exact: true });
-  const apply = btn("Apply changes");
+  const apply = btn("Save LAN");
   const confirm = () =>
     page.locator(".n-popconfirm").getByRole("button").last().click();
   await app.locator(".n-select").first().click();
@@ -146,11 +174,19 @@ test("edits LAN membership as a draft and applies a single topology", async ({
   await vid.blur();
   await expect(app.getByText(/VID 30 is already used/)).toBeVisible();
   await expect(apply).toBeDisabled();
+  await vid.fill("10");
+  await vid.blur();
+  await expect(app.getByText(/VID 10 is already used by Office/)).toBeVisible();
+  await expect(apply).toBeDisabled();
   await vid.fill("20");
   await vid.blur();
+  await apply.click();
+  await expect(apply).toBeHidden();
+  expect(changes).toEqual(["lan-networks"]);
   const primary = app.locator(".iface").filter({ hasText: "lan0" });
-  await primary.getByText("Native", { exact: true }).click();
-  await expect(app.getByText(/only one native/)).toBeVisible();
+  await expect(
+    primary.getByText("Native", { exact: true }).locator(".."),
+  ).toHaveClass(/disabled/);
   await primary.getByText("Tagged", { exact: true }).click();
   await expect(
     app
@@ -159,7 +195,7 @@ test("edits LAN membership as a draft and applies a single topology", async ({
       .getByText("Tagged", { exact: true })
       .locator(".."),
   ).toHaveClass(/disabled/);
-  // Editing from the interface panel uses the very same unsaved LAN draft.
+  await expect.poll(() => changes.length).toBe(2);
   await app
     .locator(".tree-name")
     .filter({ hasText: /^lan1$/ })
@@ -170,31 +206,55 @@ test("edits LAN membership as a draft and applies a single topology", async ({
   await membership.getByRole("button", { name: /Guest/ }).click();
   await expect(app.getByLabel("Network name")).toHaveValue("Guest");
 
-  await btn("Validate").click();
-  await expect(page.getByText("The topology is valid")).toBeVisible();
-  expect(changes).toHaveLength(0);
-  await apply.click();
-  await confirm();
-  await expect(app.getByText("Unsaved changes")).toBeHidden();
-  expect(changes).toHaveLength(1);
-  const guest = changes[0].topology.networks[1];
-  expect(guest.name).toBe("Guest");
-  expect(changes[0].topology.members[1]).toMatchObject({
-    lan_network_id: guest.id,
-    iface_name: "lan0",
-    tagged: true,
-  });
-  expect(changes[0].topology.members[2]).toMatchObject({
-    lan_network_id: guest.id,
-    iface_name: "lan1",
-    tagged: false,
-  });
+  await expect.poll(() => changes.length).toBe(3);
+  expect(changes.slice(1)).toEqual([
+    "lan-networks/ifaces/lan0",
+    "lan-networks/ifaces/lan1",
+  ]);
+  expect(saved.members).toHaveLength(3);
   await btn("Remove LAN").click();
   await confirm();
-  await apply.click();
-  await confirm();
-  await expect.poll(() => changes.length).toBe(2);
-  expect(changes[1].delete_ids).toEqual([guest.id]);
+  await expect.poll(() => changes.length).toBe(4);
+  expect(changes[3]).toBe("lan-networks/" + guest);
+  await page.locator(".lan-row").filter({ hasText: "Office" }).click();
+  for (const [label, name, bridge] of [
+    ["Managed bridge", "office-br", true],
+    ["Use existing interface", "docker0", false],
+  ] as const) {
+    await btn("Add LAN").click();
+    await app.locator(".editor .n-select").click();
+    await page
+      .locator(".n-base-select-option")
+      .getByText(label, { exact: true })
+      .click();
+    await expect(vid).toHaveCount(0);
+    const iface = app.getByLabel("Interface name", { exact: true });
+    await iface.fill("lan0");
+    await expect(apply).toBeDisabled();
+    await iface.fill(name);
+    await apply.click();
+    await expect(apply).toBeHidden();
+    expect(saved.networks[1].mode).toEqual({
+      t: "interface",
+      iface_name: name,
+      create_bridge: bridge,
+    });
+    if (bridge) {
+      await expect(
+        app
+          .locator(".iface")
+          .filter({ hasText: "lan0" })
+          .getByText("Native", { exact: true })
+          .locator(".."),
+      ).toHaveClass(/disabled/);
+    } else {
+      await expect(app.locator(".editor .iface")).toHaveCount(0);
+    }
+    await btn("Remove LAN").click();
+    await confirm();
+    await expect.poll(() => saved.networks.length).toBe(1);
+    await page.locator(".lan-row").filter({ hasText: "Office" }).click();
+  }
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(app.getByLabel("Network name")).toBeInViewport();
   await expect(apply).toBeHidden();
@@ -205,8 +265,7 @@ test("edits LAN membership as a draft and applies a single topology", async ({
   await app.getByLabel("Network name").fill("Keep edits");
   await expect(apply).toBeInViewport();
   await apply.click();
-  await confirm();
-  await expect(app.getByText(/topology has changed/)).toBeVisible();
+  await expect(app.getByText(/LAN has changed/)).toBeVisible();
   await expect(app.getByLabel("Network name")).toHaveValue("Keep edits");
   await expect(apply).toBeDisabled();
   expect(routeRequests).toEqual([]);

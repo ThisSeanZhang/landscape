@@ -103,7 +103,7 @@ test("mobile interface list opens a bridge member and allows switching to the to
   await page.route("**/api/v1/services/lan-networks/topology", (route) =>
     route.fulfill({
       json: {
-        data: { revision: "a", topology: { networks: [], members: [] } },
+        data: { networks: [], members: [] },
       },
     }),
   );

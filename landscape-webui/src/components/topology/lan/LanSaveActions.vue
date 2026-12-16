@@ -7,18 +7,8 @@ import { useLanEditor } from "./useLanEditor";
 const { t } = useI18n();
 const store = useLanTopologyStore();
 const ifaceStore = useIfaceNodeStore();
-const {
-  base,
-  dirty,
-  busy,
-  blocked,
-  submit,
-  discard,
-  removed,
-  issues,
-  stale,
-  refresh,
-} = useLanEditor();
+const { base, dirty, busy, blocked, submit, discard, issues, stale, refresh } =
+  useLanEditor();
 </script>
 <template>
   <section
@@ -29,10 +19,10 @@ const {
       store.status?.pending ||
       store.status?.missing_ifaces.length
     "
-    class="draft"
+    class="lan-actions"
   >
     <n-flex v-if="dirty" align="center" size="small">
-      <n-tag type="warning" :bordered="false">{{ t("lan.draft") }}</n-tag>
+      <n-tag type="warning" :bordered="false">{{ t("lan.unsaved") }}</n-tag>
       <n-popconfirm @positive-click="discard">
         <template #trigger
           ><n-button :disabled="!!busy">{{
@@ -42,31 +32,14 @@ const {
         {{ t("lan.leave") }}
       </n-popconfirm>
       <n-button
-        :loading="busy === 'check'"
+        type="primary"
+        :loading="busy"
         :disabled="blocked"
-        @click="submit('check')"
-        >{{ t("lan.check") }}</n-button
+        @click="submit"
       >
-      <n-popconfirm
-        @positive-click="submit('save')"
-        :positive-text="t('common.confirm')"
+        <template #icon><n-icon :component="Checkmark" /></template
+        >{{ t("lan.save") }}</n-button
       >
-        <template #trigger
-          ><n-button
-            type="primary"
-            :loading="busy === 'save'"
-            :disabled="blocked"
-            ><template #icon><n-icon :component="Checkmark" /></template
-            >{{ t("lan.apply") }}</n-button
-          ></template
-        >
-        <div style="max-width: min(320px, 70vw)">
-          {{ t("lan.confirm") }}
-          <div v-if="removed.length">
-            {{ t("lan.cascade", { names: removed.join(", ") }) }}
-          </div>
-        </div>
-      </n-popconfirm>
     </n-flex>
     <n-alert
       v-if="store.failed || ifaceStore.loadState === 'failed'"
@@ -88,13 +61,10 @@ const {
         {{ t("lan.issue." + issue.key, issue.args) }}
       </div></n-alert
     >
-    <n-alert v-if="removed.length" type="warning">{{
-      t("lan.cascade", { names: removed.join(", ") })
-    }}</n-alert>
   </section>
 </template>
 <style scoped>
-.draft {
+.lan-actions {
   display: grid;
   gap: 8px;
   padding: 10px 8px;

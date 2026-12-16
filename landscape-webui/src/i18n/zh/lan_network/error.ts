@@ -1,7 +1,8 @@
 export default {
   "lan_network.duplicate_id": "LAN 标识 {id} 重复。",
   "lan_network.duplicate_member": "接口 {iface_name} 在 LAN {id} 中重复出现。",
-  "lan_network.delete_mismatch": "请确认删除列表与实际移除的 LAN 一致。",
+  "lan_network.invalid_route":
+    "请检查下一跳和子网的地址族是否一致，以及前缀长度是否有效。",
   "lan_network.apply_pending": "LAN 配置已保存，暂未生效，系统将自动重试。",
   "lan_network.duplicate_untagged": "接口 {iface_name} 已有一个 Untagged LAN。",
   "lan_network.too_many_tagged":

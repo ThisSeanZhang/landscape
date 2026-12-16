@@ -5,8 +5,8 @@ import { useElementSize, createReusableTemplate } from "@vueuse/core";
 import { useRoute } from "vue-router";
 import { provideLanEditor } from "../lan/useLanEditor";
 import LanDetailPanel from "../lan/LanDetailPanel.vue";
-import LanDraftActions from "../lan/LanDraftActions.vue";
-import { svi } from "@/lib/network/lan";
+import LanSaveActions from "../lan/LanSaveActions.vue";
+import { lanIface, lanVid } from "@/lib/network/lan";
 import {
   Add,
   Network2,
@@ -77,25 +77,30 @@ const route = useRoute();
 const [DefineDetail, Detail] = createReusableTemplate();
 const {
   base,
-  draft,
+  topology,
   selected: selectedLan,
   busy,
   active,
-  nextVid,
   add,
   dirty,
 } = provideLanEditor(() => emit("refresh"));
 const filteredLans = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
-  return draft.value.networks
+  return topology.value.networks
     .map((n) => ({
       ...n,
-      members: draft.value.members
+      members: topology.value.members
         .filter((m) => m.lan_network_id === n.id)
         .map((m) => m.iface_name),
     }))
     .filter((n) =>
-      matchesQuery(q, n.name, svi(n.vid), "vid " + n.vid, ...n.members),
+      matchesQuery(
+        q,
+        n.name,
+        lanIface(n),
+        "vid " + (lanVid(n) ?? ""),
+        ...n.members,
+      ),
     );
 });
 function closeDetail() {
@@ -112,7 +117,10 @@ watch(
 watch(
   selectedIfaceId,
   (index) => {
-    if (index !== null) selectedLan.value = undefined;
+    if (index !== null) {
+      selectedLan.value = undefined;
+      if (selectedLan.value) selectedIfaceId.value = null;
+    }
   },
   { flush: "sync" },
 );
@@ -120,7 +128,8 @@ watch(
   () => [route.query.lan, base.value] as const,
   ([id, snapshot]) => {
     if (!snapshot || typeof id !== "string") return;
-    if (draft.value.networks.some((n) => n.id === id)) selectedLan.value = id;
+    if (topology.value.networks.some((n) => n.id === id))
+      selectedLan.value = id;
     emit("focus-consumed");
   },
   { immediate: true },
@@ -444,7 +453,7 @@ const shellStyle = computed(() => ({
 <template>
   <div ref="containerRef" class="physical-shell" :style="shellStyle">
     <div class="inventory">
-      <LanDraftActions v-if="!isDrawerMode || !(selectedIface || active)" />
+      <LanSaveActions v-if="!isDrawerMode || !(selectedIface || active)" />
       <n-scrollbar class="physical-main-scroll">
         <div class="physical-main">
           <!-- Toolbar -->
@@ -481,7 +490,7 @@ const shellStyle = computed(() => ({
                 size="small"
                 type="primary"
                 secondary
-                :disabled="!base || !nextVid || !!busy"
+                :disabled="!base || !!busy"
                 @click="
                   searchQuery = '';
                   add();
@@ -1057,7 +1066,7 @@ const shellStyle = computed(() => ({
           <section
             v-if="
               filteredLans.length ||
-              (base && !draft.networks.length && !searchQuery)
+              (base && !topology.networks.length && !searchQuery)
             "
             class="tree-section"
           >
@@ -1087,11 +1096,13 @@ const shellStyle = computed(() => ({
                   <span class="tree-identity">
                     <span class="tree-identity__main"
                       ><span class="tree-name">{{
-                        lan.name || svi(lan.vid)
+                        lan.name || lanIface(lan)
                       }}</span>
-                      <n-tag size="tiny" type="info" round
-                        >VID {{ lan.vid }}</n-tag
-                      ></span
+                      <n-tag size="tiny" type="info" round>{{
+                        lan.mode.t === "vlan_filtering"
+                          ? "VID " + lan.mode.vid
+                          : lan.mode.iface_name
+                      }}</n-tag></span
                     >
                     <span
                       v-if="lan.members.length"
@@ -1552,7 +1563,7 @@ const shellStyle = computed(() => ({
     >
       <div class="drawer-detail">
         <Detail />
-        <LanDraftActions />
+        <LanSaveActions />
       </div>
     </n-drawer>
     <VlanCreateModal

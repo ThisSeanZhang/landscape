@@ -1,7 +1,6 @@
 import type {
   LanTopology,
-  LanTopologySnapshot,
-  ReplaceLanTopology,
+  LanNetworkConfig,
   WanLinkVlanConfig,
 } from "@landscape-router/types/api/schemas";
 import type { NetDev } from "./dev";
@@ -52,73 +51,95 @@ export function availableVid(
   topology: LanTopology,
   reserved: Map<number, string>,
 ) {
-  const taken = new Set([
-    ...reserved.keys(),
-    ...topology.networks.map((n) => n.vid),
-  ]);
+  const taken = new Set([...reserved.keys(), ...topology.networks.map(lanVid)]);
   for (let vid = 1; vid <= 4094; vid++) if (!taken.has(vid)) return vid;
 }
 
-export function replacement(
-  base: LanTopologySnapshot,
-  topology: LanTopology,
-): ReplaceLanTopology {
-  const kept = new Set(topology.networks.map((n) => n.id));
-  return {
-    revision: base.revision,
-    topology,
-    delete_ids: base.topology.networks.flatMap((n) =>
-      n.id && !kept.has(n.id) ? [n.id] : [],
-    ),
-  };
+export function lanVid(n: LanNetworkConfig) {
+  return n.mode.t === "vlan_filtering" ? n.mode.vid : undefined;
 }
 
-export function checkDraft(
-  topology: LanTopology,
+export function lanIface(n: LanNetworkConfig) {
+  return n.mode.t === "interface" ? n.mode.iface_name : svi(n.mode.vid);
+}
+
+export function checkNetwork(
+  network: LanNetworkConfig,
+  saved: LanTopology,
   reserved: Map<number, string>,
-  devs: NetDev[],
 ) {
   const issues: { key: string; args: Record<string, string | number> }[] = [];
-  const vids = new Map(reserved);
-  for (const n of topology.networks) {
-    const name = n.name || `VID ${n.vid}`;
-    if (!Number.isInteger(n.vid) || n.vid < 1 || n.vid > 4094)
+  const name = network.name || lanIface(network);
+  const mode = network.mode;
+  if (mode.t === "vlan_filtering") {
+    const { vid, pcp } = mode;
+    const occupied = saved.networks.find(
+      (n) => n.id !== network.id && lanVid(n) === vid,
+    );
+    const owner = occupied
+      ? occupied.name || lanIface(occupied)
+      : reserved.get(vid);
+    if (!Number.isInteger(vid) || vid < 1 || vid > 4094)
       issues.push({ key: "vid", args: { name } });
-    else if (vids.has(n.vid))
-      issues.push({
-        key: "conflict",
-        args: { vid: n.vid, owner: vids.get(n.vid)! },
-      });
-    vids.set(n.vid, name);
-    if (
-      n.pcp !== undefined &&
-      (!Number.isInteger(n.pcp) || n.pcp < 0 || n.pcp > 7)
-    )
+    else if (owner !== undefined)
+      issues.push({ key: "conflict", args: { vid, owner } });
+    if (pcp !== undefined && (!Number.isInteger(pcp) || pcp < 0 || pcp > 7))
       issues.push({ key: "pcp", args: { name } });
+  } else {
+    const iface = mode.iface_name;
     if (
-      n.mac &&
-      (!/^[a-f\d][02468ace](:[a-f\d]{2}){5}$/i.test(n.mac) ||
-        n.mac === "00:00:00:00:00:00")
+      !iface ||
+      iface.length > 15 ||
+      /[\s/:]/.test(iface) ||
+      ["lo", ".", "..", "ld_sw"].includes(iface) ||
+      iface.startsWith("ld_sw.")
     )
-      issues.push({ key: "mac", args: { name } });
+      issues.push({ key: "iface", args: {} });
+    else if (
+      saved.networks.some(
+        (n) => n.id !== network.id && lanIface(n) === iface,
+      ) ||
+      saved.members.some((m) => m.iface_name === iface)
+    )
+      issues.push({ key: "in_use", args: { iface } });
   }
-  const byIface = new Map<string, { native: number; tagged: number }>();
-  for (const m of topology.members) {
-    const iface = m.iface_name;
-    const dev = devs.find((d) => d.name === iface);
-    if (m.tagged && dev && nativeOnly(dev))
-      issues.push({ key: "native_only", args: { iface } });
-    const count = byIface.get(iface) ?? { native: 0, tagged: 0 };
-    if (m.tagged) count.tagged++;
-    else count.native++;
-    byIface.set(iface, count);
-  }
-  for (const [iface, c] of byIface) {
-    if (c.native > 1) issues.push({ key: "native_limit", args: { iface } });
-    if (c.tagged > maxTagged)
-      issues.push({ key: "tag_limit", args: { iface, max: maxTagged } });
-  }
+  const mac = network.mac;
+  if (
+    mac &&
+    (!/^[a-f\d][02468ace](:[a-f\d]{2}){5}$/i.test(mac) ||
+      mac === "00:00:00:00:00:00")
+  )
+    issues.push({ key: "mac", args: { name } });
   return issues;
+}
+
+export function membershipOptions(
+  topology: LanTopology,
+  id: string,
+  name: string,
+) {
+  const network = topology.networks.find((n) => n.id === id);
+  const others = topology.members.filter(
+    (m) => m.iface_name === name && m.lan_network_id !== id,
+  );
+  const exclusive = topology.networks.some(
+    (n) =>
+      n.mode.t === "interface" &&
+      (n.mode.iface_name === name ||
+        others.some((m) => m.lan_network_id === n.id)),
+  );
+  const blocked =
+    exclusive ||
+    !network ||
+    (network.mode.t === "interface" &&
+      (!network.mode.create_bridge || others.length > 0));
+  return {
+    native: !blocked && !others.some((m) => !m.tagged),
+    tagged:
+      !blocked &&
+      network?.mode.t === "vlan_filtering" &&
+      others.filter((m) => m.tagged).length < maxTagged,
+  };
 }
 
 // Plain HTTP on a LAN may lack randomUUID even when getRandomValues is available.

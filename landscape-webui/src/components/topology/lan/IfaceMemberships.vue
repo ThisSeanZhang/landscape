@@ -6,10 +6,15 @@ import { isLanIface } from "@/lib/network/lan";
 import type { NetDev } from "@/lib/network/dev";
 const { t } = useI18n();
 const props = defineProps<{ dev: NetDev }>();
-const { base, draft, selected } = useLanEditor();
+const { base, topology, selected } = useLanEditor();
 const emit = defineEmits<{ select: [] }>();
 const rows = computed(() => {
-  const data = draft.value;
+  const data = topology.value;
+  const direct = data.networks.find(
+    (n) => n.mode.t === "interface" && n.mode.iface_name === props.dev.name,
+  );
+  if (direct?.id)
+    return [{ lan_network_id: direct.id, lan: direct, tagged: false }];
   return data.members
     .filter((m) => m.iface_name === props.dev.name)
     .map((m) => ({
@@ -32,7 +37,11 @@ function open(lan?: string) {
       :title="m.lan?.name"
       @click.stop="open(m.lan_network_id)"
     >
-      {{ m.tagged ? "Tagged" : "Native" }} {{ m.lan?.vid }}
+      {{
+        m.lan?.mode.t === "interface"
+          ? m.lan.name || m.lan.mode.iface_name
+          : (m.tagged ? "Tagged " : "Native ") + m.lan?.mode.vid
+      }}
     </button>
     <button
       v-if="!rows.length"

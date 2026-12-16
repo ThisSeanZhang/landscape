@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
 import {
   availableVid,
-  checkDraft,
+  checkNetwork,
+  membershipOptions,
   isLanIface,
   nativeOnly,
-  replacement,
   wireVids,
 } from "./lan";
 import { NetDev } from "./dev";
@@ -28,8 +28,8 @@ const vlan = new NetDev({
 });
 const topology: LanTopology = {
   networks: [
-    { id: "a", name: "Home", vid: 10 },
-    { id: "b", vid: 20 },
+    { id: "a", name: "Home", mode: { t: "vlan_filtering", vid: 10 } },
+    { id: "b", mode: { t: "vlan_filtering", vid: 20 } },
   ],
   members: [
     { iface_name: "eth0", lan_network_id: "a", tagged: false },
@@ -46,45 +46,47 @@ it("reserves Linux VLAN, WAN and QinQ VIDs for the LAN editor", () => {
     ],
   );
   expect(availableVid(topology, used)).toBe(5);
-  expect(checkDraft(topology, used, [dev])).toEqual([]);
-  expect(
-    checkDraft({ networks: [{ vid: 3 }], members: [] }, used, [])[0].key,
-  ).toBe("conflict");
+  const first = topology.networks[0];
+  expect(checkNetwork(first, topology, used)).toEqual([]);
+  for (const vid of [3, 20])
+    expect(
+      checkNetwork(
+        { ...first, mode: { t: "vlan_filtering", vid } },
+        topology,
+        used,
+      )[0].key,
+    ).toBe("conflict");
   expect(isLanIface(vlan)).toBe(true);
   expect(isLanIface(new NetDev({ ...dev, managed: false }))).toBe(false);
   expect(nativeOnly(new NetDev({ ...dev, wifi_mode: "ap" }))).toBe(true);
-  expect(
-    checkDraft(
-      {
-        networks: topology.networks,
-        members: [{ lan_network_id: "a", iface_name: "eth0.1", tagged: true }],
-      },
-      used,
-      [vlan],
-    )[0].key,
-  ).toBe("native_only");
+  expect(nativeOnly(vlan)).toBe(true);
 });
 
-it("checks native and tagged limits and lists only explicitly removed UUIDs", () => {
-  const members = Array.from({ length: 11 }, (_, i) => ({
-    lan_network_id: String(i),
-    iface_name: dev.name,
-    tagged: i >= 2,
-  }));
+it("checks membership against the saved owners", () => {
+  expect(membershipOptions(topology, "b", "eth0")).toEqual({
+    native: false,
+    tagged: true,
+  });
+  const bridge = {
+    id: "c",
+    mode: { t: "interface" as const, iface_name: "br0", create_bridge: true },
+  };
+  const mixed = { ...topology, networks: [...topology.networks, bridge] };
+  expect(membershipOptions(mixed, "c", "eth0")).toEqual({
+    native: false,
+    tagged: false,
+  });
+  expect(membershipOptions(mixed, "c", "eth1")).toEqual({
+    native: true,
+    tagged: false,
+  });
   expect(
-    checkDraft({ ...topology, members }, new Map(), [dev]).map((i) => i.key),
-  ).toEqual(["native_limit", "tag_limit"]);
-  expect(
-    checkDraft({ ...topology, members: members.slice(1, 10) }, new Map(), [
-      dev,
-    ]),
-  ).toEqual([]);
-  expect(
-    replacement(
-      { revision: "r", topology },
-      { networks: [topology.networks[1]], members: [] },
-    ).delete_ids,
-  ).toEqual(["a"]);
+    checkNetwork(
+      { ...bridge, mode: { ...bridge.mode, iface_name: "eth0" } },
+      mixed,
+      new Map(),
+    )[0].key,
+  ).toBe("in_use");
 });
 
 it("renders LAN UUIDs and SVI metrics instead of treating trunk interfaces as networks", () => {

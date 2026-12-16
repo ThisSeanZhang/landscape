@@ -1,4 +1,4 @@
-import { svi } from "./lan";
+import { lanIface, lanVid } from "./lan";
 import { NetDev } from "@/lib/network/dev";
 import type { WanLink } from "@/lib/wan/wan_link";
 import {
@@ -441,14 +441,14 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   nodes.push(...wanNodes);
 
   // ── Column 2: LAN Networks (and docker0) ─────────────────────────────────
-  const bySvi = new Map(input.topology?.networks.map((n) => [svi(n.vid), n]));
+  const bySvi = new Map(input.topology?.networks.map((n) => [lanIface(n), n]));
   const lanDevs = sortByName(
     realDevs.filter(
       (dev) =>
         dev.controller_id === undefined &&
         (dev.present || dev.controller_name === undefined) &&
         ((!input.topology && dev.zone_type === IfaceZoneType.lan) ||
-          dev.name === "docker0"),
+          (dev.name === "docker0" && !bySvi.has(dev.name))),
     ),
   ).sort((a, b) => {
     // Bridges first, then standalone LAN, then docker0 last.
@@ -466,11 +466,13 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   });
 
   // Managed SVIs are excluded from the physical interface inventory.
-  const managed = [...bySvi].map(([name, network]) => {
-    const live = input.svis?.find((s) => s.vid === network.vid);
+  const managed = [...bySvi].map(([name, network], i) => {
+    const existing = realDevs.find((d) => d.name === name);
+    if (network.mode.t === "interface" && existing) return existing;
+    const live = input.svis?.find((s) => s.vid === lanVid(network));
     return new NetDev({
       name,
-      index: live?.ifindex ?? -network.vid,
+      index: live?.ifindex ?? -(i + 1),
       dev_type: "ethernet",
       dev_kind: "vlan",
       zone_type: IfaceZoneType.lan,
@@ -533,7 +535,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         kind: "lan_network",
         title: network?.name || lanDev.name,
         networkId: network?.id,
-        vid: network?.vid,
+        vid: network && lanVid(network),
         ifaces,
         ifaceName: lanDev.name,
         manageIfaceName: lanDev.name,

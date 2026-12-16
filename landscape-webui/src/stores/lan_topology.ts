@@ -2,17 +2,15 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import type {
   LanSwitchStatus,
-  LanTopologySnapshot,
-  ReplaceLanTopology,
+  LanTopology,
 } from "@landscape-router/types/api/schemas";
 import {
   getLanTopology,
   lanSwitchStatus,
-  replaceLanTopology,
 } from "@landscape-router/types/api/lan-network/lan-network";
 
 export const useLanTopologyStore = defineStore("lan_topology", () => {
-  const snapshot = ref<LanTopologySnapshot>();
+  const snapshot = ref<LanTopology>();
   const status = ref<LanSwitchStatus>();
   const failed = ref(false);
   let sequence = 0;
@@ -40,12 +38,5 @@ export const useLanTopologyStore = defineStore("lan_topology", () => {
       if (id === sequence) failed.value = true;
     }
   }
-  async function save(request: ReplaceLanTopology) {
-    const result = await replaceLanTopology(request);
-    sequence++;
-    snapshot.value = result;
-    failed.value = false;
-    return result;
-  }
-  return { snapshot, status, failed, refresh, refreshStatus, save };
+  return { snapshot, status, failed, refresh, refreshStatus };
 });

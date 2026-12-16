@@ -20,7 +20,6 @@ const busy = ref<string>();
 const labels: Record<string, string> = {
   dhcp_v4: "DHCPv4",
   ipv6: "LAN IPv6",
-  route: "LAN Route",
 };
 const filtered = computed(() => {
   const query = props.query.trim().toLowerCase();
