@@ -169,26 +169,23 @@ mod tests {
 
     const CLIENT_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
     const TEST_IFINDEX: u32 = 6;
+    const TEST_VID: u16 = 10;
     const ROUTER_ADDR: &str = "fd00::1";
 
-    /// Inserts a ROUTE_TYPE_LAN entry into rt6_lan_map, mirroring the userspace
-    /// add_lan_route_inner_v6 layout: 20-byte key {prefixlen(4), addr(16)} and
-    /// 28-byte value {has_mac(1), mac_addr(6), route_type(1), ifindex(4),
-    /// addr(16)}. As in production, the key addr is the router's own address
-    /// (sub_router) inside the subnet, so the LPM lookup matches any address
-    /// sharing the first `prefix_len` bits.
     fn insert_route6_lan<T: MapCore>(map: &T, ifindex: u32, router_addr: Ipv6Addr, prefix_len: u8) {
-        let mut key = [0u8; 20];
-        key[0..4].copy_from_slice(&u32::from(prefix_len).to_ne_bytes());
-        key[4..20].copy_from_slice(&router_addr.to_bits().to_be_bytes());
-
-        let mut value = [0u8; 28];
-        value[0] = 1; // has_mac = true
-        value[7] = 0; // ROUTE_TYPE_LAN
-        value[8..12].copy_from_slice(&ifindex.to_ne_bytes());
-        value[12..28].copy_from_slice(&router_addr.to_bits().to_be_bytes());
-
-        map.update(&key, &value, MapFlags::ANY).expect("insert rt6_lan_map entry");
+        use crate::maps::{Route6LanInfo, Route6LanKey};
+        let key = Route6LanKey {
+            prefixlen: prefix_len as u32,
+            addr: router_addr.octets(),
+        };
+        let value = Route6LanInfo {
+            has_mac: true,
+            ifindex,
+            vid: TEST_VID,
+            addr: router_addr.octets(),
+            ..Default::default()
+        };
+        map.update(key.as_bytes(), value.as_bytes(), MapFlags::ANY).unwrap();
     }
 
     fn lookup_mac_v6<T: MapCore>(map: &T, addr: Ipv6Addr) -> Option<([u8; 6], u32)> {

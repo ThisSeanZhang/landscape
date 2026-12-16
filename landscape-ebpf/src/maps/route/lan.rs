@@ -72,6 +72,7 @@ where
     let key = key.as_bytes();
 
     value.ifindex = lan_info.ifindex;
+    value.vid = lan_info.vid.unwrap_or_default();
     if let Some(mac) = lan_info.mac {
         value.mac_addr = mac.octets();
         value.has_mac = true;
@@ -136,6 +137,7 @@ where
     let key = key.as_bytes();
 
     value.ifindex = lan_info.ifindex;
+    value.vid = lan_info.vid.unwrap_or_default();
     if let Some(mac) = lan_info.mac {
         value.mac_addr = mac.octets();
         value.has_mac = true;
@@ -272,4 +274,81 @@ where
     }
 
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use landscape_common::route::LanRouteMode;
+    use zerocopy::FromBytes;
+
+    use super::*;
+    use crate::maps::create_map_handle;
+    use crate::maps::route::{
+        RT4_LAN_MAP_SPEC, RT6_LAN_MAP_SPEC,
+        types::{Route4LanInfoRaw, Route6LanInfoRaw},
+    };
+
+    #[test]
+    fn ipv4_lan_vid_updates_in_place_and_clears_for_unmanaged_routes() {
+        let map = create_map_handle(&RT4_LAN_MAP_SPEC).unwrap();
+        let ip = Ipv4Addr::new(192, 168, 1, 1);
+        let mut route = LanRouteInfo {
+            vid: Some(4094),
+            ifindex: 23,
+            iface_name: "ld_sw.4094".into(),
+            iface_ip: ip.into(),
+            mac: Some([2, 0, 0, 0, 0, 1].into()),
+            prefix: 24,
+            mode: LanRouteMode::Reachable,
+        };
+        let key = Route4LanKey {
+            prefixlen: 32,
+            addr: Ipv4Addr::new(192, 168, 1, 42).to_bits().to_be(),
+        };
+        let lookup = || {
+            let bytes = map.lookup(key.as_bytes(), MapFlags::ANY).unwrap().unwrap();
+            Route4LanInfoRaw::read_from_bytes(&bytes).unwrap()
+        };
+        assert!(add_lan_route_inner_v4(&map, &route));
+        assert_eq!(lookup().vid, 4094);
+        assert!(!add_lan_route_inner_v4(&map, &route));
+        route.vid = Some(7);
+        assert!(add_lan_route_inner_v4(&map, &route));
+        assert_eq!(lookup().vid, 7);
+        assert_eq!(lookup().ifindex, 23);
+        let docker = LanRouteInfo::docker_lan(42, "docker0", ip.into(), 24);
+        assert!(add_lan_route_inner_v4(&map, &docker));
+        assert_eq!(lookup().vid, 0);
+    }
+
+    #[test]
+    fn ipv6_pd_routes_scope_identical_link_local_next_hops_by_destination_lan() {
+        let map = create_map_handle(&RT6_LAN_MAP_SPEC).unwrap();
+        let hop: Ipv6Addr = "fe80::1".parse().unwrap();
+        for vid in [10, 20] {
+            let subnet = Ipv6Addr::new(0x2001, 0xdb8, vid, 0, 0, 0, 0, 0);
+            let route = LanRouteInfo {
+                vid: Some(vid),
+                ifindex: 100 + u32::from(vid),
+                iface_name: format!("ld_sw.{vid}"),
+                iface_ip: subnet.into(),
+                mac: None,
+                prefix: 56,
+                mode: LanRouteMode::NextHop { next_hop_ip: hop.into() },
+            };
+            assert!(add_lan_route_inner_v6(&map, &route));
+        }
+        for vid in [10, 20] {
+            let dst = Ipv6Addr::new(0x2001, 0xdb8, vid, 1, 0, 0, 0, 42);
+            let key = Route6LanKey { prefixlen: 128, addr: dst.octets() };
+            let bytes = map.lookup(key.as_bytes(), MapFlags::ANY).unwrap().unwrap();
+            let info = Route6LanInfoRaw::read_from_bytes(&bytes).unwrap();
+            assert_eq!(info.route_type, ROUTE_TYPE_NEXTHOP);
+            assert_eq!(info.ifindex, 100 + u32::from(vid));
+            assert_eq!(info.addr, hop.octets());
+            assert_eq!(info.vid, vid);
+        }
+    }
 }

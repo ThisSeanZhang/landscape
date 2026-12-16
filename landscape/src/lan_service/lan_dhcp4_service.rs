@@ -115,14 +115,16 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
 
     async fn start(&self, config: DHCPv4ServiceConfig) -> ServiceHandle {
         let service_status = ServiceHandle::new();
-        let Ok(iface_name) =
-            self.db_provider.lan_network_store().iface_for_network(config.lan_network_id).await
+        let Ok(lan) =
+            self.db_provider.lan_network_store().resolve_interface(config.lan_network_id).await
         else {
             tracing::warn!(network = %config.lan_network_id, "LAN network unavailable");
             service_status.just_change_status(ServiceStatus::Staring);
             service_status.just_change_status(ServiceStatus::Failed);
             return service_status;
         };
+        let iface_name = lan.iface_name;
+        let vid = lan.vid;
 
         if !config.enable {
             self.route_service.remove_ipv4_lan_route(&iface_name).await;
@@ -134,6 +136,7 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
         if let Some(iface) = get_iface_by_name(&iface_name).await {
             service_status.just_change_status(ServiceStatus::Staring);
             let info = LanRouteInfo {
+                vid: Some(vid),
                 ifindex: iface.index,
                 iface_name: iface_name.clone(),
                 mac: iface.mac,

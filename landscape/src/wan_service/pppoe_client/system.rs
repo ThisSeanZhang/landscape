@@ -140,6 +140,7 @@ pub(crate) async fn create_session(
     }
 
     let lan_info = LanRouteInfo {
+        vid: None,
         ifindex: index,
         iface_name: iface_name.clone(),
         iface_ip: IpAddr::V4(client_ip),

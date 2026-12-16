@@ -44,12 +44,14 @@ impl ServiceStarterTrait for RouteLanService {
 
     async fn start(&self, config: RouteLanServiceConfig) -> ServiceHandle {
         let service_status = ServiceHandle::new();
-        let Ok(iface_name) = self.networks.iface_for_network(config.lan_network_id).await else {
+        let Ok(lan) = self.networks.resolve_interface(config.lan_network_id).await else {
             tracing::warn!(network = %config.lan_network_id, "LAN network unavailable");
             service_status.just_change_status(ServiceStatus::Staring);
             service_status.just_change_status(ServiceStatus::Failed);
             return service_status;
         };
+        let iface_name = lan.iface_name;
+        let vid = lan.vid;
 
         if config.enable {
             if let Some(iface) = get_iface_by_name(&iface_name).await {
@@ -59,7 +61,7 @@ impl ServiceStarterTrait for RouteLanService {
                     .static_routes
                     .into_iter()
                     .flat_map(|routes| routes.into_iter())
-                    .map(|e2| e2.to_lan_info(iface.index, &iface.iface_name, iface.mac))
+                    .map(|e2| e2.to_lan_info(iface.index, vid, &iface.iface_name, iface.mac))
                     .collect();
 
                 for info in static_routes {

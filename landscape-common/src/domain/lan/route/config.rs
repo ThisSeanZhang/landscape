@@ -52,10 +52,12 @@ impl StaticRouteConfig {
     pub fn to_lan_info(
         &self,
         ifindex: u32,
+        vid: u16,
         iface_name: &str,
         mac: Option<MacAddr>,
     ) -> LanRouteInfo {
         LanRouteInfo {
+            vid: Some(vid),
             ifindex,
             iface_name: iface_name.to_string(),
             iface_ip: self.subnet,
@@ -85,9 +87,10 @@ mod tests {
     #[test]
     fn to_lan_info_uses_egress_iface_mac() {
         let mac = MacAddr::from([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
-        let info = route().to_lan_info(7, "lan0", Some(mac));
+        let info = route().to_lan_info(7, 42, "lan0", Some(mac));
 
         assert_eq!(info.ifindex, 7);
+        assert_eq!(info.vid, Some(42));
         assert_eq!(info.iface_name, "lan0");
         assert_eq!(info.iface_ip, IpAddr::V4(Ipv4Addr::new(10, 88, 0, 0)));
         assert_eq!(info.prefix, 24);
@@ -102,7 +105,7 @@ mod tests {
 
     #[test]
     fn to_lan_info_propagates_missing_mac() {
-        let info = route().to_lan_info(7, "lan0", None);
+        let info = route().to_lan_info(7, 42, "lan0", None);
         assert_eq!(info.mac, None);
     }
 }

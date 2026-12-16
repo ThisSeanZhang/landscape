@@ -94,6 +94,7 @@ fn ipv4_lan_route(
     mode: LanRouteMode,
 ) -> LanRouteInfo {
     LanRouteInfo {
+        vid: None,
         ifindex,
         iface_name: iface_name.to_string(),
         iface_ip: IpAddr::V4(iface_ip),
@@ -111,6 +112,7 @@ fn ipv6_lan_route(
     mode: LanRouteMode,
 ) -> LanRouteInfo {
     LanRouteInfo {
+        vid: None,
         ifindex,
         iface_name: iface_name.to_string(),
         iface_ip: IpAddr::V6(iface_ip),
@@ -303,6 +305,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
                 prefix_len: 64,
             },
             LanRouteInfo {
+                vid: None,
                 ifindex: 1,
                 iface_name: "lan0".to_string(),
                 iface_ip: IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)),
@@ -318,6 +321,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
                 prefix_len: 64,
             },
             LanRouteInfo {
+                vid: None,
                 ifindex: 2,
                 iface_name: "lan1".to_string(),
                 iface_ip: IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)),
@@ -333,6 +337,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
                 prefix_len: 64,
             },
             LanRouteInfo {
+                vid: None,
                 ifindex: 3,
                 iface_name: "lan2".to_string(),
                 iface_ip: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
@@ -348,6 +353,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
                 prefix_len: 128,
             },
             LanRouteInfo {
+                vid: None,
                 ifindex: 4,
                 iface_name: "lan3".to_string(),
                 iface_ip: IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -363,6 +369,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
                 prefix_len: 64,
             },
             LanRouteInfo {
+                vid: None,
                 ifindex: 5,
                 iface_name: "lan4".to_string(),
                 iface_ip: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),

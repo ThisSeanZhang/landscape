@@ -243,6 +243,7 @@ impl PppdEnv for SystemPppdEnv {
             .insert_lan_route(
                 iface,
                 LanRouteInfo {
+                    vid: None,
                     ifindex: *ifindex,
                     iface_name: iface.to_string(),
                     iface_ip: IpAddr::V4(*local),

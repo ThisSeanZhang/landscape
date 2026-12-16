@@ -578,7 +578,12 @@ fn trace_lan_route_v4(paths: &LandscapeMapPath, dst_ip: Ipv4Addr) -> Option<LanR
         ROUTE_TYPE_NEXTHOP => LanRouteMatchKind::LanNextHop,
         _ => return None,
     };
-    Some(LanRouteMatch { kind, ifindex: info.ifindex, iface_name: None })
+    Some(LanRouteMatch {
+        kind,
+        vid: (info.vid != 0).then_some(info.vid),
+        ifindex: info.ifindex,
+        iface_name: None,
+    })
 }
 
 fn trace_lan_route_v6(paths: &LandscapeMapPath, dst_ip: Ipv6Addr) -> Option<LanRouteMatch> {
@@ -595,7 +600,12 @@ fn trace_lan_route_v6(paths: &LandscapeMapPath, dst_ip: Ipv6Addr) -> Option<LanR
         ROUTE_TYPE_NEXTHOP => LanRouteMatchKind::LanNextHop,
         _ => return None,
     };
-    Some(LanRouteMatch { kind, ifindex: info.ifindex, iface_name: None })
+    Some(LanRouteMatch {
+        kind,
+        vid: (info.vid != 0).then_some(info.vid),
+        ifindex: info.ifindex,
+        iface_name: None,
+    })
 }
 
 #[inline]

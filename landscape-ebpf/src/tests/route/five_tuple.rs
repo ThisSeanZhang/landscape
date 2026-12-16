@@ -1317,6 +1317,8 @@ fn trace_flow_verdict_matches_dataplane_five_tuple_hash_lan_short_circuit_and_l2
         route_type: 0, // ROUTE_TYPE_LAN
         ifindex: 20,
         addr: Ipv4Addr::new(192, 168, 10, 1).to_bits().to_be(),
+        vid: 10,
+        ..Default::default()
     };
     skel.maps
         .rt4_lan_map

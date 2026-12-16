@@ -431,3 +431,51 @@ async fn member_tc_tracks_route_changes_and_link_recreation() -> Result<()> {
     assert!(ids("p1").is_empty());
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires CAP_NET_ADMIN and a private network namespace"]
+async fn static_routes_follow_the_network_vid_after_svi_recreation() -> Result<()> {
+    use crate::lan_service::lan_route_service::RouteLanService;
+    use crate::sys_service::route::IpRouteService;
+    use landscape_common::domain::lan::route::{
+        RouteLanServiceConfig, StaticRouteConfig, dataplane::NoopLanRouteDataplane,
+    };
+    use landscape_common::route::dataplane::NoopRouteTableDataplane;
+    use landscape_common::service::manager::ServiceStarterTrait;
+
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let service = LanNetworkService::new(&db);
+    let mut lan = service.create(network(10)).await?;
+    let routes = IpRouteService::new(Arc::new(NoopRouteTableDataplane));
+    let starter = RouteLanService::new(
+        db.lan_network_store(),
+        routes.clone(),
+        Arc::new(NoopLanRouteDataplane),
+    );
+    let config = RouteLanServiceConfig {
+        lan_network_id: lan.id,
+        enable: true,
+        update_at: 0.0,
+        static_routes: Some(vec![StaticRouteConfig {
+            next_hop: "192.168.1.2".parse()?,
+            subnet: "10.20.0.0".parse()?,
+            sub_prefix: 16,
+        }]),
+    };
+    for vid in [10, 20] {
+        if vid != lan.vid {
+            lan.vid = vid;
+            service.update(lan.clone()).await?;
+        }
+        let update = service.reconcile(MAC).await?;
+        let status = starter.start(config.clone()).await;
+        let published = routes.get_all_ipv4_lan_routes().await;
+        status.wait_stop().await;
+        let route = &published[&format!("ld_sw.{vid}-static")][0];
+        assert_eq!(route.vid, Some(vid));
+        assert_eq!(route.ifindex, update.state.interfaces[&vid].index);
+        assert!(routes.get_all_ipv4_lan_routes().await.is_empty());
+    }
+    Ok(())
+}

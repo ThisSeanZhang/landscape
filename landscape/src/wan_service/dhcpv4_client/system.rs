@@ -87,6 +87,7 @@ pub(crate) async fn apply_lease(
     *applied = Some(AppliedAddr { ip: params.yiaddr, prefix: params.prefix as u8 });
 
     let lan_info = LanRouteInfo {
+        vid: None,
         ifindex: config.ifindex,
         iface_name: config.iface_name.clone(),
         iface_ip: IpAddr::V4(params.yiaddr),

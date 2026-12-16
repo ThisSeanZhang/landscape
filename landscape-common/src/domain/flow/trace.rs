@@ -83,6 +83,7 @@ pub enum LanRouteMatchKind {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LanRouteMatch {
     pub kind: LanRouteMatchKind,
+    pub vid: Option<u16>,
     pub ifindex: u32,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false))]

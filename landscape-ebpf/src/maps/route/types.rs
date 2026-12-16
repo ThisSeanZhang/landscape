@@ -27,6 +27,8 @@ pub(crate) struct Route4LanInfo {
     pub route_type: u8,
     pub ifindex: u32,
     pub addr: u32,
+    pub vid: u16,
+    pub _pad: u16,
 }
 
 #[repr(C)]
@@ -37,6 +39,8 @@ pub(crate) struct Route4LanInfoRaw {
     pub route_type: u8,
     pub ifindex: u32,
     pub addr: u32,
+    pub vid: u16,
+    pub _pad: u16,
 }
 
 #[repr(C)]
@@ -47,6 +51,8 @@ pub(crate) struct Route6LanInfo {
     pub route_type: u8,
     pub ifindex: u32,
     pub addr: [u8; 16],
+    pub vid: u16,
+    pub _pad: u16,
 }
 
 #[repr(C)]
@@ -57,6 +63,8 @@ pub(crate) struct Route6LanInfoRaw {
     pub route_type: u8,
     pub ifindex: u32,
     pub addr: [u8; 16],
+    pub vid: u16,
+    pub _pad: u16,
 }
 
 #[repr(C)]
@@ -261,6 +269,9 @@ mod tests {
         assert_field!(Route4LanInfo, share::route4_lan_info, route_type);
         assert_field!(Route4LanInfo, share::route4_lan_info, ifindex);
         assert_field!(Route4LanInfo, share::route4_lan_info, addr);
+        assert_field!(Route4LanInfo, share::route4_lan_info, vid);
+        assert_size!(Route4LanInfoRaw, share::route4_lan_info);
+        assert_field!(Route4LanInfoRaw, share::route4_lan_info, vid);
 
         assert_size!(Route6LanInfo, share::route6_lan_info);
         assert_field!(Route6LanInfo, share::route6_lan_info, has_mac);
@@ -268,6 +279,9 @@ mod tests {
         assert_field!(Route6LanInfo, share::route6_lan_info, route_type);
         assert_field!(Route6LanInfo, share::route6_lan_info, ifindex);
         assert_field!(Route6LanInfo, share::route6_lan_info, addr);
+        assert_field!(Route6LanInfo, share::route6_lan_info, vid);
+        assert_size!(Route6LanInfoRaw, share::route6_lan_info);
+        assert_field!(Route6LanInfoRaw, share::route6_lan_info, vid);
 
         assert_eq!(size_of::<Route4CacheKey>(), 8);
         assert_eq!(size_of::<Route6CacheKey>(), 32);

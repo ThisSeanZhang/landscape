@@ -28,7 +28,7 @@ pub(crate) const RT_CACHE_ARENA_NAME: &str = "rt_cache_arena";
 pub(crate) const RT_CACHE_CTRL_MAP_NAME: &str = "rt_cache_ctrl_map";
 
 /// `rt4_lan_map`: `BPF_MAP_TYPE_LPM_TRIE`, key `route4_lan_key` (8), value
-/// `route4_lan_info` (16), 1024 entries, `BPF_F_NO_PREALLOC`.
+/// `route4_lan_info` (20), 1024 entries, `BPF_F_NO_PREALLOC`.
 pub(crate) const RT4_LAN_MAP_SPEC: MapCreateSpec = MapCreateSpec {
     map_type: MapType::LpmTrie,
     name: RT4_LAN_MAP_PIN,

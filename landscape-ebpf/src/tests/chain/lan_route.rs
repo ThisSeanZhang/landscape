@@ -24,9 +24,9 @@ use crate::skel::xdp_wan_intro::XdpWanIntroSkelBuilder;
 use crate::skel::xdp_wan_root::XdpWanRootSkelBuilder;
 use crate::skel::xdp_wan_route::XdpWanRouteSkelBuilder;
 use crate::tests::helper::map::{
-    lookup_rt4_cache_l2_typed, lookup_rt4_cache_value, lookup_rt6_cache_l2_typed,
-    lookup_rt6_cache_value, put_rt4_cache_entry, put_rt4_cache_l2_entry, put_rt6_cache_entry,
-    put_rt6_cache_l2_entry,
+    insert_route4_lan_entry, insert_route6_lan_entry, lookup_rt4_cache_l2_typed,
+    lookup_rt4_cache_value, lookup_rt6_cache_l2_typed, lookup_rt6_cache_value, put_rt4_cache_entry,
+    put_rt4_cache_l2_entry, put_rt6_cache_entry, put_rt6_cache_l2_entry,
 };
 use crate::tests::helper::net::{
     NetNsGuard, VethPair, dummy_recv_count, dummy_reset, send_raw_packet, settle, wait_for,
@@ -245,12 +245,16 @@ fn xdp_lan_route_map_redirect() {
         p_i = pair.peer_ifindex();
     }
 
-    let mut lan_key = [0u8; 8];
-    lan_key[0..4].copy_from_slice(&32u32.to_ne_bytes());
-    lan_key[4..8].copy_from_slice(&0x0A000002u32.to_be_bytes());
-    let mut lan_val = [0u8; 16];
-    lan_val[8..12].copy_from_slice(&p_i.to_ne_bytes());
-    maps.rt4_lan_map.update(&lan_key, &lan_val, MapFlags::ANY).unwrap();
+    insert_route4_lan_entry(
+        &maps.rt4_lan_map,
+        32,
+        [10, 0, 0, 2].into(),
+        [0; 4].into(),
+        0,
+        p_i,
+        false,
+        [0; 6],
+    );
 
     let mut b = XdpLanRouteSkelBuilder::default();
     b.object_builder_mut().pin_root_path(&share_pin).unwrap();
@@ -328,12 +332,16 @@ fn xdp_lan_route_wan_pipeline() {
     }
     // C→A: lan route → lan_p
     {
-        let mut k = [0u8; 8];
-        let mut v = [0u8; 16];
-        k[0..4].copy_from_slice(&32u32.to_ne_bytes());
-        k[4..8].copy_from_slice(&0x0A000001u32.to_be_bytes());
-        v[8..12].copy_from_slice(&lan_h_i.to_ne_bytes());
-        maps.rt4_lan_map.update(&k, &v, MapFlags::ANY).unwrap();
+        insert_route4_lan_entry(
+            &maps.rt4_lan_map,
+            32,
+            [10, 0, 0, 1].into(),
+            [0; 4].into(),
+            0,
+            lan_h_i,
+            false,
+            [0; 6],
+        );
     }
 
     let mut lr_b = XdpLanRouteSkelBuilder::default();
@@ -935,12 +943,16 @@ fn xdp_lan_route_unknown_ip_no_redirect() {
     // the out-pair host veth (same netns as the program), which forwards the
     // redirected frame to its peer.
     {
-        let mut lan_key = [0u8; 8];
-        lan_key[0..4].copy_from_slice(&32u32.to_ne_bytes());
-        lan_key[4..8].copy_from_slice(&0x0A000005u32.to_be_bytes());
-        let mut lan_val = [0u8; 16];
-        lan_val[8..12].copy_from_slice(&out_h_i.to_ne_bytes());
-        skel.maps.rt4_lan_map.update(&lan_key, &lan_val, MapFlags::ANY).unwrap();
+        insert_route4_lan_entry(
+            &skel.maps.rt4_lan_map,
+            32,
+            [10, 0, 0, 5].into(),
+            [0; 4].into(),
+            0,
+            out_h_i,
+            false,
+            [0; 6],
+        );
     }
 
     // ip_mac_v4 for unknown IP 10.0.0.99 (was the bug: old code redirected this)
@@ -1074,13 +1086,16 @@ fn xdp_lan_route_known_lan_fib_fallback() {
     let dst_ip_be = 0x0A000005u32.to_be_bytes(); // 10.0.0.5
 
     // rt4_lan_map with has_mac=1 → ip_mac miss → real FIB fallback
-    let mut lan_key = [0u8; 8];
-    lan_key[0..4].copy_from_slice(&32u32.to_ne_bytes());
-    lan_key[4..8].copy_from_slice(&dst_ip_be);
-    let mut lan_val = [0u8; 16];
-    lan_val[0] = 1; // has_mac = true
-    lan_val[8..12].copy_from_slice(&out_h_i.to_ne_bytes());
-    skel.maps.rt4_lan_map.update(&lan_key, &lan_val, MapFlags::ANY).unwrap();
+    insert_route4_lan_entry(
+        &skel.maps.rt4_lan_map,
+        32,
+        dst_ip_be.into(),
+        [0; 4].into(),
+        0,
+        out_h_i,
+        true,
+        [0; 6],
+    );
 
     // allow XDP redirect to the FIB-resolved device
     skel.maps
@@ -1214,10 +1229,16 @@ fn xdp_lan_route_fib_fallback_v4() {
     // pre-fill rt4_lan_map with has_mac=1 (forces MAC lookup → FIB fallback).
     // ifindex must be a *local* (test-netns) index distinct from the ingress,
     // since peer-netns ifindexes numerically collide with local ones.
-    let mut lan_val = [0u8; 16];
-    lan_val[0] = 1; // has_mac = true
-    lan_val[8..12].copy_from_slice(&out_h_i.to_ne_bytes());
-    skel.maps.rt4_lan_map.update(&lan_key, &lan_val, MapFlags::ANY).unwrap();
+    insert_route4_lan_entry(
+        &skel.maps.rt4_lan_map,
+        32,
+        dst_ip_be.into(),
+        [0; 4].into(),
+        0,
+        out_h_i,
+        true,
+        [0; 6],
+    );
 
     // do NOT pre-fill ip_mac_v4 for 10.0.0.200
 
@@ -1313,17 +1334,21 @@ fn xdp_lan_route_fib_fallback_v6() {
         let dst_ip6: [u8; 16] = [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0];
         lan_key[4..20].copy_from_slice(&dst_ip6);
 
-        // 28-byte v6 route6_lan_info: has_mac(1) + mac_addr(6) + route_type(1) + ifindex(4) + addr(16)
         // ifindex must be a *local* (test-netns) index distinct from the ingress,
         // since peer-netns ifindexes numerically collide with local ones.
-        let mut lan_val = [0u8; 28];
-        lan_val[0] = 1; // has_mac = true
         out_h_i = out_pair.host_ifindex();
-        lan_val[8..12].copy_from_slice(&out_h_i.to_ne_bytes());
-        // addr stays zero (not used when route_type=ROUTE_TYPE_LAN)
 
         skel.maps.rt6_lan_map.delete(&lan_key).ok();
-        skel.maps.rt6_lan_map.update(&lan_key, &lan_val, MapFlags::ANY).unwrap();
+        insert_route6_lan_entry(
+            &skel.maps.rt6_lan_map,
+            128,
+            dst_ip6.into(),
+            Ipv6Addr::UNSPECIFIED,
+            0,
+            out_h_i,
+            true,
+            [0; 6],
+        );
 
         // 16-byte v6 mac_key (addr only)
         let mut mac_key = [0u8; 16];

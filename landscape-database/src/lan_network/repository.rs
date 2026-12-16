@@ -309,6 +309,17 @@ pub struct LanInterface {
     pub iface_name: String,
 }
 
+impl From<network::Model> for LanInterface {
+    fn from(row: network::Model) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            vid: row.vid,
+            iface_name: svi_name(row.vid),
+        }
+    }
+}
+
 impl LanNetworkRepository {
     /// Preflight before removing a kernel device. The write transaction repeats this check.
     pub async fn ensure_iface_deletable(&self, name: &str) -> Result<(), DbError> {
@@ -323,21 +334,21 @@ impl LanNetworkRepository {
             .await
             .map_err(DbError::database)?
             .into_iter()
-            .map(|row| LanInterface {
-                id: row.id,
-                name: row.name,
-                vid: row.vid,
-                iface_name: svi_name(row.vid),
-            })
+            .map(LanInterface::from)
             .collect())
     }
 
     pub async fn iface_for_network(&self, id: DBId) -> Result<String, DbError> {
+        Ok(self.resolve_interface(id).await?.iface_name)
+    }
+
+    /// Resolve the SVI name and its internal VID from the same network record.
+    pub async fn resolve_interface(&self, id: DBId) -> Result<LanInterface, DbError> {
         network::Entity::find_by_id(id)
             .one(&self.db)
             .await
             .map_err(DbError::database)?
-            .map(|row| svi_name(row.vid))
+            .map(LanInterface::from)
             .ok_or_else(|| reject(Error::UnknownNetwork { id }))
     }
 }

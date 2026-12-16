@@ -226,6 +226,7 @@ async fn run_static_v4(
     chain_dataplane.bind_wan_ipv4(iface.index, ipv4, default_router_ip, ipv4_mask, iface.mac);
 
     let lan_info = LanRouteInfo {
+        vid: None,
         ifindex: iface.index,
         iface_name: iface_name.clone(),
         iface_ip: IpAddr::V4(ipv4),

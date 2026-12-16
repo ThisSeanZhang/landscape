@@ -24,6 +24,7 @@ use crate::skel::xdp_mss::XdpMssSkelBuilder;
 use crate::skel::xdp_wan_intro::XdpWanIntroSkelBuilder;
 use crate::skel::xdp_wan_root::XdpWanRootSkelBuilder;
 use crate::skel::xdp_wan_route::XdpWanRouteSkelBuilder;
+use crate::tests::helper::map::{insert_route4_lan_entry, insert_route6_lan_entry};
 use crate::tests::test_xdp_dummy::TestXdpDummySkelBuilder;
 use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 #[test]
@@ -292,12 +293,16 @@ fn xdp_firewall_pipeline() {
 
     // C→A: LAN route → lan_p
     {
-        let mut k = [0u8; 8];
-        let mut v = [0u8; 16];
-        k[0..4].copy_from_slice(&32u32.to_ne_bytes());
-        k[4..8].copy_from_slice(&lan_ip.to_be_bytes());
-        v[8..12].copy_from_slice(&lan_h_i.to_ne_bytes());
-        maps.rt4_lan_map.update(&k, &v, MapFlags::ANY).unwrap();
+        insert_route4_lan_entry(
+            &maps.rt4_lan_map,
+            32,
+            lan_ip.into(),
+            [0; 4].into(),
+            0,
+            lan_h_i,
+            false,
+            [0; 6],
+        );
     }
 
     // route slot for 203.0.113.2
@@ -316,13 +321,16 @@ fn xdp_firewall_pipeline() {
     // v6 LAN route: fd00::1 → lan_h
     {
         let v6_lan: [u8; 16] = [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-        let mut k = [0u8; 20];
-        k[0..4].copy_from_slice(&128u32.to_le_bytes());
-        k[4..20].copy_from_slice(&v6_lan);
-        let mut v = [0u8; 28];
-        v[0] = 1;
-        v[8..12].copy_from_slice(&lan_h_i.to_ne_bytes());
-        maps.rt6_lan_map.update(&k, &v, MapFlags::ANY).unwrap();
+        insert_route6_lan_entry(
+            &maps.rt6_lan_map,
+            128,
+            v6_lan.into(),
+            Ipv6Addr::UNSPECIFIED,
+            0,
+            lan_h_i,
+            true,
+            [0; 6],
+        );
     }
 
     // v6 WAN target slot: fd00::2 → wan_h

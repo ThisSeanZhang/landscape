@@ -17,6 +17,8 @@ struct route6_lan_info {
     u8 route_type;
     u32 ifindex;
     struct in6_addr addr;
+    u16 vid;  // Internal LAN VID in host order, zero for non-LAN routes.
+    u16 _pad;
 };
 
 struct {

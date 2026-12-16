@@ -203,6 +203,9 @@ pub enum LanRouteMode {
 #[derive(Eq, Hash, PartialEq, Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct LanRouteInfo {
+    /// Internal VID of the destination LAN, including native members.
+    /// WAN and Docker routes do not belong to a managed LAN.
+    pub vid: Option<u16>,
     pub ifindex: u32,
     pub iface_name: String,
 
@@ -216,6 +219,7 @@ pub struct LanRouteInfo {
 impl LanRouteInfo {
     pub fn docker_lan(ifindex: u32, iface_name: &str, gateway: IpAddr, prefix: u8) -> Self {
         LanRouteInfo {
+            vid: None,
             ifindex,
             iface_name: iface_name.to_string(),
             iface_ip: gateway,
@@ -306,6 +310,7 @@ mod tests {
 
     fn create_v4_route(ip: [u8; 4], prefix: u8) -> LanRouteInfo {
         LanRouteInfo {
+            vid: None,
             ifindex: 1,
             iface_name: "test".to_string(),
             iface_ip: IpAddr::V4(Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3])),
@@ -317,6 +322,7 @@ mod tests {
 
     fn create_v6_route(ip: [u16; 8], prefix: u8) -> LanRouteInfo {
         LanRouteInfo {
+            vid: None,
             ifindex: 1,
             iface_name: "test".to_string(),
             iface_ip: IpAddr::V6(Ipv6Addr::new(

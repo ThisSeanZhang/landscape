@@ -14,6 +14,7 @@ use libbpf_rs::{
 };
 
 use crate::skel::xdp_lan_route::XdpLanRouteSkelBuilder;
+use crate::tests::helper::map::insert_route4_lan_entry;
 use crate::tests::helper::net::{
     NetNsGuard, TCAttach, VethPair, build_tcp_pkt, dummy_recv_count, dummy_recv_other, dummy_reset,
     send_raw_packet, settle, wait_for,
@@ -75,13 +76,6 @@ fn pppoe_tmpl(session_id: u16) -> pppoe_egress_tmpl {
     }
 }
 
-fn lan_key_v4(dst: [u8; 4]) -> [u8; 8] {
-    let mut k = [0u8; 8];
-    k[0..4].copy_from_slice(&32u32.to_ne_bytes());
-    k[4..8].copy_from_slice(&dst);
-    k
-}
-
 // ── 1: tc_lan_member on a real veth redirects to the out pair ──
 
 #[test]
@@ -99,9 +93,16 @@ fn tc_lan_ingress_redirect() {
     let member = native_member(&mut member_obj, &skel, env.h_i);
 
     // LAN route → out-pair host veth (must differ from the ingress device)
-    let mut lan_val = [0u8; 16];
-    lan_val[8..12].copy_from_slice(&env.out_h_i.to_ne_bytes());
-    skel.maps.rt4_lan_map.update(&lan_key_v4([10, 0, 0, 5]), &lan_val, MapFlags::ANY).unwrap();
+    insert_route4_lan_entry(
+        &skel.maps.rt4_lan_map,
+        32,
+        [10, 0, 0, 5].into(),
+        [0; 4].into(),
+        0,
+        env.out_h_i,
+        false,
+        [0; 6],
+    );
 
     // counting dummy on the out-pair peer
     let mut db = TestXdpDummySkelBuilder::default();
@@ -157,9 +158,16 @@ fn tc_handoff_bridge() {
 
     // LAN route → out-pair host veth; xdp_redirect_able stays EMPTY so the
     // XDP program takes the TC-handoff path (writes XDP_HANDOFF_TC_REDIRECT_MAGIC).
-    let mut lan_val = [0u8; 16];
-    lan_val[8..12].copy_from_slice(&env.out_h_i.to_ne_bytes());
-    xskel.maps.rt4_lan_map.update(&lan_key_v4([10, 0, 0, 5]), &lan_val, MapFlags::ANY).unwrap();
+    insert_route4_lan_entry(
+        &xskel.maps.rt4_lan_map,
+        32,
+        [10, 0, 0, 5].into(),
+        [0; 4].into(),
+        0,
+        env.out_h_i,
+        false,
+        [0; 6],
+    );
 
     // counting dummy on the out-pair peer
     let mut db = TestXdpDummySkelBuilder::default();

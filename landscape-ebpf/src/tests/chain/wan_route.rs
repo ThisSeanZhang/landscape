@@ -64,12 +64,16 @@ fn xdp_wan_route_ingress_redirect() {
     let skel = b.open(&mut obj).unwrap().load().unwrap();
 
     // lan route → out-pair host veth (same netns as the program), no MAC required
-    let mut lan_key = [0u8; 8];
-    lan_key[0..4].copy_from_slice(&32u32.to_ne_bytes());
-    lan_key[4..8].copy_from_slice(&0x0A000005u32.to_be_bytes());
-    let mut lan_val = [0u8; 16];
-    lan_val[8..12].copy_from_slice(&out_h_i.to_ne_bytes());
-    skel.maps.rt4_lan_map.update(&lan_key, &lan_val, MapFlags::ANY).unwrap();
+    insert_route4_lan_entry(
+        &skel.maps.rt4_lan_map,
+        32,
+        [10, 0, 0, 5].into(),
+        [0; 4].into(),
+        0,
+        out_h_i,
+        false,
+        [0; 6],
+    );
 
     // allow XDP redirect to the out-pair host veth
     skel.maps

@@ -170,12 +170,14 @@ impl ServiceStarterTrait for LanIPv6Service {
 
     async fn start(&self, config: LanIPv6ServiceConfigV2) -> ServiceHandle {
         let service_status = ServiceHandle::new();
-        let Ok(iface_name) = self.networks.iface_for_network(config.lan_network_id).await else {
+        let Ok(lan) = self.networks.resolve_interface(config.lan_network_id).await else {
             tracing::warn!(network = %config.lan_network_id, "LAN network unavailable");
             service_status.just_change_status(ServiceStatus::Staring);
             service_status.just_change_status(ServiceStatus::Failed);
             return service_status;
         };
+        let iface_name = lan.iface_name;
+        let vid = lan.vid;
         if config.enable {
             service_status.just_change_status(ServiceStatus::Staring);
 
@@ -334,6 +336,7 @@ impl ServiceStarterTrait for LanIPv6Service {
                 let _dao_guard = dao_guard;
                 let _ = start_ipv6_lan_server(
                     ifindex,
+                    vid,
                     iface_name.clone(),
                     mac_addr,
                     svc_status,

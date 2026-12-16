@@ -844,6 +844,7 @@ pub(crate) fn insert_route6_lan_entry<T: MapCore>(
         addr: value_addr.to_bits().to_be_bytes(),
     };
     map.update(as_bytes(&key), as_bytes(&value), MapFlags::ANY).expect("insert route6 lan entry");
+        ..Default::default()
 }
 
 /// v4 twin of `insert_route6_lan_entry` (see `route4_lan_info` C layout).
@@ -870,6 +871,7 @@ pub(crate) fn insert_route4_lan_entry<T: MapCore>(
         addr: value_addr.to_bits().to_be(),
     };
     map.update(as_bytes(&key), as_bytes(&value), MapFlags::ANY).expect("insert route4 lan entry");
+        ..Default::default()
 }
 
 /// `flow_match_map` entry matching the eth src mac (FLOW_ENTRY_MODE_MAC,

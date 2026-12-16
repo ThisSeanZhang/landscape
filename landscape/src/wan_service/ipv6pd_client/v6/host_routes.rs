@@ -58,6 +58,7 @@ impl<'a> WanHostRoutes<'a> {
             .insert_ipv6_lan_route(
                 key(self.iface, addr),
                 LanRouteInfo {
+                    vid: None,
                     ifindex: self.ifindex,
                     iface_name: self.iface.to_owned(),
                     iface_ip: addr.into(),
@@ -124,6 +125,7 @@ mod tests {
             .insert_ipv6_lan_route(
                 lan_key.clone(),
                 LanRouteInfo {
+                    vid: Some(10),
                     iface_name: "lan0".into(),
                     ifindex: 8,
                     iface_ip: "2001:db8:1::1".parse().unwrap(),
@@ -146,6 +148,7 @@ mod tests {
         assert_eq!(
             entries[&key(iface, a)],
             LanRouteInfo {
+                vid: None,
                 iface_name: iface.into(),
                 ifindex: 7,
                 iface_ip: a.into(),
