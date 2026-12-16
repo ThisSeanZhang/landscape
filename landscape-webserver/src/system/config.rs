@@ -86,6 +86,7 @@ pub fn get_sys_config_paths() -> OpenApiRouter<LandscapeApp> {
         ))
         .routes(routes!(super::ui_config::get_ui_config_fast))
         .routes(routes!(super::ui_config::get_ui_config, super::ui_config::update_ui_config))
+        .merge(super::dashboard::paths())
         .merge(super::metric_config::paths())
         .routes(routes!(
             super::dns_config::get_dns_cache_config,

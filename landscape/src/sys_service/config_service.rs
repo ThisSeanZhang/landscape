@@ -11,6 +11,7 @@ use landscape_common::system::config::{
     LandscapeTimeConfig, LandscapeUiConfig, RuntimeConfig, RuntimeConfigSource,
     SelfMonitorRuntimeConfig, TimeRuntimeConfig, config_toml_diagnostic,
 };
+use landscape_common::system::ui::dashboard::{DashboardLayout, DashboardProfile};
 use landscape_database::provider::LandscapeDBServiceProvider;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -400,6 +401,29 @@ impl LandscapeConfigService {
         &self,
     ) -> Result<(LandscapeGatewayConfig, String), DbError> {
         self.read_section_from_file(&["gateway"], |config| config.gateway)
+    }
+
+    pub async fn dashboard_layout(
+        &self,
+        profile: DashboardProfile,
+    ) -> Result<Option<DashboardLayout>, DbError> {
+        self.store.dashboard_layout(profile).await
+    }
+
+    pub async fn save_dashboard_layout(
+        &self,
+        profile: DashboardProfile,
+        layout: DashboardLayout,
+    ) -> Result<DashboardLayout, DbError> {
+        self.store.save_dashboard_layout(profile, layout).await
+    }
+
+    pub async fn reset_dashboard_layout(
+        &self,
+        profile: DashboardProfile,
+        updated_at: i64,
+    ) -> Result<(), DbError> {
+        self.store.reset_dashboard_layout(profile, updated_at).await
     }
 
     pub async fn get_ui_config_from_file(&self) -> Result<(LandscapeUiConfig, String), DbError> {

@@ -1,4 +1,6 @@
 export default {
+  "dashboard.invalid_layout":
+    "Invalid dashboard layout. Check the widget sizes and positions before saving.",
   "time.sync_disabled": "Time synchronization is disabled",
   "time.invalid_servers":
     "Enter at least one NTP server. Use a hostname or IP address, and enclose IPv6 addresses in brackets when specifying a port.",

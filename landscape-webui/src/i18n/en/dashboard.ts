@@ -28,8 +28,19 @@ export default {
   w: "Width (columns)",
   h: "Height (rows)",
   leave: "Discard unsaved dashboard changes and leave?",
+  profiles: {
+    mobile: "Phone",
+    tablet: "Tablet",
+    desktop: "1080p",
+    large: "2K",
+    ultrawide: "4K",
+  },
+  columns: "{count} columns",
+  loadFailed: "Could not load your dashboard. Showing the default layout.",
   saveFailed:
-    "Could not save the layout. Check your browser’s local storage settings.",
+    "Could not save the layout. Your edits are still here. Please try again.",
+  conflict:
+    "This layout changed elsewhere. Select Cancel to load the latest version.",
   empty: "No widgets on this dashboard",
   editHint:
     "Drag the title bar to move a widget or a bottom corner to resize it",

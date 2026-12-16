@@ -270,19 +270,24 @@ async fn unbound_devices_are_excluded_from_each_lan_and_survive_lan_deletion() {
 #[tokio::test]
 async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
     use migration::{
-        Migrator,
+        Migrator, MigratorTrait,
         runner::{down_transactional, up_transactional},
     };
     use sea_orm::ConnectionTrait;
     let db = LandscapeDBServiceProvider::mem_test_db().await;
-    down_transactional::<Migrator, _>(&db.database, Some(3)).await.unwrap();
+    // Seed the legacy schema even when newer, unrelated migrations exist.
+    let migrations = Migrator::migrations();
+    let start =
+        migrations.iter().position(|m| m.name() == "m20261216_000000_lan_networks").unwrap();
+    let steps = (migrations.len() - start) as u32;
+    down_transactional::<Migrator, _>(&db.database, Some(steps)).await.unwrap();
     db.database.execute_unprepared(r#"
         INSERT INTO net_iface_configs(name,zone_type,create_dev_type) VALUES ('office','lan','{"t":"bridge"}');
         INSERT INTO net_iface_configs(name,zone_type,create_dev_type,controller_name) VALUES ('p0','undefined','{"t":"no_need_to_create"}','office');
         INSERT INTO dhcp_v4_server_configs (iface_name,enable,ip_range_start,server_ip_addr,network_mask,update_at,custom_options)
         VALUES ('missing',1,'10.0.1.12','10.0.1.1',24,123,'[]');
     "#).await.unwrap();
-    up_transactional::<Migrator, _>(&db.database, Some(3)).await.unwrap();
+    up_transactional::<Migrator, _>(&db.database, None).await.unwrap();
     let networks = db.lan_network_store();
     let mut lan = networks.list().await.unwrap().pop().unwrap();
     lan.name = "renamed".into();

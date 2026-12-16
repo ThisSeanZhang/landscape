@@ -10,6 +10,9 @@ export const test = base.extend({
     await page.route("**/api/v1/system/config/ui", (route) =>
       route.fulfill({ json: { data: { language: "en" } } }),
     );
+    await page.route("**/api/v1/system/dashboard/*", (route) =>
+      route.fulfill({ json: { data: {} } }),
+    );
     await use(page);
   },
 });

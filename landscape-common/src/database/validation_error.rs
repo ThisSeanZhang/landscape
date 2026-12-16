@@ -96,4 +96,8 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Container(#[from] crate::system::container::ContainerApiError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    Ui(#[from] crate::system::ui::UiConfigError),
 }

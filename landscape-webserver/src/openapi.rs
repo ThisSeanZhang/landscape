@@ -143,6 +143,7 @@ impl Modify for SecurityAddon {
         landscape_common::system::pty::PtyOutMessage,
         // UI Config
         landscape_common::system::config::LandscapeThemeStyleConfig,
+        landscape_common::system::ui::dashboard::DashboardProfile,
         // System capabilities
         landscape_common::system::capability::Capability,
         // Route status view

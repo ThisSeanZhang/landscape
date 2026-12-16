@@ -1,5 +1,6 @@
 pub mod auth_config;
 pub mod config;
+pub mod dashboard;
 pub mod dns_config;
 pub mod gateway_config;
 pub mod info;

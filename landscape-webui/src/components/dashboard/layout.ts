@@ -1,12 +1,30 @@
-export type Columns = 4 | 6 | 12;
-export interface Widget {
-  id: string;
-  type: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  config?: { interface?: string };
+import type {
+  DashboardLayout,
+  DashboardProfile,
+  DashboardWidget,
+} from "@landscape-router/types/api/schemas";
+
+export type Widget = DashboardWidget;
+export type Profile = DashboardProfile;
+export const profileColumns = {
+  mobile: 4,
+  tablet: 6,
+  desktop: 12,
+  large: 16,
+  ultrawide: 24,
+} as const satisfies Record<Profile, number>;
+export type Columns = (typeof profileColumns)[Profile];
+
+// Measure the dashboard's usable width in CSS pixels, including the effect of zoom.
+export function profileForWidth(width: number): Profile {
+  if (width >= 3000) return "ultrawide";
+  if (width >= 2000) return "large";
+  if (width >= 1200) return "desktop";
+  return width >= 750 ? "tablet" : "mobile";
+}
+
+export function desktopRows(columns: Columns) {
+  return Math.max(14, columns);
 }
 
 export const definitions = [
@@ -38,16 +56,25 @@ export function createWidget(
   id: string,
 ): Widget {
   if (type === "topology") {
-    return { id, type, x: 0, y: 0, w: columns, h: columns === 12 ? 10 : 9 };
+    return {
+      id,
+      type,
+      x: 0,
+      y: 0,
+      w: columns,
+      h: columns >= 12 ? desktopRows(columns) - 4 : 9,
+    };
   }
   const small = columns === 4;
   const w = small
     ? type === "system" || type === "traffic"
       ? 4
       : 2
-    : type === "traffic" && columns === 12
-      ? 4
-      : 3;
+    : columns === 6
+      ? 3
+      : type === "traffic"
+        ? Math.ceil(columns / 3)
+        : columns / 4;
   return {
     id,
     type,
@@ -84,52 +111,57 @@ export function defaults(columns: Columns) {
 }
 
 export function parseLayout(
-  raw: string | null,
+  saved: DashboardLayout,
   columns: Columns,
 ): Widget[] | null {
-  if (!raw) return null;
-  try {
-    const saved = JSON.parse(raw);
-    if (saved?.version !== 1 || !Array.isArray(saved.widgets)) return null;
-    const items: Widget[] = [];
-    for (const item of saved.widgets) {
-      if (
-        !item ||
-        typeof item.type !== "string" ||
-        !item.type ||
-        typeof item.id !== "string" ||
-        !item.id
-      )
-        return null;
-      const { x, y, w, h } = item;
-      const { minW, minH } = limits(item.type, columns);
-      if (
-        ![x, y, w, h].every(Number.isSafeInteger) ||
-        x < 0 ||
-        y < 0 ||
-        w < minW ||
-        h < minH ||
-        x + w > columns ||
-        y + h > 10000
-      )
-        return null;
-      if (item.type === "traffic" && typeof item.config?.interface !== "string")
-        return null;
-      if (
-        items.some(
-          (other) =>
-            other.id === item.id ||
-            overlaps(other, item) ||
-            (item.type === other.type &&
-              definition(item.type) &&
-              !definition(item.type)?.multiple),
-        )
-      )
-        return null;
-      items.push(item);
-    }
-    return items;
-  } catch {
+  if (!Number.isSafeInteger(saved?.updated_at) || saved.updated_at <= 0)
     return null;
+  if (
+    saved?.version !== 1 ||
+    !Array.isArray(saved.widgets) ||
+    saved.widgets.length > 256
+  )
+    return null;
+  const items: Widget[] = [];
+  for (const item of saved.widgets) {
+    if (
+      !item ||
+      typeof item.type !== "string" ||
+      !item.type ||
+      typeof item.id !== "string" ||
+      !item.id
+    )
+      return null;
+    const { x, y, w, h } = item;
+    const { minW, minH } = limits(item.type, columns);
+    if (
+      ![x, y, w, h].every(Number.isSafeInteger) ||
+      x < 0 ||
+      y < 0 ||
+      w < minW ||
+      h < minH ||
+      x + w > columns ||
+      y + h > 10000
+    )
+      return null;
+    if (
+      item.type === "traffic" &&
+      (typeof item.config?.interface !== "string" ||
+        !item.config.interface.trim())
+    )
+      return null;
+    if (
+      items.some(
+        (other) =>
+          other.id === item.id ||
+          overlaps(other, item) ||
+          (item.type === other.type &&
+            definition(item.type) &&
+            !definition(item.type)?.multiple),
+      )
+    )
+      return null;
+    items.push(item);
   }
+  return items;
 }

@@ -48,7 +48,7 @@ function logout() {
           size="small"
           :title="t('dashboard.edit')"
           :aria-label="t('dashboard.edit')"
-          :disabled="dashboard.editing"
+          :disabled="!dashboard.canEdit"
           @click="dashboard.edit()"
         >
           <template #icon><n-icon :component="EditIcon" /></template>

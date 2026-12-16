@@ -1,9 +1,36 @@
 import { expect, test } from "./fixtures";
+import type { DashboardLayout } from "@landscape-router/types/api/schemas";
 import type { Page } from "@playwright/test";
 
 test.use({ viewport: { width: 1920, height: 1080 } });
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
+
+test.beforeEach(async ({ page }) => {
+  const layouts = new Map<string, DashboardLayout>();
+  let clock = 0;
+  await page.route("**/api/v1/system/dashboard/*", (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const key = url.pathname;
+    const current = layouts.get(key);
+    if (req.method() === "GET")
+      return route.fulfill({ json: { data: { layout: current } } });
+    if (req.method() === "DELETE") {
+      expect(Number(url.searchParams.get("updated_at"))).toEqual(
+        current?.updated_at,
+      );
+      layouts.delete(key);
+      return route.fulfill({ json: { data: null } });
+    }
+    expect(req.method()).toBe("PUT");
+    const data = req.postDataJSON();
+    expect(data.updated_at).toBe(current?.updated_at ?? 0);
+    const layout = { ...data, updated_at: ++clock };
+    layouts.set(key, layout);
+    return route.fulfill({ json: { data: layout } });
+  });
+});
 
 test("1080p dashboard fits the viewport and saves only committed grid changes", async ({
   page,
@@ -85,6 +112,7 @@ test("traffic widgets share fresh interface readings after removing the map", as
   }));
   await page.route("**/api/v1/**", (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.includes("/system/dashboard/")) return route.fallback();
     let data: unknown = [];
     if (path.endsWith("/config/ui")) data = { language: "en" };
     if (path.endsWith("/interfaces/all")) data = { managed, unmanaged: [] };
@@ -211,18 +239,17 @@ test("cards adapt to their own dimensions as the viewport changes", async ({
   page,
 }) => {
   await mockOverview(page);
-  await page.addInitScript(() => {
-    const widgets = [
-      { type: "system", x: 0, y: 0, w: 4, h: 2 },
-      { type: "cpu", x: 4, y: 0, w: 4, h: 5 },
-      { type: "memory", x: 8, y: 0, w: 2, h: 4 },
-      { type: "dns", x: 10, y: 0, w: 2, h: 4 },
-    ].map((item) => ({ ...item, id: item.type }));
-    localStorage.setItem(
-      "landscape-dashboard-12",
-      JSON.stringify({ version: 1, widgets }),
-    );
-  });
+  const widgets = [
+    { type: "system", x: 0, y: 0, w: 4, h: 2 },
+    { type: "cpu", x: 4, y: 0, w: 4, h: 5 },
+    { type: "memory", x: 8, y: 0, w: 2, h: 4 },
+    { type: "dns", x: 10, y: 0, w: 2, h: 4 },
+  ].map((item) => ({ ...item, id: item.type }));
+  await page.route("**/api/v1/system/dashboard/desktop", (route) =>
+    route.fulfill({
+      json: { data: { layout: { version: 1, widgets, updated_at: 1 } } },
+    }),
+  );
   await page.setViewportSize({ width: 1920, height: 960 });
   await page.goto("/");
   const cpu = page.locator('[data-widget="cpu"]');
@@ -333,4 +360,93 @@ test("browser chrome and scaled desktops leave the default dashboard fully visib
       )
       .toEqual([]);
   }
+});
+
+test("2K and 4K changes stay separate across saves, resizes and resets", async ({
+  page,
+}) => {
+  const cpu = page.locator('[data-widget="cpu"]');
+  const memory = page.locator('[data-widget="memory"]');
+  const edit = button(page, "Edit dashboard");
+  const save = button(page, "Save");
+  await page.setViewportSize({ width: 2560, height: 1320 });
+  await page.goto("/");
+  await expect(cpu).toHaveAttribute("gs-w", "4");
+  await edit.click();
+  await expect(page.locator(".toolbar .profile")).toContainText(
+    "2K · 16 columns",
+  );
+  await button(page, "Remove widget CPU").click();
+  await page.setViewportSize({ width: 3840, height: 2040 });
+  await expect(page.locator(".toolbar .profile")).toContainText(
+    "2K · 16 columns",
+  );
+  await save.click();
+  await expect(cpu).toHaveAttribute("gs-w", "6");
+  await edit.click();
+  await expect(page.locator(".toolbar .profile")).toContainText(
+    "4K · 24 columns",
+  );
+  await button(page, "Remove widget Memory").click();
+  await save.click();
+  await expect(save).toBeHidden();
+  await page.reload();
+  await expect(cpu).toHaveAttribute("gs-w", "6");
+  await expect(memory).toHaveCount(0);
+  await page.setViewportSize({ width: 2560, height: 1320 });
+  await expect(memory).toHaveAttribute("gs-w", "4");
+  await expect(cpu).toHaveCount(0);
+  await edit.click();
+  await button(page, "Restore defaults").click();
+  await save.click();
+  await expect(save).toBeHidden();
+  await page.reload();
+  await expect(cpu).toHaveAttribute("gs-w", "4");
+  await page.setViewportSize({ width: 3840, height: 2040 });
+  await expect(cpu).toHaveAttribute("gs-w", "6");
+  await expect(memory).toHaveCount(0);
+});
+
+test("failed reads allow retry and a conflicting save keeps the draft until cancel", async ({
+  page,
+}) => {
+  const path = "**/api/v1/system/dashboard/desktop";
+  await page.route(path, (route) => route.abort(), { times: 1 });
+  await page.goto("/");
+  await expect(page.getByText(/Could not load your dashboard/)).toBeVisible();
+  const edit = button(page, "Edit dashboard");
+  await expect(edit).toBeDisabled();
+  await button(page, "Retry").first().click();
+  await edit.click();
+  await button(page, "Remove widget CPU").click();
+  await page.route(
+    path,
+    (route) =>
+      route.fulfill({
+        status: 400,
+        json: { error_id: "dashboard.invalid_layout" },
+      }),
+    { times: 1 },
+  );
+  await button(page, "Save").click();
+  await expect(page.getByText(/Invalid dashboard layout/)).toBeVisible();
+  await expect(page.locator('[data-widget="cpu"]')).toHaveCount(0);
+  await page.route(
+    path,
+    (route) =>
+      route.fulfill({ status: 409, json: { error_id: "config.conflict" } }),
+    { times: 1 },
+  );
+  await button(page, "Save").click();
+  await expect(page.getByText(/This layout changed elsewhere/)).toBeVisible();
+  await expect(page.locator('[data-widget="cpu"]')).toHaveCount(0);
+  // The other browser saved an empty dashboard. Cancel must fetch it from the server.
+  await page.route(path, (route) =>
+    route.fulfill({
+      json: { data: { layout: { version: 1, widgets: [], updated_at: 2 } } },
+    }),
+  );
+  await button(page, "Cancel").click();
+  await expect(page.getByText("No widgets on this dashboard")).toBeVisible();
+  await expect(page.locator("[data-widget]")).toHaveCount(0);
 });
