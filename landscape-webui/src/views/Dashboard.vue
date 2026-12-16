@@ -1,192 +1,262 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { nextTick, computed, onBeforeUnmount, ref, watch } from "vue";
+import { useElementSize, useEventListener } from "@vueuse/core";
+import { onBeforeRouteLeave } from "vue-router";
 import { useI18n } from "vue-i18n";
-import { useThemeVars } from "naive-ui";
-import MobileInterfaceList from "@/components/network/topology/MobileInterfaceList.vue";
-import { ChevronDownIcon, ChevronUpIcon } from "@/icons";
-import { useMobileLayout } from "@/composables/useMobileLayout";
-import CPUUsage from "@/components/sysinfo/CPUUsage.vue";
-import MemUsage from "@/components/sysinfo/MemUsage.vue";
-import DnsStatusCard from "@/components/dns/DnsStatusCard.vue";
-import SystemInfo from "@/components/sysinfo/SystemInfo.vue";
-import NetFlow from "@/components/network/topology/NetFlow.vue";
+import { useMessage, useThemeVars } from "naive-ui";
+import { AddIcon, RestartIcon } from "@/icons";
+import { useDashboardStore } from "@/stores/app/dashboard";
+import DashboardGrid from "@/components/dashboard/DashboardGrid.vue";
+import MobileOverview from "@/components/dashboard/MobileOverview.vue";
+import WidgetDrawer from "@/components/dashboard/WidgetDrawer.vue";
 
 const { t } = useI18n();
 const theme = useThemeVars();
-const mapOpen = ref(false);
-const mobile = useMobileLayout();
-const showDetails = ref(false);
-const compact = computed(() => mobile.value && !showDetails.value);
+const message = useMessage();
+const dashboard = useDashboardStore();
+const root = ref<HTMLElement>();
+const grid = ref<InstanceType<typeof DashboardGrid>>();
+const drawer = ref<InstanceType<typeof WidgetDrawer>>();
+const toolbar = ref<HTMLElement>();
+const { height: toolbarHeight } = useElementSize(toolbar, undefined, {
+  box: "border-box",
+});
+const { width } = useElementSize(root);
+const { height } = useElementSize(
+  computed(() => root.value?.closest<HTMLElement>(".main-body")),
+);
+const columns = computed(() =>
+  width.value >= 1200 ? 12 : width.value >= 750 ? 6 : 4,
+);
+// Fit four overview rows and ten map rows into the available desktop height.
+const rowHeight = computed(() => {
+  if (dashboard.columns !== 12) return 76.5;
+  const gap = 12;
+  // Editing exposes the lower half-gutter for resize handles.
+  const available = dashboard.editing
+    ? height.value - toolbarHeight.value - gap / 2
+    : height.value + gap;
+  return Math.max(45, Math.min(82, available / 14));
+});
+watch(
+  [columns, () => dashboard.editing, () => width.value > 0],
+  () => {
+    if (width.value && !dashboard.editing) dashboard.open(columns.value);
+  },
+  { immediate: true },
+);
+
+function save() {
+  try {
+    dashboard.finish(true);
+  } catch {
+    message.error(t("dashboard.saveFailed"));
+  }
+}
+onBeforeRouteLeave(
+  () => !dashboard.dirty || window.confirm(t("dashboard.leave")),
+);
+useEventListener(window, "beforeunload", (event) => {
+  if (dashboard.dirty) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+});
+const menu = ref<{ x: number; y: number }>();
+let press: ReturnType<typeof setTimeout> | undefined;
+function clearPress() {
+  clearTimeout(press);
+  press = undefined;
+}
+function canEdit(event: MouseEvent) {
+  return (
+    !dashboard.editing &&
+    event.target instanceof Element &&
+    !event.target.closest(
+      'button,a,input,select,textarea,[role="button"],.vue-flow,.n-dropdown-menu',
+    ) &&
+    !window.getSelection()?.toString()
+  );
+}
+function context(event: MouseEvent) {
+  if (press !== undefined) {
+    event.preventDefault();
+    return;
+  }
+  if (!canEdit(event)) return;
+  event.preventDefault();
+  menu.value = { x: event.clientX, y: event.clientY };
+}
+function longPress(event: PointerEvent) {
+  clearPress();
+  if (event.pointerType !== "touch" || !event.isPrimary || !canEdit(event))
+    return;
+  press = setTimeout(() => {
+    menu.value = undefined;
+    dashboard.edit();
+  }, 550);
+}
+onBeforeUnmount(() => {
+  clearPress();
+  dashboard.finish();
+});
 </script>
 
 <template>
-  <div class="page-stack dashboard">
-    <div v-if="mobile && showDetails" class="section-heading">
-      <h2>{{ t("routes.dashboard") }}</h2>
+  <div
+    ref="root"
+    class="page-stack dashboard"
+    @contextmenu="context"
+    @pointerdown="longPress"
+    @pointermove="clearPress"
+    @pointerup="clearPress"
+    @pointercancel="clearPress"
+  >
+    <div v-if="dashboard.editing" ref="toolbar" class="toolbar">
+      <n-button type="primary" secondary size="small" @click="drawer?.open()">
+        <template #icon><n-icon :component="AddIcon" /></template>
+        {{ t("dashboard.add") }}
+      </n-button>
       <n-button
+        v-for="act in ['undo', 'redo'] as const"
+        :key="act"
         size="small"
         quaternary
-        :aria-expanded="true"
-        aria-controls="overview-cards"
-        @click="showDetails = false"
+        :title="t('dashboard.' + act)"
+        :aria-label="t('dashboard.' + act)"
+        :disabled="act === 'undo' ? !dashboard.cursor : !dashboard.canRedo"
+        @click="dashboard[act]()"
       >
-        {{ t("common.hide_details") }}
-        <template #icon><n-icon :component="ChevronUpIcon" /></template>
+        <template #icon
+          ><n-icon
+            :component="RestartIcon"
+            :style="{ transform: act === 'redo' ? 'scaleX(-1)' : 'none' }"
+        /></template>
       </n-button>
-    </div>
-    <div id="overview-cards" class="overview" :class="{ compact }">
-      <SystemInfo :layout="compact ? 'compact' : 'standard'">
-        <template #details>
-          <n-button
-            size="small"
-            quaternary
-            :aria-expanded="false"
-            aria-controls="overview-cards"
-            @click="showDetails = true"
-          >
-            {{ t("common.show_details") }}
-            <template #icon><n-icon :component="ChevronDownIcon" /></template>
-          </n-button>
-        </template>
-      </SystemInfo>
-      <CPUUsage :layout="compact ? 'compact' : 'standard'" />
-      <MemUsage :layout="compact ? 'compact' : 'standard'" />
-      <DnsStatusCard :layout="compact ? 'compact' : 'standard'" />
-    </div>
-
-    <div v-if="mobile" class="section-heading">
-      <h2>{{ t("topology.interfaces") }}</h2>
-      <div
-        class="view-switch"
-        role="group"
-        :aria-label="t('topology.interfaces')"
-      >
-        <button type="button" :aria-pressed="!mapOpen" @click="mapOpen = false">
-          {{ t("topology.list_view") }}
-        </button>
-        <button type="button" :aria-pressed="mapOpen" @click="mapOpen = true">
-          {{ t("topology.graph_view") }}
-        </button>
+      <n-text v-if="width > 940" depth="3" class="hint">{{
+        t("dashboard.editHint")
+      }}</n-text>
+      <div class="actions">
+        <n-button
+          size="small"
+          quaternary
+          :aria-label="t('dashboard.reset')"
+          @click="dashboard.change(null)"
+        >
+          {{ t(width < 600 ? "dashboard.resetShort" : "dashboard.reset") }}
+        </n-button>
+        <n-button size="small" @click="dashboard.finish()">{{
+          t("common.cancel")
+        }}</n-button>
+        <n-button size="small" type="primary" @click="save">{{
+          t("common.save")
+        }}</n-button>
       </div>
     </div>
-    <n-divider v-else style="margin: 0" title-placement="left">{{
-      t("common.topology_divider")
-    }}</n-divider>
-    <MobileInterfaceList v-if="mobile && !mapOpen" />
-    <NetFlow v-else class="topology" />
+    <template v-if="width">
+      <MobileOverview
+        v-if="
+          dashboard.columns === 4 &&
+          dashboard.layout === null &&
+          !dashboard.editing
+        "
+      />
+      <div v-else class="grid-frame" :class="{ active: dashboard.editing }">
+        <DashboardGrid
+          ref="grid"
+          :key="dashboard.columns"
+          :row-height="rowHeight"
+          @settings="(item) => drawer?.open(item)"
+        />
+      </div>
+      <n-empty
+        v-if="!dashboard.items.length"
+        class="empty"
+        :description="t('dashboard.empty')"
+      >
+        <template #extra
+          ><n-button
+            @click="
+              dashboard.edit();
+              drawer?.open();
+            "
+            >{{ t("dashboard.add") }}</n-button
+          ></template
+        >
+      </n-empty>
+    </template>
+    <WidgetDrawer
+      ref="drawer"
+      @added="(id) => nextTick(() => grid?.reveal(id))"
+      @update="(item) => grid?.update(item)"
+    />
+    <n-dropdown
+      v-if="menu"
+      trigger="manual"
+      :show="!!menu"
+      :x="menu?.x"
+      :y="menu?.y"
+      :options="[{ key: 'edit', label: t('dashboard.edit') }]"
+      :on-clickoutside="() => (menu = undefined)"
+      @select="
+        menu = undefined;
+        dashboard.edit();
+      "
+    />
   </div>
 </template>
 
 <style scoped>
 .dashboard {
   container-type: inline-size;
+  position: relative;
+  align-self: flex-start;
+  min-height: 100%;
 }
-.dashboard > .overview,
-.dashboard > .section-heading {
-  flex-shrink: 0;
+.grid-frame {
+  flex: none;
+  display: flow-root;
+  overflow: clip;
 }
-.overview {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--page-gap);
+.grid-frame.active {
+  overflow: visible;
 }
-.overview > * {
-  min-height: 280px;
-  min-width: 0;
-}
-@container (min-width: 1200px) {
-  .overview {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-@container (max-width: 599px) {
-  .overview {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.overview.compact {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
-  border: 1px solid v-bind("theme.dividerColor");
-  border-radius: 12px;
-  background: v-bind("theme.cardColor");
-  overflow: hidden;
-}
-.compact > * {
-  min-height: 0;
-}
-.compact > :first-child {
-  grid-column: 1 / -1;
-}
-.compact > .n-card {
-  border: none;
-  border-radius: 0;
-}
-.compact > .n-card + .n-card {
-  border-inline-start: 1px solid v-bind("theme.dividerColor");
-}
-.compact :deep(.n-card-header) {
-  padding: 12px 12px 4px;
-}
-.compact :deep(.n-card-header__main) {
-  font-size: 13px;
-}
-.compact :deep(.n-card-content) {
-  padding: 0 12px 14px !important;
-}
-.compact :deep(.overview-value) {
-  display: block;
-  font-size: clamp(18px, 5.4vw, 24px);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.compact :deep(.overview-meter) {
-  height: 4px;
-  margin-top: 8px;
-  background: v-bind("theme.dividerColor");
-  border-radius: 2px;
-  overflow: hidden;
-}
-.compact :deep(.overview-meter span) {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-}
-.section-heading {
+.toolbar,
+.actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
-.section-heading h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-}
-.view-switch {
-  display: flex;
-  border-radius: 7px;
-  padding: 2px;
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 110;
+  flex: none;
+  flex-wrap: wrap;
+  padding: 6px;
   border: 1px solid v-bind("theme.dividerColor");
+  background: v-bind("theme.cardColor");
+  border-radius: 6px;
 }
-.view-switch button {
-  font: inherit;
+.actions {
+  margin-inline-start: auto;
+}
+.hint {
   font-size: 13px;
-  padding: 5px 12px;
-  border-radius: 5px;
-  border: none;
-  background: transparent;
-  color: v-bind("theme.textColor2");
-  cursor: pointer;
+  margin-inline-start: 12px;
 }
-.view-switch button[aria-pressed="true"] {
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  color: v-bind("theme.primaryColor");
+.empty {
+  position: absolute;
+  top: 40%;
+  align-self: center;
 }
-.topology {
-  flex: 1;
-  min-height: 550px;
-  min-width: 0;
+@container (max-width:500px) {
+  .toolbar,
+  .actions {
+    gap: 2px;
+  }
+  .toolbar :deep(.n-button) {
+    padding: 0 6px;
+  }
 }
 </style>

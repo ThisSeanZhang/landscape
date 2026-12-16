@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
-import { LogoutIcon, MenuIcon, TerminalIcon } from "@/icons";
+import { useDashboardStore } from "@/stores/app/dashboard";
+import { EditIcon, LogoutIcon, MenuIcon, TerminalIcon } from "@/icons";
 import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { usePtyStore } from "@/stores/app/pty";
@@ -14,6 +15,8 @@ const emit = defineEmits<{ openMenu: [] }>();
 
 const { t } = useI18n();
 const router = useRouter();
+const route = useRoute();
+const dashboard = useDashboardStore();
 const frontEndStore = useFrontEndStore();
 const ptyStore = usePtyStore();
 
@@ -38,6 +41,20 @@ function logout() {
     </n-button>
     <RouteTabs />
     <n-flex align="center" :wrap="false" :size="5">
+      <template v-if="route.name === 'routes.dashboard'">
+        <n-button
+          circle
+          quaternary
+          size="small"
+          :title="t('dashboard.edit')"
+          :aria-label="t('dashboard.edit')"
+          :disabled="dashboard.editing"
+          @click="dashboard.edit()"
+        >
+          <template #icon><n-icon :component="EditIcon" /></template>
+        </n-button>
+        <n-divider vertical style="margin: 0 3px" />
+      </template>
       <PresentationMode />
       <n-button
         quaternary
