@@ -489,3 +489,52 @@ async fn static_routes_follow_the_network_vid_after_svi_recreation() -> Result<(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn routing_tracks_address_services_without_writing_implicit_configs() -> Result<()> {
+    use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let service = LanNetworkService::new(&db);
+    let id = service.create(network(20)).await?.id;
+    assert!(service.effective_routes().await?.is_empty());
+    let dhcp = db.dhcp_v4_server_store();
+    let ipv6 = db.lan_ipv6_v2_service_store();
+    let legacy = db.route_lan_service_store();
+    dhcp.checked_upsert(DHCPv4ServiceConfig::new(id)).await?;
+    let automatic = service.effective_routes().await?;
+    assert_eq!(automatic.len(), 1);
+    assert!(automatic[0].enable && automatic[0].lan_network_id == id);
+    assert!(legacy.list().await?.is_empty());
+    ipv6.checked_upsert(serde_json::from_value(json!({
+        "lan_network_id": id, "enable": true, "config": {
+            "mode":"slaac", "dhcpv6":{"enable":false},
+            "ra_flag":{"home_agent":false,"managed_address_config":false,"nd_proxy":false,
+              "other_config":false,"prf":0,"reserved":0},
+            "prefix_groups":[{"group_id":"lan-v6",
+                "parent":{"t":"static","base_prefix":"fd00::","parent_prefix_len":60},
+                "ra":{"pool_index":1}}]
+        }
+    }))?)
+    .await?;
+    assert_eq!(service.effective_routes().await?, automatic);
+    dhcp.delete_and_get(id).await?;
+    assert_eq!(service.effective_routes().await?, automatic);
+    let disabled = legacy
+        .checked_upsert(RouteLanServiceConfig { enable: false, ..automatic[0].clone() })
+        .await?
+        .new;
+    assert_eq!(service.effective_routes().await?, vec![disabled]);
+    legacy.delete_and_get(id).await?;
+    assert_eq!(service.effective_routes().await?, automatic);
+    ipv6.delete_and_get(id).await?;
+    assert!(service.effective_routes().await?.is_empty());
+    let explicit = legacy
+        .checked_upsert(serde_json::from_value(json!({
+            "lan_network_id":id, "enable":true,
+            "static_routes":[{"next_hop":"192.168.1.2","subnet":"10.0.0.0","sub_prefix":8}]
+        }))?)
+        .await?
+        .new;
+    assert_eq!(service.effective_routes().await?, vec![explicit]);
+    Ok(())
+}

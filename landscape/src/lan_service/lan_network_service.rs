@@ -2,8 +2,9 @@
 mod member;
 pub use member::{LanMemberManager, build_member_configs};
 mod startup;
+use landscape_common::domain::lan::route::RouteLanServiceConfig;
 pub use startup::bridge_mac;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -27,6 +28,7 @@ use crate::netlink::lan_switch::{self, LanSwitchPlan, PortMode, SwitchUpdate};
 
 #[derive(Clone)]
 pub struct LanNetworkService {
+    db: LandscapeDBServiceProvider,
     ifaces: landscape_database::iface::repository::NetIfaceRepository,
     networks: LanNetworkRepository,
     members: LanNetworkMemberRepository,
@@ -37,11 +39,39 @@ pub struct LanNetworkService {
 impl LanNetworkService {
     pub fn new(db: &LandscapeDBServiceProvider) -> Self {
         Self {
+            db: db.clone(),
             ifaces: db.iface_store(),
             networks: db.lan_network_store(),
             members: db.lan_network_member_store(),
             topology_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// Only explicit legacy records are persisted. In their absence an address
+    /// service owns the lifetime of the SVI route and the member ingress hooks.
+    pub async fn effective_routes(&self) -> Result<Vec<RouteLanServiceConfig>, DbError> {
+        let mut routes: BTreeMap<_, _> = self
+            .db
+            .route_lan_service_store()
+            .list()
+            .await?
+            .into_iter()
+            .map(|r| (r.lan_network_id, r))
+            .collect();
+        let dhcp = self.db.dhcp_v4_server_store().list().await?;
+        let ipv6 = self.db.lan_ipv6_v2_service_store().list().await?;
+        let v4 = dhcp.into_iter().filter(|c| c.enable).map(|c| c.lan_network_id);
+        let v6 = ipv6.into_iter().filter(|c| c.enable).map(|c| c.lan_network_id);
+        for lan_network_id in v4.chain(v6) {
+            // Explicit opt-outs and static routes take precedence, even on dual-stack LANs.
+            routes.entry(lan_network_id).or_insert(RouteLanServiceConfig {
+                lan_network_id,
+                enable: true,
+                update_at: 0.0,
+                static_routes: None,
+            });
+        }
+        Ok(routes.into_values().collect())
     }
 
     pub async fn topology_snapshot(&self) -> Result<LanTopologySnapshot, DbError> {

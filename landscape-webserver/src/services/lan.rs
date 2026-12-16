@@ -65,7 +65,7 @@ async fn handle_route_lan_status(
     JsonBody(config): JsonBody<RouteLanServiceConfig>,
 ) -> LandscapeApiResult<()> {
     let mut applied = state.managed.lan_lifecycle.state.lock().await;
-    state.managed.route_lan_service.handle_service_config(config).await?;
+    state.managed.route_lan_service.checked_set(config).await?;
     state.apply_lan(&mut applied).await?;
     LandscapeApiResp::success(())
 }
@@ -83,6 +83,7 @@ async fn delete_and_stop_route_lan(
 ) -> LandscapeApiResult<Option<ServiceStatus>> {
     let mut applied = state.managed.lan_lifecycle.state.lock().await;
     let status = state.managed.route_lan_service.delete_and_stop_service(lan_network_id).await?;
+    applied.forget_route(lan_network_id);
     state.apply_lan(&mut applied).await?;
     LandscapeApiResp::success(status)
 }
@@ -167,15 +168,9 @@ async fn assign_orphan_lan_service(
                 .deliver_bounded(c, managed.lan_ipv6_service.deliver_timeout())
                 .await
         }
-        AssignedService::Route(c) => {
-            managed
-                .route_lan_service
-                .get_service()
-                .deliver_bounded(c, managed.route_lan_service.deliver_timeout())
-                .await;
-            app.apply_lan(&mut applied).await?;
-        }
+        AssignedService::Route(_) => {}
     }
+    app.apply_lan(&mut applied).await?;
     LandscapeApiResp::success(())
 }
 

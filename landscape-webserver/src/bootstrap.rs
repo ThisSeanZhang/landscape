@@ -336,12 +336,14 @@ pub(crate) async fn build_app(
         );
     }
 
+    let lan_routes = lan_network_service.effective_routes().await?;
     let route_lan_service = RouteLanServiceManagerService::new(
         db_store_provider.clone(),
+        &lan_routes,
         route_service.clone(),
         ebpf_rt.clone().lan_route(),
     )
-    .await?;
+    .await;
     let route_wan_service = RouteWanServiceManagerService::new(
         db_store_provider.clone(),
         event_handle.subscribe_iface(),
@@ -390,7 +392,7 @@ pub(crate) async fn build_app(
         ebpf_rt.clone(),
         bridge_mac,
         lan_network_service.list().await?,
-        &db_store_provider.route_lan_service_store().list().await?,
+        &lan_routes,
         initial,
     ));
 

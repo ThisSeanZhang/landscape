@@ -9,7 +9,7 @@ use crate::route::{LanRouteInfo, LanRouteMode};
 use crate::service::manager::ServiceKeyProvider;
 use crate::utils::time::get_f64_timestamp;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RouteLanServiceConfig {
     pub lan_network_id: Uuid,
@@ -38,7 +38,7 @@ impl LandscapeDBStore<Uuid> for RouteLanServiceConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct StaticRouteConfig {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]

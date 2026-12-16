@@ -80,13 +80,14 @@ async fn handle_lan_ipv6(
     State(state): State<LandscapeApp>,
     JsonBody(payload): JsonBody<ApiLanIPv6ServiceConfigV2>,
 ) -> LandscapeApiResult<()> {
-    let _guard = state.managed.lan_lifecycle.state.lock().await;
+    let mut applied = state.managed.lan_lifecycle.state.lock().await;
     let config: LanIPv6ServiceConfigV2 = payload.into();
     let pd_contexts = state.managed.wan_link_service.get_pd_prefix_contexts().await;
     config.config.validate_with_pd_context(Some(&pd_contexts))?;
 
     state.managed.lan_ipv6_service.handle_service_config(config).await?;
     state.managed.static_nat6_mapping_service.request_refresh();
+    state.apply_lan(&mut applied).await?;
     LandscapeApiResp::success(())
 }
 
@@ -101,8 +102,9 @@ async fn delete_and_stop_lan_ipv6(
     State(state): State<LandscapeApp>,
     Path(lan_network_id): Path<uuid::Uuid>,
 ) -> LandscapeApiResult<Option<ServiceStatus>> {
-    let _guard = state.managed.lan_lifecycle.state.lock().await;
+    let mut applied = state.managed.lan_lifecycle.state.lock().await;
     let result = state.managed.lan_ipv6_service.delete_and_stop_service(lan_network_id).await?;
     state.managed.static_nat6_mapping_service.request_refresh();
+    state.apply_lan(&mut applied).await?;
     LandscapeApiResp::success(result)
 }

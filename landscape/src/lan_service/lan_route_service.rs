@@ -2,8 +2,6 @@ use landscape_common::database::controller::ConfigStoreController;
 use landscape_database::lan_network::repository::LanNetworkRepository;
 use std::sync::Arc;
 
-use landscape_common::database::error::DbError;
-use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::lan::route::RouteLanServiceConfig;
 use landscape_common::domain::lan::route::dataplane::LanRouteDataplane;
 use landscape_common::{
@@ -147,15 +145,16 @@ impl ConfigStoreServiceController for RouteLanServiceManagerService {
 impl RouteLanServiceManagerService {
     pub async fn new(
         store_service: LandscapeDBServiceProvider,
+        initial_routes: &[RouteLanServiceConfig],
         route_service: IpRouteService,
         dataplane: Arc<dyn LanRouteDataplane>,
-    ) -> Result<Self, DbError> {
+    ) -> Self {
         let store = store_service.route_lan_service_store();
         let server_starter =
             RouteLanService::new(store_service.lan_network_store(), route_service, dataplane);
-        let service = ServiceManager::init(store.list().await?, server_starter.clone()).await;
+        let service = ServiceManager::init(initial_routes.to_vec(), server_starter).await;
 
-        Ok(Self { service, store })
+        Self { service, store }
     }
 }
 

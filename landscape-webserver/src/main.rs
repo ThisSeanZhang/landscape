@@ -15,7 +15,6 @@ use colored::Colorize;
 use landscape::boot::{
     boot_check, log::init_logger, prepare_init_config_import, write_config_toml, write_init_lock,
 };
-use landscape_common::domain::lan::route::RouteLanServiceConfig;
 use landscape_common::{
     VERSION,
     cli::web::{DbAction, LAND_ARGS, LAND_HOME_PATH, LandscapeAction},
@@ -518,20 +517,9 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
         .dhcp_v4_server_store()
         .checked_upsert(DHCPv4ServiceConfig::new(lan_network_id))
         .await?;
-    db_store_provider
-        .route_lan_service_store()
-        .checked_upsert(RouteLanServiceConfig {
-            lan_network_id,
-            enable: true,
-            update_at: now,
-            static_routes: None,
-        })
-        .await?;
     write_init_lock(home_path)?;
 
-    tracing::info!(
-        "Auto init: LAN network, IP, DHCP and Route services configuration saved to database."
-    );
+    tracing::info!("Auto init: LAN network and DHCP configuration saved to database.");
     Ok(())
 }
 

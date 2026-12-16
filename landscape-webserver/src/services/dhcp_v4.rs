@@ -65,8 +65,9 @@ async fn handle_service_config(
     State(state): State<LandscapeApp>,
     JsonBody(config): JsonBody<DHCPv4ServiceConfig>,
 ) -> LandscapeApiResult<()> {
-    let _guard = state.managed.lan_lifecycle.state.lock().await;
+    let mut applied = state.managed.lan_lifecycle.state.lock().await;
     state.managed.dhcp_v4_server_service.handle_service_config(config).await?;
+    state.apply_lan(&mut applied).await?;
     LandscapeApiResp::success(())
 }
 
@@ -82,8 +83,9 @@ async fn delete_and_stop_iface_service(
     State(state): State<LandscapeApp>,
     Path(lan_network_id): Path<uuid::Uuid>,
 ) -> LandscapeApiResult<Option<ServiceStatus>> {
-    let _guard = state.managed.lan_lifecycle.state.lock().await;
-    LandscapeApiResp::success(
-        state.managed.dhcp_v4_server_service.delete_and_stop_service(lan_network_id).await?,
-    )
+    let mut applied = state.managed.lan_lifecycle.state.lock().await;
+    let result =
+        state.managed.dhcp_v4_server_service.delete_and_stop_service(lan_network_id).await?;
+    state.apply_lan(&mut applied).await?;
+    LandscapeApiResp::success(result)
 }

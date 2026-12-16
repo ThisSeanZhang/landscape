@@ -34,6 +34,7 @@ pub(crate) struct LanLifecycle {
 pub(crate) struct Applied {
     // Service keys stay stable when a VID, MAC or kernel ifindex changes.
     active: BTreeMap<Uuid, (u16, SwitchLink)>,
+    routes: BTreeMap<Uuid, RouteLanServiceConfig>,
     pub(crate) members: LanMemberManager,
     pub missing_ifaces: BTreeSet<String>,
     pub pending: bool,
@@ -55,8 +56,13 @@ impl Applied {
             .collect()
     }
 
+    pub fn forget_route(&mut self, id: Uuid) {
+        self.routes.remove(&id);
+    }
+
     pub fn forget(&mut self, id: Uuid) {
         self.active.remove(&id);
+        self.routes.remove(&id);
     }
 }
 
@@ -68,7 +74,10 @@ impl LanLifecycle {
         routes: &[RouteLanServiceConfig],
         initial: Option<SwitchUpdate>,
     ) -> Self {
-        let mut state = Applied::default();
+        let mut state = Applied {
+            routes: routes.iter().map(|c| (c.lan_network_id, c.clone())).collect(),
+            ..Default::default()
+        };
         if let Some(update) = initial {
             state.missing_ifaces = update.missing_ifaces;
             if let Err(error) = state.members.reconcile(&rt, &update.state, &networks, routes) {
@@ -161,7 +170,7 @@ impl LandscapeApp {
             managed.lan_ipv6_service.get_service().stop_service(key.clone()).await;
             managed.dhcp_v4_server_service.get_service().stop_service(key).await;
             self.route_service.remove_ipv4_lan_route(&svi_name(vid)).await;
-            applied.active.remove(&id);
+            applied.forget(id);
         }
         if networks.is_empty() && current.is_none() {
             applied.members.clear();
@@ -173,7 +182,24 @@ impl LandscapeApp {
             .reconcile_live(mac, &managed.lan_lifecycle.rt, &mut applied.members, current.as_ref())
             .await?;
         applied.missing_ifaces = update.missing_ifaces;
-        let routes = managed.route_lan_service.list().await?;
+        let routes = service.effective_routes().await?;
+        // A DHCP/IPv6 toggle may change routing without replacing the SVI.
+        // Keep unchanged consumers running, including those on shared trunks.
+        let route_manager = managed.route_lan_service.get_service();
+        let wanted: BTreeSet<_> = routes.iter().map(|c| c.lan_network_id).collect();
+        for id in applied.routes.keys().copied().collect::<Vec<_>>() {
+            if !wanted.contains(&id) {
+                route_manager.stop_service(id.to_string()).await;
+                applied.routes.remove(&id);
+            }
+        }
+        for config in &routes {
+            let id = config.lan_network_id;
+            if applied.routes.get(&id) != Some(config) {
+                route_manager.update_service_wait(config.clone()).await;
+                applied.routes.insert(id, config.clone());
+            }
+        }
         for network in &networks {
             let id = network.id;
             if applied.active.contains_key(&id) {
@@ -184,9 +210,6 @@ impl LandscapeApp {
                 .interfaces
                 .get(&network.vid)
                 .ok_or_else(|| anyhow::anyhow!("missing SVI for LAN {id}"))?;
-            if let Some(config) = routes.iter().find(|c| c.lan_network_id == id) {
-                managed.route_lan_service.get_service().update_service_wait(config.clone()).await;
-            }
             if let Some(config) = managed.lan_ipv6_service.find_by_id(id).await? {
                 managed.lan_ipv6_service.get_service().update_service_wait(config).await;
             }
