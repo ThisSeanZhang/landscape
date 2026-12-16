@@ -1,37 +1,26 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { useRouter, useRoute } from "vue-router";
-import { useI18n } from "vue-i18n";
-import { LogoutIcon, MenuIcon, TerminalIcon } from "@/icons";
-import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
-import { useFrontEndStore } from "@/stores/app/front_end_config";
-import { useCapabilityStore } from "@/stores/system/capability";
+import { useRoute } from "vue-router";
+import { useMobileLayout } from "@/composables/useMobileLayout";
 import { usePtyStore } from "@/stores/app/pty";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
-import { useMobileLayout } from "@/composables/useMobileLayout";
-
+import { useCapabilityStore } from "@/stores/system/capability";
 import GlobalTerminal from "./GlobalTerminal.vue";
 import LandscapeSiderBar from "./LandscapeSiderBar.vue";
-import IntervalFetch from "./header/IntervalFetch.vue";
-import PresentationMode from "./header/PresentationMode.vue";
-import RouteTabs from "./header/RouteTabs.vue";
+import AppHeader from "./header/AppHeader.vue";
 
 const mobile = useMobileLayout();
 const menuOpen = ref(false);
-watch(mobile, () => {
-  menuOpen.value = false;
-});
-
-const router = useRouter();
 const route = useRoute();
-const { t } = useI18n();
-
-const frontEndStore = useFrontEndStore();
-const capabilityStore = useCapabilityStore();
 const ptyStore = usePtyStore();
+const capabilityStore = useCapabilityStore();
 const enrolledDeviceStore = useEnrolledDeviceStore();
 
 void capabilityStore.LOAD();
+
+watch(mobile, () => {
+  menuOpen.value = false;
+});
 
 watch(
   () => route.path,
@@ -41,123 +30,71 @@ watch(
   },
   { immediate: true },
 );
-
-function logout() {
-  localStorage.removeItem(LANDSCAPE_TOKEN_KEY);
-  frontEndStore.INSERT_USERNAME("");
-  router.push("/login");
-}
 </script>
 
 <template>
-  <div style="flex: 1">
-    <n-layout position="absolute" has-sider>
-      <LandscapeSiderBar :mobile="mobile" v-model:open="menuOpen" />
-      <n-layout>
-        <n-layout-header class="app-header" bordered>
-          <n-flex
-            style="flex: 1; width: 0"
-            justify="space-between"
-            align="center"
-            :wrap="false"
-          >
-            <n-button
-              v-if="mobile"
-              quaternary
-              circle
-              :aria-label="t('common.navigation')"
-              :aria-expanded="menuOpen"
-              @click="menuOpen = true"
-            >
-              <template #icon><n-icon :component="MenuIcon" /></template>
-            </n-button>
-            <RouteTabs />
-
-            <n-flex :size="[5, 0]">
-              <PresentationMode></PresentationMode>
-              <n-flex align="center">
-                <n-button
-                  quaternary
-                  circle
-                  size="small"
-                  @click="ptyStore.toggleOpen"
-                  title="WebShell"
-                >
-                  <template #icon>
-                    <n-icon><TerminalIcon /></n-icon>
-                  </template>
-                </n-button>
-              </n-flex>
-              <n-flex align="center">
-                <n-button
-                  quaternary
-                  circle
-                  size="small"
-                  @click="logout"
-                  :title="t('common.logout')"
-                >
-                  <template #icon>
-                    <n-icon><LogoutIcon /></n-icon>
-                  </template>
-                </n-button>
-              </n-flex>
-              <IntervalFetch />
-            </n-flex>
-          </n-flex>
-        </n-layout-header>
-
-        <div
-          class="workspace"
-          :class="{ 'dock-bottom': ptyStore.dockPosition === 'bottom' }"
-        >
-          <GlobalTerminal />
-          <n-layout
-            :native-scrollbar="false"
-            class="layout-content"
-            content-style="flex:1; display: flex; height: 100%;"
-            content-class="main-body"
+  <n-layout class="app-layout" has-sider content-style="overflow: hidden">
+    <LandscapeSiderBar :mobile="mobile" v-model:open="menuOpen" />
+    <div class="app-main">
+      <AppHeader
+        :mobile="mobile"
+        :menu-open="menuOpen"
+        @open-menu="menuOpen = true"
+      />
+      <div
+        class="workspace"
+        :class="{ 'dock-bottom': ptyStore.dockPosition === 'bottom' }"
+      >
+        <main class="page-content">
+          <n-scrollbar
+            container-class="main-body"
+            container-style="width: calc(100% - var(--page-gutter))"
+            content-style="display: flex; height: 100%"
           >
             <RouterView :key="route.name" />
-          </n-layout>
-        </div>
-      </n-layout>
-    </n-layout>
-  </div>
+          </n-scrollbar>
+        </main>
+        <GlobalTerminal />
+      </div>
+    </div>
+  </n-layout>
 </template>
 
 <style scoped>
-.app-header {
-  height: 30px;
-  padding: 0 10px;
+.app-layout {
+  --app-header-height: 30px;
+  --page-gutter: 15px;
+  height: 100%;
+}
+.app-main {
   display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
 }
 .workspace {
-  position: absolute;
-  inset: 40px 0 0 25px;
   display: flex;
-  flex-direction: row-reverse;
+  flex: 1;
+  min-height: 0;
+  margin: 10px 0 0 25px;
   gap: 8px;
 }
 .workspace.dock-bottom {
-  flex-direction: column-reverse;
+  flex-direction: column;
 }
-.layout-content {
+.page-content {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  display: flex;
-  padding-right: 15px;
+  overflow: hidden;
 }
 @media (max-width: 768px) {
-  .app-header {
-    height: 44px;
-    padding: 0 8px;
+  .app-layout {
+    --app-header-height: 44px;
+    --page-gutter: 12px;
   }
   .workspace {
-    inset: 54px 0 0 12px;
-  }
-  .layout-content {
-    padding-right: 12px;
+    margin-left: 12px;
   }
 }
 </style>

@@ -37,39 +37,58 @@ async function login() {
 </script>
 
 <template>
-  <n-layout position="absolute" style="height: 100%" content-style=" ">
-    <n-layout-header style="height: 24px; padding: 0 10px; display: flex">
-      <n-flex align="center">Landscape</n-flex>
-    </n-layout-header>
-
-    <n-layout-content
-      position="absolute"
-      style="top: 24px; bottom: 24px"
-      content-style="display: flex"
-    >
-      <n-flex style="flex: 1" align="center" justify="center">
-        <n-card :title="t('common.login')" style="max-width: 400px">
-          <n-form>
-            <n-form-item-row :label="t('common.username')">
-              <n-input v-model:value="login_info.username" />
-            </n-form-item-row>
-            <n-form-item-row :label="t('common.password')">
-              <n-input
-                type="password"
-                show-password-on="click"
-                @keyup.enter="login()"
-                v-model:value="login_info.password"
-              />
-            </n-form-item-row>
-          </n-form>
-          <n-button type="primary" block secondary strong @click="login">
-            {{ t("common.login") }}
-          </n-button>
-        </n-card>
-      </n-flex>
-    </n-layout-content>
-    <n-layout-footer position="absolute" style="height: 24px">
-      <CopyRight></CopyRight>
+  <n-layout
+    class="login-layout"
+    content-style="display: flex; flex-direction: column"
+  >
+    <n-layout-header class="login-header">Landscape</n-layout-header>
+    <main class="login-content">
+      <n-card :title="t('common.login')" style="max-width: 400px">
+        <n-form>
+          <n-form-item-row :label="t('common.username')">
+            <n-input v-model:value="login_info.username" />
+          </n-form-item-row>
+          <n-form-item-row :label="t('common.password')">
+            <n-input
+              type="password"
+              show-password-on="click"
+              @keyup.enter="login()"
+              v-model:value="login_info.password"
+            />
+          </n-form-item-row>
+        </n-form>
+        <n-button type="primary" block secondary strong @click="login">
+          {{ t("common.login") }}
+        </n-button>
+      </n-card>
+    </main>
+    <n-layout-footer class="login-footer">
+      <CopyRight />
     </n-layout-footer>
   </n-layout>
 </template>
+
+<style scoped>
+.login-layout {
+  height: 100%;
+}
+.login-header,
+.login-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 24px;
+}
+.login-header {
+  padding-inline: 10px;
+}
+.login-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.login-content .n-card {
+  margin: auto;
+}
+</style>

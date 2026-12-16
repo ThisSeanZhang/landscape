@@ -62,9 +62,12 @@ function confirmInterval() {
       size="tiny"
       type="warning"
       secondary
+      :title="t('common.refresh_paused')"
+      :aria-label="`${t('common.refresh_paused')} · ${t('common.retry')}`"
       @click="fetchIntervalStore.refreshNow()"
     >
-      {{ t("common.refresh_paused") }}
+      <span class="refresh-status">{{ t("common.refresh_paused") }}</span>
+      <span class="refresh-retry">{{ t("common.retry") }}</span>
     </n-button>
     <n-popover v-else @update:show="handleUpdateShow" trigger="hover">
       <template #trigger>
@@ -111,22 +114,21 @@ function confirmInterval() {
         </n-button>
       </n-input-group>
     </n-popover>
-
-    <!-- <n-icon
-      @click="fetchIntervalStore.enable_interval = false"
-      v-if="fetchIntervalStore.enable_interval"
-      class="element"
-      size="20"
-    >
-      <SpinnerIcon />
-    </n-icon>
-    <n-icon @click="fetchIntervalStore.enable_interval = true" v-else size="20">
-      <PauseIcon />
-    </n-icon> -->
   </n-flex>
 </template>
 
 <style scoped>
+.refresh-retry {
+  display: none;
+}
+@media (max-width: 480px) {
+  .refresh-status {
+    display: none;
+  }
+  .refresh-retry {
+    display: inline;
+  }
+}
 .element {
   animation: rotateAnimation 5s linear infinite;
   /* animation: rotateAnimation 5s cubic-bezier(0.25, 0.1, 0.25, 1) infinite; */

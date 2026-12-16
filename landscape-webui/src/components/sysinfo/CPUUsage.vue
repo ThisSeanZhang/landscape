@@ -134,65 +134,29 @@ const getCpuIndex = (name: string, index: number) => {
         </n-flex>
 
         <!-- Global Stats -->
-        <n-flex :size="8" style="margin-bottom: 12px">
-          <n-flex vertical style="flex: 0 0 85px">
-            <n-statistic :label="t('sysinfo.total_cpu_usage')">
-              <template #default>
-                <n-text :style="{ color: getUsageColor(globalUsage) }">
-                  {{ globalUsage.toFixed(1) }}%
-                </n-text>
+        <n-flex class="cpu-stats" :size="8" justify="space-between">
+          <n-statistic :label="t('sysinfo.total_cpu_usage')">
+            <n-text :style="{ color: getUsageColor(globalUsage) }">
+              {{ globalUsage.toFixed(1) }}%
+            </n-text>
+          </n-statistic>
+          <n-statistic :label="t('sysinfo.cpu_temp')">
+            <n-text
+              v-if="globalTemp"
+              :style="{ color: getTempColor(globalTemp) }"
+            >
+              {{ globalTemp.toFixed(1) }}°C
+            </n-text>
+            <n-tooltip v-else trigger="hover">
+              <template #trigger>
+                <n-text depth="3" style="cursor: help">N/A</n-text>
               </template>
-            </n-statistic>
-          </n-flex>
-          <n-flex vertical style="flex: 0 0 95px">
-            <n-statistic :label="t('sysinfo.cpu_temp')">
-              <template #default>
-                <n-text
-                  v-if="globalTemp"
-                  :style="{ color: getTempColor(globalTemp) }"
-                >
-                  {{ globalTemp.toFixed(1) }}°C
-                </n-text>
-                <n-tooltip v-else trigger="hover">
-                  <template #trigger>
-                    <span
-                      style="
-                        color: var(--n-text-color-3);
-                        font-size: 0.9em;
-                        cursor: help;
-                      "
-                    >
-                      N/A
-                    </span>
-                  </template>
-                  {{ t("sysinfo.no_sensor") }}
-                </n-tooltip>
-              </template>
-            </n-statistic>
-          </n-flex>
-          <n-flex vertical style="flex: 1; min-width: 0">
-            <n-statistic :label="t('sysinfo.average_load')">
-              <template #default>
-                <n-tooltip trigger="hover">
-                  <template #trigger>
-                    <div
-                      style="
-                        white-space: nowrap;
-                        overflow: hidden;
-                        text-overflow: ellipsis;
-                        max-width: 100%;
-                      "
-                    >
-                      {{ load_avg.one }} / {{ load_avg.five }} /
-                      {{ load_avg.fifteen }}
-                    </div>
-                  </template>
-                  {{ load_avg.one }} / {{ load_avg.five }} /
-                  {{ load_avg.fifteen }}
-                </n-tooltip>
-              </template>
-            </n-statistic>
-          </n-flex>
+              {{ t("sysinfo.no_sensor") }}
+            </n-tooltip>
+          </n-statistic>
+          <n-statistic :label="t('sysinfo.average_load')">
+            {{ load_avg.one }} / {{ load_avg.five }} / {{ load_avg.fifteen }}
+          </n-statistic>
         </n-flex>
 
         <n-divider style="margin: 0 0 12px 0" />
@@ -273,6 +237,15 @@ const getCpuIndex = (name: string, index: number) => {
 </template>
 
 <style scoped>
+.cpu-stats {
+  container-type: inline-size;
+  margin-bottom: 12px;
+}
+
+.cpu-stats :deep(.n-statistic-value__content) {
+  font-size: clamp(16px, 5.7cqi, 24px);
+}
+
 .cpu-cores-wrapper {
   flex: 1;
   min-height: 80px;

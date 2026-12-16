@@ -200,7 +200,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="about-page">
+  <article class="about-page">
     <section class="product-section">
       <div class="product-copy">
         <n-text depth="3" class="section-label">LANDSCAPE ROUTER</n-text>
@@ -363,7 +363,7 @@ onBeforeUnmount(() => {
         </component>
       </div>
     </section>
-  </main>
+  </article>
 </template>
 
 <style scoped>

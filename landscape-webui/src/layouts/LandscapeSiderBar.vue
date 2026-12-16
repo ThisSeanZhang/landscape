@@ -62,54 +62,40 @@ function openRoute(name: string) {
   </n-drawer>
   <n-layout-sider
     v-else
-    position="relative"
-    :native-scrollbar="false"
+    v-model:collapsed="collapsed"
     bordered
     collapse-mode="width"
     :collapsed-width="64"
     :width="240"
-    :collapsed="collapsed"
     show-trigger="bar"
-    @collapse="collapsed = true"
-    @expand="collapsed = false"
+    content-style="display: flex; flex-direction: column; overflow: hidden"
   >
-    <n-layout position="absolute">
-      <n-layout-header
-        v-if="!collapsed"
-        style="height: 30px; display: flex"
-        bordered
-      >
-        <n-flex justify="center" style="flex: 1" align="center">
-          Landscape
-        </n-flex>
-      </n-layout-header>
-      <n-layout
-        :native-scrollbar="false"
-        position="absolute"
-        style="top: 30px; bottom: 64px"
-      >
-        <n-menu
-          :value="activeMenu"
-          @update:value="openRoute"
-          :collapsed="collapsed"
-          :collapsed-width="64"
-          :collapsed-icon-size="22"
-          :options="menuOptions"
-        />
-      </n-layout>
-      <n-layout-footer
-        bordered
-        position="absolute"
-        content-style="display: flex; height: 30px"
-      >
-        <n-flex
-          style="flex: 1; height: 30px"
-          :justify="collapsed ? 'center' : 'start'"
-          align="center"
-        >
-          <CopyRight :icon="true"></CopyRight>
-        </n-flex>
-      </n-layout-footer>
-    </n-layout>
+    <n-layout-header class="sidebar-header" :bordered="!collapsed">
+      <span v-if="!collapsed">Landscape</span>
+    </n-layout-header>
+    <n-scrollbar style="flex: 1; min-height: 0">
+      <n-menu
+        :value="activeMenu"
+        :options="menuOptions"
+        :collapsed="collapsed"
+        :collapsed-width="64"
+        :collapsed-icon-size="22"
+        @update:value="openRoute"
+      />
+    </n-scrollbar>
+    <n-layout-footer class="sidebar-footer" bordered>
+      <CopyRight :icon="true" />
+    </n-layout-footer>
   </n-layout-sider>
 </template>
+
+<style scoped>
+.sidebar-header,
+.sidebar-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--app-header-height);
+}
+</style>

@@ -8,6 +8,7 @@ import { useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
 
 import { useTimeConfigStore } from "@/stores/system/time_config";
+import ConfigDirectory from "@/components/config/ConfigDirectory.vue";
 import TimeConfigCard from "@/components/config/TimeConfigCard.vue";
 import UIConfigCard from "@/components/config/UIConfigCard.vue";
 import DNSConfigCard from "@/components/config/DNSConfigCard.vue";
@@ -200,70 +201,25 @@ onBeforeUnmount(() => {
         <SelfMonitorConfigCard v-if="capabilities.HAS('mem_track')" />
         <PasswordConfigCard />
         <BackupConfigCard />
-        <div style="height: 400px"></div>
       </n-space>
     </div>
 
-    <!-- 侧边目录容器 -->
-    <div class="side-nav hidden-mobile">
-      <n-anchor
-        affix
-        :top="70"
-        :offset-top="70"
-        :bound="24"
-        :ignore-gap="true"
-        listen-to=".main-body"
-        style="width: 200px"
-      >
-        <n-card
-          :title="t('config.directory')"
-          size="small"
-          :segmented="{ content: true }"
-          class="anchor-card"
-        >
-          <n-anchor-link :title="t('config.ui_title')" href="#ui-config" />
-          <n-anchor-link :title="t('config.dns_title')" href="#dns-config" />
-          <n-anchor-link :title="t('config.doh_title')" href="#doh-config" />
-          <n-anchor-link :title="t('config.time_title')" href="#time-config" />
-          <n-anchor-link
-            :title="t('config.lan_hostname_title')"
-            href="#lan-hostname-config"
-          />
-          <n-anchor-link
-            :title="t('config.connect_metric_title')"
-            href="#connect-metric-config"
-          />
-          <n-anchor-link
-            :title="t('config.dns_metric_title')"
-            href="#dns-metric-config"
-          />
-          <n-anchor-link
-            v-if="capabilities.HAS('mem_track')"
-            :title="t('config.self_monitor_title')"
-            href="#self-monitor-config"
-          />
-          <n-anchor-link
-            :title="t('config.password_title')"
-            href="#password-config"
-          />
-          <n-anchor-link
-            :title="t('config.backup_title')"
-            href="#backup-config"
-          />
-        </n-card>
-      </n-anchor>
-    </div>
+    <ConfigDirectory class="side-nav" />
   </div>
 </template>
 
 <style scoped>
 .config-container {
-  padding: 24px;
+  --config-spacing: 24px;
+  container-type: inline-size;
+  box-sizing: border-box;
+  align-self: flex-start;
+  padding: var(--config-spacing);
   width: 100%;
   display: flex;
   flex-direction: row;
   align-items: flex-start;
-  gap: 48px;
+  gap: var(--config-spacing);
 }
 
 .main-content {
@@ -271,27 +227,21 @@ onBeforeUnmount(() => {
   min-width: 0; /* 防止内容撑破 flex 容器 */
 }
 
+.main-content :deep([id$="-config"]) {
+  scroll-margin-top: var(--config-spacing);
+}
+
 .side-nav {
-  width: 200px;
+  position: sticky;
+  top: var(--config-spacing);
+  width: 224px;
   flex-shrink: 0;
 }
 
-.anchor-card {
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-  border-radius: 8px;
-}
-
-/* 响应式：在窄屏下隐藏目录，主内容自动占满 */
-@media (max-width: 992px) {
-  .hidden-mobile {
+/* The sidebar and a docked terminal both reduce the space for settings. */
+@container (max-width: 840px) {
+  .side-nav {
     display: none;
   }
-  .config-container {
-    gap: 0;
-  }
-}
-
-:deep(.n-anchor-link) {
-  font-size: 14px;
 }
 </style>

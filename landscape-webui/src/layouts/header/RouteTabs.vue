@@ -38,7 +38,7 @@ function handleTagClose(path: string) {
 <template>
   <n-scrollbar
     x-scrollable
-    style="flex: 1; min-width: 0; margin-right: 10px"
+    style="flex: 1; min-width: 0"
     content-style="display: flex; align-items: center; height: 100%"
   >
     <n-flex align="center" :wrap="false" size="small">
