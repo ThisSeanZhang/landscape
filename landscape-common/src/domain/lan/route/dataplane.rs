@@ -28,9 +28,15 @@ pub struct LanMemberContext {
     pub gateway_mac: crate::net::MacAddr,
 }
 
-/// Per-interface input to the TC loader. Empty slots become zeroed BPF contexts.
+/// Per-interface input to the TC and XDP loaders. Empty slots become zeroed BPF contexts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LanMemberConfig {
     pub native: Option<LanMemberContext>,
     pub tagged: [Option<LanMemberContext>; crate::domain::lan::network::MAX_TAGGED_LANS_PER_IFACE],
+}
+
+impl LanMemberConfig {
+    pub fn has_tagged(&self) -> bool {
+        self.tagged.iter().any(Option::is_some)
+    }
 }

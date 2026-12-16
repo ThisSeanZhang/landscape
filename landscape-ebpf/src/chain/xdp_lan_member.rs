@@ -76,7 +76,9 @@ pub(crate) fn load_member<'a>(
 ) -> LdEbpfResult<XdpLanMemberSkel<'a>> {
     let mut open = XdpLanMemberSkelBuilder::default().open(object)?;
     open.maps.ls_xdp_lan_route.reuse_fd(routes.0.as_fd())?;
-    open.maps.rodata_data.as_deref_mut().unwrap().member_config = types::lan_member_config {
+    let ro = open.maps.rodata_data.as_deref_mut().expect("xdp_lan_member rodata");
+    ro.has_tagged = config.has_tagged();
+    ro.member_config = types::lan_member_config {
         native: slot(config.native),
         tagged: config.tagged.map(slot),
     };

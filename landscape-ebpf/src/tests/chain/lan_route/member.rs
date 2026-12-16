@@ -32,6 +32,15 @@ const TAGGED: MacAddr = MacAddr(2, 0, 0, 0, 0, 2);
 
 #[test]
 fn xdp_member_routes_native_and_tagged_without_altering_pass_frames() {
+    check_xdp_ingress(1);
+}
+
+#[test]
+fn xdp_direct_ingress_accepts_a_native_slot_without_a_vid() {
+    check_xdp_ingress(0);
+}
+
+fn check_xdp_ingress(native_vid: u16) {
     let pin = isolated_pin_root("xdp-member");
     let mut builder = XdpLanRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(&pin).unwrap();
@@ -44,13 +53,25 @@ fn xdp_member_routes_native_and_tagged_without_altering_pass_frames() {
     create_route6_cache_inner_map(maps, LAN_CACHE);
     let routes = XdpLanMemberRoutes::from_workers(&worker).unwrap();
     let mut config = LanMemberConfig {
-        native: Some(LanMemberContext { svi_ifindex: 21, lan_vid: 1, gateway_mac: NATIVE }),
+        native: Some(LanMemberContext {
+            svi_ifindex: 21,
+            lan_vid: native_vid,
+            gateway_mac: NATIVE,
+        }),
         ..Default::default()
     };
-    config.tagged[7] = Some(LanMemberContext { svi_ifindex: 90, lan_vid: 10, gateway_mac: TAGGED });
+    let trunk = native_vid != 0;
+    let (index, mac, tags): (u32, MacAddr, &[u16]) = if trunk {
+        config.tagged[7] =
+            Some(LanMemberContext { svi_ifindex: 90, lan_vid: 10, gateway_mac: TAGGED });
+        (90, TAGGED, &[10])
+    } else {
+        (21, NATIVE, &[])
+    };
     let mut object = MaybeUninit::uninit();
     let member = load_member(&mut object, &config, &routes).unwrap();
 
+    assert_eq!(member.maps.rodata_data.as_deref().unwrap().has_tagged, trunk);
     let run = |pkt: &[u8], action: u32, expected: &[u8]| {
         let mut input = XdpMd {
             data_end: pkt.len() as u32,
@@ -90,7 +111,7 @@ fn xdp_member_routes_native_and_tagged_without_altering_pass_frames() {
     let src6 = "fd00::9".parse().unwrap();
     let gw6 = "fd00::1".parse().unwrap();
     insert_route4_lan_entry(&maps.rt4_lan_map, 24, gw4, gw4, 0, 21, true, NATIVE.octets());
-    insert_route6_lan_entry(&maps.rt6_lan_map, 64, gw6, gw6, 0, 90, true, TAGGED.octets());
+    insert_route6_lan_entry(&maps.rt6_lan_map, 64, gw6, gw6, 0, index, true, mac.octets());
     for (dst, tags) in [(TAGGED, &[][..]), (TAGGED, &[11]), (NATIVE, &[10]), (TAGGED, &[10, 1])] {
         let pkt = frame(simple_ipv4_tcp(src4, gw4), dst, tags);
         assert!(run(&pkt, 2, &pkt).is_empty());
@@ -99,19 +120,19 @@ fn xdp_member_routes_native_and_tagged_without_altering_pass_frames() {
     for pkt in [
         frame(simple_ipv4_tcp(src4, gw4), NATIVE, &[]),
         frame(simple_ipv4_tcp(src4, gw4), NATIVE, &[0xa000]),
-        frame(simple_ipv6_tcp_syn(src6, gw6), TAGGED, &[0xa00a]),
+        frame(simple_ipv6_tcp_syn(src6, gw6), mac, if trunk { &[0xa00a] } else { &[] }),
     ] {
         assert_eq!(run(&pkt, 2, &pkt).len(), 12);
     }
     let src = [2, 0, 0, 0, 0, 9];
     assert_eq!(lookup_ip4_vmac(&maps.ip4_vmac, 21, src4), Some((src, NATIVE.octets(), 1)));
-    assert_eq!(lookup_ip6_vmac(&maps.ip6_vmac, 90, src6), Some((src, TAGGED.octets(), 1)));
+    assert_eq!(lookup_ip6_vmac(&maps.ip6_vmac, index, src6), Some((src, mac.octets(), 1)));
     assert_eq!(lookup_ip6_vmac(&maps.ip6_vmac, 1, src6), None);
 
     let target = |ip| (WanRouteTarget::link(3, RouteTargetInfo::dummy(11, "wan", ip)), 1);
     seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[target(Ipv4Addr::UNSPECIFIED.into())]);
     seed_flow_targets_v6(&maps.rt6_flow_target_map, 0, &[target(Ipv6Addr::UNSPECIFIED.into())]);
-    let handoff = frame(simple_ipv4_tcp(src4, "203.0.113.41".parse().unwrap()), TAGGED, &[10]);
+    let handoff = frame(simple_ipv4_tcp(src4, "203.0.113.41".parse().unwrap()), mac, tags);
     for _ in 0..2 {
         let meta = run(&handoff, 2, &handoff);
         assert_eq!(meta.len(), 24);
@@ -135,8 +156,8 @@ fn xdp_member_routes_native_and_tagged_without_altering_pass_frames() {
         simple_ipv4_tcp(src4, "203.0.113.42".parse().unwrap()),
         simple_ipv6_tcp_syn(src6, "2001:db8::42".parse().unwrap()),
     ] {
-        let plain = frame(pkt.clone(), TAGGED, &[]);
-        let wire = frame(pkt, TAGGED, &[10]);
+        let plain = frame(pkt.clone(), mac, &[]);
+        let wire = frame(pkt, mac, tags);
         for _ in 0..2 {
             let meta = run(&wire, 4, &plain);
             assert_eq!(meta.len(), 12);

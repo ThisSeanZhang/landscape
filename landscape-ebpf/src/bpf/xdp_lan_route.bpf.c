@@ -661,7 +661,7 @@ static __always_inline bool read_lan_ingress(struct xdp_md *ctx, struct xdp_lan_
         void *dm = ctx_data_meta(ctx);
         if (dm + sizeof(*in) > data) return false;
         __builtin_memcpy(in, dm, sizeof(*in));
-        return in->svi_ifindex && in->lan_vid;
+        return in->svi_ifindex != 0;
     }
     // Direct worker fixtures have no member metadata.
     const struct ethhdr *eth = data;

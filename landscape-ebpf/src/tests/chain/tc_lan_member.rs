@@ -78,7 +78,9 @@ fn member_loader_passes_unmatched_frames_and_drops_if_worker_missing() {
     let mut obj = MaybeUninit::uninit();
     let routes = empty_routes();
     let skel = load_tc_lan_member(&mut obj, &config, &routes).unwrap();
-    let loaded = &skel.maps.rodata_data.unwrap().member_config;
+    let ro = skel.maps.rodata_data.unwrap();
+    assert!(ro.has_tagged, "even a single occupied final slot needs tagged lookup");
+    let loaded = &ro.member_config;
     assert_eq!(std::mem::size_of_val(loaded), 108);
     assert_eq!(loaded.native.svi_ifindex, 21);
     assert_eq!(loaded.native.gateway_mac, NATIVE.octets());
@@ -116,9 +118,18 @@ fn member_loader_passes_unmatched_frames_and_drops_if_worker_missing() {
 
 #[test]
 fn member_matches_native_inline_and_metadata_tags_by_gateway_mac() {
+    check_tag_classification(true);
+    check_tag_classification(false);
+}
+
+fn check_tag_classification(has_tagged: bool) {
     let mut obj = MaybeUninit::uninit();
     let mut open = TestTcLanMemberSkelBuilder::default().open(&mut obj).unwrap();
-    let config = &mut open.maps.rodata_data.as_deref_mut().unwrap().member_config;
+    let ro = open.maps.rodata_data.as_deref_mut().unwrap();
+    ro.has_tagged = has_tagged;
+    // Populate all slots even when disabled to prove that neither tag source
+    // can select one through the native-only path.
+    let config = &mut ro.member_config;
     config.native.lan_vid = 1;
     config.native.svi_ifindex = 21;
     config.native.gateway_mac = NATIVE.octets();
@@ -144,10 +155,12 @@ fn member_matches_native_inline_and_metadata_tags_by_gateway_mac() {
     assert_eq!(classify(&frame(NATIVE, &[0xa000]), 0), 21);
     assert_eq!(classify(&frame(NATIVE, &[]), 0xa000), 21);
     for vid in 10u16..=17 {
-        assert_eq!(classify(&frame(TAGGED, &[0xa000 | vid]), 0), 20 + vid as u32);
-        assert_eq!(classify(&frame(TAGGED, &[]), vid as u32), 20 + vid as u32);
+        let expected = if has_tagged { 20 + vid as u32 } else { 0 };
+        assert_eq!(classify(&frame(TAGGED, &[0xa000 | vid]), 0), expected);
+        assert_eq!(classify(&frame(TAGGED, &[]), vid as u32), expected);
     }
     assert_eq!(classify(&frame(NATIVE, &[10]), 0), 0);
+    assert_eq!(classify(&frame(NATIVE, &[]), 10), 0);
     assert_eq!(classify(&frame(TAGGED, &[]), 0), 0);
     assert_eq!(classify(&frame(TAGGED, &[18]), 0), 0);
     assert_eq!(classify(&frame(TAGGED, &[10, 11]), 0), 0);
@@ -206,6 +219,15 @@ fn member_filter_replacement_and_drop_preserve_other_programs() {
 
 #[test]
 fn member_routes_both_families_via_shared_workers() {
+    check_tc_ingress(1);
+}
+
+#[test]
+fn tc_direct_ingress_accepts_a_native_slot_without_a_vid() {
+    check_tc_ingress(0);
+}
+
+fn check_tc_ingress(native_vid: u16) {
     use crate::{
         maps::route::{seed_flow_targets_v4, seed_flow_targets_v6},
         skel::tc_lan_route::TcLanRouteSkelBuilder,
@@ -229,12 +251,21 @@ fn member_routes_both_families_via_shared_workers() {
     create_route6_cache_inner_map(maps, LAN_CACHE);
     let routes = TcLanMemberRoutes::from_workers(&workers).unwrap();
     let mut config = LanMemberConfig {
-        native: Some(LanMemberContext { svi_ifindex: 21, lan_vid: 1, gateway_mac: NATIVE }),
+        native: Some(LanMemberContext {
+            svi_ifindex: 21,
+            lan_vid: native_vid,
+            gateway_mac: NATIVE,
+        }),
         ..Default::default()
     };
-    config.tagged[0] = Some(LanMemberContext { svi_ifindex: 90, lan_vid: 10, gateway_mac: TAGGED });
+    let trunk = native_vid != 0;
+    if trunk {
+        config.tagged[0] =
+            Some(LanMemberContext { svi_ifindex: 90, lan_vid: 10, gateway_mac: TAGGED });
+    }
     let mut obj = MaybeUninit::uninit();
     let member = load_tc_lan_member(&mut obj, &config, &routes).unwrap();
+    assert_eq!(member.maps.rodata_data.as_deref().unwrap().has_tagged, trunk);
 
     let run = |mut packet: Vec<u8>, tagged: bool, action: i32| {
         let mac = if tagged { TAGGED } else { NATIVE };
@@ -280,20 +311,33 @@ fn member_routes_both_families_via_shared_workers() {
     let gw6 = "fd00::1".parse().unwrap();
     let dst6 = "2001:db8::42".parse().unwrap();
     insert_route4_lan_entry(&maps.rt4_lan_map, 24, gw4, gw4, 0, 21, true, NATIVE.octets());
-    insert_route6_lan_entry(&maps.rt6_lan_map, 64, gw6, gw6, 0, 90, true, TAGGED.octets());
+    let v6_ingress = if trunk { config.tagged[0] } else { config.native }.unwrap();
+    insert_route6_lan_entry(
+        &maps.rt6_lan_map,
+        64,
+        gw6,
+        gw6,
+        0,
+        v6_ingress.svi_ifindex,
+        true,
+        v6_ingress.gateway_mac.octets(),
+    );
 
     // Local and same-subnet misses return to the bridge instead of redirecting
     // to a different LAN. The physical ingress ifindex is 6 in both cases.
     run(simple_ipv4_tcp(src4, gw4), false, -1);
-    run(simple_ipv6_tcp_syn(src6, gw6), true, -1);
+    run(simple_ipv6_tcp_syn(src6, gw6), trunk, -1);
     run(simple_ipv4_tcp(src4, Ipv4Addr::new(10, 0, 0, 42)), false, -1);
-    run(simple_ipv6_tcp_syn(src6, "fd00::42".parse().unwrap()), true, -1);
+    run(simple_ipv6_tcp_syn(src6, "fd00::42".parse().unwrap()), trunk, -1);
     let src_mac = [2, 0, 0, 0, 0, 9];
     assert_eq!(lookup_ip4_vmac(&maps.ip4_vmac, 21, src4), Some((src_mac, NATIVE.octets(), 6)));
-    assert_eq!(lookup_ip6_vmac(&maps.ip6_vmac, 90, src6), Some((src_mac, TAGGED.octets(), 6)));
+    assert_eq!(
+        lookup_ip6_vmac(&maps.ip6_vmac, v6_ingress.svi_ifindex, src6),
+        Some((src_mac, v6_ingress.gateway_mac.octets(), 6))
+    );
 
     // Missing targets drop without consuming VLAN headers.
-    run(simple_ipv6_tcp_syn(src6, dst6), true, 2);
+    run(simple_ipv6_tcp_syn(src6, dst6), trunk, 2);
     let pinned = Ipv4Addr::new(203, 0, 113, 43);
     put_rt4_cache_l2_entry(
         maps,
@@ -309,20 +353,20 @@ fn member_routes_both_families_via_shared_workers() {
             ..Default::default()
         },
     );
-    run(simple_ipv4_tcp(src4, pinned), true, 7);
+    run(simple_ipv4_tcp(src4, pinned), trunk, 7);
 
     let target = |addr| (WanRouteTarget::link(3, RouteTargetInfo::dummy(11, "wan", addr)), 1);
     seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[target(Ipv4Addr::UNSPECIFIED.into())]);
     seed_flow_targets_v6(&maps.rt6_flow_target_map, 0, &[target(Ipv6Addr::UNSPECIFIED.into())]);
     run(simple_ipv4_tcp(src4, dst4), false, 7);
-    run(simple_ipv6_tcp_syn(src6, dst6), true, 7);
+    run(simple_ipv6_tcp_syn(src6, dst6), trunk, 7);
     assert_eq!(lookup_rt4_cache_value(maps, LAN_CACHE, src4, dst4).unwrap().ifindex, 11);
     assert_eq!(lookup_rt6_cache_value(maps, LAN_CACHE, src6, dst6).unwrap().ifindex, 11);
     // A second packet must take the cache path even after target removal.
     seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[]);
     seed_flow_targets_v6(&maps.rt6_flow_target_map, 0, &[]);
     run(simple_ipv4_tcp(src4, dst4), false, 7);
-    run(simple_ipv6_tcp_syn(src6, dst6), true, 7);
+    run(simple_ipv6_tcp_syn(src6, dst6), trunk, 7);
 }
 
 #[test]

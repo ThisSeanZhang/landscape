@@ -40,6 +40,7 @@ fn load_member<'a>(
     // Array assignment also checks the C and Rust slot counts at compile time.
     let ro = open.maps.rodata_data.as_deref_mut().expect("tc_lan_member rodata");
     ro.xdp_handoff_enabled = handoff;
+    ro.has_tagged = config.has_tagged();
     ro.member_config = types::lan_member_config {
         native: slot(config.native),
         tagged: config.tagged.map(slot),
