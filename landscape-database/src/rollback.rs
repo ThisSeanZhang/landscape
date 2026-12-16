@@ -526,10 +526,11 @@ mod tests {
                 .find(|target| target.version == "0.28.3")
                 .unwrap();
         let plan_0283 = build_rollback_plan(&current_state, &target_0283, &all_migrations).unwrap();
-        assert_eq!(plan_0283.steps, 10);
+        assert_eq!(plan_0283.steps, 11);
         assert_eq!(
             plan_0283.rollback_migrations,
             vec![
+                "m20261216_000002_lan_switch",
                 "m20261216_000001_lan_service_bindings",
                 "m20261216_000000_lan_networks",
                 "m20261211_000001_container",

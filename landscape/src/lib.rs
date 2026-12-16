@@ -60,7 +60,6 @@ pub fn gen_default_config(interface_map: &HashMap<String, SysIface>) -> Vec<Netw
         return vec![];
     }
 
-    let br = NetworkIfaceConfig::crate_default_br_lan();
     let mut dev_configs = vec![];
     let mut added_ifaces = vec![];
     for eth in interfaces {
@@ -74,13 +73,13 @@ pub fn gen_default_config(interface_map: &HashMap<String, SysIface>) -> Vec<Netw
             continue;
         }
         let mut dev = config_service::iface_config::from_phy_dev(eth);
-        dev.controller_name = Some(br.name.clone());
+        dev.controller_name = None;
+        dev.zone_type = IfaceZoneType::Lan;
         dev.enable_in_boot = true;
         added_ifaces.push(eth.iface_name.clone());
         dev_configs.push(dev);
     }
-    tracing::info!("Interfaces added to bridge {}: {:?}", br.name, added_ifaces);
-    dev_configs.push(br);
+    tracing::info!("Default LAN members: {:?}", added_ifaces);
     dev_configs
 }
 

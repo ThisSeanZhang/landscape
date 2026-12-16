@@ -6,10 +6,8 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::lan::route::RouteLanServiceConfig;
 use landscape_common::domain::lan::route::dataplane::LanRouteDataplane;
-use landscape_common::event::hub::IfaceEventReader;
 use landscape_common::{
-    concurrency::{spawn_task, task_label},
-    event::hub::iface::IfaceObserverAction,
+    concurrency::task_label,
     service::{
         ServiceHandle, ServiceStatus,
         controller::ConfigStoreServiceController,
@@ -111,40 +109,22 @@ pub async fn create_route_lan_service(
     tracing::info!("start route lan at ifindex: {ifindex}");
     dataplane.del_redirect_able(ifindex);
 
-    let mut xdp_handle: Option<Box<dyn landscape_common::ebpf::DataplaneGuard>> = None;
-    let mut tc_handle: Option<Box<dyn landscape_common::ebpf::DataplaneGuard>> = None;
-
-    match dataplane.install_xdp_intro(ifindex, has_eth_header) {
-        Ok(handle) => {
-            // `XdpLanRouteHandle` attaches the TC ingress handoff consumer
-            // before activating XDP and detaches XDP before TC on drop, so it
-            // is the sole owner of the TC ingress hook on this interface.
-            dataplane.set_redirect_able(ifindex, true);
-            tracing::info!("xdp handoff enabled for {iface_name}");
-            xdp_handle = Some(handle);
+    // Transitional SVI ingress. The member-port dataplane will have its own lifecycle.
+    dataplane.set_redirect_able(ifindex, false);
+    let tc_handle = match dataplane.install_tc_route(ifindex, has_eth_header, false) {
+        Ok(handle) => handle,
+        Err(error) => {
+            tracing::error!(%iface_name, %error, "failed to start LAN TC route");
+            service_status.just_change_status(ServiceStatus::Failed);
+            dataplane.del_redirect_able(ifindex);
+            return;
         }
-        Err(err) => {
-            tracing::warn!(
-                "failed to start xdp lan route for {iface_name}: {err}, starting TC only"
-            );
-            dataplane.set_redirect_able(ifindex, false);
-            match dataplane.install_tc_route(ifindex, has_eth_header, false) {
-                Ok(handle) => tc_handle = Some(handle),
-                Err(tc_err) => {
-                    tracing::error!("failed to start tc lan route for {iface_name}: {tc_err}");
-                    service_status.just_change_status(ServiceStatus::Failed);
-                    dataplane.del_redirect_able(ifindex);
-                    return;
-                }
-            }
-        }
-    }
+    };
 
     service_status.just_change_status(ServiceStatus::Running);
     tracing::info!("Waiting for external stop signal");
     service_status.stop_token().cancelled().await;
     tracing::info!("Receiving external stop signal");
-    drop(xdp_handle);
     drop(tc_handle);
     dataplane.del_redirect_able(ifindex);
 
@@ -184,7 +164,6 @@ impl RouteLanServiceManagerService {
     pub async fn new(
         store_service: LandscapeDBServiceProvider,
         route_service: IpRouteService,
-        mut dev_observer: IfaceEventReader,
         dataplane: Arc<dyn LanRouteDataplane>,
     ) -> Result<Self, DbError> {
         let store = store_service.route_lan_service_store();
@@ -192,26 +171,45 @@ impl RouteLanServiceManagerService {
             RouteLanService::new(store_service.lan_network_store(), route_service, dataplane);
         let service = ServiceManager::init(store.list().await?, server_starter.clone()).await;
 
-        let networks = store_service.lan_network_store();
-        let service_clone = service.clone();
-        spawn_task(task_label::task::ROUTE_LAN_OBSERVER, async move {
-            while let Ok(msg) = dev_observer.recv().await {
-                let IfaceObserverAction::Up(iface_name) = msg else {
-                    continue;
-                };
-                tracing::info!("restart {iface_name} RouteLan service");
-                let Ok(Some(id)) = networks.network_for_iface(&iface_name).await else {
-                    continue;
-                };
-                let Ok(Some(service_config)) = store.find_by_id(id).await else {
-                    continue;
-                };
-
-                let _ = service_clone.update_service(service_config).await;
-            }
-        });
-
-        let store = store_service.route_lan_service_store();
         Ok(Self { service, store })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use landscape_common::ebpf::DataplaneGuard;
+
+    struct TcOnly;
+
+    impl LanRouteDataplane for TcOnly {
+        fn install_xdp_intro(&self, _: u32, _: bool) -> Result<Box<dyn DataplaneGuard>, String> {
+            panic!("LAN SVIs must never attempt XDP");
+        }
+        fn install_tc_route(
+            &self,
+            index: u32,
+            ethernet: bool,
+            handoff: bool,
+        ) -> Result<Box<dyn DataplaneGuard>, String> {
+            assert_eq!(index, 42);
+            assert!(ethernet && !handoff);
+            Ok(Box::new(()))
+        }
+        fn set_redirect_able(&self, _: u32, enabled: bool) {
+            assert!(!enabled);
+        }
+        fn del_redirect_able(&self, _: u32) {}
+    }
+
+    #[tokio::test]
+    async fn svi_route_starts_tc_without_xdp_or_handoff() {
+        let status = ServiceHandle::new();
+        status.just_change_status(ServiceStatus::Staring);
+        let token = status.stop_token();
+        token.cancel();
+        create_route_lan_service("ld_sw.10".into(), 42, true, status.clone(), Arc::new(TcOnly))
+            .await;
+        assert_eq!(status.current(), ServiceStatus::Stop);
     }
 }

@@ -106,6 +106,7 @@ metric-persistent = ["landscape-metric/metric-persistent"]
 mem-track = ["landscape-common/mem-track", "landscape-metric/mem-track"]
 
 [dev-dependencies]
+landscape-database = { path = "../landscape-database", features = ["test-support"] }
 axum = { workspace = true }
 sea-orm = { workspace = true }
 tempfile = { workspace = true }

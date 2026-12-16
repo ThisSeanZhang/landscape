@@ -43,6 +43,7 @@ use landscape::{
 };
 
 mod iface_lifecycle;
+pub(crate) mod lan_lifecycle;
 mod shutdown;
 pub(crate) mod system_config;
 
@@ -118,6 +119,7 @@ pub(crate) struct ManagedServices {
     pub firewall_blacklist_service: FirewallBlacklistService,
 
     pub dhcp_v4_server_service: DHCPv4ServerManagerService,
+    pub lan_lifecycle: Arc<lan_lifecycle::LanLifecycle>,
     pub lan_network_service: LanNetworkService,
     pub route_lan_service: RouteLanServiceManagerService,
     pub route_wan_service: RouteWanServiceManagerService,

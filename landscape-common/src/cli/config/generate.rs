@@ -113,17 +113,13 @@ impl ConfigCliArgs {
                 update_at: now,
             });
         }
-        if let Some(lan_iface) = &lan_iface {
-            ifaces.push(NetworkIfaceConfig::crate_bridge(
-                lan_iface.clone(),
-                Some(IfaceZoneType::Lan),
-            ));
+        if lan_iface.is_some() {
             for member in &members {
                 ifaces.push(NetworkIfaceConfig {
                     name: member.clone(),
                     create_dev_type: CreateDevType::NoNeedToCreate,
-                    controller_name: Some(lan_iface.clone()),
-                    zone_type: IfaceZoneType::default(),
+                    controller_name: None,
+                    zone_type: IfaceZoneType::Lan,
                     enable_in_boot: true,
                     wifi_mode: WifiMode::default(),
                     xps_rps: None,
@@ -189,7 +185,6 @@ impl ConfigCliArgs {
 
         if let Some(name) = lan_iface {
             let lan_network_id = gen_database_uuid();
-            init.lan_legacy_interfaces.insert(lan_network_id, name.clone());
             init.lan_networks.push(LanNetworkConfig {
                 id: lan_network_id,
                 name,
@@ -472,11 +467,10 @@ mod tests {
         let init = base_args().build_init_config().unwrap();
 
         assert_eq!(init.version, VERSION);
-        assert_eq!(init.ifaces.len(), 2);
+        assert_eq!(init.ifaces.len(), 1);
         assert_eq!(init.ifaces[0].name, "eth0");
         assert_eq!(init.ifaces[0].zone_type, IfaceZoneType::Wan);
-        assert_eq!(init.ifaces[1].name, "br_lan");
-        assert_eq!(init.ifaces[1].zone_type, IfaceZoneType::Lan);
+        assert_eq!(init.lan_networks[0].name, "br_lan");
 
         assert_eq!(init.wan_links.len(), 1);
         let link = &init.wan_links[0];
@@ -487,7 +481,7 @@ mod tests {
 
         assert_eq!(init.lan_networks.len(), 1);
         let restored: InitConfig = toml::from_str(&toml::to_string(&init).unwrap()).unwrap();
-        assert_eq!(restored.lan_legacy_interfaces[&init.lan_networks[0].id], "br_lan");
+        assert_eq!(restored.lan_networks, init.lan_networks);
         assert_eq!(init.dhcpv4_services[0].lan_network_id, init.lan_networks[0].id);
         assert_eq!(init.route_lans[0].lan_network_id, init.lan_networks[0].id);
         assert_eq!(init.dhcpv4_services.len(), 1);
@@ -964,15 +958,22 @@ mod tests {
     }
 
     #[test]
-    fn lan_members_attach_to_bridge() {
+    fn lan_members_join_network_without_legacy_bridge() {
         let mut args = base_args();
         args.lan_member = vec!["eth1".to_string(), "eth2".to_string(), "eth1".to_string()];
         let init = args.build_init_config().unwrap();
 
         let bridges: Vec<_> = init.ifaces.iter().filter(|iface| iface.name == "br_lan").collect();
-        assert_eq!(bridges.len(), 1);
+        assert!(bridges.is_empty());
         let eth1 = init.ifaces.iter().find(|iface| iface.name == "eth1").unwrap();
-        assert_eq!(eth1.controller_name.as_deref(), Some("br_lan"));
+        assert!(eth1.controller_name.is_none());
+        assert_eq!(eth1.zone_type, IfaceZoneType::Lan);
+        assert_eq!(init.lan_network_members.len(), 2);
+        assert!(
+            init.lan_network_members
+                .iter()
+                .all(|m| !m.tagged && m.lan_network_id == init.lan_networks[0].id)
+        );
         assert_eq!(
             init.ifaces.iter().filter(|iface| iface.name == "eth1").count(),
             1,

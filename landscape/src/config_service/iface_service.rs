@@ -18,6 +18,14 @@ use landscape_database::provider::LandscapeDBServiceProvider;
 use super::iface_config::from_live_iface;
 use crate::get_iface_by_name;
 use crate::wan_service::setting_iface_balance;
+use landscape_common::domain::lan::network::is_switch_iface;
+
+fn check_not_switch(name: &str) -> Result<(), IfaceError> {
+    if is_switch_iface(name) {
+        return Err(IfaceConfigError::NotManageable { name: name.to_owned() }.into());
+    }
+    Ok(())
+}
 
 /// interface manager
 #[derive(Clone)]
@@ -29,17 +37,16 @@ pub struct IfaceManagerService {
 }
 
 impl IfaceManagerService {
-    pub async fn new(store_service: LandscapeDBServiceProvider) -> Self {
+    pub fn new(store_service: LandscapeDBServiceProvider) -> Self {
         let store = store_service.iface_store();
-        let service = Self { store, store_service };
-        crate::init_devs(service.list().await.unwrap()).await;
-        service
+        Self { store, store_service }
     }
 
     async fn resolve_existing_or_live_config(
         &self,
         iface_name: &str,
     ) -> Result<NetworkIfaceConfig, IfaceError> {
+        check_not_switch(iface_name)?;
         if let Some(config) = self.find_by_id(iface_name.to_string()).await? {
             return Ok(config);
         }
@@ -56,6 +63,7 @@ impl IfaceManagerService {
     }
 
     pub async fn ensure_deletable_bridge(&self, name: &str) -> Result<(), IfaceError> {
+        check_not_switch(name)?;
         self.store_service.lan_network_store().ensure_iface_deletable(name).await?;
         let stored = self.find_by_id(name.to_string()).await?;
         if let Some(ref cfg) = stored
@@ -70,6 +78,7 @@ impl IfaceManagerService {
     }
 
     pub async fn ensure_deletable_vlan(&self, name: &str) -> Result<(), IfaceError> {
+        check_not_switch(name)?;
         self.store_service.lan_network_store().ensure_iface_deletable(name).await?;
         let stored = self.find_by_id(name.to_string()).await?;
         if let Some(ref cfg) = stored {
@@ -104,6 +113,7 @@ impl IfaceManagerService {
     }
 
     pub async fn manage_dev(&self, dev_name: String) -> Result<(), IfaceError> {
+        check_not_switch(&dev_name)?;
         if self.find_by_id(dev_name.clone()).await?.is_some() {
             return Ok(());
         }
@@ -136,7 +146,7 @@ impl IfaceManagerService {
         let mut unmanaged = vec![];
 
         for each in all_alive_devs.into_iter() {
-            if each.is_lo() {
+            if each.is_lo() || is_switch_iface(&each.iface_name) {
                 continue;
             }
             let wifi_info = all_wifi_dev.remove(&each.iface_name);
@@ -300,8 +310,16 @@ impl IfaceManagerService {
             return Err(IfaceConfigError::NotFound(link_name).into());
         }
 
-        if master_name.is_some() {
-            self.store_service.lan_network_store().ensure_not_legacy_iface(&link_name).await?;
+        check_not_switch(&link_name)?;
+        self.store_service.lan_network_store().ensure_iface_deletable(&link_name).await?;
+        if let Some(master) = &master_name {
+            check_not_switch(master)?;
+        }
+        if let Some(index) = master_ifindex
+            && let Some(master) =
+                crate::get_all_devices().await.into_iter().find(|iface| iface.index == index)
+        {
+            check_not_switch(&master.iface_name)?;
         }
         let iface_info =
             crate::set_controller(&link_name, master_ifindex).await.ok_or_else(|| {
@@ -325,6 +343,9 @@ impl IfaceManagerService {
     ) -> Result<IfaceCascadeDeleted, IfaceError> {
         let mut link_config = self.resolve_existing_or_live_config(&iface_name).await?;
 
+        if zone != IfaceZoneType::Lan {
+            self.store_service.lan_network_store().ensure_iface_deletable(&iface_name).await?;
+        }
         if matches!(zone, IfaceZoneType::Wan) {
             if get_iface_by_name(&iface_name).await.is_some()
                 && crate::set_controller(&iface_name, None).await.is_none()
@@ -347,6 +368,7 @@ impl IfaceManagerService {
 
         // 如果设置为 client 需要清理 controller 配置
         if matches!(mode, WifiMode::Client) {
+            self.store_service.lan_network_store().ensure_iface_deletable(&iface_name).await?;
             if get_iface_by_name(&iface_name).await.is_some()
                 && crate::set_controller(&iface_name, None).await.is_none()
             {
@@ -367,6 +389,7 @@ impl IfaceManagerService {
         iface_name: String,
         enable_in_boot: bool,
     ) -> Result<(), IfaceError> {
+        check_not_switch(&iface_name)?;
         if get_iface_by_name(&iface_name).await.is_none() {
             return Err(IfaceConfigError::NotFound(iface_name).into());
         }

@@ -10,17 +10,14 @@ use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
 use landscape_common::event::hub::{
-    IfaceEventReader, LanDiscoveryEvent, LanDiscoveryEventSender, LanDiscoverySource,
+    LanDiscoveryEvent, LanDiscoveryEventSender, LanDiscoverySource,
 };
 use landscape_common::route::LanRouteInfo;
 use landscape_common::route::LanRouteMode;
 use landscape_common::service::ServiceHandle;
 use landscape_common::service::ServiceStatus;
 use landscape_common::service::controller::ConfigStoreServiceController;
-use landscape_common::{
-    event::hub::iface::IfaceObserverAction,
-    service::manager::{ServiceKeyProvider, ServiceManager, ServiceStarterTrait},
-};
+use landscape_common::service::manager::{ServiceKeyProvider, ServiceManager, ServiceStarterTrait};
 use landscape_database::dhcp_v4_server::repository::DHCPv4ServerRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use tokio::sync::RwLock;
@@ -331,7 +328,6 @@ impl DHCPv4ServerManagerService {
         api_tls_resolver: SharedSniResolver,
         advertised_doh: Arc<ArcSwapOption<DohRuntimeConfig>>,
         lan_domain_state: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
-        mut dev_observer: IfaceEventReader,
         ipv4_assign_sender: IPv4AssignEventSender,
         lan_discovery_sender: LanDiscoveryEventSender,
         mut device_reader: EnrolledDeviceEventReader,
@@ -350,25 +346,6 @@ impl DHCPv4ServerManagerService {
         );
         let service =
             ServiceManager::init(store.list().await.unwrap(), server_starter.clone()).await;
-
-        let networks = store_service.lan_network_store();
-        let service_clone = service.clone();
-        spawn_task(task_label::task::DHCP_V4_SERVICE_OBSERVER, async move {
-            while let Ok(msg) = dev_observer.recv().await {
-                let IfaceObserverAction::Up(iface_name) = msg else {
-                    continue;
-                };
-                tracing::info!("restart {iface_name} DHCPv4 service");
-                let Ok(Some(id)) = networks.network_for_iface(&iface_name).await else {
-                    continue;
-                };
-                let Ok(Some(service_config)) = store.find_by_id(id).await else {
-                    continue;
-                };
-
-                let _ = service_clone.update_service(service_config).await;
-            }
-        });
 
         let status_map = server_starter.iface_status_map.clone();
         spawn_task(task_label::task::DHCP_V4_SERVICE_OBSERVER, async move {
@@ -394,7 +371,6 @@ impl DHCPv4ServerManagerService {
             }
         });
 
-        let store = store_service.dhcp_v4_server_store();
         Self { service, store, server_starter }
     }
 

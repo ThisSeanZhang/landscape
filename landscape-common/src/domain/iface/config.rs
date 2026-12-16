@@ -181,7 +181,11 @@ pub fn validate_vlan_config(
 ) -> Result<(), IfaceConfigError> {
     validate_vlan_name(name)?;
     let parent_trimmed = parent_iface_name.trim();
-    if parent_trimmed.is_empty() || parent_trimmed != parent_iface_name || parent_trimmed == name {
+    if parent_trimmed.is_empty()
+        || parent_trimmed != parent_iface_name
+        || parent_trimmed == name
+        || crate::domain::lan::network::is_switch_iface(parent_iface_name)
+    {
         return Err(IfaceConfigError::InvalidVlanParent { name: parent_iface_name.to_string() });
     }
     if !(VLAN_ID_MIN..=VLAN_ID_MAX).contains(&vlan_id) {
@@ -213,6 +217,12 @@ pub fn validate_cpu_soft_balance(balance: &IfaceCpuSoftBalance) -> Result<(), If
 
 impl ValidatableConfig for NetworkIfaceConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
+        use crate::domain::lan::network::is_switch_iface;
+        if is_switch_iface(&self.name)
+            || self.controller_name.as_deref().is_some_and(is_switch_iface)
+        {
+            return Err(IfaceConfigError::NotManageable { name: self.name.clone() }.into());
+        }
         match &self.create_dev_type {
             CreateDevType::Bridge => validate_bridge_name(&self.name)?,
             CreateDevType::Vlan { parent_iface_name, vlan_id } => {

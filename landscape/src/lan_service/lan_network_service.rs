@@ -1,5 +1,6 @@
-//! LAN configuration and explicit switch reconciliation. Legacy bridges keep
-//! their ports until the startup sequence can retire their L3 consumers.
+//! LAN configuration and switch lifecycle.
+mod startup;
+pub use startup::bridge_mac;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ use crate::netlink::lan_switch::{self, LanSwitchPlan, PortMode, SwitchUpdate};
 
 #[derive(Clone)]
 pub struct LanNetworkService {
+    ifaces: landscape_database::iface::repository::NetIfaceRepository,
     networks: LanNetworkRepository,
     members: LanNetworkMemberRepository,
     // Serialize the entire read/apply sequence with topology edits across clones.
@@ -33,6 +35,7 @@ pub struct LanNetworkService {
 impl LanNetworkService {
     pub fn new(db: &LandscapeDBServiceProvider) -> Self {
         Self {
+            ifaces: db.iface_store(),
             networks: db.lan_network_store(),
             members: db.lan_network_member_store(),
             topology_lock: Arc::new(Mutex::new(())),
@@ -91,6 +94,23 @@ impl LanNetworkService {
         Ok(())
     }
 
+    pub async fn port_memberships(
+        &self,
+        name: &str,
+    ) -> Result<Vec<LanNetworkMemberConfig>, DbError> {
+        self.members.port_memberships(name).await
+    }
+
+    pub async fn replace_port(
+        &self,
+        name: &str,
+        versions: &std::collections::BTreeMap<Uuid, f64>,
+        tagged: &std::collections::BTreeMap<Uuid, bool>,
+    ) -> Result<Vec<LanNetworkMemberConfig>, DbError> {
+        let _guard = self.topology_lock.lock().await;
+        self.members.replace_port(name, versions, tagged).await
+    }
+
     pub async fn interfaces(&self) -> Result<Vec<LanInterface>, DbError> {
         self.networks.interfaces().await
     }
@@ -116,6 +136,7 @@ impl LanNetworkService {
     pub async fn reconcile(&self, bridge_mac: MacAddr) -> Result<SwitchUpdate> {
         let _guard = self.topology_lock.lock().await;
         let plan = self.switch_plan(bridge_mac).await?;
+        self.restore_missing_vlans(&plan).await?;
         lan_switch::reconcile(&plan).await
     }
 }

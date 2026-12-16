@@ -485,6 +485,9 @@ mod tests {
         let paths = &spec.paths.paths;
         let networks = &paths["/api/v1/services/lan-networks"];
         assert!(networks.get.is_some() && networks.post.is_some());
+        assert!(paths["/api/v1/services/lan-networks/status"].get.is_some());
+        let port = &paths["/api/v1/services/lan-networks/ports/{iface_name}"];
+        assert!(port.get.is_some() && port.put.is_some());
         let network = &paths["/api/v1/services/lan-networks/{id}"];
         assert!(network.get.is_some() && network.put.is_some() && network.delete.is_some());
         assert!(paths["/api/v1/services/lan-networks/{id}/members"].get.is_some());

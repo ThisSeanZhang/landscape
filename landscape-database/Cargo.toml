@@ -29,6 +29,7 @@ tempfile = { workspace = true }
 
 
 [features]
+test-support = []
 default = ["sqlite"]
 sqlite = ["sea-orm/sqlx-sqlite", "migration/sqlite"]
 # Additional drivers are additive. StoreWriter and migrations still rely on

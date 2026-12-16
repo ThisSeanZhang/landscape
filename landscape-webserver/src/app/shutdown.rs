@@ -12,6 +12,7 @@ impl LandscapeApp {
     pub async fn shutdown(&self) {
         tracing::info!("Shutting down all services...");
 
+        self.managed.lan_lifecycle.shutdown().await;
         run_shutdown_phase("preserve_critical_ips", || async {
             self.preserve_critical_ips().await;
             tracing::info!("Critical IPs preserved");

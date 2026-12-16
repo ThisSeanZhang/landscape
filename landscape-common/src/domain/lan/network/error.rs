@@ -3,6 +3,10 @@ use landscape_macro::LdApiError;
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
 pub enum LanNetworkConfigError {
+    #[error("LAN configuration saved. Kernel update pending retry.")]
+    #[api_error(id = "lan_network.apply_pending", status = 503)]
+    ApplyPending,
+
     #[error("LAN network ID cannot be nil")]
     #[api_error(id = "lan_network.invalid_id", status = 422)]
     InvalidId,

@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use landscape_common::{
-    database::error::DbError, domain::init::InitConfig, system::config::StoreRuntimeConfig,
+    database::{error::DbError, validator::ValidatableConfig},
+    domain::init::InitConfig,
+    system::config::StoreRuntimeConfig,
 };
 use migration::Migrator;
 use sea_orm::{
@@ -182,6 +184,13 @@ macro_rules! define_store {
                 txn: &DatabaseTransaction,
                 cfg: InitConfig,
             ) -> Result<(), DbError> {
+                // Imports insert active models directly, bypassing checked_upsert.
+                for iface in &cfg.ifaces {
+                    iface.validate()?;
+                }
+                // An import replaces the local topology. It never grants
+                // ownership of ports recorded by an earlier database upgrade.
+                crate::lan_network::handover::clear(txn).await?;
                 crate::lan_network::orphan::replace(txn, cfg.orphan_lan_services).await?;
                 truncate_tables_reverse!(
                     txn,
@@ -195,7 +204,6 @@ macro_rules! define_store {
                         active_model.insert(txn).await.map_err(DbError::database)?;
                     }
                 )*
-                crate::lan_network::legacy::replace(txn, cfg.lan_legacy_interfaces).await?;
                 Ok(())
             }
 

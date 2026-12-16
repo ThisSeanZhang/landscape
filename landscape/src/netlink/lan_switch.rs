@@ -15,6 +15,8 @@ use rtnetlink::{Handle, LinkBridge, LinkBridgeVlan, LinkUnspec, LinkVlan};
 
 use super::handle::create_handle;
 
+mod handover;
+pub(crate) use handover::handover;
 mod state;
 pub use state::{LanSwitchState, SwitchLink, SwitchPort};
 
@@ -26,9 +28,7 @@ pub use landscape_common::domain::lan::network::LAN_BRIDGE_NAME as BRIDGE_NAME;
 // ignore IFLA_IFALIAS at creation. Never change the group on member ports.
 const OWNER_GROUP: u32 = u32::from_be_bytes(*b"LDSW");
 
-pub fn svi_name(vid: u16) -> String {
-    format!("{BRIDGE_NAME}.{vid}")
-}
+pub use landscape_common::domain::lan::network::svi_name;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortMode {
@@ -90,7 +90,12 @@ impl LanSwitchPlan {
         Ok(())
     }
 
-    fn preflight(&self, links: &state::Links, current: Option<&LanSwitchState>) -> Result<()> {
+    fn preflight(
+        &self,
+        links: &state::Links,
+        current: Option<&LanSwitchState>,
+        moves: &handover::Moves,
+    ) -> Result<()> {
         for &vid in self.vlans.keys() {
             let name = svi_name(vid);
             ensure!(
@@ -102,7 +107,12 @@ impl LanSwitchPlan {
         for (name, memberships) in &self.ports {
             let Some(port) = links.get(name) else { continue };
             ensure!(
-                port.controller.is_none() || port.controller == current.map(|s| s.bridge.index),
+                port.controller.is_none()
+                    || port.controller == current.map(|s| s.bridge.index)
+                    || moves
+                        .get(name)
+                        .is_some_and(|&(index, master)| index == port.index
+                            && port.controller == Some(master)),
                 "{name} already belongs to another controller"
             );
             ensure!(
@@ -148,7 +158,33 @@ async fn ensure_bridge(
         Some(state) => {
             handle.link().change(bridge.index(state.bridge.index).build()).execute().await
         }
-        None => handle.link().add(bridge.link_group(OWNER_GROUP).build()).execute().await,
+        None => {
+            use netlink_packet_route::link::{
+                AfSpecInet6, AfSpecUnspec, In6AddrGenMode, LinkAttribute,
+            };
+            handle
+                .link()
+                .add(bridge.down().link_group(OWNER_GROUP).build())
+                .execute()
+                .await
+                .context("create ld_sw")?;
+            let index =
+                state::links(handle).await?.get(BRIDGE_NAME).context("missing ld_sw")?.index;
+            // AF_INET6 is only available after the link has been registered.
+            if std::path::Path::new("/proc/sys/net/ipv6").exists() {
+                let mut msg = LinkUnspec::new_with_index(index).build();
+                msg.attributes.push(LinkAttribute::AfSpecUnspec(vec![AfSpecUnspec::Inet6(vec![
+                    AfSpecInet6::AddrGenMode(In6AddrGenMode::None),
+                ])]));
+                handle
+                    .link()
+                    .change(msg)
+                    .execute()
+                    .await
+                    .context("disable ld_sw link-local generation")?;
+            }
+            handle.link().change(LinkUnspec::new_with_index(index).up().build()).execute().await
+        }
     }
     .context("configure ld_sw")?;
     Ok(true)
@@ -269,17 +305,21 @@ async fn sync_interfaces(
 /// Reconcile the entire dedicated switch, including removal of obsolete ports
 /// and VLANs. An empty plan leaves an empty, filtering bridge with no PVID.
 pub async fn reconcile(plan: &LanSwitchPlan) -> Result<SwitchUpdate> {
+    apply(plan, &handover::Moves::new()).await
+}
+
+async fn apply(plan: &LanSwitchPlan, moves: &handover::Moves) -> Result<SwitchUpdate> {
     plan.validate()?;
     let handle = create_handle()?;
     let mut links = state::links(&handle).await?;
     let mut current = state::read(&handle, &links).await?;
-    plan.preflight(&links, current.as_ref())?;
+    plan.preflight(&links, current.as_ref(), moves)?;
     let mut changed = ensure_bridge(&handle, current.as_ref(), plan.bridge_mac).await?;
     if changed {
         // Setting default_pvid=0 can also remove the kernel's implicit VID 1.
         links = state::links(&handle).await?;
         current = state::read(&handle, &links).await?;
-        plan.preflight(&links, current.as_ref())?;
+        plan.preflight(&links, current.as_ref(), moves)?;
     }
     let current = current.context("ld_sw disappeared during setup")?;
     ensure!(bridge_matches(&current, plan.bridge_mac), "ld_sw settings did not take effect");

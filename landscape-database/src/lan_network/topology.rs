@@ -4,16 +4,17 @@ use landscape_common::domain::{
     lan::{
         dhcpv4::config::DHCPv4ServiceConfig,
         network::{
-            LAN_BRIDGE_NAME, LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError,
+            LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError, svi_name,
         },
     },
 };
 use sea_orm::{
     ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder, TransactionTrait,
 };
+use std::collections::BTreeMap;
 
 use super::{
-    entity as network, legacy, member,
+    entity as network, member,
     repository::{LanNetworkMemberRepository, LanNetworkRepository, require_network},
 };
 use crate::{
@@ -32,7 +33,7 @@ pub struct LanTopology {
     pub members: Vec<LanNetworkMemberConfig>,
 }
 
-/// Runtime cleanup needs the resolved name even after deleting the legacy mapping.
+/// Runtime cleanup needs the resolved name even after deleting the network.
 pub struct DeletedLanNetwork {
     pub id: DBId,
     pub iface_name: String,
@@ -143,12 +144,7 @@ pub(super) async fn clear_dependencies(
     txn: &DatabaseTransaction,
     old: &LanNetworkConfig,
 ) -> Result<DeletedLanNetwork, DbError> {
-    let iface_name = legacy::Entity::find_by_id(old.id)
-        .one(txn)
-        .await
-        .map_err(DbError::database)?
-        .map(|row| row.iface_name)
-        .unwrap_or_else(|| format!("{LAN_BRIDGE_NAME}.{}", old.vid));
+    let iface_name = svi_name(old.vid);
     let dhcp = dhcp::Entity::find_by_id(old.id)
         .one(txn)
         .await
@@ -177,7 +173,6 @@ pub(super) async fn clear_dependencies(
             new: EnrolledDevice::try_from_model(updated)?,
         });
     }
-    legacy::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
     dhcp::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
     ipv6::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
     route::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
@@ -187,4 +182,71 @@ pub(super) async fn clear_dependencies(
         .await
         .map_err(DbError::database)?;
     Ok(DeletedLanNetwork { id: old.id, iface_name, dhcp, devices })
+}
+
+impl LanNetworkMemberRepository {
+    pub async fn port_memberships(
+        &self,
+        name: &str,
+    ) -> Result<Vec<LanNetworkMemberConfig>, DbError> {
+        member::Entity::find()
+            .filter(member::Column::IfaceName.eq(name))
+            .order_by_asc(member::Column::LanNetworkId)
+            .all(&self.db)
+            .await
+            .map_err(DbError::database)?
+            .into_iter()
+            .map(LanNetworkMemberConfig::try_from_model)
+            .collect()
+    }
+
+    /// Check the entire original set so that additions by another editor
+    /// cannot be deleted implicitly. Release the previous PVID first.
+    pub async fn replace_port(
+        &self,
+        name: &str,
+        versions: &BTreeMap<DBId, f64>,
+        tagged: &BTreeMap<DBId, bool>,
+    ) -> Result<Vec<LanNetworkMemberConfig>, DbError> {
+        type Writer<'a> = StoreWriter<'a, member::Entity, LanNetworkMemberConfig>;
+        txn_retry_loop!(self, |txn| async move {
+            let current =
+                member::Entity::find().filter(member::Column::IfaceName.eq(name)).all(txn).await?;
+            if current.len() != versions.len()
+                || current.iter().any(|m| versions.get(&m.lan_network_id) != Some(&m.update_at))
+            {
+                return Err(UpsertErr::Conflict);
+            }
+            for m in &current {
+                if !tagged.contains_key(&m.lan_network_id) {
+                    Writer::delete_and_get_in_tx(txn, self, (m.lan_network_id, name.to_owned()))
+                        .await?;
+                }
+            }
+            let mut result = BTreeMap::new();
+            for mode in [true, false] {
+                for (&id, &is_tagged) in tagged {
+                    if mode != is_tagged {
+                        continue;
+                    }
+                    if let Some(old) =
+                        current.iter().find(|m| m.lan_network_id == id && m.tagged == mode)
+                    {
+                        result.insert(id, LanNetworkMemberConfig::try_from_model(old.clone())?);
+                        continue;
+                    }
+                    let config = LanNetworkMemberConfig {
+                        lan_network_id: id,
+                        iface_name: name.to_owned(),
+                        tagged: mode,
+                        update_at: versions.get(&id).copied().unwrap_or_default(),
+                    };
+                    config.validate().map_err(DbError::from)?;
+                    let change = Writer::checked_upsert_in_tx(txn, self, config).await?;
+                    result.insert(id, change.new);
+                }
+            }
+            Ok(result.into_values().collect())
+        })
+    }
 }

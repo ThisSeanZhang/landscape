@@ -497,20 +497,15 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
         .lan_network_store()
         .checked_upsert(LanNetworkConfig {
             id: lan_network_id,
-            name: name.clone(),
+            name,
             vid: 1,
             pcp: 0,
             mac: None,
             update_at: now,
         })
         .await?;
-    db_store_provider
-        .lan_network_store()
-        .attach_legacy_interface(lan_network_id, name.clone())
-        .await?;
     let members = default_configs
         .into_iter()
-        .filter(|c| c.controller_name.as_ref() == Some(&name))
         .map(|c| LanNetworkMemberConfig {
             lan_network_id,
             iface_name: c.name,
@@ -535,7 +530,7 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
     write_init_lock(home_path)?;
 
     tracing::info!(
-        "Auto init: bridge, IP, DHCP and Route services configuration saved to database."
+        "Auto init: LAN network, IP, DHCP and Route services configuration saved to database."
     );
     Ok(())
 }

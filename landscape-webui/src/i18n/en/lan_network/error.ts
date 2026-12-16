@@ -1,4 +1,17 @@
 export default {
+  "lan_network.apply_pending":
+    "The LAN configuration was saved. Landscape will retry applying it automatically.",
+  "lan_network.duplicate_untagged":
+    "Interface {iface_name} already has an untagged LAN.",
+  "lan_network.invalid_id": "Select a valid LAN.",
+  "lan_network.invalid_iface_name": "Invalid LAN interface name {iface_name}.",
+  "lan_network.invalid_mac": "Enter a non-zero unicast MAC address.",
+  "lan_network.invalid_member": "Interface {iface_name} cannot join this LAN.",
+  "lan_network.invalid_pcp": "PCP {pcp} must be between 0 and 7.",
+  "lan_network.invalid_vid": "VID {vid} must be between 1 and 4094.",
+  "lan_network.untagged_only":
+    "Interface {iface_name} can only join a LAN in untagged mode.",
+  "lan_network.vid_in_use": "VID {vid} is already used by {owner}.",
   "lan_network.iface_in_use": "Interface {iface_name} is still used by a LAN.",
   "lan_network.orphan_not_found":
     "This configuration has already been handled. Refresh the page.",

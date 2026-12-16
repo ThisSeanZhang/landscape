@@ -250,37 +250,127 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
     };
     use sea_orm::ConnectionTrait;
     let db = LandscapeDBServiceProvider::mem_test_db().await;
-    down_transactional::<Migrator, _>(&db.database, Some(2)).await.unwrap();
+    down_transactional::<Migrator, _>(&db.database, Some(3)).await.unwrap();
     db.database.execute_unprepared(r#"
         INSERT INTO net_iface_configs(name,zone_type,create_dev_type) VALUES ('office','lan','{"t":"bridge"}');
+        INSERT INTO net_iface_configs(name,zone_type,create_dev_type,controller_name) VALUES ('p0','undefined','{"t":"no_need_to_create"}','office');
         INSERT INTO dhcp_v4_server_configs (iface_name,enable,ip_range_start,server_ip_addr,network_mask,update_at,custom_options)
         VALUES ('missing',1,'10.0.1.12','10.0.1.1',24,123,'[]');
     "#).await.unwrap();
-    up_transactional::<Migrator, _>(&db.database, Some(2)).await.unwrap();
+    up_transactional::<Migrator, _>(&db.database, Some(3)).await.unwrap();
     let networks = db.lan_network_store();
     let mut lan = networks.list().await.unwrap().pop().unwrap();
     lan.name = "renamed".into();
     networks.checked_upsert(lan.clone()).await.unwrap();
-    assert!(networks.ensure_iface_deletable("office").await.is_err());
-    assert_eq!(networks.iface_for_network(lan.id).await.unwrap(), "office");
+    assert!(db.iface_store().find_by_id("office".into()).await.unwrap().is_none());
+    let port = db.iface_store().find_by_id("p0".into()).await.unwrap().unwrap();
+    assert!(port.controller_name.is_none());
+    assert_eq!(port.zone_type, IfaceZoneType::Lan);
+    assert_eq!(networks.iface_for_network(lan.id).await.unwrap(), format!("ld_sw.{}", lan.vid));
+    let upgrade = networks.pending_handover().await.unwrap().unwrap();
+    assert!(upgrade.bridges["office"].contains("p0"));
+    assert!(!upgrade.bridges.contains_key("renamed"));
     let pending = networks.list_orphans().await.unwrap();
     let id = pending[0].id;
     let snapshot = InitConfig {
         lan_networks: networks.list().await.unwrap(),
         ifaces: db.iface_store().list().await.unwrap(),
-        lan_legacy_interfaces: networks.legacy_interfaces().await.unwrap(),
+        lan_network_members: db.lan_network_member_store().list().await.unwrap(),
         orphan_lan_services: pending,
         ..Default::default()
     };
     db.truncate_and_fit_from(Some(snapshot)).await.unwrap();
-    assert_eq!(networks.network_for_iface("office").await.unwrap(), Some(lan.id));
+    assert!(networks.pending_handover().await.unwrap().is_none());
+    assert_eq!(db.lan_network_member_store().members(lan.id).await.unwrap()[0].iface_name, "p0");
     assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
     networks.assign_orphan(id, lan.id).await.unwrap();
     let active = db.dhcp_v4_server_store().find_by_id(lan.id).await.unwrap().unwrap();
     assert!(active.enable);
     assert_eq!(active.config.ip_range_start.to_string(), "10.0.1.12");
     let deleted = networks.delete_network(lan.id).await.unwrap();
-    assert_eq!(deleted.iface_name, "office");
+    assert_eq!(deleted.iface_name, format!("ld_sw.{}", lan.vid));
     assert_eq!(deleted.dhcp.unwrap().config.ip_range_start, active.config.ip_range_start);
     networks.ensure_iface_deletable("office").await.unwrap();
+}
+
+#[tokio::test]
+async fn replace_port_moves_pvid_atomically_and_detects_stale_sets() {
+    use std::collections::BTreeMap;
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    db.iface_store().checked_upsert(port("p0")).await.unwrap();
+    let networks = db.lan_network_store();
+    let a = networks.checked_upsert(network(10)).await.unwrap().new.id;
+    let b = networks.checked_upsert(network(20)).await.unwrap().new.id;
+    let ports = db.lan_network_member_store();
+    let before = ports
+        .replace_port("p0", &BTreeMap::new(), &BTreeMap::from([(a, false), (b, true)]))
+        .await
+        .unwrap();
+    let versions = before.iter().map(|m| (m.lan_network_id, m.update_at)).collect();
+    for invalid in
+        [BTreeMap::from([(a, false), (b, false)]), BTreeMap::from([(crate::DBId::new_v4(), false)])]
+    {
+        assert!(ports.replace_port("p0", &versions, &invalid).await.is_err());
+        assert_eq!(ports.port_memberships("p0").await.unwrap(), before);
+    }
+    let result = ports
+        .replace_port("p0", &versions, &BTreeMap::from([(a, true), (b, false)]))
+        .await
+        .unwrap();
+    assert!(result.iter().all(|m| m.tagged == (m.lan_network_id == a)));
+    assert!(matches!(
+        ports.replace_port("p0", &versions, &BTreeMap::new()).await,
+        Err(DbError::Conflict)
+    ));
+    assert_eq!(ports.port_memberships("p0").await.unwrap(), result);
+}
+
+#[tokio::test]
+async fn import_cannot_claim_switch_interfaces_or_erase_pending_handover_on_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("upgrade.sqlite");
+    super::test_support::create_legacy_lan_db(&path).await.unwrap();
+    let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+    let networks = db.lan_network_store();
+    let original = networks.list().await.unwrap();
+    let mut attached = port("p0");
+    attached.controller_name = Some("ld_sw".into());
+    for iface in [
+        NetworkIfaceConfig::crate_bridge("ld_sw".into(), None),
+        port("ld_sw.1"),
+        attached,
+        vlan("custom", "ld_sw", 42),
+        vlan("custom", "ld_sw.1", 42),
+    ] {
+        let config = InitConfig { ifaces: vec![iface], ..Default::default() };
+        assert!(matches!(
+            db.truncate_and_fit_from(Some(config)).await,
+            Err(DbError::Validation(_))
+        ));
+        assert_eq!(networks.list().await.unwrap(), original);
+        assert!(networks.pending_handover().await.unwrap().unwrap().bridges.contains_key("br_lan"));
+    }
+}
+
+#[tokio::test]
+async fn warm_upgrade_reads_gateways_with_null_legacy_mac_bindings() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("upgrade.sqlite");
+    super::test_support::create_legacy_lan_db(&path).await.unwrap();
+    let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+    let networks = db.lan_network_store();
+    let handover = networks.pending_handover().await.unwrap().unwrap();
+    assert_eq!(handover.bridges["br_lan"], ["p0".to_owned(), "p1".to_owned()].into());
+    assert!(handover.bridges["cold"].is_empty());
+    assert!(!handover.bridges.contains_key("p2"));
+    assert_eq!(handover.gateways.len(), 2);
+    let services = db.dhcp_v4_server_store().list().await.unwrap();
+    assert_eq!(services.len(), 2);
+    for service in services {
+        let lan = networks.find_by_id(service.lan_network_id).await.unwrap().unwrap();
+        assert_eq!(handover.gateways[&lan.name], (lan.vid, service.config.server_ip_addr, 24));
+    }
+    networks.complete_handover().await.unwrap();
+    assert!(networks.pending_handover().await.unwrap().is_none());
+    assert_eq!(db.dhcp_v4_server_store().list().await.unwrap().len(), 2);
 }

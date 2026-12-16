@@ -3,10 +3,9 @@ use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::ConfigStore as LandscapeDBStore;
 use landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane;
 use landscape_common::domain::lan::ipv6::{IPv6ServiceMode, LanIPv6ServiceConfigV2};
-use landscape_common::event::hub::iface::IfaceObserverAction;
 use landscape_common::event::hub::{
     EnrolledDeviceEvent, EnrolledDeviceEventReader, IAPrefixEvent, IAPrefixEventReader,
-    IPv6AssignEvent, IPv6AssignEventSender, IPv6AssignInfo, IfaceEventReader,
+    IPv6AssignEvent, IPv6AssignEventSender, IPv6AssignInfo,
 };
 use landscape_common::net::MacAddr;
 use landscape_common::service::controller::ConfigStoreServiceController;
@@ -265,7 +264,11 @@ impl ServiceStarterTrait for LanIPv6Service {
 
             // ── Prefix change notification channel ──
             let (prefix_tx, prefix_rx) = watch::channel(());
-            self.per_iface_txs.insert(iface_name.clone(), prefix_tx);
+            self.per_iface_txs.insert(iface_name.clone(), prefix_tx.clone());
+            let per_iface_txs = self.per_iface_txs.clone();
+            let status_map = self.status_map.clone();
+            let lan_id = config.lan_network_id;
+            let active_devices = device_id_map.clone();
 
             // ── Store status ──
             self.status_map.insert(
@@ -353,6 +356,8 @@ impl ServiceStarterTrait for LanIPv6Service {
                 // newer server may have already replaced this ifindex's entry;
                 // deleting it would close the new server's DAD channel.
                 dao_event_senders.remove_if(&ifindex, |_, v| v.same_channel(&dao_tx));
+                per_iface_txs.remove_if(&iface_name, |_, v| v.same_channel(&prefix_tx));
+                status_map.remove_if(&lan_id, |_, v| Arc::ptr_eq(&v.devices, &active_devices));
             });
         } else {
             // 契约:禁用汇报 Disabled(CleanStop),允许持久化
@@ -401,7 +406,6 @@ impl LanIPv6ManagerService {
     #[allow(clippy::too_many_arguments)]
     pub async fn new(
         store_service: LandscapeDBServiceProvider,
-        mut dev_observer: IfaceEventReader,
         mut device_reader: EnrolledDeviceEventReader,
         mut prefix_update_tx: IAPrefixEventReader,
         route_service: IpRouteService,
@@ -448,25 +452,6 @@ impl LanIPv6ManagerService {
         }
         let service =
             ServiceManager::init(store.list().await.unwrap(), server_starter.clone()).await;
-
-        let networks = store_service.lan_network_store();
-        let service_clone = service.clone();
-        spawn_task(task_label::task::LAN_IPV6_SERVICE_OBSERVER, async move {
-            while let Ok(msg) = dev_observer.recv().await {
-                let IfaceObserverAction::Up(iface_name) = msg else {
-                    continue;
-                };
-                tracing::info!("restart {iface_name} LAN IPv6 service");
-                let Ok(Some(id)) = networks.network_for_iface(&iface_name).await else {
-                    continue;
-                };
-                let Ok(Some(service_config)) = store.find_by_id(id).await else {
-                    continue;
-                };
-
-                let _ = service_clone.update_service(service_config).await;
-            }
-        });
 
         let status_map = server_starter.status_map.clone();
         let per_iface_txs = server_starter.per_iface_txs.clone();
@@ -517,8 +502,6 @@ impl LanIPv6ManagerService {
                 }
             }
         });
-
-        let store = store_service.lan_ipv6_v2_service_store();
 
         Self {
             service,

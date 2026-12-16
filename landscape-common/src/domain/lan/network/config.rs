@@ -15,9 +15,18 @@ use crate::utils::time::get_f64_timestamp;
 
 pub const LAN_BRIDGE_NAME: &str = "ld_sw";
 
+pub fn is_switch_iface(name: &str) -> bool {
+    name == LAN_BRIDGE_NAME
+        || name.strip_prefix(LAN_BRIDGE_NAME).is_some_and(|s| s.starts_with('.'))
+}
+
+pub fn svi_name(vid: u16) -> String {
+    format!("{LAN_BRIDGE_NAME}.{vid}")
+}
+
 pub fn is_valid_member_name(name: &str) -> bool {
-    !matches!(name, "" | "." | ".." | "lo" | LAN_BRIDGE_NAME)
-        && !name.starts_with("ld_sw.")
+    !matches!(name, "" | "." | ".." | "lo")
+        && !is_switch_iface(name)
         && name.len() <= 15
         && !name.contains(['/', ':', '\0'])
         && !name.chars().any(char::is_whitespace)
@@ -62,12 +71,10 @@ pub struct LanNetworkMemberConfig {
 impl LanNetworkMemberConfig {
     /// Check both membership writes and changes to an existing member device.
     pub fn validate_iface(&self, iface: &NetworkIfaceConfig) -> Result<(), LanNetworkConfigError> {
-        // Legacy bridge ports keep their Undefined zone until the topology cutover.
-        let legacy_port =
-            iface.zone_type == IfaceZoneType::Undefined && iface.controller_name.is_some();
         if self.iface_name != iface.name
             || iface.create_dev_type == CreateDevType::Bridge
-            || !(iface.zone_type == IfaceZoneType::Lan || legacy_port)
+            || iface.zone_type != IfaceZoneType::Lan
+            || iface.controller_name.is_some()
         {
             return Err(LanNetworkConfigError::InvalidMember {
                 iface_name: self.iface_name.clone(),

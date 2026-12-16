@@ -69,6 +69,7 @@ mod m20261211_000000_container_network;
 mod m20261211_000001_container;
 mod m20261216_000000_lan_networks;
 mod m20261216_000001_lan_service_bindings;
+mod m20261216_000002_lan_switch;
 mod tables;
 
 pub struct Migrator;
@@ -144,6 +145,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261211_000001_container::Migration),
             Box::new(m20261216_000000_lan_networks::Migration),
             Box::new(m20261216_000001_lan_service_bindings::Migration),
+            Box::new(m20261216_000002_lan_switch::Migration),
         ]
     }
 }

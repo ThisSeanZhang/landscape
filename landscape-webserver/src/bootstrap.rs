@@ -227,6 +227,24 @@ pub(crate) async fn build_app(
         DnsProviderProfileService::new(db_store_provider.clone()).await;
     let prefix_map = IAPrefixMap::new();
 
+    // Subscribe before changing links. Create the SVIs before starting LAN consumers.
+    let lan_events = event_handle.subscribe_iface();
+    let iface_config_service = IfaceManagerService::new(db_store_provider.clone());
+    let lan_network_service = LanNetworkService::new(&db_store_provider);
+    let bridge_mac = landscape::lan_service::lan_network_service::bridge_mac(&home_path)
+        .map_err(|e| StartupError::Config(format!("LAN bridge MAC: {e:#}")))?;
+    let initial = startup_phase!(
+        "lan_network.initialize",
+        lan_network_service
+            .initialize(bridge_mac)
+            .await
+            .map_err(|e| StartupError::Config(format!("LAN topology: {e:#}")))?
+    );
+    let lan_lifecycle = Arc::new(crate::app::lan_lifecycle::LanLifecycle::new(
+        bridge_mac,
+        lan_network_service.list().await?,
+        initial,
+    ));
     let dao_event_source = match Ip6DaoEventSource::spawn(ebpf_paths.clone()) {
         Ok(source) => {
             tracing::info!("ip6_dao_event ringbuf consumer started");
@@ -239,7 +257,6 @@ pub(crate) async fn build_app(
     };
     let lan_ipv6_service = LanIPv6ManagerService::new(
         db_store_provider.clone(),
-        event_handle.subscribe_iface(),
         event_handle.subscribe_device(),
         event_handle.subscribe_ipv6_prefix(),
         route_service.clone(),
@@ -321,7 +338,6 @@ pub(crate) async fn build_app(
     let route_lan_service = RouteLanServiceManagerService::new(
         db_store_provider.clone(),
         route_service.clone(),
-        event_handle.subscribe_iface(),
         ebpf_rt.clone().lan_route(),
     )
     .await?;
@@ -355,16 +371,12 @@ pub(crate) async fn build_app(
 
     let wifi_service = WifiServiceManagerService::new(db_store_provider.clone()).await?;
 
-    let lan_network_service = LanNetworkService::new(&db_store_provider);
-    let iface_config_service = IfaceManagerService::new(db_store_provider.clone()).await;
-
     let dhcp_v4_server_service = DHCPv4ServerManagerService::new(
         route_service.clone(),
         db_store_provider.clone(),
         cert_service.api_tls_resolver(),
         dns_service.advertised_doh(),
         lan_domain_state,
-        event_handle.subscribe_iface(),
         ipv4_assign_sender,
         lan_discovery_sender,
         event_handle.subscribe_device(),
@@ -415,6 +427,7 @@ pub(crate) async fn build_app(
             firewall_blacklist_service,
             dhcp_v4_server_service,
             lan_network_service,
+            lan_lifecycle,
             route_lan_service,
             route_wan_service,
             iface_config_service,
@@ -432,5 +445,6 @@ pub(crate) async fn build_app(
         },
     };
 
+    app.start_lan_observer(lan_events).await;
     Ok(BootstrappedApp { app, auth: auth_share, ebpf_paths })
 }

@@ -109,7 +109,8 @@ mod tests {
         let parsed: InitConfig = toml::from_str(&rendered).unwrap();
 
         assert_eq!(parsed.version, VERSION);
-        assert_eq!(parsed.ifaces.len(), 3);
+        assert_eq!(parsed.ifaces.len(), 2);
+        assert_eq!(parsed.lan_network_members[0].iface_name, "eth1");
         assert_eq!(parsed.wan_links.len(), 1);
         assert_eq!(parsed.dhcpv4_services.len(), 1);
     }

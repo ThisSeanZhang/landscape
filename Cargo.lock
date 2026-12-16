@@ -3341,6 +3341,7 @@ dependencies = [
 name = "landscape-webserver"
 version = "0.28.3"
 dependencies = [
+ "anyhow",
  "arc-swap",
  "axum",
  "axum-extra",

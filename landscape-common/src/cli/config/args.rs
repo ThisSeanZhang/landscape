@@ -51,7 +51,7 @@ impl From<PppdPluginArg> for PPPoEPlugin {
 /// Interface names are always explicit; no interface probing is performed.
 ///
 /// The topology is driven solely by which interface names are passed:
-/// WAN + LAN bridge (both given, the default), WAN-only (omit `--lan-iface`),
+/// WAN + LAN network (both given, the default), WAN-only (omit `--lan-iface`),
 /// LAN-only (omit `--wan-iface`) or empty (omit both). Flags belonging to an
 /// absent side are silently ignored.
 #[derive(Args, Debug, Clone)]
@@ -135,16 +135,16 @@ pub struct ConfigCliArgs {
     pub static_nat: Vec<String>,
 
     // ── LAN ──────────────────────────────────────────────────────────────
-    /// LAN bridge interface name (omit to skip the LAN side entirely;
+    /// LAN network name (omit to skip the LAN side entirely;
     /// related flags are then ignored)
     #[arg(long, value_name = "NAME")]
     pub lan_iface: Option<String>,
 
-    /// LAN bridge address, e.g. 192.168.5.1/24 (ignored without --lan-iface)
+    /// LAN gateway address, e.g. 192.168.5.1/24 (ignored without --lan-iface)
     #[arg(long, value_name = "CIDR", default_value = DEFAULT_LAN_IP)]
     pub lan_ip: String,
 
-    /// Physical interface to attach to the LAN bridge (repeatable)
+    /// Untagged LAN member interface (repeatable)
     #[arg(long = "lan-member", value_name = "NAME")]
     pub lan_member: Vec<String>,
 

@@ -44,7 +44,7 @@ pub struct LanSwitchState {
 pub(super) struct Link {
     pub index: u32,
     pub controller: Option<u32>,
-    parent: Option<u32>,
+    pub(super) parent: Option<u32>,
     pub up: bool,
     pub mac: Option<MacAddr>,
     pub owned: bool,
@@ -58,6 +58,7 @@ pub(super) struct Link {
 impl Link {
     fn parse(msg: LinkMessage) -> Result<(String, Self)> {
         let mut name = None;
+        let mut remote_link = false;
         let mut link = Self {
             index: msg.header.index,
             up: msg.header.flags.contains(LinkFlags::Up),
@@ -69,6 +70,7 @@ impl Link {
                 LinkAttribute::Group(value) => link.owned = value == OWNER_GROUP,
                 LinkAttribute::Controller(index) => link.controller = Some(index),
                 LinkAttribute::Link(index) => link.parent = Some(index),
+                LinkAttribute::LinkNetNsId(_) => remote_link = true,
                 LinkAttribute::Address(bytes) => {
                     if let Ok(addr) = <[u8; 6]>::try_from(bytes) {
                         link.mac = Some(addr.into());
@@ -77,6 +79,11 @@ impl Link {
                 LinkAttribute::LinkInfo(infos) => link.parse_info(infos),
                 _ => {}
             }
+        }
+        // IFLA_LINK on veth denotes its peer. An index in another netns
+        // can also coincide with a local bridge index. Neither is a local parent.
+        if remote_link || link.kind == Some(InfoKind::Veth) {
+            link.parent = None;
         }
         Ok((name.context("RTM_GETLINK missing interface name")?, link))
     }

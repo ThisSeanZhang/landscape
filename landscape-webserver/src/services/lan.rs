@@ -64,6 +64,7 @@ async fn handle_route_lan_status(
     State(state): State<LandscapeApp>,
     JsonBody(config): JsonBody<RouteLanServiceConfig>,
 ) -> LandscapeApiResult<()> {
+    let _guard = state.managed.lan_lifecycle.state.lock().await;
     state.managed.route_lan_service.handle_service_config(config).await?;
     LandscapeApiResp::success(())
 }
@@ -79,6 +80,7 @@ async fn delete_and_stop_route_lan(
     State(state): State<LandscapeApp>,
     Path(lan_network_id): Path<uuid::Uuid>,
 ) -> LandscapeApiResult<Option<ServiceStatus>> {
+    let _guard = state.managed.lan_lifecycle.state.lock().await;
     LandscapeApiResp::success(
         state.managed.route_lan_service.delete_and_stop_service(lan_network_id).await?,
     )
@@ -145,6 +147,7 @@ async fn assign_orphan_lan_service(
     State(app): State<LandscapeApp>,
     Path((id, lan_network_id)): Path<(uuid::Uuid, uuid::Uuid)>,
 ) -> LandscapeApiResult<()> {
+    let _guard = app.managed.lan_lifecycle.state.lock().await;
     use landscape_database::lan_network::AssignedService;
     let managed = &app.managed;
     let service = managed.lan_network_service.assign_orphan(id, lan_network_id).await?;

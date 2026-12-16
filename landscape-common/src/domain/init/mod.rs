@@ -48,9 +48,6 @@ pub struct InitConfig {
     pub lan_networks: Vec<LanNetworkConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lan_network_members: Vec<LanNetworkMemberConfig>,
-    /// Original L3 devices retained until the switch topology is activated.
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub lan_legacy_interfaces: std::collections::BTreeMap<uuid::Uuid, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub orphan_lan_services: Vec<OrphanLanService>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

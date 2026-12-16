@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use landscape_common::database::{error::DbError, validator::ValidatableConfig};
 use landscape_common::domain::iface::{CreateDevType, IfaceConfigError, NetworkIfaceConfig};
 use landscape_common::domain::lan::network::{
-    LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError as Error,
+    LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError as Error, svi_name,
 };
 use landscape_common::domain::wan::link::WanLinkVlanConfig;
 use sea_orm::{
@@ -121,11 +121,6 @@ pub(crate) async fn check_iface_memberships(
     txn: &DatabaseTransaction,
     config: &NetworkIfaceConfig,
 ) -> Result<(), DbError> {
-    if config.zone_type != landscape_common::domain::iface::IfaceZoneType::Lan
-        || config.controller_name.is_some()
-    {
-        check_legacy_iface(txn, &config.name).await?;
-    }
     for row in member::Entity::find()
         .filter(member::Column::IfaceName.eq(&config.name))
         .all(txn)
@@ -137,25 +132,10 @@ pub(crate) async fn check_iface_memberships(
     Ok(())
 }
 
-async fn check_legacy_iface(db: &impl sea_orm::ConnectionTrait, name: &str) -> Result<(), DbError> {
-    use super::legacy;
-    if legacy::Entity::find()
-        .filter(legacy::Column::IfaceName.eq(name))
-        .one(db)
-        .await
-        .map_err(DbError::database)?
-        .is_some()
-    {
-        return Err(reject(Error::IfaceInUse { iface_name: name.to_owned() }));
-    }
-    Ok(())
-}
-
 pub(crate) async fn check_iface_delete(
     txn: &impl sea_orm::ConnectionTrait,
     name: &str,
 ) -> Result<(), DbError> {
-    check_legacy_iface(txn, name).await?;
     if member::Entity::find()
         .filter(member::Column::IfaceName.eq(name))
         .one(txn)
@@ -222,7 +202,8 @@ async fn check_member(
         .await
         .map_err(DbError::database)?
         .ok_or_else(|| reject(IfaceConfigError::NotFound(config.iface_name.clone())))?;
-    config.validate_iface(&NetworkIfaceConfig::try_from_model(row)?).map_err(reject)
+    let iface = NetworkIfaceConfig::try_from_model(row)?;
+    config.validate_iface(&iface).map_err(reject)
 }
 
 #[async_trait::async_trait]
@@ -314,9 +295,8 @@ pub(crate) async fn validate_import(txn: &DatabaseTransaction) -> Result<(), DbE
     Ok(())
 }
 
-/// Temporary adapter while the legacy devices still exist. Interface names
-/// are resolved at runtime and are never service configuration keys.
-#[derive(sea_orm::FromQueryResult, Debug, Clone)]
+/// Interface names are resolved at runtime and are never service configuration keys.
+#[derive(Debug, Clone)]
 pub struct LanInterface {
     pub id: DBId,
     pub name: String,
@@ -325,37 +305,34 @@ pub struct LanInterface {
 }
 
 impl LanNetworkRepository {
-    pub async fn ensure_not_legacy_iface(&self, name: &str) -> Result<(), DbError> {
-        check_legacy_iface(&self.db, name).await
-    }
-
     /// Preflight before removing a kernel device. The write transaction repeats this check.
     pub async fn ensure_iface_deletable(&self, name: &str) -> Result<(), DbError> {
         check_iface_delete(&self.db, name).await
     }
 
     pub async fn interfaces(&self) -> Result<Vec<LanInterface>, DbError> {
-        use sea_orm::{ConnectionTrait, DbBackend, FromQueryResult, Statement};
-        let logical_name = match self.db.get_database_backend() {
-            DbBackend::MySql => "CONCAT('ld_sw.', n.vid)",
-            _ => "'ld_sw.' || n.vid",
-        };
-        LanInterface::find_by_statement(Statement::from_string(self.db.get_database_backend(),
-            format!("SELECT n.id, n.name, n.vid, COALESCE(l.iface_name, {logical_name}) AS iface_name
-             FROM lan_networks n LEFT JOIN lan_network_legacy_names l ON l.lan_network_id=n.id ORDER BY n.vid")
-        )).all(&self.db).await.map_err(DbError::database)
+        use sea_orm::QueryOrder;
+        Ok(network::Entity::find()
+            .order_by_asc(network::Column::Vid)
+            .all(&self.db)
+            .await
+            .map_err(DbError::database)?
+            .into_iter()
+            .map(|row| LanInterface {
+                id: row.id,
+                name: row.name,
+                vid: row.vid,
+                iface_name: svi_name(row.vid),
+            })
+            .collect())
     }
 
     pub async fn iface_for_network(&self, id: DBId) -> Result<String, DbError> {
-        self.interfaces()
-            .await?
-            .into_iter()
-            .find(|n| n.id == id)
-            .map(|n| n.iface_name)
+        network::Entity::find_by_id(id)
+            .one(&self.db)
+            .await
+            .map_err(DbError::database)?
+            .map(|row| svi_name(row.vid))
             .ok_or_else(|| reject(Error::UnknownNetwork { id }))
-    }
-
-    pub async fn network_for_iface(&self, iface_name: &str) -> Result<Option<DBId>, DbError> {
-        Ok(self.interfaces().await?.into_iter().find(|n| n.iface_name == iface_name).map(|n| n.id))
     }
 }

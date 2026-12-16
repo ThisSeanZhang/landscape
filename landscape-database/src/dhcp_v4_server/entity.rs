@@ -30,7 +30,7 @@ pub struct Model {
 
     /// **Deprecated (>= 0.19.0):** Retained only for schema compatibility.
     /// MAC–IP bindings are now managed via `enrolled_devices` table.
-    pub mac_binding_records: DBJson,
+    pub mac_binding_records: Option<DBJson>,
     pub custom_options: DBJson,
     pub update_at: DBTimestamp,
 }
@@ -101,7 +101,7 @@ impl UpdateActiveModel<ActiveModel> for DHCPv4ServiceConfig {
         active.network_end = Set((ip_u32 & mask_u32) | !mask_u32);
         active.address_lease_time = Set(self.config.address_lease_time);
         // Deprecated (>= 0.19.0): always write empty array; column retained for schema compat.
-        active.mac_binding_records = Set(serde_json::Value::Array(vec![]));
+        active.mac_binding_records = Set(Some(serde_json::Value::Array(vec![])));
         active.custom_options = Set(serde_json::to_value(&self.config.custom_options)
             .unwrap_or(serde_json::Value::Array(vec![])));
         active.update_at = Set(self.update_at);

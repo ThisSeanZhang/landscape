@@ -141,3 +141,155 @@ async fn reconcile_database_in_private_netns() -> Result<()> {
     assert!(!service.reconcile(MAC).await?.changed);
     Ok(())
 }
+
+#[test]
+fn bridge_identity_survives_restart() -> Result<()> {
+    let home = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    std::fs::create_dir(&home)?;
+    let mac = bridge_mac(&home)?;
+    assert!(mac.is_local() && mac.is_unicast());
+    assert_eq!(mac, bridge_mac(&home)?);
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+fn ip(command: &str) {
+    let output =
+        std::process::Command::new("ip").args(command.split_ascii_whitespace()).output().unwrap();
+    assert!(output.status.success(), "{command}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
+async fn startup_uses_network_members_and_only_creates_svis() -> Result<()> {
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let service = LanNetworkService::new(&db);
+    assert!(service.initialize(MAC).await?.is_none());
+    let office = service.create(network(10)).await?;
+    let guest = service.create(network(20)).await?;
+    let mut port = NetworkIfaceConfig::crate_bridge("p0".into(), Some(IfaceZoneType::Lan));
+    port.create_dev_type = CreateDevType::NoNeedToCreate;
+    db.iface_store().checked_upsert(port).await?;
+    service.save_member(office.id, "p0".into(), false, None).await?;
+    service.save_member(guest.id, "p0".into(), true, None).await?;
+    ip("link add p0 type dummy");
+    let update = service.initialize(MAC).await?.unwrap();
+    assert_eq!(update.state.ports["p0"].vlans.len(), 2);
+    assert_eq!(update.state.interfaces.len(), 2);
+    assert!(crate::get_iface_by_name(&office.name).await.is_none());
+    assert!(crate::addresses_by_iface_name("ld_sw".into()).await.is_empty());
+    assert_eq!(db.lan_network_store().iface_for_network(office.id).await?, "ld_sw.10");
+    assert!(!service.initialize(MAC).await?.unwrap().changed);
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
+async fn hotplug_restores_vlan_member_after_parent_appears() -> Result<()> {
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let service = LanNetworkService::new(&db);
+    let office = service.create(network(30)).await?;
+    db.iface_store()
+        .checked_upsert(NetworkIfaceConfig::create_vlan(
+            "p0.10".into(),
+            "p0".into(),
+            10,
+            Some(IfaceZoneType::Lan),
+        ))
+        .await?;
+    service.save_member(office.id, "p0.10".into(), false, None).await?;
+    let boot = service.initialize(MAC).await?.unwrap();
+    assert!(boot.missing_ports.contains("p0.10"));
+    ip("link add p0 type dummy");
+    ip("link set p0 up");
+    let restored = service.reconcile(MAC).await?;
+    assert!(restored.missing_ports.is_empty());
+    assert!(restored.state.ports["p0.10"].vlans.contains_key(&30));
+    assert!(!restored.state.ports.contains_key("p0"));
+    assert_eq!(boot.state.interfaces, restored.state.interfaces);
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires CAP_NET_ADMIN, a private network namespace and iproute2"]
+async fn upgrade_moves_only_recorded_ports_and_keeps_gateway_across_restart() -> Result<()> {
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("upgrade.sqlite");
+    landscape_database::lan_network::test_support::create_legacy_lan_db(&path).await?;
+    for name in ["br_lan", "other"] {
+        ip(&format!("link add {name} type bridge"));
+        ip(&format!("link set {name} up"));
+    }
+    for port in ["p0", "p1", "p2", "foreign"] {
+        ip(&format!("link add {port} type dummy"));
+        ip(&format!("link set {port} up"));
+    }
+    ip("link set p0 master br_lan");
+    ip("link set p1 master other");
+    ip("link set foreign master br_lan");
+    ip("addr add 10.0.1.1/24 dev br_lan");
+    ip("addr add 10.0.2.1/24 dev p2");
+    ip("addr add 10.0.3.1/24 dev p2");
+
+    // The registered p1 belongs to an unrelated bridge. Do not steal it.
+    let other = crate::get_iface_by_name("other").await.unwrap().index;
+    let foreign = crate::get_iface_by_name("foreign").await.unwrap().index;
+    let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+    let service = LanNetworkService::new(&db);
+    let mut lan = service.list().await?.into_iter().find(|n| n.name == "br_lan").unwrap();
+    lan.name = "renamed".into();
+    let lan = service.update(lan).await?;
+    let old = crate::get_iface_by_name("br_lan").await.unwrap().index;
+    assert!(service.initialize(MAC).await.is_err());
+    assert!(lan_switch::snapshot().await?.is_none());
+    assert_eq!(crate::get_iface_by_name("p0").await.unwrap().controller_id, Some(old));
+    assert!(
+        db.lan_network_store().pending_handover().await?.unwrap().bridges.contains_key("br_lan")
+    );
+    drop((db, service));
+    assert_eq!(crate::get_iface_by_name("p1").await.unwrap().controller_id, Some(other));
+    ip("link set p1 master br_lan");
+    // The unregistered port stays on br_lan until the kernel deletes the bridge.
+    assert_eq!(crate::get_iface_by_name("foreign").await.unwrap().controller_id, Some(old));
+
+    let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+    let service = LanNetworkService::new(&db);
+    let update = service.initialize(MAC).await?.unwrap();
+    assert!(crate::get_iface_by_name("br_lan").await.is_none());
+    assert!(crate::get_iface_by_name("cold").await.is_none());
+    let released = crate::get_iface_by_name("foreign").await.unwrap();
+    assert_eq!(released.index, foreign);
+    assert_eq!(released.controller_id, None);
+    assert!(!update.state.ports.contains_key("foreign"));
+    assert_eq!(crate::get_iface_by_name("other").await.unwrap().index, other);
+    for name in ["p0", "p1"] {
+        assert!(update.state.ports[name].vlans.contains_key(&lan.vid));
+    }
+    for dhcp in db.dhcp_v4_server_store().list().await? {
+        let name = db.lan_network_store().iface_for_network(dhcp.lan_network_id).await?;
+        assert!(
+            crate::addresses_by_iface_name(name)
+                .await
+                .iter()
+                .any(|a| a.address == dhcp.config.server_ip_addr)
+        );
+    }
+    let addrs = crate::addresses_by_iface_name("p2".into()).await;
+    assert!(addrs.iter().any(|a| a.address.to_string() == "10.0.3.1"));
+    assert!(!addrs.iter().any(|a| a.address.to_string() == "10.0.2.1"));
+    assert!(db.route_lan_service_store().find_by_id(lan.id).await?.unwrap().enable);
+    assert!(db.lan_network_store().pending_handover().await?.is_none());
+    assert!(!service.initialize(MAC).await?.unwrap().changed);
+    // Never take ownership again, even if the same names appear.
+    ip("link add br_lan type bridge");
+    ip("link set p0 master br_lan");
+    assert!(service.initialize(MAC).await.is_err());
+    assert_ne!(
+        crate::get_iface_by_name("p0").await.unwrap().controller_id,
+        Some(update.state.bridge.index)
+    );
+    Ok(())
+}
