@@ -1,11 +1,12 @@
-import { RouteRecordRaw } from "vue-router";
-import DNSMetricPage from "@/views/metric/dns/DNSMetricPage.vue";
-import LiveMetric from "@/views/metric/connect/LiveMetric.vue";
+import type { RouteRecordRaw } from "vue-router";
 import ConnectHistoryPage from "@/views/metric/connect/ConnectHistoryPage.vue";
 import IfaceMetric from "@/views/metric/connect/IfaceMetric.vue";
 import LiveIpMetric from "@/views/metric/connect/LiveIpMetric.vue";
+import LiveMetric from "@/views/metric/connect/LiveMetric.vue";
+import DNSMetricPage from "@/views/metric/dns/DNSMetricPage.vue";
+import MemSelfMonitor from "@/views/metric/self_monitor/MemSelfMonitor.vue";
 
-const metric_route: Array<RouteRecordRaw> = [
+export const metricRoutes: RouteRecordRaw[] = [
   {
     path: "/metrics/conn/live",
     name: "routes.connect-live",
@@ -59,6 +60,10 @@ const metric_route: Array<RouteRecordRaw> = [
     name: "routes.dns-metric",
     component: DNSMetricPage,
   },
+  {
+    path: "/self-monitor/memory",
+    name: "routes.self-monitor-memory",
+    component: MemSelfMonitor,
+    meta: { capability: "mem_track" },
+  },
 ];
-
-export default metric_route;
