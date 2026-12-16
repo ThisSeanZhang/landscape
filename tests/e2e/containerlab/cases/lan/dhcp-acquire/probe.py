@@ -64,7 +64,7 @@ while True:
         device = matches[0]
         lease = device.get("dhcp_lease") or {}
         if (
-            device["iface_name"] == f"ld_sw.{lan['vid']}"
+            device["iface_name"] == f"ld_sw.{lan['mode']['vid']}"
             and device["ipv4"] == {"ip": str(address), "source": "lease"}
             and lease.get("ip") == str(address)
         ):

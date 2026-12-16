@@ -16,7 +16,8 @@ zone_type = "lan"
 [[lan_networks]]
 id = "af920f22-0000-4000-8000-000000000010"
 name = "Home"
-vid = 10
+enable_routing = true
+mode = { t = "vlan_filtering", vid = 10 }
 
 [[lan_network_members]]
 lan_network_id = "af920f22-0000-4000-8000-000000000010"
@@ -44,10 +45,6 @@ ipv4 = "198.51.100.2"
 ipv4_mask = 24
 default_router = true
 default_router_ip = "198.51.100.1"
-
-[[route_lans]]
-lan_network_id = "af920f22-0000-4000-8000-000000000010"
-enable = true
 
 [[route_wans]]
 iface_name = "wan0"
