@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { FlowEntryRule } from "@landscape-router/types/api/schemas";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 
 interface Prop {
   rule: FlowEntryRule;

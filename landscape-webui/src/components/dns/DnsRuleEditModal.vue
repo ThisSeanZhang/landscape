@@ -20,7 +20,7 @@ import {
   type CatchAllSaveWarningReason,
   type DnsRuleMatchMode,
   type DnsRuleValidationError,
-} from "@/lib/dns";
+} from "@/lib/dns/rules";
 import { useDialog, useMessage } from "naive-ui";
 import { computed, ref, watch } from "vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";

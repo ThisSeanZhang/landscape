@@ -1,19 +1,19 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from "vue";
-import { usePreferenceStore } from "@/stores/preference";
-import { useMetricConfigStore } from "@/stores/metric_config";
-import { useDnsConfigStore } from "@/stores/dns_config";
-import { useLanHostnameConfigStore } from "@/stores/lan_hostname_config";
+import { usePreferenceStore } from "@/stores/app/preference";
+import { useMetricConfigStore } from "@/stores/system/metric_config";
+import { useDnsConfigStore } from "@/stores/system/dns_config";
+import { useLanHostnameConfigStore } from "@/stores/system/lan_hostname_config";
 import { useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
 
-import { useTimeConfigStore } from "@/stores/time_config";
+import { useTimeConfigStore } from "@/stores/system/time_config";
 import TimeConfigCard from "@/components/config/TimeConfigCard.vue";
 import UIConfigCard from "@/components/config/UIConfigCard.vue";
 import DNSConfigCard from "@/components/config/DNSConfigCard.vue";
 import LanHostnameConfigCard from "@/components/config/LanHostnameConfigCard.vue";
 import SelfMonitorConfigCard from "@/components/config/SelfMonitorConfigCard.vue";
-import { useCapabilityStore } from "@/stores/capability";
+import { useCapabilityStore } from "@/stores/system/capability";
 import MetricConfigCard from "@/components/config/MetricConfigCard.vue";
 import BackupConfigCard from "@/components/config/BackupConfigCard.vue";
 import PasswordConfigCard from "@/components/config/PasswordConfigCard.vue";
@@ -24,7 +24,7 @@ import {
   isAuthRedirectError,
   selectToastFailedSectionIds,
   type ConfigSectionId,
-} from "@/lib/config_sections";
+} from "@/lib/system/config_sections";
 
 const { t } = useI18n();
 const prefStore = usePreferenceStore();

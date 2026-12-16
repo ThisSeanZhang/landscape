@@ -10,10 +10,10 @@ import type {
   GeoTaskProgress,
 } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { mask_string } from "@/lib/common";
 import { formatSize } from "@/lib/util";
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 import { useI18n } from "vue-i18n";
 const prefStore = usePreferenceStore();
 

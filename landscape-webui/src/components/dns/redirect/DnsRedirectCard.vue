@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { delete_dns_redirect } from "@/api/dns_rule/redirect";
+import { delete_dns_redirect } from "@/api/dns/redirect";
 import type { DNSRedirectRule } from "@landscape-router/types/api/schemas";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 
 const frontEndStore = useFrontEndStore();

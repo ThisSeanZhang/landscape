@@ -8,12 +8,12 @@ import {
   restart_container,
   start_container,
   stop_container,
-} from "@/api/container";
+} from "@/api/container/native";
 import ContainerEditModal from "@/components/container/ContainerEditModal.vue";
 import ContainerImagePanel from "@/components/container/ContainerImagePanel.vue";
 import ContainerLogsModal from "@/components/container/ContainerLogsModal.vue";
 import ContainerNetworkEditModal from "@/components/container/ContainerNetworkEditModal.vue";
-import useContainerImgTask from "@/stores/container_img_task";
+import useContainerImgTask from "@/stores/container/container_img_task";
 import type {
   Container,
   ContainerDetail,

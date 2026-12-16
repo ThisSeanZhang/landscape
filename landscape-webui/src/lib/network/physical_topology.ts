@@ -1,5 +1,5 @@
 import type { NetDev } from "@/lib/network/dev";
-import type { WanLink } from "@/lib/wan/wan_link";
+import type { WanLink } from "@/lib/network/wan/wan_link";
 
 export interface PhysicalPppDependent {
   link: WanLink;

@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { get_dns_upstreams } from "@/api/dns_rule/upstream";
+import { get_dns_upstreams } from "@/api/dns/upstream";
 import type { DnsUpstreamConfig } from "@landscape-router/types/api/schemas";
 import { ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";

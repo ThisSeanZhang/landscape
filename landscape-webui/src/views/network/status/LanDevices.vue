@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { useLanNetworkStore } from "@/stores/lan_network";
+import { useLanNetworkStore } from "@/stores/network/lan_network";
 import type {
   LanDeviceView,
   EnrolledDevice,
@@ -12,10 +12,10 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { CountdownInst, SelectOption } from "naive-ui";
 
-import { useFrontEndStore } from "@/stores/front_end_config";
-import { usePreferenceStore } from "@/stores/preference";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
-import { useLanDeviceStore } from "@/stores/lan_device";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
+import { usePreferenceStore } from "@/stores/app/preference";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
+import { useLanDeviceStore } from "@/stores/network/lan_device";
 import EnrolledDeviceEditModal from "@/components/network/device/EnrolledDeviceEditModal.vue";
 import PresenceDots from "@/components/network/lan_device/PresenceDots.vue";
 

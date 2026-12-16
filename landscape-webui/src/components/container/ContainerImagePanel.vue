@@ -3,8 +3,8 @@ import {
   gc_container_images,
   pull_container_image,
   remove_container_image,
-} from "@/api/container";
-import useContainerImgTask from "@/stores/container_img_task";
+} from "@/api/container/native";
+import useContainerImgTask from "@/stores/container/container_img_task";
 import type {
   ContainerImageSummary,
   ContainerImageTask,

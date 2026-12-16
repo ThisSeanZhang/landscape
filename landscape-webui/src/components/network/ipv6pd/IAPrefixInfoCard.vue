@@ -4,8 +4,8 @@ import { useI18n } from "vue-i18n";
 
 import { HelpFilled } from "@vicons/carbon";
 import type { IPV6PDPrefixStatus } from "@landscape-router/types/api/schemas";
-import { useFrontEndStore } from "@/stores/front_end_config";
-import { usePreferenceStore } from "@/stores/preference";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
+import { usePreferenceStore } from "@/stores/app/preference";
 const prefStore = usePreferenceStore();
 const { t } = useI18n();
 

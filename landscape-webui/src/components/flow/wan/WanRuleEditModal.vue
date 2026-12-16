@@ -19,7 +19,7 @@ import {
   get_dst_ip_rules_rule,
   push_dst_ip_rules_rule,
   update_dst_ip_rules_rule,
-} from "@/api/dst_ip_rule";
+} from "@/api/flow/dst_ip_rule";
 import {
   copy_context_to_clipboard,
   read_context_from_clipboard,

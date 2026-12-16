@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { FirewallBlacklistSource } from "@landscape-router/types/api/schemas";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 const frontEndStore = useFrontEndStore();
 const { t } = useI18n();

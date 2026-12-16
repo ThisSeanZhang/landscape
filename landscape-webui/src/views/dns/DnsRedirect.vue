@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { get_dns_redirects } from "@/api/dns_rule/redirect";
+import { get_dns_redirects } from "@/api/dns/redirect";
 import type { DNSRedirectRule } from "@landscape-router/types/api/schemas";
 import { ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";

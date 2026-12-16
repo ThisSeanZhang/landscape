@@ -4,10 +4,10 @@ import { useRouter, useRoute } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { Logout, Menu, Terminal } from "@vicons/carbon";
 import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
-import { useFrontEndStore } from "@/stores/front_end_config";
-import { useCapabilityStore } from "@/stores/capability";
-import { usePtyStore } from "@/stores/pty";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
+import { useCapabilityStore } from "@/stores/system/capability";
+import { usePtyStore } from "@/stores/app/pty";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import { useMobileLayout } from "@/composables/useMobileLayout";
 
 import GlobalTerminal from "./GlobalTerminal.vue";

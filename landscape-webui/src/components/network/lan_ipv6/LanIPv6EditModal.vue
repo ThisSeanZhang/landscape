@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { useLanNetworkStore } from "@/stores/lan_network";
-import type { ServiceKind } from "@/lib/ipv6/lan_ipv6_v2_helpers";
+import { useLanNetworkStore } from "@/stores/network/lan_network";
+import type { ServiceKind } from "@/lib/network/ipv6/lan_ipv6_v2_helpers";
 import { computed, ref } from "vue";
 import { FormInst, useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
@@ -9,7 +9,7 @@ import ConfigModal from "@/components/common/ConfigModal.vue";
 import {
   get_lan_ipv6_config,
   update_lan_ipv6_config,
-} from "@/api/services/lan_ipv6";
+} from "@/api/network/services/lan_ipv6";
 import type {
   ApiLanIPv6ServiceConfigV2 as LanIPv6ServiceConfigV2,
   ApiLanPrefixGroupConfig as LanPrefixGroupConfig,
@@ -18,7 +18,7 @@ import type {
 import DHCPv6ServerCard from "@/components/network/dhcp_v6/DHCPv6ServerCard.vue";
 import PrefixGroupCard from "./PrefixGroupCard.vue";
 import PrefixGroupEditorModal from "./PrefixGroupEditorModal.vue";
-import { useWanLinkStore } from "@/stores/wan_link";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 
 const networks = useLanNetworkStore();
 const { t } = useI18n({ useScope: "global" });

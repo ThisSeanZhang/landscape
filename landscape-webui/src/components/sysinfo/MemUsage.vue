@@ -5,10 +5,10 @@ import { useRouter } from "vue-router";
 import { useThemeVars } from "naive-ui";
 import { ChartLine } from "@vicons/carbon";
 import SampleStatus from "./SampleStatus.vue";
-import { useFetchIntervalStore } from "@/stores/fetch_interval";
-import { useSysInfo } from "@/stores/systeminfo";
+import { useFetchIntervalStore } from "@/stores/app/fetch_interval";
+import { useSysInfo } from "@/stores/system/systeminfo";
 
-import { useCapabilityStore } from "@/stores/capability";
+import { useCapabilityStore } from "@/stores/system/capability";
 const capabilities = useCapabilityStore();
 const sysinfo = useSysInfo();
 const polling = useFetchIntervalStore();

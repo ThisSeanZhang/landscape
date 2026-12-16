@@ -5,8 +5,8 @@ import {
   get_service_status_label,
   get_service_status_tag_type,
 } from "@/lib/network/services";
-import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
-import { useLanIPv6Store } from "@/stores/status_lan_ipv6";
+import { useDHCPv4ConfigStore } from "@/stores/network/status_dhcp_v4";
+import { useLanIPv6Store } from "@/stores/network/status_lan_ipv6";
 import Dhcp from "@/components/network/dhcp_v4/DHCPv4ServiceEditModal.vue";
 import Ipv6 from "@/components/network/lan_ipv6/LanIPv6EditModal.vue";
 

@@ -6,8 +6,8 @@ import type {
   CertType,
   DnsProviderProfile,
 } from "@landscape-router/types/api/schemas";
-import { get_cert, push_cert } from "@/api/cert/order";
-import { get_cert_accounts } from "@/api/cert/account";
+import { get_cert, push_cert } from "@/api/domain/cert/order";
+import { get_cert_accounts } from "@/api/domain/cert/account";
 import { get_dns_provider_profiles } from "@/api/domain/provider_profile";
 import { useI18n } from "vue-i18n";
 

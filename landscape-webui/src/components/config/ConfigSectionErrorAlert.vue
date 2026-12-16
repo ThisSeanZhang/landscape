@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { extractConfigErrorDetail } from "@/lib/config_sections";
+import { extractConfigErrorDetail } from "@/lib/system/config_sections";
 
 const props = defineProps<{
   error?: unknown;

@@ -11,7 +11,7 @@ import {
   get_service_status_color,
   get_service_status_label,
 } from "@/lib/network/services";
-import { useWanLinkStore } from "@/stores/wan_link";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 import FirewallServiceEditModal from "@/components/firewall/FirewallServiceEditModal.vue";
 import HealthCheckEditModal from "@/components/network/health_check/HealthCheckEditModal.vue";
 import IpConfigModal from "@/components/network/ipconfig/IpConfigModal.vue";
@@ -20,8 +20,8 @@ import MSSClampServiceEditModal from "@/components/network/mss_clamp/MSSClampSer
 import NATEditModal from "@/components/nat/NATEditModal.vue";
 import RouteWanServiceEditModal from "@/components/network/route/wan/RouteWanServiceEditModal.vue";
 import WifiServiceEditModal from "@/components/network/wifi/WifiServiceEditModal.vue";
-import { useRouteWanConfigStore } from "@/stores/status_route_wan";
-import { useWifiConfigStore } from "@/stores/status_wifi";
+import { useRouteWanConfigStore } from "@/stores/network/status_route_wan";
+import { useWifiConfigStore } from "@/stores/network/status_wifi";
 
 const { node, list = false } = defineProps<{ node: NetDev; list?: boolean }>();
 const emit = defineEmits<{ refresh: [] }>();

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useThemeVars } from "naive-ui";
 import type { DnsAnswer } from "@/lib/metric/dnsAnswer";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 defineProps<{ records: DnsAnswer[] }>();
 const frontend = useFrontEndStore();

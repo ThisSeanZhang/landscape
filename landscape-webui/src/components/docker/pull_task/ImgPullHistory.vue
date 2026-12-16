@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { get_docker_images, pull_docker_image } from "@/api/docker";
+import { get_docker_images, pull_docker_image } from "@/api/container/docker";
 import { ref } from "vue";
 import DockerImageCard from "@/components/docker/image/DockerImageCard.vue";
 import { useI18n } from "vue-i18n";
 const { t } = useI18n();
 const show = defineModel<boolean>("show", { required: true });
 
-import useDockerImgTask from "@/stores/docker_img_task";
+import useDockerImgTask from "@/stores/container/docker_img_task";
 
 const emit = defineEmits(["refresh"]);
 

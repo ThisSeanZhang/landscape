@@ -5,7 +5,7 @@ import { ArrowUpRight } from "@vicons/carbon";
 import { LayersOutline } from "@vicons/ionicons5";
 import type { GeoFileCacheKey } from "@landscape-router/types/api/schemas";
 import type { GeoKind } from "@/api/geo";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 const { target } = defineProps<{
   target: { kind: GeoKind; entry: GeoFileCacheKey } | { ip: string };

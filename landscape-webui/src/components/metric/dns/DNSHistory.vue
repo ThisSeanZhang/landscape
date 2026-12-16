@@ -21,7 +21,7 @@ import {
   NEllipsis,
   useThemeVars,
 } from "naive-ui";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 
 const enrolledDeviceStore = useEnrolledDeviceStore();
 import type { DataTableColumns } from "naive-ui";
@@ -40,7 +40,7 @@ import DNSDashboard from "./DNSDashboard.vue";
 import FlowExhibit from "@/components/flow/FlowExhibit.vue";
 import CheckDomainDrawer from "@/components/dns/CheckDomainDrawer.vue";
 import { SearchLocate } from "@vicons/carbon";
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 
 const flowId = defineModel<number | null>("flowId", { required: true });
 

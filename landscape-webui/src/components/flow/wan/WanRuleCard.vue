@@ -6,8 +6,8 @@ import type {
   PortRuleConfig,
   WanIpRuleConfig,
 } from "@landscape-router/types/api/schemas";
-import { delete_dst_ip_rules_rule } from "@/api/dst_ip_rule";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { delete_dst_ip_rules_rule } from "@/api/flow/dst_ip_rule";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import FlowMarkExhibit from "@/components/flow/FlowMarkExhibit.vue";
 import GeoRuleLink from "@/components/geo/GeoRuleLink.vue";
 import RoutingRuleCard from "@/components/flow/RoutingRuleCard.vue";

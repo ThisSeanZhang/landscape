@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { get_geo_ip_configs, search_geo_ip_cache } from "@/api/geo/ip";
-import { renderGeoSelectLabel, sortGeoKeys } from "@/lib/geo_utils";
+import { renderGeoSelectLabel, sortGeoKeys } from "@/lib/geo/keys";
 import type {
   GeoFileCacheKey,
   GeoIpSourceConfig,

@@ -13,8 +13,8 @@ import {
   listWanShapers,
   updateWanShaper,
 } from "@landscape-router/types/api/wan-shaper/wan-shaper";
-import { get_all_wan_links } from "@/api/services/wan_link";
-import { link_label, type WanLink } from "@/lib/wan/wan_link";
+import { get_all_wan_links } from "@/api/network/services/wan_link";
+import { link_label, type WanLink } from "@/lib/network/wan/wan_link";
 
 const { t } = useI18n();
 const message = useMessage();

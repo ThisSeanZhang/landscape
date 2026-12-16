@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { darkTheme, enUS, zhCN, dateZhCN, dateEnUS } from "naive-ui";
 import { computed, onMounted } from "vue";
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 import Env from "@/components/common/Env.vue";
 
 const prefStore = usePreferenceStore();

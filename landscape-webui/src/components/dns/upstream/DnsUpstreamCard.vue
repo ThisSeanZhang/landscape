@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { DnsUpstreamConfig } from "@landscape-router/types/api/schemas";
-import { upstream_mode_exhibit_name } from "@/lib/dns";
-import { delete_dns_upstream } from "@/api/dns_rule/upstream";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { upstream_mode_exhibit_name } from "@/lib/dns/rules";
+import { delete_dns_upstream } from "@/api/dns/upstream";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 
 const frontEndStore = useFrontEndStore();

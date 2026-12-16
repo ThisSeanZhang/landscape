@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import type { ConnectKey } from "@landscape-router/types/api/schemas";
 import { computed } from "vue";
 import LiveConnectChart from "./live/LiveConnectChart.vue";

@@ -28,6 +28,12 @@
 
 业务路由按页面分组放在 `src/router/routes/` 下，在 `src/router/index.ts` 中注册。首页、登录和异常页面由入口文件直接注册。侧栏菜单及其显示顺序由 `navigation.ts` 定义，功能可用性检查由 `guards.ts` 处理。
 
+### 状态、接口和业务逻辑
+
+`src/stores`、`src/api` 和 `src/lib` 按业务查找相关文件。例如，WAN 链路的状态在 `stores/network/wan_link.ts`，接口在 `api/network/services/wan_link.ts`，表单模型在 `lib/network/wan/wan_link.ts`。
+
+应用偏好、标签页和定时刷新等全局状态放在 `stores/app/`。系统信息、功能可用性和系统设置页各配置项的状态放在 `stores/system/`。例如，指标的采集配置在 `stores/system/metric_config.ts`，监控数据在 `stores/metric/status_metric.ts`。
+
 ## API 类型与表单
 
 接口请求、响应和枚举从 `@landscape-router/types/api/schemas` 导入。新增表单时，默认值可以放在返回该 schema 类型的工厂函数里。拓扑虚拟节点、补齐默认值的 WAN 表单等需要额外字段或方法，可在对应领域模块中用生成类型派生前端模型。

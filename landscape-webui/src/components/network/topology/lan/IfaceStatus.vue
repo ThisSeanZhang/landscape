@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { useLanTopologyStore } from "@/stores/lan_topology";
+import { useLanTopologyStore } from "@/stores/network/lan_topology";
 const props = defineProps<{ name: string; vid: number }>();
 const { t } = useI18n();
 const store = useLanTopologyStore();

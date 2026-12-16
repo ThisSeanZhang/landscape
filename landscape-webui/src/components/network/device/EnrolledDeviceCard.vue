@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import { useLanNetworkStore } from "@/stores/lan_network";
+import { useLanNetworkStore } from "@/stores/network/lan_network";
 import { ref, watch } from "vue";
 import type { EnrolledDevice } from "@landscape-router/types/api/schemas";
 import {
   delete_enrolled_device,
   validate_enrolled_device_ip,
-} from "@/api/enrolled_device";
-import { useFrontEndStore } from "@/stores/front_end_config";
+} from "@/api/network/enrolled_device";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 import { Settings, TrashCan } from "@vicons/carbon";
 import EnrolledDeviceEditModal from "./EnrolledDeviceEditModal.vue";
 import { computed } from "vue";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 
 const enrolledDeviceStore = useEnrolledDeviceStore();
 

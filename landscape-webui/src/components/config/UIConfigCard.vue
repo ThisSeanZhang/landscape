@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 import { useMessage } from "naive-ui";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";

@@ -3,7 +3,7 @@ import { useThemeVars } from "naive-ui";
 import { DotMark } from "@vicons/carbon";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 
 const { t } = useI18n();
 const prefStore = usePreferenceStore();

@@ -4,8 +4,8 @@ import { isIP } from "is-ip";
 import { computed } from "vue";
 import { ref } from "vue";
 import type { DnsUpstreamConfig } from "@landscape-router/types/api/schemas";
-import { get_dns_upstream, push_dns_upstream } from "@/api/dns_rule/upstream";
-import { changeUpstreamProtocol, UPSTREAM_OPTIONS } from "@/lib/dns";
+import { get_dns_upstream, push_dns_upstream } from "@/api/dns/upstream";
+import { changeUpstreamProtocol, UPSTREAM_OPTIONS } from "@/lib/dns/rules";
 import {
   copy_context_to_clipboard,
   read_context_from_clipboard,

@@ -5,8 +5,8 @@ import { useMessage, useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { copy_context_to_clipboard } from "@/lib/common";
 import type { DnsLogEntry } from "@/lib/metric/dnsAnswer";
-import { useFrontEndStore } from "@/stores/front_end_config";
-import { usePreferenceStore } from "@/stores/preference";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
+import { usePreferenceStore } from "@/stores/app/preference";
 
 defineProps<{ query: DnsLogEntry }>();
 const show = defineModel<boolean>("show", { required: true });

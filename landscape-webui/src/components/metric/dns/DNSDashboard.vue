@@ -11,7 +11,7 @@ import type {
   DnsSummaryResponse,
 } from "@landscape-router/types/api/schemas";
 import { get_dns_summary, getDnsLiveDashboard } from "@/api/metric/dns";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 
 const enrolledDeviceStore = useEnrolledDeviceStore();
 

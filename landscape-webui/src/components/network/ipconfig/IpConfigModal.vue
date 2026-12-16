@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { create_wan_link, update_wan_link } from "@/api/services/wan_link";
+import {
+  create_wan_link,
+  update_wan_link,
+} from "@/api/network/services/wan_link";
 import {
   apply_ip_form,
   default_ethernet_link,
   IpConfigForm,
   ip_form_from_link,
   WanIpMode,
-} from "@/lib/wan/wan_link";
+} from "@/lib/network/wan/wan_link";
 import { computed, ref } from "vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import IpEdit from "@/components/common/IpEdit.vue";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
-import { useWanLinkStore } from "@/stores/wan_link";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 import { useI18n } from "vue-i18n";
 
 const show_model = defineModel<boolean>("show", { required: true });

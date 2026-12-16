@@ -16,7 +16,7 @@ import {
   delete_iface,
   delete_vlan,
 } from "@/api/network";
-import { get_wan_link_runtime_status } from "@/api/services/wan_link";
+import { get_wan_link_runtime_status } from "@/api/network/services/wan_link";
 import { NetDev } from "@/lib/network/dev";
 import {
   formatHealthRuntime,
@@ -26,7 +26,7 @@ import {
   type RuntimeDisplay,
   type RuntimeMask,
   type RuntimeT,
-} from "@/lib/wan/wan_runtime";
+} from "@/lib/network/wan/wan_runtime";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import type {
   PdLease,
@@ -37,9 +37,9 @@ import {
   getBridgeAttachIssue,
 } from "@/lib/network/topology";
 import { ServiceExhibitSwitch } from "@/lib/network/services";
-import { useFrontEndStore } from "@/stores/front_end_config";
-import { useIfaceNodeStore } from "@/stores/iface_node";
-import { useWanLinkStore } from "@/stores/wan_link";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 import { useDialog, useMessage, useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
 import { computed, inject, onUnmounted, ref, watch } from "vue";

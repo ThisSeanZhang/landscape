@@ -20,9 +20,9 @@ import type {
   ConnectRealtimeStatus,
 } from "@landscape-router/types/api/schemas";
 import { formatCount, formatPackets, formatRate, formatSize } from "@/lib/util";
-import { useFrontEndStore } from "@/stores/front_end_config";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
-import { usePreferenceStore } from "@/stores/preference";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
+import { usePreferenceStore } from "@/stores/app/preference";
 
 const props = defineProps<{
   item: ConnectHistoryStatus | ConnectRealtimeStatus;

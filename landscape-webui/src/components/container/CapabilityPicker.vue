@@ -5,7 +5,7 @@ import {
   DEFAULT_CAPABILITIES,
   HIGH_RISK_CAPABILITIES,
   normalizeCapability,
-} from "@/lib/container_capabilities";
+} from "@/lib/container/capabilities";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 

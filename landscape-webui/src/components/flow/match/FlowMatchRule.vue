@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive } from "vue";
 import type { FlowEntryRule } from "@landscape-router/types/api/schemas";
-import { useFrontEndStore } from "@/stores/front_end_config";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import { ChangeCatalog } from "@vicons/carbon";
 import { is_ipv4, is_ipv6 } from "@/lib/common";
 import { formatMacAddress } from "@/lib/util";

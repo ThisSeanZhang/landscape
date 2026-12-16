@@ -5,7 +5,7 @@ import { ServiceExhibitSwitch } from "@/lib/network/services";
 import { change_wifi_mode } from "@/api/network";
 import { SpatialAudioOutlined } from "@vicons/material";
 import { Wifi } from "@vicons/carbon";
-import { stop_and_del_iface_wifi } from "@/api/services/wifi";
+import { stop_and_del_iface_wifi } from "@/api/network/services/wifi";
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();

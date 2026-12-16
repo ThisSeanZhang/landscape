@@ -3,7 +3,7 @@ import { computed } from "vue";
 import { useRoute } from "vue-router";
 import { useThemeVars } from "naive-ui";
 import { PulseOutline, TimeOutline } from "@vicons/ionicons5";
-import { useCapabilityStore } from "@/stores/capability";
+import { useCapabilityStore } from "@/stores/system/capability";
 
 const route = useRoute();
 const theme = useThemeVars();

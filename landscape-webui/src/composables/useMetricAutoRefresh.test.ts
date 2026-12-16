@@ -4,7 +4,7 @@ import { useMetricAutoRefresh } from "./useMetricAutoRefresh";
 
 const settings = reactive({ enable_interval: true, interval_time: 3000 });
 const visibility = ref("visible");
-vi.mock("@/stores/fetch_interval", () => ({
+vi.mock("@/stores/app/fetch_interval", () => ({
   useFetchIntervalStore: () => settings,
 }));
 vi.mock("@vueuse/core", () => ({ useDocumentVisibility: () => visibility }));

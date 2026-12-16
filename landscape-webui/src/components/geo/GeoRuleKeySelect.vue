@@ -5,7 +5,7 @@ import type { SelectOption } from "naive-ui";
 import { searchGeoIpCache } from "@landscape-router/types/api/geo-ips/geo-ips";
 import { searchGeoSiteCache } from "@landscape-router/types/api/geo-sites/geo-sites";
 import type { GeoFileCacheKey } from "@landscape-router/types/api/schemas";
-import { renderGeoSelectLabel } from "@/lib/geo_utils";
+import { renderGeoSelectLabel } from "@/lib/geo/keys";
 
 const { kind } = defineProps<{ kind: "site" | "ip" }>();
 const name = defineModel<string | null>("geo_name", { required: true });

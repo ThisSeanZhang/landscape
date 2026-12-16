@@ -15,8 +15,8 @@ import TopologyDetailPanel from "./TopologyDetailPanel.vue";
 import { NetDev } from "@/lib/network/dev";
 import { getBridgeAttachIssue } from "@/lib/network/topology";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
-import { useIfaceNodeStore } from "@/stores/iface_node";
-import { useTopologyMetricsStore } from "@/stores/topologyMetrics";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
+import { useTopologyMetricsStore } from "@/stores/network/topology_metrics";
 
 interface Props {
   fit_padding?: number;

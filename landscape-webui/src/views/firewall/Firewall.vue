@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { get_firewall_blacklists } from "@/api/firewall_blacklist";
+import { get_firewall_blacklists } from "@/api/firewall/blacklist";
 import FirewallBlacklistEditModal from "@/components/firewall/FirewallBlacklistEditModal.vue";
 import FirewallBlacklistCard from "@/components/firewall/FirewallBlacklistCard.vue";
 import type { FirewallBlacklistConfig } from "@landscape-router/types/api/schemas";

@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { get_cert_accounts } from "@/api/cert/account";
+import { get_cert_accounts } from "@/api/domain/cert/account";
 import type { CertAccountConfig } from "@landscape-router/types/api/schemas";
 import { ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";

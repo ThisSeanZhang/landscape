@@ -6,7 +6,7 @@ import { SpinnerIos20Regular } from "@vicons/fluent";
 import { PauseFilled } from "@vicons/carbon";
 import { useI18n } from "vue-i18n";
 
-import { useFetchIntervalStore } from "@/stores/fetch_interval";
+import { useFetchIntervalStore } from "@/stores/app/fetch_interval";
 
 // import { Spinner } from "@vicons/fa";
 

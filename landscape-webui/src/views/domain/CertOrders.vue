@@ -7,7 +7,7 @@ import {
   cancel_cert,
   revoke_cert,
   renew_cert,
-} from "@/api/cert/order";
+} from "@/api/domain/cert/order";
 import type {
   CertConfig,
   CertTaskProgress,
@@ -23,7 +23,7 @@ import {
 } from "naive-ui";
 import CertOrderEditModal from "@/components/cert/order/CertOrderEditModal.vue";
 import CertInfoModal from "@/components/cert/order/CertInfoModal.vue";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 const items = ref<CertConfig[]>([]);
 const task_progress = ref<Map<string, CertTaskProgress>>(new Map());

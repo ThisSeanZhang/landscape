@@ -3,7 +3,7 @@ import { ref } from "vue";
 import { ModelBuilder } from "@vicons/carbon";
 import DnsRuleDrawer from "@/components/dns/DnsRuleDrawer.vue";
 import RouteTraceDrawer from "@/components/flow/RouteTraceDrawer.vue";
-import { reset_cache } from "@/api/route/cache";
+import { reset_cache } from "@/api/network/route/cache";
 import { useI18n } from "vue-i18n";
 
 const emit = defineEmits(["create-flow"]);

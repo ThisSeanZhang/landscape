@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { geoDatabases, type GeoKind } from "@/api/geo";
-import { renderGeoSelectLabel, sortGeoKeys } from "@/lib/geo_utils";
+import { renderGeoSelectLabel, sortGeoKeys } from "@/lib/geo/keys";
 import type { GeoFileCacheKey } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";

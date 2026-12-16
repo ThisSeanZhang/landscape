@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { useMetricConfigStore } from "@/stores/metric_config";
-import { useCapabilityStore } from "@/stores/capability";
+import { useMetricConfigStore } from "@/stores/system/metric_config";
+import { useCapabilityStore } from "@/stores/system/capability";
 import { useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
@@ -8,7 +8,7 @@ import ConfigSectionErrorAlert from "@/components/config/ConfigSectionErrorAlert
 import {
   formatFailedSectionsMessage,
   isAuthRedirectError,
-} from "@/lib/config_sections";
+} from "@/lib/system/config_sections";
 
 const SELF_MONITOR_TITLE_KEYS = {
   self_monitor: "config.self_monitor_title",

@@ -4,12 +4,12 @@ import { useI18n } from "vue-i18n";
 import type { ApiFlowConfig as FlowConfig } from "@landscape-router/types/api/schemas";
 import FlowEditModal from "@/components/flow/FlowEditModal.vue";
 import DnsRuleDrawer from "@/components/dns/DnsRuleDrawer.vue";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { delFlowRule } from "@landscape-router/types/api/flow-rules/flow-rules";
 import FlowEntryRuleExhibit from "@/components/flow/FlowEntryRuleExhibit.vue";
-import { get_all_wan_links } from "@/api/services/wan_link";
-import { link_label } from "@/lib/wan/wan_link";
-import type { WanLink } from "@/lib/wan/wan_link";
+import { get_all_wan_links } from "@/api/network/services/wan_link";
+import { link_label } from "@/lib/network/wan/wan_link";
+import type { WanLink } from "@/lib/network/wan/wan_link";
 
 import { Docker, NetworkWired } from "@vicons/fa";
 

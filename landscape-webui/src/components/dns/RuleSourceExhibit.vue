@@ -2,7 +2,7 @@
 import type { RuleSource } from "@landscape-router/types/api/schemas";
 import GeoRuleLink from "@/components/geo/GeoRuleLink.vue";
 import { useI18n } from "vue-i18n";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 defineProps<{ source: RuleSource; showGeoDetails?: boolean }>();
 const { t } = useI18n();

@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { get_iface_cpu_balance, set_iface_cpu_balance } from "@/api/iface";
-import { get_cpu_count } from "@/api/sys";
+import {
+  get_iface_cpu_balance,
+  set_iface_cpu_balance,
+} from "@/api/network/iface";
+import { get_cpu_count } from "@/api/system/info";
 import type { IfaceCpuSoftBalance } from "@landscape-router/types/api/schemas";
 import { ref, computed } from "vue";
 import { useI18n } from "vue-i18n";

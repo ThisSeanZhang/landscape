@@ -11,8 +11,8 @@ import {
   get_static_nat_mapping_v6,
   create_static_nat_mapping_v6,
   update_static_nat_mapping_v6,
-} from "@/api/static_nat_mapping";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+} from "@/api/firewall/static_nat_mapping";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import { useI18n } from "vue-i18n";
 
 type Props = {

@@ -6,7 +6,7 @@ import type {
   GeoIpLookupResult,
 } from "@landscape-router/types/api/schemas";
 import { geoDatabases, type GeoKind } from "@/api/geo";
-import { sortGeoKeys } from "@/lib/geo_utils";
+import { sortGeoKeys } from "@/lib/geo/keys";
 
 export function useGeoCachePage(kind: GeoKind) {
   const database = geoDatabases[kind];

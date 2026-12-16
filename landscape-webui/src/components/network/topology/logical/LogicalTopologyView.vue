@@ -14,13 +14,13 @@ import {
   computeLogicalLayout,
   type LogicalGraphNode,
 } from "@/lib/network/logical_topology";
-import { useLanTopologyStore } from "@/stores/lan_topology";
-import { useIfaceNodeStore } from "@/stores/iface_node";
-import { useLanDeviceStore } from "@/stores/lan_device";
-import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
-import { useLanIPv6Store } from "@/stores/status_lan_ipv6";
-import { useTopologyMetricsStore } from "@/stores/topologyMetrics";
-import { useWanLinkStore } from "@/stores/wan_link";
+import { useLanTopologyStore } from "@/stores/network/lan_topology";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
+import { useLanDeviceStore } from "@/stores/network/lan_device";
+import { useDHCPv4ConfigStore } from "@/stores/network/status_dhcp_v4";
+import { useLanIPv6Store } from "@/stores/network/status_lan_ipv6";
+import { useTopologyMetricsStore } from "@/stores/network/topology_metrics";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 import LogicalDetailPanel from "./LogicalDetailPanel.vue";
 import LogicalNode from "./LogicalNode.vue";
 

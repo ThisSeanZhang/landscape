@@ -30,7 +30,7 @@ import {
   delete_vlan,
   manage_iface,
 } from "@/api/network";
-import { stop_and_del_wan_link } from "@/api/services/wan_link";
+import { stop_and_del_wan_link } from "@/api/network/services/wan_link";
 import VlanCreateModal from "@/components/network/iface/VlanCreateModal.vue";
 import PPPDCreateConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
 import InterfaceServices from "@/components/network/topology/InterfaceServices.vue";
@@ -45,11 +45,11 @@ import {
   type PhysicalPppDependent,
 } from "@/lib/network/physical_topology";
 import { ServiceExhibitSwitch } from "@/lib/network/services";
-import type { WanLink } from "@/lib/wan/wan_link";
+import type { WanLink } from "@/lib/network/wan/wan_link";
 import { formatRate } from "@/lib/util";
-import { useIfaceNodeStore } from "@/stores/iface_node";
-import { useTopologyMetricsStore } from "@/stores/topologyMetrics";
-import { useWanLinkStore } from "@/stores/wan_link";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
+import { useTopologyMetricsStore } from "@/stores/network/topology_metrics";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 
 const props = defineProps<{
   focusIfaceName?: string | null;

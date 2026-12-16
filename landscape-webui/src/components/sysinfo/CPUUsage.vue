@@ -2,9 +2,9 @@
 import { computed } from "vue";
 import { useThemeVars } from "naive-ui";
 import SampleStatus from "./SampleStatus.vue";
-import { useFetchIntervalStore } from "@/stores/fetch_interval";
-import { useSysInfo } from "@/stores/systeminfo";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFetchIntervalStore } from "@/stores/app/fetch_interval";
+import { useSysInfo } from "@/stores/system/systeminfo";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 
 defineProps<{ compact?: boolean }>();

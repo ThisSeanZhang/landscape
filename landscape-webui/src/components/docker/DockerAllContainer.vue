@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useDockerStore } from "@/stores/status_docker";
+import { useDockerStore } from "@/stores/container/status_docker";
 import DockerContainerCard from "@/components/docker/DockerContainerCard.vue";
 
 const dockerStatus = useDockerStore();

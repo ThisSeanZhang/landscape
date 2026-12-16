@@ -1,6 +1,6 @@
 import { useDocumentVisibility } from "@vueuse/core";
 import { watchSyncEffect, type Ref } from "vue";
-import { useFetchIntervalStore } from "@/stores/fetch_interval";
+import { useFetchIntervalStore } from "@/stores/app/fetch_interval";
 
 export function useMetricAutoRefresh(
   refresh: () => Promise<unknown>,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
-import { get_metric_config } from "@/api/sys/config";
+import { get_metric_config } from "@/api/system/config";
 import ConnectViewSwitcher from "@/components/metric/connect/ConnectViewSwitcher.vue";
 import HistoryMetric from "@/components/metric/connect/history/HistoryMetric.vue";
 import HistoryIpMetric from "@/components/metric/connect/history/HistoryIpMetric.vue";

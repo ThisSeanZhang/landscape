@@ -2,9 +2,12 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import ConfigModal from "@/components/common/ConfigModal.vue";
-import { create_wan_link, update_wan_link } from "@/api/services/wan_link";
-import { default_ethernet_link, WanLink } from "@/lib/wan/wan_link";
-import { useWanLinkStore } from "@/stores/wan_link";
+import {
+  create_wan_link,
+  update_wan_link,
+} from "@/api/network/services/wan_link";
+import { default_ethernet_link, WanLink } from "@/lib/network/wan/wan_link";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 
 const wanLinkStore = useWanLinkStore();
 const { t } = useI18n();

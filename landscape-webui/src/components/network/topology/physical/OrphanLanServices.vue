@@ -7,9 +7,9 @@ import {
   listOrphanLanServices,
 } from "@landscape-router/types/api/route-lan/route-lan";
 import type { OrphanLanServiceInfo } from "@landscape-router/types/api/schemas";
-import { useLanNetworkStore } from "@/stores/lan_network";
-import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
-import { useLanIPv6Store } from "@/stores/status_lan_ipv6";
+import { useLanNetworkStore } from "@/stores/network/lan_network";
+import { useDHCPv4ConfigStore } from "@/stores/network/status_dhcp_v4";
+import { useLanIPv6Store } from "@/stores/network/status_lan_ipv6";
 
 const props = defineProps<{ query: string }>();
 const { t } = useI18n();

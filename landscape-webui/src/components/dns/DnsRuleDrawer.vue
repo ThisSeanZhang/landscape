@@ -10,7 +10,7 @@ import {
   copy_context_to_clipboard,
   read_context_from_clipboard,
 } from "@/lib/common";
-import { analyzeFlowDnsRules } from "@/lib/dns";
+import { analyzeFlowDnsRules } from "@/lib/dns/rules";
 import { useMessage } from "naive-ui";
 import { SearchLocate } from "@vicons/carbon";
 import { useI18n } from "vue-i18n";

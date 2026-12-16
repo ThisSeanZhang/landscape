@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useLanHostnameConfigStore } from "@/stores/lan_hostname_config";
+import { useLanHostnameConfigStore } from "@/stores/system/lan_hostname_config";
 import { useMessage } from "naive-ui";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";

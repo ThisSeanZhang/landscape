@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { useLanNetworkStore } from "@/stores/lan_network";
-import type { SourceType, ServiceKind } from "@/lib/ipv6/lan_ipv6_v2_helpers";
+import { useLanNetworkStore } from "@/stores/network/lan_network";
+import type {
+  SourceType,
+  ServiceKind,
+} from "@/lib/network/ipv6/lan_ipv6_v2_helpers";
 import type {
   LDIAPrefix,
   ServiceStatus,
@@ -8,8 +11,8 @@ import type {
   ApiLanPrefixGroupConfig as LanPrefixGroupConfig,
   IPv6ServiceMode,
 } from "@landscape-router/types/api/schemas";
-import { get_current_ip_prefix_info } from "@/api/services/ipv6pd";
-import { get_all_lan_ipv6_configs } from "@/api/services/lan_ipv6";
+import { get_current_ip_prefix_info } from "@/api/network/services/ipv6pd";
+import { get_all_lan_ipv6_configs } from "@/api/network/services/lan_ipv6";
 import PdPrefixPlanner from "./PdPrefixPlanner.vue";
 import {
   alignPlannerUnitRangeToPrefix,
@@ -18,11 +21,11 @@ import {
   plannerUnitSpanForPrefix,
   poolIndexFromPlannerUnitStart,
   shouldResetStalePlannerSelection,
-} from "@/lib/ipv6/ipv6_planner";
+} from "@/lib/network/ipv6/ipv6_planner";
 
-import { link_label } from "@/lib/wan/wan_link";
-import type { WanLink } from "@/lib/wan/wan_link";
-import { useWanLinkStore } from "@/stores/wan_link";
+import { link_label } from "@/lib/network/wan/wan_link";
+import type { WanLink } from "@/lib/network/wan/wan_link";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";

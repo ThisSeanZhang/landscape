@@ -11,7 +11,7 @@ import { ifaceIcon } from "@/components/network/topology/ifaceIcon";
 import type { LogicalNodeData } from "@/lib/network/logical_topology";
 import { get_service_status_color } from "@/lib/network/services";
 import { formatRate } from "@/lib/util";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 const props = withDefaults(
   defineProps<{

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { get_init_config, import_init_config } from "@/api/sys/config";
+import { get_init_config, import_init_config } from "@/api/system/config";
 import type { UploadFileInfo } from "naive-ui";
 import { useMessage } from "naive-ui";
 import { ref } from "vue";

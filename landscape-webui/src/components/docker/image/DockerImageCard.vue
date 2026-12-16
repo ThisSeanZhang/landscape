@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { delete_docker_image } from "@/api/docker";
-import { DockerImageSummary } from "@/lib/docker";
+import { delete_docker_image } from "@/api/container/docker";
+import { DockerImageSummary } from "@/lib/container/docker";
 import { computed, ref } from "vue";
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 import { useI18n } from "vue-i18n";
 const prefStore = usePreferenceStore();
 const { t } = useI18n();

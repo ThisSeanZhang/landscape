@@ -10,17 +10,17 @@ import { changeColor } from "seemly";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { stop_and_del_wan_link } from "@/api/services/wan_link";
+import { stop_and_del_wan_link } from "@/api/network/services/wan_link";
 import { NetDev } from "@/lib/network/dev";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import { formatPackets, formatRate } from "@/lib/util";
 import { ServiceExhibitSwitch } from "@/lib/network/services";
-import { useWanLinkStore } from "@/stores/wan_link";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 import {
   NODE_WIDTH,
   useIfaceNodeStore,
   WAN_NODE_WIDTH,
-} from "@/stores/iface_node";
+} from "@/stores/network/iface_node";
 
 const props = withDefaults(
   defineProps<{

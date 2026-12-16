@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useLanNetworkStore } from "@/stores/lan_network";
+import { useLanNetworkStore } from "@/stores/network/lan_network";
 import { useMessage } from "naive-ui";
 import type {
   StaticNatMappingV4ConfigView,
@@ -16,8 +16,8 @@ import {
   create_static_nat_mapping_v4,
   update_static_nat_mapping_v4,
   check_static_nat_v4_conflict,
-} from "@/api/static_nat_mapping";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+} from "@/api/firewall/static_nat_mapping";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import { useI18n } from "vue-i18n";
 
 type Props = {

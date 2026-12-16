@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount } from "vue";
-import { useDockerStore } from "@/stores/status_docker";
-import useDockerImgTask from "@/stores/docker_img_task";
+import { useDockerStore } from "@/stores/container/status_docker";
+import useDockerImgTask from "@/stores/container/docker_img_task";
 import DockerAllContainer from "@/components/docker/DockerAllContainer.vue";
 import DockerStatusCard from "@/components/docker/DockerStatusCard.vue";
 

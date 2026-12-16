@@ -1,5 +1,5 @@
 import type { NavigationGuard } from "vue-router";
-import { useCapabilityStore } from "@/stores/capability";
+import { useCapabilityStore } from "@/stores/system/capability";
 
 export const capabilityGuard: NavigationGuard = async (to, from) => {
   const capability = to.meta.capability as string | undefined;

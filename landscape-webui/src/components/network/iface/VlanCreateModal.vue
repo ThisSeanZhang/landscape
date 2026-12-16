@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { useLanTopologyStore } from "@/stores/lan_topology";
+import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { create_vlan } from "@/api/network";
 
 const showModal = defineModel<boolean>("show", { required: true });

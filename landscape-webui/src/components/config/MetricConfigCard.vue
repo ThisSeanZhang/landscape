@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { useCapabilityStore } from "@/stores/capability";
-import { useMetricConfigStore } from "@/stores/metric_config";
+import { useCapabilityStore } from "@/stores/system/capability";
+import { useMetricConfigStore } from "@/stores/system/metric_config";
 import { useMessage } from "naive-ui";
 import type { FormInst, FormRules } from "naive-ui";
 import { computed, ref } from "vue";

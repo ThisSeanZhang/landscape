@@ -7,12 +7,12 @@ import { useLatestHistoryQuery } from "@/composables/useLatestHistoryQuery";
 import { get_connect_history } from "@/api/metric";
 import { formatSize, formatCount } from "@/lib/util";
 import { useThemeVars } from "naive-ui";
-import { useMetricStore } from "@/stores/status_metric";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useMetricStore } from "@/stores/metric/status_metric";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import ConnectList from "@/components/metric/connect/ConnectList.vue";
 import FlowSelect from "@/components/flow/FlowSelect.vue";
 import type { ConnectHistoryStatus } from "@landscape-router/types/api/schemas";
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 import { Renew } from "@vicons/carbon";
 import ConnectViewSwitcher from "@/components/metric/connect/ConnectViewSwitcher.vue";
 

@@ -9,15 +9,15 @@ import {
   get_memory_modules,
   get_memory_modules_history,
   get_memory_history,
-} from "@/api/self_monitor";
+} from "@/api/metric/self_monitor";
 import type {
   MemorySnapshot,
   MemorySeriesResponse,
   MemHistoryResponse,
 } from "@landscape-router/types/api/schemas";
 import { formatSize } from "@/lib/util";
-import { useCapabilityStore } from "@/stores/capability";
-import { usePreferenceStore } from "@/stores/preference";
+import { useCapabilityStore } from "@/stores/system/capability";
+import { usePreferenceStore } from "@/stores/app/preference";
 import MemLineChart from "@/components/metric/self_monitor/mem/MemLineChart.vue";
 import MemSubsystemTable from "@/components/metric/self_monitor/mem/MemSubsystemTable.vue";
 

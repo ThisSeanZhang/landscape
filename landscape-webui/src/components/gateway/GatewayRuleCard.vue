@@ -7,8 +7,8 @@ import type {
 } from "@landscape-router/types/api/schemas";
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { usePreferenceStore } from "@/stores/preference";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { usePreferenceStore } from "@/stores/app/preference";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useMessage } from "naive-ui";
 
 const prefStore = usePreferenceStore();

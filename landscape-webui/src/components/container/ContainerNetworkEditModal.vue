@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { upsert_container_network } from "@/api/container";
+import { upsert_container_network } from "@/api/container/native";
 import type { ContainerNetwork } from "@landscape-router/types/api/schemas";
 import { useMessage } from "naive-ui";
 import { computed, ref, watch } from "vue";

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { watch } from "vue";
 import { useRouter, useRoute } from "vue-router";
-import { useHistoryRouteStore } from "@/stores/history_route";
+import { useHistoryRouteStore } from "@/stores/app/history_route";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
 import { Pin, PinFilled } from "@vicons/carbon";

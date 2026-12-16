@@ -6,7 +6,7 @@ import WanRuleCard from "./WanRuleCard.vue";
 import {
   get_flow_dst_ip_rules,
   push_many_dst_ip_rule,
-} from "@/api/dst_ip_rule";
+} from "@/api/flow/dst_ip_rule";
 import {
   copy_context_to_clipboard,
   read_context_from_clipboard,

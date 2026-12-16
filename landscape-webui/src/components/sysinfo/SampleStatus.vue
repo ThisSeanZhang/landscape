@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 
 defineProps<{ failed: boolean; updatedAt?: number }>();
 defineEmits<{ retry: [] }>();

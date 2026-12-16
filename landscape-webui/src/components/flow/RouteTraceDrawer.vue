@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
 import { ChangeCatalog } from "@vicons/carbon";
-import { trace_flow_match, trace_verdict } from "@/api/route/trace";
-import { check_domain } from "@/api/dns_service";
-import { reset_cache } from "@/api/route/cache";
+import { trace_flow_match, trace_verdict } from "@/api/network/route/trace";
+import { check_domain } from "@/api/dns/service";
+import { reset_cache } from "@/api/network/route/cache";
 import {
   buildVerdictPlan,
   flowIdForFamily,
@@ -15,8 +15,8 @@ import {
   type TraceSourceAddresses,
   type VerdictPlan,
 } from "@/lib/flow/route_trace";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import FlowExhibit from "@/components/flow/FlowExhibit.vue";
 import type {
   CacheEntryView,

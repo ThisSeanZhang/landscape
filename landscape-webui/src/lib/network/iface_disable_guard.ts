@@ -1,6 +1,6 @@
 import type { CallerIdentityResponse } from "@landscape-router/types/api/schemas";
 
-import { get_client_caller } from "@/api/client";
+import { get_client_caller } from "@/api/network/client";
 
 export async function get_iface_disable_risk_caller(
   ifaceName: string,

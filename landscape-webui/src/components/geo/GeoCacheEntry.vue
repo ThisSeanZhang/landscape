@@ -4,7 +4,7 @@ import type { GeoKind } from "@/api/geo";
 import { ChevronForward } from "@vicons/ionicons5";
 import { useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 defineProps<{ kind: GeoKind; entry: GeoFileCacheKey; selected: boolean }>();
 const emit = defineEmits<{ details: [entry: GeoFileCacheKey] }>();

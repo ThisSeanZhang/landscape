@@ -11,7 +11,7 @@ import type {
   SysIface,
   UnmanagedIface,
 } from "@landscape-router/types/api/schemas";
-import type { WanLink } from "@/lib/wan/wan_link";
+import type { WanLink } from "@/lib/network/wan/wan_link";
 
 type TopologyNodeInput = Partial<NetworkIfaceConfig & SysIface> &
   Pick<

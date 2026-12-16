@@ -6,17 +6,17 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 
-import { get_route_status } from "@/api/route/status";
+import { get_route_status } from "@/api/network/route/status";
 import LogicalTopologyView from "@/components/network/topology/logical/LogicalTopologyView.vue";
 import PhysicalInterfaceManager from "@/components/network/topology/physical/PhysicalInterfaceManager.vue";
-import { useLanNetworkStore } from "@/stores/lan_network";
-import { useLanTopologyStore } from "@/stores/lan_topology";
-import { useIfaceNodeStore } from "@/stores/iface_node";
-import { useLanDeviceStore } from "@/stores/lan_device";
-import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
-import { useLanIPv6Store } from "@/stores/status_lan_ipv6";
-import { useTopologyMetricsStore } from "@/stores/topologyMetrics";
-import { useWanLinkStore } from "@/stores/wan_link";
+import { useLanNetworkStore } from "@/stores/network/lan_network";
+import { useLanTopologyStore } from "@/stores/network/lan_topology";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
+import { useLanDeviceStore } from "@/stores/network/lan_device";
+import { useDHCPv4ConfigStore } from "@/stores/network/status_dhcp_v4";
+import { useLanIPv6Store } from "@/stores/network/status_lan_ipv6";
+import { useTopologyMetricsStore } from "@/stores/network/topology_metrics";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 
 type TopologyMode = "logical" | "physical";
 

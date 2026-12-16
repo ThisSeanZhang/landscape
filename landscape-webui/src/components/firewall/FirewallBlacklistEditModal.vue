@@ -10,7 +10,7 @@ import GeoIpKeySelect from "@/components/geo/ip/GeoIpKeySelect.vue";
 import {
   push_firewall_blacklist,
   get_firewall_blacklist,
-} from "@/api/firewall_blacklist";
+} from "@/api/firewall/blacklist";
 import type {
   FirewallBlacklistConfig,
   FirewallBlacklistSource,

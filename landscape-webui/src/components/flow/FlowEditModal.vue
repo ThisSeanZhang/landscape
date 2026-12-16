@@ -16,7 +16,7 @@ import type {
   FlowBalanceMode,
   ApiWeightedFlowTarget as WeightedFlowTarget,
 } from "@landscape-router/types/api/schemas";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 interface Props {
   rule_id?: string;
 }

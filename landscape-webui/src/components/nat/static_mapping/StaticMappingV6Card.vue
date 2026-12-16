@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { delete_static_nat_mapping_v6 } from "@/api/static_nat_mapping";
+import { delete_static_nat_mapping_v6 } from "@/api/firewall/static_nat_mapping";
 import type { StaticNatMappingV6ConfigView as StaticNatMappingV6Config } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 
-import { useFrontEndStore } from "@/stores/front_end_config";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
-import { usePreferenceStore } from "@/stores/preference";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
+import { usePreferenceStore } from "@/stores/app/preference";
 import { useI18n } from "vue-i18n";
 
 const enrolledDeviceStore = useEnrolledDeviceStore();

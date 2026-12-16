@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useI18n } from "vue-i18n";
-import { useMetricStore } from "@/stores/status_metric";
+import { useMetricStore } from "@/stores/metric/status_metric";
 import { useHistoryIpStats } from "@/composables/useHistoryIpStats";
 import { formatSize } from "@/lib/util";
 import { useThemeVars } from "naive-ui";
@@ -13,7 +13,7 @@ import type {
   ConnectSortKey,
   SortOrder,
 } from "@landscape-router/types/api/schemas";
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 
 const { direction } = defineProps<{ direction: "src" | "dst" }>();
 

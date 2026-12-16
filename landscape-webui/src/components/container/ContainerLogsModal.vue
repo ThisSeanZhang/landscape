@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { get_container_logs } from "@/api/container";
+import { get_container_logs } from "@/api/container/native";
 import { useTimeoutPoll } from "@vueuse/core";
 import { Copy, Renew } from "@vicons/carbon";
 import { useMessage } from "naive-ui";

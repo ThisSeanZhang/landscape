@@ -2,7 +2,7 @@
 import type { LandscapeRecord } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
 import { shallowRef } from "vue";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 defineProps<{ records: LandscapeRecord[] }>();
 const theme = useThemeVars();

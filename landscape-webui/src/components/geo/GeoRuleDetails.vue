@@ -7,7 +7,7 @@ import type {
   IpConfig,
 } from "@landscape-router/types/api/schemas";
 import { geoDatabases, type GeoKind } from "@/api/geo";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 type RuleValue = GeoSiteFileConfig | IpConfig;
 const props = defineProps<{

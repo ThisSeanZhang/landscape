@@ -3,7 +3,7 @@ import { Close, TrashCan } from "@vicons/carbon";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
 import { lanIface } from "@/lib/network/lan";
-import { useLanTopologyStore } from "@/stores/lan_topology";
+import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useLanEditor } from "./useLanEditor";
 import LanServices from "./LanServices.vue";
 import IfaceStatus from "./IfaceStatus.vue";

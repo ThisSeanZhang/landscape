@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NetDev } from "@/lib/network/dev";
-import { WanLink } from "@/lib/wan/wan_link";
+import { WanLink } from "@/lib/network/wan/wan_link";
 import { buildPhysicalInventory, isAdoptableIface } from "./physical_topology";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 

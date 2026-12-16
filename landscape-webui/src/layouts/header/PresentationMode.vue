@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { IosEye, IosEyeOff } from "@vicons/ionicons4";
 import { useI18n } from "vue-i18n";
 

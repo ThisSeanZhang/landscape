@@ -5,11 +5,11 @@ import { useI18n } from "vue-i18n";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import type { RouteWanServiceConfig } from "@landscape-router/types/api/schemas";
-import { useRouteWanConfigStore } from "@/stores/status_route_wan";
+import { useRouteWanConfigStore } from "@/stores/network/status_route_wan";
 import {
   get_route_wan_config,
   update_route_wans_config,
-} from "@/api/route/wan";
+} from "@/api/network/route/wan";
 
 const { t } = useI18n();
 let routeWanConfigStore = useRouteWanConfigStore();

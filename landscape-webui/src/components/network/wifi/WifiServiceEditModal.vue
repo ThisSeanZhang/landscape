@@ -3,8 +3,11 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import { createWifiConfig } from "@/lib/network/wifi";
-import { useWifiConfigStore } from "@/stores/status_wifi";
-import { get_iface_wifi_config, update_wifi_config } from "@/api/services/wifi";
+import { useWifiConfigStore } from "@/stores/network/status_wifi";
+import {
+  get_iface_wifi_config,
+  update_wifi_config,
+} from "@/api/network/services/wifi";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 
 const { t } = useI18n();

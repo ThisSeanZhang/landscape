@@ -1,6 +1,6 @@
 import { lanIface, lanVid } from "./lan";
 import { NetDev } from "@/lib/network/dev";
-import type { WanLink } from "@/lib/wan/wan_link";
+import type { WanLink } from "@/lib/network/wan/wan_link";
 import {
   IfaceZoneType,
   type IfaceRealtimeStat,

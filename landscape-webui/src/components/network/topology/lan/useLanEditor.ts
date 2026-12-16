@@ -19,10 +19,10 @@ import type {
   LanNetworkConfig,
   LanTopology,
 } from "@landscape-router/types/api/schemas";
-import { useLanTopologyStore } from "@/stores/lan_topology";
-import { useIfaceNodeStore } from "@/stores/iface_node";
-import { useWanLinkStore } from "@/stores/wan_link";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+import { useLanTopologyStore } from "@/stores/network/lan_topology";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
+import { useWanLinkStore } from "@/stores/network/wan_link";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import {
   availableVid,
   checkNetwork,

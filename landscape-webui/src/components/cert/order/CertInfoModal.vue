@@ -5,10 +5,10 @@ import type {
   CertConfig,
   CertParsedInfo,
 } from "@landscape-router/types/api/schemas";
-import { get_cert_account } from "@/api/cert/account";
-import { get_cert_info } from "@/api/cert/order";
+import { get_cert_account } from "@/api/domain/cert/account";
+import { get_cert_info } from "@/api/domain/cert/order";
 import { useI18n } from "vue-i18n";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 const show = defineModel<boolean>("show", { required: true });
 

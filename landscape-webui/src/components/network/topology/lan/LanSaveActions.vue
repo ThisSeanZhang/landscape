@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { Checkmark } from "@vicons/carbon";
 import { useI18n } from "vue-i18n";
-import { useIfaceNodeStore } from "@/stores/iface_node";
-import { useLanTopologyStore } from "@/stores/lan_topology";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
+import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useLanEditor } from "./useLanEditor";
 const { t } = useI18n();
 const store = useLanTopologyStore();

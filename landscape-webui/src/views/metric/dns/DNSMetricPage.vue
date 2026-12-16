@@ -9,8 +9,8 @@ import {
 import { useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import type { DnsMetricConfig } from "@landscape-router/types/api/schemas";
-import { get_metric_config } from "@/api/sys/config";
-import { useCapabilityStore } from "@/stores/capability";
+import { get_metric_config } from "@/api/system/config";
+import { useCapabilityStore } from "@/stores/system/capability";
 import DNSDashboard from "@/components/metric/dns/DNSDashboard.vue";
 import FlowSelect from "@/components/flow/FlowSelect.vue";
 import DNSHistory from "@/components/metric/dns/DNSHistory.vue";

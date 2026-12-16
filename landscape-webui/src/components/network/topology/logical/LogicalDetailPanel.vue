@@ -11,7 +11,7 @@ import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
 import { create_dev, delete_iface } from "@/api/network";
-import { get_wan_link_runtime_status } from "@/api/services/wan_link";
+import { get_wan_link_runtime_status } from "@/api/network/services/wan_link";
 import type { LogicalNodeData } from "@/lib/network/logical_topology";
 import { formatPackets, formatRate } from "@/lib/util";
 import {
@@ -22,10 +22,10 @@ import {
   type RuntimeDisplay,
   type RuntimeMask,
   type RuntimeT,
-} from "@/lib/wan/wan_runtime";
-import { useFrontEndStore } from "@/stores/front_end_config";
-import { useIfaceNodeStore } from "@/stores/iface_node";
-import { useWanLinkStore } from "@/stores/wan_link";
+} from "@/lib/network/wan/wan_runtime";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
+import { useWanLinkStore } from "@/stores/network/wan_link";
 
 const props = defineProps<{
   node: LogicalNodeData;

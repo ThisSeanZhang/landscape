@@ -19,7 +19,7 @@ import type {
   ConnectSortKey,
   SortOrder,
 } from "@landscape-router/types/api/schemas";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import ConnectListRow from "./ConnectListRow.vue";
 import ConnectChartDrawer from "./ConnectChartDrawer.vue";
 

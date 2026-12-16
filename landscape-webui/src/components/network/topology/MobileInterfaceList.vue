@@ -9,7 +9,10 @@ import {
   Router,
   Wifi,
 } from "@vicons/carbon";
-import { get_visible_devices, useIfaceNodeStore } from "@/stores/iface_node";
+import {
+  get_visible_devices,
+  useIfaceNodeStore,
+} from "@/stores/network/iface_node";
 import type { NetDev } from "@/lib/network/dev";
 import TopologyDetailDrawer from "./TopologyDetailDrawer.vue";
 import PPPDCreateConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";

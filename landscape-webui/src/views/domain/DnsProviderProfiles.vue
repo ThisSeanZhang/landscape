@@ -18,7 +18,7 @@ import {
   useMessage,
   type DataTableColumns,
 } from "naive-ui";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();

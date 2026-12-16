@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useLanNetworkStore } from "@/stores/lan_network";
+import { useLanNetworkStore } from "@/stores/network/lan_network";
 import { useMessage } from "naive-ui";
 import { isIP, isIPv4 } from "is-ip";
 import { computed, ref, watch } from "vue";
@@ -10,9 +10,9 @@ import {
   create_enrolled_device,
   update_enrolled_device,
   validate_enrolled_device_ip,
-} from "@/api/enrolled_device";
+} from "@/api/network/enrolled_device";
 import { useI18n } from "vue-i18n";
-import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import CustomDhcpOptionEditor from "@/components/network/dhcp_v4/options/CustomDhcpOptionEditor.vue";
 import DHCPFilterOptionsEditor from "@/components/network/dhcp_v4/options/DHCPFilterOptionsEditor.vue";
 import { expand_ipv6, ipv6_iid_has_wan_marker } from "@/lib/common";

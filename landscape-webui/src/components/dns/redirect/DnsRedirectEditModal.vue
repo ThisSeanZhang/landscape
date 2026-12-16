@@ -10,7 +10,7 @@ import {
   read_context_from_clipboard,
 } from "@/lib/common";
 import type { DNSRedirectRule } from "@landscape-router/types/api/schemas";
-import { get_dns_redirect, push_dns_redirect } from "@/api/dns_rule/redirect";
+import { get_dns_redirect, push_dns_redirect } from "@/api/dns/redirect";
 import { getFlowRules } from "@landscape-router/types/api/flow-rules/flow-rules";
 import { useI18n } from "vue-i18n";
 

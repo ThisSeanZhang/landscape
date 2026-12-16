@@ -2,7 +2,7 @@
 import { ref } from "vue";
 import { useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
-import { change_password } from "@/api/auth";
+import { change_password } from "@/api/system/auth";
 import { useRouter } from "vue-router";
 import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
 

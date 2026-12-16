@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { CertAccountConfig } from "@landscape-router/types/api/schemas";
-import { get_cert_account, push_cert_account } from "@/api/cert/account";
+import { get_cert_account, push_cert_account } from "@/api/domain/cert/account";
 import { useI18n } from "vue-i18n";
 
 type Props = {

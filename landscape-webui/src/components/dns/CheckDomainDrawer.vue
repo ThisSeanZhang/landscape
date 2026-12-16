@@ -15,11 +15,11 @@ import {
   check_domain,
   invalidate_domain_cache,
   refresh_domain_cache,
-} from "@/api/dns_service";
+} from "@/api/dns/service";
 import DnsQueryRecords from "./DnsQueryRecords.vue";
-import { createDnsRule } from "@/lib/dns";
+import { createDnsRule } from "@/lib/dns/rules";
 import { getDnsRule } from "@landscape-router/types/api/dns-rules/dns-rules";
-import { get_dns_redirect } from "@/api/dns_rule/redirect";
+import { get_dns_redirect } from "@/api/dns/redirect";
 const message = useMessage();
 const theme = useThemeVars();
 const { t } = useI18n();

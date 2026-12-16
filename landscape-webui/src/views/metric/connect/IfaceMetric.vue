@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
 import { ArrowDown, ArrowUp } from "@vicons/carbon";
 import type { IfaceRealtimeStat } from "@landscape-router/types/api/schemas";
-import { useIfaceNodeStore } from "@/stores/iface_node";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
 import { get_iface_stats } from "@/api/metric";
 import { useMetricAutoRefresh } from "@/composables/useMetricAutoRefresh";
 import { useAsyncState } from "@vueuse/core";

@@ -13,8 +13,8 @@ import {
   plannerUnitLabels,
   poolIndexFromPlannerUnitStart,
   type PlannerUnit,
-} from "@/lib/ipv6/ipv6_planner";
-import type { ServiceKind } from "@/lib/ipv6/lan_ipv6_v2_helpers";
+} from "@/lib/network/ipv6/ipv6_planner";
+import type { ServiceKind } from "@/lib/network/ipv6/lan_ipv6_v2_helpers";
 import { useThemeVars } from "naive-ui";
 import {
   computed,
@@ -25,7 +25,7 @@ import {
   watchEffect,
 } from "vue";
 import { scaleColor } from "seemly";
-import { useLanNetworkStore } from "@/stores/lan_network";
+import { useLanNetworkStore } from "@/stores/network/lan_network";
 import { useI18n } from "vue-i18n";
 
 const networks = useLanNetworkStore();

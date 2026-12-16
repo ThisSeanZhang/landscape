@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
-import { useTimeConfigStore } from "@/stores/time_config";
+import { useTimeConfigStore } from "@/stores/system/time_config";
 import ConfigSectionErrorAlert from "@/components/config/ConfigSectionErrorAlert.vue";
 
 defineProps<{

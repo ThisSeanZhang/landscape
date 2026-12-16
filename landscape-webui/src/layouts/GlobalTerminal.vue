@@ -12,7 +12,7 @@ import {
   Close,
   SettingsOutline,
 } from "@vicons/ionicons5";
-import { usePtyStore } from "@/stores/pty";
+import { usePtyStore } from "@/stores/app/pty";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { storeToRefs } from "pinia";

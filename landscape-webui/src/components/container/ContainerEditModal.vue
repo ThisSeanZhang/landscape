@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { pull_container_image, upsert_container } from "@/api/container";
-import useContainerImgTask from "@/stores/container_img_task";
+import { pull_container_image, upsert_container } from "@/api/container/native";
+import useContainerImgTask from "@/stores/container/container_img_task";
 import CapabilityPicker from "@/components/container/CapabilityPicker.vue";
 import type {
   Container,

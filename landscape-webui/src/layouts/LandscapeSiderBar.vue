@@ -4,7 +4,7 @@ import { NIcon, type MenuOption } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import CopyRight from "@/components/common/CopyRight.vue";
-import { useCapabilityStore } from "@/stores/capability";
+import { useCapabilityStore } from "@/stores/system/capability";
 import { navigation, type NavigationItem } from "@/router/navigation";
 
 const route = useRoute();

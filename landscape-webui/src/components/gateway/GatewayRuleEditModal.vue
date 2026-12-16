@@ -14,7 +14,7 @@ import type {
 import { computed, ref } from "vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import { get_gateway_rule, push_gateway_rule } from "@/api/gateway";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 
 type Props = {

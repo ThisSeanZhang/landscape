@@ -7,7 +7,7 @@ import { useMobileLayout } from "@/composables/useMobileLayout";
 import { Filter } from "@vicons/carbon";
 import { useMetricAutoRefresh } from "@/composables/useMetricAutoRefresh";
 import { useAsyncState } from "@vueuse/core";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { createConnectionFilter } from "@/lib/metric/connectionFilter";
 import type { ConnectRealtimeStatus } from "@landscape-router/types/api/schemas";
 import { formatRate, formatPackets } from "@/lib/util";

@@ -3,9 +3,9 @@ import { getFlowRuleByFlowId } from "@landscape-router/types/api/flow-rules/flow
 import type { ApiFlowConfig as FlowConfig } from "@landscape-router/types/api/schemas";
 import { onMounted, ref, watch, watchEffect } from "vue";
 import { Docker, NetworkWired } from "@vicons/fa";
-import { get_all_wan_links } from "@/api/services/wan_link";
-import { link_label } from "@/lib/wan/wan_link";
-import { useFrontEndStore } from "@/stores/front_end_config";
+import { get_all_wan_links } from "@/api/network/services/wan_link";
+import { link_label } from "@/lib/network/wan/wan_link";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 
 const frontEndStore = useFrontEndStore();

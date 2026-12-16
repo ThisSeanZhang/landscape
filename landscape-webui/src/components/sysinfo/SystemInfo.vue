@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { LandscapeSystemInfo } from "@landscape-router/types/api/schemas";
-import { get_sysinfo } from "@/api/sys";
+import { get_sysinfo } from "@/api/system/info";
 
 import { onMounted, onUnmounted, ref, computed } from "vue";
 import { useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { InformationFilled, Router, WarningAltFilled } from "@vicons/carbon";
 
-import { usePreferenceStore } from "@/stores/preference";
+import { usePreferenceStore } from "@/stores/app/preference";
 defineProps<{ compact?: boolean }>();
 const { t } = useI18n({ useScope: "global" });
 const themeVars = useThemeVars();

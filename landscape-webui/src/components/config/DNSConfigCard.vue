@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useDnsConfigStore } from "@/stores/dns_config";
+import { useDnsConfigStore } from "@/stores/system/dns_config";
 import { ref } from "vue";
 import type { FormInst, FormRules } from "naive-ui";
 import { useMessage } from "naive-ui";

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useIfaceNodeStore } from "@/stores/iface_node";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
 import { FitToScreen, Locked, Unlocked, View, ViewOff } from "@vicons/carbon";
 import { useI18n } from "vue-i18n";
 

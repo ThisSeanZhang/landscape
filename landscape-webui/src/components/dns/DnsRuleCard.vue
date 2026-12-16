@@ -7,7 +7,7 @@ import { DnsServices } from "@vicons/carbon";
 import DnsRuleEditModal from "@/components/dns/DnsRuleEditModal.vue";
 import { delDnsRules } from "@landscape-router/types/api/dns-rules/dns-rules";
 import FlowMarkExhibit from "@/components/flow/FlowMarkExhibit.vue";
-import { isCatchAllDnsRule } from "@/lib/dns";
+import { isCatchAllDnsRule } from "@/lib/dns/rules";
 
 const props = withDefaults(
   defineProps<{
