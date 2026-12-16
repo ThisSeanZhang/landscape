@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { IfaceRealtimeStat } from "@landscape-router/types/api/schemas";
 import { Handle, Position } from "@vue-flow/core";
-import PPPDCreateConfigModal from "@/components/pppd/CreatePPPDConfigModal.vue";
-import WifiModeChange from "@/components/wifi/WifiModeChange.vue";
+import PPPDCreateConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
+import WifiModeChange from "@/components/network/wifi/WifiModeChange.vue";
 import InterfaceServices from "./InterfaceServices.vue";
 import { Edit, Link, TrashCan } from "@vicons/carbon";
 import { useThemeVars } from "naive-ui";

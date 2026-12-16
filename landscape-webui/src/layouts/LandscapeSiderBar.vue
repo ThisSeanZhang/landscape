@@ -3,7 +3,7 @@ import { computed, h, ref } from "vue";
 import { NIcon, type MenuOption } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
-import CopyRight from "@/components/CopyRight.vue";
+import CopyRight from "@/components/common/CopyRight.vue";
 import { useCapabilityStore } from "@/stores/capability";
 import { navigation, type NavigationItem } from "@/router/navigation";
 

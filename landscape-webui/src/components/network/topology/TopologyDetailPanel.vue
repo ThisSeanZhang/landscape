@@ -4,9 +4,9 @@ import { lanEditorKey } from "./lan/useLanEditor";
 import LanIfaceEditor from "./lan/LanIfaceEditor.vue";
 import { isLanIface } from "@/lib/network/lan";
 import InterfaceServices from "./InterfaceServices.vue";
-import IfaceChangeZone from "@/components/iface/IfaceChangeZone.vue";
-import IfaceCpuSoftBalance from "@/components/iface/IfaceCpuSoftBalance.vue";
-import IfaceDisableGuardModal from "@/components/iface/IfaceDisableGuardModal.vue";
+import IfaceChangeZone from "@/components/network/iface/IfaceChangeZone.vue";
+import IfaceCpuSoftBalance from "@/components/network/iface/IfaceCpuSoftBalance.vue";
+import IfaceDisableGuardModal from "@/components/network/iface/IfaceDisableGuardModal.vue";
 import {
   add_controller,
   change_iface_boot_status,

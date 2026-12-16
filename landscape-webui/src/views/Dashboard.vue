@@ -2,14 +2,14 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
-import MobileInterfaceList from "@/components/topology/MobileInterfaceList.vue";
+import MobileInterfaceList from "@/components/network/topology/MobileInterfaceList.vue";
 import { ChevronDown, ChevronUp } from "@vicons/carbon";
 import { useMobileLayout } from "@/composables/useMobileLayout";
 import CPUUsage from "@/components/sysinfo/CPUUsage.vue";
 import MemUsage from "@/components/sysinfo/MemUsage.vue";
 import DnsStatusCard from "@/components/dns/DnsStatusCard.vue";
 import SystemInfo from "@/components/sysinfo/SystemInfo.vue";
-import NetFlow from "@/components/topology/NetFlow.vue";
+import NetFlow from "@/components/network/topology/NetFlow.vue";
 
 const { t } = useI18n();
 const theme = useThemeVars();

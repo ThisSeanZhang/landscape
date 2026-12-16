@@ -7,8 +7,8 @@ import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 
 import { get_route_status } from "@/api/route/status";
-import LogicalTopologyView from "@/components/topology/logical/LogicalTopologyView.vue";
-import PhysicalInterfaceManager from "@/components/topology/physical/PhysicalInterfaceManager.vue";
+import LogicalTopologyView from "@/components/network/topology/logical/LogicalTopologyView.vue";
+import PhysicalInterfaceManager from "@/components/network/topology/physical/PhysicalInterfaceManager.vue";
 import { useLanNetworkStore } from "@/stores/lan_network";
 import { useLanTopologyStore } from "@/stores/lan_topology";
 import { useIfaceNodeStore } from "@/stores/iface_node";

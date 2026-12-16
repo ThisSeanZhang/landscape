@@ -7,7 +7,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import type { LanDeviceView } from "@landscape-router/types/api/schemas";
-import { ifaceIcon } from "@/components/topology/ifaceIcon";
+import { ifaceIcon } from "@/components/network/topology/ifaceIcon";
 import type { LogicalNodeData } from "@/lib/network/logical_topology";
 import { get_service_status_color } from "@/lib/network/services";
 import { formatRate } from "@/lib/util";

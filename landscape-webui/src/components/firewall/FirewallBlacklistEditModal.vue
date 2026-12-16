@@ -4,7 +4,7 @@ import { useMessage } from "naive-ui";
 import { ChangeCatalog, WarningAlt } from "@vicons/carbon";
 
 import ConfigModal from "@/components/common/ConfigModal.vue";
-import IpEdit from "@/components/IpEdit.vue";
+import IpEdit from "@/components/common/IpEdit.vue";
 import GeoIpKeySelect from "@/components/geo/ip/GeoIpKeySelect.vue";
 
 import {

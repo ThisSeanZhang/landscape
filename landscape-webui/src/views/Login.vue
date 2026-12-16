@@ -5,7 +5,7 @@ import type { LoginInfo } from "@landscape-router/types/api/schemas";
 import { useRouter, useRoute } from "vue-router";
 import { useMessage } from "naive-ui";
 
-import CopyRight from "@/components/CopyRight.vue";
+import CopyRight from "@/components/common/CopyRight.vue";
 import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
 import { useFrontEndStore } from "@/stores/front_end_config";
 import { useI18n } from "vue-i18n";

@@ -12,7 +12,7 @@ import {
 import { get_visible_devices, useIfaceNodeStore } from "@/stores/iface_node";
 import type { NetDev } from "@/lib/network/dev";
 import TopologyDetailDrawer from "./TopologyDetailDrawer.vue";
-import PPPDCreateConfigModal from "@/components/pppd/CreatePPPDConfigModal.vue";
+import PPPDCreateConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
 
 const { t } = useI18n();
 const theme = useThemeVars();

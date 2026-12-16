@@ -2,8 +2,8 @@
 import { useLanNetworkStore } from "@/stores/lan_network";
 import { ref, onMounted, onUnmounted } from "vue";
 import { useI18n } from "vue-i18n";
-import EnrolledDeviceCard from "@/components/device/EnrolledDeviceCard.vue";
-import EnrolledDeviceEditModal from "@/components/device/EnrolledDeviceEditModal.vue";
+import EnrolledDeviceCard from "@/components/network/device/EnrolledDeviceCard.vue";
+import EnrolledDeviceEditModal from "@/components/network/device/EnrolledDeviceEditModal.vue";
 import { Add, Renew } from "@vicons/carbon";
 import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
 import { useFetchIntervalStore } from "@/stores/fetch_interval";

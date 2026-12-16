@@ -7,7 +7,7 @@ import type {
 import { computed, ref } from "vue";
 import { Edit, TrashCan } from "@vicons/carbon";
 import { useI18n } from "vue-i18n";
-import PrefixGroupEditorModal from "@/components/lan_ipv6/PrefixGroupEditorModal.vue";
+import PrefixGroupEditorModal from "./PrefixGroupEditorModal.vue";
 import { link_label } from "@/lib/wan/wan_link";
 import { useWanLinkStore } from "@/stores/wan_link";
 import {

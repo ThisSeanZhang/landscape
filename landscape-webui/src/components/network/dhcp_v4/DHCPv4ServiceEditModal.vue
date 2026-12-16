@@ -4,9 +4,9 @@ import { computed, h, ref } from "vue";
 import { NButton, useMessage, useNotification } from "naive-ui";
 import { isIPv4 } from "is-ip";
 import ConfigModal from "@/components/common/ConfigModal.vue";
-import IpEdit from "../IpEdit.vue";
+import IpEdit from "@/components/common/IpEdit.vue";
 import CustomDhcpOptionEditor from "./options/CustomDhcpOptionEditor.vue";
-import IfaceDisableGuardModal from "@/components/iface/IfaceDisableGuardModal.vue";
+import IfaceDisableGuardModal from "@/components/network/iface/IfaceDisableGuardModal.vue";
 import { createDhcpV4Config, get_dhcp_range } from "@/lib/network/dhcp_v4";
 import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
 import {

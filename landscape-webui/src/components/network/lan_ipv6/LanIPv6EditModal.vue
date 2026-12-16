@@ -15,9 +15,9 @@ import type {
   ApiLanPrefixGroupConfig as LanPrefixGroupConfig,
   IPv6ServiceMode,
 } from "@landscape-router/types/api/schemas";
-import DHCPv6ServerCard from "@/components/dhcp_v6/DHCPv6ServerCard.vue";
-import PrefixGroupCard from "@/components/lan_ipv6/PrefixGroupCard.vue";
-import PrefixGroupEditorModal from "@/components/lan_ipv6/PrefixGroupEditorModal.vue";
+import DHCPv6ServerCard from "@/components/network/dhcp_v6/DHCPv6ServerCard.vue";
+import PrefixGroupCard from "./PrefixGroupCard.vue";
+import PrefixGroupEditorModal from "./PrefixGroupEditorModal.vue";
 import { useWanLinkStore } from "@/stores/wan_link";
 
 const networks = useLanNetworkStore();

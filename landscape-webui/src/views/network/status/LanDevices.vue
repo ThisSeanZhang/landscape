@@ -16,8 +16,8 @@ import { useFrontEndStore } from "@/stores/front_end_config";
 import { usePreferenceStore } from "@/stores/preference";
 import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
 import { useLanDeviceStore } from "@/stores/lan_device";
-import EnrolledDeviceEditModal from "@/components/device/EnrolledDeviceEditModal.vue";
-import PresenceDots from "@/components/lan_device/PresenceDots.vue";
+import EnrolledDeviceEditModal from "@/components/network/device/EnrolledDeviceEditModal.vue";
+import PresenceDots from "@/components/network/lan_device/PresenceDots.vue";
 
 const networks = useLanNetworkStore();
 const { t } = useI18n();

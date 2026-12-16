@@ -13,13 +13,13 @@ import {
 } from "@/lib/network/services";
 import { useWanLinkStore } from "@/stores/wan_link";
 import FirewallServiceEditModal from "@/components/firewall/FirewallServiceEditModal.vue";
-import HealthCheckEditModal from "@/components/health_check/HealthCheckEditModal.vue";
-import IpConfigModal from "@/components/ipconfig/IpConfigModal.vue";
-import IPv6PDEditModal from "@/components/ipv6pd/IPv6PDEditModal.vue";
-import MSSClampServiceEditModal from "@/components/mss_clamp/MSSClampServiceEditModal.vue";
+import HealthCheckEditModal from "@/components/network/health_check/HealthCheckEditModal.vue";
+import IpConfigModal from "@/components/network/ipconfig/IpConfigModal.vue";
+import IPv6PDEditModal from "@/components/network/ipv6pd/IPv6PDEditModal.vue";
+import MSSClampServiceEditModal from "@/components/network/mss_clamp/MSSClampServiceEditModal.vue";
 import NATEditModal from "@/components/nat/NATEditModal.vue";
-import RouteWanServiceEditModal from "@/components/route/wan/RouteWanServiceEditModal.vue";
-import WifiServiceEditModal from "@/components/wifi/WifiServiceEditModal.vue";
+import RouteWanServiceEditModal from "@/components/network/route/wan/RouteWanServiceEditModal.vue";
+import WifiServiceEditModal from "@/components/network/wifi/WifiServiceEditModal.vue";
 import { useRouteWanConfigStore } from "@/stores/status_route_wan";
 import { useWifiConfigStore } from "@/stores/status_wifi";
 

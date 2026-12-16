@@ -8,7 +8,7 @@ import ConfigModal from "@/components/common/ConfigModal.vue";
 import QosClassSelect from "@/components/common/QosClassSelect.vue";
 import FlowMarkEdit from "@/components/flow/FlowMarkEdit.vue";
 import GeoRuleKeySelect from "@/components/geo/GeoRuleKeySelect.vue";
-import IpEdit from "@/components/IpEdit.vue";
+import IpEdit from "@/components/common/IpEdit.vue";
 import type {
   WanIPRuleSource,
   WanIpRuleConfig,

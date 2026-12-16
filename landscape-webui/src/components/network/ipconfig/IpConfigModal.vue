@@ -9,7 +9,7 @@ import {
 } from "@/lib/wan/wan_link";
 import { computed, ref } from "vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";
-import IpEdit from "../IpEdit.vue";
+import IpEdit from "@/components/common/IpEdit.vue";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import { useWanLinkStore } from "@/stores/wan_link";
 import { useI18n } from "vue-i18n";

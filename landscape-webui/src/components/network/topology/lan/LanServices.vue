@@ -7,8 +7,8 @@ import {
 } from "@/lib/network/services";
 import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
 import { useLanIPv6Store } from "@/stores/status_lan_ipv6";
-import Dhcp from "@/components/dhcp_v4/DHCPv4ServiceEditModal.vue";
-import Ipv6 from "@/components/lan_ipv6/LanIPv6EditModal.vue";
+import Dhcp from "@/components/network/dhcp_v4/DHCPv4ServiceEditModal.vue";
+import Ipv6 from "@/components/network/lan_ipv6/LanIPv6EditModal.vue";
 
 const props = defineProps<{ networkId: string; iface: string; mac?: string }>();
 const emit = defineEmits<{ refresh: [] }>();

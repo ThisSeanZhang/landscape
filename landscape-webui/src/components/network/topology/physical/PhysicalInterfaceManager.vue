@@ -31,12 +31,12 @@ import {
   manage_iface,
 } from "@/api/network";
 import { stop_and_del_wan_link } from "@/api/services/wan_link";
-import VlanCreateModal from "@/components/iface/VlanCreateModal.vue";
-import PPPDCreateConfigModal from "@/components/pppd/CreatePPPDConfigModal.vue";
-import InterfaceServices from "@/components/topology/InterfaceServices.vue";
-import { ifaceIcon } from "@/components/topology/ifaceIcon";
-import TopologyDetailPanel from "@/components/topology/TopologyDetailPanel.vue";
-import WifiModeChange from "@/components/wifi/WifiModeChange.vue";
+import VlanCreateModal from "@/components/network/iface/VlanCreateModal.vue";
+import PPPDCreateConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
+import InterfaceServices from "@/components/network/topology/InterfaceServices.vue";
+import { ifaceIcon } from "@/components/network/topology/ifaceIcon";
+import TopologyDetailPanel from "@/components/network/topology/TopologyDetailPanel.vue";
+import WifiModeChange from "@/components/network/wifi/WifiModeChange.vue";
 import type { NetDev } from "@/lib/network/dev";
 import {
   buildPhysicalInventory,

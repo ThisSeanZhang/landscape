@@ -2,7 +2,7 @@
 import { darkTheme, enUS, zhCN, dateZhCN, dateEnUS } from "naive-ui";
 import { computed, onMounted } from "vue";
 import { usePreferenceStore } from "@/stores/preference";
-import Env from "@/components/Env.vue";
+import Env from "@/components/common/Env.vue";
 
 const prefStore = usePreferenceStore();
 

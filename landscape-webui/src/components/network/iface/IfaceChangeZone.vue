@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { change_zone } from "@/api/network";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
-import IfaceDisableGuardModal from "@/components/iface/IfaceDisableGuardModal.vue";
+import IfaceDisableGuardModal from "./IfaceDisableGuardModal.vue";
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 

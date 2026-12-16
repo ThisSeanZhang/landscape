@@ -10,7 +10,7 @@ import type {
 } from "@landscape-router/types/api/schemas";
 import { get_current_ip_prefix_info } from "@/api/services/ipv6pd";
 import { get_all_lan_ipv6_configs } from "@/api/services/lan_ipv6";
-import PdPrefixPlanner from "@/components/lan_ipv6/PdPrefixPlanner.vue";
+import PdPrefixPlanner from "./PdPrefixPlanner.vue";
 import {
   alignPlannerUnitRangeToPrefix,
   buildPrefixPlannerViewFromGroups,

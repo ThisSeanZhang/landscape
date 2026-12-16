@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import ConfigModal from "@/components/common/ConfigModal.vue";
-import Range from "@/components/PortRange.vue";
+import Range from "@/components/common/PortRange.vue";
 import { create_wan_link, update_wan_link } from "@/api/services/wan_link";
 import { default_ethernet_link, WanLink } from "@/lib/wan/wan_link";
 import { useWanLinkStore } from "@/stores/wan_link";

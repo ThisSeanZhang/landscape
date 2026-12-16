@@ -18,8 +18,8 @@ import type {
 import { formatSize } from "@/lib/util";
 import { useCapabilityStore } from "@/stores/capability";
 import { usePreferenceStore } from "@/stores/preference";
-import MemLineChart from "@/components/self_monitor/mem/MemLineChart.vue";
-import MemSubsystemTable from "@/components/self_monitor/mem/MemSubsystemTable.vue";
+import MemLineChart from "@/components/metric/self_monitor/mem/MemLineChart.vue";
+import MemSubsystemTable from "@/components/metric/self_monitor/mem/MemSubsystemTable.vue";
 
 const { t } = useI18n();
 const themeVars = useThemeVars();

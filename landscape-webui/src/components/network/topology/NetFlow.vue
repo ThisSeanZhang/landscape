@@ -8,10 +8,10 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { add_controller } from "@/api/network";
-import FlowHeaderExtra from "@/components/topology/FlowHeaderExtra.vue";
-import FlowNode from "@/components/topology/FlowNode.vue";
+import FlowHeaderExtra from "./FlowHeaderExtra.vue";
+import FlowNode from "./FlowNode.vue";
 import TopologyDetailDrawer from "./TopologyDetailDrawer.vue";
-import TopologyDetailPanel from "@/components/topology/TopologyDetailPanel.vue";
+import TopologyDetailPanel from "./TopologyDetailPanel.vue";
 import { NetDev } from "@/lib/network/dev";
 import { getBridgeAttachIssue } from "@/lib/network/topology";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";

@@ -13,8 +13,8 @@ import {
 } from "@/api/enrolled_device";
 import { useI18n } from "vue-i18n";
 import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
-import CustomDhcpOptionEditor from "@/components/dhcp_v4/options/CustomDhcpOptionEditor.vue";
-import DHCPFilterOptionsEditor from "@/components/dhcp_v4/options/DHCPFilterOptionsEditor.vue";
+import CustomDhcpOptionEditor from "@/components/network/dhcp_v4/options/CustomDhcpOptionEditor.vue";
+import DHCPFilterOptionsEditor from "@/components/network/dhcp_v4/options/DHCPFilterOptionsEditor.vue";
 import { expand_ipv6, ipv6_iid_has_wan_marker } from "@/lib/common";
 
 const enrolledDeviceStore = useEnrolledDeviceStore();
