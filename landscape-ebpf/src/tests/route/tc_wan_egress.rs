@@ -56,7 +56,7 @@ use crate::{
         TestSkb,
         helper::map::{
             LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE,
-            WAN_ROUTE_TYPE, create_route4_cache_inner_map, insert_ip_mac_v4,
+            WAN_ROUTE_TYPE, create_route4_cache_inner_map, insert_ip4_vmac,
             insert_route4_lan_entry, lookup_rt4_cache_l2_typed, lookup_rt4_cache_value,
             normal_mark, put_rt4_cache_l2_entry, seed_flow_match_ip_v4, seed_flow_match_mac,
         },
@@ -251,7 +251,7 @@ fn wan_egress_slot_with_mac_defers_header_rewrite_to_root() {
     // the target link's from-LAN egress root.
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v4(&skel.maps.ip_mac_v4, wan_gateway(), gw_mac, gw_dev, TARGET_IFINDEX);
+    insert_ip4_vmac(&skel.maps.ip4_vmac, wan_gateway(), gw_mac, gw_dev, TARGET_IFINDEX);
 
     let pkt = simple_ipv4_tcp(local_addr(), remote_wan_addr());
     let (ret, out, _mark, forwarded, chain_id) = run_wan_egress(&skel, &pkt, &mut egress_ctx());
@@ -553,7 +553,7 @@ fn wan_egress_flow_drop_shots_with_untouched_mark() {
 
 #[test]
 fn wan_egress_lan_entry_with_mac_rewrites_header() {
-    // F3 LAN-type with has_mac: dst mac from ip_mac_v4[daddr], src mac from
+    // F3 LAN-type with has_mac: dst mac from ip4_vmac[daddr], src mac from
     // the entry, then plain redirect.
     load_skel!("tc-wan-eg-lan-mac", skel);
     let entry_mac = [0x02, 0xee, 0xdd, 0xcc, 0xbb, 0xaa];
@@ -569,7 +569,7 @@ fn wan_egress_lan_entry_with_mac_rewrites_header() {
     );
     let host_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
-    insert_ip_mac_v4(&skel.maps.ip_mac_v4, remote_wan_addr(), host_mac, dev_mac, TARGET_IFINDEX);
+    insert_ip4_vmac(&skel.maps.ip4_vmac, remote_wan_addr(), host_mac, dev_mac, TARGET_IFINDEX);
 
     let pkt = simple_ipv4_tcp(local_addr(), remote_wan_addr());
     let (ret, out, mark, _forwarded, _chain_id) = run_wan_egress(&skel, &pkt, &mut egress_ctx());
@@ -583,7 +583,7 @@ fn wan_egress_lan_entry_with_mac_rewrites_header() {
 
 #[test]
 fn wan_egress_lan_entry_with_mac_without_ip_mac_falls_to_neigh() {
-    // F3 has_mac entry with no ip_mac_v4[daddr]: like F1, the check ends in
+    // F3 has_mac entry with no ip4_vmac[daddr]: like F1, the check ends in
     // the bpf_redirect_neigh fallback (param = daddr) instead of falling
     // through to the verdict.
     load_skel!("tc-wan-eg-lan-macmiss", skel);
@@ -597,7 +597,7 @@ fn wan_egress_lan_entry_with_mac_without_ip_mac_falls_to_neigh() {
         true,
         [0x02, 0xee, 0xdd, 0xcc, 0xbb, 0xaa],
     );
-    // no ip_mac_v4 entry for daddr
+    // no ip4_vmac entry for daddr
 
     let pkt = simple_ipv4_tcp(local_addr(), remote_wan_addr());
     let (ret, out, mark, _forwarded, _chain_id) = run_wan_egress(&skel, &pkt, &mut egress_ctx());
@@ -678,8 +678,8 @@ fn wan_egress_lan_entry_nexthop_resolves_gateway_mac() {
     );
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v4(
-        &skel.maps.ip_mac_v4,
+    insert_ip4_vmac(
+        &skel.maps.ip4_vmac,
         Ipv4Addr::from_str("192.168.1.1").unwrap(),
         gw_mac,
         gw_dev,
@@ -866,7 +866,7 @@ fn wan_egress_slot_with_mac_gateway_miss_defers_to_root() {
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     let target_mac = MacAddr::from_str("02:22:33:44:55:66").unwrap();
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac), 9);
-    // no ip_mac_v4 entry for the slot gate address
+    // no ip4_vmac entry for the slot gate address
 
     let pkt = simple_ipv4_tcp(local_addr(), remote_wan_addr());
     let (ret, out, mark, forwarded, chain_id) = run_wan_egress(&skel, &pkt, &mut egress_ctx());

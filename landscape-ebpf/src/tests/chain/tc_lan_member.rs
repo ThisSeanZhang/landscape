@@ -289,8 +289,8 @@ fn member_routes_both_families_via_shared_workers() {
     run(simple_ipv4_tcp(src4, Ipv4Addr::new(10, 0, 0, 42)), false, -1);
     run(simple_ipv6_tcp_syn(src6, "fd00::42".parse().unwrap()), true, -1);
     let src_mac = [2, 0, 0, 0, 0, 9];
-    assert_eq!(lookup_ip_mac_v4(&maps.ip_mac_v4, src4), Some((src_mac, NATIVE.octets(), 21)));
-    assert_eq!(lookup_ip_mac_v6(&maps.ip_mac_v6, src6), Some((src_mac, TAGGED.octets(), 90)));
+    assert_eq!(lookup_ip4_vmac(&maps.ip4_vmac, 21, src4), Some((src_mac, NATIVE.octets(), 6)));
+    assert_eq!(lookup_ip6_vmac(&maps.ip6_vmac, 90, src6), Some((src_mac, TAGGED.octets(), 6)));
 
     // Missing targets drop without consuming VLAN headers.
     run(simple_ipv6_tcp_syn(src6, dst6), true, 2);
@@ -335,7 +335,7 @@ fn member_preserves_local_vlan_and_replaces_tags_for_lan_and_docker() {
         skel::tc_lan_route::TcLanRouteSkelBuilder,
         tests::{
             helper::{
-                map::{insert_ip_mac_v4, insert_route4_lan_entry, lookup_ip_mac_v4},
+                map::{insert_ip4_vmac, insert_route4_lan_entry, lookup_ip4_vmac},
                 net::send_raw_packet,
             },
             isolated_pin_root,
@@ -407,7 +407,7 @@ fn member_preserves_local_vlan_and_replaces_tags_for_lan_and_docker() {
         true,
         TAGGED.octets(),
     );
-    insert_ip_mac_v4(&workers.maps.ip_mac_v4, dst, MacAddr(2, 0, 0, 0, 0, 3), TAGGED, svi20);
+    insert_ip4_vmac(&workers.maps.ip4_vmac, dst, MacAddr(2, 0, 0, 0, 0, 3), TAGGED, svi20);
     let docker = Ipv4Addr::new(192, 0, 2, 9);
     let mut target = RouteTargetInfo::dummy(
         if_nametoindex("docker").unwrap(),
@@ -418,7 +418,7 @@ fn member_preserves_local_vlan_and_replaces_tags_for_lan_and_docker() {
     create_route4_cache_inner_map(&workers.maps, LAN_CACHE);
     let slots = MapHandle::try_from(&workers.maps.rt4_flow_target_map).unwrap();
     seed_flow_targets_v4(&slots, 0, &[(WanRouteTarget::link(0, target), 1)]);
-    let neighbors = MapHandle::try_from(&workers.maps.ip_mac_v4).unwrap();
+    let neighbors = MapHandle::try_from(&workers.maps.ip4_vmac).unwrap();
     let routes = TcLanMemberRoutes::from_workers(&workers).unwrap();
     drop(workers);
 
@@ -448,5 +448,16 @@ fn member_preserves_local_vlan_and_replaces_tags_for_lan_and_docker() {
             seed_flow_targets_v4(&slots, 0, &[]);
         }
     }
-    assert_eq!(lookup_ip_mac_v4(&neighbors, src), Some((NATIVE.octets(), TAGGED.octets(), svi)));
+    assert_eq!(
+        lookup_ip4_vmac(&neighbors, svi, src),
+        Some((NATIVE.octets(), TAGGED.octets(), if_nametoindex("port").unwrap()))
+    );
+    use crate::maps::{Vmac4Key, VmacValue};
+    use libbpf_rs::{MapCore, MapFlags};
+    use zerocopy::FromBytes;
+    let key = Vmac4Key { addr: src.to_bits().to_be(), ifindex: svi };
+    let raw = neighbors.lookup(key.as_bytes(), MapFlags::ANY).unwrap().unwrap();
+    let learned = VmacValue::read_from_bytes(&raw).unwrap();
+    assert_eq!((learned.member_ifindex, learned.tagged), (if_nametoindex("port").unwrap(), 1));
+    assert_ne!(learned.member_sec, 0);
 }

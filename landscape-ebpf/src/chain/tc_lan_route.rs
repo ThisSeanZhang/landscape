@@ -93,12 +93,12 @@ pub fn load_tc_lan_member_routes(rt: &EbpfRuntime) -> LdEbpfResult<TcLanMemberRo
         "tc_lan_route reuse route_cache"
     )?;
     crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.ip_mac_v4, &paths.ip_mac_v4),
-        "tc_lan_route pin ip_mac_v4"
+        pin_and_reuse_map(&mut open_skel.maps.ip4_vmac, &paths.ip4_vmac),
+        "tc_lan_route pin ip4_vmac"
     )?;
     crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.ip_mac_v6, &paths.ip_mac_v6),
-        "tc_lan_route pin ip_mac_v6"
+        pin_and_reuse_map(&mut open_skel.maps.ip6_vmac, &paths.ip6_vmac),
+        "tc_lan_route pin ip6_vmac"
     )?;
     crate::bpf_ctx!(
         pin_and_reuse_map(&mut open_skel.maps.xdp_redirect_able, &paths.xdp_redirect_able),

@@ -235,11 +235,10 @@ int tc_lan_dao(struct __sk_buff *skb) {
     if ((char *)(eth + 1) > data_end) return TC_ACT_UNSPEC;
     if (!is_target_solicited_node_mac(eth->h_dest, target)) return TC_ACT_UNSPEC;
 
-    struct mac_key_v6 key = {0};
+    struct vmac6_key key = {.ifindex = lan_info->ifindex};
     __builtin_memcpy(key.addr.in6_u.u6_addr8, target, sizeof(target));
 
-    struct mac_value_v6 value = {0};
-    value.ifindex = skb->ingress_ifindex;
+    struct vmac_value value = {0};
     value.proto = ETH_IPV6;
     __builtin_memcpy(value.mac, eth->h_source, 6);
     // dev_mac stays 0: it is never consumed by the redirect data path, and the
@@ -250,19 +249,19 @@ int tc_lan_dao(struct __sk_buff *skb) {
 
     // Only insert when no binding exists yet, so an authoritative binding
     // (neigh/FIB learning, userspace) is never overwritten by a DAD frame.
-    if (bpf_map_update_elem(&ip_mac_v6, &key, &value, BPF_NOEXIST) == 0) {
-        ld_from_lan_log("learn DAD NS target: %pI6, ifindex: %d", target, value.ifindex);
-        emit_ip6_dao_event(value.ifindex, target, eth->h_source);
+    if (bpf_map_update_elem(&ip6_vmac, &key, &value, BPF_NOEXIST) == 0) {
+        ld_from_lan_log("learn DAD NS target: %pI6, ifindex: %d", target, key.ifindex);
+        emit_ip6_dao_event(key.ifindex, target, eth->h_source);
     } else {
         // Already bound. Re-report whenever a *different* host now re-claims
         // the address, regardless of how the binding was learned (DAD, neigh,
         // or userspace): the original owner may be gone, or this is a
         // duplicate-address attempt, and userspace re-verifies liveness.
         // Same-host re-tests (the common benign case) never trigger an event.
-        struct mac_value_v6 *existing = bpf_map_lookup_elem(&ip_mac_v6, &key);
+        struct vmac_value *existing = bpf_map_lookup_elem(&ip6_vmac, &key);
         if (existing && !is_same_mac(existing->mac, eth->h_source)) {
-            ld_from_lan_log("re-claim DAD NS target: %pI6, ifindex: %d", target, value.ifindex);
-            emit_ip6_dao_event(value.ifindex, target, eth->h_source);
+            ld_from_lan_log("re-claim DAD NS target: %pI6, ifindex: %d", target, key.ifindex);
+            emit_ip6_dao_event(key.ifindex, target, eth->h_source);
         }
     }
 

@@ -121,7 +121,7 @@ static __always_inline int route4_lan_ingress(struct __sk_buff *skb) {
     }
 
     u32 lan_ifindex = skb->cb[4];
-    learn_src_ip_mac_v4_tc(skb, &context, current_l3_offset, lan_ifindex);
+    learn_src_ip4_vmac_tc(skb, &context, current_l3_offset, lan_ifindex);
 
     ret = tc_route4_lan_redirect_check_in_lan(skb, current_l3_offset, &context, lan_ifindex);
     if (ret != TC_ACT_OK) {
@@ -162,7 +162,7 @@ static __noinline int tc_route6_lan_ingress_cold(struct __sk_buff *skb, struct r
     u32 flow_mark = *flow_mark_io;
 
     u32 lan_ifindex = skb->cb[4];
-    learn_src_ip_mac_v6_tc(skb, ctx, current_l3_offset, lan_ifindex);
+    learn_src_ip6_vmac_tc(skb, ctx, current_l3_offset, lan_ifindex);
 
     ret = tc_route6_lan_redirect_check_in_lan(skb, current_l3_offset, ctx, lan_ifindex);
     if (ret != TC_ACT_OK) {

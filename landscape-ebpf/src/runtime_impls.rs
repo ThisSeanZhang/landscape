@@ -392,13 +392,13 @@ impl EbpfMacBindingDataplane {
 
 impl MacBindingDataplane for EbpfMacBindingDataplane {
     fn learn_ipv4(&self, ifindex: u32, ip: std::net::Ipv4Addr, mac: MacAddr, dev_mac: MacAddr) {
-        if let Err(e) = maps::mac::upsert_ipv4_ip_mac(&self.rt.paths, ifindex, ip, mac, dev_mac) {
+        if let Err(e) = self.rt.vmac.learn(ifindex, ip.into(), mac, dev_mac) {
             tracing::error!("upsert ipv4 ip_mac binding error: {e:?}");
         }
     }
 
     fn learn_ipv6(&self, ifindex: u32, ip: std::net::Ipv6Addr, mac: MacAddr, dev_mac: MacAddr) {
-        if let Err(e) = maps::mac::upsert_ipv6_ip_mac(&self.rt.paths, ifindex, ip, mac, dev_mac) {
+        if let Err(e) = self.rt.vmac.learn(ifindex, ip.into(), mac, dev_mac) {
             tracing::error!("upsert ipv6 ip_mac binding error: {e:?}");
         }
     }

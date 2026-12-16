@@ -17,7 +17,7 @@ mod tests {
     };
     use zerocopy::IntoBytes;
 
-    use crate::skel::neigh_update::types::mac_key_v6;
+    use crate::skel::tc_lan_dao::types::vmac6_key;
     use crate::{
         maps::{
             flow_wanip::create_inner_flow_match_map_v4, flow_wanip::create_inner_flow_match_map_v6,
@@ -189,10 +189,10 @@ mod tests {
     }
 
     fn lookup_mac_v6<T: MapCore>(map: &T, addr: Ipv6Addr) -> Option<([u8; 6], u32)> {
-        let mut key = mac_key_v6::default();
+        let mut key = vmac6_key { ifindex: TEST_IFINDEX, ..Default::default() };
         key.addr.in6_u.u6_addr8 = addr.to_bits().to_be_bytes();
-        map.lookup(as_bytes(&key), MapFlags::ANY).expect("lookup ip_mac_v6").map(|bytes| {
-            assert_eq!(bytes.len(), 20, "mac_value_v6 size");
+        map.lookup(as_bytes(&key), MapFlags::ANY).expect("lookup ip6_vmac").map(|bytes| {
+            assert_eq!(bytes.len(), size_of::<crate::maps::VmacValue>(), "vmac_value size");
             let mut mac = [0u8; 6];
             mac.copy_from_slice(&bytes[4..10]);
             let ifindex = u32::from_ne_bytes(bytes[0..4].try_into().unwrap());
@@ -274,15 +274,15 @@ mod tests {
     }
 
     /// A DAD NS (src `::`, dst solicited-node multicast, target /128) must be
-    /// learned into ip_mac_v6 and passed through (TC_ACT_UNSPEC).
+    /// learned into ip6_vmac and passed through (TC_ACT_UNSPEC).
     #[test]
     fn tc_lan_dao_learns_dad_ns() {
         let target = Ipv6Addr::from_str("fd00::100").unwrap();
         let ret = run_dao_case(&simple_ipv6_ns_dad(CLIENT_MAC, target), |skel| {
             let (mac, ifindex) =
-                lookup_mac_v6(&skel.maps.ip_mac_v6, target).expect("DAD NS must be learned");
+                lookup_mac_v6(&skel.maps.ip6_vmac, target).expect("DAD NS must be learned");
             assert_eq!(mac, CLIENT_MAC, "learned MAC must come from the Ethernet source");
-            assert_eq!(ifindex, TEST_IFINDEX);
+            assert_eq!(ifindex, 0, "DAD on the SVI has no known physical exit");
         });
         assert_eq!(ret, -1, "expected TC_ACT_UNSPEC");
     }
@@ -349,14 +349,13 @@ mod tests {
         // Pre-insert an authoritative (sourced = LD_MAC_SOURCE_NEIGH) binding
         // owned by a different host, so the program takes the BPF_NOEXIST
         // failure path.
-        let mut key = mac_key_v6::default();
+        let mut key = vmac6_key { ifindex: TEST_IFINDEX, ..Default::default() };
         key.addr.in6_u.u6_addr8 = target.to_bits().to_be_bytes();
-        let mut existing = vec![0u8; 20];
-        existing[0..4].copy_from_slice(&TEST_IFINDEX.to_le_bytes());
+        let mut existing = vec![0u8; size_of::<crate::maps::VmacValue>()];
         existing[4..10].copy_from_slice(&other_mac);
         existing[18] = 0; // LD_MAC_SOURCE_NEIGH
         skel.maps
-            .ip_mac_v6
+            .ip6_vmac
             .update(as_bytes(&key), &existing, MapFlags::ANY)
             .expect("pre-insert authoritative binding");
 
@@ -409,14 +408,13 @@ mod tests {
         let (skel, mut ctx, backing) = load_tc_lan_dao_skel();
 
         // Pre-insert a DAD-learned binding owned by a different host.
-        let mut key = mac_key_v6::default();
+        let mut key = vmac6_key { ifindex: TEST_IFINDEX, ..Default::default() };
         key.addr.in6_u.u6_addr8 = target.to_bits().to_be_bytes();
-        let mut existing = vec![0u8; 20];
-        existing[0..4].copy_from_slice(&TEST_IFINDEX.to_le_bytes());
+        let mut existing = vec![0u8; size_of::<crate::maps::VmacValue>()];
         existing[4..10].copy_from_slice(&other_mac);
         existing[18] = 1; // LD_MAC_SOURCE_DAD
         skel.maps
-            .ip_mac_v6
+            .ip6_vmac
             .update(as_bytes(&key), &existing, MapFlags::ANY)
             .expect("pre-insert DAD-sourced binding");
 
@@ -460,14 +458,13 @@ mod tests {
         let (skel, mut ctx, backing) = load_tc_lan_dao_skel();
 
         // Pre-insert a DAD-learned binding owned by the same host as the frame.
-        let mut key = mac_key_v6::default();
+        let mut key = vmac6_key { ifindex: TEST_IFINDEX, ..Default::default() };
         key.addr.in6_u.u6_addr8 = target.to_bits().to_be_bytes();
-        let mut existing = vec![0u8; 20];
-        existing[0..4].copy_from_slice(&TEST_IFINDEX.to_le_bytes());
+        let mut existing = vec![0u8; size_of::<crate::maps::VmacValue>()];
         existing[4..10].copy_from_slice(&CLIENT_MAC);
         existing[18] = 1; // LD_MAC_SOURCE_DAD
         skel.maps
-            .ip_mac_v6
+            .ip6_vmac
             .update(as_bytes(&key), &existing, MapFlags::ANY)
             .expect("pre-insert DAD-sourced binding");
 
@@ -503,7 +500,7 @@ mod tests {
         packet[38..54].copy_from_slice(&unicast_dst.octets());
 
         let ret = run_dao_case(&packet, |skel| {
-            assert!(lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none());
+            assert!(lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none());
         });
         assert_eq!(ret, -1);
     }
@@ -520,7 +517,7 @@ mod tests {
         packet[38..54].copy_from_slice(&other_snma.octets());
 
         let ret = run_dao_case(&packet, |skel| {
-            assert!(lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none());
+            assert!(lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none());
         });
         assert_eq!(ret, -1);
     }
@@ -536,7 +533,7 @@ mod tests {
         packet[0..6].copy_from_slice(&[0x33, 0x33, 0xff, 0x00, 0x00, 0x02]);
 
         let ret = run_dao_case(&packet, |skel| {
-            assert!(lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none());
+            assert!(lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none());
         });
         assert_eq!(ret, -1);
     }
@@ -551,7 +548,7 @@ mod tests {
         packet[22..38].copy_from_slice(&src.octets());
 
         let ret = run_dao_case(&packet, |skel| {
-            assert!(lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none());
+            assert!(lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none());
         });
         assert_eq!(ret, -1);
     }
@@ -564,7 +561,7 @@ mod tests {
         packet[54] = 128; // ICMPv6 type = echo request
 
         let ret = run_dao_case(&packet, |skel| {
-            assert!(lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none());
+            assert!(lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none());
         });
         assert_eq!(ret, -1);
     }
@@ -574,7 +571,7 @@ mod tests {
     fn tc_lan_dao_skips_link_local_target() {
         let target = Ipv6Addr::from_str("fe80::1").unwrap();
         let ret = run_dao_case(&simple_ipv6_ns_dad(CLIENT_MAC, target), |skel| {
-            assert!(lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none());
+            assert!(lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none());
         });
         assert_eq!(ret, -1);
     }
@@ -607,7 +604,7 @@ mod tests {
 
         ringbuf.poll(Duration::from_millis(100)).expect("poll ringbuf");
         assert!(
-            lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none(),
+            lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none(),
             "out-of-subnet target must not be learned"
         );
         assert_eq!(*events.lock().unwrap(), 0, "no event for out-of-subnet target");
@@ -645,7 +642,7 @@ mod tests {
 
         ringbuf.poll(Duration::from_millis(100)).expect("poll ringbuf");
         assert!(
-            lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none(),
+            lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none(),
             "router's own address must not be learned"
         );
         assert_eq!(*events.lock().unwrap(), 0, "no event for router's own address");
@@ -683,7 +680,7 @@ mod tests {
 
         ringbuf.poll(Duration::from_millis(100)).expect("poll ringbuf");
         assert!(
-            lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none(),
+            lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none(),
             "subnet-router anycast must not be learned"
         );
         assert_eq!(*events.lock().unwrap(), 0, "no event for subnet-router anycast");
@@ -710,7 +707,7 @@ mod tests {
         let ret = run_on_skel(&skel, &mut ctx, &simple_ipv6_ns_dad(CLIENT_MAC, target));
         assert_eq!(ret, -1, "expected TC_ACT_UNSPEC");
         assert!(
-            lookup_mac_v6(&skel.maps.ip_mac_v6, target).is_none(),
+            lookup_mac_v6(&skel.maps.ip6_vmac, target).is_none(),
             "other-interface subnet must not be learned"
         );
 
@@ -729,20 +726,20 @@ mod tests {
         let ret = run_dao_case_with_setup(
             &simple_ipv6_ns_dad(CLIENT_MAC, target),
             |skel| {
-                let mut key = mac_key_v6::default();
+                let mut key = vmac6_key { ifindex: TEST_IFINDEX, ..Default::default() };
                 key.addr.in6_u.u6_addr8 = target.to_bits().to_be_bytes();
-                let mut existing = vec![0u8; 20];
+                let mut existing = vec![0u8; size_of::<crate::maps::VmacValue>()];
                 existing[4..10].copy_from_slice(&existing_mac);
                 existing[10..16].copy_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
                 existing[16..18].copy_from_slice(&0x86dd_u16.to_be_bytes());
                 skel.maps
-                    .ip_mac_v6
+                    .ip6_vmac
                     .update(as_bytes(&key), &existing, MapFlags::ANY)
                     .expect("pre-insert binding");
             },
             |skel| {
                 let (mac, ifindex) =
-                    lookup_mac_v6(&skel.maps.ip_mac_v6, target).expect("binding must still exist");
+                    lookup_mac_v6(&skel.maps.ip6_vmac, target).expect("binding must still exist");
                 assert_eq!(
                     mac, existing_mac,
                     "existing binding must not be overwritten by a DAD frame"

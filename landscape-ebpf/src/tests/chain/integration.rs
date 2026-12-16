@@ -128,11 +128,12 @@ fn tc_lan_ingress_redirect() {
         dummy_recv_count(&dummy.maps.dummy_recv_map, false) == 1
     });
 
-    // the sender MAC/IP was learned (learn_src_ip_mac_v4_tc)
-    let mut mac_key = [0u8; 4];
-    mac_key.copy_from_slice(&[10, 0, 0, 1]);
-    let learned = skel.maps.ip_mac_v4.lookup(&mac_key, MapFlags::ANY).unwrap();
-    let raw = learned.expect("ip_mac_v4 should have learned the sender 10.0.0.1");
+    // the sender MAC/IP was learned (learn_src_ip4_vmac_tc)
+    let mut mac_key = [0u8; size_of::<crate::maps::Vmac4Key>()];
+    mac_key[..4].copy_from_slice(&[10, 0, 0, 1]);
+    mac_key[4..].copy_from_slice(&env.h_i.to_ne_bytes());
+    let learned = skel.maps.ip4_vmac.lookup(&mac_key, MapFlags::ANY).unwrap();
+    let raw = learned.expect("ip4_vmac should have learned the sender 10.0.0.1");
     assert_eq!(&raw[4..10], &[0x02, 0, 0, 0, 0, 0x01], "learned sender MAC");
 
     drop(dummy);

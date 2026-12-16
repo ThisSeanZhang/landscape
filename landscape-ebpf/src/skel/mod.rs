@@ -11,9 +11,6 @@
 //! `crate::tests` / `crate::bench`.
 
 #[rustfmt::skip]
-#[path = "../bpf_rs/neigh_update.skel.rs"]
-pub mod neigh_update;
-#[rustfmt::skip]
 #[path = "../bpf_rs/pppoe_client.skel.rs"]
 pub mod pppoe_client;
 #[rustfmt::skip]

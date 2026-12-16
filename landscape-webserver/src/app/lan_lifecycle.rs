@@ -165,10 +165,13 @@ impl LandscapeApp {
         }
         if networks.is_empty() && current.is_none() {
             applied.members.clear();
+            managed.lan_lifecycle.rt.set_vmac_topology(Default::default())?;
             applied.missing_ports.clear();
             return Ok(());
         }
-        let update = service.reconcile(mac).await?;
+        let update = service
+            .reconcile_live(mac, &managed.lan_lifecycle.rt, &mut applied.members, current.as_ref())
+            .await?;
         applied.missing_ports = update.missing_ports;
         let routes = managed.route_lan_service.list().await?;
         for network in &networks {

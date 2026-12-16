@@ -297,8 +297,8 @@ keep_going:
 static __noinline int xdp_route4_lan_redirect_check_in_lan(struct xdp_md *ctx,
                                                            struct route4_context *context) {
     struct route4_lan_key key = {.prefixlen = 32, .addr = context->daddr};
-    struct mac_key_v4 mac_key = {.addr = context->daddr};
-    struct mac_value_v4 *mac_val;
+    struct vmac4_key mac_key = {.addr = context->daddr};
+    struct vmac_value *mac_val;
     int ret;
 
     struct route4_lan_info *lan_info = bpf_map_lookup_elem(&rt4_lan_map, &key);
@@ -314,7 +314,8 @@ static __noinline int xdp_route4_lan_redirect_check_in_lan(struct xdp_md *ctx,
 
     if (lan_info->has_mac) {
         mac_key.addr = lan_info->route_type == ROUTE_TYPE_NEXTHOP ? lan_info->addr : context->daddr;
-        mac_val = bpf_map_lookup_elem(&ip_mac_v4, &mac_key);
+        mac_key.ifindex = lan_info->ifindex;
+        mac_val = bpf_map_lookup_elem(&ip4_vmac, &mac_key);
         if (mac_val) {
             void *data = (void *)(long)ctx->data;
             void *data_end = (void *)(long)ctx->data_end;
@@ -336,13 +337,14 @@ static __noinline int xdp_route4_lan_redirect_check_in_lan(struct xdp_md *ctx,
         fib.ifindex = ctx->ingress_ifindex;
 
         int rc = bpf_fib_lookup(ctx, &fib, sizeof(fib), BPF_FIB_LOOKUP_DIRECT);
-        if (rc == BPF_FIB_LKUP_RET_SUCCESS) {
+        if (rc == BPF_FIB_LKUP_RET_SUCCESS && fib.ifindex == lan_info->ifindex) {
             if (fib.ifindex == ctx->ingress_ifindex) return XDP_PASS;
 
-            struct mac_value_v4 new_val = {.ifindex = lan_info->ifindex, .proto = ETH_IPV4};
+            struct vmac_value new_val = {.member_ifindex = lan_info->vid ? 0 : lan_info->ifindex,
+                                         .proto = ETH_IPV4};
             __builtin_memcpy(new_val.mac, fib.dmac, 6);
             __builtin_memcpy(new_val.dev_mac, lan_info->mac_addr, 6);
-            bpf_map_update_elem(&ip_mac_v4, &mac_key, &new_val, BPF_ANY);
+            bpf_map_update_elem(&ip4_vmac, &mac_key, &new_val, BPF_NOEXIST);
 
             void *data = (void *)(long)ctx->data;
             void *data_end = (void *)(long)ctx->data_end;
@@ -363,7 +365,7 @@ static __noinline int xdp_route4_lan_redirect_check_in_lan(struct xdp_md *ctx,
 static __noinline int xdp_route6_lan_redirect_check_in_lan(struct xdp_md *ctx,
                                                            struct route6_context *context) {
     struct route6_lan_key key = {.prefixlen = 128};
-    struct mac_value_v6 *mac_val;
+    struct vmac_value *mac_val;
     COPY_ADDR_FROM(key.addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8);
 
     struct route6_lan_info *lan_info = bpf_map_lookup_elem(&rt6_lan_map, &key);
@@ -380,11 +382,11 @@ static __noinline int xdp_route6_lan_redirect_check_in_lan(struct xdp_md *ctx,
         return XDP_PASS;
 
     if (lan_info->has_mac) {
-        struct mac_key_v6 hop_key = {};
+        struct vmac6_key hop_key = {.ifindex = lan_info->ifindex};
         COPY_ADDR_FROM(hop_key.addr.in6_u.u6_addr32, lan_info->route_type == ROUTE_TYPE_NEXTHOP
                                                          ? lan_info->addr.in6_u.u6_addr32
                                                          : context->daddr.in6_u.u6_addr32);
-        mac_val = bpf_map_lookup_elem(&ip_mac_v6, &hop_key);
+        mac_val = bpf_map_lookup_elem(&ip6_vmac, &hop_key);
         if (mac_val) {
             void *data = (void *)(long)ctx->data;
             void *data_end = (void *)(long)ctx->data_end;
@@ -403,13 +405,14 @@ static __noinline int xdp_route6_lan_redirect_check_in_lan(struct xdp_md *ctx,
         fib.ifindex = ctx->ingress_ifindex;
 
         int rc = bpf_fib_lookup(ctx, &fib, sizeof(fib), BPF_FIB_LOOKUP_DIRECT);
-        if (rc == BPF_FIB_LKUP_RET_SUCCESS) {
+        if (rc == BPF_FIB_LKUP_RET_SUCCESS && fib.ifindex == lan_info->ifindex) {
             if (fib.ifindex == ctx->ingress_ifindex) return XDP_PASS;
 
-            struct mac_value_v6 new_val = {.ifindex = lan_info->ifindex, .proto = ETH_IPV6};
+            struct vmac_value new_val = {.member_ifindex = lan_info->vid ? 0 : lan_info->ifindex,
+                                         .proto = ETH_IPV6};
             __builtin_memcpy(new_val.mac, fib.dmac, 6);
             __builtin_memcpy(new_val.dev_mac, lan_info->mac_addr, 6);
-            bpf_map_update_elem(&ip_mac_v6, &hop_key, &new_val, BPF_ANY);
+            bpf_map_update_elem(&ip6_vmac, &hop_key, &new_val, BPF_NOEXIST);
 
             void *data = (void *)(long)ctx->data;
             void *data_end = (void *)(long)ctx->data_end;
@@ -633,7 +636,7 @@ int xdp_lan_route(struct xdp_md *ctx) {
         }
         if (ret) return ret;
 
-        learn_src_ip_mac_v4_xdp(ctx, &u.v4);
+        learn_src_ip4_vmac_xdp(ctx, &u.v4);
         ret = xdp_route4_lan_redirect_check_in_lan(ctx, &u.v4);
         if (ret) return ret;
 
@@ -662,7 +665,7 @@ int xdp_lan_route(struct xdp_md *ctx) {
         }
         if (ret) return ret;
 
-        learn_src_ip_mac_v6_xdp(ctx, &u.v6);
+        learn_src_ip6_vmac_xdp(ctx, &u.v6);
         ret = xdp_route6_lan_redirect_check_in_lan(ctx, &u.v6);
         if (ret) return ret;
 

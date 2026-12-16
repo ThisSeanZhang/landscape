@@ -10,7 +10,7 @@ use zerocopy::IntoBytes;
 use landscape_common::net::MacAddr;
 
 use crate::landscape::OwnedOpenObject;
-use crate::tests::helper::map::insert_ip_mac_v4;
+use crate::tests::helper::map::insert_ip4_vmac;
 use crate::tests::pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn};
 
 use super::{LAN_HOST, V6_SRC};
@@ -153,7 +153,7 @@ fn off_link_uses_the_confirmed_gateway_mac() {
 fn on_link_uses_the_neighbour_mac() {
     let mut root = load_root(binding());
     set_confirmed(&mut root, &GW_MAC);
-    insert_ip_mac_v4(&root.skel.maps.ip_mac_v4, PEER, PEER_MAC, MacAddr::from(SRC), IFINDEX);
+    insert_ip4_vmac(&root.skel.maps.ip4_vmac, PEER, PEER_MAC, MacAddr::from(SRC), IFINDEX);
     let pkt = simple_ipv4_tcp(LAN_HOST, PEER);
     let (ret, out) = run_root(&root, &pkt);
     assert_eq!(ret, XDP_PASS);

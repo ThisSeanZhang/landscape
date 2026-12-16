@@ -120,12 +120,12 @@ pub fn init_tc_wan_route(
         "tc_wan_egress reuse route_cache"
     )?;
     crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.ip_mac_v4, &paths.ip_mac_v4),
-        "tc_wan_egress pin ip_mac_v4"
+        pin_and_reuse_map(&mut open_skel.maps.ip4_vmac, &paths.ip4_vmac),
+        "tc_wan_egress pin ip4_vmac"
     )?;
     crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.ip_mac_v6, &paths.ip_mac_v6),
-        "tc_wan_egress pin ip_mac_v6"
+        pin_and_reuse_map(&mut open_skel.maps.ip6_vmac, &paths.ip6_vmac),
+        "tc_wan_egress pin ip6_vmac"
     )?;
     crate::bpf_ctx!(
         pin_and_reuse_map(&mut open_skel.maps.xdp_redirect_able, &paths.xdp_redirect_able),

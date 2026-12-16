@@ -576,9 +576,17 @@ pub(crate) fn init_path(paths: &LandscapeMapPath) {
     flow_wanip::init_flow_l4_rule_map(&paths.flow_l4_rule_map)
         .expect("init flow_l4_rule_map failed");
 
-    // IP <-> MAC + DAD NS events
-    mac::init_ip_mac_v4(&paths.ip_mac_v4).expect("init ip_mac_v4 failed");
-    mac::init_ip_mac_v6(&paths.ip_mac_v6).expect("init ip_mac_v6 failed");
+    // Retire the two legacy pins in this runtime's exclusive map space.
+    for name in ["ip_mac_v4", "ip_mac_v6"] {
+        if let Err(e) = std::fs::remove_file(paths.root.join(name))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%e, name, "unable to retire obsolete neighbour pin");
+        }
+    }
+    // Per-boot VMAC tables and DAD NS events
+    mac::init_ip4_vmac(&paths.ip4_vmac).expect("init ip4_vmac failed");
+    mac::init_ip6_vmac(&paths.ip6_vmac).expect("init ip6_vmac failed");
     mac::init_ip6_dao_events(&paths.ip6_dao_events).expect("init ip6_dao_events failed");
 
     // XDP redirect ability
@@ -620,8 +628,8 @@ pub(crate) fn init_maps_for_test(paths: &LandscapeMapPath) {
     flow_wanip::init_flow6_ip_map(&paths.flow6_ip_map).expect("test init flow6_ip_map");
     flow_wanip::init_flow_l4_rule_map(&paths.flow_l4_rule_map).expect("test init flow_l4_rule_map");
 
-    mac::init_ip_mac_v4(&paths.ip_mac_v4).expect("test init ip_mac_v4");
-    mac::init_ip_mac_v6(&paths.ip_mac_v6).expect("test init ip_mac_v6");
+    mac::init_ip4_vmac(&paths.ip4_vmac).expect("test init ip4_vmac");
+    mac::init_ip6_vmac(&paths.ip6_vmac).expect("test init ip6_vmac");
     mac::init_ip6_dao_events(&paths.ip6_dao_events).expect("test init ip6_dao_events");
     redirect_able::init_xdp_redirect_able(&paths.xdp_redirect_able)
         .expect("test init xdp_redirect_able");
@@ -661,8 +669,8 @@ mod tests {
         }
 
         assert_default_zero!(
-            MacKeyV4,
-            MacKeyV6,
+            Vmac4Key,
+            Vmac6Key,
             Ipv4LpmKey,
             Ipv6LpmKey,
             FlowMatchKey,
@@ -1123,8 +1131,8 @@ mod tests {
                 flow_dns::FLOW6_DNS_MAP_PIN,
                 flow_wanip::FLOW6_IP_MAP_PIN,
                 flow_wanip::FLOW_L4_RULE_MAP_PIN,
-                mac::IP_MAC_V4_PIN,
-                mac::IP_MAC_V6_PIN,
+                mac::IP4_VMAC_PIN,
+                mac::IP6_VMAC_PIN,
                 mac::IP6_DAO_EVENTS_PIN,
                 redirect_able::XDP_REDIRECT_ABLE_PIN,
             ] {

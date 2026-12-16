@@ -16,7 +16,7 @@
 //!    -> `test_lan_handoff` (missing metadata cannot fall back to ordinary routing)
 //!    -> `tc_wan_egress_route` (`ls_wan_e_tails` cleared so only `tc_cb_forwarded`
 //!    and matching `CHAIN` can enter `tc_wan_egress_roots[CHAIN]`)
-//!    -> `tc_wan_egress_root` (reuses `ip_mac_v4` with conflicting `NEIGH_MAC`,
+//!    -> `tc_wan_egress_root` (reuses `ip4_vmac` with conflicting `NEIGH_MAC`,
 //!    configured with `CONFIRMED_MAC` + `WAN_MAC`)
 //!    -> raw `AF_PACKET` capture bound strictly to the WAN peer veth.
 //!
@@ -31,7 +31,7 @@
 //!      `xdp_handoff_meta` observed from Stage 1 into the exact `TestSkb` that
 //!      `tc_cb_mark_forwarded` stamps (`cb[0] = 1`, `cb[1] = chain << 16`).
 //!    - **Measured (Stage 2)**: real `tc_wan_egress_route` (`ls_wan_e_tails`
-//!      cleared) -> tail call -> real `tc_wan_egress_root` (reusing `ip_mac_v4`),
+//!      cleared) -> tail call -> real `tc_wan_egress_root` (reusing `ip4_vmac`),
 //!      fed both real post-XDP frames from Stage 1, asserting both produce the
 //!      same `(CONFIRMED_MAC, WAN_MAC)` Ethernet header.
 
@@ -126,9 +126,9 @@ fn load_wan_egress_root<'obj>(
     let mut builder = TcWanEgressRootSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(pin_root).unwrap();
     let mut open = builder.open(obj).expect("open tc_wan_egress_root");
-    // Reuse ip_mac_v4 so the conflicting NEIGH_MAC seeded by the fixture is
+    // Reuse ip4_vmac so the conflicting NEIGH_MAC seeded by the fixture is
     // visible to the root and confirmed_gateway_mac must beat it.
-    pin_and_reuse_map(&mut open.maps.ip_mac_v4, &paths.ip_mac_v4).unwrap();
+    pin_and_reuse_map(&mut open.maps.ip4_vmac, &paths.ip4_vmac).unwrap();
     open.maps.rodata_data.as_deref_mut().unwrap().egress_binding = egress_binding_for(wan_ifindex);
     let mut skel = open.load().expect("load tc_wan_egress_root");
     let bss = skel.maps.bss_data.as_deref_mut().unwrap();
@@ -146,8 +146,8 @@ fn load_wan_egress_route<'obj>(
     let mut builder = TcWanEgressRouteSkelBuilder::default();
     builder.object_builder_mut().pin_root_path(pin_root).unwrap();
     let mut open = builder.open(obj).expect("open tc_wan_egress_route");
-    pin_and_reuse_map(&mut open.maps.ip_mac_v4, &paths.ip_mac_v4).unwrap();
-    pin_and_reuse_map(&mut open.maps.ip_mac_v6, &paths.ip_mac_v6).unwrap();
+    pin_and_reuse_map(&mut open.maps.ip4_vmac, &paths.ip4_vmac).unwrap();
+    pin_and_reuse_map(&mut open.maps.ip6_vmac, &paths.ip6_vmac).unwrap();
     let skel = open.load().expect("load tc_wan_egress_route");
 
     // Clear all normal egress route workers so tc_wan_egress_route can ONLY
@@ -340,8 +340,8 @@ fn run_live_veth(ingress: LanIngress) {
     tb.object_builder_mut().pin_root_path(&pin_root).unwrap();
     let mut topen = tb.open(&mut tobj).expect("open tc_lan_route");
     case.reuse_cache(&mut topen.maps.rt_cache_ctrl_map, &mut topen.maps.rt_cache_arena);
-    pin_and_reuse_map(&mut topen.maps.ip_mac_v4, &paths.ip_mac_v4).unwrap();
-    pin_and_reuse_map(&mut topen.maps.ip_mac_v6, &paths.ip_mac_v6).unwrap();
+    pin_and_reuse_map(&mut topen.maps.ip4_vmac, &paths.ip4_vmac).unwrap();
+    pin_and_reuse_map(&mut topen.maps.ip6_vmac, &paths.ip6_vmac).unwrap();
     pin_and_reuse_map(&mut topen.maps.xdp_redirect_able, &paths.xdp_redirect_able).unwrap();
     let tskel = topen.load().expect("load tc_lan_route");
     let mut obj = MaybeUninit::uninit();
@@ -393,7 +393,14 @@ fn run_live_veth(ingress: LanIngress) {
         // Both helpers return TC_ACT_REDIRECT under TEST_RUN. Without a kernel
         // route/neighbour for this gateway, only direct redirect reaches the WAN
         // root and delivers the data frame on the isolated peer.
-        tskel.maps.ip_mac_v6.delete(&GW6.octets()).unwrap();
+        tskel
+            .maps
+            .ip6_vmac
+            .delete(crate::tests::helper::map::as_bytes(&crate::maps::Vmac6Key {
+                addr: GW6.octets(),
+                ifindex: wan_ifindex,
+            }))
+            .unwrap();
         assert_eq!(check_wire("cached, absent gateway neighbour"), cold);
     }
     case.use_reverse_cache();
@@ -947,8 +954,8 @@ fn p1_316_05_xdp_meta_adjust_failure_falls_back_to_xdp_pass_and_counts() {
         tb.object_builder_mut().pin_root_path(&pin_root).unwrap();
         let mut topen = tb.open(&mut tobj).expect("open tc_lan_route");
         case.reuse_cache(&mut topen.maps.rt_cache_ctrl_map, &mut topen.maps.rt_cache_arena);
-        pin_and_reuse_map(&mut topen.maps.ip_mac_v4, &paths.ip_mac_v4).unwrap();
-        pin_and_reuse_map(&mut topen.maps.ip_mac_v6, &paths.ip_mac_v6).unwrap();
+        pin_and_reuse_map(&mut topen.maps.ip4_vmac, &paths.ip4_vmac).unwrap();
+        pin_and_reuse_map(&mut topen.maps.ip6_vmac, &paths.ip6_vmac).unwrap();
         pin_and_reuse_map(&mut topen.maps.xdp_redirect_able, &paths.xdp_redirect_able).unwrap();
         let tskel = topen.load().expect("load tc_lan_route");
 

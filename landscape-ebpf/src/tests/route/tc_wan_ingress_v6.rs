@@ -20,7 +20,7 @@ use crate::{
         helper::map::{
             LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, RouteCacheMaps, TARGET_IFINDEX,
             WAN_CACHE, WAN_IFINDEX, WAN_ROUTE_TYPE, as_bytes, create_route6_cache_inner_map,
-            insert_ip_mac_v6, insert_route6_lan_entry, lookup_rt6_cache_l2_typed,
+            insert_ip6_vmac, insert_route6_lan_entry, lookup_rt6_cache_l2_typed,
             put_rt6_cache_l2_entry, put_rt6_cache_value,
         },
         isolated_pin_root,
@@ -276,7 +276,9 @@ fn wan6_ingress_has_mac_entry_rewrites_header_then_redirects() {
     seed_lan_entry(&skel, true);
     let host_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, lan_client(), host_mac, dev_mac, TARGET_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, lan_client(), host_mac, dev_mac, TARGET_IFINDEX);
+    // A different interface learned the same IP more recently.
+    insert_ip6_vmac(&skel.maps.ip6_vmac, lan_client(), dev_mac, host_mac, WAN_IFINDEX);
 
     let (ret, out) = run_wan6_ingress(&skel, &reply_pkt(), &mut wan_ctx(INGRESS_STATIC_MARK));
 
@@ -318,7 +320,7 @@ fn wan6_ingress_has_mac_entry_without_ip_mac_falls_to_neigh() {
     load_skel!("tc-wan6-macmiss", skel);
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
     seed_lan_entry(&skel, true);
-    // no ip_mac_v6 entry for daddr
+    // no ip6_vmac entry for daddr
 
     let pkt = reply_pkt();
     let (ret, out) = run_wan6_ingress(&skel, &pkt, &mut wan_ctx(0));
@@ -336,7 +338,7 @@ fn wan6_ingress_raw_l3_frame_prepends_mac_and_redirects() {
     seed_lan_entry(&skel, true);
     let host_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, lan_client(), host_mac, dev_mac, TARGET_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, lan_client(), host_mac, dev_mac, TARGET_IFINDEX);
 
     let raw = &simple_ipv6_tcp_syn(public_src(), lan_client())[14..]; // strip eth
     let mut ctx = TestSkb {
@@ -502,8 +504,8 @@ fn wan6_ingress_nexthop_entry_resolves_mac_by_nh_addr() {
     );
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v6(
-        &skel.maps.ip_mac_v6,
+    insert_ip6_vmac(
+        &skel.maps.ip6_vmac,
         Ipv6Addr::from_str("fd00::1").unwrap(),
         gw_mac,
         gw_dev,
@@ -521,7 +523,7 @@ fn wan6_ingress_nexthop_entry_resolves_mac_by_nh_addr() {
 
 #[test]
 fn wan6_ingress_nexthop_without_mac_falls_to_neigh() {
-    // F1 NEXTHOP + has_mac but no ip_mac_v6[nexthop]: falls into
+    // F1 NEXTHOP + has_mac but no ip6_vmac[nexthop]: falls into
     // bpf_redirect_neigh with the nexthop address as parameter.
     load_skel!("tc-wan6-nexthop-miss", skel);
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
@@ -535,7 +537,7 @@ fn wan6_ingress_nexthop_without_mac_falls_to_neigh() {
         true,
         [0x02, 0xee, 0xdd, 0xcc, 0xbb, 0xaa],
     );
-    // no ip_mac_v6 entry for the nexthop
+    // no ip6_vmac entry for the nexthop
 
     let pkt = reply_pkt();
     let (ret, out) = run_wan6_ingress(&skel, &pkt, &mut wan_ctx(0));

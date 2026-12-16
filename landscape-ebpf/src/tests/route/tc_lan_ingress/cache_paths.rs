@@ -33,7 +33,7 @@ fn lan_ingress_lan_cache_hit_short_circuits_without_learning() {
     );
     assert_eq!(forwarded, 1, "route4_redirect_by_cached_target stamps the cb forwarded flag");
     assert!(
-        lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_none(),
+        lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_none(),
         "learning must not run on the cache fast path"
     );
 }
@@ -69,7 +69,7 @@ fn lan_ingress_lan_cache_zero_ifindex_misses_and_rebuilds_like_empty_cache() {
         let (ret, _out, mark, forwarded) = run_lan_ingress(&skel, &pkt, &mut ctx);
         let cache = lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr())
             .expect("slow-path redirect must populate/rebuild the LAN cache entry");
-        let learned = lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_some();
+        let learned = lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_some();
         (ret, mark, forwarded, cache.ifindex, cache.mark_value, learned)
     };
 
@@ -112,7 +112,7 @@ fn lan_ingress_lan_cache_same_ifindex_entry_hands_to_stack() {
 #[test]
 fn lan_ingress_lan_cache_has_mac_entry_defers_rewrite_to_root() {
     // The cached target is a WAN link.  Even with has_mac set on the cached
-    // target and a resolvable ip_mac_v4 entry, LAN ingress must only hand the
+    // target and a resolvable ip4_vmac entry, LAN ingress must only hand the
     // packet to that link's root, which owns the single Ethernet rewrite.
     load_skel!("tc-lan-flow-cache-gwmac", skel);
     create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
@@ -128,7 +128,7 @@ fn lan_ingress_lan_cache_has_mac_entry_defers_rewrite_to_root() {
     );
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v4(&skel.maps.ip_mac_v4, wan_gateway(), gw_mac, gw_dev, TARGET_IFINDEX);
+    insert_ip4_vmac(&skel.maps.ip4_vmac, wan_gateway(), gw_mac, gw_dev, TARGET_IFINDEX);
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let (ret, out, mark, forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
@@ -212,7 +212,7 @@ fn lan_ingress_lan_cache_zero_ifindex_default_flow_without_slot_drops() {
         "stale cached mark B must not leak onto the packet"
     );
     assert!(
-        lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_some(),
+        lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_some(),
         "true cache miss must run slow-path neighbour learning"
     );
 }
@@ -269,7 +269,7 @@ fn lan_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
         "WAN-cache hit must not run flow verdict"
     );
     assert!(
-        lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_none(),
+        lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_none(),
         "WAN-cache hit must skip slow-path neighbour learning"
     );
     assert!(
@@ -320,7 +320,7 @@ fn lan_ingress_wan_cache_hit_defers_header_rewrite_to_link_root() {
 
     let next_hop = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
-    insert_ip_mac_v4(&skel.maps.ip_mac_v4, remote_wan_addr(), next_hop, dev_mac, TARGET_IFINDEX);
+    insert_ip4_vmac(&skel.maps.ip4_vmac, remote_wan_addr(), next_hop, dev_mac, TARGET_IFINDEX);
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let (ret, out, mark, forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
@@ -344,7 +344,7 @@ fn lan_ingress_wan_cache_hit_does_not_resolve_gateway_mac() {
 
     let gateway_mac = MacAddr::from_str("02:66:77:88:99:aa").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ef").unwrap();
-    insert_ip_mac_v4(&skel.maps.ip_mac_v4, wan_gateway(), gateway_mac, dev_mac, TARGET_IFINDEX);
+    insert_ip4_vmac(&skel.maps.ip4_vmac, wan_gateway(), gateway_mac, dev_mac, TARGET_IFINDEX);
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let (ret, out, _mark, _forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
@@ -369,7 +369,7 @@ fn lan_ingress_wan_cache_hit_without_any_ip_mac_defers_to_root() {
 #[test]
 fn lan_ingress_wan_cache_no_mac_entry_redirects_directly() {
     // route4_search_cache_in_lan !target_has_mac row: a mac-less WAN-cache
-    // entry redirects immediately, without touching ip_mac_v4 or the packet.
+    // entry redirects immediately, without touching ip4_vmac or the packet.
     load_skel!("tc-lan-flow-wan-cache-nomac", skel);
     create_route4_cache_inner_map(&skel.maps, WAN_CACHE);
     put_wan_cache_with_chain(&skel, TARGET_IFINDEX, false, 0);
@@ -414,5 +414,5 @@ fn lan_ingress_wan_cache_zero_ifindex_drops_without_rerouting_to_alternative() {
     assert_eq!(ret, RET_SHOT, "zero-ifindex WAN-cache hit must drop without rerouting");
     assert_eq!(forwarded, 0);
     assert_eq!(mark, normal_mark(FlowMarkAction::KeepGoing, 0, false));
-    assert!(lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_none());
+    assert!(lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_none());
 }

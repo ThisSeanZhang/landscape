@@ -35,7 +35,7 @@ use libbpf_rs::{
 
 use crate::tests::{
     helper::map::{
-        LAN_ROUTE_TYPE, TARGET_IFINDEX, WAN_ROUTE_TYPE, insert_ip_mac_v6, insert_route4_lan_entry,
+        LAN_ROUTE_TYPE, TARGET_IFINDEX, WAN_ROUTE_TYPE, insert_ip6_vmac, insert_route4_lan_entry,
         insert_route6_lan_entry,
     },
     isolated_pin_root,
@@ -262,8 +262,8 @@ fn v6_lan_other_with_mac_rewrites_and_redirects() {
     let skel = open.load().unwrap();
 
     let host_mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
-    insert_ip_mac_v6(
-        &skel.maps.ip_mac_v6,
+    insert_ip6_vmac(
+        &skel.maps.ip6_vmac,
         v6_dst(),
         mac(host_mac),
         mac([0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee]),
@@ -318,13 +318,7 @@ fn v6_f2_same_iface_hairpin_rewrites_and_reinjects() {
 
     let host_mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
     let ip_mac_dev = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
-    insert_ip_mac_v6(
-        &skel.maps.ip_mac_v6,
-        v6_dst(),
-        mac(host_mac),
-        mac(ip_mac_dev),
-        TARGET_IFINDEX,
-    );
+    insert_ip6_vmac(&skel.maps.ip6_vmac, v6_dst(), mac(host_mac), mac(ip_mac_dev), 0);
     insert_route6_lan_entry(
         &skel.maps.rt6_lan_map,
         128,

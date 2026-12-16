@@ -64,6 +64,10 @@ fn xdp_firewall_pipeline() {
     let mut wr_obj = std::mem::MaybeUninit::uninit();
     let mut wr_open = wr_b.open(&mut wr_obj).unwrap();
     maps.reuse_route_cache(&mut wr_open.maps.rt_cache_ctrl_map, &mut wr_open.maps.rt_cache_arena);
+    // Production shares neighbour maps explicitly. The WAN reply needs the
+    // binding learned on LAN ingress because this fixture has no TC fallback.
+    wr_open.maps.ip4_vmac.reuse_fd(lr.maps.ip4_vmac.as_fd()).unwrap();
+    wr_open.maps.ip6_vmac.reuse_fd(lr.maps.ip6_vmac.as_fd()).unwrap();
     let wr = wr_open.load().unwrap();
 
     let d1_b = TestXdpDummySkelBuilder::default();

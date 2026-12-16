@@ -20,7 +20,7 @@ fn lan_ingress_arp_frame_passes_untouched() {
     assert_eq!(out, pkt, "ARP frame must not be modified");
     assert_eq!(mark, 0, "no mark must be written");
     assert!(
-        lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_none(),
+        lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_none(),
         "nothing may be learned from a non-IP frame"
     );
 }
@@ -49,7 +49,7 @@ fn lan_ingress_ipv6_frame_hands_to_stack() {
     assert_eq!(ret, RET_OK, "v6 frame must pass the v4 worker");
     assert_eq!(out, pkt);
     assert_eq!(mark, 0);
-    assert!(lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_none());
+    assert!(lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_none());
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn lan_ingress_broadcast_dst_hands_to_stack() {
 
     assert_eq!(ret, RET_UNSPEC, "broadcast must hand to the stack (UNSPEC)");
     assert_eq!(mark, 0, "no mark must be written");
-    assert!(lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_none());
+    assert!(lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_none());
     assert!(
         lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), Ipv4Addr::BROADCAST).is_none()
     );
@@ -85,7 +85,7 @@ fn lan_ingress_unspecified_and_multicast_dst_hands_to_stack() {
         assert_eq!(mark, 0, "no mark must be written");
     }
     assert!(
-        lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_none(),
+        lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_none(),
         "nothing may be learned from broadcast-like frames"
     );
 }
@@ -112,7 +112,7 @@ fn lan_ingress_default_flow_without_slot_target_drops() {
         "mark stays a Normal-layout zero mark"
     );
     assert!(
-        lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_some(),
+        lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_some(),
         "neighbour learning happens before the verdict/lookup"
     );
     assert!(
@@ -140,10 +140,10 @@ fn lan_ingress_flow_redirect_populates_lan_cache() {
     assert_eq!(cache.mark_value, FLOW_REDIRECT_MARK);
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
 
-    let (mac, _dev, ifindex) =
-        lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).expect("sender must be learned");
+    let (mac, _dev, ifindex) = lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr())
+        .expect("sender must be learned");
     assert_eq!(mac, CLIENT_MAC);
-    assert_eq!(ifindex, WAN_IFINDEX, "learned ifindex must be the ingress ifindex");
+    assert_eq!(ifindex, LOOPBACK_IFINDEX, "learn the physical ingress member");
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn lan_ingress_flow_drop_shots_with_untouched_mark() {
 
     assert_eq!(ret, RET_SHOT, "FLOW_DROP rule must drop");
     assert_eq!(mark, 0, "drop returns before the mark-source write");
-    assert!(lookup_ip_mac_v4(&skel.maps.ip_mac_v4, client_addr()).is_some());
+    assert!(lookup_ip4_vmac(&skel.maps.ip4_vmac, WAN_IFINDEX, client_addr()).is_some());
     assert!(
         lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), remote_wan_addr()).is_none()
     );
@@ -470,7 +470,7 @@ fn lan_ingress_lan_map_wan_typed_other_falls_to_verdict_drop() {
 
 #[test]
 fn lan_ingress_lan_map_has_mac_without_ip_mac_falls_to_neigh() {
-    // F2 LAN-type with has_mac but no ip_mac_v4[daddr] → redirect_neigh
+    // F2 LAN-type with has_mac but no ip4_vmac[daddr] → redirect_neigh
     // fallback, no rewrite.
     load_skel!("tc-lan-flow-lan-macmiss", skel);
     insert_route4_lan_entry(
@@ -483,7 +483,7 @@ fn lan_ingress_lan_map_has_mac_without_ip_mac_falls_to_neigh() {
         true,
         [0x02, 0xee, 0xdd, 0xcc, 0xbb, 0xaa],
     );
-    // no ip_mac_v4 entry for daddr
+    // no ip4_vmac entry for daddr
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let (ret, out, _mark, _forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
@@ -503,7 +503,7 @@ fn lan_ingress_flow_slot_with_mac_defers_rewrite_to_link_root() {
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac));
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v4(&skel.maps.ip_mac_v4, wan_gateway(), gw_mac, gw_dev, TARGET_IFINDEX);
+    insert_ip4_vmac(&skel.maps.ip4_vmac, wan_gateway(), gw_mac, gw_dev, TARGET_IFINDEX);
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let (ret, out, mark, forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
@@ -540,13 +540,13 @@ fn lan_ingress_flow_slot_on_ingress_iface_sets_cb_and_redirects() {
 #[test]
 fn lan_ingress_flow_slot_with_mac_gateway_miss_defers_to_root() {
     // First-packet pick_wan row: has_mac slot whose gate address has no
-    // ip_mac_v4 entry. LAN ingress hands it to the target root for resolution.
+    // ip4_vmac entry. LAN ingress hands it to the target root for resolution.
     load_skel!("tc-lan-flow-gwmiss", skel);
     create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule(&skel, remote_wan_addr(), FLOW_REDIRECT_MARK);
     let target_mac = MacAddr::from_str("02:22:33:44:55:66").unwrap();
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac));
-    // no ip_mac_v4 entry for the slot gate address
+    // no ip4_vmac entry for the slot gate address
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let (ret, out, mark, forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
@@ -648,7 +648,7 @@ fn lan_ingress_lan_map_hairpin_rewrites_with_ip_mac() {
     );
     let host_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
-    insert_ip_mac_v4(&skel.maps.ip_mac_v4, remote_wan_addr(), host_mac, dev_mac, WAN_IFINDEX);
+    insert_ip4_vmac(&skel.maps.ip4_vmac, remote_wan_addr(), host_mac, dev_mac, WAN_IFINDEX);
 
     let pkt = simple_ipv4_tcp(client_addr(), remote_wan_addr());
     let (ret, out, _mark, _forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
@@ -698,8 +698,8 @@ fn lan_ingress_lan_map_nexthop_resolves_gateway_mac() {
     );
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v4(
-        &skel.maps.ip_mac_v4,
+    insert_ip4_vmac(
+        &skel.maps.ip4_vmac,
         Ipv4Addr::from_str("192.168.1.1").unwrap(),
         gw_mac,
         gw_dev,

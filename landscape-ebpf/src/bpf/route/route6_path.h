@@ -25,8 +25,8 @@ static __always_inline int tc_route6_lan_redirect_check_in_wan(struct __sk_buff 
                                                                struct route6_context *context) {
     int ret;
     struct route6_lan_key lan_search_key = {0};
-    struct mac_key_v6 mac_key_search = {0};
-    struct mac_value_v6 *mac_value = NULL;
+    struct vmac6_key mac_key_search = {0};
+    struct vmac_value *mac_value = NULL;
 
     lan_search_key.prefixlen = 128;
     COPY_ADDR_FROM(lan_search_key.addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8);
@@ -76,7 +76,8 @@ static __always_inline int tc_route6_lan_redirect_check_in_wan(struct __sk_buff 
     }
 
     if (target_has_mac) {
-        mac_value = bpf_map_lookup_elem(&ip_mac_v6, &mac_key_search);
+        mac_key_search.ifindex = lan_info->ifindex;
+        mac_value = bpf_map_lookup_elem(&ip6_vmac, &mac_key_search);
         if (mac_value) {
             ret = store_mac_v6(skb, mac_value->mac, lan_info->mac_addr);
             if (!ret) {
@@ -126,8 +127,8 @@ static __always_inline int tc_route6_lan_redirect_check_in_lan(struct __sk_buff 
                                                                u32 lan_ifindex) {
     int ret;
     struct route6_lan_key lan_search_key = {0};
-    struct mac_key_v6 mac_key_search = {0};
-    struct mac_value_v6 *mac_value = NULL;
+    struct vmac6_key mac_key_search = {0};
+    struct vmac_value *mac_value = NULL;
 
     lan_search_key.prefixlen = 128;
     COPY_ADDR_FROM(lan_search_key.addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8);
@@ -145,10 +146,14 @@ static __always_inline int tc_route6_lan_redirect_check_in_lan(struct __sk_buff 
         if (lan_info->has_mac && !ip_addr_is_zero_in6(&lan_info->addr) &&
             !ip_addr_equal_in6(&lan_info->addr, &context->daddr)) {
             COPY_ADDR_FROM(mac_key_search.addr.in6_u.u6_addr32, context->daddr.in6_u.u6_addr32);
-            mac_value = bpf_map_lookup_elem(&ip_mac_v6, &mac_key_search);
+            mac_key_search.ifindex = lan_info->ifindex;
+            mac_value = bpf_map_lookup_elem(&ip6_vmac, &mac_key_search);
             if (mac_value) {
                 if (lan_prepare_redirect(skb) != TC_ACT_OK) return TC_ACT_SHOT;
-                if (bpf_skb_store_bytes(skb, 0, &mac_value->mac, 14, 0)) return TC_ACT_SHOT;
+                if (lan_info->vid) {
+                    if (store_mac_v6(skb, mac_value->mac, lan_info->mac_addr)) return TC_ACT_SHOT;
+                } else if (bpf_skb_store_bytes(skb, 0, &mac_value->mac, 14, 0))
+                    return TC_ACT_SHOT;
                 return bpf_redirect(lan_info->ifindex, 0);
             }
         }
@@ -178,7 +183,8 @@ static __always_inline int tc_route6_lan_redirect_check_in_lan(struct __sk_buff 
     }
 
     if (target_has_mac) {
-        mac_value = bpf_map_lookup_elem(&ip_mac_v6, &mac_key_search);
+        mac_key_search.ifindex = lan_info->ifindex;
+        mac_value = bpf_map_lookup_elem(&ip6_vmac, &mac_key_search);
         if (mac_value) {
             ret = store_mac_v6(skb, mac_value->mac, lan_info->mac_addr);
             if (!ret) return bpf_redirect(lan_info->ifindex, 0);
@@ -212,8 +218,8 @@ tc_route6_lan_redirect_check_in_wan_egress(struct __sk_buff *skb, u32 current_l3
                                            struct route6_context *context) {
     int ret;
     struct route6_lan_key lan_search_key = {0};
-    struct mac_key_v6 mac_key_search = {0};
-    struct mac_value_v6 *mac_value = NULL;
+    struct vmac6_key mac_key_search = {0};
+    struct vmac_value *mac_value = NULL;
 
     lan_search_key.prefixlen = 128;
     COPY_ADDR_FROM(lan_search_key.addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8);
@@ -247,7 +253,8 @@ tc_route6_lan_redirect_check_in_wan_egress(struct __sk_buff *skb, u32 current_l3
     }
 
     if (target_has_mac) {
-        mac_value = bpf_map_lookup_elem(&ip_mac_v6, &mac_key_search);
+        mac_key_search.ifindex = lan_info->ifindex;
+        mac_value = bpf_map_lookup_elem(&ip6_vmac, &mac_key_search);
         if (mac_value) {
             ret = store_mac_v6(skb, mac_value->mac, lan_info->mac_addr);
             if (!ret) return bpf_redirect(lan_info->ifindex, 0);

@@ -57,6 +57,7 @@ pub fn init_map_paths(space: &str) -> LdEbpfResult<Arc<LandscapeMapPath>> {
 #[derive(Clone)]
 pub struct EbpfRuntime {
     pub(crate) paths: Arc<LandscapeMapPath>,
+    pub(crate) vmac: Arc<maps::mac::VmacTable>,
     /// Shared route dispatch substrate (trie, intro seed, exits, root
     /// prog-array shells) consumed by the LAN/WAN route services and
     /// every WAN link chain.
@@ -94,6 +95,7 @@ impl EbpfRuntime {
         let xdp_attach = Arc::new(XdpAttach::new(paths.clone(), try_native_xdp.clone()));
         let (static_nat4_tx, _) = broadcast::channel(16);
         Ok(Self {
+            vmac: Arc::new(maps::mac::VmacTable::open(&paths)?),
             paths,
             backbone,
             xdp_attach,
@@ -221,16 +223,18 @@ impl EbpfRuntime {
         Arc::new(crate::runtime_impls::EbpfIp6DaoFilterDataplane::new(self))
     }
 
-    /// Spawn the periodic ARP / IPv6-neighbour → `ip_mac_*` map sync
-    /// task for this runtime's map space.  Cancelling the returned token
-    /// stops the task.
+    pub fn set_vmac_topology(&self, topology: maps::mac::VmacTopology) -> LdEbpfResult<()> {
+        self.vmac.set_topology(topology)
+    }
+
+    /// Monitor kernel IP neighbours and the VLAN-aware bridge FDB.
     pub fn start_neigh_update(&self) -> tokio_util::sync::CancellationToken {
         use landscape_common::concurrency::{spawn_task, task_label};
         let cancel = tokio_util::sync::CancellationToken::new();
-        let paths = self.paths.clone();
+        let vmac = self.vmac.clone();
         let task_cancel = cancel.clone();
         spawn_task(task_label::task::EBPF_NEIGH_UPDATE, async move {
-            if let Err(e) = crate::maps::mac::neigh_update(paths, task_cancel).await {
+            if let Err(e) = vmac.run(task_cancel).await {
                 tracing::warn!("eBPF neigh_update service exited with error: {e}");
             }
         });

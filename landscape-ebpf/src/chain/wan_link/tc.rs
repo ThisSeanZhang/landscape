@@ -394,7 +394,7 @@ impl WanLinkDataplane {
             gateway_ip6: binding.gateway_ip6,
             has_ipv6: u8::from(binding.has_ipv6),
         };
-        pin_and_reuse_map(&mut egress_open_skel.maps.ip_mac_v4, &backbone.paths().ip_mac_v4)?;
+        pin_and_reuse_map(&mut egress_open_skel.maps.ip4_vmac, &backbone.paths().ip4_vmac)?;
         if let Some(old) = previous {
             egress_open_skel
                 .maps

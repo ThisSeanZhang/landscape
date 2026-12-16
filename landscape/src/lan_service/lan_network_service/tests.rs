@@ -412,18 +412,28 @@ async fn member_tc_tracks_route_changes_and_link_recreation() -> Result<()> {
     assert_eq!(ids("p0").len(), 1);
     let stable = ids("p1");
     ip("link del p0");
-    let missing = service.reconcile(MAC).await?;
+    let current = crate::netlink::lan_switch::snapshot().await?;
+    let missing = service.reconcile_live(MAC, &rt, &mut manager, current.as_ref()).await?;
     manager.reconcile(&rt, &missing.state, &networks, &routes)?;
     assert!(!manager.needs_repair());
     ip("link add p0 type dummy");
-    let restored = service.reconcile(MAC).await?.state;
+    let current = crate::netlink::lan_switch::snapshot().await?;
+    let restored = service.reconcile_live(MAC, &rt, &mut manager, current.as_ref()).await?.state;
     assert_ne!(state.ports["p0"].link.index, restored.ports["p0"].link.index);
     manager.reconcile(&rt, &restored, &networks, &routes)?;
     assert_eq!(ids("p0").len(), 1);
     assert_eq!(ids("p1"), stable);
 
     service.remove_member(home.id, "p0".into()).await?;
-    let updated = service.reconcile(MAC).await?.state;
+    let index = restored.ports["p0"].link.index;
+    let before = restored.vmac_topology();
+    assert_eq!(before.members.get(&(10, index)), Some(&false));
+    assert_eq!(before.members.get(&(20, index)), Some(&true));
+    let updated = service.reconcile_live(MAC, &rt, &mut manager, Some(&restored)).await?.state;
+    // Even before installing replacement filters the retired exit must be gone.
+    assert!(ids("p0").is_empty());
+    assert!(!updated.vmac_topology().members.contains_key(&(10, index)));
+    assert_eq!(updated.vmac_topology().members.get(&(20, index)), Some(&true));
     manager.reconcile(&rt, &updated, &networks, &routes)?;
     assert!(ids("p0").is_empty());
     assert_eq!(ids("p1"), stable);

@@ -248,7 +248,7 @@ impl WanLinkDataplane {
         )?;
         // On-link IPv4 forwarding resolves the neighbour MAC directly from the
         // shared map populated by ARP/traffic learning.
-        pin_and_reuse_map(&mut open_skel.maps.ip_mac_v4, &backbone.paths().ip_mac_v4)?;
+        pin_and_reuse_map(&mut open_skel.maps.ip4_vmac, &backbone.paths().ip4_vmac)?;
 
         let skel = bpf_ctx!(open_skel.load(), "load xdp_lan_root")?;
 

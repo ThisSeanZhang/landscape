@@ -31,7 +31,7 @@ use crate::{
         TestSkb,
         helper::map::{
             LAN_CACHE, LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE,
-            WAN_ROUTE_TYPE, create_route6_cache_inner_map, gateway_addr, insert_ip_mac_v6,
+            WAN_ROUTE_TYPE, create_route6_cache_inner_map, gateway_addr, insert_ip6_vmac,
             insert_route6_lan_entry, local_addr, lookup_rt6_cache_l2_typed, lookup_rt6_cache_value,
             normal_mark, put_rt6_cache_l2_entry, remote_addr,
         },
@@ -240,7 +240,7 @@ fn wan6_egress_slot_with_mac_redirects_without_rewrite() {
 
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, gateway_addr(), gw_mac, gw_dev, TARGET_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, gateway_addr(), gw_mac, gw_dev, TARGET_IFINDEX);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, _mark, _forwarded, _chain_id) = run_wan6_egress(&skel, &pkt, &mut egress_ctx());
@@ -535,8 +535,8 @@ fn wan6_egress_lan_entry_nexthop_resolves_gateway_mac() {
     );
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v6(
-        &skel.maps.ip_mac_v6,
+    insert_ip6_vmac(
+        &skel.maps.ip6_vmac,
         Ipv6Addr::from_str("fd00::1").unwrap(),
         gw_mac,
         gw_dev,
@@ -568,7 +568,7 @@ fn wan6_egress_lan_entry_with_mac_rewrites_header() {
     );
     let host_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, remote_addr(), host_mac, dev_mac, TARGET_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, remote_addr(), host_mac, dev_mac, TARGET_IFINDEX);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, mark, _forwarded, _chain_id) = run_wan6_egress(&skel, &pkt, &mut egress_ctx());
@@ -582,7 +582,7 @@ fn wan6_egress_lan_entry_with_mac_rewrites_header() {
 
 #[test]
 fn wan6_egress_lan_entry_with_mac_without_ip_mac_falls_to_neigh() {
-    // F3 has_mac entry with no ip_mac_v6[daddr]: like F1, the check ends in
+    // F3 has_mac entry with no ip6_vmac[daddr]: like F1, the check ends in
     // the bpf_redirect_neigh fallback instead of falling to the verdict.
     load_skel!("tc-wan6-eg-lan-macmiss", skel);
     insert_route6_lan_entry(
@@ -595,7 +595,7 @@ fn wan6_egress_lan_entry_with_mac_without_ip_mac_falls_to_neigh() {
         true,
         [0x02, 0xee, 0xdd, 0xcc, 0xbb, 0xaa],
     );
-    // no ip_mac_v6 entry for daddr
+    // no ip6_vmac entry for daddr
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, mark, _forwarded, _chain_id) = run_wan6_egress(&skel, &pkt, &mut egress_ctx());
@@ -712,13 +712,13 @@ fn wan6_egress_preserves_mark_type_tag() {
 
 #[test]
 fn wan6_egress_slot_with_mac_ignores_missing_gateway_mac() {
-    // pick_wan only selects the link; a missing ip_mac_v6 entry for the gate
+    // pick_wan only selects the link; a missing ip6_vmac entry for the gate
     // address no longer affects the redirect.
     load_skel!("tc-wan6-eg-flow-gwmiss", skel);
     seed_flow_rule(&skel, remote_addr(), FLOW_REDIRECT_MARK);
     let target_mac = MacAddr::from_str("02:22:33:44:55:66").unwrap();
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac), 0);
-    // no ip_mac_v6 entry for the slot gate address
+    // no ip6_vmac entry for the slot gate address
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, mark, forwarded, _chain_id) = run_wan6_egress(&skel, &pkt, &mut egress_ctx());

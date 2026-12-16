@@ -34,11 +34,50 @@ char LICENSE[] SEC("license") = "GPL";
 
 // ── lan_redirect_check_in_wan: lan_map lookup with MAC resolution via cache or FIB ──
 
+// Keep the FIB scratch space off the stack of the reverse-cache writer.
+static __noinline int resolve_v4_neighbour(struct xdp_md *ctx, struct route4_context *context,
+                                           struct route4_lan_info *lan_info,
+                                           struct vmac4_key *hop_key, u32 mark) {
+    // fib_lookup to fill MAC when neighbor cache missed
+    struct bpf_fib_lookup fib = {};
+    fib.family = AF_INET;
+    fib.tot_len = sizeof(struct iphdr);
+    fib.ipv4_src = context->saddr;
+    fib.ipv4_dst = hop_key->addr;
+    fib.ifindex = lan_info->ifindex;
+
+    int rc = bpf_fib_lookup(ctx, &fib, sizeof(fib), BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_OUTPUT);
+    if (rc == BPF_FIB_LKUP_RET_SUCCESS && fib.ifindex == lan_info->ifindex) {
+        if (fib.ifindex == ctx->ingress_ifindex) return XDP_PASS;
+
+        struct vmac_value new_val = {.member_ifindex = lan_info->vid ? 0 : lan_info->ifindex,
+                                     .proto = ETH_IPV4};
+        __builtin_memcpy(new_val.mac, fib.dmac, 6);
+        __builtin_memcpy(new_val.dev_mac, lan_info->mac_addr, 6);
+        bpf_map_update_elem(&ip4_vmac, hop_key, &new_val, BPF_NOEXIST);
+
+        void *data = (void *)(long)ctx->data;
+        void *data_end = (void *)(long)ctx->data_end;
+        struct ethhdr *eth = data;
+        if ((void *)(eth + 1) > data_end) return XDP_PASS;
+        __builtin_memcpy(eth->h_dest, fib.dmac, 6);
+        __builtin_memcpy(eth->h_source, lan_info->mac_addr, 6);
+        return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, mark, 0);
+    }
+
+    // Neighbor cache and FIB both missed: hand off to TC bpf_redirect_neigh
+    // so the kernel resolves ARP and rewrites L2 headers instead of emitting a
+    // frame carrying the ingress WAN MAC on the LAN interface.
+    u32 nh_addr[4] = {hop_key->addr, 0, 0, 0};
+    if (xdp_set_tc_redirect_neigh_meta(ctx, lan_info->ifindex, nh_addr) != 0) return XDP_DROP;
+    return XDP_PASS;
+}
+
 static __always_inline int xdp_route4_lan_redirect_check_in_wan(struct xdp_md *ctx,
                                                                 struct route4_context *context,
                                                                 struct xdp_pipe_meta *meta) {
     struct route4_lan_key lan_key = {.prefixlen = 32, .addr = context->daddr};
-    struct mac_value_v4 *mac_val;
+    struct vmac_value *mac_val;
 
     // ① lan_map lookup (existing user-configured routes)
     struct route4_lan_info *lan_info = bpf_map_lookup_elem(&rt4_lan_map, &lan_key);
@@ -61,10 +100,11 @@ static __always_inline int xdp_route4_lan_redirect_check_in_wan(struct xdp_md *c
         return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, meta->mark, 0);
     }
 
-    struct mac_key_v4 hop_key = {
+    struct vmac4_key hop_key = {
+        .ifindex = lan_info->ifindex,
         .addr = lan_info->route_type == ROUTE_TYPE_NEXTHOP ? lan_info->addr : context->daddr,
     };
-    mac_val = bpf_map_lookup_elem(&ip_mac_v4, &hop_key);
+    mac_val = bpf_map_lookup_elem(&ip4_vmac, &hop_key);
     if (mac_val) {
         void *data = (void *)(long)ctx->data;
         void *data_end = (void *)(long)ctx->data_end;
@@ -75,22 +115,30 @@ static __always_inline int xdp_route4_lan_redirect_check_in_wan(struct xdp_md *c
         return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, meta->mark, 0);
     }
 
+    return resolve_v4_neighbour(ctx, context, lan_info, &hop_key, meta->mark);
+}
+
+// Keep the FIB scratch space off the stack of the reverse-cache writer.
+static __noinline int resolve_v6_neighbour(struct xdp_md *ctx, struct route6_context *context,
+                                           struct route6_lan_info *lan_info,
+                                           struct vmac6_key *hop_key, u32 mark) {
     // fib_lookup to fill MAC when neighbor cache missed
     struct bpf_fib_lookup fib = {};
-    fib.family = AF_INET;
-    fib.tot_len = sizeof(struct iphdr);
-    fib.ipv4_src = context->saddr;
-    fib.ipv4_dst = hop_key.addr;
+    fib.family = AF_INET6;
+    fib.tot_len = sizeof(struct ipv6hdr);
+    COPY_ADDR_FROM(fib.ipv6_src, context->saddr.in6_u.u6_addr32);
+    COPY_ADDR_FROM(fib.ipv6_dst, hop_key->addr.in6_u.u6_addr32);
     fib.ifindex = lan_info->ifindex;
 
     int rc = bpf_fib_lookup(ctx, &fib, sizeof(fib), BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_OUTPUT);
-    if (rc == BPF_FIB_LKUP_RET_SUCCESS) {
+    if (rc == BPF_FIB_LKUP_RET_SUCCESS && fib.ifindex == lan_info->ifindex) {
         if (fib.ifindex == ctx->ingress_ifindex) return XDP_PASS;
 
-        struct mac_value_v4 new_val = {.ifindex = lan_info->ifindex, .proto = ETH_IPV4};
+        struct vmac_value new_val = {.member_ifindex = lan_info->vid ? 0 : lan_info->ifindex,
+                                     .proto = ETH_IPV6};
         __builtin_memcpy(new_val.mac, fib.dmac, 6);
         __builtin_memcpy(new_val.dev_mac, lan_info->mac_addr, 6);
-        bpf_map_update_elem(&ip_mac_v4, &hop_key, &new_val, BPF_ANY);
+        bpf_map_update_elem(&ip6_vmac, hop_key, &new_val, BPF_NOEXIST);
 
         void *data = (void *)(long)ctx->data;
         void *data_end = (void *)(long)ctx->data_end;
@@ -98,14 +146,14 @@ static __always_inline int xdp_route4_lan_redirect_check_in_wan(struct xdp_md *c
         if ((void *)(eth + 1) > data_end) return XDP_PASS;
         __builtin_memcpy(eth->h_dest, fib.dmac, 6);
         __builtin_memcpy(eth->h_source, lan_info->mac_addr, 6);
-        return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, meta->mark, 0);
+        return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, mark, 0);
     }
 
     // Neighbor cache and FIB both missed: hand off to TC bpf_redirect_neigh
-    // so the kernel resolves ARP and rewrites L2 headers instead of emitting a
+    // so the kernel resolves NDP and rewrites L2 headers instead of emitting a
     // frame carrying the ingress WAN MAC on the LAN interface.
-    u32 nh_addr[4] = {hop_key.addr, 0, 0, 0};
-    if (xdp_set_tc_redirect_neigh_meta(ctx, lan_info->ifindex, nh_addr) != 0) return XDP_DROP;
+    if (xdp_set_tc_redirect_neigh_meta(ctx, lan_info->ifindex, hop_key->addr.in6_u.u6_addr32) != 0)
+        return XDP_DROP;
     return XDP_PASS;
 }
 
@@ -113,7 +161,7 @@ static __always_inline int xdp_route6_lan_redirect_check_in_wan(struct xdp_md *c
                                                                 struct route6_context *context,
                                                                 struct xdp_pipe_meta *meta) {
     struct route6_lan_key lan_key = {.prefixlen = 128};
-    struct mac_value_v6 *mac_val;
+    struct vmac_value *mac_val;
     COPY_ADDR_FROM(lan_key.addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8);
 
     // ① lan_map lookup
@@ -138,11 +186,11 @@ static __always_inline int xdp_route6_lan_redirect_check_in_wan(struct xdp_md *c
         return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, meta->mark, 0);
     }
 
-    struct mac_key_v6 hop_key = {};
+    struct vmac6_key hop_key = {.ifindex = lan_info->ifindex};
     COPY_ADDR_FROM(hop_key.addr.in6_u.u6_addr32, lan_info->route_type == ROUTE_TYPE_NEXTHOP
                                                      ? lan_info->addr.in6_u.u6_addr32
                                                      : context->daddr.in6_u.u6_addr32);
-    mac_val = bpf_map_lookup_elem(&ip_mac_v6, &hop_key);
+    mac_val = bpf_map_lookup_elem(&ip6_vmac, &hop_key);
     if (mac_val) {
         void *data = (void *)(long)ctx->data;
         void *data_end = (void *)(long)ctx->data_end;
@@ -153,38 +201,7 @@ static __always_inline int xdp_route6_lan_redirect_check_in_wan(struct xdp_md *c
         return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, meta->mark, 0);
     }
 
-    // fib_lookup to fill MAC when neighbor cache missed
-    struct bpf_fib_lookup fib = {};
-    fib.family = AF_INET6;
-    fib.tot_len = sizeof(struct ipv6hdr);
-    COPY_ADDR_FROM(fib.ipv6_src, context->saddr.in6_u.u6_addr32);
-    COPY_ADDR_FROM(fib.ipv6_dst, hop_key.addr.in6_u.u6_addr32);
-    fib.ifindex = lan_info->ifindex;
-
-    int rc = bpf_fib_lookup(ctx, &fib, sizeof(fib), BPF_FIB_LOOKUP_DIRECT | BPF_FIB_LOOKUP_OUTPUT);
-    if (rc == BPF_FIB_LKUP_RET_SUCCESS) {
-        if (fib.ifindex == ctx->ingress_ifindex) return XDP_PASS;
-
-        struct mac_value_v6 new_val = {.ifindex = lan_info->ifindex, .proto = ETH_IPV6};
-        __builtin_memcpy(new_val.mac, fib.dmac, 6);
-        __builtin_memcpy(new_val.dev_mac, lan_info->mac_addr, 6);
-        bpf_map_update_elem(&ip_mac_v6, &hop_key, &new_val, BPF_ANY);
-
-        void *data = (void *)(long)ctx->data;
-        void *data_end = (void *)(long)ctx->data_end;
-        struct ethhdr *eth = data;
-        if ((void *)(eth + 1) > data_end) return XDP_PASS;
-        __builtin_memcpy(eth->h_dest, fib.dmac, 6);
-        __builtin_memcpy(eth->h_source, lan_info->mac_addr, 6);
-        return xdp_redirect_or_tc_handoff(ctx, lan_info->ifindex, meta->mark, 0);
-    }
-
-    // Neighbor cache and FIB both missed: hand off to TC bpf_redirect_neigh
-    // so the kernel resolves NDP and rewrites L2 headers instead of emitting a
-    // frame carrying the ingress WAN MAC on the LAN interface.
-    if (xdp_set_tc_redirect_neigh_meta(ctx, lan_info->ifindex, hop_key.addr.in6_u.u6_addr32) != 0)
-        return XDP_DROP;
-    return XDP_PASS;
+    return resolve_v6_neighbour(ctx, context, lan_info, &hop_key, meta->mark);
 }
 
 // ── main XDP wan_route ingress ──

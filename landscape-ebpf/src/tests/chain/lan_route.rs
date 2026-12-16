@@ -955,16 +955,17 @@ fn xdp_lan_route_unknown_ip_no_redirect() {
         );
     }
 
-    // ip_mac_v4 for unknown IP 10.0.0.99 (was the bug: old code redirected this)
-    let mut mac_key = [0u8; 4];
-    mac_key.copy_from_slice(&0x0A000063u32.to_be_bytes());
+    // ip4_vmac for unknown IP 10.0.0.99 (was the bug: old code redirected this)
+    let mut mac_key = [0u8; size_of::<crate::maps::Vmac4Key>()];
+    mac_key[..4].copy_from_slice(&0x0A000063u32.to_be_bytes());
+    mac_key[4..].copy_from_slice(&out_h_i.to_ne_bytes());
     {
-        let mut mac_val = [0u8; 20];
+        let mut mac_val = [0u8; size_of::<crate::maps::VmacValue>()];
         mac_val[0..4].copy_from_slice(&out_h_i.to_ne_bytes());
         mac_val[4..10].copy_from_slice(&[0x02, 0, 0, 0, 0, 0x99]);
         mac_val[10..16].copy_from_slice(&[0x02, 0, 0, 0, 0, 0x01]);
         mac_val[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
-        skel.maps.ip_mac_v4.update(&mac_key, &mac_val, MapFlags::ANY).unwrap();
+        skel.maps.ip4_vmac.update(&mac_key, &mac_val, MapFlags::ANY).unwrap();
     }
 
     // allow XDP redirect to the out-pair host veth
@@ -1006,9 +1007,9 @@ fn xdp_lan_route_unknown_ip_no_redirect() {
         "unknown IP must not reach the LAN peer"
     );
 
-    // ip_mac_v4 for the unknown IP must be untouched
-    let mac_after = skel.maps.ip_mac_v4.lookup(&mac_key, MapFlags::ANY).unwrap();
-    assert!(mac_after.is_some(), "ip_mac_v4 entry for unknown IP should still exist");
+    // ip4_vmac for the unknown IP must be untouched
+    let mac_after = skel.maps.ip4_vmac.lookup(&mac_key, MapFlags::ANY).unwrap();
+    assert!(mac_after.is_some(), "ip4_vmac entry for unknown IP should still exist");
     let raw = mac_after.unwrap();
     assert_eq!(&raw[0..4], &out_h_i.to_ne_bytes(), "ifindex should remain unchanged");
     assert_eq!(&raw[4..10], &[0x02, 0, 0, 0, 0, 0x99], "mac should remain unchanged");
@@ -1133,10 +1134,11 @@ fn xdp_lan_route_known_lan_fib_fallback() {
     });
 
     // FIB cache populated with the resolved MAC and redirect target
-    let mut mac_key = [0u8; 4];
-    mac_key.copy_from_slice(&dst_ip_be);
-    let mac_after = skel.maps.ip_mac_v4.lookup(&mac_key, MapFlags::ANY).unwrap();
-    assert!(mac_after.is_some(), "FIB should have populated ip_mac_v4 for 10.0.0.5");
+    let mut mac_key = [0u8; size_of::<crate::maps::Vmac4Key>()];
+    mac_key[..4].copy_from_slice(&dst_ip_be);
+    mac_key[4..].copy_from_slice(&out_h_i.to_ne_bytes());
+    let mac_after = skel.maps.ip4_vmac.lookup(&mac_key, MapFlags::ANY).unwrap();
+    assert!(mac_after.is_some(), "FIB should have populated ip4_vmac for 10.0.0.5");
     let raw = mac_after.unwrap();
     assert_eq!(&raw[0..4], &out_h_i.to_ne_bytes(), "FIB cache ifindex = lan_info->ifindex");
     assert_eq!(&raw[4..10], &[0x02, 0, 0, 0, 0, 0x05], "FIB resolved MAC from static neigh");
@@ -1222,9 +1224,10 @@ fn xdp_lan_route_fib_fallback_v4() {
     lan_key[4..8].copy_from_slice(&dst_ip_be);
     skel.maps.rt4_lan_map.delete(&lan_key).ok();
 
-    let mut mac_key = [0u8; 4];
-    mac_key.copy_from_slice(&dst_ip_be);
-    skel.maps.ip_mac_v4.delete(&mac_key).ok();
+    let mut mac_key = [0u8; size_of::<crate::maps::Vmac4Key>()];
+    mac_key[..4].copy_from_slice(&dst_ip_be);
+    mac_key[4..].copy_from_slice(&out_h_i.to_ne_bytes());
+    skel.maps.ip4_vmac.delete(&mac_key).ok();
 
     // pre-fill rt4_lan_map with has_mac=1 (forces MAC lookup → FIB fallback).
     // ifindex must be a *local* (test-netns) index distinct from the ingress,
@@ -1240,7 +1243,7 @@ fn xdp_lan_route_fib_fallback_v4() {
         [0; 6],
     );
 
-    // do NOT pre-fill ip_mac_v4 for 10.0.0.200
+    // do NOT pre-fill ip4_vmac for 10.0.0.200
 
     let _link;
     {
@@ -1258,12 +1261,12 @@ fn xdp_lan_route_fib_fallback_v4() {
         let _e = peer_ns.enter();
         send_raw_packet(peer, &pkt);
     }
-    wait_for("FIB fallback populated ip_mac_v4", Duration::from_secs(5), || {
-        skel.maps.ip_mac_v4.lookup(&mac_key, MapFlags::ANY).unwrap().is_some()
+    wait_for("FIB fallback populated ip4_vmac", Duration::from_secs(5), || {
+        skel.maps.ip4_vmac.lookup(&mac_key, MapFlags::ANY).unwrap().is_some()
     });
 
-    let mac_after = skel.maps.ip_mac_v4.lookup(&mac_key, MapFlags::ANY).unwrap();
-    assert!(mac_after.is_some(), "FIB should have populated ip_mac_v4 for known LAN IP 10.0.0.200");
+    let mac_after = skel.maps.ip4_vmac.lookup(&mac_key, MapFlags::ANY).unwrap();
+    assert!(mac_after.is_some(), "FIB should have populated ip4_vmac for known LAN IP 10.0.0.200");
 
     drop(skel);
     let _e = test_ns.enter();
@@ -1350,10 +1353,10 @@ fn xdp_lan_route_fib_fallback_v6() {
             [0; 6],
         );
 
-        // 16-byte v6 mac_key (addr only)
-        let mut mac_key = [0u8; 16];
-        mac_key.copy_from_slice(&dst_ip6);
-        skel.maps.ip_mac_v6.delete(&mac_key).ok();
+        let mut mac_key = [0u8; size_of::<crate::maps::Vmac6Key>()];
+        mac_key[..16].copy_from_slice(&dst_ip6);
+        mac_key[16..].copy_from_slice(&out_h_i.to_ne_bytes());
+        skel.maps.ip6_vmac.delete(&mac_key).ok();
 
         let _link = skel.progs.xdp_lan_route.attach_xdp(h_i as i32).unwrap();
 
@@ -1367,14 +1370,14 @@ fn xdp_lan_route_fib_fallback_v6() {
             let _e = peer_ns.enter();
             send_raw_packet(peer, &pkt);
         }
-        wait_for("FIB fallback populated ip_mac_v6", Duration::from_secs(5), || {
-            skel.maps.ip_mac_v6.lookup(&mac_key, MapFlags::ANY).unwrap().is_some()
+        wait_for("FIB fallback populated ip6_vmac", Duration::from_secs(5), || {
+            skel.maps.ip6_vmac.lookup(&mac_key, MapFlags::ANY).unwrap().is_some()
         });
 
-        let mac_after = skel.maps.ip_mac_v6.lookup(&mac_key, MapFlags::ANY).unwrap();
+        let mac_after = skel.maps.ip6_vmac.lookup(&mac_key, MapFlags::ANY).unwrap();
         assert!(
             mac_after.is_some(),
-            "FIB should have populated ip_mac_v6 for known LAN IP fd00::200"
+            "FIB should have populated ip6_vmac for known LAN IP fd00::200"
         );
 
         drop(skel);

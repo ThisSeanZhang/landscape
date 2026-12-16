@@ -1,7 +1,7 @@
 use super::*;
 use crate::skel::tc_wan_egress_exit::TcWanEgressExitSkelBuilder;
 use crate::skel::tc_wan_egress_root::types::wan_egress_binding;
-use crate::tests::helper::map::{insert_ip_mac_v4, skip_route_and_stage_mark};
+use crate::tests::helper::map::{insert_ip4_vmac, skip_route_and_stage_mark};
 use crate::tests::pkt::{simple_ipv4_tcp, simple_ipv6_tcp_syn};
 use landscape_common::net::MacAddr;
 
@@ -45,19 +45,20 @@ fn forwarded() -> TestSkb {
 fn on_link_uses_host_and_off_link_uses_gateway_only_on_the_target_interface() {
     let root = load_egress_root_with(binding());
     let prog = &root.skel.progs.tc_wan_egress_root;
-    let neighbours = &root.skel.maps.ip_mac_v4;
-    insert_ip_mac_v4(neighbours, REMOTE, PEER_MAC, GW_MAC, IFINDEX);
-    for (dst, next_hop, dmac) in [(PEER, PEER, PEER_MAC), (REMOTE, GATEWAY, GW_MAC)] {
+    let neighbours = &root.skel.maps.ip4_vmac;
+    for (dst, next_hop, dmac) in [(REMOTE, GATEWAY, GW_MAC), (PEER, PEER, PEER_MAC)] {
         let packet = simple_ipv4_tcp(LAN_HOST, dst);
         // Populate both keys. A wrong-link entry for the selected next hop
         // must not make the root use the other key, even when that key hits.
-        insert_ip_mac_v4(neighbours, GATEWAY, GW_MAC, PEER_MAC, IFINDEX);
-        insert_ip_mac_v4(neighbours, next_hop, dmac, PEER_MAC, IFINDEX + 1);
+        insert_ip4_vmac(neighbours, REMOTE, PEER_MAC, GW_MAC, IFINDEX);
+        insert_ip4_vmac(neighbours, next_hop, dmac, PEER_MAC, IFINDEX + 1);
         let (_, out, cb) = run_prog_with_ctx(prog, &packet, forwarded());
         assert_eq!(out, packet);
         assert_eq!(&cb[2..], &[0x4e483450, u32::from_ne_bytes(next_hop.octets()), IFINDEX]);
 
-        insert_ip_mac_v4(neighbours, next_hop, dmac, PEER_MAC, IFINDEX);
+        insert_ip4_vmac(neighbours, next_hop, dmac, PEER_MAC, IFINDEX);
+        // A later update on the other WAN must leave our neighbour intact.
+        insert_ip4_vmac(neighbours, next_hop, SRC, PEER_MAC, IFINDEX + 1);
         let (_, out, cb) = run_prog_with_ctx(prog, &packet, forwarded());
         assert_eq!(&out[..6], &dmac.octets());
         assert_eq!(&out[6..12], &SRC.octets());
@@ -70,10 +71,10 @@ fn on_link_uses_host_and_off_link_uses_gateway_only_on_the_target_interface() {
 fn off_link_uses_the_live_gateway_mac_and_on_link_keeps_its_neighbour() {
     let mut root = load_egress_root_with(binding());
     let prog = &root.skel.progs.tc_wan_egress_root;
-    let neighbours = &root.skel.maps.ip_mac_v4;
+    let neighbours = &root.skel.maps.ip4_vmac;
     let cached = MacAddr(2, 1, 2, 3, 4, 5);
     let replacement = MacAddr(2, 5, 4, 3, 2, 1);
-    insert_ip_mac_v4(neighbours, PEER, PEER_MAC, SRC, IFINDEX);
+    insert_ip4_vmac(neighbours, PEER, PEER_MAC, SRC, IFINDEX);
     let word = &mut root.skel.maps.bss_data.as_deref_mut().unwrap().confirmed_gateway_mac;
     for mac in [cached, replacement] {
         let mut bytes = [0; 8];
@@ -88,7 +89,7 @@ fn off_link_uses_the_live_gateway_mac_and_on_link_keeps_its_neighbour() {
             assert_eq!(cb[2], 0);
         }
         // The second confirmation must also take priority over a stale neighbour.
-        insert_ip_mac_v4(neighbours, GATEWAY, GW_MAC, SRC, IFINDEX);
+        insert_ip4_vmac(neighbours, GATEWAY, GW_MAC, SRC, IFINDEX);
         let packet_to_gateway = simple_ipv4_tcp(LAN_HOST, GATEWAY);
         let (_, out, _) = run_prog_with_ctx(prog, &packet_to_gateway, forwarded());
         assert_eq!(&out[..6], &GW_MAC.octets());

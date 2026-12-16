@@ -66,7 +66,7 @@ use crate::{
         TestSkb,
         helper::map::{
             LAN_CACHE, LAN_ROUTE_TYPE, RouteCacheMaps, WAN_CACHE, as_bytes,
-            create_route4_cache_inner_map, create_route6_cache_inner_map, insert_ip_mac_v4,
+            create_route4_cache_inner_map, create_route6_cache_inner_map, insert_ip4_vmac,
             insert_route4_lan_entry, insert_route6_lan_entry, put_rt4_cache_entry,
             put_rt4_cache_l2_entry, put_rt4_cache_value, put_rt6_cache_entry,
             put_rt6_cache_l2_entry, put_rt6_cache_value, seed_flow_match_mac,
@@ -714,8 +714,8 @@ fn route_v4_lookup_cost() {
             ..Default::default()
         },
     );
-    insert_ip_mac_v4(
-        &skel.maps.ip_mac_v4,
+    insert_ip4_vmac(
+        &skel.maps.ip4_vmac,
         WAN_GW_V4,
         gw_mac,
         MacAddr::from_str(ROUTER_DEV_MAC_STR).unwrap(),

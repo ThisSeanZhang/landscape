@@ -71,8 +71,8 @@ pub struct LandscapeMapPath {
     pub flow6_ip_map: PathBuf,
 
     // IP MAC
-    pub ip_mac_v4: PathBuf,
-    pub ip_mac_v6: PathBuf,
+    pub ip4_vmac: PathBuf,
+    pub ip6_vmac: PathBuf,
 
     /// DAD NS learning ringbuf
     pub ip6_dao_events: PathBuf,
@@ -127,8 +127,8 @@ impl LandscapeMapPath {
             flow6_ip_map: root.join(flow_wanip::FLOW6_IP_MAP_PIN),
 
             // IP MAC
-            ip_mac_v4: root.join(mac::IP_MAC_V4_PIN),
-            ip_mac_v6: root.join(mac::IP_MAC_V6_PIN),
+            ip4_vmac: root.join(mac::IP4_VMAC_PIN),
+            ip6_vmac: root.join(mac::IP6_VMAC_PIN),
 
             // DAD NS learning ringbuf
             ip6_dao_events: root.join(mac::IP6_DAO_EVENTS_PIN),

@@ -8,8 +8,8 @@ use landscape_common::net::MacAddr;
 use libbpf_rs::{MapCore, MapFlags, MapHandle};
 
 use crate::maps::{
-    MacKeyV4, MacKeyV6, MacValueV4, MacValueV6, Route4CacheKey, Route4CacheValue, Route4LanInfo,
-    Route4LanKey, Route6CacheKey, Route6CacheValue, Route6LanInfo, Route6LanKey,
+    Route4CacheKey, Route4CacheValue, Route4LanInfo, Route4LanKey, Route6CacheKey,
+    Route6CacheValue, Route6LanInfo, Route6LanKey, Vmac4Key, Vmac6Key, VmacValue,
     flow::types::FlowMatchKey,
     route::cache::{
         RouteCache, ensure_skel_cache_ready, lookup_skel_cache_v4, lookup_skel_cache_v4_l2,
@@ -753,38 +753,38 @@ pub(crate) fn lookup_rt6_cache_l2_typed<M: RouteCacheMaps>(
     maps.lookup_v6_l2(Some(cache_index), local, remote, local_port, remote_port, proto)
 }
 
-/// v4 twin of `insert_ip_mac_v6` (see `mac_value_v4` C layout).
-pub(crate) fn insert_ip_mac_v4<T: MapCore>(
+/// v4 twin of `insert_ip6_vmac` (see `vmac_value` C layout).
+pub(crate) fn insert_ip4_vmac<T: MapCore>(
     map: &T,
     addr: Ipv4Addr,
     mac: MacAddr,
     dev_mac: MacAddr,
     ifindex: u32,
 ) {
-    let key = MacKeyV4 { addr: addr.to_bits().to_be() };
+    let key = Vmac4Key { addr: addr.to_bits().to_be(), ifindex };
 
-    let value = MacValueV4 {
-        ifindex,
+    let value = VmacValue {
+        member_ifindex: ifindex,
         mac: mac.octets(),
         dev_mac: dev_mac.octets(),
         proto: 0x0800_u16.to_be(),
         ..Default::default()
     };
 
-    map.update(as_bytes(&key), as_bytes(&value), MapFlags::ANY).expect("insert ip_mac_v4 entry");
+    map.update(as_bytes(&key), as_bytes(&value), MapFlags::ANY).expect("insert ip4_vmac entry");
 }
 
-pub(crate) fn insert_ip_mac_v6<T: MapCore>(
+pub(crate) fn insert_ip6_vmac<T: MapCore>(
     map: &T,
     addr: Ipv6Addr,
     mac: MacAddr,
     dev_mac: MacAddr,
     ifindex: u32,
 ) {
-    let key = MacKeyV6 { addr: addr.to_bits().to_be_bytes() };
+    let key = Vmac6Key { addr: addr.to_bits().to_be_bytes(), ifindex };
 
-    let value = MacValueV6 {
-        ifindex,
+    let value = VmacValue {
+        member_ifindex: ifindex,
         mac: mac.octets(),
         dev_mac: dev_mac.octets(),
         proto: 0xdd86,
@@ -792,30 +792,32 @@ pub(crate) fn insert_ip_mac_v6<T: MapCore>(
         ..Default::default()
     };
 
-    map.update(as_bytes(&key), as_bytes(&value), MapFlags::ANY).expect("insert ip_mac_v6 entry");
+    map.update(as_bytes(&key), as_bytes(&value), MapFlags::ANY).expect("insert ip6_vmac entry");
 }
 
-/// Lookup an `ip_mac_v6` binding: returns `(mac, dev_mac, ifindex)`.
-pub(crate) fn lookup_ip_mac_v6<T: MapCore>(
+/// Lookup an `ip6_vmac` binding: returns `(mac, dev_mac, member_ifindex)`.
+pub(crate) fn lookup_ip6_vmac<T: MapCore>(
     map: &T,
+    ifindex: u32,
     addr: Ipv6Addr,
 ) -> Option<([u8; 6], [u8; 6], u32)> {
-    let key = MacKeyV6 { addr: addr.to_bits().to_be_bytes() };
-    map.lookup(as_bytes(&key), MapFlags::ANY).expect("lookup ip_mac_v6").map(|bytes| {
-        let v: MacValueV6 = read_unaligned(&bytes);
-        (v.mac, v.dev_mac, v.ifindex)
+    let key = Vmac6Key { addr: addr.to_bits().to_be_bytes(), ifindex };
+    map.lookup(as_bytes(&key), MapFlags::ANY).expect("lookup ip6_vmac").map(|bytes| {
+        let v: VmacValue = read_unaligned(&bytes);
+        (v.mac, v.dev_mac, v.member_ifindex)
     })
 }
 
-/// Lookup an `ip_mac_v4` binding: returns `(mac, dev_mac, ifindex)`.
-pub(crate) fn lookup_ip_mac_v4<T: MapCore>(
+/// Lookup an `ip4_vmac` binding: returns `(mac, dev_mac, member_ifindex)`.
+pub(crate) fn lookup_ip4_vmac<T: MapCore>(
     map: &T,
+    ifindex: u32,
     addr: Ipv4Addr,
 ) -> Option<([u8; 6], [u8; 6], u32)> {
-    let key = MacKeyV4 { addr: addr.to_bits().to_be() };
-    map.lookup(as_bytes(&key), MapFlags::ANY).expect("lookup ip_mac_v4").map(|bytes| {
-        let v: MacValueV4 = read_unaligned(&bytes);
-        (v.mac, v.dev_mac, v.ifindex)
+    let key = Vmac4Key { addr: addr.to_bits().to_be(), ifindex };
+    map.lookup(as_bytes(&key), MapFlags::ANY).expect("lookup ip4_vmac").map(|bytes| {
+        let v: VmacValue = read_unaligned(&bytes);
+        (v.mac, v.dev_mac, v.member_ifindex)
     })
 }
 
@@ -842,9 +844,9 @@ pub(crate) fn insert_route6_lan_entry<T: MapCore>(
         route_type,
         ifindex,
         addr: value_addr.to_bits().to_be_bytes(),
+        ..Default::default()
     };
     map.update(as_bytes(&key), as_bytes(&value), MapFlags::ANY).expect("insert route6 lan entry");
-        ..Default::default()
 }
 
 /// v4 twin of `insert_route6_lan_entry` (see `route4_lan_info` C layout).
@@ -869,9 +871,9 @@ pub(crate) fn insert_route4_lan_entry<T: MapCore>(
         route_type,
         ifindex,
         addr: value_addr.to_bits().to_be(),
+        ..Default::default()
     };
     map.update(as_bytes(&key), as_bytes(&value), MapFlags::ANY).expect("insert route4 lan entry");
-        ..Default::default()
 }
 
 /// `flow_match_map` entry matching the eth src mac (FLOW_ENTRY_MODE_MAC,

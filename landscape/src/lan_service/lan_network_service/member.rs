@@ -14,11 +14,32 @@ use landscape_ebpf::{
         tc_lan_member::TcLanMemberHandle,
         tc_lan_route::{TcLanMemberRoutes, load_tc_lan_member_routes},
     },
+    maps::mac::VmacTopology,
     runtime::EbpfRuntime,
 };
 use netlink_packet_route::link::BridgeVlanInfoFlags as Flags;
 
-use crate::netlink::lan_switch::LanSwitchState;
+use crate::netlink::lan_switch::{LanSwitchPlan, LanSwitchState, PortMode};
+
+impl LanSwitchState {
+    /// Only publish mode and ifindex pairs confirmed by the live switch.
+    pub fn vmac_topology(&self) -> VmacTopology {
+        let mut topology = VmacTopology { bridge: self.bridge.index, ..Default::default() };
+        for (&vid, svi) in &self.interfaces {
+            if svi.up {
+                topology.svis.insert(svi.index, (vid, svi.mac));
+            }
+        }
+        for port in self.ports.values().filter(|p| p.link.up) {
+            for (&vid, &flags) in &port.vlans {
+                if flags.is_empty() || flags == (Flags::Pvid | Flags::Untagged) {
+                    topology.members.insert((vid, port.link.index), flags.is_empty());
+                }
+            }
+        }
+        topology
+    }
+}
 
 pub fn build_member_configs(
     state: &LanSwitchState,
@@ -81,6 +102,52 @@ impl LanMemberManager {
         self.workers = None;
     }
 
+    /// Withdraw retired ports before the bridge can start using them for
+    /// another LAN. A failed kernel apply must leave those exits disabled.
+    pub(super) fn prepare_switch(
+        &mut self,
+        rt: &EbpfRuntime,
+        current: Option<&LanSwitchState>,
+        plan: &LanSwitchPlan,
+    ) -> Result<()> {
+        let Some(state) = current else {
+            self.clear();
+            rt.set_vmac_topology(VmacTopology::default())?;
+            return Ok(());
+        };
+        let mut keep = state.vmac_topology();
+        keep.svis.retain(|_, (vid, mac)| {
+            plan.vlans.get(vid).is_some_and(|addr| addr.unwrap_or(plan.bridge_mac) == *mac)
+        });
+        for (name, port) in &state.ports {
+            for &vid in port.vlans.keys() {
+                let want = plan.ports.get(name).and_then(|vlans| vlans.get(&vid));
+                let key = (vid, port.link.index);
+                if want.map(|mode| *mode == PortMode::Tagged) != keep.members.get(&key).copied() {
+                    keep.members.remove(&key);
+                }
+            }
+        }
+        let mut retired = Vec::new();
+        for (&index, (config, handle)) in &mut self.active {
+            let valid = |c: &LanMemberContext, tagged| {
+                keep.svis.get(&c.svi_ifindex) == Some(&(c.lan_vid, c.gateway_mac))
+                    && keep.members.get(&(c.lan_vid, index)) == Some(&tagged)
+            };
+            if config.native.as_ref().is_some_and(|c| !valid(c, false))
+                || config.tagged.iter().flatten().any(|c| !valid(c, true))
+            {
+                handle.detach()?;
+                retired.push(index);
+            }
+        }
+        for index in retired {
+            self.active.remove(&index);
+        }
+        rt.set_vmac_topology(keep)?;
+        Ok(())
+    }
+
     pub fn reconcile(
         &mut self,
         rt: &EbpfRuntime,
@@ -88,6 +155,7 @@ impl LanMemberManager {
         networks: &[LanNetworkConfig],
         routes: &[RouteLanServiceConfig],
     ) -> Result<()> {
+        rt.set_vmac_topology(state.vmac_topology())?;
         let desired = build_member_configs(state, networks, routes)?;
         let mut failures = Vec::new();
         self.active.retain(|index, (_, handle)| {

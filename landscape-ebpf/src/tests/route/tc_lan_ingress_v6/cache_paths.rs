@@ -33,7 +33,7 @@ fn lan6_ingress_lan_cache_hit_short_circuits_without_learning() {
     );
     assert_eq!(forwarded, 1, "route6_redirect_by_cached_target stamps the cb forwarded flag");
     assert!(
-        lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_none(),
+        lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_none(),
         "learning must not run on the cache fast path"
     );
 }
@@ -69,7 +69,7 @@ fn lan6_ingress_lan_cache_zero_ifindex_misses_and_rebuilds_like_empty_cache() {
         let (ret, _out, mark, forwarded) = run_lan6_ingress(&skel, &pkt, &mut ctx);
         let cache = lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr())
             .expect("slow-path redirect must populate/rebuild the LAN cache entry");
-        let learned = lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_some();
+        let learned = lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_some();
         (ret, mark, forwarded, cache.ifindex, cache.mark_value, learned)
     };
 
@@ -128,7 +128,7 @@ fn lan6_ingress_lan_cache_has_mac_preserves_frame_with_or_without_gate_ip_mac() 
             false,
         );
         if seed_gw_neighbor {
-            insert_ip_mac_v6(&skel.maps.ip_mac_v6, gateway_addr(), gw_mac, gw_dev, TARGET_IFINDEX);
+            insert_ip6_vmac(&skel.maps.ip6_vmac, gateway_addr(), gw_mac, gw_dev, TARGET_IFINDEX);
         }
 
         let (ret, out, mark, forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
@@ -188,7 +188,7 @@ fn lan6_ingress_lan_cache_zero_ifindex_default_flow_without_slot_drops() {
         "stale cached mark B must not leak onto the packet"
     );
     assert!(
-        lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_some(),
+        lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_some(),
         "true cache miss must run slow-path neighbour learning"
     );
 }
@@ -245,7 +245,7 @@ fn lan6_ingress_wan_cache_hit_short_circuits_without_writing_lan_cache() {
         "WAN-cache hit must not run flow verdict"
     );
     assert!(
-        lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_none(),
+        lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_none(),
         "WAN-cache hit must skip slow-path neighbour learning"
     );
     assert!(
@@ -270,7 +270,7 @@ fn lan6_ingress_wan_cache_hit_ignores_remote_ip_mac() {
 
     let next_hop = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, remote_addr(), next_hop, dev_mac, TARGET_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, remote_addr(), next_hop, dev_mac, TARGET_IFINDEX);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, mark, forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
@@ -292,7 +292,7 @@ fn lan6_ingress_wan_cache_hit_ignores_gateway_mac() {
 
     let gateway_mac = MacAddr::from_str("02:66:77:88:99:aa").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ef").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, gateway_addr(), gateway_mac, dev_mac, TARGET_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, gateway_addr(), gateway_mac, dev_mac, TARGET_IFINDEX);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, _mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
@@ -315,7 +315,7 @@ fn lan6_ingress_wan_cache_hit_without_ip_mac_redirects() {
 
 #[test]
 fn lan6_ingress_wan_cache_no_mac_entry_redirects_directly() {
-    // A WAN-cache hit redirects without touching ip_mac_v6 or the packet,
+    // A WAN-cache hit redirects without touching ip6_vmac or the packet,
     // regardless of the cached has_mac flag.
     load_skel!("tc-lan6-wan-cache-nomac", skel);
     create_route6_cache_inner_map(&skel.maps, WAN_CACHE);
@@ -361,5 +361,5 @@ fn lan6_ingress_wan_cache_zero_ifindex_drops_without_rerouting_to_alternative() 
     assert_eq!(ret, RET_SHOT, "zero-ifindex WAN-cache hit must drop without rerouting");
     assert_eq!(forwarded, 0);
     assert_eq!(mark, normal_mark(FlowMarkAction::KeepGoing, 0, false));
-    assert!(lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_none());
+    assert!(lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_none());
 }

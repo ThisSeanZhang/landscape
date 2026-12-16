@@ -20,7 +20,7 @@ fn lan6_ingress_arp_frame_passes_untouched() {
     assert_eq!(out, pkt);
     assert_eq!(mark, 0);
     assert!(
-        lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_none(),
+        lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_none(),
         "nothing may be learned from a non-IP frame"
     );
 }
@@ -52,7 +52,7 @@ fn lan6_ingress_multicast_dst_hands_to_stack() {
     assert_eq!(ret, RET_UNSPEC, "multicast must hand to the stack (UNSPEC)");
     assert_eq!(out, pkt);
     assert_eq!(mark, 0);
-    assert!(lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_none());
+    assert!(lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_none());
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn lan6_ingress_link_local_dst_hands_to_stack() {
     assert_eq!(ret, RET_UNSPEC, "link-local must hand to the stack (UNSPEC)");
     assert_eq!(out, pkt);
     assert_eq!(mark, 0);
-    assert!(lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_none());
+    assert!(lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_none());
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn lan6_ingress_default_flow_without_slot_target_drops() {
         "mark stays a Normal-layout zero mark"
     );
     assert!(
-        lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_some(),
+        lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_some(),
         "neighbour learning happens before the verdict/lookup"
     );
     assert!(lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr()).is_none());
@@ -192,10 +192,10 @@ fn lan6_ingress_flow_redirect_populates_lan_cache() {
     assert_eq!(cache.mark_value, FLOW_REDIRECT_MARK);
     assert_eq!(cache.ifindex, TARGET_IFINDEX);
 
-    let (mac, _dev, ifindex) =
-        lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).expect("sender must be learned");
+    let (mac, _dev, ifindex) = lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr())
+        .expect("sender must be learned");
     assert_eq!(mac, CLIENT_MAC);
-    assert_eq!(ifindex, WAN_IFINDEX, "learned ifindex must be the ingress ifindex");
+    assert_eq!(ifindex, LOOPBACK_IFINDEX, "learn the physical ingress member");
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn lan6_ingress_flow_drop_shots_with_untouched_mark() {
 
     assert_eq!(ret, RET_SHOT, "FLOW_DROP rule must drop");
     assert_eq!(mark, 0, "drop returns before the mark-source write");
-    assert!(lookup_ip_mac_v6(&skel.maps.ip_mac_v6, local_addr()).is_some());
+    assert!(lookup_ip6_vmac(&skel.maps.ip6_vmac, WAN_IFINDEX, local_addr()).is_some());
     assert!(lookup_rt6_cache_value(&skel.maps, LAN_CACHE, local_addr(), remote_addr()).is_none());
 }
 
@@ -272,7 +272,7 @@ fn lan6_ingress_flow_slot_with_mac_redirects_without_rewrite() {
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac));
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, gateway_addr(), gw_mac, gw_dev, TARGET_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, gateway_addr(), gw_mac, gw_dev, TARGET_IFINDEX);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, mark, forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
@@ -308,14 +308,14 @@ fn lan6_ingress_flow_slot_on_ingress_iface_sets_cb_and_redirects() {
 
 #[test]
 fn lan6_ingress_flow_slot_with_mac_ignores_missing_gateway_mac() {
-    // First-packet pick_wan row: a missing ip_mac_v6 entry for the slot gate
+    // First-packet pick_wan row: a missing ip6_vmac entry for the slot gate
     // address no longer affects the redirect.
     load_skel!("tc-lan6-flow-gwmiss", skel);
     create_route6_cache_inner_map(&skel.maps, LAN_CACHE);
     seed_flow_rule_under(&skel, 0, remote_addr(), FLOW_REDIRECT_MARK);
     let target_mac = MacAddr::from_str("02:22:33:44:55:66").unwrap();
     seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, Some(target_mac));
-    // no ip_mac_v6 entry for the slot gate address
+    // no ip6_vmac entry for the slot gate address
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, mark, forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
@@ -663,7 +663,7 @@ fn lan6_ingress_lan_map_hairpin_rewrites_with_ip_mac() {
     );
     let host_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, remote_addr(), host_mac, dev_mac, WAN_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, remote_addr(), host_mac, dev_mac, WAN_IFINDEX);
 
     let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let (ret, out, _mark, _forwarded) = run_lan6_ingress(&skel, &pkt, &mut lan_ctx());
@@ -734,8 +734,8 @@ fn lan6_ingress_lan_map_nexthop_resolves_gateway_mac() {
     );
     let gw_mac = MacAddr::from_str("02:55:66:77:88:99").unwrap();
     let gw_dev = MacAddr::from_str("02:aa:bb:cc:dd:f0").unwrap();
-    insert_ip_mac_v6(
-        &skel.maps.ip_mac_v6,
+    insert_ip6_vmac(
+        &skel.maps.ip6_vmac,
         Ipv6Addr::from_str("fd00::1").unwrap(),
         gw_mac,
         gw_dev,

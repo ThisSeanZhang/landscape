@@ -240,6 +240,12 @@ pub(crate) async fn build_app(
             .await
             .map_err(|e| StartupError::Config(format!("LAN topology: {e:#}")))?
     );
+    // Publish SVI scopes before any lease or neighbour producer starts.
+    if let Some(update) = initial.as_ref() {
+        ebpf_rt
+            .set_vmac_topology(update.state.vmac_topology())
+            .map_err(|e| StartupError::Config(format!("LAN neighbour topology: {e}")))?;
+    }
     let dao_event_source = match Ip6DaoEventSource::spawn(ebpf_paths.clone()) {
         Ok(source) => {
             tracing::info!("ip6_dao_event ringbuf consumer started");

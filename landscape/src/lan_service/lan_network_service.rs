@@ -135,11 +135,30 @@ impl LanNetworkService {
 
     /// Call only after stopping consumers of retiring interfaces. Always read
     /// a fresh plan after acquiring the lock, including on hotplug and retries.
+    pub async fn reconcile_live(
+        &self,
+        bridge_mac: MacAddr,
+        rt: &landscape_ebpf::runtime::EbpfRuntime,
+        members: &mut LanMemberManager,
+        current: Option<&lan_switch::LanSwitchState>,
+    ) -> Result<SwitchUpdate> {
+        let _guard = self.topology_lock.lock().await;
+        let plan = self.switch_plan(bridge_mac).await?;
+        members.prepare_switch(rt, current, &plan)?;
+        let update = self.apply_plan(&plan).await?;
+        rt.set_vmac_topology(update.state.vmac_topology())?;
+        Ok(update)
+    }
+
     pub async fn reconcile(&self, bridge_mac: MacAddr) -> Result<SwitchUpdate> {
         let _guard = self.topology_lock.lock().await;
         let plan = self.switch_plan(bridge_mac).await?;
-        self.restore_missing_vlans(&plan).await?;
-        lan_switch::reconcile(&plan).await
+        self.apply_plan(&plan).await
+    }
+
+    async fn apply_plan(&self, plan: &LanSwitchPlan) -> Result<SwitchUpdate> {
+        self.restore_missing_vlans(plan).await?;
+        lan_switch::reconcile(plan).await
     }
 }
 

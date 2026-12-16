@@ -16,7 +16,7 @@ use crate::maps::{
         seed_flow_targets_v4, seed_flow_targets_v6,
     },
 };
-use crate::tests::helper::map::{insert_ip_mac_v4, insert_ip_mac_v6};
+use crate::tests::helper::map::{insert_ip4_vmac, insert_ip6_vmac};
 use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 
 pub(super) const WAN4: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
@@ -103,8 +103,8 @@ pub(super) fn reuse_route_neighbours(
     pin: &Path,
 ) {
     let paths = crate::LandscapeMapPath::from_root(pin);
-    crate::landscape::pin_and_reuse_map(&mut open.maps.ip_mac_v4, &paths.ip_mac_v4).unwrap();
-    crate::landscape::pin_and_reuse_map(&mut open.maps.ip_mac_v6, &paths.ip_mac_v6).unwrap();
+    crate::landscape::pin_and_reuse_map(&mut open.maps.ip4_vmac, &paths.ip4_vmac).unwrap();
+    crate::landscape::pin_and_reuse_map(&mut open.maps.ip6_vmac, &paths.ip6_vmac).unwrap();
 }
 
 pub(super) fn seed_route(
@@ -126,8 +126,8 @@ pub(super) fn seed_route(
             info.mac = Some(MacAddr::from(NEIGH_MAC));
             let target = WanRouteTarget::link(link_chain_id, info);
             seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[(target, 1)]);
-            insert_ip_mac_v4(
-                &MapHandle::from_pinned_path(&paths.ip_mac_v4).unwrap(),
+            insert_ip4_vmac(
+                &MapHandle::from_pinned_path(&paths.ip4_vmac).unwrap(),
                 GW4,
                 neigh,
                 dev,
@@ -148,8 +148,8 @@ pub(super) fn seed_route(
             info.mac = Some(MacAddr::from(NEIGH_MAC));
             let target = WanRouteTarget::link(link_chain_id, info);
             seed_flow_targets_v6(&maps.rt6_flow_target_map, 0, &[(target, 1)]);
-            insert_ip_mac_v6(
-                &MapHandle::from_pinned_path(&paths.ip_mac_v6).unwrap(),
+            insert_ip6_vmac(
+                &MapHandle::from_pinned_path(&paths.ip6_vmac).unwrap(),
                 GW6,
                 neigh,
                 dev,

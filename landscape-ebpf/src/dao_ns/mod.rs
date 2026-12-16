@@ -10,7 +10,7 @@ use crate::runtime::EbpfRuntime;
 use crate::skel::tc_lan_dao::TcLanDaoSkelBuilder;
 
 /// Standalone DAD-NS observer filter attached by the LAN IPv6 service;
-/// reuses the shared map space (`ip_mac_v6` / `rt6_lan_map` /
+/// reuses the shared map space (`ip6_vmac` / `rt6_lan_map` /
 /// `ip6_dao_events`).
 pub struct TcLanDaoHandle {
     _dao_skel: crate::skel::tc_lan_dao::TcLanDaoSkel<'static>,
@@ -41,8 +41,8 @@ pub fn init_tc_lan_dao(rt: &Arc<EbpfRuntime>, ifindex: u32) -> LdEbpfResult<TcLa
     let mut dao_open_skel = bpf_ctx!(dao_builder.open(dao_obj), "open per-if tc_lan_dao")?;
     dao_open_skel.maps.rodata_data.as_deref_mut().unwrap().current_l3_offset = l3_offset;
     crate::bpf_ctx!(
-        pin_and_reuse_map(&mut dao_open_skel.maps.ip_mac_v6, &paths.ip_mac_v6),
-        "tc_lan_dao pin ip_mac_v6"
+        pin_and_reuse_map(&mut dao_open_skel.maps.ip6_vmac, &paths.ip6_vmac),
+        "tc_lan_dao pin ip6_vmac"
     )?;
     crate::bpf_ctx!(
         pin_and_reuse_map(&mut dao_open_skel.maps.rt6_lan_map, &paths.rt6_lan_map),

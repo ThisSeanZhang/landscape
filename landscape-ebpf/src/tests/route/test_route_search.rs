@@ -11,7 +11,7 @@ use crate::{
     tests::{
         helper::map::{
             TARGET_IFINDEX, WAN_CACHE, create_route6_cache_inner_map, gateway_addr,
-            insert_ip_mac_v6, local_addr, put_rt6_cache_l2_entry, remote_addr,
+            insert_ip6_vmac, local_addr, put_rt6_cache_l2_entry, remote_addr,
         },
         isolated_pin_root,
         pkt::simple_ipv6_tcp_syn,
@@ -47,7 +47,7 @@ fn v6_search_cache_in_lan_ignores_remote_ip_mac() {
 
     let next_hop_mac = MacAddr::from_str("02:11:22:33:44:55").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ee").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, remote_addr(), next_hop_mac, dev_mac, TARGET_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, remote_addr(), next_hop_mac, dev_mac, TARGET_IFINDEX);
 
     let packet = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let mut packet_out = vec![0_u8; packet.len()];
@@ -93,7 +93,7 @@ fn v6_search_cache_in_lan_ignores_gateway_mac() {
 
     let gateway_mac = MacAddr::from_str("02:66:77:88:99:aa").unwrap();
     let dev_mac = MacAddr::from_str("02:aa:bb:cc:dd:ef").unwrap();
-    insert_ip_mac_v6(&skel.maps.ip_mac_v6, gateway_addr(), gateway_mac, dev_mac, TARGET_IFINDEX);
+    insert_ip6_vmac(&skel.maps.ip6_vmac, gateway_addr(), gateway_mac, dev_mac, TARGET_IFINDEX);
 
     let packet = simple_ipv6_tcp_syn(local_addr(), remote_addr());
     let mut packet_out = vec![0_u8; packet.len()];

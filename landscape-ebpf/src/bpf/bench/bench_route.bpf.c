@@ -178,11 +178,9 @@ static __always_inline int bench_prepare_forwarded_ipv4(struct __sk_buff *skb) {
     if (next_hop) {
         const u8 *dmac = (const u8 *)&gateway_mac;
         if (!gateway_mac) {
-            struct mac_key_v4 key = {.addr = next_hop};
-            struct mac_value_v4 *entry = bpf_map_lookup_elem(&ip_mac_v4, &key);
-            if (!entry || entry->ifindex != skb->ifindex || (entry->mac[0] & 1) ||
-                is_zero_mac(entry->mac))
-                goto pending;
+            struct vmac4_key key = {.addr = next_hop, .ifindex = skb->ifindex};
+            struct vmac_value *entry = bpf_map_lookup_elem(&ip4_vmac, &key);
+            if (!entry || (entry->mac[0] & 1) || is_zero_mac(entry->mac)) goto pending;
             dmac = entry->mac;
         }
         u8 src[6];

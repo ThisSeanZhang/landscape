@@ -1,5 +1,4 @@
-//! IP-MAC maps (`ip_mac_v4` / `ip_mac_v6`): mirror types + ARP/neigh sync
-//! service (`neigh_update` kprobe + periodic netlink reconcile).
+//! Shared Interface-scoped neighbours, bridge FDB resolution and DAD events.
 
 mod init;
 mod setting;

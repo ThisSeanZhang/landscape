@@ -35,6 +35,7 @@ struct lan_member_frame {
     __be16 proto;
     u8 l3_offset;
     bool tagged;
+    bool tagged_member;
 };
 
 // Only single 802.1Q tags are supported. Keep the frame and skb metadata intact.
@@ -70,6 +71,7 @@ lan_member_gateway(struct __sk_buff *skb, const volatile struct lan_member_confi
         if (eth->h_dest[i] != ctx->gateway_mac[i]) return NULL;
     }
     frame->proto = proto;
+    frame->tagged_member = vid != 0;
     return ctx;
 }
 

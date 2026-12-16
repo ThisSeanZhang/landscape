@@ -21,7 +21,7 @@ use crate::skel::xdp_wan_route::{XdpWanRouteSkel, XdpWanRouteSkelBuilder};
 use crate::tests::helper::map::{
     LAN_ROUTE_TYPE, ROUTE_TYPE_NEXTHOP, TARGET_IFINDEX, WAN_CACHE, as_bytes,
     create_route4_cache_inner_map, create_route6_cache_inner_map, insert_route4_lan_entry,
-    insert_route6_lan_entry, lookup_ip_mac_v4, lookup_ip_mac_v6, lookup_rt4_cache_l2_typed,
+    insert_route6_lan_entry, lookup_ip4_vmac, lookup_ip6_vmac, lookup_rt4_cache_l2_typed,
     lookup_rt6_cache_l2_typed,
 };
 use crate::tests::helper::net::{NetNsGuard, VethPair};
@@ -353,7 +353,7 @@ fn xdp_wan_v4_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
     );
     seed_xdp_redirect_able(&skel, out_ifindex);
 
-    // First packet: ip_mac_v4 miss -> bpf_fib_lookup(hop_key = nexthop) -> XDP_REDIRECT
+    // First packet: ip4_vmac miss -> bpf_fib_lookup(hop_key = nexthop) -> XDP_REDIRECT
     let pkt1 = build_v4_tcp(remote, dst1);
     let (ret1, out1) = run_xdp(&skel, &pkt1);
     assert_eq!(ret1, XDP_REDIRECT, "FIB hit on nexthop must XDP_REDIRECT");
@@ -361,12 +361,12 @@ fn xdp_wan_v4_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
     assert_eq!(&out1[6..12], &LAN_DEV_MAC, "src MAC must be rewritten to LAN dev MAC");
 
     // Verify cache was populated under hop_key (nexthop), NOT dst1
-    let cached = lookup_ip_mac_v4(&skel.maps.ip_mac_v4, nexthop)
-        .expect("FIB hit must populate ip_mac_v4 under hop_key");
+    let cached = lookup_ip4_vmac(&skel.maps.ip4_vmac, out_ifindex, nexthop)
+        .expect("FIB hit must populate ip4_vmac under hop_key");
     assert_eq!(cached, (NEXTHOP_MAC, LAN_DEV_MAC, out_ifindex));
     assert!(
-        lookup_ip_mac_v4(&skel.maps.ip_mac_v4, dst1).is_none(),
-        "ROUTE_TYPE_NEXTHOP must NOT write ip_mac_v4 under dst IP"
+        lookup_ip4_vmac(&skel.maps.ip4_vmac, out_ifindex, dst1).is_none(),
+        "ROUTE_TYPE_NEXTHOP must NOT write ip4_vmac under dst IP"
     );
 
     // Remove kernel route & neigh so bpf_fib_lookup cannot succeed on packet 2.
@@ -376,7 +376,7 @@ fn xdp_wan_v4_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
         .args(["route", "del", "192.168.50.1/32", "dev", out_pair.host()])
         .status();
 
-    // Second packet to another host in the same nexthop subnet must hit ip_mac_v4[hop_key].
+    // Second packet to another host in the same nexthop subnet must hit ip4_vmac[hop_key].
     let pkt2 = build_v4_tcp(remote, dst2);
     let (ret2, out2) = run_xdp(&skel, &pkt2);
     assert_eq!(ret2, XDP_REDIRECT, "second packet must hit cached hop_key directly in XDP");
@@ -441,7 +441,7 @@ fn xdp_wan_v6_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
     );
     seed_xdp_redirect_able(&skel, out_ifindex);
 
-    // First packet: ip_mac_v6 miss -> bpf_fib_lookup(hop_key = 2001:db8:50::1) -> XDP_REDIRECT
+    // First packet: ip6_vmac miss -> bpf_fib_lookup(hop_key = 2001:db8:50::1) -> XDP_REDIRECT
     let pkt1 = build_v6_tcp(remote, dst1);
     let (ret1, out1) = run_xdp(&skel, &pkt1);
     assert_eq!(ret1, XDP_REDIRECT, "FIB hit on IPv6 nexthop must XDP_REDIRECT");
@@ -449,12 +449,12 @@ fn xdp_wan_v6_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
     assert_eq!(&out1[6..12], &LAN_DEV_MAC, "src MAC must be rewritten to LAN dev MAC");
 
     // Verify cache was populated under hop_key (2001:db8:50::1), NOT dst1
-    let cached = lookup_ip_mac_v6(&skel.maps.ip_mac_v6, nexthop)
-        .expect("FIB hit must populate ip_mac_v6 under hop_key");
+    let cached = lookup_ip6_vmac(&skel.maps.ip6_vmac, out_ifindex, nexthop)
+        .expect("FIB hit must populate ip6_vmac under hop_key");
     assert_eq!(cached, (NEXTHOP_MAC, LAN_DEV_MAC, out_ifindex));
     assert!(
-        lookup_ip_mac_v6(&skel.maps.ip_mac_v6, dst1).is_none(),
-        "ROUTE_TYPE_NEXTHOP must NOT write ip_mac_v6 under dst IP"
+        lookup_ip6_vmac(&skel.maps.ip6_vmac, out_ifindex, dst1).is_none(),
+        "ROUTE_TYPE_NEXTHOP must NOT write ip6_vmac under dst IP"
     );
 
     // Remove kernel route & NDP so bpf_fib_lookup cannot succeed on packet 2.
@@ -465,7 +465,7 @@ fn xdp_wan_v6_nexthop_fib_caches_under_hop_key_and_second_packet_hits_cache() {
         .args(["-6", "route", "del", "2001:db8:50::1/128", "dev", out_pair.host()])
         .status();
 
-    // Second packet to another host in the same delegated /64 must hit ip_mac_v6[hop_key].
+    // Second packet to another host in the same delegated /64 must hit ip6_vmac[hop_key].
     let pkt2 = build_v6_tcp(remote, dst2);
     let (ret2, out2) = run_xdp(&skel, &pkt2);
     assert_eq!(ret2, XDP_REDIRECT, "second packet must hit cached hop_key directly in XDP");
