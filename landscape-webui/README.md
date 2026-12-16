@@ -16,6 +16,12 @@
 | `src/lib`         | 前端领域逻辑、表单默认值和通用工具       |
 | `src/i18n`        | 中英文界面文案                           |
 
+### 页面和组件
+
+`src/views` 只放路由直接加载的页面。首页 `Dashboard.vue` 和登录页 `Login.vue` 放在根目录，其他页面按业务分组。例如，网络拓扑和设备管理放在 `network/`，网络状态页放在 `network/status/`，域名与证书页面放在 `domain/`。
+
+页面内部的面板、图表和弹窗放在 `src/components` 下对应的业务目录。例如，DNS 指标页的入口是 `views/metric/dns/DNSMetricPage.vue`，历史记录面板是 `components/metric/dns/DNSHistory.vue`。
+
 ## API 类型与表单
 
 接口请求、响应和枚举从 `@landscape-router/types/api/schemas` 导入。新增表单时，默认值可以放在返回该 schema 类型的工厂函数里。拓扑虚拟节点、补齐默认值的 WAN 表单等需要额外字段或方法，可在对应领域模块中用生成类型派生前端模型。

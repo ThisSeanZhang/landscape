@@ -1,9 +1,9 @@
 import { RouteRecordRaw } from "vue-router";
-import DNSMetricPage from "@/views/metric/DNSMetricPage.vue";
-import LiveMetric from "@/views/metric/conn/LiveMetric.vue";
-import ConnectHistoryPage from "@/views/metric/conn/ConnectHistoryPage.vue";
-import IfaceMetric from "@/views/metric/conn/IfaceMetric.vue";
-import LiveIpMetric from "@/views/metric/conn/LiveIpMetric.vue";
+import DNSMetricPage from "@/views/metric/dns/DNSMetricPage.vue";
+import LiveMetric from "@/views/metric/connect/LiveMetric.vue";
+import ConnectHistoryPage from "@/views/metric/connect/ConnectHistoryPage.vue";
+import IfaceMetric from "@/views/metric/connect/IfaceMetric.vue";
+import LiveIpMetric from "@/views/metric/connect/LiveIpMetric.vue";
 
 const metric_route: Array<RouteRecordRaw> = [
   {

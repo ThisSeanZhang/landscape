@@ -1,28 +1,28 @@
 import { createRouter, createWebHistory, RouteRecordRaw } from "vue-router";
 
-import Landscape from "@/views/Landscape.vue";
-import Topology from "@/views/Topology.vue";
+import Dashboard from "@/views/Dashboard.vue";
+import Topology from "@/views/network/Topology.vue";
 import MainLayout from "@/layouts/MainLayout.vue";
-import Flow from "@/views/Flow.vue";
-import Docker from "@/views/Docker.vue";
-import Container from "@/views/Container.vue";
+import Flow from "@/views/network/Flow.vue";
+import Docker from "@/views/container/Docker.vue";
+import Container from "@/views/container/Container.vue";
 import Firewall from "@/views/firewall/Firewall.vue";
 import GeoDatabase from "@/views/geo/GeoDatabase.vue";
-import Config from "@/views/Config.vue";
-import About from "@/views/About.vue";
+import Config from "@/views/system/Config.vue";
+import About from "@/views/system/About.vue";
 
 import Login from "@/views/Login.vue";
 import StaticNatMappingV4 from "@/views/firewall/StaticNatMappingV4.vue";
 import StaticNatMappingV6 from "@/views/firewall/StaticNatMappingV6.vue";
-import EnrolledDevice from "@/views/EnrolledDevice.vue";
+import EnrolledDevice from "@/views/network/EnrolledDevice.vue";
 
 import DnsRedirect from "@/views/dns/DnsRedirect.vue";
 import DnsUpstream from "@/views/dns/DnsUpstream.vue";
-import CertAccounts from "@/views/cert/CertAccounts.vue";
-import CertOrders from "@/views/cert/CertOrders.vue";
+import CertAccounts from "@/views/domain/CertAccounts.vue";
+import CertOrders from "@/views/domain/CertOrders.vue";
 import DdnsJobs from "@/views/domain/DdnsJobs.vue";
 import DnsProviderProfiles from "@/views/domain/DnsProviderProfiles.vue";
-import Gateway from "@/views/Gateway.vue";
+import Gateway from "@/views/gateway/Gateway.vue";
 import NotFound from "@/views/error/NotFound.vue";
 import Unavailable from "@/views/error/Unavailable.vue";
 import { useCapabilityStore } from "@/stores/capability";
@@ -35,7 +35,7 @@ const inner_zone: Array<RouteRecordRaw> = [
   {
     path: "/",
     name: "routes.dashboard",
-    component: Landscape,
+    component: Dashboard,
   },
   {
     path: "/topology",

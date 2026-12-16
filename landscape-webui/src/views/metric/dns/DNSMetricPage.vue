@@ -13,7 +13,7 @@ import { get_metric_config } from "@/api/sys/config";
 import { useCapabilityStore } from "@/stores/capability";
 import DNSDashboard from "@/components/metric/dns/DNSDashboard.vue";
 import FlowSelect from "@/components/flow/FlowSelect.vue";
-import DNSHistory from "./DNSMetric.vue";
+import DNSHistory from "@/components/metric/dns/DNSHistory.vue";
 
 const { t } = useI18n();
 const theme = useThemeVars();

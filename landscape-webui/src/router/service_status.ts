@@ -1,8 +1,8 @@
 import { RouteRecordRaw } from "vue-router";
 
-import IPv6PD from "@/views/status/IPv6PD.vue";
-import LanDevices from "@/views/status/LanDevices.vue";
-import RouteStatus from "@/views/status/RouteStatus.vue";
+import IPv6PD from "@/views/network/status/IPv6PD.vue";
+import LanDevices from "@/views/network/status/LanDevices.vue";
+import RouteStatus from "@/views/network/status/RouteStatus.vue";
 
 const service_status_route: Array<RouteRecordRaw> = [
   {

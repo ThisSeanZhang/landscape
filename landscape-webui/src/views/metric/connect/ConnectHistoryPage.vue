@@ -2,8 +2,8 @@
 import { ref, onMounted } from "vue";
 import { get_metric_config } from "@/api/sys/config";
 import ConnectViewSwitcher from "@/components/metric/connect/ConnectViewSwitcher.vue";
-import HistoryMetric from "./HistoryMetric.vue";
-import HistoryIpMetric from "./HistoryIpMetric.vue";
+import HistoryMetric from "@/components/metric/connect/history/HistoryMetric.vue";
+import HistoryIpMetric from "@/components/metric/connect/history/HistoryIpMetric.vue";
 
 defineProps<{ direction?: "src" | "dst" }>();
 const state = ref<"loading" | "ready" | "disabled" | "memory" | "error">(

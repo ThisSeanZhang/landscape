@@ -1,5 +1,5 @@
 import { RouteRecordRaw } from "vue-router";
-import MemSelfMonitor from "@/views/self_monitor/MemSelfMonitor.vue";
+import MemSelfMonitor from "@/views/metric/self_monitor/MemSelfMonitor.vue";
 
 const self_monitor_route: Array<RouteRecordRaw> = [
   {

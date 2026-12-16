@@ -6,7 +6,7 @@ import { useMetricStore } from "@/stores/status_metric";
 import { useHistoryIpStats } from "@/composables/useHistoryIpStats";
 import { formatSize } from "@/lib/util";
 import { useThemeVars } from "naive-ui";
-import HistoryIpStatsList from "@/components/metric/connect/history/HistoryIpStatsList.vue";
+import HistoryIpStatsList from "./HistoryIpStatsList.vue";
 import ConnectViewSwitcher from "@/components/metric/connect/ConnectViewSwitcher.vue";
 import FlowSelect from "@/components/flow/FlowSelect.vue";
 import type {

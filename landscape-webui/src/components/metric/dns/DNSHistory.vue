@@ -26,7 +26,7 @@ import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
 const enrolledDeviceStore = useEnrolledDeviceStore();
 import type { DataTableColumns } from "naive-ui";
 import { parseDnsAnswer, type DnsLogEntry } from "@/lib/metric/dnsAnswer";
-import DnsAnswerDrawer from "@/components/metric/dns/DnsAnswerDrawer.vue";
+import DnsAnswerDrawer from "./DnsAnswerDrawer.vue";
 import {
   RefreshOutline,
   ChevronForwardOutline,
@@ -36,7 +36,7 @@ import {
   GlobeOutline,
 } from "@vicons/ionicons5";
 import { useDebounceFn } from "@vueuse/core";
-import DNSDashboard from "@/components/metric/dns/DNSDashboard.vue";
+import DNSDashboard from "./DNSDashboard.vue";
 import FlowExhibit from "@/components/flow/FlowExhibit.vue";
 import CheckDomainDrawer from "@/components/dns/CheckDomainDrawer.vue";
 import { SearchLocate } from "@vicons/carbon";
