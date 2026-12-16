@@ -1,6 +1,7 @@
 """Exercise LAN services and the data plane in an isolated Containerlab lab."""
 import ipaddress
 import json
+import os
 import subprocess
 import sys
 import time
@@ -69,7 +70,34 @@ def lease(node, dev, network):
     return ip
 
 
+def check_hooks():
+    mode = os.environ.get("E2E_LAN_XDP", "0")
+    native = {"1": {"lan0", "lan1", "lan2", "wan0"}, "mixed": {"lan1"}, "0": set()}[mode]
+    for link in json.loads(peer(router, "ip", "-j", "link")):
+        name = link["ifname"]
+        xdp = link.get("xdp", {})
+        if name in native:
+            assert xdp.get("mode") == 1, (name, xdp)
+            if name != "wan0":
+                assert xdp["prog"]["name"] == "xdp_lan_member", xdp
+        else:
+            assert not xdp, (name, xdp)
+    # A native RX hook alone cannot prove that a peer can receive redirects.
+    if native:
+        rows = json.loads(peer(router, "bpftool", "-j", "map", "dump", "pinned",
+                               "/sys/fs/bpf/landscape/default/xdp_redirect_able"))
+
+        def number(raw):
+            return int.from_bytes(bytes(int(b, 16) for b in raw), sys.byteorder)
+
+        targets = {number(row["key"]) for row in rows if number(row["value"])}
+        for name in ("lan0", "lan1", "lan2", "wan0"):
+            assert (ifindex(name) in targets) == (name in native), (name, targets)
+    print("PASS native XDP interfaces", sorted(native))
+
+
 def setup():
+    check_hooks()
     for dev in ("lan0", "lan1", "lan2"):
         assert "tc_lan_member" in peer(router, "tc", "filter", "show", "dev", dev, "ingress")
     rows = json.loads(peer(router, "bridge", "-j", "vlan", "show"))
@@ -237,10 +265,13 @@ def change_membership(tagged, untagged):
     index = ifindex("ld_sw.20")
     api(path, "DELETE")
     assert not api("lan-networks/ports/lan2")
+    link, = json.loads(peer(router, "ip", "-j", "link", "show", "lan2"))
+    assert not link.get("xdp"), link
     assert "tc_lan_member" not in peer(router, "tc", "filter", "show", "dev", "lan2", "ingress")
     assert (vmac(untagged, index) or (0,))[0] == 0
     fetch(client, tagged, 8081)
     api(path, "PUT", {"tagged": False})
+    check_hooks()
     assert "tc_lan_member" in peer(router, "tc", "filter", "show", "dev", "lan2", "ingress")
     peer(access, "ip", "neigh", "flush", "dev", "eth1")
     fetch(access, "198.51.100.1", 8080)
@@ -262,6 +293,7 @@ def recreate(tagged):
     fetch(guest, "198.51.100.1", 8080)
     fetch(client, tagged, 8081)
     expect_exit(tagged, 20, "lan1", mac(guest, "eth1.20"), True)
+    check_hooks()
     print("PASS SVI recreation retired old VMAC scope", old, "->", ifindex("ld_sw.20"))
 
 
@@ -387,6 +419,7 @@ def check_trunk():
 
 
 def after_restart():
+    check_hooks()
     check_trunk()
     tagged, = addresses(guest, "eth1.20", "inet")
     devices, = addresses(iot, "eth1.30", "inet")

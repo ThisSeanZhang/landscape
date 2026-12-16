@@ -434,6 +434,18 @@ impl_skel_route_cache_maps!(crate::skel::tc_lan_route::TcLanRouteMaps<'a>);
 impl_skel_route_cache_maps!(crate::skel::tc_wan_ingress_route::TcWanIngressRouteMaps<'a>);
 impl_skel_route_cache_maps!(crate::skel::tc_wan_egress_route::TcWanEgressRouteMaps<'a>);
 impl_skel_route_cache_maps!(crate::skel::xdp_wan_route::XdpWanRouteMaps<'a>);
+// Fixtures exercising a route worker in isolation supply an untagged
+// Ethernet frame. Production dispatch lives in xdp_lan_member.
+impl<'obj> crate::skel::xdp_lan_route::XdpLanRouteProgs<'obj> {
+    pub(crate) fn lan_worker(&self, frame: &[u8]) -> &libbpf_rs::ProgramMut<'obj> {
+        match &frame[12..14] {
+            [0x08, 0x00] => &self.xdp_route4_lan_ingress,
+            [0x86, 0xdd] => &self.xdp_route6_lan_ingress,
+            proto => panic!("unexpected test EtherType {proto:?}"),
+        }
+    }
+}
+
 impl_skel_route_cache_maps!(crate::skel::xdp_lan_route::XdpLanRouteMaps<'a>);
 
 #[cfg(feature = "test-route")]

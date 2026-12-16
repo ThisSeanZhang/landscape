@@ -38,6 +38,7 @@ use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 mod l2_fixture;
 mod l2_handoff;
 mod l2_native;
+mod member;
 
 fn build_ipv4_tcp_pkt(
     src_mac: [u8; 6],
@@ -201,7 +202,7 @@ fn xdp_lan_route_trace_flow() {
     {
         let _e = test_ns.enter();
         let ifindex = pair.host_ifindex() as i32;
-        _link = skel.progs.xdp_lan_route.attach_xdp(ifindex).expect("attach");
+        _link = skel.progs.xdp_route4_lan_ingress.attach_xdp(ifindex).expect("attach");
     }
 
     let pkt = build_ipv4_tcp_pkt(
@@ -265,7 +266,7 @@ fn xdp_lan_route_map_redirect() {
     let _link;
     {
         let _e = test_ns.enter();
-        _link = skel.progs.xdp_lan_route.attach_xdp(h_i as i32).unwrap();
+        _link = skel.progs.xdp_route4_lan_ingress.attach_xdp(h_i as i32).unwrap();
     }
 
     let pkt = build_ipv4_tcp_pkt(
@@ -393,7 +394,7 @@ fn xdp_lan_route_wan_pipeline() {
     let _l3;
     {
         let _e = test_ns.enter();
-        _l0 = lr.progs.xdp_lan_route.attach_xdp(lan_h_i as i32).unwrap();
+        _l0 = lr.progs.xdp_route4_lan_ingress.attach_xdp(lan_h_i as i32).unwrap();
         _l1 = intro.progs.xdp_wan_intro.attach_xdp(wan_h_i as i32).unwrap();
     }
     {
@@ -615,7 +616,7 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting() {
     let mut out = vec![0u8; input.len() + 256];
     let mut run = || {
         lr.progs
-            .xdp_lan_route
+            .xdp_route4_lan_ingress
             .test_run(ProgramInput {
                 data_in: Some(&input),
                 data_out: Some(&mut out),
@@ -733,7 +734,7 @@ fn xdp_lan_route_missing_wan_cache_chain_drops_without_rerouting_v6() {
     let mut out = vec![0u8; input.len() + 256];
     let mut run = || {
         lr.progs
-            .xdp_lan_route
+            .xdp_route6_lan_ingress
             .test_run(ProgramInput {
                 data_in: Some(&input),
                 data_out: Some(&mut out),
@@ -825,7 +826,7 @@ fn check_unresolved_lan_cache(
         }
         let ret = route
             .progs
-            .xdp_lan_route
+            .lan_worker(packet)
             .test_run(ProgramInput {
                 data_in: Some(&input),
                 context_in: Some(ctx.as_mut_bytes()),
@@ -984,7 +985,7 @@ fn xdp_lan_route_unknown_ip_no_redirect() {
     let _dl;
     {
         let _e = test_ns.enter();
-        _link = skel.progs.xdp_lan_route.attach_xdp(h_i as i32).unwrap();
+        _link = skel.progs.xdp_route4_lan_ingress.attach_xdp(h_i as i32).unwrap();
         _dl = dummy.progs.xdp_test_dummy.attach_xdp(out_pair.peer_ifindex() as i32).unwrap();
     }
 
@@ -1114,7 +1115,7 @@ fn xdp_lan_route_known_lan_fib_fallback() {
     let _dl;
     {
         let _e = test_ns.enter();
-        _link = skel.progs.xdp_lan_route.attach_xdp(h_i as i32).unwrap();
+        _link = skel.progs.xdp_route4_lan_ingress.attach_xdp(h_i as i32).unwrap();
         _dl = dummy.progs.xdp_test_dummy.attach_xdp(out_pair.peer_ifindex() as i32).unwrap();
     }
 
@@ -1248,7 +1249,7 @@ fn xdp_lan_route_fib_fallback_v4() {
     let _link;
     {
         let _e = test_ns.enter();
-        _link = skel.progs.xdp_lan_route.attach_xdp(h_i as i32).unwrap();
+        _link = skel.progs.xdp_route4_lan_ingress.attach_xdp(h_i as i32).unwrap();
     }
 
     let pkt = build_ipv4_tcp_pkt(
@@ -1358,7 +1359,7 @@ fn xdp_lan_route_fib_fallback_v6() {
         mac_key[16..].copy_from_slice(&out_h_i.to_ne_bytes());
         skel.maps.ip6_vmac.delete(&mac_key).ok();
 
-        let _link = skel.progs.xdp_lan_route.attach_xdp(h_i as i32).unwrap();
+        let _link = skel.progs.xdp_route6_lan_ingress.attach_xdp(h_i as i32).unwrap();
 
         let pkt = build_ipv6_tcp_pkt(
             [0x02, 0, 0, 0, 0, 1],

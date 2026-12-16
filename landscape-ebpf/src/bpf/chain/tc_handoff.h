@@ -8,7 +8,8 @@
 
 const volatile bool xdp_handoff_enabled = false;
 
-static __always_inline int xdp_handoff_check(struct __sk_buff *skb, bool from_lan) {
+static __always_inline int xdp_handoff_check_tagged(struct __sk_buff *skb, bool from_lan,
+                                                    bool tagged) {
     if (!xdp_handoff_enabled) return TC_ACT_OK;
 
     void *dm = (void *)(long)skb->data_meta;
@@ -19,7 +20,8 @@ static __always_inline int xdp_handoff_check(struct __sk_buff *skb, bool from_la
             u32 ho_mark = ho->payload.docker.mark;
             u32 ho_ifindex = ho->payload.docker.target_ifindex;
             u16 vlan_id = route_flow_mark_vlan_id(ho_mark);
-            int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, vlan_id);
+            if (tagged && bpf_skb_vlan_pop(skb)) return TC_ACT_SHOT;
+            int ret = bpf_skb_vlan_push(skb, bpf_htons(ETH_P_8021Q), vlan_id);
             if (ret) return TC_ACT_SHOT;
             return bpf_redirect(ho_ifindex, 0);
         }
@@ -33,6 +35,10 @@ static __always_inline int xdp_handoff_check(struct __sk_buff *skb, bool from_la
             tc_cb_mark_forwarded(skb, ho->payload.tc_redirect.link_chain_id);
             u32 target = ho->payload.tc_redirect.target_ifindex;
             u16 vid = ho->payload.tc_redirect.lan_vid;
+            if (tagged) {
+                if (bpf_skb_vlan_pop(skb)) return TC_ACT_SHOT;
+                skb->cb[1] = (skb->cb[1] & 0xffff0000) | sizeof(struct ethhdr);
+            }
             if (!from_lan && vid && bpf_skb_vlan_push(skb, bpf_htons(ETH_P_8021Q), vid))
                 return TC_ACT_SHOT;
             return bpf_redirect(target, 0);
@@ -54,6 +60,10 @@ static __always_inline int xdp_handoff_check(struct __sk_buff *skb, bool from_la
     }
 
     return from_lan ? TC_ACT_OK : TC_ACT_UNSPEC;
+}
+
+static __always_inline int xdp_handoff_check(struct __sk_buff *skb, bool from_lan) {
+    return xdp_handoff_check_tagged(skb, from_lan, false);
 }
 
 #endif /* __LD_TC_HANDOFF_H_ */

@@ -63,8 +63,8 @@ start_router() {
     local deadline
     docker exec -d -e LANDSCAPE_LOG_TERMINAL=true "$router" sh -ec '
         echo $$ >/tmp/landscape.pid
-        exec landscape-webserver --config-dir /var/lib/landscape >/proc/1/fd/1 2>/proc/1/fd/2
-    '
+        exec landscape-webserver --config-dir /var/lib/landscape "$@" >/proc/1/fd/1 2>/proc/1/fd/2
+    ' sh "${case_router_args[@]}"
 
     deadline=$((SECONDS + 90))
     until ready 2>/dev/null; do

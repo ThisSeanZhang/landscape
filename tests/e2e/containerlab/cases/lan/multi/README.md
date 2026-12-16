@@ -14,3 +14,16 @@
 | 重启 | 发送 SIGTERM 并使用原 SQLite 重启 Landscape，检查 Trunk 成员、WAN、跨 LAN、VMAC 和 MAC 分流 DNS |
 
 Docker 用例使用真实 proxy 容器及其 veth，通过 Landscape 的注册 socket 传递容器 ID 和接口索引。[本地模拟接口](docker_info.py)仅提供实验容器的身份信息和空网络列表，宿主机 Docker socket 不挂入路由器。测试范围到 proxy 接收报文为止，未覆盖 Docker 守护进程事件、代理应用处理或代理回程。
+
+## 原生 XDP 与混合模式
+
+运行 `just e2e-lan-multi-xdp` 会用全新拓扑执行两遍上述用例。默认的 `just e2e-lan-multi` 仍只启用 TC。
+
+| 运行方式 | 预期的驱动模式 XDP 入口 |
+| --- | --- |
+| `E2E_LAN_XDP=1 just e2e-lan-multi` | lan0、lan1、lan2 和 wan0 |
+| `E2E_LAN_XDP=mixed just e2e-lan-multi` | 仅 lan1，WAN 和 Access 口保留 TC |
+
+探针核对实际挂载的程序、XDP 重定向能力表、成员移除和恢复，以及进程重启后的状态。所有成员口仍需挂载 `tc_lan_member`。路由器通过 `xdp_lan_member` 识别网关 MAC 和 VLAN，再按内层协议选择共享的 IPv4 或 IPv6 路由程序。
+
+这组用例需要宿主机支持 veth 原生 XDP。脚本将实验链路的 MTU 设为 1500，使用项目的 Clang 在对端安装只返回 `XDP_PASS` 的程序，让 veth 能接收 XDP 重定向。显式要求原生 XDP 的用例会在实际回退到 TC 时失败。

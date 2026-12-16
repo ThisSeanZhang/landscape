@@ -181,7 +181,7 @@ fn tc_handoff_bridge() {
     let _dl;
     {
         let _e = env.test_ns.enter();
-        _xl = xskel.progs.xdp_lan_route.attach_xdp(env.h_i as i32).unwrap();
+        _xl = xskel.progs.xdp_route4_lan_ingress.attach_xdp(env.h_i as i32).unwrap();
         _attach = TCAttach::attach_ingress(&tskel.progs.test_lan_handoff, env.h_i as i32);
         _dl = dummy.progs.xdp_test_dummy.attach_xdp(env.out_pair.peer_ifindex() as i32).unwrap();
     }

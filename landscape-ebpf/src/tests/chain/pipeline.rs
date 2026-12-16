@@ -24,7 +24,7 @@ use crate::skel::xdp_mss::XdpMssSkelBuilder;
 use crate::skel::xdp_wan_intro::XdpWanIntroSkelBuilder;
 use crate::skel::xdp_wan_root::XdpWanRootSkelBuilder;
 use crate::skel::xdp_wan_route::XdpWanRouteSkelBuilder;
-use crate::tests::helper::map::{insert_route4_lan_entry, insert_route6_lan_entry};
+use crate::tests::helper::map::insert_route4_lan_entry;
 use crate::tests::test_xdp_dummy::TestXdpDummySkelBuilder;
 use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 #[test]
@@ -57,7 +57,19 @@ fn xdp_firewall_pipeline() {
     let mut lr_obj = std::mem::MaybeUninit::uninit();
     let mut lr_open = lr_b.open(&mut lr_obj).unwrap();
     maps.reuse_route_cache(&mut lr_open.maps.rt_cache_ctrl_map, &mut lr_open.maps.rt_cache_arena);
+    lr_open.maps.rodata_data.as_deref_mut().unwrap().from_member = true;
     let lr = lr_open.load().unwrap();
+    let routes = crate::chain::xdp_lan_member::XdpLanMemberRoutes::from_workers(&lr).unwrap();
+    use landscape_common::domain::lan::route::dataplane::{LanMemberConfig, LanMemberContext};
+    let native = LanMemberContext {
+        svi_ifindex: 110,
+        lan_vid: 10,
+        gateway_mac: landscape_common::net::MacAddr(2, 0, 0, 0, 0, 2),
+    };
+    let config = LanMemberConfig { native: Some(native), ..Default::default() };
+    let mut member_obj = std::mem::MaybeUninit::uninit();
+    let member =
+        crate::chain::xdp_lan_member::load_member(&mut member_obj, &config, &routes).unwrap();
 
     let mut wr_b = XdpWanRouteSkelBuilder::default();
     wr_b.object_builder_mut().pin_root_path(&share_pin).unwrap();
@@ -119,7 +131,7 @@ fn xdp_firewall_pipeline() {
         crate::tests::check_ifindex("lan_h", lan_h_i);
         wan_h_i = wan_pair.host_ifindex();
         crate::tests::check_ifindex("wan_h", wan_h_i);
-        _l0 = lr.progs.xdp_lan_route.attach_xdp(lan_h_i as i32).unwrap();
+        _l0 = member.progs.xdp_lan_member.attach_xdp(lan_h_i as i32).unwrap();
         _l1 = intro.progs.xdp_wan_intro.attach_xdp(wan_h_i as i32).unwrap();
     }
     {
@@ -322,19 +334,23 @@ fn xdp_firewall_pipeline() {
         seed_flow_targets_v4(&maps.rt4_flow_target_map, 0, &[(target, 1)]);
     }
 
-    // v6 LAN route: fd00::1 → lan_h
+    // The WAN worker looks up the neighbour learned on the logical SVI
+    // and redirects to the actual ingress member, not the SVI ifindex.
     {
-        let v6_lan: [u8; 16] = [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-        insert_route6_lan_entry(
-            &maps.rt6_lan_map,
-            128,
-            v6_lan.into(),
-            Ipv6Addr::UNSPECIFIED,
-            0,
-            lan_h_i,
-            true,
-            [0; 6],
-        );
+        use crate::maps::{Route6LanInfo, Route6LanKey};
+        use zerocopy::IntoBytes;
+        let key = Route6LanKey {
+            prefixlen: 128,
+            addr: "fd00::1".parse::<Ipv6Addr>().unwrap().octets(),
+        };
+        let route = Route6LanInfo {
+            ifindex: native.svi_ifindex,
+            vid: native.lan_vid,
+            has_mac: true,
+            mac_addr: native.gateway_mac.octets(),
+            ..Default::default()
+        };
+        maps.rt6_lan_map.update(key.as_bytes(), route.as_bytes(), MapFlags::ANY).unwrap();
     }
 
     // v6 WAN target slot: fd00::2 → wan_h

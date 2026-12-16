@@ -1,4 +1,4 @@
-//! Derive one TC configuration per live member after switch reconciliation.
+//! Derive one TC and optional native XDP configuration per live member after switch reconciliation.
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
@@ -13,12 +13,14 @@ use landscape_ebpf::{
     chain::{
         tc_lan_member::TcLanMemberHandle,
         tc_lan_route::{TcLanMemberRoutes, load_tc_lan_member_routes},
+        xdp_lan_member::{XdpLanMemberHandle, XdpLanMemberRoutes},
     },
     maps::mac::VmacTopology,
     runtime::EbpfRuntime,
 };
 use netlink_packet_route::link::BridgeVlanInfoFlags as Flags;
 
+use crate::netlink::ethtool::VlanRxGuard;
 use crate::netlink::lan_switch::{LanSwitchPlan, LanSwitchState, PortMode};
 
 impl LanSwitchState {
@@ -84,12 +86,31 @@ pub fn build_member_configs(
     Ok(members)
 }
 
+struct MemberHandle {
+    // Stop the producer before restoring hardware stripping and removing TC.
+    native: Option<(XdpLanMemberHandle, VlanRxGuard)>,
+    tc: TcLanMemberHandle,
+}
+
+impl MemberHandle {
+    fn is_attached(&self) -> bool {
+        self.tc.is_attached() && self.native.as_ref().is_none_or(|(xdp, _)| xdp.is_attached())
+    }
+
+    fn detach(&mut self) -> Result<()> {
+        self.native.take();
+        self.tc.detach()?;
+        Ok(())
+    }
+}
+
 /// One TC filter per live interface, shared by all of its routed LANs.
 /// The caller serializes this with topology changes and SVI service restarts.
 #[derive(Default)]
 pub struct LanMemberManager {
-    active: BTreeMap<u32, (LanMemberConfig, TcLanMemberHandle)>,
+    active: BTreeMap<u32, (LanMemberConfig, MemberHandle)>,
     workers: Option<TcLanMemberRoutes>,
+    xdp_workers: Option<XdpLanMemberRoutes>,
 }
 
 impl LanMemberManager {
@@ -100,6 +121,7 @@ impl LanMemberManager {
     pub fn clear(&mut self) {
         self.active.clear();
         self.workers = None;
+        self.xdp_workers = None;
     }
 
     /// Withdraw retired ports before the bridge can start using them for
@@ -180,13 +202,45 @@ impl LanMemberManager {
                 Some(workers) => workers,
                 None => self.workers.insert(load_tc_lan_member_routes(rt)?),
             };
-            match TcLanMemberHandle::install(index, &config, workers) {
-                Ok(handle) => {
-                    // A failed load/attach leaves the previous guard and configuration intact.
-                    self.active.insert(index, (config, handle));
-                }
-                Err(error) => failures.push(format!("install ifindex {index}: {error}")),
+            // Disable the old producer before replacing its TC consumer.
+            if let Some((_, handle)) = self.active.get_mut(&index) {
+                handle.native.take();
             }
+            let tc = match TcLanMemberHandle::install(index, &config, workers) {
+                Ok(tc) => tc,
+                Err(error) => {
+                    failures.push(format!("install ifindex {index}: {error}"));
+                    continue;
+                }
+            };
+            let mut handle = MemberHandle { native: None, tc };
+            if rt.xdp_attach().check_allowed(index).is_ok()
+                && state.ports.values().any(|p| p.link.index == index && !p.is_vlan_device)
+            {
+                let mut install = || -> Result<_> {
+                    let routes = match &self.xdp_workers {
+                        Some(workers) => workers,
+                        None => self.xdp_workers.insert(XdpLanMemberRoutes::load(rt)?),
+                    };
+                    let guard = VlanRxGuard::disable(index)?;
+                    let native = XdpLanMemberHandle::install(rt, index, &config, routes)?;
+                    // Until the handoff consumer is active, intact XDP_PASS
+                    // frames are still correctly classified by ordinary TC.
+                    let tc =
+                        TcLanMemberHandle::install_with_handoff(index, &config, workers, true)?;
+                    Ok(MemberHandle { native: Some((native, guard)), tc })
+                };
+                match install() {
+                    Ok(accelerated) => handle = accelerated,
+                    Err(error) => {
+                        tracing::warn!(index, %error, "native LAN XDP unavailable, keeping TC")
+                    }
+                }
+            }
+            self.active.insert(index, (config, handle));
+        }
+        if !self.active.values().any(|(_, h)| h.native.is_some()) {
+            self.xdp_workers = None;
         }
         if self.active.is_empty() {
             self.workers = None;

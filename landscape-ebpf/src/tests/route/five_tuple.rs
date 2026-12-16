@@ -1110,7 +1110,7 @@ fn xdp_lan_route_v4_and_v6_five_tuple_and_fragments() {
         let mut out = vec![0u8; input.len() + 64];
         let ret = lr
             .progs
-            .xdp_lan_route
+            .lan_worker(pkt)
             .test_run(ProgramInput {
                 data_in: Some(&input),
                 data_out: Some(&mut out),

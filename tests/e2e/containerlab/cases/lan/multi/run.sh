@@ -11,6 +11,27 @@ layout="$lab_root/topologies/lan/multi"
 prepare_peers() {
     trunk="clab-$LANDSCAPE_LAB_NAME-trunk"
     proxy="clab-$LANDSCAPE_LAB_NAME-proxy"
+    if [[ ${E2E_LAN_XDP:-0} != 0 ]]; then
+        # Containerlab defaults to jumbo frames. Native veth XDP requires
+        # a single-buffer MTU on both ends of each accelerated link.
+        local dev node
+        for dev in lan0 lan1 lan2 wan0; do
+            docker exec "$router" ip link set "$dev" mtu 1500
+        done
+        # The veth peer must have an XDP receiver for ndo_xdp_xmit.
+        "${CLANG:-clang}" -O2 -target bpf -x c -c -o peer.o - <<'EOF'
+__attribute__((section("xdp"),used)) int receive(void *ctx) { return 2; /* XDP_PASS */ }
+EOF
+        for node in "$lan_peer" "$trunk" "clab-$LANDSCAPE_LAB_NAME-access" "$wan"; do
+            docker exec "$node" ip link set eth1 mtu 1500
+            docker cp peer.o "$node:/tmp/"
+            docker exec --privileged "$node" ip link set eth1 xdpdrv obj /tmp/peer.o sec xdp
+        done
+        case_router_args=(--try-xdp)
+        if [[ $E2E_LAN_XDP == mixed ]]; then
+            case_router_args+=("$(docker exec "$router" cat /sys/class/net/lan1/ifindex)")
+        fi
+    fi
     # Each tagged endpoint needs its own local routing table, even when the
     # router sends the frame back over the same trunk.
     docker exec "$trunk" sh -ec '

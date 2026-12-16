@@ -74,6 +74,9 @@ pub mod xdp_lan_exit;
 #[path = "../bpf_rs/xdp_lan_root.skel.rs"]
 pub mod xdp_lan_root;
 #[rustfmt::skip]
+#[path = "../bpf_rs/xdp_lan_member.skel.rs"]
+pub mod xdp_lan_member;
+#[rustfmt::skip]
 #[path = "../bpf_rs/xdp_lan_route.skel.rs"]
 pub mod xdp_lan_route;
 #[rustfmt::skip]

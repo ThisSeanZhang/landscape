@@ -7,7 +7,7 @@
 
 #include "base/landscape.h"
 
-#include "chain/xdp_meta.h"
+#include "lan/xdp.h"
 #include "chain/redirect_able.h"
 #include "chain/xdp_wan_maps.h"
 #include "chain/xdp_lan_maps.h"
@@ -292,10 +292,65 @@ keep_going:
     return 0;
 }
 
+// One shared worker per family for all member ports. The standalone route fixtures
+// inject untagged frames directly without a preceding member program.
+const volatile bool from_member = false;
+
+static __always_inline int set_wan_meta(struct xdp_md *ctx, u32 mark, u32 target) {
+    struct xdp_pipe_meta meta = {.mark = mark, .target_ifindex = target};
+    // Reuse the member's storage even when a direct test invocation runs
+    // the same frame repeatedly. Never grow metadata on each warm hit.
+    void *dm = ctx_data_meta(ctx);
+    if (dm + sizeof(meta) > ctx_data(ctx)) return xdp_set_meta(ctx, &meta);
+    __builtin_memcpy(dm, &meta, sizeof(meta));
+    return 0;
+}
+
+// Strip a LAN tag only when entering a native WAN chain. An XDP_PASS to
+// TC retains the outer tag, including on a failed metadata allocation.
+static __always_inline int enter_wan(struct xdp_md *ctx, u32 chain, bool tagged) {
+    if (tagged) {
+        void *data = ctx_data(ctx);
+        if (data + 18 > ctx_data_end(ctx)) return XDP_DROP;
+        u8 macs[12];
+        __builtin_memcpy(macs, data, sizeof(macs));
+        if (bpf_xdp_adjust_head(ctx, 4)) return XDP_DROP;
+        data = ctx_data(ctx);
+        if (data + 14 > ctx_data_end(ctx)) return XDP_DROP;
+        __builtin_memcpy(data, macs, sizeof(macs));
+    }
+    bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, chain);
+    return XDP_DROP;
+}
+
+// A cross-LAN miss is resolved by the TC member (including SVI fallback).
+// No packet edits are allowed before deciding which hook owns forwarding.
+static __always_inline int member_exit(struct xdp_md *ctx, bool tagged,
+                                       const struct vmac_value *value, const u8 *gateway, u16 vid) {
+    u32 index = value->member_ifindex;
+    if (!vid || !index || !xdp_redirect_target_able(index)) return XDP_PASS;
+    bool push = value->tagged;
+    if (push != tagged && bpf_xdp_adjust_head(ctx, push ? -4 : 4)) return XDP_PASS;
+    struct ethhdr *eth = ctx_data(ctx);
+    void *end = ctx_data_end(ctx);
+    if ((void *)(eth + 1) > end) return XDP_DROP;
+    __builtin_memcpy(eth->h_dest, value->mac, 6);
+    __builtin_memcpy(eth->h_source, gateway, 6);
+    if (push) {
+        struct vlan_hdr *tag = (void *)(eth + 1);
+        if ((void *)(tag + 1) > end) return XDP_DROP;
+        eth->h_proto = bpf_htons(ETH_P_8021Q);
+        tag->h_vlan_TCI = bpf_htons(vid);
+    }
+    if (index == ctx->ingress_ifindex) return XDP_TX;
+    return bpf_redirect(index, 0);
+}
+
 // ── LAN→LAN redirect (shared with xdp_wan_route) ──
 
 static __noinline int xdp_route4_lan_redirect_check_in_lan(struct xdp_md *ctx,
-                                                           struct route4_context *context) {
+                                                           struct route4_context *context,
+                                                           const struct xdp_lan_ingress *in) {
     struct route4_lan_key key = {.prefixlen = 32, .addr = context->daddr};
     struct vmac4_key mac_key = {.addr = context->daddr};
     struct vmac_value *mac_val;
@@ -309,13 +364,18 @@ static __noinline int xdp_route4_lan_redirect_check_in_lan(struct xdp_md *ctx,
         return 0;
     }
 
-    if (lan_info->ifindex == ctx->ingress_ifindex) return XDP_PASS;
+    if (lan_info->ifindex == in->svi_ifindex) return XDP_PASS;
+    if (from_member && !lan_info->has_mac) return XDP_PASS;
     if (lan_info->route_type == ROUTE_TYPE_LAN && lan_info->addr == context->daddr) return XDP_PASS;
 
     if (lan_info->has_mac) {
         mac_key.addr = lan_info->route_type == ROUTE_TYPE_NEXTHOP ? lan_info->addr : context->daddr;
         mac_key.ifindex = lan_info->ifindex;
         mac_val = bpf_map_lookup_elem(&ip4_vmac, &mac_key);
+        if (from_member) {
+            if (!mac_val) return XDP_PASS;
+            return member_exit(ctx, in->tagged, mac_val, lan_info->mac_addr, lan_info->vid);
+        }
         if (mac_val) {
             void *data = (void *)(long)ctx->data;
             void *data_end = (void *)(long)ctx->data_end;
@@ -363,7 +423,8 @@ static __noinline int xdp_route4_lan_redirect_check_in_lan(struct xdp_md *ctx,
 }
 
 static __noinline int xdp_route6_lan_redirect_check_in_lan(struct xdp_md *ctx,
-                                                           struct route6_context *context) {
+                                                           struct route6_context *context,
+                                                           const struct xdp_lan_ingress *in) {
     struct route6_lan_key key = {.prefixlen = 128};
     struct vmac_value *mac_val;
     COPY_ADDR_FROM(key.addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8);
@@ -376,7 +437,8 @@ static __noinline int xdp_route6_lan_redirect_check_in_lan(struct xdp_md *ctx,
         return 0;
     }
 
-    if (lan_info->ifindex == ctx->ingress_ifindex) return XDP_PASS;
+    if (lan_info->ifindex == in->svi_ifindex) return XDP_PASS;
+    if (from_member && !lan_info->has_mac) return XDP_PASS;
     if (lan_info->route_type == ROUTE_TYPE_LAN &&
         ip_addr_equal_in6(&lan_info->addr, &context->daddr))
         return XDP_PASS;
@@ -387,6 +449,10 @@ static __noinline int xdp_route6_lan_redirect_check_in_lan(struct xdp_md *ctx,
                                                          ? lan_info->addr.in6_u.u6_addr32
                                                          : context->daddr.in6_u.u6_addr32);
         mac_val = bpf_map_lookup_elem(&ip6_vmac, &hop_key);
+        if (from_member) {
+            if (!mac_val) return XDP_PASS;
+            return member_exit(ctx, in->tagged, mac_val, lan_info->mac_addr, lan_info->vid);
+        }
         if (mac_val) {
             void *data = (void *)(long)ctx->data;
             void *data_end = (void *)(long)ctx->data_end;
@@ -460,11 +526,7 @@ static __noinline int xdp_route4_search_cache_sub(struct xdp_md *ctx,
             }
             return XDP_PASS;
         }
-        struct xdp_pipe_meta meta = {};
-        xdp_get_meta(ctx, &meta);
-        meta.target_ifindex = target.ifindex;
-        meta.mark = target.mark_value;
-        xdp_set_meta(ctx, &meta);
+        if (set_wan_meta(ctx, target.mark_value, target.ifindex)) return XDP_PASS;
         *chain_out = target.link_chain_id;
         return XDP_DO_TAILCALL;
     }
@@ -499,11 +561,7 @@ static __noinline int xdp_route6_search_cache_sub(struct xdp_md *ctx,
             }
             return XDP_PASS;
         }
-        struct xdp_pipe_meta meta = {};
-        xdp_get_meta(ctx, &meta);
-        meta.target_ifindex = target.ifindex;
-        meta.mark = target.mark_value;
-        xdp_set_meta(ctx, &meta);
+        if (set_wan_meta(ctx, target.mark_value, target.ifindex)) return XDP_PASS;
         *chain_out = target.link_chain_id;
         return XDP_DO_TAILCALL;
     }
@@ -549,11 +607,7 @@ static __noinline int xdp_lan_route_v4_cold(struct xdp_md *ctx, struct route4_co
         return XDP_PASS;
     }
 
-    struct xdp_pipe_meta meta = {};
-    xdp_get_meta(ctx, &meta);
-    meta.mark = flow_mark;
-    meta.target_ifindex = picked.ifindex;
-    xdp_set_meta(ctx, &meta);
+    if (set_wan_meta(ctx, flow_mark, picked.ifindex)) return XDP_PASS;
     *chain_out = picked.link_chain_id;
     return XDP_DO_TAILCALL;
 }
@@ -595,93 +649,105 @@ static __noinline int xdp_lan_route_v6_cold(struct xdp_md *ctx, struct route6_co
         return XDP_PASS;
     }
 
-    struct xdp_pipe_meta meta = {};
-    xdp_get_meta(ctx, &meta);
-    meta.mark = flow_mark;
-    meta.target_ifindex = picked.ifindex;
-    xdp_set_meta(ctx, &meta);
+    if (set_wan_meta(ctx, flow_mark, picked.ifindex)) return XDP_PASS;
     *chain_out = picked.link_chain_id;
     return XDP_DO_TAILCALL;
 }
 
+static __always_inline bool read_lan_ingress(struct xdp_md *ctx, struct xdp_lan_ingress *in,
+                                             __be16 proto) {
+    void *data = ctx_data(ctx);
+    if (from_member) {
+        void *dm = ctx_data_meta(ctx);
+        if (dm + sizeof(*in) > data) return false;
+        __builtin_memcpy(in, dm, sizeof(*in));
+        return in->svi_ifindex && in->lan_vid;
+    }
+    // Direct worker fixtures have no member metadata.
+    const struct ethhdr *eth = data;
+    if ((void *)(eth + 1) > ctx_data_end(ctx) || eth->h_proto != proto ||
+        is_broadcast_or_mcast_mac(eth->h_dest))
+        return false;
+    in->svi_ifindex = ctx->ingress_ifindex;
+    return true;
+}
+
 SEC("xdp")
-int xdp_lan_route(struct xdp_md *ctx) {
-    void *data = (void *)(long)ctx->data;
-    void *data_end = (void *)(long)ctx->data_end;
-    struct ethhdr *eth = data;
-    int ret;
+int xdp_route4_lan_ingress(struct xdp_md *ctx) {
+    struct xdp_lan_ingress in = {};
+    if (!read_lan_ingress(ctx, &in, ETH_IPV4)) return XDP_PASS;
 
-    if ((void *)(eth + 1) > data_end) return XDP_PASS;
-
-    if (unlikely(is_broadcast_or_mcast_mac(eth->h_dest))) return XDP_PASS;
-
-    union {
-        struct route4_context v4;
-        struct route6_context v6;
-    } u = {};
+    struct route4_context context = {};
     u32 chain_id = 0;
     bool store_frag = false;
     struct xdp_flow_result result = {};
 
-    if (eth->h_proto == ETH_IPV4) {
-        ret = xdp_read_ipv4_outbound(ctx, &u.v4);
-        if (ret) return ret;
-        if (unlikely(is_broadcast_ip4(u.v4.daddr))) return XDP_PASS;
+    int ret = xdp_read_ipv4_outbound(ctx, &context, in.tagged);
+    if (ret) return ret;
+    if (unlikely(is_broadcast_ip4(context.daddr))) return XDP_PASS;
 
-        ret = xdp_route4_search_cache_sub(ctx, &u.v4, &chain_id, &store_frag);
-        if (store_frag) route4_frag_cache_store_first(&u.v4);
-        if (ret == XDP_DO_TAILCALL) {
-            bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, chain_id);
-            return XDP_DROP;
-        }
-        if (ret) return ret;
+    ret = xdp_route4_search_cache_sub(ctx, &context, &chain_id, &store_frag);
+    if (store_frag) route4_frag_cache_store_first(&context);
+    if (ret == XDP_DO_TAILCALL) return enter_wan(ctx, chain_id, in.tagged);
+    if (ret) return ret;
 
-        learn_src_ip4_vmac_xdp(ctx, &u.v4);
-        ret = xdp_route4_lan_redirect_check_in_lan(ctx, &u.v4);
-        if (ret) return ret;
-
-        struct rt_cache_lan_epoch epoch = rt_cache_snapshot_lan_epoch();
-        result.lan_gen = epoch.lan_gen;
-        result.lan_rule_seq = epoch.rule_seq;
-        ret = xdp_route4_flow_verdict(ctx, &u.v4, &result);
-        if (ret) return ret;
-        ret = xdp_lan_route_v4_cold(ctx, &u.v4, &chain_id, &store_frag, &result);
-        if (store_frag) route4_frag_cache_store_first(&u.v4);
-        if (ret == XDP_DO_TAILCALL) {
-            bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, chain_id);
-            return XDP_DROP;
-        }
-        return ret;
-    } else if (eth->h_proto == ETH_IPV6) {
-        ret = xdp_read_ipv6_outbound(ctx, &u.v6);
-        if (ret) return ret;
-        if (unlikely(is_broadcast_ip6(u.v6.daddr.in6_u.u6_addr8))) return XDP_PASS;
-
-        ret = xdp_route6_search_cache_sub(ctx, &u.v6, &chain_id, &store_frag);
-        if (store_frag) route6_frag_cache_store_first_xdp(ctx, &u.v6);
-        if (ret == XDP_DO_TAILCALL) {
-            bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, chain_id);
-            return XDP_DROP;
-        }
-        if (ret) return ret;
-
-        learn_src_ip6_vmac_xdp(ctx, &u.v6);
-        ret = xdp_route6_lan_redirect_check_in_lan(ctx, &u.v6);
-        if (ret) return ret;
-
-        struct rt_cache_lan_epoch epoch = rt_cache_snapshot_lan_epoch();
-        result.lan_gen = epoch.lan_gen;
-        result.lan_rule_seq = epoch.rule_seq;
-        ret = xdp_route6_flow_verdict(ctx, &u.v6, &result);
-        if (ret) return ret;
-        ret = xdp_lan_route_v6_cold(ctx, &u.v6, &chain_id, &store_frag, &result);
-        if (store_frag) route6_frag_cache_store_first_xdp(ctx, &u.v6);
-        if (ret == XDP_DO_TAILCALL) {
-            bpf_tail_call(ctx, &xdp_lan_pipe_root_progs, chain_id);
-            return XDP_DROP;
-        }
-        return ret;
+    if (context.saddr) {
+        struct vmac4_key key = {.addr = context.saddr, .ifindex = in.svi_ifindex};
+        const struct ethhdr *src_eth = ctx_data(ctx);
+        if ((void *)(src_eth + 1) > ctx_data_end(ctx)) return XDP_PASS;
+        learn_member_mac(&ip4_vmac, &key, ETH_IPV4, src_eth, ctx->ingress_ifindex,
+                         in.tagged_member);
     }
+    ret = xdp_route4_lan_redirect_check_in_lan(ctx, &context, &in);
+    if (ret) return ret;
 
-    return XDP_PASS;
+    struct rt_cache_lan_epoch epoch = rt_cache_snapshot_lan_epoch();
+    result.lan_gen = epoch.lan_gen;
+    result.lan_rule_seq = epoch.rule_seq;
+    ret = xdp_route4_flow_verdict(ctx, &context, &result);
+    if (ret) return ret;
+    ret = xdp_lan_route_v4_cold(ctx, &context, &chain_id, &store_frag, &result);
+    if (store_frag) route4_frag_cache_store_first(&context);
+    if (ret == XDP_DO_TAILCALL) return enter_wan(ctx, chain_id, in.tagged);
+    return ret;
+}
+
+SEC("xdp")
+int xdp_route6_lan_ingress(struct xdp_md *ctx) {
+    struct xdp_lan_ingress in = {};
+    if (!read_lan_ingress(ctx, &in, ETH_IPV6)) return XDP_PASS;
+
+    struct route6_context context = {};
+    u32 chain_id = 0;
+    bool store_frag = false;
+    struct xdp_flow_result result = {};
+
+    int ret = xdp_read_ipv6_outbound(ctx, &context, in.tagged);
+    if (ret) return ret;
+    if (unlikely(is_broadcast_ip6(context.daddr.in6_u.u6_addr8))) return XDP_PASS;
+
+    ret = xdp_route6_search_cache_sub(ctx, &context, &chain_id, &store_frag);
+    if (store_frag) route6_frag_cache_store_first_xdp(ctx, &context, in.tagged);
+    if (ret == XDP_DO_TAILCALL) return enter_wan(ctx, chain_id, in.tagged);
+    if (ret) return ret;
+
+    if (!ip_addr_is_zero_in6(&context.saddr)) {
+        struct vmac6_key key = {.addr = context.saddr, .ifindex = in.svi_ifindex};
+        const struct ethhdr *src_eth = ctx_data(ctx);
+        if ((void *)(src_eth + 1) > ctx_data_end(ctx)) return XDP_PASS;
+        learn_member_mac(&ip6_vmac, &key, ETH_IPV6, src_eth, ctx->ingress_ifindex,
+                         in.tagged_member);
+    }
+    ret = xdp_route6_lan_redirect_check_in_lan(ctx, &context, &in);
+    if (ret) return ret;
+
+    struct rt_cache_lan_epoch epoch = rt_cache_snapshot_lan_epoch();
+    result.lan_gen = epoch.lan_gen;
+    result.lan_rule_seq = epoch.rule_seq;
+    ret = xdp_route6_flow_verdict(ctx, &context, &result);
+    if (ret) return ret;
+    ret = xdp_lan_route_v6_cold(ctx, &context, &chain_id, &store_frag, &result);
+    if (store_frag) route6_frag_cache_store_first_xdp(ctx, &context, in.tagged);
+    if (ret == XDP_DO_TAILCALL) return enter_wan(ctx, chain_id, in.tagged);
+    return ret;
 }

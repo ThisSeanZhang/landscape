@@ -196,7 +196,6 @@ impl ShapedChains {
         })
     }
 
-    #[cfg(all(test, feature = "test-chain"))]
     pub(crate) fn reuse(&self, map: &mut OpenMapMut<'_>) -> LdEbpfResult<()> {
         bpf_ctx!(map.reuse_fd(self._map.as_fd()), "reuse shaped_chains")?;
         Ok(())

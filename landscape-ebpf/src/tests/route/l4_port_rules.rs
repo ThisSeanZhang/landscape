@@ -355,7 +355,7 @@ fn run_xdp(lr: &XdpLanRouteSkel<'_>, pkt: &[u8]) -> (u32, u16) {
     let mut out = vec![0u8; input.len() + 64];
     let ret = lr
         .progs
-        .xdp_lan_route
+        .lan_worker(pkt)
         .test_run(ProgramInput {
             data_in: Some(&input),
             data_out: Some(&mut out),

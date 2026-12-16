@@ -87,6 +87,11 @@ e2e-lan-ipv6:
 e2e-lan-multi:
     ./tests/e2e/containerlab/cases/lan/multi/run.sh
 
+# Require native XDP on the LAN and WAN veths, then check mixed XDP and TC
+e2e-lan-multi-xdp:
+    E2E_LAN_XDP=1 ./tests/e2e/containerlab/cases/lan/multi/run.sh
+    E2E_LAN_XDP=mixed ./tests/e2e/containerlab/cases/lan/multi/run.sh
+
 # Verify CNAME-to-NODATA caching and recovery through the LAN DNS listener
 e2e-dns-negative-cache:
     ./tests/e2e/containerlab/cases/dns/negative-cache/run.sh

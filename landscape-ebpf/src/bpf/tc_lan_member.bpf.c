@@ -1,5 +1,5 @@
 #include "lan/member.h"
-#include "chain/tc_cb.h"
+#include "chain/tc_handoff.h"
 
 char LICENSE[] SEC("license") = "GPL";
 const volatile struct lan_member_config member_config = {};
@@ -20,6 +20,8 @@ int tc_lan_member(struct __sk_buff *skb) {
 
     // Keep both inline and metadata tags intact until the route is known.
     tc_cb_ingress_stamp(skb, frame.l3_offset, 0);
+    int handoff = xdp_handoff_check_tagged(skb, true, frame.tagged);
+    if (handoff != TC_ACT_OK) return handoff;
     skb->cb[3] = ctx->lan_vid | (frame.tagged ? TC_LAN_TAG_PRESENT : 0) |
                  (frame.tagged_member ? TC_LAN_TAGGED_MEMBER : 0);
     skb->cb[4] = ctx->svi_ifindex;

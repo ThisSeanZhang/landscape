@@ -144,11 +144,11 @@ fn assert_cold_vs_warm(tag: &str, family: Family) {
         .unwrap();
     assert_eq!(case.cached_ifindex(), None);
     let (in_cold_act, in_cold_meta, in_cold_frame) =
-        run_route(&route.progs.xdp_lan_route, &case.packet);
+        run_route(route.progs.lan_worker(&case.packet), &case.packet);
     assert_eq!((in_cold_act, in_cold_meta.target_ifindex), (XDP_REDIRECT, WAN_IFINDEX));
     assert_eq!(case.cached_ifindex(), Some(WAN_IFINDEX));
     let (in_warm_act, in_warm_meta, in_warm_frame) =
-        run_route(&route.progs.xdp_lan_route, &case.packet);
+        run_route(route.progs.lan_worker(&case.packet), &case.packet);
     assert_eq!((in_warm_act, in_warm_meta.target_ifindex), (XDP_REDIRECT, WAN_IFINDEX));
     assert_eq!(in_cold_frame, case.packet, "cold route must leave the LAN frame intact");
     assert_eq!(in_warm_frame, case.packet, "LAN-cache hit must leave L2 to the WAN root");
@@ -161,7 +161,7 @@ fn assert_cold_vs_warm(tag: &str, family: Family) {
         .update(&chain_key, &root_fd.to_ne_bytes(), MapFlags::ANY)
         .unwrap();
     assert_eq!(case.cached_ifindex(), None);
-    let cold = run_route(&route.progs.xdp_lan_route, &case.packet);
+    let cold = run_route(route.progs.lan_worker(&case.packet), &case.packet);
     assert_eq!(cold.0, XDP_REDIRECT);
     assert_eq!((cold.1.target_ifindex, cold.1.target_chain_id), (WAN_IFINDEX, CHAIN as u32));
     assert_eq!(&cold.2[..6], &CONFIRMED_MAC);
@@ -170,7 +170,7 @@ fn assert_cold_vs_warm(tag: &str, family: Family) {
     assert_eq!(case.cached_ifindex(), Some(WAN_IFINDEX));
 
     case.remove_slot();
-    let warm = run_route(&route.progs.xdp_lan_route, &case.packet);
+    let warm = run_route(route.progs.lan_worker(&case.packet), &case.packet);
     assert_eq!(warm, cold, "warm LAN-cache hit must match cold slot path after xdp_lan_root");
 }
 

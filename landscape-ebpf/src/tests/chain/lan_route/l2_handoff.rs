@@ -332,7 +332,7 @@ fn run_live_veth(ingress: LanIngress) {
         case.reuse_cache(&mut xopen.maps.rt_cache_ctrl_map, &mut xopen.maps.rt_cache_arena);
         pin_and_reuse_map(&mut xopen.maps.xdp_redirect_able, &paths.xdp_redirect_able).unwrap();
         let xskel = xopen.load().expect("load xdp_lan_route");
-        xskel.progs.xdp_lan_route.attach_xdp(lan_ifindex as i32).unwrap()
+        xskel.progs.lan_worker(&case.packet).attach_xdp(lan_ifindex as i32).unwrap()
     });
 
     let mut tobj = MaybeUninit::uninit();
@@ -554,7 +554,7 @@ fn run_staged_test_run(family: Family) {
 
     // Packet 1 (COLD)
     let (cold_ret, cold_meta, cold_post_xdp) =
-        run_xdp_stage(&xskel.progs.xdp_lan_route, &case.packet, lan_ifindex);
+        run_xdp_stage(xskel.progs.lan_worker(&case.packet), &case.packet, lan_ifindex);
     assert_eq!(cold_ret, XDP_PASS, "{family:?} cold: xdp_lan_route must return XDP_PASS");
     assert_eq!(cold_meta.magic, XDP_HANDOFF_TC_REDIRECT_MAGIC);
     assert_eq!(cold_meta.target_ifindex, WAN_IFINDEX);
@@ -567,7 +567,7 @@ fn run_staged_test_run(family: Family) {
 
     // Packet 2 (WARM)
     let (warm_ret, warm_meta, warm_post_xdp) =
-        run_xdp_stage(&xskel.progs.xdp_lan_route, &case.packet, lan_ifindex);
+        run_xdp_stage(xskel.progs.lan_worker(&case.packet), &case.packet, lan_ifindex);
     assert_eq!(warm_ret, XDP_PASS, "{family:?} warm: xdp_lan_route must return XDP_PASS via cache");
     assert_eq!(warm_meta.magic, XDP_HANDOFF_TC_REDIRECT_MAGIC);
     assert_eq!(warm_meta.target_ifindex, WAN_IFINDEX);
@@ -666,7 +666,7 @@ fn shaped_chain_switch_replays_qos_from_warm_xdp_routes() {
                 std::slice::from_ref(&rule),
             ),
         }
-        let prog = &route.progs.xdp_lan_route;
+        let prog = route.progs.lan_worker(&case.packet);
         let direct = || {
             let mut ctx = HandoffXdpMd {
                 data_end: case.packet.len() as u32,
@@ -763,7 +763,7 @@ fn p1_316_01_redirect_capability_change_takes_effect_via_cache_invalidation() {
             ),
         }
 
-        let prog = &route.progs.xdp_lan_route;
+        let prog = route.progs.lan_worker(&case.packet);
         let run_direct = || {
             let mut ctx = HandoffXdpMd {
                 data_end: case.packet.len() as u32,
@@ -871,7 +871,7 @@ fn p1_316_05_xdp_meta_adjust_failure_falls_back_to_xdp_pass_and_counts() {
             .test_xdp_tail_progs
             .update(
                 &0u32.to_ne_bytes(),
-                &xskel.progs.xdp_lan_route.as_fd().as_raw_fd().to_ne_bytes(),
+                &xskel.progs.lan_worker(&case.packet).as_fd().as_raw_fd().to_ne_bytes(),
                 MapFlags::ANY,
             )
             .unwrap();
@@ -1108,7 +1108,7 @@ fn redirect_able_update_preserves_wan_pin_and_flips_warm_xdp_path() {
             },
         );
 
-        let prog = &route.progs.xdp_lan_route;
+        let prog = route.progs.lan_worker(&case.packet);
         let run_direct = || -> u32 {
             let mut ctx = HandoffXdpMd {
                 data_end: case.packet.len() as u32,
@@ -1344,7 +1344,7 @@ fn xdp_warm_cache_live_veth_real_cake_tin_e2e_v4() {
     let _tc_in = TCAttach::attach_ingress(&tskel.progs.test_lan_handoff, lan_ifindex as i32);
     let _tc_out =
         TCAttach::attach_egress(&route_skel.progs.tc_wan_egress_route, wan_ifindex as i32);
-    let _xdp_link = xskel.progs.xdp_lan_route.attach_xdp(lan_ifindex as i32).unwrap();
+    let _xdp_link = xskel.progs.xdp_route4_lan_ingress.attach_xdp(lan_ifindex as i32).unwrap();
 
     let mut capture = {
         let _e = peer_ns.enter();
@@ -1484,7 +1484,7 @@ fn bench_xdp_warm_cache_unshaped_vs_shaped() {
                 std::slice::from_ref(&rule),
             ),
         }
-        let prog = &route.progs.xdp_lan_route;
+        let prog = route.progs.lan_worker(&case.packet);
 
         // Warm up the route cache.
         let mut ctx = HandoffXdpMd {
@@ -1600,7 +1600,7 @@ fn shaped_chain_defaults_unclassified_warm_xdp_route_to_best_effort() {
                 std::slice::from_ref(&rule),
             ),
         }
-        let prog = &route.progs.xdp_lan_route;
+        let prog = route.progs.lan_worker(&case.packet);
         let mut ctx = HandoffXdpMd {
             data_end: case.packet.len() as u32,
             ingress_ifindex: lan,
@@ -1687,7 +1687,7 @@ fn p1_316_06_fail_safe_handoff_diverts_unshaped_warm_xdp_to_tc_and_restores() {
                 std::slice::from_ref(&rule),
             ),
         }
-        let prog = &route.progs.xdp_lan_route;
+        let prog = route.progs.lan_worker(&case.packet);
 
         // Warm the route cache while unshaped -> XDP_REDIRECT (4).
         let mut ctx = HandoffXdpMd {

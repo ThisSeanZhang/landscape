@@ -41,19 +41,16 @@ struct lan_member_frame {
 // Only single 802.1Q tags are supported. Keep the frame and skb metadata intact.
 // A priority tag (VID zero) uses the native LAN, just like an untagged frame.
 static __always_inline const volatile struct lan_member_context *
-lan_member_gateway(struct __sk_buff *skb, const volatile struct lan_member_config *config,
-                   struct lan_member_frame *frame) {
-    const struct ethhdr *eth = (void *)(long)skb->data;
-    void *end = (void *)(long)skb->data_end;
+lan_gateway(const struct ethhdr *eth, void *end, bool stripped, u16 tci,
+            const volatile struct lan_member_config *config, struct lan_member_frame *frame) {
     if ((void *)(eth + 1) > end) return NULL;
 
     u16 vid = 0;
     frame->l3_offset = sizeof(*eth);
-    frame->tagged = skb->vlan_present;
+    frame->tagged = stripped;
     __be16 proto = eth->h_proto;
-    if (skb->vlan_present) {
-        if (skb->vlan_proto != bpf_htons(ETH_P_8021Q)) return NULL;
-        vid = skb->vlan_tci & LAN_MEMBER_VID_MASK;
+    if (stripped) {
+        vid = tci & LAN_MEMBER_VID_MASK;
     } else if (proto == bpf_htons(ETH_P_8021Q)) {
         const struct vlan_hdr *tag = (void *)(eth + 1);
         if ((void *)(tag + 1) > end) return NULL;
@@ -73,6 +70,14 @@ lan_member_gateway(struct __sk_buff *skb, const volatile struct lan_member_confi
     frame->proto = proto;
     frame->tagged_member = vid != 0;
     return ctx;
+}
+
+static __always_inline const volatile struct lan_member_context *
+lan_member_gateway(struct __sk_buff *skb, const volatile struct lan_member_config *config,
+                   struct lan_member_frame *frame) {
+    if (skb->vlan_present && skb->vlan_proto != bpf_htons(ETH_P_8021Q)) return NULL;
+    return lan_gateway((void *)(long)skb->data, (void *)(long)skb->data_end, skb->vlan_present,
+                       skb->vlan_tci, config, frame);
 }
 
 #endif

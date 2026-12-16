@@ -11,7 +11,6 @@ use libbpf_rs::{
 
 use crate::bpf_ctx;
 use crate::bpf_error::LdEbpfResult;
-use crate::landscape::pin_and_reuse_map;
 use crate::runtime::EbpfRuntime;
 use crate::skel::tc_lan_route::{TcLanRouteSkel, TcLanRouteSkelBuilder};
 
@@ -41,77 +40,10 @@ impl TcLanMemberRoutes {
 }
 
 pub fn load_tc_lan_member_routes(rt: &EbpfRuntime) -> LdEbpfResult<TcLanMemberRoutes> {
-    let paths = &rt.paths;
     let mut obj = MaybeUninit::uninit();
     let builder = TcLanRouteSkelBuilder::default();
     let mut open_skel = bpf_ctx!(builder.open(&mut obj), "open LAN route workers")?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.flow_match_map, &paths.flow_match_map),
-        "tc_lan_route pin flow_match_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.rt4_lan_map, &paths.rt4_lan_map),
-        "tc_lan_route pin rt4_lan_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.rt6_lan_map, &paths.rt6_lan_map),
-        "tc_lan_route pin rt6_lan_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.rt4_flow_target_map, &paths.rt4_flow_target_map),
-        "tc_lan_route pin rt4_flow_target_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.rt6_flow_target_map, &paths.rt6_flow_target_map),
-        "tc_lan_route pin rt6_flow_target_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.flow4_dns_map, &paths.flow4_dns_map),
-        "tc_lan_route pin flow4_dns_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.flow6_dns_map, &paths.flow6_dns_map),
-        "tc_lan_route pin flow6_dns_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.flow4_ip_map, &paths.flow4_ip_map),
-        "tc_lan_route pin flow4_ip_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.flow6_ip_map, &paths.flow6_ip_map),
-        "tc_lan_route pin flow6_ip_map"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.flow_l4_rule_map, &paths.flow_l4_rule_map),
-        "tc_lan_route pin flow_l4_rule_map"
-    )?;
-    crate::bpf_ctx!(
-        rt.backbone().reuse_route_cache(
-            &mut open_skel.maps.rt_cache_ctrl_map,
-            &mut open_skel.maps.rt_cache_arena,
-        ),
-        "tc_lan_route reuse route_cache"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.ip4_vmac, &paths.ip4_vmac),
-        "tc_lan_route pin ip4_vmac"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.ip6_vmac, &paths.ip6_vmac),
-        "tc_lan_route pin ip6_vmac"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.xdp_redirect_able, &paths.xdp_redirect_able),
-        "tc_lan_route pin xdp_redirect_able"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.frag4_cache_lan, &paths.frag4_cache_lan),
-        "tc_lan_route pin frag4_cache_lan"
-    )?;
-    crate::bpf_ctx!(
-        pin_and_reuse_map(&mut open_skel.maps.frag6_cache_lan, &paths.frag6_cache_lan),
-        "tc_lan_route pin frag6_cache_lan"
-    )?;
+    super::reuse_lan_maps!(rt, open_skel);
     let skel = bpf_ctx!(open_skel.load(), "load LAN route workers")?;
     TcLanMemberRoutes::from_workers(&skel)
 }

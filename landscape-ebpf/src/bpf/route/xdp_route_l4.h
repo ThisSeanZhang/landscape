@@ -5,11 +5,12 @@
 /* XDP outbound route L4 + LAN first-fragment cache reader. */
 #include "route/route_l4_common.h"
 
-__noinline __u64 route4_extract_l4_slow_xdp(struct xdp_md *ctx) {
+__noinline __u64 route4_extract_l4_slow_xdp(struct xdp_md *ctx, bool tagged) {
     if (!ctx) return route_pack_l4_res(0, 0, 0, ROUTE_FRAG_MISS);
 
+    const __u32 l3_offset = sizeof(struct ethhdr) + (tagged ? 4 : 0);
     struct iphdr iph;
-    if (bpf_xdp_load_bytes(ctx, sizeof(struct ethhdr), &iph, sizeof(iph)) != 0)
+    if (bpf_xdp_load_bytes(ctx, l3_offset, &iph, sizeof(iph)) != 0)
         return route_pack_l4_res(0, 0, 0, ROUTE_FRAG_MISS);
     if (iph.version != IPV4_VERSION) return route_pack_l4_res(0, 0, 0, ROUTE_FRAG_MISS);
 
@@ -18,7 +19,7 @@ __noinline __u64 route4_extract_l4_slow_xdp(struct xdp_md *ctx) {
     if (ihl < IPV4_HDR_MIN_LEN || ihl > IPV4_HDR_MAX_LEN || ip_total < ihl)
         return route_pack_l4_res(0, 0, 0, ROUTE_FRAG_MISS);
 
-    __u32 l4_offset = sizeof(struct ethhdr) + ihl;
+    __u32 l4_offset = l3_offset + ihl;
     __u8 proto = iph.protocol;
     __u16 frag_off = bpf_ntohs(iph.frag_off);
 
@@ -82,12 +83,12 @@ __noinline __u64 route4_extract_l4_slow_xdp(struct xdp_md *ctx) {
     return route_pack_l4_res(0, 0, ROUTE_L4_PROTO_PORTLESS, 0);
 }
 
-__noinline __u64 route6_extract_l4_slow_xdp(struct xdp_md *ctx) {
+__noinline __u64 route6_extract_l4_slow_xdp(struct xdp_md *ctx, bool tagged) {
     if (!ctx) return route_pack_l4_res(0, 0, 0, ROUTE_FRAG_MISS);
 
     const char *data = (const char *)(long)ctx->data;
     const char *data_end = (const char *)(long)ctx->data_end;
-    const __u32 l3_offset = sizeof(struct ethhdr);
+    const __u32 l3_offset = sizeof(struct ethhdr) + (tagged ? 4 : 0);
 
     union {
         struct ip6_scan_offsets off;
@@ -169,12 +170,12 @@ __noinline __u64 route6_extract_l4_slow_xdp(struct xdp_md *ctx) {
     return route_pack_l4_res(0, 0, ROUTE_L4_PROTO_PORTLESS, portless_ff);
 }
 
-__noinline int route6_frag_store_subprog_xdp(struct xdp_md *ctx, __u64 ports_proto) {
+__noinline int route6_frag_store_subprog_xdp(struct xdp_md *ctx, __u64 ports_proto, bool tagged) {
     if (!ctx) return 0;
 
     const char *data = (const char *)(long)ctx->data;
     const char *data_end = (const char *)(long)ctx->data_end;
-    const __u32 l3_offset = sizeof(struct ethhdr);
+    const __u32 l3_offset = sizeof(struct ethhdr) + (tagged ? 4 : 0);
 
     struct ip6_scan_offsets off = {};
     __be32 frag_id = 0;
@@ -198,24 +199,20 @@ __noinline int route6_frag_store_subprog_xdp(struct xdp_md *ctx, __u64 ports_pro
 }
 
 static __always_inline void route6_frag_cache_store_first_xdp(struct xdp_md *ctx_xdp,
-                                                              const struct route6_context *ctx) {
+                                                              const struct route6_context *ctx,
+                                                              bool tagged) {
     if (unlikely(ctx->frag_flags & ROUTE_FRAG_TRACK_FIRST)) {
         __u64 pp = ((__u64)(__u16)ctx->sport) | (((__u64)(__u16)ctx->dport) << 16) |
                    (((__u64)ctx->l4_protocol) << 32);
-        (void)route6_frag_store_subprog_xdp(ctx_xdp, pp);
+        (void)route6_frag_store_subprog_xdp(ctx_xdp, pp, tagged);
     }
 }
 
 static __always_inline int xdp_read_ipv4_outbound(struct xdp_md *ctx,
-                                                  struct route4_context *context) {
+                                                  struct route4_context *context, bool tagged) {
     const char *data = (const char *)(long)ctx->data;
     const char *data_end = (const char *)(long)ctx->data_end;
-    const struct ethhdr *eth = (const struct ethhdr *)data;
-
-    if ((const char *)(eth + 1) > data_end) return XDP_PASS;
-    if (eth->h_proto != ETH_IPV4) return XDP_PASS;
-
-    const struct iphdr *iph = (const struct iphdr *)(eth + 1);
+    const struct iphdr *iph = (const void *)(data + sizeof(struct ethhdr) + (tagged ? 4 : 0));
     if ((const char *)(iph + 1) > data_end) return XDP_DROP;
 
     context->saddr = iph->saddr;
@@ -249,7 +246,7 @@ static __always_inline int xdp_read_ipv4_outbound(struct xdp_md *ctx,
         }
     }
 
-    __u64 res = route4_extract_l4_slow_xdp(ctx);
+    __u64 res = route4_extract_l4_slow_xdp(ctx, tagged);
     context->sport = (__be16)(res & 0xffffULL);
     context->dport = (__be16)((res >> 16) & 0xffffULL);
     context->l4_protocol = (__u8)((res >> 32) & 0xffULL);
@@ -258,15 +255,10 @@ static __always_inline int xdp_read_ipv4_outbound(struct xdp_md *ctx,
 }
 
 static __always_inline int xdp_read_ipv6_outbound(struct xdp_md *ctx,
-                                                  struct route6_context *context) {
+                                                  struct route6_context *context, bool tagged) {
     const char *data = (const char *)(long)ctx->data;
     const char *data_end = (const char *)(long)ctx->data_end;
-    const struct ethhdr *eth = (const struct ethhdr *)data;
-
-    if ((const char *)(eth + 1) > data_end) return XDP_PASS;
-    if (eth->h_proto != ETH_IPV6) return XDP_PASS;
-
-    const struct ipv6hdr *ip6h = (const struct ipv6hdr *)(eth + 1);
+    const struct ipv6hdr *ip6h = (const void *)(data + sizeof(struct ethhdr) + (tagged ? 4 : 0));
     if ((const char *)(ip6h + 1) > data_end) return XDP_DROP;
 
     COPY_ADDR_FROM(context->saddr.in6_u.u6_addr32, ip6h->saddr.in6_u.u6_addr32);
@@ -297,7 +289,7 @@ static __always_inline int xdp_read_ipv6_outbound(struct xdp_md *ctx,
         }
     }
 
-    __u64 res = route6_extract_l4_slow_xdp(ctx);
+    __u64 res = route6_extract_l4_slow_xdp(ctx, tagged);
     context->sport = (__be16)(res & 0xffffULL);
     context->dport = (__be16)((res >> 16) & 0xffffULL);
     context->l4_protocol = (__u8)((res >> 32) & 0xffULL);

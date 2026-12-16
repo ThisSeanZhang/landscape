@@ -13,8 +13,7 @@ int test_tc_lan_member(struct __sk_buff *skb) {
     return ctx ? ctx->svi_ifindex : 0;
 }
 
-// Isolated fixtures for the XDP metadata and raw TUN tests. Production
-// member ports are Ethernet-only and do not accept XDP handoff metadata.
+// Isolate the metadata consumer and the raw TUN path from member classification.
 #include "chain/tc_handoff.h"
 
 SEC("tc/ingress")

@@ -271,7 +271,14 @@ pub async fn get_gro_nl(dev_name: &str) -> Result<bool, Box<dyn std::error::Erro
 /// Call ETHTOOL_GGRO / ETHTOOL_SGRO via SIOCETHTOOL ioctl.
 /// Returns `Ok(data)` on success, where `data` reflects the `ethtool_value.data` field.
 unsafe fn ethtool_ioctl(ifname: &str, cmd: u32, data: u32) -> Result<u32, io::Error> {
-    let sock = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+    let mut eval = EthtoolValue { cmd, data };
+    unsafe { ethtool_request_ioctl(ifname, &mut eval)? };
+    Ok(eval.data)
+}
+
+// SAFETY: request must have the Linux ABI layout for its ethtool command.
+unsafe fn ethtool_request_ioctl<T>(ifname: &str, request: &mut T) -> io::Result<()> {
+    let sock = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
     if sock < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -288,13 +295,97 @@ unsafe fn ethtool_ioctl(ifname: &str, cmd: u32, data: u32) -> Result<u32, io::Er
         );
     }
 
-    let mut eval = EthtoolValue { cmd, data };
-    ifr.ifr_ifru.ifru_data = &mut eval as *mut EthtoolValue as *mut libc::c_char;
+    ifr.ifr_ifru.ifru_data = std::ptr::from_mut(request).cast();
 
     let ret = unsafe { libc::ioctl(sock, libc::SIOCETHTOOL as libc::Ioctl, &ifr) };
+    let result = if ret < 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
     unsafe { libc::close(sock) };
+    result
+}
 
-    if ret < 0 { Err(io::Error::last_os_error()) } else { Ok(eval.data) }
+// Both VLAN protocols must be visible before skb creation. Otherwise
+// a stripped outer tag could be classified as a native LAN by XDP.
+const RX_VLAN: [u32; 2] = [1 << 8, 1 << (46 - 32)]; // CTAG_RX, STAG_RX
+
+#[repr(C)]
+#[derive(Default)]
+struct FeatureBlock {
+    available: u32,
+    requested: u32,
+    active: u32,
+    never_changed: u32,
+}
+
+#[repr(C)]
+struct Features<T> {
+    cmd: u32,
+    size: u32,
+    blocks: [T; 2],
+}
+
+fn vlan_features(name: &str) -> io::Result<[FeatureBlock; 2]> {
+    let mut features = Features { cmd: 0x3a, size: 2, blocks: Default::default() };
+    // SAFETY: ETHTOOL_GFEATURES with room for two get_features blocks.
+    unsafe { ethtool_request_ioctl(name, &mut features)? };
+    Ok(features.blocks)
+}
+
+fn set_vlan_features(name: &str, masks: [u32; 2], on: bool) -> io::Result<()> {
+    let mut features = Features {
+        cmd: 0x3b,
+        size: 2,
+        blocks: masks.map(|mask| [mask, if on { mask } else { 0 }]),
+    };
+    // SAFETY: ETHTOOL_SFEATURES, two blocks of valid/requested u32 pairs.
+    unsafe { ethtool_request_ioctl(name, &mut features) }
+}
+
+/// Only restore features requested before the native member was installed.
+pub struct VlanRxGuard {
+    index: u32,
+    restore: [u32; 2],
+}
+
+fn name_for_index(index: u32) -> io::Result<String> {
+    let mut name = [0; libc::IF_NAMESIZE];
+    // SAFETY: if_indextoname writes at most IF_NAMESIZE bytes, including NUL.
+    if unsafe { libc::if_indextoname(index, name.as_mut_ptr()) }.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }
+        .to_str()
+        .map(str::to_owned)
+        .map_err(io::Error::other)
+}
+
+impl VlanRxGuard {
+    pub fn disable(index: u32) -> io::Result<Self> {
+        let name = &name_for_index(index)?;
+        let before = vlan_features(name)?;
+        let restore = std::array::from_fn(|i| before[i].requested & RX_VLAN[i]);
+        let guard = Self { index, restore };
+        if restore != [0, 0] {
+            set_vlan_features(name, restore, false)?;
+        }
+        let after = vlan_features(name)?;
+        if (0..2).any(|i| after[i].active & RX_VLAN[i] != 0) {
+            return Err(io::Error::other("RX VLAN offload is still active"));
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for VlanRxGuard {
+    fn drop(&mut self) {
+        if self.restore == [0, 0] {
+            return;
+        }
+        if let Ok(name) = name_for_index(self.index)
+            && let Err(error) = set_vlan_features(&name, self.restore, true)
+        {
+            warn!(%name, %error, "could not restore RX VLAN offload");
+        }
+    }
 }
 
 // ─── ioctl API ───

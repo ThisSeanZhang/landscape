@@ -9,6 +9,7 @@
 #include "base/dummy.h"
 
 #include "chain/xdp_meta.h"
+#include "chain/vlan_encap.h"
 #include "chain/redirect_able.h"
 #include "chain/xdp_wan_maps.h"
 #include "chain/xdp_lan_maps.h"
@@ -32,11 +33,23 @@
 
 char LICENSE[] SEC("license") = "GPL";
 
-// LAN members use TC egress. Pass the final member and optional wire
-// tag directly to TC so it never needs a second VMAC lookup.
+// Send directly to a native member, or give TC the resolved exit and tag.
+// Static reverse pins still need the original untagged L4 offsets below.
 static __always_inline int xdp_lan_exit(struct xdp_md *ctx, u32 svi, u16 vid, u32 mark,
                                         const struct vmac_value *value) {
     if (!vid || !value->member_ifindex) return xdp_redirect_or_tc_handoff(ctx, svi, mark, 0);
+    if ((!value->tagged || get_cache_mask(mark) != INGRESS_STATIC_MARK) &&
+        xdp_redirect_target_able(value->member_ifindex)) {
+        if (value->tagged) {
+            struct vlan_egress_cfg tag = {
+                .layers = 1,
+                .outer_tpid = bpf_htons(ETH_P_8021Q),
+                .outer_tci = bpf_htons(vid),
+            };
+            if (xdp_vlan_encap(ctx, &tag)) return XDP_DROP;
+        }
+        return bpf_redirect(value->member_ifindex, 0);
+    }
     struct xdp_handoff_meta ho = {
         .magic = XDP_HANDOFF_TC_REDIRECT_MAGIC,
         .payload.tc_redirect = {.mark = mark,

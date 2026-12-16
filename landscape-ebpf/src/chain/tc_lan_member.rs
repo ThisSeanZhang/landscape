@@ -20,19 +20,30 @@ fn slot(ctx: Option<LanMemberContext>) -> types::lan_member_context {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load_tc_lan_member<'a>(
     object: &'a mut MaybeUninit<OpenObject>,
     config: &LanMemberConfig,
     routes: &TcLanMemberRoutes,
 ) -> LdEbpfResult<TcLanMemberSkel<'a>> {
+    load_member(object, config, routes, false)
+}
+
+fn load_member<'a>(
+    object: &'a mut MaybeUninit<OpenObject>,
+    config: &LanMemberConfig,
+    routes: &TcLanMemberRoutes,
+    handoff: bool,
+) -> LdEbpfResult<TcLanMemberSkel<'a>> {
     let mut open = TcLanMemberSkelBuilder::default().open(object)?;
     open.maps.ls_lan_ingress_tails.reuse_fd(routes.tails.as_fd())?;
     // Array assignment also checks the C and Rust slot counts at compile time.
-    open.maps.rodata_data.as_deref_mut().expect("tc_lan_member rodata").member_config =
-        types::lan_member_config {
-            native: slot(config.native),
-            tagged: config.tagged.map(slot),
-        };
+    let ro = open.maps.rodata_data.as_deref_mut().expect("tc_lan_member rodata");
+    ro.xdp_handoff_enabled = handoff;
+    ro.member_config = types::lan_member_config {
+        native: slot(config.native),
+        tagged: config.tagged.map(slot),
+    };
     Ok(open.load()?)
 }
 
@@ -67,8 +78,17 @@ impl TcLanMemberHandle {
         config: &LanMemberConfig,
         routes: &TcLanMemberRoutes,
     ) -> LdEbpfResult<Self> {
+        Self::install_with_handoff(ifindex, config, routes, false)
+    }
+
+    pub fn install_with_handoff(
+        ifindex: u32,
+        config: &LanMemberConfig,
+        routes: &TcLanMemberRoutes,
+        handoff: bool,
+    ) -> LdEbpfResult<Self> {
         let mut object = MaybeUninit::uninit();
-        let skel = load_tc_lan_member(&mut object, config, routes)?;
+        let skel = load_member(&mut object, config, routes, handoff)?;
         let program = ProgramHandle::try_from(&skel.progs.tc_lan_member)?;
         let mut hook = member_hook(&program, ifindex);
         hook.create()?;
