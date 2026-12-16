@@ -5,7 +5,7 @@ domains = ["match.lab.test"]
 [gateway_rules.match_rule]
 t = "host"
 [gateway_rules.upstream]
-targets = [{ address = "[fe80::10%lan0]", port = 8443, tls = true }]
+targets = [{ address = "[fe80::10%ld_sw.10]", port = 8443, tls = true }]
 
 [[gateway_rules]]
 name = "mismatched-ip"
@@ -14,4 +14,4 @@ domains = ["mismatch.lab.test"]
 [gateway_rules.match_rule]
 t = "host"
 [gateway_rules.upstream]
-targets = [{ address = "[fe80::11%lan0]", port = 8443, tls = true }]
+targets = [{ address = "[fe80::11%ld_sw.10]", port = 8443, tls = true }]

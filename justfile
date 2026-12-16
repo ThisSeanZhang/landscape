@@ -64,8 +64,8 @@ e2e-wan-pd-vlan:
 e2e-wan-shaper:
     ./tests/e2e/containerlab/cases/wan/shaper/run.sh
 
-# Run LAN forwarding, DHCP acquisition and renewal cases
-e2e-lan: e2e-lan-static e2e-lan-dhcp e2e-lan-dhcp-renew
+# Run LAN forwarding, DHCP, IPv6 and multi-LAN cases
+e2e-lan: e2e-lan-static e2e-lan-dhcp e2e-lan-dhcp-renew e2e-lan-ipv6 e2e-lan-multi
 
 # Check IPv4 forwarding and NAT with a static client address
 e2e-lan-static:
@@ -78,6 +78,14 @@ e2e-lan-dhcp:
 # Renew a DHCPv4 lease and verify that the client can still reach the WAN
 e2e-lan-dhcp-renew:
     ./tests/e2e/containerlab/cases/lan/dhcp-renew/run.sh
+
+# Check SLAAC, the RA default route and DNS over IPv6
+e2e-lan-ipv6:
+    ./tests/e2e/containerlab/cases/lan/ipv6/run.sh
+
+# Check shared LAN ports, forwarding, neighbour changes and flow policies
+e2e-lan-multi:
+    ./tests/e2e/containerlab/cases/lan/multi/run.sh
 
 # Verify CNAME-to-NODATA caching and recovery through the LAN DNS listener
 e2e-dns-negative-cache:

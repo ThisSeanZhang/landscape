@@ -9,13 +9,13 @@ client:eth1 ─── lan0 [ Landscape ] wan0 ─── eth1:wan
 | 接口 | 地址或用途 |
 | --- | --- |
 | client 的 eth1 | 静态用例使用 192.0.2.10/24。DHCP 用例从无 IPv4 地址、无默认路由开始 |
-| router 的 lan0 | 192.0.2.1/24，作为客户端的网关和 DHCP 下发的 DNS 服务器 |
+| router 的 ld_sw.10 | 192.0.2.1/24，作为客户端的网关和 DHCP 下发的 DNS 服务器 |
 | router 的 wan0 | 198.51.100.2/24，转发流量的 NAT 源地址 |
 | wan 的 eth1 | 198.51.100.1/24，在 TCP 8080 提供 HTTP 服务并记录请求来源 |
 
 节点和接线见[场景拓扑](topology.clab.yml)，路由、NAT、DHCP 地址池与租期见[初始化配置](landscape_init.toml)。
 
-入口先通过管理 API 确认 lan0 和 wan0 存在，再检查两个接口上 Landscape 的 TC ingress 程序。使用此拓扑的可运行用例包括[静态 IPv4 转发](../../../cases/lan/static-forward/README.md)、[DHCPv4 首次获租](../../../cases/lan/dhcp-acquire/README.md)、[DHCPv4 续租](../../../cases/lan/dhcp-renew/README.md)和[ACME DNS-01 签发](../../../cases/acme/dns-01/README.md)。
+入口先通过管理 API 确认 lan0 和 wan0 存在，确认 ld_sw.10 已配置网关地址，再检查两个接口上 Landscape 的 TC ingress 程序。使用此拓扑的可运行用例包括[静态 IPv4 转发](../../../cases/lan/static-forward/README.md)、[DHCPv4 首次获租](../../../cases/lan/dhcp-acquire/README.md)、[DHCPv4 续租](../../../cases/lan/dhcp-renew/README.md)、[SLAAC 与 IPv6 DNS](../../../cases/lan/ipv6/README.md)和[ACME DNS-01 签发](../../../cases/acme/dns-01/README.md)。
 
 ## 失败定位
 

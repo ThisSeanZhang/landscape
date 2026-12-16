@@ -10,8 +10,18 @@ zone_type = "lan"
 name = "wan0"
 zone_type = "wan"
 
-[[dhcpv4_services]]
+[[lan_networks]]
+id = "af920f22-0000-4000-8000-000000000010"
+name = "Home"
+vid = 10
+
+[[lan_network_members]]
+lan_network_id = "af920f22-0000-4000-8000-000000000010"
 iface_name = "lan0"
+tagged = false
+
+[[dhcpv4_services]]
+lan_network_id = "af920f22-0000-4000-8000-000000000010"
 enable = true
 [dhcpv4_services.config]
 server_ip_addr = "192.0.2.1"
@@ -41,7 +51,7 @@ default_router = true
 enable = true
 
 [[route_lans]]
-iface_name = "lan0"
+lan_network_id = "af920f22-0000-4000-8000-000000000010"
 enable = true
 
 [[route_wans]]

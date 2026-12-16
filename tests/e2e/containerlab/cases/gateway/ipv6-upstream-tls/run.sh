@@ -22,7 +22,7 @@ prepare_peers() {
 }
 
 run_case() {
-    docker exec "$router" ip -6 addr add fe80::1/64 dev lan0 nodad
+    docker exec "$router" ip -6 addr add fe80::1/64 dev ld_sw.10 nodad
     docker exec "$lan_peer" ip -6 addr add fe80::10/64 dev eth1 nodad
     docker exec "$lan_peer" ip -6 addr add fe80::11/64 dev eth1 nodad
     docker exec "$lan_peer" sh -ec 'mkdir -p /srv/origin && echo "$1" > /srv/origin/origin.txt' sh "$LANDSCAPE_LAB_NAME"

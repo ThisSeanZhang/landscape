@@ -1,0 +1,18 @@
+
+[[lan_ipv6s]]
+lan_network_id = "af920f22-0000-4000-8000-000000000010"
+enable = true
+[lan_ipv6s.config]
+mode = "slaac"
+lifetime = 60
+[[lan_ipv6s.config.prefix_groups]]
+group_id = "lan10"
+parent = { t = "static", base_prefix = "2001:db8:10::", parent_prefix_len = 56 }
+ra = { pool_index = 1 }
+
+[[dns_redirects]]
+remark = "IPv6 resolver on the SVI"
+enable = true
+match_rules = [{ t = "config", match_type = "domain", value = "v6.example.org" }]
+result_info = ["2001:db8:10::53"]
+apply_flows = [0]

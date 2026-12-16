@@ -11,7 +11,9 @@ import tomllib
 
 client, router, init_config, router_api = sys.argv[1:]
 with Path(init_config).open("rb") as config_file:
-    (service,) = tomllib.load(config_file)["dhcpv4_services"]
+    init = tomllib.load(config_file)
+    (service,) = init["dhcpv4_services"]
+    (lan,) = [net for net in init["lan_networks"] if net["id"] == service["lan_network_id"]]
 config = service["config"]
 gateway = config["server_ip_addr"]
 
@@ -62,7 +64,7 @@ while True:
         device = matches[0]
         lease = device.get("dhcp_lease") or {}
         if (
-            device["iface_name"] == service["iface_name"]
+            device["iface_name"] == f"ld_sw.{lan['vid']}"
             and device["ipv4"] == {"ip": str(address), "source": "lease"}
             and lease.get("ip") == str(address)
         ):

@@ -16,7 +16,7 @@ while time.monotonic() < deadline:
     ))
     addresses = [a["local"] for a in interface["addr_info"] if a["family"] == "inet"]
     devices = json.loads(subprocess.check_output(["bash", api, router, "services/lan_devices"]))["data"]
-    leases = [row["dhcp_lease"] for row in devices if row["iface_name"] == "lan0"
+    leases = [row["dhcp_lease"] for row in devices if row["iface_name"] == "ld_sw.10"
               and row.get("mac") == mac and row.get("dhcp_lease")]
     if len(leases) == 1 and addresses == [leases[0]["ip"]]:
         lease = leases[0]

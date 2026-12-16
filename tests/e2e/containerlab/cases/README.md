@@ -9,6 +9,8 @@
 | [lan/static-forward](lan/static-forward/README.md) | 使用静态 IPv4 的 LAN 客户端经 TC 和 NAT 访问 WAN |
 | [lan/dhcp-acquire](lan/dhcp-acquire/README.md) | LAN 客户端首次获租，应用网关和 DNS 配置，随后访问 WAN |
 | [lan/dhcp-renew](lan/dhcp-renew/README.md) | 同一客户端续租后地址保持一致、租约延长、WAN 仍可达 |
+| [lan/ipv6](lan/ipv6/README.md) | LAN 客户端通过 SLAAC 获址、接收 RA 默认路由并经 IPv6 查询 DNS |
+| [lan/multi](lan/multi/README.md) | Access 与 Trunk 混合接入、跨 LAN 与 WAN 转发、邻居变化、分流、端口上限和服务重启 |
 | [wan/gateway-arp](wan/gateway-arp/README.md) | 抓包验证 IPv4 下一跳、网关 MAC 刷新、探测超时和显式关闭后的清理 |
 | [wan/gateway-ns](wan/gateway-ns/README.md) | 通过 scapy PD 应答器分配前缀，抓包验证 IPv6 网关 NS 探测、转发 MAC、超时和关闭清理 |
 | [wan/dhcp-client](wan/dhcp-client/README.md) | 通过 WAN 侧 `dnsmasq` 验证 WAN DHCPv4 客户端初始 DORA 获取、LAN→WAN NAT 转发和单播 T1 续租 |

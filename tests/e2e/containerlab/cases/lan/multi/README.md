@@ -1,0 +1,16 @@
+# 多 LAN 转发、邻居变化和分流
+
+在仓库根目录运行 `just e2e-lan-multi`。用例使用[多 LAN 拓扑](../../../topologies/lan/multi/README.md)和[分流配置](policy.toml)，由[探针](probe.py)核对实际报文、内核状态及 BPF 表。
+
+| 场景 | 通过条件 |
+| --- | --- |
+| 接入 | 三个成员口均挂载 TC。五个客户端从各自的 DHCP 池获租并获得正确的默认路由 |
+| 转发 | 同 LAN 二层通信、跨 LAN IPv4 和 IPv6、同一 Trunk 的 VID 20 与 30 互访成功。WAN 看到 NAT 后的源地址，回程按成员模式带一个正确标签或不带标签 |
+| 邻居回退 | 已知出口的 IPv4 报文直接到成员口。保留邻居但删除 FDB 后在 `ld_sw.20` 抓到回退报文。删除邻居后再次访问能恢复直转 |
+| 漂移与重建 | 同一 IP 和 MAC 从 lan2 移到 lan1 后出口和标记随之变化。删除、加回 lan2 不影响 Trunk。重建 `ld_sw.20` 后旧 ifindex 的邻居消失 |
+| 分流 | 查询 `split.example.org` 时，默认、MAC、源 IP 三条规则分别返回 `192.0.2.100`、`192.0.2.107`、`192.0.2.108`。MAC 命中 flow 7 的两个 UDP 报文到达 proxy，线上只带 VID 3079。源 IP 命中 flow 8 后通过 WAN 访问 HTTP |
+| 重复链路本地地址 | VID 20 和 30 同时使用 `fe80::9`，查询相同网关链路本地地址时，按 MAC 分别得到 `192.0.2.100` 和 `192.0.2.107`。路由器能按接口访问两端，删除 VID 20 的邻居后 VID 30 仍然可达 |
+| 端口限制 | 拒绝第二个 Native。批量配置一个 Native 加八个 Tagged 后拒绝第九个 Tagged，已有配置及转发保持正常 |
+| 重启 | 发送 SIGTERM 并使用原 SQLite 重启 Landscape，检查 Trunk 成员、WAN、跨 LAN、VMAC 和 MAC 分流 DNS |
+
+Docker 用例使用真实 proxy 容器及其 veth，通过 Landscape 的注册 socket 传递容器 ID 和接口索引。[本地模拟接口](docker_info.py)仅提供实验容器的身份信息和空网络列表，宿主机 Docker socket 不挂入路由器。测试范围到 proxy 接收报文为止，未覆盖 Docker 守护进程事件、代理应用处理或代理回程。

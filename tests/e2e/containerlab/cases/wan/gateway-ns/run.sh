@@ -17,7 +17,6 @@ prepare_peers() {
     docker exec "$lan_peer" ip route add default via 192.0.2.1
 
     # LAN side of the delegated prefix; nodad keeps the addresses usable at once.
-    docker exec "$router" ip -6 addr add "$lan_net::1/64" dev lan0 nodad
     docker exec "$lan_peer" ip -6 addr add "$lan_net::2/64" dev eth1 nodad
     docker exec "$lan_peer" ip -6 route add default via "$lan_net::1"
 
@@ -44,6 +43,7 @@ case_diagnostics() {
 }
 
 run_case() {
+    docker exec "$router" ip -6 addr add "$lan_net::1/64" dev ld_sw.10 nodad
     python3 -I "$case_dir/check.py" "$router" "$lan_peer" "$wan" "$lab_root/lib/router-api.sh"
 }
 

@@ -16,6 +16,8 @@ diagnostics() {
     echo "Router addresses, routes and TC filters"
     docker exec "$router" ip -br addr
     docker exec "$router" ip -4 route
+    docker exec "$router" bridge vlan show
+    docker exec "$router" bridge fdb show br ld_sw
     docker exec "$router" tc filter show dev lan0 ingress
     docker exec "$router" tc filter show dev wan0 ingress
     docker exec "$router" tc filter show dev wan0 egress
@@ -51,14 +53,32 @@ cleanup() {
 ready() {
     router_api system/info/net_dev |
         python3 -c 'import json, sys; names = {i["iface_name"] for i in json.load(sys.stdin)["data"]}; sys.exit(not {"wan0", "lan0"} <= names)' || return 1
+    docker exec "$router" ip -4 -o addr show dev ld_sw.10 | grep -q 'inet 192\.0\.2\.1/24 ' || return 1
     # Kernel BPF program names are limited to 15 characters.
-    docker exec "$router" tc filter show dev lan0 ingress | grep -q 'tc_lan_ingress_' || return 1
+    docker exec "$router" tc filter show dev lan0 ingress | grep -q 'tc_lan_member' || return 1
     docker exec "$router" tc filter show dev wan0 ingress | grep -q 'tc_wan_ingress_'
+}
+
+start_router() {
+    local deadline
+    docker exec -d -e LANDSCAPE_LOG_TERMINAL=true "$router" sh -ec '
+        echo $$ >/tmp/landscape.pid
+        exec landscape-webserver --config-dir /var/lib/landscape >/proc/1/fd/1 2>/proc/1/fd/2
+    '
+
+    deadline=$((SECONDS + 90))
+    until ready 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            echo 'Timed out waiting for the management API and the LAN/WAN TC programs' >&2
+            exit 1
+        fi
+        sleep 1
+    done
 }
 
 run_lab() {
     local source_topology=$1 init_config=$2 lan_node=$3
-    local build_dir binary version deadline
+    local build_dir binary version
     cd "$lab_root/../../.."
     work=$(mktemp -d)
     export LANDSCAPE_LAB_NAME="ld-e2e-$(cat /proc/sys/kernel/random/uuid)"
@@ -101,15 +121,6 @@ run_lab() {
     # A case can append its own tables after the topology's base configuration.
     cat "$init_config" "${@:4}" >> landscape_init.toml
     docker cp landscape_init.toml "$router:/var/lib/landscape/"
-    docker exec -d -e LANDSCAPE_LOG_TERMINAL=true "$router" sh -ec 'exec landscape-webserver --config-dir /var/lib/landscape >/proc/1/fd/1 2>/proc/1/fd/2'
-
-    deadline=$((SECONDS + 90))
-    until ready 2>/dev/null; do
-        if (( SECONDS >= deadline )); then
-            echo 'Timed out waiting for the management API and the LAN/WAN TC programs' >&2
-            exit 1
-        fi
-        sleep 1
-    done
+    start_router
     run_case
 }
