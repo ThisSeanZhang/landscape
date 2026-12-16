@@ -4,6 +4,7 @@ pub mod ip;
 pub mod ipv6pd;
 pub mod lan_device;
 pub mod lan_ipv6;
+pub mod lan_network;
 pub mod wifi;
 
 pub mod lan;

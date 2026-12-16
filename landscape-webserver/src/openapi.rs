@@ -35,6 +35,7 @@ use crate::services::ipv6pd::get_iface_pdclient_paths;
 use crate::services::lan::get_route_lan_paths;
 use crate::services::lan_device::get_lan_device_paths;
 use crate::services::lan_ipv6::get_lan_ipv6_paths;
+use crate::services::lan_network::get_lan_network_paths;
 use crate::services::routing::get_route_paths;
 use crate::services::wan::get_route_wan_paths;
 use crate::services::wan_link::get_wan_link_paths;
@@ -77,6 +78,7 @@ impl Modify for SecurityAddon {
         (name = "Self-Monitor", description = "Router process self-monitoring (memory, CPU later)"),
         (name = "Route", description = "Route tracing and cache management"),
         (name = "Route WAN", description = "WAN route service management"),
+        (name = "LAN Network", description = "LAN network and port membership configuration"),
         (name = "Route LAN", description = "LAN route service management"),
         (name = "WAN Link", description = "WAN link service (aggregated per-link WAN services)"),
         (name = "WAN Shaper", description = "Per-WAN-link egress shaper (HTB + cake)"),
@@ -181,6 +183,7 @@ pub fn build_services_openapi_router() -> OpenApiRouter<LandscapeApp> {
         .merge(get_route_paths())
         .merge(get_route_wan_paths())
         .merge(get_route_lan_paths())
+        .merge(get_lan_network_paths())
         .merge(get_wan_link_paths())
         .merge(get_wan_shaper_paths())
         .merge(get_client_paths())
@@ -388,6 +391,7 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
             "tags": [
                 "Route",
                 "Route WAN",
+                "LAN Network",
                 "Route LAN",
                 "WAN Link",
                 "WAN Shaper",
@@ -474,6 +478,21 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_network_management_and_existing_choices_are_registered() {
+        let spec = build_full_openapi_spec();
+        let paths = &spec.paths.paths;
+        let networks = &paths["/api/v1/services/lan-networks"];
+        assert!(networks.get.is_some() && networks.post.is_some());
+        let network = &paths["/api/v1/services/lan-networks/{id}"];
+        assert!(network.get.is_some() && network.put.is_some() && network.delete.is_some());
+        assert!(paths["/api/v1/services/lan-networks/{id}/members"].get.is_some());
+        let member = &paths["/api/v1/services/lan-networks/{id}/members/{iface_name}"];
+        assert!(member.put.is_some() && member.delete.is_some());
+        assert!(paths["/api/v1/services/lan/networks"].get.is_some());
+        assert!(paths["/api/v1/services/lan/orphans"].get.is_some());
+    }
 
     #[cfg(feature = "container")]
     #[test]

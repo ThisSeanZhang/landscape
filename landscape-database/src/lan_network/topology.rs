@@ -1,0 +1,190 @@
+use landscape_common::database::{error::DbError, store::Change, validator::ValidatableConfig};
+use landscape_common::domain::{
+    device::EnrolledDevice,
+    lan::{
+        dhcpv4::config::DHCPv4ServiceConfig,
+        network::{
+            LAN_BRIDGE_NAME, LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError,
+        },
+    },
+};
+use sea_orm::{
+    ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder, TransactionTrait,
+};
+
+use super::{
+    entity as network, legacy, member,
+    repository::{LanNetworkMemberRepository, LanNetworkRepository, require_network},
+};
+use crate::{
+    DBId,
+    dhcp_v4_server::entity as dhcp,
+    enrolled_device::entity as device,
+    lan_ipv6_v2::entity as ipv6,
+    repository::TryFromModel,
+    route_lan::entity as route,
+    validator::reject,
+    writer::{StoreWriter, UpsertErr, txn_retry_loop},
+};
+
+pub struct LanTopology {
+    pub networks: Vec<LanNetworkConfig>,
+    pub members: Vec<LanNetworkMemberConfig>,
+}
+
+/// Runtime cleanup needs the resolved name even after deleting the legacy mapping.
+pub struct DeletedLanNetwork {
+    pub id: DBId,
+    pub iface_name: String,
+    pub dhcp: Option<DHCPv4ServiceConfig>,
+    pub devices: Vec<Change<EnrolledDevice>>,
+}
+
+impl LanNetworkRepository {
+    /// Read both tables before releasing the snapshot. Never hold a database
+    /// transaction open while applying the resulting plan over Netlink.
+    pub async fn topology(&self) -> Result<LanTopology, DbError> {
+        let txn = self.db.begin().await.map_err(DbError::database)?;
+        let networks = network::Entity::find().all(&txn).await.map_err(DbError::database)?;
+        let members = member::Entity::find().all(&txn).await.map_err(DbError::database)?;
+        txn.commit().await.map_err(DbError::database)?;
+        Ok(LanTopology {
+            networks: networks
+                .into_iter()
+                .map(LanNetworkConfig::try_from_model)
+                .collect::<Result<_, _>>()?,
+            members: members
+                .into_iter()
+                .map(LanNetworkMemberConfig::try_from_model)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// An editor holding a deleted UUID must never recreate the network.
+    pub async fn update_network(
+        &self,
+        config: LanNetworkConfig,
+    ) -> Result<LanNetworkConfig, DbError> {
+        config.validate()?;
+        let config = &config;
+        txn_retry_loop!(self, |txn| async move {
+            require_network(txn, config.id).await?;
+            let change = StoreWriter::<network::Entity, LanNetworkConfig>::checked_upsert_in_tx(
+                txn,
+                self,
+                config.clone(),
+            )
+            .await?;
+            Ok(change.new)
+        })
+    }
+
+    pub async fn delete_network(&self, id: DBId) -> Result<DeletedLanNetwork, DbError> {
+        txn_retry_loop!(self, |txn| async move {
+            let row = network::Entity::find_by_id(id)
+                .one(txn)
+                .await?
+                .ok_or_else(|| reject(LanNetworkConfigError::UnknownNetwork { id }))?;
+            let deleted = clear_dependencies(txn, &LanNetworkConfig::try_from_model(row)?).await?;
+            network::Entity::delete_by_id(id).exec(txn).await?;
+            Ok(deleted)
+        })
+    }
+}
+
+impl LanNetworkMemberRepository {
+    pub async fn members(&self, id: DBId) -> Result<Vec<LanNetworkMemberConfig>, DbError> {
+        let txn = self.db.begin().await.map_err(DbError::database)?;
+        require_network(&txn, id).await?;
+        let rows = member::Entity::find()
+            .filter(member::Column::LanNetworkId.eq(id))
+            .order_by_asc(member::Column::IfaceName)
+            .all(&txn)
+            .await
+            .map_err(DbError::database)?;
+        txn.commit().await.map_err(DbError::database)?;
+        rows.into_iter().map(LanNetworkMemberConfig::try_from_model).collect()
+    }
+
+    /// A missing version creates a membership. A versioned write must match
+    /// an existing row, including when racing with a removal.
+    pub async fn save_member(
+        &self,
+        id: DBId,
+        iface_name: String,
+        tagged: bool,
+        version: Option<f64>,
+    ) -> Result<LanNetworkMemberConfig, DbError> {
+        let config = LanNetworkMemberConfig {
+            lan_network_id: id,
+            iface_name,
+            tagged,
+            update_at: version.unwrap_or_default(),
+        };
+        config.validate()?;
+        let config = &config;
+        txn_retry_loop!(self, |txn| async move {
+            let change =
+                StoreWriter::<member::Entity, LanNetworkMemberConfig>::checked_upsert_in_tx(
+                    txn,
+                    self,
+                    config.clone(),
+                )
+                .await?;
+            if change.old.is_some() != version.is_some() {
+                return Err(UpsertErr::Conflict);
+            }
+            Ok(change.new)
+        })
+    }
+}
+
+pub(super) async fn clear_dependencies(
+    txn: &DatabaseTransaction,
+    old: &LanNetworkConfig,
+) -> Result<DeletedLanNetwork, DbError> {
+    let iface_name = legacy::Entity::find_by_id(old.id)
+        .one(txn)
+        .await
+        .map_err(DbError::database)?
+        .map(|row| row.iface_name)
+        .unwrap_or_else(|| format!("{LAN_BRIDGE_NAME}.{}", old.vid));
+    let dhcp = dhcp::Entity::find_by_id(old.id)
+        .one(txn)
+        .await
+        .map_err(DbError::database)?
+        .map(DHCPv4ServiceConfig::try_from_model)
+        .transpose()?;
+    // Keep device identities and static assignments for the operator to
+    // reassign. Bump versions so stale editors cannot restore deleted IDs.
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, IntoActiveModel};
+    let now = landscape_common::utils::time::get_f64_timestamp();
+    let mut devices = Vec::new();
+    for row in device::Entity::find()
+        .filter(device::Column::LanNetworkId.eq(old.id))
+        .all(txn)
+        .await
+        .map_err(DbError::database)?
+    {
+        let timestamp = now.max(row.update_at + 1.0);
+        let old_device = EnrolledDevice::try_from_model(row.clone())?;
+        let mut device = row.into_active_model();
+        device.lan_network_id = Set(None);
+        device.update_at = Set(timestamp);
+        let updated = device.update(txn).await.map_err(DbError::database)?;
+        devices.push(Change {
+            old: Some(old_device),
+            new: EnrolledDevice::try_from_model(updated)?,
+        });
+    }
+    legacy::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
+    dhcp::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
+    ipv6::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
+    route::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
+    member::Entity::delete_many()
+        .filter(member::Column::LanNetworkId.eq(old.id))
+        .exec(txn)
+        .await
+        .map_err(DbError::database)?;
+    Ok(DeletedLanNetwork { id: old.id, iface_name, dhcp, devices })
+}

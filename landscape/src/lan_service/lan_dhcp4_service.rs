@@ -398,18 +398,23 @@ impl DHCPv4ServerManagerService {
         Self { service, store, server_starter }
     }
 
-    pub async fn cleanup_lingering_iface_addr_if_present(&self, config: &DHCPv4ServiceConfig) {
-        let cleanup = IfaceIpv4Cleanup::from_dhcp_v4_config(config);
-        let Ok(iface_name) = self
-            .server_starter
-            .db_provider
-            .lan_network_store()
-            .iface_for_network(config.lan_network_id)
-            .await
-        else {
+    /// The network and its legacy name have already been deleted in one transaction.
+    pub async fn stop_deleted_network(
+        &self,
+        id: uuid::Uuid,
+        iface_name: &str,
+        config: Option<&DHCPv4ServiceConfig>,
+    ) {
+        let key = id.to_string();
+        self.service.stop_service(key.clone()).await;
+        let active = self.server_starter.iface_status_map.write().await.remove(&key);
+        let Some(config) = config else { return };
+        self.server_starter.route_service.remove_ipv4_lan_route(iface_name).await;
+        if !config.enable || active.is_none() {
             return;
-        };
-        let has_addr = crate::addresses_by_iface_name(iface_name.clone())
+        }
+        let cleanup = IfaceIpv4Cleanup::from_dhcp_v4_config(config);
+        let has_addr = crate::addresses_by_iface_name(iface_name.to_owned())
             .await
             .into_iter()
             .any(|addr| cleanup.matches(&addr));
@@ -418,11 +423,11 @@ impl DHCPv4ServerManagerService {
             return;
         }
 
-        let args = cleanup.delete_args(&iface_name);
+        let args = cleanup.delete_args(iface_name);
         match Command::new("ip").args(&args).output() {
             Ok(output) if output.status.success() => {
                 tracing::info!(
-                    "Removed lingering DHCPv4 address {}/{} from {} during zone change",
+                    "Removed lingering DHCPv4 address {}/{} from {} during LAN deletion",
                     cleanup.addr,
                     cleanup.prefix,
                     iface_name

@@ -22,6 +22,7 @@ use landscape::{
     geo::{ip_service::GeoIpService, site_service::GeoSiteService},
     lan_service::lan_dhcp4_service::DHCPv4ServerManagerService,
     lan_service::lan_ipv6_service::LanIPv6ManagerService,
+    lan_service::lan_network_service::LanNetworkService,
     lan_service::lan_route_service::RouteLanServiceManagerService,
     metric::MetricService,
     netlink::NetlinkClient,
@@ -354,6 +355,7 @@ pub(crate) async fn build_app(
 
     let wifi_service = WifiServiceManagerService::new(db_store_provider.clone()).await?;
 
+    let lan_network_service = LanNetworkService::new(&db_store_provider);
     let iface_config_service = IfaceManagerService::new(db_store_provider.clone()).await;
 
     let dhcp_v4_server_service = DHCPv4ServerManagerService::new(
@@ -412,6 +414,7 @@ pub(crate) async fn build_app(
             geo_ip_service,
             firewall_blacklist_service,
             dhcp_v4_server_service,
+            lan_network_service,
             route_lan_service,
             route_wan_service,
             iface_config_service,

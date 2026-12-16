@@ -1,0 +1,152 @@
+//! LAN configuration and explicit switch reconciliation. Legacy bridges keep
+//! their ports until the startup sequence can retire their L3 consumers.
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, ensure};
+use landscape_common::database::{
+    error::DbError, store::ConfigStore, validator::ValidatableConfig,
+};
+use landscape_common::domain::lan::network::{
+    CreateLanNetworkConfig, LanNetworkConfig, LanNetworkMemberConfig, OrphanLanService,
+    error::LanNetworkConfigError,
+};
+use landscape_common::net::MacAddr;
+use landscape_database::lan_network::{
+    AssignedService, DeletedLanNetwork, LanTopology,
+    repository::{LanInterface, LanNetworkMemberRepository, LanNetworkRepository},
+};
+use landscape_database::provider::LandscapeDBServiceProvider;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+use crate::netlink::lan_switch::{self, LanSwitchPlan, PortMode, SwitchUpdate};
+
+#[derive(Clone)]
+pub struct LanNetworkService {
+    networks: LanNetworkRepository,
+    members: LanNetworkMemberRepository,
+    // Serialize the entire read/apply sequence with topology edits across clones.
+    topology_lock: Arc<Mutex<()>>,
+}
+
+impl LanNetworkService {
+    pub fn new(db: &LandscapeDBServiceProvider) -> Self {
+        Self {
+            networks: db.lan_network_store(),
+            members: db.lan_network_member_store(),
+            topology_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    pub async fn list(&self) -> Result<Vec<LanNetworkConfig>, DbError> {
+        let mut networks = self.networks.list().await?;
+        networks.sort_by_key(|n| n.vid);
+        Ok(networks)
+    }
+
+    pub async fn get(&self, id: Uuid) -> Result<LanNetworkConfig, DbError> {
+        self.networks
+            .find_by_id(id)
+            .await?
+            .ok_or_else(|| DbError::Validation(LanNetworkConfigError::UnknownNetwork { id }.into()))
+    }
+
+    pub async fn create(
+        &self,
+        config: CreateLanNetworkConfig,
+    ) -> Result<LanNetworkConfig, DbError> {
+        let _guard = self.topology_lock.lock().await;
+        Ok(self.networks.checked_upsert(config.into()).await?.new)
+    }
+
+    pub async fn update(&self, config: LanNetworkConfig) -> Result<LanNetworkConfig, DbError> {
+        let _guard = self.topology_lock.lock().await;
+        self.networks.update_network(config).await
+    }
+
+    pub async fn delete(&self, id: Uuid) -> Result<DeletedLanNetwork, DbError> {
+        let _guard = self.topology_lock.lock().await;
+        self.networks.delete_network(id).await
+    }
+
+    pub async fn members(&self, id: Uuid) -> Result<Vec<LanNetworkMemberConfig>, DbError> {
+        self.members.members(id).await
+    }
+
+    pub async fn save_member(
+        &self,
+        id: Uuid,
+        iface_name: String,
+        tagged: bool,
+        update_at: Option<f64>,
+    ) -> Result<LanNetworkMemberConfig, DbError> {
+        let _guard = self.topology_lock.lock().await;
+        self.members.save_member(id, iface_name, tagged, update_at).await
+    }
+
+    pub async fn remove_member(&self, id: Uuid, iface_name: String) -> Result<(), DbError> {
+        let _guard = self.topology_lock.lock().await;
+        self.members.delete_and_get((id, iface_name)).await?;
+        Ok(())
+    }
+
+    pub async fn interfaces(&self) -> Result<Vec<LanInterface>, DbError> {
+        self.networks.interfaces().await
+    }
+
+    pub async fn list_orphans(&self) -> Result<Vec<OrphanLanService>, DbError> {
+        self.networks.list_orphans().await
+    }
+
+    pub async fn assign_orphan(&self, id: Uuid, network: Uuid) -> Result<AssignedService, DbError> {
+        self.networks.assign_orphan(id, network).await
+    }
+
+    pub async fn delete_orphan(&self, id: Uuid) -> Result<(), DbError> {
+        self.networks.delete_orphan(id).await
+    }
+
+    pub async fn switch_plan(&self, bridge_mac: MacAddr) -> Result<LanSwitchPlan> {
+        build_plan(self.networks.topology().await?, bridge_mac)
+    }
+
+    /// Call only after stopping consumers of retiring interfaces. Always read
+    /// a fresh plan after acquiring the lock, including on hotplug and retries.
+    pub async fn reconcile(&self, bridge_mac: MacAddr) -> Result<SwitchUpdate> {
+        let _guard = self.topology_lock.lock().await;
+        let plan = self.switch_plan(bridge_mac).await?;
+        lan_switch::reconcile(&plan).await
+    }
+}
+
+fn build_plan(snapshot: LanTopology, bridge_mac: MacAddr) -> Result<LanSwitchPlan> {
+    let mut plan = LanSwitchPlan {
+        bridge_mac,
+        vlans: Default::default(),
+        ports: Default::default(),
+    };
+    let mut vids = HashMap::with_capacity(snapshot.networks.len());
+    for network in snapshot.networks {
+        network.validate()?;
+        let vid = network.vid;
+        ensure!(vids.insert(network.id, vid).is_none(), "duplicate LAN {}", network.id);
+        ensure!(plan.vlans.insert(vid, network.mac).is_none(), "duplicate LAN VID {vid}");
+    }
+
+    for member in snapshot.members {
+        member.validate()?;
+        let name = member.iface_name;
+        let &vid = vids
+            .get(&member.lan_network_id)
+            .with_context(|| format!("unknown LAN {} for {name}", member.lan_network_id))?;
+        let mode = if member.tagged { PortMode::Tagged } else { PortMode::Untagged };
+        let port = plan.ports.entry(name.clone()).or_default();
+        ensure!(port.insert(vid, mode).is_none(), "duplicate membership for {name} VID {vid}");
+    }
+    plan.validate()?;
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod tests;

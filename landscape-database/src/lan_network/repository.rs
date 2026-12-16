@@ -34,7 +34,7 @@ impl LanNetworkRepository {
 
 #[derive(Clone)]
 pub struct LanNetworkMemberRepository {
-    db: DatabaseConnection,
+    pub(super) db: DatabaseConnection,
 }
 
 impl LanNetworkMemberRepository {
@@ -192,32 +192,7 @@ impl RepoValidator<LanNetworkConfig> for LanNetworkRepository {
         txn: &DatabaseTransaction,
         old: &LanNetworkConfig,
     ) -> Result<(), DbError> {
-        // Keep device identities and static assignments for the operator to
-        // reassign. Bump versions so stale editors cannot restore deleted IDs.
-        use sea_orm::{ActiveModelTrait, ActiveValue::Set, IntoActiveModel};
-        let now = landscape_common::utils::time::get_f64_timestamp();
-        for row in device::Entity::find()
-            .filter(device::Column::LanNetworkId.eq(old.id))
-            .all(txn)
-            .await
-            .map_err(DbError::database)?
-        {
-            let timestamp = now.max(row.update_at + 1.0);
-            let mut device = row.into_active_model();
-            device.lan_network_id = Set(None);
-            device.update_at = Set(timestamp);
-            device.update(txn).await.map_err(DbError::database)?;
-        }
-        super::legacy::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
-        dhcp::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
-        ipv6::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
-        route::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
-        member::Entity::delete_many()
-            .filter(member::Column::LanNetworkId.eq(old.id))
-            .exec(txn)
-            .await
-            .map_err(DbError::database)?;
-        Ok(())
+        super::topology::clear_dependencies(txn, old).await.map(|_| ())
     }
 }
 

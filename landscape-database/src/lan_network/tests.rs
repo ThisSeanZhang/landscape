@@ -228,8 +228,13 @@ async fn unbound_devices_are_excluded_from_each_lan_and_survive_lan_deletion() {
         );
     }
     let bound = devices.find_ipv6_bindings(lan.id).await.unwrap().pop().unwrap();
-    networks.delete_and_get(lan.id).await.unwrap();
+    let deleted = networks.delete_network(lan.id).await.unwrap();
     let saved = devices.find_by_id(bound.id).await.unwrap().unwrap();
+    assert_eq!(deleted.devices.len(), 1);
+    assert_eq!(deleted.devices[0].old.as_ref().unwrap().id, bound.id);
+    assert_eq!(deleted.devices[0].old.as_ref().unwrap().lan_network_id, Some(lan.id));
+    assert_eq!(deleted.devices[0].new.lan_network_id, None);
+    assert_eq!(deleted.devices[0].new.update_at, saved.update_at);
     assert_eq!(saved.lan_network_id, None);
     assert_eq!(saved.ipv4, bound.ipv4);
     assert!(saved.update_at > bound.update_at);
@@ -274,6 +279,8 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
     let active = db.dhcp_v4_server_store().find_by_id(lan.id).await.unwrap().unwrap();
     assert!(active.enable);
     assert_eq!(active.config.ip_range_start.to_string(), "10.0.1.12");
-    networks.delete_and_get(lan.id).await.unwrap();
+    let deleted = networks.delete_network(lan.id).await.unwrap();
+    assert_eq!(deleted.iface_name, "office");
+    assert_eq!(deleted.dhcp.unwrap().config.ip_range_start, active.config.ip_range_start);
     networks.ensure_iface_deletable("office").await.unwrap();
 }

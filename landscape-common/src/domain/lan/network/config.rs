@@ -13,6 +13,16 @@ use crate::net::MacAddr;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
+pub const LAN_BRIDGE_NAME: &str = "ld_sw";
+
+pub fn is_valid_member_name(name: &str) -> bool {
+    !matches!(name, "" | "." | ".." | "lo" | LAN_BRIDGE_NAME)
+        && !name.starts_with("ld_sw.")
+        && name.len() <= 15
+        && !name.contains(['/', ':', '\0'])
+        && !name.chars().any(char::is_whitespace)
+}
+
 /// Stable LAN identity. Membership and each LAN service are stored separately.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, LdCreate, LdUpdate)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -126,12 +136,7 @@ impl ValidatableConfig for LanNetworkMemberConfig {
         if self.lan_network_id.is_nil() {
             return Err(LanNetworkConfigError::InvalidId.into());
         }
-        let name = self.iface_name.as_str();
-        if matches!(name, "" | "." | ".." | "lo")
-            || name.len() > 15
-            || name.contains(['/', ':', '\0'])
-            || name.chars().any(char::is_whitespace)
-        {
+        if !is_valid_member_name(&self.iface_name) {
             return Err(LanNetworkConfigError::InvalidIfaceName {
                 iface_name: self.iface_name.clone(),
             }
@@ -159,7 +164,7 @@ mod tests {
         assert!(!member.tagged);
         member.tagged = true;
         assert_eq!(member.get_id(), (network.get_id(), "eth0".into()));
-        for name in ["", "eth 0", "lo", "too-long-for-linux"] {
+        for name in ["", "eth 0", "lo", "ld_sw", "ld_sw.10", "too-long-for-linux"] {
             member.iface_name = name.into();
             assert!(member.validate().is_err());
         }

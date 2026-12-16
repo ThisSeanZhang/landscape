@@ -105,8 +105,7 @@ struct OrphanLanServiceInfo {
 async fn list_lan_network_choices(
     State(app): State<LandscapeApp>,
 ) -> LandscapeApiResult<Vec<LanNetworkChoice>> {
-    let networks =
-        app.managed.iface_config_service.store_service.lan_network_store().interfaces().await?;
+    let networks = app.managed.lan_network_service.interfaces().await?;
     LandscapeApiResp::success(
         networks
             .into_iter()
@@ -125,8 +124,7 @@ async fn list_lan_network_choices(
 async fn list_orphan_lan_services(
     State(app): State<LandscapeApp>,
 ) -> LandscapeApiResult<Vec<OrphanLanServiceInfo>> {
-    let services =
-        app.managed.iface_config_service.store_service.lan_network_store().list_orphans().await?;
+    let services = app.managed.lan_network_service.list_orphans().await?;
     LandscapeApiResp::success(
         services
             .into_iter()
@@ -149,12 +147,7 @@ async fn assign_orphan_lan_service(
 ) -> LandscapeApiResult<()> {
     use landscape_database::lan_network::AssignedService;
     let managed = &app.managed;
-    let service = managed
-        .iface_config_service
-        .store_service
-        .lan_network_store()
-        .assign_orphan(id, lan_network_id)
-        .await?;
+    let service = managed.lan_network_service.assign_orphan(id, lan_network_id).await?;
     match service {
         AssignedService::Dhcp(c) => {
             managed
@@ -187,6 +180,6 @@ async fn delete_orphan_lan_service(
     State(app): State<LandscapeApp>,
     Path(id): Path<uuid::Uuid>,
 ) -> LandscapeApiResult<()> {
-    app.managed.iface_config_service.store_service.lan_network_store().delete_orphan(id).await?;
+    app.managed.lan_network_service.delete_orphan(id).await?;
     LandscapeApiResp::success(())
 }
