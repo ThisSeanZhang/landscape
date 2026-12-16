@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import { useRouter, useRoute } from "vue-router";
-import RouteTabs from "@/components/layout/header/RouteTabs.vue";
-
 import { useI18n } from "vue-i18n";
 import { Logout, Menu, Terminal } from "@vicons/carbon";
 import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
@@ -10,11 +8,13 @@ import { useFrontEndStore } from "@/stores/front_end_config";
 import { useCapabilityStore } from "@/stores/capability";
 import { usePtyStore } from "@/stores/pty";
 import { useEnrolledDeviceStore } from "@/stores/enrolled_device";
-import IntervalFetch from "@/components/layout/header/IntervalFetch.vue";
-import GlobalTerminal from "@/components/GlobalTerminal.vue";
-import LandscapeSiderBar from "@/layouts/LandscapeSiderBar.vue";
-
 import { useMobileLayout } from "@/composables/useMobileLayout";
+
+import GlobalTerminal from "./GlobalTerminal.vue";
+import LandscapeSiderBar from "./LandscapeSiderBar.vue";
+import IntervalFetch from "./header/IntervalFetch.vue";
+import PresentationMode from "./header/PresentationMode.vue";
+import RouteTabs from "./header/RouteTabs.vue";
 
 const mobile = useMobileLayout();
 const menuOpen = ref(false);
