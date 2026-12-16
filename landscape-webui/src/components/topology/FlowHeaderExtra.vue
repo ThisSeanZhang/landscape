@@ -1,20 +1,11 @@
 <script setup lang="ts">
 import { useIfaceNodeStore } from "@/stores/iface_node";
-import {
-  Add,
-  FitToScreen,
-  Locked,
-  Unlocked,
-  View,
-  ViewOff,
-} from "@vicons/carbon";
-import { ref } from "vue";
+import { FitToScreen, Locked, Unlocked, View, ViewOff } from "@vicons/carbon";
 import { useI18n } from "vue-i18n";
 
 const emit = defineEmits(["fit-view"]);
 
 const { t } = useI18n();
-const show_create_dev = ref(false);
 const ifaceNodeStore = useIfaceNodeStore();
 
 function toggle_down_devices() {
@@ -31,12 +22,6 @@ function toggle_down_devices() {
     position="absolute"
     style="z-index: 6"
   >
-    <n-float-button
-      data-testid="topology-create-bridge"
-      @click="show_create_dev = true"
-    >
-      <n-icon><Add /></n-icon>
-    </n-float-button>
     <n-float-button
       data-testid="topology-fit-view"
       :aria-label="t('topology.fit_view')"
@@ -63,7 +48,6 @@ function toggle_down_devices() {
         <Unlocked v-else />
       </n-icon>
     </n-float-button>
-    <BridgeCreateModal v-model:show="show_create_dev" />
   </n-float-button-group>
 </template>
 

@@ -56,6 +56,7 @@ export class WanLink {
   name: string;
   attach_iface_name: string;
   link_chain_id: number;
+  vlan?: WanLinkConfig["vlan"];
   kind: WanLinkKind;
   v4: WithDefaults<NonNullable<WanLinkConfig["v4"]>>;
   pd: WithDefaults<NonNullable<WanLinkConfig["pd"]>>;
@@ -70,6 +71,7 @@ export class WanLink {
     this.name = obj?.name ?? "";
     this.attach_iface_name = obj?.attach_iface_name ?? "";
     this.link_chain_id = obj?.link_chain_id ?? 0;
+    this.vlan = obj?.vlan;
     this.kind = obj?.kind ?? { t: "ethernet" };
     this.v4 = obj?.v4 ?? { enable: false, model: { t: "nothing" } };
     this.pd = obj?.pd ?? {

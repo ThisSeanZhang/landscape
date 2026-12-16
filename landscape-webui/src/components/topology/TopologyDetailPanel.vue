@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { Close } from "@vicons/carbon";
+import { lanEditorKey } from "./lan/useLanEditor";
+import LanIfaceEditor from "./lan/LanIfaceEditor.vue";
+import { isLanIface } from "@/lib/network/lan";
 import InterfaceServices from "./InterfaceServices.vue";
 import IfaceChangeZone from "@/components/iface/IfaceChangeZone.vue";
 import IfaceCpuSoftBalance from "@/components/iface/IfaceCpuSoftBalance.vue";
@@ -39,7 +42,7 @@ import { useIfaceNodeStore } from "@/stores/iface_node";
 import { useWanLinkStore } from "@/stores/wan_link";
 import { useDialog, useMessage, useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, inject, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 const props = defineProps<{
@@ -54,6 +57,7 @@ const dialog = useDialog();
 const message = useMessage();
 const frontEndStore = useFrontEndStore();
 const ifaceNodeStore = useIfaceNodeStore();
+const lanEditor = inject(lanEditorKey, null);
 const themeVars = useThemeVars();
 const show_zone_change = ref(false);
 const show_cpu_balance_btn = ref(false);
@@ -908,6 +912,17 @@ async function handleDeleteVlan() {
       <n-scrollbar class="topology-detail__content nowheel">
         <div class="topology-detail__content-inner">
           <n-flex vertical size="large">
+            <LanIfaceEditor v-if="lanEditor && isLanIface(node)" :dev="node" />
+            <router-link
+              v-else-if="!lanEditor && node.zone_type === IfaceZoneType.lan"
+              :to="{
+                name: 'routes.topology-physical',
+                query: { iface: node.name },
+              }"
+              :style="{ color: themeVars.primaryColor }"
+            >
+              {{ t("lan.manage") }}
+            </router-link>
             <InterfaceServices
               v-if="inDrawer"
               :key="node.name"
@@ -967,7 +982,12 @@ async function handleDeleteVlan() {
               </span>
             </n-card>
 
-            <n-card size="small" embedded class="topology-detail__card--plain">
+            <n-card
+              v-if="!isLanIface(node)"
+              size="small"
+              embedded
+              class="topology-detail__card--plain"
+            >
               <template #header>
                 {{ t("topology.panel.relationship") }}
               </template>

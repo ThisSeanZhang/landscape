@@ -77,14 +77,11 @@ export class ServiceExhibitSwitch {
   nat_config: boolean;
   mark_config: boolean;
   ipv6pd: boolean;
-  lan_ipv6: boolean;
   firewall: boolean;
   wifi: boolean;
   station: boolean;
-  dhcp_v4: boolean;
   mss_clamp: boolean;
   health_check: boolean;
-  route_lan: boolean;
   route_wan: boolean;
 
   constructor(dev: NetDev) {
@@ -96,15 +93,12 @@ export class ServiceExhibitSwitch {
     this.nat_config = false;
     this.mark_config = false;
     this.ipv6pd = false;
-    this.lan_ipv6 = false;
     this.firewall = false;
     this.wifi = false;
     this.station = false;
-    this.dhcp_v4 = false;
     this.mss_clamp = false;
     this.health_check = false;
 
-    this.route_lan = false;
     this.route_wan = false;
 
     if (dev.wifi_info !== undefined) {
@@ -142,12 +136,9 @@ export class ServiceExhibitSwitch {
     } else if (dev.name === "docker0") {
       this.zone_type = false;
       this.ip_config = false;
-      this.lan_ipv6 = true;
     } else if (dev.zone_type === IfaceZoneType.lan) {
-      this.dhcp_v4 = true;
+      // The LAN network editor owns all three SVI services.
       this.ip_config = false;
-      this.lan_ipv6 = true;
-      this.route_lan = true;
     } else if (dev.zone_type === IfaceZoneType.wan) {
       this.pppd = true;
       this.ip_config = true;

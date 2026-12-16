@@ -38,9 +38,10 @@ export const useLanNetworkStore = defineStore("lan_network", () => {
     return networks.value.find((network) => network.iface_name === name)?.id;
   }
 
-  // The existing topology still displays services by Linux interface.
+  // Resolve service UUIDs against the latest SVI names after a VID change.
   async function statusByIface(status: Record<string, ServiceStatus>) {
-    await load();
+    if (pending) await pending;
+    else await load();
     const result = new Map<string, ServiceStatus>();
     for (const network of networks.value) {
       if (status[network.id])

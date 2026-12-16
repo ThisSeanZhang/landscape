@@ -29,13 +29,6 @@ export default {
     input_hint: "只有输入内容与网卡名称完全一致时，才允许继续操作。",
     confirm_button: "确认继续",
   },
-  route_lan: {
-    title: "Lan 路由转发服务",
-    static_route_limit: "静态路由 (当前只能设置一个)",
-    add_subnet: "增加可达子网",
-    next_hop: "下一跳",
-    subnet_range: "子网范围",
-  },
   route_wan: {
     title: "Wan 路由转发服务",
   },

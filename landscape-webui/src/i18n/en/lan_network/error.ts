@@ -1,4 +1,9 @@
 export default {
+  "lan_network.duplicate_id": "LAN ID {id} appears more than once.",
+  "lan_network.duplicate_member":
+    "Interface {iface_name} appears more than once in LAN {id}.",
+  "lan_network.delete_mismatch":
+    "The deletion list must match the removed LANs exactly.",
   "lan_network.apply_pending":
     "The LAN configuration was saved. Landscape will retry applying it automatically.",
   "lan_network.duplicate_untagged":

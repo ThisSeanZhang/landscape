@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useLanTopologyStore } from "@/stores/lan_topology";
 import { create_vlan } from "@/api/network";
 
 const showModal = defineModel<boolean>("show", { required: true });
@@ -15,12 +16,17 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
+const topology = useLanTopologyStore();
+const conflict = computed(() =>
+  topology.snapshot?.topology.networks.find((n) => n.vid === vlanId.value),
+);
 const loading = ref(false);
 const vlanId = ref<number | null>(100);
 const customName = ref<string>("");
 
 watch(showModal, (visible) => {
   if (visible) {
+    void topology.refresh();
     vlanId.value = 100;
     customName.value = "";
   }
@@ -44,6 +50,7 @@ const canSubmit = computed(
     vlanId.value !== null &&
     vlanId.value >= 1 &&
     vlanId.value <= 4094 &&
+    !conflict.value &&
     !nameTooLong.value &&
     !loading.value,
 );
@@ -80,7 +87,18 @@ async function submit() {
           <n-input :value="parent_iface_name" disabled />
         </n-form-item>
 
-        <n-form-item :label="t('topology.physical.vlan_id_label')">
+        <n-form-item
+          :label="t('topology.physical.vlan_id_label')"
+          :validation-status="conflict ? 'error' : undefined"
+          :feedback="
+            conflict
+              ? t('lan.issue.conflict', {
+                  vid: conflict.vid,
+                  owner: conflict.name || 'LAN',
+                })
+              : undefined
+          "
+        >
           <n-input-number
             v-model:value="vlanId"
             :min="1"

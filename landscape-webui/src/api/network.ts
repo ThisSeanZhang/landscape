@@ -3,7 +3,6 @@ import axios from "axios";
 import {
   getIfaces,
   setController as add_controller,
-  createBridge,
   createDev as create_dev,
   deleteIface as delete_iface,
   deleteBridge as delete_bridge,
@@ -36,10 +35,6 @@ export {
 export async function ifaces(): Promise<NetDev[]> {
   const data = await getIfaces();
   return NetDev.fromIfacesInfo(data);
-}
-
-export async function create_bridge(name: string) {
-  return createBridge({ name });
 }
 
 export async function create_vlan(payload: VlanCreate) {

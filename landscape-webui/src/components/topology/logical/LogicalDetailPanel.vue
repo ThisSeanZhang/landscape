@@ -170,6 +170,7 @@ const runtimeRows = computed(() => {
 });
 
 const manageTarget = computed(() => {
+  if (props.node.kind === "lan_network" && props.node.networkId) return;
   if (props.node.kind === "wan_link" || props.node.kind === "lan_network") {
     return props.node.manageIfaceName;
   }
@@ -381,6 +382,29 @@ const panelStyle = computed(() => ({
             </span>
           </div>
         </div>
+        <template v-if="node.networkId">
+          <div
+            v-for="m in node.ifaces"
+            :key="m.iface_name"
+            class="logical-detail__kv"
+          >
+            <n-button text @click="emit('manage', m.iface_name)">{{
+              m.iface_name
+            }}</n-button>
+            <span>{{ m.tagged ? "Tagged" : "Native" }} {{ node.vid }}</span>
+          </div>
+          <n-button
+            secondary
+            type="primary"
+            @click="
+              router.push({
+                name: 'routes.topology-physical',
+                query: { lan: node.networkId },
+              })
+            "
+            >{{ t("lan.manage") }}</n-button
+          >
+        </template>
       </template>
 
       <!-- Single LAN Client Detail -->

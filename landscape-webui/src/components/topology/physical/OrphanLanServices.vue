@@ -10,7 +10,6 @@ import type { OrphanLanServiceInfo } from "@landscape-router/types/api/schemas";
 import { useLanNetworkStore } from "@/stores/lan_network";
 import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
 import { useLanIPv6Store } from "@/stores/status_lan_ipv6";
-import { useRouteLanConfigStore } from "@/stores/status_route_lan";
 
 const props = defineProps<{ query: string }>();
 const { t } = useI18n();
@@ -32,7 +31,7 @@ const filtered = computed(() => {
   );
 });
 
-const emit = defineEmits<{ count: [number] }>();
+const emit = defineEmits<{ count: [number]; changed: [] }>();
 watch(filtered, (rows) => emit("count", rows.length), { immediate: true });
 
 onMounted(async () => {
@@ -46,14 +45,24 @@ async function resolve(row: OrphanLanServiceInfo, action: "assign" | "delete") {
   if (action === "assign" && !target) return;
   busy.value = row.id;
   try {
-    if (action === "assign") await assignOrphanLanService(row.id, target);
-    else await deleteOrphanLanService(row.id);
+    try {
+      if (action === "assign") await assignOrphanLanService(row.id, target);
+      else await deleteOrphanLanService(row.id);
+    } catch (error) {
+      const code = (error as { error_id?: string })?.error_id;
+      // The assignment has already committed if only the kernel retry is pending.
+      if (
+        code !== "lan_network.apply_pending" &&
+        code !== "lan_network.orphan_not_found"
+      )
+        return;
+    }
     services.value = services.value.filter((service) => service.id !== row.id);
     delete selected.value[row.id];
+    emit("changed");
     if (action === "assign") {
       if (row.kind === "dhcp_v4") await useDHCPv4ConfigStore().UPDATE_INFO();
       if (row.kind === "ipv6") await useLanIPv6Store().UPDATE_INFO();
-      if (row.kind === "route") await useRouteLanConfigStore().UPDATE_INFO();
     }
   } finally {
     busy.value = undefined;

@@ -14,6 +14,7 @@ import {
   computeLogicalLayout,
   type LogicalGraphNode,
 } from "@/lib/network/logical_topology";
+import { useLanTopologyStore } from "@/stores/lan_topology";
 import { useIfaceNodeStore } from "@/stores/iface_node";
 import { useLanDeviceStore } from "@/stores/lan_device";
 import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const themeVars = useThemeVars();
+const lanTopology = useLanTopologyStore();
 const ifaceNodeStore = useIfaceNodeStore();
 const wanLinkStore = useWanLinkStore();
 const topologyMetrics = useTopologyMetricsStore();
@@ -72,6 +74,8 @@ let fitRafHandle: number | null = null;
 const graphData = computed(() =>
   buildLogicalTopology({
     devs: ifaceNodeStore.net_devs,
+    topology: lanTopology.snapshot?.topology ?? { networks: [], members: [] },
+    svis: lanTopology.status?.svis,
     wanLinks: wanLinkStore.links,
     wanStatuses: wanLinkStore.status,
     wanHealths: wanLinkStore.health,

@@ -1,8 +1,15 @@
 <script setup lang="ts">
+import IfaceMemberships from "../lan/IfaceMemberships.vue";
 import OrphanLanServices from "./OrphanLanServices.vue";
-import { useElementSize } from "@vueuse/core";
+import { useElementSize, createReusableTemplate } from "@vueuse/core";
+import { useRoute } from "vue-router";
+import { provideLanEditor } from "../lan/useLanEditor";
+import LanDetailPanel from "../lan/LanDetailPanel.vue";
+import LanDraftActions from "../lan/LanDraftActions.vue";
+import { svi } from "@/lib/network/lan";
 import {
   Add,
+  Network2,
   ChevronDown,
   ChevronRight,
   Edit,
@@ -24,12 +31,10 @@ import {
   manage_iface,
 } from "@/api/network";
 import { stop_and_del_wan_link } from "@/api/services/wan_link";
-import BridgeCreateModal from "@/components/iface/BridgeCreateModal.vue";
 import VlanCreateModal from "@/components/iface/VlanCreateModal.vue";
 import PPPDCreateConfigModal from "@/components/pppd/CreatePPPDConfigModal.vue";
 import InterfaceServices from "@/components/topology/InterfaceServices.vue";
 import { ifaceIcon } from "@/components/topology/ifaceIcon";
-import TopologyDetailDrawer from "@/components/topology/TopologyDetailDrawer.vue";
 import TopologyDetailPanel from "@/components/topology/TopologyDetailPanel.vue";
 import WifiModeChange from "@/components/wifi/WifiModeChange.vue";
 import type { NetDev } from "@/lib/network/dev";
@@ -52,6 +57,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   "focus-consumed": [];
+  refresh: [];
 }>();
 
 const { t } = useI18n();
@@ -67,7 +73,58 @@ const isDrawerMode = computed(() => width.value > 0 && width.value < 1080);
 const searchQuery = ref("");
 const filteredOrphanLanCount = ref(0);
 const selectedIfaceId = ref<number | null>(null);
-const showCreateBridge = ref(false);
+const route = useRoute();
+const [DefineDetail, Detail] = createReusableTemplate();
+const {
+  base,
+  draft,
+  selected: selectedLan,
+  busy,
+  active,
+  nextVid,
+  add,
+  dirty,
+} = provideLanEditor(() => emit("refresh"));
+const filteredLans = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  return draft.value.networks
+    .map((n) => ({
+      ...n,
+      members: draft.value.members
+        .filter((m) => m.lan_network_id === n.id)
+        .map((m) => m.iface_name),
+    }))
+    .filter((n) =>
+      matchesQuery(q, n.name, svi(n.vid), "vid " + n.vid, ...n.members),
+    );
+});
+function closeDetail() {
+  selectedLan.value = undefined;
+  selectedIfaceId.value = null;
+}
+watch(
+  selectedLan,
+  (id) => {
+    if (id) selectedIfaceId.value = null;
+  },
+  { flush: "sync" },
+);
+watch(
+  selectedIfaceId,
+  (index) => {
+    if (index !== null) selectedLan.value = undefined;
+  },
+  { flush: "sync" },
+);
+watch(
+  () => [route.query.lan, base.value] as const,
+  ([id, snapshot]) => {
+    if (!snapshot || typeof id !== "string") return;
+    if (draft.value.networks.some((n) => n.id === id)) selectedLan.value = id;
+    emit("focus-consumed");
+  },
+  { immediate: true },
+);
 const collapsedKeys = ref<Set<string>>(new Set());
 
 const pppdCreateAttachIface = ref<string | null>(null);
@@ -386,455 +443,556 @@ const shellStyle = computed(() => ({
 
 <template>
   <div ref="containerRef" class="physical-shell" :style="shellStyle">
-    <n-scrollbar class="physical-main-scroll">
-      <div class="physical-main">
-        <!-- Toolbar -->
-        <div class="physical-toolbar">
-          <n-input
-            v-model:value="searchQuery"
-            size="small"
-            clearable
-            class="physical-search"
-            :placeholder="t('topology.physical.search_placeholder')"
-          >
-            <template #prefix><n-icon :component="Search" /></template>
-          </n-input>
-
-          <div class="physical-toolbar__actions">
-            <n-button
+    <div class="inventory">
+      <LanDraftActions v-if="!isDrawerMode || !(selectedIface || active)" />
+      <n-scrollbar class="physical-main-scroll">
+        <div class="physical-main">
+          <!-- Toolbar -->
+          <div class="physical-toolbar">
+            <n-input
+              v-model:value="searchQuery"
               size="small"
-              secondary
-              @click="ifaceNodeStore.HIDE_DOWN(!ifaceNodeStore.hide_down_dev)"
+              clearable
+              class="physical-search"
+              :placeholder="t('topology.physical.search_placeholder')"
             >
-              <template #icon>
-                <n-icon>
-                  <View v-if="ifaceNodeStore.hide_down_dev" />
-                  <ViewOff v-else />
-                </n-icon>
-              </template>
-              {{
-                ifaceNodeStore.hide_down_dev
-                  ? t("topology.physical.show_down")
-                  : t("topology.physical.hide_down")
-              }}
-            </n-button>
-            <n-button
-              size="small"
-              type="primary"
-              secondary
-              @click="showCreateBridge = true"
-            >
-              <template #icon><n-icon :component="Add" /></template>
-              {{ t("topology.physical.create_bridge") }}
-            </n-button>
-          </div>
-        </div>
+              <template #prefix><n-icon :component="Search" /></template>
+            </n-input>
 
-        <!-- Tree 1: Physical NICs & Dependent Children -->
-        <section v-if="filteredPhysicalNics.length" class="tree-section">
-          <header class="tree-section__header">
-            <span class="tree-section__dot is-primary" />
-            <h3>{{ t("topology.physical.group_physical_nics") }}</h3>
-            <span class="tree-section__count">
-              {{ filteredPhysicalNics.length }}
-            </span>
-          </header>
-
-          <div class="tree-list">
-            <div
-              v-for="entry in filteredPhysicalNics"
-              :key="entry.dev.index"
-              class="tree-branch"
-            >
-              <!-- Parent Row: Physical NIC -->
-              <div
-                class="tree-row"
-                :class="{
-                  'is-selected': selectedIfaceId === entry.dev.index,
-                  'is-unmanaged': !entry.dev.managed,
-                  'is-missing': !entry.dev.present,
-                }"
-                @click="selectDev(entry.dev)"
+            <div class="physical-toolbar__actions">
+              <n-button
+                size="small"
+                secondary
+                @click="ifaceNodeStore.HIDE_DOWN(!ifaceNodeStore.hide_down_dev)"
               >
-                <div class="tree-row__left">
-                  <button
-                    v-if="nicHasChildren(entry)"
-                    type="button"
-                    class="tree-toggle"
-                    @click.stop="toggleCollapse(`nic:${entry.dev.index}`)"
-                  >
-                    <n-icon
-                      :component="
-                        isExpanded(`nic:${entry.dev.index}`)
-                          ? ChevronDown
-                          : ChevronRight
-                      "
-                      size="14"
-                    />
-                  </button>
-                  <span v-else class="tree-toggle-spacer" />
+                <template #icon>
+                  <n-icon>
+                    <View v-if="ifaceNodeStore.hide_down_dev" />
+                    <ViewOff v-else />
+                  </n-icon>
+                </template>
+                {{
+                  ifaceNodeStore.hide_down_dev
+                    ? t("topology.physical.show_down")
+                    : t("topology.physical.hide_down")
+                }}
+              </n-button>
+              <n-button
+                size="small"
+                type="primary"
+                secondary
+                :disabled="!base || !nextVid || !!busy"
+                @click="
+                  searchQuery = '';
+                  add();
+                "
+              >
+                <template #icon><n-icon :component="Add" /></template>
+                {{ t("lan.add") }}
+              </n-button>
+            </div>
+          </div>
 
-                  <span
-                    class="tree-carrier"
-                    :class="{ 'is-up': entry.dev.carrier }"
-                  />
-                  <span
-                    class="tree-icon"
-                    :class="{
-                      'is-wan': entry.dev.zone_type === IfaceZoneType.wan,
-                      'is-lan': entry.dev.zone_type === IfaceZoneType.lan,
-                    }"
-                  >
-                    <n-icon
-                      :component="
-                        ifaceIcon({
-                          wifi: Boolean(entry.dev.wifi_info),
-                          wan: entry.dev.zone_type === IfaceZoneType.wan,
-                        })
-                      "
-                    />
-                  </span>
+          <!-- Tree 1: Physical NICs & Dependent Children -->
+          <section v-if="filteredPhysicalNics.length" class="tree-section">
+            <header class="tree-section__header">
+              <span class="tree-section__dot is-primary" />
+              <h3>{{ t("topology.physical.group_physical_nics") }}</h3>
+              <span class="tree-section__count">
+                {{ filteredPhysicalNics.length }}
+              </span>
+            </header>
 
-                  <div class="tree-identity">
-                    <div class="tree-identity__main">
-                      <span class="tree-name">{{ entry.dev.name }}</span>
-                      <n-tag
-                        v-if="!entry.dev.managed"
-                        size="tiny"
-                        round
-                        class="tree-unmanaged-tag"
-                      >
-                        {{ t("topology.physical.unmanaged") }}
-                      </n-tag>
-                      <n-tag
-                        size="tiny"
-                        :type="zoneTagType(entry.dev.zone_type)"
-                        round
-                      >
-                        {{
-                          entry.dev.zone_type === IfaceZoneType.undefined
-                            ? t("interface.zone_undefined")
-                            : entry.dev.zone_type.toUpperCase()
-                        }}
-                      </n-tag>
-                      <button
-                        v-if="entry.parentBridge"
-                        type="button"
-                        class="tree-bridge-pill"
-                        @click.stop="selectDev(entry.parentBridge)"
-                      >
-                        <n-icon
-                          :component="
-                            ifaceIcon({
-                              docker: entry.parentBridge?.name === 'docker0',
-                              bridge: true,
-                            })
-                          "
-                          size="12"
-                        />
-                        <span>{{ entry.parentBridge.name }}</span>
-                      </button>
-                      <n-tag
-                        v-if="linkHealthById(entry.ethernetLink?.id)"
-                        size="tiny"
-                        round
-                        :type="
-                          linkHealthById(entry.ethernetLink?.id) === 'healthy'
-                            ? 'success'
-                            : linkHealthById(entry.ethernetLink?.id) ===
-                                'unhealthy'
-                              ? 'error'
-                              : 'default'
+            <div class="tree-list">
+              <div
+                v-for="entry in filteredPhysicalNics"
+                :key="entry.dev.index"
+                class="tree-branch"
+              >
+                <!-- Parent Row: Physical NIC -->
+                <div
+                  class="tree-row"
+                  :class="{
+                    'is-selected': selectedIfaceId === entry.dev.index,
+                    'is-unmanaged': !entry.dev.managed,
+                    'is-missing': !entry.dev.present,
+                  }"
+                  @click="selectDev(entry.dev)"
+                >
+                  <div class="tree-row__left">
+                    <button
+                      v-if="nicHasChildren(entry)"
+                      type="button"
+                      class="tree-toggle"
+                      @click.stop="toggleCollapse(`nic:${entry.dev.index}`)"
+                    >
+                      <n-icon
+                        :component="
+                          isExpanded(`nic:${entry.dev.index}`)
+                            ? ChevronDown
+                            : ChevronRight
                         "
-                      >
-                        {{
-                          t(
-                            `route_status.health_${linkHealthById(entry.ethernetLink?.id)}`,
-                          )
-                        }}
-                      </n-tag>
-                    </div>
-                    <div class="tree-identity__sub">
-                      <span>
-                        {{
-                          entry.dev.wifi_info
-                            ? entry.dev.wifi_info.wifi_type.t
-                            : entry.dev.dev_type
-                        }}
-                      </span>
-                      <span v-if="statByIfindex.get(entry.dev.index)">
-                        · ↑
-                        {{
-                          formatRate(
-                            statByIfindex.get(entry.dev.index)!.stats
-                              .egress_bps || 0,
-                          )
-                        }}
-                        ↓
-                        {{
-                          formatRate(
-                            statByIfindex.get(entry.dev.index)!.stats
-                              .ingress_bps || 0,
-                          )
-                        }}
-                      </span>
+                        size="14"
+                      />
+                    </button>
+                    <span v-else class="tree-toggle-spacer" />
+
+                    <span
+                      class="tree-carrier"
+                      :class="{ 'is-up': entry.dev.carrier }"
+                    />
+                    <span
+                      class="tree-icon"
+                      :class="{
+                        'is-wan': entry.dev.zone_type === IfaceZoneType.wan,
+                        'is-lan': entry.dev.zone_type === IfaceZoneType.lan,
+                      }"
+                    >
+                      <n-icon
+                        :component="
+                          ifaceIcon({
+                            wifi: Boolean(entry.dev.wifi_info),
+                            wan: entry.dev.zone_type === IfaceZoneType.wan,
+                          })
+                        "
+                      />
+                    </span>
+
+                    <div class="tree-identity">
+                      <div class="tree-identity__main">
+                        <span class="tree-name">{{ entry.dev.name }}</span>
+                        <IfaceMemberships
+                          :dev="entry.dev"
+                          @select="selectDev(entry.dev)"
+                        />
+                        <n-tag
+                          v-if="!entry.dev.managed"
+                          size="tiny"
+                          round
+                          class="tree-unmanaged-tag"
+                        >
+                          {{ t("topology.physical.unmanaged") }}
+                        </n-tag>
+                        <n-tag
+                          size="tiny"
+                          :type="zoneTagType(entry.dev.zone_type)"
+                          round
+                        >
+                          {{
+                            entry.dev.zone_type === IfaceZoneType.undefined
+                              ? t("interface.zone_undefined")
+                              : entry.dev.zone_type.toUpperCase()
+                          }}
+                        </n-tag>
+                        <button
+                          v-if="entry.parentBridge"
+                          type="button"
+                          class="tree-bridge-pill"
+                          @click.stop="selectDev(entry.parentBridge)"
+                        >
+                          <n-icon
+                            :component="
+                              ifaceIcon({
+                                docker: entry.parentBridge?.name === 'docker0',
+                                bridge: true,
+                              })
+                            "
+                            size="12"
+                          />
+                          <span>{{ entry.parentBridge.name }}</span>
+                        </button>
+                        <n-tag
+                          v-if="linkHealthById(entry.ethernetLink?.id)"
+                          size="tiny"
+                          round
+                          :type="
+                            linkHealthById(entry.ethernetLink?.id) === 'healthy'
+                              ? 'success'
+                              : linkHealthById(entry.ethernetLink?.id) ===
+                                  'unhealthy'
+                                ? 'error'
+                                : 'default'
+                          "
+                        >
+                          {{
+                            t(
+                              `route_status.health_${linkHealthById(entry.ethernetLink?.id)}`,
+                            )
+                          }}
+                        </n-tag>
+                      </div>
+                      <div class="tree-identity__sub">
+                        <span>
+                          {{
+                            entry.dev.wifi_info
+                              ? entry.dev.wifi_info.wifi_type.t
+                              : entry.dev.dev_type
+                          }}
+                        </span>
+                        <span v-if="statByIfindex.get(entry.dev.index)">
+                          · ↑
+                          {{
+                            formatRate(
+                              statByIfindex.get(entry.dev.index)!.stats
+                                .egress_bps || 0,
+                            )
+                          }}
+                          ↓
+                          {{
+                            formatRate(
+                              statByIfindex.get(entry.dev.index)!.stats
+                                .ingress_bps || 0,
+                            )
+                          }}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div class="tree-row__right" @click.stop>
-                  <div class="tree-services">
-                    <InterfaceServices
-                      :node="entry.dev"
+                  <div class="tree-row__right" @click.stop>
+                    <div class="tree-services">
+                      <InterfaceServices
+                        :node="entry.dev"
+                        @refresh="refreshAll"
+                      />
+                    </div>
+                    <WifiModeChange
+                      v-if="
+                        showSwitch(entry.dev).wifi ||
+                        showSwitch(entry.dev).station
+                      "
+                      :iface_name="entry.dev.name"
+                      :wifi_info="entry.dev.wifi_mode"
+                      :show_switch="showSwitch(entry.dev)"
                       @refresh="refreshAll"
                     />
-                  </div>
-                  <WifiModeChange
-                    v-if="
-                      showSwitch(entry.dev).wifi ||
-                      showSwitch(entry.dev).station
-                    "
-                    :iface_name="entry.dev.name"
-                    :wifi_info="entry.dev.wifi_mode"
-                    :show_switch="showSwitch(entry.dev)"
-                    @refresh="refreshAll"
-                  />
-                  <n-button
-                    v-if="isAdoptableIface(entry.dev) && !entry.dev.managed"
-                    size="tiny"
-                    secondary
-                    type="primary"
-                    :loading="managingIfaceName === entry.dev.name"
-                    @click="adoptIface(entry.dev)"
-                  >
-                    {{ t("topology.physical.manage_iface") }}
-                  </n-button>
-                  <n-dropdown
-                    v-if="entry.dev.present"
-                    trigger="click"
-                    :options="createMenuOptions(entry.dev, true)"
-                    @select="handleCreateSelect($event, entry.dev)"
-                  >
                     <n-button
-                      quaternary
-                      circle
+                      v-if="isAdoptableIface(entry.dev) && !entry.dev.managed"
                       size="tiny"
-                      :title="t('topology.physical.create_dependent')"
+                      secondary
+                      type="primary"
+                      :loading="managingIfaceName === entry.dev.name"
+                      @click="adoptIface(entry.dev)"
                     >
-                      <template #icon><n-icon :component="Add" /></template>
+                      {{ t("topology.physical.manage_iface") }}
                     </n-button>
-                  </n-dropdown>
-                  <n-popconfirm
-                    v-if="entry.dev.can_delete_offline"
-                    @positive-click="deleteOfflineIface(entry.dev)"
-                  >
-                    <template #trigger>
+                    <n-dropdown
+                      v-if="entry.dev.present"
+                      trigger="click"
+                      :options="createMenuOptions(entry.dev, true)"
+                      @select="handleCreateSelect($event, entry.dev)"
+                    >
                       <n-button
                         quaternary
                         circle
                         size="tiny"
-                        type="error"
-                        :title="t('topology.physical.delete_offline')"
+                        :title="t('topology.physical.create_dependent')"
                       >
-                        <template #icon>
-                          <n-icon :component="TrashCan" />
-                        </template>
+                        <template #icon><n-icon :component="Add" /></template>
                       </n-button>
-                    </template>
-                    {{ t("topology.physical.delete_offline_confirm") }}
-                  </n-popconfirm>
-                  <n-tag size="small" :type="statusTagType(entry.dev)" round>
-                    {{ statusText(entry.dev) }}
-                  </n-tag>
-                </div>
-              </div>
-
-              <!-- Children under this Physical NIC (VLAN sub-interfaces & dependent PPPoE links) -->
-              <div
-                v-if="
-                  nicHasChildren(entry) && isExpanded(`nic:${entry.dev.index}`)
-                "
-                class="tree-children"
-              >
-                <!-- Child: VLAN sub-interfaces -->
-                <template
-                  v-for="vlan in entry.vlanDependents"
-                  :key="vlan.dev.index"
-                >
-                  <div
-                    class="tree-row is-child"
-                    :class="{
-                      'is-selected': selectedIfaceId === vlan.dev.index,
-                      'is-unmanaged': !vlan.dev.managed,
-                      'is-missing': !vlan.dev.present,
-                    }"
-                    @click="selectDev(vlan.dev)"
-                  >
-                    <div class="tree-row__left">
-                      <span
-                        class="tree-icon is-small"
-                        :class="{
-                          'is-wan': vlan.dev.zone_type === IfaceZoneType.wan,
-                          'is-lan': vlan.dev.zone_type === IfaceZoneType.lan,
-                        }"
-                      >
-                        <n-icon :component="ifaceIcon({ vlan: true })" />
-                      </span>
-                      <div class="tree-identity">
-                        <div class="tree-identity__main">
-                          <n-tag size="tiny" type="info" round>
-                            {{
-                              vlan.vlanId !== undefined
-                                ? `VLAN ${vlan.vlanId}`
-                                : "VLAN"
-                            }}
-                          </n-tag>
-                          <span class="tree-name">{{ vlan.dev.name }}</span>
-                          <n-tag
-                            v-if="!vlan.dev.managed"
-                            size="tiny"
-                            round
-                            class="tree-unmanaged-tag"
-                          >
-                            {{ t("topology.physical.unmanaged") }}
-                          </n-tag>
-                          <n-tag
-                            size="tiny"
-                            :type="zoneTagType(vlan.dev.zone_type)"
-                            round
-                          >
-                            {{
-                              vlan.dev.zone_type === IfaceZoneType.undefined
-                                ? t("interface.zone_undefined")
-                                : vlan.dev.zone_type.toUpperCase()
-                            }}
-                          </n-tag>
-                          <button
-                            v-if="vlan.parentBridge"
-                            type="button"
-                            class="tree-bridge-pill"
-                            @click.stop="selectDev(vlan.parentBridge)"
-                          >
-                            <n-icon
-                              :component="
-                                ifaceIcon({
-                                  docker: vlan.parentBridge?.name === 'docker0',
-                                  bridge: true,
-                                })
-                              "
-                              size="12"
-                            />
-                            <span>{{ vlan.parentBridge.name }}</span>
-                          </button>
-                          <n-tag
-                            v-if="linkHealthById(vlan.ethernetLink?.id)"
-                            size="tiny"
-                            round
-                            :type="
-                              linkHealthById(vlan.ethernetLink?.id) ===
-                              'healthy'
-                                ? 'success'
-                                : linkHealthById(vlan.ethernetLink?.id) ===
-                                    'unhealthy'
-                                  ? 'error'
-                                  : 'default'
-                            "
-                          >
-                            {{
-                              t(
-                                `route_status.health_${linkHealthById(vlan.ethernetLink?.id)}`,
-                              )
-                            }}
-                          </n-tag>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="tree-row__right" @click.stop>
-                      <div class="tree-services">
-                        <InterfaceServices
-                          :node="vlan.dev"
-                          @refresh="refreshAll"
-                        />
-                      </div>
-                      <n-button
-                        v-if="vlan.dev.can_create_dev"
-                        size="tiny"
-                        secondary
-                        type="primary"
-                        :loading="creatingDevName === vlan.dev.name"
-                        @click="createMissingDev(vlan.dev)"
-                      >
-                        {{ t("topology.physical.create_dev") }}
-                      </n-button>
-                      <n-button
-                        v-if="isAdoptableIface(vlan.dev) && !vlan.dev.managed"
-                        size="tiny"
-                        secondary
-                        type="primary"
-                        :loading="managingIfaceName === vlan.dev.name"
-                        @click="adoptIface(vlan.dev)"
-                      >
-                        {{ t("topology.physical.manage_iface") }}
-                      </n-button>
-                      <n-dropdown
-                        v-if="showSwitch(vlan.dev).pppd"
-                        trigger="click"
-                        :options="createMenuOptions(vlan.dev, false)"
-                        @select="handleCreateSelect($event, vlan.dev)"
-                      >
+                    </n-dropdown>
+                    <n-popconfirm
+                      v-if="entry.dev.can_delete_offline"
+                      @positive-click="deleteOfflineIface(entry.dev)"
+                    >
+                      <template #trigger>
                         <n-button
                           quaternary
                           circle
                           size="tiny"
-                          :title="t('topology.physical.create_dependent')"
+                          type="error"
+                          :title="t('topology.physical.delete_offline')"
                         >
-                          <template #icon><n-icon :component="Add" /></template>
+                          <template #icon>
+                            <n-icon :component="TrashCan" />
+                          </template>
                         </n-button>
-                      </n-dropdown>
-                      <n-popconfirm
-                        v-if="vlan.dev.can_delete_offline"
-                        @positive-click="deleteOfflineIface(vlan.dev)"
-                      >
-                        <template #trigger>
+                      </template>
+                      {{ t("topology.physical.delete_offline_confirm") }}
+                    </n-popconfirm>
+                    <n-tag size="small" :type="statusTagType(entry.dev)" round>
+                      {{ statusText(entry.dev) }}
+                    </n-tag>
+                  </div>
+                </div>
+
+                <!-- Children under this Physical NIC (VLAN sub-interfaces & dependent PPPoE links) -->
+                <div
+                  v-if="
+                    nicHasChildren(entry) &&
+                    isExpanded(`nic:${entry.dev.index}`)
+                  "
+                  class="tree-children"
+                >
+                  <!-- Child: VLAN sub-interfaces -->
+                  <template
+                    v-for="vlan in entry.vlanDependents"
+                    :key="vlan.dev.index"
+                  >
+                    <div
+                      class="tree-row is-child"
+                      :class="{
+                        'is-selected': selectedIfaceId === vlan.dev.index,
+                        'is-unmanaged': !vlan.dev.managed,
+                        'is-missing': !vlan.dev.present,
+                      }"
+                      @click="selectDev(vlan.dev)"
+                    >
+                      <div class="tree-row__left">
+                        <span
+                          class="tree-icon is-small"
+                          :class="{
+                            'is-wan': vlan.dev.zone_type === IfaceZoneType.wan,
+                            'is-lan': vlan.dev.zone_type === IfaceZoneType.lan,
+                          }"
+                        >
+                          <n-icon :component="ifaceIcon({ vlan: true })" />
+                        </span>
+                        <div class="tree-identity">
+                          <div class="tree-identity__main">
+                            <n-tag size="tiny" type="info" round>
+                              {{
+                                vlan.vlanId !== undefined
+                                  ? `VLAN ${vlan.vlanId}`
+                                  : "VLAN"
+                              }}
+                            </n-tag>
+                            <span class="tree-name">{{ vlan.dev.name }}</span>
+                            <IfaceMemberships
+                              :dev="vlan.dev"
+                              @select="selectDev(vlan.dev)"
+                            />
+                            <n-tag
+                              v-if="!vlan.dev.managed"
+                              size="tiny"
+                              round
+                              class="tree-unmanaged-tag"
+                            >
+                              {{ t("topology.physical.unmanaged") }}
+                            </n-tag>
+                            <n-tag
+                              size="tiny"
+                              :type="zoneTagType(vlan.dev.zone_type)"
+                              round
+                            >
+                              {{
+                                vlan.dev.zone_type === IfaceZoneType.undefined
+                                  ? t("interface.zone_undefined")
+                                  : vlan.dev.zone_type.toUpperCase()
+                              }}
+                            </n-tag>
+                            <button
+                              v-if="vlan.parentBridge"
+                              type="button"
+                              class="tree-bridge-pill"
+                              @click.stop="selectDev(vlan.parentBridge)"
+                            >
+                              <n-icon
+                                :component="
+                                  ifaceIcon({
+                                    docker:
+                                      vlan.parentBridge?.name === 'docker0',
+                                    bridge: true,
+                                  })
+                                "
+                                size="12"
+                              />
+                              <span>{{ vlan.parentBridge.name }}</span>
+                            </button>
+                            <n-tag
+                              v-if="linkHealthById(vlan.ethernetLink?.id)"
+                              size="tiny"
+                              round
+                              :type="
+                                linkHealthById(vlan.ethernetLink?.id) ===
+                                'healthy'
+                                  ? 'success'
+                                  : linkHealthById(vlan.ethernetLink?.id) ===
+                                      'unhealthy'
+                                    ? 'error'
+                                    : 'default'
+                              "
+                            >
+                              {{
+                                t(
+                                  `route_status.health_${linkHealthById(vlan.ethernetLink?.id)}`,
+                                )
+                              }}
+                            </n-tag>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="tree-row__right" @click.stop>
+                        <div class="tree-services">
+                          <InterfaceServices
+                            :node="vlan.dev"
+                            @refresh="refreshAll"
+                          />
+                        </div>
+                        <n-button
+                          v-if="vlan.dev.can_create_dev"
+                          size="tiny"
+                          secondary
+                          type="primary"
+                          :loading="creatingDevName === vlan.dev.name"
+                          @click="createMissingDev(vlan.dev)"
+                        >
+                          {{ t("topology.physical.create_dev") }}
+                        </n-button>
+                        <n-button
+                          v-if="isAdoptableIface(vlan.dev) && !vlan.dev.managed"
+                          size="tiny"
+                          secondary
+                          type="primary"
+                          :loading="managingIfaceName === vlan.dev.name"
+                          @click="adoptIface(vlan.dev)"
+                        >
+                          {{ t("topology.physical.manage_iface") }}
+                        </n-button>
+                        <n-dropdown
+                          v-if="showSwitch(vlan.dev).pppd"
+                          trigger="click"
+                          :options="createMenuOptions(vlan.dev, false)"
+                          @select="handleCreateSelect($event, vlan.dev)"
+                        >
                           <n-button
                             quaternary
                             circle
                             size="tiny"
-                            type="error"
-                            :title="t('topology.physical.delete_offline')"
+                            :title="t('topology.physical.create_dependent')"
                           >
-                            <template #icon>
-                              <n-icon :component="TrashCan" />
-                            </template>
+                            <template #icon
+                              ><n-icon :component="Add"
+                            /></template>
                           </n-button>
-                        </template>
-                        {{ t("topology.physical.delete_offline_confirm") }}
-                      </n-popconfirm>
-                      <n-popconfirm
-                        v-else-if="canDeleteVlan(vlan.dev)"
-                        @positive-click="deleteVlan(vlan.dev)"
-                      >
-                        <template #trigger>
-                          <n-button quaternary circle size="tiny" type="error">
-                            <template #icon>
-                              <n-icon :component="TrashCan" />
-                            </template>
-                          </n-button>
-                        </template>
-                        {{ t("topology.panel.delete_vlan_confirm") }}
-                      </n-popconfirm>
-                      <n-tag size="tiny" :type="statusTagType(vlan.dev)" round>
-                        {{ statusText(vlan.dev) }}
-                      </n-tag>
+                        </n-dropdown>
+                        <n-popconfirm
+                          v-if="vlan.dev.can_delete_offline"
+                          @positive-click="deleteOfflineIface(vlan.dev)"
+                        >
+                          <template #trigger>
+                            <n-button
+                              quaternary
+                              circle
+                              size="tiny"
+                              type="error"
+                              :title="t('topology.physical.delete_offline')"
+                            >
+                              <template #icon>
+                                <n-icon :component="TrashCan" />
+                              </template>
+                            </n-button>
+                          </template>
+                          {{ t("topology.physical.delete_offline_confirm") }}
+                        </n-popconfirm>
+                        <n-popconfirm
+                          v-else-if="canDeleteVlan(vlan.dev)"
+                          @positive-click="deleteVlan(vlan.dev)"
+                        >
+                          <template #trigger>
+                            <n-button
+                              quaternary
+                              circle
+                              size="tiny"
+                              type="error"
+                            >
+                              <template #icon>
+                                <n-icon :component="TrashCan" />
+                              </template>
+                            </n-button>
+                          </template>
+                          {{ t("topology.panel.delete_vlan_confirm") }}
+                        </n-popconfirm>
+                        <n-tag
+                          size="tiny"
+                          :type="statusTagType(vlan.dev)"
+                          round
+                        >
+                          {{ statusText(vlan.dev) }}
+                        </n-tag>
+                      </div>
                     </div>
-                  </div>
 
-                  <!-- Grandchild: PPPoE links attached to this VLAN -->
+                    <!-- Grandchild: PPPoE links attached to this VLAN -->
+                    <div
+                      v-for="dep in vlan.pppDependents"
+                      :key="dep.link.id"
+                      class="tree-row is-child is-grandchild"
+                      :class="{
+                        'is-selected':
+                          dep.dev &&
+                          !dep.dev.virtual &&
+                          selectedIfaceId === dep.dev.index,
+                      }"
+                      @click="selectPppDependent(dep)"
+                    >
+                      <div class="tree-row__left">
+                        <span class="tree-icon is-wan is-small">
+                          <n-icon :component="ifaceIcon({ wan: true })" />
+                        </span>
+                        <div class="tree-identity">
+                          <div class="tree-identity__main">
+                            <n-tag size="tiny" type="warning" round
+                              >PPPoE</n-tag
+                            >
+                            <span class="tree-name">{{
+                              dep.pppIfaceName
+                            }}</span>
+                            <span v-if="dep.link.name" class="tree-child-label">
+                              {{ dep.link.name }}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="tree-row__right" @click.stop>
+                        <div v-if="dep.dev" class="tree-services">
+                          <InterfaceServices
+                            :node="dep.dev"
+                            @refresh="refreshAll"
+                          />
+                        </div>
+                        <n-popconfirm
+                          v-if="canDeletePppd(dep.link)"
+                          @positive-click="deletePppd(dep.link)"
+                        >
+                          <template #trigger>
+                            <n-button
+                              quaternary
+                              circle
+                              size="tiny"
+                              type="error"
+                            >
+                              <template #icon>
+                                <n-icon :component="TrashCan" />
+                              </template>
+                            </n-button>
+                          </template>
+                          {{ t("common.confirm_delete") }}
+                        </n-popconfirm>
+                        <n-button
+                          quaternary
+                          circle
+                          size="tiny"
+                          @click="pppdEditLink = dep.link"
+                        >
+                          <template #icon
+                            ><n-icon :component="Edit"
+                          /></template>
+                        </n-button>
+                        <n-tag size="tiny" :type="pppStatusTagType(dep)" round>
+                          {{ pppStatusText(dep) }}
+                        </n-tag>
+                      </div>
+                    </div>
+                  </template>
+
+                  <!-- Child: Attached PPPoE links -->
                   <div
-                    v-for="dep in vlan.pppDependents"
+                    v-for="dep in entry.pppDependents"
                     :key="dep.link.id"
-                    class="tree-row is-child is-grandchild"
+                    class="tree-row is-child"
                     :class="{
                       'is-selected':
                         dep.dev &&
@@ -871,9 +1029,9 @@ const shellStyle = computed(() => ({
                       >
                         <template #trigger>
                           <n-button quaternary circle size="tiny" type="error">
-                            <template #icon>
-                              <n-icon :component="TrashCan" />
-                            </template>
+                            <template #icon
+                              ><n-icon :component="TrashCan"
+                            /></template>
                           </n-button>
                         </template>
                         {{ t("common.confirm_delete") }}
@@ -891,503 +1049,512 @@ const shellStyle = computed(() => ({
                       </n-tag>
                     </div>
                   </div>
-                </template>
+                </div>
+              </div>
+            </div>
+          </section>
 
-                <!-- Child: Attached PPPoE links -->
+          <section
+            v-if="
+              filteredLans.length ||
+              (base && !draft.networks.length && !searchQuery)
+            "
+            class="tree-section"
+          >
+            <header class="tree-section__header">
+              <span class="tree-section__dot is-lan" />
+              <h3>{{ t("lan.title") }}</h3>
+              <span class="tree-section__count">{{ filteredLans.length }}</span>
+            </header>
+            <n-text v-if="!filteredLans.length" depth="3">{{
+              t("lan.empty")
+            }}</n-text>
+            <div v-else class="tree-list">
+              <button
+                v-for="lan in filteredLans"
+                :key="lan.id"
+                type="button"
+                class="tree-branch tree-row lan-row"
+                :class="{ 'is-selected': lan.id === selectedLan }"
+                :aria-pressed="lan.id === selectedLan"
+                @click="selectedLan = lan.id"
+              >
+                <span class="tree-row__left">
+                  <span class="tree-toggle-spacer" />
+                  <span class="tree-icon is-lan"
+                    ><n-icon :component="Network2"
+                  /></span>
+                  <span class="tree-identity">
+                    <span class="tree-identity__main"
+                      ><span class="tree-name">{{
+                        lan.name || svi(lan.vid)
+                      }}</span>
+                      <n-tag size="tiny" type="info" round
+                        >VID {{ lan.vid }}</n-tag
+                      ></span
+                    >
+                    <span
+                      v-if="lan.members.length"
+                      class="tree-identity__sub"
+                      >{{ lan.members.join(" · ") }}</span
+                    >
+                  </span>
+                </span>
+                <span class="tree-section__count">{{
+                  t("topology.logical.member_count", {
+                    count: lan.members.length,
+                  })
+                }}</span>
+              </button>
+            </div>
+          </section>
+
+          <!-- Tree 2: Virtual Bridges & Aggregated Physical Ports -->
+          <section v-if="filteredBridges.length" class="tree-section">
+            <header class="tree-section__header">
+              <span class="tree-section__dot is-lan" />
+              <h3>{{ t("topology.physical.group_bridges") }}</h3>
+              <span class="tree-section__count">{{
+                filteredBridges.length
+              }}</span>
+            </header>
+
+            <div class="tree-list">
+              <div
+                v-for="bridge in filteredBridges"
+                :key="bridge.dev.index"
+                class="tree-branch"
+              >
+                <!-- Parent Row: Bridge -->
                 <div
-                  v-for="dep in entry.pppDependents"
-                  :key="dep.link.id"
-                  class="tree-row is-child"
+                  class="tree-row"
                   :class="{
-                    'is-selected':
-                      dep.dev &&
-                      !dep.dev.virtual &&
-                      selectedIfaceId === dep.dev.index,
+                    'is-selected': selectedIfaceId === bridge.dev.index,
+                    'is-unmanaged': !bridge.dev.managed,
+                    'is-missing': !bridge.dev.present,
                   }"
-                  @click="selectPppDependent(dep)"
+                  @click="selectDev(bridge.dev)"
                 >
                   <div class="tree-row__left">
-                    <span class="tree-icon is-wan is-small">
-                      <n-icon :component="ifaceIcon({ wan: true })" />
+                    <button
+                      v-if="bridge.members.length > 0"
+                      type="button"
+                      class="tree-toggle"
+                      @click.stop="toggleCollapse(`br:${bridge.dev.index}`)"
+                    >
+                      <n-icon
+                        :component="
+                          isExpanded(`br:${bridge.dev.index}`)
+                            ? ChevronDown
+                            : ChevronRight
+                        "
+                        size="14"
+                      />
+                    </button>
+                    <span v-else class="tree-toggle-spacer" />
+
+                    <span
+                      class="tree-carrier"
+                      :class="{ 'is-up': bridge.dev.carrier }"
+                    />
+                    <span class="tree-icon is-lan">
+                      <n-icon
+                        :component="
+                          ifaceIcon({
+                            docker: bridge.dev.name === 'docker0',
+                            bridge: true,
+                          })
+                        "
+                      />
                     </span>
+
                     <div class="tree-identity">
                       <div class="tree-identity__main">
-                        <n-tag size="tiny" type="warning" round>PPPoE</n-tag>
-                        <span class="tree-name">{{ dep.pppIfaceName }}</span>
-                        <span v-if="dep.link.name" class="tree-child-label">
-                          {{ dep.link.name }}
+                        <span class="tree-name">{{ bridge.dev.name }}</span>
+                        <n-tag
+                          v-if="!bridge.dev.managed"
+                          size="tiny"
+                          round
+                          class="tree-unmanaged-tag"
+                        >
+                          {{ t("topology.physical.unmanaged") }}
+                        </n-tag>
+                        <n-tag
+                          size="tiny"
+                          :type="zoneTagType(bridge.dev.zone_type)"
+                          round
+                        >
+                          {{
+                            bridge.dev.zone_type === IfaceZoneType.undefined
+                              ? t("interface.zone_undefined")
+                              : bridge.dev.zone_type.toUpperCase()
+                          }}
+                        </n-tag>
+                        <span class="tree-child-label">
+                          {{ t("topology.physical.bridge_depends_on") }} ({{
+                            bridge.members.length
+                          }})
                         </span>
+                      </div>
+                      <div class="tree-identity__sub">
+                        <span>{{ t("topology.bridge") }}</span>
                       </div>
                     </div>
                   </div>
 
                   <div class="tree-row__right" @click.stop>
-                    <div v-if="dep.dev" class="tree-services">
+                    <div class="tree-services">
                       <InterfaceServices
-                        :node="dep.dev"
+                        :node="bridge.dev"
                         @refresh="refreshAll"
                       />
                     </div>
+                    <n-button
+                      v-if="bridge.dev.can_create_dev"
+                      size="tiny"
+                      secondary
+                      type="primary"
+                      :loading="creatingDevName === bridge.dev.name"
+                      @click="createMissingDev(bridge.dev)"
+                    >
+                      {{ t("topology.physical.create_dev") }}
+                    </n-button>
                     <n-popconfirm
-                      v-if="canDeletePppd(dep.link)"
-                      @positive-click="deletePppd(dep.link)"
+                      v-if="bridge.dev.can_delete_offline"
+                      @positive-click="deleteOfflineIface(bridge.dev)"
                     >
                       <template #trigger>
-                        <n-button quaternary circle size="tiny" type="error">
-                          <template #icon
-                            ><n-icon :component="TrashCan"
-                          /></template>
+                        <n-button
+                          quaternary
+                          circle
+                          size="tiny"
+                          type="error"
+                          :title="t('topology.physical.delete_offline')"
+                        >
+                          <template #icon>
+                            <n-icon :component="TrashCan" />
+                          </template>
                         </n-button>
                       </template>
-                      {{ t("common.confirm_delete") }}
+                      {{ t("topology.physical.delete_offline_confirm") }}
                     </n-popconfirm>
                     <n-button
-                      quaternary
-                      circle
+                      v-if="
+                        isAdoptableIface(bridge.dev) &&
+                        !bridge.dev.managed &&
+                        bridge.dev.name !== 'docker0'
+                      "
                       size="tiny"
-                      @click="pppdEditLink = dep.link"
+                      secondary
+                      type="primary"
+                      :loading="managingIfaceName === bridge.dev.name"
+                      @click="adoptIface(bridge.dev)"
                     >
-                      <template #icon><n-icon :component="Edit" /></template>
+                      {{ t("topology.physical.manage_iface") }}
                     </n-button>
-                    <n-tag size="tiny" :type="pppStatusTagType(dep)" round>
-                      {{ pppStatusText(dep) }}
+                    <n-tag size="small" :type="statusTagType(bridge.dev)" round>
+                      {{ statusText(bridge.dev) }}
                     </n-tag>
+                  </div>
+                </div>
+
+                <!-- Children: Physical Member Ports -->
+                <div
+                  v-if="
+                    bridge.members.length > 0 &&
+                    isExpanded(`br:${bridge.dev.index}`)
+                  "
+                  class="tree-children"
+                >
+                  <div
+                    v-for="member in bridge.members"
+                    :key="member.index"
+                    class="tree-row is-child"
+                    :class="{
+                      'is-selected': selectedIfaceId === member.index,
+                      'is-missing': !member.present,
+                    }"
+                    @click="selectDev(member)"
+                  >
+                    <div class="tree-row__left">
+                      <span
+                        class="tree-carrier"
+                        :class="{ 'is-up': member.carrier }"
+                      />
+                      <span class="tree-icon is-small">
+                        <n-icon
+                          :component="
+                            ifaceIcon({
+                              wifi: Boolean(member.wifi_info),
+                              vlan: isVlanDev(member),
+                            })
+                          "
+                        />
+                      </span>
+                      <div class="tree-identity">
+                        <div class="tree-identity__main">
+                          <span class="tree-name">{{ member.name }}</span>
+                          <span class="tree-child-label">
+                            {{
+                              member.wifi_info
+                                ? member.wifi_info.wifi_type.t
+                                : member.dev_type
+                            }}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="tree-row__right">
+                      <n-tag size="tiny" :type="statusTagType(member)" round>
+                        {{ statusText(member) }}
+                      </n-tag>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        <!-- Tree 2: Virtual Bridges & Aggregated Physical Ports -->
-        <section v-if="filteredBridges.length" class="tree-section">
-          <header class="tree-section__header">
-            <span class="tree-section__dot is-lan" />
-            <h3>{{ t("topology.physical.group_bridges") }}</h3>
-            <span class="tree-section__count">{{
-              filteredBridges.length
-            }}</span>
-          </header>
+          <OrphanLanServices
+            v-if="!dirty"
+            @changed="emit('refresh')"
+            :query="searchQuery"
+            @count="filteredOrphanLanCount = $event"
+          />
 
-          <div class="tree-list">
-            <div
-              v-for="bridge in filteredBridges"
-              :key="bridge.dev.index"
-              class="tree-branch"
-            >
-              <!-- Parent Row: Bridge -->
+          <!-- Tree 3: Orphan WAN Links (Missing Physical NIC, delete-only) -->
+          <section v-if="filteredOrphanWanLinks.length" class="tree-section">
+            <header class="tree-section__header">
+              <span class="tree-section__dot is-error" />
+              <h3>{{ t("topology.physical.group_orphan_wan_links") }}</h3>
+              <span class="tree-section__count">
+                {{ filteredOrphanWanLinks.length }}
+              </span>
+            </header>
+
+            <div class="tree-list">
               <div
-                class="tree-row"
-                :class="{
-                  'is-selected': selectedIfaceId === bridge.dev.index,
-                  'is-unmanaged': !bridge.dev.managed,
-                  'is-missing': !bridge.dev.present,
-                }"
-                @click="selectDev(bridge.dev)"
+                v-for="link in filteredOrphanWanLinks"
+                :key="link.id"
+                class="tree-branch"
               >
-                <div class="tree-row__left">
-                  <button
-                    v-if="bridge.members.length > 0"
-                    type="button"
-                    class="tree-toggle"
-                    @click.stop="toggleCollapse(`br:${bridge.dev.index}`)"
-                  >
-                    <n-icon
-                      :component="
-                        isExpanded(`br:${bridge.dev.index}`)
-                          ? ChevronDown
-                          : ChevronRight
-                      "
-                      size="14"
-                    />
-                  </button>
-                  <span v-else class="tree-toggle-spacer" />
-
-                  <span
-                    class="tree-carrier"
-                    :class="{ 'is-up': bridge.dev.carrier }"
-                  />
-                  <span class="tree-icon is-lan">
-                    <n-icon
-                      :component="
-                        ifaceIcon({
-                          docker: bridge.dev.name === 'docker0',
-                          bridge: true,
-                        })
-                      "
-                    />
-                  </span>
-
-                  <div class="tree-identity">
-                    <div class="tree-identity__main">
-                      <span class="tree-name">{{ bridge.dev.name }}</span>
-                      <n-tag
-                        v-if="!bridge.dev.managed"
-                        size="tiny"
-                        round
-                        class="tree-unmanaged-tag"
-                      >
-                        {{ t("topology.physical.unmanaged") }}
-                      </n-tag>
-                      <n-tag
-                        size="tiny"
-                        :type="zoneTagType(bridge.dev.zone_type)"
-                        round
-                      >
-                        {{
-                          bridge.dev.zone_type === IfaceZoneType.undefined
-                            ? t("interface.zone_undefined")
-                            : bridge.dev.zone_type.toUpperCase()
-                        }}
-                      </n-tag>
-                      <span class="tree-child-label">
-                        {{ t("topology.physical.bridge_depends_on") }} ({{
-                          bridge.members.length
-                        }})
-                      </span>
-                    </div>
-                    <div class="tree-identity__sub">
-                      <span>{{ t("topology.bridge") }}</span>
+                <div class="tree-row is-readonly">
+                  <div class="tree-row__left">
+                    <span class="tree-toggle-spacer" />
+                    <span class="tree-icon is-wan">
+                      <n-icon :component="ifaceIcon({ wan: true })" />
+                    </span>
+                    <div class="tree-identity">
+                      <div class="tree-identity__main">
+                        <span class="tree-name">
+                          {{
+                            link.name ||
+                            link.ppp_iface_name ||
+                            link.attach_iface_name
+                          }}
+                        </span>
+                        <n-tag size="tiny" type="warning" round>
+                          {{ link.kind.t === "pppd" ? "PPPoE" : "Ethernet" }}
+                        </n-tag>
+                        <n-tag size="tiny" type="error" round>
+                          {{
+                            t("topology.physical.missing_iface", {
+                              name: link.attach_iface_name,
+                            })
+                          }}
+                        </n-tag>
+                      </div>
+                      <div class="tree-identity__sub">
+                        <span v-if="link.ppp_iface_name">
+                          {{ link.attach_iface_name }} →
+                          {{ link.ppp_iface_name }}
+                        </span>
+                        <span v-else>{{ link.attach_iface_name }}</span>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div class="tree-row__right" @click.stop>
-                  <div class="tree-services">
-                    <InterfaceServices
-                      :node="bridge.dev"
-                      @refresh="refreshAll"
-                    />
+                  <div class="tree-row__right">
+                    <n-popconfirm @positive-click="deleteOrphanWanLink(link)">
+                      <template #trigger>
+                        <n-button size="tiny" type="error" secondary>
+                          <template #icon
+                            ><n-icon :component="TrashCan"
+                          /></template>
+                          {{ t("topology.physical.delete_orphan_link") }}
+                        </n-button>
+                      </template>
+                      {{ t("common.confirm_delete") }}
+                    </n-popconfirm>
                   </div>
-                  <n-button
-                    v-if="bridge.dev.can_create_dev"
-                    size="tiny"
-                    secondary
-                    type="primary"
-                    :loading="creatingDevName === bridge.dev.name"
-                    @click="createMissingDev(bridge.dev)"
-                  >
-                    {{ t("topology.physical.create_dev") }}
-                  </n-button>
-                  <n-popconfirm
-                    v-if="bridge.dev.can_delete_offline"
-                    @positive-click="deleteOfflineIface(bridge.dev)"
-                  >
-                    <template #trigger>
-                      <n-button
-                        quaternary
-                        circle
-                        size="tiny"
-                        type="error"
-                        :title="t('topology.physical.delete_offline')"
-                      >
-                        <template #icon>
-                          <n-icon :component="TrashCan" />
-                        </template>
-                      </n-button>
-                    </template>
-                    {{ t("topology.physical.delete_offline_confirm") }}
-                  </n-popconfirm>
-                  <n-button
-                    v-if="
-                      isAdoptableIface(bridge.dev) &&
-                      !bridge.dev.managed &&
-                      bridge.dev.name !== 'docker0'
-                    "
-                    size="tiny"
-                    secondary
-                    type="primary"
-                    :loading="managingIfaceName === bridge.dev.name"
-                    @click="adoptIface(bridge.dev)"
-                  >
-                    {{ t("topology.physical.manage_iface") }}
-                  </n-button>
-                  <n-tag size="small" :type="statusTagType(bridge.dev)" round>
-                    {{ statusText(bridge.dev) }}
-                  </n-tag>
                 </div>
               </div>
+            </div>
+          </section>
 
-              <!-- Children: Physical Member Ports -->
+          <!-- Tree 4: Other Virtual Devices (Fallback) -->
+          <section v-if="filteredOtherDevices.length" class="tree-section">
+            <header class="tree-section__header">
+              <span class="tree-section__dot is-unassigned" />
+              <h3>{{ t("topology.physical.group_other_virtual") }}</h3>
+              <span class="tree-section__count">
+                {{ filteredOtherDevices.length }}
+              </span>
+            </header>
+            <div class="tree-list">
               <div
-                v-if="
-                  bridge.members.length > 0 &&
-                  isExpanded(`br:${bridge.dev.index}`)
-                "
-                class="tree-children"
+                v-for="dev in filteredOtherDevices"
+                :key="dev.index"
+                class="tree-branch"
               >
                 <div
-                  v-for="member in bridge.members"
-                  :key="member.index"
-                  class="tree-row is-child"
+                  class="tree-row"
                   :class="{
-                    'is-selected': selectedIfaceId === member.index,
-                    'is-missing': !member.present,
+                    'is-selected': selectedIfaceId === dev.index,
+                    'is-unmanaged': !dev.managed,
+                    'is-missing': !dev.present,
                   }"
-                  @click="selectDev(member)"
+                  @click="selectDev(dev)"
                 >
                   <div class="tree-row__left">
-                    <span
-                      class="tree-carrier"
-                      :class="{ 'is-up': member.carrier }"
-                    />
-                    <span class="tree-icon is-small">
+                    <span class="tree-toggle-spacer" />
+                    <span class="tree-icon">
                       <n-icon
                         :component="
                           ifaceIcon({
-                            wifi: Boolean(member.wifi_info),
-                            vlan: isVlanDev(member),
+                            wifi: Boolean(dev.wifi_info),
+                            vlan: isVlanDev(dev),
+                            wan: dev.dev_type === 'ppp' || dev.virtual,
                           })
                         "
                       />
                     </span>
                     <div class="tree-identity">
                       <div class="tree-identity__main">
-                        <span class="tree-name">{{ member.name }}</span>
-                        <span class="tree-child-label">
-                          {{
-                            member.wifi_info
-                              ? member.wifi_info.wifi_type.t
-                              : member.dev_type
-                          }}
-                        </span>
+                        <span class="tree-name">{{ dev.name }}</span>
+                        <IfaceMemberships :dev="dev" @select="selectDev(dev)" />
+                        <n-tag
+                          v-if="!dev.managed"
+                          size="tiny"
+                          round
+                          class="tree-unmanaged-tag"
+                        >
+                          {{ t("topology.physical.unmanaged") }}
+                        </n-tag>
+                        <span class="tree-child-label">{{ dev.dev_type }}</span>
                       </div>
                     </div>
                   </div>
-                  <div class="tree-row__right">
-                    <n-tag size="tiny" :type="statusTagType(member)" round>
-                      {{ statusText(member) }}
+                  <div class="tree-row__right" @click.stop>
+                    <div class="tree-services">
+                      <InterfaceServices :node="dev" @refresh="refreshAll" />
+                    </div>
+                    <n-button
+                      v-if="dev.can_create_dev"
+                      size="tiny"
+                      secondary
+                      type="primary"
+                      :loading="creatingDevName === dev.name"
+                      @click="createMissingDev(dev)"
+                    >
+                      {{ t("topology.physical.create_dev") }}
+                    </n-button>
+                    <n-button
+                      v-if="isAdoptableIface(dev) && !dev.managed"
+                      size="tiny"
+                      secondary
+                      type="primary"
+                      :loading="managingIfaceName === dev.name"
+                      @click="adoptIface(dev)"
+                    >
+                      {{ t("topology.physical.manage_iface") }}
+                    </n-button>
+                    <n-popconfirm
+                      v-if="dev.can_delete_offline"
+                      @positive-click="deleteOfflineIface(dev)"
+                    >
+                      <template #trigger>
+                        <n-button
+                          quaternary
+                          circle
+                          size="tiny"
+                          type="error"
+                          :title="t('topology.physical.delete_offline')"
+                        >
+                          <template #icon>
+                            <n-icon :component="TrashCan" />
+                          </template>
+                        </n-button>
+                      </template>
+                      {{ t("topology.physical.delete_offline_confirm") }}
+                    </n-popconfirm>
+                    <n-popconfirm
+                      v-else-if="
+                        dev.create_dev_type?.t === 'vlan' && canDeleteVlan(dev)
+                      "
+                      @positive-click="deleteVlan(dev)"
+                    >
+                      <template #trigger>
+                        <n-button quaternary circle size="tiny" type="error">
+                          <template #icon>
+                            <n-icon :component="TrashCan" />
+                          </template>
+                        </n-button>
+                      </template>
+                      {{ t("topology.panel.delete_vlan_confirm") }}
+                    </n-popconfirm>
+                    <n-tag size="small" :type="statusTagType(dev)" round>
+                      {{ statusText(dev) }}
                     </n-tag>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
-        </section>
+          </section>
 
-        <OrphanLanServices
-          :query="searchQuery"
-          @count="filteredOrphanLanCount = $event"
-        />
-
-        <!-- Tree 3: Orphan WAN Links (Missing Physical NIC, delete-only) -->
-        <section v-if="filteredOrphanWanLinks.length" class="tree-section">
-          <header class="tree-section__header">
-            <span class="tree-section__dot is-error" />
-            <h3>{{ t("topology.physical.group_orphan_wan_links") }}</h3>
-            <span class="tree-section__count">
-              {{ filteredOrphanWanLinks.length }}
-            </span>
-          </header>
-
-          <div class="tree-list">
-            <div
-              v-for="link in filteredOrphanWanLinks"
-              :key="link.id"
-              class="tree-branch"
-            >
-              <div class="tree-row is-readonly">
-                <div class="tree-row__left">
-                  <span class="tree-toggle-spacer" />
-                  <span class="tree-icon is-wan">
-                    <n-icon :component="ifaceIcon({ wan: true })" />
-                  </span>
-                  <div class="tree-identity">
-                    <div class="tree-identity__main">
-                      <span class="tree-name">
-                        {{
-                          link.name ||
-                          link.ppp_iface_name ||
-                          link.attach_iface_name
-                        }}
-                      </span>
-                      <n-tag size="tiny" type="warning" round>
-                        {{ link.kind.t === "pppd" ? "PPPoE" : "Ethernet" }}
-                      </n-tag>
-                      <n-tag size="tiny" type="error" round>
-                        {{
-                          t("topology.physical.missing_iface", {
-                            name: link.attach_iface_name,
-                          })
-                        }}
-                      </n-tag>
-                    </div>
-                    <div class="tree-identity__sub">
-                      <span v-if="link.ppp_iface_name">
-                        {{ link.attach_iface_name }} → {{ link.ppp_iface_name }}
-                      </span>
-                      <span v-else>{{ link.attach_iface_name }}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="tree-row__right">
-                  <n-popconfirm @positive-click="deleteOrphanWanLink(link)">
-                    <template #trigger>
-                      <n-button size="tiny" type="error" secondary>
-                        <template #icon
-                          ><n-icon :component="TrashCan"
-                        /></template>
-                        {{ t("topology.physical.delete_orphan_link") }}
-                      </n-button>
-                    </template>
-                    {{ t("common.confirm_delete") }}
-                  </n-popconfirm>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- Tree 4: Other Virtual Devices (Fallback) -->
-        <section v-if="filteredOtherDevices.length" class="tree-section">
-          <header class="tree-section__header">
-            <span class="tree-section__dot is-unassigned" />
-            <h3>{{ t("topology.physical.group_other_virtual") }}</h3>
-            <span class="tree-section__count">
-              {{ filteredOtherDevices.length }}
-            </span>
-          </header>
-          <div class="tree-list">
-            <div
-              v-for="dev in filteredOtherDevices"
-              :key="dev.index"
-              class="tree-branch"
-            >
-              <div
-                class="tree-row"
-                :class="{
-                  'is-selected': selectedIfaceId === dev.index,
-                  'is-unmanaged': !dev.managed,
-                  'is-missing': !dev.present,
-                }"
-                @click="selectDev(dev)"
-              >
-                <div class="tree-row__left">
-                  <span class="tree-toggle-spacer" />
-                  <span class="tree-icon">
-                    <n-icon
-                      :component="
-                        ifaceIcon({
-                          wifi: Boolean(dev.wifi_info),
-                          vlan: isVlanDev(dev),
-                          wan: dev.dev_type === 'ppp' || dev.virtual,
-                        })
-                      "
-                    />
-                  </span>
-                  <div class="tree-identity">
-                    <div class="tree-identity__main">
-                      <span class="tree-name">{{ dev.name }}</span>
-                      <n-tag
-                        v-if="!dev.managed"
-                        size="tiny"
-                        round
-                        class="tree-unmanaged-tag"
-                      >
-                        {{ t("topology.physical.unmanaged") }}
-                      </n-tag>
-                      <span class="tree-child-label">{{ dev.dev_type }}</span>
-                    </div>
-                  </div>
-                </div>
-                <div class="tree-row__right" @click.stop>
-                  <div class="tree-services">
-                    <InterfaceServices :node="dev" @refresh="refreshAll" />
-                  </div>
-                  <n-button
-                    v-if="dev.can_create_dev"
-                    size="tiny"
-                    secondary
-                    type="primary"
-                    :loading="creatingDevName === dev.name"
-                    @click="createMissingDev(dev)"
-                  >
-                    {{ t("topology.physical.create_dev") }}
-                  </n-button>
-                  <n-button
-                    v-if="isAdoptableIface(dev) && !dev.managed"
-                    size="tiny"
-                    secondary
-                    type="primary"
-                    :loading="managingIfaceName === dev.name"
-                    @click="adoptIface(dev)"
-                  >
-                    {{ t("topology.physical.manage_iface") }}
-                  </n-button>
-                  <n-popconfirm
-                    v-if="dev.can_delete_offline"
-                    @positive-click="deleteOfflineIface(dev)"
-                  >
-                    <template #trigger>
-                      <n-button
-                        quaternary
-                        circle
-                        size="tiny"
-                        type="error"
-                        :title="t('topology.physical.delete_offline')"
-                      >
-                        <template #icon>
-                          <n-icon :component="TrashCan" />
-                        </template>
-                      </n-button>
-                    </template>
-                    {{ t("topology.physical.delete_offline_confirm") }}
-                  </n-popconfirm>
-                  <n-popconfirm
-                    v-else-if="
-                      dev.create_dev_type?.t === 'vlan' && canDeleteVlan(dev)
-                    "
-                    @positive-click="deleteVlan(dev)"
-                  >
-                    <template #trigger>
-                      <n-button quaternary circle size="tiny" type="error">
-                        <template #icon>
-                          <n-icon :component="TrashCan" />
-                        </template>
-                      </n-button>
-                    </template>
-                    {{ t("topology.panel.delete_vlan_confirm") }}
-                  </n-popconfirm>
-                  <n-tag size="small" :type="statusTagType(dev)" round>
-                    {{ statusText(dev) }}
-                  </n-tag>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <n-empty
-          v-if="
-            !filteredPhysicalNics.length &&
-            !filteredBridges.length &&
-            !filteredOrphanWanLinks.length &&
-            !filteredOrphanLanCount &&
-            !filteredOtherDevices.length
-          "
-          :description="t('topology.empty_interfaces')"
-          style="margin-top: 48px"
-        />
-      </div>
-    </n-scrollbar>
-
-    <!-- Desktop Sticky Detail Panel -->
-    <aside v-if="selectedIface && !isDrawerMode" class="physical-detail-aside">
+          <n-empty
+            v-if="
+              !filteredLans.length &&
+              !!searchQuery &&
+              !filteredPhysicalNics.length &&
+              !filteredBridges.length &&
+              !filteredOrphanWanLinks.length &&
+              !filteredOrphanLanCount &&
+              !filteredOtherDevices.length
+            "
+            :description="t('topology.empty_interfaces')"
+            style="margin-top: 48px"
+          />
+        </div>
+      </n-scrollbar>
+    </div>
+    <DefineDetail>
+      <LanDetailPanel v-if="active" />
       <TopologyDetailPanel
+        v-else-if="selectedIface"
         :node="selectedIface"
-        @close="selectedIfaceId = null"
+        :in-drawer="isDrawerMode"
+        @close="closeDetail"
       />
+    </DefineDetail>
+    <aside
+      v-if="(selectedIface || active) && !isDrawerMode"
+      class="physical-detail-aside"
+    >
+      <Detail />
     </aside>
-
-    <!-- Narrow / Mobile Drawer -->
-    <TopologyDetailDrawer
+    <n-drawer
       v-if="isDrawerMode"
-      :node="selectedIface"
-      @close="selectedIfaceId = null"
-    />
-
-    <BridgeCreateModal v-model:show="showCreateBridge" />
+      placement="bottom"
+      height="85%"
+      :show="!!selectedIface || !!active"
+      @update:show="!$event && closeDetail()"
+    >
+      <div class="drawer-detail">
+        <Detail />
+        <LanDraftActions />
+      </div>
+    </n-drawer>
     <VlanCreateModal
       v-if="vlanCreateParentIface !== null"
       :show="true"
@@ -1424,6 +1591,29 @@ const shellStyle = computed(() => ({
   min-height: 0;
 }
 
+.inventory,
+.drawer-detail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  flex: 1;
+}
+.drawer-detail :deep(.topology-detail-shell) {
+  min-height: 0;
+  flex: 1;
+}
+.lan-row {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.lan-row .tree-identity__sub {
+  overflow-wrap: anywhere;
+}
 .physical-main-scroll {
   flex: 1;
   min-width: 0;
@@ -1660,7 +1850,7 @@ const shellStyle = computed(() => ({
   color: var(--pm-muted);
 }
 
-.tree-bridge-pill {
+:deep(.tree-bridge-pill) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1677,7 +1867,7 @@ const shellStyle = computed(() => ({
   transition: background-color 0.14s ease;
 }
 
-.tree-bridge-pill:hover {
+:deep(.tree-bridge-pill:hover) {
   background: color-mix(in srgb, var(--pm-lan) 22%, transparent);
 }
 

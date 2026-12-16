@@ -10,7 +10,6 @@ import { useLanDeviceStore } from "./lan_device";
 import { useWifiConfigStore } from "./status_wifi";
 import { useDHCPv4ConfigStore } from "./status_dhcp_v4";
 import { useTopologyMetricsStore } from "./topologyMetrics";
-import { useRouteLanConfigStore } from "./status_route_lan";
 import { useRouteWanConfigStore } from "./status_route_wan";
 
 import useDockerImgTask from "@/stores/docker_img_task";
@@ -25,7 +24,6 @@ export const useFetchIntervalStore = defineStore("fetch_interval", () => {
   const wifiConfigStore = useWifiConfigStore();
   const dhcpv4ConfigStore = useDHCPv4ConfigStore();
   const topologyMetrics = useTopologyMetricsStore();
-  const routeLanConfigStore = useRouteLanConfigStore();
   const routeWanConfigStore = useRouteWanConfigStore();
 
   const dockerImgTask = useDockerImgTask();
@@ -39,7 +37,6 @@ export const useFetchIntervalStore = defineStore("fetch_interval", () => {
     wifiConfigStore,
     dhcpv4ConfigStore,
     topologyMetrics,
-    routeLanConfigStore,
     routeWanConfigStore,
   ];
 

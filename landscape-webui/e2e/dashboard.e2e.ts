@@ -100,8 +100,12 @@ test("mobile interface list opens a bridge member and allows switching to the to
       },
     }),
   );
-  await page.route("**/api/v1/services/dhcp_v4/status", (route) =>
-    route.fulfill({ json: { data: { br0: { t: "running" } } } }),
+  await page.route("**/api/v1/services/lan-networks/topology", (route) =>
+    route.fulfill({
+      json: {
+        data: { revision: "a", topology: { networks: [], members: [] } },
+      },
+    }),
   );
   await page.goto("/");
   const member = page.getByRole("button", {
@@ -114,9 +118,12 @@ test("mobile interface list opens a bridge member and allows switching to the to
   await expect(services).toHaveCount(0);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /br0.*LAN.*Bridge/ }).click();
-  await expect(
-    services.getByRole("button", { name: /DHCPv4.*Running/ }),
-  ).toBeVisible();
+  // A Linux bridge no longer owns DHCP. Open services from the LAN editor.
+  await expect(page.getByRole("link", { name: "Manage LAN" })).toHaveAttribute(
+    "href",
+    "/topology/physical?iface=br0",
+  );
+  await expect(services.getByRole("button", { name: /DHCPv4/ })).toHaveCount(0);
   await expect(services.getByRole("button", { name: /Firewall/ })).toHaveCount(
     0,
   );

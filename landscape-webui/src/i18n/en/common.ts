@@ -25,8 +25,6 @@ export default {
   failed: "Failed",
   confirm_stop: "Confirm stop?",
   created_at: "Created At",
-  create_bridge_device: "Create Bridge Device",
-  add_bridge: "Add Bridge",
   refresh: "Refresh",
   force_refresh: "Force Refresh",
   force_refresh_confirm:

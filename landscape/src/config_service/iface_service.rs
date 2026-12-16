@@ -5,7 +5,7 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::validator::ValidatableConfig;
 pub use landscape_common::domain::iface::api::{IfacesInfo, ManagedIface, UnmanagedIface};
 use landscape_common::{
-    domain::iface::api::{AddController, BridgeCreate, ChangeZone, VlanCreate},
+    domain::iface::api::{AddController, ChangeZone, VlanCreate},
     domain::iface::{
         CreateDevType, DeviceKind, IfaceConfigError, IfaceCpuSoftBalance, IfaceError,
         IfaceServiceError, IfaceZoneType, NetworkIfaceConfig, WifiMode,
@@ -163,24 +163,6 @@ impl IfaceManagerService {
         }
 
         Ok(IfacesInfo { managed, unmanaged })
-    }
-
-    pub async fn create_bridge(&self, bridge_config: BridgeCreate) -> Result<(), IfaceError> {
-        let bridge_info = NetworkIfaceConfig::crate_bridge(bridge_config.name, None);
-        bridge_info.validate().map_err(DbError::from)?;
-
-        if self.find_by_id(bridge_info.name.clone()).await?.is_some()
-            || get_iface_by_name(&bridge_info.name).await.is_some()
-        {
-            return Err(IfaceConfigError::BridgeAlreadyExists { name: bridge_info.name }.into());
-        }
-
-        self.checked_set(bridge_info.clone()).await?;
-
-        if !crate::create_bridge(bridge_info.name.clone()).await {
-            return Err(IfaceServiceError::CreateBridgeFailed { name: bridge_info.name }.into());
-        }
-        Ok(())
     }
 
     pub async fn delete_bridge(&self, name: String) -> Result<IfaceCascadeDeleted, IfaceError> {
@@ -507,7 +489,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bridge_guards_reject_non_bridge_delete_and_duplicate_create() {
+    async fn reject_non_bridge_delete_and_invalid_cpu_masks() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let svc = service_without_boot_init(provider);
 
@@ -527,16 +509,6 @@ mod tests {
         assert!(matches!(
             svc.ensure_deletable_bridge("eth_mock0").await,
             Err(IfaceError::Config(IfaceConfigError::NotABridge { .. }))
-        ));
-        assert!(matches!(
-            svc.create_bridge(BridgeCreate { name: "eth_mock0".to_string() }).await,
-            Err(IfaceError::Config(IfaceConfigError::BridgeAlreadyExists { .. }))
-        ));
-        assert!(matches!(
-            svc.create_bridge(BridgeCreate { name: "lo".to_string() }).await,
-            Err(IfaceError::Database(DbError::Validation(ServiceConfigError::Iface(
-                IfaceConfigError::InvalidBridgeName { .. }
-            ))))
         ));
         assert!(matches!(
             svc.change_cpu_balance(

@@ -9,6 +9,8 @@ import { useRoute, useRouter } from "vue-router";
 import { get_route_status } from "@/api/route/status";
 import LogicalTopologyView from "@/components/topology/logical/LogicalTopologyView.vue";
 import PhysicalInterfaceManager from "@/components/topology/physical/PhysicalInterfaceManager.vue";
+import { useLanNetworkStore } from "@/stores/lan_network";
+import { useLanTopologyStore } from "@/stores/lan_topology";
 import { useIfaceNodeStore } from "@/stores/iface_node";
 import { useLanDeviceStore } from "@/stores/lan_device";
 import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
@@ -32,6 +34,7 @@ const route = useRoute();
 const router = useRouter();
 const themeVars = useThemeVars();
 
+const topology = useLanTopologyStore();
 const ifaceNodeStore = useIfaceNodeStore();
 const wanLinkStore = useWanLinkStore();
 const topologyMetrics = useTopologyMetricsStore();
@@ -50,8 +53,7 @@ const refreshing = ref(false);
 let routeTimer: ReturnType<typeof setInterval> | undefined;
 
 function setMode(next: TopologyMode) {
-  const targetName =
-    next === "logical" ? "routes.topology-logical" : "routes.topology-physical";
+  const targetName = `routes.topology-${next}`;
   if (route.name !== targetName) {
     void router.push({ name: targetName });
   }
@@ -65,9 +67,10 @@ function handleManageIface(ifaceName: string) {
 }
 
 function clearFocusQuery() {
-  if (route.query.iface !== undefined) {
+  if (route.query.iface !== undefined || route.query.lan !== undefined) {
     const rest = { ...route.query };
     delete rest.iface;
+    delete rest.lan;
     void router.replace({ name: route.name as string, query: rest });
   }
 }
@@ -84,6 +87,9 @@ async function refreshAll() {
   refreshing.value = true;
   try {
     await Promise.allSettled([
+      topology.refresh(),
+      topology.refreshStatus(),
+      useLanNetworkStore().load(true),
       ifaceNodeStore.UPDATE_INFO(),
       wanLinkStore.UPDATE_INFO(),
       lanDeviceStore.UPDATE_INFO(),
@@ -100,7 +106,10 @@ async function refreshAll() {
 onMounted(() => {
   topologyMetrics.active = true;
   void refreshAll();
-  routeTimer = setInterval(() => void fetchRouteStatus(), 5000);
+  routeTimer = setInterval(() => {
+    void fetchRouteStatus();
+    void topology.refreshStatus();
+  }, 5000);
 });
 
 onUnmounted(() => {
@@ -173,6 +182,7 @@ onUnmounted(() => {
       <PhysicalInterfaceManager
         v-else
         :focus-iface-name="focusIfaceName"
+        @refresh="refreshAll"
         @focus-consumed="clearFocusQuery"
       />
     </div>
@@ -264,5 +274,24 @@ onUnmounted(() => {
   display: flex;
   min-height: 0;
   min-width: 0;
+}
+@media (max-width: 640px) {
+  .topology-page__controls {
+    width: 100%;
+    gap: 4px;
+  }
+  .mode-switch {
+    flex: 1;
+  }
+  .mode-switch button {
+    flex: 1;
+    justify-content: center;
+    padding: 6px 4px;
+    font-size: 12px;
+  }
+  .mode-switch .n-icon,
+  .topology-page__desc {
+    display: none;
+  }
 }
 </style>

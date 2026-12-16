@@ -10,6 +10,7 @@ import dnsProviderUi from "./dns_provider/index";
 import dnsProviderErr from "./dns_provider/error";
 import configUi from "./config/index";
 import deviceUi from "./device/index";
+import lan from "./lan_network/index";
 import lanNetworkErr from "./lan_network/error";
 import deviceErr from "./device/error";
 import dhcpV4Ui from "./dhcp_v4/index";
@@ -83,6 +84,7 @@ export default {
   route_status: routeStatusUi,
   sysinfo: sysinfoUi,
   terminal: terminalUi,
+  lan,
   topology: topologyUi,
   wifi: wifiUi,
   // "metric" 是跨切面关注的指标展示页。

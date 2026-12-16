@@ -12,20 +12,14 @@ import {
   get_service_status_label,
 } from "@/lib/network/services";
 import { useWanLinkStore } from "@/stores/wan_link";
-import DHCPv4ServiceEditModal from "@/components/dhcp_v4/DHCPv4ServiceEditModal.vue";
 import FirewallServiceEditModal from "@/components/firewall/FirewallServiceEditModal.vue";
 import HealthCheckEditModal from "@/components/health_check/HealthCheckEditModal.vue";
-import LanIPv6EditModal from "@/components/lan_ipv6/LanIPv6EditModal.vue";
 import IpConfigModal from "@/components/ipconfig/IpConfigModal.vue";
 import IPv6PDEditModal from "@/components/ipv6pd/IPv6PDEditModal.vue";
 import MSSClampServiceEditModal from "@/components/mss_clamp/MSSClampServiceEditModal.vue";
 import NATEditModal from "@/components/nat/NATEditModal.vue";
-import RouteLanServiceEditModal from "@/components/route/lan/RouteLanServiceEditModal.vue";
 import RouteWanServiceEditModal from "@/components/route/wan/RouteWanServiceEditModal.vue";
 import WifiServiceEditModal from "@/components/wifi/WifiServiceEditModal.vue";
-import { useDHCPv4ConfigStore } from "@/stores/status_dhcp_v4";
-import { useLanIPv6Store } from "@/stores/status_lan_ipv6";
-import { useRouteLanConfigStore } from "@/stores/status_route_lan";
 import { useRouteWanConfigStore } from "@/stores/status_route_wan";
 import { useWifiConfigStore } from "@/stores/status_wifi";
 
@@ -34,10 +28,7 @@ const emit = defineEmits<{ refresh: [] }>();
 const { t } = useI18n();
 const theme = useThemeVars();
 const wan = useWanLinkStore();
-const dhcp = useDHCPv4ConfigStore();
-const lanV6 = useLanIPv6Store();
 const wifi = useWifiConfigStore();
-const lanRoute = useRouteLanConfigStore();
 const wanRoute = useRouteWanConfigStore();
 const editing = ref<string>();
 // The detail drawer also works when dashboard polling is paused.
@@ -48,9 +39,6 @@ watch(
     const show = new ServiceExhibitSwitch(node);
     const requests = [];
     if (show.ip_config || show.nat_config) requests.push(wan.UPDATE_INFO());
-    if (show.dhcp_v4) requests.push(dhcp.UPDATE_INFO());
-    if (show.lan_ipv6) requests.push(lanV6.UPDATE_INFO());
-    if (show.route_lan) requests.push(lanRoute.UPDATE_INFO());
     if (show.route_wan) requests.push(wanRoute.UPDATE_INFO());
     if (show.wifi) requests.push(wifi.UPDATE_INFO());
     void Promise.allSettled(requests);
@@ -119,15 +107,6 @@ const services = computed(() => {
       editor: IpConfigModal,
       props: iface,
     });
-  if (show.dhcp_v4)
-    items.push({
-      key: "dhcp_v4",
-      short: "DHCPv4",
-      label: t("topology.panel.open_dhcp_v4"),
-      status: dhcp.GET_STATUS_BY_IFACE_NAME(node.name).value,
-      editor: DHCPv4ServiceEditModal,
-      props: iface,
-    });
   if (show.nat_config)
     items.push({
       key: "nat",
@@ -164,24 +143,6 @@ const services = computed(() => {
       status: sectionStatus(link?.pd.enable, status?.pd),
       editor: IPv6PDEditModal,
       props: { ...withMac, mac: node.mac ?? null },
-    });
-  if (show.lan_ipv6)
-    items.push({
-      key: "lan_ipv6",
-      short: "LANv6",
-      label: t("topology.panel.open_lanv6"),
-      status: lanV6.GET_STATUS_BY_IFACE_NAME(node.name).value,
-      editor: LanIPv6EditModal,
-      props: withMac,
-    });
-  if (show.route_lan)
-    items.push({
-      key: "route_lan",
-      short: "LR",
-      label: t("topology.panel.open_route_lan"),
-      status: lanRoute.GET_STATUS_BY_IFACE_NAME(node.name).value,
-      editor: RouteLanServiceEditModal,
-      props: name,
     });
   if (show.route_wan)
     items.push({

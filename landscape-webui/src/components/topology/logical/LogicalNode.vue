@@ -285,11 +285,13 @@ function deviceMonogram(dev: LanDeviceView) {
             <span class="logical-node__title">{{ data.title }}</span>
             <span class="logical-node__subtitle">
               {{
-                data.isDocker
-                  ? "Docker"
-                  : data.isBridge
-                    ? t("topology.bridge")
-                    : "LAN"
+                data.vid
+                  ? `VID ${data.vid}`
+                  : data.isDocker
+                    ? "Docker"
+                    : data.isBridge
+                      ? t("topology.bridge")
+                      : "LAN"
               }}
               <template v-if="data.memberCount > 0">
                 ·

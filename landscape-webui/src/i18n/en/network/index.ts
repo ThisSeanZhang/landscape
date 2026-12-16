@@ -30,13 +30,6 @@ export default {
       "The action is only enabled when the input exactly matches the interface name.",
     confirm_button: "Confirm and continue",
   },
-  route_lan: {
-    title: "LAN Route Forwarding Service",
-    static_route_limit: "Static Routes (only one supported currently)",
-    add_subnet: "Add reachable subnet",
-    next_hop: "Next hop",
-    subnet_range: "Subnet range",
-  },
   route_wan: {
     title: "WAN Route Forwarding Service",
   },

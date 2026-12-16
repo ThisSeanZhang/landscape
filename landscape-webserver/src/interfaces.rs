@@ -4,12 +4,12 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::iface::api::IfacesInfo;
 use landscape_common::{
-    domain::iface::api::{AddController, ChangeZone},
-    domain::iface::{IfaceZoneType, WifiMode},
+    domain::iface::api::VlanCreate,
+    domain::iface::{IfaceCpuSoftBalance, NetworkIfaceConfig},
 };
 use landscape_common::{
-    domain::iface::api::{BridgeCreate, VlanCreate},
-    domain::iface::{IfaceCpuSoftBalance, NetworkIfaceConfig},
+    domain::iface::api::{AddController, ChangeZone},
+    domain::iface::{IfaceZoneType, WifiMode},
 };
 use std::net::IpAddr;
 use tracing::error;
@@ -27,7 +27,6 @@ pub fn get_iface_paths() -> OpenApiRouter<LandscapeApp> {
         .routes(routes!(manage_ifaces))
         .routes(routes!(create_dev))
         .routes(routes!(delete_iface))
-        .routes(routes!(create_bridge))
         .routes(routes!(delete_bridge))
         .routes(routes!(create_vlan))
         .routes(routes!(delete_vlan))
@@ -151,22 +150,6 @@ async fn delete_iface(
 ) -> LandscapeApiResult<()> {
     let deleted = state.managed.iface_config_service.delete_offline_iface(iface_name).await?;
     state.apply_iface_cascade_deleted(deleted).await;
-    LandscapeApiResp::success(())
-}
-
-#[utoipa::path(
-    post,
-    path = "/bridge",
-    tag = "Interfaces",
-    operation_id = "create_bridge",
-    request_body = BridgeCreate,
-    responses((status = 200, description = "Success"))
-)]
-async fn create_bridge(
-    State(state): State<LandscapeApp>,
-    JsonBody(bridge_create_request): JsonBody<BridgeCreate>,
-) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.create_bridge(bridge_create_request).await?;
     LandscapeApiResp::success(())
 }
 

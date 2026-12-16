@@ -29,6 +29,7 @@ const emit = defineEmits(["refresh"]);
 const formRef = ref<FormInst | null>(null);
 
 const iface_info = defineProps<{
+  lan_network_id?: string;
   iface_name: string;
   mac?: string;
   zone: IfaceZoneType;
@@ -97,6 +98,12 @@ function allowed_service_kinds_for_type(): ServiceKind[] {
 async function on_modal_enter() {
   await networks.load(true);
   const lanNetworkId = networks.idForIface(iface_info.iface_name);
+  if (iface_info.lan_network_id && lanNetworkId !== iface_info.lan_network_id) {
+    message.warning(t("lan.stale"));
+    show_model.value = false;
+    emit("refresh");
+    return;
+  }
   if (!lanNetworkId) {
     message.warning(t("device.missing_lan"));
     show_model.value = false;

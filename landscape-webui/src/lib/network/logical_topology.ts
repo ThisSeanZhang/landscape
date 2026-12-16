@@ -1,3 +1,4 @@
+import { svi } from "./lan";
 import { NetDev } from "@/lib/network/dev";
 import type { WanLink } from "@/lib/wan/wan_link";
 import {
@@ -5,6 +6,9 @@ import {
   type IfaceRealtimeStat,
   type IpRealtimeStat,
   type LanDeviceView,
+  type LanTopology,
+  type LanSviStatus,
+  type LanNetworkMemberConfig,
   type RouteStatusView,
   type ServiceStatus,
   type WanLinkHealthState,
@@ -59,6 +63,9 @@ export interface LogicalRouterData {
 
 export interface LogicalLanNetworkData {
   kind: "lan_network";
+  networkId?: string;
+  vid?: number;
+  ifaces?: LanNetworkMemberConfig[];
   title: string;
   ifaceName: string;
   manageIfaceName: string;
@@ -135,6 +142,8 @@ export interface LogicalGraphEdge {
 }
 
 export interface LogicalGraphInput {
+  topology?: LanTopology;
+  svis?: LanSviStatus[];
   devs: NetDev[];
   wanLinks: WanLink[];
   wanStatuses: Map<string, WanLinkStatus>;
@@ -432,12 +441,14 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   nodes.push(...wanNodes);
 
   // ── Column 2: LAN Networks (and docker0) ─────────────────────────────────
+  const bySvi = new Map(input.topology?.networks.map((n) => [svi(n.vid), n]));
   const lanDevs = sortByName(
     realDevs.filter(
       (dev) =>
         dev.controller_id === undefined &&
         (dev.present || dev.controller_name === undefined) &&
-        (dev.zone_type === IfaceZoneType.lan || dev.name === "docker0"),
+        ((!input.topology && dev.zone_type === IfaceZoneType.lan) ||
+          dev.name === "docker0"),
     ),
   ).sort((a, b) => {
     // Bridges first, then standalone LAN, then docker0 last.
@@ -454,6 +465,22 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     });
   });
 
+  // Managed SVIs are excluded from the physical interface inventory.
+  const managed = [...bySvi].map(([name, network]) => {
+    const live = input.svis?.find((s) => s.vid === network.vid);
+    return new NetDev({
+      name,
+      index: live?.ifindex ?? -network.vid,
+      dev_type: "ethernet",
+      dev_kind: "vlan",
+      zone_type: IfaceZoneType.lan,
+      enable_in_boot: true,
+      present: !!live,
+      dev_status: { t: live?.up ? "up" : "down" },
+      carrier: live?.up ?? false,
+    });
+  });
+  lanDevs.unshift(...managed);
   const devicesByIface = new Map<string, LanDeviceView[]>();
   for (const device of input.lanDevices) {
     if (!device.iface_name) continue;
@@ -466,10 +493,14 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   const downstreamNodes: LogicalGraphNode[] = [];
 
   for (const lanDev of lanDevs) {
-    if (hideMissing && !lanDev.present) {
+    const network = bySvi.get(lanDev.name);
+    const ifaces =
+      network &&
+      input.topology?.members.filter((m) => m.lan_network_id === network.id);
+    if (!network && hideMissing && !lanDev.present) {
       continue;
     }
-    const lanNodeId = `lan:${lanDev.name}`;
+    const lanNodeId = `lan:${network?.id ?? lanDev.name}`;
     const members = sortByName(
       realDevs.filter((dev) =>
         dev.controller_id !== undefined
@@ -500,7 +531,10 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
       height: DEFAULT_NODE_HEIGHTS.lan_network,
       data: {
         kind: "lan_network",
-        title: lanDev.name,
+        title: network?.name || lanDev.name,
+        networkId: network?.id,
+        vid: network?.vid,
+        ifaces,
         ifaceName: lanDev.name,
         manageIfaceName: lanDev.name,
         isBridge: lanDev.dev_kind === "bridge",
@@ -508,14 +542,14 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         wifiType: lanDev.wifi_info?.wifi_type.t,
         online: lanOnline,
         missing: !lanDev.present,
-        canCreateDev: lanDev.can_create_dev,
-        canDeleteOffline: lanDev.can_delete_offline,
+        canCreateDev: !network && lanDev.can_create_dev,
+        canDeleteOffline: !network && lanDev.can_delete_offline,
         carrier: lanDev.carrier,
         subnetsV4,
         subnetsV6,
         dhcpV4Status: input.dhcpV4StatusOf(lanDev.name),
         lanIpv6Status: input.lanIpv6StatusOf(lanDev.name),
-        memberCount: members.length,
+        memberCount: ifaces?.length ?? members.length,
         onlineClientCount: onlineDevices.length,
         totalClientCount: lanDevicesForIface.length,
         metric: lanMetric,

@@ -6,12 +6,6 @@ use crate::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct BridgeCreate {
-    pub name: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct VlanCreate {
     /// Optional custom interface name. Defaults to `{parent_iface_name}.{vlan_id}` when omitted or empty.
     #[serde(default)]
