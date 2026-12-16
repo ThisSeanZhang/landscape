@@ -16,7 +16,7 @@ import { NetDev } from "@/lib/network/dev";
 import { getBridgeAttachIssue } from "@/lib/network/topology";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import { useIfaceNodeStore } from "@/stores/network/iface_node";
-import { useTopologyMetricsStore } from "@/stores/network/topology_metrics";
+import { useInterfaceMetrics } from "@/stores/network/topology_metrics";
 
 interface Props {
   fit_padding?: number;
@@ -38,7 +38,7 @@ const {
 } = useVueFlow();
 const message = useMessage();
 const ifaceNodeStore = useIfaceNodeStore();
-const topologyMetrics = useTopologyMetricsStore();
+const topologyMetrics = useInterfaceMetrics();
 const themeVars = useThemeVars();
 const containerRef = ref<HTMLElement | null>(null);
 const { width } = useElementSize(containerRef);
@@ -343,8 +343,6 @@ watch(selectedIface, (value) => {
 
 onMounted(() => {
   ifaceNodeStore.UPDATE_INFO();
-  topologyMetrics.active = true;
-  topologyMetrics.UPDATE_INFO();
 });
 
 onUnmounted(() => {
@@ -353,7 +351,6 @@ onUnmounted(() => {
     cancelAnimationFrame(heights_flush_handle);
     heights_flush_handle = null;
   }
-  topologyMetrics.active = false;
 });
 
 onNodeClick(({ node }) => {

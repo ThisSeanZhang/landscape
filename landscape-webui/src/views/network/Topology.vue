@@ -15,7 +15,7 @@ import { useIfaceNodeStore } from "@/stores/network/iface_node";
 import { useLanDeviceStore } from "@/stores/network/lan_device";
 import { useDHCPv4ConfigStore } from "@/stores/network/status_dhcp_v4";
 import { useLanIPv6Store } from "@/stores/network/status_lan_ipv6";
-import { useTopologyMetricsStore } from "@/stores/network/topology_metrics";
+import { useInterfaceMetrics } from "@/stores/network/topology_metrics";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 
 type TopologyMode = "logical" | "physical";
@@ -37,7 +37,7 @@ const themeVars = useThemeVars();
 const topology = useLanTopologyStore();
 const ifaceNodeStore = useIfaceNodeStore();
 const wanLinkStore = useWanLinkStore();
-const topologyMetrics = useTopologyMetricsStore();
+const topologyMetrics = useInterfaceMetrics();
 const lanDeviceStore = useLanDeviceStore();
 const dhcpv4Store = useDHCPv4ConfigStore();
 const lanIpv6Store = useLanIPv6Store();
@@ -104,7 +104,6 @@ async function refreshAll() {
 }
 
 onMounted(() => {
-  topologyMetrics.active = true;
   void refreshAll();
   routeTimer = setInterval(() => {
     void fetchRouteStatus();
@@ -113,7 +112,6 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  topologyMetrics.active = false;
   if (routeTimer !== undefined) {
     clearInterval(routeTimer);
   }
