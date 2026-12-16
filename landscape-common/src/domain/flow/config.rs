@@ -14,11 +14,7 @@ use crate::net::MacAddr;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
-/// Multi-target egress load-balancing mode for a flow.
-///
-/// Stored as an internally-tagged JSON object (`{"t": "dst_ip"}` /
-/// `{"t": "five_tuple"}`) so future modes or per-mode parameters can be
-/// introduced without additional database schema migrations.
+/// Egress selection policy, stored as a tagged JSON object in the flow row.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -26,6 +22,9 @@ pub enum FlowBalanceMode {
     #[default]
     DstIp,
     FiveTuple,
+    /// IPv4 selects the highest positive priority among available routes.
+    /// IPv6 follows IPv4 when possible, otherwise uses its own best route.
+    Failover,
 }
 
 impl FlowBalanceMode {
@@ -37,6 +36,7 @@ impl FlowBalanceMode {
         }
         match value.get("t").and_then(|v| v.as_str()) {
             Some("five_tuple") => Self::FiveTuple,
+            Some("failover") => Self::Failover,
             _ => Self::DstIp,
         }
     }
@@ -55,10 +55,9 @@ pub struct FlowConfig {
     pub flow_id: u32,
     /// 匹配规则
     pub flow_match_rules: Vec<FlowEntryRule>,
-    /// 处理流量目标网卡, 目前只取第一个
-    /// 暂定, 可能会移动到具体的网卡上进行设置
+    /// 出口列表。主备模式下，优先级相同时按列表顺序选择。
     pub flow_targets: Vec<WeightedFlowTarget>,
-    /// 多目标出口负载均衡模式
+    /// 多出口选择模式
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub balance_mode: FlowBalanceMode,
@@ -227,6 +226,7 @@ fn default_flow_target_weight() -> u32 {
 pub struct WeightedFlowTarget {
     pub target: FlowTarget,
     #[serde(default = "default_flow_target_weight")]
+    /// Relative weight for balancing, priority for failover. Zero excludes the target.
     pub weight: u32,
 }
 

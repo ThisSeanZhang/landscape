@@ -167,7 +167,7 @@ mod tests {
 
     use landscape_common::database::FlowId;
     use landscape_common::database::store::ConfigStore;
-    use landscape_common::domain::flow::config::FlowConfig;
+    use landscape_common::domain::flow::config::{FlowBalanceMode, FlowConfig};
     use landscape_common::domain::flow::dataplane::NoopFlowRuleDataplane;
     use landscape_common::domain::flow::{FlowTarget, WeightedFlowTarget};
     use landscape_common::domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState};
@@ -270,42 +270,22 @@ mod tests {
         let wan1_id = Uuid::new_v4();
         let wan2_id = Uuid::new_v4();
 
-        // Persist Flow 2 (ECMP 2:3), Flow 4 (WAN2 isolated), Flow 5 (ECMP 2:3).
+        // Flow 2 and 5 use ECMP, Flow 4 is isolated and Flow 6 prefers WAN2.
         let flow_store = provider.flow_rule_store();
-        for (flow_id, targets) in [
-            (
-                2u32,
-                vec![
-                    WeightedFlowTarget::new(
-                        FlowTarget::Interface { name: "wan1".to_string(), link_id: wan1_id },
-                        2,
-                    ),
-                    WeightedFlowTarget::new(
-                        FlowTarget::Interface { name: "wan2".to_string(), link_id: wan2_id },
-                        3,
-                    ),
-                ],
-            ),
-            (
-                4u32,
-                vec![WeightedFlowTarget::new(
-                    FlowTarget::Interface { name: "wan2".to_string(), link_id: wan2_id },
-                    1,
-                )],
-            ),
-            (
-                5u32,
-                vec![
-                    WeightedFlowTarget::new(
-                        FlowTarget::Interface { name: "wan1".to_string(), link_id: wan1_id },
-                        2,
-                    ),
-                    WeightedFlowTarget::new(
-                        FlowTarget::Interface { name: "wan2".to_string(), link_id: wan2_id },
-                        3,
-                    ),
-                ],
-            ),
+        let wan1 = WeightedFlowTarget::new(
+            FlowTarget::Interface { name: "wan1".to_string(), link_id: wan1_id },
+            2,
+        );
+        let wan2 = WeightedFlowTarget::new(
+            FlowTarget::Interface { name: "wan2".to_string(), link_id: wan2_id },
+            3,
+        );
+        let dual_targets = vec![wan1, wan2.clone()];
+        for (flow_id, balance_mode, targets) in [
+            (2, FlowBalanceMode::DstIp, dual_targets.clone()),
+            (4, FlowBalanceMode::DstIp, vec![WeightedFlowTarget::new(wan2.target, 1)]),
+            (5, FlowBalanceMode::DstIp, dual_targets.clone()),
+            (6, FlowBalanceMode::Failover, dual_targets),
         ] {
             flow_store
                 .upsert(FlowConfig {
@@ -314,7 +294,7 @@ mod tests {
                     flow_id,
                     flow_match_rules: Vec::new(),
                     flow_targets: targets,
-                    balance_mode: Default::default(),
+                    balance_mode,
                     name: format!("flow-{flow_id}"),
                     remark: String::new(),
                     update_at: 0.0,
@@ -404,15 +384,27 @@ mod tests {
         let only_wan2_ecmp = vec![(11, 3)];
         let only_wan1_ecmp = vec![(10, 2)];
         let isolated_wan2 = vec![(11, 1)];
+        let failover_uses = |iface| {
+            dataplane.target_ifaces_v4(6) == vec![(iface, 1)]
+                && dataplane.target_ifaces_v6(6) == vec![(iface, 1)]
+        };
 
         wait_until(|| {
-            dataplane.target_ifaces_v4(5) == dual && dataplane.target_ifaces_v6(5) == dual
+            dataplane.target_ifaces_v4(5) == dual
+                && dataplane.target_ifaces_v6(5) == dual
+                && failover_uses(11)
         })
         .await;
         assert_eq!(dataplane.target_ifaces_v4(2), dual);
         assert_eq!(dataplane.target_ifaces_v6(2), dual);
         assert_eq!(dataplane.target_ifaces_v4(4), isolated_wan2);
         assert_eq!(dataplane.target_ifaces_v6(4), isolated_wan2);
+
+        // A real HC transition away from the preferred link, then automatic failback.
+        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        wait_until(|| failover_uses(10)).await;
+        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Healthy)).await;
+        wait_until(|| failover_uses(11)).await;
 
         // WAN1 flips Unhealthy: Flow 2 and Flow 5 converge both v4 & v6 to WAN2 in 0s.
         route_service.update_link_health(health(wan1_id, WanLinkHealthState::Unhealthy)).await;
@@ -429,7 +421,9 @@ mod tests {
         // Both WAN1 & WAN2 Unhealthy: Flow 2 & Flow 5 fail-open back to both targets; Flow 4 stays WAN2.
         route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
         wait_until(|| {
-            dataplane.target_ifaces_v4(5) == dual && dataplane.target_ifaces_v6(5) == dual
+            dataplane.target_ifaces_v4(5) == dual
+                && dataplane.target_ifaces_v6(5) == dual
+                && failover_uses(11)
         })
         .await;
         assert_eq!(dataplane.target_ifaces_v4(4), isolated_wan2);
@@ -443,6 +437,7 @@ mod tests {
                 && dataplane.target_ifaces_v6(5) == only_wan1_ecmp
                 && dataplane.target_ifaces_v4(2) == only_wan1_ecmp
                 && dataplane.target_ifaces_v6(2) == only_wan1_ecmp
+                && failover_uses(10)
         })
         .await;
         assert_eq!(dataplane.target_ifaces_v4(4), isolated_wan2);
@@ -455,7 +450,21 @@ mod tests {
                 && dataplane.target_ifaces_v6(5) == dual
                 && dataplane.target_ifaces_v4(2) == dual
                 && dataplane.target_ifaces_v6(2) == dual
+                && failover_uses(11)
         })
         .await;
+
+        // Stopping HC clears a previous Unhealthy verdict. An unmonitored WAN2
+        // is just as eligible as the verified Healthy WAN1, so its priority wins.
+        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        wait_until(|| failover_uses(10)).await;
+        route_service.clear_link_health(wan2_id).await;
+        wait_until(|| failover_uses(11)).await;
+
+        // Losing just the IPv4 route moves both families to WAN1 for failover only.
+        route_service.remove_ipv4_link_route(wan2_id).await;
+        wait_until(|| failover_uses(10)).await;
+        assert_eq!(dataplane.target_ifaces_v4(5), only_wan1_ecmp);
+        assert_eq!(dataplane.target_ifaces_v6(5), dual);
     }
 }

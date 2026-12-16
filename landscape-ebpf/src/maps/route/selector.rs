@@ -14,7 +14,7 @@ pub(crate) const TARGET_TYPE_FIVE_TUPLE: u64 = 1;
 
 pub(crate) const fn balance_mode_type(mode: FlowBalanceMode) -> u64 {
     match mode {
-        FlowBalanceMode::DstIp => TARGET_TYPE_DST_IP,
+        FlowBalanceMode::DstIp | FlowBalanceMode::Failover => TARGET_TYPE_DST_IP,
         FlowBalanceMode::FiveTuple => TARGET_TYPE_FIVE_TUPLE,
     }
 }
@@ -40,7 +40,10 @@ pub(crate) const fn header_zone(header: u64) -> usize {
 /// Compile one flow's weighted candidates into a zone. Zero-weight candidates
 /// are dropped and duplicate forwarding targets are combined before the
 /// cumulative cuts are computed.
-pub(crate) fn compile_selector(candidates: &[WanTargetCandidate]) -> RouteTargetSelector {
+pub(crate) fn compile_selector(
+    mode: FlowBalanceMode,
+    candidates: &[WanTargetCandidate],
+) -> RouteTargetSelector {
     let mut combined: Vec<(Route4TargetInfo, u128)> = Vec::new();
 
     for candidate in candidates {
@@ -60,7 +63,10 @@ pub(crate) fn compile_selector(candidates: &[WanTargetCandidate]) -> RouteTarget
         }
     }
 
-    let mut selector = RouteTargetSelector::default();
+    let mut selector = RouteTargetSelector {
+        failover: u32::from(mode == FlowBalanceMode::Failover),
+        ..Default::default()
+    };
     let n = combined.len();
     if n == 0 {
         return selector;
@@ -135,15 +141,16 @@ mod tests {
 
     #[test]
     fn empty_and_zero_weights_clear_the_selector() {
-        let selector = compile_selector(&[]);
+        let selector = compile_selector(FlowBalanceMode::DstIp, &[]);
         assert_eq!(selector.n, 0);
-        let selector = compile_selector(&[candidate(11, 0), candidate(12, 0)]);
+        let selector =
+            compile_selector(FlowBalanceMode::DstIp, &[candidate(11, 0), candidate(12, 0)]);
         assert_eq!(selector.n, 0);
     }
 
     #[test]
     fn single_target_is_direct() {
-        let selector = compile_selector(&[candidate(11, 3)]);
+        let selector = compile_selector(FlowBalanceMode::DstIp, &[candidate(11, 3)]);
         assert_eq!(selector.n, 1);
         assert_eq!(selector.target[0].ifindex, 11);
         assert_eq!(selector.cut[0], FINAL_CUT);
@@ -151,7 +158,10 @@ mod tests {
 
     #[test]
     fn duplicate_targets_combine_weights() {
-        let selector = compile_selector(&[candidate(11, 1), candidate(12, 2), candidate(11, 3)]);
+        let selector = compile_selector(
+            FlowBalanceMode::DstIp,
+            &[candidate(11, 1), candidate(12, 2), candidate(11, 3)],
+        );
         assert_eq!(selector.n, 2);
         assert_eq!(selector.target[0].ifindex, 11);
         assert_eq!(selector.target[1].ifindex, 12);
@@ -161,7 +171,8 @@ mod tests {
 
     #[test]
     fn equal_weights_split_the_hash_range() {
-        let selector = compile_selector(&[candidate(11, 1), candidate(12, 1)]);
+        let selector =
+            compile_selector(FlowBalanceMode::DstIp, &[candidate(11, 1), candidate(12, 1)]);
         let cut = selector.cut[0];
         assert_eq!(eval(&selector, 0), 11);
         assert_eq!(eval(&selector, cut - 1), 11);
@@ -171,8 +182,10 @@ mod tests {
 
     #[test]
     fn extreme_ratios_keep_strictly_increasing_cuts() {
-        let selector =
-            compile_selector(&[candidate(1, 1), candidate(2, u32::MAX), candidate(3, u32::MAX)]);
+        let selector = compile_selector(
+            FlowBalanceMode::DstIp,
+            &[candidate(1, 1), candidate(2, u32::MAX), candidate(3, u32::MAX)],
+        );
         assert_eq!(selector.n, 3);
         assert!(selector.cut[0] >= 1);
         assert!(selector.cut[0] < selector.cut[1]);

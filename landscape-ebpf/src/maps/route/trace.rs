@@ -641,12 +641,14 @@ fn build_egress_trace(
     bank: &RouteTargetBank,
     selected_idx: Option<usize>,
 ) -> EgressTrace {
+    let selector = &bank.zone[header_zone(bank.header)];
     let balance_mode = if header_type(bank.header) == TARGET_TYPE_FIVE_TUPLE {
         FlowBalanceMode::FiveTuple
+    } else if selector.failover == 1 {
+        FlowBalanceMode::Failover
     } else {
         FlowBalanceMode::DstIp
     };
-    let selector = &bank.zone[header_zone(bank.header)];
     let n = (selector.n as usize).min(ROUTE_MAX_TARGETS);
 
     let mut candidates = Vec::with_capacity(n);
@@ -772,7 +774,7 @@ fn is_lan_entry_consistent(
     }
     let expected_l2 = match (expected_mode, l4_force_l2) {
         (_, true) | (Some(FlowBalanceMode::FiveTuple), false) => Some(entry_proto != Some(0)),
-        (Some(FlowBalanceMode::DstIp), false) => Some(false),
+        (Some(FlowBalanceMode::DstIp | FlowBalanceMode::Failover), false) => Some(false),
         (None, false) => None,
     };
     match expected_l2 {
@@ -1056,6 +1058,30 @@ mod tests {
             *dst = *src;
         }
         set
+    }
+
+    #[test]
+    fn trace_reports_failover_for_the_active_zone_only() {
+        use crate::maps::route::selector::{balance_mode_type, compile_selector, pack_header};
+        use landscape_common::route::dataplane::WanTargetCandidate;
+        let mut bank = RouteTargetBank::default();
+        bank.zone[1] = compile_selector(
+            FlowBalanceMode::Failover,
+            &[WanTargetCandidate {
+                ifindex: 7,
+                link_chain_id: 3,
+                has_mac: true,
+                is_docker: false,
+                weight: 1,
+            }],
+        );
+        bank.header = pack_header(1, balance_mode_type(FlowBalanceMode::Failover));
+        let trace = build_egress_trace(5, &bank, Some(0));
+        assert_eq!(trace.balance_mode, FlowBalanceMode::Failover);
+        assert_eq!(trace.candidates.len(), 1);
+        assert_eq!(trace.selected_target.unwrap().link_chain_id, 3);
+        bank.header = pack_header(2, balance_mode_type(FlowBalanceMode::DstIp));
+        assert_eq!(build_egress_trace(5, &bank, None).balance_mode, FlowBalanceMode::DstIp);
     }
 
     #[test]

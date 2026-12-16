@@ -15,7 +15,7 @@ use landscape_common::{
 };
 use uuid::Uuid;
 
-use super::flow_target::collect_target_refresh_result;
+use super::flow_target::collect_target_batch;
 use super::lan::{Ipv4LanBucketUpdate, Ipv6LanRouteUpdate, reconcile_ipv4_lan_bucket};
 use super::wan::{WanRouteEvent, WanRouteEventKind};
 use super::*;
@@ -641,7 +641,19 @@ fn local_addr_view_loads_ifindex_specific_snapshot() {
     });
 }
 
-// ── collect_target_refresh_result ──────────────────────────────
+// ── collect_v4_targets ──────────────────────────────
+
+fn collect_v4_targets(
+    configs: &[FlowConfig],
+    routes: &WanRoutesByOwner,
+    healths: &LinkHealths,
+) -> std::collections::HashMap<FlowId, Vec<WanTargetCandidate>> {
+    collect_target_batch(configs, routes, &WanRoutesByOwner::new(), healths)
+        .v4
+        .into_iter()
+        .map(|flow| (flow.flow_id, flow.candidates))
+        .collect()
+}
 
 fn flow_config(flow_id: u32, enable: bool, targets: Vec<WeightedFlowTarget>) -> FlowConfig {
     FlowConfig {
@@ -708,7 +720,7 @@ fn collect_refresh_enabled_flow_with_matching_targets() {
     let configs =
         vec![flow_config(5, true, vec![iface_target("wan0", 3), iface_target("wan1", 1)])];
 
-    let result = collect_target_refresh_result(&configs, &wan_infos, &LinkHealths::new());
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
 
     let targets = result.get(&5).expect("flow_id 5 should be present");
     assert_eq!(targets.len(), 2);
@@ -727,7 +739,7 @@ fn collect_refresh_carries_chain_id() {
 
     let configs = vec![flow_config(5, true, vec![iface_target("wan0", 1)])];
 
-    let result = collect_target_refresh_result(&configs, &wan_infos, &LinkHealths::new());
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
 
     let targets = result.get(&5).expect("flow_id 5 should be present");
     assert_eq!(targets.len(), 1);
@@ -744,7 +756,7 @@ fn collect_refresh_disabled_flow_yields_empty() {
 
     let configs = vec![flow_config(5, false, vec![iface_target("wan0", 1)])];
 
-    let result = collect_target_refresh_result(&configs, &wan_infos, &LinkHealths::new());
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
 
     let targets = result.get(&5).expect("flow_id 5 should be present");
     assert!(targets.is_empty());
@@ -756,7 +768,7 @@ fn collect_refresh_enabled_flow_with_unresolved_targets_yields_empty() {
 
     let configs = vec![flow_config(5, true, vec![iface_target("missing_wan", 2)])];
 
-    let result = collect_target_refresh_result(&configs, &wan_infos, &LinkHealths::new());
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
 
     let targets = result.get(&5).expect("flow_id 5 should be present");
     assert!(targets.is_empty());
@@ -770,7 +782,7 @@ fn collect_refresh_partial_match_keeps_only_resolved() {
     let configs =
         vec![flow_config(5, true, vec![iface_target("wan0", 3), iface_target("missing_wan", 1)])];
 
-    let result = collect_target_refresh_result(&configs, &wan_infos, &LinkHealths::new());
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
 
     let targets = result.get(&5).expect("flow_id 5 should be present");
     assert_eq!(targets.len(), 1);
@@ -794,7 +806,7 @@ fn collect_refresh_resolves_by_link_id_with_stale_name() {
     );
     let configs = vec![flow_config(7, true, vec![stale_target])];
 
-    let result = collect_target_refresh_result(&configs, &wan_infos, &LinkHealths::new());
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
 
     let targets = result.get(&7).expect("flow_id 7 should be present");
     assert_eq!(targets.len(), 1, "a correct link_id must resolve regardless of its stale name");
@@ -815,7 +827,7 @@ fn collect_refresh_netns_owner_does_not_satisfy_interface_target() {
 
     let configs = vec![flow_config(9, true, vec![iface_target("wan0", 1)])];
 
-    let result = collect_target_refresh_result(&configs, &wan_infos, &LinkHealths::new());
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
 
     let targets = result.get(&9).expect("flow_id 9 should be present");
     assert!(
@@ -834,7 +846,7 @@ fn collect_refresh_netns_target_resolves_by_container_name() {
 
     let configs = vec![flow_config(3, true, vec![netns_target("ns0", 5)])];
 
-    let result = collect_target_refresh_result(&configs, &wan_infos, &LinkHealths::new());
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
 
     let targets = result.get(&3).expect("flow_id 3 should be present");
     assert_eq!(targets.len(), 1);
@@ -853,7 +865,7 @@ fn collect_refresh_multiple_flows_independent() {
         flow_config(3, true, vec![iface_target("missing", 1)]),
     ];
 
-    let result = collect_target_refresh_result(&configs, &wan_infos, &LinkHealths::new());
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
 
     assert_eq!(result.get(&1).unwrap().len(), 1);
     assert!(result.get(&2).unwrap().is_empty());
@@ -875,7 +887,7 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
     let mut healths = LinkHealths::new();
     healths
         .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthState::Unknown));
-    let res = collect_target_refresh_result(&configs, &wan_infos, &healths);
+    let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(res.get(&5).unwrap().len(), 2);
 
     // WAN1 Unhealthy, WAN2 Healthy: Flow 5 converges to WAN2 only; Flow 4 stays WAN2.
@@ -883,7 +895,7 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
         .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthState::Unhealthy));
     healths
         .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthState::Healthy));
-    let res = collect_target_refresh_result(&configs, &wan_infos, &healths);
+    let res = collect_v4_targets(&configs, &wan_infos, &healths);
     let flow5 = res.get(&5).unwrap();
     assert_eq!(flow5.len(), 1);
     assert_eq!(flow5[0].ifindex, ifindex_for("wan2"));
@@ -893,14 +905,14 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
     // WAN1 Unhealthy, WAN2 Unknown: Unknown is treated as available, so Flow 5 converges to WAN2.
     healths
         .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthState::Unknown));
-    let res = collect_target_refresh_result(&configs, &wan_infos, &healths);
+    let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(res.get(&5).unwrap().len(), 1);
     assert_eq!(res.get(&5).unwrap()[0].ifindex, ifindex_for("wan2"));
 
     // Both Unhealthy: Flow 5 fails open (keeps both), and single-target Flow 4 keeps WAN2.
     healths
         .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthState::Unhealthy));
-    let res = collect_target_refresh_result(&configs, &wan_infos, &healths);
+    let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(
         res.get(&5).unwrap().len(),
         2,
@@ -913,7 +925,7 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
     // WAN1 Healthy, WAN2 Unhealthy: Flow 5 converges to WAN1, Flow 4 STILL stays pinned to WAN2.
     healths
         .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthState::Healthy));
-    let res = collect_target_refresh_result(&configs, &wan_infos, &healths);
+    let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(res.get(&5).unwrap().len(), 1);
     assert_eq!(res.get(&5).unwrap()[0].ifindex, ifindex_for("wan1"));
     assert_eq!(res.get(&4).unwrap().len(), 1);
@@ -922,6 +934,100 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
         ifindex_for("wan2"),
         "single-target isolated flow must never leak to another WAN"
     );
+}
+
+#[test]
+fn failover_prefers_highest_eligible_priority_then_config_order() {
+    use landscape_common::domain::flow::config::FlowBalanceMode;
+    let mut routes = WanRoutesByOwner::new();
+    for (i, name) in ["wan0", "wan1", "wan2"].into_iter().enumerate() {
+        routes.insert(
+            link_owner(name),
+            ipv4_wan_route(name, Ipv4Addr::new(198, 51, 100, i as u8 + 1)),
+        );
+    }
+    let mut cfg = flow_config(
+        5,
+        true,
+        vec![
+            iface_target("missing", u32::MAX),
+            iface_target("wan0", 0),
+            iface_target("wan2", 100),
+            iface_target("wan1", 100),
+        ],
+    );
+    cfg.balance_mode = FlowBalanceMode::Failover;
+    let selected = |cfg: &FlowConfig, routes: &WanRoutesByOwner, healths: &LinkHealths| {
+        let result = collect_v4_targets(std::slice::from_ref(cfg), routes, healths);
+        result[&5].iter().map(|target| (target.ifindex, target.weight)).collect::<Vec<_>>()
+    };
+    let mut healths = LinkHealths::new();
+    let first = vec![(ifindex_for("wan2"), 1)];
+    let second = vec![(ifindex_for("wan1"), 1)];
+    assert_eq!(selected(&cfg, &routes, &healths), first);
+    cfg.flow_targets[3].weight = 200;
+    assert_eq!(selected(&cfg, &routes, &healths), second);
+    for (name, expected) in [("wan1", &first), ("wan2", &second)] {
+        let id = named_uuid(name);
+        healths.insert(id, health_info(id, WanLinkHealthState::Unhealthy));
+        assert_eq!(&selected(&cfg, &routes, &healths), expected);
+    }
+    // Both unhealthy: keep the best resolved target even when a zero-priority route is up.
+    routes.remove(&link_owner("wan1"));
+    assert_eq!(selected(&cfg, &routes, &healths), first);
+    routes.remove(&link_owner("wan2"));
+    assert!(selected(&cfg, &routes, &healths).is_empty());
+}
+
+#[test]
+fn failover_ipv6_follows_ipv4_but_cannot_move_it() {
+    use landscape_common::domain::flow::config::FlowBalanceMode;
+    let mut cfg = flow_config(5, true, vec![iface_target("wan1", 20), iface_target("wan2", 10)]);
+    cfg.balance_mode = FlowBalanceMode::Failover;
+    let mut v4 = WanRoutesByOwner::new();
+    let mut v6 = WanRoutesByOwner::new();
+    let mut healths = LinkHealths::new();
+    let check = |v4: &WanRoutesByOwner,
+                 v6: &WanRoutesByOwner,
+                 healths: &LinkHealths,
+                 expected4: Option<&str>,
+                 expected6: Option<&str>| {
+        let batch = collect_target_batch(std::slice::from_ref(&cfg), v4, v6, healths);
+        for (flow, expected) in [(&batch.v4[0], expected4), (&batch.v6[0], expected6)] {
+            assert_eq!(flow.balance_mode, FlowBalanceMode::Failover);
+            assert_eq!(
+                flow.candidates.iter().map(|c| c.ifindex).collect::<Vec<_>>(),
+                expected.map(ifindex_for).into_iter().collect::<Vec<_>>()
+            );
+        }
+    };
+    let primary = Some("wan1");
+    let backup = Some("wan2");
+    v6.insert(link_owner("wan2"), ipv6_wan_route("wan2", Ipv6Addr::LOCALHOST));
+    check(&v4, &v6, &healths, None, backup);
+    v4.insert(link_owner("wan1"), ipv4_wan_route("wan1", Ipv4Addr::LOCALHOST));
+    check(&v4, &v6, &healths, primary, backup);
+    v4.insert(link_owner("wan2"), ipv4_wan_route("wan2", Ipv4Addr::LOCALHOST));
+    check(&v4, &v6, &healths, primary, backup);
+    v6.insert(link_owner("wan1"), ipv6_wan_route("wan1", Ipv6Addr::LOCALHOST));
+    check(&v4, &v6, &healths, primary, primary);
+
+    // Even with a higher-priority IPv6 route, follow the surviving IPv4 owner.
+    let route4 = v4.remove(&link_owner("wan1")).unwrap();
+    check(&v4, &v6, &healths, backup, backup);
+    v4.insert(link_owner("wan1"), route4);
+    check(&v4, &v6, &healths, primary, primary);
+
+    let id = named_uuid("wan1");
+    healths.insert(id, health_info(id, WanLinkHealthState::Unhealthy));
+    check(&v4, &v6, &healths, backup, backup);
+    healths.clear();
+    v6.remove(&link_owner("wan1"));
+    check(&v4, &v6, &healths, primary, backup);
+    v6.clear();
+    check(&v4, &v6, &healths, primary, None);
+    v4.clear();
+    check(&v4, &v6, &healths, None, None);
 }
 
 #[test]
@@ -938,7 +1044,7 @@ fn collect_refresh_zero_weight_healthy_target_fails_open() {
     healths
         .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthState::Healthy));
 
-    let res = collect_target_refresh_result(&configs, &wan_infos, &healths);
+    let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(
         res.get(&5).unwrap().len(),
         2,

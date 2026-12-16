@@ -64,6 +64,13 @@ export default {
       "Matched clients will send traffic through these egress targets by weight by default",
     target_rules_desc_2:
       "unless DNS rules or destination IP rules redirect traffic to another flow",
+    balance_mode_failover: "Failover",
+    balance_mode_desc_failover:
+      "IPv6 follows IPv4 when possible. If only the IPv6 route is lost, only IPv6 switches and returns when the route recovers. Exits without health checks count as available. If all exits are unhealthy, exits with routes remain eligible.",
+    failover_priority_hint:
+      "Higher priority wins. List order breaks ties. Set priority to 0 to exclude an exit.",
+    all_zero_priority_warning:
+      "At least one exit must have a positive priority",
     balance_mode_label: "Multi-Egress Load Balance Mode",
     balance_mode_dst_ip: "Per-Destination",
     balance_mode_five_tuple: "Per-Connection",
@@ -73,6 +80,7 @@ export default {
       "Per-Connection: each 5-tuple connection is balanced independently, enabling multi-WAN bandwidth aggregation.",
   },
   trace: {
+    balance_mode_failover: "Failover",
     title: "Flow Trace",
     step1_title: "Step 1: Match source client",
     step2_title: "Step 2: Query destination",
@@ -205,6 +213,7 @@ export default {
     type_netns: "Docker Container",
     iface_placeholder: "Interface name",
     container_placeholder: "Container name",
+    priority: "Priority",
     weight_placeholder: "Weight",
   },
   rule_card: {

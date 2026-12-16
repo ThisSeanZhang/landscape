@@ -35,7 +35,7 @@ fmt *args:
     ./fmt.sh "$@"
 
 # Run all Containerlab cases in sequence
-e2e: e2e-lan e2e-wan-gateway-arp e2e-wan-gateway-ns e2e-wan-dhcp-client e2e-wan-dhcp-vlan e2e-wan-dhcp-qinq e2e-wan-pd-vlan e2e-wan-shaper e2e-gateway e2e-acme e2e-pppoe e2e-dns-negative-cache
+e2e: e2e-lan e2e-wan-gateway-arp e2e-wan-gateway-ns e2e-wan-dhcp-client e2e-wan-dhcp-vlan e2e-wan-dhcp-qinq e2e-wan-pd-vlan e2e-wan-shaper e2e-wan-flow-failover e2e-gateway e2e-acme e2e-pppoe e2e-dns-negative-cache
 
 # Check active gateway ARP and forwarded IPv4 Ethernet headers on the WAN
 e2e-wan-gateway-arp:
@@ -63,6 +63,10 @@ e2e-wan-pd-vlan:
 # Verify WAN egress CAKE shaper (HTB+cake tree, rate cap, hot teardown on link delete)
 e2e-wan-shaper:
     ./tests/e2e/containerlab/cases/wan/shaper/run.sh
+
+# Verify dual-stack flow failover, recovery and disabling health checks
+e2e-wan-flow-failover:
+    ./tests/e2e/containerlab/cases/wan/flow-failover/run.sh
 
 # Run LAN forwarding, DHCP, IPv6 and multi-LAN cases
 e2e-lan: e2e-lan-static e2e-lan-dhcp e2e-lan-dhcp-renew e2e-lan-ipv6 e2e-lan-multi

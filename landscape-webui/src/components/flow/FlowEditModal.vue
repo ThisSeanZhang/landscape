@@ -13,6 +13,7 @@ import { flow_config_default } from "@/lib/flow/default_value";
 import type {
   ApiFlowConfig as FlowConfig,
   FlowEntryRule,
+  FlowBalanceMode,
   ApiWeightedFlowTarget as WeightedFlowTarget,
 } from "@landscape-router/types/api/schemas";
 import { useFrontEndStore } from "@/stores/front_end_config";
@@ -50,18 +51,18 @@ const rule_enabled = computed({
   },
 });
 
-const balanceModeValue = computed<"dst_ip" | "five_tuple">({
+const balanceModeValue = computed<FlowBalanceMode["t"]>({
   get() {
-    return rule.value?.balance_mode?.t === "five_tuple"
-      ? "five_tuple"
-      : "dst_ip";
+    return rule.value?.balance_mode?.t ?? "dst_ip";
   },
-  set(value: "dst_ip" | "five_tuple") {
+  set(value) {
     if (rule.value) {
       rule.value.balance_mode = { t: value };
     }
   },
 });
+
+const failover = computed(() => balanceModeValue.value === "failover");
 
 async function enter() {
   if (props.rule_id) {
@@ -121,7 +122,13 @@ async function saveRule() {
     rule.value.flow_targets.length > 0 &&
     rule.value.flow_targets.every((target) => (target.weight ?? 1) === 0)
   ) {
-    message.warning(t("flow.edit.all_zero_weight_warning"));
+    message.warning(
+      t(
+        failover.value
+          ? "flow.edit.all_zero_priority_warning"
+          : "flow.edit.all_zero_weight_warning",
+      ),
+    );
     return;
   }
 
@@ -208,8 +215,13 @@ function normalizeFlowTargets(
           <Notice>
             {{ t("flow.edit.balance_mode_label") }}
             <template #msg>
-              {{ t("flow.edit.balance_mode_desc_dst_ip") }}<br />
-              {{ t("flow.edit.balance_mode_desc_five_tuple") }}
+              <template v-if="failover">{{
+                t("flow.edit.balance_mode_desc_failover")
+              }}</template>
+              <template v-else>
+                {{ t("flow.edit.balance_mode_desc_dst_ip") }}<br />
+                {{ t("flow.edit.balance_mode_desc_five_tuple") }}
+              </template>
             </template>
           </Notice>
         </template>
@@ -220,6 +232,9 @@ function normalizeFlowTargets(
           <n-radio-button value="five_tuple">
             {{ t("flow.edit.balance_mode_five_tuple") }}
           </n-radio-button>
+          <n-radio-button value="failover">
+            {{ t("flow.edit.balance_mode_failover") }}
+          </n-radio-button>
         </n-radio-group>
       </n-form-item>
       <n-form-item label="">
@@ -227,14 +242,27 @@ function normalizeFlowTargets(
           <Notice>
             {{ t("flow.edit.target_rules_title") }}
             <template #msg>
-              {{ t("flow.edit.target_rules_desc_1") }}<br />
+              {{
+                t(
+                  failover
+                    ? "flow.edit.failover_priority_hint"
+                    : "flow.edit.target_rules_desc_1",
+                )
+              }}<br />
               {{ t("flow.edit.target_rules_desc_2") }}
             </template>
           </Notice>
         </template>
 
-        <FlowTargetRule v-model:target_rules="rule.flow_targets">
-        </FlowTargetRule>
+        <n-flex vertical style="width: 100%">
+          <n-text v-if="failover" depth="3" style="font-size: 12px">
+            {{ t("flow.edit.failover_priority_hint") }}
+          </n-text>
+          <FlowTargetRule
+            v-model:target_rules="rule.flow_targets"
+            :failover="failover"
+          />
+        </n-flex>
       </n-form-item>
     </n-form>
     <template #footer>

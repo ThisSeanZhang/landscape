@@ -57,7 +57,12 @@ function target_label(target: FlowConfig["flow_targets"][number]["target"]) {
           :bordered="false"
         >
           {{ frontEndStore.MASK_INFO(target_label(each.target)) }}
-          <span v-if="(each.weight ?? 1) !== 1"> ×{{ each.weight ?? 1 }}</span>
+          <span v-if="config.balance_mode?.t === 'failover'">
+            · {{ t("flow.target_rule.priority") }} {{ each.weight ?? 1 }}
+          </span>
+          <span v-else-if="(each.weight ?? 1) !== 1">
+            ×{{ each.weight ?? 1 }}</span
+          >
           <template #icon>
             <n-icon
               :component="each.target.t === 'netns' ? Docker : NetworkWired"

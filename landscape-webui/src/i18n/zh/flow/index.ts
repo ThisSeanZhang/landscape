@@ -60,6 +60,12 @@ export default {
     target_rules_desc_1:
       "符合规则的客户端将会默认按权重使用这些出口进行发送流量",
     target_rules_desc_2: "除非 `DNS 规则` 或者 `目标 IP` 将流量重定向到别的流",
+    balance_mode_failover: "主备模式",
+    balance_mode_desc_failover:
+      "IPv6 优先跟随 IPv4。主线仅丢失 IPv6 路由时，只有 IPv6 切换，恢复后自动回切。未启用健康检查的出口默认可用。若所有出口都不健康，仍尝试有路由的出口。",
+    failover_priority_hint:
+      "优先级越高越先使用，相同时按列表顺序选择。0 表示不参与。",
+    all_zero_priority_warning: "至少需要一个出口的优先级大于 0",
     balance_mode_label: "多出口负载均衡模式",
     balance_mode_dst_ip: "按目标地址",
     balance_mode_five_tuple: "逐连接均衡",
@@ -69,6 +75,7 @@ export default {
       "逐连接均衡：每条连接（五元组）独立分流，对同一目标的多线程下载/测速也可叠加多条出口带宽",
   },
   trace: {
+    balance_mode_failover: "主备模式",
     title: "分流追踪",
     step1_title: "第一步：匹配源客户端",
     step2_title: "第二步：查询目标",
@@ -200,6 +207,7 @@ export default {
     type_netns: "Docker 容器名称",
     iface_placeholder: "网卡名称",
     container_placeholder: "容器名称",
+    priority: "优先级",
     weight_placeholder: "权重",
   },
   rule_card: {

@@ -11,6 +11,7 @@ import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
+defineProps<{ failover?: boolean }>();
 
 const target_rules = defineModel<WeightedFlowTarget[]>("target_rules", {
   required: true,
@@ -131,7 +132,13 @@ function handleUpdateValue(value: FlowTarget["t"], index: number) {
           :min="0"
           :step="1"
           :show-button="false"
-          :placeholder="t('flow.target_rule.weight_placeholder')"
+          :placeholder="
+            t(
+              failover
+                ? 'flow.target_rule.priority'
+                : 'flow.target_rule.weight_placeholder',
+            )
+          "
         />
       </n-input-group>
     </template>

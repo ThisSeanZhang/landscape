@@ -232,7 +232,9 @@ pub(crate) const ROUTE_FLOW_TARGET_MAX_ENTRIES: u32 =
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
 pub(crate) struct RouteTargetSelector {
     pub n: u32,
-    pub _pad: u32,
+    /// Userspace trace metadata in the C selector's reserved _pad word.
+    /// The eBPF reader takes its existing single-target path for failover.
+    pub failover: u32,
     pub cut: [u32; ROUTE_MAX_TARGETS],
     pub target: [Route4TargetInfo; ROUTE_MAX_TARGETS],
 }
@@ -307,6 +309,7 @@ mod tests {
         assert_eq!(offset_of!(RouteTargetBank, header), 0);
         assert_eq!(offset_of!(RouteTargetBank, zone), 8);
         assert_eq!(offset_of!(RouteTargetSelector, n), 0);
+        assert_eq!(offset_of!(RouteTargetSelector, failover), 4);
         assert_eq!(offset_of!(RouteTargetSelector, cut), 8);
         assert_eq!(offset_of!(RouteTargetSelector, target), 72);
 

@@ -184,16 +184,24 @@ const show_remark = computed(
     <template #action>
       <n-flex align="center" :size="6">
         <n-tag
-          v-if="config.balance_mode?.t === 'five_tuple'"
+          v-if="
+            config.balance_mode?.t === 'five_tuple' ||
+            config.balance_mode?.t === 'failover'
+          "
           type="info"
           :bordered="false"
           size="small"
         >
-          {{ t("flow.edit.balance_mode_five_tuple") }}
+          {{ t(`flow.edit.balance_mode_${config.balance_mode.t}`) }}
         </n-tag>
         <n-tag v-for="each in config.flow_targets" :bordered="false">
           {{ frontEndStore.MASK_INFO(target_label(each.target)) }}
-          <span v-if="(each.weight ?? 1) !== 1"> ×{{ each.weight ?? 1 }}</span>
+          <span v-if="config.balance_mode?.t === 'failover'">
+            · {{ t("flow.target_rule.priority") }} {{ each.weight ?? 1 }}
+          </span>
+          <span v-else-if="(each.weight ?? 1) !== 1">
+            ×{{ each.weight ?? 1 }}</span
+          >
           <template #icon>
             <n-icon
               :component="each.target.t === 'netns' ? Docker : NetworkWired"

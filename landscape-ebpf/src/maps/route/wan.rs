@@ -130,7 +130,7 @@ fn plan_changes(region: &MmapRegion, updates: &[FlowWanTargets]) -> Vec<Change> 
             continue;
         }
         let ty = balance_mode_type(update.balance_mode);
-        let selector = compile_selector(&update.candidates);
+        let selector = compile_selector(update.balance_mode, &update.candidates);
         let bank_ptr = region.bank(flow_id);
         // SAFETY: `flow_id` is range-checked above and the mapping covers the
         // whole array. Header is only touched through the atomic pointer and
@@ -313,7 +313,7 @@ pub(crate) fn seed_flow_targets_v4_with_mode<T: MapCore>(
     targets: &[(WanRouteTarget, u32)],
 ) {
     let candidates = candidates_for_family(targets, true);
-    seed_selector(map, flow_id, balance_mode, compile_selector(&candidates));
+    seed_selector(map, flow_id, balance_mode, compile_selector(balance_mode, &candidates));
 }
 
 /// Test/bench helper: seed both zones with the same selector (`DstIp` mode).
@@ -335,7 +335,7 @@ pub(crate) fn seed_flow_targets_v6_with_mode<T: MapCore>(
     targets: &[(WanRouteTarget, u32)],
 ) {
     let candidates = candidates_for_family(targets, false);
-    seed_selector(map, flow_id, balance_mode, compile_selector(&candidates));
+    seed_selector(map, flow_id, balance_mode, compile_selector(balance_mode, &candidates));
 }
 
 #[cfg(test)]
@@ -472,6 +472,28 @@ mod tests {
         .unwrap();
         assert_eq!(header_zone(bank4.header), 0);
         assert_eq!(header_type(bank4.header), crate::maps::route::selector::TARGET_TYPE_DST_IP);
+    }
+
+    #[tokio::test]
+    async fn failover_replaces_the_only_active_chain_on_a_shared_interface() {
+        let v4 = crate::maps::create_map_handle(&RT4_FLOW_TARGET_MAP_SPEC).unwrap();
+        let v6 = crate::maps::create_map_handle(&RT6_FLOW_TARGET_MAP_SPEC).unwrap();
+        for chain in [3, 4, 3] {
+            let candidate =
+                WanTargetCandidate::from_target(&WanRouteTarget::link(chain, dummy_v4(11)), 1);
+            let batch = WanTargetBatch::new(
+                vec![FlowWanTargets::with_mode(5, FlowBalanceMode::Failover, vec![candidate])],
+                Vec::new(),
+            );
+            assert_eq!(publish(&v4, &v6, &batch).await.unwrap(), PublishOutcome::TargetsChanged);
+            assert_eq!(publish(&v4, &v6, &batch).await.unwrap(), PublishOutcome::Unchanged);
+            let raw = v4.lookup(&5u32.to_ne_bytes(), MapFlags::ANY).unwrap().unwrap();
+            let bank = RouteTargetBank::read_from_bytes(&raw).unwrap();
+            let active = &bank.zone[header_zone(bank.header)];
+            assert_eq!(active.failover, 1);
+            assert_eq!(active.n, 1);
+            assert_eq!(active.target[0].link_chain_id, chain);
+        }
     }
 
     #[tokio::test]

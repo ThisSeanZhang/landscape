@@ -1,0 +1,11 @@
+
+[[flow_rules]]
+flow_id = 7
+enable = true
+remark = "Dual-stack failover"
+balance_mode = { t = "failover" }
+flow_match_rules = [{ mode = { t = "mac", mac_addr = "02:00:00:00:10:07" } }]
+flow_targets = [
+    { target = { t = "interface", name = "wan1", link_id = "af920f22-0000-4000-8000-000000000002" }, weight = 10 },
+    { target = { t = "interface", name = "wan0", link_id = "af920f22-0000-4000-8000-000000000001" }, weight = 20 },
+]

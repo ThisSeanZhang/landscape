@@ -810,9 +810,7 @@ function actionTagType(
                     <FlowExhibit v-else :flow_id="v.egress.target_flow_id" />
                     <n-tag size="small" :bordered="false" type="default">
                       {{
-                        v.egress.balance_mode.t === "five_tuple"
-                          ? t("flow.trace.balance_mode_five_tuple")
-                          : t("flow.trace.balance_mode_dst_ip")
+                        t(`flow.trace.balance_mode_${v.egress.balance_mode.t}`)
                       }}
                     </n-tag>
                   </n-flex>
@@ -840,7 +838,9 @@ function actionTagType(
                             cand.is_docker,
                           )
                         }}
-                        ({{ formatWeightPercent(cand.weight_bps) }})
+                        <span v-if="v.egress.balance_mode.t !== 'failover'">
+                          ({{ formatWeightPercent(cand.weight_bps) }})
+                        </span>
                       </n-tag>
                     </n-flex>
                     <n-text

@@ -5,7 +5,7 @@
 //! every [`WanRouteEvent`](super::WanRouteEvent); the join itself lives here
 //! next to the WAN state it reads.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
 
 use landscape_common::{
     database::FlowId,
@@ -68,56 +68,81 @@ fn filter_healthy_flow_targets(
     resolved.into_iter().map(|(_, route, weight)| (route, weight)).collect()
 }
 
-pub(super) fn collect_target_refresh_result(
-    flow_configs: &[FlowConfig],
-    wan_infos: &WanRoutesByOwner,
-    link_healths: &LinkHealths,
-) -> HashMap<FlowId, Vec<WanTargetCandidate>> {
-    let mut result = HashMap::new();
-
-    for flow_config in flow_configs {
-        let targets = if flow_config.enable {
-            let resolved: Vec<(RouteOwner, WanRouteTarget, u32)> = flow_config
-                .flow_targets
-                .iter()
-                .filter_map(|target| {
-                    let owner = route_owner_of(&target.target);
-                    wan_infos.get(&owner).cloned().map(|route| (owner, route, target.weight))
-                })
-                .collect();
-            filter_healthy_flow_targets(flow_config.flow_id, resolved, link_healths)
-                .into_iter()
-                .map(|(route, weight)| WanTargetCandidate::from_target(&route, weight))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        result.insert(flow_config.flow_id, targets);
-    }
-
-    result
+fn balanced_targets(
+    flow: &FlowConfig,
+    routes: &WanRoutesByOwner,
+    healths: &LinkHealths,
+) -> Vec<WanTargetCandidate> {
+    let resolved = flow
+        .flow_targets
+        .iter()
+        .filter_map(|target| {
+            let owner = route_owner_of(&target.target);
+            routes.get(&owner).cloned().map(|route| (owner, route, target.weight))
+        })
+        .collect();
+    filter_healthy_flow_targets(flow.flow_id, resolved, healths)
+        .into_iter()
+        .map(|(route, weight)| WanTargetCandidate::from_target(&route, weight))
+        .collect()
 }
 
-fn warn_fully_unresolved_flows(
+/// IPv4 leads. IPv6 follows its owner when available and can fail over by
+/// itself without changing IPv4. Within each family, fail open if every
+/// resolved owner is unhealthy. min_by_key keeps the first equal priority.
+fn failover_targets(
+    flow: &FlowConfig,
+    v4: &WanRoutesByOwner,
+    v6: &WanRoutesByOwner,
+    healths: &LinkHealths,
+) -> (Vec<WanTargetCandidate>, Vec<WanTargetCandidate>) {
+    let choose = |routes: &WanRoutesByOwner, preferred: Option<&RouteOwner>| {
+        flow.flow_targets
+            .iter()
+            .filter(|target| target.weight > 0)
+            .filter_map(|target| {
+                let owner = route_owner_of(&target.target);
+                let route = routes.get(&owner)?;
+                let available = is_owner_available(healths, &owner);
+                let follows_v4 = preferred == Some(&owner);
+                let rank = (available, follows_v4, target.weight);
+                Some((rank, owner, WanTargetCandidate::from_target(route, 1)))
+            })
+            .min_by_key(|(rank, _, _)| Reverse(*rank))
+    };
+    let ipv4 = choose(v4, None);
+    let ipv6 = choose(v6, ipv4.as_ref().map(|(_, owner, _)| owner));
+    let single = |(_, _, candidate)| candidate;
+    (ipv4.into_iter().map(single).collect(), ipv6.into_iter().map(single).collect())
+}
+
+pub(super) fn collect_target_batch(
     flow_configs: &[FlowConfig],
-    ipv4_result: &HashMap<FlowId, Vec<WanTargetCandidate>>,
-    ipv6_result: &HashMap<FlowId, Vec<WanTargetCandidate>>,
-) {
-    for flow_config in flow_configs {
-        if !flow_config.enable || flow_config.flow_targets.is_empty() {
+    v4: &WanRoutesByOwner,
+    v6: &WanRoutesByOwner,
+    healths: &LinkHealths,
+) -> WanTargetBatch {
+    let mut batch = WanTargetBatch::default();
+    for flow in flow_configs {
+        let id = flow.flow_id;
+        if !flow.enable {
+            batch.v4.push(FlowWanTargets::clear(id));
+            batch.v6.push(FlowWanTargets::clear(id));
             continue;
         }
-        let unresolved = |result: &HashMap<FlowId, Vec<_>>| {
-            result.get(&flow_config.flow_id).is_none_or(|t| t.is_empty())
+        let (ipv4, ipv6) = match flow.balance_mode {
+            FlowBalanceMode::Failover => failover_targets(flow, v4, v6, healths),
+            FlowBalanceMode::DstIp | FlowBalanceMode::FiveTuple => {
+                (balanced_targets(flow, v4, healths), balanced_targets(flow, v6, healths))
+            }
         };
-        if unresolved(ipv4_result) && unresolved(ipv6_result) {
-            tracing::warn!(
-                flow_id = flow_config.flow_id,
-                "flow targets resolve to no WAN route in either address family; the flow's traffic is dropped until its link returns"
-            );
+        if !flow.flow_targets.is_empty() && ipv4.is_empty() && ipv6.is_empty() {
+            tracing::warn!(flow_id = id, "flow has no eligible WAN route in either address family");
         }
+        batch.v4.push(FlowWanTargets::with_mode(id, flow.balance_mode, ipv4));
+        batch.v6.push(FlowWanTargets::with_mode(id, flow.balance_mode, ipv6));
     }
+    batch
 }
 
 impl IpRouteService {
@@ -130,37 +155,8 @@ impl IpRouteService {
         let ipv6_wan_infos = self.clone_ipv6_wan_infos().await;
         let link_healths = self.clone_link_healths().await;
 
-        let ipv4_result =
-            collect_target_refresh_result(flow_configs, &ipv4_wan_infos, &link_healths);
-        let ipv6_result =
-            collect_target_refresh_result(flow_configs, &ipv6_wan_infos, &link_healths);
-
-        warn_fully_unresolved_flows(flow_configs, &ipv4_result, &ipv6_result);
-
-        let balance_modes: HashMap<FlowId, FlowBalanceMode> = flow_configs
-            .iter()
-            .map(|cfg| {
-                let mode = if cfg.enable { cfg.balance_mode } else { FlowBalanceMode::DstIp };
-                (cfg.flow_id, mode)
-            })
-            .collect();
-
-        let batch = WanTargetBatch::new(
-            ipv4_result
-                .into_iter()
-                .map(|(flow_id, candidates)| {
-                    let mode = balance_modes.get(&flow_id).copied().unwrap_or_default();
-                    FlowWanTargets::with_mode(flow_id, mode, candidates)
-                })
-                .collect(),
-            ipv6_result
-                .into_iter()
-                .map(|(flow_id, candidates)| {
-                    let mode = balance_modes.get(&flow_id).copied().unwrap_or_default();
-                    FlowWanTargets::with_mode(flow_id, mode, candidates)
-                })
-                .collect(),
-        );
+        let batch =
+            collect_target_batch(flow_configs, &ipv4_wan_infos, &ipv6_wan_infos, &link_healths);
         match self.dataplane.replace_wan_targets(&batch).await {
             Ok(outcome) if outcome.needs_cache_invalidation() => {
                 self.dataplane.invalidate_lan_cache();
