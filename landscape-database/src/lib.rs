@@ -29,8 +29,8 @@ pub mod flow_rule;
 pub mod geo_ip;
 pub mod geo_site;
 
-pub mod route_lan;
 pub mod route_wan;
+pub mod static_route;
 
 pub mod static_nat_mapping_v4;
 pub mod static_nat_mapping_v6;

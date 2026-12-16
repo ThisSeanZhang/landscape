@@ -21,7 +21,7 @@ use crate::domain::iface::NetworkIfaceConfig;
 use crate::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
 use crate::domain::lan::ipv6::LanIPv6ServiceConfigV2;
 use crate::domain::lan::network::{LanNetworkConfig, LanNetworkMemberConfig, OrphanLanService};
-use crate::domain::lan::route::RouteLanServiceConfig;
+use crate::domain::lan::route::StaticRouteConfig;
 use crate::domain::lan::wifi::WifiServiceConfig;
 use crate::domain::static_nat::config4::StaticNatMappingV4Config;
 use crate::domain::static_nat::config6::StaticNatMappingV6Config;
@@ -77,7 +77,7 @@ pub struct InitConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub geo_sites: Vec<GeoSiteSourceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub route_lans: Vec<RouteLanServiceConfig>,
+    pub static_routes: Vec<StaticRouteConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub route_wans: Vec<RouteWanServiceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

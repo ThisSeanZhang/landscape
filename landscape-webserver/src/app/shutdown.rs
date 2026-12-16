@@ -67,7 +67,6 @@ impl LandscapeApp {
             tokio::join!(
                 self.managed.wan_link_service.get_service().stop_all(),
                 self.managed.route_wan_service.get_service().stop_all(),
-                self.managed.route_lan_service.get_service().stop_all(),
                 self.managed.dhcp_v4_server_service.get_service().stop_all(),
                 self.managed.lan_ipv6_service.get_service().stop_all(),
                 self.managed.wifi_service.get_service().stop_all(),

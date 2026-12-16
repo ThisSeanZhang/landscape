@@ -6,41 +6,20 @@ use uuid::Uuid;
 use crate::database::repository::LandscapeDBStore;
 use crate::net::MacAddr;
 use crate::route::{LanRouteInfo, LanRouteMode};
-use crate::service::manager::ServiceKeyProvider;
+use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct RouteLanServiceConfig {
-    pub lan_network_id: Uuid,
+pub struct StaticRouteConfig {
+    #[serde(default = "gen_database_uuid")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub id: Uuid,
+    pub lan_network_id: Option<Uuid>,
     pub enable: bool,
     #[serde(default = "get_f64_timestamp")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,
-    pub static_routes: Option<Vec<StaticRouteConfig>>,
-}
-
-impl ServiceKeyProvider for RouteLanServiceConfig {
-    fn service_key(&self) -> String {
-        self.lan_network_id.to_string()
-    }
-}
-
-impl LandscapeDBStore<Uuid> for RouteLanServiceConfig {
-    fn get_id(&self) -> Uuid {
-        self.lan_network_id
-    }
-    fn get_update_at(&self) -> f64 {
-        self.update_at
-    }
-    fn set_update_at(&mut self, ts: f64) {
-        self.update_at = ts;
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct StaticRouteConfig {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub next_hop: IpAddr,
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
@@ -57,7 +36,7 @@ impl StaticRouteConfig {
         mac: Option<MacAddr>,
     ) -> LanRouteInfo {
         LanRouteInfo {
-            vid: Some(vid),
+            vid: (vid != 0).then_some(vid),
             ifindex,
             iface_name: iface_name.to_string(),
             iface_ip: self.subnet,
@@ -68,7 +47,30 @@ impl StaticRouteConfig {
     }
 }
 
-crate::impl_trivial_validatable!(RouteLanServiceConfig);
+impl LandscapeDBStore<Uuid> for StaticRouteConfig {
+    fn get_id(&self) -> Uuid {
+        self.id
+    }
+    fn get_update_at(&self) -> f64 {
+        self.update_at
+    }
+    fn set_update_at(&mut self, ts: f64) {
+        self.update_at = ts;
+    }
+}
+
+impl crate::database::validator::ValidatableConfig for StaticRouteConfig {
+    fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
+        if self.next_hop.is_ipv4() != self.subnet.is_ipv4()
+            || self.sub_prefix > if self.subnet.is_ipv4() { 32 } else { 128 }
+        {
+            return Err(
+                crate::domain::lan::network::error::LanNetworkConfigError::InvalidRoute.into()
+            );
+        }
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -78,6 +80,10 @@ mod tests {
 
     fn route() -> StaticRouteConfig {
         StaticRouteConfig {
+            id: Uuid::new_v4(),
+            lan_network_id: None,
+            enable: true,
+            update_at: 0.0,
             next_hop: IpAddr::V4(Ipv4Addr::new(192, 168, 50, 199)),
             subnet: IpAddr::V4(Ipv4Addr::new(10, 88, 0, 0)),
             sub_prefix: 24,

@@ -4,7 +4,7 @@ use landscape_common::domain::{
     lan::{
         dhcpv4::config::DHCPv4ServiceConfig,
         network::{
-            LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError, svi_name,
+            LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError,
             validate_iface_modes,
         },
     },
@@ -24,13 +24,13 @@ use crate::{
     enrolled_device::entity as device,
     lan_ipv6_v2::entity as ipv6,
     repository::TryFromModel,
-    route_lan::entity as route,
+    static_route::entity as route,
     validator::reject,
     writer::{StoreWriter, UpsertErr, txn_retry_loop},
 };
 
 pub(super) async fn read_topology(txn: &DatabaseTransaction) -> Result<LanTopology, DbError> {
-    // Stable order for the UI and revision, independent of insertion order.
+    // Stable order for the UI, independent of insertion order.
     let networks = network::Entity::find()
         .order_by_asc(network::Column::Vid)
         .all(txn)
@@ -152,7 +152,7 @@ pub(super) async fn clear_dependencies(
     txn: &DatabaseTransaction,
     old: &LanNetworkConfig,
 ) -> Result<DeletedLanNetwork, DbError> {
-    let iface_name = svi_name(old.vid);
+    let iface_name = old.iface_name();
     let dhcp = dhcp::Entity::find_by_id(old.id)
         .one(txn)
         .await
@@ -183,7 +183,16 @@ pub(super) async fn clear_dependencies(
     }
     dhcp::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
     ipv6::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
-    route::Entity::delete_by_id(old.id).exec(txn).await.map_err(DbError::database)?;
+    route::Entity::update_many()
+        .col_expr(
+            route::Column::LanNetworkId,
+            sea_orm::sea_query::Expr::val(Option::<DBId>::None).into(),
+        )
+        .col_expr(route::Column::UpdateAt, sea_orm::sea_query::Expr::val(now).into())
+        .filter(route::Column::LanNetworkId.eq(old.id))
+        .exec(txn)
+        .await
+        .map_err(DbError::database)?;
     member::Entity::delete_many()
         .filter(member::Column::LanNetworkId.eq(old.id))
         .exec(txn)
@@ -259,6 +268,7 @@ impl LanNetworkMemberRepository {
                     result.insert(id, change.new);
                 }
             }
+            super::repository::validate_ownership(&read_topology(txn).await?)?;
             Ok(result.into_values().collect())
         })
     }

@@ -23,7 +23,6 @@ use landscape::{
     lan_service::lan_dhcp4_service::DHCPv4ServerManagerService,
     lan_service::lan_ipv6_service::LanIPv6ManagerService,
     lan_service::lan_network_service::LanNetworkService,
-    lan_service::lan_route_service::RouteLanServiceManagerService,
     metric::MetricService,
     netlink::NetlinkClient,
     sys_service::route::IpRouteService,
@@ -336,14 +335,6 @@ pub(crate) async fn build_app(
         );
     }
 
-    let lan_routes = lan_network_service.effective_routes().await?;
-    let route_lan_service = RouteLanServiceManagerService::new(
-        db_store_provider.clone(),
-        &lan_routes,
-        route_service.clone(),
-        ebpf_rt.clone().lan_route(),
-    )
-    .await;
     let route_wan_service = RouteWanServiceManagerService::new(
         db_store_provider.clone(),
         event_handle.subscribe_iface(),
@@ -388,13 +379,17 @@ pub(crate) async fn build_app(
     .await;
 
     // Start member forwarding after the SVI services have begun publishing routes.
-    let lan_lifecycle = Arc::new(crate::app::lan_lifecycle::LanLifecycle::new(
-        ebpf_rt.clone(),
-        bridge_mac,
-        lan_network_service.list().await?,
-        &lan_routes,
-        initial,
-    ));
+    let lan_lifecycle = Arc::new(
+        crate::app::lan_lifecycle::LanLifecycle::new(
+            ebpf_rt.clone(),
+            bridge_mac,
+            lan_network_service.list().await?,
+            lan_network_service.static_routes().await?,
+            route_service.clone(),
+            initial,
+        )
+        .await,
+    );
 
     let docker_service = LandscapeDockerService::new(home_path.clone(), route_service.clone());
 
@@ -440,7 +435,6 @@ pub(crate) async fn build_app(
             dhcp_v4_server_service,
             lan_network_service,
             lan_lifecycle,
-            route_lan_service,
             route_wan_service,
             iface_config_service,
             wan_link_service,

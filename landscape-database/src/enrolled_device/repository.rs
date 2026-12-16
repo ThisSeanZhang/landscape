@@ -377,7 +377,10 @@ mod tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let network = provider
             .lan_network_store()
-            .checked_upsert(serde_json::from_value(serde_json::json!({"vid":1})).unwrap())
+            .checked_upsert(
+                serde_json::from_value(serde_json::json!({"mode":{"t":"vlan_filtering","vid":1}}))
+                    .unwrap(),
+            )
             .await
             .unwrap()
             .new;

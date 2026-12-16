@@ -9,7 +9,6 @@ impl LandscapeApp {
     pub(crate) async fn apply_lan_network_deleted(&self, deleted: DeletedLanNetwork) {
         let managed = &self.managed;
         let key = deleted.id.to_string();
-        managed.route_lan_service.get_service().stop_service(key.clone()).await;
         managed.lan_ipv6_service.get_service().stop_service(key).await;
         managed
             .dhcp_v4_server_service

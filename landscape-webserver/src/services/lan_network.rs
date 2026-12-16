@@ -3,8 +3,8 @@ use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
 use landscape_common::domain::lan::network::{
-    CreateLanNetworkConfig, LanIfaceStatus, LanNetworkConfig, LanNetworkMemberConfig,
-    LanTopologySnapshot, ReplaceLanTopology, UpdateLanNetworkConfig,
+    CreateLanNetworkConfig, LanIfaceStatus, LanNetworkConfig, LanNetworkMemberConfig, LanTopology,
+    UpdateLanNetworkConfig,
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -17,8 +17,7 @@ use crate::{
 pub fn get_lan_network_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(lan_switch_status))
-        .routes(routes!(get_lan_topology, replace_lan_topology))
-        .routes(routes!(validate_lan_topology))
+        .routes(routes!(get_lan_topology))
         .routes(routes!(get_lan_iface_memberships, replace_lan_iface_memberships))
         .routes(routes!(list_lan_networks, create_lan_network))
         .routes(routes!(get_lan_network, update_lan_network, delete_lan_network))
@@ -28,47 +27,9 @@ pub fn get_lan_network_paths() -> OpenApiRouter<LandscapeApp> {
 
 /// Read networks and memberships from one database snapshot.
 #[utoipa::path(get, path="/lan-networks/topology", tag="LAN Network",
-    responses((status=200, description="Versioned LAN topology", body=CommonApiResp<LanTopologySnapshot>)))]
-async fn get_lan_topology(
-    State(app): State<LandscapeApp>,
-) -> LandscapeApiResult<LanTopologySnapshot> {
-    LandscapeApiResp::success(app.managed.lan_network_service.topology_snapshot().await?)
-}
-
-/// Check the proposed final configuration and revision without writing or touching the kernel.
-#[utoipa::path(post, path="/lan-networks/topology/validate", tag="LAN Network",
-    request_body=ReplaceLanTopology,
-    responses((status=200, description="Valid LAN topology"),
-              (status=409, description="Stale revision or conflicting VLAN membership"),
-              (status=422, description="Invalid LAN topology or deletion list")))]
-async fn validate_lan_topology(
-    State(app): State<LandscapeApp>,
-    JsonBody(body): JsonBody<ReplaceLanTopology>,
-) -> LandscapeApiResult<()> {
-    app.managed.lan_network_service.validate_replacement(&body).await?;
-    LandscapeApiResp::success(())
-}
-
-/// Replace the complete topology. Omitted memberships are removed. Removed LANs
-/// must also appear in delete_ids, which deletes their services and unbinds devices.
-#[utoipa::path(put, path="/lan-networks/topology", tag="LAN Network",
-    request_body=ReplaceLanTopology,
-    responses((status=200, description="Saved LAN topology", body=CommonApiResp<LanTopologySnapshot>),
-              (status=409, description="Stale revision or conflicting VLAN membership"),
-              (status=422, description="Invalid LAN topology or deletion list"),
-              (status=503, description="Saved, pending kernel retry. Reload the topology before editing again.")))]
-async fn replace_lan_topology(
-    State(app): State<LandscapeApp>,
-    JsonBody(body): JsonBody<ReplaceLanTopology>,
-) -> LandscapeApiResult<LanTopologySnapshot> {
-    let mut state = app.managed.lan_lifecycle.state.lock().await;
-    let (snapshot, deleted) = app.managed.lan_network_service.replace_topology(&body).await?;
-    for network in deleted {
-        state.forget(network.id);
-        app.apply_lan_network_deleted(network).await;
-    }
-    app.apply_lan(&mut state).await?;
-    LandscapeApiResp::success(snapshot)
+    responses((status=200, description="LAN topology", body=CommonApiResp<LanTopology>)))]
+async fn get_lan_topology(State(app): State<LandscapeApp>) -> LandscapeApiResult<LanTopology> {
+    LandscapeApiResp::success(app.managed.lan_network_service.topology().await?)
 }
 
 #[utoipa::path(get, path="/lan-networks", tag="LAN Network",
@@ -202,7 +163,8 @@ struct LanSwitchStatus {
     responses((status=200, description="Switch reconciliation status", body=CommonApiResp<LanSwitchStatus>)))]
 async fn lan_switch_status(State(app): State<LandscapeApp>) -> LandscapeApiResult<LanSwitchStatus> {
     let state = app.managed.lan_lifecycle.state.lock().await;
-    let live = landscape::netlink::lan_switch::snapshot()
+    let networks = app.managed.lan_network_service.list().await?;
+    let live = landscape::netlink::lan_switch::live_lans(&networks)
         .await
         .map_err(|error| landscape_common::database::error::DbError::Internal(error.to_string()))?;
     let (ifaces, svis) = live

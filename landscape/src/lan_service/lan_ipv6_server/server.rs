@@ -417,7 +417,7 @@ async fn handle_dhcp_msg(
         for (prefix, len) in &change.new_routes {
             add_route_via(*prefix, *len, client_ll, iface_name, Some(change.valid_time));
             let lan_info = LanRouteInfo {
-                vid: Some(vid),
+                vid: (vid != 0).then_some(vid),
                 ifindex: link_ifindex,
                 iface_name: iface_name.to_string(),
                 iface_ip: IpAddr::V6(*prefix),
@@ -601,7 +601,7 @@ pub async fn start_ipv6_lan_server(
         set_iface_ip(sn.sub_router, sn.sub_prefix_len, &iface_name, None, None);
         add_route(sn.sub_prefix, sn.sub_prefix_len, &iface_name, None);
         let lan_info = LanRouteInfo {
-            vid: Some(vid),
+            vid: (vid != 0).then_some(vid),
             ifindex: link_ifindex,
             iface_name: iface_name.clone(),
             iface_ip: IpAddr::V6(sn.sub_router),
@@ -829,7 +829,7 @@ pub async fn start_ipv6_lan_server(
                     set_iface_ip(sn.sub_router, sn.sub_prefix_len, &iface_name, None, None);
                     add_route(sn.sub_prefix, sn.sub_prefix_len, &iface_name, None);
                     let lan_info = LanRouteInfo {
-                        vid: Some(vid),
+                        vid: (vid!=0).then_some(vid),
                         ifindex: link_ifindex,
                         iface_name: iface_name.clone(),
                         iface_ip: IpAddr::V6(sn.sub_router),

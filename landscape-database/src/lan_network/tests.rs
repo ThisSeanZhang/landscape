@@ -4,16 +4,16 @@ use landscape_common::domain::init::InitConfig;
 use landscape_common::domain::lan::network::{
     LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError as Error,
 };
-use landscape_common::domain::lan::{
-    dhcpv4::config::DHCPv4ServiceConfig,
-    network::{LanTopologySnapshot, ReplaceLanTopology},
-};
+
 use serde_json::json;
 
 use crate::provider::LandscapeDBServiceProvider;
 
 fn network(vid: u16) -> LanNetworkConfig {
-    serde_json::from_value(json!({"vid":vid, "name":format!("net{vid}")})).unwrap()
+    serde_json::from_value(
+        json!({"mode":{"t":"vlan_filtering","vid":vid}, "name":format!("net{vid}")}),
+    )
+    .unwrap()
 }
 
 fn member(lan: &LanNetworkConfig, name: &str, tagged: bool) -> LanNetworkMemberConfig {
@@ -57,14 +57,41 @@ async fn wire_vid_and_switch_vid_are_mutually_exclusive_in_both_directions() {
     old.create_dev_type = CreateDevType::Vlan { parent_iface_name: "p1".into(), vlan_id: 20 };
     vid_conflict(interfaces.checked_upsert(old).await.unwrap_err(), 20);
     vid_conflict(networks.checked_upsert(network(21)).await.unwrap_err(), 21);
-    lan.vid = 21;
+    lan.mode = network(21).mode;
     vid_conflict(networks.checked_upsert(lan.clone()).await.unwrap_err(), 21);
-    assert_eq!(networks.find_by_id(lan.id).await.unwrap().unwrap().vid, 20);
+    assert_eq!(networks.find_by_id(lan.id).await.unwrap().unwrap().vid(), Some(20));
     vid_conflict(
         networks.checked_upsert_many(vec![network(8), network(20)]).await.unwrap_err(),
         20,
     );
     assert_eq!(networks.list().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unassigned_interfaces_can_join_but_wan_is_rejected_in_both_directions() {
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let interfaces = db.iface_store();
+    let members = db.lan_network_member_store();
+    let lan = db.lan_network_store().checked_upsert(network(42)).await.unwrap().new;
+    let mut nic = port("p0");
+    nic.zone_type = IfaceZoneType::Undefined;
+    let mut nic = interfaces.checked_upsert(nic).await.unwrap().new;
+    let binding = members.checked_upsert(member(&lan, "p0", true)).await.unwrap().new;
+    nic.zone_type = IfaceZoneType::Wan;
+    assert!(matches!(
+        interfaces.checked_upsert(nic).await,
+        Err(DbError::Validation(ServiceConfigError::LanNetwork(Error::InvalidMember { .. })))
+    ));
+    let mut wan = port("wan0");
+    wan.zone_type = IfaceZoneType::Wan;
+    interfaces.checked_upsert(wan).await.unwrap();
+    assert!(matches!(
+        members.checked_upsert(member(&lan, "wan0", false)).await,
+        Err(DbError::Validation(ServiceConfigError::LanNetwork(Error::InvalidMember { .. })))
+    ));
+    let saved = interfaces.find_by_id("p0".into()).await.unwrap().unwrap();
+    assert_eq!(saved.zone_type, IfaceZoneType::Undefined);
+    assert_eq!(members.list().await.unwrap(), vec![binding]);
 }
 
 #[tokio::test]
@@ -147,14 +174,13 @@ async fn orphan_services_are_inactive_until_assigned_and_never_replace_existing_
         config,
         update_at: 123.0,
     };
-    let route = orphan("lost0", "route", true, "null".into());
-    let other = orphan("lost1", "route", false, "null".into());
     let dhcp = orphan(
         "lost0",
         "dhcp_v4",
         false,
         serde_json::to_string(&DHCPv4ServerConfig::default()).unwrap(),
     );
+    let other = orphan("lost1", "dhcp_v4", true, dhcp.config.clone());
     let ipv6 = orphan(
         "lost0",
         "ipv6",
@@ -171,22 +197,18 @@ async fn orphan_services_are_inactive_until_assigned_and_never_replace_existing_
     );
     db.truncate_and_fit_from(Some(InitConfig {
         lan_networks: vec![lan.clone()],
-        orphan_lan_services: vec![route.clone(), other.clone(), dhcp.clone(), ipv6.clone()],
+        orphan_lan_services: vec![other.clone(), dhcp.clone(), ipv6.clone()],
         ..Default::default()
     }))
     .await
     .unwrap();
     let networks = db.lan_network_store();
-    let routes = db.route_lan_service_store();
-    assert!(routes.list().await.unwrap().is_empty());
     assert!(db.lan_ipv6_v2_service_store().list().await.unwrap().is_empty());
     assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
-    assert!(networks.assign_orphan(route.id, crate::DBId::new_v4()).await.is_err());
-    assert_eq!(networks.list_orphans().await.unwrap().len(), 4);
-    networks.assign_orphan(route.id, lan.id).await.unwrap();
-    assert!(networks.assign_orphan(other.id, lan.id).await.is_err());
-    assert!(routes.find_by_id(lan.id).await.unwrap().unwrap().enable);
+    assert!(networks.assign_orphan(dhcp.id, crate::DBId::new_v4()).await.is_err());
+    assert_eq!(networks.list_orphans().await.unwrap().len(), 3);
     networks.assign_orphan(dhcp.id, lan.id).await.unwrap();
+    assert!(networks.assign_orphan(other.id, lan.id).await.is_err());
     assert!(!db.dhcp_v4_server_store().find_by_id(lan.id).await.unwrap().unwrap().enable);
     networks.assign_orphan(ipv6.id, lan.id).await.unwrap();
     assert!(db.lan_ipv6_v2_service_store().find_by_id(lan.id).await.unwrap().unwrap().enable);
@@ -194,7 +216,6 @@ async fn orphan_services_are_inactive_until_assigned_and_never_replace_existing_
     networks.delete_orphan(other.id).await.unwrap();
     assert!(networks.list_orphans().await.unwrap().is_empty());
     networks.delete_and_get(lan.id).await.unwrap();
-    assert!(routes.list().await.unwrap().is_empty());
     assert!(db.lan_ipv6_v2_service_store().list().await.unwrap().is_empty());
     assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
 }
@@ -269,11 +290,8 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
     assert!(db.iface_store().find_by_id("office".into()).await.unwrap().is_none());
     let port = db.iface_store().find_by_id("p0".into()).await.unwrap().unwrap();
     assert!(port.controller_name.is_none());
-    assert_eq!(port.zone_type, IfaceZoneType::Lan);
-    assert_eq!(networks.iface_for_network(lan.id).await.unwrap(), format!("ld_sw.{}", lan.vid));
-    let upgrade = networks.pending_handover().await.unwrap().unwrap();
-    assert!(upgrade.bridges["office"].contains("p0"));
-    assert!(!upgrade.bridges.contains_key("renamed"));
+    assert_eq!(port.zone_type, IfaceZoneType::Undefined);
+    assert_eq!(networks.iface_for_network(lan.id).await.unwrap(), "office");
     let pending = networks.list_orphans().await.unwrap();
     let id = pending[0].id;
     let snapshot = InitConfig {
@@ -284,7 +302,6 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
         ..Default::default()
     };
     db.truncate_and_fit_from(Some(snapshot)).await.unwrap();
-    assert!(networks.pending_handover().await.unwrap().is_none());
     assert_eq!(db.lan_network_member_store().members(lan.id).await.unwrap()[0].iface_name, "p0");
     assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
     networks.assign_orphan(id, lan.id).await.unwrap();
@@ -292,7 +309,7 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
     assert!(active.enable);
     assert_eq!(active.config.ip_range_start.to_string(), "10.0.1.12");
     let deleted = networks.delete_network(lan.id).await.unwrap();
-    assert_eq!(deleted.iface_name, format!("ld_sw.{}", lan.vid));
+    assert_eq!(deleted.iface_name, "office");
     assert_eq!(deleted.dhcp.unwrap().config.ip_range_start, active.config.ip_range_start);
     networks.ensure_iface_deletable("office").await.unwrap();
 }
@@ -330,7 +347,7 @@ async fn replace_iface_memberships_moves_pvid_atomically_and_detects_stale_sets(
 }
 
 #[tokio::test]
-async fn import_cannot_claim_switch_interfaces_or_erase_pending_handover_on_error() {
+async fn import_cannot_claim_switch_interfaces_on_error() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("upgrade.sqlite");
     super::test_support::create_legacy_lan_db(&path).await.unwrap();
@@ -352,7 +369,6 @@ async fn import_cannot_claim_switch_interfaces_or_erase_pending_handover_on_erro
             Err(DbError::Validation(_))
         ));
         assert_eq!(networks.list().await.unwrap(), original);
-        assert!(networks.pending_handover().await.unwrap().unwrap().bridges.contains_key("br_lan"));
     }
 }
 
@@ -363,19 +379,13 @@ async fn warm_upgrade_reads_gateways_with_null_legacy_mac_bindings() {
     super::test_support::create_legacy_lan_db(&path).await.unwrap();
     let db = LandscapeDBServiceProvider::file_test_db(&path).await;
     let networks = db.lan_network_store();
-    let handover = networks.pending_handover().await.unwrap().unwrap();
-    assert_eq!(handover.bridges["br_lan"], ["p0".to_owned(), "p1".to_owned()].into());
-    assert!(handover.bridges["cold"].is_empty());
-    assert!(!handover.bridges.contains_key("p2"));
-    assert_eq!(handover.gateways.len(), 2);
     let services = db.dhcp_v4_server_store().list().await.unwrap();
     assert_eq!(services.len(), 2);
     for service in services {
         let lan = networks.find_by_id(service.lan_network_id).await.unwrap().unwrap();
-        assert_eq!(handover.gateways[&lan.name], (lan.vid, service.config.server_ip_addr, 24));
+        assert_eq!(lan.iface_name(), lan.name);
+        assert!(lan.enable_routing);
     }
-    networks.complete_handover().await.unwrap();
-    assert!(networks.pending_handover().await.unwrap().is_none());
     assert_eq!(db.dhcp_v4_server_store().list().await.unwrap().len(), 2);
 }
 
@@ -441,7 +451,7 @@ async fn import_rejects_a_ninth_tag_without_replacing_the_previous_snapshot() {
             lan_networks: lans.clone(),
             lan_network_members: lans
                 .iter()
-                .map(|lan| member(lan, "p0", overflow || lan.vid != 9))
+                .map(|lan| member(lan, "p0", overflow || lan.vid() != Some(9)))
                 .collect(),
             ..Default::default()
         };
@@ -463,149 +473,71 @@ async fn import_rejects_a_ninth_tag_without_replacing_the_previous_snapshot() {
     }
 }
 
-fn edit(snapshot: &LanTopologySnapshot) -> ReplaceLanTopology {
-    ReplaceLanTopology {
-        revision: snapshot.revision.clone(),
-        topology: snapshot.topology.clone(),
-        delete_ids: vec![],
-    }
+#[tokio::test]
+async fn release_vid_before_reuse_even_if_routing_is_off() {
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let repo = db.lan_network_store();
+    let mut a = repo.checked_upsert(network(10)).await.unwrap().new;
+    let mut b = repo.checked_upsert(network(20)).await.unwrap().new;
+    let before = repo.topology().await.unwrap();
+    a.mode = network(20).mode;
+    vid_conflict(repo.update_network(a.clone()).await.unwrap_err(), 20);
+    assert_eq!(repo.topology().await.unwrap(), before);
+    a.mode = network(30).mode;
+    let mut staged = repo.update_network(a.clone()).await.unwrap();
+    assert!(matches!(repo.update_network(a).await, Err(DbError::Conflict)));
+    b.mode = network(10).mode;
+    repo.update_network(b).await.unwrap();
+    staged.mode = network(20).mode;
+    repo.update_network(staged).await.unwrap();
 }
 
 #[tokio::test]
-async fn topology_swaps_vids_and_native_ports_without_rebinding_services() {
+async fn interface_bindings_and_bridge_members_are_exclusive() {
     let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let repo = db.lan_network_store();
+    let members = db.lan_network_member_store();
+    let interface = |name: &str, bridge: bool| {
+        serde_json::from_value::<LanNetworkConfig>(
+            json!({"mode":{"t":"interface","iface_name":name,"create_bridge":bridge}}),
+        )
+        .unwrap()
+    };
     db.iface_store().checked_upsert(port("p0")).await.unwrap();
-    let repo = db.lan_network_store();
-    let empty = repo.topology_snapshot().await.unwrap();
-    let mut create = edit(&empty);
-    let (a, b, c) = (network(10), network(20), network(30));
-    create.topology.members = vec![member(&a, "p0", false), member(&b, "p0", true)];
-    create.topology.networks = vec![c, b.clone(), a.clone()];
-    repo.validate_replacement(&create).await.unwrap();
-    assert_eq!(repo.topology_snapshot().await.unwrap(), empty);
-    let (saved, deleted) = repo.replace_topology(&create).await.unwrap();
-    assert!(deleted.is_empty());
-    assert_eq!(saved.topology.networks[0].id, a.id);
-    let dhcp = db.dhcp_v4_server_store();
-    let service = dhcp.checked_upsert(DHCPv4ServiceConfig::new(a.id)).await.unwrap().new;
-    let mut swap = edit(&saved);
-    swap.topology.networks[0].vid = 20;
-    swap.topology.networks[1].vid = 10;
-    for m in &mut swap.topology.members {
-        m.tagged = !m.tagged;
-        m.update_at = f64::MAX;
-    }
-    repo.validate_replacement(&swap).await.unwrap();
-    assert_eq!(repo.topology_snapshot().await.unwrap(), saved);
-    let (after, deleted) = repo.replace_topology(&swap).await.unwrap();
-    assert!(deleted.is_empty());
-    assert_eq!(after, repo.topology_snapshot().await.unwrap());
-    assert_eq!(after.topology.networks[2], saved.topology.networks[2]);
-    assert_eq!(repo.iface_for_network(a.id).await.unwrap(), "ld_sw.20");
-    assert_eq!(repo.iface_for_network(b.id).await.unwrap(), "ld_sw.10");
-    assert_eq!(dhcp.find_by_id(a.id).await.unwrap().unwrap().update_at, service.update_at);
-    for (old, new) in saved.topology.members.iter().zip(&after.topology.members) {
-        assert_eq!(new.tagged, new.lan_network_id == a.id);
-        assert!(new.update_at > old.update_at && new.update_at < f64::MAX);
-    }
-    assert!(matches!(repo.replace_topology(&swap).await, Err(DbError::Conflict)));
-    let mut noop = edit(&after);
-    noop.topology.networks.reverse();
-    noop.topology.members.reverse();
-    assert_eq!(repo.replace_topology(&noop).await.unwrap().0, after);
+    let bridge = repo.checked_upsert(interface("br0", true)).await.unwrap().new;
+    let direct = repo.checked_upsert(interface("docker0", false)).await.unwrap().new;
+    let vlan = repo.checked_upsert(network(1)).await.unwrap().new;
+    assert!(members.save_member(direct.id, "p0".into(), false, None).await.is_err());
+    assert!(members.save_member(bridge.id, "p0".into(), true, None).await.is_err());
+    members.save_member(bridge.id, "p0".into(), false, None).await.unwrap();
+    assert!(members.save_member(vlan.id, "p0".into(), true, None).await.is_err());
+    assert!(repo.checked_upsert(interface("p0", false)).await.is_err());
+    repo.delete_network(bridge.id).await.unwrap();
+    let nic = repo.checked_upsert(interface("p0", false)).await.unwrap().new;
+    assert!(repo.ensure_iface_deletable("p0").await.is_err());
+    assert!(members.save_member(vlan.id, "p0".into(), true, None).await.is_err());
+    assert_eq!(repo.iface_for_network(nic.id).await.unwrap(), "p0");
 }
 
 #[tokio::test]
-async fn topology_rejects_stale_additions_and_requires_explicit_removals() {
+async fn static_routes_have_independent_ids_and_survive_unbinding() {
+    use landscape_common::domain::lan::route::StaticRouteConfig;
     let db = LandscapeDBServiceProvider::mem_test_db().await;
-    db.iface_store().checked_upsert(port("p0")).await.unwrap();
     let repo = db.lan_network_store();
-    let lan = repo.checked_upsert(network(10)).await.unwrap().new;
-    let dhcp = db.dhcp_v4_server_store();
-    dhcp.checked_upsert(DHCPv4ServiceConfig::new(lan.id)).await.unwrap();
-    let stale = edit(&repo.topology_snapshot().await.unwrap());
-    db.lan_network_member_store().save_member(lan.id, "p0".into(), false, None).await.unwrap();
-    assert!(matches!(repo.validate_replacement(&stale).await, Err(DbError::Conflict)));
-    assert!(matches!(repo.replace_topology(&stale).await, Err(DbError::Conflict)));
-    let saved = repo.topology_snapshot().await.unwrap();
-    let mut clear = edit(&saved);
-    clear.topology.networks.clear();
-    clear.topology.members.clear();
-    for ids in [vec![], vec![lan.id, lan.id], vec![network(20).id]] {
-        clear.delete_ids = ids;
-        assert!(matches!(
-            repo.replace_topology(&clear).await,
-            Err(DbError::Validation(ServiceConfigError::LanNetwork(Error::DeleteMismatch)))
-        ));
+    let lan = repo.checked_upsert(network(15)).await.unwrap().new;
+    let routes = db.static_route_store();
+    for subnet in ["10.0.0.0", "10.1.0.0"] {
+        let route:StaticRouteConfig=serde_json::from_value(json!({
+            "lan_network_id":lan.id,"enable":true,"subnet":subnet,"next_hop":"192.168.1.1","sub_prefix":16
+        })).unwrap();
+        routes.checked_upsert(route).await.unwrap();
     }
-    assert_eq!(repo.topology_snapshot().await.unwrap(), saved);
-    clear.delete_ids = vec![lan.id];
-    repo.validate_replacement(&clear).await.unwrap();
-    assert!(dhcp.find_by_id(lan.id).await.unwrap().is_some());
-    let (empty, deleted) = repo.replace_topology(&clear).await.unwrap();
-    assert_eq!(deleted.len(), 1);
-    assert_eq!(deleted[0].iface_name, "ld_sw.10");
-    assert!(deleted[0].dhcp.is_some());
-    assert!(empty.topology.networks.is_empty() && empty.topology.members.is_empty());
-    assert!(dhcp.find_by_id(lan.id).await.unwrap().is_none());
-}
-
-#[tokio::test]
-async fn invalid_final_topologies_preserve_the_entire_snapshot() {
-    let db = LandscapeDBServiceProvider::mem_test_db().await;
-    db.iface_store().checked_upsert_many(vec![port("p0"), vlan("p0.99", "p0", 99)]).await.unwrap();
-    let repo = db.lan_network_store();
-    let a = repo.checked_upsert(network(10)).await.unwrap().new;
-    let b = network(20);
-    let snapshot = repo.topology_snapshot().await.unwrap();
-    for (added, members) in [
-        (a.clone(), vec![]),
-        (network(10), vec![]),
-        (network(99), vec![]),
-        (b.clone(), vec![member(&a, "p0", true), member(&a, "p0", false)]),
-        (b.clone(), vec![member(&a, "p0", false), member(&b, "p0", false)]),
-        (b.clone(), vec![member(&b, "p0.99", true)]),
-        (b.clone(), vec![member(&network(40), "p0", true)]),
-        (b.clone(), vec![member(&b, "missing", false)]),
-    ] {
-        let mut body = edit(&snapshot);
-        body.topology.networks.push(added);
-        body.topology.members = members;
-        assert!(matches!(repo.validate_replacement(&body).await, Err(DbError::Validation(_))));
-        assert!(matches!(repo.replace_topology(&body).await, Err(DbError::Validation(_))));
-        assert_eq!(repo.topology_snapshot().await.unwrap(), snapshot);
-    }
-}
-
-#[tokio::test]
-async fn failure_after_cascade_rolls_back_services_and_memberships() {
-    use sea_orm::{ConnectionTrait, sea_query::Index};
-
-    let db = LandscapeDBServiceProvider::mem_test_db().await;
-    db.iface_store().checked_upsert(port("p0")).await.unwrap();
-    let repo = db.lan_network_store();
-    let lan = repo.checked_upsert(network(10)).await.unwrap().new;
-    db.lan_network_member_store().save_member(lan.id, "p0".into(), false, None).await.unwrap();
-    let dhcp = db.dhcp_v4_server_store();
-    let service = dhcp.checked_upsert(DHCPv4ServiceConfig::new(lan.id)).await.unwrap().new;
-    let saved = repo.topology_snapshot().await.unwrap();
-
-    // Inject a storage failure on the last insert, after the old LAN was removed.
-    // Display names are normally allowed to repeat.
-    let index = Index::create()
-        .name("test_unique_lan_name")
-        .table(super::entity::Entity)
-        .col(super::entity::Column::Name)
-        .unique()
-        .to_owned();
-    db.database.execute(db.database.get_database_backend().build(&index)).await.unwrap();
-    let mut body = edit(&saved);
-    body.delete_ids = vec![lan.id];
-    body.topology.members.clear();
-    body.topology.networks =
-        vec![network(20), LanNetworkConfig { name: "net20".into(), ..network(30) }];
-    repo.validate_replacement(&body).await.unwrap();
-    assert!(matches!(repo.replace_topology(&body).await, Err(DbError::Database(_))));
-    assert_eq!(repo.topology_snapshot().await.unwrap(), saved);
-    assert_eq!(dhcp.find_by_id(lan.id).await.unwrap().unwrap().update_at, service.update_at);
+    repo.delete_network(lan.id).await.unwrap();
+    let saved = routes.list().await.unwrap();
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().all(|r| r.lan_network_id.is_none()));
+    assert_ne!(saved[0].id, saved[1].id);
+    let mut stale = saved[0].clone();
+    stale.lan_network_id = Some(lan.id);
+    assert!(routes.checked_upsert(stale).await.is_err());
 }

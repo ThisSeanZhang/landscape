@@ -187,7 +187,7 @@ mod tests {
     use landscape_common::database::store::ConfigStore;
     use landscape_common::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
     use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
-    use landscape_common::domain::lan::route::RouteLanServiceConfig;
+    use landscape_common::domain::lan::route::StaticRouteConfig;
     use landscape_common::domain::lan::wifi::WifiServiceConfig;
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
     use landscape_common::domain::wan::route::RouteWanServiceConfig;
@@ -199,7 +199,10 @@ mod tests {
         provider
             .lan_network_store()
             .checked_upsert(
-                serde_json::from_value(serde_json::json!({"vid":1,"name":"br0"})).unwrap(),
+                serde_json::from_value(
+                    serde_json::json!({"mode":{"t":"vlan_filtering","vid":1},"name":"br0"}),
+                )
+                .unwrap(),
             )
             .await
             .unwrap()
@@ -270,11 +273,14 @@ mod tests {
             .await
             .unwrap();
         provider
-            .route_lan_service_store()
-            .checked_upsert(RouteLanServiceConfig {
-                lan_network_id,
+            .static_route_store()
+            .checked_upsert(StaticRouteConfig {
+                id: Uuid::new_v4(),
+                lan_network_id: Some(lan_network_id),
                 enable: true,
-                static_routes: None,
+                next_hop: "10.0.0.1".parse().unwrap(),
+                subnet: "10.1.0.0".parse().unwrap(),
+                sub_prefix: 16,
                 update_at: 0.0,
             })
             .await
@@ -306,7 +312,7 @@ mod tests {
         assert!(provider.iface_store().find_by_id("ppp-br0".to_string()).await.unwrap().is_none());
         assert!(provider.route_wan_service_store().list().await.unwrap().is_empty());
         assert_eq!(provider.dhcp_v4_server_store().list().await.unwrap().len(), 1);
-        assert_eq!(provider.route_lan_service_store().list().await.unwrap().len(), 1);
+        assert_eq!(provider.static_route_store().list().await.unwrap().len(), 1);
         assert!(provider.wifi_service_store().list().await.unwrap().is_empty());
     }
 
@@ -359,11 +365,14 @@ mod tests {
             .await
             .unwrap();
         provider
-            .route_lan_service_store()
-            .checked_upsert(RouteLanServiceConfig {
-                lan_network_id,
+            .static_route_store()
+            .checked_upsert(StaticRouteConfig {
+                id: Uuid::new_v4(),
+                lan_network_id: Some(lan_network_id),
                 enable: true,
-                static_routes: None,
+                next_hop: "10.0.0.1".parse().unwrap(),
+                subnet: "10.1.0.0".parse().unwrap(),
+                sub_prefix: 16,
                 update_at: 0.0,
             })
             .await
@@ -374,6 +383,6 @@ mod tests {
 
         assert_eq!(deleted_iface.unwrap().name, "br0");
         assert!(provider.iface_store().find_by_id("br0".to_string()).await.unwrap().is_none());
-        assert_eq!(provider.route_lan_service_store().list().await.unwrap().len(), 1);
+        assert_eq!(provider.static_route_store().list().await.unwrap().len(), 1);
     }
 }

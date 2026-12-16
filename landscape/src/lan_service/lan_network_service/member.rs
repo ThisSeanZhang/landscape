@@ -4,10 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use anyhow::{Context, Result, ensure};
 use landscape_common::domain::lan::{
     network::{LanIfaceStatus, LanNetworkConfig, LanXdpFallback},
-    route::{
-        RouteLanServiceConfig,
-        dataplane::{LanMemberConfig, LanMemberContext},
-    },
+    route::dataplane::{LanMemberConfig, LanMemberContext},
 };
 use landscape_ebpf::{
     chain::{
@@ -46,13 +43,20 @@ impl LanSwitchState {
 pub fn build_member_configs(
     state: &LanSwitchState,
     networks: &[LanNetworkConfig],
-    routes: &[RouteLanServiceConfig],
 ) -> Result<BTreeMap<u32, LanMemberConfig>> {
-    let enabled: HashSet<_> =
-        routes.iter().filter(|r| r.enable).map(|r| r.lan_network_id).collect();
     let vids: HashSet<_> =
-        networks.iter().filter(|n| enabled.contains(&n.id)).map(|n| n.vid).collect();
+        networks.iter().filter(|n| n.enable_routing).filter_map(|n| n.vid()).collect();
     let mut members = BTreeMap::new();
+    for network in networks.iter().filter(|n| n.enable_routing && n.vid().is_none()) {
+        if let Some(link) = state.gateway(network) {
+            let ctx = LanMemberContext {
+                svi_ifindex: link.index,
+                lan_vid: 0,
+                gateway_mac: link.mac,
+            };
+            members.insert(link.index, LanMemberConfig { native: Some(ctx), ..Default::default() });
+        }
+    }
     for (name, member) in &state.ports {
         let mut config = LanMemberConfig::default();
         let mut tagged = config.tagged.iter_mut();
@@ -144,6 +148,7 @@ impl LanMemberManager {
                         .iter()
                         .chain(config.tagged.iter().flatten())
                         .map(|ctx| ctx.lan_vid)
+                        .filter(|vid| *vid != 0)
                         .collect();
                 }
                 status
@@ -190,6 +195,11 @@ impl LanMemberManager {
         let mut retired = Vec::new();
         for (&index, (config, handle)) in &mut self.active {
             let valid = |c: &LanMemberContext, tagged| {
+                if c.lan_vid == 0 {
+                    return state.ports.values().any(|p| {
+                        p.vlans.is_empty() && p.link.index == index && p.link.mac == c.gateway_mac
+                    });
+                }
                 keep.svis.get(&c.svi_ifindex) == Some(&(c.lan_vid, c.gateway_mac))
                     && keep.members.get(&(c.lan_vid, index)) == Some(&tagged)
             };
@@ -212,10 +222,9 @@ impl LanMemberManager {
         rt: &EbpfRuntime,
         state: &LanSwitchState,
         networks: &[LanNetworkConfig],
-        routes: &[RouteLanServiceConfig],
     ) -> Result<()> {
         rt.set_vmac_topology(state.vmac_topology())?;
-        let desired = build_member_configs(state, networks, routes)?;
+        let desired = build_member_configs(state, networks)?;
         let mut failures = Vec::new();
         self.active.retain(|index, (_, handle)| {
             if desired.contains_key(index) {

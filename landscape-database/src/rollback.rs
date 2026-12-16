@@ -530,7 +530,7 @@ mod tests {
         assert_eq!(
             plan_0283.rollback_migrations,
             vec![
-                "m20261216_000002_lan_switch",
+                "m20261216_000002_static_routes",
                 "m20261216_000001_lan_service_bindings",
                 "m20261216_000000_lan_networks",
                 "m20261211_000001_container",

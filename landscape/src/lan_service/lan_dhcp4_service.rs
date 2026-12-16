@@ -136,7 +136,7 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
         if let Some(iface) = get_iface_by_name(&iface_name).await {
             service_status.just_change_status(ServiceStatus::Staring);
             let info = LanRouteInfo {
-                vid: Some(vid),
+                vid: (vid != 0).then_some(vid),
                 ifindex: iface.index,
                 iface_name: iface_name.clone(),
                 mac: iface.mac,

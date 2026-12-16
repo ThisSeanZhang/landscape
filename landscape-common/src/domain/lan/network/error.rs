@@ -19,9 +19,9 @@ pub enum LanNetworkConfigError {
     #[api_error(id = "lan_network.duplicate_member", status = 422)]
     DuplicateMember { id: uuid::Uuid, iface_name: String },
 
-    #[error("The deletion list must match the removed LANs exactly")]
-    #[api_error(id = "lan_network.delete_mismatch", status = 422)]
-    DeleteMismatch,
+    #[error("Invalid static route address family or prefix length")]
+    #[api_error(id = "lan_network.invalid_route", status = 422)]
+    InvalidRoute,
 
     #[error("LAN VID ({vid}) must be between 1 and 4094")]
     #[api_error(id = "lan_network.invalid_vid", status = 422)]

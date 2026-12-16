@@ -300,7 +300,7 @@ impl LandscapeConfigService {
             dhcpv4_services: self.store.dhcp_v4_server_store().list().await?,
             geo_ips: self.store.geo_ip_rule_store().list().await?,
             geo_sites: self.store.geo_site_rule_store().list().await?,
-            route_lans: self.store.route_lan_service_store().list().await?,
+            static_routes: self.store.static_route_store().list().await?,
             route_wans: self.store.route_wan_service_store().list().await?,
             static_nat_mappings_v4: self.store.static_nat_mapping_v4_store().list().await?,
             static_nat_mappings_v6: self.store.static_nat_mapping_v6_store().list().await?,

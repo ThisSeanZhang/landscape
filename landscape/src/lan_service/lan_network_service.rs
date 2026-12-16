@@ -2,9 +2,9 @@
 mod member;
 pub use member::{LanMemberManager, build_member_configs};
 mod startup;
-use landscape_common::domain::lan::route::RouteLanServiceConfig;
+use landscape_common::domain::lan::route::StaticRouteConfig;
 pub use startup::bridge_mac;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -12,8 +12,8 @@ use landscape_common::database::{
     error::DbError, store::ConfigStore, validator::ValidatableConfig,
 };
 use landscape_common::domain::lan::network::{
-    CreateLanNetworkConfig, LanNetworkConfig, LanNetworkMemberConfig, LanTopologySnapshot,
-    OrphanLanService, ReplaceLanTopology, error::LanNetworkConfigError,
+    CreateLanNetworkConfig, LanNetworkConfig, LanNetworkMemberConfig, LanNetworkMode,
+    OrphanLanService, error::LanNetworkConfigError,
 };
 use landscape_common::net::MacAddr;
 use landscape_database::lan_network::{
@@ -47,52 +47,17 @@ impl LanNetworkService {
         }
     }
 
-    /// Only explicit legacy records are persisted. In their absence an address
-    /// service owns the lifetime of the SVI route and the member ingress hooks.
-    pub async fn effective_routes(&self) -> Result<Vec<RouteLanServiceConfig>, DbError> {
-        let mut routes: BTreeMap<_, _> = self
-            .db
-            .route_lan_service_store()
-            .list()
-            .await?
-            .into_iter()
-            .map(|r| (r.lan_network_id, r))
-            .collect();
-        let dhcp = self.db.dhcp_v4_server_store().list().await?;
-        let ipv6 = self.db.lan_ipv6_v2_service_store().list().await?;
-        let v4 = dhcp.into_iter().filter(|c| c.enable).map(|c| c.lan_network_id);
-        let v6 = ipv6.into_iter().filter(|c| c.enable).map(|c| c.lan_network_id);
-        for lan_network_id in v4.chain(v6) {
-            // Explicit opt-outs and static routes take precedence, even on dual-stack LANs.
-            routes.entry(lan_network_id).or_insert(RouteLanServiceConfig {
-                lan_network_id,
-                enable: true,
-                update_at: 0.0,
-                static_routes: None,
-            });
-        }
-        Ok(routes.into_values().collect())
+    pub async fn static_routes(&self) -> Result<Vec<StaticRouteConfig>, DbError> {
+        self.db.static_route_store().list().await
     }
 
-    pub async fn topology_snapshot(&self) -> Result<LanTopologySnapshot, DbError> {
-        self.networks.topology_snapshot().await
-    }
-
-    pub async fn validate_replacement(&self, request: &ReplaceLanTopology) -> Result<(), DbError> {
-        self.networks.validate_replacement(request).await
-    }
-
-    pub async fn replace_topology(
-        &self,
-        request: &ReplaceLanTopology,
-    ) -> Result<(LanTopologySnapshot, Vec<DeletedLanNetwork>), DbError> {
-        let _guard = self.topology_lock.lock().await;
-        self.networks.replace_topology(request).await
+    pub async fn topology(&self) -> Result<LanTopology, DbError> {
+        self.networks.topology().await
     }
 
     pub async fn list(&self) -> Result<Vec<LanNetworkConfig>, DbError> {
         let mut networks = self.networks.list().await?;
-        networks.sort_by_key(|n| n.vid);
+        networks.sort_by_key(|n| (n.vid(), n.iface_name()));
         Ok(networks)
     }
 
@@ -108,6 +73,13 @@ impl LanNetworkService {
         config: CreateLanNetworkConfig,
     ) -> Result<LanNetworkConfig, DbError> {
         let _guard = self.topology_lock.lock().await;
+        if let LanNetworkMode::Interface { iface_name, create_bridge: true } = &config.mode
+            && crate::get_iface_by_name(iface_name).await.is_some()
+        {
+            return Err(DbError::Validation(
+                LanNetworkConfigError::IfaceInUse { iface_name: iface_name.clone() }.into(),
+            ));
+        }
         Ok(self.networks.checked_upsert(config.into()).await?.new)
     }
 
@@ -176,7 +148,7 @@ impl LanNetworkService {
     }
 
     pub async fn switch_plan(&self, bridge_mac: MacAddr) -> Result<LanSwitchPlan> {
-        build_plan(self.networks.topology().await?, bridge_mac)
+        build_plan(&self.networks.topology().await?, bridge_mac)
     }
 
     /// Call only after stopping consumers of retiring interfaces. Always read
@@ -189,45 +161,58 @@ impl LanNetworkService {
         current: Option<&lan_switch::LanSwitchState>,
     ) -> Result<SwitchUpdate> {
         let _guard = self.topology_lock.lock().await;
-        let plan = self.switch_plan(bridge_mac).await?;
+        let topology = self.topology().await?;
+        let plan = build_plan(&topology, bridge_mac)?;
         members.prepare_switch(rt, current, &plan)?;
-        let update = self.apply_plan(&plan).await?;
+        let update = self.apply_plan(&plan, &topology, &HashMap::new()).await?;
         rt.set_vmac_topology(update.state.vmac_topology())?;
         Ok(update)
     }
 
     pub async fn reconcile(&self, bridge_mac: MacAddr) -> Result<SwitchUpdate> {
         let _guard = self.topology_lock.lock().await;
-        let plan = self.switch_plan(bridge_mac).await?;
-        self.apply_plan(&plan).await
+        let topology = self.topology().await?;
+        let plan = build_plan(&topology, bridge_mac)?;
+        self.apply_plan(&plan, &topology, &HashMap::new()).await
     }
 
-    async fn apply_plan(&self, plan: &LanSwitchPlan) -> Result<SwitchUpdate> {
-        self.restore_missing_vlans(plan).await?;
-        lan_switch::reconcile(plan).await
+    async fn apply_plan(
+        &self,
+        plan: &LanSwitchPlan,
+        topology: &LanTopology,
+        legacy: &HashMap<Uuid, String>,
+    ) -> Result<SwitchUpdate> {
+        self.restore_missing_vlans(topology).await?;
+        lan_switch::reconcile_lans(plan, topology, legacy).await
     }
 }
 
-fn build_plan(snapshot: LanTopology, bridge_mac: MacAddr) -> Result<LanSwitchPlan> {
+fn build_plan(snapshot: &LanTopology, bridge_mac: MacAddr) -> Result<LanSwitchPlan> {
     let mut plan = LanSwitchPlan {
         bridge_mac,
         vlans: Default::default(),
         ports: Default::default(),
     };
     let mut vids = HashMap::with_capacity(snapshot.networks.len());
-    for network in snapshot.networks {
+    for network in &snapshot.networks {
         network.validate()?;
-        let vid = network.vid;
+        let vid = network.vid();
         ensure!(vids.insert(network.id, vid).is_none(), "duplicate LAN {}", network.id);
+        let Some(vid) = vid else {
+            continue;
+        };
         ensure!(plan.vlans.insert(vid, network.mac).is_none(), "duplicate LAN VID {vid}");
     }
 
-    for member in snapshot.members {
+    for member in &snapshot.members {
         member.validate()?;
-        let name = member.iface_name;
+        let name = &member.iface_name;
         let &vid = vids
             .get(&member.lan_network_id)
             .with_context(|| format!("unknown LAN {} for {name}", member.lan_network_id))?;
+        let Some(vid) = vid else {
+            continue;
+        };
         let mode = if member.tagged { PortMode::Tagged } else { PortMode::Untagged };
         let port = plan.ports.entry(name.clone()).or_default();
         ensure!(port.insert(vid, mode).is_none(), "duplicate membership for {name} VID {vid}");

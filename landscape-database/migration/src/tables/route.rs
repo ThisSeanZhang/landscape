@@ -27,3 +27,15 @@ pub enum RouteLanServiceConfigsV2 {
     UpdateAt,
     StaticRoutes,
 }
+
+#[derive(DeriveIden)]
+pub enum StaticRoutes {
+    Table,
+    Id,
+    Enable,
+    LanNetworkId,
+    NextHop,
+    Subnet,
+    SubPrefix,
+    UpdateAt,
+}

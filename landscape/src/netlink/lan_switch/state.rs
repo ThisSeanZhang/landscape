@@ -49,6 +49,7 @@ pub(super) struct Link {
     pub up: bool,
     pub mac: Option<MacAddr>,
     pub owned: bool,
+    pub managed_bridge: bool,
     pub kind: Option<InfoKind>,
     protocol: Option<VlanProtocol>,
     vid: Option<u16>,
@@ -68,7 +69,10 @@ impl Link {
         for attr in msg.attributes {
             match attr {
                 LinkAttribute::IfName(value) => name = Some(value),
-                LinkAttribute::Group(value) => link.owned = value == OWNER_GROUP,
+                LinkAttribute::Group(value) => {
+                    link.owned = value == OWNER_GROUP;
+                    link.managed_bridge = value == super::interface::BRIDGE_GROUP;
+                }
                 LinkAttribute::Controller(index) => link.controller = Some(index),
                 LinkAttribute::Link(index) => link.parent = Some(index),
                 LinkAttribute::LinkNetNsId(_) => remote_link = true,
@@ -117,7 +121,7 @@ impl Link {
         }
     }
 
-    fn state(&self) -> Result<SwitchLink> {
+    pub(super) fn state(&self) -> Result<SwitchLink> {
         Ok(SwitchLink {
             index: self.index,
             up: self.up,

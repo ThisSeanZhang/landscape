@@ -487,8 +487,8 @@ mod tests {
         assert!(networks.get.is_some() && networks.post.is_some());
         assert!(paths["/api/v1/services/lan-networks/status"].get.is_some());
         let topology = &paths["/api/v1/services/lan-networks/topology"];
-        assert!(topology.get.is_some() && topology.put.is_some());
-        assert!(paths["/api/v1/services/lan-networks/topology/validate"].post.is_some());
+        assert!(topology.get.is_some() && topology.put.is_none());
+        assert!(!paths.contains_key("/api/v1/services/lan-networks/topology/validate"));
         let iface = &paths["/api/v1/services/lan-networks/ifaces/{iface_name}"];
         assert!(iface.get.is_some() && iface.put.is_some());
         let network = &paths["/api/v1/services/lan-networks/{id}"];

@@ -3,7 +3,6 @@ use landscape_common::domain::lan::{
     dhcpv4::config::DHCPv4ServiceConfig,
     ipv6::LanIPv6ServiceConfigV2,
     network::{OrphanLanService, error::LanNetworkConfigError},
-    route::RouteLanServiceConfig,
 };
 use sea_orm::{ActiveValue::Set, DatabaseTransaction, entity::prelude::*};
 
@@ -13,9 +12,6 @@ use crate::dhcp_v4_server::{
 };
 use crate::lan_ipv6_v2::{
     entity::LanIPv6ServiceConfigV2Entity, repository::LanIPv6V2ServiceRepository,
-};
-use crate::route_lan::{
-    entity::RouteLanServiceConfigEntity, repository::RouteLanServiceRepository,
 };
 use crate::validator::reject;
 use crate::writer::{StoreWriter, UpsertErr, txn_retry_loop};
@@ -60,7 +56,6 @@ pub(crate) async fn replace(
 pub enum AssignedService {
     Dhcp(DHCPv4ServiceConfig),
     Ipv6(LanIPv6ServiceConfigV2),
-    Route(RouteLanServiceConfig),
 }
 
 fn missing(id: Uuid) -> DbError {
@@ -143,13 +138,6 @@ impl LanNetworkRepository {
                     LanIPv6ServiceConfigV2,
                     config,
                     Ipv6
-                ),
-                "route" => assign!(
-                    RouteLanServiceConfigEntity,
-                    RouteLanServiceRepository,
-                    RouteLanServiceConfig,
-                    static_routes,
-                    Route
                 ),
                 _ => {
                     return Err(UpsertErr::from(DbError::database_msg(

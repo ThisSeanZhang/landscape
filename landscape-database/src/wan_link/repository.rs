@@ -426,7 +426,8 @@ mod tests {
         };
         let mut wan = provider.wan_link_store().checked_upsert(wan).await.unwrap().new;
         let network = |vid: u16| -> LanNetworkConfig {
-            serde_json::from_value(serde_json::json!({"vid":vid})).unwrap()
+            serde_json::from_value(serde_json::json!({"mode":{"t":"vlan_filtering","vid":vid}}))
+                .unwrap()
         };
         for vid in [80, 90] {
             assert!(matches!(

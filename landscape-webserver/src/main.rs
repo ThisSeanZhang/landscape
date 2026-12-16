@@ -496,9 +496,12 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
         .lan_network_store()
         .checked_upsert(LanNetworkConfig {
             id: lan_network_id,
-            name,
-            vid: 1,
-            pcp: 0,
+            name: name.clone(),
+            mode: landscape_common::domain::lan::network::LanNetworkMode::Interface {
+                iface_name: name,
+                create_bridge: true,
+            },
+            enable_routing: true,
             mac: None,
             update_at: now,
         })

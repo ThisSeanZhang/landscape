@@ -1,4 +1,4 @@
-//! Serialize topology edits, link recovery and the three SVI consumers.
+//! Serialize topology edits, link recovery and LAN services.
 //! DB writes commit first. A failed kernel update is retried from a fresh
 //! snapshot, including any service restarts left pending by a partial apply.
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,14 +6,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use landscape::lan_service::lan_network_service::LanMemberManager;
-use landscape::netlink::lan_switch::{self, SwitchLink, SwitchUpdate, svi_name};
+use landscape::netlink::lan_switch::{self, LanSwitchState, SwitchLink, SwitchUpdate};
+use landscape::sys_service::route::IpRouteService;
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::error::DbError;
 use landscape_common::domain::lan::network::{LanNetworkConfig, error::LanNetworkConfigError};
-use landscape_common::domain::lan::route::RouteLanServiceConfig;
+use landscape_common::domain::lan::route::StaticRouteConfig;
 use landscape_common::event::hub::IfaceEventReader;
 use landscape_common::net::MacAddr;
+use landscape_common::route::{LanIPv6RouteKey, LanRouteInfo};
 use landscape_common::service::controller::ConfigStoreServiceController;
 use landscape_ebpf::runtime::EbpfRuntime;
 use tokio::sync::{Mutex, broadcast::error::RecvError, watch};
@@ -25,6 +27,7 @@ use super::LandscapeApp;
 pub(crate) struct LanLifecycle {
     rt: Arc<EbpfRuntime>,
     mac: MacAddr,
+    route_service: IpRouteService,
     pub state: Mutex<Applied>,
     stop: watch::Sender<bool>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -33,8 +36,9 @@ pub(crate) struct LanLifecycle {
 #[derive(Default)]
 pub(crate) struct Applied {
     // Service keys stay stable when a VID, MAC or kernel ifindex changes.
-    active: BTreeMap<Uuid, (u16, SwitchLink)>,
-    routes: BTreeMap<Uuid, RouteLanServiceConfig>,
+    active: BTreeMap<Uuid, (String, SwitchLink)>,
+    routed: BTreeSet<u32>,
+    routes: BTreeMap<Uuid, LanRouteInfo>,
     pub(crate) members: LanMemberManager,
     pub missing_ifaces: BTreeSet<String>,
     pub pending: bool,
@@ -43,56 +47,121 @@ pub(crate) struct Applied {
 impl Applied {
     fn retiring(
         &self,
-        desired: &BTreeMap<Uuid, (u16, MacAddr)>,
-        live: Option<&BTreeMap<u16, SwitchLink>>,
-    ) -> Vec<(Uuid, u16)> {
+        networks: &[LanNetworkConfig],
+        current: Option<&LanSwitchState>,
+        mac: MacAddr,
+    ) -> Vec<(Uuid, String)> {
         self.active
             .iter()
-            .filter_map(|(&id, (vid, link))| {
-                let unchanged = desired.get(&id) == Some(&(*vid, link.mac))
-                    && live.and_then(|links| links.get(vid)) == Some(link);
-                (!unchanged).then_some((id, *vid))
+            .filter_map(|(&id, (name, link))| {
+                let keep = networks.iter().find(|n| n.id == id).is_some_and(|network| {
+                    name == &network.iface_name()
+                        && current.and_then(|s| s.gateway(network)) == Some(link)
+                        && network
+                            .mac
+                            .or_else(|| network.vid().map(|_| mac))
+                            .is_none_or(|m| m == link.mac)
+                });
+                (!keep).then(|| (id, name.clone()))
             })
             .collect()
     }
 
-    pub fn forget_route(&mut self, id: Uuid) {
-        self.routes.remove(&id);
+    async fn sync_routes(
+        &mut self,
+        rt: &Arc<EbpfRuntime>,
+        service: &IpRouteService,
+        networks: &[LanNetworkConfig],
+        routes: Vec<StaticRouteConfig>,
+    ) {
+        let mut desired = BTreeMap::new();
+        let mut routed = BTreeSet::new();
+        for network in networks.iter().filter(|n| n.enable_routing) {
+            let Some((name, link)) = self.active.get(&network.id) else { continue };
+            routed.insert(link.index);
+            for route in routes.iter().filter(|r| r.enable && r.lan_network_id == Some(network.id))
+            {
+                desired.insert(
+                    route.id,
+                    route.to_lan_info(
+                        link.index,
+                        network.vid().unwrap_or_default(),
+                        name,
+                        Some(link.mac),
+                    ),
+                );
+            }
+        }
+        let dataplane = rt.clone().lan_route();
+        for &index in self.routed.difference(&routed) {
+            dataplane.del_redirect_able(index);
+        }
+        for &index in routed.difference(&self.routed) {
+            dataplane.set_redirect_able(index, false);
+        }
+        self.routed = routed;
+        for (id, old) in &self.routes {
+            if desired.get(id) != Some(old) {
+                let key = format!("static-{id}");
+                if old.iface_ip.is_ipv4() {
+                    service.remove_ipv4_lan_route(&key).await;
+                } else {
+                    service.remove_ipv6_lan_route(&key).await;
+                }
+            }
+        }
+        for (id, info) in &desired {
+            if self.routes.get(id) == Some(info) {
+                continue;
+            }
+            let key = format!("static-{id}");
+            match info.iface_ip {
+                std::net::IpAddr::V4(_) => service.insert_ipv4_lan_route(&key, info.clone()).await,
+                std::net::IpAddr::V6(subnet) => {
+                    service
+                        .insert_ipv6_lan_route(
+                            LanIPv6RouteKey { iface_name: key, subnet, prefix_len: info.prefix },
+                            info.clone(),
+                        )
+                        .await
+                }
+            }
+        }
+        self.routes = desired;
     }
 
     pub fn forget(&mut self, id: Uuid) {
         self.active.remove(&id);
-        self.routes.remove(&id);
     }
 }
 
 impl LanLifecycle {
-    pub fn new(
+    pub async fn new(
         rt: Arc<EbpfRuntime>,
         mac: MacAddr,
         networks: Vec<LanNetworkConfig>,
-        routes: &[RouteLanServiceConfig],
+        routes: Vec<StaticRouteConfig>,
+        route_service: IpRouteService,
         initial: Option<SwitchUpdate>,
     ) -> Self {
-        let mut state = Applied {
-            routes: routes.iter().map(|c| (c.lan_network_id, c.clone())).collect(),
-            ..Default::default()
-        };
+        let mut state = Applied::default();
         if let Some(update) = initial {
             state.missing_ifaces = update.missing_ifaces;
-            if let Err(error) = state.members.reconcile(&rt, &update.state, &networks, routes) {
-                tracing::error!(%error, "initial LAN member TC setup pending retry");
-                state.pending = true;
-            }
-            for network in networks {
-                if let Some(link) = update.state.interfaces.get(&network.vid) {
-                    state.active.insert(network.id, (network.vid, link.clone()));
+            for network in &networks {
+                if let Some(link) = update.state.gateway(network) {
+                    state.active.insert(network.id, (network.iface_name(), link.clone()));
                 }
+            }
+            state.sync_routes(&rt, &route_service, &networks, routes).await;
+            if let Err(error) = state.members.reconcile(&rt, &update.state, &networks) {
+                tracing::error!(%error,"initial LAN ingress setup pending retry");
+                state.pending = true;
             }
         }
         let (stop, _) = watch::channel(false);
         Self {
             rt,
+            route_service,
             mac,
             state: Mutex::new(state),
             stop,
@@ -105,7 +174,9 @@ impl LanLifecycle {
         if let Some(worker) = self.worker.lock().await.take() {
             let _ = worker.await;
         }
-        self.state.lock().await.members.clear();
+        let mut state = self.state.lock().await;
+        state.members.clear();
+        state.sync_routes(&self.rt, &self.route_service, &[], vec![]).await;
     }
 }
 
@@ -161,92 +232,56 @@ impl LandscapeApp {
         let service = &managed.lan_network_service;
         let mac = managed.lan_lifecycle.mac;
         let networks = service.list().await?;
-        let current = lan_switch::snapshot().await?;
-        let desired: BTreeMap<_, _> =
-            networks.iter().map(|n| (n.id, (n.vid, n.mac.unwrap_or(mac)))).collect();
-        for (id, vid) in applied.retiring(&desired, current.as_ref().map(|s| &s.interfaces)) {
+        let current = lan_switch::live_lans(&networks).await?;
+        for (id, name) in applied.retiring(&networks, current.as_ref(), mac) {
             let key = id.to_string();
-            managed.route_lan_service.get_service().stop_service(key.clone()).await;
             managed.lan_ipv6_service.get_service().stop_service(key.clone()).await;
             managed.dhcp_v4_server_service.get_service().stop_service(key).await;
-            self.route_service.remove_ipv4_lan_route(&svi_name(vid)).await;
+            self.route_service.remove_ipv4_lan_route(&name).await;
             applied.forget(id);
         }
-        if networks.is_empty() && current.is_none() {
-            applied.members.clear();
-            managed.lan_lifecycle.rt.set_vmac_topology(Default::default())?;
-            applied.missing_ifaces.clear();
-            return Ok(());
-        }
+        let routes = service.static_routes().await?;
+        applied
+            .sync_routes(&managed.lan_lifecycle.rt, &self.route_service, &networks, routes.clone())
+            .await;
         let update = service
             .reconcile_live(mac, &managed.lan_lifecycle.rt, &mut applied.members, current.as_ref())
             .await?;
         applied.missing_ifaces = update.missing_ifaces;
-        let routes = service.effective_routes().await?;
-        // A DHCP/IPv6 toggle may change routing without replacing the SVI.
-        // Keep unchanged consumers running, including those on shared trunks.
-        let route_manager = managed.route_lan_service.get_service();
-        let wanted: BTreeSet<_> = routes.iter().map(|c| c.lan_network_id).collect();
-        for id in applied.routes.keys().copied().collect::<Vec<_>>() {
-            if !wanted.contains(&id) {
-                route_manager.stop_service(id.to_string()).await;
-                applied.routes.remove(&id);
-            }
-        }
-        for config in &routes {
-            let id = config.lan_network_id;
-            if applied.routes.get(&id) != Some(config) {
-                route_manager.update_service_wait(config.clone()).await;
-                applied.routes.insert(id, config.clone());
-            }
-        }
         for network in &networks {
             let id = network.id;
             if applied.active.contains_key(&id) {
                 continue;
             }
-            let link = update
-                .state
-                .interfaces
-                .get(&network.vid)
-                .ok_or_else(|| anyhow::anyhow!("missing SVI for LAN {id}"))?;
+            let Some(link) = update.state.gateway(network) else { continue };
             if let Some(config) = managed.lan_ipv6_service.find_by_id(id).await? {
                 managed.lan_ipv6_service.get_service().update_service_wait(config).await;
             }
             if let Some(config) = managed.dhcp_v4_server_service.find_by_id(id).await? {
                 managed.dhcp_v4_server_service.get_service().update_service_wait(config).await;
             }
-            applied.active.insert(id, (network.vid, link.clone()));
+            applied.active.insert(id, (network.iface_name(), link.clone()));
         }
-        applied.members.reconcile(&managed.lan_lifecycle.rt, &update.state, &networks, &routes)
+        applied
+            .sync_routes(&managed.lan_lifecycle.rt, &self.route_service, &networks, routes)
+            .await;
+        applied.members.reconcile(&managed.lan_lifecycle.rt, &update.state, &networks)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn only_restart_consumers_whose_svi_changed() {
-        let a = Uuid::new_v4();
-        let b = Uuid::new_v4();
+    fn direct_interfaces_are_distinguished_without_a_vid() {
         let mac = MacAddr(2, 0, 0, 0, 0, 1);
-        let first = SwitchLink { index: 11, up: true, mac };
-        let second = SwitchLink { index: 12, up: true, mac };
-        let applied = Applied {
-            active: BTreeMap::from([(a, (10, first.clone())), (b, (20, second.clone()))]),
-            ..Default::default()
-        };
-        let mut live = BTreeMap::from([(10, first), (20, second)]);
-        let mut desired = BTreeMap::from([(a, (10, mac)), (b, (20, mac))]);
-        assert!(applied.retiring(&desired, Some(&live)).is_empty());
-        desired.insert(a, (30, mac));
-        assert_eq!(applied.retiring(&desired, Some(&live)), vec![(a, 10)]);
-        desired.insert(a, (10, MacAddr(2, 0, 0, 0, 0, 2)));
-        assert_eq!(applied.retiring(&desired, Some(&live)), vec![(a, 10)]);
-        desired.insert(a, (10, mac));
-        live.get_mut(&20).unwrap().index = 13;
-        assert_eq!(applied.retiring(&desired, Some(&live)), vec![(b, 20)]);
-        assert_eq!(applied.retiring(&desired, None).len(), 2);
+        let mut state = Applied::default();
+        for index in [1, 2] {
+            state.active.insert(
+                Uuid::new_v4(),
+                (format!("eth{index}"), SwitchLink { index, up: true, mac }),
+            );
+        }
+        assert_eq!(state.retiring(&[], None, mac).len(), 2);
     }
 }

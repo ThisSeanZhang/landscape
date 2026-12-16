@@ -7,8 +7,7 @@ use crate::{
     domain::init::InitConfig,
     domain::lan::{
         dhcpv4::config::{DHCPv4ServerConfig, DHCPv4ServiceConfig},
-        network::{LanNetworkConfig, LanNetworkMemberConfig},
-        route::RouteLanServiceConfig,
+        network::{LanNetworkConfig, LanNetworkMemberConfig, LanNetworkMode},
     },
     domain::static_nat::{
         config::StaticMapPair,
@@ -187,9 +186,9 @@ impl ConfigCliArgs {
             let lan_network_id = gen_database_uuid();
             init.lan_networks.push(LanNetworkConfig {
                 id: lan_network_id,
-                name,
-                vid: 1,
-                pcp: 0,
+                name: name.clone(),
+                mode: LanNetworkMode::Interface { iface_name: name, create_bridge: true },
+                enable_routing: enabled.contains(&"route-lan"),
                 mac: None,
                 update_at: now,
             });
@@ -204,14 +203,6 @@ impl ConfigCliArgs {
                 .collect();
             if !self.no_lan_dhcp {
                 init.dhcpv4_services.push(self.build_dhcp_config(lan_network_id, now)?);
-            }
-            if enabled.contains(&"route-lan") {
-                init.route_lans.push(RouteLanServiceConfig {
-                    lan_network_id,
-                    enable: true,
-                    static_routes: None,
-                    update_at: now,
-                });
             }
         }
 
@@ -483,7 +474,6 @@ mod tests {
         let restored: InitConfig = toml::from_str(&toml::to_string(&init).unwrap()).unwrap();
         assert_eq!(restored.lan_networks, init.lan_networks);
         assert_eq!(init.dhcpv4_services[0].lan_network_id, init.lan_networks[0].id);
-        assert_eq!(init.route_lans[0].lan_network_id, init.lan_networks[0].id);
         assert_eq!(init.dhcpv4_services.len(), 1);
         let dhcp = &init.dhcpv4_services[0].config;
         assert_eq!(dhcp.server_ip_addr, Ipv4Addr::new(192, 168, 5, 1));
@@ -492,7 +482,7 @@ mod tests {
 
         assert!(link.nat.enable);
         assert_eq!(init.route_wans.len(), 1);
-        assert_eq!(init.route_lans.len(), 1);
+        assert!(init.lan_networks[0].enable_routing);
         assert!(!link.mss.enable);
         assert!(!link.firewall.enable);
     }
@@ -509,7 +499,7 @@ mod tests {
         assert!(init.ifaces.iter().all(|iface| iface.zone_type != IfaceZoneType::Wan));
         assert!(init.wan_links.is_empty());
         assert!(init.route_wans.is_empty());
-        assert_eq!(init.route_lans.len(), 1);
+        assert!(init.lan_networks[0].enable_routing);
         assert_eq!(init.dhcpv4_services.len(), 1);
     }
 
@@ -521,7 +511,7 @@ mod tests {
         assert!(init.ifaces.is_empty());
         assert!(init.wan_links.is_empty());
         assert!(init.route_wans.is_empty());
-        assert!(init.route_lans.is_empty());
+        assert!(!init.lan_networks.iter().any(|lan| lan.enable_routing));
         assert!(init.dhcpv4_services.is_empty());
         assert!(init.static_nat_mappings_v4.is_empty());
         assert_eq!(init.version, VERSION);
@@ -541,7 +531,7 @@ mod tests {
         assert_eq!(init.ifaces[0].zone_type, IfaceZoneType::Wan);
 
         assert_eq!(init.dhcpv4_services.len(), 0);
-        assert_eq!(init.route_lans.len(), 0);
+        assert!(!init.lan_networks.iter().any(|lan| lan.enable_routing));
         assert!(init.wan_links[0].nat.enable);
         assert_eq!(init.route_wans.len(), 1);
         assert!(init.static_nat_mappings_v4.is_empty());
@@ -580,7 +570,7 @@ mod tests {
             let init = args.build_init_config().unwrap();
             assert_eq!(init.ifaces.len(), 1, "only the WAN interface is written");
             assert!(init.dhcpv4_services.is_empty());
-            assert!(init.route_lans.is_empty());
+            assert!(!init.lan_networks.iter().any(|lan| lan.enable_routing));
         }
     }
 
@@ -592,7 +582,7 @@ mod tests {
             ..Default::default()
         };
         let init = args.build_init_config().unwrap();
-        assert!(init.route_lans.is_empty());
+        assert!(!init.lan_networks.iter().any(|lan| lan.enable_routing));
         assert!(init.wan_links[0].nat.enable);
         assert_eq!(init.route_wans.len(), 1);
     }
@@ -739,7 +729,7 @@ mod tests {
         assert!(init.ifaces.iter().all(|iface| iface.zone_type != IfaceZoneType::Wan));
         assert!(init.wan_links.is_empty());
         assert!(init.route_wans.is_empty());
-        assert_eq!(init.route_lans.len(), 1);
+        assert!(init.lan_networks[0].enable_routing);
     }
 
     #[test]
@@ -752,7 +742,7 @@ mod tests {
         };
         let init = args.build_init_config().unwrap();
         assert!(init.wan_links.is_empty());
-        assert_eq!(init.route_lans.len(), 1);
+        assert!(init.lan_networks[0].enable_routing);
     }
 
     #[test]
@@ -764,7 +754,7 @@ mod tests {
             ..Default::default()
         };
         let init = args.build_init_config().unwrap();
-        assert!(init.route_lans.is_empty());
+        assert!(!init.lan_networks.iter().any(|lan| lan.enable_routing));
         assert_eq!(init.dhcpv4_services.len(), 1);
     }
 
@@ -787,7 +777,7 @@ mod tests {
         assert!(link.nat.enable);
         assert_eq!(init.route_wans.len(), 1);
         assert_eq!(init.route_wans[0].iface_name, "eth0");
-        assert_eq!(init.route_lans.len(), 1);
+        assert!(init.lan_networks[0].enable_routing);
         assert_eq!(init.dhcpv4_services.len(), 1);
     }
 
@@ -805,7 +795,7 @@ mod tests {
 
         assert!(init.wan_links.is_empty(), "no service may reference the uncreated ppp0");
         assert!(init.route_wans.is_empty());
-        assert_eq!(init.route_lans.len(), 1);
+        assert!(init.lan_networks[0].enable_routing);
     }
 
     #[test]
@@ -921,7 +911,7 @@ mod tests {
         let init = args.build_init_config().unwrap();
 
         assert!(!init.wan_links[0].nat.enable);
-        assert!(init.route_lans.is_empty());
+        assert!(!init.lan_networks.iter().any(|lan| lan.enable_routing));
         assert!(init.wan_links[0].firewall.enable);
         assert!(!init.wan_links[0].mss.enable, "dhcp does not default mss-clamp");
     }

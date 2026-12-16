@@ -24,7 +24,6 @@ pub(super) async fn save(
             "custom_options":row.try_get::<Json>("","custom_options")?,
         }),
         "ipv6" => row.try_get::<Option<Json>>("", "config")?.unwrap_or(Json::Null),
-        "route" => row.try_get::<Option<Json>>("", "static_routes")?.unwrap_or(Json::Null),
         _ => unreachable!(),
     };
     let insert = Query::insert()
@@ -77,9 +76,7 @@ pub(super) async fn restore(
                 "mac_binding_records" | "custom_options" => {
                     (!v.is_null()).then(|| v.clone()).into()
                 }
-                "config" | "static_routes" => {
-                    (!Json::is_null(&payload)).then(|| payload.clone()).into()
-                }
+                "config" => (!Json::is_null(&payload)).then(|| payload.clone()).into(),
                 _ => unreachable!(),
             });
         }

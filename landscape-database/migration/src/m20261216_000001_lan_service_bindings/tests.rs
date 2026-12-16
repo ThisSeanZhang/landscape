@@ -51,7 +51,7 @@ async fn rekey_preserves_disabled_rows_orphans_and_device_scope() {
         count(&db, "SELECT COUNT(*) FROM enrolled_devices WHERE lan_network_id IS NULL").await,
         2
     );
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM orphan_lan_services").await, 4);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM orphan_lan_services").await, 3);
     assert_eq!(
         count(&db, "SELECT COUNT(*) FROM dhcp_v4_server_configs WHERE enable=0 AND update_at=123")
             .await,
@@ -69,9 +69,6 @@ async fn rekey_preserves_disabled_rows_orphans_and_device_scope() {
     assert_eq!(count(&db,"SELECT COUNT(*) FROM lan_ipv6_service_configs_v2 WHERE iface_name='office' AND json_extract(config,'$.test')=42").await,1);
     assert_eq!(count(&db,"SELECT COUNT(*) FROM lan_ipv6_service_configs_v2 WHERE iface_name='gone' AND json_extract(config,'$.test')=43").await,1);
     up_transactional::<Migrator, _>(&db, Some(1)).await.unwrap();
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM orphan_lan_services").await, 4);
-    assert_eq!(
-        count(&db, "SELECT COUNT(*) FROM lan_network_legacy_names WHERE iface_name='office'").await,
-        1
-    );
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM orphan_lan_services").await, 3);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM lan_networks WHERE iface_name='office'").await, 1);
 }

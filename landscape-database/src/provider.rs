@@ -27,12 +27,11 @@ use crate::{
     gateway::repository::GatewayHttpUpstreamRepository,
     geo_ip::repository::GeoIpSourceConfigRepository, geo_site::repository::GeoSiteConfigRepository,
     iface::repository::NetIfaceRepository, lan_ipv6_v2::repository::LanIPv6V2ServiceRepository,
-    route_lan::repository::RouteLanServiceRepository,
     route_wan::repository::RouteWanServiceRepository,
     static_nat_mapping_v4::repository::StaticNatMappingV4Repository,
     static_nat_mapping_v6::repository::StaticNatMappingV6Repository,
-    wan_link::repository::WanLinkRepository, wan_link_shaper::repository::WanLinkShaperRepository,
-    wifi::repository::WifiServiceRepository,
+    static_route::repository::StaticRouteRepository, wan_link::repository::WanLinkRepository,
+    wan_link_shaper::repository::WanLinkShaperRepository, wifi::repository::WifiServiceRepository,
 };
 
 pub async fn db_action(
@@ -188,9 +187,7 @@ macro_rules! define_store {
                 for iface in &cfg.ifaces {
                     iface.validate()?;
                 }
-                // An import replaces the local topology. It never grants
-                // ownership of ports recorded by an earlier database upgrade.
-                crate::lan_network::handover::clear(txn).await?;
+                for route in &cfg.static_routes {route.validate()?;}
                 crate::lan_network::orphan::replace(txn, cfg.orphan_lan_services).await?;
                 truncate_tables_reverse!(
                     txn,
@@ -265,7 +262,7 @@ define_store!(
     dns_rule_store: (DNSRuleRepository, dns_rules),
     geo_ip_rule_store: (GeoIpSourceConfigRepository, geo_ips),
     geo_site_rule_store: (GeoSiteConfigRepository, geo_sites),
-    route_lan_service_store: (RouteLanServiceRepository, route_lans),
+    static_route_store: (StaticRouteRepository, static_routes),
     route_wan_service_store: (RouteWanServiceRepository, route_wans),
     static_nat_mapping_v4_store: (StaticNatMappingV4Repository, static_nat_mappings_v4),
     static_nat_mapping_v6_store: (StaticNatMappingV6Repository, static_nat_mappings_v6),

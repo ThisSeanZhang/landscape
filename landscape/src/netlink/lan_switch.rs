@@ -16,8 +16,9 @@ use rtnetlink::{Handle, LinkBridge, LinkBridgeVlan, LinkUnspec, LinkVlan};
 
 use super::handle::create_handle;
 
-mod handover;
-pub(crate) use handover::handover;
+mod interface;
+pub use interface::live_lans;
+pub(crate) use interface::reconcile_lans;
 mod state;
 pub use state::{LanSwitchState, SwitchLink, SwitchPort};
 
@@ -88,12 +89,7 @@ impl LanSwitchPlan {
         Ok(())
     }
 
-    fn preflight(
-        &self,
-        links: &state::Links,
-        current: Option<&LanSwitchState>,
-        moves: &handover::Moves,
-    ) -> Result<()> {
+    fn preflight(&self, links: &state::Links, current: Option<&LanSwitchState>) -> Result<()> {
         for &vid in self.vlans.keys() {
             let name = svi_name(vid);
             ensure!(
@@ -105,12 +101,7 @@ impl LanSwitchPlan {
         for (name, memberships) in &self.ports {
             let Some(port) = links.get(name) else { continue };
             ensure!(
-                port.controller.is_none()
-                    || port.controller == current.map(|s| s.bridge.index)
-                    || moves
-                        .get(name)
-                        .is_some_and(|&(index, master)| index == port.index
-                            && port.controller == Some(master)),
+                port.controller.is_none() || port.controller == current.map(|s| s.bridge.index),
                 "{name} already belongs to another controller"
             );
             ensure!(
@@ -303,21 +294,17 @@ async fn sync_interfaces(
 /// Reconcile the entire dedicated switch, including removal of obsolete ports
 /// and VLANs. An empty plan leaves an empty, filtering bridge with no PVID.
 pub async fn reconcile(plan: &LanSwitchPlan) -> Result<SwitchUpdate> {
-    apply(plan, &handover::Moves::new()).await
-}
-
-async fn apply(plan: &LanSwitchPlan, moves: &handover::Moves) -> Result<SwitchUpdate> {
     plan.validate()?;
     let handle = create_handle()?;
     let mut links = state::links(&handle).await?;
     let mut current = state::read(&handle, &links).await?;
-    plan.preflight(&links, current.as_ref(), moves)?;
+    plan.preflight(&links, current.as_ref())?;
     let mut changed = ensure_bridge(&handle, current.as_ref(), plan.bridge_mac).await?;
     if changed {
         // Setting default_pvid=0 can also remove the kernel's implicit VID 1.
         links = state::links(&handle).await?;
         current = state::read(&handle, &links).await?;
-        plan.preflight(&links, current.as_ref(), moves)?;
+        plan.preflight(&links, current.as_ref())?;
     }
     let current = current.context("ld_sw disappeared during setup")?;
     ensure!(bridge_matches(&current, plan.bridge_mac), "ld_sw settings did not take effect");

@@ -215,7 +215,7 @@ mod tests {
         if !init.route_wans.is_empty() {
             services.insert("route-wan");
         }
-        if !init.route_lans.is_empty() {
+        if init.lan_networks.iter().any(|lan| lan.enable_routing) {
             services.insert("route-lan");
         }
         services

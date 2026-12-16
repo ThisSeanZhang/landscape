@@ -325,10 +325,8 @@ impl IfaceManagerService {
     ) -> Result<IfaceCascadeDeleted, IfaceError> {
         let mut link_config = self.resolve_existing_or_live_config(&iface_name).await?;
 
-        if zone != IfaceZoneType::Lan {
-            self.store_service.lan_network_store().ensure_iface_deletable(&iface_name).await?;
-        }
         if matches!(zone, IfaceZoneType::Wan) {
+            self.store_service.lan_network_store().ensure_iface_deletable(&iface_name).await?;
             if get_iface_by_name(&iface_name).await.is_some()
                 && crate::set_controller(&iface_name, None).await.is_none()
             {
@@ -459,6 +457,40 @@ mod tests {
     fn service_without_boot_init(provider: LandscapeDBServiceProvider) -> IfaceManagerService {
         let store = provider.iface_store();
         IfaceManagerService { store, store_service: provider }
+    }
+
+    #[tokio::test]
+    async fn clearing_member_zone_keeps_membership_but_wan_requires_detaching() {
+        use landscape_common::database::store::ConfigStore;
+
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let svc = service_without_boot_init(provider.clone());
+        let name = "zone_mock".to_string();
+        let mut iface = NetworkIfaceConfig::crate_bridge(name.clone(), Some(IfaceZoneType::Lan));
+        iface.create_dev_type = CreateDevType::NoNeedToCreate;
+        svc.checked_set(iface).await.unwrap();
+        let lan = serde_json::from_value(serde_json::json!({
+            "mode":{"t":"vlan_filtering","vid":42}, "name":"test"
+        }))
+        .unwrap();
+        let id = provider.lan_network_store().checked_upsert(lan).await.unwrap().new.id;
+        let members = provider.lan_network_member_store();
+        let binding = members.save_member(id, name.clone(), false, None).await.unwrap();
+
+        svc.change_zone(ChangeZone {
+            iface_name: name.clone(),
+            zone: IfaceZoneType::Undefined,
+        })
+        .await
+        .unwrap();
+        assert!(
+            svc.change_zone(ChangeZone { iface_name: name.clone(), zone: IfaceZoneType::Wan })
+                .await
+                .is_err()
+        );
+        let saved = provider.iface_store().find_by_id(name).await.unwrap().unwrap();
+        assert_eq!(saved.zone_type, IfaceZoneType::Undefined);
+        assert_eq!(members.list().await.unwrap(), vec![binding]);
     }
 
     #[tokio::test]

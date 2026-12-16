@@ -101,7 +101,7 @@ mod tests {
             .lan_network_store()
             .checked_upsert(
                 serde_json::from_value(serde_json::json!({
-                    "vid":vid, "id":Uuid::from_u128(vid.into())
+                    "mode":{"t":"vlan_filtering","vid":vid}, "id":Uuid::from_u128(vid.into())
                 }))
                 .unwrap(),
             )

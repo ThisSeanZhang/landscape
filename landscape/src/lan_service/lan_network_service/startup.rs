@@ -31,18 +31,17 @@ impl LanNetworkService {
     /// Runs before starting any per-LAN consumer or exposing write APIs.
     pub async fn initialize(&self, mac: MacAddr) -> Result<Option<SwitchUpdate>> {
         let _guard = self.topology_lock.lock().await;
-        let plan = self.switch_plan(mac).await?;
+        let topology = self.topology().await?;
+        let plan = build_plan(&topology, mac)?;
         crate::init_devs(self.ifaces.list().await?).await;
-        if plan.vlans.is_empty() && lan_switch::snapshot().await?.is_none() {
+        let update =
+            self.apply_plan(&plan, &topology, &self.networks.legacy_bridges().await?).await?;
+        if update.state.bridge.index == 0
+            && update.state.ports.is_empty()
+            && update.missing_ifaces.is_empty()
+        {
             return Ok(None);
         }
-        let update = if let Some(pending) = self.networks.pending_handover().await? {
-            let update = lan_switch::handover(&plan, &pending.bridges, &pending.gateways).await?;
-            self.networks.complete_handover().await?;
-            update
-        } else {
-            lan_switch::reconcile(&plan).await?
-        };
         if !update.missing_ifaces.is_empty() {
             tracing::warn!(ifaces = ?update.missing_ifaces, "waiting for LAN members");
         }
@@ -50,10 +49,11 @@ impl LanNetworkService {
     }
 
     /// A VLAN device cannot be created at boot if its parent has not appeared yet.
-    pub(super) async fn restore_missing_vlans(&self, plan: &LanSwitchPlan) -> Result<()> {
+    pub(super) async fn restore_missing_vlans(&self, topology: &LanTopology) -> Result<()> {
         let ports = self.ifaces.list().await?;
         for port in ports {
-            if plan.ports.contains_key(&port.name)
+            if (topology.members.iter().any(|m| m.iface_name == port.name)
+                || topology.networks.iter().any(|n| n.iface_name() == port.name))
                 && let CreateDevType::Vlan { parent_iface_name, vlan_id } = &port.create_dev_type
                 && crate::get_iface_by_name(&port.name).await.is_none()
                 && let Some(parent) = crate::get_iface_by_name(parent_iface_name).await

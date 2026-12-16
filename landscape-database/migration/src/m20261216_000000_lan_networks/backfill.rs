@@ -4,10 +4,10 @@ use sea_orm_migration::{
     prelude::*,
     sea_orm::{ConnectionTrait, FromQueryResult},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Member, Network, bindings};
+use super::{Member, Network};
 use crate::tables::{
     container::ContainerNetworks, iface::NetIfaceConfigs as Iface, wan_link::WanLinks,
 };
@@ -19,6 +19,9 @@ struct LegacyIface {
     controller_name: Option<String>,
     zone_type: String,
     update_at: f64,
+    enable_in_boot: bool,
+    wifi_mode: String,
+    xps_rps: Option<Value>,
 }
 
 impl LegacyIface {
@@ -27,135 +30,157 @@ impl LegacyIface {
     }
 
     fn excluded(&self, reserved: &BTreeSet<String>) -> bool {
+        // Docker's generated bridge names have the first 12 hex digits of its network ID.
+        let docker = self.name == "docker0"
+            || self
+                .name
+                .strip_prefix("br-")
+                .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()));
         !matches!(self.zone_type.as_str(), "lan" | "undefined")
             || reserved.contains(&self.name)
             || self.name.starts_with("br-ld")
+            || docker
     }
 }
 
 pub(super) struct PlannedNetwork {
-    name: String,
-    vid: u16,
-    ports: Vec<(String, f64)>,
-    update_at: f64,
-}
-
-fn wire_vid(value: &Value) -> Option<u16> {
-    value.as_u64().filter(|n| (1..=4094).contains(n)).map(|n| n as u16)
+    root: LegacyIface,
+    members: Vec<LegacyIface>,
+    routing: bool,
 }
 
 pub(super) async fn plan(manager: &SchemaManager<'_>) -> Result<Vec<PlannedNetwork>, DbErr> {
-    let query = Query::select()
-        .columns([
-            Iface::Name,
-            Iface::CreateDevType,
-            Iface::ControllerName,
-            Iface::ZoneType,
-            Iface::UpdateAt,
-        ])
-        .from(Iface::Table)
-        .to_owned();
-    let ifaces: BTreeMap<_, _> =
-        LegacyIface::find_by_statement(manager.get_database_backend().build(&query))
-            .all(manager.get_connection())
-            .await?
-            .into_iter()
-            .map(|i| (i.name.clone(), i))
-            .collect();
     let db = manager.get_connection();
-    let backend = manager.get_database_backend();
+    let backend = db.get_database_backend();
     let mut reserved = BTreeSet::<String>::new();
-    let mut wire = BTreeSet::new();
-    let wan = Query::select()
-        .columns([WanLinks::AttachIfaceName, WanLinks::Vlan])
-        .from(WanLinks::Table)
-        .to_owned();
-    for row in db.query_all(backend.build(&wan)).await? {
-        reserved.insert(row.try_get_by_index(0)?);
-        let vlan: Value = row.try_get_by_index(1)?;
-        for key in ["vid", "s_vid", "c_vid"] {
-            wire.extend(wire_vid(&vlan[key]));
+    for query in [
+        Query::select().column(WanLinks::AttachIfaceName).from(WanLinks::Table).to_owned(),
+        Query::select()
+            .column(ContainerNetworks::BridgeName)
+            .from(ContainerNetworks::Table)
+            .to_owned(),
+    ] {
+        for row in db.query_all(backend.build(&query)).await? {
+            reserved.insert(row.try_get_by_index(0)?);
         }
     }
-    let bridges = Query::select()
-        .column(ContainerNetworks::BridgeName)
-        .from(ContainerNetworks::Table)
-        .to_owned();
-    for row in db.query_all(backend.build(&bridges)).await? {
-        reserved.insert(row.try_get_by_index(0)?);
+    let mut routing = BTreeMap::<String, bool>::new();
+    for table in
+        ["dhcp_v4_server_configs", "lan_ipv6_service_configs_v2", "route_lan_service_configs"]
+    {
+        let query = Query::select()
+            .columns([Alias::new("iface_name"), Alias::new("enable")])
+            .from(Alias::new(table))
+            .to_owned();
+        for row in db.query_all(backend.build(&query)).await? {
+            let name = row.try_get_by_index(0)?;
+            let enabled: bool = row.try_get_by_index(1)?;
+            // The last table contains explicit overrides, including opt-outs.
+            if enabled || table == "route_lan_service_configs" {
+                routing.insert(name, enabled);
+            }
+        }
     }
-
-    // Every independent LAN interface represents a network, including ports
-    // without services. Bridge members are never independent roots.
+    let query = Query::select()
+        .column(Asterisk)
+        .from(Iface::Table)
+        .order_by(Iface::Name, Order::Asc)
+        .to_owned();
     let mut roots = Vec::new();
-    let mut children: BTreeMap<&str, Vec<&LegacyIface>> = BTreeMap::new();
-    for iface in ifaces.values() {
-        // Count VLANs even on non-LAN ports and enslaved devices.
-        if iface.kind() == Some("vlan") {
-            wire.extend(wire_vid(&iface.create_dev_type["vlan_id"]));
-        }
-        if let Some(controller) = iface.controller_name.as_deref() {
-            children.entry(controller).or_default().push(iface);
+    let mut children = BTreeMap::<String, Vec<LegacyIface>>::new();
+    for iface in LegacyIface::find_by_statement(backend.build(&query)).all(db).await? {
+        if let Some(parent) = &iface.controller_name {
+            children.entry(parent.clone()).or_default().push(iface);
         } else if iface.zone_type == "lan" && !iface.excluded(&reserved) {
             roots.push(iface);
         }
     }
-    // BTreeMap iteration provides the name tie-breaker for this stable sort.
-    roots.sort_by_key(|r| (r.kind() != Some("bridge"), r.name != "br_lan"));
-
-    // Internal VIDs are local to the switch. Linux VLAN devices retain
-    // their wire tags, even when different parents use the same wire VID.
-    let mut networks = Vec::with_capacity(roots.len());
-    let mut free = (1..=4094).filter(|vid| !wire.contains(vid));
+    let mut networks = Vec::new();
     for root in roots {
-        let vid = free
-            .next()
-            .ok_or_else(|| DbErr::Custom(format!("no free VID for LAN {}", root.name)))?;
-        let members = if root.kind() == Some("bridge") {
-            children.remove(root.name.as_str()).unwrap_or_default()
-        } else {
-            vec![root]
+        let members = match root.kind() {
+            Some("bridge") => children.remove(&root.name).unwrap_or_default(),
+            Some("vlan" | "no_need_to_create") => Vec::new(),
+            _ => return Err(DbErr::Custom(format!("unknown LAN interface type on {}", root.name))),
         };
-        let mut ports = Vec::with_capacity(members.len());
-        let mut update_at = root.update_at;
-        for member in members {
-            if member.excluded(&reserved)
-                || !matches!(member.kind(), Some("no_need_to_create" | "vlan"))
-            {
+        for m in &members {
+            if m.excluded(&reserved) || !matches!(m.kind(), Some("vlan" | "no_need_to_create")) {
                 return Err(DbErr::Custom(format!(
                     "unsupported LAN member {} on {}",
-                    member.name, root.name
+                    m.name, root.name
                 )));
             }
-            // Keep the device itself. Its parent is not a member by implication.
-            update_at = update_at.max(member.update_at);
-            ports.push((member.name.clone(), member.update_at));
         }
-        networks.push(PlannedNetwork { name: root.name.clone(), vid, ports, update_at });
+        let routing = routing.remove(&root.name).unwrap_or(false);
+        networks.push(PlannedNetwork { root, members, routing });
     }
     Ok(networks)
+}
+
+// The original UUID/name pair authorizes adopting an existing bridge at upgrade.
+// Settings are only read on downgrade. Live membership comes from lan_network_members.
+#[derive(DeriveIden)]
+enum LegacyBridges {
+    #[sea_orm(iden = "lan_legacy_bridges")]
+    Table,
+    Id,
+    IfaceName,
+    Settings,
 }
 
 pub(super) async fn write(
     manager: &SchemaManager<'_>,
     networks: Vec<PlannedNetwork>,
 ) -> Result<(), DbErr> {
+    use LegacyBridges as Old;
+    manager
+        .create_table(
+            Table::create()
+                .table(Old::Table)
+                .col(ColumnDef::new(Old::Id).uuid().not_null().primary_key())
+                .col(ColumnDef::new(Old::IfaceName).string().not_null())
+                .col(ColumnDef::new(Old::Settings).json().not_null())
+                .to_owned(),
+        )
+        .await?;
     let db = manager.get_connection();
-    let backend = manager.get_database_backend();
-    for network in networks {
+    let backend = db.get_database_backend();
+    for PlannedNetwork { root, members, routing } in networks {
         let id = Uuid::new_v4();
+        let bridge = root.kind() == Some("bridge");
         let insert = Query::insert()
             .into_table(Network::Table)
-            .columns([Network::Id, Network::Name, Network::Vid, Network::UpdateAt])
+            .columns([
+                Network::Id,
+                Network::Name,
+                Network::Mode,
+                Network::IfaceName,
+                Network::CreateBridge,
+                Network::EnableRouting,
+                Network::UpdateAt,
+            ])
             .values_panic([
                 id.into(),
-                network.name.clone().into(),
-                network.vid.into(),
-                network.update_at.into(),
+                root.name.clone().into(),
+                "interface".into(),
+                root.name.clone().into(),
+                bridge.into(),
+                routing.into(),
+                root.update_at.into(),
             ])
             .to_owned();
         db.execute(backend.build(&insert)).await?;
-        for (name, update_at) in network.ports {
+        if !bridge {
+            continue;
+        }
+        let settings = json!({"kind":root.create_dev_type,"boot":root.enable_in_boot,"wifi":root.wifi_mode,
+            "cpu":root.xps_rps});
+        let remember = Query::insert()
+            .into_table(Old::Table)
+            .columns([Old::Id, Old::IfaceName, Old::Settings])
+            .values_panic([id.into(), root.name.clone().into(), settings.into()])
+            .to_owned();
+        db.execute(backend.build(&remember)).await?;
+        for member in members {
             let insert = Query::insert()
                 .into_table(Member::Table)
                 .columns([
@@ -164,20 +189,91 @@ pub(super) async fn write(
                     Member::Tagged,
                     Member::UpdateAt,
                 ])
-                .values_panic([id.into(), name.into(), false.into(), update_at.into()])
+                .values_panic([
+                    id.into(),
+                    member.name.clone().into(),
+                    false.into(),
+                    member.update_at.into(),
+                ])
                 .to_owned();
             db.execute(backend.build(&insert)).await?;
-        }
-        // Match the original logical interface exactly. A NULL binding is
-        // unassigned. A stale service name is retained for manual reassignment.
-        for table in bindings() {
-            let update = Query::update()
-                .table(Alias::new(table))
-                .value(Member::LanNetworkId, id)
-                .and_where(Expr::col(Member::IfaceName).eq(&network.name))
+            let release = Query::update()
+                .table(Iface::Table)
+                .value(Iface::ControllerName, Option::<String>::None)
+                .and_where(Expr::col(Iface::Name).eq(member.name))
                 .to_owned();
+            db.execute(backend.build(&release)).await?;
+        }
+        let delete = Query::delete()
+            .from_table(Iface::Table)
+            .and_where(Expr::col(Iface::Name).eq(root.name))
+            .to_owned();
+        db.execute(backend.build(&delete)).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn restore(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
+    use LegacyBridges as Old;
+    let db = manager.get_connection();
+    let backend = db.get_database_backend();
+    let query = Query::select()
+        .columns([
+            (Network::Table, Network::Id),
+            (Network::Table, Network::IfaceName),
+            (Network::Table, Network::UpdateAt),
+        ])
+        .column((Old::Table, Old::Settings))
+        .from(Network::Table)
+        .left_join(
+            Old::Table,
+            Expr::col((Old::Table, Old::Id)).equals((Network::Table, Network::Id)),
+        )
+        .and_where(Expr::col(Network::CreateBridge).eq(true))
+        .to_owned();
+    for row in db.query_all(backend.build(&query)).await? {
+        let id: Uuid = row.try_get_by_index(0)?;
+        let name: String = row.try_get_by_index(1)?;
+        let time: f64 = row.try_get_by_index(2)?;
+        let s = row.try_get_by_index::<Option<Value>>(3)?.unwrap_or_default();
+        let insert = Query::insert()
+            .into_table(Iface::Table)
+            .columns([
+                Iface::Name,
+                Iface::CreateDevType,
+                Iface::ZoneType,
+                Iface::EnableInBoot,
+                Iface::WifiMode,
+                Iface::XpsRps,
+                Iface::UpdateAt,
+            ])
+            .values_panic([
+                name.clone().into(),
+                s.get("kind").cloned().unwrap_or_else(|| json!({"t":"bridge"})).into(),
+                "lan".into(),
+                s["boot"].as_bool().unwrap_or(true).into(),
+                s["wifi"].as_str().unwrap_or("undefined").into(),
+                s.get("cpu").filter(|v| !v.is_null()).cloned().into(),
+                time.into(),
+            ])
+            .to_owned();
+        db.execute(backend.build(&insert)).await?;
+        let members = Query::select()
+            .column(Member::IfaceName)
+            .from(Member::Table)
+            .and_where(Expr::col(Member::LanNetworkId).eq(id))
+            .to_owned();
+        for member in db.query_all(backend.build(&members)).await? {
+            let child: String = member.try_get_by_index(0)?;
+            let mut update = Query::update();
+            update.table(Iface::Table).value(Iface::ControllerName, name.clone());
+            // Only earlier development builds rewrote and backed up member zones.
+            if let Some(zone) = s["zones"][&child].as_str() {
+                update.value(Iface::ZoneType, zone);
+            }
+            update.and_where(Expr::col(Iface::Name).eq(child));
             db.execute(backend.build(&update)).await?;
         }
     }
-    Ok(())
+    manager.drop_table(Table::drop().table(Old::Table).to_owned()).await
 }

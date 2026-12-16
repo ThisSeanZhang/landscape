@@ -28,7 +28,6 @@ use landscape::{
     lan_service::lan_dhcp4_service::DHCPv4ServerManagerService,
     lan_service::lan_ipv6_service::LanIPv6ManagerService,
     lan_service::lan_network_service::LanNetworkService,
-    lan_service::lan_route_service::RouteLanServiceManagerService,
     metric::MetricService,
     sys_service::gateway::GatewayService,
     sys_service::route::IpRouteService,
@@ -121,7 +120,6 @@ pub(crate) struct ManagedServices {
     pub dhcp_v4_server_service: DHCPv4ServerManagerService,
     pub lan_lifecycle: Arc<lan_lifecycle::LanLifecycle>,
     pub lan_network_service: LanNetworkService,
-    pub route_lan_service: RouteLanServiceManagerService,
     pub route_wan_service: RouteWanServiceManagerService,
     /// Iface Config
     pub iface_config_service: IfaceManagerService,

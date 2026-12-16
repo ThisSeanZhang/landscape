@@ -1,5 +1,4 @@
-//! Add LAN identities without removing the legacy topology or service keys.
-//! The migration runner commits the schema, memberships and references together.
+//! Move ownership of existing LAN bridges to LAN networks without modifying kernel links.
 use sea_orm_migration::{prelude::*, sea_orm::DbBackend};
 
 use crate::tables::lan_network::{LanNetworkMembers as Member, LanNetworks as Network};
@@ -11,16 +10,6 @@ mod tests;
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
-// Each service has at most one config per network. Devices are many-to-one.
-// References are managed by the application within a write transaction.
-const SERVICES: [&str; 3] =
-    ["dhcp_v4_server_configs", "lan_ipv6_service_configs_v2", "route_lan_service_configs"];
-const DEVICES: &str = "enrolled_devices";
-
-fn bindings() -> impl Iterator<Item = &'static str> {
-    SERVICES.into_iter().chain([DEVICES])
-}
-
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
@@ -31,20 +20,42 @@ impl MigrationTrait for Migration {
                     .table(Network::Table)
                     .col(ColumnDef::new(Network::Id).uuid().not_null().primary_key())
                     .col(ColumnDef::new(Network::Name).string().not_null().default(""))
+                    .col(ColumnDef::new(Network::Mode).string_len(16).not_null())
+                    .col(ColumnDef::new(Network::IfaceName).string().null().unique_key())
+                    .col(ColumnDef::new(Network::CreateBridge).boolean().not_null().default(false))
+                    .col(ColumnDef::new(Network::EnableRouting).boolean().not_null().default(false))
                     .col(
                         ColumnDef::new(Network::Vid)
                             .small_unsigned()
-                            .not_null()
+                            .null()
                             .check(Expr::col(Network::Vid).between(1, 4094)),
                     )
                     .col(
                         ColumnDef::new(Network::Pcp)
                             .tiny_unsigned()
-                            .not_null()
-                            .default(0)
+                            .null()
                             .check(Expr::col(Network::Pcp).between(0, 7)),
                     )
                     .col(ColumnDef::new(Network::Mac).string().null())
+                    .check(
+                        Expr::col(Network::Mode)
+                            .eq("interface")
+                            .and(Expr::col(Network::IfaceName).is_not_null())
+                            .and(Expr::col(Network::IfaceName).ne(""))
+                            .and(Expr::col(Network::Vid).is_null())
+                            .and(Expr::col(Network::Pcp).is_null())
+                            .and(
+                                Expr::col(Network::CreateBridge)
+                                    .eq(true)
+                                    .or(Expr::col(Network::Mac).is_null()),
+                            )
+                            .or(Expr::col(Network::Mode)
+                                .eq("vlan_filtering")
+                                .and(Expr::col(Network::IfaceName).is_null())
+                                .and(Expr::col(Network::CreateBridge).eq(false))
+                                .and(Expr::col(Network::Vid).is_not_null())
+                                .and(Expr::col(Network::Pcp).is_not_null())),
+                    )
                     .col(ColumnDef::new(Network::UpdateAt).double().not_null())
                     .to_owned(),
             )
@@ -96,47 +107,11 @@ impl MigrationTrait for Migration {
                 .await?;
         }
 
-        for table in bindings() {
-            manager
-                .alter_table(
-                    Table::alter()
-                        .table(Alias::new(table))
-                        .add_column(ColumnDef::new(Member::LanNetworkId).uuid().null())
-                        .to_owned(),
-                )
-                .await?;
-            let mut index = Index::create();
-            index
-                .table(Alias::new(table))
-                .name(format!("idx_{table}_lan_network_id"))
-                .col(Member::LanNetworkId);
-            if table != DEVICES {
-                index.unique();
-            }
-            manager.create_index(index).await?;
-        }
         backfill::write(manager, networks).await
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        for table in bindings() {
-            manager
-                .drop_index(
-                    Index::drop()
-                        .table(Alias::new(table))
-                        .name(format!("idx_{table}_lan_network_id"))
-                        .to_owned(),
-                )
-                .await?;
-            manager
-                .alter_table(
-                    Table::alter()
-                        .table(Alias::new(table))
-                        .drop_column(Member::LanNetworkId)
-                        .to_owned(),
-                )
-                .await?;
-        }
+        backfill::restore(manager).await?;
         manager.drop_table(Table::drop().table(Member::Table).to_owned()).await?;
         manager.drop_table(Table::drop().table(Network::Table).to_owned()).await
     }
