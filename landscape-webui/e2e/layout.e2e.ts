@@ -49,6 +49,48 @@ test("mobile navigation closes when switching between drawer and sidebar", async
   ).toBeHidden();
 });
 
+test("the menu toggle matches the navigation items and stays in sync with the bar", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 560 });
+  await page.goto("/");
+  const sidebar = page.locator("aside");
+  const toggle = sidebar.getByRole("menuitem", {
+    name: /^(Expand|Collapse) menu$/,
+  });
+  const firstItem = sidebar
+    .locator("#sidebar-menu")
+    .getByRole("menuitem")
+    .first();
+  const label = toggle.locator(".n-menu-item-content-header");
+  async function checkAlignment() {
+    const icon = await toggle.locator("svg").boundingBox();
+    const reference = await firstItem.locator("svg").boundingBox();
+    expect(icon).toMatchObject({ x: reference!.x, width: reference!.width });
+  }
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await checkAlignment();
+  await expect(sidebar.locator(".sidebar-footer")).toBeInViewport({ ratio: 1 });
+  const buttonBox = await toggle.boundingBox();
+  const footerBox = await sidebar.locator(".sidebar-footer").boundingBox();
+  expect(buttonBox!.y + buttonBox!.height).toBeLessThanOrEqual(footerBox!.y);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await sidebar.locator(".n-layout-toggle-bar").click();
+  await expect(sidebar).toHaveCSS("width", "240px");
+  await expect(label).toHaveText("Collapse menu");
+  await expect(label).toHaveCSS("opacity", "1");
+  await checkAlignment();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.click();
+  await expect(sidebar).toHaveCSS("width", "64px");
+  await expect(toggle).toHaveAccessibleName("Expand menu");
+  await expect(label).toHaveCSS("opacity", "0");
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.press("Space");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+});
+
 test("CPU readings fit on one line with the sidebar expanded at 1080p", async ({
   page,
 }) => {
@@ -65,7 +107,7 @@ test("CPU readings fit on one line with the sidebar expanded at 1080p", async ({
     }),
   );
   await page.goto("/");
-  await page.locator(".n-layout-toggle-bar").click();
+  await page.getByRole("menuitem", { name: "Expand menu" }).click();
   await expect(page.locator("aside")).toHaveCSS("width", "240px");
   const stats = page.locator(".cpu-stats");
   await expect(stats.getByText("0.83 / 0.72 / 0.62")).toBeVisible();

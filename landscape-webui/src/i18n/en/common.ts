@@ -1,5 +1,7 @@
 export default {
   navigation: "Navigation",
+  expand_menu: "Expand menu",
+  collapse_menu: "Collapse menu",
   filters: "Filters",
   clear_filters: "Clear filters",
   show_details: "Show details",

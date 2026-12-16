@@ -4,6 +4,7 @@ import { NIcon, type MenuOption } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import CopyRight from "@/components/common/CopyRight.vue";
+import { PanelLeftCloseIcon, PanelLeftOpenIcon } from "@/icons";
 import { useCapabilityStore } from "@/stores/system/capability";
 import { navigation, type NavigationItem } from "@/router/navigation";
 
@@ -14,6 +15,33 @@ const capabilityStore = useCapabilityStore();
 defineProps<{ mobile: boolean }>();
 const open = defineModel<boolean>("open", { default: false });
 const collapsed = ref(true);
+const menuSizing = { collapsedWidth: 64, collapsedIconSize: 22 };
+
+function menuIcon(icon: NonNullable<NavigationItem["icon"]>) {
+  return () => h(NIcon, null, { default: () => h(icon) });
+}
+
+const toggleOptions = computed<MenuOption[]>(() => [
+  {
+    key: "toggle-sidebar",
+    label: collapsed.value
+      ? t("common.expand_menu")
+      : t("common.collapse_menu"),
+    icon: menuIcon(collapsed.value ? PanelLeftOpenIcon : PanelLeftCloseIcon),
+  },
+]);
+
+function toggleNodeProps() {
+  return {
+    tabindex: 0,
+    "aria-expanded": collapsed.value ? "false" : "true",
+    "aria-controls": "sidebar-menu",
+  } as const;
+}
+
+function toggleSidebar() {
+  collapsed.value = !collapsed.value;
+}
 
 function buildMenu(items: NavigationItem[]): MenuOption[] {
   return items.flatMap(({ name, icon, children, hideWhenUnavailable }) => {
@@ -28,9 +56,7 @@ function buildMenu(items: NavigationItem[]): MenuOption[] {
       {
         key: name,
         label: t(name),
-        icon: icon
-          ? () => h(NIcon, null, { default: () => h(icon) })
-          : undefined,
+        icon: icon ? menuIcon(icon) : undefined,
         children: options,
         disabled: options ? options.every((child) => child.disabled) : disabled,
       },
@@ -65,7 +91,7 @@ function openRoute(name: string) {
     v-model:collapsed="collapsed"
     bordered
     collapse-mode="width"
-    :collapsed-width="64"
+    :collapsed-width="menuSizing.collapsedWidth"
     :width="240"
     show-trigger="bar"
     content-style="display: flex; flex-direction: column; overflow: hidden"
@@ -75,14 +101,25 @@ function openRoute(name: string) {
     </n-layout-header>
     <n-scrollbar style="flex: 1; min-height: 0">
       <n-menu
+        id="sidebar-menu"
         :value="activeMenu"
         :options="menuOptions"
         :collapsed="collapsed"
-        :collapsed-width="64"
-        :collapsed-icon-size="22"
+        v-bind="menuSizing"
         @update:value="openRoute"
       />
     </n-scrollbar>
+    <n-menu
+      class="sidebar-toggle"
+      :value="null"
+      :options="toggleOptions"
+      :node-props="toggleNodeProps"
+      :collapsed="collapsed"
+      v-bind="menuSizing"
+      @update:value="toggleSidebar"
+      @keydown.enter.prevent="toggleSidebar"
+      @keydown.space.prevent="toggleSidebar"
+    />
     <n-layout-footer class="sidebar-footer" bordered>
       <CopyRight :icon="true" />
     </n-layout-footer>
@@ -97,5 +134,13 @@ function openRoute(name: string) {
   align-items: center;
   justify-content: center;
   min-height: var(--app-header-height);
+}
+
+.sidebar-toggle {
+  flex: none;
+}
+
+.sidebar-toggle :deep([role="menuitem"]:focus-visible) {
+  outline-offset: -2px;
 }
 </style>

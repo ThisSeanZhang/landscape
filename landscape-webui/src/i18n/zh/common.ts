@@ -1,5 +1,7 @@
 export default {
   navigation: "导航",
+  expand_menu: "展开菜单",
+  collapse_menu: "收起菜单",
   filters: "筛选",
   clear_filters: "清除筛选",
   show_details: "展开详情",

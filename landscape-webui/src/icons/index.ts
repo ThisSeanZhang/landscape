@@ -80,6 +80,8 @@ export { default as FlashIcon } from "./status/FlashIcon.vue";
 export { default as ChartIcon } from "./status/ChartIcon.vue";
 
 export { default as MenuIcon } from "./workspace/MenuIcon.vue";
+export { default as PanelLeftOpenIcon } from "./workspace/PanelLeftOpenIcon.vue";
+export { default as PanelLeftCloseIcon } from "./workspace/PanelLeftCloseIcon.vue";
 export { default as LogoutIcon } from "./workspace/LogoutIcon.vue";
 export { default as TerminalIcon } from "./workspace/TerminalIcon.vue";
 export { default as ExpandIcon } from "./workspace/ExpandIcon.vue";
