@@ -78,7 +78,9 @@ assert_has "help lists flags" "$OUT" \
 echo "== generation =="
 run "dhcp" 0 --wan-iface eth0 --lan-iface br_lan --wan-mode dhcp --stdout
 assert_has "dhcp: wan iface" "$OUT" 'name = "eth0"' 'zone_type = "wan"'
-assert_has "dhcp: lan bridge" "$OUT" $'[ifaces.create_dev_type]\nt = "bridge"' 'zone_type = "lan"'
+assert_has "dhcp: lan bridge" "$OUT" '[[lan_networks]]' 'name = "br_lan"' \
+  $'[lan_networks.mode]\nt = "interface"\niface_name = "br_lan"\ncreate_bridge = true'
+assert_not_has "dhcp: no legacy bridge iface" "$OUT" $'[[ifaces]]\nname = "br_lan"'
 assert_has "dhcp: client model" "$OUT" 't = "dhcp_client"'
 assert_has "dhcp: dhcp server" "$OUT" '[[dhcpv4_services]]' 'server_ip_addr = "192.168.5.1"'
 assert_has "dhcp: base services" "$OUT" '[wan_links.nat.tcp_range]' '[[route_wans]]' 'enable_routing = true'
@@ -125,7 +127,7 @@ run "wan-only static" 0 --wan-iface eth0 --wan-mode static \
   --static-nat 22:22 --static-nat 6443:16443 --stdout
 assert_has "wan-only: wan iface" "$OUT" 'name = "eth0"' 'zone_type = "wan"'
 assert_has "wan-only: static model" "$OUT" 't = "static"' 'ipv4 = "203.0.113.2"'
-assert_not_has "wan-only: no lan bridge" "$OUT" $'[ifaces.create_dev_type]\nt = "bridge"' 'zone_type = "lan"'
+assert_not_has "wan-only: no lan bridge" "$OUT" '[[lan_networks]]' '[[lan_network_members]]' 'zone_type = "lan"'
 assert_not_has "wan-only: no lan services" "$OUT" 'enable_routing = true' '[[dhcpv4_services]]'
 assert_has "wan-only: wan services" "$OUT" '[wan_links.nat.tcp_range]' '[[route_wans]]'
 assert_has "wan-only: static nat" "$OUT" \
@@ -134,10 +136,21 @@ assert_has "wan-only: static nat" "$OUT" \
 
 run "wan-only dhcp" 0 --wan-iface eth0 --wan-mode dhcp --stdout
 assert_has "wan-only dhcp: client model" "$OUT" 't = "dhcp_client"' 'name = "eth0"'
-assert_not_has "wan-only dhcp: no lan" "$OUT" 'enable_routing = true' '[[dhcpv4_services]]' '[[static_nat_mappings_v4]]'
+assert_not_has "wan-only dhcp: no lan" "$OUT" \
+  '[[lan_networks]]' '[[lan_network_members]]' '[[dhcpv4_services]]' '[[static_nat_mappings_v4]]'
 
 run "lan member" 0 --wan-iface eth0 --lan-iface br_lan --lan-member eth1 --lan-member eth2 --stdout
-assert_has "lan member: controller" "$OUT" 'name = "eth1"' 'name = "eth2"' 'controller_name = "br_lan"'
+# The LAN ID is generated on each run. Members and DHCP must reference that same ID.
+lan_id=$(sed -n '/^\[\[lan_networks\]\]$/{n;s/^id = "\([^"]\+\)"$/\1/p;}' <<<"$OUT")
+printf -v dhcp_binding '[[dhcpv4_services]]\nlan_network_id = "%s"' "$lan_id"
+assert_has "lan member: DHCP binding" "$OUT" "$dhcp_binding"
+for member in eth1 eth2; do
+  printf -v iface '[[ifaces]]\nname = "%s"\nzone_type = "lan"' "$member"
+  printf -v binding '[[lan_network_members]]\nlan_network_id = "%s"\niface_name = "%s"\ntagged = false' \
+    "$lan_id" "$member"
+  assert_has "lan member: $member" "$OUT" "$iface" "$binding"
+done
+assert_not_has "lan member: no legacy controller" "$OUT" 'controller_name'
 
 run "dhcp explicit mss" 0 --wan-iface eth0 --lan-iface br_lan --enable mss-clamp --stdout
 assert_has "dhcp explicit mss-clamp" "$OUT" 'clamp_size = 1492'
@@ -185,9 +198,10 @@ assert_not_has "lan-only: no wan side" "$OUT" 'zone_type = "wan"' '[[wan_links]]
 assert_has "lan-only: route-lan kept" "$OUT" 'enable_routing = true'
 run "empty config" 0 --stdout
 assert_has "empty: version kept" "$OUT" 'version ='
-assert_not_has "empty: nothing generated" "$OUT" '[[ifaces]]' '[[wan_links]]' 'enable_routing = true' '[[dhcpv4_services]]'
+assert_not_has "empty: nothing generated" "$OUT" \
+  '[[ifaces]]' '[[wan_links]]' '[[lan_networks]]' '[[lan_network_members]]' '[[dhcpv4_services]]'
 run "wan-only with lan-member" 0 --wan-iface eth0 --lan-member eth1 --stdout
-assert_not_has "wan-only: lan-member ignored" "$OUT" 'name = "eth1"' 'controller_name'
+assert_not_has "wan-only: lan-member ignored" "$OUT" 'name = "eth1"' '[[lan_networks]]' '[[lan_network_members]]'
 run "wan-only with lan dhcp range" 0 --wan-iface eth0 --lan-dhcp-range 192.168.5.10 --stdout
 assert_not_has "wan-only: dhcp flags ignored" "$OUT" '[[dhcpv4_services]]'
 run "lan service with wan-only" 0 --wan-iface eth0 --enable route-lan --stdout
