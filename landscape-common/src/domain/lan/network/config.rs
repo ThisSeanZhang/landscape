@@ -97,6 +97,36 @@ pub struct LanNetworkMemberConfig {
     pub update_at: f64,
 }
 
+/// Complete desired topology. Both collections must be supplied, even when empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct LanTopology {
+    /// Use a fresh UUID to reference a new LAN from members in the same request.
+    pub networks: Vec<LanNetworkConfig>,
+    /// Omitted memberships are removed. A LAN may have no members.
+    pub members: Vec<LanNetworkMemberConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct LanTopologySnapshot {
+    /// Opaque revision of both tables, including all row versions.
+    pub revision: String,
+    pub topology: LanTopology,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ReplaceLanTopology {
+    /// Echo the last snapshot revision. Individual update_at fields are server-managed.
+    pub revision: String,
+    pub topology: LanTopology,
+    /// Must exactly match the removed LANs. Deleting a LAN also removes its
+    /// services and unbinds its enrolled devices.
+    #[serde(default)]
+    pub delete_ids: Vec<Uuid>,
+}
+
 impl LanNetworkMemberConfig {
     /// Check both membership writes and changes to an existing member device.
     pub fn validate_iface(&self, iface: &NetworkIfaceConfig) -> Result<(), LanNetworkConfigError> {

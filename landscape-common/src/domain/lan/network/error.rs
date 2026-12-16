@@ -11,6 +11,18 @@ pub enum LanNetworkConfigError {
     #[api_error(id = "lan_network.invalid_id", status = 422)]
     InvalidId,
 
+    #[error("Duplicate LAN network ID '{id}'")]
+    #[api_error(id = "lan_network.duplicate_id", status = 422)]
+    DuplicateId { id: uuid::Uuid },
+
+    #[error("Interface '{iface_name}' appears more than once in LAN '{id}'")]
+    #[api_error(id = "lan_network.duplicate_member", status = 422)]
+    DuplicateMember { id: uuid::Uuid, iface_name: String },
+
+    #[error("The deletion list must match the removed LANs exactly")]
+    #[api_error(id = "lan_network.delete_mismatch", status = 422)]
+    DeleteMismatch,
+
     #[error("LAN VID ({vid}) must be between 1 and 4094")]
     #[api_error(id = "lan_network.invalid_vid", status = 422)]
     InvalidVid { vid: u16 },

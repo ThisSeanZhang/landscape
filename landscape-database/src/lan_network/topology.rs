@@ -15,7 +15,7 @@ use sea_orm::{
 use std::collections::BTreeMap;
 
 use super::{
-    entity as network, member,
+    LanTopology, entity as network, member,
     repository::{LanNetworkMemberRepository, LanNetworkRepository, check_member, require_network},
 };
 use crate::{
@@ -29,9 +29,26 @@ use crate::{
     writer::{StoreWriter, UpsertErr, txn_retry_loop},
 };
 
-pub struct LanTopology {
-    pub networks: Vec<LanNetworkConfig>,
-    pub members: Vec<LanNetworkMemberConfig>,
+pub(super) async fn read_topology(txn: &DatabaseTransaction) -> Result<LanTopology, DbError> {
+    // Stable order for the UI and revision, independent of insertion order.
+    let networks = network::Entity::find()
+        .order_by_asc(network::Column::Vid)
+        .all(txn)
+        .await
+        .map_err(DbError::database)?
+        .into_iter()
+        .map(LanNetworkConfig::try_from_model)
+        .collect::<Result<_, _>>()?;
+    let members = member::Entity::find()
+        .order_by_asc(member::Column::LanNetworkId)
+        .order_by_asc(member::Column::IfaceName)
+        .all(txn)
+        .await
+        .map_err(DbError::database)?
+        .into_iter()
+        .map(LanNetworkMemberConfig::try_from_model)
+        .collect::<Result<_, _>>()?;
+    Ok(LanTopology { networks, members })
 }
 
 /// Runtime cleanup needs the resolved name even after deleting the network.
@@ -47,19 +64,9 @@ impl LanNetworkRepository {
     /// transaction open while applying the resulting plan over Netlink.
     pub async fn topology(&self) -> Result<LanTopology, DbError> {
         let txn = self.db.begin().await.map_err(DbError::database)?;
-        let networks = network::Entity::find().all(&txn).await.map_err(DbError::database)?;
-        let members = member::Entity::find().all(&txn).await.map_err(DbError::database)?;
+        let topology = read_topology(&txn).await?;
         txn.commit().await.map_err(DbError::database)?;
-        Ok(LanTopology {
-            networks: networks
-                .into_iter()
-                .map(LanNetworkConfig::try_from_model)
-                .collect::<Result<_, _>>()?,
-            members: members
-                .into_iter()
-                .map(LanNetworkMemberConfig::try_from_model)
-                .collect::<Result<_, _>>()?,
-        })
+        Ok(topology)
     }
 
     /// An editor holding a deleted UUID must never recreate the network.

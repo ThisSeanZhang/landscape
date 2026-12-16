@@ -4,7 +4,7 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
 use landscape_common::domain::lan::network::{
     CreateLanNetworkConfig, LanIfaceStatus, LanNetworkConfig, LanNetworkMemberConfig,
-    UpdateLanNetworkConfig,
+    LanTopologySnapshot, ReplaceLanTopology, UpdateLanNetworkConfig,
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -17,11 +17,58 @@ use crate::{
 pub fn get_lan_network_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(lan_switch_status))
+        .routes(routes!(get_lan_topology, replace_lan_topology))
+        .routes(routes!(validate_lan_topology))
         .routes(routes!(get_lan_iface_memberships, replace_lan_iface_memberships))
         .routes(routes!(list_lan_networks, create_lan_network))
         .routes(routes!(get_lan_network, update_lan_network, delete_lan_network))
         .routes(routes!(list_lan_network_members))
         .routes(routes!(save_lan_network_member, remove_lan_network_member))
+}
+
+/// Read networks and memberships from one database snapshot.
+#[utoipa::path(get, path="/lan-networks/topology", tag="LAN Network",
+    responses((status=200, description="Versioned LAN topology", body=CommonApiResp<LanTopologySnapshot>)))]
+async fn get_lan_topology(
+    State(app): State<LandscapeApp>,
+) -> LandscapeApiResult<LanTopologySnapshot> {
+    LandscapeApiResp::success(app.managed.lan_network_service.topology_snapshot().await?)
+}
+
+/// Check the proposed final configuration and revision without writing or touching the kernel.
+#[utoipa::path(post, path="/lan-networks/topology/validate", tag="LAN Network",
+    request_body=ReplaceLanTopology,
+    responses((status=200, description="Valid LAN topology"),
+              (status=409, description="Stale revision or conflicting VLAN membership"),
+              (status=422, description="Invalid LAN topology or deletion list")))]
+async fn validate_lan_topology(
+    State(app): State<LandscapeApp>,
+    JsonBody(body): JsonBody<ReplaceLanTopology>,
+) -> LandscapeApiResult<()> {
+    app.managed.lan_network_service.validate_replacement(&body).await?;
+    LandscapeApiResp::success(())
+}
+
+/// Replace the complete topology. Omitted memberships are removed. Removed LANs
+/// must also appear in delete_ids, which deletes their services and unbinds devices.
+#[utoipa::path(put, path="/lan-networks/topology", tag="LAN Network",
+    request_body=ReplaceLanTopology,
+    responses((status=200, description="Saved LAN topology", body=CommonApiResp<LanTopologySnapshot>),
+              (status=409, description="Stale revision or conflicting VLAN membership"),
+              (status=422, description="Invalid LAN topology or deletion list"),
+              (status=503, description="Saved, pending kernel retry. Reload the topology before editing again.")))]
+async fn replace_lan_topology(
+    State(app): State<LandscapeApp>,
+    JsonBody(body): JsonBody<ReplaceLanTopology>,
+) -> LandscapeApiResult<LanTopologySnapshot> {
+    let mut state = app.managed.lan_lifecycle.state.lock().await;
+    let (snapshot, deleted) = app.managed.lan_network_service.replace_topology(&body).await?;
+    for network in deleted {
+        state.forget(network.id);
+        app.apply_lan_network_deleted(network).await;
+    }
+    app.apply_lan(&mut state).await?;
+    LandscapeApiResp::success(snapshot)
 }
 
 #[utoipa::path(get, path="/lan-networks", tag="LAN Network",

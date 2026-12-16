@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use landscape_common::database::{error::DbError, validator::ValidatableConfig};
 use landscape_common::domain::iface::{CreateDevType, IfaceConfigError, NetworkIfaceConfig};
@@ -11,7 +11,7 @@ use sea_orm::{
     ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect,
 };
 
-use super::{entity as network, member};
+use super::{LanTopology, entity as network, member};
 use crate::DBId;
 use crate::iface::entity as iface;
 use crate::repository::{TryFromModel, decode_json};
@@ -239,8 +239,9 @@ impl RepoValidator<LanNetworkMemberConfig> for LanNetworkMemberRepository {
 
 /// Snapshot imports insert rows directly. Check the final topology before commit.
 pub(crate) async fn validate_import(txn: &DatabaseTransaction) -> Result<(), DbError> {
-    let networks = network::Entity::find().all(txn).await.map_err(DbError::database)?;
-    let ids: std::collections::HashSet<_> = networks.iter().map(|n| n.id).collect();
+    let topology = super::topology::read_topology(txn).await?;
+    validate_topology(txn, &topology).await?;
+    let ids: HashSet<_> = topology.networks.iter().map(|n| n.id).collect();
     let mut references = dhcp::Entity::find()
         .select_only()
         .column(dhcp::Column::LanNetworkId)
@@ -280,22 +281,66 @@ pub(crate) async fn validate_import(txn: &DatabaseTransaction) -> Result<(), DbE
     if let Some(id) = references.into_iter().find(|id| !ids.contains(id)) {
         return Err(reject(Error::UnknownNetwork { id }));
     }
-    if !networks.is_empty() {
+    Ok(())
+}
+
+/// Validate against the final set, including new UUIDs and simultaneous VID/PVID swaps.
+pub(super) async fn validate_topology(
+    txn: &DatabaseTransaction,
+    topology: &LanTopology,
+) -> Result<(), DbError> {
+    let mut ids = HashSet::new();
+    let mut vids = HashMap::new();
+    if !topology.networks.is_empty() {
         let wire = wire_vids(txn).await?;
-        for row in networks {
-            check_wire_vid(&wire, row.vid)?;
-            LanNetworkConfig::try_from_model(row)?.validate()?;
+        for network in &topology.networks {
+            network.validate()?;
+            if !ids.insert(network.id) {
+                return Err(reject(Error::DuplicateId { id: network.id }));
+            }
+            if let Some(owner) = vids.insert(network.vid, &network.name) {
+                return Err(reject(Error::VidInUse { vid: network.vid, owner: owner.clone() }));
+            }
+            check_wire_vid(&wire, network.vid)?;
         }
     }
-    let mut modes_by_port = HashMap::<String, Vec<bool>>::new();
-    for row in member::Entity::find().all(txn).await.map_err(DbError::database)? {
-        let config = LanNetworkMemberConfig::try_from_model(row)?;
+    if topology.members.is_empty() {
+        return Ok(());
+    }
+    // Fetch each port once, even on a full trunk.
+    let names: HashSet<_> = topology.members.iter().map(|m| m.iface_name.as_str()).collect();
+    let mut ports = HashMap::new();
+    for row in iface::Entity::find()
+        .filter(iface::Column::Name.is_in(names))
+        .all(txn)
+        .await
+        .map_err(DbError::database)?
+    {
+        let port = NetworkIfaceConfig::try_from_model(row)?;
+        ports.insert(port.name.clone(), port);
+    }
+    let mut keys = HashSet::new();
+    let mut modes_by_port = HashMap::<&str, Vec<bool>>::new();
+    for config in &topology.members {
         config.validate()?;
-        check_member(txn, &config).await?;
-        modes_by_port.entry(config.iface_name).or_default().push(config.tagged);
+        let id = config.lan_network_id;
+        if !ids.contains(&id) {
+            return Err(reject(Error::UnknownNetwork { id }));
+        }
+        if !keys.insert((id, &config.iface_name)) {
+            return Err(reject(Error::DuplicateMember {
+                id,
+                iface_name: config.iface_name.clone(),
+            }));
+        }
+        let port = ports
+            .get(&config.iface_name)
+            .ok_or_else(|| reject(IfaceConfigError::NotFound(config.iface_name.clone())))?;
+        config.validate_iface(port).map_err(reject)?;
+        modes_by_port.entry(&config.iface_name).or_default().push(config.tagged);
     }
     for (name, modes) in modes_by_port {
-        validate_iface_modes(&name, modes).map_err(reject)?;
+        validate_iface_modes(name, modes).map_err(reject)?;
     }
     Ok(())
 }

@@ -4,9 +4,11 @@ mod entity;
 mod member;
 pub(crate) mod orphan;
 pub use orphan::AssignedService;
+mod replace;
 pub mod repository;
 mod topology;
-pub use topology::{DeletedLanNetwork, LanTopology};
+pub use landscape_common::domain::lan::network::LanTopology;
+pub use topology::DeletedLanNetwork;
 
 #[cfg(test)]
 mod tests;

@@ -11,8 +11,8 @@ use landscape_common::database::{
     error::DbError, store::ConfigStore, validator::ValidatableConfig,
 };
 use landscape_common::domain::lan::network::{
-    CreateLanNetworkConfig, LanNetworkConfig, LanNetworkMemberConfig, OrphanLanService,
-    error::LanNetworkConfigError,
+    CreateLanNetworkConfig, LanNetworkConfig, LanNetworkMemberConfig, LanTopologySnapshot,
+    OrphanLanService, ReplaceLanTopology, error::LanNetworkConfigError,
 };
 use landscape_common::net::MacAddr;
 use landscape_database::lan_network::{
@@ -42,6 +42,22 @@ impl LanNetworkService {
             members: db.lan_network_member_store(),
             topology_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub async fn topology_snapshot(&self) -> Result<LanTopologySnapshot, DbError> {
+        self.networks.topology_snapshot().await
+    }
+
+    pub async fn validate_replacement(&self, request: &ReplaceLanTopology) -> Result<(), DbError> {
+        self.networks.validate_replacement(request).await
+    }
+
+    pub async fn replace_topology(
+        &self,
+        request: &ReplaceLanTopology,
+    ) -> Result<(LanTopologySnapshot, Vec<DeletedLanNetwork>), DbError> {
+        let _guard = self.topology_lock.lock().await;
+        self.networks.replace_topology(request).await
     }
 
     pub async fn list(&self) -> Result<Vec<LanNetworkConfig>, DbError> {
