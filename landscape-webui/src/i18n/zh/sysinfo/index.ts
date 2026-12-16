@@ -18,6 +18,7 @@ export default {
   no_sensor: "无传感器数据",
   mem: "内存",
   memory_usage: "内存使用率",
+  unused: "未使用",
   used: "已用",
   total: "总量",
   swap_usage: "交换使用率",

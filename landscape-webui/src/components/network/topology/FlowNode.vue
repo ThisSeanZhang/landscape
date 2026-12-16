@@ -403,7 +403,7 @@ const node_style = computed(() => ({
   width: var(--topology-node-width);
   min-height: 78px;
   padding: 10px 12px;
-  border-radius: 16px;
+  border-radius: 8px;
   border: 1px solid var(--topology-node-border);
   background: linear-gradient(
     180deg,

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { CardLayout } from "@/components/dashboard/cardLayout";
+import OverviewSections from "@/components/dashboard/OverviewSections.vue";
 import type { LandscapeSystemInfo } from "@landscape-router/types/api/schemas";
 import { get_sysinfo } from "@/api/system/info";
 
@@ -8,7 +10,7 @@ import { useI18n } from "vue-i18n";
 import { AlertFilledIcon, InfoFilledIcon, RouterIcon } from "@/icons";
 
 import { usePreferenceStore } from "@/stores/app/preference";
-defineProps<{ compact?: boolean }>();
+defineProps<{ layout?: CardLayout }>();
 const { t } = useI18n({ useScope: "global" });
 const themeVars = useThemeVars();
 const prefStore = usePreferenceStore();
@@ -64,7 +66,7 @@ const uptime = computed(() => {
 </script>
 
 <template>
-  <div v-if="compact" class="host-summary">
+  <div v-if="layout === 'compact'" class="host-summary">
     <span class="host-icon"><n-icon :component="RouterIcon" /></span>
     <div class="host-identity">
       <strong>{{ sysinfo.host_name || t("sysinfo.system") }}</strong>
@@ -78,112 +80,122 @@ const uptime = computed(() => {
   >
     <!-- Header -->
     <template #header>
-      <n-flex align="center" justify="space-between">
+      <div class="system-heading">
         <span>{{ t("sysinfo.system") }}</span>
-        <n-tag v-if="sysinfo.cpu_arch" size="small" :bordered="false">
-          {{ sysinfo.cpu_arch }}
-        </n-tag>
-      </n-flex>
+        <span class="platform"
+          ><n-ellipsis>{{ sysinfo.system_name }}</n-ellipsis></span
+        >
+        <n-tag v-if="sysinfo.cpu_arch" size="small" :bordered="false">{{
+          sysinfo.cpu_arch
+        }}</n-tag>
+      </div>
     </template>
 
-    <!-- Main Info Section -->
-    <n-flex vertical :size="12">
-      <!-- Hostname - Featured -->
-      <n-flex vertical :size="4">
-        <n-text depth="3" class="info-label">{{
-          t("sysinfo.hostname")
-        }}</n-text>
-        <n-text class="info-value large">
-          {{ sysinfo.host_name || "--" }}
-        </n-text>
-      </n-flex>
-
-      <!-- OS and Kernel Info Row -->
-      <n-flex :size="12">
-        <!-- OS Info -->
-        <n-flex vertical :size="4" style="flex: 1; min-width: 0">
-          <n-text depth="3" class="info-label">{{
-            t("sysinfo.system")
-          }}</n-text>
-          <n-text class="info-value">
-            {{ sysinfo.system_name || "--" }}
-          </n-text>
-        </n-flex>
-
-        <!-- Kernel -->
-        <n-flex vertical :size="4" style="flex: 1; min-width: 0">
-          <n-text depth="3" class="info-label">{{
-            t("sysinfo.kernel")
-          }}</n-text>
-          <n-ellipsis class="info-value" :tooltip="{ width: 300 }">
-            {{ sysinfo.kernel_version || "--" }}
-          </n-ellipsis>
-        </n-flex>
-      </n-flex>
-    </n-flex>
-
-    <n-divider style="margin: 12px 0" />
-
-    <!-- Version and Runtime Info -->
-    <n-flex vertical :size="8">
-      <!-- Landscape Router Version -->
-      <n-flex justify="space-between" align="center">
-        <n-text depth="3" style="font-size: 12px">{{
-          t("sysinfo.landscape_router")
-        }}</n-text>
-        <n-tooltip v-if="isVersionMismatch" trigger="hover" placement="top">
-          <template #trigger>
-            <n-tag size="small" type="error" :bordered="false">
-              {{ sysinfo.landscape_version }}
-              <n-icon size="12" style="margin-left: 4px">
-                <AlertFilledIcon></AlertFilledIcon>
-              </n-icon>
+    <OverviewSections :layout="layout">
+      <div class="identity">
+        <n-statistic :label="t('sysinfo.hostname')">
+          <n-ellipsis>{{ sysinfo.host_name || "--" }}</n-ellipsis>
+        </n-statistic>
+        <n-statistic v-if="layout === 'strip'" :label="t('sysinfo.uptime')">{{
+          uptime || "--"
+        }}</n-statistic>
+        <n-statistic v-else :label="t('sysinfo.kernel')">
+          <n-ellipsis :tooltip="{ width: 300 }">{{
+            sysinfo.kernel_version || "--"
+          }}</n-ellipsis>
+        </n-statistic>
+      </div>
+      <template #below>
+        <!-- Version and Runtime Info -->
+        <n-flex
+          vertical
+          :size="layout === 'expanded' || layout === 'narrow' ? 4 : 8"
+        >
+          <n-flex
+            v-if="layout === 'expanded'"
+            justify="space-between"
+            :wrap="false"
+          >
+            <n-text depth="3">{{ t("sysinfo.os_version") }}</n-text>
+            <n-ellipsis style="max-width: 65%">{{
+              sysinfo.os_version || "--"
+            }}</n-ellipsis>
+          </n-flex>
+          <!-- Landscape Router Version -->
+          <n-flex justify="space-between" align="center">
+            <n-text depth="3" class="info-label">{{
+              t("sysinfo.landscape_router")
+            }}</n-text>
+            <n-tooltip v-if="isVersionMismatch" trigger="hover" placement="top">
+              <template #trigger>
+                <n-tag size="small" type="error" :bordered="false">
+                  {{ sysinfo.landscape_version }}
+                  <n-icon size="12" style="margin-left: 4px">
+                    <AlertFilledIcon></AlertFilledIcon>
+                  </n-icon>
+                </n-tag>
+              </template>
+              <div>
+                <div style="font-weight: 600; margin-bottom: 4px">
+                  {{ t("sysinfo.version_mismatch") }}
+                </div>
+                <div>
+                  {{ t("sysinfo.backend") }}: {{ sysinfo.landscape_version }}
+                </div>
+                <div>{{ t("sysinfo.frontend") }}: {{ ui_version }}</div>
+                <div style="margin-top: 8px; opacity: 0.8; font-size: 12px">
+                  {{ t("sysinfo.check_browser_cache") }}
+                </div>
+              </div>
+            </n-tooltip>
+            <n-tag v-else size="small" type="success" :bordered="false">
+              {{ sysinfo.landscape_version || "--" }}
             </n-tag>
-          </template>
-          <div>
-            <div style="font-weight: 600; margin-bottom: 4px">
-              {{ t("sysinfo.version_mismatch") }}
-            </div>
-            <div>
-              {{ t("sysinfo.backend") }}: {{ sysinfo.landscape_version }}
-            </div>
-            <div>{{ t("sysinfo.frontend") }}: {{ ui_version }}</div>
-            <div style="margin-top: 8px; opacity: 0.8; font-size: 12px">
-              {{ t("sysinfo.check_browser_cache") }}
-            </div>
-          </div>
-        </n-tooltip>
-        <n-tag v-else size="small" type="success" :bordered="false">
-          {{ sysinfo.landscape_version || "--" }}
-        </n-tag>
-      </n-flex>
+          </n-flex>
 
-      <!-- Uptime -->
-      <n-flex justify="space-between" align="center">
-        <n-text depth="3" style="font-size: 12px">{{
-          t("sysinfo.uptime")
-        }}</n-text>
-        <n-flex align="center" :size="6">
-          <n-text class="info-value uptime">{{ uptime || "--" }}</n-text>
-          <n-tooltip trigger="hover" placement="top">
-            <template #trigger>
-              <n-icon size="14" style="opacity: 0.5; cursor: help">
-                <InfoFilledIcon></InfoFilledIcon>
-              </n-icon>
-            </template>
-            <n-flex vertical :size="2">
-              <span>{{ t("sysinfo.started_at") }}:</span>
-              <n-time
-                :time="sysinfo.start_at"
-                format="yyyy-MM-dd HH:mm:ss"
-                unix
-                :time-zone="prefStore.timezone"
-              />
+          <!-- Uptime -->
+          <n-flex justify="space-between" align="center">
+            <n-text depth="3" class="info-label">{{
+              t("sysinfo.uptime")
+            }}</n-text>
+            <n-flex align="center" :size="6">
+              <n-text class="info-value uptime">{{ uptime || "--" }}</n-text>
+              <n-tooltip
+                v-if="layout !== 'expanded'"
+                trigger="hover"
+                placement="top"
+              >
+                <template #trigger>
+                  <n-icon size="14" style="opacity: 0.5; cursor: help">
+                    <InfoFilledIcon></InfoFilledIcon>
+                  </n-icon>
+                </template>
+                <n-flex vertical :size="2">
+                  <span>{{ t("sysinfo.started_at") }}:</span>
+                  <n-time
+                    :time="sysinfo.start_at"
+                    format="yyyy-MM-dd HH:mm:ss"
+                    unix
+                    :time-zone="prefStore.timezone"
+                  />
+                </n-flex>
+              </n-tooltip>
             </n-flex>
-          </n-tooltip>
+          </n-flex>
+          <n-flex v-if="layout === 'expanded'" justify="space-between">
+            <n-text depth="3">{{ t("sysinfo.started_at") }}</n-text>
+            <n-time
+              v-if="sysinfo.start_at"
+              :time="sysinfo.start_at"
+              format="yyyy-MM-dd HH:mm:ss"
+              unix
+              :time-zone="prefStore.timezone"
+            />
+            <span v-else>--</span>
+          </n-flex>
         </n-flex>
-      </n-flex>
-    </n-flex>
+      </template>
+    </OverviewSections>
   </n-card>
 </template>
 
@@ -236,25 +248,54 @@ const uptime = computed(() => {
     font-size: 18px;
   }
 }
+.system-heading {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  white-space: nowrap;
+}
+.system-heading .n-tag {
+  margin-inline-start: auto;
+}
+.platform {
+  color: v-bind("themeVars.textColor3");
+  font-size: 13px;
+  font-weight: 400;
+  min-width: 0;
+}
+.identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 16px;
+}
+.identity :deep(.n-statistic-value__content) {
+  display: block;
+  min-width: 0;
+}
+.identity :deep(.n-ellipsis) {
+  display: block;
+}
 .info-label {
-  font-size: 12px;
-  line-height: 1.2;
-}
-
-.info-value {
   font-size: 14px;
-  font-weight: 500;
-  line-height: 1.4;
-  word-break: break-all;
 }
-
-.info-value.large {
-  font-size: 18px;
-  font-weight: 600;
-}
-
 .info-value.uptime {
   font-family: var(--font-mono);
   font-size: 14px;
+}
+.narrow .identity {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.narrow .info-label,
+.narrow .info-value {
+  font-size: 12px;
+}
+.strip .identity {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.expanded .n-flex,
+.wide .info-label,
+.wide .info-value {
+  line-height: 1.25;
 }
 </style>

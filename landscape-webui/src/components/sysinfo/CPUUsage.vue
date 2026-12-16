@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { CardLayout } from "@/components/dashboard/cardLayout";
+import OverviewSections from "@/components/dashboard/OverviewSections.vue";
 import { computed } from "vue";
 import { useThemeVars } from "naive-ui";
 import SampleStatus from "./SampleStatus.vue";
@@ -7,7 +9,7 @@ import { useSysInfo } from "@/stores/system/systeminfo";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 
-defineProps<{ compact?: boolean }>();
+const props = defineProps<{ layout?: CardLayout }>();
 const { t } = useI18n({ useScope: "global" });
 const themeVars = useThemeVars();
 const sysinfo = useSysInfo();
@@ -17,6 +19,10 @@ const frontEndStore = useFrontEndStore();
 const cpus = computed(() => sysinfo.router_status.cpus);
 
 const cpuCount = computed(() => cpus.value.length);
+
+const dense = computed(
+  () => cpuCount.value > (props.layout === "narrow" ? 5 : 8),
+);
 
 const cpuModel = computed(() => {
   const cpu = cpus.value[0];
@@ -49,42 +55,6 @@ const getTempColor = (temp: number) => {
   return themeVars.value.successColor;
 };
 
-// Dynamic sizing based on CPU count
-const layoutMode = computed(() => {
-  const count = cpuCount.value;
-  if (count <= 4) return "large"; // Show labels, big bars
-  if (count <= 8) return "medium"; // Medium bars, no labels
-  if (count <= 16) return "small"; // Small bars
-  return "compact"; // Tiny heatmap cells for 16+
-});
-
-// Box dimensions (numbers for grid calculation)
-const boxDimensions = computed(() => {
-  switch (layoutMode.value) {
-    case "large":
-      return { width: 56, height: 72, gap: 12 };
-    case "medium":
-      return { width: 40, height: 56, gap: 8 };
-    case "small":
-      return { width: 28, height: 40, gap: 6 };
-    case "compact":
-    default:
-      return { width: 20, height: 28, gap: 4 };
-  }
-});
-
-// Flex CSS styles - single row, auto-fit width
-const flexStyle = computed(() => {
-  const { gap } = boxDimensions.value;
-  return {
-    display: "flex" as const,
-    flexWrap: "nowrap" as const,
-    gap: `${gap}px`,
-    alignItems: "flex-end" as const,
-    width: "100%",
-  };
-});
-
 // Format CPU index for display
 const getCpuIndex = (name: string, index: number) => {
   // Try to extract number from name like "CPU 0", "cpu1", etc.
@@ -97,15 +67,20 @@ const getCpuIndex = (name: string, index: number) => {
   <n-card content-style="display: flex; flex-direction: column; height: 100%;">
     <!-- Header -->
     <template #header>
-      <n-flex align="center" justify="space-between">
+      <div class="cpu-heading">
         <span>CPU</span>
+        <span v-if="layout !== 'compact'" class="cpu-model"
+          ><n-ellipsis :tooltip="{ width: 300 }">{{
+            cpuModel
+          }}</n-ellipsis></span
+        >
         <n-tag
-          v-if="!compact && sysinfo.lastSampleAt !== undefined"
+          v-if="layout !== 'compact' && sysinfo.lastSampleAt !== undefined"
           size="small"
           :bordered="false"
           >{{ cpuCount }} {{ t("sysinfo.cores") }}</n-tag
         >
-      </n-flex>
+      </div>
     </template>
 
     <SampleStatus
@@ -114,8 +89,11 @@ const getCpuIndex = (name: string, index: number) => {
       @retry="polling.refreshNow"
     />
     <template v-if="sysinfo.lastSampleAt !== undefined">
-      <div v-if="compact">
-        <strong class="overview-value">{{ globalUsage.toFixed(1) }}%</strong>
+      <div v-if="layout === 'compact'">
+        <div class="overview-line">
+          <strong class="overview-value">{{ globalUsage.toFixed(1) }}%</strong>
+          <small v-if="globalTemp != null">{{ globalTemp.toFixed(1) }}°C</small>
+        </div>
         <div class="overview-meter" aria-hidden="true">
           <span
             :style="{
@@ -126,244 +104,166 @@ const getCpuIndex = (name: string, index: number) => {
         </div>
       </div>
       <template v-else>
-        <!-- CPU Model -->
-        <n-flex v-if="cpuModel" style="margin-bottom: 12px">
-          <n-text depth="3" style="font-size: 12px">
-            <n-ellipsis :tooltip="{ width: 300 }">{{ cpuModel }}</n-ellipsis>
-          </n-text>
-        </n-flex>
+        <OverviewSections :layout="layout">
+          <!-- Global Stats -->
+          <n-flex
+            class="cpu-stats"
+            :wrap="false"
+            :vertical="layout === 'narrow'"
+            :size="layout === 'narrow' ? 2 : 8"
+            justify="space-between"
+          >
+            <n-statistic :label="t('sysinfo.total_cpu_usage')">
+              <n-text :style="{ color: getUsageColor(globalUsage) }">
+                {{ globalUsage.toFixed(1) }}%
+              </n-text>
+            </n-statistic>
+            <n-statistic :label="t('sysinfo.cpu_temp')">
+              <n-text
+                v-if="globalTemp != null"
+                :style="{ color: getTempColor(globalTemp) }"
+              >
+                {{ globalTemp.toFixed(1) }}°C
+              </n-text>
+              <n-tooltip v-else trigger="hover">
+                <template #trigger>
+                  <n-text depth="3" style="cursor: help">N/A</n-text>
+                </template>
+                {{ t("sysinfo.no_sensor") }}
+              </n-tooltip>
+            </n-statistic>
+            <n-statistic :label="t('sysinfo.average_load')">
+              <n-ellipsis
+                >{{ load_avg.one }} / {{ load_avg.five }} /
+                {{ load_avg.fifteen }}</n-ellipsis
+              >
+            </n-statistic>
+          </n-flex>
 
-        <!-- Global Stats -->
-        <n-flex class="cpu-stats" :size="8" justify="space-between">
-          <n-statistic :label="t('sysinfo.total_cpu_usage')">
-            <n-text :style="{ color: getUsageColor(globalUsage) }">
-              {{ globalUsage.toFixed(1) }}%
-            </n-text>
-          </n-statistic>
-          <n-statistic :label="t('sysinfo.cpu_temp')">
-            <n-text
-              v-if="globalTemp"
-              :style="{ color: getTempColor(globalTemp) }"
+          <template #below>
+            <div
+              v-if="cpuCount"
+              class="core-meters"
+              :class="{ dense }"
+              :style="{ '--cores': Math.min(32, cpuCount) }"
             >
-              {{ globalTemp.toFixed(1) }}°C
-            </n-text>
-            <n-tooltip v-else trigger="hover">
-              <template #trigger>
-                <n-text depth="3" style="cursor: help">N/A</n-text>
-              </template>
-              {{ t("sysinfo.no_sensor") }}
-            </n-tooltip>
-          </n-statistic>
-          <n-statistic :label="t('sysinfo.average_load')">
-            {{ load_avg.one }} / {{ load_avg.five }} / {{ load_avg.fifteen }}
-          </n-statistic>
-        </n-flex>
-
-        <n-divider style="margin: 0 0 12px 0" />
-
-        <!-- CPU Cores Visualization -->
-        <div class="cpu-cores-wrapper">
-          <n-scrollbar style="max-height: 100%">
-            <!-- Extra padding wrapper to prevent hover clipping -->
-            <div class="cpu-cores-inner">
-              <div :style="flexStyle">
-                <n-tooltip
-                  v-for="(cpu, index) in cpus"
-                  :key="cpu.name"
-                  trigger="hover"
-                  placement="top"
-                >
-                  <template #trigger>
-                    <div
-                      class="cpu-core-box"
-                      :class="[`mode-${layoutMode}`]"
-                      :style="{
-                        height: `${boxDimensions.height}px`,
-                        flex: '1 1 0',
-                        minWidth: '0',
-                      }"
-                    >
-                      <!-- Fill bar -->
-                      <div
-                        class="cpu-core-fill"
+              <n-tooltip v-for="(cpu, index) in cpus" :key="cpu.name">
+                <template #trigger>
+                  <div class="cpu-core-box">
+                    <span v-if="!dense" class="core-name">{{
+                      getCpuIndex(cpu.name, index)
+                    }}</span>
+                    <span class="core-level"
+                      ><span
                         :style="{
-                          height: `${cpu.usage}%`,
+                          height: cpu.usage + '%',
                           backgroundColor: getUsageColor(cpu.usage),
                         }"
-                      ></div>
-                      <!-- Label overlay (only for large/medium modes) -->
-                      <div
-                        v-if="layoutMode === 'large' || layoutMode === 'medium'"
-                        class="cpu-core-label"
-                      >
-                        <span class="cpu-index">{{
-                          getCpuIndex(cpu.name, index)
-                        }}</span>
-                        <span v-if="layoutMode === 'large'" class="cpu-usage"
-                          >{{ Math.round(cpu.usage) }}%</span
-                        >
-                      </div>
-                    </div>
-                  </template>
-                  <!-- Tooltip Content -->
-                  <div style="text-align: center">
-                    <div style="font-weight: 600; margin-bottom: 4px">
-                      {{ cpu.name }}
-                    </div>
-                    <div style="font-size: 1.1em">
-                      {{ cpu.usage.toFixed(1) }}%
-                    </div>
-                    <div
-                      v-if="cpu.temperature"
-                      style="font-size: 1em; margin-top: 2px"
-                      :style="{ color: getTempColor(cpu.temperature) }"
+                    /></span>
+                    <span v-if="!dense">{{ Math.round(cpu.usage) }}%</span>
+                    <small
+                      v-if="layout === 'expanded' && !dense && cpu.frequency"
+                      class="frequency"
+                      >{{ cpu.frequency }} MHz</small
                     >
-                      {{ cpu.temperature.toFixed(1) }}°C
-                    </div>
-                    <div
-                      style="font-size: 0.85em; opacity: 0.7; margin-top: 2px"
-                    >
-                      {{ cpu.frequency }} MHz
-                    </div>
                   </div>
-                </n-tooltip>
-              </div>
+                </template>
+                {{ cpu.name }} · {{ cpu.usage.toFixed(1) }}% ·
+                {{ cpu.frequency }} MHz
+                <template v-if="cpu.temperature">
+                  · {{ cpu.temperature.toFixed(1) }}°C</template
+                >
+              </n-tooltip>
             </div>
-          </n-scrollbar>
-        </div>
+          </template>
+        </OverviewSections>
       </template>
     </template>
   </n-card>
 </template>
 
 <style scoped>
-.cpu-stats {
-  container-type: inline-size;
-  margin-bottom: 12px;
+.cpu-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  white-space: nowrap;
+  gap: 10px;
+}
+.cpu-model {
+  color: v-bind("themeVars.textColor3");
+  font-size: 13px;
+  font-weight: 400;
 }
 
 .cpu-stats :deep(.n-statistic-value__content) {
-  font-size: clamp(16px, 5.7cqi, 24px);
+  font-size: clamp(16px, 5.65cqw, 25px);
 }
-
-.cpu-cores-wrapper {
-  flex: 1;
-  min-height: 80px;
-  max-height: 220px;
-  overflow: hidden;
+.core-meters {
+  display: grid;
+  grid-template-columns: repeat(var(--cores), minmax(0, 1fr));
+  gap: clamp(4px, calc(4cqw - 9px), 12px);
 }
-
-.cpu-cores-inner {
-  /* Padding to prevent hover effects from being clipped */
-  padding: 4px 4px 8px 4px;
-}
-
 .cpu-core-box {
-  background-color: rgba(128, 128, 128, 0.08);
-  border: 1px solid rgba(128, 128, 128, 0.15);
-  border-radius: 4px;
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  overflow: hidden;
-  cursor: pointer;
-  transition:
-    transform 0.15s ease,
-    box-shadow 0.15s ease,
-    border-color 0.15s ease;
-}
-
-.cpu-core-box:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-  border-color: rgba(128, 128, 128, 0.3);
-  z-index: 10;
-}
-
-.cpu-core-fill {
-  width: 100%;
-  transition:
-    height 0.3s ease,
-    background-color 0.3s ease;
-  min-height: 2px;
-  border-radius: 0 0 3px 3px;
-}
-
-.cpu-core-label {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-  z-index: 1;
-}
-
-.cpu-index {
-  font-weight: 600;
-  opacity: 0.7;
-  font-size: inherit;
-  line-height: 1.2;
-  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.8);
-}
-
-.cpu-usage {
-  font-size: 0.85em;
-  opacity: 0.6;
-  line-height: 1.2;
-  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.8);
-}
-
-/* Mode-specific adjustments */
-.mode-large {
-  border-radius: 6px;
-}
-
-.mode-large .cpu-core-fill {
-  border-radius: 0 0 5px 5px;
-}
-
-.mode-large .cpu-index {
+  display: grid;
+  gap: 3px;
+  text-align: center;
+  white-space: nowrap;
   font-size: 13px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
-
-.mode-medium .cpu-index {
-  font-size: 11px;
+.core-name {
+  color: v-bind("themeVars.textColor3");
+  font-size: 12px;
 }
-
-.mode-small {
+.core-level {
+  background: v-bind("themeVars.dividerColor");
+  height: clamp(20px, calc(31cqh - 48px), 56px);
+  display: flex;
+  align-items: end;
   border-radius: 3px;
+  overflow: hidden;
+}
+.core-level span {
+  width: 100%;
+  min-height: 1px;
+}
+.dense {
+  gap: 3px;
+  max-height: clamp(44px, 30cqh, 108px);
+  overflow: auto;
+}
+.dense .core-level {
+  height: clamp(24px, 24cqh, 80px);
+}
+@container (max-width: 370px) {
+  .cpu-core-box {
+    font-size: 12px;
+    gap: 2px;
+  }
+}
+.frequency {
+  color: v-bind("themeVars.textColor3");
+  font-size: clamp(10px, 2cqw, 13px);
+}
+.expanded .core-meters {
+  gap: clamp(4px, calc(3cqw - 11px), 12px);
 }
 
-.mode-small .cpu-core-fill {
-  border-radius: 0 0 2px 2px;
+.cpu-stats :deep(.n-statistic:last-child) {
+  min-width: 0;
 }
-
-.mode-compact {
-  border-radius: 2px;
+.cpu-stats :deep(.n-ellipsis) {
+  vertical-align: bottom;
 }
-
-.mode-compact .cpu-core-fill {
-  border-radius: 0 0 1px 1px;
-}
-
-/* Dark mode support */
-:global(.n-config-provider--dark) .cpu-core-box {
-  background-color: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
-:global(.n-config-provider--dark) .cpu-core-box:hover {
-  border-color: rgba(255, 255, 255, 0.2);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-}
-
-:global(.n-config-provider--dark) .cpu-index,
-:global(.n-config-provider--dark) .cpu-usage {
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+@container (max-height: 150px) {
+  .wide .cpu-core-box {
+    gap: 1px;
+    line-height: 1.1;
+  }
+  .wide .core-level {
+    height: clamp(12px, calc(100cqh - 70px), 46px);
+  }
 }
 </style>

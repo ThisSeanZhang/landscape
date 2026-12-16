@@ -35,7 +35,7 @@ const compact = computed(() => mobile.value && !showDetails.value);
       </n-button>
     </div>
     <div id="overview-cards" class="overview" :class="{ compact }">
-      <SystemInfo :compact="compact">
+      <SystemInfo :layout="compact ? 'compact' : 'standard'">
         <template #details>
           <n-button
             size="small"
@@ -49,9 +49,9 @@ const compact = computed(() => mobile.value && !showDetails.value);
           </n-button>
         </template>
       </SystemInfo>
-      <CPUUsage :compact="compact" />
-      <MemUsage :compact="compact" />
-      <DnsStatusCard :compact="compact" />
+      <CPUUsage :layout="compact ? 'compact' : 'standard'" />
+      <MemUsage :layout="compact ? 'compact' : 'standard'" />
+      <DnsStatusCard :layout="compact ? 'compact' : 'standard'" />
     </div>
 
     <div v-if="mobile" class="section-heading">

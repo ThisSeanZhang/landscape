@@ -18,6 +18,7 @@ export default {
   no_sensor: "No sensor data",
   mem: "Memory",
   memory_usage: "Memory Usage",
+  unused: "Unused",
   used: "Used",
   total: "Total",
   swap_usage: "Swap Usage",

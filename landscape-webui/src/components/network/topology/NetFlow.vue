@@ -406,11 +406,11 @@ onPaneClick(() => {
         position="bottom-left"
         :aria-label="t('topology.minimap')"
         :height="MINIMAP_HEIGHT"
-        :mask-border-radius="10"
+        :mask-border-radius="4"
         :mask-color="miniMapMaskColor"
         :mask-stroke-color="miniMapMaskStrokeColor"
         :mask-stroke-width="1.25"
-        :node-border-radius="6"
+        :node-border-radius="2"
         :node-color="miniMapNodeColor"
         :node-stroke-color="miniMapNodeStrokeColor"
         :node-stroke-width="1"
@@ -451,15 +451,14 @@ onPaneClick(() => {
 .topology-shell {
   position: relative;
   width: 100%;
-  min-height: 550px;
   height: 100%;
 }
 
 .topology-flow {
+  min-height: inherit;
   width: 100%;
   height: 100%;
-  min-height: 550px;
-  border-radius: 20px;
+  border-radius: 3px;
   background:
     radial-gradient(
       circle at top left,
@@ -503,7 +502,7 @@ onPaneClick(() => {
 .topology-flow :deep(.topology-minimap) {
   background: var(--topology-flow-minimap-bg);
   border: 1px solid var(--topology-flow-minimap-border);
-  border-radius: 16px;
+  border-radius: 6px;
   box-shadow: var(--topology-flow-minimap-shadow);
   overflow: hidden;
 }
