@@ -1,10 +1,12 @@
 """Exercise LAN services and the data plane in an isolated Containerlab lab."""
+from copy import deepcopy
 import ipaddress
 import json
 import os
 import subprocess
 import sys
 import time
+import uuid
 
 lab, api_script, proxy_id = sys.argv[1:4]
 router, client, trunk, access, proxy, wan = [
@@ -93,7 +95,16 @@ def check_hooks():
         targets = {number(row["key"]) for row in rows if number(row["value"])}
         for name in ("lan0", "lan1", "lan2", "wan0"):
             assert (ifindex(name) in targets) == (name in native), (name, targets)
-    print("PASS native XDP interfaces", sorted(native))
+    status = api("lan-networks/status")
+    assert not status["missing_ifaces"], status
+    ifaces = {p["iface_name"]: p for p in status["ifaces"]}
+    for name in ("lan0", "lan1", "lan2"):
+        iface = ifaces[name]
+        assert iface["tc"] and iface["ifindex"] == ifindex(name), iface
+        assert iface["xdp"] == (name in native), iface
+        assert iface["xdp_fallback"] == (None if name in native else "not_requested"), iface
+    assert {10, 20, 30} <= {s["vid"] for s in status["svis"] if s["up"]}
+    print("PASS live TC/XDP status and native XDP interfaces", sorted(native))
 
 
 def setup():
@@ -379,6 +390,77 @@ def duplicate_link_local():
     print("PASS duplicate fe80::9 on VLAN 20/30 and independent neighbour removal")
 
 
+def edit_topology():
+    path = "lan-networks/topology"
+    before = api(path)
+    draft = deepcopy(before)
+    ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    for network_id, vid, port in zip(ids, (101, 102), ("lan0", "lan2")):
+        draft["topology"]["networks"].append({"id": network_id, "vid": vid})
+        draft["topology"]["members"].append({
+            "lan_network_id": network_id, "iface_name": port, "tagged": True,
+        })
+
+    def temporary_tags():
+        rows = json.loads(peer(router, "bridge", "-j", "vlan", "show"))
+        return {(row["ifname"], entry["vlan"]) for row in rows
+                if row["ifname"] in ("lan0", "lan2") for entry in row["vlans"]
+                if entry["vlan"] in (101, 102) and not entry.get("flags")}
+
+    api(path + "/validate", "POST", draft)
+    assert api(path) == before and not temporary_tags()
+    saved = api(path, "PUT", draft)
+    assert saved == api(path) and temporary_tags() == {("lan0", 101), ("lan2", 102)}
+    api(path, "PUT", draft, error=(409, "config.conflict"))
+    swap = deepcopy(saved)
+    for network in swap["topology"]["networks"]:
+        if network["id"] in ids:
+            network["vid"] = 102 - ids.index(network["id"])
+    swapped = api(path, "PUT", swap)
+    assert temporary_tags() == {("lan0", 102), ("lan2", 101)}
+    # Only the original routed VID is active on this shared interface.
+    def routed():
+        return next(p["routed_vids"] for p in api("lan-networks/status")["ifaces"]
+                    if p["iface_name"] == "lan0")
+    assert routed() == [10]
+    # The new LAN is L2-only until an address service is enabled. No route row is required.
+    dhcp = deepcopy(api("dhcp_v4/" + LAN20))
+    dhcp["lan_network_id"] = ids[0]
+    dhcp.pop("update_at", None)
+    dhcp["config"].update(server_ip_addr="10.0.102.1", ip_range_start="10.0.102.100",
+                          ip_range_end="10.0.102.150")
+    api("dhcp_v4", "PUT", dhcp)
+    assert set(routed()) == {10, 102}
+    dhcp = api("dhcp_v4/" + ids[0])
+    dhcp["enable"] = False
+    api("dhcp_v4", "PUT", dhcp)
+    assert routed() == [10]
+    dhcp = api("dhcp_v4/" + ids[0])
+    dhcp["enable"] = True
+    api("dhcp_v4", "PUT", dhcp)
+    assert set(routed()) == {10, 102}
+    api("dhcp_v4/" + ids[0], "DELETE")
+    assert routed() == [10]
+    print("PASS automatic DHCP route activation, disable, re-enable and removal")
+    orphans = {o["iface_name"]: o["id"] for o in api("lan/orphans")}
+    route = "lan/orphans/" + orphans["legacy-lan"]
+    api(f"{route}/{LAN20}", "PUT", error=(409, "lan_network.service_exists"))
+    assert len(api("lan/orphans")) == 2
+    api(f"{route}/{ids[0]}", "PUT")
+    assert api("lan/" + ids[0])["enable"] and set(routed()) == {10, 102}
+    api("lan/orphans/" + orphans["legacy-unused"], "DELETE")
+    assert not api("lan/orphans")
+    print("PASS orphan collision, recovery, program update and deletion")
+    restore = {"revision": swapped["revision"], "topology": before["topology"]}
+    api(path, "PUT", restore, error=(422, "lan_network.delete_mismatch"))
+    assert api(path) == swapped
+    restore["delete_ids"] = ids
+    assert api(path, "PUT", restore) == before and not temporary_tags()
+    assert routed() == [10]
+    check_hooks()
+    print("PASS topology validation, stale revision, VID swap and explicit deletion")
+
+
 def port_limits(tagged):
     access_path = "lan-networks/ifaces/lan0"
     old = api(access_path)
@@ -419,6 +501,7 @@ def check_trunk():
 
 
 def after_restart():
+    assert not api("lan/orphans")
     check_hooks()
     check_trunk()
     tagged, = addresses(guest, "eth1.20", "inet")
@@ -442,4 +525,5 @@ if __name__ == "__main__":
         recreate(tagged)
         policy(home, devices)
         duplicate_link_local()
+        edit_topology()
         port_limits(tagged)

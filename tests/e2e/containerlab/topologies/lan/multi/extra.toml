@@ -31,10 +31,6 @@ id = "af920f22-0000-4000-8000-000000000030"
 name = "LAN 30"
 vid = 30
 
-[[route_lans]]
-lan_network_id = "af920f22-0000-4000-8000-000000000030"
-enable = true
-
 [[dhcpv4_services]]
 lan_network_id = "af920f22-0000-4000-8000-000000000030"
 enable = true
@@ -86,3 +82,19 @@ lifetime = 60
 group_id = "lan30"
 parent = { t = "static", base_prefix = "2001:db8:30::", parent_prefix_len = 56 }
 ra = { pool_index = 1 }
+
+[[orphan_lan_services]]
+id = "af920f22-0000-4000-8000-000000000081"
+kind = "route"
+iface_name = "legacy-lan"
+enable = true
+config = "null"
+update_at = 1.0
+
+[[orphan_lan_services]]
+id = "af920f22-0000-4000-8000-000000000082"
+kind = "route"
+iface_name = "legacy-unused"
+enable = false
+config = "null"
+update_at = 2.0
