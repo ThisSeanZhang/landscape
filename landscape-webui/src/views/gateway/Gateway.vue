@@ -15,7 +15,7 @@ import {
   get_service_status_tag_type,
 } from "@/lib/network/services";
 
-import { Settings } from "@vicons/carbon";
+import { SettingsIcon } from "@/icons";
 import { useTimeoutPoll } from "@vueuse/core";
 import { useMessage } from "naive-ui";
 import { onMounted, ref, watch } from "vue";
@@ -178,7 +178,7 @@ watch(
           <template #trigger>
             <n-button quaternary circle size="small">
               <template #icon>
-                <n-icon :component="Settings" />
+                <n-icon :component="SettingsIcon" />
               </template>
             </n-button>
           </template>

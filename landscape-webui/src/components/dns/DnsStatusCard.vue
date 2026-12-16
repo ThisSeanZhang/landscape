@@ -12,7 +12,7 @@ import {
   NIcon,
   NTooltip,
 } from "naive-ui";
-import { Refresh, HelpCircleOutline } from "@vicons/ionicons5";
+import { HelpIcon, RefreshIcon } from "@/icons";
 
 import type { DnsLightweightSummaryResponse } from "@landscape-router/types/api/schemas";
 import { get_dns_lightweight_summary } from "@/api/metric/dns";
@@ -104,7 +104,7 @@ defineExpose({ refresh: loadSummary });
               @click="loadSummary"
             >
               <template #icon>
-                <n-icon><Refresh /></n-icon>
+                <n-icon><RefreshIcon /></n-icon>
               </template>
             </n-button>
           </template>
@@ -160,7 +160,7 @@ defineExpose({ refresh: loadSummary });
                 <n-tooltip trigger="hover" :width="240">
                   <template #trigger>
                     <n-icon size="14" depth="3" style="cursor: help">
-                      <HelpCircleOutline />
+                      <HelpIcon />
                     </n-icon>
                   </template>
                   {{ t("metric.dns.dash.cache_hit_tip") }}
@@ -245,7 +245,7 @@ defineExpose({ refresh: loadSummary });
           <n-tooltip trigger="hover" :width="280">
             <template #trigger>
               <n-icon size="13" depth="3" style="cursor: help">
-                <HelpCircleOutline />
+                <HelpIcon />
               </n-icon>
             </template>
             {{ t("metric.dns.dash.latency_tip") }}

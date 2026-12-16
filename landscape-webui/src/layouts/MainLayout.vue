@@ -2,7 +2,7 @@
 import { ref, watch } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import { useI18n } from "vue-i18n";
-import { Logout, Menu, Terminal } from "@vicons/carbon";
+import { LogoutIcon, MenuIcon, TerminalIcon } from "@/icons";
 import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useCapabilityStore } from "@/stores/system/capability";
@@ -69,7 +69,7 @@ function logout() {
               :aria-expanded="menuOpen"
               @click="menuOpen = true"
             >
-              <template #icon><n-icon :component="Menu" /></template>
+              <template #icon><n-icon :component="MenuIcon" /></template>
             </n-button>
             <RouteTabs />
 
@@ -84,7 +84,7 @@ function logout() {
                   title="WebShell"
                 >
                   <template #icon>
-                    <n-icon><Terminal /></n-icon>
+                    <n-icon><TerminalIcon /></n-icon>
                   </template>
                 </n-button>
               </n-flex>
@@ -97,7 +97,7 @@ function logout() {
                   :title="t('common.logout')"
                 >
                   <template #icon>
-                    <n-icon><Logout /></n-icon>
+                    <n-icon><LogoutIcon /></n-icon>
                   </template>
                 </n-button>
               </n-flex>

@@ -2,7 +2,7 @@
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useMessage, type FormInst, type FormRules } from "naive-ui";
-import { HelpCircleOutline } from "@vicons/ionicons5";
+import { HelpIcon } from "@/icons";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import {
   create_wan_link,
@@ -102,7 +102,7 @@ async function save_config() {
           <n-tooltip trigger="hover" style="cursor: help">
             <template #trigger>
               <n-icon size="14" color="#888">
-                <HelpCircleOutline />
+                <HelpIcon />
               </n-icon>
             </template>
             {{ t("network.health_check.targets_tooltip") }}
@@ -131,7 +131,7 @@ async function save_config() {
             <n-tooltip trigger="hover" style="cursor: help">
               <template #trigger>
                 <n-icon size="14" color="#888">
-                  <HelpCircleOutline />
+                  <HelpIcon />
                 </n-icon>
               </template>
               {{ t("network.health_check.interval_tooltip") }}
@@ -150,7 +150,7 @@ async function save_config() {
             <n-tooltip trigger="hover" style="cursor: help">
               <template #trigger>
                 <n-icon size="14" color="#888">
-                  <HelpCircleOutline />
+                  <HelpIcon />
                 </n-icon>
               </template>
               {{ t("network.health_check.timeout_tooltip") }}
@@ -169,7 +169,7 @@ async function save_config() {
             <n-tooltip trigger="hover" style="cursor: help">
               <template #trigger>
                 <n-icon size="14" color="#888">
-                  <HelpCircleOutline />
+                  <HelpIcon />
                 </n-icon>
               </template>
               {{ t("network.health_check.failure_threshold_tooltip") }}
@@ -188,7 +188,7 @@ async function save_config() {
             <n-tooltip trigger="hover" style="cursor: help">
               <template #trigger>
                 <n-icon size="14" color="#888">
-                  <HelpCircleOutline />
+                  <HelpIcon />
                 </n-icon>
               </template>
               {{ t("network.health_check.recovery_threshold_tooltip") }}
@@ -207,7 +207,7 @@ async function save_config() {
             <n-tooltip trigger="hover" style="cursor: help">
               <template #trigger>
                 <n-icon size="14" color="#888">
-                  <HelpCircleOutline />
+                  <HelpIcon />
                 </n-icon>
               </template>
               {{ t("network.health_check.reliability_tooltip") }}

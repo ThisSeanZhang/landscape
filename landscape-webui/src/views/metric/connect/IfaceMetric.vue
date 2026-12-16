@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
-import { ArrowDown, ArrowUp } from "@vicons/carbon";
+import { ArrowDownIcon, ArrowUpIcon } from "@/icons";
 import type { IfaceRealtimeStat } from "@landscape-router/types/api/schemas";
 import { useIfaceNodeStore } from "@/stores/network/iface_node";
 import { get_iface_stats } from "@/api/metric";
@@ -225,7 +225,7 @@ onMounted(async () => {
                 style="width: 150px"
               >
                 <n-icon :color="themeVars.infoColor" size="22">
-                  <ArrowUp />
+                  <ArrowUpIcon />
                 </n-icon>
                 <n-flex vertical :size="[-4, 0]">
                   <span style="font-size: 15px; font-weight: 700">{{
@@ -244,7 +244,7 @@ onMounted(async () => {
                 style="width: 150px"
               >
                 <n-icon :color="themeVars.successColor" size="22">
-                  <ArrowDown />
+                  <ArrowDownIcon />
                 </n-icon>
                 <n-flex vertical :size="[-4, 0]">
                   <span style="font-size: 15px; font-weight: 700">{{

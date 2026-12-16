@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowUpRight } from "@vicons/carbon";
-import { LayersOutline } from "@vicons/ionicons5";
+import { ArrowUpRightIcon, LayersIcon } from "@/icons";
 import type { GeoFileCacheKey } from "@landscape-router/types/api/schemas";
 import type { GeoKind } from "@/api/geo";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
@@ -19,7 +18,7 @@ const link = computed(() => {
       label: t("geo.geo_ip.lookup_address", {
         ip: frontend.MASK_INFO(target.ip),
       }),
-      icon: LayersOutline,
+      icon: LayersIcon,
     };
   }
   const { name, key } = target.entry;
@@ -32,7 +31,7 @@ const link = computed(() => {
       name: frontend.MASK_INFO(name),
       key: frontend.MASK_INFO(key),
     }),
-    icon: ArrowUpRight,
+    icon: ArrowUpRightIcon,
   };
 });
 </script>

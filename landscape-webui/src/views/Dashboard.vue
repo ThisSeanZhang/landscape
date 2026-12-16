@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
 import MobileInterfaceList from "@/components/network/topology/MobileInterfaceList.vue";
-import { ChevronDown, ChevronUp } from "@vicons/carbon";
+import { ChevronDownIcon, ChevronUpIcon } from "@/icons";
 import { useMobileLayout } from "@/composables/useMobileLayout";
 import CPUUsage from "@/components/sysinfo/CPUUsage.vue";
 import MemUsage from "@/components/sysinfo/MemUsage.vue";
@@ -31,7 +31,7 @@ const compact = computed(() => mobile.value && !showDetails.value);
         @click="showDetails = false"
       >
         {{ t("common.hide_details") }}
-        <template #icon><n-icon :component="ChevronUp" /></template>
+        <template #icon><n-icon :component="ChevronUpIcon" /></template>
       </n-button>
     </div>
     <div id="overview-cards" class="overview" :class="{ compact }">
@@ -45,7 +45,7 @@ const compact = computed(() => mobile.value && !showDetails.value);
             @click="showDetails = true"
           >
             {{ t("common.show_details") }}
-            <template #icon><n-icon :component="ChevronDown" /></template>
+            <template #icon><n-icon :component="ChevronDownIcon" /></template>
           </n-button>
         </template>
       </SystemInfo>

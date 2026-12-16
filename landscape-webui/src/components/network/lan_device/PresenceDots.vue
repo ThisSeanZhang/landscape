@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import { useThemeVars } from "naive-ui";
-import { DotMark } from "@vicons/carbon";
+import { DotIcon } from "@/icons";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { usePreferenceStore } from "@/stores/app/preference";
@@ -40,7 +40,7 @@ const summary = computed(() => {
           :color="enable ? themeVars.successColor : ''"
           size="12"
         >
-          <DotMark />
+          <DotIcon />
         </n-icon>
       </div>
     </template>

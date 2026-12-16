@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useFrontEndStore } from "@/stores/app/front_end_config";
-import { IosEye, IosEyeOff } from "@vicons/ionicons4";
+import { EyeIcon, EyeOffIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 
 const frontEndStore = useFrontEndStore();
@@ -18,7 +18,7 @@ const { t } = useI18n();
         "
       >
         <n-icon>
-          <IosEyeOff />
+          <EyeOffIcon />
         </n-icon>
       </n-button>
       <n-button
@@ -30,7 +30,7 @@ const { t } = useI18n();
         "
       >
         <n-icon>
-          <IosEye />
+          <EyeIcon />
         </n-icon>
       </n-button>
     </template>

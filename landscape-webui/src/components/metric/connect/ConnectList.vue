@@ -7,12 +7,12 @@ import { computed, ref, shallowRef, watch } from "vue";
 import { useMobileLayout } from "@/composables/useMobileLayout";
 import { useThemeVars, type VirtualListInst } from "naive-ui";
 import {
-  ArrowDown,
-  ArrowUp,
-  ChevronDown,
-  ChevronSort,
-  ChevronUp,
-} from "@vicons/carbon";
+  ArrowDownIcon,
+  ArrowUpIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  SortIcon,
+} from "@/icons";
 import type {
   ConnectHistoryStatus,
   ConnectRealtimeStatus,
@@ -122,7 +122,8 @@ function openChart(item: T) {
         </label>
         <n-button size="small" quaternary @click="toggleSort(sortKey)">
           <template #icon
-            ><n-icon :component="sortOrder === 'asc' ? ArrowUp : ArrowDown"
+            ><n-icon
+              :component="sortOrder === 'asc' ? ArrowUpIcon : ArrowDownIcon"
           /></template>
           {{
             $t(
@@ -193,7 +194,7 @@ function openChart(item: T) {
             <n-icon
               v-if="column.key === 'egress' || column.key === 'ingress'"
               aria-hidden="true"
-              :component="column.key === 'egress' ? ArrowUp : ArrowDown"
+              :component="column.key === 'egress' ? ArrowUpIcon : ArrowDownIcon"
               :color="
                 column.key === 'egress' ? theme.infoColor : theme.successColor
               "
@@ -203,10 +204,10 @@ function openChart(item: T) {
               aria-hidden="true"
               :component="
                 sortKey !== column.key
-                  ? ChevronSort
+                  ? SortIcon
                   : sortOrder === 'asc'
-                    ? ChevronUp
-                    : ChevronDown
+                    ? ChevronUpIcon
+                    : ChevronDownIcon
               "
             />
           </button>

@@ -8,7 +8,7 @@ import {
   NTooltip,
   type DataTableColumns,
 } from "naive-ui";
-import { HelpCircleOutline } from "@vicons/ionicons5";
+import { HelpIcon } from "@/icons";
 import type { ModuleMemStat } from "@landscape-router/types/api/schemas";
 import { formatSize, formatCount } from "@/lib/util";
 
@@ -68,7 +68,7 @@ const columns = computed<DataTableColumns<ModuleMemStat>>(() => [
                   NIcon,
                   { size: 14, style: { color: "#888", cursor: "help" } },
                   {
-                    default: () => h(HelpCircleOutline),
+                    default: () => h(HelpIcon),
                   },
                 ),
               default: () => t("self_monitor.mem.share_tip"),

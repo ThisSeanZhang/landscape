@@ -12,7 +12,7 @@ import {
 } from "@/lib/common";
 import { analyzeFlowDnsRules } from "@/lib/dns/rules";
 import { useMessage } from "naive-ui";
-import { SearchLocate } from "@vicons/carbon";
+import { DnsLookupIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 const message = useMessage();
 const { t } = useI18n();
@@ -122,7 +122,7 @@ const flowRuleAnalysis = computed(() => analyzeFlowDnsRules(rules.value));
             >
               <template #icon>
                 <n-icon>
-                  <SearchLocate />
+                  <DnsLookupIcon />
                 </n-icon>
               </template>
             </n-button>

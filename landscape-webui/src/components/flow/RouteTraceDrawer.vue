@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
-import { ChangeCatalog } from "@vicons/carbon";
+import { SwitchModeIcon } from "@/icons";
 import { trace_flow_match, trace_verdict } from "@/api/network/route/trace";
 import { check_domain } from "@/api/dns/service";
 import { reset_cache } from "@/api/network/route/cache";
@@ -480,7 +480,7 @@ function actionTagType(
             <n-flex :wrap="false" align="center">
               <n-button size="small" @click="selectMode = !selectMode">
                 <template #icon>
-                  <n-icon><ChangeCatalog /></n-icon>
+                  <n-icon><SwitchModeIcon /></n-icon>
                 </template>
               </n-button>
               <template v-if="selectMode">

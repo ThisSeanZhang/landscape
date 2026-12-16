@@ -2,7 +2,7 @@
 import { computed, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
-import { ChevronRight } from "@vicons/carbon";
+import { ChevronRightIcon } from "@/icons";
 import { changeColor } from "seemly";
 import type { ServiceStatus } from "@landscape-router/types/api/schemas";
 import type { NetDev } from "@/lib/network/dev";
@@ -186,7 +186,7 @@ function pillStyle(status?: ServiceStatus) {
         >{{ get_service_status_label(item.status, t)
         }}<template v-if="item.verdict"> · {{ item.verdict }}</template></span
       >
-      <n-icon :component="ChevronRight" aria-hidden="true" />
+      <n-icon :component="ChevronRightIcon" aria-hidden="true" />
     </button>
   </section>
   <div v-else-if="!list && services.length" class="service-pills">

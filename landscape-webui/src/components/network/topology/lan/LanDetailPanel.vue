@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Close, TrashCan } from "@vicons/carbon";
+import { CloseIcon, TrashIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
 import { lanIface } from "@/lib/network/lan";
@@ -66,7 +66,7 @@ function setType(type: string) {
         ><n-popconfirm v-if="original" @positive-click="remove">
           <template #trigger
             ><n-button size="small" quaternary type="error"
-              ><template #icon><n-icon :component="TrashCan" /></template
+              ><template #icon><n-icon :component="TrashIcon" /></template
               >{{ t("lan.remove") }}</n-button
             ></template
           >
@@ -78,7 +78,8 @@ function setType(type: string) {
           size="small"
           :aria-label="t('common.close')"
           @click="selected = undefined"
-          ><template #icon><n-icon :component="Close" /></template></n-button
+          ><template #icon
+            ><n-icon :component="CloseIcon" /></template></n-button
       ></n-flex>
     </n-flex>
     <div class="fields">

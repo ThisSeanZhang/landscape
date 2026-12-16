@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { ModelBuilder } from "@vicons/carbon";
+import { FlowIcon } from "@/icons";
 import DnsRuleDrawer from "@/components/dns/DnsRuleDrawer.vue";
 import RouteTraceDrawer from "@/components/flow/RouteTraceDrawer.vue";
 import { reset_cache } from "@/api/network/route/cache";
@@ -48,7 +48,7 @@ async function clear_route_cache() {
 
       <template #icon>
         <n-icon>
-          <ModelBuilder />
+          <FlowIcon />
         </n-icon>
       </template>
       <template #extra>

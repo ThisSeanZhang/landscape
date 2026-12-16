@@ -10,6 +10,7 @@
 | `src/layouts`     | 主布局、侧栏、顶部工具栏和全局终端       |
 | `src/views`       | 路由对应的页面                           |
 | `src/components`  | 按功能分组的界面组件，包括设置卡片和图表 |
+| `src/icons`       | 按用途分组的 SVG 图标组件                |
 | `src/composables` | 可复用的 Vue 响应式逻辑和生命周期管理    |
 | `src/stores`      | Pinia store 和共享状态                   |
 | `src/api`         | API 调用、拦截器和响应转换               |
@@ -23,6 +24,12 @@
 页面内部的面板、图表和弹窗放在 `src/components` 下对应的业务目录。例如，DNS 指标页的入口是 `views/metric/dns/DNSMetricPage.vue`，历史记录面板是 `components/metric/dns/DNSHistory.vue`。
 
 跨业务复用的组件放在 `components/common/`。网络组件按功能放在 `components/network/` 下，例如 `topology/`、`iface/` 和 `dhcp_v4/`。只在主布局中使用的组件放在 `layouts/`，由布局显式导入。
+
+### 图标
+
+从 `@/icons` 按需导入图标，例如 `import { RefreshIcon } from "@/icons"`。模板中使用 `<n-icon :component="RefreshIcon" />`，大小和颜色由外层控制。图标默认对屏幕阅读器隐藏，只有图标的按钮需要在按钮上提供 `aria-label`。
+
+每个图标对应一个 `*Icon.vue` 文件，按用途放入 `src/icons/` 的子目录，并从 `src/icons/index.ts` 导出。绘制时使用 24 × 24 画布、`currentColor` 和圆角线条，常规描边宽度为 1.8。新增图标时也要检查 16 像素下的辨识度。
 
 ### 路由和导航
 

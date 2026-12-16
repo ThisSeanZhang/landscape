@@ -2,7 +2,7 @@
 import { VueFlow, useVueFlow } from "@vue-flow/core";
 import { MiniMap } from "@vue-flow/minimap";
 import { useElementSize } from "@vueuse/core";
-import { Devices, FitToScreen, View, ViewOff } from "@vicons/carbon";
+import { DevicesIcon, EyeIcon, EyeOffIcon, FitIcon } from "@/icons";
 import type { RouteStatusView } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
@@ -303,7 +303,7 @@ const flowStyle = computed(() => ({
         <n-tooltip trigger="hover">
           <template #trigger>
             <n-button size="small" secondary @click="scheduleFit(true)">
-              <template #icon><n-icon :component="FitToScreen" /></template>
+              <template #icon><n-icon :component="FitIcon" /></template>
             </n-button>
           </template>
           {{ t("topology.fit_view") }}
@@ -318,7 +318,7 @@ const flowStyle = computed(() => ({
               @click="hideMissing = !hideMissing"
             >
               <template #icon>
-                <n-icon :component="hideMissing ? View : ViewOff" />
+                <n-icon :component="hideMissing ? EyeIcon : EyeOffIcon" />
               </template>
               {{
                 hideMissing
@@ -338,7 +338,7 @@ const flowStyle = computed(() => ({
               secondary
               @click="showClientSummary = !showClientSummary"
             >
-              <template #icon><n-icon :component="Devices" /></template>
+              <template #icon><n-icon :component="DevicesIcon" /></template>
               {{ t("topology.logical.toggle_clients") }}
             </n-button>
           </template>

@@ -28,18 +28,18 @@ import type { DataTableColumns } from "naive-ui";
 import { parseDnsAnswer, type DnsLogEntry } from "@/lib/metric/dnsAnswer";
 import DnsAnswerDrawer from "./DnsAnswerDrawer.vue";
 import {
-  RefreshOutline,
-  ChevronForwardOutline,
-  HelpCircleOutline,
-  TimeOutline,
-  Search,
-  GlobeOutline,
-} from "@vicons/ionicons5";
+  ChevronRightIcon,
+  ClockIcon,
+  DnsLookupIcon,
+  GlobeIcon,
+  HelpIcon,
+  RefreshIcon,
+  SearchIcon,
+} from "@/icons";
 import { useDebounceFn } from "@vueuse/core";
 import DNSDashboard from "./DNSDashboard.vue";
 import FlowExhibit from "@/components/flow/FlowExhibit.vue";
 import CheckDomainDrawer from "@/components/dns/CheckDomainDrawer.vue";
-import { SearchLocate } from "@vicons/carbon";
 import { usePreferenceStore } from "@/stores/app/preference";
 
 const flowId = defineModel<number | null>("flowId", { required: true });
@@ -193,7 +193,8 @@ const columns = computed<DataTableColumns<DnsLogEntry>>(() => [
                       },
                     },
                     {
-                      icon: () => h(NIcon, null, { default: () => h(Search) }),
+                      icon: () =>
+                        h(NIcon, null, { default: () => h(SearchIcon) }),
                     },
                   ),
                 default: () => t("metric.dns.tip.search_domain"),
@@ -223,7 +224,7 @@ const columns = computed<DataTableColumns<DnsLogEntry>>(() => [
                     },
                     {
                       icon: () =>
-                        h(NIcon, null, { default: () => h(SearchLocate) }),
+                        h(NIcon, null, { default: () => h(DnsLookupIcon) }),
                     },
                   ),
                 default: () => t("metric.dns.tip.check_domain"),
@@ -246,7 +247,7 @@ const columns = computed<DataTableColumns<DnsLogEntry>>(() => [
               },
               {
                 default: () =>
-                  h(NIcon, { component: GlobeOutline, "aria-hidden": true }),
+                  h(NIcon, { component: GlobeIcon, "aria-hidden": true }),
               },
             ),
           ],
@@ -370,7 +371,7 @@ const columns = computed<DataTableColumns<DnsLogEntry>>(() => [
             ? h("small", `+${row.records.length - 1}`)
             : null,
           h(NIcon, {
-            component: ChevronForwardOutline,
+            component: ChevronRightIcon,
             size: 13,
             "aria-hidden": true,
           }),
@@ -568,7 +569,7 @@ defineExpose({ refresh: () => loadData(), failed });
             <template #trigger>
               <n-button size="small" secondary @click="syncToNow">
                 <template #icon
-                  ><n-icon><TimeOutline /></n-icon
+                  ><n-icon><ClockIcon /></n-icon
                 ></template>
                 {{ t("metric.dns.now") }}
               </n-button>
@@ -577,7 +578,7 @@ defineExpose({ refresh: () => loadData(), failed });
           </n-tooltip>
           <n-button size="small" quaternary @click="handleReset">
             <template #icon
-              ><n-icon><RefreshOutline /></n-icon
+              ><n-icon><RefreshIcon /></n-icon
             ></template>
             {{ t("metric.dns.reset") }}
           </n-button>
@@ -590,7 +591,7 @@ defineExpose({ refresh: () => loadData(), failed });
             <n-tooltip
               ><template #trigger
                 ><n-icon
-                  :component="HelpCircleOutline"
+                  :component="HelpIcon"
                   tabindex="0"
                   :aria-label="t('metric.dns.auto_search_tip')" /></template
               >{{ t("metric.dns.auto_search_tip") }}</n-tooltip
@@ -603,7 +604,7 @@ defineExpose({ refresh: () => loadData(), failed });
             placeholder="example.com"
             clearable
           >
-            <template #prefix><n-icon :component="Search" /></template>
+            <template #prefix><n-icon :component="SearchIcon" /></template>
           </n-input>
         </div>
         <div>

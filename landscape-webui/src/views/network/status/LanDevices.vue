@@ -7,7 +7,12 @@ import type {
 } from "@landscape-router/types/api/schemas";
 
 import { useMobileLayout } from "@/composables/useMobileLayout";
-import { AddAlt, ChevronDown, ChevronUp, Edit } from "@vicons/carbon";
+import {
+  AddCircleIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  EditIcon,
+} from "@/icons";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { CountdownInst, SelectOption } from "naive-ui";
@@ -268,7 +273,9 @@ function quickBind(device: LanDeviceView) {
               >
                 <n-icon
                   :component="
-                    expandedDevice === device.entry_id ? ChevronUp : ChevronDown
+                    expandedDevice === device.entry_id
+                      ? ChevronUpIcon
+                      : ChevronDownIcon
                   "
                 />
                 {{ device_name(device) || t("common.unnamed") }}
@@ -462,10 +469,10 @@ function quickBind(device: LanDeviceView) {
               >
                 <template #icon>
                   <n-icon>
-                    <Edit
+                    <EditIcon
                       v-if="enrolledDeviceStore.GET_BINDING_ID(device.mac)"
                     />
-                    <AddAlt v-else />
+                    <AddCircleIcon v-else />
                   </n-icon>
                 </template>
                 <template v-if="mobile">{{

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArchiveOutline as ArchiveIcon } from "@vicons/ionicons5";
+import { ArchiveIcon } from "@/icons";
 import { UploadCustomRequestOptions, UploadInst } from "naive-ui";
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";

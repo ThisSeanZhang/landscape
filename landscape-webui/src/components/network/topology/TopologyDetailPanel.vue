@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Close } from "@vicons/carbon";
+import { CloseIcon } from "@/icons";
 import { lanEditorKey } from "./lan/useLanEditor";
 import LanIfaceEditor from "./lan/LanIfaceEditor.vue";
 import { isLanIface } from "@/lib/network/lan";
@@ -838,7 +838,7 @@ async function handleDeleteVlan() {
                 :aria-label="t('common.close')"
                 @click="closePanel"
               >
-                <template #icon><n-icon :component="Close" /></template>
+                <template #icon><n-icon :component="CloseIcon" /></template>
               </n-button>
             </div>
           </div>

@@ -1,20 +1,20 @@
 import type { Component } from "vue";
 import {
-  Settings,
-  CicsSystemGroup,
-  ModelBuilder,
-  ChartCombo,
-  ServerDns,
-  Devices,
-  Dashboard,
-  Certificate,
-  Gateway,
-  Network3,
-  ContainerSoftware,
-} from "@vicons/carbon";
-import { Wall } from "@vicons/tabler";
-import { Docker } from "@vicons/fa";
-import { BookGlobe20Regular } from "@vicons/fluent";
+  CertificateIcon,
+  ContainerIcon,
+  DevicesIcon,
+  DnsServerIcon,
+  DockerIcon,
+  FirewallIcon,
+  FlowIcon,
+  GatewayIcon,
+  GaugeIcon,
+  GeoDatabaseIcon,
+  MetricsIcon,
+  OverviewIcon,
+  SettingsIcon,
+  TopologyIcon,
+} from "@/icons";
 
 export interface NavigationItem {
   name: string;
@@ -26,23 +26,23 @@ export interface NavigationItem {
 export const navigation: NavigationItem[] = [
   {
     name: "routes.dashboard",
-    icon: CicsSystemGroup,
+    icon: OverviewIcon,
   },
   {
     name: "routes.topology",
-    icon: Network3,
+    icon: TopologyIcon,
   },
   {
     name: "routes.flow",
-    icon: ModelBuilder,
+    icon: FlowIcon,
   },
   {
     name: "routes.mac-binding",
-    icon: Devices,
+    icon: DevicesIcon,
   },
   {
     name: "routes.network-status",
-    icon: Dashboard,
+    icon: GaugeIcon,
     children: [
       { name: "routes.lan-devices" },
       { name: "routes.routes" },
@@ -51,7 +51,7 @@ export const navigation: NavigationItem[] = [
   },
   {
     name: "routes.firewall-nat",
-    icon: Wall,
+    icon: FirewallIcon,
     children: [
       { name: "routes.firewall" },
       { name: "routes.nat-v4" },
@@ -60,7 +60,7 @@ export const navigation: NavigationItem[] = [
   },
   {
     name: "routes.dns",
-    icon: ServerDns,
+    icon: DnsServerIcon,
     children: [
       { name: "routes.dns-upstream" },
       { name: "routes.dns-redirect" },
@@ -68,12 +68,12 @@ export const navigation: NavigationItem[] = [
   },
   {
     name: "routes.geo",
-    icon: BookGlobe20Regular,
+    icon: GeoDatabaseIcon,
     children: [{ name: "routes.geo-domain" }, { name: "routes.geo-ip" }],
   },
   {
     name: "routes.domains",
-    icon: Certificate,
+    icon: CertificateIcon,
     children: [
       { name: "routes.dns-provider-profiles" },
       { name: "routes.ddns" },
@@ -83,19 +83,19 @@ export const navigation: NavigationItem[] = [
   },
   {
     name: "routes.gateway",
-    icon: Gateway,
+    icon: GatewayIcon,
   },
   {
     name: "routes.docker",
-    icon: Docker,
+    icon: DockerIcon,
   },
   {
     name: "routes.container",
-    icon: ContainerSoftware,
+    icon: ContainerIcon,
   },
   {
     name: "routes.metric-group",
-    icon: ChartCombo,
+    icon: MetricsIcon,
     children: [
       { name: "routes.dns-metric" },
       { name: "routes.self-monitor-memory", hideWhenUnavailable: true },
@@ -108,6 +108,6 @@ export const navigation: NavigationItem[] = [
   },
   {
     name: "routes.config",
-    icon: Settings,
+    icon: SettingsIcon,
   },
 ];

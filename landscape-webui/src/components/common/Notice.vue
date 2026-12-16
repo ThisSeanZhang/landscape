@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { HelpFilled } from "@vicons/carbon";
+import { HelpFilledIcon } from "@/icons";
 import { computed } from "vue";
 import { useThemeVars } from "naive-ui";
 
@@ -17,7 +17,7 @@ const iconColor = computed(() =>
       <template #trigger>
         <n-button text>
           <template #icon>
-            <n-icon :color="iconColor"><HelpFilled /></n-icon>
+            <n-icon :color="iconColor"><HelpFilledIcon /></n-icon>
           </template>
         </n-button>
       </template>

@@ -4,17 +4,17 @@ import { useRouter } from "vue-router";
 import GeoRuleLink from "@/components/geo/GeoRuleLink.vue";
 import { useThemeVars } from "naive-ui";
 import {
-  ArrowLeft,
-  ArrowRight,
-  Catalog,
-  ChevronDown,
-  ArrowUp,
-  ArrowDown,
-  ChartLine,
-  Flash,
-  Search,
-} from "@vicons/carbon";
-import { GlobeSearch24Regular } from "@vicons/fluent";
+  ArrowDownIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ArrowUpIcon,
+  ChartIcon,
+  ChevronDownIcon,
+  FlashIcon,
+  GlobeSearchIcon,
+  HistoryIcon,
+  SearchIcon,
+} from "@/icons";
 import type {
   ConnectHistoryStatus,
   ConnectRealtimeStatus,
@@ -133,7 +133,7 @@ function switchView() {
           >
         </template>
       </span>
-      <n-icon class="chevron" :component="ChevronDown" />
+      <n-icon class="chevron" :component="ChevronDownIcon" />
       <span class="rates">
         <span
           v-for="(entry, i) in traffic"
@@ -149,7 +149,7 @@ function switchView() {
               )
             "
             role="img"
-            :component="i === 0 ? ArrowUp : ArrowDown"
+            :component="i === 0 ? ArrowUpIcon : ArrowDownIcon"
           />
           {{ entry.value }}
         </span>
@@ -206,7 +206,7 @@ function switchView() {
         <span class="endpoint" :title="source">{{ source }}</span>
         <n-icon
           aria-hidden="true"
-          :component="item.gress === 0 ? ArrowLeft : ArrowRight"
+          :component="item.gress === 0 ? ArrowLeftIcon : ArrowRightIcon"
         />
       </div>
       <div v-if="!mobile" role="cell" class="endpoint" :title="destination">
@@ -257,7 +257,7 @@ function switchView() {
           :title="$t('metric.connect.ip_stats.query_ip_ownership')"
           :aria-label="$t('metric.connect.ip_stats.query_ip_ownership')"
         >
-          <n-icon :component="GlobeSearch24Regular" /><span v-if="mobile">{{
+          <n-icon :component="GlobeSearchIcon" /><span v-if="mobile">{{
             $t("metric.connect.lookup")
           }}</span>
         </a>
@@ -267,7 +267,7 @@ function switchView() {
           :title="$t('metric.connect.tip.precise_filter')"
           :aria-label="$t('metric.connect.tip.precise_filter')"
         >
-          <n-icon :component="Search" /><span v-if="mobile">{{
+          <n-icon :component="SearchIcon" /><span v-if="mobile">{{
             $t("common.filters")
           }}</span>
         </button>
@@ -289,7 +289,7 @@ function switchView() {
             )
           "
         >
-          <n-icon :component="mode === 'live' ? Catalog : Flash" /><span
+          <n-icon :component="mode === 'live' ? HistoryIcon : FlashIcon" /><span
             v-if="mobile"
             >{{ $t("metric.connect.switcher.history") }}</span
           >
@@ -300,7 +300,7 @@ function switchView() {
           :title="$t('metric.connect.tip.chart')"
           :aria-label="$t('metric.connect.tip.chart')"
         >
-          <n-icon :component="ChartLine" /><span v-if="mobile">{{
+          <n-icon :component="ChartIcon" /><span v-if="mobile">{{
             $t("metric.connect.chart_label")
           }}</span>
         </button>

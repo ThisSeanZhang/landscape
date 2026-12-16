@@ -3,8 +3,7 @@ import { ref, computed, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useMetricAutoRefresh } from "@/composables/useMetricAutoRefresh";
 import { useThemeVars } from "naive-ui";
-import { Renew } from "@vicons/carbon";
-import { HelpCircleOutline } from "@vicons/ionicons5";
+import { HelpIcon, RefreshIcon } from "@/icons";
 import {
   get_memory_modules,
   get_memory_modules_history,
@@ -400,7 +399,7 @@ onMounted(() => {
                 {{ untracked }}
               </span>
               <n-icon size="14" style="color: #888">
-                <HelpCircleOutline />
+                <HelpIcon />
               </n-icon>
             </n-flex>
           </template>
@@ -479,14 +478,14 @@ onMounted(() => {
             />
             <n-button size="small" :loading="liveLoading" @click="refreshLive">
               <template #icon>
-                <n-icon><Renew /></n-icon>
+                <n-icon><RefreshIcon /></n-icon>
               </template>
               {{ t("self_monitor.mem.refresh") }}
             </n-button>
             <n-tooltip trigger="hover">
               <template #trigger>
                 <n-icon size="15" style="color: #888; cursor: help">
-                  <HelpCircleOutline />
+                  <HelpIcon />
                 </n-icon>
               </template>
               {{ t("self_monitor.mem.legend_hint") }}
@@ -590,7 +589,7 @@ onMounted(() => {
             <n-tooltip trigger="hover">
               <template #trigger>
                 <n-icon size="15" style="color: #888; cursor: help">
-                  <HelpCircleOutline />
+                  <HelpIcon />
                 </n-icon>
               </template>
               <div>{{ t("self_monitor.mem.legend_hint") }}</div>

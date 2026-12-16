@@ -10,7 +10,7 @@ import type {
   MountSpec,
   RestartPolicy,
 } from "@landscape-router/types/api/schemas";
-import { Add, TrashCan } from "@vicons/carbon";
+import { AddIcon, TrashIcon } from "@/icons";
 import { NTag, useMessage, type SelectOption } from "naive-ui";
 import { computed, h, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -676,7 +676,7 @@ async function handleSave() {
             </span>
           </span>
           <n-button size="tiny" quaternary type="primary" @click="addEnvRow">
-            <template #icon><n-icon :component="Add" /></template>
+            <template #icon><n-icon :component="AddIcon" /></template>
             {{ t("container.container.add_env") }}
           </n-button>
         </div>
@@ -701,7 +701,7 @@ async function handleSave() {
               type="error"
               @click="removeEnvRow(idx)"
             >
-              <template #icon><n-icon :component="TrashCan" /></template>
+              <template #icon><n-icon :component="TrashIcon" /></template>
             </n-button>
           </div>
         </div>
@@ -715,7 +715,7 @@ async function handleSave() {
             </span>
           </span>
           <n-button size="tiny" quaternary type="primary" @click="addMountRow">
-            <template #icon><n-icon :component="Add" /></template>
+            <template #icon><n-icon :component="AddIcon" /></template>
             {{ t("container.container.add_mount") }}
           </n-button>
         </div>
@@ -747,7 +747,7 @@ async function handleSave() {
               type="error"
               @click="removeMountRow(idx)"
             >
-              <template #icon><n-icon :component="TrashCan" /></template>
+              <template #icon><n-icon :component="TrashIcon" /></template>
             </n-button>
           </div>
         </div>

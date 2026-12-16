@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { get_container_logs } from "@/api/container/native";
 import { useTimeoutPoll } from "@vueuse/core";
-import { Copy, Renew } from "@vicons/carbon";
+import { CopyIcon, RefreshIcon } from "@/icons";
 import { useMessage } from "naive-ui";
 import { nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -120,11 +120,11 @@ async function copyLogs() {
           :loading="loading"
           @click="fetchLogs()"
         >
-          <template #icon><n-icon :component="Renew" /></template>
+          <template #icon><n-icon :component="RefreshIcon" /></template>
           {{ t("container.actions.refresh") }}
         </n-button>
         <n-button size="small" secondary :disabled="!logs" @click="copyLogs">
-          <template #icon><n-icon :component="Copy" /></template>
+          <template #icon><n-icon :component="CopyIcon" /></template>
           {{ t("container.actions.copy_logs") }}
         </n-button>
       </n-flex>

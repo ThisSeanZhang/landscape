@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Handle, Position } from "@vue-flow/core";
-import { Devices, Laptop, Router } from "@vicons/carbon";
+import { DevicesIcon, LaptopIcon, RouterIcon } from "@/icons";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
 import { computed } from "vue";
@@ -221,7 +221,7 @@ function deviceMonogram(dev: LanDeviceView) {
       <div class="logical-node__header">
         <div class="logical-node__title-wrap">
           <span class="logical-node__icon">
-            <n-icon :component="Router" />
+            <n-icon :component="RouterIcon" />
           </span>
           <div class="logical-node__title-col">
             <span class="logical-node__title">{{ data.title }}</span>
@@ -362,7 +362,7 @@ function deviceMonogram(dev: LanDeviceView) {
       <div class="logical-node__header">
         <div class="logical-node__title-wrap">
           <span class="logical-node__icon is-small">
-            <n-icon :component="Laptop" />
+            <n-icon :component="LaptopIcon" />
           </span>
           <div class="logical-node__title-col">
             <span class="logical-node__title">
@@ -411,7 +411,7 @@ function deviceMonogram(dev: LanDeviceView) {
       <div class="logical-node__header">
         <div class="logical-node__title-wrap">
           <span class="logical-node__icon is-small">
-            <n-icon :component="Devices" />
+            <n-icon :component="DevicesIcon" />
           </span>
           <div class="logical-node__title-col">
             <span class="logical-node__title">

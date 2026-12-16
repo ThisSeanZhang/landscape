@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useMessage } from "naive-ui";
-import { ChangeCatalog, WarningAlt } from "@vicons/carbon";
+import { AlertIcon, SwitchModeIcon } from "@/icons";
 
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import IpEdit from "@/components/common/IpEdit.vue";
@@ -150,7 +150,7 @@ async function saveConfig() {
             <n-flex style="flex: 1" :wrap="false">
               <n-button @click="changeCurrentSourceType(value, index)">
                 <n-icon>
-                  <ChangeCatalog />
+                  <SwitchModeIcon />
                 </n-icon>
               </n-button>
               <GeoIpKeySelect
@@ -168,7 +168,7 @@ async function saveConfig() {
                 >
                   <template #trigger>
                     <n-icon color="#d03050" :size="20">
-                      <WarningAlt />
+                      <AlertIcon />
                     </n-icon>
                   </template>
                   {{ t("firewall.blacklist_edit.block_all_tip") }}

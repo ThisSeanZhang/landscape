@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
 import { get_connects_info } from "@/api/metric";
 import { useMobileLayout } from "@/composables/useMobileLayout";
-import { Filter } from "@vicons/carbon";
+import { FilterIcon } from "@/icons";
 import { useMetricAutoRefresh } from "@/composables/useMetricAutoRefresh";
 import { useAsyncState } from "@vueuse/core";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
@@ -249,7 +249,7 @@ onMounted(() => {
         aria-controls="live-filters"
         @click="filtersOpen = !filtersOpen"
       >
-        <template #icon><n-icon :component="Filter" /></template>
+        <template #icon><n-icon :component="FilterIcon" /></template>
         {{ t("common.filters")
         }}<template v-if="filterCount"> ({{ filterCount }})</template>
       </n-button>

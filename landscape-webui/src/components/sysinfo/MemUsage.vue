@@ -3,7 +3,7 @@ import { useI18n } from "vue-i18n";
 import { computed } from "vue";
 import { useRouter } from "vue-router";
 import { useThemeVars } from "naive-ui";
-import { ChartLine } from "@vicons/carbon";
+import { ChartIcon } from "@/icons";
 import SampleStatus from "./SampleStatus.vue";
 import { useFetchIntervalStore } from "@/stores/app/fetch_interval";
 import { useSysInfo } from "@/stores/system/systeminfo";
@@ -67,7 +67,7 @@ const getUsageColor = (percentage: number) => {
                 @click="router.push('/self-monitor/memory')"
               >
                 <template #icon>
-                  <n-icon><ChartLine /></n-icon>
+                  <n-icon><ChartIcon /></n-icon>
                 </template>
               </n-button>
             </template>

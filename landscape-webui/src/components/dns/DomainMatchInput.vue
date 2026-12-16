@@ -2,7 +2,7 @@
 import { DomainMatchType } from "@landscape-router/types/api/schemas";
 import type { RuleSource } from "@landscape-router/types/api/schemas";
 
-import { ChangeCatalog } from "@vicons/carbon";
+import { SwitchModeIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 
 const source = defineModel<RuleSource[]>("source", {
@@ -127,7 +127,7 @@ function add_by_quick_btn(match_type: DomainMatchType | undefined) {
           <n-flex :size="[10, 0]" style="flex: 1" :wrap="false">
             <n-button @click="changeCurrentRuleType(value, index)">
               <n-icon>
-                <ChangeCatalog />
+                <SwitchModeIcon />
               </n-icon>
             </n-button>
             <!-- <n-input

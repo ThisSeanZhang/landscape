@@ -4,7 +4,7 @@ import { Handle, Position } from "@vue-flow/core";
 import PPPDCreateConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
 import WifiModeChange from "@/components/network/wifi/WifiModeChange.vue";
 import InterfaceServices from "./InterfaceServices.vue";
-import { Edit, Link, TrashCan } from "@vicons/carbon";
+import { EditIcon, LinkIcon, TrashIcon } from "@/icons";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
 import { computed, ref } from "vue";
@@ -241,7 +241,7 @@ const node_style = computed(() => ({
                     @click.stop
                   >
                     <template #icon>
-                      <n-icon><TrashCan /></n-icon>
+                      <n-icon><TrashIcon /></n-icon>
                     </template>
                   </n-button>
                 </template>
@@ -257,7 +257,7 @@ const node_style = computed(() => ({
                 @click.stop="show_pppd_edit_modal = true"
               >
                 <template #icon>
-                  <n-icon><Edit /></n-icon>
+                  <n-icon><EditIcon /></n-icon>
                 </template>
               </n-button>
               <n-button
@@ -270,7 +270,7 @@ const node_style = computed(() => ({
                 @click.stop="show_pppd_create_modal = true"
               >
                 <template #icon>
-                  <n-icon><Link /></n-icon>
+                  <n-icon><LinkIcon /></n-icon>
                 </template>
               </n-button>
               <n-tag size="small" :type="status_type" round>

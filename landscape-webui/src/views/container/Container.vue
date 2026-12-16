@@ -22,15 +22,15 @@ import type {
   ContainerRunStatus,
 } from "@landscape-router/types/api/schemas";
 import {
-  Add,
-  DocumentView,
-  Edit,
-  Play,
-  Renew,
-  Restart,
-  Stop,
-  TrashCan,
-} from "@vicons/carbon";
+  AddIcon,
+  EditIcon,
+  LogsIcon,
+  PlayIcon,
+  RefreshIcon,
+  RestartIcon,
+  StopIcon,
+  TrashIcon,
+} from "@/icons";
 import { useTimeoutPoll } from "@vueuse/core";
 import {
   NButton,
@@ -337,7 +337,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                 onClick: () => openEditNetwork(row),
               },
               {
-                icon: () => h(NIcon, null, { default: () => h(Edit) }),
+                icon: () => h(NIcon, null, { default: () => h(EditIcon) }),
                 default: () => t("common.edit"),
               },
             ),
@@ -358,7 +358,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                     },
                     {
                       icon: () =>
-                        h(NIcon, null, { default: () => h(TrashCan) }),
+                        h(NIcon, null, { default: () => h(TrashIcon) }),
                       default: () => t("container.actions.delete"),
                     },
                   ),
@@ -393,7 +393,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                 size="small"
                 @click="openCreateContainer"
               >
-                <template #icon><n-icon :component="Add" /></template>
+                <template #icon><n-icon :component="AddIcon" /></template>
                 {{ t("container.actions.create_container") }}
               </n-button>
               <n-button
@@ -402,7 +402,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                 :loading="loadingContainers"
                 @click="refreshContainers()"
               >
-                <template #icon><n-icon :component="Renew" /></template>
+                <template #icon><n-icon :component="RefreshIcon" /></template>
                 {{ t("container.actions.refresh") }}
               </n-button>
             </n-flex>
@@ -513,7 +513,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                             @click="handleStart(detail)"
                           >
                             <template #icon
-                              ><n-icon :component="Play"
+                              ><n-icon :component="PlayIcon"
                             /></template>
                             {{ t("container.actions.start") }}
                           </n-button>
@@ -533,7 +533,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                             @click="handleStop(detail)"
                           >
                             <template #icon
-                              ><n-icon :component="Stop"
+                              ><n-icon :component="StopIcon"
                             /></template>
                             {{ t("container.actions.stop") }}
                           </n-button>
@@ -549,7 +549,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                             @click="handleRestart(detail)"
                           >
                             <template #icon
-                              ><n-icon :component="Restart"
+                              ><n-icon :component="RestartIcon"
                             /></template>
                             {{ t("container.actions.restart") }}
                           </n-button>
@@ -562,7 +562,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                             @click="openLogs(detail)"
                           >
                             <template #icon>
-                              <n-icon :component="DocumentView" />
+                              <n-icon :component="LogsIcon" />
                             </template>
                             {{ t("container.actions.logs") }}
                           </n-button>
@@ -572,7 +572,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                             @click="openEditContainer(detail.container)"
                           >
                             <template #icon
-                              ><n-icon :component="Edit"
+                              ><n-icon :component="EditIcon"
                             /></template>
                             {{ t("common.edit") }}
                           </n-button>
@@ -591,7 +591,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                                 "
                               >
                                 <template #icon>
-                                  <n-icon :component="TrashCan" />
+                                  <n-icon :component="TrashIcon" />
                                 </template>
                               </n-button>
                             </template>
@@ -626,7 +626,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
           <n-flex vertical :size="12">
             <n-flex justify="space-between" align="center">
               <n-button type="primary" size="small" @click="openCreateNetwork">
-                <template #icon><n-icon :component="Add" /></template>
+                <template #icon><n-icon :component="AddIcon" /></template>
                 {{ t("container.actions.create_network") }}
               </n-button>
               <n-button
@@ -635,7 +635,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                 :loading="loadingNetworks"
                 @click="refreshNetworks"
               >
-                <template #icon><n-icon :component="Renew" /></template>
+                <template #icon><n-icon :component="RefreshIcon" /></template>
                 {{ t("container.actions.refresh") }}
               </n-button>
             </n-flex>

@@ -13,7 +13,7 @@ import ConnectList from "@/components/metric/connect/ConnectList.vue";
 import FlowSelect from "@/components/flow/FlowSelect.vue";
 import type { ConnectHistoryStatus } from "@landscape-router/types/api/schemas";
 import { usePreferenceStore } from "@/stores/app/preference";
-import { Renew } from "@vicons/carbon";
+import { RefreshIcon } from "@/icons";
 import ConnectViewSwitcher from "@/components/metric/connect/ConnectViewSwitcher.vue";
 
 const prefStore = usePreferenceStore();
@@ -296,7 +296,7 @@ onMounted(() => {
                 :loading="metricStore.globalStatsLoading"
               >
                 <template #icon>
-                  <n-icon><Renew /></n-icon>
+                  <n-icon><RefreshIcon /></n-icon>
                 </template>
               </n-button>
             </template>

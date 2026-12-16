@@ -9,7 +9,7 @@ import type {
 import { computed, ref } from "vue";
 import { useMessage, useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
-import { SearchLocate } from "@vicons/carbon";
+import { DnsLookupIcon } from "@/icons";
 
 import {
   check_domain,
@@ -299,7 +299,7 @@ async function quick_btn(record_type: LandscapeDnsRecordType, domain: string) {
             >
               <template #icon>
                 <n-icon>
-                  <SearchLocate />
+                  <DnsLookupIcon />
                 </n-icon>
               </template>
             </n-button>

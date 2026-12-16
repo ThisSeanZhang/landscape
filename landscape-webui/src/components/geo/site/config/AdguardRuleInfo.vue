@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { WarningFilled } from "@vicons/carbon";
+import { WarningFilledIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 import { computed, ref } from "vue";
 
@@ -43,7 +43,7 @@ const skippedRules = computed<RuleRow[]>(() => [
     <template #trigger>
       <n-button text :title="sup('title')" @click.stop="show = true">
         <template #icon>
-          <n-icon size="18" color="#f0a020"><WarningFilled /></n-icon>
+          <n-icon size="18" color="#f0a020"><WarningFilledIcon /></n-icon>
         </template>
       </n-button>
     </template>

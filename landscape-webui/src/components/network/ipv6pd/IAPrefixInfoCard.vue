@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { HelpFilled } from "@vicons/carbon";
+import { HelpFilledIcon } from "@/icons";
 import type { IPV6PDPrefixStatus } from "@landscape-router/types/api/schemas";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { usePreferenceStore } from "@/stores/app/preference";
@@ -87,7 +87,7 @@ const status = computed(() => {
               <template #trigger>
                 <n-button text>
                   <template #icon>
-                    <n-icon><HelpFilled /></n-icon>
+                    <n-icon><HelpFilledIcon /></n-icon>
                   </template>
                 </n-button>
               </template>
@@ -110,7 +110,7 @@ const status = computed(() => {
               <template #trigger>
                 <n-button text>
                   <template #icon>
-                    <n-icon><HelpFilled /></n-icon>
+                    <n-icon><HelpFilledIcon /></n-icon>
                   </template>
                 </n-button>
               </template>
@@ -128,7 +128,7 @@ const status = computed(() => {
               <template #trigger>
                 <n-button text>
                   <template #icon>
-                    <n-icon><HelpFilled /></n-icon>
+                    <n-icon><HelpFilledIcon /></n-icon>
                   </template>
                 </n-button>
               </template>

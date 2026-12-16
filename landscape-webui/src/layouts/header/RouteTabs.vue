@@ -4,7 +4,7 @@ import { useRouter, useRoute } from "vue-router";
 import { useHistoryRouteStore } from "@/stores/app/history_route";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
-import { Pin, PinFilled } from "@vicons/carbon";
+import { PinFilledIcon, PinIcon } from "@/icons";
 
 const router = useRouter();
 const route = useRoute();
@@ -65,7 +65,7 @@ function handleTagClose(path: string) {
             :size="16"
             :color="tag.pinned ? themeVars.infoColor : undefined"
             class="pin-icon"
-            :component="tag.pinned ? PinFilled : Pin"
+            :component="tag.pinned ? PinFilledIcon : PinIcon"
           >
           </n-icon>
           <span style="margin: 0 4px">{{ t(tag.name) || "Dashboard" }}</span>

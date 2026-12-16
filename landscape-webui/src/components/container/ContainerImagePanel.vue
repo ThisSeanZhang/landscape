@@ -9,7 +9,7 @@ import type {
   ContainerImageSummary,
   ContainerImageTask,
 } from "@landscape-router/types/api/schemas";
-import { Clean, CloudDownload, Renew, TrashCan } from "@vicons/carbon";
+import { CleanIcon, DownloadIcon, RefreshIcon, TrashIcon } from "@/icons";
 import {
   NButton,
   NFlex,
@@ -168,7 +168,7 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
                 loading: deletingId.value === row.id,
               },
               {
-                icon: () => h(NIcon, null, { default: () => h(TrashCan) }),
+                icon: () => h(NIcon, null, { default: () => h(TrashIcon) }),
                 default: () => t("container.actions.delete"),
               },
             ),
@@ -186,13 +186,13 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
     <n-flex justify="space-between" align="center">
       <n-flex :size="8">
         <n-button type="primary" size="small" @click="showPullModal = true">
-          <template #icon><n-icon :component="CloudDownload" /></template>
+          <template #icon><n-icon :component="DownloadIcon" /></template>
           {{ t("container.actions.pull_image") }}
         </n-button>
         <n-popconfirm @positive-click="handleGc(false)">
           <template #trigger>
             <n-button size="small" secondary :loading="gcLoading">
-              <template #icon><n-icon :component="Clean" /></template>
+              <template #icon><n-icon :component="CleanIcon" /></template>
               {{ t("container.actions.gc_images") }}
             </n-button>
           </template>
@@ -206,7 +206,7 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
               type="warning"
               :loading="gcLoading"
             >
-              <template #icon><n-icon :component="Clean" /></template>
+              <template #icon><n-icon :component="CleanIcon" /></template>
               {{ t("container.actions.gc_all_images") }}
             </n-button>
           </template>
@@ -219,7 +219,7 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
         :loading="loading"
         @click="emit('refresh')"
       >
-        <template #icon><n-icon :component="Renew" /></template>
+        <template #icon><n-icon :component="RefreshIcon" /></template>
         {{ t("container.actions.refresh") }}
       </n-button>
     </n-flex>

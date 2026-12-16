@@ -5,7 +5,7 @@ import { get_sysinfo } from "@/api/system/info";
 import { onMounted, onUnmounted, ref, computed } from "vue";
 import { useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
-import { InformationFilled, Router, WarningAltFilled } from "@vicons/carbon";
+import { AlertFilledIcon, InfoFilledIcon, RouterIcon } from "@/icons";
 
 import { usePreferenceStore } from "@/stores/app/preference";
 defineProps<{ compact?: boolean }>();
@@ -65,7 +65,7 @@ const uptime = computed(() => {
 
 <template>
   <div v-if="compact" class="host-summary">
-    <span class="host-icon"><n-icon :component="Router" /></span>
+    <span class="host-icon"><n-icon :component="RouterIcon" /></span>
     <div class="host-identity">
       <strong>{{ sysinfo.host_name || t("sysinfo.system") }}</strong>
       <small v-if="uptime">{{ t("sysinfo.uptime") }} · {{ uptime }}</small>
@@ -136,7 +136,7 @@ const uptime = computed(() => {
             <n-tag size="small" type="error" :bordered="false">
               {{ sysinfo.landscape_version }}
               <n-icon size="12" style="margin-left: 4px">
-                <WarningAltFilled></WarningAltFilled>
+                <AlertFilledIcon></AlertFilledIcon>
               </n-icon>
             </n-tag>
           </template>
@@ -168,7 +168,7 @@ const uptime = computed(() => {
           <n-tooltip trigger="hover" placement="top">
             <template #trigger>
               <n-icon size="14" style="opacity: 0.5; cursor: help">
-                <InformationFilled></InformationFilled>
+                <InfoFilledIcon></InfoFilledIcon>
               </n-icon>
             </template>
             <n-flex vertical :size="2">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Book, LogoGithub, Renew, UserAvatar } from "@vicons/carbon";
+import { BookIcon, GithubIcon, RefreshIcon, UserIcon } from "@/icons";
 
 interface GitHubContributor {
   id?: number;
@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
           secondary
         >
           <template #icon
-            ><n-icon><LogoGithub /></n-icon
+            ><n-icon><GithubIcon /></n-icon
           ></template>
           {{ t("about.repository") }}
         </n-button>
@@ -230,7 +230,7 @@ onBeforeUnmount(() => {
           secondary
         >
           <template #icon
-            ><n-icon><LogoGithub /></n-icon
+            ><n-icon><GithubIcon /></n-icon
           ></template>
           {{ t("about.organization") }}
         </n-button>
@@ -251,7 +251,7 @@ onBeforeUnmount(() => {
           secondary
         >
           <template #icon
-            ><n-icon><Book /></n-icon
+            ><n-icon><BookIcon /></n-icon
           ></template>
           {{ t("about.documentation") }}
         </n-button>
@@ -287,7 +287,7 @@ onBeforeUnmount(() => {
               @click="loadContributors"
             >
               <template #icon
-                ><n-icon><Renew /></n-icon
+                ><n-icon><RefreshIcon /></n-icon
               ></template>
             </n-button>
           </template>
@@ -313,7 +313,7 @@ onBeforeUnmount(() => {
         <template #footer>
           <n-button secondary @click="loadContributors">
             <template #icon
-              ><n-icon><Renew /></n-icon
+              ><n-icon><RefreshIcon /></n-icon
             ></template>
             {{ t("about.retry") }}
           </n-button>
@@ -346,17 +346,17 @@ onBeforeUnmount(() => {
                 object-fit="cover"
               >
                 <template #fallback>
-                  <n-icon size="32"><UserAvatar /></n-icon>
+                  <n-icon size="32"><UserIcon /></n-icon>
                 </template>
               </n-avatar>
               <n-avatar v-else round :size="72">
-                <n-icon size="32"><UserAvatar /></n-icon>
+                <n-icon size="32"><UserIcon /></n-icon>
               </n-avatar>
               <n-ellipsis class="contributor-name">
                 {{ contributorName(contributor) }}
               </n-ellipsis>
               <n-icon v-if="contributor.html_url" size="18" class="github-icon">
-                <LogoGithub />
+                <GithubIcon />
               </n-icon>
             </n-flex>
           </n-card>

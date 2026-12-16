@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useMessage } from "naive-ui";
-import { NetworkWired } from "@vicons/fa";
+import { WiredIcon } from "@/icons";
 import type {
   DiffservMode,
   WanLinkShaperConfig,
@@ -169,7 +169,7 @@ onMounted(reload);
           <n-card size="small" style="height: 100%">
             <template #header>
               <n-flex align="center" :size="8">
-                <n-icon :component="NetworkWired" />
+                <n-icon :component="WiredIcon" />
                 <span>{{ link_label(links, form.link_id) }}</span>
                 <n-tag
                   size="small"

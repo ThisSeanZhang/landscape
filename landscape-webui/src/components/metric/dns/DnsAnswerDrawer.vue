@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import DnsRecordList from "@/components/dns/DnsRecordList.vue";
-import { CopyOutline } from "@vicons/ionicons5";
+import { CopyIcon } from "@/icons";
 import { useMessage, useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { copy_context_to_clipboard } from "@/lib/common";
@@ -45,7 +45,7 @@ const prefs = usePreferenceStore();
           secondary
           @click="copy_context_to_clipboard(message, query.answers.join('\n'))"
         >
-          <template #icon><n-icon :component="CopyOutline" /></template>
+          <template #icon><n-icon :component="CopyIcon" /></template>
           {{ t("metric.dns.copy_answers") }}
         </n-button>
       </template>

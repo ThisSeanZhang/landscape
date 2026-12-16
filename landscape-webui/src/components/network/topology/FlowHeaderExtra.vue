@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useIfaceNodeStore } from "@/stores/network/iface_node";
-import { FitToScreen, Locked, Unlocked, View, ViewOff } from "@vicons/carbon";
+import { EyeIcon, EyeOffIcon, FitIcon, LockIcon, UnlockIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 
 const emit = defineEmits(["fit-view"]);
@@ -28,15 +28,15 @@ function toggle_down_devices() {
       :title="t('topology.fit_view')"
       @click="emit('fit-view')"
     >
-      <n-icon><FitToScreen /></n-icon>
+      <n-icon><FitIcon /></n-icon>
     </n-float-button>
     <n-float-button
       data-testid="topology-toggle-down"
       @click="toggle_down_devices"
     >
       <n-icon>
-        <View v-if="ifaceNodeStore.hide_down_dev" />
-        <ViewOff v-else />
+        <EyeIcon v-if="ifaceNodeStore.hide_down_dev" />
+        <EyeOffIcon v-else />
       </n-icon>
     </n-float-button>
     <n-float-button
@@ -44,8 +44,8 @@ function toggle_down_devices() {
       @click="ifaceNodeStore.TOGGLE_VIEW_LOCK"
     >
       <n-icon>
-        <Locked v-if="ifaceNodeStore.view_locked" />
-        <Unlocked v-else />
+        <LockIcon v-if="ifaceNodeStore.view_locked" />
+        <UnlockIcon v-else />
       </n-icon>
     </n-float-button>
   </n-float-button-group>

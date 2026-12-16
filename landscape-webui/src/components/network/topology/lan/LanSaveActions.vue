@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Checkmark } from "@vicons/carbon";
+import { CheckIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 import { useIfaceNodeStore } from "@/stores/network/iface_node";
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
@@ -37,7 +37,7 @@ const { base, dirty, busy, blocked, submit, discard, issues, stale, refresh } =
         :disabled="blocked"
         @click="submit"
       >
-        <template #icon><n-icon :component="Checkmark" /></template
+        <template #icon><n-icon :component="CheckIcon" /></template
         >{{ t("lan.save") }}</n-button
       >
     </n-flex>

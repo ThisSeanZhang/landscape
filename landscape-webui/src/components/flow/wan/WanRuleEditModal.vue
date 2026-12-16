@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { ref } from "vue";
 import { useMessage } from "naive-ui";
-import { ChangeCatalog } from "@vicons/carbon";
+import { SwitchModeIcon } from "@/icons";
 
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import QosClassSelect from "@/components/common/QosClassSelect.vue";
@@ -224,7 +224,7 @@ async function append_import_rules() {
             <n-flex style="flex: 1" :wrap="false">
               <n-button @click="changeCurrentRuleType(value, index)">
                 <n-icon>
-                  <ChangeCatalog />
+                  <SwitchModeIcon />
                 </n-icon>
               </n-button>
               <GeoRuleKeySelect

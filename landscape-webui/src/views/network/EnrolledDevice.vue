@@ -4,7 +4,7 @@ import { ref, onMounted, onUnmounted } from "vue";
 import { useI18n } from "vue-i18n";
 import EnrolledDeviceCard from "@/components/network/device/EnrolledDeviceCard.vue";
 import EnrolledDeviceEditModal from "@/components/network/device/EnrolledDeviceEditModal.vue";
-import { Add, Renew } from "@vicons/carbon";
+import { AddIcon, RefreshIcon } from "@/icons";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import { useFetchIntervalStore } from "@/stores/app/fetch_interval";
 
@@ -40,13 +40,13 @@ async function manualRefresh() {
     <n-flex align="center">
       <n-button type="primary" @click="show_edit_modal = true">
         <template #icon>
-          <n-icon><Add /></n-icon>
+          <n-icon><AddIcon /></n-icon>
         </template>
         {{ t("device.add_btn") }}
       </n-button>
       <n-button :loading="refresh_loading" secondary @click="manualRefresh">
         <template #icon>
-          <n-icon><Renew /></n-icon>
+          <n-icon><RefreshIcon /></n-icon>
         </template>
         {{ t("common.refresh") }}
       </n-button>

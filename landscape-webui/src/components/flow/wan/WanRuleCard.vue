@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Warning } from "@vicons/carbon";
+import { WarningIcon } from "@/icons";
 import type {
   PortRuleConfig,
   WanIpRuleConfig,
@@ -114,7 +114,7 @@ async function deleteRule() {
     </template>
     <template #empty>
       <n-text class="empty-match" type="warning">
-        <n-icon aria-hidden="true"><Warning /></n-icon>
+        <n-icon aria-hidden="true"><WarningIcon /></n-icon>
         {{ t("flow.wan_rule_card.no_match_rules") }}
       </n-text>
     </template>

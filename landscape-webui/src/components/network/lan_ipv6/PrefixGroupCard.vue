@@ -5,7 +5,7 @@ import type {
   IPv6ServiceMode,
 } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
-import { Edit, TrashCan } from "@vicons/carbon";
+import { EditIcon, TrashIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 import PrefixGroupEditorModal from "./PrefixGroupEditorModal.vue";
 import { link_label } from "@/lib/network/wan/wan_link";
@@ -268,7 +268,7 @@ function openEditor(kind: ServiceKind) {
             @click="openEditor(editorKinds[0] ?? kinds[0])"
           >
             <template #icon>
-              <n-icon><Edit /></n-icon>
+              <n-icon><EditIcon /></n-icon>
             </template>
           </n-button>
 
@@ -284,7 +284,7 @@ function openEditor(kind: ServiceKind) {
                 @click.stop
               >
                 <template #icon>
-                  <n-icon><TrashCan /></n-icon>
+                  <n-icon><TrashIcon /></n-icon>
                 </template>
               </n-button>
             </template>

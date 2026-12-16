@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Information, Api, Book } from "@vicons/carbon";
+import { ApiIcon, BookIcon, InfoIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
@@ -31,7 +31,7 @@ const { t } = useI18n();
             rel="noopener noreferrer"
           >
             <n-icon>
-              <Book />
+              <BookIcon />
             </n-icon>
           </n-button>
         </template>
@@ -47,7 +47,7 @@ const { t } = useI18n();
             rel="noopener noreferrer"
           >
             <n-icon>
-              <Api />
+              <ApiIcon />
             </n-icon>
           </n-button>
         </template>
@@ -57,7 +57,7 @@ const { t } = useI18n();
         <template #trigger>
           <n-button text @click="router.push('/about')">
             <n-icon>
-              <Information />
+              <InfoIcon />
             </n-icon>
           </n-button>
         </template>

@@ -3,12 +3,12 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
 import {
-  ChevronRight,
-  Network3,
-  NetworkPublic,
-  Router,
-  Wifi,
-} from "@vicons/carbon";
+  ChevronRightIcon,
+  GlobeIcon,
+  RouterIcon,
+  TopologyIcon,
+  WifiIcon,
+} from "@/icons";
 import {
   get_visible_devices,
   useIfaceNodeStore,
@@ -97,12 +97,12 @@ function status(dev: NetDev) {
         <n-icon
           :component="
             dev.wifi_info
-              ? Wifi
+              ? WifiIcon
               : dev.dev_kind === 'bridge'
-                ? Network3
+                ? TopologyIcon
                 : dev.zone_type === 'wan'
-                  ? NetworkPublic
-                  : Router
+                  ? GlobeIcon
+                  : RouterIcon
           "
         />
       </span>
@@ -118,7 +118,7 @@ function status(dev: NetDev) {
         }"
         >{{ status(dev) }}</span
       >
-      <n-icon class="open-icon" :component="ChevronRight" />
+      <n-icon class="open-icon" :component="ChevronRightIcon" />
     </button>
   </section>
   <TopologyDetailDrawer

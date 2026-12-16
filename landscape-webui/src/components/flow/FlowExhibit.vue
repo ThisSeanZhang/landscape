@@ -2,7 +2,7 @@
 import { getFlowRuleByFlowId } from "@landscape-router/types/api/flow-rules/flow-rules";
 import type { ApiFlowConfig as FlowConfig } from "@landscape-router/types/api/schemas";
 import { onMounted, ref, watch, watchEffect } from "vue";
-import { Docker, NetworkWired } from "@vicons/fa";
+import { DockerIcon, WiredIcon } from "@/icons";
 import { get_all_wan_links } from "@/api/network/services/wan_link";
 import { link_label } from "@/lib/network/wan/wan_link";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
@@ -65,7 +65,7 @@ function target_label(target: FlowConfig["flow_targets"][number]["target"]) {
           >
           <template #icon>
             <n-icon
-              :component="each.target.t === 'netns' ? Docker : NetworkWired"
+              :component="each.target.t === 'netns' ? DockerIcon : WiredIcon"
             />
           </template>
         </n-tag>

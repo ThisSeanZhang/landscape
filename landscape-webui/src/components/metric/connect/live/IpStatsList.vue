@@ -2,8 +2,7 @@
 import { ref, computed, h } from "vue";
 import { formatRate, formatPackets } from "@/lib/util";
 import { useThemeVars, NTooltip, NIcon, NButton } from "naive-ui";
-import { Search } from "@vicons/carbon";
-import { GlobeSearch24Regular } from "@vicons/fluent";
+import { GlobeSearchIcon, SearchIcon } from "@/icons";
 import type { IpRealtimeStat } from "@landscape-router/types/api/schemas";
 import GeoRuleLink from "@/components/geo/GeoRuleLink.vue";
 import FlowExhibit from "@/components/flow/FlowExhibit.vue";
@@ -88,8 +87,7 @@ const columns = computed(() => [
                         },
                       },
                       {
-                        icon: () =>
-                          h(NIcon, { component: GlobeSearch24Regular }),
+                        icon: () => h(NIcon, { component: GlobeSearchIcon }),
                       },
                     ),
                   default: () =>
@@ -122,7 +120,7 @@ const columns = computed(() => [
                     onClick: () => emit("search:ip", row.ip),
                   },
                   {
-                    icon: () => h(NIcon, { component: Search }),
+                    icon: () => h(NIcon, { component: SearchIcon }),
                   },
                 ),
               default: () => t("metric.connect.tip.search_ip"),

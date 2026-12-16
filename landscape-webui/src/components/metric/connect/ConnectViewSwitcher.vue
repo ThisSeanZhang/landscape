@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { useRoute } from "vue-router";
 import { useThemeVars } from "naive-ui";
-import { PulseOutline, TimeOutline } from "@vicons/ionicons5";
+import { ClockIcon, PulseIcon } from "@/icons";
 import { useCapabilityStore } from "@/stores/system/capability";
 
 const route = useRoute();
@@ -46,7 +46,7 @@ const views = computed(() =>
   <nav class="connect-switcher" :aria-label="$t('metric.connect.title')">
     <div class="modes">
       <RouterLink :to="{ name: current.live, query: route.query }">
-        <n-icon :component="PulseOutline" aria-hidden="true" />
+        <n-icon :component="PulseIcon" aria-hidden="true" />
         {{ $t("metric.connect.switcher.live") }}
       </RouterLink>
       <RouterLink
@@ -56,7 +56,7 @@ const views = computed(() =>
           query: route.query,
         }"
       >
-        <n-icon :component="TimeOutline" aria-hidden="true" />
+        <n-icon :component="ClockIcon" aria-hidden="true" />
         {{ $t("metric.connect.switcher.history") }}
       </RouterLink>
     </div>

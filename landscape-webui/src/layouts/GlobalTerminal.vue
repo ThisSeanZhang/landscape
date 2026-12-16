@@ -3,15 +3,15 @@ import { ref, computed, watch, CSSProperties } from "vue";
 import { useResizeObserver, useWindowSize } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import {
-  Terminal as TerminalIcon,
-  Expand,
-  Contract,
-  BrowsersOutline,
-  SwapHorizontalOutline,
-  PushOutline,
-  Close,
-  SettingsOutline,
-} from "@vicons/ionicons5";
+  CloseIcon,
+  ContractIcon,
+  DockIcon,
+  ExpandIcon,
+  FloatIcon,
+  SettingsIcon,
+  SwapIcon,
+  TerminalIcon,
+} from "@/icons";
 import { usePtyStore } from "@/stores/app/pty";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -311,7 +311,7 @@ function onResizeMove(event: PointerEvent) {
               <template #trigger>
                 <n-button strong secondary type="default" size="tiny" circle>
                   <template #icon
-                    ><n-icon :component="SettingsOutline"
+                    ><n-icon :component="SettingsIcon"
                   /></template>
                 </n-button>
               </template>
@@ -368,9 +368,7 @@ function onResizeMove(event: PointerEvent) {
                   :aria-label="positionLabel"
                   @click="toggleDockPosition"
                 >
-                  <template #icon
-                    ><n-icon :component="SwapHorizontalOutline"
-                  /></template>
+                  <template #icon><n-icon :component="SwapIcon" /></template>
                 </n-button>
               </template>
               {{ positionLabel }}
@@ -386,7 +384,7 @@ function onResizeMove(event: PointerEvent) {
                   :aria-label="t('terminal.dock_mode')"
                   @click="switchViewMode('dock')"
                 >
-                  <template #icon><n-icon :component="PushOutline" /></template>
+                  <template #icon><n-icon :component="DockIcon" /></template>
                 </n-button>
               </template>
               {{ t("terminal.dock_mode") }}
@@ -408,7 +406,7 @@ function onResizeMove(event: PointerEvent) {
               @click="isFullScreen = !isFullScreen"
             >
               <template #icon>
-                <n-icon :component="isFullScreen ? Contract : Expand" />
+                <n-icon :component="isFullScreen ? ContractIcon : ExpandIcon" />
               </template>
             </n-button>
           </n-flex>
@@ -459,9 +457,7 @@ function onResizeMove(event: PointerEvent) {
           >
             <template #trigger>
               <n-button strong secondary type="default" size="tiny" circle>
-                <template #icon
-                  ><n-icon :component="SettingsOutline"
-                /></template>
+                <template #icon><n-icon :component="SettingsIcon" /></template>
               </n-button>
             </template>
             <n-flex
@@ -517,9 +513,7 @@ function onResizeMove(event: PointerEvent) {
                 :aria-label="positionLabel"
                 @click="toggleDockPosition"
               >
-                <template #icon
-                  ><n-icon :component="SwapHorizontalOutline"
-                /></template>
+                <template #icon><n-icon :component="SwapIcon" /></template>
               </n-button>
             </template>
             {{ positionLabel }}
@@ -537,9 +531,7 @@ function onResizeMove(event: PointerEvent) {
                 :aria-label="t('terminal.float_mode')"
                 @click="switchViewMode('float')"
               >
-                <template #icon
-                  ><n-icon :component="BrowsersOutline"
-                /></template>
+                <template #icon><n-icon :component="FloatIcon" /></template>
               </n-button>
             </template>
             {{ t("terminal.float_mode") }}
@@ -555,7 +547,7 @@ function onResizeMove(event: PointerEvent) {
             :aria-label="t('common.close')"
             @click="toggleDrawer"
           >
-            <template #icon><n-icon :component="Close" /></template>
+            <template #icon><n-icon :component="CloseIcon" /></template>
           </n-button>
         </n-flex>
       </n-flex>

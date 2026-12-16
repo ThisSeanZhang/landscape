@@ -3,7 +3,7 @@ import type { DNSRuleConfig } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import RoutingRuleCard from "@/components/flow/RoutingRuleCard.vue";
-import { DnsServices } from "@vicons/carbon";
+import { UpstreamIcon } from "@/icons";
 import DnsRuleEditModal from "@/components/dns/DnsRuleEditModal.vue";
 import { delDnsRules } from "@landscape-router/types/api/dns-rules/dns-rules";
 import FlowMarkExhibit from "@/components/flow/FlowMarkExhibit.vue";
@@ -59,7 +59,7 @@ async function deleteRule() {
   >
     <template #summary>
       <div class="upstream">
-        <n-icon aria-hidden="true"><DnsServices /></n-icon>
+        <n-icon aria-hidden="true"><UpstreamIcon /></n-icon>
         <span>{{ t("dns.rule_card.upstream_config") }}</span>
         <strong><UpstreamExhibit :rule_id="rule.upstream_id" /></strong>
       </div>

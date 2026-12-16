@@ -8,16 +8,16 @@ import LanDetailPanel from "../lan/LanDetailPanel.vue";
 import LanSaveActions from "../lan/LanSaveActions.vue";
 import { lanIface, lanVid } from "@/lib/network/lan";
 import {
-  Add,
-  Network2,
-  ChevronDown,
-  ChevronRight,
-  Edit,
-  Search,
-  TrashCan,
-  View,
-  ViewOff,
-} from "@vicons/carbon";
+  AddIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  EditIcon,
+  EyeIcon,
+  EyeOffIcon,
+  LanIcon,
+  SearchIcon,
+  TrashIcon,
+} from "@/icons";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
@@ -465,7 +465,7 @@ const shellStyle = computed(() => ({
               class="physical-search"
               :placeholder="t('topology.physical.search_placeholder')"
             >
-              <template #prefix><n-icon :component="Search" /></template>
+              <template #prefix><n-icon :component="SearchIcon" /></template>
             </n-input>
 
             <div class="physical-toolbar__actions">
@@ -476,8 +476,8 @@ const shellStyle = computed(() => ({
               >
                 <template #icon>
                   <n-icon>
-                    <View v-if="ifaceNodeStore.hide_down_dev" />
-                    <ViewOff v-else />
+                    <EyeIcon v-if="ifaceNodeStore.hide_down_dev" />
+                    <EyeOffIcon v-else />
                   </n-icon>
                 </template>
                 {{
@@ -496,7 +496,7 @@ const shellStyle = computed(() => ({
                   add();
                 "
               >
-                <template #icon><n-icon :component="Add" /></template>
+                <template #icon><n-icon :component="AddIcon" /></template>
                 {{ t("lan.add") }}
               </n-button>
             </div>
@@ -538,8 +538,8 @@ const shellStyle = computed(() => ({
                       <n-icon
                         :component="
                           isExpanded(`nic:${entry.dev.index}`)
-                            ? ChevronDown
-                            : ChevronRight
+                            ? ChevronDownIcon
+                            : ChevronRightIcon
                         "
                         size="14"
                       />
@@ -697,7 +697,9 @@ const shellStyle = computed(() => ({
                         size="tiny"
                         :title="t('topology.physical.create_dependent')"
                       >
-                        <template #icon><n-icon :component="Add" /></template>
+                        <template #icon
+                          ><n-icon :component="AddIcon"
+                        /></template>
                       </n-button>
                     </n-dropdown>
                     <n-popconfirm
@@ -713,7 +715,7 @@ const shellStyle = computed(() => ({
                           :title="t('topology.physical.delete_offline')"
                         >
                           <template #icon>
-                            <n-icon :component="TrashCan" />
+                            <n-icon :component="TrashIcon" />
                           </template>
                         </n-button>
                       </template>
@@ -872,7 +874,7 @@ const shellStyle = computed(() => ({
                             :title="t('topology.physical.create_dependent')"
                           >
                             <template #icon
-                              ><n-icon :component="Add"
+                              ><n-icon :component="AddIcon"
                             /></template>
                           </n-button>
                         </n-dropdown>
@@ -889,7 +891,7 @@ const shellStyle = computed(() => ({
                               :title="t('topology.physical.delete_offline')"
                             >
                               <template #icon>
-                                <n-icon :component="TrashCan" />
+                                <n-icon :component="TrashIcon" />
                               </template>
                             </n-button>
                           </template>
@@ -907,7 +909,7 @@ const shellStyle = computed(() => ({
                               type="error"
                             >
                               <template #icon>
-                                <n-icon :component="TrashCan" />
+                                <n-icon :component="TrashIcon" />
                               </template>
                             </n-button>
                           </template>
@@ -974,7 +976,7 @@ const shellStyle = computed(() => ({
                               type="error"
                             >
                               <template #icon>
-                                <n-icon :component="TrashCan" />
+                                <n-icon :component="TrashIcon" />
                               </template>
                             </n-button>
                           </template>
@@ -987,7 +989,7 @@ const shellStyle = computed(() => ({
                           @click="pppdEditLink = dep.link"
                         >
                           <template #icon
-                            ><n-icon :component="Edit"
+                            ><n-icon :component="EditIcon"
                           /></template>
                         </n-button>
                         <n-tag size="tiny" :type="pppStatusTagType(dep)" round>
@@ -1039,7 +1041,7 @@ const shellStyle = computed(() => ({
                         <template #trigger>
                           <n-button quaternary circle size="tiny" type="error">
                             <template #icon
-                              ><n-icon :component="TrashCan"
+                              ><n-icon :component="TrashIcon"
                             /></template>
                           </n-button>
                         </template>
@@ -1051,7 +1053,9 @@ const shellStyle = computed(() => ({
                         size="tiny"
                         @click="pppdEditLink = dep.link"
                       >
-                        <template #icon><n-icon :component="Edit" /></template>
+                        <template #icon
+                          ><n-icon :component="EditIcon"
+                        /></template>
                       </n-button>
                       <n-tag size="tiny" :type="pppStatusTagType(dep)" round>
                         {{ pppStatusText(dep) }}
@@ -1091,7 +1095,7 @@ const shellStyle = computed(() => ({
                 <span class="tree-row__left">
                   <span class="tree-toggle-spacer" />
                   <span class="tree-icon is-lan"
-                    ><n-icon :component="Network2"
+                    ><n-icon :component="LanIcon"
                   /></span>
                   <span class="tree-identity">
                     <span class="tree-identity__main"
@@ -1156,8 +1160,8 @@ const shellStyle = computed(() => ({
                       <n-icon
                         :component="
                           isExpanded(`br:${bridge.dev.index}`)
-                            ? ChevronDown
-                            : ChevronRight
+                            ? ChevronDownIcon
+                            : ChevronRightIcon
                         "
                         size="14"
                       />
@@ -1243,7 +1247,7 @@ const shellStyle = computed(() => ({
                           :title="t('topology.physical.delete_offline')"
                         >
                           <template #icon>
-                            <n-icon :component="TrashCan" />
+                            <n-icon :component="TrashIcon" />
                           </template>
                         </n-button>
                       </template>
@@ -1390,7 +1394,7 @@ const shellStyle = computed(() => ({
                       <template #trigger>
                         <n-button size="tiny" type="error" secondary>
                           <template #icon
-                            ><n-icon :component="TrashCan"
+                            ><n-icon :component="TrashIcon"
                           /></template>
                           {{ t("topology.physical.delete_orphan_link") }}
                         </n-button>
@@ -1493,7 +1497,7 @@ const shellStyle = computed(() => ({
                           :title="t('topology.physical.delete_offline')"
                         >
                           <template #icon>
-                            <n-icon :component="TrashCan" />
+                            <n-icon :component="TrashIcon" />
                           </template>
                         </n-button>
                       </template>
@@ -1508,7 +1512,7 @@ const shellStyle = computed(() => ({
                       <template #trigger>
                         <n-button quaternary circle size="tiny" type="error">
                           <template #icon>
-                            <n-icon :component="TrashCan" />
+                            <n-icon :component="TrashIcon" />
                           </template>
                         </n-button>
                       </template>

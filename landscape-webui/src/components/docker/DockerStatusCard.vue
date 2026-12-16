@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 
-import { DotMark } from "@vicons/carbon";
+import { DotIcon } from "@/icons";
 import { useThemeVars } from "naive-ui";
 
 import { get_service_status_color } from "@/lib/network/services";
@@ -40,7 +40,7 @@ async function stop() {
         :color="get_service_status_color(dockerStatus.docker_status, themeVars)"
         size="16"
       >
-        <DotMark />
+        <DotIcon />
       </n-icon>
       Docker
     </template>

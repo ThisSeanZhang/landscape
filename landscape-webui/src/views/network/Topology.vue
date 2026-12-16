@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Network3, Renew, Settings } from "@vicons/carbon";
+import { RefreshIcon, SettingsIcon, TopologyIcon } from "@/icons";
 import type { RouteStatusView } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
 import { computed, onMounted, onUnmounted, ref } from "vue";
@@ -147,7 +147,7 @@ onUnmounted(() => {
             :class="{ 'is-active': mode === 'logical' }"
             @click="setMode('logical')"
           >
-            <n-icon :component="Network3" size="15" />
+            <n-icon :component="TopologyIcon" size="15" />
             <span>{{ t("topology.mode_logical") }}</span>
           </button>
           <button
@@ -157,7 +157,7 @@ onUnmounted(() => {
             :class="{ 'is-active': mode === 'physical' }"
             @click="setMode('physical')"
           >
-            <n-icon :component="Settings" size="15" />
+            <n-icon :component="SettingsIcon" size="15" />
             <span>{{ t("topology.mode_physical") }}</span>
           </button>
         </div>
@@ -168,7 +168,7 @@ onUnmounted(() => {
           :loading="refreshing"
           @click="refreshAll"
         >
-          <template #icon><n-icon :component="Renew" /></template>
+          <template #icon><n-icon :component="RefreshIcon" /></template>
         </n-button>
       </div>
     </header>

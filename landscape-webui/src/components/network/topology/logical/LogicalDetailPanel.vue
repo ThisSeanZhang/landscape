@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { Add, Close, Launch, Settings, TrashCan } from "@vicons/carbon";
+import {
+  AddIcon,
+  CloseIcon,
+  ExternalLinkIcon,
+  SettingsIcon,
+  TrashIcon,
+} from "@/icons";
 import type {
   PdLease,
   WanLinkSectionsSnapshot,
@@ -266,7 +272,7 @@ const panelStyle = computed(() => ({
         :aria-label="t('common.close')"
         @click="emit('close')"
       >
-        <template #icon><n-icon :component="Close" /></template>
+        <template #icon><n-icon :component="CloseIcon" /></template>
       </n-button>
     </div>
 
@@ -453,7 +459,7 @@ const panelStyle = computed(() => ({
             style="margin-top: 6px"
             @click="router.push({ name: 'routes.lan-devices' })"
           >
-            <template #icon><n-icon :component="Launch" /></template>
+            <template #icon><n-icon :component="ExternalLinkIcon" /></template>
             {{ t("topology.logical.open_lan_devices") }}
           </n-button>
         </div>
@@ -504,7 +510,7 @@ const panelStyle = computed(() => ({
             style="margin-top: 10px"
             @click="router.push({ name: 'routes.lan-devices' })"
           >
-            <template #icon><n-icon :component="Launch" /></template>
+            <template #icon><n-icon :component="ExternalLinkIcon" /></template>
             {{ t("topology.logical.open_lan_devices") }}
           </n-button>
         </div>
@@ -545,7 +551,7 @@ const panelStyle = computed(() => ({
         style="margin-bottom: 8px"
         @click="handleCreateDev"
       >
-        <template #icon><n-icon :component="Add" /></template>
+        <template #icon><n-icon :component="AddIcon" /></template>
         {{ t("topology.physical.create_dev") }}
       </n-button>
       <n-popconfirm
@@ -560,7 +566,7 @@ const panelStyle = computed(() => ({
             :loading="deletingOffline"
             style="margin-bottom: 8px"
           >
-            <template #icon><n-icon :component="TrashCan" /></template>
+            <template #icon><n-icon :component="TrashIcon" /></template>
             {{ t("topology.physical.delete_offline") }}
           </n-button>
         </template>
@@ -572,7 +578,7 @@ const panelStyle = computed(() => ({
         block
         @click="emit('manage', manageTarget)"
       >
-        <template #icon><n-icon :component="Settings" /></template>
+        <template #icon><n-icon :component="SettingsIcon" /></template>
         {{ t("topology.logical.manage_in_physical") }}
       </n-button>
     </div>

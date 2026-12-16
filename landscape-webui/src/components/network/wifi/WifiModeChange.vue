@@ -3,8 +3,7 @@ import { WifiMode } from "@landscape-router/types/api/schemas";
 
 import { ServiceExhibitSwitch } from "@/lib/network/services";
 import { change_wifi_mode } from "@/api/network";
-import { SpatialAudioOutlined } from "@vicons/material";
-import { Wifi } from "@vicons/carbon";
+import { WifiClientIcon, WifiIcon } from "@/icons";
 import { stop_and_del_iface_wifi } from "@/api/network/services/wifi";
 import { useI18n } from "vue-i18n";
 
@@ -35,8 +34,8 @@ async function change_mode() {
     <template #trigger>
       <n-button text :focusable="false" style="font-size: 16px" @click="">
         <n-icon>
-          <Wifi v-if="show_switch.wifi"></Wifi>
-          <SpatialAudioOutlined v-else></SpatialAudioOutlined>
+          <WifiIcon v-if="show_switch.wifi"></WifiIcon>
+          <WifiClientIcon v-else></WifiClientIcon>
         </n-icon>
       </n-button>
     </template>

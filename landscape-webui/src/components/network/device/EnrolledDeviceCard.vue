@@ -8,7 +8,7 @@ import {
 } from "@/api/network/enrolled_device";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
-import { Settings, TrashCan } from "@vicons/carbon";
+import { SettingsIcon, TrashIcon } from "@/icons";
 import EnrolledDeviceEditModal from "./EnrolledDeviceEditModal.vue";
 import { computed } from "vue";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
@@ -172,7 +172,7 @@ async function del() {
           @click="show_edit_modal = true"
         >
           <template #icon>
-            <Settings />
+            <SettingsIcon />
           </template>
         </n-button>
 
@@ -180,7 +180,7 @@ async function del() {
           <template #trigger>
             <n-button size="small" quaternary circle type="error">
               <template #icon>
-                <TrashCan />
+                <TrashIcon />
               </template>
             </n-button>
           </template>

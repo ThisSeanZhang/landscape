@@ -11,7 +11,7 @@ import { get_all_wan_links } from "@/api/network/services/wan_link";
 import { link_label } from "@/lib/network/wan/wan_link";
 import type { WanLink } from "@/lib/network/wan/wan_link";
 
-import { Docker, NetworkWired } from "@vicons/fa";
+import { DockerIcon, WiredIcon } from "@/icons";
 
 const frontEndStore = useFrontEndStore();
 const { t } = useI18n();
@@ -152,7 +152,7 @@ const show_remark = computed(
         <n-tag v-for="each in config.flow_targets" :bordered="false">
           {{ each.t === "netns" ? each.container_name : each.name }}
           <template #icon>
-            <n-icon :component="each.t === 'netns' ? Docker : NetworkWired" />
+            <n-icon :component="each.t === 'netns' ? DockerIcon : WiredIcon" />
           </template>
         </n-tag>
       </n-descriptions-item>
@@ -204,7 +204,7 @@ const show_remark = computed(
           >
           <template #icon>
             <n-icon
-              :component="each.target.t === 'netns' ? Docker : NetworkWired"
+              :component="each.target.t === 'netns' ? DockerIcon : WiredIcon"
             />
           </template>
         </n-tag>

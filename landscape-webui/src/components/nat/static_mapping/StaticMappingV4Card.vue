@@ -2,7 +2,7 @@
 import { delete_static_nat_mapping_v4 } from "@/api/firewall/static_nat_mapping";
 import type { StaticNatMappingV4ConfigView as StaticNatMappingV4Config } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
-import { ArrowRight } from "@vicons/carbon";
+import { ArrowRightIcon } from "@/icons";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import { usePreferenceStore } from "@/stores/app/preference";
@@ -124,7 +124,7 @@ async function del() {
               <span class="wan-port">{{
                 frontEndStore.MASK_PORT(pair.wan_port.toString())
               }}</span>
-              <n-icon :component="ArrowRight" class="arrow-icon" />
+              <n-icon :component="ArrowRightIcon" class="arrow-icon" />
               <span class="lan-port">{{
                 frontEndStore.MASK_PORT(pair.lan_port.toString())
               }}</span>

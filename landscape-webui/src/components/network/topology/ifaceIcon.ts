@@ -1,6 +1,11 @@
-import { Layers, Network3, NetworkPublic, Wifi } from "@vicons/carbon";
-import { Ethernet } from "@vicons/fa";
-import { BrandDocker } from "@vicons/tabler";
+import {
+  DockerIcon,
+  EthernetIcon,
+  GlobeIcon,
+  LayersIcon,
+  TopologyIcon,
+  WifiIcon,
+} from "@/icons";
 import type { Component } from "vue";
 
 export interface IfaceIconTraits {
@@ -16,10 +21,10 @@ export interface IfaceIconTraits {
  * views render the same icon for the same kind of interface.
  */
 export function ifaceIcon(traits: IfaceIconTraits): Component {
-  if (traits.docker) return BrandDocker;
-  if (traits.wifi) return Wifi;
-  if (traits.bridge) return Network3;
-  if (traits.vlan) return Layers;
-  if (traits.wan) return NetworkPublic;
-  return Ethernet;
+  if (traits.docker) return DockerIcon;
+  if (traits.wifi) return WifiIcon;
+  if (traits.bridge) return TopologyIcon;
+  if (traits.vlan) return LayersIcon;
+  if (traits.wan) return GlobeIcon;
+  return EthernetIcon;
 }

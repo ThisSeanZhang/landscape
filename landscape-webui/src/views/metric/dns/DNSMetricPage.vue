@@ -1,11 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from "vue";
-import {
-  AlertCircleOutline,
-  PulseOutline,
-  Refresh,
-  TimeOutline,
-} from "@vicons/ionicons5";
+import { AlertIcon, ClockIcon, PulseIcon, RefreshIcon } from "@/icons";
 import { useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import type { DnsMetricConfig } from "@landscape-router/types/api/schemas";
@@ -18,8 +13,8 @@ import DNSHistory from "@/components/metric/dns/DNSHistory.vue";
 const { t } = useI18n();
 const theme = useThemeVars();
 const views = [
-  { value: "live", icon: PulseOutline },
-  { value: "history", icon: TimeOutline },
+  { value: "live", icon: PulseIcon },
+  { value: "history", icon: ClockIcon },
 ] as const;
 const capability = useCapabilityStore();
 const mode = ref<"live" | "history">("live");
@@ -109,7 +104,7 @@ onMounted(loadConfig);
         >
           <template #icon
             ><n-icon
-              ><component :is="failed ? AlertCircleOutline : Refresh" /></n-icon
+              ><component :is="failed ? AlertIcon : RefreshIcon" /></n-icon
           ></template>
           {{ t("common.refresh") }}
         </n-button>
@@ -138,7 +133,7 @@ onMounted(loadConfig);
       v-else-if="config?.store.backend === 'memory'"
       :description="t('metric.dns.history_disabled')"
     >
-      <template #icon><n-icon :component="TimeOutline" /></template>
+      <template #icon><n-icon :component="ClockIcon" /></template>
       <template #extra>
         <RouterLink
           :to="{ name: 'routes.config', hash: '#dns-metric-config' }"

@@ -2,13 +2,10 @@
 import { onMounted, onUnmounted, ref } from "vue";
 
 import { CountdownInst, CountdownProps } from "naive-ui";
-import { SpinnerIos20Regular } from "@vicons/fluent";
-import { PauseFilled } from "@vicons/carbon";
+import { PauseIcon, SpinnerIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 
 import { useFetchIntervalStore } from "@/stores/app/fetch_interval";
-
-// import { Spinner } from "@vicons/fa";
 
 const fetchIntervalStore = useFetchIntervalStore();
 const { t } = useI18n();
@@ -78,12 +75,12 @@ function confirmInterval() {
         >
           <template #checked-icon>
             <n-icon class="element" size="20">
-              <SpinnerIos20Regular />
+              <SpinnerIcon />
             </n-icon>
           </template>
           <template #unchecked-icon>
             <n-icon size="20">
-              <PauseFilled />
+              <PauseIcon />
             </n-icon>
           </template>
           <template #checked>
@@ -121,10 +118,10 @@ function confirmInterval() {
       class="element"
       size="20"
     >
-      <SpinnerIos20Regular />
+      <SpinnerIcon />
     </n-icon>
     <n-icon @click="fetchIntervalStore.enable_interval = true" v-else size="20">
-      <PauseFilled />
+      <PauseIcon />
     </n-icon> -->
   </n-flex>
 </template>
