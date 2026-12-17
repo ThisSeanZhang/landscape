@@ -21,6 +21,22 @@ static __always_inline bool xdp_nat4_supported_protocol(__u8 proto) {
     return proto == IPV4_PROTO_TCP || proto == IPV4_PROTO_UDP || proto == IPV4_PROTO_ICMP;
 }
 
+/* XDP never emits payload. When DPI is enabled, preserve the ISN anchor for
+ * subsequent TC packets; when disabled, the verifier eliminates this branch. */
+static __always_inline int xdp_nat4_advance(const struct xdp_nat_view *view, __u8 gress,
+                                            struct napt_ct_value *ct) {
+    if (!dpi_enabled || view->tcp_phase != NAPT_TCP_PHASE_SYN)
+        return napt_ct_advance_pkt(view->l4_protocol, view->tcp_phase, gress, ct);
+
+    __u64 snapshot = dpi_snapshot(&ct->dpi);
+    int ret = napt_ct_advance_sample(view->l4_protocol, view->tcp_phase, gress, ct, &snapshot);
+    if (ret == TC_ACT_OK && !(snapshot & DPI_CT_HAS_ISN) &&
+        dpi_from_wan(snapshot, ct->gress == NAPT_GRESS_WAN) == (gress == NAPT_GRESS_WAN))
+        __sync_bool_compare_and_swap(&ct->dpi.word, snapshot,
+                                     snapshot | DPI_CT_HAS_ISN | view->tcp_isn);
+    return ret;
+}
+
 static __always_inline int xdp_napt_lan_state(const struct xdp_nat_view *view, __be32 src_addr,
                                               __be32 dst_addr, u32 ifindex, u32 mark, u64 bytes,
                                               __be32 *new_addr, __be16 *new_port) {
@@ -115,8 +131,7 @@ static __always_inline int xdp_napt_lan_state(const struct xdp_nat_view *view, _
     }
 
     if (!icmp_error && !non_initial) {
-        if (napt_ct_advance_pkt(proto, tcp_phase, NAPT_GRESS_LAN, ct) != TC_ACT_OK)
-            return NAPT_XDP_DROP;
+        if (xdp_nat4_advance(view, NAPT_GRESS_LAN, ct) != TC_ACT_OK) return NAPT_XDP_DROP;
         napt_metric_accumulate_bytes(bytes, NAPT_GRESS_LAN, ct);
     }
 
@@ -178,8 +193,7 @@ static __always_inline int xdp_napt_wan_state(const struct xdp_nat_view *view, _
     }
 
     if (!icmp_error && !non_initial) {
-        if (napt_ct_advance_pkt(proto, tcp_phase, NAPT_GRESS_WAN, ct) != TC_ACT_OK)
-            return NAPT_XDP_DROP;
+        if (xdp_nat4_advance(view, NAPT_GRESS_WAN, ct) != TC_ACT_OK) return NAPT_XDP_DROP;
         napt_metric_accumulate_bytes(bytes, NAPT_GRESS_WAN, ct);
     }
 
