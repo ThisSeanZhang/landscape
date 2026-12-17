@@ -1,3 +1,8 @@
+import type {
+  LanNetworkConfig,
+  LanTopology,
+} from "@landscape-router/types/api/schemas";
+import { lanIface } from "./lan";
 import type { NetDev } from "@/lib/network/dev";
 import type { WanLink } from "@/lib/network/wan/wan_link";
 
@@ -28,6 +33,64 @@ export interface VirtualBridgeEntry {
   members: NetDev[];
 }
 
+export interface LanInventoryEntry {
+  key: string;
+  name: string;
+  iface: string;
+  lan?: LanNetworkConfig;
+  bridge?: VirtualBridgeEntry;
+  memberNames: string[];
+  missing: boolean;
+}
+
+// Join before filtering. LAN display names can coincide with unrelated bridges.
+export function buildLanInventory(
+  topology: LanTopology,
+  bridges: VirtualBridgeEntry[],
+  devices?: NetDev[],
+): LanInventoryEntry[] {
+  // An unavailable inventory is different from a successful empty response.
+  const present =
+    devices &&
+    new Set(devices.filter((d) => d.present && !d.virtual).map((d) => d.name));
+  const unbound = new Map(bridges.map((bridge) => [bridge.dev.name, bridge]));
+  const members = new Map<string, string[]>();
+  for (const { lan_network_id, iface_name } of topology.members) {
+    const names = members.get(lan_network_id) ?? [];
+    names.push(iface_name);
+    members.set(lan_network_id, names);
+  }
+  const rows: LanInventoryEntry[] = topology.networks.map((lan) => {
+    const iface = lanIface(lan);
+    const bridge = lan.mode.t === "interface" ? unbound.get(iface) : undefined;
+    if (bridge) unbound.delete(iface);
+    return {
+      key: "lan:" + (lan.id ?? iface),
+      name: lan.name || iface,
+      iface,
+      lan,
+      bridge,
+      missing: bridge
+        ? !bridge.dev.present
+        : lan.mode.t === "interface" &&
+          !lan.mode.create_bridge &&
+          present?.has(iface) === false,
+      memberNames: lan.id ? (members.get(lan.id) ?? []) : [],
+    };
+  });
+  for (const [iface, bridge] of unbound) {
+    rows.push({
+      key: "br:" + iface,
+      name: iface,
+      iface,
+      bridge,
+      memberNames: [],
+      missing: !bridge.dev.present,
+    });
+  }
+  return rows;
+}
+
 export interface PhysicalInventory {
   physicalNics: PhysicalNicEntry[];
   bridges: VirtualBridgeEntry[];
@@ -35,8 +98,12 @@ export interface PhysicalInventory {
   otherDevices: NetDev[];
 }
 
-function isBridge(dev: NetDev): boolean {
-  return dev.dev_kind === "bridge" || dev.name === "docker0";
+export function isBridge(dev: NetDev): boolean {
+  return (
+    dev.dev_kind === "bridge" ||
+    dev.create_dev_type?.t === "bridge" ||
+    dev.name === "docker0"
+  );
 }
 
 function isVlan(dev: NetDev): boolean {
@@ -54,18 +121,12 @@ function isPhysicalNic(dev: NetDev): boolean {
   );
 }
 
-/**
- * Interfaces that make sense to adopt into Landscape's config store.
- *
- * Only physical NICs, bridges and VLANs are manage-able. Dynamic L3
- * interfaces (e.g. PPP) and other virtual links must never be adopted —
- * doing so leaves orphan config rows that no service owns.
- */
+// Existing bridges are bound directly to a LAN without creating an iface record.
 export function isAdoptableIface(dev: NetDev): boolean {
-  if (dev.virtual || !dev.present) {
+  if (dev.managed || dev.virtual || !dev.present || isBridge(dev)) {
     return false;
   }
-  return isBridge(dev) || isVlan(dev) || isPhysicalNic(dev);
+  return isVlan(dev) || isPhysicalNic(dev);
 }
 
 function sortByName<T extends { name: string }>(list: T[]): T[] {

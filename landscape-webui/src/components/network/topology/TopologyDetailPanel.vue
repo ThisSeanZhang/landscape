@@ -3,6 +3,7 @@ import { CloseIcon } from "@/icons";
 import { lanEditorKey } from "./lan/useLanEditor";
 import LanIfaceEditor from "./lan/LanIfaceEditor.vue";
 import { isLanIface } from "@/lib/network/lan";
+import { isBridge } from "@/lib/network/physical_topology";
 import InterfaceServices from "./InterfaceServices.vue";
 import IfaceChangeZone from "@/components/network/iface/IfaceChangeZone.vue";
 import IfaceCpuSoftBalance from "@/components/network/iface/IfaceCpuSoftBalance.vue";
@@ -301,22 +302,35 @@ const dockerManaged = computed(
     props.node.name === "docker0" ||
     (controller_dev.value?.name ?? props.node.controller_name) === "docker0",
 );
+const unmanagedBridge = computed(
+  () => !props.node.managed && isBridge(props.node),
+);
 const child_devices = computed(() =>
   ifaceNodeStore.visible_net_devs.filter(
     (dev) => dev.controller_id === props.node.index,
   ),
 );
+// LAN bridge membership is controlled by the LAN editor or by an external owner.
+function linkedBridge(name?: string) {
+  return !!name && !!lanEditor?.directByIface.value.has(name);
+}
+const controllerLinked = computed(() =>
+  linkedBridge(controller_dev.value?.name ?? props.node.controller_name),
+);
 const available_bridge_options = computed(() =>
   ifaceNodeStore.bridges
     .filter(
       (bridge) =>
-        bridge.ifindex !== props.node.index && bridge.label !== "docker0",
+        bridge.ifindex !== props.node.index &&
+        bridge.label !== "docker0" &&
+        !linkedBridge(bridge.label),
     )
     .map((bridge) => ({ label: bridge.label, value: bridge.ifindex })),
 );
 const can_manage_controller = computed(
   () =>
     !dockerManaged.value &&
+    !controllerLinked.value &&
     props.node.present &&
     canManageBridgeAttachment(props.node),
 );
@@ -351,7 +365,7 @@ const action_sections = computed(() => {
     label: string;
   }> = [];
 
-  if (dockerManaged.value) return sections;
+  if (dockerManaged.value || unmanagedBridge.value) return sections;
   if (props.node.can_create_dev) {
     sections.push({
       key: "create_dev",
@@ -814,6 +828,13 @@ async function handleDeleteVlan() {
               <n-tag v-if="node.name === 'docker0'" size="small" type="info">{{
                 t("topology.physical.docker_managed")
               }}</n-tag>
+              <n-tag v-else-if="unmanagedBridge" size="small">{{
+                t(
+                  lanEditor?.isLanBridge(node.name)
+                    ? "lan.bridge"
+                    : "topology.physical.external_bridge",
+                )
+              }}</n-tag>
               <n-tag v-else size="small" :type="zoneTagType(node.zone_type)">
                 {{
                   node.zone_type === IfaceZoneType.undefined
@@ -878,7 +899,7 @@ async function handleDeleteVlan() {
             </n-tag>
             <n-tag
               size="small"
-              v-if="node.name !== 'docker0'"
+              v-if="node.name !== 'docker0' && !unmanagedBridge"
               :type="node.enable_in_boot ? 'success' : 'default'"
             >
               {{
@@ -1017,7 +1038,9 @@ async function handleDeleteVlan() {
                       </span>
                       <n-button
                         data-testid="topology-detach-controller"
-                        v-if="has_controller && !dockerManaged"
+                        v-if="
+                          has_controller && !dockerManaged && !controllerLinked
+                        "
                         tertiary
                         size="tiny"
                         @click="removeController"

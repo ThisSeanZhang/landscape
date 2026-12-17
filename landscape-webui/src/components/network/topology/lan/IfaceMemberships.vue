@@ -6,13 +6,11 @@ import { isLanIface } from "@/lib/network/lan";
 import type { NetDev } from "@/lib/network/dev";
 const { t } = useI18n();
 const props = defineProps<{ dev: NetDev }>();
-const { base, topology, selected } = useLanEditor();
+const { base, topology, selected, directByIface } = useLanEditor();
 const emit = defineEmits<{ select: [] }>();
 const rows = computed(() => {
   const data = topology.value;
-  const direct = data.networks.find(
-    (n) => n.mode.t === "interface" && n.mode.iface_name === props.dev.name,
-  );
+  const direct = directByIface.value.get(props.dev.name);
   if (direct?.id)
     return [{ lan_network_id: direct.id, lan: direct, tagged: false }];
   return data.members
@@ -23,6 +21,17 @@ const rows = computed(() => {
       lan: data.networks.find((n) => n.id === m.lan_network_id),
     }));
 });
+function membershipLabel({ lan, tagged }: (typeof rows.value)[number]) {
+  if (lan?.mode.t === "interface") {
+    const name = lan.name || lan.mode.iface_name;
+    return name === props.dev.name && lan.mode.iface_name === props.dev.name
+      ? t("lan.linked")
+      : name;
+  }
+  return [lan?.name, (tagged ? "Tagged " : "Native ") + lan?.mode.vid]
+    .filter(Boolean)
+    .join(" · ");
+}
 function open(lan?: string) {
   if (lan) selected.value = lan;
   else emit("select");
@@ -38,13 +47,7 @@ function open(lan?: string) {
       :title="m.lan?.name"
       @click.stop="open(m.lan_network_id)"
     >
-      {{
-        m.lan?.mode.t === "interface"
-          ? m.lan.name || m.lan.mode.iface_name
-          : [m.lan?.name, (m.tagged ? "Tagged " : "Native ") + m.lan?.mode.vid]
-              .filter(Boolean)
-              .join(" · ")
-      }}
+      {{ membershipLabel(m) }}
     </button>
     <button
       v-if="rows.length > 1"

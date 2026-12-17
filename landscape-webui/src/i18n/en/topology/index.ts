@@ -194,6 +194,7 @@ export default {
   },
   physical: {
     docker_managed: "Managed by Docker",
+    external_bridge: "External bridge",
     search_placeholder: "Search interface, MAC, LAN or VID...",
     hide_down: "Hide down",
     show_down: "Show down",
@@ -215,7 +216,7 @@ export default {
     vlan_name_too_long:
       "Interface name '{name}' exceeds Linux's 15-character limit; please enter a shorter name",
     group_physical_nics: "Physical NICs & Dependents",
-    group_bridges: "Virtual Bridges",
+    group_networks: "LAN Networks & Bridges",
     orphan_lan: "Orphan LAN configurations",
     orphan_lan_hint:
       "These services remain inactive until assigned. Assignment restores the original enable setting.",
@@ -227,6 +228,5 @@ export default {
     group_other_virtual: "Other Virtual Interfaces",
     missing_iface: "Missing NIC: {name}",
     delete_orphan_link: "Delete Link",
-    bridge_depends_on: "Aggregated physical ports",
   },
 };

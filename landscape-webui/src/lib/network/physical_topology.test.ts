@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { NetDev } from "@/lib/network/dev";
 import { WanLink } from "@/lib/network/wan/wan_link";
-import { buildPhysicalInventory, isAdoptableIface } from "./physical_topology";
+import {
+  buildLanInventory,
+  buildPhysicalInventory,
+  isAdoptableIface,
+} from "./physical_topology";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 
 function makeDev(
@@ -21,6 +25,77 @@ function makeDev(
 }
 
 describe("physical_topology", () => {
+  it("joins LANs by adapter, retaining unmatched bridges and offline networks", () => {
+    const { bridges } = buildPhysicalInventory(
+      [
+        makeDev({ name: "br-1", index: 1, dev_kind: "bridge" }),
+        makeDev({ name: "br-2", index: 2, dev_kind: "bridge" }),
+        makeDev({ name: "eth0", index: 3, controller_id: 1 }),
+      ],
+      [],
+    );
+    const rows = buildLanInventory(
+      {
+        networks: [
+          {
+            id: "office",
+            name: "br-2",
+            mode: { t: "interface", iface_name: "br-1", create_bridge: true },
+          },
+          {
+            id: "missing",
+            name: "",
+            mode: { t: "interface", iface_name: "br-3", create_bridge: false },
+          },
+          {
+            id: "guest",
+            name: "Guest",
+            mode: { t: "vlan_filtering", vid: 20 },
+          },
+        ],
+        members: [
+          { lan_network_id: "office", iface_name: "eth0", tagged: false },
+        ],
+      },
+      bridges,
+    );
+    expect(
+      rows.map((row) => [row.name, row.lan?.id, row.bridge?.dev.name]),
+    ).toEqual([
+      ["br-2", "office", "br-1"],
+      ["br-3", "missing", undefined],
+      ["Guest", "guest", undefined],
+      ["br-2", undefined, "br-2"],
+    ]);
+    expect(rows[0]!.memberNames).toEqual(["eth0"]);
+    expect(rows[0]!.bridge?.members.map((m) => m.name)).toEqual(["eth0"]);
+    expect(
+      buildLanInventory({ networks: [], members: [] }, bridges).map(
+        (row) => row.name,
+      ),
+    ).toEqual(["br-1", "br-2"]);
+  });
+
+  it("marks direct bindings missing only after inventory loads, including devices without iface records", () => {
+    const topology = {
+      networks: ["eth0", "eth1", "br-1"].map((iface_name) => ({
+        name: iface_name,
+        mode: { t: "interface" as const, iface_name, create_bridge: false },
+      })),
+      members: [],
+    };
+    const devs = [
+      makeDev({ name: "eth0", index: 1, dev_status: { t: "down" } }),
+      makeDev({ name: "eth1", index: -1, present: false }),
+    ];
+    expect(buildLanInventory(topology, []).some((row) => row.missing)).toBe(
+      false,
+    );
+    expect(
+      buildLanInventory(topology, [], devs).map((row) => row.missing),
+    ).toEqual([false, true, true]);
+  });
+
   it("groups physical NICs with their dependent PPPoE links and bridge memberships", () => {
     const pppLink = new WanLink({
       id: "link-1",
@@ -191,35 +266,21 @@ describe("physical_topology", () => {
     expect(inv.otherDevices).toHaveLength(0);
   });
 
-  it("only allows physical NICs, bridges and VLANs to be adopted", () => {
-    const physical = makeDev({ name: "eth0", index: 1 });
-    const bridge = makeDev({ name: "br0", index: 2, dev_kind: "bridge" });
-    const vlan = makeDev({ name: "eth0.10", index: 3, dev_kind: "vlan" });
-    const ppp = makeDev({ name: "ppp0", index: 4, dev_type: "ppp" });
-    const veth = makeDev({ name: "veth0", index: 5, dev_kind: "veth" });
-    const placeholder = makeDev({
-      name: "ppp1",
-      index: 6,
-      dev_type: "ppp",
-      virtual: true,
-    });
-
-    expect(isAdoptableIface(physical)).toBe(true);
-    expect(isAdoptableIface(bridge)).toBe(true);
-    expect(isAdoptableIface(vlan)).toBe(true);
-    expect(isAdoptableIface(ppp)).toBe(false);
-    expect(isAdoptableIface(veth)).toBe(false);
-    expect(isAdoptableIface(placeholder)).toBe(false);
-    expect(
-      isAdoptableIface(
-        makeDev({
-          name: "br_missing",
-          index: -1,
-          dev_kind: "bridge",
-          present: false,
-        }),
-      ),
-    ).toBe(false);
+  it("adopts only present unmanaged physical NICs and VLANs as interfaces", () => {
+    const nic = { name: "eth0", index: 1, managed: false };
+    expect(isAdoptableIface(makeDev(nic))).toBe(true);
+    expect(isAdoptableIface(makeDev({ ...nic, dev_kind: "vlan" }))).toBe(true);
+    for (const dev of [
+      makeDev({ ...nic, managed: true }),
+      makeDev({ ...nic, present: false }),
+      makeDev({ ...nic, virtual: true }),
+      makeDev({ ...nic, name: "br-1", dev_kind: "bridge" }),
+      makeDev({ ...nic, name: "docker0" }),
+      makeDev({ ...nic, dev_type: "ppp" }),
+      makeDev({ ...nic, dev_kind: "veth" }),
+    ]) {
+      expect(isAdoptableIface(dev)).toBe(false);
+    }
   });
 
   it("retains offline managed bridges, VLANs, and members using controller_name", () => {

@@ -6,11 +6,16 @@ import { useThemeVars } from "naive-ui";
 import { lanIface, membershipOptions, nativeOnly } from "@/lib/network/lan";
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useLanEditor } from "./useLanEditor";
+import LanSaveActions from "./LanSaveActions.vue";
 import LanServices from "./LanServices.vue";
 import IfaceStatus from "./IfaceStatus.vue";
 import LanMemberDialog from "./LanMemberDialog.vue";
 import type { NetDev } from "@/lib/network/dev";
+import type { VirtualBridgeEntry } from "@/lib/network/physical_topology";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
+defineProps<{ bridge?: VirtualBridgeEntry; missing?: boolean }>();
+const frontEnd = useFrontEndStore();
 const emit = defineEmits<{ select: [dev: NetDev] }>();
 const dialog = ref<{ action: "add" | "edit" | "remove"; name?: string }>();
 const manualIface = ref(false);
@@ -79,7 +84,12 @@ function setType(type: string) {
     <n-flex align="center" justify="space-between">
       <n-flex align="center" size="small" style="min-width: 0"
         ><strong>{{ active.name || t("lan.title") }}</strong
-        ><small>{{ lanIface(active) }}</small>
+        ><small v-if="active.name !== lanIface(active)">{{
+          lanIface(active)
+        }}</small>
+        <n-tag v-if="missing" size="small" type="error">{{
+          t("topology.link_state.notpresent")
+        }}</n-tag>
         <n-tag
           size="small"
           :bordered="false"
@@ -130,7 +140,10 @@ function setType(type: string) {
           "
           :options="[
             { value: 'vlan_filtering', label: 'VLAN Filtering' },
-            { value: 'bridge', label: t('lan.bridge') },
+            {
+              value: 'bridge',
+              label: t(original ? 'lan.bridge' : 'lan.create_bridge'),
+            },
             { value: 'direct', label: t('lan.direct') },
           ]"
           @update:value="setType"
@@ -221,8 +234,62 @@ function setType(type: string) {
       @refresh="refresh()"
     />
     <n-text v-else depth="3">{{ t("lan.save_first") }}</n-text>
+    <template v-if="bridge">
+      <h3 class="members-heading">
+        <span>{{ t("lan.bridge_info") }}</span>
+        <n-button
+          text
+          type="primary"
+          size="small"
+          @click="emit('select', bridge.dev)"
+        >
+          {{ t("lan.view_iface") }}
+        </n-button>
+      </h3>
+      <n-flex align="center" justify="space-between">
+        <span
+          >{{ bridge.dev.name }}
+          <n-text v-if="bridge.dev.present" depth="3"
+            >#{{ bridge.dev.index }}</n-text
+          ></span
+        >
+        <n-tag
+          size="small"
+          v-if="!missing"
+          :type="bridge.dev.dev_status.t === 'up' ? 'success' : 'default'"
+        >
+          {{ t("topology.link_state." + bridge.dev.dev_status.t) }}
+        </n-tag>
+      </n-flex>
+      <n-flex v-if="bridge.dev.mac" align="center" justify="space-between">
+        <n-text depth="3">MAC</n-text>
+        <code>{{ frontEnd.MASK_INFO(bridge.dev.mac) }}</code>
+      </n-flex>
+      <n-text
+        v-if="
+          active.mode.t === 'interface' &&
+          !active.mode.create_bridge &&
+          !bridge.dev.managed
+        "
+        depth="3"
+      >
+        {{
+          t(
+            bridge.dev.name === "docker0"
+              ? "topology.physical.docker_managed"
+              : "topology.physical.external_bridge",
+          )
+        }}
+      </n-text>
+    </template>
     <IfaceStatus
-      v-if="active.mode.t === 'interface' && !dirty"
+      v-if="
+        active.mode.t === 'interface' &&
+        !missing &&
+        !dirty &&
+        (!bridge ||
+          store.status?.ifaces.some((i) => i.iface_name === bridge?.dev.name))
+      "
       :name="active.mode.iface_name"
       :vid="0"
     />
@@ -291,6 +358,19 @@ function setType(type: string) {
         @close="dialog = undefined"
       />
     </template>
+    <template v-else-if="bridge">
+      <h3>{{ t("lan.ifaces") }} ({{ bridge.members.length }})</h3>
+      <n-text v-if="!bridge.members.length" depth="3">{{
+        t("topology.panel.no_children")
+      }}</n-text>
+      <div v-for="dev in bridge.members" :key="dev.name" class="iface">
+        <n-button text @click="emit('select', dev)">{{ dev.name }}</n-button>
+        <n-text :type="dev.dev_status.t === 'up' ? 'success' : 'default'">{{
+          t("topology.link_state." + dev.dev_status.t)
+        }}</n-text>
+      </div>
+    </template>
+    <LanSaveActions />
   </div>
 </template>
 <style scoped>
@@ -300,6 +380,7 @@ function setType(type: string) {
   gap: 10px;
   min-height: 0;
   overflow: auto;
+  scroll-padding-bottom: 80px;
   padding: 16px;
   box-sizing: border-box;
   height: 100%;

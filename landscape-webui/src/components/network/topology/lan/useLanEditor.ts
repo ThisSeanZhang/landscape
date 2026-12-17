@@ -23,6 +23,8 @@ import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useIfaceNodeStore } from "@/stores/network/iface_node";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
+import type { NetDev } from "@/lib/network/dev";
+import { isBridge } from "@/lib/network/physical_topology";
 import {
   availableVid,
   checkNetwork,
@@ -75,18 +77,39 @@ export function provideLanEditor(refresh: () => void) {
   const directIfaces = computed(() =>
     directIfaceOptions(ifaceStore.net_devs, topology.value),
   );
+  const directByIface = computed(() => {
+    const networks = new Map<string, LanNetworkConfig>();
+    for (const network of topology.value.networks) {
+      if (network.mode.t === "interface")
+        networks.set(network.mode.iface_name, network);
+    }
+    return networks;
+  });
+  function isLanBridge(name: string) {
+    const mode = directByIface.value.get(name)?.mode;
+    return mode?.t === "interface" && mode.create_bridge;
+  }
+  const canAdd = computed(() => !!base.value && !busy.value && !store.failed);
+  function canCreateBridgeLan(dev: NetDev) {
+    return (
+      !!base.value &&
+      dev.present &&
+      isBridge(dev) &&
+      directIfaces.value.some((o) => o.value === dev.name && !o.disabled)
+    );
+  }
   const issues = computed(() => {
     if (!active.value || !dirty.value) return [];
     const issues = checkNetwork(active.value, topology.value, reserved.value);
     const { mode } = active.value;
-    if (
-      !issues.length &&
-      !original.value &&
-      mode.t === "interface" &&
-      !mode.create_bridge &&
-      directIfaces.value.some((o) => o.value === mode.iface_name && o.disabled)
-    ) {
-      issues.push({ key: "unavailable", args: { iface: mode.iface_name } });
+    if (issues.length || original.value || mode.t !== "interface")
+      return issues;
+    const iface = mode.iface_name;
+    const adapter = directIfaces.value.find((o) => o.value === iface);
+    if (adapter?.disabled) {
+      issues.push({ key: "unavailable", args: { iface } });
+    } else if (adapter && mode.create_bridge) {
+      issues.push({ key: "already_exists", args: { iface } });
     }
     return issues;
   });
@@ -149,11 +172,11 @@ export function provideLanEditor(refresh: () => void) {
   onUnmounted(() => window.removeEventListener("beforeunload", warnUnload));
 
   function add(existingIface?: string) {
-    if (!base.value || !canLeave()) return;
+    if (!canAdd.value || !canLeave()) return;
     reset();
     active.value = {
       id: newLanId(),
-      name: "",
+      name: existingIface ?? "",
       enable_routing: true,
       mode: existingIface
         ? { t: "interface", iface_name: existingIface, create_bridge: false }
@@ -249,6 +272,10 @@ export function provideLanEditor(refresh: () => void) {
     blocked,
     ifaces,
     directIfaces,
+    directByIface,
+    isLanBridge,
+    canAdd,
+    canCreateBridgeLan,
     add,
     remove,
     members,

@@ -2,6 +2,8 @@ export default {
   title: "LAN Networks",
   add: "Add LAN",
   create_network: "Create LAN network",
+  external_bridge_hint:
+    "Creating a LAN links this bridge without taking over the bridge or its ports.",
   docker_hint:
     "Enable LAN services on this bridge while Docker manages the bridge and its ports.",
   remove: "Remove LAN",
@@ -14,16 +16,19 @@ export default {
   saved: "Saved",
   mode: "Network mode",
   linked_iface: "Linked adapter",
+  bridge_info: "Bridge information",
   bridge_name: "Bridge name",
   enter_manually: "Enter manually",
   from_list: "Select from list",
+  linked: "Linked LAN",
+  routing_state: "LAN routing",
+  create_bridge: "Create bridge",
   bridge: "Managed bridge",
   direct: "Use existing interface",
   routing: "Enable LAN routing",
   load_failed: "Could not load the topology or interfaces.",
   stale: "This LAN has changed. Discard your edits to reload it.",
   pending: "Configuration saved. Landscape will retry the kernel update.",
-  missing: "Waiting for interfaces · {names}",
   empty: "No LANs yet. Create one to assign interfaces.",
   name: "Network name",
   name_placeholder: "e.g. Office or Guest",
@@ -58,6 +63,8 @@ export default {
   manage: "Manage LAN",
   unassigned: "No LAN assigned",
   issue: {
+    already_exists:
+      "Adapter {iface} already exists. Select “Use existing interface” to link it.",
     docker_bridge: "Docker manages docker0. Select “Use existing interface”.",
     iface: "Enter a valid interface name.",
     unavailable:

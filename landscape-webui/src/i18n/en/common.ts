@@ -23,6 +23,7 @@ export default {
   running: "Running",
   stopping: "Stopping",
   stopped: "Stopped",
+  enabled: "Enabled",
   disabled: "Disabled",
   failed: "Failed",
   confirm_stop: "Confirm stop?",

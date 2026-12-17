@@ -1,28 +1,21 @@
 <script setup lang="ts">
 import { CheckIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
-import { useIfaceNodeStore } from "@/stores/network/iface_node";
-import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useLanEditor } from "./useLanEditor";
 const { t } = useI18n();
-const store = useLanTopologyStore();
-const ifaceStore = useIfaceNodeStore();
-const { base, dirty, busy, blocked, submit, discard, issues, stale, refresh } =
+const { base, dirty, busy, blocked, submit, discard, issues, stale } =
   useLanEditor();
 </script>
 <template>
-  <section
-    v-if="
-      dirty ||
-      store.failed ||
-      ifaceStore.loadState === 'failed' ||
-      store.status?.pending ||
-      store.status?.missing_ifaces.length
-    "
-    class="lan-actions"
-  >
-    <n-flex v-if="dirty" align="center" size="small">
-      <n-tag type="warning" :bordered="false">{{ t("lan.unsaved") }}</n-tag>
+  <footer v-if="dirty || (stale && base)" class="lan-actions">
+    <n-alert v-if="stale && base" type="warning">{{ t("lan.stale") }}</n-alert>
+    <n-alert v-if="issues.length" type="error"
+      ><div v-for="(issue, i) in issues" :key="i">
+        {{ t("lan.issue." + issue.key, issue.args) }}
+      </div></n-alert
+    >
+    <div v-if="dirty" class="buttons">
+      <n-text type="warning">{{ t("lan.unsaved") }}</n-text>
       <n-popconfirm @positive-click="discard">
         <template #trigger
           ><n-button :disabled="!!busy">{{
@@ -40,36 +33,29 @@ const { base, dirty, busy, blocked, submit, discard, issues, stale, refresh } =
         <template #icon><n-icon :component="CheckIcon" /></template
         >{{ t("lan.save") }}</n-button
       >
-    </n-flex>
-    <n-alert
-      v-if="store.failed || ifaceStore.loadState === 'failed'"
-      type="error"
-      >{{ t("lan.load_failed") }}
-      <n-button text @click="refresh()">{{
-        t("common.retry")
-      }}</n-button></n-alert
-    >
-    <n-alert v-if="stale && base" type="warning">{{ t("lan.stale") }}</n-alert>
-    <n-alert v-if="store.status?.pending" type="warning">{{
-      t("lan.pending")
-    }}</n-alert>
-    <n-alert v-if="store.status?.missing_ifaces.length" type="warning">{{
-      t("lan.missing", { names: store.status.missing_ifaces.join(", ") })
-    }}</n-alert>
-    <n-alert v-if="issues.length" type="error"
-      ><div v-for="(issue, i) in issues" :key="i">
-        {{ t("lan.issue." + issue.key, issue.args) }}
-      </div></n-alert
-    >
-  </section>
+    </div>
+  </footer>
 </template>
 <style scoped>
 .lan-actions {
+  position: sticky;
+  bottom: -16px;
+  margin: auto -16px -16px;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  padding: 12px 16px;
   display: grid;
+  gap: 10px;
+}
+.buttons {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  padding: 10px 8px;
-  max-height: 35vh;
-  overflow: auto;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.buttons > :first-child {
+  margin-right: auto;
+  font-size: 13px;
 }
 </style>

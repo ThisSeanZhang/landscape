@@ -19,14 +19,23 @@ import LanServices from "./LanServices.vue";
 const props = defineProps<{ dev: NetDev }>();
 const { t } = useI18n();
 const store = useLanTopologyStore();
-const { base, topology, dirty, selected, busy, saveMemberships, add, refresh } =
-  useLanEditor();
+const {
+  base,
+  topology,
+  dirty,
+  selected,
+  busy,
+  saveMemberships,
+  add,
+  refresh,
+  canCreateBridgeLan,
+  canAdd,
+  directByIface,
+  isLanBridge,
+} = useLanEditor();
 const isDockerBridge = computed(() => props.dev.name === "docker0");
-const direct = computed(() =>
-  topology.value.networks.find(
-    (n) => n.mode.t === "interface" && n.mode.iface_name === props.dev.name,
-  ),
-);
+const showCreateLan = computed(() => canCreateBridgeLan(props.dev));
+const direct = computed(() => directByIface.value.get(props.dev.name));
 const rows = computed(() => {
   const modes = ifaceMemberships(topology.value, props.dev.name);
   return topology.value.networks
@@ -34,6 +43,7 @@ const rows = computed(() => {
     .map((n) => ({
       id: n.id!,
       label: n.name || lanIface(n),
+      iface: lanIface(n),
       vid: lanVid(n),
       tagged: modes[n.id!],
     }))
@@ -102,7 +112,7 @@ async function save() {
 </script>
 <template>
   <section
-    v-if="base && (direct || rows.length || isDockerBridge || isLanIface(dev))"
+    v-if="base && (direct || rows.length || showCreateLan || isLanIface(dev))"
     class="memberships"
   >
     <n-flex align="center" justify="space-between">
@@ -115,11 +125,11 @@ async function save() {
         >{{ direct.name || lanIface(direct) }}</n-button
       >
       <n-button
-        v-else-if="isDockerBridge && !rows.length"
+        v-else-if="showCreateLan"
         size="small"
         secondary
         type="primary"
-        :disabled="dirty || busy || store.failed"
+        :disabled="!canAdd"
         @click="add(dev.name)"
       >
         {{ t("lan.create_network") }}
@@ -135,16 +145,35 @@ async function save() {
         {{ t("lan.manage_networks") }}
       </n-button>
     </n-flex>
-    <LanServices
-      v-if="isDockerBridge && direct?.id"
-      :key="direct.id"
-      :network-id="direct.id"
-      :iface="dev.name"
-      ipv6-only
-      @refresh="refresh"
-    />
+    <template v-if="direct?.id">
+      <n-flex align="center" justify="space-between">
+        <n-text depth="3">{{ t("lan.mode") }}</n-text>
+        <span>{{
+          t(isLanBridge(dev.name) ? "lan.bridge" : "lan.direct")
+        }}</span>
+      </n-flex>
+      <n-flex align="center" justify="space-between">
+        <n-text depth="3">{{ t("lan.routing_state") }}</n-text>
+        <span>{{
+          t(direct.enable_routing ? "common.enabled" : "common.disabled")
+        }}</span>
+      </n-flex>
+      <strong>{{ t("lan.services") }}</strong>
+      <LanServices
+        :key="direct.id"
+        :network-id="direct.id"
+        :iface="dev.name"
+        @refresh="refresh"
+      />
+    </template>
+    <n-text v-else-if="showCreateLan && isDockerBridge" depth="3">{{
+      t("lan.docker_hint")
+    }}</n-text>
+    <n-text v-else-if="showCreateLan && !dev.managed" depth="3">{{
+      t("lan.external_bridge_hint")
+    }}</n-text>
     <n-text v-else-if="!direct && !rows.length" depth="3">{{
-      t(isDockerBridge ? "lan.docker_hint" : "lan.unassigned")
+      t("lan.unassigned")
     }}</n-text>
     <div v-for="row in rows" :key="row.id" class="membership">
       <n-flex align="center" justify="space-between">
@@ -154,6 +183,7 @@ async function save() {
         <n-tag size="small">{{ row.tagged ? "Tagged" : "Native" }}</n-tag>
       </n-flex>
       <IfaceStatus v-if="row.vid" :name="dev.name" :vid="row.vid" />
+      <LanServices :network-id="row.id" :iface="row.iface" @refresh="refresh" />
     </div>
     <n-modal
       :show="!!snapshot"

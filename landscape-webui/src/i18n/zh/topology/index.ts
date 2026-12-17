@@ -187,6 +187,7 @@ export default {
   },
   physical: {
     docker_managed: "由 Docker 管理",
+    external_bridge: "外部网桥",
     search_placeholder: "搜索接口、MAC、LAN 或 VID...",
     hide_down: "隐藏未连接",
     show_down: "显示未连接",
@@ -207,7 +208,7 @@ export default {
     vlan_name_too_long:
       "网卡名 '{name}' 超过 Linux 15 字符限制，请手动输入更短的名称",
     group_physical_nics: "物理网卡与依赖关系",
-    group_bridges: "虚拟网桥设备",
+    group_networks: "LAN 网络与网桥",
     orphan_lan: "孤儿 LAN 配置",
     orphan_lan_hint: "缺少指定 LAN，服务不会启动。重新指定后将恢复原启用状态。",
     orphan_enabled: "原配置已启用",
@@ -218,6 +219,5 @@ export default {
     group_other_virtual: "其他虚拟接口",
     missing_iface: "缺失网卡: {name}",
     delete_orphan_link: "删除链路",
-    bridge_depends_on: "聚合的物理口",
   },
 };

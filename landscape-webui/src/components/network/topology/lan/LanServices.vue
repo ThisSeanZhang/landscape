@@ -14,29 +14,24 @@ const props = defineProps<{
   networkId: string;
   iface: string;
   mac?: string;
-  ipv6Only?: boolean;
 }>();
 const emit = defineEmits<{ refresh: [] }>();
 const { t } = useI18n();
 const dhcp = useDHCPv4ConfigStore(),
   ipv6 = useLanIPv6Store();
 const editing = ref<string>();
-const items = computed(() => {
-  const lanIpv6 = {
+const items = computed(() => [
+  {
+    label: "DHCPv4",
+    component: Dhcp,
+    status: dhcp.GET_STATUS_BY_IFACE_NAME(props.iface).value,
+  },
+  {
     label: "LAN IPv6",
     component: Ipv6,
     status: ipv6.GET_STATUS_BY_IFACE_NAME(props.iface).value,
-  };
-  if (props.ipv6Only) return [lanIpv6];
-  return [
-    {
-      label: "DHCPv4",
-      component: Dhcp,
-      status: dhcp.GET_STATUS_BY_IFACE_NAME(props.iface).value,
-    },
-    lanIpv6,
-  ];
-});
+  },
+]);
 </script>
 <template>
   <n-flex>
