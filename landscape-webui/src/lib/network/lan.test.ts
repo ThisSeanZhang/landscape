@@ -2,12 +2,14 @@ import { expect, it } from "vitest";
 import {
   availableVid,
   checkNetwork,
+  directIfaceOptions,
   membershipOptions,
   isLanIface,
   nativeOnly,
   wireVids,
 } from "./lan";
 import { NetDev } from "./dev";
+import { getBridgeAttachIssue } from "./topology";
 import { buildLogicalTopology } from "./logical_topology";
 import type { LanTopology } from "@landscape-router/types/api/schemas";
 
@@ -62,6 +64,70 @@ it("reserves Linux VLAN, WAN and QinQ VIDs for the LAN editor", () => {
   expect(nativeOnly(vlan)).toBe(true);
 });
 
+it("uses docker0 as an existing LAN interface without managing the bridge", () => {
+  const mode = {
+    t: "interface" as const,
+    iface_name: "docker0",
+    create_bridge: false,
+  };
+  expect(checkNetwork({ mode }, topology, new Map())).toEqual([]);
+  expect(
+    checkNetwork(
+      { mode: { ...mode, create_bridge: true } },
+      topology,
+      new Map(),
+    ),
+  ).toContainEqual({ key: "docker_bridge", args: {} });
+  const docker = new NetDev({ ...dev, name: "docker0", dev_kind: "bridge" });
+  const port = new NetDev({ ...dev, index: 7, zone_type: "undefined" });
+  expect(isLanIface(docker)).toBe(false);
+  expect(getBridgeAttachIssue(docker, port)).toBe("connect_unavailable");
+  expect(
+    getBridgeAttachIssue(new NetDev({ ...docker, name: "br0" }), port),
+  ).toBeUndefined();
+});
+
+it("offers external bridges and free adapters before busy LAN devices", () => {
+  const options = directIfaceOptions(
+    [
+      dev,
+      new NetDev({ ...dev, name: "eth10" }),
+      new NetDev({ ...dev, name: "eth2" }),
+      new NetDev({
+        ...dev,
+        name: "docker0",
+        dev_kind: "bridge",
+        managed: false,
+      }),
+      new NetDev({ ...dev, name: "wan0", zone_type: "wan" }),
+      new NetDev({ ...dev, name: "veth0", controller_id: 42 }),
+      new NetDev({ ...dev, name: "ld_sw.10" }),
+      new NetDev({ ...dev, name: "lo" }),
+      new NetDev({ ...dev, name: "ppp0", virtual: true }),
+      new NetDev({ ...dev, name: "br0", dev_kind: "bridge" }),
+    ],
+    {
+      ...topology,
+      networks: [
+        ...topology.networks,
+        {
+          id: "c",
+          mode: { t: "interface", iface_name: "br0", create_bridge: true },
+        },
+      ],
+    },
+  );
+  expect(options.map((o) => [o.value, o.disabled])).toEqual([
+    ["docker0", false],
+    ["eth2", false],
+    ["eth10", false],
+    ["br0", true],
+    ["eth0", true],
+    ["veth0", true],
+    ["wan0", true],
+  ]);
+});
+
 it("checks membership against the saved owners", () => {
   expect(membershipOptions(topology, "b", "eth0")).toEqual({
     native: false,
@@ -107,14 +173,34 @@ it("renders LAN UUIDs and SVI metrics instead of treating trunk interfaces as ne
     graph.nodes.filter((n) => n.data.kind === "lan_network").map((n) => n.id),
   ).toEqual(["lan:a", "lan:b"]);
   expect(graph.nodes.find((n) => n.id === "lan:a")?.data).toMatchObject({
-    ifaceName: "ld_sw.10",
+    networkId: "a",
     title: "Home",
-    memberCount: 1,
     online: true,
     dhcpV4Status: { t: "running" },
   });
   expect(graph.nodes.find((n) => n.id === "lan:b")?.data).toMatchObject({
     missing: true,
-    ifaces: [{ tagged: true }],
+    title: "LAN · VID 20",
+  });
+});
+
+it("allows replacing but not exceeding eight tagged networks", () => {
+  const networks = Array.from({ length: 9 }, (_, i) => ({
+    id: String(i),
+    mode: { t: "vlan_filtering" as const, vid: i + 1 },
+  }));
+  const members = networks.slice(0, 8).map((n) => ({
+    iface_name: dev.name,
+    lan_network_id: n.id,
+    tagged: true,
+  }));
+  const full = { networks, members };
+  expect(membershipOptions(full, "8", dev.name)).toEqual({
+    native: true,
+    tagged: false,
+  });
+  expect(membershipOptions(full, "0", dev.name)).toEqual({
+    native: true,
+    tagged: true,
   });
 });

@@ -10,6 +10,7 @@ export const svi = (vid: number) => `ld_sw.${vid}`;
 
 export function isLanIface(d: NetDev) {
   return (
+    d.name !== "docker0" &&
     d.managed &&
     !d.virtual &&
     d.zone_type === "lan" &&
@@ -63,6 +64,42 @@ export function lanIface(n: LanNetworkConfig) {
   return n.mode.t === "interface" ? n.mode.iface_name : svi(n.mode.vid);
 }
 
+function validIfaceName(name: string) {
+  return (
+    !!name &&
+    name.length <= 15 &&
+    !/[\s/:]/.test(name) &&
+    !["lo", ".", "..", "ld_sw"].includes(name) &&
+    !name.startsWith("ld_sw.")
+  );
+}
+
+// A direct binding can use an external bridge, including docker0.
+export function directIfaceOptions(devs: NetDev[], topology: LanTopology) {
+  const used = new Set([
+    ...topology.networks.map(lanIface),
+    ...topology.members.map((m) => m.iface_name),
+  ]);
+  return devs
+    .filter(
+      (d) => !d.virtual && d.dev_type !== "loopback" && validIfaceName(d.name),
+    )
+    .map((d) => ({
+      value: d.name,
+      label: d.name,
+      disabled:
+        used.has(d.name) ||
+        d.zone_type === "wan" ||
+        d.controller_id !== undefined ||
+        !!d.controller_name,
+    }))
+    .sort(
+      (a, b) =>
+        Number(a.disabled) - Number(b.disabled) ||
+        a.label.localeCompare(b.label, undefined, { numeric: true }),
+    );
+}
+
 export function checkNetwork(
   network: LanNetworkConfig,
   saved: LanTopology,
@@ -87,14 +124,9 @@ export function checkNetwork(
       issues.push({ key: "pcp", args: { name } });
   } else {
     const iface = mode.iface_name;
-    if (
-      !iface ||
-      iface.length > 15 ||
-      /[\s/:]/.test(iface) ||
-      ["lo", ".", "..", "ld_sw"].includes(iface) ||
-      iface.startsWith("ld_sw.")
-    )
-      issues.push({ key: "iface", args: {} });
+    if (mode.create_bridge && iface === "docker0")
+      issues.push({ key: "docker_bridge", args: {} });
+    else if (!validIfaceName(iface)) issues.push({ key: "iface", args: {} });
     else if (
       saved.networks.some(
         (n) => n.id !== network.id && lanIface(n) === iface,
@@ -153,4 +185,12 @@ export function newLanId() {
     (b, i) =>
       ([4, 6, 8, 10].includes(i) ? "-" : "") + b.toString(16).padStart(2, "0"),
   ).join("");
+}
+
+export function ifaceMemberships(topology: LanTopology, name: string) {
+  return Object.fromEntries(
+    topology.members
+      .filter((m) => m.iface_name === name)
+      .map((m) => [m.lan_network_id, !!m.tagged]),
+  );
 }

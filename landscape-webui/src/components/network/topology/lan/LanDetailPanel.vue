@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { CloseIcon, TrashIcon } from "@/icons";
+import { ref } from "vue";
+import { AddIcon, CloseIcon, TrashIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
-import { lanIface } from "@/lib/network/lan";
+import { lanIface, membershipOptions, nativeOnly } from "@/lib/network/lan";
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useLanEditor } from "./useLanEditor";
 import LanServices from "./LanServices.vue";
 import IfaceStatus from "./IfaceStatus.vue";
-import MembershipMode from "./MembershipMode.vue";
+import LanMemberDialog from "./LanMemberDialog.vue";
+import type { NetDev } from "@/lib/network/dev";
+
+const emit = defineEmits<{ select: [dev: NetDev] }>();
+const dialog = ref<{ action: "add" | "edit" | "remove"; name?: string }>();
+const manualIface = ref(false);
 const { t } = useI18n();
 const theme = useThemeVars();
 const store = useLanTopologyStore();
@@ -16,23 +22,43 @@ const {
   selected,
   original,
   nextVid,
+  directIfaces,
   busy,
   dirty,
   stale,
-  ifaces,
+  members,
+  topology,
   liveSvi,
   remove,
   refresh,
 } = useLanEditor();
+function memberMenu(name: string, dev?: NetDev) {
+  const modes = membershipOptions(topology.value, active.value!.id!, name);
+  return [
+    { key: "view", label: t("lan.view_iface"), disabled: !dev },
+    {
+      key: "edit",
+      label: t("lan.edit_member"),
+      disabled: !dev || nativeOnly(dev) || !modes.native || !modes.tagged,
+    },
+    { key: "remove", label: t("lan.remove_member") },
+  ];
+}
+function memberAction(key: string, name: string, dev?: NetDev) {
+  if (key === "view" && dev) emit("select", dev);
+  else if (key === "edit" || key === "remove")
+    dialog.value = { action: key, name };
+}
 function setType(type: string) {
   const lan = active.value;
   if (!lan || original.value) return;
+  manualIface.value = false;
   lan.mode =
     type === "vlan_filtering"
       ? { t: "vlan_filtering", vid: nextVid.value ?? 1, pcp: 0 }
       : {
           t: "interface",
-          iface_name: lan.mode.t === "interface" ? lan.mode.iface_name : "",
+          iface_name: "",
           create_bridge: type === "bridge",
         };
   if (type === "direct") lan.mac = null;
@@ -89,7 +115,7 @@ function setType(type: string) {
           :input-props="{ 'aria-label': t('lan.name') }"
           :value="active.name"
           @update:value="active.name = $event"
-          :placeholder="lanIface(active)"
+          :placeholder="t('lan.name_placeholder')"
       /></label>
       <label class="wide"
         >{{ t("lan.mode") }}
@@ -110,15 +136,48 @@ function setType(type: string) {
           @update:value="setType"
         />
       </label>
-      <label v-if="active.mode.t === 'interface'" class="wide"
-        >{{ t("lan.interface") }}
+      <label
+        v-if="active.mode.t === 'interface' && active.mode.create_bridge"
+        class="wide"
+        >{{ t("lan.bridge_name") }}
         <n-input
           v-model:value="active.mode.iface_name"
           :disabled="!!original"
-          :placeholder="active.mode.create_bridge ? 'br_lan' : 'eth0 / docker0'"
-          :input-props="{ 'aria-label': t('lan.interface') }"
+          placeholder="br_lan"
+          :input-props="{ 'aria-label': t('lan.bridge_name') }"
         />
       </label>
+      <div v-else-if="active.mode.t === 'interface'" class="wide linked-iface">
+        <n-flex align="center" justify="space-between">
+          <span>{{ t("lan.linked_iface") }}</span>
+          <n-button
+            v-if="!original"
+            text
+            type="primary"
+            size="small"
+            @click="manualIface = !manualIface"
+          >
+            {{ t(manualIface ? "lan.from_list" : "lan.enter_manually") }}
+          </n-button>
+        </n-flex>
+        <n-input
+          v-if="manualIface || original"
+          v-model:value="active.mode.iface_name"
+          :disabled="!!original"
+          placeholder="eth0 / docker0"
+          :input-props="{ 'aria-label': t('lan.linked_iface') }"
+        />
+        <n-select
+          v-else
+          filterable
+          clearable
+          :value="active.mode.iface_name || null"
+          :options="directIfaces"
+          :placeholder="t('lan.choose_iface')"
+          :input-props="{ 'aria-label': t('lan.linked_iface') }"
+          @update:value="active.mode.iface_name = $event ?? ''"
+        />
+      </div>
       <template v-else>
         <label
           >VID<n-input-number
@@ -170,36 +229,67 @@ function setType(type: string) {
     <template
       v-if="active.mode.t === 'vlan_filtering' || active.mode.create_bridge"
     >
-      <h3>{{ t("lan.ifaces") }}</h3>
-      <n-text depth="3">{{
-        dirty ? t("lan.save_first") : t("lan.hint")
+      <h3 class="members-heading">
+        <span>{{ t("lan.ifaces") }} ({{ members.length }})</span>
+        <n-button
+          size="small"
+          type="primary"
+          secondary
+          :disabled="dirty || stale || store.failed"
+          @click="dialog = { action: 'add' }"
+        >
+          <template #icon><n-icon :component="AddIcon" /></template
+          >{{ t("lan.add_member") }}
+        </n-button>
+      </h3>
+      <n-text v-if="!members.length && !dirty" depth="3">{{
+        t("lan.no_members")
       }}</n-text>
-      <n-empty v-if="!ifaces.length" :description="t('lan.no_ifaces')" />
-      <div v-for="iface in ifaces" :key="iface.name" class="iface">
-        <div>
-          <strong>{{ iface.name }}</strong
-          ><small v-if="iface.others.length">{{
-            iface.others.join(" · ")
-          }}</small
-          ><small v-if="iface.onlyNative">{{ t("lan.native_only") }}</small>
-        </div>
+      <div v-for="m in members" :key="m.iface_name" class="iface">
+        <n-button
+          text
+          :disabled="!m.dev"
+          @click="m.dev && emit('select', m.dev)"
+          >{{ m.iface_name }}</n-button
+        >
+        <n-tag size="small">{{ m.tagged ? "Tagged" : "Native" }}</n-tag>
+        <n-text :type="m.dev?.dev_status.t === 'up' ? 'success' : 'default'">{{
+          t("topology.link_state." + (m.dev?.dev_status.t ?? "notpresent"))
+        }}</n-text>
+        <n-dropdown
+          trigger="click"
+          :options="memberMenu(m.iface_name, m.dev)"
+          @select="memberAction($event, m.iface_name, m.dev)"
+        >
+          <n-button
+            size="small"
+            quaternary
+            :disabled="dirty || stale || store.failed"
+            :aria-label="t('common.actions') + ' · ' + m.iface_name"
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 18 18"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <circle v-for="x in [3, 9, 15]" :key="x" :cx="x" cy="9" r="1.6" />
+            </svg>
+          </n-button>
+        </n-dropdown>
         <IfaceStatus
-          v-if="
-            !dirty && active.mode.t === 'vlan_filtering' && iface.mode !== 'off'
-          "
-          :name="iface.name"
+          v-if="!dirty && active.mode.t === 'vlan_filtering'"
+          :name="m.iface_name"
           :vid="active.mode.vid"
         />
-
-        <MembershipMode
-          :id="active.id"
-          :name="iface.name"
-          :label="iface.name"
-          :mode="iface.mode"
-          :available="iface.available"
-          :only-native="iface.onlyNative || active.mode.t === 'interface'"
-        />
       </div>
+      <LanMemberDialog
+        v-if="dialog"
+        :network="active"
+        v-bind="dialog"
+        @close="dialog = undefined"
+      />
     </template>
   </div>
 </template>
@@ -211,7 +301,9 @@ function setType(type: string) {
   min-height: 0;
   overflow: auto;
   padding: 16px;
-  border-radius: 12px;
+  box-sizing: border-box;
+  height: 100%;
+  border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--paper);
   overflow-wrap: anywhere;
@@ -229,7 +321,8 @@ small {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
-label {
+label,
+.linked-iface {
   display: grid;
   gap: 5px;
   min-width: 0;
@@ -241,19 +334,21 @@ h3 {
   margin: 8px 0 0;
   padding-top: 16px;
 }
+.members-heading,
 .iface {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 0;
-  border-top: 1px solid var(--line);
 }
-.iface > div:first-child {
-  min-width: 100px;
-  overflow-wrap: anywhere;
-  flex: 1;
+.iface {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.iface > :first-child {
+  margin-right: auto;
 }
 .iface .runtime {
   order: 3;
@@ -264,8 +359,5 @@ h3 {
 .fields label:first-child,
 .fields label:last-child {
   grid-column: span 2;
-}
-.iface :deep(.n-radio-group) {
-  margin-left: auto;
 }
 </style>

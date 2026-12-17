@@ -17,6 +17,7 @@ const rows = computed(() => {
     return [{ lan_network_id: direct.id, lan: direct, tagged: false }];
   return data.members
     .filter((m) => m.iface_name === props.dev.name)
+    .sort((a, b) => Number(!!a.tagged) - Number(!!b.tagged))
     .map((m) => ({
       ...m,
       lan: data.networks.find((n) => n.id === m.lan_network_id),
@@ -30,7 +31,7 @@ function open(lan?: string) {
 <template>
   <template v-if="base && (rows.length || isLanIface(dev))">
     <button
-      v-for="m in rows"
+      v-for="m in rows.slice(0, 1)"
       :key="m.lan_network_id"
       type="button"
       class="tree-bridge-pill"
@@ -40,8 +41,24 @@ function open(lan?: string) {
       {{
         m.lan?.mode.t === "interface"
           ? m.lan.name || m.lan.mode.iface_name
-          : (m.tagged ? "Tagged " : "Native ") + m.lan?.mode.vid
+          : [m.lan?.name, (m.tagged ? "Tagged " : "Native ") + m.lan?.mode.vid]
+              .filter(Boolean)
+              .join(" · ")
       }}
+    </button>
+    <button
+      v-if="rows.length > 1"
+      type="button"
+      class="tree-bridge-pill"
+      :title="
+        rows
+          .slice(1)
+          .map((m) => m.lan?.name || m.lan_network_id)
+          .join(', ')
+      "
+      @click.stop="emit('select')"
+    >
+      +{{ rows.length - 1 }}
     </button>
     <button
       v-if="!rows.length"

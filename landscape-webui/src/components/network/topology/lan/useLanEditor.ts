@@ -26,8 +26,8 @@ import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import {
   availableVid,
   checkNetwork,
+  directIfaceOptions,
   isLanIface,
-  nativeOnly,
   newLanId,
   lanIface,
   lanVid,
@@ -72,11 +72,24 @@ export function provideLanEditor(refresh: () => void) {
   );
   const reserved = computed(() => wireVids(ifaceStore.net_devs, wan.links));
   const nextVid = computed(() => availableVid(topology.value, reserved.value));
-  const issues = computed(() =>
-    active.value && dirty.value
-      ? checkNetwork(active.value, topology.value, reserved.value)
-      : [],
+  const directIfaces = computed(() =>
+    directIfaceOptions(ifaceStore.net_devs, topology.value),
   );
+  const issues = computed(() => {
+    if (!active.value || !dirty.value) return [];
+    const issues = checkNetwork(active.value, topology.value, reserved.value);
+    const { mode } = active.value;
+    if (
+      !issues.length &&
+      !original.value &&
+      mode.t === "interface" &&
+      !mode.create_bridge &&
+      directIfaces.value.some((o) => o.value === mode.iface_name && o.disabled)
+    ) {
+      issues.push({ key: "unavailable", args: { iface: mode.iface_name } });
+    }
+    return issues;
+  });
   const blocked = computed(
     () =>
       !dirty.value ||
@@ -90,36 +103,21 @@ export function provideLanEditor(refresh: () => void) {
       active.value &&
       store.status?.svis.find((s) => s.vid === lanVid(active.value!)),
   );
-  const ifaces = computed(() => {
-    const eligible = ifaceStore.net_devs.filter(
-      (d) =>
-        isLanIface(d) ||
-        topology.value.members.some((m) => m.iface_name === d.name),
-    );
-    const names = new Set([
-      ...eligible.map((d) => d.name),
-      ...topology.value.members.map((m) => m.iface_name),
-    ]);
-    return [...names].sort().map((name) => {
-      const dev = eligible.find((d) => d.name === name);
-      const rows = topology.value.members.filter((m) => m.iface_name === name);
-      const member = rows.find((m) => m.lan_network_id === active.value?.id);
-      return {
-        name,
-        onlyNative: dev && nativeOnly(dev),
-        available: !!dev,
-        mode: member ? (member.tagged ? "tagged" : "native") : "off",
-        others: rows
-          .filter((m) => m !== member)
-          .map((m) => {
-            const lan = topology.value.networks.find(
-              (n) => n.id === m.lan_network_id,
-            );
-            return lan?.name || (lan && lanIface(lan));
-          }),
-      };
-    });
-  });
+  const ifaces = computed(() =>
+    ifaceStore.net_devs
+      .filter(isLanIface)
+      .sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { numeric: true }),
+      ),
+  );
+  const members = computed(() =>
+    topology.value.members
+      .filter((m) => m.lan_network_id === active.value?.id)
+      .map((m) => ({
+        ...m,
+        dev: ifaceStore.net_devs.find((d) => d.name === m.iface_name),
+      })),
+  );
 
   function reset(network?: LanNetworkConfig) {
     conflict.value = false;
@@ -150,15 +148,16 @@ export function provideLanEditor(refresh: () => void) {
   onMounted(() => window.addEventListener("beforeunload", warnUnload));
   onUnmounted(() => window.removeEventListener("beforeunload", warnUnload));
 
-  function add() {
+  function add(existingIface?: string) {
     if (!base.value || !canLeave()) return;
     reset();
     active.value = {
       id: newLanId(),
       name: "",
       enable_routing: true,
-      mode:
-        nextVid.value === undefined
+      mode: existingIface
+        ? { t: "interface", iface_name: existingIface, create_bridge: false }
+        : nextVid.value === undefined
           ? { t: "interface", iface_name: "", create_bridge: true }
           : { t: "vlan_filtering", vid: nextVid.value, pcp: 0 },
     };
@@ -177,6 +176,7 @@ export function provideLanEditor(refresh: () => void) {
           conflict.value = dirty.value;
           await store.refresh();
           if (!dirty.value) reset(saved.value);
+          return "conflict";
         }
         if (code !== "lan_network.apply_pending") return;
         id = selected.value;
@@ -184,6 +184,7 @@ export function provideLanEditor(refresh: () => void) {
       await Promise.all([store.refresh(), store.refreshStatus()]);
       reset(topology.value.networks.find((n) => n.id === id));
       refresh();
+      return "saved";
     } finally {
       busy.value = false;
     }
@@ -213,18 +214,19 @@ export function provideLanEditor(refresh: () => void) {
     });
     await devices.UPDATE_INFO();
   }
-  async function setMode(id: string, name: string, mode: string) {
-    if (dirty.value || busy.value || store.failed) return;
-    const rows = topology.value.members.filter((m) => m.iface_name === name);
+  // Submit the versions seen when the dialog opened, even if the store refreshed.
+  async function saveMemberships(
+    snapshot: LanTopology,
+    name: string,
+    tagged_by_network: Record<string, boolean>,
+  ) {
+    if (dirty.value || busy.value || store.failed || stale.value) return;
     const versions = Object.fromEntries(
-      rows.map((m) => [m.lan_network_id, m.update_at!]),
+      snapshot.members
+        .filter((m) => m.iface_name === name)
+        .map((m) => [m.lan_network_id, m.update_at!]),
     );
-    const tagged_by_network = Object.fromEntries(
-      rows.map((m) => [m.lan_network_id, !!m.tagged]),
-    );
-    if (mode === "off") delete tagged_by_network[id];
-    else tagged_by_network[id] = mode === "tagged";
-    await write(async () => {
+    return write(async () => {
       await replaceLanIfaceMemberships(name, { versions, tagged_by_network });
       return selected.value;
     });
@@ -246,9 +248,11 @@ export function provideLanEditor(refresh: () => void) {
     nextVid,
     blocked,
     ifaces,
+    directIfaces,
     add,
     remove,
-    setMode,
+    members,
+    saveMemberships,
     submit,
     discard,
     refresh,

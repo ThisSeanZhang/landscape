@@ -30,8 +30,21 @@ function makeDev(
   });
 }
 
+function configuredLan(iface_name: string) {
+  return {
+    networks: [
+      {
+        id: "office",
+        name: "Office",
+        mode: { t: "interface" as const, iface_name, create_bridge: false },
+      },
+    ],
+    members: [],
+  };
+}
+
 describe("logical_topology", () => {
-  it("builds WAN -> Router -> LAN -> Ports/Clients layers from real devices and WanLinks", () => {
+  it("builds only configured links, LANs and their clients", () => {
     const devs = [
       makeDev({ name: "lo", index: 1, dev_type: "loopback" }),
       makeDev({ name: "eth0", index: 2, zone_type: IfaceZoneType.wan }),
@@ -139,6 +152,7 @@ describe("logical_topology", () => {
     ];
 
     const { nodes, edges } = buildLogicalTopology({
+      topology: configuredLan("br0"),
       devs,
       wanLinks: [pppLink],
       wanStatuses: new Map(),
@@ -177,7 +191,7 @@ describe("logical_topology", () => {
     // Loopback excluded.
     expect(nodes.find((n) => n.id.includes("lo"))).toBeUndefined();
 
-    // Column 0: configured pppLink + unconfigured eth3.
+    // The extra WAN interface has no corresponding link.
     const wanLinkNode = nodes.find((n) => n.id === "wan:link-pppoe");
     expect(wanLinkNode).toBeDefined();
     expect((wanLinkNode!.data as LogicalWanLinkData).ipv4).toBe("100.64.1.2");
@@ -187,41 +201,42 @@ describe("logical_topology", () => {
       "eth0",
     );
 
-    const unconfiguredWan = nodes.find((n) => n.id === "wan-iface:eth3");
-    expect(unconfiguredWan).toBeDefined();
-    expect((unconfiguredWan!.data as LogicalWanLinkData).unconfigured).toBe(
-      true,
-    );
+    expect(nodes.filter((n) => n.column === 0)).toHaveLength(1);
+    expect(nodes.some((n) => n.id.includes("docker0"))).toBe(false);
 
     // Column 1: Router core aggregates WAN metrics and client counts.
     const routerNode = nodes.find((n) => n.id === "router-core");
     expect(routerNode).toBeDefined();
     const routerData = routerNode!.data as LogicalRouterData;
-    expect(routerData.wanCount).toBe(2);
-    expect(routerData.lanCount).toBe(2); // br0 + docker0
+    expect(routerData.wanCount).toBe(1);
+    expect(routerData.lanCount).toBe(1);
     expect(routerData.onlineClientCount).toBe(1);
     expect(routerData.ingressBps).toBe(2000);
     expect(routerData.egressBps).toBe(1000);
 
     // Column 2: br0 has subnet and client counts.
-    const br0Node = nodes.find((n) => n.id === "lan:br0");
+    const br0Node = nodes.find((n) => n.id === "lan:office");
     expect(br0Node).toBeDefined();
     expect((br0Node!.data as LogicalLanNetworkData).subnetsV4).toEqual([
       "192.168.5.1/24",
     ]);
-    expect((br0Node!.data as LogicalLanNetworkData).memberCount).toBe(2);
+    expect(br0Node!.data).toMatchObject({
+      title: "Office",
+      totalClientCount: 2,
+    });
 
     // Column 3: individual client cards only (no physical member port nodes).
     expect(nodes.find((n) => n.id === "port:eth1")).toBeUndefined();
     expect(nodes.find((n) => n.id === "port:eth2")).toBeUndefined();
-    const d1Node = nodes.find((n) => n.id === "client:br0:d1");
+    const d1Node = nodes.find((n) => n.id === "client:office:d1");
     expect(d1Node).toBeDefined();
     if (d1Node!.data.kind === "lan_client") {
+      expect(d1Node!.data.parentLanName).toBe("Office");
       expect(d1Node!.data.speed?.ingressBps).toBe(5000);
       expect(d1Node!.data.speed?.egressBps).toBe(1200);
     }
-    expect(nodes.find((n) => n.id === "client:br0:d2")).toBeDefined();
-    expect(nodes.find((n) => n.id === "clients:br0")).toBeUndefined();
+    expect(nodes.find((n) => n.id === "client:office:d2")).toBeDefined();
+    expect(nodes.find((n) => n.id === "clients:office")).toBeUndefined();
 
     // Edges connect WAN -> router -> LAN -> clients.
     expect(
@@ -230,10 +245,14 @@ describe("logical_topology", () => {
       ),
     ).toBe(true);
     expect(
-      edges.some((e) => e.source === "router-core" && e.target === "lan:br0"),
+      edges.some(
+        (e) => e.source === "router-core" && e.target === "lan:office",
+      ),
     ).toBe(true);
     expect(
-      edges.some((e) => e.source === "lan:br0" && e.target === "client:br0:d1"),
+      edges.some(
+        (e) => e.source === "lan:office" && e.target === "client:office:d1",
+      ),
     ).toBe(true);
 
     // Layout maintains Left -> Right column ordering.
@@ -243,10 +262,10 @@ describe("logical_topology", () => {
       byId.get("router-core")!.position.x,
     );
     expect(byId.get("router-core")!.position.x).toBeLessThan(
-      byId.get("lan:br0")!.position.x,
+      byId.get("lan:office")!.position.x,
     );
-    expect(byId.get("lan:br0")!.position.x).toBeLessThan(
-      byId.get("client:br0:d1")!.position.x,
+    expect(byId.get("lan:office")!.position.x).toBeLessThan(
+      byId.get("client:office:d1")!.position.x,
     );
   });
 
@@ -279,6 +298,7 @@ describe("logical_topology", () => {
     ];
 
     const { nodes } = buildLogicalTopology({
+      topology: configuredLan("br0"),
       devs,
       wanLinks: [],
       wanStatuses: new Map(),
@@ -291,9 +311,9 @@ describe("logical_topology", () => {
     });
 
     expect(nodes.find((n) => n.id === "port:eth1")).toBeUndefined();
-    expect(nodes.find((n) => n.id === "client:br0:d1")).toBeUndefined();
-    expect(nodes.find((n) => n.id === "clients:br0")).toBeUndefined();
-    expect(nodes.find((n) => n.id === "lan:br0")).toBeDefined();
+    expect(nodes.find((n) => n.id === "client:office:d1")).toBeUndefined();
+    expect(nodes.find((n) => n.id === "clients:office")).toBeUndefined();
+    expect(nodes.find((n) => n.id === "lan:office")).toBeDefined();
   });
 
   it("aggregates clients into a single cluster node when exceeding threshold", () => {
@@ -312,6 +332,7 @@ describe("logical_topology", () => {
     }));
 
     const { nodes, edges } = buildLogicalTopology({
+      topology: configuredLan("ens5"),
       devs,
       wanLinks: [],
       wanStatuses: new Map(),
@@ -322,8 +343,10 @@ describe("logical_topology", () => {
       lanIpv6StatusOf: () => undefined,
     });
 
-    expect(nodes.find((n) => n.id.startsWith("client:ens5:"))).toBeUndefined();
-    const cluster = nodes.find((n) => n.id === "clients:ens5");
+    expect(
+      nodes.find((n) => n.id.startsWith("client:office:")),
+    ).toBeUndefined();
+    const cluster = nodes.find((n) => n.id === "clients:office");
     expect(cluster).toBeDefined();
     expect(cluster!.data.kind).toBe("lan_clients");
     if (cluster!.data.kind === "lan_clients") {
@@ -332,11 +355,13 @@ describe("logical_topology", () => {
       expect(cluster!.data.devices).toHaveLength(8);
     }
     expect(
-      edges.some((e) => e.source === "lan:ens5" && e.target === "clients:ens5"),
+      edges.some(
+        (e) => e.source === "lan:office" && e.target === "clients:office",
+      ),
     ).toBe(true);
   });
 
-  it("renders offline managed bridge with missing flags and hides it when hideMissing is enabled", () => {
+  it("keeps configured missing networks and omits bare offline adapters", () => {
     const devs = [
       makeDev({
         name: "br_missing",
@@ -369,6 +394,7 @@ describe("logical_topology", () => {
     ];
 
     const visible = buildLogicalTopology({
+      topology: configuredLan("br_missing"),
       devs,
       wanLinks: [],
       wanStatuses: new Map(),
@@ -379,36 +405,14 @@ describe("logical_topology", () => {
       lanIpv6StatusOf: () => undefined,
     });
 
-    const lanNode = visible.nodes.find((n) => n.id === "lan:br_missing");
+    const lanNode = visible.nodes.find((n) => n.id === "lan:office");
     expect(lanNode).toBeDefined();
     const lanData = lanNode!.data as LogicalLanNetworkData;
     expect(lanData.missing).toBe(true);
-    expect(lanData.canCreateDev).toBe(true);
-    expect(lanData.canDeleteOffline).toBe(true);
     expect(lanData.online).toBe(false);
-    expect(lanData.memberCount).toBe(1);
-    expect(
-      visible.nodes.find((n) => n.id === "port:eth_missing"),
-    ).toBeUndefined();
-    expect(
-      visible.nodes.find((n) => n.id === "wan-iface:wan_missing"),
-    ).toBeDefined();
-
-    const hidden = buildLogicalTopology({
-      devs,
-      wanLinks: [],
-      wanStatuses: new Map(),
-      wanHealths: new Map(),
-      ifaceStats: [],
-      lanDevices: [],
-      dhcpV4StatusOf: () => undefined,
-      lanIpv6StatusOf: () => undefined,
-      hideMissing: true,
-    });
-
-    expect(hidden.nodes.find((n) => n.id === "lan:br_missing")).toBeUndefined();
-    expect(
-      hidden.nodes.find((n) => n.id === "wan-iface:wan_missing"),
-    ).toBeUndefined();
+    expect(visible.nodes.map((n) => n.id)).toEqual([
+      "router-core",
+      "lan:office",
+    ]);
   });
 });

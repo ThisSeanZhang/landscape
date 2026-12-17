@@ -209,6 +209,7 @@ async function save_config() {
     if (service_config.value) {
       await update_lan_ipv6_config(service_config.value);
       show_model.value = false;
+      emit("refresh");
     }
   } catch (err: any) {
     message.error(err?.message || t("lan_ipv6.form_validation_failed"));

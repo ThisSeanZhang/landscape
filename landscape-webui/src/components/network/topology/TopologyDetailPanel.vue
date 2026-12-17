@@ -296,6 +296,11 @@ const controller_dev = computed(() => {
 
   return ifaceNodeStore.FIND_DEV_BY_IFINDEX(props.node.controller_id!);
 });
+const dockerManaged = computed(
+  () =>
+    props.node.name === "docker0" ||
+    (controller_dev.value?.name ?? props.node.controller_name) === "docker0",
+);
 const child_devices = computed(() =>
   ifaceNodeStore.visible_net_devs.filter(
     (dev) => dev.controller_id === props.node.index,
@@ -303,11 +308,17 @@ const child_devices = computed(() =>
 );
 const available_bridge_options = computed(() =>
   ifaceNodeStore.bridges
-    .filter((bridge) => bridge.ifindex !== props.node.index)
+    .filter(
+      (bridge) =>
+        bridge.ifindex !== props.node.index && bridge.label !== "docker0",
+    )
     .map((bridge) => ({ label: bridge.label, value: bridge.ifindex })),
 );
 const can_manage_controller = computed(
-  () => props.node.present && canManageBridgeAttachment(props.node),
+  () =>
+    !dockerManaged.value &&
+    props.node.present &&
+    canManageBridgeAttachment(props.node),
 );
 const can_attach_bridge = computed(
   () =>
@@ -340,6 +351,7 @@ const action_sections = computed(() => {
     label: string;
   }> = [];
 
+  if (dockerManaged.value) return sections;
   if (props.node.can_create_dev) {
     sections.push({
       key: "create_dev",
@@ -436,18 +448,9 @@ const panelStyle = computed(() => ({
   "--topology-panel-bg": changeColor(themeVars.value.cardColor, {
     alpha: 0.98,
   }),
-  "--topology-panel-bg-soft": changeColor(themeVars.value.bodyColor, {
-    alpha: 0.94,
-  }),
   "--topology-panel-header-bg": changeColor(themeVars.value.bodyColor, {
     alpha: 0.92,
   }),
-  "--topology-panel-shadow": `0 14px 30px ${changeColor(
-    themeVars.value.textColor1,
-    {
-      alpha: 0.12,
-    },
-  )}`,
   "--topology-panel-card-border": themeVars.value.borderColor,
   "--topology-panel-card-shadow": "none",
   "--topology-panel-rail-bg": changeColor(themeVars.value.bodyColor, {
@@ -808,7 +811,10 @@ async function handleDeleteVlan() {
               >
             </h3>
             <div class="topology-detail__title-actions">
-              <n-tag size="small" :type="zoneTagType(node.zone_type)" round>
+              <n-tag v-if="node.name === 'docker0'" size="small" type="info">{{
+                t("topology.physical.docker_managed")
+              }}</n-tag>
+              <n-tag v-else size="small" :type="zoneTagType(node.zone_type)">
                 {{
                   node.zone_type === IfaceZoneType.undefined
                     ? t("interface.zone_undefined")
@@ -816,7 +822,7 @@ async function handleDeleteVlan() {
                 }}
               </n-tag>
               <n-dropdown
-                v-if="inDrawer"
+                v-if="inDrawer && action_sections.length"
                 trigger="click"
                 placement="bottom-end"
                 :options="
@@ -845,7 +851,12 @@ async function handleDeleteVlan() {
           <n-flex size="small" wrap align="center">
             <n-tag
               size="small"
-              round
+              v-if="
+                node.name !== 'docker0' &&
+                node.dev_kind !== 'bridge' &&
+                node.dev_type === 'ethernet' &&
+                !node.wifi_info
+              "
               :type="node.carrier ? 'success' : 'default'"
             >
               <span
@@ -862,12 +873,12 @@ async function handleDeleteVlan() {
                   : t("topology.panel.carrier_disconnected")
               }}
             </n-tag>
-            <n-tag size="small" :type="statusTagType(node.dev_status.t)" round>
+            <n-tag size="small" :type="statusTagType(node.dev_status.t)">
               {{ t("topology.link_state." + node.dev_status.t) }}
             </n-tag>
             <n-tag
               size="small"
-              round
+              v-if="node.name !== 'docker0'"
               :type="node.enable_in_boot ? 'success' : 'default'"
             >
               {{
@@ -878,28 +889,31 @@ async function handleDeleteVlan() {
             </n-tag>
           </n-flex>
           <n-flex size="small" wrap align="center">
-            <n-tag size="small" tertiary round>
+            <n-tag size="small" tertiary>
               {{ device_type_label }}
             </n-tag>
-            <n-tag v-if="node.wifi_info" size="small" tertiary round>
+            <n-tag v-if="node.wifi_info" size="small" tertiary>
               {{ node.wifi_info.wifi_type.t }}
             </n-tag>
             <template v-if="inDrawer">
-              <n-tag v-if="node.mac" size="small" tertiary round>{{
+              <n-tag v-if="node.mac" size="small" tertiary>{{
                 maskValue(node.mac)
               }}</n-tag>
               <n-tag
                 v-if="node.perm_mac && node.perm_mac !== node.mac"
                 size="small"
                 tertiary
-                round
                 >{{ t("topology.node.perm_mac") }} ·
                 {{ maskValue(node.perm_mac) }}</n-tag
               >
             </template>
-            <n-tooltip v-else trigger="hover" placement="bottom-start">
+            <n-tooltip
+              v-else-if="node.mac"
+              trigger="hover"
+              placement="bottom-start"
+            >
               <template #trigger>
-                <n-tag size="small" tertiary round>
+                <n-tag size="small" tertiary>
                   {{ maskValue(node.mac) }}
                 </n-tag>
               </template>
@@ -912,7 +926,7 @@ async function handleDeleteVlan() {
       <n-scrollbar class="topology-detail__content nowheel">
         <div class="topology-detail__content-inner">
           <n-flex vertical size="large">
-            <LanIfaceEditor v-if="lanEditor && isLanIface(node)" :dev="node" />
+            <LanIfaceEditor v-if="lanEditor" :key="node.name" :dev="node" />
             <router-link
               v-else-if="!lanEditor && node.zone_type === IfaceZoneType.lan"
               :to="{
@@ -955,7 +969,6 @@ async function handleDeleteVlan() {
                     <n-tag
                       class="topology-detail__runtime-tag"
                       size="small"
-                      round
                       :type="row.display.tone"
                     >
                       {{ row.display.text
@@ -1004,7 +1017,7 @@ async function handleDeleteVlan() {
                       </span>
                       <n-button
                         data-testid="topology-detach-controller"
-                        v-if="has_controller"
+                        v-if="has_controller && !dockerManaged"
                         tertiary
                         size="tiny"
                         @click="removeController"
@@ -1105,20 +1118,14 @@ async function handleDeleteVlan() {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--topology-panel-border);
-  border-radius: 22px;
-  background: linear-gradient(
-    180deg,
-    var(--topology-panel-bg),
-    var(--topology-panel-bg-soft)
-  );
-  box-shadow: var(--topology-panel-shadow);
+  border-radius: 6px;
+  background: var(--topology-panel-bg);
   color: var(--topology-panel-text);
-  backdrop-filter: blur(16px);
 }
 
 .topology-detail__header {
   flex: none;
-  padding: 18px 18px 14px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--topology-panel-border);
   background: var(--topology-panel-header-bg);
 }
@@ -1142,7 +1149,7 @@ async function handleDeleteVlan() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 20px;
+  font-size: 16px;
   line-height: 1.1;
 }
 
@@ -1237,7 +1244,7 @@ async function handleDeleteVlan() {
   flex-direction: column;
   gap: 4px;
   border: 1px solid var(--topology-panel-card-border);
-  border-radius: 14px;
+  border-radius: 6px;
   background: var(--topology-panel-bg);
   color: var(--topology-panel-text);
   cursor: pointer;

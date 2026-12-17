@@ -84,25 +84,35 @@ const {
   add,
   dirty,
 } = provideLanEditor(() => emit("refresh"));
+const lans = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  return topology.value.networks.map((n) => ({
+    ...n,
+    matchesNetwork: matchesQuery(
+      q,
+      n.name,
+      lanIface(n),
+      lanVid(n) ? "vid " + lanVid(n) : undefined,
+    ),
+    members: topology.value.members
+      .filter((m) => m.lan_network_id === n.id)
+      .map((m) => m.iface_name),
+  }));
+});
 const filteredLans = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
-  return topology.value.networks
-    .map((n) => ({
-      ...n,
-      members: topology.value.members
-        .filter((m) => m.lan_network_id === n.id)
-        .map((m) => m.iface_name),
-    }))
-    .filter((n) =>
-      matchesQuery(
-        q,
-        n.name,
-        lanIface(n),
-        "vid " + (lanVid(n) ?? ""),
-        ...n.members,
-      ),
-    );
+  return lans.value.filter(
+    (n) => n.matchesNetwork || matchesQuery(q, ...n.members),
+  );
 });
+const matchingLanIfaces = computed(
+  () =>
+    new Set(
+      lans.value
+        .filter((n) => n.matchesNetwork)
+        .flatMap((n) => [lanIface(n), ...n.members]),
+    ),
+);
 function closeDetail() {
   selectedLan.value = undefined;
   selectedIfaceId.value = null;
@@ -153,7 +163,10 @@ const inventory = computed(() =>
 
 function isHiddenDown(dev: NetDev) {
   return (
-    ifaceNodeStore.hide_down_dev && !dev.virtual && dev.dev_status.t === "down"
+    dev.name !== "docker0" &&
+    ifaceNodeStore.hide_down_dev &&
+    !dev.virtual &&
+    dev.dev_status.t === "down"
   );
 }
 
@@ -190,22 +203,26 @@ const filteredPhysicalNics = computed(() => {
     (entry) => !isHiddenDown(entry.dev),
   );
   if (!q) return base;
-  return base.filter((entry) =>
-    matchesQuery(
-      q,
-      entry.dev.name,
-      entry.dev.mac,
-      entry.parentBridge?.name,
-      entry.ethernetLink?.name,
-      ...entry.vlanDependents.flatMap((v) => [
-        v.dev.name,
-        v.vlanId !== undefined ? `vlan${v.vlanId}` : undefined,
-        v.parentBridge?.name,
-        v.ethernetLink?.name,
-        ...v.pppDependents.flatMap((p) => [p.pppIfaceName, p.link.name]),
-      ]),
-      ...entry.pppDependents.flatMap((p) => [p.pppIfaceName, p.link.name]),
-    ),
+  return base.filter(
+    (entry) =>
+      matchingLanIfaces.value.has(entry.dev.name) ||
+      matchesQuery(
+        q,
+        entry.dev.name,
+        entry.dev.mac,
+        entry.parentBridge?.name,
+        entry.ethernetLink?.name,
+        ...entry.vlanDependents.flatMap((v) => [
+          v.dev.name,
+          v.dev.mac,
+          v.vlanId !== undefined ? `vlan${v.vlanId}` : undefined,
+          v.parentBridge?.name,
+          v.ethernetLink?.name,
+          ...v.pppDependents.flatMap((p) => [p.pppIfaceName, p.link.name]),
+        ]),
+        ...entry.pppDependents.flatMap((p) => [p.pppIfaceName, p.link.name]),
+      ) ||
+      entry.vlanDependents.some((v) => matchingLanIfaces.value.has(v.dev.name)),
   );
 });
 
@@ -218,13 +235,15 @@ const filteredBridges = computed(() => {
       members: entry.members.filter((m) => !isHiddenDown(m)),
     }));
   if (!q) return base;
-  return base.filter((entry) =>
-    matchesQuery(
-      q,
-      entry.dev.name,
-      entry.dev.mac,
-      ...entry.members.map((m) => m.name),
-    ),
+  return base.filter(
+    (entry) =>
+      matchingLanIfaces.value.has(entry.dev.name) ||
+      matchesQuery(
+        q,
+        entry.dev.name,
+        entry.dev.mac,
+        ...entry.members.map((m) => m.name),
+      ),
   );
 });
 
@@ -240,7 +259,11 @@ const filteredOtherDevices = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   const base = inventory.value.otherDevices.filter((dev) => !isHiddenDown(dev));
   if (!q) return base;
-  return base.filter((dev) => matchesQuery(q, dev.name, dev.mac));
+  return base.filter(
+    (dev) =>
+      matchingLanIfaces.value.has(dev.name) ||
+      matchesQuery(q, dev.name, dev.mac),
+  );
 });
 
 const selectedIface = computed(() =>
@@ -454,54 +477,54 @@ const shellStyle = computed(() => ({
   <div ref="containerRef" class="physical-shell" :style="shellStyle">
     <div class="inventory">
       <LanSaveActions v-if="!isDrawerMode || !(selectedIface || active)" />
+      <!-- Toolbar -->
+      <div class="physical-toolbar">
+        <n-input
+          v-model:value="searchQuery"
+          size="small"
+          clearable
+          class="physical-search"
+          :placeholder="t('topology.physical.search_placeholder')"
+        >
+          <template #prefix><n-icon :component="SearchIcon" /></template>
+        </n-input>
+
+        <div class="physical-toolbar__actions">
+          <n-button
+            size="small"
+            secondary
+            @click="ifaceNodeStore.HIDE_DOWN(!ifaceNodeStore.hide_down_dev)"
+          >
+            <template #icon>
+              <n-icon>
+                <EyeIcon v-if="ifaceNodeStore.hide_down_dev" />
+                <EyeOffIcon v-else />
+              </n-icon>
+            </template>
+            {{
+              ifaceNodeStore.hide_down_dev
+                ? t("topology.physical.show_down")
+                : t("topology.physical.hide_down")
+            }}
+          </n-button>
+          <n-button
+            size="small"
+            type="primary"
+            secondary
+            :disabled="!base || !!busy"
+            @click="
+              searchQuery = '';
+              add();
+            "
+          >
+            <template #icon><n-icon :component="AddIcon" /></template>
+            {{ t("lan.add") }}
+          </n-button>
+        </div>
+      </div>
+
       <n-scrollbar class="physical-main-scroll">
         <div class="physical-main">
-          <!-- Toolbar -->
-          <div class="physical-toolbar">
-            <n-input
-              v-model:value="searchQuery"
-              size="small"
-              clearable
-              class="physical-search"
-              :placeholder="t('topology.physical.search_placeholder')"
-            >
-              <template #prefix><n-icon :component="SearchIcon" /></template>
-            </n-input>
-
-            <div class="physical-toolbar__actions">
-              <n-button
-                size="small"
-                secondary
-                @click="ifaceNodeStore.HIDE_DOWN(!ifaceNodeStore.hide_down_dev)"
-              >
-                <template #icon>
-                  <n-icon>
-                    <EyeIcon v-if="ifaceNodeStore.hide_down_dev" />
-                    <EyeOffIcon v-else />
-                  </n-icon>
-                </template>
-                {{
-                  ifaceNodeStore.hide_down_dev
-                    ? t("topology.physical.show_down")
-                    : t("topology.physical.hide_down")
-                }}
-              </n-button>
-              <n-button
-                size="small"
-                type="primary"
-                secondary
-                :disabled="!base || !!busy"
-                @click="
-                  searchQuery = '';
-                  add();
-                "
-              >
-                <template #icon><n-icon :component="AddIcon" /></template>
-                {{ t("lan.add") }}
-              </n-button>
-            </div>
-          </div>
-
           <!-- Tree 1: Physical NICs & Dependent Children -->
           <section v-if="filteredPhysicalNics.length" class="tree-section">
             <header class="tree-section__header">
@@ -577,7 +600,6 @@ const shellStyle = computed(() => ({
                         <n-tag
                           v-if="!entry.dev.managed"
                           size="tiny"
-                          round
                           class="tree-unmanaged-tag"
                         >
                           {{ t("topology.physical.unmanaged") }}
@@ -585,7 +607,6 @@ const shellStyle = computed(() => ({
                         <n-tag
                           size="tiny"
                           :type="zoneTagType(entry.dev.zone_type)"
-                          round
                         >
                           {{
                             entry.dev.zone_type === IfaceZoneType.undefined
@@ -613,7 +634,6 @@ const shellStyle = computed(() => ({
                         <n-tag
                           v-if="linkHealthById(entry.ethernetLink?.id)"
                           size="tiny"
-                          round
                           :type="
                             linkHealthById(entry.ethernetLink?.id) === 'healthy'
                               ? 'success'
@@ -638,6 +658,9 @@ const shellStyle = computed(() => ({
                               : entry.dev.dev_type
                           }}
                         </span>
+                        <span v-if="entry.ethernetLink?.name"
+                          >· {{ entry.ethernetLink.name }}</span
+                        >
                         <span v-if="statByIfindex.get(entry.dev.index)">
                           · ↑
                           {{
@@ -721,7 +744,7 @@ const shellStyle = computed(() => ({
                       </template>
                       {{ t("topology.physical.delete_offline_confirm") }}
                     </n-popconfirm>
-                    <n-tag size="small" :type="statusTagType(entry.dev)" round>
+                    <n-tag size="small" :type="statusTagType(entry.dev)">
                       {{ statusText(entry.dev) }}
                     </n-tag>
                   </div>
@@ -761,7 +784,7 @@ const shellStyle = computed(() => ({
                         </span>
                         <div class="tree-identity">
                           <div class="tree-identity__main">
-                            <n-tag size="tiny" type="info" round>
+                            <n-tag size="tiny" type="info">
                               {{
                                 vlan.vlanId !== undefined
                                   ? `VLAN ${vlan.vlanId}`
@@ -776,7 +799,6 @@ const shellStyle = computed(() => ({
                             <n-tag
                               v-if="!vlan.dev.managed"
                               size="tiny"
-                              round
                               class="tree-unmanaged-tag"
                             >
                               {{ t("topology.physical.unmanaged") }}
@@ -784,7 +806,6 @@ const shellStyle = computed(() => ({
                             <n-tag
                               size="tiny"
                               :type="zoneTagType(vlan.dev.zone_type)"
-                              round
                             >
                               {{
                                 vlan.dev.zone_type === IfaceZoneType.undefined
@@ -810,10 +831,14 @@ const shellStyle = computed(() => ({
                               />
                               <span>{{ vlan.parentBridge.name }}</span>
                             </button>
+                            <span
+                              v-if="vlan.ethernetLink?.name"
+                              class="tree-child-label"
+                              >{{ vlan.ethernetLink.name }}</span
+                            >
                             <n-tag
                               v-if="linkHealthById(vlan.ethernetLink?.id)"
                               size="tiny"
-                              round
                               :type="
                                 linkHealthById(vlan.ethernetLink?.id) ===
                                 'healthy'
@@ -915,11 +940,7 @@ const shellStyle = computed(() => ({
                           </template>
                           {{ t("topology.panel.delete_vlan_confirm") }}
                         </n-popconfirm>
-                        <n-tag
-                          size="tiny"
-                          :type="statusTagType(vlan.dev)"
-                          round
-                        >
+                        <n-tag size="tiny" :type="statusTagType(vlan.dev)">
                           {{ statusText(vlan.dev) }}
                         </n-tag>
                       </div>
@@ -944,9 +965,7 @@ const shellStyle = computed(() => ({
                         </span>
                         <div class="tree-identity">
                           <div class="tree-identity__main">
-                            <n-tag size="tiny" type="warning" round
-                              >PPPoE</n-tag
-                            >
+                            <n-tag size="tiny" type="warning">PPPoE</n-tag>
                             <span class="tree-name">{{
                               dep.pppIfaceName
                             }}</span>
@@ -992,7 +1011,7 @@ const shellStyle = computed(() => ({
                             ><n-icon :component="EditIcon"
                           /></template>
                         </n-button>
-                        <n-tag size="tiny" :type="pppStatusTagType(dep)" round>
+                        <n-tag size="tiny" :type="pppStatusTagType(dep)">
                           {{ pppStatusText(dep) }}
                         </n-tag>
                       </div>
@@ -1018,7 +1037,7 @@ const shellStyle = computed(() => ({
                       </span>
                       <div class="tree-identity">
                         <div class="tree-identity__main">
-                          <n-tag size="tiny" type="warning" round>PPPoE</n-tag>
+                          <n-tag size="tiny" type="warning">PPPoE</n-tag>
                           <span class="tree-name">{{ dep.pppIfaceName }}</span>
                           <span v-if="dep.link.name" class="tree-child-label">
                             {{ dep.link.name }}
@@ -1057,70 +1076,13 @@ const shellStyle = computed(() => ({
                           ><n-icon :component="EditIcon"
                         /></template>
                       </n-button>
-                      <n-tag size="tiny" :type="pppStatusTagType(dep)" round>
+                      <n-tag size="tiny" :type="pppStatusTagType(dep)">
                         {{ pppStatusText(dep) }}
                       </n-tag>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
-          </section>
-
-          <section
-            v-if="
-              filteredLans.length ||
-              (base && !topology.networks.length && !searchQuery)
-            "
-            class="tree-section"
-          >
-            <header class="tree-section__header">
-              <span class="tree-section__dot is-lan" />
-              <h3>{{ t("lan.title") }}</h3>
-              <span class="tree-section__count">{{ filteredLans.length }}</span>
-            </header>
-            <n-text v-if="!filteredLans.length" depth="3">{{
-              t("lan.empty")
-            }}</n-text>
-            <div v-else class="tree-list">
-              <button
-                v-for="lan in filteredLans"
-                :key="lan.id"
-                type="button"
-                class="tree-branch tree-row lan-row"
-                :class="{ 'is-selected': lan.id === selectedLan }"
-                :aria-pressed="lan.id === selectedLan"
-                @click="selectedLan = lan.id"
-              >
-                <span class="tree-row__left">
-                  <span class="tree-toggle-spacer" />
-                  <span class="tree-icon is-lan"
-                    ><n-icon :component="LanIcon"
-                  /></span>
-                  <span class="tree-identity">
-                    <span class="tree-identity__main"
-                      ><span class="tree-name">{{
-                        lan.name || lanIface(lan)
-                      }}</span>
-                      <n-tag size="tiny" type="info" round>{{
-                        lan.mode.t === "vlan_filtering"
-                          ? "VID " + lan.mode.vid
-                          : lan.mode.iface_name
-                      }}</n-tag></span
-                    >
-                    <span
-                      v-if="lan.members.length"
-                      class="tree-identity__sub"
-                      >{{ lan.members.join(" · ") }}</span
-                    >
-                  </span>
-                </span>
-                <span class="tree-section__count">{{
-                  t("topology.logical.member_count", {
-                    count: lan.members.length,
-                  })
-                }}</span>
-              </button>
             </div>
           </section>
 
@@ -1187,17 +1149,22 @@ const shellStyle = computed(() => ({
                       <div class="tree-identity__main">
                         <span class="tree-name">{{ bridge.dev.name }}</span>
                         <n-tag
-                          v-if="!bridge.dev.managed"
+                          v-if="bridge.dev.name === 'docker0'"
+                          type="info"
                           size="tiny"
-                          round
+                          >{{ t("topology.physical.docker_managed") }}</n-tag
+                        >
+                        <n-tag
+                          v-else-if="!bridge.dev.managed"
+                          size="tiny"
                           class="tree-unmanaged-tag"
                         >
                           {{ t("topology.physical.unmanaged") }}
                         </n-tag>
                         <n-tag
                           size="tiny"
+                          v-if="bridge.dev.name !== 'docker0'"
                           :type="zoneTagType(bridge.dev.zone_type)"
-                          round
                         >
                           {{
                             bridge.dev.zone_type === IfaceZoneType.undefined
@@ -1205,7 +1172,14 @@ const shellStyle = computed(() => ({
                               : bridge.dev.zone_type.toUpperCase()
                           }}
                         </n-tag>
-                        <span class="tree-child-label">
+                        <IfaceMemberships
+                          :dev="bridge.dev"
+                          @select="selectDev(bridge.dev)"
+                        />
+                        <span
+                          v-if="bridge.dev.name !== 'docker0'"
+                          class="tree-child-label"
+                        >
                           {{ t("topology.physical.bridge_depends_on") }} ({{
                             bridge.members.length
                           }})
@@ -1225,7 +1199,10 @@ const shellStyle = computed(() => ({
                       />
                     </div>
                     <n-button
-                      v-if="bridge.dev.can_create_dev"
+                      v-if="
+                        bridge.dev.name !== 'docker0' &&
+                        bridge.dev.can_create_dev
+                      "
                       size="tiny"
                       secondary
                       type="primary"
@@ -1235,7 +1212,10 @@ const shellStyle = computed(() => ({
                       {{ t("topology.physical.create_dev") }}
                     </n-button>
                     <n-popconfirm
-                      v-if="bridge.dev.can_delete_offline"
+                      v-if="
+                        bridge.dev.name !== 'docker0' &&
+                        bridge.dev.can_delete_offline
+                      "
                       @positive-click="deleteOfflineIface(bridge.dev)"
                     >
                       <template #trigger>
@@ -1267,7 +1247,7 @@ const shellStyle = computed(() => ({
                     >
                       {{ t("topology.physical.manage_iface") }}
                     </n-button>
-                    <n-tag size="small" :type="statusTagType(bridge.dev)" round>
+                    <n-tag size="small" :type="statusTagType(bridge.dev)">
                       {{ statusText(bridge.dev) }}
                     </n-tag>
                   </div>
@@ -1320,87 +1300,10 @@ const shellStyle = computed(() => ({
                       </div>
                     </div>
                     <div class="tree-row__right">
-                      <n-tag size="tiny" :type="statusTagType(member)" round>
+                      <n-tag size="tiny" :type="statusTagType(member)">
                         {{ statusText(member) }}
                       </n-tag>
                     </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <OrphanLanServices
-            v-if="!dirty"
-            @changed="emit('refresh')"
-            :query="searchQuery"
-            @count="filteredOrphanLanCount = $event"
-          />
-
-          <!-- Tree 3: Orphan WAN Links (Missing Physical NIC, delete-only) -->
-          <section v-if="filteredOrphanWanLinks.length" class="tree-section">
-            <header class="tree-section__header">
-              <span class="tree-section__dot is-error" />
-              <h3>{{ t("topology.physical.group_orphan_wan_links") }}</h3>
-              <span class="tree-section__count">
-                {{ filteredOrphanWanLinks.length }}
-              </span>
-            </header>
-
-            <div class="tree-list">
-              <div
-                v-for="link in filteredOrphanWanLinks"
-                :key="link.id"
-                class="tree-branch"
-              >
-                <div class="tree-row is-readonly">
-                  <div class="tree-row__left">
-                    <span class="tree-toggle-spacer" />
-                    <span class="tree-icon is-wan">
-                      <n-icon :component="ifaceIcon({ wan: true })" />
-                    </span>
-                    <div class="tree-identity">
-                      <div class="tree-identity__main">
-                        <span class="tree-name">
-                          {{
-                            link.name ||
-                            link.ppp_iface_name ||
-                            link.attach_iface_name
-                          }}
-                        </span>
-                        <n-tag size="tiny" type="warning" round>
-                          {{ link.kind.t === "pppd" ? "PPPoE" : "Ethernet" }}
-                        </n-tag>
-                        <n-tag size="tiny" type="error" round>
-                          {{
-                            t("topology.physical.missing_iface", {
-                              name: link.attach_iface_name,
-                            })
-                          }}
-                        </n-tag>
-                      </div>
-                      <div class="tree-identity__sub">
-                        <span v-if="link.ppp_iface_name">
-                          {{ link.attach_iface_name }} →
-                          {{ link.ppp_iface_name }}
-                        </span>
-                        <span v-else>{{ link.attach_iface_name }}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="tree-row__right">
-                    <n-popconfirm @positive-click="deleteOrphanWanLink(link)">
-                      <template #trigger>
-                        <n-button size="tiny" type="error" secondary>
-                          <template #icon
-                            ><n-icon :component="TrashIcon"
-                          /></template>
-                          {{ t("topology.physical.delete_orphan_link") }}
-                        </n-button>
-                      </template>
-                      {{ t("common.confirm_delete") }}
-                    </n-popconfirm>
                   </div>
                 </div>
               </div>
@@ -1451,7 +1354,6 @@ const shellStyle = computed(() => ({
                         <n-tag
                           v-if="!dev.managed"
                           size="tiny"
-                          round
                           class="tree-unmanaged-tag"
                         >
                           {{ t("topology.physical.unmanaged") }}
@@ -1518,9 +1420,155 @@ const shellStyle = computed(() => ({
                       </template>
                       {{ t("topology.panel.delete_vlan_confirm") }}
                     </n-popconfirm>
-                    <n-tag size="small" :type="statusTagType(dev)" round>
+                    <n-tag size="small" :type="statusTagType(dev)">
                       {{ statusText(dev) }}
                     </n-tag>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section
+            v-if="
+              filteredLans.length ||
+              (base && !topology.networks.length && !searchQuery)
+            "
+            class="tree-section"
+          >
+            <header class="tree-section__header">
+              <span class="tree-section__dot is-lan" />
+              <h3>{{ t("lan.title") }}</h3>
+              <span class="tree-section__count">{{ filteredLans.length }}</span>
+            </header>
+            <n-text v-if="!filteredLans.length" depth="3">{{
+              t("lan.empty")
+            }}</n-text>
+            <div v-else class="tree-list">
+              <button
+                v-for="lan in filteredLans"
+                :key="lan.id"
+                type="button"
+                class="tree-branch tree-row lan-row"
+                :class="{ 'is-selected': lan.id === selectedLan }"
+                :aria-pressed="lan.id === selectedLan"
+                @click="selectedLan = lan.id"
+              >
+                <span class="tree-row__left">
+                  <span class="tree-toggle-spacer" />
+                  <span class="tree-icon is-lan"
+                    ><n-icon :component="LanIcon"
+                  /></span>
+                  <span class="tree-identity">
+                    <span class="tree-identity__main"
+                      ><span class="tree-name">{{
+                        lan.name || lanIface(lan)
+                      }}</span>
+                      <n-tag size="tiny" type="info">{{
+                        lan.mode.t === "vlan_filtering"
+                          ? "VID " + lan.mode.vid
+                          : lan.name && lan.name !== lan.mode.iface_name
+                            ? lan.mode.iface_name
+                            : t(
+                                lan.mode.create_bridge
+                                  ? "lan.bridge"
+                                  : "lan.direct",
+                              )
+                      }}</n-tag></span
+                    >
+                    <span
+                      v-if="lan.members.length"
+                      class="tree-identity__sub"
+                      >{{ lan.members.join(" · ") }}</span
+                    >
+                  </span>
+                </span>
+                <span
+                  v-if="
+                    lan.mode.t === 'vlan_filtering' || lan.mode.create_bridge
+                  "
+                  class="tree-section__count"
+                  >{{
+                    t("topology.logical.member_count", {
+                      count: lan.members.length,
+                    })
+                  }}</span
+                >
+              </button>
+            </div>
+          </section>
+
+          <OrphanLanServices
+            v-if="!dirty"
+            @changed="emit('refresh')"
+            :query="searchQuery"
+            @count="filteredOrphanLanCount = $event"
+          />
+
+          <!-- Tree 3: Orphan WAN Links (Missing Physical NIC, delete-only) -->
+          <section v-if="filteredOrphanWanLinks.length" class="tree-section">
+            <header class="tree-section__header">
+              <span class="tree-section__dot is-error" />
+              <h3>{{ t("topology.physical.group_orphan_wan_links") }}</h3>
+              <span class="tree-section__count">
+                {{ filteredOrphanWanLinks.length }}
+              </span>
+            </header>
+
+            <div class="tree-list">
+              <div
+                v-for="link in filteredOrphanWanLinks"
+                :key="link.id"
+                class="tree-branch"
+              >
+                <div class="tree-row is-readonly">
+                  <div class="tree-row__left">
+                    <span class="tree-toggle-spacer" />
+                    <span class="tree-icon is-wan">
+                      <n-icon :component="ifaceIcon({ wan: true })" />
+                    </span>
+                    <div class="tree-identity">
+                      <div class="tree-identity__main">
+                        <span class="tree-name">
+                          {{
+                            link.name ||
+                            link.ppp_iface_name ||
+                            link.attach_iface_name
+                          }}
+                        </span>
+                        <n-tag size="tiny" type="warning">
+                          {{ link.kind.t === "pppd" ? "PPPoE" : "Ethernet" }}
+                        </n-tag>
+                        <n-tag size="tiny" type="error">
+                          {{
+                            t("topology.physical.missing_iface", {
+                              name: link.attach_iface_name,
+                            })
+                          }}
+                        </n-tag>
+                      </div>
+                      <div class="tree-identity__sub">
+                        <span v-if="link.ppp_iface_name">
+                          {{ link.attach_iface_name }} →
+                          {{ link.ppp_iface_name }}
+                        </span>
+                        <span v-else>{{ link.attach_iface_name }}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="tree-row__right">
+                    <n-popconfirm @positive-click="deleteOrphanWanLink(link)">
+                      <template #trigger>
+                        <n-button size="tiny" type="error" secondary>
+                          <template #icon
+                            ><n-icon :component="TrashIcon"
+                          /></template>
+                          {{ t("topology.physical.delete_orphan_link") }}
+                        </n-button>
+                      </template>
+                      {{ t("common.confirm_delete") }}
+                    </n-popconfirm>
                   </div>
                 </div>
               </div>
@@ -1544,7 +1592,7 @@ const shellStyle = computed(() => ({
       </n-scrollbar>
     </div>
     <DefineDetail>
-      <LanDetailPanel v-if="active" />
+      <LanDetailPanel v-if="active" :key="active.id" @select="selectDev" />
       <TopologyDetailPanel
         v-else-if="selectedIface"
         :node="selectedIface"
@@ -1599,7 +1647,6 @@ const shellStyle = computed(() => ({
 <style scoped>
 .physical-shell {
   display: flex;
-  gap: var(--page-gap);
   align-items: stretch;
   width: 100%;
   height: 100%;
@@ -1611,6 +1658,12 @@ const shellStyle = computed(() => ({
 }
 .inventory > .lan-actions {
   padding: 0;
+}
+/* Keep the overlay scrollbar in the gap between the list and the detail panel. */
+.inventory > .lan-actions,
+.physical-toolbar,
+.physical-main {
+  padding-inline-end: var(--page-gap);
 }
 .inventory,
 .drawer-detail {
@@ -1632,9 +1685,6 @@ const shellStyle = computed(() => ({
   font: inherit;
   text-align: left;
 }
-.lan-row .tree-identity__sub {
-  overflow-wrap: anywhere;
-}
 .physical-main-scroll {
   flex: 1;
   min-width: 0;
@@ -1653,11 +1703,12 @@ const shellStyle = computed(() => ({
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .physical-search {
-  max-width: 280px;
+  flex: 1 1 180px;
+  max-width: 310px;
 }
 
 .physical-toolbar__actions {
@@ -1688,7 +1739,7 @@ const shellStyle = computed(() => ({
 .tree-section__count {
   font-size: 11.5px;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--pm-soft);
   color: var(--pm-muted);
   font-variant-numeric: tabular-nums;
@@ -1728,7 +1779,7 @@ const shellStyle = computed(() => ({
   display: flex;
   flex-direction: column;
   border: 1px solid var(--pm-border);
-  border-radius: 14px;
+  border-radius: 6px;
   background: var(--pm-card);
   overflow: hidden;
 }
@@ -1742,7 +1793,7 @@ const shellStyle = computed(() => ({
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
+  gap: 8px 12px;
   padding: 10px 14px;
   cursor: pointer;
   transition: background-color 0.14s ease;
@@ -1764,6 +1815,8 @@ const shellStyle = computed(() => ({
 }
 
 .tree-row__right {
+  margin-left: auto;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1811,17 +1864,18 @@ const shellStyle = computed(() => ({
   place-items: center;
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: 6px;
   flex-shrink: 0;
   background: var(--pm-soft);
   color: var(--pm-muted);
-  font-size: 16px;
+  font-size: 20px;
+  flex-shrink: 0;
 }
 
 .tree-icon.is-small {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: 6px;
   font-size: 13px;
 }
 
@@ -1834,6 +1888,7 @@ const shellStyle = computed(() => ({
 }
 
 .tree-identity {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1874,7 +1929,9 @@ const shellStyle = computed(() => ({
   align-items: center;
   gap: 4px;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 4px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   border: 1px solid color-mix(in srgb, var(--pm-lan) 45%, transparent);
   background: color-mix(in srgb, var(--pm-lan) 12%, transparent);
   color: var(--pm-lan);
@@ -1979,8 +2036,37 @@ const shellStyle = computed(() => ({
   color: var(--pm-muted) !important;
 }
 
+@media (max-width: 640px) {
+  .physical-search {
+    max-width: none;
+  }
+  .tree-row {
+    padding: 10px;
+  }
+  .tree-toggle-spacer {
+    display: none;
+  }
+  .tree-row__left {
+    gap: 5px;
+  }
+  .tree-row__right {
+    gap: 4px;
+  }
+  .tree-icon {
+    width: 24px;
+    height: 24px;
+  }
+  .tree-identity__main {
+    gap: 4px;
+  }
+  .drawer-detail :deep(.editor) {
+    border: 0;
+    border-radius: 0;
+  }
+}
+
 .physical-detail-aside {
-  width: 420px;
+  width: var(--topology-detail-width);
   flex-shrink: 0;
   height: 100%;
   min-height: 0;

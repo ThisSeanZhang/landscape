@@ -24,6 +24,10 @@ export function getBridgeAttachIssue(
     return "device_not_found";
   }
 
+  if (controller.name === "docker0" || child.name === "docker0") {
+    return "connect_unavailable";
+  }
+
   if (controller.index === child.index) {
     return "bridge_connection_rule";
   }

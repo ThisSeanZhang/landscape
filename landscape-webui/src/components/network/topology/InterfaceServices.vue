@@ -243,7 +243,7 @@ function pillStyle(status?: ServiceStatus) {
   line-height: 1;
   padding: 3px 7px;
   border: 1px solid;
-  border-radius: 999px;
+  border-radius: 4px;
   cursor: pointer;
 }
 .service-pill:disabled {
@@ -253,7 +253,7 @@ function pillStyle(status?: ServiceStatus) {
 .service-list {
   padding: 0 12px;
   border: 1px solid v-bind("theme.dividerColor");
-  border-radius: 10px;
+  border-radius: 6px;
 }
 .service-list h4 {
   margin: 0;

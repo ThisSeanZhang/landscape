@@ -1,11 +1,5 @@
 <script setup lang="ts">
-import {
-  AddIcon,
-  CloseIcon,
-  ExternalLinkIcon,
-  SettingsIcon,
-  TrashIcon,
-} from "@/icons";
+import { CloseIcon, ExternalLinkIcon, SettingsIcon } from "@/icons";
 import type {
   PdLease,
   WanLinkSectionsSnapshot,
@@ -16,9 +10,11 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
-import { create_dev, delete_iface } from "@/api/network";
 import { get_wan_link_runtime_status } from "@/api/network/services/wan_link";
-import type { LogicalNodeData } from "@/lib/network/logical_topology";
+import {
+  formatDeviceName,
+  type LogicalNodeData,
+} from "@/lib/network/logical_topology";
 import { formatPackets, formatRate } from "@/lib/util";
 import {
   formatHealthRuntime,
@@ -30,8 +26,6 @@ import {
   type RuntimeT,
 } from "@/lib/network/wan/wan_runtime";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
-import { useIfaceNodeStore } from "@/stores/network/iface_node";
-import { useWanLinkStore } from "@/stores/network/wan_link";
 
 const props = defineProps<{
   node: LogicalNodeData;
@@ -47,11 +41,6 @@ const { t } = useI18n();
 const router = useRouter();
 const themeVars = useThemeVars();
 const frontEndStore = useFrontEndStore();
-const ifaceNodeStore = useIfaceNodeStore();
-const wanLinkStore = useWanLinkStore();
-const creatingDev = ref(false);
-const deletingOffline = ref(false);
-
 const runtimeSnapshot = ref<WanLinkSectionsSnapshot | undefined>(undefined);
 const runtimeState = ref<"pending" | "ok" | "not_running" | "unavailable">(
   "pending",
@@ -175,57 +164,6 @@ const runtimeRows = computed(() => {
   return rows;
 });
 
-const manageTarget = computed(() => {
-  if (props.node.kind === "lan_network" && props.node.networkId) return;
-  if (props.node.kind === "wan_link" || props.node.kind === "lan_network") {
-    return props.node.manageIfaceName;
-  }
-  return undefined;
-});
-
-const canCreateDev = computed(() => {
-  if (props.node.kind === "wan_link" || props.node.kind === "lan_network") {
-    return Boolean(props.node.canCreateDev);
-  }
-  return false;
-});
-
-const canDeleteOffline = computed(() => {
-  if (props.node.kind === "wan_link" || props.node.kind === "lan_network") {
-    return Boolean(props.node.canDeleteOffline);
-  }
-  return false;
-});
-
-async function handleCreateDev() {
-  if (!manageTarget.value) return;
-  try {
-    creatingDev.value = true;
-    await create_dev(manageTarget.value);
-    await Promise.all([
-      wanLinkStore.UPDATE_INFO(),
-      ifaceNodeStore.UPDATE_INFO(),
-    ]);
-  } finally {
-    creatingDev.value = false;
-  }
-}
-
-async function handleDeleteOffline() {
-  if (!manageTarget.value) return;
-  try {
-    deletingOffline.value = true;
-    await delete_iface(manageTarget.value);
-    await Promise.all([
-      wanLinkStore.UPDATE_INFO(),
-      ifaceNodeStore.UPDATE_INFO(),
-    ]);
-    emit("close");
-  } finally {
-    deletingOffline.value = false;
-  }
-}
-
 function mask(value?: string | null) {
   if (!value) return "N/A";
   return frontEndStore.MASK_INFO(value) || value;
@@ -280,17 +218,24 @@ const panelStyle = computed(() => ({
       <!-- WAN Link Detail -->
       <template v-if="node.kind === 'wan_link'">
         <div class="logical-detail__section">
-          <div class="logical-detail__kv">
-            <span>{{ t("topology.logical.attach_iface") }}</span>
-            <span class="mono">{{ node.attachIfaceName }}</span>
+          <div v-if="node.ipv4" class="logical-detail__kv">
+            <span>IPv4</span><span class="mono">{{ mask(node.ipv4) }}</span>
           </div>
-          <div v-if="node.isPppd" class="logical-detail__kv">
-            <span>{{ t("topology.logical.ppp_iface") }}</span>
-            <span class="mono">{{ node.ifaceName }}</span>
+          <div v-if="node.ipv6" class="logical-detail__kv">
+            <span>IPv6</span><span class="mono">{{ mask(node.ipv6) }}</span>
+          </div>
+          <div class="logical-detail__kv">
+            <span>{{ t("topology.logical.status") }}</span
+            ><span>{{
+              t(
+                node.online
+                  ? "topology.logical.device_online"
+                  : "topology.logical.device_offline",
+              )
+            }}</span>
           </div>
         </div>
-
-        <div v-if="node.link" class="logical-detail__section">
+        <div class="logical-detail__section">
           <h4>{{ t("topology.panel.runtime_status") }}</h4>
           <div v-if="runtimeRows.length" class="logical-detail__kv-list">
             <div
@@ -301,7 +246,6 @@ const panelStyle = computed(() => ({
               <span>{{ row.label }}</span>
               <n-tag
                 size="small"
-                round
                 :type="
                   row.display.tone === 'success'
                     ? 'success'
@@ -368,13 +312,26 @@ const panelStyle = computed(() => ({
       <!-- LAN Network Detail -->
       <template v-else-if="node.kind === 'lan_network'">
         <div class="logical-detail__section">
-          <div class="logical-detail__kv">
-            <span>{{ t("topology.logical.iface") }}</span>
-            <span class="mono">{{ node.ifaceName }}</span>
+          <div v-if="node.vid" class="logical-detail__kv">
+            <span>VID</span><span>{{ node.vid }}</span>
+          </div>
+          <div
+            v-for="address in [...node.subnetsV4, ...node.subnetsV6]"
+            :key="address"
+            class="logical-detail__kv"
+          >
+            <span>{{ address.includes(":") ? "IPv6" : "IPv4" }}</span
+            ><span class="address">{{ mask(address) }}</span>
           </div>
           <div class="logical-detail__kv">
-            <span>{{ t("topology.logical.members") }}</span>
-            <span>{{ node.memberCount }}</span>
+            <span>{{ t("topology.logical.status") }}</span
+            ><span>{{
+              t(
+                node.online
+                  ? "topology.logical.device_online"
+                  : "topology.logical.device_offline",
+              )
+            }}</span>
           </div>
           <div class="logical-detail__kv">
             <span>{{ t("topology.logical.clients_short") }}</span>
@@ -388,29 +345,6 @@ const panelStyle = computed(() => ({
             </span>
           </div>
         </div>
-        <template v-if="node.networkId">
-          <div
-            v-for="m in node.ifaces"
-            :key="m.iface_name"
-            class="logical-detail__kv"
-          >
-            <n-button text @click="emit('manage', m.iface_name)">{{
-              m.iface_name
-            }}</n-button>
-            <span>{{ m.tagged ? "Tagged" : "Native" }} {{ node.vid }}</span>
-          </div>
-          <n-button
-            secondary
-            type="primary"
-            @click="
-              router.push({
-                name: 'routes.topology-physical',
-                query: { lan: node.networkId },
-              })
-            "
-            >{{ t("lan.manage") }}</n-button
-          >
-        </template>
       </template>
 
       <!-- Single LAN Client Detail -->
@@ -422,11 +356,7 @@ const panelStyle = computed(() => ({
           </div>
           <div class="logical-detail__kv">
             <span>{{ t("topology.logical.status") }}</span>
-            <n-tag
-              size="small"
-              round
-              :type="node.online ? 'success' : 'default'"
-            >
+            <n-tag size="small" :type="node.online ? 'success' : 'default'">
               {{
                 node.online
                   ? t("topology.logical.device_online")
@@ -437,6 +367,22 @@ const panelStyle = computed(() => ({
           <div v-if="node.device.hostname" class="logical-detail__kv">
             <span>Hostname</span>
             <span class="mono">{{ mask(node.device.hostname) }}</span>
+          </div>
+          <div v-if="node.device.ipv4" class="logical-detail__kv">
+            <span>IPv4</span>
+            <span class="address">{{ mask(node.device.ipv4.ip) }}</span>
+          </div>
+          <div
+            v-for="address in node.device.ipv6_addrs"
+            :key="address.ip"
+            class="logical-detail__kv"
+          >
+            <span>IPv6</span>
+            <span class="address">{{ mask(address.ip) }}</span>
+          </div>
+          <div v-if="node.device.mac" class="logical-detail__kv">
+            <span>MAC</span>
+            <span class="mono">{{ mask(node.device.mac) }}</span>
           </div>
           <template v-if="node.speed">
             <div class="logical-detail__kv">
@@ -481,9 +427,8 @@ const panelStyle = computed(() => ({
                 />
                 <span class="logical-detail__client-name">
                   {{
-                    dev.display_name || dev.hostname
-                      ? mask(dev.display_name || dev.hostname)
-                      : t("topology.logical.unnamed_device")
+                    frontEndStore.MASK_INFO(formatDeviceName(dev)) ||
+                    t("topology.logical.unnamed_device")
                   }}
                 </span>
               </div>
@@ -542,41 +487,31 @@ const panelStyle = computed(() => ({
       </div>
     </div>
 
-    <div v-if="manageTarget" class="logical-detail__footer">
+    <div
+      v-if="node.kind === 'wan_link' || node.kind === 'lan_network'"
+      class="logical-detail__footer"
+    >
       <n-button
-        v-if="canCreateDev"
-        type="primary"
+        v-if="node.kind === 'lan_network'"
         block
-        :loading="creatingDev"
-        style="margin-bottom: 8px"
-        @click="handleCreateDev"
+        secondary
+        type="primary"
+        @click="
+          router.push({
+            name: 'routes.topology-physical',
+            query: { lan: node.networkId },
+          })
+        "
       >
-        <template #icon><n-icon :component="AddIcon" /></template>
-        {{ t("topology.physical.create_dev") }}
+        <template #icon><n-icon :component="SettingsIcon" /></template
+        >{{ t("lan.manage") }}
       </n-button>
-      <n-popconfirm
-        v-if="canDeleteOffline"
-        @positive-click="handleDeleteOffline"
-      >
-        <template #trigger>
-          <n-button
-            type="error"
-            secondary
-            block
-            :loading="deletingOffline"
-            style="margin-bottom: 8px"
-          >
-            <template #icon><n-icon :component="TrashIcon" /></template>
-            {{ t("topology.physical.delete_offline") }}
-          </n-button>
-        </template>
-        {{ t("topology.physical.delete_offline_confirm") }}
-      </n-popconfirm>
       <n-button
         type="primary"
         secondary
         block
-        @click="emit('manage', manageTarget)"
+        v-else
+        @click="emit('manage', node.manageIfaceName)"
       >
         <template #icon><n-icon :component="SettingsIcon" /></template>
         {{ t("topology.logical.manage_in_physical") }}
@@ -590,11 +525,11 @@ const panelStyle = computed(() => ({
   display: flex;
   flex-direction: column;
   height: 100%;
-  border-radius: 16px;
+  border-radius: 6px;
   border: 1px solid var(--ldp-border);
   background: var(--ldp-bg);
   overflow: hidden;
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.14);
+  box-sizing: border-box;
 }
 
 .logical-detail.in-drawer {
@@ -647,10 +582,15 @@ const panelStyle = computed(() => ({
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
-  border-radius: 12px;
-  border: 1px solid var(--ldp-border);
-  background: var(--ldp-bg-soft);
+  padding: 4px 0;
+}
+.logical-detail__section + .logical-detail__section {
+  padding-top: 16px;
+  border-top: 1px solid var(--ldp-border);
+}
+.address {
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .logical-detail__section h4 {

@@ -35,7 +35,7 @@ test("narrow screens keep settings and topology inside the page", async ({
   await page.setViewportSize({ width: 320, height: 640 });
   for (const [path, selector] of [
     ["/config", "#backup-config"],
-    ["/topology/logical", ".logical-flow"],
+    ["/topology/logical", ".logical-list"],
   ]) {
     await page.goto(path);
     await expect(page.locator(selector)).toBeVisible();
@@ -44,6 +44,48 @@ test("narrow screens keep settings and topology inside the page", async ({
       await page
         .locator(".main-body")
         .evaluate((body) => body.scrollWidth - body.clientWidth),
+    ).toBe(0);
+  }
+});
+
+test("physical interface scrollbar stays outside the list", async ({
+  page,
+}) => {
+  const unmanaged = Array.from({ length: 12 }, (_, i) => ({
+    status: {
+      iface_name: `eth${i}`,
+      index: i + 2,
+      dev_type: "ethernet",
+      dev_kind: "unknow",
+      dev_status: { t: "up" },
+      carrier: true,
+    },
+  }));
+  await page.route("**/api/v1/interfaces/all", (route) =>
+    route.fulfill({ json: { data: { managed: [], unmanaged } } }),
+  );
+  await page.route("**/api/v1/services/lan-networks/topology", (route) =>
+    route.fulfill({ json: { data: { networks: [], members: [] } } }),
+  );
+  await page.goto("/topology/physical");
+  const list = page.locator(".tree-list").first();
+  const rail = page.locator(
+    ".physical-main-scroll .n-scrollbar-rail--vertical",
+  );
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 600 });
+    if (width === 1440) {
+      await page.locator(".tree-name").first().click();
+      await expect(page.locator(".physical-detail-aside")).toBeVisible();
+    }
+    await list.hover();
+    await expect(rail).toBeInViewport();
+    const box = (await list.boundingBox())!;
+    expect((await rail.boundingBox())!.x).toBeGreaterThan(box.x + box.width);
+    expect(
+      await page
+        .locator(".main-body")
+        .evaluate((el) => el.scrollWidth - el.clientWidth),
     ).toBe(0);
   }
 });

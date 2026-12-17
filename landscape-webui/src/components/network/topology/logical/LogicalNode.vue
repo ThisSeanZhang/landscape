@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Handle, Position } from "@vue-flow/core";
-import { DevicesIcon, LaptopIcon, RouterIcon } from "@/icons";
+import { DevicesIcon, LanIcon, LaptopIcon, RouterIcon } from "@/icons";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
 import { computed } from "vue";
@@ -8,7 +8,10 @@ import { useI18n } from "vue-i18n";
 
 import type { LanDeviceView } from "@landscape-router/types/api/schemas";
 import { ifaceIcon } from "@/components/network/topology/ifaceIcon";
-import type { LogicalNodeData } from "@/lib/network/logical_topology";
+import {
+  formatDeviceName,
+  type LogicalNodeData,
+} from "@/lib/network/logical_topology";
 import { get_service_status_color } from "@/lib/network/services";
 import { formatRate } from "@/lib/util";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
@@ -16,7 +19,7 @@ import { useFrontEndStore } from "@/stores/app/front_end_config";
 const props = withDefaults(
   defineProps<{
     data: LogicalNodeData;
-    width: number;
+    width?: number;
     selected?: boolean;
     dimmed?: boolean;
   }>(),
@@ -38,20 +41,15 @@ function mask(value?: string) {
 const wanSubtitle = computed(() => {
   const data = props.data;
   if (data.kind !== "wan_link") return "";
-  if (data.unconfigured) {
-    return t("topology.logical.subtitle_wan", {
-      type: data.devType ?? "",
-    });
-  }
-  if (data.isPppd) {
-    return t("topology.logical.subtitle_pppoe", {
-      attach: data.attachIfaceName,
-      iface: data.ifaceName,
-    });
-  }
-  return t("topology.logical.subtitle_ethernet", {
-    iface: data.attachIfaceName,
-  });
+  const model = data.link.v4.model.t;
+  const protocol = data.isPppd
+    ? "PPPoE"
+    : model === "dhcp_client"
+      ? "DHCP"
+      : model === "static"
+        ? t("topology.logical.static_ip")
+        : "WAN";
+  return [protocol, mask(data.ipv4 || data.ipv6)].filter(Boolean).join(" · ");
 });
 
 const accentColor = computed(() => {
@@ -61,9 +59,6 @@ const accentColor = computed(() => {
     case "router":
       return themeVars.value.primaryColor;
     case "lan_network":
-      return props.data.isDocker
-        ? themeVars.value.successColor
-        : themeVars.value.infoColor;
     case "lan_client":
     case "lan_clients":
       return themeVars.value.infoColor;
@@ -71,19 +66,17 @@ const accentColor = computed(() => {
 });
 
 const nodeStyle = computed(() => ({
-  "--ln-width": `${props.width}px`,
+  "--ln-width": props.width ? `${props.width}px` : "100%",
   "--ln-accent": accentColor.value,
   "--ln-accent-soft": changeColor(accentColor.value, { alpha: 0.14 }),
   "--ln-accent-border": changeColor(accentColor.value, { alpha: 0.45 }),
   "--ln-border": themeVars.value.borderColor,
   "--ln-bg": changeColor(themeVars.value.cardColor, { alpha: 0.98 }),
-  "--ln-bg-soft": changeColor(themeVars.value.tableColor, { alpha: 0.85 }),
   "--ln-pill-bg": changeColor(themeVars.value.bodyColor, { alpha: 0.72 }),
   "--ln-text": themeVars.value.textColor1,
-  "--ln-muted": themeVars.value.textColor3,
+  "--ln-muted": themeVars.value.textColor2,
   "--ln-egress": themeVars.value.infoColor,
   "--ln-ingress": themeVars.value.successColor,
-  "--ln-selected-shadow": `0 14px 32px ${changeColor(accentColor.value, { alpha: 0.22 })}, 0 0 0 1px ${changeColor(accentColor.value, { alpha: 0.35 })}`,
 }));
 
 const showLeftHandle = computed(() => props.data.kind !== "wan_link");
@@ -116,7 +109,7 @@ function hasRate(metric?: {
 }
 
 function deviceLabel(dev: LanDeviceView) {
-  const raw = dev.display_name || dev.hostname;
+  const raw = formatDeviceName(dev);
   return raw ? mask(raw) : t("topology.logical.unnamed_device");
 }
 
@@ -157,7 +150,7 @@ function deviceMonogram(dev: LanDeviceView) {
     :style="nodeStyle"
   >
     <Handle
-      v-if="showLeftHandle"
+      v-if="width && showLeftHandle"
       type="target"
       :position="Position.Left"
       class="logical-node__handle"
@@ -182,16 +175,13 @@ function deviceMonogram(dev: LanDeviceView) {
       </div>
 
       <div class="logical-node__tags">
-        <n-tag v-if="data.missing" size="tiny" type="error" round>
-          {{ t("topology.link_state.notpresent") }}
+        <n-tag v-if="data.missing" size="tiny" type="error">
+          {{ t("topology.logical.unavailable") }}
         </n-tag>
-        <n-tag v-if="data.defaultRoute" size="tiny" type="warning" round>
+        <n-tag v-if="data.defaultRoute" size="tiny" type="warning">
           {{ t("topology.logical.default_route") }}
         </n-tag>
-        <n-tag v-if="data.unconfigured" size="tiny" type="default" round>
-          {{ t("topology.logical.unconfigured") }}
-        </n-tag>
-        <n-tag v-if="data.health" size="tiny" :type="healthTagType" round>
+        <n-tag v-if="data.health" size="tiny" :type="healthTagType">
           {{ t(`route_status.health_${data.health}`) }}
         </n-tag>
         <span
@@ -271,36 +261,15 @@ function deviceMonogram(dev: LanDeviceView) {
       <div class="logical-node__header">
         <div class="logical-node__title-wrap">
           <span class="logical-node__icon">
-            <n-icon
-              :component="
-                ifaceIcon({
-                  docker: data.isDocker,
-                  wifi: Boolean(data.wifiType),
-                  bridge: data.isBridge,
-                })
-              "
-            />
+            <n-icon :component="LanIcon" />
           </span>
           <div class="logical-node__title-col">
             <span class="logical-node__title">{{ data.title }}</span>
             <span class="logical-node__subtitle">
               {{
-                data.vid
-                  ? `VID ${data.vid}`
-                  : data.isDocker
-                    ? "Docker"
-                    : data.isBridge
-                      ? t("topology.bridge")
-                      : "LAN"
+                mask(data.subnetsV4[0] || data.subnetsV6[0]) ||
+                (data.vid ? `VID ${data.vid}` : "LAN")
               }}
-              <template v-if="data.memberCount > 0">
-                ·
-                {{
-                  t("topology.logical.member_count", {
-                    count: data.memberCount,
-                  })
-                }}
-              </template>
             </span>
           </div>
         </div>
@@ -311,8 +280,8 @@ function deviceMonogram(dev: LanDeviceView) {
       </div>
 
       <div class="logical-node__tags">
-        <n-tag v-if="data.missing" size="tiny" type="error" round>
-          {{ t("topology.link_state.notpresent") }}
+        <n-tag v-if="data.missing" size="tiny" type="error">
+          {{ t("topology.logical.unavailable") }}
         </n-tag>
         <span
           v-if="data.dhcpV4Status"
@@ -332,7 +301,7 @@ function deviceMonogram(dev: LanDeviceView) {
         >
           LANv6
         </span>
-        <n-tag v-if="data.totalClientCount > 0" size="tiny" type="info" round>
+        <n-tag v-if="data.totalClientCount > 0" size="tiny" type="info">
           {{
             t("topology.logical.online_clients", {
               online: data.onlineClientCount,
@@ -517,7 +486,7 @@ function deviceMonogram(dev: LanDeviceView) {
     </div>
 
     <Handle
-      v-if="showRightHandle"
+      v-if="width && showRightHandle"
       type="source"
       :position="Position.Right"
       class="logical-node__handle"
@@ -549,9 +518,9 @@ function deviceMonogram(dev: LanDeviceView) {
 .logical-node__card {
   width: 100%;
   padding: 11px 13px;
-  border-radius: 14px;
+  border-radius: 6px;
   border: 1px solid var(--ln-border);
-  background: linear-gradient(180deg, var(--ln-bg), var(--ln-bg-soft));
+  background: var(--ln-bg);
   box-sizing: border-box;
   transition:
     border-color 0.2s ease,
@@ -561,18 +530,16 @@ function deviceMonogram(dev: LanDeviceView) {
 
 .logical-node__card.is-core {
   border-color: var(--ln-accent-border);
-  box-shadow: 0 8px 24px var(--ln-accent-soft);
 }
 
 .logical-node__card.is-compact {
   padding: 9px 11px;
-  border-radius: 12px;
+  border-radius: 6px;
 }
 
 .logical-node.is-selected .logical-node__card {
   border-color: var(--ln-accent-border);
-  box-shadow: var(--ln-selected-shadow);
-  transform: translateY(-1px);
+  outline: 1px solid var(--ln-accent);
 }
 
 .logical-node__header {
@@ -594,7 +561,7 @@ function deviceMonogram(dev: LanDeviceView) {
   place-items: center;
   width: 30px;
   height: 30px;
-  border-radius: 9px;
+  border-radius: 6px;
   flex-shrink: 0;
   background: var(--ln-accent-soft);
   color: var(--ln-accent);
@@ -604,7 +571,7 @@ function deviceMonogram(dev: LanDeviceView) {
 .logical-node__icon.is-small {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: 6px;
   font-size: 14px;
 }
 
@@ -624,7 +591,7 @@ function deviceMonogram(dev: LanDeviceView) {
 }
 
 .logical-node__subtitle {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ln-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -657,10 +624,10 @@ function deviceMonogram(dev: LanDeviceView) {
 }
 
 .logical-node__svc-chip {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 650;
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--ln-pill-bg);
   border: 1px solid var(--ln-border);
   line-height: 1.2;
@@ -706,7 +673,7 @@ function deviceMonogram(dev: LanDeviceView) {
   flex-direction: column;
   align-items: center;
   padding: 6px 4px;
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--ln-pill-bg);
 }
 
@@ -718,7 +685,7 @@ function deviceMonogram(dev: LanDeviceView) {
 }
 
 .logical-node__core-label {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--ln-muted);
 }
 
@@ -735,9 +702,9 @@ function deviceMonogram(dev: LanDeviceView) {
   align-items: center;
   gap: 4px;
   padding: 4px 6px;
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--ln-pill-bg);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ln-text);
   white-space: nowrap;
@@ -761,6 +728,7 @@ function deviceMonogram(dev: LanDeviceView) {
 }
 
 .logical-node__device-circle {
+  box-sizing: border-box;
   display: inline-grid;
   place-items: center;
   width: 22px;
@@ -815,7 +783,7 @@ function deviceMonogram(dev: LanDeviceView) {
 }
 
 .logical-node__device-tip-state {
-  font-size: 11px;
+  font-size: 12px;
   opacity: 0.72;
 }
 

@@ -13,6 +13,7 @@ export { default as MetricsIcon } from "./navigation/MetricsIcon.vue";
 export { default as SettingsIcon } from "./navigation/SettingsIcon.vue";
 
 export { default as EthernetIcon } from "./network/EthernetIcon.vue";
+export { default as PortSettingsIcon } from "./network/PortSettingsIcon.vue";
 export { default as WiredIcon } from "./network/WiredIcon.vue";
 export { default as RouterIcon } from "./network/RouterIcon.vue";
 export { default as LaptopIcon } from "./network/LaptopIcon.vue";

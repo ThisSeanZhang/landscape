@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { RefreshIcon, SettingsIcon, TopologyIcon } from "@/icons";
+import { PortSettingsIcon, RefreshIcon, TopologyIcon } from "@/icons";
 import type { RouteStatusView } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
 import { computed, onMounted, onUnmounted, ref } from "vue";
@@ -133,36 +133,36 @@ onUnmounted(() => {
       </div>
 
       <div class="topology-page__controls">
-        <div
+        <n-button-group
           class="mode-switch"
           role="tablist"
           :aria-label="t('routes.topology')"
         >
-          <button
-            type="button"
+          <n-button
+            v-for="option in ['logical', 'physical'] as const"
+            :key="option"
+            size="small"
             role="tab"
-            :aria-selected="mode === 'logical'"
-            :class="{ 'is-active': mode === 'logical' }"
-            @click="setMode('logical')"
+            :aria-selected="mode === option"
+            :type="mode === option ? 'primary' : 'default'"
+            :secondary="mode === option"
+            @click="setMode(option)"
           >
-            <n-icon :component="TopologyIcon" size="15" />
-            <span>{{ t("topology.mode_logical") }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="mode === 'physical'"
-            :class="{ 'is-active': mode === 'physical' }"
-            @click="setMode('physical')"
-          >
-            <n-icon :component="SettingsIcon" size="15" />
-            <span>{{ t("topology.mode_physical") }}</span>
-          </button>
-        </div>
+            <template #icon>
+              <n-icon
+                :component="
+                  option === 'logical' ? TopologyIcon : PortSettingsIcon
+                "
+              />
+            </template>
+            {{ t("topology.mode_" + option) }}
+          </n-button>
+        </n-button-group>
 
         <n-button
           size="small"
           secondary
+          :aria-label="t('common.refresh')"
           :loading="refreshing"
           @click="refreshAll"
         >
@@ -189,6 +189,7 @@ onUnmounted(() => {
 
 <style scoped>
 .topology-page {
+  --topology-detail-width: 420px;
   min-height: 0;
 }
 
@@ -225,42 +226,6 @@ onUnmounted(() => {
   gap: 10px;
 }
 
-.mode-switch {
-  display: inline-flex;
-  padding: 3px;
-  border-radius: 10px;
-  border: 1px solid v-bind("themeVars.borderColor");
-  background: v-bind("themeVars.cardColor");
-}
-
-.mode-switch button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 13px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: v-bind("themeVars.textColor2");
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background-color 0.16s ease,
-    color 0.16s ease;
-}
-
-.mode-switch button.is-active {
-  background: color-mix(
-    in srgb,
-    v-bind("themeVars.primaryColor") 14%,
-    transparent
-  );
-  color: v-bind("themeVars.primaryColor");
-  font-weight: 600;
-}
-
 .topology-page__content {
   flex: 1;
   display: flex;
@@ -275,13 +240,13 @@ onUnmounted(() => {
   .mode-switch {
     flex: 1;
   }
-  .mode-switch button {
+  .mode-switch :deep(button) {
     flex: 1;
     justify-content: center;
     padding: 6px 4px;
     font-size: 12px;
   }
-  .mode-switch .n-icon,
+  .mode-switch :deep(.n-button__icon),
   .topology-page__desc {
     display: none;
   }

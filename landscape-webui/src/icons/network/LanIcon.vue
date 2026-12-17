@@ -12,7 +12,14 @@
     aria-hidden="true"
     focusable="false"
   >
-    <rect x="8" y="8" width="8" height="8" rx="2" />
-    <path d="M8 12H2m20 0h-6m-4-4V2m0 20v-6M2 10v4m20-4v4M10 2h4m-4 20h4" />
+    <rect x="3" y="3" width="18" height="7" rx="1.75" />
+    <path
+      d="M6.5 6.5h.1m3.4 0h.1m4.4 0h3M12 10v8M4 18v-2.5A1.5 1.5 0 0 1 5.5 14h13a1.5 1.5 0 0 1 1.5 1.5V18"
+    />
+    <g fill="currentColor" stroke="none">
+      <circle cx="4" cy="20" r="2.25" />
+      <circle cx="12" cy="20" r="2.25" />
+      <circle cx="20" cy="20" r="2.25" />
+    </g>
   </svg>
 </template>
