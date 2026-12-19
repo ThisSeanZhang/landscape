@@ -372,6 +372,7 @@ pub(crate) struct UpstreamPool {
     dns_mark: u32,
     upstream_id: Uuid,
     stream_dials: tokio::sync::Semaphore,
+    stream_available: tokio::sync::Notify,
     config: PoolConfig,
     connectors: Vec<Arc<dyn DnsConnector>>,
     scheduler: EndpointScheduler,
@@ -426,6 +427,7 @@ impl UpstreamPool {
             flow_id,
             dns_mark,
             upstream_id: upstream.id,
+            stream_available: tokio::sync::Notify::new(),
             stream_dials: tokio::sync::Semaphore::new(usize::from(config.max_conns)),
             config,
             scheduler: EndpointScheduler::new(&connectors),
@@ -464,6 +466,7 @@ impl UpstreamPool {
             flow_id: 7,
             dns_mark: 0x8000,
             upstream_id: Uuid::new_v4(),
+            stream_available: tokio::sync::Notify::new(),
             stream_dials: tokio::sync::Semaphore::new(usize::from(config.max_conns)),
             config,
             scheduler: EndpointScheduler::new(&connectors),
@@ -611,7 +614,13 @@ impl UpstreamPool {
         // exists — the transport error it degenerated to is more honest.
         let mut truncated: Option<Message> = None;
 
-        for _ in 0..attempts {
+        // A pool notification is not a reservation. A concurrent query can
+        // win that slot before we run. Bound such rechecks by the stream
+        // pool size and the existing lookup deadline.
+        let mut capacity_rechecks = self.config.max_conns;
+        let mut attempts_left = attempts;
+        while attempts_left > 0 {
+            attempts_left -= 1;
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 break;
@@ -622,6 +631,9 @@ impl UpstreamPool {
             // falls through to the truncated guard below instead of
             // returning directly: a stored non-empty partial answer beats
             // the timeout error.
+            // Create this before dispatch so a scale-up completing during
+            // fan-out cannot race a subsequent wait for available streams.
+            let available = self.stream_available.notified();
             let outcome = match tokio::time::timeout(
                 remaining,
                 self.attempt(query, options, force_stream, fanout, &mut history),
@@ -663,6 +675,32 @@ impl UpstreamPool {
                 Err(e) => {
                     if e.is_final() {
                         return Err(e);
+                    }
+                    // A saturated transport fails immediately. Give the background
+                    // dial or a completing query a chance to free capacity before
+                    // spending another attempt on the same busy connections.
+                    if matches!(e, UpstreamError::NoConnections)
+                        && attempts_left > 0
+                        && self.scheduler.streams_exhausted(force_stream, &history)
+                    {
+                        let remaining =
+                            deadline.saturating_duration_since(tokio::time::Instant::now());
+                        // Before the final attempt, a live stream may need a
+                        // whole query interval to finish. Reserve at least
+                        // half the remaining lookup budget for the retry.
+                        let wait = if attempts_left == 1 && self.has_active_streams() {
+                            self.config.query_timeout
+                        } else {
+                            pool_config::STREAM_CAPACITY_WAIT
+                        };
+                        if tokio::time::timeout(wait.min(remaining / 2), available).await.is_ok()
+                            && capacity_rechecks > 0
+                        {
+                            // All legs reported capacity, so no upstream query
+                            // was sent. A timed-out wait still costs an attempt.
+                            capacity_rechecks -= 1;
+                            attempts_left += 1;
+                        }
                     }
                     select_better_error(&mut last_err, e);
                     if matches!(last_err, Some(UpstreamError::Response(_))) {
@@ -903,6 +941,9 @@ impl UpstreamPool {
 
         match &result {
             Ok(_) | Err(UpstreamError::Protocol(..) | UpstreamError::Response(_)) => {
+                if winner.conn.transport() == DnsTransport::Stream {
+                    self.stream_available.notify_one();
+                }
                 winner.last_used_ms.store(self.clock.now_ms(), Ordering::Relaxed);
                 winner.consecutive_failures.store(0, Ordering::Relaxed);
                 winner
@@ -1058,6 +1099,12 @@ impl UpstreamPool {
             return false;
         }
         conns.push(pooled);
+        drop(conns);
+        // Wake one waiter for each slot on the new connection. Waking
+        // the entire backlog can exhaust retries before any stream finishes.
+        for _ in 0..self.config.max_active_requests {
+            self.stream_available.notify_one();
+        }
         true
     }
 
@@ -1250,6 +1297,12 @@ impl UpstreamPool {
         drop(conns);
         drop(retired);
         true
+    }
+
+    fn has_active_streams(&self) -> bool {
+        self.conns.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| {
+            p.conn.transport() == DnsTransport::Stream && p.in_flight.load(Ordering::Relaxed) > 0
+        })
     }
 
     /// True while the pool may dial another connection for `transport`.

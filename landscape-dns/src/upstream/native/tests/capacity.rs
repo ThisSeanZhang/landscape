@@ -395,3 +395,76 @@ async fn doq_capacity_error_dials_second_pool_connection() {
         pool.conn_count()
     );
 }
+
+/// A busy HTTP/2 connection refuses immediately. Retrying on that same
+/// connection before the second TLS handshake completes wastes every attempt.
+#[tokio::test]
+async fn doh_busy_retries_after_scale_up_without_a_wan_change() {
+    let tls = test_tls();
+    let (port, mut seen) = spawn_doh_echo_server(&tls, Duration::from_millis(150)).await;
+    let mode = DnsUpstreamMode::Https {
+        domain: "ns.example.com".into(),
+        http_endpoint: None,
+    };
+    let connector = connector_with_cap(mode.clone(), port, &tls, 1);
+    let pool = UpstreamPool::with_connectors(vec![connector], PoolConfig::for_mode(&mode));
+    let first = {
+        let pool = pool.clone();
+        tokio::spawn(async move { pool.lookup("www.example.com.", RecordType::A).await })
+    };
+    seen.changed().await.unwrap();
+    let second = pool.lookup("www.example.com.", RecordType::A).await;
+    assert!(first.await.unwrap().is_ok());
+    assert_eq!(second.unwrap().len(), 1);
+    assert!(pool.conn_count() >= 2);
+}
+
+#[tokio::test]
+async fn doh_pool_shares_new_capacity_across_a_burst() {
+    let tls = test_tls();
+    let (port, _) = spawn_doh_echo_server(&tls, Duration::from_millis(5)).await;
+    let mode = DnsUpstreamMode::Https {
+        domain: "ns.example.com".into(),
+        http_endpoint: None,
+    };
+    let connector = connector_with_cap(mode.clone(), port, &tls, 4);
+    let mut config = PoolConfig::for_mode(&mode);
+    config.max_active_requests = 4;
+    let limit = config.max_conns;
+    let pool = UpstreamPool::with_connectors(vec![connector], config);
+    let mut burst = tokio::task::JoinSet::new();
+    for i in 0..32 {
+        let pool = pool.clone();
+        burst.spawn(
+            async move { pool.lookup(&format!("burst{i}.example.com."), RecordType::A).await },
+        );
+    }
+    while let Some(reply) = burst.join_next().await {
+        assert_eq!(reply.unwrap().unwrap().len(), 1);
+    }
+    assert!(pool.conn_count() <= usize::from(limit));
+}
+
+#[tokio::test]
+async fn doh_busy_at_pool_limit_waits_for_an_existing_stream() {
+    let tls = test_tls();
+    let (port, mut seen) = spawn_doh_echo_server(&tls, Duration::from_millis(150)).await;
+    let mode = DnsUpstreamMode::Https {
+        domain: "ns.example.com".into(),
+        http_endpoint: None,
+    };
+    let connector = connector_with_cap(mode.clone(), port, &tls, 1);
+    let mut config = PoolConfig::for_mode(&mode);
+    config.max_conns = 1;
+    config.max_active_requests = 1;
+    let pool = UpstreamPool::with_connectors(vec![connector], config);
+    let first = {
+        let pool = pool.clone();
+        tokio::spawn(async move { pool.lookup("www.example.com.", RecordType::A).await })
+    };
+    seen.changed().await.unwrap();
+    let second = pool.lookup("www.example.com.", RecordType::A).await;
+    assert!(first.await.unwrap().is_ok());
+    assert_eq!(second.unwrap().len(), 1);
+    assert_eq!(pool.conn_count(), 1);
+}

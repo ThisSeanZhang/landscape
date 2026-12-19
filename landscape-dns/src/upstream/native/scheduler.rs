@@ -116,6 +116,13 @@ impl EndpointScheduler {
         Cow::Owned(ranked)
     }
 
+    /// Busy endpoints should not delay a retry on an untried peer.
+    pub(super) fn streams_exhausted(&self, force_stream: bool, history: &AttemptHistory) -> bool {
+        (force_stream || self.udp.indices.is_empty())
+            && !self.stream.indices.is_empty()
+            && self.stream.indices.iter().all(|&i| history.priority(i) != 0)
+    }
+
     pub(super) fn remaining_fanout(
         &self,
         force_stream: bool,
