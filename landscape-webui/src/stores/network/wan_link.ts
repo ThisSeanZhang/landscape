@@ -5,6 +5,7 @@ import {
 import { get_route_status } from "@/api/network/route/status";
 import { WanLink } from "@/lib/network/wan/wan_link";
 import type {
+  RouteStatusView,
   WanLinkHealthState,
   WanLinkStatus,
 } from "@landscape-router/types/api/schemas";
@@ -20,6 +21,7 @@ export const useWanLinkStore = defineStore("wan_link", () => {
   const status = ref<Map<string, WanLinkStatus>>(
     new Map<string, WanLinkStatus>(),
   );
+  const routeStatus = ref<RouteStatusView>();
   const health = ref<Map<string, WanLinkHealthState>>(
     new Map<string, WanLinkHealthState>(),
   );
@@ -39,6 +41,7 @@ export const useWanLinkStore = defineStore("wan_link", () => {
       status.value = status_result;
     }
     if (route_result !== undefined) {
+      routeStatus.value = route_result;
       const health_map = new Map<string, WanLinkHealthState>();
       for (const entry of [
         ...(route_result.ipv4_wan ?? []),
@@ -120,6 +123,7 @@ export const useWanLinkStore = defineStore("wan_link", () => {
     links,
     status,
     health,
+    routeStatus,
     UPDATE_INFO,
     GET_LINK_BY_IFACE,
     GET_PPPD_LINK_BY_IFACE,

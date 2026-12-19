@@ -133,12 +133,7 @@ onBeforeUnmount(() => grid?.destroy(false));
       :data-widget-id="item.id"
     >
       <div class="grid-stack-item-content">
-        <WidgetContent
-          v-if="ready"
-          :inert="dashboard.editing"
-          :item="item"
-          :mobile="dashboard.columns === 4"
-        />
+        <WidgetContent v-if="ready" :inert="dashboard.editing" :item="item" />
         <div v-if="dashboard.editing" class="widget-controls">
           <div class="widget-grip" :title="t('dashboard.move')">
             <svg
@@ -227,9 +222,6 @@ onBeforeUnmount(() => grid?.destroy(false));
   padding-top: 35px;
 }
 
-.editing .widget-body :deep(.topology-widget .section-heading) {
-  padding-inline: 10px;
-}
 .widget-controls {
   position: absolute;
   inset: 0 0 auto;

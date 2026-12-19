@@ -22,6 +22,20 @@ export default {
   from_list: "Select from list",
   linked: "Linked LAN",
   routing_state: "LAN routing",
+  field_help: "Help for {label}",
+  bridge_hint:
+    "Create a bridge managed by Landscape. Its member interfaces are dedicated to this bridge.",
+  direct_hint:
+    "Use an existing interface or bridge for this LAN without creating a new bridge.",
+  vid_hint:
+    "The VLAN ID identifies the network. Choose an unused ID from 1 to 4094.",
+  pcp_hint:
+    "The VLAN priority field ranges from 0 to 7. This setting is currently stored only. Leave it at 0.",
+  create_vlan: "Create VLAN network",
+  vlan: "VLAN network",
+  vlan_hint:
+    "VLAN IDs separate networks on a shared bridge. One interface can carry multiple VLANs.",
+  pcp: "Priority (PCP)",
   create_bridge: "Create bridge",
   bridge: "Managed bridge",
   direct: "Use existing interface",

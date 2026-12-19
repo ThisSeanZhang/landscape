@@ -56,7 +56,7 @@ const layout = computed(() => (showDetails.value ? "standard" : "compact"));
       <DnsStatusCard :layout="layout" />
     </div>
 
-    <TopologyWidget mobile style="height: auto" />
+    <TopologyWidget class="mobile-topology" />
   </div>
 </template>
 
@@ -65,6 +65,10 @@ const layout = computed(() => (showDetails.value ? "standard" : "compact"));
   display: flex;
   flex-direction: column;
   gap: var(--page-gap);
+}
+.mobile-topology {
+  flex: none;
+  height: clamp(360px, 68dvh, 660px);
 }
 .mobile-overview > .overview,
 .mobile-overview > .section-heading {

@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { VueFlow, useVueFlow } from "@vue-flow/core";
 import { MiniMap } from "@vue-flow/minimap";
-import { useElementSize } from "@vueuse/core";
+import { useElementSize, useEventListener } from "@vueuse/core";
 import { DevicesIcon, FitIcon } from "@/icons";
-import type { RouteStatusView } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
@@ -12,7 +11,8 @@ import { useI18n } from "vue-i18n";
 import {
   buildLogicalTopology,
   computeLogicalLayout,
-  type LogicalGraphNode,
+  formatDeviceName,
+  type LogicalNodeData,
 } from "@/lib/network/logical_topology";
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useIfaceNodeStore } from "@/stores/network/iface_node";
@@ -24,13 +24,9 @@ import { useWanLinkStore } from "@/stores/network/wan_link";
 import LogicalDetailPanel from "./LogicalDetailPanel.vue";
 import LogicalNode from "./LogicalNode.vue";
 
-const props = defineProps<{
-  routeStatus?: RouteStatusView;
-}>();
-
-const emit = defineEmits<{
-  manage: [ifaceName: string];
-}>();
+const props = withDefaults(defineProps<{ initialShowClients?: boolean }>(), {
+  initialShowClients: true,
+});
 
 const { t } = useI18n();
 const themeVars = useThemeVars();
@@ -42,8 +38,13 @@ const lanDeviceStore = useLanDeviceStore();
 const dhcpv4Store = useDHCPv4ConfigStore();
 const lanIpv6Store = useLanIPv6Store();
 
+const showClientSummary = ref(props.initialShowClients);
 onMounted(() => {
-  topologyMetrics.src_ip_active = true;
+  topologyMetrics.src_ip_active = showClientSummary.value;
+});
+watch(showClientSummary, (visible) => {
+  topologyMetrics.src_ip_active = visible;
+  if (visible) void topologyMetrics.UPDATE_INFO();
 });
 
 onUnmounted(() => {
@@ -58,14 +59,15 @@ const {
   onPaneClick,
   setCenter,
   getViewport,
+  setViewport,
 } = useVueFlow({ id: "logical-topology-flow" });
 
 const containerRef = ref<HTMLElement | null>(null);
 const { width, height } = useElementSize(containerRef);
-const isDrawerMode = computed(() => width.value > 0 && width.value < 1080);
+const surfaceRef = ref<HTMLElement>();
 
 const compact = computed(() => width.value > 0 && width.value < 760);
-const showClientSummary = ref(true);
+const selectedEntry = ref<string>();
 const selectedNodeId = ref<string | null>(null);
 const measuredHeights = ref<Map<string, number>>(new Map());
 const nodesInitialized = ref(false);
@@ -80,10 +82,12 @@ const graphData = computed(() =>
     wanLinks: wanLinkStore.links,
     wanStatuses: wanLinkStore.status,
     wanHealths: wanLinkStore.health,
-    routeStatus: props.routeStatus,
+    routeStatus: wanLinkStore.routeStatus,
     ifaceStats: topologyMetrics.iface_stats,
-    srcIpStats: topologyMetrics.src_ip_stats,
-    lanDevices: lanDeviceStore.devices,
+    srcIpStats: showClientSummary.value
+      ? topologyMetrics.src_ip_stats
+      : undefined,
+    lanDevices: lanDeviceStore.devicesWithInterfaces,
     dhcpV4StatusOf: (name) => dhcpv4Store.GET_STATUS_BY_IFACE_NAME(name).value,
     lanIpv6StatusOf: (name) =>
       lanIpv6Store.GET_STATUS_BY_IFACE_NAME(name).value,
@@ -115,9 +119,63 @@ const nodeMap = computed(
   () => new Map(layoutResult.value.nodes.map((n) => [n.id, n])),
 );
 
-const selectedNode = computed<LogicalGraphNode | undefined>(() =>
-  selectedNodeId.value ? nodeMap.value.get(selectedNodeId.value) : undefined,
-);
+const detail = computed<LogicalNodeData | undefined>(() => {
+  const data = selectedNodeId.value
+    ? nodeMap.value.get(selectedNodeId.value)?.data
+    : undefined;
+  if (data?.kind !== "lan_clients" || !selectedEntry.value) return data;
+  const device = data.devices.find(
+    (dev) => dev.entry_id === selectedEntry.value,
+  );
+  if (!device) return data;
+  return {
+    kind: "lan_client",
+    device,
+    title: formatDeviceName(device),
+    parentLanName: data.parentLanName,
+    online: device.online,
+    speed: data.speedByEntryId[device.entry_id],
+  };
+});
+
+function selectNode(id: string | null, entry?: string) {
+  selectedEntry.value = entry;
+  selectedNodeId.value = id;
+}
+
+useEventListener("keydown", (event) => {
+  if (event.key === "Escape" && selectedNodeId.value) selectNode(null);
+});
+
+// Use the rendered bounds so opening a panel never changes the graph's zoom.
+function revealSelection() {
+  const panel = containerRef.value
+    ?.querySelector(".logical-side-panel")
+    ?.getBoundingClientRect();
+  const card = containerRef.value
+    ?.querySelector(".logical-node.is-selected")
+    ?.getBoundingClientRect();
+  if (!panel || !card) return;
+  if (compact.value && surfaceRef.value) {
+    const list = surfaceRef.value;
+    const top = list.getBoundingClientRect().top;
+    list.scrollTop += Math.min(
+      card.top - top,
+      Math.max(0, card.bottom - panel.top + 8),
+    );
+    return;
+  }
+  if (card.top >= panel.bottom || card.bottom <= panel.top) return;
+  const dx = Math.min(0, panel.left - 12 - card.right);
+  if (dx < 0) {
+    const viewport = getViewport();
+    void setViewport({ ...viewport, x: viewport.x + dx }, { duration: 160 });
+  }
+}
+
+watch([selectedNodeId, selectedEntry, compact], revealSelection, {
+  flush: "post",
+});
 
 const highlightedIds = computed(() => {
   if (!selectedNodeId.value) return undefined;
@@ -176,7 +234,9 @@ function scheduleFit(force = false) {
     fitRafHandle = requestAnimationFrame(() => {
       fitRafHandle = requestAnimationFrame(() => {
         fitRafHandle = null;
-        void fitView({ padding: 0.08, duration: 200, maxZoom: 1.05 });
+        void fitView({ padding: 0.08, duration: 200, maxZoom: 1.05 }).then(
+          revealSelection,
+        );
       });
     });
   });
@@ -214,20 +274,18 @@ watch(
   (sig) => {
     if (!sig) return;
     if (selectedNodeId.value && !nodeMap.value.has(selectedNodeId.value)) {
-      selectedNodeId.value = null;
+      selectNode(null);
     }
     fitIfReady();
   },
   { immediate: true },
 );
 
-const sidePanelOpen = computed(
-  () => !!selectedNode.value && !isDrawerMode.value,
-);
 watch(
-  [width, height, sidePanelOpen],
+  [width, height],
   () => {
-    if (!compact.value) scheduleFit();
+    if (compact.value) revealSelection();
+    else scheduleFit();
   },
   { flush: "post" },
 );
@@ -250,11 +308,11 @@ onNodesChange((changes) => {
 });
 
 onNodeClick(({ node }) => {
-  selectedNodeId.value = node.id;
+  selectNode(node.id);
 });
 
 onPaneClick(() => {
-  selectedNodeId.value = null;
+  selectNode(null);
 });
 
 function handleMiniMapClick(params: { position: { x: number; y: number } }) {
@@ -293,8 +351,19 @@ const flowStyle = computed(() => ({
 </script>
 
 <template>
-  <div ref="containerRef" class="logical-shell" :style="flowStyle">
-    <div class="logical-main">
+  <div
+    ref="containerRef"
+    class="logical-canvas"
+    :class="{ compact }"
+    :style="flowStyle"
+  >
+    <div
+      ref="surfaceRef"
+      :class="
+        compact ? ['logical-list', { 'has-detail': detail }] : 'logical-map'
+      "
+      @click.self="selectNode(null)"
+    >
       <div class="logical-toolbar">
         <n-button
           v-if="!compact"
@@ -311,14 +380,17 @@ const flowStyle = computed(() => ({
           :type="showClientSummary ? 'primary' : 'default'"
           secondary
           :aria-pressed="showClientSummary"
+          :aria-label="t('topology.logical.toggle_clients')"
           :title="t('topology.logical.toggle_clients_hint')"
           @click="showClientSummary = !showClientSummary"
         >
           <template #icon><n-icon :component="DevicesIcon" /></template>
-          {{ t("topology.logical.toggle_clients") }}
+          <template v-if="!compact">{{
+            t("topology.logical.toggle_clients")
+          }}</template>
         </n-button>
       </div>
-      <div v-if="compact" class="logical-list">
+      <template v-if="compact">
         <div
           v-for="node in compactNodes"
           :key="node.id"
@@ -326,16 +398,17 @@ const flowStyle = computed(() => ({
           :class="{ 'is-client': node.column === 3 }"
           role="button"
           tabindex="0"
-          @click="selectedNodeId = node.id"
-          @keydown.enter.prevent="selectedNodeId = node.id"
-          @keydown.space.prevent="selectedNodeId = node.id"
+          @click="selectNode(node.id)"
+          @keydown.enter.prevent="selectNode(node.id)"
+          @keydown.space.prevent="selectNode(node.id)"
         >
           <LogicalNode
             :data="node.data"
+            @client="selectNode(node.id, $event)"
             :selected="selectedNodeId === node.id"
           />
         </div>
-      </div>
+      </template>
       <VueFlow
         v-else
         id="logical-topology-flow"
@@ -343,6 +416,7 @@ const flowStyle = computed(() => ({
         :nodes="flowNodes"
         :edges="flowEdges"
         :nodes-draggable="false"
+        :nodes-focusable="false"
         :nodes-connectable="false"
         :elements-selectable="false"
         :zoom-on-scroll="false"
@@ -355,6 +429,11 @@ const flowStyle = computed(() => ({
         <template #node-logical="nodeProps">
           <LogicalNode
             :data="nodeProps.data.node"
+            role="button"
+            tabindex="0"
+            @keydown.enter.prevent="selectNode(nodeProps.id)"
+            @keydown.space.prevent="selectNode(nodeProps.id)"
+            @client="selectNode(nodeProps.id, $event)"
             :width="nodeProps.data.width"
             :selected="selectedNodeId === nodeProps.id"
             :dimmed="
@@ -364,7 +443,7 @@ const flowStyle = computed(() => ({
         </template>
 
         <MiniMap
-          v-if="!isDrawerMode && !selectedNode && flowNodes.length > 10"
+          v-if="width >= 1080 && !detail && flowNodes.length > 10"
           class="logical-minimap"
           position="bottom-left"
           :width="176"
@@ -381,33 +460,14 @@ const flowStyle = computed(() => ({
         />
       </VueFlow>
     </div>
-
-    <aside
-      v-if="selectedNode && !isDrawerMode"
-      class="logical-side-panel nopan nowheel"
-    >
-      <LogicalDetailPanel
-        :node="selectedNode.data"
-        @close="selectedNodeId = null"
-        @manage="emit('manage', $event)"
-      />
-    </aside>
-
-    <n-drawer
-      v-if="isDrawerMode"
-      :show="Boolean(selectedNode)"
-      placement="bottom"
-      height="85%"
-      @update:show="(v: boolean) => !v && (selectedNodeId = null)"
-    >
-      <LogicalDetailPanel
-        v-if="selectedNode"
-        :node="selectedNode.data"
-        in-drawer
-        @close="selectedNodeId = null"
-        @manage="emit('manage', $event)"
-      />
-    </n-drawer>
+    <LogicalDetailPanel
+      v-if="detail && selectedNodeId"
+      class="logical-side-panel"
+      :key="selectedEntry ?? selectedNodeId"
+      :node="detail"
+      @close="selectNode(null)"
+      @client="selectNode(selectedNodeId, $event)"
+    />
   </div>
 </template>
 
@@ -418,41 +478,47 @@ const flowStyle = computed(() => ({
 </style>
 
 <style scoped>
-.logical-shell {
-  display: flex;
-  gap: var(--page-gap);
+.logical-canvas {
+  position: relative;
+  isolation: isolate;
   width: 100%;
   min-height: 0;
-}
-
-.logical-main {
-  flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--page-gap);
+  --panel-height: min(60%, 360px);
 }
-
+.logical-map {
+  height: 100%;
+}
 .logical-flow {
-  flex: 1;
-  min-height: 0;
+  height: 100%;
   box-sizing: border-box;
-  border-radius: 6px;
+  border-radius: 3px;
   border: 1px solid var(--lt-border);
   background: var(--lt-bg);
 }
 
 .logical-list {
+  position: relative;
+  height: 100%;
+  box-sizing: border-box;
   overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 2px;
 }
+.logical-list.has-detail::after {
+  content: "";
+  flex: 0 0 calc(var(--panel-height) + 16px);
+}
+.logical-toolbar + .logical-list__item :deep(.logical-node__header) {
+  padding-left: 46px;
+}
 .logical-list__item.is-client {
   margin-left: 24px;
 }
-.logical-list__item:focus-visible {
+.logical-list__item:focus-visible,
+.logical-flow :deep(.logical-node:focus-visible) {
   outline: 2px solid var(--lt-lan);
   border-radius: 6px;
 }
@@ -492,8 +558,18 @@ const flowStyle = computed(() => ({
 }
 
 .logical-toolbar {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 6;
   display: flex;
-  gap: 8px;
+  gap: 4px;
+  border-radius: 4px;
+  background: var(--lt-card);
+}
+.compact .logical-toolbar {
+  top: 18px;
+  left: 14px;
 }
 
 .logical-flow :deep(.logical-minimap) {
@@ -504,7 +580,16 @@ const flowStyle = computed(() => ({
 }
 
 .logical-side-panel {
-  flex: 0 0 var(--topology-detail-width);
-  min-width: 0;
+  position: absolute;
+  z-index: 10;
+  top: 12px;
+  right: 12px;
+  width: clamp(300px, 32%, 380px);
+  max-height: calc(100% - 24px);
+}
+.compact .logical-side-panel {
+  inset: auto 4px 4px;
+  width: auto;
+  max-height: var(--panel-height);
 }
 </style>

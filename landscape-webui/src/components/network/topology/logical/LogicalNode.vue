@@ -29,6 +29,7 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{ client: [entryId: string] }>();
 const { t } = useI18n();
 const themeVars = useThemeVars();
 const frontEndStore = useFrontEndStore();
@@ -144,6 +145,7 @@ function deviceMonogram(dev: LanDeviceView) {
       {
         'is-selected': selected,
         'is-dimmed': dimmed,
+        'is-offline': data.kind === 'lan_client' && !data.online,
         'is-missing': 'missing' in data && Boolean(data.missing),
       },
     ]"
@@ -426,8 +428,13 @@ function deviceMonogram(dev: LanDeviceView) {
           placement="top"
         >
           <template #trigger>
-            <span
-              class="logical-node__device-circle"
+            <button
+              type="button"
+              class="logical-node__device-circle nodrag nopan"
+              :aria-label="deviceLabel(dev)"
+              @click.stop="emit('client', dev.entry_id)"
+              @keydown.enter.stop
+              @keydown.space.stop
               :class="{
                 'is-online': dev.online,
                 'is-offline': !dev.online,
@@ -437,7 +444,7 @@ function deviceMonogram(dev: LanDeviceView) {
               }"
             >
               {{ deviceMonogram(dev) }}
-            </span>
+            </button>
           </template>
           <div class="logical-node__device-tip">
             <div class="logical-node__device-tip-head">
@@ -508,6 +515,12 @@ function deviceMonogram(dev: LanDeviceView) {
 .logical-node.is-dimmed {
   opacity: 0.3;
   filter: saturate(0.5);
+}
+
+.logical-node.is-offline:not(.is-selected) .logical-node__card {
+  --ln-accent: var(--ln-muted);
+  --ln-accent-soft: var(--ln-pill-bg);
+  --ln-text: var(--ln-muted);
 }
 
 .logical-node.is-missing .logical-node__card {
@@ -728,6 +741,8 @@ function deviceMonogram(dev: LanDeviceView) {
 }
 
 .logical-node__device-circle {
+  padding: 0;
+  cursor: pointer;
   box-sizing: border-box;
   display: inline-grid;
   place-items: center;

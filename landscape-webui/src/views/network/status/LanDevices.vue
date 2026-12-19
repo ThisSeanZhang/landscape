@@ -15,6 +15,8 @@ import {
 } from "@/icons";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRoute } from "vue-router";
+import { useThemeVars } from "naive-ui";
 import type { CountdownInst, SelectOption } from "naive-ui";
 
 import { useFrontEndStore } from "@/stores/app/front_end_config";
@@ -25,6 +27,8 @@ import EnrolledDeviceEditModal from "@/components/network/device/EnrolledDeviceE
 import PresenceDots from "@/components/network/lan_device/PresenceDots.vue";
 
 const networks = useLanNetworkStore();
+const route = useRoute();
+const theme = useThemeVars();
 const { t } = useI18n();
 const frontEndStore = useFrontEndStore();
 const prefStore = usePreferenceStore();
@@ -34,6 +38,7 @@ const lanDeviceStore = useLanDeviceStore();
 const loading = ref(false);
 const mobile = useMobileLayout();
 const expandedDevice = ref<string>();
+void networks.load().catch(() => undefined);
 
 async function refresh() {
   loading.value = true;
@@ -54,7 +59,7 @@ const online_filter = ref<string | null>("all");
 
 const iface_options = computed<SelectOption[]>(() => {
   const names = new Set<string>();
-  for (const device of lanDeviceStore.devices) {
+  for (const device of lanDeviceStore.devicesWithInterfaces) {
     if (device.iface_name) names.add(device.iface_name);
   }
   return [
@@ -72,7 +77,7 @@ const online_options = computed<SelectOption[]>(() => [
 ]);
 
 const show_devices = computed<LanDeviceView[]>(() => {
-  return lanDeviceStore.devices.filter((device) => {
+  return lanDeviceStore.devicesWithInterfaces.filter((device) => {
     if (iface_filter.value && iface_filter.value !== "all") {
       if ((device.iface_name ?? "") !== iface_filter.value) return false;
     }
@@ -81,6 +86,40 @@ const show_devices = computed<LanDeviceView[]>(() => {
     return true;
   });
 });
+
+// Resolve a deep link once. Background updates must not steal the scroll position.
+const highlightedEntry = ref<string>();
+const table = ref<HTMLElement>();
+watch(
+  () => [route.query.entry, route.query.iface] as const,
+  async ([entry, iface], _, onCleanup) => {
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+    });
+    highlightedEntry.value = undefined;
+    expandedDevice.value = undefined;
+    iface_filter.value = typeof iface === "string" && iface ? iface : "all";
+    online_filter.value = "all";
+    if (!entry && !iface) return;
+    if (!lanDeviceStore.devices.length)
+      await lanDeviceStore.UPDATE_INFO().catch(() => undefined);
+    if (
+      cancelled ||
+      typeof entry !== "string" ||
+      !show_devices.value.some((device) => device.entry_id === entry)
+    )
+      return;
+    if (mobile.value) expandedDevice.value = entry;
+    highlightedEntry.value = entry;
+    await nextTick();
+    if (!cancelled)
+      table.value
+        ?.querySelector("tr.highlighted")
+        ?.scrollIntoView({ block: "center", inline: "nearest" });
+  },
+  { immediate: true },
+);
 
 // ── Static-IP mismatch warning (same rule as the retired DHCPv4 table) ──
 function bindingAppliesToIface(
@@ -253,11 +292,15 @@ function quickBind(device: LanDeviceView) {
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody ref="table">
           <tr
             v-for="device in show_devices"
             :key="device.entry_id"
-            :class="{ expanded: expandedDevice === device.entry_id }"
+            :class="{
+              expanded: expandedDevice === device.entry_id,
+              highlighted: highlightedEntry === device.entry_id,
+            }"
+            @animationend.self="highlightedEntry = undefined"
           >
             <td class="assign-item device-name">
               <button
@@ -617,6 +660,26 @@ function quickBind(device: LanDeviceView) {
     content: attr(data-label);
     flex-shrink: 0;
     color: var(--n-th-text-color);
+  }
+}
+
+@keyframes highlight-device {
+  0%,
+  78% {
+    background-color: color-mix(
+      in srgb,
+      var(--highlight) 18%,
+      var(--n-td-color)
+    );
+  }
+}
+.device-table tr.highlighted {
+  --highlight: v-bind("theme.primaryColor");
+  animation: highlight-device 3s;
+}
+@media (min-width: 769px) {
+  .device-table tr.highlighted td {
+    animation: highlight-device 3s;
   }
 }
 

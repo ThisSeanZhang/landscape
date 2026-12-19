@@ -235,7 +235,7 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
     .filter({ hasText: "Office" })
     .first()
     .click();
-  await expect(page.locator(".logical-shell")).not.toContainText(
+  await expect(page.locator(".logical-canvas")).not.toContainText(
     /ld_sw|docker0|lan0|lan1/,
   );
   await page.getByRole("button", { name: "Manage LAN" }).click();
@@ -252,6 +252,16 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
   ).toHaveCount(0);
   await expect(app.getByRole("button", { name: /LAN IPv6/ })).toBeVisible();
   await btn("Add LAN").click();
+  await expect(app.locator(".editor")).toContainText("Create VLAN network");
+  await expect(app.locator(".editor")).toContainText("Priority (PCP)");
+  const hint = page.getByText(/VLAN IDs separate networks/);
+  await expect(hint).toBeHidden();
+  await app.getByRole("button", { name: "Help for Network mode" }).hover();
+  await expect(hint).toBeVisible();
+  await app.getByRole("button", { name: "Help for Priority (PCP)" }).focus();
+  await expect(page.getByText(/VLAN priority field/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/VLAN priority field/)).toBeHidden();
   await app.getByLabel("Network name").fill("Guest");
   await expect(
     app.locator(".inventory").getByRole("button", { name: "Save LAN" }),
@@ -464,7 +474,7 @@ test("logical view keeps clients with their LAN across viewport changes", async 
   await expect(device).toContainText("Office");
   await expect(list).not.toContainText("ld_sw");
   await device.click();
-  const drawer = page.locator(".n-drawer");
+  const drawer = page.locator(".logical-canvas .logical-side-panel");
   await expect(drawer).toContainText("fd00::7");
   await expect(drawer).not.toContainText("ld_sw");
   await drawer.getByRole("button", { name: "Close" }).click();
@@ -476,9 +486,14 @@ test("logical view keeps clients with their LAN across viewport changes", async 
   await expect
     .poll(() =>
       card.evaluate((el) => {
-        const panel = document.querySelector(".logical-side-panel")!;
+        const panel = document
+          .querySelector(".logical-side-panel")!
+          .getBoundingClientRect();
+        const card = el.getBoundingClientRect();
         return (
-          el.getBoundingClientRect().right <= panel.getBoundingClientRect().left
+          card.right <= panel.left ||
+          card.top >= panel.bottom ||
+          card.bottom <= panel.top
         );
       }),
     )
@@ -773,4 +788,112 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
   await expect(panel).not.toContainText("Not bridged");
   await expect(page.getByText(/Waiting for interfaces/)).toHaveCount(0);
   expect(writes).toEqual(["manage/eth0", "lan-networks"]);
+});
+
+test("dashboard opens local details before navigating to a LAN or filtered IP allocation", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const network = {
+    id: "office",
+    name: "Office",
+    mode: { t: "vlan_filtering", vid: 10 },
+  };
+  const services: Record<string, unknown> = {
+    "lan-networks/topology": { networks: [network], members: [] },
+    "lan-networks/status": {
+      svis: [{ vid: 10, ifindex: 10, up: true }],
+      ifaces: [],
+      missing_ifaces: [],
+    },
+    "lan/networks": [{ ...network, iface_name: "ld_sw.10", vid: 10 }],
+    "routing/status": {
+      ipv4_wan: [],
+      ipv6_wan: [],
+      ipv4_lan: [],
+      ipv6_lan: [],
+    },
+    "wan-links": [
+      {
+        id: "wan",
+        name: "Fiber",
+        attach_iface_name: "wan0",
+        kind: { t: "ethernet" },
+      },
+    ],
+    lan_devices: Array.from({ length: 10 }, (_, index) => ({
+      entry_id: "device-" + index,
+      hostname: "Office PC " + index,
+      device_id: index === 7 ? "registered" : undefined,
+      mac: index === 7 ? "02:00:00:00:00:07" : undefined,
+      iface_name: index === 7 ? undefined : index === 0 ? "other" : "ld_sw.10",
+      online: index !== 7,
+      ipv6_addrs: [],
+      arp_presence: [],
+      last_active: index === 7 ? 0 : 1000,
+    })),
+  };
+  await page.route("**/api/v1/devices/all", (route) =>
+    route.fulfill({
+      json: {
+        data: [
+          {
+            id: "registered",
+            name: "Office PC 7",
+            mac: "02:00:00:00:00:07",
+            lan_network_id: "office",
+            tag: [],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/services/**", (route) => {
+    const path = new URL(route.request().url()).pathname.split("/services/")[1];
+    return route.fulfill({
+      json: { data: services[path] ?? (path.endsWith("/status") ? {} : []) },
+    });
+  });
+  await page.goto("/");
+  const map = page.locator(".logical-flow");
+  const toolbar = page.locator(".logical-toolbar");
+  const clients = toolbar.getByRole("button", { name: "Clients" });
+  await expect(clients).toHaveAttribute("aria-pressed", "false");
+  const lan = map.locator(".is-lan_network");
+  await expect(lan).toContainText("8/9 online");
+  await expect(map.locator(".is-lan_clients")).toHaveCount(0);
+  const bounds = (await map.boundingBox())!;
+  const tools = (await toolbar.boundingBox())!;
+  expect(tools.y - bounds.y).toBeCloseTo(12, 0);
+  expect(tools.x - bounds.x).toBeCloseTo(12, 0);
+  await lan.click();
+  const panel = page.locator(".logical-side-panel");
+  await expect(panel.getByRole("button", { name: "Manage LAN" })).toBeVisible();
+  await expect(page).toHaveURL("/");
+  await expect(map).toHaveJSProperty("clientWidth", bounds.width - 2);
+  await map.locator(".is-router").click();
+  await expect(panel).toContainText("Active Connections");
+  await expect(panel).toContainText("8/9 online");
+  await expect(panel.locator(".logical-detail__footer")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await clients.click();
+  const group = map.locator(".is-lan_clients");
+  const offline = group.getByRole("button", { name: "Office PC 7" });
+  await expect(offline).toHaveClass(/is-offline/);
+  await offline.click();
+  await expect(panel).toContainText("Offline");
+  await expect(panel.locator("h3")).toHaveText("Office PC 7");
+  await expect(page).toHaveURL("/");
+  await panel.getByRole("button", { name: "Open IP Allocation" }).click();
+  await expect(page.locator("tr.highlighted")).toContainText("Office PC 7");
+  await page.goto("/topology/logical");
+  await expect(clients).toHaveAttribute("aria-pressed", "true");
+  await group.locator(".logical-node__header").click();
+  await panel.getByRole("button", { name: "View all IP allocations" }).click();
+  await expect(page.locator(".device-table tbody tr")).toHaveCount(9);
+  await expect(
+    page.locator(".device-table tbody tr").filter({ hasText: "Office PC 7" }),
+  ).toContainText("Offline");
+  await expect(page.locator(".device-table")).not.toContainText("Office PC 0");
 });

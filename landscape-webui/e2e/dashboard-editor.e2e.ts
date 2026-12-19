@@ -37,10 +37,10 @@ test("1080p dashboard fits the viewport and saves only committed grid changes", 
 }) => {
   await page.goto("/");
   const cpu = page.locator('[data-widget="cpu"]');
-  await expect(page.locator(".topology-flow")).toBeVisible();
+  await expect(page.locator(".logical-flow")).toBeVisible();
   await expect(page.locator(".topology-widget > .n-divider")).toHaveCount(0);
   const radius = await page
-    .locator(".topology-flow")
+    .locator(".logical-flow")
     .evaluate((el) => getComputedStyle(el).borderRadius);
   await expect(cpu.locator(".n-card")).toHaveCSS("border-radius", radius);
   expect(
@@ -52,7 +52,9 @@ test("1080p dashboard fits the viewport and saves only committed grid changes", 
       ]),
   ).toEqual([0, 0]);
   await button(page, "Edit dashboard").click();
-  await expect(page.locator(".topology-minimap")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator(".logical-flow .is-router")).toBeInViewport({
+    ratio: 0.999999,
+  });
   await button(page, "Remove widget Network topology").click();
   async function drag(selector: string, dx: number, dy: number) {
     const box = (await cpu.locator(selector).boundingBox())!;
@@ -78,9 +80,9 @@ test("1080p dashboard fits the viewport and saves only committed grid changes", 
   await cpu.click({ button: "right" });
   await page.getByText("Edit dashboard", { exact: true }).click();
   await button(page, "Restore defaults").click();
-  await expect(page.locator(".topology-flow")).toBeVisible();
+  await expect(page.locator(".logical-flow")).toBeVisible();
   await button(page, "Cancel").click();
-  await expect(page.locator(".topology-flow")).toHaveCount(0);
+  await expect(page.locator(".logical-flow")).toHaveCount(0);
   await expect(cpu).toHaveAttribute("gs-w", "5");
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(button(page, "Show details")).toBeVisible();
@@ -320,7 +322,7 @@ test("browser chrome and scaled desktops leave the default dashboard fully visib
     [1366, 680],
   ]) {
     await page.setViewportSize({ width, height });
-    const map = page.locator(".topology-flow");
+    const map = page.locator(".logical-flow");
     await expect
       .poll(async () =>
         Math.round(
@@ -328,8 +330,8 @@ test("browser chrome and scaled desktops leave the default dashboard fully visib
         ),
       )
       .toBe(height - 12);
-    await expect(page.locator(".topology-minimap")).toBeInViewport({
-      ratio: 1,
+    await expect(page.locator(".logical-flow .is-router")).toBeInViewport({
+      ratio: 0.999999,
     });
     if (height >= 760) {
       await expect(page.locator(".cpu-stats")).toBeVisible();

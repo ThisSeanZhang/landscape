@@ -7,6 +7,7 @@ import { lanIface, membershipOptions, nativeOnly } from "@/lib/network/lan";
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useLanEditor } from "./useLanEditor";
 import LanSaveActions from "./LanSaveActions.vue";
+import LanFieldLabel from "./LanFieldLabel.vue";
 import LanServices from "./LanServices.vue";
 import IfaceStatus from "./IfaceStatus.vue";
 import LanMemberDialog from "./LanMemberDialog.vue";
@@ -127,9 +128,21 @@ function setType(type: string) {
           @update:value="active.name = $event"
           :placeholder="t('lan.name_placeholder')"
       /></label>
-      <label class="wide"
-        >{{ t("lan.mode") }}
+      <div class="field wide">
+        <LanFieldLabel
+          :label="t('lan.mode')"
+          :hint="
+            t(
+              active.mode.t === 'vlan_filtering'
+                ? 'lan.vlan_hint'
+                : active.mode.create_bridge
+                  ? 'lan.bridge_hint'
+                  : 'lan.direct_hint',
+            )
+          "
+        />
         <n-select
+          :input-props="{ 'aria-label': t('lan.mode') }"
           :disabled="!!original"
           :value="
             active.mode.t === 'interface'
@@ -139,7 +152,10 @@ function setType(type: string) {
               : 'vlan_filtering'
           "
           :options="[
-            { value: 'vlan_filtering', label: 'VLAN Filtering' },
+            {
+              value: 'vlan_filtering',
+              label: t(original ? 'lan.vlan' : 'lan.create_vlan'),
+            },
             {
               value: 'bridge',
               label: t(original ? 'lan.bridge' : 'lan.create_bridge'),
@@ -148,7 +164,7 @@ function setType(type: string) {
           ]"
           @update:value="setType"
         />
-      </label>
+      </div>
       <label
         v-if="active.mode.t === 'interface' && active.mode.create_bridge"
         class="wide"
@@ -192,22 +208,27 @@ function setType(type: string) {
         />
       </div>
       <template v-else>
-        <label
-          >VID<n-input-number
+        <div class="field">
+          <LanFieldLabel label="VID" :hint="t('lan.vid_hint')" />
+          <n-input-number
             :input-props="{ 'aria-label': 'VID' }"
             :value="active.mode.vid"
             :show-button="false"
             :precision="0"
             @update:value="active.mode.vid = $event ?? 0"
-        /></label>
-        <label
-          >PCP<n-input-number
+          />
+        </div>
+        <div class="field">
+          <LanFieldLabel :label="t('lan.pcp')" :hint="t('lan.pcp_hint')" />
+          <n-input-number
+            :input-props="{ 'aria-label': t('lan.pcp') }"
             :value="active.mode.pcp ?? 0"
             :min="0"
             :max="7"
             :precision="0"
             @update:value="active.mode.pcp = $event ?? 0"
-        /></label>
+          />
+        </div>
       </template>
       <label class="wide"
         ><n-checkbox v-model:checked="active.enable_routing">{{
@@ -403,6 +424,7 @@ small {
   gap: 12px;
 }
 label,
+.field,
 .linked-iface {
   display: grid;
   gap: 5px;

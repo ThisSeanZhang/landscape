@@ -1,22 +1,13 @@
 <script setup lang="ts">
 import { PortSettingsIcon, RefreshIcon, TopologyIcon } from "@/icons";
-import type { RouteStatusView } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 
-import { get_route_status } from "@/api/network/route/status";
 import LogicalTopologyView from "@/components/network/topology/logical/LogicalTopologyView.vue";
 import PhysicalInterfaceManager from "@/components/network/topology/physical/PhysicalInterfaceManager.vue";
-import { useLanNetworkStore } from "@/stores/network/lan_network";
-import { useLanTopologyStore } from "@/stores/network/lan_topology";
-import { useIfaceNodeStore } from "@/stores/network/iface_node";
-import { useLanDeviceStore } from "@/stores/network/lan_device";
-import { useDHCPv4ConfigStore } from "@/stores/network/status_dhcp_v4";
-import { useLanIPv6Store } from "@/stores/network/status_lan_ipv6";
-import { useInterfaceMetrics } from "@/stores/network/topology_metrics";
-import { useWanLinkStore } from "@/stores/network/wan_link";
+import { useTopologyData } from "@/composables/useTopologyData";
 
 type TopologyMode = "logical" | "physical";
 
@@ -34,36 +25,19 @@ const route = useRoute();
 const router = useRouter();
 const themeVars = useThemeVars();
 
-const topology = useLanTopologyStore();
-const ifaceNodeStore = useIfaceNodeStore();
-const wanLinkStore = useWanLinkStore();
-const topologyMetrics = useInterfaceMetrics();
-const lanDeviceStore = useLanDeviceStore();
-const dhcpv4Store = useDHCPv4ConfigStore();
-const lanIpv6Store = useLanIPv6Store();
-
+const { refreshing, refreshAll } = useTopologyData();
 const mode = computed<TopologyMode>(() => props.mode);
 const focusIfaceName = computed(() =>
   typeof route.query.iface === "string" && route.query.iface.length > 0
     ? route.query.iface
     : null,
 );
-const routeStatus = ref<RouteStatusView | undefined>(undefined);
-const refreshing = ref(false);
-let routeTimer: ReturnType<typeof setInterval> | undefined;
 
 function setMode(next: TopologyMode) {
   const targetName = `routes.topology-${next}`;
   if (route.name !== targetName) {
     void router.push({ name: targetName });
   }
-}
-
-function handleManageIface(ifaceName: string) {
-  void router.push({
-    name: "routes.topology-physical",
-    query: { iface: ifaceName },
-  });
 }
 
 function clearFocusQuery() {
@@ -74,48 +48,6 @@ function clearFocusQuery() {
     void router.replace({ name: route.name as string, query: rest });
   }
 }
-
-async function fetchRouteStatus() {
-  try {
-    routeStatus.value = await get_route_status();
-  } catch {
-    // Keep last known route status on transient errors.
-  }
-}
-
-async function refreshAll() {
-  refreshing.value = true;
-  try {
-    await Promise.allSettled([
-      topology.refresh(),
-      topology.refreshStatus(),
-      useLanNetworkStore().load(true),
-      ifaceNodeStore.UPDATE_INFO(),
-      wanLinkStore.UPDATE_INFO(),
-      lanDeviceStore.UPDATE_INFO(),
-      dhcpv4Store.UPDATE_INFO(),
-      lanIpv6Store.UPDATE_INFO(),
-      topologyMetrics.UPDATE_INFO(),
-      fetchRouteStatus(),
-    ]);
-  } finally {
-    refreshing.value = false;
-  }
-}
-
-onMounted(() => {
-  void refreshAll();
-  routeTimer = setInterval(() => {
-    void fetchRouteStatus();
-    void topology.refreshStatus();
-  }, 5000);
-});
-
-onUnmounted(() => {
-  if (routeTimer !== undefined) {
-    clearInterval(routeTimer);
-  }
-});
 </script>
 
 <template>
@@ -172,11 +104,7 @@ onUnmounted(() => {
     </header>
 
     <div class="topology-page__content">
-      <LogicalTopologyView
-        v-if="mode === 'logical'"
-        :route-status="routeStatus"
-        @manage="handleManageIface"
-      />
+      <LogicalTopologyView v-if="mode === 'logical'" />
       <PhysicalInterfaceManager
         v-else
         :focus-iface-name="focusIfaceName"

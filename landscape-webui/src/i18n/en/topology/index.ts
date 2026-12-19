@@ -190,6 +190,7 @@ export default {
     ingress: "Ingress",
     clients_title: "{name} Clients",
     open_lan_devices: "Open IP Allocation",
+    open_all_lan_devices: "View all IP allocations",
     manage_in_physical: "Edit in Interface Management",
   },
   physical: {

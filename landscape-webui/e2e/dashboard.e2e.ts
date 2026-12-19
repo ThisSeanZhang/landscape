@@ -29,7 +29,7 @@ test("mobile dashboard distinguishes failed samples from zero and retains the la
   await expect(cpu.getByText("0.0%")).toHaveCount(0);
   await expect(dns.getByText("Sample failed")).toBeVisible();
   await expect(
-    page.getByRole("region", { name: "Network interfaces" }),
+    page.getByRole("region", { name: "Network topology" }),
   ).toBeInViewport();
 
   failed = false;
@@ -48,97 +48,7 @@ test("mobile dashboard distinguishes failed samples from zero and retains the la
   await expect(dns.getByText("42", { exact: true })).toBeVisible();
 });
 
-test("mobile interface list opens a bridge member and allows switching to the topology", async ({
-  page,
-}) => {
-  await page.route("**/api/v1/interfaces/all", (route) =>
-    route.fulfill({
-      json: {
-        data: {
-          managed: [
-            {
-              config: {
-                name: "br0",
-                create_dev_type: { t: "bridge" },
-                zone_type: "lan",
-                enable_in_boot: true,
-                wifi_mode: "undefined",
-              },
-              status: {
-                iface_name: "br0",
-                index: 2,
-                dev_kind: "bridge",
-                dev_type: "ethernet",
-                dev_status: { t: "up" },
-                carrier: true,
-                is_wireless: false,
-              },
-            },
-            {
-              config: {
-                name: "eth1",
-                create_dev_type: { t: "no_need_to_create" },
-                controller_name: "br0",
-                zone_type: "undefined",
-                enable_in_boot: true,
-                wifi_mode: "undefined",
-              },
-              status: {
-                iface_name: "eth1",
-                index: 3,
-                controller_id: 2,
-                dev_kind: "unknow",
-                dev_type: "ethernet",
-                dev_status: { t: "down" },
-                carrier: false,
-                is_wireless: false,
-              },
-            },
-          ],
-          unmanaged: [],
-        },
-      },
-    }),
-  );
-  await page.route("**/api/v1/services/lan-networks/topology", (route) =>
-    route.fulfill({
-      json: {
-        data: { networks: [], members: [] },
-      },
-    }),
-  );
-  await page.goto("/");
-  const member = page.getByRole("button", {
-    name: /eth1.*Bridge member.*br0.*Down/,
-  });
-  await expect(member).toBeInViewport();
-  await member.click();
-  await expect(page.getByRole("heading", { name: /eth1/ })).toBeVisible();
-  const services = page.getByRole("region", { name: "Service entries" });
-  await expect(services).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: /br0.*LAN.*Bridge/ }).click();
-  // A Linux bridge no longer owns DHCP. Open services from the LAN editor.
-  await expect(page.getByRole("link", { name: "Manage LAN" })).toHaveAttribute(
-    "href",
-    "/topology/physical?iface=br0",
-  );
-  await expect(services.getByRole("button", { name: /DHCPv4/ })).toHaveCount(0);
-  await expect(services.getByRole("button", { name: /Firewall/ })).toHaveCount(
-    0,
-  );
-  const actions = page.getByRole("button", { name: "Actions", exact: true });
-  await actions.click();
-  await expect(page.getByText("Change zone", { exact: true })).toBeVisible();
-  await actions.click();
-  await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Map", exact: true }).click();
-  await expect(page.locator(".vue-flow")).toBeVisible();
-  await page.getByRole("button", { name: "List", exact: true }).click();
-  await expect(member).toBeVisible();
-});
-
-test("a phone can edit a WAN service from interface details and reopen it from the map", async ({
+test("a phone opens WAN details before entering interface management to edit a service", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 670 });
@@ -203,7 +113,14 @@ test("a phone can edit a WAN service from interface details and reopen it from t
     return route.fulfill({ json: { data: link } });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /eth-wan.*WAN/ }).click();
+  await page.locator(".logical-list .is-wan_link").click();
+  const detail = page.locator(".logical-side-panel");
+  await expect(detail).toBeInViewport();
+  await expect(page).toHaveURL("/");
+  await detail
+    .getByRole("button", { name: "Edit in Interface Management" })
+    .click();
+  await expect(page).toHaveURL(/topology\/physical/);
   const panel = page.getByTestId("topology-detail-4");
   const services = panel.getByRole("region", { name: "Service entries" });
   const firewall = services.getByRole("button", { name: /Firewall/ });
@@ -228,78 +145,59 @@ test("a phone can edit a WAN service from interface details and reopen it from t
   await editor.getByRole("button", { name: "Update" }).click();
   await expect(firewall).toContainText("Running");
   expect(writes).toBe(1);
-  await panel.getByRole("button", { name: "Close" }).click();
-  await page.getByRole("button", { name: "Map", exact: true }).click();
-  await page.getByTestId("topology-node-4-service-firewall").click();
-  await expect(toggle).toBeChecked();
-  await page.keyboard.press("Escape");
-  await expect(editor).toHaveCount(0);
-  await page
-    .getByTestId("topology-node-4")
-    .getByText("eth-wan", { exact: true })
-    .click();
-  await expect(firewall).toContainText("Running");
 });
 
-test("mobile dashboard can scroll to the last interface and back to the overview", async ({
+test("mobile topology shows the selected device above the panel and opens its IP record", async ({
   page,
 }) => {
-  const interfaces = Array.from({ length: 12 }, (_, index) => ({
-    config: {
-      name: "eth" + index,
-      create_dev_type: { t: "no_need_to_create" },
-      zone_type: "lan",
-      enable_in_boot: true,
-      wifi_mode: "undefined",
-    },
-    status: {
-      iface_name: "eth" + index,
-      index: index + 1,
-      dev_kind: "unknow",
-      dev_type: "ethernet",
-      dev_status: { t: "up" },
-      carrier: true,
-      is_wireless: false,
-    },
-  }));
-  await page.route("**/api/v1/interfaces/all", (route) =>
-    route.fulfill({ json: { data: { managed: interfaces, unmanaged: [] } } }),
+  await page.route("**/api/v1/services/lan-networks/topology", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          networks: Array.from({ length: 9 }, (_, index) => ({
+            id: String(index),
+            name: "Office " + index,
+            mode: { t: "vlan_filtering", vid: index + 10 },
+          })),
+          members: [],
+        },
+      },
+    }),
+  );
+  await page.route("**/api/v1/services/lan_devices", (route) =>
+    route.fulfill({
+      json: {
+        data: Array.from({ length: 30 }, (_, index) => ({
+          entry_id: "device-" + index,
+          hostname: "Laptop " + index,
+          iface_name: index === 29 ? "ld_sw.18" : "other",
+          online: true,
+          ipv6_addrs: [],
+          arp_presence: [],
+          last_active: 1000,
+        })),
+      },
+    }),
   );
   await page.goto("/");
-  const rows = page
-    .getByRole("region", { name: "Network interfaces" })
-    .getByRole("button");
-  await expect(rows).toHaveCount(interfaces.length);
-  const last = rows.last();
-  const overview = page.getByRole("button", { name: "Show details" });
-  await expect(overview).toBeInViewport();
-  await expect(last).not.toBeInViewport();
-
-  const touch = await page.context().newCDPSession(page);
-  async function swipe(fromY: number, toY: number) {
-    await touch.send("Input.dispatchTouchEvent", {
-      type: "touchStart",
-      touchPoints: [{ x: 180, y: fromY }],
-    });
-    for (let step = 1; step <= 6; step++) {
-      const y = fromY + ((toY - fromY) * step) / 6;
-      await touch.send("Input.dispatchTouchEvent", {
-        type: "touchMove",
-        touchPoints: [{ x: 180, y }],
-      });
-    }
-    await touch.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
-  }
-  await swipe(710, 180);
-  await expect(last).toBeInViewport({ ratio: 0.99 });
-  await expect(overview).not.toBeInViewport();
-  await swipe(180, 710);
-  await expect(overview).toBeInViewport({ ratio: 0.99 });
-  await overview.click();
-  await expect(last).not.toBeInViewport();
-  for (let i = 0; i < 3; i++) await swipe(710, 180);
-  await expect(last).toBeInViewport({ ratio: 0.99 });
+  const list = page.locator(".logical-list");
+  const clients = list.getByRole("button", { name: "Clients", exact: true });
+  await expect(clients).toHaveAttribute("aria-pressed", "false");
+  await expect(list.locator(".is-lan_client")).toHaveCount(0);
+  await clients.click();
+  const device = list.locator(".is-lan_client");
+  await device.click();
+  const panel = page.locator(".logical-side-panel");
+  await expect(panel).toContainText("Laptop 29");
+  await expect(panel).toBeInViewport({ ratio: 0.99 });
+  const selected = (await device.boundingBox())!;
+  expect(selected.y + selected.height).toBeLessThan(
+    (await panel.boundingBox())!.y,
+  );
+  await panel.getByRole("button", { name: "Open IP Allocation" }).click();
+  const row = page.locator("tr.highlighted.expanded");
+  await expect(row).toContainText("Laptop 29");
+  await expect(row).toBeInViewport({ ratio: 0.99 });
+  await expect(row).toHaveCount(0);
+  await expect(page.locator("tr.expanded")).toContainText("Laptop 29");
 });

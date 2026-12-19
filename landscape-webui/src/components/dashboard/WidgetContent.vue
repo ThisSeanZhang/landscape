@@ -12,7 +12,7 @@ import TopologyWidget from "./TopologyWidget.vue";
 import { cardLayout } from "./cardLayout";
 import type { Widget } from "./layout";
 
-const props = defineProps<{ item: Widget; mobile: boolean }>();
+const props = defineProps<{ item: Widget }>();
 const { t } = useI18n();
 const theme = useThemeVars();
 const element = ref<HTMLElement>();
@@ -38,7 +38,7 @@ const card = computed(() => cards.get(props.item.type));
     "
   >
     <component v-if="card" :is="card" :layout="layout" />
-    <TopologyWidget v-else-if="item.type === 'topology'" :mobile="mobile" />
+    <TopologyWidget v-else-if="item.type === 'topology'" />
     <InterfaceTraffic
       v-else-if="item.type === 'traffic'"
       :layout="layout"

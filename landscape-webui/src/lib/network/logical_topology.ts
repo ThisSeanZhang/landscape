@@ -85,6 +85,7 @@ export interface LogicalLanClientData {
 
 export interface LogicalLanClientsData {
   kind: "lan_clients";
+  ifaceName: string;
   title: string;
   parentLanName: string;
   onlineCount: number;
@@ -280,12 +281,12 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
       ? (input.wanHealths.get(link.id) ?? "unknown")
       : undefined;
 
-    const v4Route = input.routeStatus?.ipv4_wan.find(
+    const v4Route = input.routeStatus?.ipv4_wan?.find(
       (entry) =>
         ("Link" in entry.owner && entry.owner.Link === link.id) ||
         entry.info.iface_name === ifaceName,
     );
-    const v6Route = input.routeStatus?.ipv6_wan.find(
+    const v6Route = input.routeStatus?.ipv6_wan?.find(
       (entry) =>
         ("Link" in entry.owner && entry.owner.Link === link.id) ||
         entry.info.iface_name === ifaceName,
@@ -504,6 +505,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
           height: estimatedHeight,
           data: {
             kind: "lan_clients",
+            ifaceName: name,
             title,
             parentLanName: title,
             onlineCount: onlineDevices.length,
