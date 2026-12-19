@@ -114,13 +114,15 @@ int xdp_lan_root(struct xdp_md *ctx) {
         return XDP_PASS;
     }
 
+    // Native PPPoE writes both MACs in the session encap stage. Its peer
+    // is negotiated during discovery and has no ARP/NS confirmation.
     switch (xdp_classify_l3(ctx)) {
     case XDP_L3_V6:
-        if (prepare_forwarded_ipv6(ctx) == XDP_DROP) return XDP_DROP;
+        if (!egress_binding.is_pppoe && prepare_forwarded_ipv6(ctx) == XDP_DROP) return XDP_DROP;
         bpf_tail_call_static(ctx, &root_next_stage, XDP_ROOT_SLOT_V6);
         break;
     case XDP_L3_V4:
-        if (prepare_forwarded_ipv4(ctx) == XDP_DROP) return XDP_DROP;
+        if (!egress_binding.is_pppoe && prepare_forwarded_ipv4(ctx) == XDP_DROP) return XDP_DROP;
         bpf_tail_call_static(ctx, &root_next_stage, XDP_ROOT_SLOT_V4);
         break;
     default:

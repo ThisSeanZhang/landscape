@@ -122,6 +122,20 @@ pub(crate) async fn create_session(
         lcp.session_id
     );
 
+    // Install encapsulation before publishing a route that can redirect LAN traffic.
+    let dmac: [u8; 6] = lcp.server_mac[..6].try_into().expect("server MAC must be 6 bytes");
+    let tmpl = PppoeEgressTmpl {
+        dmac,
+        smac: iface_mac.octets(),
+        eth_proto: (0x8864u16).to_be(),
+        ver_type: 0x11,
+        code: 0x00,
+        session_id: lcp.session_id.to_be(),
+        ..Default::default()
+    };
+    let session_guard =
+        dataplane.attach_pppoe_session(index, tmpl, mru).map_err(PppoeError::EbpfInitFailed)?;
+
     dataplane.bind_pppoe_ipv4(index, client_ip, server_ip, iface_mac);
 
     if let Err(e) = std::process::Command::new("ip")
@@ -267,19 +281,6 @@ pub(crate) async fn create_session(
 
     let (prev_linklocal_v6, client_linklocal_v6) =
         setup_linklocal(iface_name, nego.ipv6cp_client_id.as_deref());
-
-    let dmac: [u8; 6] = lcp.server_mac[..6].try_into().expect("server MAC must be 6 bytes");
-    let tmpl = PppoeEgressTmpl {
-        dmac,
-        smac: iface_mac.octets(),
-        eth_proto: (0x8864u16).to_be(),
-        ver_type: 0x11,
-        code: 0x00,
-        session_id: lcp.session_id.to_be(),
-        ..Default::default()
-    };
-    let session_guard =
-        dataplane.attach_pppoe_session(index, tmpl, mru).map_err(PppoeError::EbpfInitFailed)?;
 
     tracing::info!(
         "native PPPoE eBPF TC enabled for iface={} session_id={}",

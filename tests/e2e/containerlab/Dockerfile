@@ -61,6 +61,9 @@ RUN --mount=type=secret,id=resolver,target=/etc/resolv.conf,mode=0444 \
 
 COPY landscape-webserver /usr/local/bin/
 
+FROM pppoe AS pppoe-xdp
+COPY --from=wan-ns /usr/lib/python3/dist-packages/scapy /usr/lib/python3/dist-packages/scapy
+
 FROM pppoe AS pppoe-dns
 COPY --from=dns /usr/lib/python3/dist-packages/dnslib /usr/lib/python3/dist-packages/dnslib
 

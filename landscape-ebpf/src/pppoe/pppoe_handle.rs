@@ -26,9 +26,7 @@ pub fn create_pppoe_handle(
     tmpl: PppoeEgressTmpl,
     _mtu: u16,
 ) -> LdEbpfResult<PppoeHandle> {
-    let session_id = u16::from_be(tmpl.session_id);
-
     let tc = dp.install_tc_pppoe_exit(&tmpl)?;
-    let xdp = crate::stages::pppoe::init_xdp_pppoe(&dp, session_id)?;
+    let xdp = crate::stages::pppoe::init_xdp_pppoe(&dp, &tmpl)?;
     Ok(PppoeHandle { _tc: tc, _xdp: xdp })
 }

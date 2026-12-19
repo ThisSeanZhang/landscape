@@ -24,4 +24,16 @@ struct __attribute__((packed)) pppoe_header {
     __be16 protocol;
 };
 
+// Wire-order Ethernet and PPPoE session header shared by TC and XDP.
+struct pppoe_egress_tmpl {
+    unsigned char dmac[6];
+    unsigned char smac[6];
+    __be16 eth_proto;
+    __u8 ver_type;
+    __u8 code;
+    __be16 session_id;
+    __be16 length;
+    __be16 protocol;
+} __attribute__((packed));
+
 #endif /* __LD_PPPOE_DEF_H__ */

@@ -11,17 +11,6 @@
 
 char LICENSE[] SEC("license") = "GPL";
 
-struct pppoe_egress_tmpl {
-    unsigned char dmac[6];
-    unsigned char smac[6];
-    __be16 eth_proto;
-    __u8 ver_type;
-    __u8 code;
-    __be16 session_id;
-    __be16 length;
-    __be16 protocol;
-} __attribute__((packed));
-
 const volatile struct pppoe_egress_tmpl pppoe_tmpl = {};
 const volatile struct vlan_egress_cfg vlan_cfg = {};
 // This link's chain id. Stamped into skb->mark on egress so the HTB

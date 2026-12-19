@@ -311,6 +311,24 @@ impl XdpChainView<'_> {
         }
     }
 
+    /// Both PPPoE rows belong to the same live skeleton. An old session
+    /// guard can be released after a replacement has already been installed.
+    pub(crate) fn remove_pppoe(&self, next_stage: BorrowedFd<'_>) {
+        let mut inner = self.dp.inner.lock().unwrap();
+        if inner.closed {
+            return;
+        }
+        let stages = &mut inner.xdp.lan_stages;
+        let before = stages.len();
+        stages.retain(|(stage, _), prog| {
+            *stage != FromLanStageType::Pppoe || prog.next_stage_map_fd != next_stage.as_raw_fd()
+        });
+        if stages.len() != before {
+            drop(inner);
+            let _ = self.dp.relink_xdp(ChainDir::Lan);
+        }
+    }
+
     pub(crate) fn remove_from_lan(&self, stage: FromLanStageType, family: StageFamily) {
         if !self.dp.guard_open() {
             return;

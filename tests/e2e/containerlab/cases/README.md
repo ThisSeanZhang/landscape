@@ -23,6 +23,7 @@
 | [pppoe/redial-udp](pppoe/redial-udp/README.md) | 接入端强制断开会话，重拨换址后已有 UDP 流恢复 |
 | [pppoe/pppd-default-route](pppoe/pppd-default-route/README.md) | 外部 pppd 重拨、同一设备恢复 IPv4 地址、内核默认路由被删除后，验证 LAN 转发和 DNS 自动恢复 |
 | [pppoe/mode-switch-dns](pppoe/mode-switch-dns/README.md) | 使用真实 TLS 和 HTTP/2，对照外部 pppd 重拨和切换原生 PPPoE 后的 DoH 连接复用、发送队列与恢复时间 |
+| [pppoe/xdp](pppoe/xdp/README.md) | 原生 PPPoE 双端 XDP，核对 IPv4 / IPv6 封装、LAN 邻居缺失时的二层地址和 LCP 保活 |
 | [pppoe/vlan](pppoe/vlan/README.md) | 原生 eBPF VLAN 41 + 原生 PPPoE（无内核 `wan0.41` 设备），验证拨号、UDP NAT 转发与强制重拨恢复 |
 | [acme/dns-01](acme/dns-01/README.md) | 通过实验 DNS 提供商向本地 Pebble 申请普通域名和通配符证书，并核对 TXT 清理 |
 | [gateway/https-path-rewrite](gateway/https-path-rewrite/README.md) | Gateway 使用生成的证书终止 TLS，向后端转发去前缀且保留查询参数的请求 |

@@ -497,3 +497,63 @@ fn second_publish_failure_restores_live_roots_and_renewal_retries() {
     assert_ipv4_config(&dp, Some((gateway, [255, 255, 255, 128])));
     dp.close();
 }
+
+#[test]
+fn xdp_pppoe_uses_the_current_session_for_both_families() {
+    use landscape_common::domain::wan::chain::dataplane::PppoeEgressTmpl;
+    use libbpf_rs::ProgramInput;
+    use zerocopy::IntoBytes;
+
+    let (_pins, dp) = dataplane();
+    let mut previous = None;
+    for id in [0x1234u16, 0x5678] {
+        let tmpl = PppoeEgressTmpl {
+            dmac: [2, 0, 0, 0, 1, id as u8],
+            smac: MAC.octets(),
+            eth_proto: 0x8864u16.to_be(),
+            ver_type: 0x11,
+            session_id: id.to_be(),
+            ..Default::default()
+        };
+        let session = dp.attach_pppoe_session(IFINDEX, tmpl, 1492).unwrap();
+        drop(previous.replace(session));
+        dp.bind_pppoe_ipv4(IFINDEX, IP, GATEWAY, MAC);
+        dp.bind_pppoe_ipv6(IFINDEX, IP6, Some(GATEWAY6), 56, Some(MAC));
+
+        for (ethertype, protocol) in [(0x0800u16, 0x0021u16), (0x86dd, 0x0057)] {
+            // A LAN frame with unrelated client and gateway MACs, prefixed by xdp_pipe_meta.
+            let mut input = [0u32, IFINDEX, 0].as_bytes().to_vec();
+            let start = input.len();
+            let lan = etherparse::PacketBuilder::ethernet2([2, 0, 0, 0, 2, 2], [2, 0, 0, 0, 2, 1]);
+            let ip = if ethertype == 0x0800 {
+                lan.ipv4([192, 0, 2, 2], [203, 0, 113, 1], 64)
+            } else {
+                lan.ipv6(IP6.octets(), "2001:db8:1::1".parse::<Ipv6Addr>().unwrap().octets(), 64)
+            };
+            ip.udp(41001, 41002).write(&mut input, b"probe").unwrap();
+            let mut ctx = [start as u32, input.len() as u32, 0, 0, 0, 0];
+            let mut output = [0u8; 256];
+            let inner = dp.inner.lock().unwrap();
+            let root = &inner.xdp.lan_root.as_ref().unwrap().skel.progs.xdp_lan_root;
+            let result = root
+                .test_run(ProgramInput {
+                    data_in: Some(&input),
+                    data_out: Some(&mut output),
+                    context_in: Some(ctx.as_mut_bytes()),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(result.return_value, 4, "expected XDP_REDIRECT");
+            let frame = &result.data.unwrap()[start..];
+            assert_eq!(&frame[..6], &tmpl.dmac);
+            assert_eq!(&frame[6..12], &tmpl.smac);
+            assert_eq!(&frame[12..16], &[0x88, 0x64, 0x11, 0]);
+            assert_eq!(&frame[16..18], &id.to_be_bytes());
+            assert_eq!(&frame[18..20], &((frame.len() - 20) as u16).to_be_bytes());
+            assert_eq!(&frame[20..22], &protocol.to_be_bytes());
+            assert_eq!(&frame[22..], &input[start + 14..]);
+        }
+    }
+    drop(previous);
+    dp.close();
+}

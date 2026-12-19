@@ -1,12 +1,14 @@
+use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 
 use crate::bpf_ctx;
 use crate::bpf_error::LdEbpfResult;
 use crate::chain::wan_link::WanLinkDataplane;
+use crate::pppoe::pppoe_handle::PppoeEgressTmpl;
 
 pub struct XdpPppoeHandle {
     dp: Arc<WanLinkDataplane>,
-    _skel: crate::skel::xdp_pppoe::XdpPppoeSkel<'static>,
+    skel: crate::skel::xdp_pppoe::XdpPppoeSkel<'static>,
     _backing: crate::landscape::OwnedOpenObject,
 }
 
@@ -15,18 +17,17 @@ unsafe impl Sync for XdpPppoeHandle {}
 
 impl Drop for XdpPppoeHandle {
     fn drop(&mut self) {
-        use crate::chain::stage::{FromLanStageType, StageFamily};
-        for family in StageFamily::ALL {
-            self.dp.xdp().remove_from_lan(FromLanStageType::Pppoe, family);
-        }
+        self.dp.xdp().remove_pppoe(self.skel.maps.next_stage.as_fd());
     }
 }
 
-pub fn init_xdp_pppoe(dp: &Arc<WanLinkDataplane>, session_id: u16) -> LdEbpfResult<XdpPppoeHandle> {
+pub fn init_xdp_pppoe(
+    dp: &Arc<WanLinkDataplane>,
+    tmpl: &PppoeEgressTmpl,
+) -> LdEbpfResult<XdpPppoeHandle> {
     use crate::chain::stage::{FamilyProg, FromLanStageType, StageFamily};
     use crate::landscape::{OwnedOpenObject, pin_and_reuse_map};
     use libbpf_rs::skel::{OpenSkel, SkelBuilder};
-    use std::os::fd::{AsFd, AsRawFd};
 
     use crate::skel::xdp_pppoe::XdpPppoeSkelBuilder;
 
@@ -51,18 +52,28 @@ pub fn init_xdp_pppoe(dp: &Arc<WanLinkDataplane>, session_id: u16) -> LdEbpfResu
         "xdp_pppoe pin xdp_lan_pipe_root_progs"
     )?;
 
-    if let Some(rodata) = open_skel.maps.rodata_data.as_deref_mut() {
-        rodata.session_id = session_id.to_be();
-    }
+    // The two skeletons generate distinct Rust types for the shared C header.
+    open_skel.maps.rodata_data.as_deref_mut().unwrap().pppoe_tmpl =
+        crate::skel::xdp_pppoe::types::pppoe_egress_tmpl {
+            dmac: tmpl.dmac,
+            smac: tmpl.smac,
+            eth_proto: tmpl.eth_proto,
+            ver_type: tmpl.ver_type,
+            code: tmpl.code,
+            session_id: tmpl.session_id,
+            ..Default::default()
+        };
 
     let skel = bpf_ctx!(open_skel.load(), "load xdp_pppoe skeleton")?;
 
     // PPPoE encap is family-agnostic (one body, two entry programs) and
     // LAN-side only.
     let next_stage_fd = skel.maps.next_stage.as_fd().as_raw_fd();
+    // Roll back both rows on a partial attach before releasing the program FDs.
+    let handle = XdpPppoeHandle { dp: dp.clone(), skel, _backing: backing };
     for (family, prog_fd) in [
-        (StageFamily::V4, skel.progs.xdp_pppoe_encap_lan_v4.as_fd().as_raw_fd()),
-        (StageFamily::V6, skel.progs.xdp_pppoe_encap_lan_v6.as_fd().as_raw_fd()),
+        (StageFamily::V4, handle.skel.progs.xdp_pppoe_encap_lan_v4.as_fd().as_raw_fd()),
+        (StageFamily::V6, handle.skel.progs.xdp_pppoe_encap_lan_v6.as_fd().as_raw_fd()),
     ] {
         dp.xdp().inject_from_lan(
             FromLanStageType::Pppoe,
@@ -71,5 +82,5 @@ pub fn init_xdp_pppoe(dp: &Arc<WanLinkDataplane>, session_id: u16) -> LdEbpfResu
         )?;
     }
 
-    Ok(XdpPppoeHandle { dp: dp.clone(), _skel: skel, _backing: backing })
+    Ok(handle)
 }
