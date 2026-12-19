@@ -18,7 +18,7 @@ use landscape_common::{
 
 use crate::domain::ParsedDomain;
 use crate::resolve::matcher::RuntimeRuleMatcher;
-use crate::upstream::{LandscapeResolver, pool::ResolvePool};
+use crate::upstream::pool::{PooledResolver, ResolvePool};
 
 /// Pure-data input for [`DNSRedirectRuntime::new`]: mirrors its fields so
 /// construction sites stay self-documenting.
@@ -136,7 +136,7 @@ pub struct DNSResolveRuntime {
     filter: FilterResult,
     flow_id: u32,
     mark: DnsRuntimeMarkInfo,
-    resolver: Arc<LandscapeResolver>,
+    resolver: Arc<PooledResolver>,
 
     enable_ip_validation: bool,
 }
@@ -190,7 +190,7 @@ impl DNSResolveRuntime {
     }
 
     #[cfg(test)]
-    pub(crate) fn shared_resolver(&self) -> &Arc<LandscapeResolver> {
+    pub(crate) fn shared_resolver(&self) -> &Arc<PooledResolver> {
         &self.resolver
     }
 
@@ -238,7 +238,7 @@ impl DNSResolveRuntime {
         domain: &ParsedDomain,
         query_type: RecordType,
     ) -> DnsResult<DnsAnswer> {
-        self.resolver.lookup(domain, query_type).await.map_err(|err| {
+        self.resolver.current().lookup(domain, query_type).await.map_err(|err| {
             if matches!(err, hickory_resolver::net::NetError::Timeout) {
                 return DnsServiceError::Timeout;
             }

@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock, Weak};
 
-use landscape_common::domain::dns::config::DnsUpstreamConfig;
+use arc_swap::ArcSwap;
+use landscape_common::domain::{ddns::IpFamily, dns::config::DnsUpstreamConfig};
 use uuid::Uuid;
 
 use crate::upstream::{LandscapeResolver, create_resolver};
@@ -17,11 +18,26 @@ use crate::upstream::{LandscapeResolver, create_resolver};
 /// separate key component.
 type ResolverKey = (u32, Uuid);
 
+/// All rules sharing a mark and upstream see a replacement together. The
+/// handle stays stable across WAN changes, preserving valid cached answers.
+#[derive(Debug)]
+pub(crate) struct PooledResolver {
+    flow_id: u32,
+    upstream: DnsUpstreamConfig,
+    active: ArcSwap<LandscapeResolver>,
+}
+
+impl PooledResolver {
+    pub(crate) fn current(&self) -> Arc<LandscapeResolver> {
+        self.active.load_full()
+    }
+}
+
 /// Index of resolvers shared across flows. Rules own their active resolver, so
 /// removing the last rule releases its connections once in-flight queries finish.
 #[derive(Debug, Default)]
 pub struct ResolvePool {
-    resolvers: RwLock<HashMap<ResolverKey, Weak<LandscapeResolver>>>,
+    resolvers: RwLock<HashMap<ResolverKey, Weak<PooledResolver>>>,
 }
 
 impl ResolvePool {
@@ -33,7 +49,7 @@ impl ResolvePool {
         flow_id: u32,
         dns_mark: u32,
         upstream: &DnsUpstreamConfig,
-    ) -> Option<Arc<LandscapeResolver>> {
+    ) -> Option<Arc<PooledResolver>> {
         let key = (dns_mark, upstream.id);
         if let Some(resolver) = self
             .resolvers
@@ -50,9 +66,44 @@ impl ResolvePool {
             return Some(resolver);
         }
         resolvers.retain(|_, resolver| resolver.strong_count() != 0);
-        let resolver = Arc::new(create_resolver(flow_id, dns_mark, upstream.clone())?);
+        let resolver = Arc::new(PooledResolver {
+            flow_id,
+            upstream: upstream.clone(),
+            active: ArcSwap::from_pointee(create_resolver(flow_id, dns_mark, upstream.clone())?),
+        });
         resolvers.insert(key, Arc::downgrade(&resolver));
         Some(resolver)
+    }
+
+    /// Replace transports in live rules without rebuilding listeners, matchers
+    /// or redirect state. A lagged observer cannot tell which family changed.
+    pub(crate) fn restart_for_wan(&self, family: Option<IpFamily>) -> usize {
+        let live: Vec<_> = self
+            .resolvers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|(&(mark, _), weak)| Some((mark, weak.upgrade()?)))
+            .collect();
+        // TLS configuration and warm-up must not run under the index lock.
+        let mut restarted = 0;
+        for (mark, resolver) in live {
+            let upstream = &resolver.upstream;
+            if !upstream.ips.iter().any(|ip| match family {
+                Some(IpFamily::Ipv4) => ip.is_ipv4(),
+                Some(IpFamily::Ipv6) => ip.is_ipv6(),
+                None => true,
+            }) {
+                continue;
+            }
+            if let Some(next) = create_resolver(resolver.flow_id, mark, upstream.clone()) {
+                resolver.active.store(Arc::new(next));
+                restarted += 1;
+            } else {
+                tracing::warn!(upstream = %upstream.id, mark, "failed to restart DNS resolver, keeping previous resolver");
+            }
+        }
+        restarted
     }
 
     /// Unconditionally drops every resolver for the given upstream ids. Old
@@ -105,6 +156,25 @@ mod tests {
         let mut keys = pool.keys();
         keys.sort();
         assert_eq!(keys, vec![(0x8005, upstream.id), (0x8007, upstream.id)]);
+    }
+
+    #[tokio::test]
+    async fn wan_restart_preserves_sharing_and_only_replaces_matching_transports() {
+        let pool = ResolvePool::default();
+        let upstream = upstream();
+        let a = pool.get_or_create(1, 0x8000, &upstream).unwrap();
+        let b = pool.get_or_create(2, 0x8000, &upstream).unwrap();
+        let old = a.current();
+        let weak = Arc::downgrade(&old);
+
+        assert_eq!(pool.restart_for_wan(Some(IpFamily::Ipv6)), 0);
+        assert!(Arc::ptr_eq(&old, &a.current()));
+        assert_eq!(pool.restart_for_wan(Some(IpFamily::Ipv4)), 1);
+        assert!(!Arc::ptr_eq(&old, &b.current()));
+        assert!(Arc::ptr_eq(&a.current(), &b.current()));
+        // Only an in-flight lookup can still own the retired resolver.
+        drop(old);
+        assert!(weak.upgrade().is_none());
     }
 
     #[tokio::test]

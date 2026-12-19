@@ -5,7 +5,8 @@ use landscape_common::{
     domain::dns::error::DnsServiceError,
     event::dns::DnsEvent,
 };
-use tokio::sync::mpsc;
+use landscape_core::route::WanRouteEvent;
+use tokio::sync::{broadcast, mpsc};
 
 use super::DnsCoordinator;
 use crate::server::{FlowDependencySelector, FlowRuntimeRefreshKind};
@@ -13,11 +14,16 @@ use crate::server::{FlowDependencySelector, FlowRuntimeRefreshKind};
 impl DnsCoordinator {
     /// Consumes DNS change events until the channel closes. A failed refresh
     /// is logged and does not stop the observer.
-    pub fn spawn_event_loop(self: &Arc<Self>, mut receiver: mpsc::Receiver<DnsEvent>) {
+    pub fn spawn_event_loop(
+        self: &Arc<Self>,
+        mut receiver: mpsc::Receiver<DnsEvent>,
+        mut wan_routes: broadcast::Receiver<WanRouteEvent>,
+    ) {
         let coordinator = self.clone();
         spawn_task(task_label::task::DNS_SERVICE_OBSERVER, async move {
             let mut delay = Duration::from_secs(1);
             let mut retry_at = None;
+            let mut wan_open = true;
             loop {
                 tokio::select! {
                     event = receiver.recv() => {
@@ -25,6 +31,22 @@ impl DnsCoordinator {
                         if let Err(error) = coordinator.handle_event(event).await {
                             tracing::error!(%error, "failed to apply DNS event");
                         }
+                    }
+                    change = wan_routes.recv(), if wan_open => {
+                        let family = match change {
+                            Ok(event) => Some(event.family),
+                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                tracing::warn!(skipped, "missed WAN events, restarting all DNS upstreams");
+                                wan_routes = wan_routes.resubscribe();
+                                None
+                            }
+                            Err(broadcast::error::RecvError::Closed) => {
+                                wan_open = false;
+                                continue;
+                            }
+                        };
+                        let restarted = coordinator.builder.restart_wan_resolvers(family);
+                        tracing::info!(?family, restarted, "restarted DNS upstreams after WAN route change");
                     }
                     _ = coordinator.server.wait_for_listener_failure(), if retry_at.is_none() => {
                         retry_at = Some(tokio::time::Instant::now() + delay);

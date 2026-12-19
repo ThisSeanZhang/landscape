@@ -3,6 +3,7 @@ use std::{
     sync::Arc,
 };
 
+use landscape_common::domain::ddns::IpFamily;
 use landscape_common::domain::dns::{
     FlowDnsDependencies,
     config::DnsUpstreamConfig,
@@ -119,6 +120,10 @@ impl EngineBuilder {
         }
 
         (RedirectEngine::new(redirect_runtimes), ResolveEngine::new(resolve_runtimes), dependencies)
+    }
+
+    pub(crate) fn restart_wan_resolvers(&self, family: Option<IpFamily>) -> usize {
+        self.resolvers.restart_for_wan(family)
     }
 
     /// Drops every pooled resolver for the given upstream ids so the next
@@ -516,7 +521,7 @@ mod tests {
         }
     }
 
-    fn first_resolver(engine: &ResolveEngine) -> Arc<crate::upstream::LandscapeResolver> {
+    fn first_resolver(engine: &ResolveEngine) -> Arc<crate::upstream::pool::PooledResolver> {
         engine.iter().next().expect("expected a resolve rule").1.shared_resolver().clone()
     }
 

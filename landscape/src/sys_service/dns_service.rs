@@ -90,6 +90,7 @@ impl LandscapeDnsService {
         dns_result_sink: Arc<dyn DnsResultSink>,
         flow_socket_registrar: Arc<dyn FlowSocketRegistrar>,
     ) -> Self {
+        let wan_routes = route_service.subscribe_wan_route_events();
         let cache_runtime = cache_config.borrow_and_update().clone();
         if prepare_system_dns() {
             tracing::info!("system DNS redirected to local DNS service");
@@ -138,7 +139,7 @@ impl LandscapeDnsService {
                 tracing::error!(%error, "DNS service initial refresh failed");
             }
         }
-        coordinator.spawn_event_loop(receiver);
+        coordinator.spawn_event_loop(receiver, wan_routes);
 
         let observer = coordinator.clone();
         landscape_common::concurrency::spawn_task(

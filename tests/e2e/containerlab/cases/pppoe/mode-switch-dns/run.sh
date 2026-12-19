@@ -123,7 +123,20 @@ run_case() {
     fi
     switch_wan
     check_route "$new" control-b
+    # No LAN query has retried yet. FIN-WAIT sockets can outlive their owner.
+    # Fail if Landscape still has a reusable connection on the old address.
     docker exec "$router" ss -ntpo dport = :443
+    docker exec "$router" timeout 3 sh -ec '
+        while true; do
+            sockets=$(ss -Hntp state established src "$1" dport = :443)
+            if ! printf "%s\n" "$sockets" | grep -Fq "pid=$2,"; then exit 0; fi
+            sleep 0.1
+        done
+    ' sh "$old" "$pid" || {
+        echo "FAIL: Landscape still owns an established DoH socket on $old" >&2
+        return 1
+    }
+    echo "Released old DoH connections on $old before the first new LAN query"
     if "$burst"; then
         sample_query burst "$new" after || burst_status=$?
         docker exec "$router" ss -ntpo dport = :443
@@ -144,7 +157,9 @@ run_case() {
             docker exec "$router" sh -ec 'test "$(cat /tmp/landscape.pid)" = "$1" && kill -0 "$1"' sh "$pid"
             if (( burst_status != 0 )); then
                 echo "FAIL: DNS recovered, but some burst queries failed" >&2
-                docker logs "$router" 2>&1 | grep -i 'DNS resolution failed' | tail -5 >&2 || true
+                for phase in before after; do
+                    docker logs "$router" 2>&1 | grep -i "DNS resolution failed.*burst-$phase-" | tail -2 >&2 || true
+                done
                 return "$burst_status"
             fi
             echo "PASS: $case_name scenario=$scenario pool=$pool dual=$dual burst=$burst"
