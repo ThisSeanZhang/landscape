@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::V4Runtime;
+use landscape_common::domain::wan::link::{LinkStateHandle, V4Runtime};
 use landscape_common::domain::wan::pppd::PPPDConfig;
 use landscape_common::domain::wan::pppd::PPPoEPlugin;
 use landscape_common::route::LanRouteInfo;
@@ -582,8 +582,10 @@ async fn stop_during_backoff_after_session_end_does_not_respawn() {
     let task = spawn_supervisor(&env, status.clone(), timings);
 
     wait_until(|| env.spawn_count() == 1, Duration::from_secs(1)).await;
+    env.set_addr(ready(2));
+    wait_until(|| env.addr_ready_calls().len() == 1, Duration::from_secs(1)).await;
     env.trigger_exit(0);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    wait_until(|| env.cleanup_calls() == 1, Duration::from_secs(1)).await;
 
     status.just_change_status(ServiceStatus::Stopping);
     let graceful = tokio::time::timeout(Duration::from_secs(1), task)
@@ -593,7 +595,7 @@ async fn stop_during_backoff_after_session_end_does_not_respawn() {
 
     assert!(graceful);
     assert_eq!(env.spawn_count(), 1);
-    assert_eq!(env.cleanup_calls(), 1);
+    assert_eq!(env.cleanup_calls(), 2);
 }
 
 #[tokio::test]
@@ -613,13 +615,42 @@ async fn address_changes_are_applied_idempotently() {
     wait_until(|| env.addr_ready_calls().len() == 2, Duration::from_secs(1)).await;
 
     env.set_addr(PppIpv4State::Missing);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    wait_until(|| env.cleanup_calls() == 1, Duration::from_secs(1)).await;
     env.set_addr(ready(2));
     wait_until(|| env.addr_ready_calls().len() == 3, Duration::from_secs(1)).await;
 
     status.just_change_status(ServiceStatus::Stopping);
     let _ = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap();
-    assert_eq!(env.cleanup_calls(), 1);
+    assert_eq!(env.cleanup_calls(), 2);
+}
+
+#[tokio::test]
+async fn same_device_address_cycle_withdraws_only_the_lease_then_republishes() {
+    let env = Arc::new(FakeEnv::new(FakeConfig::default()));
+    let status = running_status();
+    let (session, rx) = LinkStateHandle::new(None);
+    let task = tokio::spawn(run_pppd_supervisor(
+        PPP.to_string(),
+        true,
+        status.clone(),
+        env.clone(),
+        fast_timings(),
+        Some(session),
+        v4_slot(),
+    ));
+    wait_until(|| env.spawn_count() == 1, Duration::from_secs(1)).await;
+    env.set_addr(ready(2));
+    wait_until(|| rx.borrow().session.has_v4_lease(), Duration::from_secs(1)).await;
+    env.set_addr(partial(2));
+    wait_until(|| env.cleanup_calls() == 1, Duration::from_secs(1)).await;
+    assert!(rx.borrow().session.is_up());
+    assert!(!rx.borrow().session.has_v4_lease());
+    env.set_addr(ready(2));
+    wait_until(|| rx.borrow().session.has_v4_lease(), Duration::from_secs(1)).await;
+    assert_eq!(env.addr_ready_calls(), vec![ready(2), ready(2)]);
+    assert_eq!(env.spawn_count(), 1);
+    status.just_change_status(ServiceStatus::Stopping);
+    assert!(tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap());
 }
 
 #[tokio::test]

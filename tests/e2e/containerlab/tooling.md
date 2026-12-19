@@ -12,7 +12,7 @@
 | 地址池竞争、多客户端批量续租 | 在 LAN 节点用 Kea `perfdhcp` 指定模拟客户端数量、请求速率和续租速率 | 观察成功分配数、超时和租约唯一性。另用 Linux 客户端验证操作系统实际安装的路由和 DNS。[perfdhcp 手册](https://github.com/isc-projects/kea/blob/master/doc/sphinx/man/perfdhcp.8.rst) |
 | PPPoE 协商、PADT 响应时限、断链重连 | 沿用 Rust 网络命名空间测试和脚本化接入端。链路延迟或丢包可用 Containerlab 的 netem 加在对端接口 | 指定旧会话收到哪种事件，观察下一次建连和 keepalive。可分别覆盖收到 PADT、链路断开和链路仍 UP 但对端无响应。[仓库协议测试](../../../landscape/tests/pppoe_e2e/scenarios.rs) · [Containerlab 链路故障注入](https://containerlab.dev/cmd/tools/netem/set/) |
 | PPPoE 强制重拨、换址后已有 UDP 流恢复 | WAN 节点运行 RP-PPPoE 的 `pppoe-server` 和 UDP 回显服务。LAN 节点用常驻 Python 或 Rust 进程持有 socket。需要按用户或会话管理接入端时，也可评估 Accel-PPP | 指定地址池，验证确实获得地址 B。用同一个 socket 向同一 WAN 地址及端口发送带序号的报文，让对端回传它看到的源 IP 和序号。[RP-PPPoE 服务端](https://manpages.debian.org/trixie/pppoe/pppoe-server.8.en.html) · [Accel-PPP](https://github.com/accel-ppp/accel-ppp) · [重拨与 UDP 换址验证](cases/pppoe/redial-udp/README.md) |
-| 拨号模式切换后默认 flow 的 DNS 恢复 | LAN 使用 `dig`，WAN 侧可用 dnsdist 提供受控 DoH 上游，连接实验 DNS 后端 | 先发查询建立上游连接，再从外部 pppd 切至内置 PPPoE。切换后查询另一个未缓存名称，验证答案及上游的新连接源地址。[dnsdist 的 DoH 配置](https://github.com/PowerDNS/pdns/blob/master/pdns/dnsdistdist/docs/guides/dns-over-https.rst) · [拨号切换的 DNS 用例设计](cases/pppoe/mode-switch-dns/README.md) |
+| 拨号模式切换后默认 flow 的 DNS 恢复 | LAN 用 dnslib 查询，WAN 用 Python h2 和临时证书提供 DoH | 对比新建连接与连接池查询的源地址和时延，检查多次查询复用同一 HTTP/2 连接。[用例说明](cases/pppoe/mode-switch-dns/README.md) |
 
 ## 用什么表达用例
 

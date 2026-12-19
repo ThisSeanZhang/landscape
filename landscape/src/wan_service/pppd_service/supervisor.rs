@@ -198,8 +198,8 @@ async fn stop_pppd_process_async(
 /// and redials on failure. Returns `false` only when the supervisor itself
 /// panicked/cancelled, `true` on a graceful stop.
 ///
-/// The environment cleanup (route/binding teardown) always runs once on exit,
-/// including when the supervisor loop panics.
+/// Withdraw stale routes during redial and always perform a final idempotent
+/// cleanup on exit, including when the supervisor loop panics.
 pub(crate) async fn run_pppd_supervisor(
     ppp_iface_name: String,
     as_router: bool,
@@ -315,8 +315,24 @@ async fn supervise_loop(
                                 );
                             }
                         }
-                    } else if session_started_at.is_some() {
-                        log_session_end(&ppp_iface_name, &mut session_started_at, "address lost");
+                    } else if state != last_state {
+                        if let Some(session) = &session {
+                            // A PPP device without an IPv4 lease can still carry IPv6.
+                            let snapshot = session.snapshot();
+                            if let PppIpv4State::Partial { ifindex, .. } = &state
+                                && let Some(iface) = snapshot.session.iface()
+                                && iface.ifindex == *ifindex
+                            {
+                                session.session_up(iface.clone(), None);
+                            } else {
+                                session.session_down();
+                            }
+                        }
+                        if session_started_at.is_some() {
+                            // With persist, IPCP can redial without a child exit.
+                            log_session_end(&ppp_iface_name, &mut session_started_at, "address lost");
+                            env.cleanup(&ppp_iface_name).await;
+                        }
                     }
 
                     if health.observe(&state) {
@@ -341,6 +357,10 @@ async fn supervise_loop(
         }
 
         stop_pppd_process_async(child.as_mut(), &ppp_iface_name, &timings).await;
+        if !should_stop && session_started_at.is_some() {
+            // The child can exit before the next address poll.
+            env.cleanup(&ppp_iface_name).await;
+        }
         log_session_end(&ppp_iface_name, &mut session_started_at, "process exited");
 
         if let Some(session) = session.as_ref() {

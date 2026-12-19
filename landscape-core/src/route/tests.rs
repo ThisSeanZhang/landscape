@@ -1069,6 +1069,7 @@ enum LanRouteOp {
 #[derive(Default)]
 struct RecordingRouteDataplane {
     calls: std::sync::Mutex<Vec<Vec<RouteTargetInfo>>>,
+    default_missing: std::sync::atomic::AtomicBool,
     v6_calls: std::sync::Mutex<Vec<Vec<RouteTargetInfo>>>,
     lan_ops: std::sync::Mutex<Vec<LanRouteOp>>,
     fail_next: std::sync::atomic::AtomicBool,
@@ -1235,6 +1236,10 @@ impl landscape_common::route::dataplane::RouteTableDataplane for RecordingRouteD
         !self.fail_next.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
+    async fn kernel_default_ipv4_missing(&self) -> bool {
+        self.default_missing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     async fn sync_kernel_default_ipv6(&self, nexthops: &[RouteTargetInfo]) -> bool {
         self.v6_calls.lock().unwrap().push(nexthops.to_vec());
         !self.fail_next_v6.swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -1308,9 +1313,54 @@ fn kernel_default_clamps_zero_weight_and_normalizes() {
 
     assert_eq!(nexthops.len(), 1);
     assert_eq!(nexthops[0].weight, 1);
-    assert_eq!(nexthops[0].ifindex, 0);
+    assert_eq!(nexthops[0].ifindex, ifindex_for("wan0"));
     assert_eq!(nexthops[0].mac, None);
     assert_eq!(nexthops[0].iface_ip, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+}
+
+#[test]
+fn ppp_default_reinstalls_on_replacement_or_coalesced_address_loss() {
+    run_async_test(async {
+        let dataplane = Arc::new(RecordingRouteDataplane::default());
+        let service = IpRouteService::new(dataplane.clone());
+        let owner = link_owner("pppoe");
+        let mut target = WanRouteTarget::link(
+            1,
+            RouteTargetInfo::new_p2p_v4(
+                8,
+                "pppoe",
+                Ipv4Addr::new(198, 51, 100, 2),
+                Ipv4Addr::new(198, 51, 100, 1),
+                true,
+            ),
+        );
+        service.insert_ipv4_wan_route(&owner, target.clone()).await;
+        service.reconcile_kernel_default_ipv4().await;
+
+        // A redial may complete between polls with the exact same address pair.
+        target.info.ifindex = 9;
+        service.insert_ipv4_wan_route(&owner, target.clone()).await;
+        service.reconcile_kernel_default_ipv4().await;
+        assert_eq!(dataplane.calls().len(), 2);
+        assert_eq!(dataplane.calls()[1][0].ifindex, 9);
+
+        // Notifications may coalesce before the single writer runs.
+        service.reconcile_kernel_wan_policy_ipv4().await;
+        service.remove_ipv4_wan_route(&owner).await;
+        service.insert_ipv4_wan_route(&owner, target).await;
+        service.reconcile_kernel_default_ipv4().await;
+        service.reconcile_kernel_wan_policy_ipv4().await;
+        assert_eq!(dataplane.calls().len(), 3);
+        assert_eq!(dataplane.policy_calls().len(), 2);
+
+        service.check_ppp_default_ipv4().await;
+        service.reconcile_kernel_default_ipv4().await;
+        assert_eq!(dataplane.calls().len(), 3, "healthy defaults should not be rewritten");
+        dataplane.default_missing.store(true, std::sync::atomic::Ordering::SeqCst);
+        service.check_ppp_default_ipv4().await;
+        service.reconcile_kernel_default_ipv4().await;
+        assert_eq!(dataplane.calls().len(), 4);
+    });
 }
 
 #[test]
@@ -1471,7 +1521,7 @@ fn kernel_default_v6_clamps_zero_weight_and_normalizes() {
 
     assert_eq!(nexthops.len(), 1);
     assert_eq!(nexthops[0].weight, 1);
-    assert_eq!(nexthops[0].ifindex, 0);
+    assert_eq!(nexthops[0].ifindex, ifindex_for("wan0"));
     assert_eq!(nexthops[0].mac, None);
     assert_eq!(nexthops[0].iface_ip, IpAddr::V6(Ipv6Addr::UNSPECIFIED));
 }

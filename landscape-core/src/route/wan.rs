@@ -271,9 +271,12 @@ fn normalize_kernel_nexthops<'a>(
         .map(|entry| {
             let mut nexthop = entry.info.clone();
             nexthop.weight = nexthop.weight.max(1);
-            nexthop.ifindex = 0;
+            // A recreated device can have the same name and peer. Linux
+            // removed the route bound to the old ifindex on unregister.
             nexthop.mac = None;
-            nexthop.iface_ip = unspecified;
+            if !nexthop.dev_only_nexthop {
+                nexthop.iface_ip = unspecified;
+            }
             nexthop
         })
         .collect();
@@ -283,6 +286,8 @@ fn normalize_kernel_nexthops<'a>(
             .cmp(&b.iface_name)
             .then(a.gateway_ip.cmp(&b.gateway_ip))
             .then(a.weight.cmp(&b.weight))
+            .then(a.ifindex.cmp(&b.ifindex))
+            .then(a.iface_ip.cmp(&b.iface_ip))
     });
     candidates.dedup_by(|a, b| {
         a.iface_name == b.iface_name
@@ -520,6 +525,21 @@ impl IpRouteService {
 
     pub async fn remove_ipv4_wan_route(&self, owner: &RouteOwner) {
         let removed = self.ipv4_wan_ifaces.write().await.remove(owner);
+        // Losing the last PPP address flushes kernel routes even if the same
+        // address comes back before the worker consumes the removal notification.
+        if let Some(entry) = &removed
+            && entry.info.dev_only_nexthop
+        {
+            let mut cache = self.kernel_default_ipv4_cache.write().await;
+            if cache
+                .as_ref()
+                .is_some_and(|hops| hops.iter().any(|hop| hop.ifindex == entry.info.ifindex))
+            {
+                *cache = None;
+            }
+            drop(cache);
+            *self.kernel_wan_policy_ipv4_cache.write().await = None;
+        }
         let had_removed = removed.is_some();
         let route_affects_default =
             removed.as_ref().is_some_and(|entry| affects_default_router(owner, entry));
@@ -710,6 +730,23 @@ impl IpRouteService {
         }
     }
 
+    /// A short PPP address loss can fall entirely between supervisor polls.
+    /// Invalidate only a confirmed missing default, then let the single writer
+    /// recompute the current nexthops (including any failover).
+    pub(crate) async fn check_ppp_default_ipv4(&self) {
+        let has_ppp = self
+            .kernel_default_ipv4_cache
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(|hops| hops.iter().any(|hop| hop.dev_only_nexthop));
+        if has_ppp && self.dataplane.kernel_default_ipv4_missing().await {
+            tracing::warn!("kernel IPv4 default route missing after PPP setup, resyncing");
+            *self.kernel_default_ipv4_cache.write().await = None;
+            *self.kernel_wan_policy_ipv4_cache.write().await = None;
+        }
+    }
+
     /// Spawn the kernel-default-route reconcile loop (IPv4 + IPv6): it
     /// wakes up right after every WAN route change (`notify_one` permit)
     /// and on a periodic safety-net tick. The ticker's first tick fires
@@ -729,7 +766,7 @@ impl IpRouteService {
                 loop {
                     tokio::select! {
                         _ = service.kernel_default_notify.notified() => {}
-                        _ = ticker.tick() => {}
+                        _ = ticker.tick() => service.check_ppp_default_ipv4().await,
                     }
                     service.reconcile_kernel_wan_policy_ipv4().await;
                     service.reconcile_kernel_default_ipv4().await;

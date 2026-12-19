@@ -174,6 +174,12 @@ pub trait RouteTableDataplane: Send + Sync {
     /// own). Returns `false` when the sync failed and should be retried.
     async fn sync_kernel_default_ipv4(&self, nexthops: &[RouteTargetInfo]) -> bool;
 
+    /// Report a confirmed absence of an IPv4 default in the main table.
+    /// Unknown state (including a failed inspection) must not trigger a write.
+    async fn kernel_default_ipv4_missing(&self) -> bool {
+        false
+    }
+
     /// Replace the kernel IPv6 default route with the weighted nexthops
     /// derived from the WAN route state; an empty slice leaves the kernel
     /// default route untouched. Returns `false` when the sync failed and

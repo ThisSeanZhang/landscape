@@ -61,5 +61,15 @@ RUN --mount=type=secret,id=resolver,target=/etc/resolv.conf,mode=0444 \
 
 COPY landscape-webserver /usr/local/bin/
 
+FROM pppoe AS pppoe-dns
+COPY --from=dns /usr/lib/python3/dist-packages/dnslib /usr/lib/python3/dist-packages/dnslib
+
+FROM capture-tools AS pppoe-doh
+RUN --mount=type=secret,id=resolver,target=/etc/resolv.conf,mode=0444 \
+    apt-get update -o APT::Update::Error-Mode=any \
+    && apt-get install -y --no-install-recommends pppoe ppp python3-dnslib python3-h2 \
+    && rm -rf /var/lib/apt/lists/*
+COPY landscape-webserver /usr/local/bin/
+
 FROM runtime AS lab
 COPY landscape-webserver /usr/local/bin/

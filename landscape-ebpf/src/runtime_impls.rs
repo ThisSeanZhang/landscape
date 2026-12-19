@@ -247,6 +247,28 @@ impl RouteTableDataplane for EbpfRouteTableDataplane {
         run_kernel_default_sync("ipv4", &kernel_default_ipv4_args(nexthops)).await
     }
 
+    async fn kernel_default_ipv4_missing(&self) -> bool {
+        // Leave existing defaults alone, including routes installed by other managers.
+        match tokio::process::Command::new("ip")
+            .args(["-4", "route", "show", "table", "main", "exact", "default"])
+            .output()
+            .await
+        {
+            Ok(output) if output.status.success() => output.stdout.is_empty(),
+            Ok(output) => {
+                tracing::warn!(
+                    "inspect IPv4 default route failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                false
+            }
+            Err(e) => {
+                tracing::warn!("inspect IPv4 default route failed: {e}");
+                false
+            }
+        }
+    }
+
     async fn sync_kernel_default_ipv6(
         &self,
         nexthops: &[landscape_common::route::RouteTargetInfo],
