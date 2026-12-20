@@ -3196,6 +3196,7 @@ dependencies = [
  "bytes",
  "clap 4.6.7",
  "dashmap 6.2.1",
+ "event-listener",
  "futures-util",
  "h2",
  "hdrhistogram",

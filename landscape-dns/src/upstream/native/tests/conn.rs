@@ -1232,3 +1232,166 @@ async fn withdrawn_family_skips_warmup_and_maintenance_but_accepts_queries() {
     pool.lookup("example.com.", RecordType::A).await.unwrap();
     assert_eq!(connector.dials(), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn capacity_signals_survive_dispatch_but_do_not_accumulate_while_idle() {
+    let available = StreamAvailability::default();
+    let before = available.generation();
+    available.release(4);
+    // The release happened while this attempt was still dispatching.
+    assert!(futures_util::poll!(Box::pin(available.wait(before))).is_ready());
+
+    // Later attempts must wait. Cancelling a notified waiter hands off
+    // its slot instead of leaking a notification or serving the whole queue.
+    let current = available.generation();
+    let mut first = Box::pin(available.wait(current));
+    let mut second = Box::pin(available.wait(current));
+    let mut third = Box::pin(available.wait(current));
+    assert!(futures_util::poll!(&mut first).is_pending());
+    assert!(futures_util::poll!(&mut second).is_pending());
+    assert!(futures_util::poll!(&mut third).is_pending());
+    available.release(1);
+    drop(first);
+    assert!(futures_util::poll!(&mut second).is_ready());
+    assert!(futures_util::poll!(&mut third).is_pending());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_dial_scale_up_and_replacement_wake_only_available_slots() {
+    let ep = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    let mut config = PoolConfig::for_mode(&DnsUpstreamMode::Plaintext);
+    config.max_active_requests = 2;
+    config.max_conns = 2;
+    let pool = UpstreamPool::with_connectors(vec![ep.clone()], config);
+    let generation = pool.stream_available.generation();
+    let mut waiting =
+        (0..7).map(|_| Box::pin(pool.stream_available.wait(generation))).collect::<Vec<_>>();
+    for waiter in &mut waiting {
+        assert!(futures_util::poll!(waiter).is_pending());
+    }
+
+    let lease = pool.acquire(ep.as_ref()).await.unwrap().unwrap();
+    assert!(futures_util::poll!(&mut waiting[0]).is_ready());
+    assert!(futures_util::poll!(&mut waiting[1]).is_pending());
+    drop(lease);
+    let old = pool.acquire(ep.as_ref()).await.unwrap().unwrap();
+    assert!(pool.pool_fresh(Arc::new(PooledConn::new(ep.connect().await.unwrap(), 0))));
+    pool.retire_and_pool(&old, Arc::new(PooledConn::new(ep.connect().await.unwrap(), 0)));
+    drop(old);
+    // The cold reservation, two scale-up slots and two replacement slots
+    // were all signalled before any of these five listeners ran.
+    for waiter in &mut waiting[1..6] {
+        assert!(futures_util::poll!(waiter).is_ready());
+    }
+    assert!(!pool.pool_fresh(Arc::new(PooledConn::new(ep.connect().await.unwrap(), 0))));
+    assert!(futures_util::poll!(&mut waiting[6]).is_pending());
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_waits_for_a_cancelled_query_without_self_waking() {
+    let ep = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    let mut config = PoolConfig::for_mode(&DnsUpstreamMode::Plaintext);
+    config.max_conns = 1;
+    config.max_active_requests = 1;
+    config.attempts = 2;
+    let pool = UpstreamPool::with_connectors(vec![ep.clone()], config);
+    // A previous success must not leave a permit for the next saturated query.
+    ep.push(Ok(ok_answer()));
+    pool.lookup("first.example.com.", RecordType::A).await.unwrap();
+    ep.push_after(Duration::from_secs(5), Ok(ok_answer()));
+    let mut active = Box::pin(pool.lookup("active.example.com.", RecordType::A));
+    assert!(futures_util::poll!(&mut active).is_pending());
+    ep.push(Err(DnsConnError::NoConnections));
+    ep.push(Ok(ok_answer()));
+    let mut waiting = Box::pin(pool.lookup("waiting.example.com.", RecordType::A));
+    // Poll past the yield after Busy, without advancing the clock.
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    assert_eq!(ep.queries(), 3);
+    drop(active);
+    assert!(!pool.has_active_streams());
+    assert!(matches!(futures_util::poll!(&mut waiting), std::task::Poll::Ready(Ok(_))));
+    assert_eq!(ep.queries(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_stream_queries_release_capacity_after_the_lease() {
+    for error in [
+        DnsConnError::Timeout,
+        DnsConnError::Internal("failed".into()),
+        DnsConnError::Tls("failed".into()),
+    ] {
+        let ep = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+        let pool = stream_pool(ep.clone(), 1);
+        drop(pool.acquire(ep.as_ref()).await.unwrap());
+        let mut waiter = Box::pin(pool.stream_available.wait(pool.stream_available.generation()));
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        ep.push(Err(error));
+        assert!(pool.lookup("error.example.com.", RecordType::A).await.is_err());
+        assert!(futures_util::poll!(&mut waiter).is_ready());
+        assert!(!pool.has_active_streams());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn udp_queries_and_maintenance_borrows_do_not_signal_stream_capacity() {
+    let udp = MockConnector::new([10, 0, 0, 1], DnsTransport::Udp);
+    let stream = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    let config = PoolConfig::for_mode(&DnsUpstreamMode::Plaintext);
+    let pool = UpstreamPool::with_connectors(vec![udp.clone(), stream.clone()], config);
+    drop(pool.acquire(stream.as_ref()).await.unwrap());
+    let before = pool.stream_available.generation();
+    drop(pool.acquire(stream.as_ref()).await.unwrap());
+    udp.push(Ok(ok_answer()));
+    pool.lookup("udp.example.com.", RecordType::A).await.unwrap();
+    assert_eq!(pool.stream_available.generation(), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fanout_winner_and_aborted_leg_each_release_one_slot() {
+    let fast = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    let slow = MockConnector::new([10, 0, 0, 2], DnsTransport::Stream);
+    let mut config = PoolConfig::for_mode(&DnsUpstreamMode::Plaintext);
+    config.fanout = 2;
+    config.max_conns = 2;
+    let pool = UpstreamPool::with_connectors(vec![fast.clone(), slow.clone()], config);
+    for ep in [&fast, &slow] {
+        drop(pool.acquire(ep.as_ref()).await.unwrap());
+    }
+    let before = pool.stream_available.generation();
+    let mut first = Box::pin(pool.stream_available.wait(before));
+    let mut second = Box::pin(pool.stream_available.wait(before));
+    assert!(futures_util::poll!(&mut first).is_pending());
+    assert!(futures_util::poll!(&mut second).is_pending());
+
+    // Give both tasks time to enter query() before the faster leg wins.
+    fast.push_after(Duration::from_millis(10), Ok(ok_answer()));
+    slow.push_after(Duration::from_secs(5), Ok(ok_answer()));
+    pool.lookup("race.example.com.", RecordType::A).await.unwrap();
+    assert_eq!(slow.queries(), 1);
+    tokio::time::timeout(Duration::from_millis(10), async {
+        first.await;
+        second.await;
+    })
+    .await
+    .expect("aborted leg did not free its slot");
+    assert!(!pool.has_active_streams());
+    assert_eq!(pool.stream_available.generation(), before + 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pool_timeout_drops_the_transport_future_and_wakes_a_waiter() {
+    let ep = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    let mut config = PoolConfig::for_mode(&DnsUpstreamMode::Plaintext);
+    config.query_timeout = Duration::from_millis(10);
+    config.attempts = 1;
+    let pool = UpstreamPool::with_connectors(vec![ep.clone()], config);
+    drop(pool.acquire(ep.as_ref()).await.unwrap());
+    let mut waiter = Box::pin(pool.stream_available.wait(pool.stream_available.generation()));
+    assert!(futures_util::poll!(&mut waiter).is_pending());
+    ep.push_after(Duration::from_secs(5), Ok(ok_answer()));
+    let result = pool.lookup("timeout.example.com.", RecordType::A).await;
+    assert!(matches!(result, Err(UpstreamError::Timeout)));
+    assert!(futures_util::poll!(&mut waiter).is_ready());
+    assert!(!pool.has_active_streams());
+}

@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 default = ["pool-native"]
-pool-native = ["dep:rand", "dep:webpki-roots", "dep:rustls-platform-verifier"]
+pool-native = ["dep:event-listener", "dep:rand", "dep:webpki-roots", "dep:rustls-platform-verifier"]
 # Manual native-upstream benchmark harness; not part of production builds.
 bench = ["pool-native", "dep:hdrhistogram"]
 
@@ -61,6 +61,7 @@ dashmap = { workspace = true }
 idna = { workspace = true }
 
 # pool-native only
+event-listener = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }

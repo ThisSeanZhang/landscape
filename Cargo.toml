@@ -72,6 +72,7 @@ tokio-util = { version = "0.7.20", features = ["codec", "net"] }
 tokio-rustls = "0.26.6"
 async-trait = "0.1.92"
 futures = "0.3.34"
+event-listener = "5.4.2"
 futures-util = { version = "0.3.34", default-features = false }
 
 # ============================================================================

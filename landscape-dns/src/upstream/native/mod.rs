@@ -62,6 +62,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use event_listener::{Event, IntoNotification};
 use hickory_proto::op::{DnsRequestOptions, Message, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use uuid::Uuid;
@@ -202,10 +203,15 @@ impl PooledConn {
         self.last_used_ms.load(Ordering::Relaxed).max(self.last_borrow_ms.load(Ordering::Relaxed))
     }
 
-    fn borrow(self: &Arc<Self>, now_ms: u64) -> ConnectionLease {
+    fn borrow<'a>(self: &Arc<Self>, pool: &'a UpstreamPool) -> ConnectionLease<'a> {
         self.in_flight.fetch_add(1, Ordering::Relaxed);
-        self.last_borrow_ms.store(now_ms, Ordering::Relaxed);
-        ConnectionLease(self.clone())
+        self.last_borrow_ms.store(pool.clock.now_ms(), Ordering::Relaxed);
+        ConnectionLease {
+            pooled: self.clone(),
+            availability: (self.conn.transport() == DnsTransport::Stream)
+                .then_some(&pool.stream_available),
+            reserved: false,
+        }
     }
 
     fn load(&self) -> (usize, u64) {
@@ -221,22 +227,63 @@ impl Drop for PooledConn {
     }
 }
 
-/// Reserved while selecting the connection under the pool lock. Dropping a
-/// cancelled fan-out leg immediately makes its slot visible to other lookups.
-#[derive(Debug)]
-struct ConnectionLease(Arc<PooledConn>);
+/// Snapshot before dispatch, then queue only attempts that actually hit
+/// capacity. A long-running query must not take a wake from a blocked one.
+#[derive(Debug, Default)]
+struct StreamAvailability {
+    generation: AtomicU64,
+    event: Event,
+}
 
-impl std::ops::Deref for ConnectionLease {
-    type Target = Arc<PooledConn>;
+impl StreamAvailability {
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
 
-    fn deref(&self) -> &Self::Target {
-        &self.0
+    async fn wait(&self, observed: u64) {
+        // listen() registers synchronously. Check again after registration
+        // to cover a release during dispatch or while joining the queue.
+        let listener = self.event.listen();
+        if self.generation() == observed {
+            listener.await;
+        }
+    }
+
+    fn release(&self, slots: usize) {
+        if slots > 0 {
+            self.generation.fetch_add(1, Ordering::Release);
+            // Each slot wakes another queued listener. Surplus notifications
+            // expire immediately, and a cancelled listener passes its wake on.
+            self.event.notify(slots.additional());
+        }
     }
 }
 
-impl Drop for ConnectionLease {
+#[derive(Debug)]
+struct ConnectionLease<'a> {
+    pooled: Arc<PooledConn>,
+    availability: Option<&'a StreamAvailability>,
+    // Only a new stream reservation or an actual query frees a slot.
+    // Merely inspecting a connection during maintenance must stay silent.
+    reserved: bool,
+}
+
+impl std::ops::Deref for ConnectionLease<'_> {
+    type Target = Arc<PooledConn>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.pooled
+    }
+}
+
+impl Drop for ConnectionLease<'_> {
     fn drop(&mut self) {
-        self.0.in_flight.fetch_sub(1, Ordering::Relaxed);
+        self.pooled.in_flight.fetch_sub(1, Ordering::Relaxed);
+        if self.reserved
+            && let Some(availability) = self.availability
+        {
+            availability.release(1);
+        }
     }
 }
 
@@ -384,7 +431,7 @@ pub(crate) struct UpstreamPool {
     dns_mark: u32,
     upstream_id: Uuid,
     stream_dials: tokio::sync::Semaphore,
-    stream_available: tokio::sync::Notify,
+    stream_available: StreamAvailability,
     config: PoolConfig,
     connectors: Vec<Arc<dyn DnsConnector>>,
     scheduler: EndpointScheduler,
@@ -461,7 +508,7 @@ impl UpstreamPool {
             flow_id,
             dns_mark,
             upstream_id: upstream.id,
-            stream_available: tokio::sync::Notify::new(),
+            stream_available: StreamAvailability::default(),
             stream_dials: tokio::sync::Semaphore::new(usize::from(config.max_conns)),
             config,
             scheduler: EndpointScheduler::new(&connectors),
@@ -501,7 +548,7 @@ impl UpstreamPool {
             flow_id: 7,
             dns_mark: 0x8000,
             upstream_id: Uuid::new_v4(),
-            stream_available: tokio::sync::Notify::new(),
+            stream_available: StreamAvailability::default(),
             stream_dials: tokio::sync::Semaphore::new(usize::from(config.max_conns)),
             config,
             scheduler: EndpointScheduler::new(&connectors),
@@ -666,9 +713,7 @@ impl UpstreamPool {
             // falls through to the truncated guard below instead of
             // returning directly: a stored non-empty partial answer beats
             // the timeout error.
-            // Create this before dispatch so a scale-up completing during
-            // fan-out cannot race a subsequent wait for available streams.
-            let available = self.stream_available.notified();
+            let observed = self.stream_available.generation();
             let outcome = match tokio::time::timeout(
                 remaining,
                 self.attempt(query, options, force_stream, fanout, &mut history),
@@ -728,7 +773,12 @@ impl UpstreamPool {
                         } else {
                             pool_config::STREAM_CAPACITY_WAIT
                         };
-                        if tokio::time::timeout(wait.min(remaining / 2), available).await.is_ok()
+                        if tokio::time::timeout(
+                            wait.min(remaining / 2),
+                            self.stream_available.wait(observed),
+                        )
+                        .await
+                        .is_ok()
                             && capacity_rechecks > 0
                         {
                             // All legs reported capacity, so no upstream query
@@ -956,7 +1006,7 @@ impl UpstreamPool {
     ) -> Result<Message, UpstreamError> {
         // A dial failure is transient (refused, unreachable): record it and
         // let the selection layer move on to the other legs.
-        let pooled = match self.acquire(connector.as_ref()).await {
+        let mut pooled = match self.acquire(connector.as_ref()).await {
             Ok(Some(pooled)) => pooled,
             Ok(None) => return Err(UpstreamError::NoConnections),
             Err(e) => return Err(e),
@@ -969,16 +1019,17 @@ impl UpstreamPool {
         let slot = stale.then(|| self.dial_slot_for(connector.ip(), connector.transport()));
         let replacement = slot.as_ref().and_then(|slot| slot.gate.try_lock().ok());
         let (winner, result) = if replacement.is_some() {
-            self.race(&pooled, connector.as_ref(), query, options).await
+            self.race(&mut pooled, connector.as_ref(), query, options).await
         } else {
-            (pooled.clone(), self.query_once(pooled.conn.as_ref(), query, options).await)
+            (pooled.clone(), self.query_leased(&mut pooled, query, options).await)
         };
+        if !Arc::ptr_eq(&winner, &pooled) {
+            // The replacement was published with all its slots.
+            pooled.reserved = false;
+        }
 
         match &result {
             Ok(_) | Err(UpstreamError::Protocol(..) | UpstreamError::Response(_)) => {
-                if winner.conn.transport() == DnsTransport::Stream {
-                    self.stream_available.notify_one();
-                }
                 winner.last_used_ms.store(self.clock.now_ms(), Ordering::Relaxed);
                 winner.consecutive_failures.store(0, Ordering::Relaxed);
                 winner
@@ -1055,6 +1106,21 @@ impl UpstreamPool {
             .map_err(from_conn_error)
     }
 
+    async fn query_leased(
+        &self,
+        lease: &mut ConnectionLease<'_>,
+        query: &Query,
+        options: &DnsRequestOptions,
+    ) -> Result<Message, UpstreamError> {
+        // Arm before the await so aborting a fan-out leg also releases it.
+        lease.reserved = true;
+        let result = self.query_once(lease.conn.as_ref(), query, options).await;
+        if matches!(result, Err(UpstreamError::NoConnections)) {
+            lease.reserved = false;
+        }
+        result
+    }
+
     /// One query on `conn` bounded by the per-attempt budget.
     async fn query_once(
         &self,
@@ -1076,12 +1142,13 @@ impl UpstreamPool {
     /// application response (e.g. HTTP 503) takes precedence over a timeout.
     async fn race(
         &self,
-        pooled: &Arc<PooledConn>,
+        lease: &mut ConnectionLease<'_>,
         connector: &dyn DnsConnector,
         query: &Query,
         options: &DnsRequestOptions,
     ) -> (Arc<PooledConn>, Result<Message, UpstreamError>) {
-        let old_future = self.query_once(pooled.conn.as_ref(), query, options);
+        let pooled = lease.clone();
+        let old_future = self.query_leased(lease, query, options);
         tokio::pin!(old_future);
 
         let fresh_future = async {
@@ -1097,14 +1164,14 @@ impl UpstreamPool {
             fresh = &mut fresh_future => {
                 match fresh {
                     Some((conn, result @ (Ok(_) | Err(UpstreamError::Protocol(..))))) => {
-                        return (self.retire_and_pool(pooled, conn), result);
+                        return (self.retire_and_pool(&pooled, conn), result);
                     }
                     other => (old_future.await, other),
                 }
             }
             old = &mut old_future => {
                 if matches!(old, Ok(_) | Err(UpstreamError::Protocol(..))) {
-                    return (pooled.clone(), old);
+                    return (pooled, old);
                 }
                 (old, fresh_future.await)
             }
@@ -1119,10 +1186,10 @@ impl UpstreamPool {
                 _ => false,
             };
             if use_fresh {
-                return (self.retire_and_pool(pooled, fresh), result);
+                return (self.retire_and_pool(&pooled, fresh), result);
             }
         }
-        (pooled.clone(), old_result)
+        (pooled, old_result)
     }
 
     /// Pools a freshly dialed connection, cap-checked; when the cap is full
@@ -1135,11 +1202,7 @@ impl UpstreamPool {
         }
         conns.push(pooled);
         drop(conns);
-        // Wake one waiter for each slot on the new connection. Waking
-        // the entire backlog can exhaust retries before any stream finishes.
-        for _ in 0..self.config.max_active_requests {
-            self.stream_available.notify_one();
-        }
+        self.stream_available.release(self.config.max_active_requests);
         true
     }
 
@@ -1156,13 +1219,17 @@ impl UpstreamPool {
         old.dead.store(true, Ordering::Relaxed);
         let mut conns = self.conns.lock().unwrap_or_else(|e| e.into_inner());
         let retired = Self::purge_dead(&mut conns);
-        if self.stream_conn_count(&conns) < self.config.max_conns as usize {
+        let inserted = self.stream_conn_count(&conns) < self.config.max_conns as usize;
+        if inserted {
             conns.push(fresh_pooled.clone());
         }
         // When the cap is full the fresh connection is not pooled: it still
         // serves this query and `PooledConn`'s Drop closes it afterwards.
         drop(conns);
         drop(retired);
+        if inserted {
+            self.stream_available.release(self.config.max_active_requests);
+        }
         fresh_pooled
     }
 
@@ -1189,7 +1256,7 @@ impl UpstreamPool {
     /// maintenance ticks. A connection is only reusable by connectors of
     /// the same transport: after a UDP truncation the TCP connector must
     /// dial a real TCP connection instead of reusing the (same-IP) UDP one.
-    fn find_reusable(&self, connector: &dyn DnsConnector) -> Option<ConnectionLease> {
+    fn find_reusable(&self, connector: &dyn DnsConnector) -> Option<ConnectionLease<'_>> {
         let mut conns = self.conns.lock().unwrap_or_else(|e| e.into_inner());
         let retired = Self::purge_dead(&mut conns);
         let existing = conns
@@ -1200,7 +1267,7 @@ impl UpstreamPool {
                     && !pooled.dead.load(Ordering::Relaxed)
             })
             .min_by_key(|pooled| pooled.load())
-            .map(|pooled| pooled.borrow(self.clock.now_ms()));
+            .map(|pooled| pooled.borrow(self));
         drop(conns);
         drop(retired);
         existing
@@ -1219,7 +1286,7 @@ impl UpstreamPool {
     async fn acquire(
         &self,
         connector: &dyn DnsConnector,
-    ) -> Result<Option<ConnectionLease>, UpstreamError> {
+    ) -> Result<Option<ConnectionLease<'_>>, UpstreamError> {
         // Fast path: reuse a live, non-dead connection for this endpoint.
         if let Some(pooled) = self.find_reusable(connector) {
             return Ok(Some(pooled));
@@ -1295,7 +1362,7 @@ impl UpstreamPool {
                         && !p.dead.load(Ordering::Relaxed)
                 })
                 .min_by_key(|p| p.load())
-                .map(|p| p.borrow(self.clock.now_ms()))
+                .map(|p| p.borrow(self))
             {
                 drop(conns);
                 // The connection we just built will not serve this query:
@@ -1303,10 +1370,18 @@ impl UpstreamPool {
                 // never pooled) so the shutdown contract holds.
                 return Ok(Some(existing));
             }
-            return Ok(Some(pooled.borrow(self.clock.now_ms())));
+            let mut lease = pooled.borrow(self);
+            lease.availability = None; // Transient connection, never reusable by waiters.
+            return Ok(Some(lease));
         }
-        let lease = pooled.borrow(self.clock.now_ms());
+        let mut lease = pooled.borrow(self);
         conns.push(pooled);
+        drop(conns);
+        if let Some(availability) = lease.availability {
+            // The caller owns one slot. A warm-up immediately drops the lease.
+            lease.reserved = true;
+            availability.release(self.config.max_active_requests.saturating_sub(1));
+        }
         Ok(Some(lease))
     }
 
