@@ -141,7 +141,7 @@ impl LanNetworkMemberConfig {
     pub fn validate_iface(&self, iface: &NetworkIfaceConfig) -> Result<(), LanNetworkConfigError> {
         if self.iface_name != iface.name
             || iface.create_dev_type == CreateDevType::Bridge
-            || !matches!(iface.zone_type, IfaceZoneType::Lan | IfaceZoneType::Undefined)
+            || iface.zone_type != IfaceZoneType::Lan
             || iface.controller_name.is_some()
         {
             return Err(LanNetworkConfigError::InvalidMember {

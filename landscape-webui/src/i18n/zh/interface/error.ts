@@ -11,6 +11,10 @@ export default {
   "iface.invalid_vlan_name":
     "VLAN 网卡名称 '{name}' 无效（仅允许 1～{max_len} 位 ASCII 字母、数字、'.'、'-' 或 '_'，不能为 lo 且不能有首尾空格）",
   "iface.invalid_vlan_id": "无效的 VLAN ID {vlan_id}（有效范围为 1～4094）",
+  "iface.vlan_parent_zone":
+    "请选择 LAN 或未分区网卡作为 VLAN 父接口，并确认网卡“{name}”未加入自定义网桥。",
+  "iface.has_vlan_children":
+    "网卡“{name}”仍有 VLAN 子接口“{child}”，请先移除子接口。",
   "iface.invalid_vlan_parent": "无效的 VLAN 父网卡 '{name}'",
   "iface.vlan_already_exists": "VLAN 网卡 '{name}' 已存在",
   "iface.not_a_vlan": "网卡 '{name}' 不是受管 VLAN 网卡，不能按 VLAN 删除",

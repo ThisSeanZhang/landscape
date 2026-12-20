@@ -68,6 +68,31 @@ impl LanNetworkService {
             .ok_or_else(|| DbError::Validation(LanNetworkConfigError::UnknownNetwork { id }.into()))
     }
 
+    async fn check_direct_binding(&self, mode: &LanNetworkMode) -> Result<(), DbError> {
+        use landscape_common::domain::iface::{DeviceKind, DeviceType};
+        let LanNetworkMode::Interface { iface_name, create_bridge: false } = mode else {
+            return Ok(());
+        };
+        // Offline interfaces may be configured before they appear.
+        let Some(iface) = crate::get_iface_by_name(iface_name).await else {
+            return Ok(());
+        };
+        if matches!(iface.dev_type, DeviceType::Ppp) {
+            return Err(DbError::Validation(
+                LanNetworkConfigError::IfaceInUse { iface_name: iface_name.clone() }.into(),
+            ));
+        }
+        if matches!(iface.dev_kind, DeviceKind::Vlan) {
+            crate::config_service::iface_service::validate_external_vlan(
+                &self.ifaces,
+                &iface,
+                &crate::get_all_devices().await,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub async fn create(
         &self,
         config: CreateLanNetworkConfig,
@@ -80,11 +105,13 @@ impl LanNetworkService {
                 LanNetworkConfigError::IfaceInUse { iface_name: iface_name.clone() }.into(),
             ));
         }
+        self.check_direct_binding(&config.mode).await?;
         Ok(self.networks.checked_upsert(config.into()).await?.new)
     }
 
     pub async fn update(&self, config: LanNetworkConfig) -> Result<LanNetworkConfig, DbError> {
         let _guard = self.topology_lock.lock().await;
+        self.check_direct_binding(&config.mode).await?;
         self.networks.update_network(config).await
     }
 

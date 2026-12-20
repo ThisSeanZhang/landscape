@@ -181,14 +181,15 @@ macro_rules! define_store {
 
             async fn import_init_config_in_transaction(
                 txn: &DatabaseTransaction,
-                cfg: InitConfig,
+                mut cfg: InitConfig,
             ) -> Result<(), DbError> {
                 // Imports insert active models directly, bypassing checked_upsert.
                 for iface in &cfg.ifaces {
                     iface.validate()?;
                 }
-                let vlans = crate::iface::repository::validate_vlan_parents(&cfg.ifaces)?;
+                let vlans = crate::iface::repository::validate_vlan_parents(&cfg)?;
                 crate::wan_link::repository::validate_carrier_bindings(&cfg.wan_links, &vlans)?;
+                crate::lan_network::repository::restore_legacy_lan_zones(&mut cfg);
                 for route in &cfg.static_routes {route.validate()?;}
                 crate::lan_network::orphan::replace(txn, cfg.orphan_lan_services).await?;
                 truncate_tables_reverse!(

@@ -161,6 +161,30 @@ fn ip(command: &str) {
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
+async fn direct_lan_checks_external_vlan_parent_on_create_and_update() -> Result<()> {
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let service = setup().await;
+    let mut wan = NetworkIfaceConfig::crate_bridge("wan0".into(), Some(IfaceZoneType::Wan));
+    wan.create_dev_type = CreateDevType::NoNeedToCreate;
+    service.ifaces.checked_upsert(wan).await?;
+    ip("link add wan0 type dummy");
+    ip("link add p0 type dummy");
+    ip("link add link wan0 name blocked type vlan id 41");
+    ip("link add link p0 name allowed type vlan id 41");
+    let direct = |name: &str| -> CreateLanNetworkConfig {
+        serde_json::from_value(json!({"mode":{"t":"interface","iface_name":name}})).unwrap()
+    };
+    assert!(service.create(direct("blocked")).await.is_err());
+    let mut lan = service.create(direct("allowed")).await?;
+    lan.mode = direct("blocked").mode;
+    assert!(service.update(lan.clone()).await.is_err());
+    assert_eq!(service.get(lan.id).await?.iface_name(), "allowed");
+    assert!(service.ifaces.find_by_id("allowed".into()).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
 async fn startup_uses_network_members_and_only_creates_svis() -> Result<()> {
     assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
     let db = LandscapeDBServiceProvider::mem_test_db().await;

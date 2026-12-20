@@ -20,6 +20,20 @@ export function isLanIface(d: NetDev) {
   );
 }
 
+export function canHostVlan(dev: NetDev, topology: LanTopology) {
+  if (dev.dev_kind === "bridge" || dev.dev_kind === "vlan") return false;
+  if (dev.zone_type === "wan") return false;
+  if (dev.controller_name && dev.controller_name !== "ld_sw") return false;
+  const memberships = topology.members.filter((m) => m.iface_name === dev.name);
+  if (!memberships.length)
+    return dev.controller_id === undefined && !dev.controller_name;
+  return memberships.every((m) =>
+    topology.networks.some(
+      (n) => n.id === m.lan_network_id && n.mode.t === "vlan_filtering",
+    ),
+  );
+}
+
 export function nativeOnly(d: NetDev) {
   return (
     d.create_dev_type?.t === "vlan" ||
@@ -76,6 +90,13 @@ function validIfaceName(name: string) {
 
 // A direct binding can use an external bridge, including docker0.
 export function directIfaceOptions(devs: NetDev[], topology: LanTopology) {
+  const byIndex = new Map(devs.map((d) => [d.index, d]));
+  function hasInvalidParent(dev: NetDev) {
+    if (!dev.present || dev.dev_kind !== "vlan") return false;
+    if (dev.peer_link_id === undefined) return true;
+    const parent = byIndex.get(dev.peer_link_id);
+    return !parent || !canHostVlan(parent, topology);
+  }
   const used = new Set([
     ...topology.networks.map(lanIface),
     ...topology.members.map((m) => m.iface_name),
@@ -90,6 +111,9 @@ export function directIfaceOptions(devs: NetDev[], topology: LanTopology) {
       disabled:
         used.has(d.name) ||
         d.zone_type === "wan" ||
+        d.dev_type === "ppp" ||
+        hasInvalidParent(d) ||
+        (d.managed && d.zone_type !== "lan") ||
         d.controller_id !== undefined ||
         !!d.controller_name,
     }))

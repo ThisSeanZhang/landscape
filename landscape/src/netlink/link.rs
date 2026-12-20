@@ -56,6 +56,15 @@ pub async fn create_bridge(name: String) -> bool {
 }
 
 pub async fn create_vlan(name: String, parent_index: u32, vlan_id: u16) -> bool {
+    create_vlan_with_state(&name, parent_index, vlan_id, false).await
+}
+
+pub(crate) async fn create_vlan_with_state(
+    name: &str,
+    parent_index: u32,
+    vlan_id: u16,
+    up: bool,
+) -> bool {
     use rtnetlink::LinkVlan;
 
     let handle = match create_handle() {
@@ -65,7 +74,18 @@ pub async fn create_vlan(name: String, parent_index: u32, vlan_id: u16) -> bool 
             return false;
         }
     };
-    match handle.link().add(LinkVlan::new(&name, parent_index, vlan_id).build()).execute().await {
+    let vlan = LinkVlan::new(name, parent_index, vlan_id);
+    let vlan = if up { vlan.up() } else { vlan };
+    let result = handle.link().add(vlan.build()).execute().await;
+    // Linux refuses IFF_UP on a VLAN whose parent is administratively down.
+    // Keep it configurable without changing the parent's administrative state.
+    let result = match result {
+        Err(rtnetlink::Error::NetlinkError(err)) if up && err.raw_code() == -libc::ENETDOWN => {
+            handle.link().add(LinkVlan::new(name, parent_index, vlan_id).build()).execute().await
+        }
+        result => result,
+    };
+    match result {
         Ok(()) => true,
         Err(e) => {
             tracing::error!(
@@ -74,6 +94,16 @@ pub async fn create_vlan(name: String, parent_index: u32, vlan_id: u16) -> bool 
             false
         }
     }
+}
+
+/// Delete the exact interface checked by the service, without resolving a reused name.
+pub(crate) async fn delete_link_by_index(index: u32) -> bool {
+    let Ok(handle) = create_handle() else { return false };
+    if let Err(error) = handle.link().del(index).execute().await {
+        tracing::error!(index, %error, "failed to delete interface");
+        return false;
+    }
+    true
 }
 
 pub async fn delete_link(name: String) -> bool {

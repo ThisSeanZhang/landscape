@@ -268,7 +268,7 @@ impl LanNetworkMemberRepository {
                     result.insert(id, change.new);
                 }
             }
-            super::repository::validate_ownership(&read_topology(txn).await?)?;
+            super::repository::validate_ownership(txn, &read_topology(txn).await?).await?;
             Ok(result.into_values().collect())
         })
     }

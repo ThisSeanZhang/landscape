@@ -49,7 +49,10 @@ export default {
   shaping: "含限速配置",
   references: "请先修改以下配置，解除对链路的引用。",
   direct: "直接关联",
-  lan_conflict: "网卡正在以下 LAN 中使用。请先解除关联，再切换到 WAN。",
+  vlan_parent_required: "新建 VLAN 网卡（需 LAN 或未分区网卡）",
+  vlan_bridge_conflict: "新建 VLAN 网卡（请先退出独立网桥）",
+  vlan_parent_conflict: "请先删除以下 VLAN 子接口，再将父网卡切换到 WAN。",
+  lan_conflict: "请先解除以下 LAN 关联，再离开 LAN 区域。",
   keep_lan: "以下 LAN 关联将保留",
   keep_children: "以下 VLAN 子接口及其配置将保留",
   change_zone_warning_1:

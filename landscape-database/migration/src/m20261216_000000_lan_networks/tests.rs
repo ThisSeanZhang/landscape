@@ -65,10 +65,14 @@ async fn migrate_independent_lans_and_preserve_legacy_bindings() {
     );
     assert_eq!(scalar(&db, "SELECT COUNT(*) FROM lan_networks WHERE enable_routing").await, 1);
     assert_eq!(
-        scalar(&db, "SELECT COUNT(*) FROM net_iface_configs i
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM net_iface_configs i
             JOIN lan_network_members m ON m.iface_name = i.name
             JOIN lan_networks n ON n.id = m.lan_network_id
-            WHERE n.iface_name = 'guest' AND i.zone_type = 'undefined' AND i.controller_name IS NULL").await,
+            WHERE n.iface_name = 'guest' AND i.zone_type = 'lan' AND i.controller_name IS NULL"
+        )
+        .await,
         2
     );
     assert_eq!(
@@ -82,6 +86,25 @@ async fn migrate_independent_lans_and_preserve_legacy_bindings() {
     down_transactional::<Migrator, _>(&db, Some(1)).await.unwrap();
     assert_eq!(scalar(&db, "SELECT COUNT(*) FROM net_iface_configs").await, 11);
     assert_eq!(scalar(&db,"SELECT COUNT(*) FROM net_iface_configs WHERE controller_name='guest' AND zone_type='undefined'").await,2);
+    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM net_iface_configs WHERE name='trunk' AND controller_name='br_lan' AND zone_type='lan'").await, 1);
+}
+
+#[tokio::test]
+async fn wan_route_conflict_does_not_reassign_a_bridge_port() {
+    let db = legacy_db().await;
+    db.execute_unprepared(
+        r#"
+        INSERT INTO net_iface_configs(name, zone_type, create_dev_type, controller_name) VALUES
+          ('br_lan','lan','{"t":"bridge"}',NULL),
+          ('uplink','undefined','{"t":"no_need_to_create"}','br_lan');
+        INSERT INTO route_wan_service_configs(iface_name,enable) VALUES ('uplink',1);
+    "#,
+    )
+    .await
+    .unwrap();
+    let error = up_transactional::<Migrator, _>(&db, Some(1)).await.unwrap_err();
+    assert!(error.to_string().contains("unsupported LAN member uplink"), "{error}");
+    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM net_iface_configs WHERE name='uplink' AND controller_name='br_lan' AND zone_type='undefined'").await, 1);
 }
 
 #[tokio::test]

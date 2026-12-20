@@ -68,7 +68,28 @@ async fn wire_vid_and_switch_vid_are_mutually_exclusive_in_both_directions() {
 }
 
 #[tokio::test]
-async fn unassigned_interfaces_can_join_but_wan_is_rejected_in_both_directions() {
+async fn active_lan_ports_can_host_standalone_vlans_with_distinct_vids() {
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let interfaces = db.iface_store();
+    let networks = db.lan_network_store();
+    let members = db.lan_network_member_store();
+    let lan = networks.checked_upsert(network(10)).await.unwrap().new;
+    interfaces.checked_upsert(port("p0")).await.unwrap();
+    members.checked_upsert(member(&lan, "p0", false)).await.unwrap();
+    interfaces.checked_upsert(vlan("wan0", "p0", 41)).await.unwrap();
+    vid_conflict(interfaces.checked_upsert(vlan("bad", "p0", 10)).await.unwrap_err(), 10);
+    vid_conflict(networks.checked_upsert(network(41)).await.unwrap_err(), 41);
+
+    interfaces.checked_upsert(port("p1")).await.unwrap();
+    interfaces.checked_upsert(vlan("guest", "p1", 42)).await.unwrap();
+    let direct =
+        serde_json::from_value(json!({"mode":{"t":"interface","iface_name":"p1"}})).unwrap();
+    networks.checked_upsert(direct).await.unwrap();
+    interfaces.checked_upsert(vlan("office", "p1", 43)).await.unwrap();
+}
+
+#[tokio::test]
+async fn only_lan_interfaces_can_join_and_members_must_detach_before_leaving() {
     let db = LandscapeDBServiceProvider::mem_test_db().await;
     let interfaces = db.iface_store();
     let members = db.lan_network_member_store();
@@ -76,7 +97,15 @@ async fn unassigned_interfaces_can_join_but_wan_is_rejected_in_both_directions()
     let mut nic = port("p0");
     nic.zone_type = IfaceZoneType::Undefined;
     let mut nic = interfaces.checked_upsert(nic).await.unwrap().new;
+    assert!(members.checked_upsert(member(&lan, "p0", true)).await.is_err());
+    let direct =
+        serde_json::from_value(json!({"mode":{"t":"interface","iface_name":"p0"}})).unwrap();
+    assert!(db.lan_network_store().checked_upsert(direct).await.is_err());
+    nic.zone_type = IfaceZoneType::Lan;
+    let mut nic = interfaces.checked_upsert(nic).await.unwrap().new;
     let binding = members.checked_upsert(member(&lan, "p0", true)).await.unwrap().new;
+    nic.zone_type = IfaceZoneType::Undefined;
+    assert!(interfaces.checked_upsert(nic.clone()).await.is_err());
     nic.zone_type = IfaceZoneType::Wan;
     assert!(matches!(
         interfaces.checked_upsert(nic).await,
@@ -90,7 +119,7 @@ async fn unassigned_interfaces_can_join_but_wan_is_rejected_in_both_directions()
         Err(DbError::Validation(ServiceConfigError::LanNetwork(Error::InvalidMember { .. })))
     ));
     let saved = interfaces.find_by_id("p0".into()).await.unwrap().unwrap();
-    assert_eq!(saved.zone_type, IfaceZoneType::Undefined);
+    assert_eq!(saved.zone_type, IfaceZoneType::Lan);
     assert_eq!(members.list().await.unwrap(), vec![binding]);
 }
 
@@ -295,18 +324,23 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
     assert!(db.iface_store().find_by_id("office".into()).await.unwrap().is_none());
     let port = db.iface_store().find_by_id("p0".into()).await.unwrap().unwrap();
     assert!(port.controller_name.is_none());
-    assert_eq!(port.zone_type, IfaceZoneType::Undefined);
+    assert_eq!(port.zone_type, IfaceZoneType::Lan);
     assert_eq!(networks.iface_for_network(lan.id).await.unwrap(), "office");
     let pending = networks.list_orphans().await.unwrap();
     let id = pending[0].id;
+    // Simulate a snapshot exported before membership required the LAN zone.
+    let mut ifaces = db.iface_store().list().await.unwrap();
+    ifaces.iter_mut().find(|i| i.name == "p0").unwrap().zone_type = IfaceZoneType::Undefined;
     let snapshot = InitConfig {
         lan_networks: networks.list().await.unwrap(),
-        ifaces: db.iface_store().list().await.unwrap(),
+        ifaces,
         lan_network_members: db.lan_network_member_store().list().await.unwrap(),
         orphan_lan_services: pending,
         ..Default::default()
     };
     db.truncate_and_fit_from(Some(snapshot)).await.unwrap();
+    let restored = db.iface_store().find_by_id("p0".into()).await.unwrap().unwrap();
+    assert_eq!(restored.zone_type, IfaceZoneType::Lan);
     assert_eq!(db.lan_network_member_store().members(lan.id).await.unwrap()[0].iface_name, "p0");
     assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
     networks.assign_orphan(id, lan.id).await.unwrap();
@@ -375,6 +409,50 @@ async fn import_cannot_claim_switch_interfaces_on_error() {
         ));
         assert_eq!(networks.list().await.unwrap(), original);
     }
+}
+
+#[tokio::test]
+async fn warm_upgrade_makes_legacy_bridge_members_editable_without_reimport() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("upgrade.sqlite");
+    super::test_support::create_legacy_lan_db(&path).await.unwrap();
+    let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+    let interfaces = db.iface_store();
+    let members = db.lan_network_member_store();
+    let mut port = interfaces.find_by_id("p0".into()).await.unwrap().unwrap();
+    assert_eq!(port.zone_type, IfaceZoneType::Lan);
+    assert!(port.controller_name.is_none());
+    port.enable_in_boot = !port.enable_in_boot;
+    let saved = interfaces.checked_upsert(port.clone()).await.unwrap().new;
+    assert_eq!(saved.enable_in_boot, port.enable_in_boot);
+
+    let bridge = db
+        .lan_network_store()
+        .list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|lan| lan.iface_name() == "br_lan")
+        .unwrap();
+    let binding = members.find_by_id((bridge.id, port.name.clone())).await.unwrap().unwrap();
+    let updated = members
+        .save_member(bridge.id, port.name.clone(), false, Some(binding.update_at))
+        .await
+        .unwrap();
+    members
+        .replace_iface_memberships(
+            &port.name,
+            &[(bridge.id, updated.update_at)].into(),
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+    let restored = members
+        .replace_iface_memberships(&port.name, &Default::default(), &[(bridge.id, false)].into())
+        .await
+        .unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].lan_network_id, bridge.id);
 }
 
 #[tokio::test]
@@ -495,6 +573,66 @@ async fn release_vid_before_reuse_even_if_routing_is_off() {
     repo.update_network(b).await.unwrap();
     staged.mode = network(20).mode;
     repo.update_network(staged).await.unwrap();
+}
+
+#[tokio::test]
+async fn traditional_bridges_and_vlan_parents_are_exclusive_in_both_orders() {
+    let db = LandscapeDBServiceProvider::mem_test_db().await;
+    let networks = db.lan_network_store();
+    let members = db.lan_network_member_store();
+    let ifaces = db.iface_store();
+    let bridge = networks
+        .checked_upsert(
+            serde_json::from_value(json!({
+                "mode":{"t":"interface","iface_name":"office","create_bridge":true}
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .new;
+    ifaces.checked_upsert(port("p0")).await.unwrap();
+    members.save_member(bridge.id, "p0".into(), false, None).await.unwrap();
+    let child = vlan("guest", "p0", 41);
+    assert!(matches!(
+        ifaces.checked_upsert(child.clone()).await,
+        Err(DbError::Validation(ServiceConfigError::Iface(
+            landscape_common::domain::iface::IfaceConfigError::VlanParentZone { .. }
+        )))
+    ));
+    assert!(ifaces.ensure_vlan_parent("p0").await.is_err());
+    assert!(ifaces.checked_upsert(vlan("nested", "office", 42)).await.is_err());
+    members.delete_and_get((bridge.id, "p0".into())).await.unwrap();
+    ifaces.checked_upsert(child.clone()).await.unwrap();
+    assert!(members.save_member(bridge.id, "p0".into(), false, None).await.is_err());
+    assert!(
+        members
+            .replace_iface_memberships("p0", &Default::default(), &[(bridge.id, false)].into())
+            .await
+            .is_err()
+    );
+    assert!(members.list().await.unwrap().is_empty());
+
+    let mut switched = networks.checked_upsert(network(10)).await.unwrap().new;
+    members.save_member(switched.id, "p0".into(), false, None).await.unwrap();
+    switched.mode =
+        serde_json::from_value(json!({"t":"interface","iface_name":"newbr","create_bridge":true}))
+            .unwrap();
+    assert!(networks.update_network(switched.clone()).await.is_err());
+
+    let snapshot = InitConfig {
+        ifaces: vec![child, port("p0")],
+        lan_network_members: vec![member(&bridge, "p0", false)],
+        lan_networks: vec![bridge],
+        ..Default::default()
+    };
+    assert!(matches!(
+        db.truncate_and_fit_from(Some(snapshot)).await,
+        Err(DbError::Validation(ServiceConfigError::Iface(
+            landscape_common::domain::iface::IfaceConfigError::HasVlanChildren { .. }
+        )))
+    ));
+    assert_eq!(networks.find_by_id(switched.id).await.unwrap().unwrap().vid(), Some(10));
 }
 
 #[tokio::test]

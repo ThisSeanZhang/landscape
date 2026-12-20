@@ -17,7 +17,8 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: [] }>();
 const { t } = useI18n();
-const { topology, ifaces, busy, saveMemberships } = useLanEditor();
+const { topology, ifaces, busy, saveMemberships, hasVlanChildren } =
+  useLanEditor();
 const snapshot = topology.value;
 const conflict = ref(false);
 const id = props.network.id!;
@@ -40,7 +41,9 @@ const options = computed(() =>
         label: dev.name,
         native: modes.native,
         tagged: allowTagged,
-        disabled: !modes.native && !allowTagged,
+        disabled:
+          (!modes.native && !allowTagged) ||
+          (props.network.mode.t === "interface" && hasVlanChildren(dev)),
       },
     ];
   }),

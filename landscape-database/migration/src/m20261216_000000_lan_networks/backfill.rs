@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use super::{Member, Network};
 use crate::tables::{
-    container::ContainerNetworks, iface::NetIfaceConfigs as Iface, wan_link::WanLinks,
+    container::ContainerNetworks, iface::NetIfaceConfigs as Iface,
+    route::RouteWanServiceConfigs as WanRoute, wan_link::WanLinks,
 };
 
 #[derive(FromQueryResult)]
@@ -55,6 +56,7 @@ pub(super) async fn plan(manager: &SchemaManager<'_>) -> Result<Vec<PlannedNetwo
     let mut reserved = BTreeSet::<String>::new();
     for query in [
         Query::select().column(WanLinks::AttachIfaceName).from(WanLinks::Table).to_owned(),
+        Query::select().column(WanRoute::IfaceName).from(WanRoute::Table).to_owned(),
         Query::select()
             .column(ContainerNetworks::BridgeName)
             .from(ContainerNetworks::Table)
@@ -172,8 +174,13 @@ pub(super) async fn write(
         if !bridge {
             continue;
         }
-        let settings = json!({"kind":root.create_dev_type,"boot":root.enable_in_boot,"wifi":root.wifi_mode,
-            "cpu":root.xps_rps});
+        // Older releases attached unassigned ports to the bridge. Preserve their
+        // original zones for downgrade before moving membership to the LAN tables.
+        let zones: BTreeMap<_, _> = members.iter().map(|m| (&m.name, &m.zone_type)).collect();
+        let settings = json!({
+            "kind": root.create_dev_type, "boot": root.enable_in_boot,
+            "wifi": root.wifi_mode, "cpu": root.xps_rps, "zones": zones,
+        });
         let remember = Query::insert()
             .into_table(Old::Table)
             .columns([Old::Id, Old::IfaceName, Old::Settings])
@@ -200,6 +207,7 @@ pub(super) async fn write(
             let release = Query::update()
                 .table(Iface::Table)
                 .value(Iface::ControllerName, Option::<String>::None)
+                .value(Iface::ZoneType, "lan")
                 .and_where(Expr::col(Iface::Name).eq(member.name))
                 .to_owned();
             db.execute(backend.build(&release)).await?;
@@ -267,7 +275,6 @@ pub(super) async fn restore(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
             let child: String = member.try_get_by_index(0)?;
             let mut update = Query::update();
             update.table(Iface::Table).value(Iface::ControllerName, name.clone());
-            // Only earlier development builds rewrote and backed up member zones.
             if let Some(zone) = s["zones"][&child].as_str() {
                 update.value(Iface::ZoneType, zone);
             }

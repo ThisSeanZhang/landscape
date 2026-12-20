@@ -56,6 +56,16 @@ pub enum IfaceConfigError {
     #[api_error(id = "iface.invalid_vlan_parent", status = 422)]
     InvalidVlanParent { name: String },
 
+    #[error(
+        "Interface '{name}' must be LAN or unassigned and outside any custom bridge to host standalone VLAN interfaces"
+    )]
+    #[api_error(id = "iface.vlan_parent_zone", status = 409)]
+    VlanParentZone { name: String },
+
+    #[error("Interface '{name}' still has VLAN interface '{child}'")]
+    #[api_error(id = "iface.has_vlan_children", status = 409)]
+    HasVlanChildren { name: String, child: String },
+
     #[error("VLAN interface '{name}' already exists")]
     #[api_error(id = "iface.vlan_already_exists", status = 409)]
     VlanAlreadyExists { name: String },

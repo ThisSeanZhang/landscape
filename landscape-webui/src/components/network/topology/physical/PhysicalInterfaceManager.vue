@@ -39,6 +39,7 @@ import { ifaceIcon } from "@/components/network/topology/ifaceIcon";
 import TopologyDetailPanel from "@/components/network/topology/TopologyDetailPanel.vue";
 import WifiModeChange from "@/components/network/wifi/WifiModeChange.vue";
 import type { NetDev } from "@/lib/network/dev";
+import { canHostVlan } from "@/lib/network/lan";
 import {
   buildPhysicalInventory,
   buildLanInventory,
@@ -575,9 +576,17 @@ function createMenuOptions(dev: NetDev, allowVlan: boolean) {
     disabled: !canCreateWan || busy,
   });
   if (allowVlan && dev.dev_type === "ethernet") {
+    const enabled = canHostVlan(dev, topology.value);
     options.push({
-      label: t("topology.physical.create_vlan_option"),
+      label: enabled
+        ? t("topology.physical.create_vlan_option")
+        : t(
+            dev.zone_type === IfaceZoneType.wan
+              ? "interface.vlan_parent_required"
+              : "interface.vlan_bridge_conflict",
+          ),
       key: "vlan",
+      disabled: !enabled,
     });
   }
   options.push({
@@ -593,7 +602,7 @@ function createMenuOptions(dev: NetDev, allowVlan: boolean) {
 function handleCreateSelect(key: string | number, dev: NetDev) {
   if (key === "wan") {
     editingWan.value = { dev };
-  } else if (key === "vlan") {
+  } else if (key === "vlan" && canHostVlan(dev, topology.value)) {
     vlanCreateParentIface.value = dev.name;
   } else if (key === "pppd") {
     pppdCreateAttachIface.value = dev.name;

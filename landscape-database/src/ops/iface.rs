@@ -319,6 +319,101 @@ mod tests {
         store.checked_upsert(vlan("eth1.41", "eth1")).await.unwrap();
     }
 
+    fn trunk(zone: IfaceZoneType) -> NetworkIfaceConfig {
+        let mut nic = NetworkIfaceConfig::crate_bridge("uplink".into(), Some(zone));
+        nic.create_dev_type = landscape_common::domain::iface::CreateDevType::NoNeedToCreate;
+        nic
+    }
+
+    #[tokio::test]
+    async fn vlan_parent_can_switch_between_lan_and_unassigned_but_not_wan() {
+        use landscape_common::database::ServiceConfigError;
+        use landscape_common::domain::iface::IfaceConfigError;
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let store = db.iface_store();
+        let parent = store.checked_upsert(trunk(IfaceZoneType::Undefined)).await.unwrap().new;
+        for (name, vid, zone) in
+            [("internet", 41, IfaceZoneType::Wan), ("home", 85, IfaceZoneType::Lan)]
+        {
+            let child =
+                NetworkIfaceConfig::create_vlan(name.into(), parent.name.clone(), vid, Some(zone));
+            store.checked_upsert(child).await.unwrap();
+        }
+        let mut next = parent;
+        for zone in [IfaceZoneType::Lan, IfaceZoneType::Undefined] {
+            next.zone_type = zone;
+            let (change, _) = db.iface_ops().change_zone_cascade(next).await.unwrap();
+            next = change.new;
+            next.zone_type = IfaceZoneType::Wan;
+            assert!(matches!(
+                db.iface_ops().change_zone_cascade(next.clone()).await,
+                Err(DbError::Validation(ServiceConfigError::Iface(
+                    IfaceConfigError::HasVlanChildren { .. }
+                )))
+            ));
+        }
+        store.delete_and_get("internet".into()).await.unwrap();
+        assert!(db.iface_ops().change_zone_cascade(next.clone()).await.is_err());
+        store.delete_and_get("home".into()).await.unwrap();
+        db.iface_ops().change_zone_cascade(next).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_vlan_can_be_retired_without_clearing_its_wan_parent() {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let store = db.iface_store();
+        store.upsert(trunk(IfaceZoneType::Wan)).await.unwrap();
+        let links = db.wan_link_store();
+        let wan = links.checked_upsert(pppd_link("uplink", "ppp0")).await.unwrap().new;
+        let mut child = store
+            .upsert(NetworkIfaceConfig::create_vlan(
+                "office".into(),
+                "uplink".into(),
+                41,
+                Some(IfaceZoneType::Lan),
+            ))
+            .await
+            .unwrap()
+            .new;
+        child.zone_type = IfaceZoneType::Undefined;
+        db.iface_ops().change_zone_cascade(child).await.unwrap();
+        db.iface_ops().delete_iface_cascade("office".into()).await.unwrap();
+        assert_eq!(links.list().await.unwrap(), vec![wan]);
+    }
+
+    #[tokio::test]
+    async fn vlan_parent_zone_rules_match_on_create_and_import() {
+        use landscape_common::domain::init::InitConfig;
+        let child = NetworkIfaceConfig::create_vlan("office".into(), "uplink".into(), 41, None);
+        for zone in [IfaceZoneType::Wan, IfaceZoneType::Lan] {
+            let db = LandscapeDBServiceProvider::mem_test_db().await;
+            let store = db.iface_store();
+            store.checked_upsert(trunk(zone.clone())).await.unwrap();
+            let allowed = zone == IfaceZoneType::Lan;
+            assert_eq!(store.checked_upsert(child.clone()).await.is_ok(), allowed);
+            assert_eq!(store.find_by_id(child.name.clone()).await.unwrap().is_some(), allowed);
+            for ifaces in
+                [vec![child.clone(), trunk(zone.clone())], vec![trunk(zone.clone()), child.clone()]]
+            {
+                let cfg = InitConfig { ifaces, ..Default::default() };
+                assert_eq!(db.truncate_and_fit_from(Some(cfg)).await.is_ok(), allowed);
+            }
+            assert_eq!(store.list().await.unwrap().len(), if allowed { 2 } else { 1 });
+        }
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let mut snapshot = InitConfig {
+            ifaces: vec![child, trunk(IfaceZoneType::Undefined)],
+            ..Default::default()
+        };
+        db.truncate_and_fit_from(Some(snapshot.clone())).await.unwrap();
+        snapshot.route_wans.push(RouteWanServiceConfig {
+            iface_name: "uplink".into(),
+            enable: true,
+            update_at: 0.0,
+        });
+        assert!(db.truncate_and_fit_from(Some(snapshot)).await.is_err());
+    }
+
     #[tokio::test]
     async fn standalone_vlan_cannot_have_another_vlan_parent_in_either_order() {
         use landscape_common::domain::init::InitConfig;

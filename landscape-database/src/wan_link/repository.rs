@@ -498,7 +498,7 @@ mod tests {
             // The VLAN device has a custom name. Its type determines the rule.
             let vlan = NetworkIfaceConfig::create_vlan(
                 "guest".into(),
-                "eth0".into(),
+                "trunk".into(),
                 100,
                 Some(IfaceZoneType::Wan),
             );
@@ -541,10 +541,10 @@ mod tests {
 
         let mut config = InitConfig {
             ifaces: vec![
-                iface("eth0", IfaceZoneType::Wan),
+                iface("trunk", IfaceZoneType::Undefined),
                 NetworkIfaceConfig::create_vlan(
                     "guest".into(),
-                    "eth0".into(),
+                    "trunk".into(),
                     100,
                     Some(IfaceZoneType::Wan),
                 ),

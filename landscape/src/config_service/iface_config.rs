@@ -83,26 +83,33 @@ pub fn create_from(iface: &SysIface) -> CreateDevType {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn iface(name: &str, index: u32, dev_kind: DeviceKind, dev_type: DeviceType) -> SysIface {
-        SysIface {
-            iface_name: name.to_string(),
-            index,
-            mac: None,
-            perm_mac: None,
-            dev_type,
-            dev_kind,
-            dev_status: DevState::Up,
-            controller_id: None,
-            carrier: true,
-            netns_id: None,
-            peer_link_id: None,
-            vlan_id: None,
-            is_wireless: false,
-        }
+pub(super) fn test_iface(
+    name: &str,
+    index: u32,
+    dev_kind: DeviceKind,
+    dev_type: DeviceType,
+) -> SysIface {
+    SysIface {
+        iface_name: name.to_string(),
+        index,
+        mac: None,
+        perm_mac: None,
+        dev_type,
+        dev_kind,
+        dev_status: DevState::Up,
+        controller_id: None,
+        carrier: true,
+        netns_id: None,
+        peer_link_id: None,
+        vlan_id: None,
+        is_wireless: false,
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_iface as iface;
+    use super::*;
 
     #[test]
     fn from_live_iface_fills_vlan_parent_and_bridge_controller() {

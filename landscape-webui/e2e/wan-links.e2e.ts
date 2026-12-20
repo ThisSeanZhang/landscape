@@ -2,7 +2,12 @@ import { expect, test } from "./fixtures";
 
 import type { Page } from "@playwright/test";
 
-async function mockNic(page: Page, zone = "wan", withVlan = false) {
+async function mockNic(
+  page: Page,
+  zone = "wan",
+  withVlan = false,
+  controllerId?: number,
+) {
   const vlan = {
     config: {
       name: "guest",
@@ -37,6 +42,7 @@ async function mockNic(page: Page, zone = "wan", withVlan = false) {
               status: {
                 iface_name: "eth0",
                 index: 4,
+                controller_id: controllerId,
                 dev_kind: "unknow",
                 dev_type: "ethernet",
                 dev_status: { t: "up" },
@@ -56,7 +62,7 @@ async function mockNic(page: Page, zone = "wan", withVlan = false) {
 test("a VLAN interface creates a direct link without another tag selector", async ({
   page,
 }) => {
-  await mockNic(page, "wan", true);
+  await mockNic(page, "undefined", true);
   let saved: { vlan?: { t: string } } | undefined;
   await page.route("**/api/v1/services/wan-links", (route) => {
     if (route.request().method() === "POST") {
@@ -87,7 +93,7 @@ test("a VLAN interface creates a direct link without another tag selector", asyn
 test("an existing nested VLAN needs explicit removal before saving", async ({
   page,
 }) => {
-  await mockNic(page, "wan", true);
+  await mockNic(page, "undefined", true);
   const endpoint = "**/api/v1/services/wan-links";
   const link = {
     id: "legacy",
@@ -267,6 +273,114 @@ async function openZone(page: Page) {
   return page.getByRole("dialog").filter({ hasText: "Change Interface Zone" });
 }
 
+for (const zone of ["undefined", "lan"]) {
+  test(`standalone VLAN creation is available in zone ${zone}`, async ({
+    page,
+  }) => {
+    const active = zone === "lan";
+    await mockNic(page, zone, false, active ? 8 : undefined);
+    const topology = active
+      ? {
+          networks: [
+            {
+              id: "office",
+              name: "Office",
+              mode: { t: "vlan_filtering", vid: 24 },
+            },
+          ],
+          members: [
+            { lan_network_id: "office", iface_name: "eth0", tagged: false },
+          ],
+        }
+      : { networks: [], members: [] };
+    await page.route("**/api/v1/services/lan-networks/topology", (r) =>
+      r.fulfill({ json: { data: topology } }),
+    );
+    await page.route("**/api/v1/interfaces/vlan", (route) =>
+      route.fulfill({ json: { data: null } }),
+    );
+    await page.goto("/topology/physical");
+    await page.getByTitle("Create sub-interface / config").click();
+    await page.getByText("New VLAN Interface", { exact: true }).click();
+    const dialog = page
+      .getByRole("dialog")
+      .filter({ hasText: "Create VLAN Interface" });
+    const pending = page.waitForRequest("**/api/v1/interfaces/vlan");
+    await dialog.getByRole("button", { name: "Create", exact: true }).click();
+    expect((await pending).postDataJSON()).toMatchObject({
+      parent_iface_name: "eth0",
+      vlan_id: 100,
+    });
+  });
+}
+
+test("VLAN parents can switch to LAN but must remove children before switching to WAN", async ({
+  page,
+}) => {
+  await mockNic(page, "undefined", true);
+  await page.route("**/api/v1/services/wan-links", (r) =>
+    r.fulfill({ json: { data: [] } }),
+  );
+  await page.route("**/api/v1/services/lan-networks/topology", (r) =>
+    r.fulfill({ json: { data: { networks: [], members: [] } } }),
+  );
+  const modal = await openZone(page);
+  const confirm = modal.getByRole("button", { name: "Confirm", exact: true });
+  await modal.getByText("WAN", { exact: true }).click();
+  await expect(modal).toContainText("Remove these VLAN interfaces");
+  await expect(modal).not.toContainText("Changing zones removes");
+  await expect(modal).toContainText("guest");
+  await expect(confirm).toBeDisabled();
+  await modal.getByText("LAN", { exact: true }).click();
+  await expect(modal).toContainText("VLAN interfaces and settings to keep");
+  await expect(modal).toContainText("guest");
+  await expect(confirm).toBeEnabled();
+});
+
+test("an office bridge member cannot create a standalone VLAN", async ({
+  page,
+}) => {
+  await mockNic(page, "lan", false, 8);
+  await page.route("**/api/v1/services/lan-networks/topology", (r) =>
+    r.fulfill({
+      json: {
+        data: {
+          networks: [
+            {
+              id: "office",
+              name: "Office",
+              mode: {
+                t: "interface",
+                iface_name: "office",
+                create_bridge: true,
+              },
+            },
+          ],
+          members: [
+            { lan_network_id: "office", iface_name: "eth0", tagged: false },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto("/topology/physical?iface=eth0");
+  await page.getByTitle("Create sub-interface / config").first().click();
+  await expect(page.getByText(/detach from the bridge first/)).toBeVisible();
+});
+
+test("the WAN menu disables standalone VLAN creation", async ({ page }) => {
+  await mockNic(page, "wan");
+  await page.goto("/topology/physical");
+  await page.getByTitle("Create sub-interface / config").click();
+  const entry = page.getByText(/requires LAN or Unassigned/);
+  await expect(entry).toBeVisible();
+  await expect(
+    entry
+      .locator("xpath=ancestor::*[contains(@class, 'n-dropdown-option-body')]")
+      .last(),
+  ).toHaveClass(/disabled/);
+});
+
 test("unchanged zones and WAN links in use cannot be removed", async ({
   page,
 }) => {
@@ -347,6 +461,10 @@ test("WAN conversion lists existing LAN membership and links to the LAN", async 
   );
   const modal = await openZone(page);
   await modal.getByText("WAN", { exact: true }).click();
+  await expect(
+    modal.getByRole("button", { name: "Confirm", exact: true }),
+  ).toBeDisabled();
+  await modal.getByText("Unassigned", { exact: true }).click();
   const lan = modal.getByRole("link", { name: /Office.*VLAN 24.*Tagged/ });
   await expect(lan).toBeVisible();
   await expect(

@@ -1,0 +1,26 @@
+name: ${LANDSCAPE_LAB_NAME}
+mgmt:
+  skip-when-unused: true
+
+topology:
+  defaults:
+    kind: linux
+    image: landscape-e2e:${LANDSCAPE_LAB_NAME}
+    image-pull-policy: Never
+    network-mode: none
+    restart-policy: "no"
+  nodes:
+    router:
+      privileged: true
+    client: {}
+    guest: {}
+    switch: {}
+    wan:
+      cmd: python3 -u -m http.server 8080 --directory /tmp
+      exec:
+        - ip addr add 198.51.100.1/24 dev eth1
+  links:
+    - endpoints: ["client:eth1", "switch:access"]
+    - endpoints: ["guest:eth1", "switch:guest"]
+    - endpoints: ["router:lan0", "switch:trunk"]
+    - endpoints: ["wan:eth1", "switch:isp"]

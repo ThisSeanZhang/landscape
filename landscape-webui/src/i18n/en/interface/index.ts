@@ -60,8 +60,12 @@ export default {
   shaping: "Includes traffic shaping",
   references: "Reassign or remove these references before continuing.",
   direct: "Direct",
+  vlan_parent_required: "New VLAN interface (requires LAN or Unassigned)",
+  vlan_bridge_conflict: "New VLAN interface (detach from the bridge first)",
+  vlan_parent_conflict:
+    "Remove these VLAN interfaces before switching their parent to WAN.",
   lan_conflict:
-    "Detach this interface from the following LANs before switching to WAN.",
+    "Detach this interface from the following LANs before leaving the LAN zone.",
   keep_lan: "LAN bindings to keep",
   keep_children: "VLAN interfaces and settings to keep",
   change_zone_warning_1:

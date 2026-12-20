@@ -32,6 +32,7 @@ const {
   canAdd,
   directByIface,
   isLanBridge,
+  hasVlanChildren,
 } = useLanEditor();
 const isDockerBridge = computed(() => props.dev.name === "docker0");
 const showCreateLan = computed(() => canCreateBridgeLan(props.dev));
@@ -70,7 +71,8 @@ const nativeOptions = computed(() =>
   choices.value.map((o) => ({
     ...o,
     disabled:
-      tagged.value.includes(o.value) || (o.bridge && !!tagged.value.length),
+      tagged.value.includes(o.value) ||
+      (o.bridge && (!!tagged.value.length || hasVlanChildren(props.dev))),
   })),
 );
 const taggedOptions = computed(() =>

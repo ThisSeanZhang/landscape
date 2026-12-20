@@ -69,11 +69,22 @@ e2e-wan-flow-failover:
     ./tests/e2e/containerlab/cases/wan/flow-failover/run.sh
 
 # Run LAN forwarding, DHCP, IPv6 and multi-LAN cases
-e2e-lan: e2e-lan-static e2e-lan-dhcp e2e-lan-dhcp-renew e2e-lan-ipv6 e2e-lan-multi
+e2e-lan: e2e-lan-static e2e-lan-vlan-parent e2e-lan-single-arm e2e-lan-dhcp e2e-lan-dhcp-renew e2e-lan-ipv6 e2e-lan-multi
 
 # Check IPv4 forwarding and NAT with a static client address
 e2e-lan-static:
     ./tests/e2e/containerlab/cases/lan/static-forward/run.sh
+
+# Route native and tagged LANs through a WAN VLAN on the same port
+e2e-lan-single-arm:
+    ./tests/e2e/containerlab/cases/lan/single-arm/run.sh
+
+e2e-lan-single-arm-xdp:
+    E2E_LAN_XDP=1 ./tests/e2e/containerlab/cases/lan/single-arm/run.sh
+
+# Check standalone VLAN ownership and unchanged forwarding after rejected API writes
+e2e-lan-vlan-parent:
+    ./tests/e2e/containerlab/cases/lan/vlan-parent/run.sh
 
 # Acquire a DHCPv4 lease and reach the WAN
 e2e-lan-dhcp:

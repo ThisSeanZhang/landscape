@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use landscape_common::{
     domain::iface::{IfaceCpuSoftBalance, IfaceServiceError},
@@ -21,11 +21,19 @@ pub(crate) fn setting_iface_balance(
     balance: IfaceCpuSoftBalance,
 ) -> Result<(), IfaceServiceError> {
     let queues_path = PathBuf::from(format!("/sys/class/net/{}/queues", iface_name));
+    write_queue_masks(&queues_path, iface_name, &balance)
+}
+
+fn write_queue_masks(
+    queues_path: &Path,
+    iface_name: &str,
+    balance: &IfaceCpuSoftBalance,
+) -> Result<(), IfaceServiceError> {
     if !queues_path.exists() {
         return Ok(());
     }
 
-    let entries = std::fs::read_dir(&queues_path).map_err(|e| {
+    let entries = std::fs::read_dir(queues_path).map_err(|e| {
         tracing::error!("reading {:?} failed: {e:?}", queues_path);
         IfaceServiceError::SetCpuBalanceFailed { iface_name: iface_name.to_string() }
     })?;
@@ -68,20 +76,33 @@ pub fn cpu_nums() -> usize {
 
 #[cfg(test)]
 mod tests {
-
-    use landscape_common::domain::iface::IfaceCpuSoftBalance;
-
-    use super::setting_iface_balance;
+    use super::*;
 
     #[test]
-    fn test_setting_balance() {
-        setting_iface_balance("ens6", IfaceCpuSoftBalance { xps: "6".into(), rps: "6".into() })
-            .unwrap();
+    fn sets_and_resets_queue_masks_without_touching_host_interfaces() {
+        let queues = tempfile::tempdir().unwrap();
+        let tx = queues.path().join("tx-0/xps_cpus");
+        let rx = queues.path().join("rx-0/rps_cpus");
+        for file in [&tx, &rx] {
+            std::fs::create_dir(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "0").unwrap();
+        }
+        for (xps, rps) in [("6", "3"), ("0", "0")] {
+            let balance = IfaceCpuSoftBalance { xps: xps.into(), rps: rps.into() };
+            write_queue_masks(queues.path(), "test0", &balance).unwrap();
+            assert_eq!(std::fs::read_to_string(&tx).unwrap(), xps);
+            assert_eq!(std::fs::read_to_string(&rx).unwrap(), rps);
+        }
     }
 
     #[test]
-    fn test_reset_balance() {
-        setting_iface_balance("ens6", IfaceCpuSoftBalance { xps: "0".into(), rps: "0".into() })
-            .unwrap();
+    fn queue_write_failure_identifies_the_interface() {
+        let queues = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(queues.path().join("rx-0/rps_cpus")).unwrap();
+        let balance = IfaceCpuSoftBalance { xps: "0".into(), rps: "0".into() };
+        assert!(matches!(
+            write_queue_masks(queues.path(), "test0", &balance),
+            Err(IfaceServiceError::SetCpuBalanceFailed { iface_name }) if iface_name == "test0"
+        ));
     }
 }

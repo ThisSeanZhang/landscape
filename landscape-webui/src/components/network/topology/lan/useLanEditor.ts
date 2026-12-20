@@ -85,6 +85,13 @@ export function provideLanEditor(refresh: () => void) {
     }
     return networks;
   });
+  function hasVlanChildren(dev: NetDev) {
+    return ifaceStore.net_devs.some(
+      (child) =>
+        child.vlan_parent_name === dev.name ||
+        (child.dev_kind === "vlan" && child.peer_link_id === dev.index),
+    );
+  }
   function isLanBridge(name: string) {
     const mode = directByIface.value.get(name)?.mode;
     return mode?.t === "interface" && mode.create_bridge;
@@ -274,6 +281,7 @@ export function provideLanEditor(refresh: () => void) {
     directIfaces,
     directByIface,
     isLanBridge,
+    hasVlanChildren,
     canAdd,
     canCreateBridgeLan,
     add,

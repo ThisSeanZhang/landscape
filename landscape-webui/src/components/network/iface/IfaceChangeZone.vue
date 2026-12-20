@@ -102,7 +102,10 @@ const children = computed(() => {
 });
 const changed = computed(() => target.value !== props.zone);
 const lanConflict = computed(
-  () => target.value === IfaceZoneType.wan && attached.value.length > 0,
+  () => target.value !== IfaceZoneType.lan && attached.value.length > 0,
+);
+const vlanConflict = computed(
+  () => target.value === IfaceZoneType.wan && children.value.length > 0,
 );
 const canSave = computed(
   () =>
@@ -111,6 +114,7 @@ const canSave = computed(
     !failed.value &&
     !saving.value &&
     !lanConflict.value &&
+    !vlanConflict.value &&
     !blocked.value,
 );
 
@@ -207,11 +211,15 @@ async function confirm() {
             :links="links"
             v-model:blocked="blocked"
           />
-          <div v-if="children.length">
+          <n-alert v-if="vlanConflict" type="error" :show-icon="false">
+            {{ t("interface.vlan_parent_conflict") }}
+            <div v-for="child in children" :key="child">{{ child }}</div>
+          </n-alert>
+          <div v-else-if="children.length">
             <n-text strong>{{ t("interface.keep_children") }}</n-text>
             <div v-for="child in children" :key="child">{{ child }}</div>
           </div>
-          <n-alert v-if="!lanConflict" type="warning">{{
+          <n-alert v-if="!lanConflict && !vlanConflict" type="warning">{{
             t("interface.change_zone_warning_1")
           }}</n-alert>
         </template>

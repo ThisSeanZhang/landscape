@@ -183,6 +183,7 @@ pub fn validate_vlan_config(
     let parent_trimmed = parent_iface_name.trim();
     if parent_trimmed.is_empty()
         || parent_trimmed != parent_iface_name
+        || parent_trimmed == "lo"
         || parent_trimmed == name
         || crate::domain::lan::network::is_switch_iface(parent_iface_name)
     {
@@ -329,6 +330,10 @@ mod tests {
         assert!(matches!(
             validate_vlan_config("eth0.4095", "eth0", 4095),
             Err(IfaceConfigError::InvalidVlanId { vlan_id: 4095 })
+        ));
+        assert!(matches!(
+            validate_vlan_config("lo.10", "lo", 10),
+            Err(IfaceConfigError::InvalidVlanParent { .. })
         ));
         assert!(matches!(
             validate_vlan_config("eth0", "eth0", 10),
