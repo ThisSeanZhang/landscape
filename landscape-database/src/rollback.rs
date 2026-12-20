@@ -526,10 +526,12 @@ mod tests {
                 .find(|target| target.version == "0.28.3")
                 .unwrap();
         let plan_0283 = build_rollback_plan(&current_state, &target_0283, &all_migrations).unwrap();
-        assert_eq!(plan_0283.steps, 12);
+        assert_eq!(plan_0283.steps, 14);
         assert_eq!(
             plan_0283.rollback_migrations,
             vec![
+                "m20261220_000001_lan_pending_detaches",
+                "m20261220_000000_iface_lifecycle",
                 "m20261216_000003_dashboard_layout",
                 "m20261216_000002_static_routes",
                 "m20261216_000001_lan_service_bindings",

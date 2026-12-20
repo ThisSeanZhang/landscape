@@ -18,7 +18,7 @@ use super::handle::create_handle;
 
 mod interface;
 pub use interface::live_lans;
-pub(crate) use interface::reconcile_lans;
+pub(crate) use interface::{check_bridge_ports, detach_member, reconcile_lans};
 mod state;
 pub use state::{LanSwitchState, SwitchLink, SwitchPort};
 
@@ -291,8 +291,8 @@ async fn sync_interfaces(
     Ok(changed)
 }
 
-/// Reconcile the entire dedicated switch, including removal of obsolete ports
-/// and VLANs. An empty plan leaves an empty, filtering bridge with no PVID.
+/// Landscape owns all memberships on ld_sw, including removal of unconfigured ports.
+/// An empty plan leaves an empty filtering bridge with no PVID.
 pub async fn reconcile(plan: &LanSwitchPlan) -> Result<SwitchUpdate> {
     plan.validate()?;
     let handle = create_handle()?;
@@ -315,6 +315,7 @@ pub async fn reconcile(plan: &LanSwitchPlan) -> Result<SwitchUpdate> {
         if let Some(wanted) = plan.ports.get(name) {
             changed |= prune_vlans(&handle, port.link.index, false, &port.vlans, wanted).await?;
         } else {
+            tracing::warn!(bridge = BRIDGE_NAME, port = %name, "detaching unconfigured LAN switch port");
             let msg = LinkUnspec::new_with_index(port.link.index).nocontroller().build();
             // The kernel drops the port's bridge VLAN table on detach.
             handle.link().change(msg).execute().await.with_context(|| format!("detach {name}"))?;

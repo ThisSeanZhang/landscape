@@ -71,6 +71,8 @@ mod m20261216_000000_lan_networks;
 mod m20261216_000001_lan_service_bindings;
 mod m20261216_000002_static_routes;
 mod m20261216_000003_dashboard_layout;
+mod m20261220_000000_iface_lifecycle;
+mod m20261220_000001_lan_pending_detaches;
 mod tables;
 
 pub struct Migrator;
@@ -148,6 +150,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000001_lan_service_bindings::Migration),
             Box::new(m20261216_000002_static_routes::Migration),
             Box::new(m20261216_000003_dashboard_layout::Migration),
+            Box::new(m20261220_000000_iface_lifecycle::Migration),
+            Box::new(m20261220_000001_lan_pending_detaches::Migration),
         ]
     }
 }

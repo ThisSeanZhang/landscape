@@ -3,7 +3,7 @@ import type {
   LanTopology,
 } from "@landscape-router/types/api/schemas";
 import { lanIface } from "./lan";
-import type { NetDev } from "@/lib/network/dev";
+import { isContainerBridge, type NetDev } from "@/lib/network/dev";
 import type { WanLink } from "@/lib/network/wan/wan_link";
 
 export interface PhysicalPppDependent {
@@ -31,6 +31,20 @@ export interface PhysicalNicEntry {
 export interface VirtualBridgeEntry {
   dev: NetDev;
   members: NetDev[];
+}
+
+// A managed interface may still have been attached by another program.
+export function externalBridgePorts(
+  bridge: VirtualBridgeEntry,
+  configured?: string[],
+) {
+  const names = configured && new Set(configured);
+  return bridge.members.filter(
+    (d) =>
+      d.present &&
+      d.controller_id === bridge.dev.index &&
+      (names ? !names.has(d.name) : d.controller_name !== bridge.dev.name),
+  );
 }
 
 export interface LanInventoryEntry {
@@ -121,12 +135,18 @@ function isPhysicalNic(dev: NetDev): boolean {
   );
 }
 
-// Existing bridges are bound directly to a LAN without creating an iface record.
+// Direct LAN binding and explicit interface management are independent.
 export function isAdoptableIface(dev: NetDev): boolean {
-  if (dev.managed || dev.virtual || !dev.present || isBridge(dev)) {
+  if (
+    dev.managed ||
+    dev.virtual ||
+    !dev.present ||
+    isPpp(dev) ||
+    isContainerBridge(dev.name)
+  ) {
     return false;
   }
-  return isVlan(dev) || isPhysicalNic(dev);
+  return isBridge(dev) || isVlan(dev) || isPhysicalNic(dev);
 }
 
 function sortByName<T extends { name: string }>(list: T[]): T[] {
@@ -165,8 +185,14 @@ export function buildPhysicalInventory(
     nonLoopback.filter((d) => !isBridge(d) && isVlan(d)),
   );
 
+  // Container and VM ports are already visible under their bridge. Keep
+  // unattached virtual ports discoverable in the other devices section.
+  const guestPort = (d: NetDev) =>
+    !d.managed && (d.dev_kind === "veth" || d.dev_kind === "tun");
   const physicalDevs = sortByName(
-    nonLoopback.filter((d) => !isBridge(d) && !isVlan(d) && !isPpp(d)),
+    nonLoopback.filter(
+      (d) => !isBridge(d) && !isVlan(d) && !isPpp(d) && !guestPort(d),
+    ),
   );
   const physicalNameSet = new Set(physicalDevs.map((d) => d.name));
 
@@ -284,11 +310,15 @@ export function buildPhysicalInventory(
     }
   }
 
+  const bridgeIndices = new Set(bridgeDevs.map((d) => d.index));
+  const isBridgeController = (d: NetDev) =>
+    d.controller_id !== undefined && bridgeIndices.has(d.controller_id);
   const otherDevices = sortByName(
     nonLoopback.filter(
       (d) =>
         !isBridge(d) &&
-        ((isPpp(d) && !coveredPppNames.has(d.name)) ||
+        ((guestPort(d) && !isBridgeController(d)) ||
+          (isPpp(d) && !coveredPppNames.has(d.name)) ||
           (isVlan(d) && !coveredVlanNames.has(d.name))),
     ),
   );

@@ -164,6 +164,7 @@ mod tests {
     fn wan_iface(name: &str) -> NetworkIfaceConfig {
         NetworkIfaceConfig {
             name: name.to_string(),
+            lifecycle: landscape_common::domain::iface::IfaceLifecycle::External,
             create_dev_type: CreateDevType::NoNeedToCreate,
             controller_name: None,
             zone_type: IfaceZoneType::Wan,

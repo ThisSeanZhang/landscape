@@ -43,6 +43,7 @@ export default {
   inherit: "继承网桥 MAC",
   services: "网络服务",
   save_first: "请先保存当前 LAN，再编辑服务或成员网卡。",
+  managed_ifaces: "受管成员",
   ifaces: "成员网卡",
   assigned: "所属网络",
   manage_networks: "管理网络",
@@ -70,6 +71,7 @@ export default {
   unassigned: "未加入 LAN",
   issue: {
     already_exists: "网卡 {iface} 已存在。要关联它，请选择「使用已有网卡」。",
+    container_bridge: "该名称由内置容器网络保留，请使用其他网桥名称。",
     docker_bridge: "docker0 由 Docker 管理，请选择「使用已有网卡」。",
     iface: "请输入有效的网卡名称。",
     unavailable: "网卡 {iface} 无法关联到此 LAN，请选择其他网卡。",

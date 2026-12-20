@@ -1,10 +1,15 @@
 export default {
+  "iface.external_bridge_members":
+    "网桥“{name}”有外部成员（{members}），请先解除挂载。",
+  "iface.unmanaged": "请先纳管网卡“{name}”。",
+  "iface.external_device": "Landscape 不能创建或删除外部设备“{name}”。",
+  "iface.in_use": "请先解除网卡“{name}”的服务和端口关联。",
   "iface.not_found": "找不到网卡 '{0}'",
   "iface.zone_mismatch":
     "服务 '{service_name}' 不能配置在网卡 '{iface_name}' 上：网络区域不匹配",
   "iface.empty_bridge_name": "网桥名称不能为空",
   "iface.invalid_bridge_name":
-    "网桥名称 '{name}' 无效（仅允许 1～{max_len} 位 ASCII 字母、数字、'-' 或 '_'，不能为 lo 且不能有首尾空格）",
+    "网桥名称 '{name}' 无效。请使用 1～{max_len} 位 ASCII 字母、数字、短横线或下划线。外部网桥还允许使用点号。不能使用 lo、. 或 ..。",
   "iface.bridge_already_exists": "网卡 '{name}' 已存在",
   "iface.not_a_bridge": "网卡 '{name}' 不是受管网桥，不能按网桥删除",
   "iface.empty_vlan_name": "VLAN 网卡名称不能为空",

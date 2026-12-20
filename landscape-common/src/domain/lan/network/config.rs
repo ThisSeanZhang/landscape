@@ -195,7 +195,10 @@ impl ValidatableConfig for LanNetworkConfig {
         }
         match &self.mode {
             LanNetworkMode::Interface { iface_name, create_bridge } => {
-                if !is_valid_member_name(iface_name) {
+                if !is_valid_member_name(iface_name)
+                    || (*create_bridge
+                        && crate::domain::iface::requires_external_lifecycle(iface_name))
+                {
                     return Err(LanNetworkConfigError::InvalidIfaceName {
                         iface_name: iface_name.clone(),
                     }

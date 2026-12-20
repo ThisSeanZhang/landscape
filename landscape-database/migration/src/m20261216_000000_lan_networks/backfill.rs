@@ -31,16 +31,10 @@ impl LegacyIface {
     }
 
     fn excluded(&self, reserved: &BTreeSet<String>) -> bool {
-        // Docker's generated bridge names have the first 12 hex digits of its network ID.
-        let docker = self.name == "docker0"
-            || self
-                .name
-                .strip_prefix("br-")
-                .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()));
         !matches!(self.zone_type.as_str(), "lan" | "undefined")
             || reserved.contains(&self.name)
             || self.name.starts_with("br-ld")
-            || docker
+            || self.name == "docker0"
     }
 }
 
@@ -127,6 +121,7 @@ enum LegacyBridges {
     Id,
     IfaceName,
     Settings,
+    AdoptionPending,
 }
 
 pub(super) async fn write(
@@ -141,6 +136,7 @@ pub(super) async fn write(
                 .col(ColumnDef::new(Old::Id).uuid().not_null().primary_key())
                 .col(ColumnDef::new(Old::IfaceName).string().not_null())
                 .col(ColumnDef::new(Old::Settings).json().not_null())
+                .col(ColumnDef::new(Old::AdoptionPending).boolean().not_null().default(true))
                 .to_owned(),
         )
         .await?;

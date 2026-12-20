@@ -5,10 +5,10 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::validator::ValidatableConfig;
 pub use landscape_common::domain::iface::api::{IfacesInfo, ManagedIface, UnmanagedIface};
 use landscape_common::{
-    domain::iface::api::{AddController, ChangeZone, VlanCreate},
+    domain::iface::api::{AddController, ChangeZone, ManageIface, VlanCreate},
     domain::iface::{
         CreateDevType, DeviceKind, IfaceConfigError, IfaceCpuSoftBalance, IfaceError,
-        IfaceServiceError, IfaceZoneType, NetworkIfaceConfig, SysIface, WifiMode,
+        IfaceLifecycle, IfaceServiceError, IfaceZoneType, NetworkIfaceConfig, SysIface, WifiMode,
     },
 };
 use landscape_database::iface::repository::NetIfaceRepository;
@@ -21,8 +21,8 @@ use crate::netlink::link::{create_vlan_with_state, delete_link_by_index, probe_i
 use crate::wan_service::setting_iface_balance;
 use landscape_common::domain::lan::network::{LAN_BRIDGE_NAME, is_switch_iface};
 
-fn check_not_switch(name: &str) -> Result<(), IfaceError> {
-    if is_switch_iface(name) {
+fn check_not_reserved(name: &str) -> Result<(), IfaceError> {
+    if is_switch_iface(name) || landscape_common::domain::iface::is_container_bridge(name) {
         return Err(IfaceConfigError::NotManageable { name: name.to_owned() }.into());
     }
     Ok(())
@@ -93,22 +93,15 @@ impl IfaceManagerService {
         Self { store, store_service }
     }
 
-    /// Returns the configuration and whether it is already persisted.
-    async fn resolve_existing_or_live_config(
-        &self,
-        iface_name: &str,
-    ) -> Result<(NetworkIfaceConfig, bool), IfaceError> {
-        check_not_switch(iface_name)?;
-        if let Some(config) = self.find_by_id(iface_name.to_string()).await? {
-            return Ok((config, true));
+    async fn require_managed(&self, name: &str) -> Result<NetworkIfaceConfig, IfaceError> {
+        check_not_reserved(name)?;
+        if let Some(config) = self.find_by_id(name.to_owned()).await? {
+            return Ok(config);
         }
-        if let Some(iface) = get_iface_by_name(iface_name).await {
-            return Ok((
-                self.config_from_live(&iface, &crate::get_all_devices().await).await?,
-                false,
-            ));
+        if get_iface_by_name(name).await.is_some() {
+            return Err(IfaceConfigError::Unmanaged { name: name.into() }.into());
         }
-        Err(IfaceConfigError::NotFound(iface_name.to_string()).into())
+        Err(IfaceConfigError::NotFound(name.into()).into())
     }
 
     async fn config_from_live(
@@ -116,26 +109,13 @@ impl IfaceManagerService {
         iface: &SysIface,
         devices: &[SysIface],
     ) -> Result<NetworkIfaceConfig, IfaceError> {
-        // Property edits can adopt an interface just like an explicit manage request.
         if !iface.can_be_managed() {
             return Err(IfaceConfigError::NotManageable { name: iface.iface_name.clone() }.into());
         }
         if matches!(iface.dev_kind, DeviceKind::Vlan) {
             validate_external_vlan(&self.store, iface, devices).await?;
         }
-        let mut config = from_live_iface(iface, devices);
-        // Adoption and first-time property edits both persist this live config.
-        if config.zone_type == IfaceZoneType::Undefined
-            && self.store_service.lan_network_store().has_direct_binding(&config.name).await?
-        {
-            config.zone_type = IfaceZoneType::Lan;
-        }
-        Ok(config)
-    }
-
-    pub async fn ensure_exists(&self, iface_name: &str) -> Result<(), IfaceError> {
-        let _ = self.resolve_existing_or_live_config(iface_name).await?;
-        Ok(())
+        Ok(from_live_iface(iface, devices))
     }
 
     pub async fn ensure_deletable_bridge(&self, name: &str) -> Result<(), IfaceError> {
@@ -143,23 +123,29 @@ impl IfaceManagerService {
     }
 
     async fn deletable_bridge_index(&self, name: &str) -> Result<Option<u32>, IfaceError> {
-        check_not_switch(name)?;
+        check_not_reserved(name)?;
         self.store_service.wan_link_store().ensure_iface_links_deletable(name).await?;
         self.store_service.lan_network_store().ensure_iface_deletable(name).await?;
-        let stored = self.find_by_id(name.to_string()).await?;
-        if let Some(ref cfg) = stored
-            && !matches!(cfg.create_dev_type, CreateDevType::Bridge)
-        {
-            return Err(IfaceConfigError::NotABridge { name: name.to_string() }.into());
+        let stored = self.require_managed(name).await?;
+        if !matches!(stored.create_dev_type, CreateDevType::Bridge) {
+            return Err(IfaceConfigError::NotABridge { name: name.into() }.into());
+        }
+        if stored.lifecycle != IfaceLifecycle::Landscape {
+            return Err(IfaceConfigError::ExternalDevice { name: name.into() }.into());
+        }
+        if self.list().await?.iter().any(|c| c.controller_name.as_deref() == Some(name)) {
+            return Err(IfaceConfigError::InUse { name: name.into() }.into());
         }
         let live = probe_iface_by_name(name)
             .await
             .map_err(|_| IfaceServiceError::DeleteBridgeFailed { name: name.into() })?;
         match live {
-            Some(dev) if matches!(dev.dev_kind, DeviceKind::Bridge) => Ok(Some(dev.index)),
+            Some(dev) if matches!(dev.dev_kind, DeviceKind::Bridge) => {
+                crate::netlink::lan_switch::check_bridge_ports(name, &Default::default()).await?;
+                Ok(Some(dev.index))
+            }
             Some(_) => Err(IfaceConfigError::NotABridge { name: name.into() }.into()),
-            None if stored.is_some() => Ok(None),
-            None => Err(IfaceConfigError::NotFound(name.into()).into()),
+            None => Ok(None),
         }
     }
 
@@ -168,7 +154,7 @@ impl IfaceManagerService {
     }
 
     async fn deletable_vlan_index(&self, name: &str) -> Result<Option<u32>, IfaceError> {
-        check_not_switch(name)?;
+        check_not_reserved(name)?;
         self.store_service.wan_link_store().ensure_iface_links_deletable(name).await?;
         self.store_service.lan_network_store().ensure_iface_deletable(name).await?;
         let stored = self.find_by_id(name.to_string()).await?;
@@ -184,7 +170,13 @@ impl IfaceManagerService {
         let CreateDevType::Vlan { parent_iface_name, vlan_id } = stored.create_dev_type else {
             return Err(IfaceConfigError::NotAVlan { name: name.into() }.into());
         };
+        if stored.lifecycle != IfaceLifecycle::Landscape {
+            return Err(IfaceConfigError::ExternalDevice { name: name.into() }.into());
+        }
         let Some(dev) = live else { return Ok(None) };
+        if dev.controller_id.is_some() {
+            return Err(IfaceConfigError::InUse { name: name.into() }.into());
+        }
         // A new interface may have taken the name of an offline VLAN.
         if matches!(dev.dev_kind, DeviceKind::Vlan)
             && dev.vlan_id == Some(vlan_id)
@@ -213,15 +205,38 @@ impl IfaceManagerService {
         name: String,
     ) -> Result<IfaceCascadeDeleted, IfaceError> {
         self.ensure_deletable_offline_iface(&name).await?;
-        let (_, deleted) = self.store_service.iface_ops().delete_iface_cascade(name).await?;
-        Ok(deleted)
+        self.unmanage_dev(&name).await?;
+        Ok(IfaceCascadeDeleted::default())
     }
 
-    pub async fn manage_dev(&self, dev_name: String) -> Result<(), IfaceError> {
-        let (config, stored) = self.resolve_existing_or_live_config(&dev_name).await?;
-        if !stored {
-            self.checked_set(config).await?;
+    pub async fn unmanage_dev(&self, name: &str) -> Result<(), IfaceError> {
+        check_not_reserved(name)?;
+        self.store_service.iface_ops().unmanage(name).await?;
+        Ok(())
+    }
+
+    pub async fn manage_dev(&self, name: String, request: ManageIface) -> Result<(), IfaceError> {
+        check_not_reserved(&name)?;
+        if let Some(existing) = self.find_by_id(name.clone()).await? {
+            if existing.lifecycle == request.lifecycle && existing.zone_type == request.zone {
+                return Ok(());
+            }
+            return Err(DbError::Conflict.into());
         }
+        let iface = get_iface_by_name(&name)
+            .await
+            .ok_or_else(|| IfaceConfigError::NotFound(name.clone()))?;
+        let mut config = self.config_from_live(&iface, &crate::get_all_devices().await).await?;
+        if request.zone == IfaceZoneType::Wan {
+            self.ensure_no_vlan_children(&name).await?;
+            if name == "docker0" || iface.controller_id.is_some() {
+                return Err(IfaceConfigError::InUse { name }.into());
+            }
+        }
+        // The repository enforces LAN ownership, including existing direct bindings.
+        config.zone_type = request.zone;
+        config.lifecycle = request.lifecycle;
+        self.checked_set(config).await?;
         Ok(())
     }
 
@@ -344,6 +359,9 @@ impl IfaceManagerService {
             .ok_or_else(|| IfaceConfigError::NotFound(iface_name.clone()))?;
         config.validate().map_err(DbError::from)?;
 
+        if config.lifecycle != IfaceLifecycle::Landscape {
+            return Err(IfaceConfigError::CannotCreateDev { name: config.name }.into());
+        }
         match &config.create_dev_type {
             CreateDevType::NoNeedToCreate => {
                 return Err(IfaceConfigError::CannotCreateDev { name: config.name }.into());
@@ -406,39 +424,99 @@ impl IfaceManagerService {
         Ok(deleted)
     }
 
+    // A live controller belongs to Landscape only when it matches the saved name.
+    async fn checked_controller(
+        config: &NetworkIfaceConfig,
+        clear_saved: Option<&str>,
+    ) -> Result<Option<SysIface>, IfaceError> {
+        if clear_saved.is_some() && clear_saved != config.controller_name.as_deref() {
+            return Err(DbError::Conflict.into());
+        }
+        let probe_error =
+            |_| IfaceServiceError::SetControllerFailed { iface_name: config.name.clone() };
+        let live = probe_iface_by_name(&config.name).await.map_err(probe_error)?;
+        if let Some(index) = live.as_ref().and_then(|d| d.controller_id) {
+            let master = crate::netlink::link::probe_iface_by_index(index)
+                .await
+                .map_err(probe_error)?
+                .ok_or(DbError::Conflict)?;
+            if Some(&master.iface_name) == config.controller_name.as_ref() {
+                // A stale clear-only action must not orphan a restored attachment.
+                if clear_saved.is_some() {
+                    return Err(DbError::Conflict.into());
+                }
+            } else if clear_saved.is_none() {
+                return Err(IfaceConfigError::InUse { name: config.name.clone() }.into());
+            }
+        }
+        Ok(live)
+    }
+
+    async fn release_controller(config: &mut NetworkIfaceConfig) -> Result<(), IfaceError> {
+        if Self::checked_controller(config, None).await?.is_some_and(|d| d.controller_id.is_some())
+            && crate::set_controller(&config.name, None).await.is_none()
+        {
+            return Err(
+                IfaceServiceError::SetControllerFailed { iface_name: config.name.clone() }.into()
+            );
+        }
+        config.controller_name = None;
+        Ok(())
+    }
+
     pub async fn set_controller(
         &self,
         AddController {
             link_name,
-            link_ifindex: _,
+            link_ifindex,
             master_name,
             master_ifindex,
+            clear_saved_controller,
         }: AddController,
     ) -> Result<(), IfaceError> {
-        if get_iface_by_name(&link_name).await.is_none() {
+        let mut link_config = self.require_managed(&link_name).await?;
+        if clear_saved_controller.is_some() && master_name.is_some() {
+            return Err(DbError::Conflict.into());
+        }
+        let live =
+            Self::checked_controller(&link_config, clear_saved_controller.as_deref()).await?;
+        if live.as_ref().map_or(0, |dev| dev.index) != link_ifindex
+            || master_ifindex.is_some() != master_name.is_some()
+        {
+            return Err(DbError::Conflict.into());
+        }
+        let lans = self.store_service.lan_network_store();
+        lans.ensure_iface_deletable(&link_name).await?;
+        if live.is_none() && master_name.is_some() {
             return Err(IfaceConfigError::NotFound(link_name).into());
         }
-
-        check_not_switch(&link_name)?;
-        self.store_service.lan_network_store().ensure_iface_deletable(&link_name).await?;
-        if master_ifindex.is_some() || master_name.is_some() {
-            self.ensure_no_vlan_children(&link_name).await?;
+        // A saved attachment can outlive either end of the live link.
+        if clear_saved_controller.is_some()
+            || (master_name.is_none() && live.as_ref().and_then(|dev| dev.controller_id).is_none())
+        {
+            if link_config.controller_name.take().is_some() {
+                self.store_service.iface_ops().update_managed(link_config).await?;
+            }
+            return Ok(());
         }
         if let Some(master) = &master_name {
-            check_not_switch(master)?;
+            check_not_reserved(master)?;
+            if master == "docker0" {
+                return Err(IfaceConfigError::InUse { name: master.clone() }.into());
+            }
+            lans.ensure_iface_deletable(master).await?;
+            self.ensure_no_vlan_children(&link_name).await?;
+            if !get_iface_by_name(master).await.is_some_and(|m| {
+                Some(m.index) == master_ifindex && matches!(m.dev_kind, DeviceKind::Bridge)
+            }) {
+                return Err(DbError::Conflict.into());
+            }
         }
-        if let Some(index) = master_ifindex
-            && let Some(master) =
-                crate::get_all_devices().await.into_iter().find(|iface| iface.index == index)
-        {
-            check_not_switch(&master.iface_name)?;
-        }
-        let (mut link_config, _) = self.resolve_existing_or_live_config(&link_name).await?;
         crate::set_controller(&link_name, master_ifindex).await.ok_or_else(|| {
             IfaceServiceError::SetControllerFailed { iface_name: link_name.clone() }
         })?;
         link_config.controller_name = master_name;
-        self.checked_set(link_config).await?;
+        self.store_service.iface_ops().update_managed(link_config).await?;
         Ok(())
     }
 
@@ -446,36 +524,20 @@ impl IfaceManagerService {
         &self,
         ChangeZone { iface_name, zone }: ChangeZone,
     ) -> Result<IfaceCascadeDeleted, IfaceError> {
-        let (config, stored) = self.resolve_existing_or_live_config(&iface_name).await?;
-        self.apply_zone_change(config, stored, zone).await
-    }
-
-    async fn apply_zone_change(
-        &self,
-        mut link_config: NetworkIfaceConfig,
-        stored: bool,
-        zone: IfaceZoneType,
-    ) -> Result<IfaceCascadeDeleted, IfaceError> {
+        let mut link_config = self.require_managed(&iface_name).await?;
         if link_config.zone_type == zone {
-            // Persist an existing direct LAN binding without clearing its services.
-            if !stored && zone == IfaceZoneType::Lan {
-                self.checked_set(link_config).await?;
-            }
             return Ok(IfaceCascadeDeleted::default());
         }
-        let iface_name = link_config.name.clone();
         if zone != IfaceZoneType::Lan {
             self.store_service.lan_network_store().ensure_iface_deletable(&iface_name).await?;
         }
         if matches!(zone, IfaceZoneType::Wan) {
+            if iface_name == "docker0" {
+                return Err(IfaceConfigError::InUse { name: iface_name }.into());
+            }
             self.ensure_no_vlan_children(&iface_name).await?;
             self.store_service.wan_link_store().ensure_iface_links_deletable(&iface_name).await?;
-            if get_iface_by_name(&iface_name).await.is_some()
-                && crate::set_controller(&iface_name, None).await.is_none()
-            {
-                return Err(IfaceServiceError::SetControllerFailed { iface_name }.into());
-            }
-            link_config.controller_name = None;
+            Self::release_controller(&mut link_config).await?;
         }
         link_config.zone_type = zone;
         let (_, deleted) = self.store_service.iface_ops().change_zone_cascade(link_config).await?;
@@ -487,23 +549,18 @@ impl IfaceManagerService {
         iface_name: String,
         mode: WifiMode,
     ) -> Result<(), IfaceError> {
-        let (mut link_config, _) = self.resolve_existing_or_live_config(&iface_name).await?;
+        let mut link_config = self.require_managed(&iface_name).await?;
 
         // 如果设置为 client 需要清理 controller 配置
         if matches!(mode, WifiMode::Client) {
             self.store_service.lan_network_store().ensure_iface_deletable(&iface_name).await?;
-            if get_iface_by_name(&iface_name).await.is_some()
-                && crate::set_controller(&iface_name, None).await.is_none()
-            {
-                return Err(IfaceServiceError::SetControllerFailed { iface_name }.into());
-            }
-            link_config.controller_name = None;
+            Self::release_controller(&mut link_config).await?;
         }
         crate::using_iw_change_wifi_mode(&link_config.name, &mode).map_err(|()| {
             IfaceServiceError::ChangeWifiModeFailed { iface_name: link_config.name.clone() }
         })?;
         link_config.wifi_mode = mode;
-        self.checked_set(link_config).await?;
+        self.store_service.iface_ops().update_managed(link_config).await?;
         Ok(())
     }
 
@@ -512,7 +569,7 @@ impl IfaceManagerService {
         iface_name: String,
         enable_in_boot: bool,
     ) -> Result<(), IfaceError> {
-        check_not_switch(&iface_name)?;
+        self.require_managed(&iface_name).await?;
         if get_iface_by_name(&iface_name).await.is_none() {
             return Err(IfaceConfigError::NotFound(iface_name).into());
         }
@@ -527,7 +584,7 @@ impl IfaceManagerService {
         iface_name: String,
         enable_in_boot: bool,
     ) -> Result<(), IfaceError> {
-        let (mut link_config, _) = self.resolve_existing_or_live_config(&iface_name).await?;
+        let mut link_config = self.require_managed(&iface_name).await?;
         if enable_in_boot
             && get_iface_by_name(&iface_name).await.is_some()
             && crate::change_dev_status(&iface_name, true).await.is_none()
@@ -536,7 +593,7 @@ impl IfaceManagerService {
         }
 
         link_config.enable_in_boot = enable_in_boot;
-        self.checked_set(link_config).await?;
+        self.store_service.iface_ops().update_managed(link_config).await?;
         Ok(())
     }
 
@@ -545,7 +602,7 @@ impl IfaceManagerService {
         iface_name: String,
         balance: Option<IfaceCpuSoftBalance>,
     ) -> Result<(), IfaceError> {
-        let (mut link_config, _) = self.resolve_existing_or_live_config(&iface_name).await?;
+        let mut link_config = self.require_managed(&iface_name).await?;
         let old_balance = link_config.xps_rps.clone();
         link_config.xps_rps = balance.clone();
         link_config.validate().map_err(DbError::from)?;
@@ -562,7 +619,7 @@ impl IfaceManagerService {
             }
             (None, None) => {}
         }
-        self.checked_set(link_config).await?;
+        self.store_service.iface_ops().update_managed(link_config).await?;
         Ok(())
     }
 
@@ -620,22 +677,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_real_zone_change_clears_stale_services() {
+    async fn offline_controller_can_be_cleared_before_release() {
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let svc = service_without_boot_init(db.clone());
-        let iface = test_iface("free0", 7, DeviceKind::UnKnow, DeviceType::Ethernet);
-        let name = iface.iface_name.clone();
-        let wifi = seed_wifi(&db, &name).await;
-        let free = svc.config_from_live(&iface, &[]).await.unwrap();
-        let unchanged =
-            svc.apply_zone_change(free.clone(), false, IfaceZoneType::Undefined).await.unwrap();
-        assert!(unchanged.wifi.is_none());
-        assert!(svc.find_by_id(name.clone()).await.unwrap().is_none());
+        let mut port = NetworkIfaceConfig::crate_bridge("offline-port".into(), None);
+        port.lifecycle = IfaceLifecycle::External;
+        port.create_dev_type = CreateDevType::NoNeedToCreate;
+        port.controller_name = Some("br-own".into());
+        let name = port.name.clone();
+        db.iface_store().checked_upsert(port).await.unwrap();
+        assert!(svc.delete_offline_iface(name.clone()).await.is_err());
+        let detach = AddController {
+            link_name: name.clone(),
+            link_ifindex: 0,
+            master_name: None,
+            master_ifindex: None,
+            clear_saved_controller: None,
+        };
+        assert!(
+            svc.set_controller(AddController { link_ifindex: 3, ..detach.clone() }).await.is_err()
+        );
+        assert!(
+            svc.set_controller(AddController {
+                master_name: Some("br-b".into()),
+                master_ifindex: Some(4),
+                ..detach.clone()
+            })
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            svc.find_by_id(name.clone()).await.unwrap().unwrap().controller_name.as_deref(),
+            Some("br-own")
+        );
+        svc.set_controller(detach).await.unwrap();
+        assert!(svc.find_by_id(name.clone()).await.unwrap().unwrap().controller_name.is_none());
+        svc.unmanage_dev(&name).await.unwrap();
+        assert!(svc.find_by_id(name).await.unwrap().is_none());
+    }
 
-        let deleted = svc.apply_zone_change(free, false, IfaceZoneType::Lan).await.unwrap();
-        assert_eq!(deleted.wifi.unwrap().update_at, wifi.update_at);
-        assert!(db.wifi_service_store().find_by_id(name.clone()).await.unwrap().is_none());
-        assert_eq!(svc.find_by_id(name).await.unwrap().unwrap().zone_type, IfaceZoneType::Lan);
+    #[tokio::test]
+    async fn only_managed_devices_accept_property_edits() {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let svc = service_without_boot_init(db.clone());
+        let name = "lo".to_owned();
+        let request = ChangeZone { iface_name: name.clone(), zone: IfaceZoneType::Lan };
+        assert!(matches!(
+            svc.change_zone(request).await,
+            Err(IfaceError::Config(IfaceConfigError::Unmanaged { .. }))
+        ));
+        assert!(svc.change_dev_boot_status(name.clone(), false).await.is_err());
+        assert!(svc.change_cpu_balance(name.clone(), None).await.is_err());
+        assert!(svc.find_by_id(name).await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -669,6 +762,103 @@ mod tests {
         assert!(ensure_live_vlan_available(&devices, "trunk0.82", 7, 82).is_ok());
     }
 
+    async fn managed_bridge_port() -> (IfaceManagerService, AddController, AddController) {
+        let svc = service_without_boot_init(LandscapeDBServiceProvider::mem_test_db().await);
+        assert!(crate::create_bridge("br-own".into()).await);
+        assert!(
+            std::process::Command::new("ip")
+                .args(["link", "add", "p0", "type", "dummy"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        // A dummy stands in for a previously managed physical port in this namespace.
+        for name in ["br-own", "p0"] {
+            let iface = get_iface_by_name(name).await.unwrap();
+            svc.checked_set(from_live_iface(&iface, &[])).await.unwrap();
+        }
+        let bridge = get_iface_by_name("br-own").await.unwrap().index;
+        let detach = AddController {
+            link_name: "p0".into(),
+            link_ifindex: get_iface_by_name("p0").await.unwrap().index,
+            master_name: None,
+            master_ifindex: None,
+            clear_saved_controller: None,
+        };
+        let attach = AddController {
+            master_name: Some("br-own".into()),
+            master_ifindex: Some(bridge),
+            ..detach.clone()
+        };
+        (svc, attach, detach)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires CAP_NET_ADMIN, a private network namespace and iproute2"]
+    async fn release_requires_explicit_detach_and_rejects_stale_offline_requests() {
+        assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+        let (svc, attach, detach) = managed_bridge_port().await;
+        svc.set_controller(attach.clone()).await.unwrap();
+        assert!(svc.unmanage_dev("p0").await.is_err());
+        assert!(svc.unmanage_dev("br-own").await.is_err());
+        assert!(
+            svc.set_controller(AddController { link_ifindex: 0, ..detach.clone() }).await.is_err()
+        );
+        assert_eq!(get_iface_by_name("p0").await.unwrap().controller_id, attach.master_ifindex);
+        svc.set_controller(detach.clone()).await.unwrap();
+        assert_eq!(get_iface_by_name("p0").await.unwrap().controller_id, None);
+
+        // The kernel attachment disappeared independently of the saved configuration.
+        svc.set_controller(attach).await.unwrap();
+        crate::set_controller("p0", None).await.unwrap();
+        assert!(svc.unmanage_dev("p0").await.is_err());
+        svc.set_controller(detach).await.unwrap();
+        svc.unmanage_dev("p0").await.unwrap();
+        svc.unmanage_dev("br-own").await.unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires CAP_NET_ADMIN, a private network namespace and iproute2"]
+    async fn clearing_a_stale_controller_preserves_the_external_attachment() {
+        assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+        let (svc, attach, detach) = managed_bridge_port().await;
+        // Only an explicit clear of the old name can release a moved port.
+        svc.set_controller(attach.clone()).await.unwrap();
+        let clear = AddController {
+            clear_saved_controller: Some("br-own".into()),
+            ..detach.clone()
+        };
+        assert!(svc.set_controller(clear.clone()).await.is_err());
+        assert!(crate::create_bridge("br-other".into()).await);
+        let other = get_iface_by_name("br-other").await.unwrap().index;
+        crate::set_controller("p0", None).await.unwrap();
+        crate::set_controller("p0", Some(other)).await.unwrap();
+        assert!(svc.set_controller(detach.clone()).await.is_err());
+        assert!(
+            svc.set_controller(AddController {
+                clear_saved_controller: Some("br-other".into()),
+                ..clear.clone()
+            })
+            .await
+            .is_err()
+        );
+        assert!(
+            svc.set_controller(AddController {
+                clear_saved_controller: Some("br-own".into()),
+                ..attach.clone()
+            })
+            .await
+            .is_err()
+        );
+        assert!(svc.unmanage_dev("p0").await.is_err());
+        svc.set_controller(clear).await.unwrap();
+        assert_eq!(get_iface_by_name("p0").await.unwrap().controller_id, Some(other));
+        assert!(svc.find_by_id("p0".into()).await.unwrap().unwrap().controller_name.is_none());
+        svc.unmanage_dev("p0").await.unwrap();
+        assert_eq!(get_iface_by_name("p0").await.unwrap().controller_id, Some(other));
+        svc.unmanage_dev("br-own").await.unwrap();
+    }
+
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "requires CAP_NET_ADMIN, a private network namespace and iproute2"]
     async fn explicit_lan_adoption_keeps_existing_services_and_version_on_retry() {
@@ -683,19 +873,120 @@ mod tests {
         .unwrap();
         db.lan_network_store().checked_upsert(lan).await.unwrap();
         let wifi = seed_wifi(&db, &name).await;
-        let request = ChangeZone { iface_name: name.clone(), zone: IfaceZoneType::Lan };
+        let request = ManageIface {
+            zone: IfaceZoneType::Lan,
+            lifecycle: IfaceLifecycle::External,
+        };
+        assert!(
+            svc.change_zone(ChangeZone { iface_name: name.clone(), zone: IfaceZoneType::Lan })
+                .await
+                .is_err()
+        );
+        assert!(svc.change_dev_status(name.clone(), true).await.is_err());
+        assert!(svc.change_dev_boot_status(name.clone(), true).await.is_err());
+        assert!(svc.change_cpu_balance(name.clone(), None).await.is_err());
+        assert!(svc.ensure_deletable_bridge(&name).await.is_err());
+        assert!(
+            svc.manage_dev(
+                name.clone(),
+                ManageIface { zone: IfaceZoneType::Undefined, ..request.clone() }
+            )
+            .await
+            .is_err()
+        );
         assert!(svc.find_by_id(name.clone()).await.unwrap().is_none());
-        let deleted = svc.change_zone(request.clone()).await.unwrap();
-        assert!(deleted.wifi.is_none());
+        svc.manage_dev(name.clone(), request.clone()).await.unwrap();
         let saved = svc.find_by_id(name.clone()).await.unwrap().unwrap();
         assert_eq!(saved.zone_type, IfaceZoneType::Lan);
-
-        svc.change_zone(request).await.unwrap();
+        assert_eq!(saved.lifecycle, IfaceLifecycle::External);
+        svc.manage_dev(name.clone(), request).await.unwrap();
         let retried = svc.find_by_id(name.clone()).await.unwrap().unwrap();
         assert_eq!(retried.zone_type, saved.zone_type);
         assert_eq!(retried.update_at, saved.update_at);
+        assert!(svc.unmanage_dev(&name).await.is_err());
         let retained = db.wifi_service_store().find_by_id(name).await.unwrap().unwrap();
         assert_eq!(retained.update_at, wifi.update_at);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires CAP_NET_ADMIN and a private network namespace"]
+    async fn external_devices_survive_release_and_are_never_recreated() {
+        assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+        let svc = service_without_boot_init(LandscapeDBServiceProvider::mem_test_db().await);
+        let external = ManageIface {
+            zone: IfaceZoneType::Undefined,
+            lifecycle: IfaceLifecycle::External,
+        };
+        let owned = ManageIface {
+            lifecycle: IfaceLifecycle::Landscape,
+            ..external.clone()
+        };
+        for name in ["docker0", "br-ext", "br-own"] {
+            assert!(crate::create_bridge(name.into()).await);
+            assert!(svc.ensure_deletable_bridge(name).await.is_err());
+        }
+        assert!(svc.manage_dev("docker0".into(), owned.clone()).await.is_err());
+        assert!(
+            svc.manage_dev(
+                "docker0".into(),
+                ManageIface { zone: IfaceZoneType::Wan, ..external.clone() }
+            )
+            .await
+            .is_err()
+        );
+        assert!(svc.manage_dev("br-ld0".into(), external.clone()).await.is_err());
+        for name in ["docker0", "br-ext"] {
+            svc.manage_dev(name.into(), external.clone()).await.unwrap();
+            assert!(svc.ensure_deletable_bridge(name).await.is_err());
+            assert!(svc.manage_dev(name.into(), owned.clone()).await.is_err());
+        }
+        svc.unmanage_dev("docker0").await.unwrap();
+        assert!(get_iface_by_name("docker0").await.is_some());
+        svc.manage_dev("br-own".into(), owned).await.unwrap();
+        for name in ["br-ext", "br-own"] {
+            assert!(crate::delete_bridge(name.into()).await);
+        }
+        assert!(svc.create_dev("br-ext".into()).await.is_err());
+        crate::init_devs(svc.list().await.unwrap()).await;
+        assert!(get_iface_by_name("br-ext").await.is_none());
+        assert!(get_iface_by_name("br-own").await.is_some());
+        let ip = |args: &str| {
+            assert!(
+                std::process::Command::new("ip")
+                    .args(args.split_whitespace())
+                    .status()
+                    .unwrap()
+                    .success()
+            )
+        };
+        ip("link add veth123 type veth peer name peer");
+        ip("link set veth123 master br-own");
+        assert!(
+            svc.delete_bridge("br-own".into()).await.err().unwrap().to_string().contains("veth123")
+        );
+        assert_eq!(
+            get_iface_by_name("veth123").await.unwrap().controller_id,
+            Some(get_iface_by_name("br-own").await.unwrap().index)
+        );
+        ip("link del veth123");
+        ip("link add vport type dummy");
+        ip("link set vport master br-own");
+        let mut port = NetworkIfaceConfig::crate_bridge("vport".into(), None);
+        port.create_dev_type = CreateDevType::NoNeedToCreate;
+        port.lifecycle = IfaceLifecycle::External;
+        svc.checked_set(port).await.unwrap();
+        assert!(
+            svc.change_zone(ChangeZone {
+                iface_name: "vport".into(),
+                zone: IfaceZoneType::Wan
+            })
+            .await
+            .is_err()
+        );
+        assert!(get_iface_by_name("vport").await.unwrap().controller_id.is_some());
+        ip("link del vport");
+        svc.delete_bridge("br-own".into()).await.unwrap();
+        assert!(get_iface_by_name("br-own").await.is_none());
     }
 
     #[tokio::test]
@@ -705,6 +996,7 @@ mod tests {
         let name = "zone_mock".to_string();
         let mut iface = NetworkIfaceConfig::crate_bridge(name.clone(), Some(IfaceZoneType::Lan));
         iface.create_dev_type = CreateDevType::NoNeedToCreate;
+        iface.lifecycle = landscape_common::domain::iface::IfaceLifecycle::External;
         svc.checked_set(iface).await.unwrap();
         let lan = serde_json::from_value(serde_json::json!({
             "mode":{"t":"vlan_filtering","vid":42}, "name":"test"
@@ -738,7 +1030,14 @@ mod tests {
         let svc = service_without_boot_init(provider);
 
         assert!(matches!(
-            svc.manage_dev("nonexistent_iface_xyz".to_string()).await,
+            svc.manage_dev(
+                "nonexistent_iface_xyz".to_string(),
+                ManageIface {
+                    zone: IfaceZoneType::Lan,
+                    lifecycle: IfaceLifecycle::External
+                }
+            )
+            .await,
             Err(IfaceError::Config(IfaceConfigError::NotFound(_)))
         ));
         assert!(matches!(
@@ -766,6 +1065,7 @@ mod tests {
 
         svc.checked_set(NetworkIfaceConfig {
             name: "eth_mock0".to_string(),
+            lifecycle: landscape_common::domain::iface::IfaceLifecycle::External,
             create_dev_type: CreateDevType::NoNeedToCreate,
             controller_name: None,
             zone_type: IfaceZoneType::Wan,
@@ -800,6 +1100,7 @@ mod tests {
 
         svc.checked_set(NetworkIfaceConfig {
             name: "eth_mock0".to_string(),
+            lifecycle: landscape_common::domain::iface::IfaceLifecycle::External,
             create_dev_type: CreateDevType::NoNeedToCreate,
             controller_name: None,
             zone_type: IfaceZoneType::Wan,
@@ -855,6 +1156,7 @@ mod tests {
 
         svc.checked_set(NetworkIfaceConfig {
             name: "eth_mock0".to_string(),
+            lifecycle: landscape_common::domain::iface::IfaceLifecycle::External,
             create_dev_type: CreateDevType::NoNeedToCreate,
             controller_name: None,
             zone_type: IfaceZoneType::Wan,

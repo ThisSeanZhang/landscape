@@ -20,12 +20,16 @@ pub enum IfaceConfigError {
     #[api_error(id = "iface.zone_mismatch", status = 422)]
     ZoneMismatch { service_name: crate::domain::iface::zone::ServiceKind, iface_name: String },
 
+    #[error("Bridge '{name}' has external members: {members}")]
+    #[api_error(id = "iface.external_bridge_members", status = 409)]
+    ExternalBridgeMembers { name: String, members: String },
+
     #[error("Bridge interface name must not be empty")]
     #[api_error(id = "iface.empty_bridge_name", status = 422)]
     EmptyBridgeName,
 
     #[error(
-        "Invalid bridge interface name '{name}' (1..={max_len} ASCII letters, digits, '-' or '_', without surrounding whitespace)"
+        "Invalid bridge name '{name}' (1..={max_len} ASCII letters, digits, '-' or '_'. External bridge names may also contain '.')"
     )]
     #[api_error(id = "iface.invalid_bridge_name", status = 422)]
     InvalidBridgeName { name: String, max_len: usize },
@@ -89,6 +93,18 @@ pub enum IfaceConfigError {
     )]
     #[api_error(id = "iface.not_manageable", status = 422)]
     NotManageable { name: String },
+
+    #[error("Interface '{name}' must be explicitly managed first")]
+    #[api_error(id = "iface.unmanaged", status = 409)]
+    Unmanaged { name: String },
+
+    #[error("Landscape cannot create or delete external device '{name}'")]
+    #[api_error(id = "iface.external_device", status = 409)]
+    ExternalDevice { name: String },
+
+    #[error("Remove the services and port memberships of '{name}' before releasing it")]
+    #[api_error(id = "iface.in_use", status = 409)]
+    InUse { name: String },
 
     #[error("Invalid {field} CPU mask '{value}'")]
     #[api_error(id = "iface.invalid_cpu_balance_mask", status = 422)]

@@ -6,6 +6,7 @@ import {
   type LanTopology,
 } from "@landscape-router/types/api/schemas";
 import { getLanTopology } from "@landscape-router/types/api/lan-network/lan-network";
+import { isDockerBridge } from "@/lib/network/dev";
 import { change_zone } from "@/api/network";
 import { get_all_wan_links } from "@/api/network/services/wan_link";
 import { ifaceMemberships, lanIface } from "@/lib/network/lan";
@@ -107,6 +108,16 @@ const lanConflict = computed(
 const vlanConflict = computed(
   () => target.value === IfaceZoneType.wan && children.value.length > 0,
 );
+const externalMaster = computed(() => {
+  if (target.value !== IfaceZoneType.wan || attached.value.length) return;
+  const dev = devices.net_devs.find((d) => d.name === props.iface_name);
+  if (dev?.controller_id === undefined) return;
+  const name = devices.net_devs.find(
+    (d) => d.index === dev.controller_id,
+  )?.name;
+  if (!name || dev.controller_name !== name)
+    return name ?? "#" + dev.controller_id;
+});
 const canSave = computed(
   () =>
     changed.value &&
@@ -115,6 +126,7 @@ const canSave = computed(
     !saving.value &&
     !lanConflict.value &&
     !vlanConflict.value &&
+    !externalMaster.value &&
     !blocked.value,
 );
 
@@ -163,7 +175,11 @@ async function confirm() {
             v-model:value="target"
             :disabled="loading || saving || failed"
           >
-            <n-radio-button :value="IfaceZoneType.wan" label="WAN" />
+            <n-radio-button
+              :value="IfaceZoneType.wan"
+              :disabled="isDockerBridge(iface_name)"
+              label="WAN"
+            />
             <n-radio-button :value="IfaceZoneType.lan" label="LAN" />
             <n-radio-button
               :value="IfaceZoneType.undefined"
@@ -219,9 +235,14 @@ async function confirm() {
             <n-text strong>{{ t("interface.keep_children") }}</n-text>
             <div v-for="child in children" :key="child">{{ child }}</div>
           </div>
-          <n-alert v-if="!lanConflict && !vlanConflict" type="warning">{{
-            t("interface.change_zone_warning_1")
+          <n-alert v-if="externalMaster" type="error" :show-icon="false">{{
+            t("interface.external_master", { name: externalMaster })
           }}</n-alert>
+          <n-alert
+            v-if="!lanConflict && !vlanConflict && !externalMaster"
+            type="warning"
+            >{{ t("interface.change_zone_warning_1") }}</n-alert
+          >
         </template>
         <n-text depth="3">{{ t("interface.change_zone_warning_2") }}</n-text>
       </n-flex>

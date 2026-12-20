@@ -372,6 +372,7 @@ mod tests {
     fn iface(name: &str, zone: IfaceZoneType) -> NetworkIfaceConfig {
         NetworkIfaceConfig {
             name: name.to_string(),
+            lifecycle: landscape_common::domain::iface::IfaceLifecycle::External,
             create_dev_type: CreateDevType::NoNeedToCreate,
             controller_name: None,
             zone_type: zone,

@@ -184,7 +184,11 @@ macro_rules! define_store {
                 mut cfg: InitConfig,
             ) -> Result<(), DbError> {
                 // Imports insert active models directly, bypassing checked_upsert.
-                for iface in &cfg.ifaces {
+                crate::lan_network::detach::before_import(txn).await?;
+                for iface in &mut cfg.ifaces {
+                    if cfg.container_networks.iter().any(|n| n.bridge_name == iface.name) {
+                        iface.lifecycle = landscape_common::domain::iface::IfaceLifecycle::External;
+                    }
                     iface.validate()?;
                 }
                 let vlans = crate::iface::repository::validate_vlan_parents(&cfg)?;

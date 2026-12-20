@@ -594,6 +594,12 @@ test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape
   const docker = group.locator(".lan-row");
   await expect(docker).toContainText("docker0");
   await expect(docker).toContainText("Managed by Docker");
+  await docker.getByRole("button", { name: "Manage", exact: true }).click();
+  const modal = page.locator(".n-modal");
+  await expect(modal.getByText("Device management")).toHaveCount(0);
+  await expect(modal.getByText(/will remain in the LAN zone/)).toBeVisible();
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  await expect(modal).toHaveCount(0);
   await expect(panel.locator(".iface")).toContainText("veth0");
   const toggle = docker.locator(".tree-toggle");
   await toggle.click();
@@ -645,17 +651,20 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
     members: [],
   };
   const writes: string[] = [];
-  const unmanaged = ["eth0", "br-1", "br-2", "br-3"].map((iface_name, i) => ({
-    status: {
-      iface_name,
-      index: i + 2,
-      mac: i === 1 ? "02:00:00:00:00:01" : undefined,
-      dev_type: "ethernet",
-      dev_kind: i === 0 ? "unknow" : "bridge",
-      dev_status: { t: "up" },
-      carrier: true,
-    },
-  }));
+  const unmanaged = ["eth0", "br-1", "br-2", "br-3", "veth123"].map(
+    (iface_name, i) => ({
+      status: {
+        iface_name,
+        index: i + 2,
+        mac: i === 1 ? "02:00:00:00:00:01" : undefined,
+        dev_type: "ethernet",
+        dev_kind: i === 0 ? "unknow" : i === 4 ? "veth" : "bridge",
+        controller_id: i === 4 ? 5 : undefined,
+        dev_status: { t: "up" },
+        carrier: true,
+      },
+    }),
+  );
   const managed = {
     status: unmanaged[0].status,
     config: {
@@ -669,7 +678,14 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
     const req = route.request();
     const path = new URL(req.url()).pathname.split("/interfaces/")[1];
     if (req.method() !== "GET") writes.push(path);
-    if (path === "manage/eth0" && req.method() === "POST") adopted = true;
+    if (path === "manage/eth0" && req.method() === "POST") {
+      expect(req.postDataJSON()).toEqual({
+        zone: "undefined",
+        lifecycle: "external",
+      });
+      adopted = true;
+    }
+    if (path === "manage/eth0" && req.method() === "DELETE") adopted = false;
     const data =
       path === "all"
         ? {
@@ -735,12 +751,35 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
     panel.getByRole("button", { name: "Add interface" }),
   ).toBeVisible();
   await expect(panel).toContainText("Managed bridge");
+  await expect(panel).toContainText("External ports (veth123)");
+  await expect(panel).toContainText("Managed ports (0)");
+  await expect(
+    page.locator(".tree-name").filter({ hasText: "veth123" }),
+  ).toHaveCount(1);
+  await expect(
+    panel.getByRole("button", { name: "Remove LAN" }),
+  ).toBeDisabled();
   await nic.locator(".tree-name").click();
   await expect(nic.getByRole("button", create)).toHaveCount(0);
   await expect(panel.getByRole("button", create)).toHaveCount(0);
   await nic.getByRole("button", manage).click();
+  const modal = page.locator(".n-modal");
+  await expect(modal.getByText("Device management")).toHaveCount(0);
+  expect(writes).toHaveLength(0);
+  await modal.getByRole("button", { name: "Confirm management" }).click();
   await expect(nic.getByRole("button", manage)).toHaveCount(0);
-  await expect(bridge.getByRole("button", manage)).toHaveCount(0);
+  await expect(owned.getByRole("button", manage)).toHaveCount(0);
+  await bridge.getByRole("button", manage).click();
+  await expect(modal.getByText("Device management")).toBeVisible();
+  await modal
+    .getByRole("button", { name: "Help for Device management" })
+    .hover();
+  await expect(page.getByText(/Choose who creates and restores/)).toBeVisible();
+  await modal
+    .getByText("Landscape manages the device", { exact: true })
+    .click();
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  await expect(modal).toHaveCount(0);
   await bridge.getByRole("button", create).click();
   await expect(panel.getByLabel("Network name")).toHaveValue("br-1");
   await expect(panel).toContainText("Use existing interface");
@@ -788,6 +827,10 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
   await expect(panel).not.toContainText("Not bridged");
   await expect(page.getByText(/Waiting for interfaces/)).toHaveCount(0);
   expect(writes).toEqual(["manage/eth0", "lan-networks"]);
+  await nic.getByRole("button", { name: "Stop managing" }).click();
+  await modal.getByRole("button", { name: "Stop managing" }).click();
+  await expect(nic.getByRole("button", manage)).toBeVisible();
+  expect(writes).toEqual(["manage/eth0", "lan-networks", "manage/eth0"]);
 });
 
 test("dashboard opens local details before navigating to a LAN or filtered IP allocation", async ({
@@ -897,3 +940,120 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
   ).toContainText("Offline");
   await expect(page.locator(".device-table")).not.toContainText("Office PC 0");
 });
+
+for (const moved of [false, true]) {
+  test(`clears a saved attachment for a ${moved ? "moved" : "missing"} bridge port`, async ({
+    page,
+  }) => {
+    const port = moved ? "eth-moved" : "eth-off";
+    const live = (
+      iface_name: string,
+      index: number,
+      controller_id?: number,
+    ) => ({
+      iface_name,
+      index,
+      controller_id,
+      dev_kind: controller_id ? "unknow" : "bridge",
+      dev_type: "ethernet",
+      dev_status: { t: "up" },
+      carrier: true,
+    });
+    let attached = true;
+    await page.route("**/api/v1/interfaces/**", (route) => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname.split("/interfaces/")[1];
+      if (path === "controller") {
+        expect(req.postDataJSON()).toEqual({
+          link_name: port,
+          link_ifindex: moved ? 4 : 0,
+          clear_saved_controller: "br-own",
+          master_name: null,
+          master_ifindex: null,
+        });
+        attached = false;
+        return route.fulfill({ json: { data: null } });
+      }
+      const data =
+        path === "all"
+          ? {
+              managed: [
+                {
+                  config: {
+                    name: "br-own",
+                    zone_type: "undefined",
+                    lifecycle: "landscape",
+                    create_dev_type: { t: "bridge" },
+                    enable_in_boot: true,
+                  },
+                  status: live("br-own", 2),
+                },
+                {
+                  config: {
+                    name: port,
+                    zone_type: "undefined",
+                    lifecycle: "external",
+                    controller_name: attached ? "br-own" : null,
+                    create_dev_type: { t: "no_need_to_create" },
+                    enable_in_boot: true,
+                  },
+                  status: moved ? live(port, 4, 3) : null,
+                },
+              ],
+              unmanaged: moved ? [{ status: live("br-other", 3) }] : [],
+            }
+          : [];
+      return route.fulfill({ json: { data } });
+    });
+    await page.route("**/api/v1/services/**", (route) => {
+      const path = new URL(route.request().url()).pathname.split(
+        "/services/",
+      )[1];
+      let data: unknown = path.endsWith("/status") ? {} : [];
+      if (path === "lan-networks/topology")
+        data = { networks: [], members: [] };
+      if (path === "lan-networks/status")
+        data = { pending: false, missing_ifaces: [], svis: [], ifaces: [] };
+      return route.fulfill({ json: { data } });
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/topology/physical");
+    const panel = page.locator(".physical-detail-aside");
+    const select = (name: string) =>
+      page
+        .locator(".tree-name")
+        .filter({ hasText: new RegExp("^" + name + "$") })
+        .first()
+        .click();
+    await select("br-own");
+    await expect(
+      panel.getByText("Landscape manages the device", { exact: true }),
+    ).toHaveCount(1);
+    await select(port);
+    const clear = panel.getByTestId("topology-clear-controller");
+    await expect(clear).toHaveText("Clear saved attachment");
+    await expect(
+      panel.getByText("Configuration only", { exact: true }),
+    ).toHaveCount(0);
+    await expect(panel.getByTestId("topology-detach-controller")).toHaveCount(
+      0,
+    );
+    await expect(panel.getByText("br-own", { exact: true })).toBeVisible();
+    if (moved) {
+      await expect(
+        panel.getByText("The port will stay attached to br-other."),
+      ).toBeVisible();
+    } else {
+      await expect(panel.locator(".topology-detail__title")).toHaveText(port);
+    }
+    await clear.click();
+    await expect(clear).toHaveCount(0);
+    expect(attached).toBe(false);
+    if (moved) {
+      await expect(panel.getByText("br-other", { exact: true })).toBeVisible();
+      await expect(panel.getByTestId("topology-detach-controller")).toHaveCount(
+        0,
+      );
+    }
+  });
+}

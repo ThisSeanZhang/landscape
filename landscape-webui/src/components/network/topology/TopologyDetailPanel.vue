@@ -3,7 +3,7 @@ import { CloseIcon } from "@/icons";
 import { lanEditorKey } from "./lan/useLanEditor";
 import LanIfaceEditor from "./lan/LanIfaceEditor.vue";
 import { isLanIface } from "@/lib/network/lan";
-import { isBridge } from "@/lib/network/physical_topology";
+import { externalBridgePorts, isBridge } from "@/lib/network/physical_topology";
 import { wanCaption } from "@/lib/network/wan/wan_link";
 import InterfaceServices from "./InterfaceServices.vue";
 import IfaceChangeZone from "@/components/network/iface/IfaceChangeZone.vue";
@@ -19,7 +19,7 @@ import {
   delete_vlan,
 } from "@/api/network";
 import { get_wan_link_runtime_status } from "@/api/network/services/wan_link";
-import { NetDev } from "@/lib/network/dev";
+import { isContainerBridge, NetDev } from "@/lib/network/dev";
 import {
   formatHealthRuntime,
   formatPdRuntime,
@@ -304,6 +304,13 @@ const controller_dev = computed(() => {
 
   return ifaceNodeStore.FIND_DEV_BY_IFINDEX(props.node.controller_id!);
 });
+const staleController = computed(() => {
+  const saved = props.node.controller_name;
+  if (!props.node.managed || !saved) return undefined;
+  if (!has_controller.value) return saved;
+  const current = controller_dev.value;
+  return current && current.name !== saved ? saved : undefined;
+});
 const dockerManaged = computed(
   () =>
     props.node.name === "docker0" ||
@@ -313,9 +320,16 @@ const unmanagedBridge = computed(
   () => !props.node.managed && isBridge(props.node),
 );
 const child_devices = computed(() =>
-  ifaceNodeStore.visible_net_devs.filter(
+  ifaceNodeStore.net_devs.filter(
     (dev) => dev.controller_id === props.node.index,
   ),
+);
+const externalPorts = computed(() =>
+  props.node.dev_kind === "bridge" &&
+  props.node.owns_device &&
+  !linkedBridge(props.node.name)
+    ? externalBridgePorts({ dev: props.node, members: child_devices.value })
+    : [],
 );
 // LAN bridge membership is controlled by the LAN editor or by an external owner.
 function linkedBridge(name?: string) {
@@ -330,12 +344,14 @@ const available_bridge_options = computed(() =>
       (bridge) =>
         bridge.ifindex !== props.node.index &&
         bridge.label !== "docker0" &&
+        !isContainerBridge(bridge.label) &&
         !linkedBridge(bridge.label),
     )
     .map((bridge) => ({ label: bridge.label, value: bridge.ifindex })),
 );
 const can_manage_controller = computed(
   () =>
+    props.node.managed &&
     !dockerManaged.value &&
     !controllerLinked.value &&
     props.node.present &&
@@ -372,7 +388,12 @@ const action_sections = computed(() => {
     label: string;
   }> = [];
 
-  if (dockerManaged.value || unmanagedBridge.value) return sections;
+  if (
+    !props.node.managed ||
+    props.node.dev_type === "ppp" ||
+    isContainerBridge(props.node.name)
+  )
+    return sections;
   if (props.node.can_create_dev) {
     sections.push({
       key: "create_dev",
@@ -432,16 +453,18 @@ const action_sections = computed(() => {
   }
 
   if (props.node.can_delete_offline) {
+    if (props.node.controller_name) return sections;
     sections.push({
       key: "delete_offline",
-      menuLabel: t("topology.panel.delete_offline"),
+      menuLabel: t("interface.release"),
       short_label: "DEL",
       label: t("topology.panel.action_del_offline", { name: props.node.name }),
     });
   } else if (
     props.node.dev_kind === "bridge" &&
-    props.node.managed &&
-    props.node.name !== "docker0"
+    props.node.owns_device &&
+    !linkedBridge(props.node.name) &&
+    !child_devices.value.length
   ) {
     sections.push({
       key: "delete_bridge",
@@ -451,7 +474,9 @@ const action_sections = computed(() => {
     });
   } else if (
     props.node.dev_kind === "vlan" &&
-    props.node.managed &&
+    props.node.controller_id === undefined &&
+    props.node.owns_device &&
+    !linkedBridge(props.node.name) &&
     props.node.zone_type === IfaceZoneType.undefined
   ) {
     sections.push({
@@ -642,9 +667,9 @@ function openQuickAction(action_key: string) {
       break;
     case "delete_offline":
       dialog.error({
-        title: t("topology.panel.delete_offline"),
-        content: t("topology.panel.delete_offline_confirm"),
-        positiveText: t("topology.node.delete_btn"),
+        title: t("interface.release"),
+        content: t("interface.release_hint"),
+        positiveText: t("interface.release"),
         negativeText: t("topology.panel.close"),
         onPositiveClick: () => handleDeleteOffline(),
       });
@@ -706,12 +731,13 @@ async function changeDeviceStatus() {
   }
 }
 
-async function removeController() {
+async function removeController(savedOnly?: string) {
   await add_controller({
     link_name: props.node.name,
-    link_ifindex: props.node.index,
+    link_ifindex: props.node.present ? props.node.index : 0,
     master_name: null,
     master_ifindex: null,
+    clear_saved_controller: savedOnly,
   });
   await refreshGraph();
 }
@@ -824,7 +850,7 @@ async function handleDeleteVlan() {
             <h3 class="topology-detail__title">
               {{ linkId ? node_link?.name || node.name : node.name
               }}<span
-                v-if="!linkId"
+                v-if="!linkId && node.present"
                 class="topology-detail__title-suffix"
                 :title="t('topology.panel.ifindex')"
                 :style="{ color: themeVars.textColor3 }"
@@ -882,8 +908,23 @@ async function handleDeleteVlan() {
           >
           <n-flex v-else size="small" wrap align="center">
             <n-tag
+              v-if="
+                node.managed && (isBridge(node) || node.dev_kind === 'vlan')
+              "
+              size="small"
+            >
+              {{
+                t(
+                  node.owns_device
+                    ? "interface.landscape"
+                    : "interface.external",
+                )
+              }}
+            </n-tag>
+            <n-tag
               size="small"
               v-if="
+                node.present &&
                 node.name !== 'docker0' &&
                 node.dev_kind !== 'bridge' &&
                 node.dev_type === 'ethernet' &&
@@ -910,7 +951,7 @@ async function handleDeleteVlan() {
             </n-tag>
             <n-tag
               size="small"
-              v-if="node.name !== 'docker0' && !unmanagedBridge"
+              v-if="node.managed"
               :type="node.enable_in_boot ? 'success' : 'default'"
             >
               {{
@@ -958,6 +999,18 @@ async function handleDeleteVlan() {
       <n-scrollbar class="topology-detail__content nowheel">
         <div class="topology-detail__content-inner">
           <n-flex vertical size="large">
+            <n-alert
+              v-if="externalPorts.length"
+              type="warning"
+              :show-icon="false"
+              style="overflow-wrap: anywhere"
+            >
+              {{
+                t("interface.external_ports", {
+                  members: externalPorts.map((d) => d.name).join(", "),
+                })
+              }}
+            </n-alert>
             <LanIfaceEditor
               v-if="lanEditor && !linkId"
               :key="node.name"
@@ -1049,21 +1102,51 @@ async function handleDeleteVlan() {
                       <span>
                         {{
                           controller_dev?.name ??
-                          (has_controller ? node.controller_name : undefined) ??
-                          t("topology.panel.no_parent")
+                          (has_controller
+                            ? "#" + node.controller_id
+                            : t("topology.panel.no_parent"))
                         }}
                       </span>
                       <n-button
                         data-testid="topology-detach-controller"
                         v-if="
-                          has_controller && !dockerManaged && !controllerLinked
+                          node.managed &&
+                          node.controller_name &&
+                          controller_dev?.name === node.controller_name &&
+                          !dockerManaged &&
+                          !controllerLinked
                         "
                         tertiary
                         size="tiny"
-                        @click="removeController"
+                        @click="removeController()"
                       >
                         {{ t("topology.node.disconnect") }}
                       </n-button>
+                    </n-flex>
+                  </n-descriptions-item>
+                  <n-descriptions-item
+                    v-if="staleController"
+                    :label="t('interface.saved_attachment')"
+                  >
+                    <n-flex vertical :size="4">
+                      <n-flex align="center" wrap size="small">
+                        <span>{{ staleController }}</span>
+                        <n-button
+                          data-testid="topology-clear-controller"
+                          tertiary
+                          size="tiny"
+                          @click="removeController(staleController)"
+                        >
+                          {{ t("interface.clear_attachment") }}
+                        </n-button>
+                      </n-flex>
+                      <n-text v-if="controller_dev" depth="3">
+                        {{
+                          t("interface.keep_attachment", {
+                            name: controller_dev.name,
+                          })
+                        }}
+                      </n-text>
                     </n-flex>
                   </n-descriptions-item>
                   <n-descriptions-item :label="t('topology.panel.children')">
@@ -1085,7 +1168,7 @@ async function handleDeleteVlan() {
                 </n-descriptions>
 
                 <div
-                  v-if="can_manage_controller"
+                  v-if="can_manage_controller && !node.controller_name"
                   class="topology-detail__controller-box"
                 >
                   <n-text depth="3">

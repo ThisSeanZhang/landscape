@@ -1,4 +1,31 @@
 export default {
+  adopt: "Manage interface",
+  confirm_adopt: "Confirm management",
+  release: "Stop managing",
+  clear_attachment: "Clear saved attachment",
+  saved_attachment: "Saved bridge",
+  keep_attachment: "The port will stay attached to {name}.",
+  release_attachment:
+    "In Topology relationship, disconnect from {name} or clear its saved attachment if it is no longer active.",
+  release_hint:
+    "Remove the interface configuration and keep the system device and direct LAN binding. Remove attached services and LAN memberships first.",
+  adopt_zone: "Zone",
+  bound_lan:
+    "This interface is bound directly to a LAN and will remain in the LAN zone.",
+  lifecycle_help:
+    "Choose who creates and restores the device. Ports added by other programs remain under their control.",
+  external_master:
+    "Another program attached this interface to “{name}”. Detach it there before switching to WAN.",
+  external_port: "External port",
+  external_ports:
+    "External ports ({members}) are attached. Detach them in the program that manages them before deleting this bridge.",
+  lifecycle: "Device management",
+  external: "Configuration only",
+  landscape: "Landscape manages the device",
+  external_hint:
+    "The system or another program creates the device. Landscape will never recreate or delete it.",
+  landscape_hint:
+    "Landscape recreates the device at startup if it is missing. You can also delete it from the console.",
   create_wan: "New WAN Link",
   edit_wan: "Edit WAN Link",
   need_wan: "New WAN Link (WAN zone required)",

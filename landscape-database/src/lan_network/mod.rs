@@ -1,3 +1,4 @@
+pub(crate) mod detach;
 mod entity;
 mod member;
 pub(crate) mod orphan;

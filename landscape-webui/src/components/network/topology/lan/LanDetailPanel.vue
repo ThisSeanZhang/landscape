@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { AddIcon, CloseIcon, TrashIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
@@ -12,10 +12,13 @@ import LanServices from "./LanServices.vue";
 import IfaceStatus from "./IfaceStatus.vue";
 import LanMemberDialog from "./LanMemberDialog.vue";
 import type { NetDev } from "@/lib/network/dev";
-import type { VirtualBridgeEntry } from "@/lib/network/physical_topology";
+import {
+  externalBridgePorts,
+  type VirtualBridgeEntry,
+} from "@/lib/network/physical_topology";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 
-defineProps<{ bridge?: VirtualBridgeEntry; missing?: boolean }>();
+const props = defineProps<{ bridge?: VirtualBridgeEntry; missing?: boolean }>();
 const frontEnd = useFrontEndStore();
 const emit = defineEmits<{ select: [dev: NetDev] }>();
 const dialog = ref<{ action: "add" | "edit" | "remove"; name?: string }>();
@@ -38,6 +41,15 @@ const {
   remove,
   refresh,
 } = useLanEditor();
+const external = computed(() => {
+  const mode = original.value?.mode;
+  if (!props.bridge || mode?.t !== "interface" || !mode.create_bridge)
+    return [];
+  return externalBridgePorts(
+    props.bridge,
+    members.value.map((m) => m.iface_name),
+  );
+});
 function memberMenu(name: string, dev?: NetDev) {
   const modes = membershipOptions(topology.value, active.value!.id!, name);
   return [
@@ -102,7 +114,11 @@ function setType(type: string) {
       <n-flex align="center" size="small"
         ><n-popconfirm v-if="original" @positive-click="remove">
           <template #trigger
-            ><n-button size="small" quaternary type="error"
+            ><n-button
+              :disabled="!!external.length"
+              size="small"
+              quaternary
+              type="error"
               ><template #icon><n-icon :component="TrashIcon" /></template
               >{{ t("lan.remove") }}</n-button
             ></template
@@ -119,6 +135,18 @@ function setType(type: string) {
             ><n-icon :component="CloseIcon" /></template></n-button
       ></n-flex>
     </n-flex>
+    <n-alert
+      v-if="external.length"
+      type="warning"
+      :show-icon="false"
+      class="external-ports"
+    >
+      {{
+        t("interface.external_ports", {
+          members: external.map((d) => d.name).join(", "),
+        })
+      }}
+    </n-alert>
     <div class="fields">
       <label
         >{{ t("lan.name")
@@ -318,7 +346,11 @@ function setType(type: string) {
       v-if="active.mode.t === 'vlan_filtering' || active.mode.create_bridge"
     >
       <h3 class="members-heading">
-        <span>{{ t("lan.ifaces") }} ({{ members.length }})</span>
+        <span
+          >{{ t(external.length ? "lan.managed_ifaces" : "lan.ifaces") }} ({{
+            members.length
+          }})</span
+        >
         <n-button
           size="small"
           type="primary"
@@ -330,7 +362,7 @@ function setType(type: string) {
           >{{ t("lan.add_member") }}
         </n-button>
       </h3>
-      <n-text v-if="!members.length && !dirty" depth="3">{{
+      <n-text v-if="!members.length && !external.length && !dirty" depth="3">{{
         t("lan.no_members")
       }}</n-text>
       <div v-for="m in members" :key="m.iface_name" class="iface">
@@ -395,6 +427,10 @@ function setType(type: string) {
   </div>
 </template>
 <style scoped>
+.external-ports {
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+}
 .editor {
   display: flex;
   flex-direction: column;

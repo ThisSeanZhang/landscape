@@ -1,4 +1,29 @@
 export default {
+  adopt: "纳管网卡",
+  confirm_adopt: "确认纳管",
+  release: "取消纳管",
+  clear_attachment: "清除挂载配置",
+  saved_attachment: "已保存的网桥",
+  keep_attachment: "清除配置后，网卡仍挂载在 {name} 上。",
+  release_attachment:
+    "请先在网卡详情的「拓扑关系」中解除与 {name} 的挂载，或清除已失效的挂载配置。",
+  release_hint:
+    "移除这张网卡的管理配置，保留系统设备和直连 LAN 绑定。若仍有关联的网卡服务或 LAN 成员关系，请先解除。",
+  adopt_zone: "所属区域",
+  bound_lan: "此网卡已直连 LAN，纳管时保留 LAN 区域。",
+  lifecycle_help:
+    "选择由谁创建和恢复设备。接管网桥后，外部程序添加的成员仍由原程序管理。",
+  external_master:
+    "该接口由外部程序加入了网桥“{name}”。请先在该程序中解除挂载，再切换到 WAN。",
+  external_port: "外部成员",
+  external_ports:
+    "网桥上有外部成员（{members}）。请先在对应的程序中解除挂载，再删除网桥。",
+  lifecycle: "设备管理方式",
+  external: "仅管理配置",
+  landscape: "由 Landscape 管理设备",
+  external_hint: "设备由系统或外部程序创建。Landscape 不会重建或删除设备。",
+  landscape_hint:
+    "设备缺失时，Landscape 会在启动时重建，也允许通过控制台删除设备。",
   create_wan: "新建 WAN 链路",
   edit_wan: "编辑 WAN 链路",
   need_wan: "新建 WAN 链路（需先设为 WAN）",

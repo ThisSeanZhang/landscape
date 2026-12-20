@@ -3,7 +3,7 @@ import type {
   LanNetworkConfig,
   WanLinkVlanConfig,
 } from "@landscape-router/types/api/schemas";
-import type { NetDev } from "./dev";
+import { isContainerBridge, isDockerBridge, type NetDev } from "./dev";
 
 export const maxTagged = 8;
 export const svi = (vid: number) => `ld_sw.${vid}`;
@@ -148,8 +148,10 @@ export function checkNetwork(
       issues.push({ key: "pcp", args: { name } });
   } else {
     const iface = mode.iface_name;
-    if (mode.create_bridge && iface === "docker0")
+    if (mode.create_bridge && isDockerBridge(iface))
       issues.push({ key: "docker_bridge", args: {} });
+    else if (mode.create_bridge && isContainerBridge(iface))
+      issues.push({ key: "container_bridge", args: {} });
     else if (!validIfaceName(iface)) issues.push({ key: "iface", args: {} });
     else if (
       saved.networks.some(

@@ -101,6 +101,11 @@ export class ServiceExhibitSwitch {
 
     this.route_wan = false;
 
+    if (!dev.managed && dev.dev_type !== "ppp") {
+      this.enable_in_boot = false;
+      this.zone_type = false;
+      return;
+    }
     if (dev.wifi_info !== undefined) {
       if (dev.wifi_info.wifi_type.t == "Station") {
         this.station = true;
@@ -133,8 +138,7 @@ export class ServiceExhibitSwitch {
       this.mss_clamp = true;
       this.health_check = true;
       this.route_wan = true;
-    } else if (dev.name === "docker0") {
-      this.zone_type = false;
+    } else if (dev.docker_bridge) {
       this.ip_config = false;
     } else if (dev.zone_type === IfaceZoneType.lan) {
       // The LAN network editor owns all three SVI services.

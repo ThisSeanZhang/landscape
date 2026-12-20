@@ -5,6 +5,7 @@ import type {
   DeviceType,
   DevState,
   IfacesInfo,
+  IfaceLifecycle,
   LandscapeWifiInterface,
   ManagedIface,
   NetworkIfaceConfig,
@@ -55,6 +56,14 @@ function inferDevKindFromConfig(createDevType: CreateDevType): DeviceKind {
   }
 }
 
+export function isDockerBridge(name: string) {
+  return name === "docker0";
+}
+
+export function isContainerBridge(name: string) {
+  return name.startsWith("br-ld");
+}
+
 export class NetDev {
   name: string;
   index: number;
@@ -73,6 +82,7 @@ export class NetDev {
   netns_id: number | undefined;
   peer_link_id: number | undefined;
   live_vlan_id: number | undefined;
+  lifecycle: IfaceLifecycle;
   managed: boolean;
   /** Whether the corresponding kernel interface currently exists in the OS. */
   present: boolean;
@@ -96,12 +106,8 @@ export class NetDev {
 
     this.present = obj.present ?? true;
 
-    const controller_id = obj.controller_id ?? undefined;
-    this.controller_id = controller_id;
-    this.controller_name =
-      controller_id !== undefined || !this.present
-        ? (obj.controller_name ?? undefined)
-        : undefined;
+    this.controller_id = obj.controller_id ?? undefined;
+    this.controller_name = obj.controller_name ?? undefined;
 
     this.carrier = obj.carrier;
     this.zone_type = obj.zone_type;
@@ -109,6 +115,7 @@ export class NetDev {
     this.netns_id = obj.netns_id;
     this.peer_link_id = obj.peer_link_id;
     this.live_vlan_id = obj.vlan_id;
+    this.lifecycle = obj.lifecycle ?? "external";
     this.managed = obj.managed ?? true;
     this.wifi_info =
       obj.wifi_info == null
@@ -193,9 +200,22 @@ export class NetDev {
     return devs;
   }
 
-  get can_create_dev(): boolean {
+  get docker_bridge(): boolean {
+    return isDockerBridge(this.name);
+  }
+
+  get owns_device(): boolean {
     return (
       this.managed &&
+      this.lifecycle === "landscape" &&
+      !this.docker_bridge &&
+      !isContainerBridge(this.name)
+    );
+  }
+
+  get can_create_dev(): boolean {
+    return (
+      this.owns_device &&
       !this.present &&
       (this.create_dev_type?.t === "bridge" ||
         this.create_dev_type?.t === "vlan")

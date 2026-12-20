@@ -134,6 +134,9 @@ pub async fn init_devs(mut network_config: Vec<NetworkIfaceConfig>) {
             {
                 current_iface
             } else {
+                if ifconfig.lifecycle == landscape_common::domain::iface::IfaceLifecycle::External {
+                    continue;
+                }
                 match &ifconfig.create_dev_type {
                     CreateDevType::Bridge => {
                         use rtnetlink::LinkBridge;
@@ -180,6 +183,10 @@ pub async fn init_devs(mut network_config: Vec<NetworkIfaceConfig>) {
             // 先检查是否有 master 且 master 是否已经初始化
             if let Some(master_ifac_name) = ifconfig.controller_name.as_ref() {
                 if let Some(master_iface) = get_iface_by_name(master_ifac_name).await {
+                    if current_iface.controller_id.is_some_and(|id| id != master_iface.index) {
+                        tracing::warn!("{} already belongs to another controller", ifconfig.name);
+                        continue;
+                    }
                     use netlink_packet_route::link::{LinkAttribute, LinkMessage};
                     let mut msg = LinkMessage::default();
                     msg.header.index = current_iface.index;

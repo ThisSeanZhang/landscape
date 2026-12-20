@@ -9,7 +9,9 @@ use crate::utils::time::get_f64_timestamp;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(from = "StoredIface")]
 pub struct NetworkIfaceConfig {
+    pub lifecycle: IfaceLifecycle,
     pub name: String,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
@@ -30,6 +32,63 @@ pub struct NetworkIfaceConfig {
     #[serde(default = "get_f64_timestamp")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum IfaceLifecycle {
+    #[default]
+    External,
+    Landscape,
+}
+
+pub fn is_container_bridge(name: &str) -> bool {
+    name.starts_with(crate::system::container::network::CONTAINER_BRIDGE_PREFIX)
+}
+
+pub fn requires_external_lifecycle(name: &str) -> bool {
+    name == "docker0" || is_container_bridge(name)
+}
+
+// Old snapshots used create_dev_type for both device identity and lifecycle.
+#[derive(Deserialize)]
+struct StoredIface {
+    name: String,
+    lifecycle: Option<IfaceLifecycle>,
+    #[serde(default)]
+    create_dev_type: CreateDevType,
+    controller_name: Option<String>,
+    #[serde(default)]
+    zone_type: IfaceZoneType,
+    #[serde(default = "yes")]
+    enable_in_boot: bool,
+    #[serde(default)]
+    wifi_mode: WifiMode,
+    xps_rps: Option<IfaceCpuSoftBalance>,
+    #[serde(default = "get_f64_timestamp")]
+    update_at: f64,
+}
+
+impl From<StoredIface> for NetworkIfaceConfig {
+    fn from(c: StoredIface) -> Self {
+        let lifecycle = c.lifecycle.unwrap_or_else(|| match c.create_dev_type {
+            CreateDevType::NoNeedToCreate => IfaceLifecycle::External,
+            _ if requires_external_lifecycle(&c.name) => IfaceLifecycle::External,
+            _ => IfaceLifecycle::Landscape,
+        });
+        Self {
+            lifecycle,
+            name: c.name,
+            create_dev_type: c.create_dev_type,
+            controller_name: c.controller_name,
+            zone_type: c.zone_type,
+            enable_in_boot: c.enable_in_boot,
+            wifi_mode: c.wifi_mode,
+            xps_rps: c.xps_rps,
+            update_at: c.update_at,
+        }
+    }
 }
 
 impl LandscapeDBStore<String> for NetworkIfaceConfig {
@@ -63,6 +122,7 @@ impl NetworkIfaceConfig {
     pub fn crate_bridge(name: String, zone_type: Option<IfaceZoneType>) -> NetworkIfaceConfig {
         NetworkIfaceConfig {
             name,
+            lifecycle: IfaceLifecycle::Landscape,
             create_dev_type: CreateDevType::Bridge,
             controller_name: None,
             enable_in_boot: true,
@@ -81,6 +141,7 @@ impl NetworkIfaceConfig {
     ) -> NetworkIfaceConfig {
         NetworkIfaceConfig {
             name,
+            lifecycle: IfaceLifecycle::Landscape,
             create_dev_type: CreateDevType::Vlan { parent_iface_name, vlan_id },
             controller_name: None,
             enable_in_boot: true,
@@ -135,16 +196,23 @@ pub struct IfaceCpuSoftBalance {
 
 const IFACE_NAME_MAX_LEN: usize = 15;
 
+fn valid_device_name(name: &str, allow_dots: bool) -> bool {
+    !matches!(name, "" | "lo" | "." | "..")
+        && name.len() <= IFACE_NAME_MAX_LEN
+        && name.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || (allow_dots && c == '.')
+        })
+}
+
 pub fn validate_bridge_name(name: &str) -> Result<(), IfaceConfigError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
+    validate_bridge_name_for(name, IfaceLifecycle::Landscape)
+}
+
+fn validate_bridge_name_for(name: &str, lifecycle: IfaceLifecycle) -> Result<(), IfaceConfigError> {
+    if name.trim().is_empty() {
         return Err(IfaceConfigError::EmptyBridgeName);
     }
-    if trimmed != name
-        || name == "lo"
-        || name.len() > IFACE_NAME_MAX_LEN
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
+    if !valid_device_name(name, lifecycle == IfaceLifecycle::External) {
         return Err(IfaceConfigError::InvalidBridgeName {
             name: name.to_string(),
             max_len: IFACE_NAME_MAX_LEN,
@@ -157,15 +225,10 @@ pub const VLAN_ID_MIN: u16 = 1;
 pub const VLAN_ID_MAX: u16 = 4094;
 
 pub fn validate_vlan_name(name: &str) -> Result<(), IfaceConfigError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
+    if name.trim().is_empty() {
         return Err(IfaceConfigError::EmptyVlanName);
     }
-    if trimmed != name
-        || matches!(name, "lo" | "." | "..")
-        || name.len() > IFACE_NAME_MAX_LEN
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
+    if !valid_device_name(name, true) {
         return Err(IfaceConfigError::InvalidVlanName {
             name: name.to_string(),
             max_len: IFACE_NAME_MAX_LEN,
@@ -224,8 +287,14 @@ impl ValidatableConfig for NetworkIfaceConfig {
         {
             return Err(IfaceConfigError::NotManageable { name: self.name.clone() }.into());
         }
+        if self.lifecycle == IfaceLifecycle::Landscape
+            && (matches!(self.create_dev_type, CreateDevType::NoNeedToCreate)
+                || requires_external_lifecycle(&self.name))
+        {
+            return Err(IfaceConfigError::ExternalDevice { name: self.name.clone() }.into());
+        }
         match &self.create_dev_type {
-            CreateDevType::Bridge => validate_bridge_name(&self.name)?,
+            CreateDevType::Bridge => validate_bridge_name_for(&self.name, self.lifecycle)?,
             CreateDevType::Vlan { parent_iface_name, vlan_id } => {
                 validate_vlan_config(&self.name, parent_iface_name, *vlan_id)?;
             }
@@ -243,6 +312,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_snapshots_retain_creation_policy_and_new_snapshots_preserve_external_vlans() {
+        use serde_json::{from_value, json, to_value};
+        for (name, kind, expected) in [
+            ("eth0", "no_need_to_create", IfaceLifecycle::External),
+            ("br-office", "bridge", IfaceLifecycle::Landscape),
+            ("docker0", "bridge", IfaceLifecycle::External),
+            ("br-0123456789ab", "bridge", IfaceLifecycle::Landscape),
+            ("br-ld0", "bridge", IfaceLifecycle::External),
+        ] {
+            let mut config: NetworkIfaceConfig =
+                from_value(json!({"name":name,"create_dev_type":{"t":kind}})).unwrap();
+            assert_eq!(config.lifecycle, expected);
+            config.validate().unwrap();
+            config.lifecycle = IfaceLifecycle::Landscape;
+            assert_eq!(config.validate().is_ok(), expected == IfaceLifecycle::Landscape);
+        }
+        let mut vlan:NetworkIfaceConfig = from_value(json!({"name":"wan.41","create_dev_type":{"t":"vlan","parent_iface_name":"trunk","vlan_id":41}})).unwrap();
+        assert_eq!(vlan.lifecycle, IfaceLifecycle::Landscape);
+        vlan.lifecycle = IfaceLifecycle::External;
+        let saved: NetworkIfaceConfig = from_value(to_value(&vlan).unwrap()).unwrap();
+        assert_eq!(saved.lifecycle, IfaceLifecycle::External);
+        assert_eq!(saved.create_dev_type, vlan.create_dev_type);
+    }
+
+    #[test]
     fn bridge_name_validation_rejects_empty_lo_whitespace_and_overlong_names() {
         assert!(matches!(validate_bridge_name("  "), Err(IfaceConfigError::EmptyBridgeName)));
         assert!(matches!(
@@ -258,6 +352,30 @@ mod tests {
             Err(IfaceConfigError::InvalidBridgeName { .. })
         ));
         assert!(validate_bridge_name("br_lan-0").is_ok());
+    }
+
+    #[test]
+    fn external_bridge_accepts_dots_and_reports_bridge_name_errors() {
+        let mut bridge = NetworkIfaceConfig::crate_bridge("br.office".into(), None);
+        assert!(bridge.validate().is_err());
+        bridge.lifecycle = IfaceLifecycle::External;
+        bridge.validate().unwrap();
+        for name in ["bad/bridge", "..", ".", "lo", " br0"] {
+            bridge.name = name.into();
+            assert!(matches!(
+                bridge.validate(),
+                Err(ServiceConfigError::Iface(IfaceConfigError::InvalidBridgeName { .. }))
+            ));
+        }
+        bridge.name.clear();
+        assert!(matches!(
+            bridge.validate(),
+            Err(ServiceConfigError::Iface(IfaceConfigError::EmptyBridgeName))
+        ));
+        assert!(matches!(
+            validate_vlan_name("bad/vlan"),
+            Err(IfaceConfigError::InvalidVlanName { .. })
+        ));
     }
 
     #[test]

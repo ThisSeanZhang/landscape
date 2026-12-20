@@ -50,6 +50,7 @@ export default {
   inherit: "Use bridge MAC",
   services: "Network services",
   save_first: "Save this LAN before editing services or memberships.",
+  managed_ifaces: "Managed ports",
   ifaces: "Member interfaces",
   assigned: "Assigned networks",
   manage_networks: "Manage networks",
@@ -79,6 +80,8 @@ export default {
   issue: {
     already_exists:
       "Adapter {iface} already exists. Select “Use existing interface” to link it.",
+    container_bridge:
+      "This name is reserved for container networks. Choose a different bridge name.",
     docker_bridge: "Docker manages docker0. Select “Use existing interface”.",
     iface: "Enter a valid interface name.",
     unavailable:

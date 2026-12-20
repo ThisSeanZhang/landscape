@@ -27,22 +27,22 @@ expect_error() {
 }
 
 check_zone_adoption() {
-    router_api interfaces/zone --json '{"iface_name":"br-free","zone":"undefined"}'
+    expect_error interfaces/zone '{"iface_name":"br-free","zone":"undefined"}' 409 iface.unmanaged
     router_api interfaces/all | python3 -c '
 import json, sys
 unmanaged = {row["status"]["iface_name"] for row in json.load(sys.stdin)["data"]["unmanaged"]}
 assert {"br-free", "br-zone"} <= unmanaged, unmanaged
 '
-    local request='{"iface_name":"br-zone","zone":"lan"}' version
-    router_api interfaces/zone --json "$request"
+    local request='{"zone":"lan","lifecycle":"external"}' version
+    router_api interfaces/manage/br-zone --json "$request"
     version=$(router_api interfaces/all | python3 -c '
 import json, sys
 configs = {row["config"]["name"]: row["config"] for row in json.load(sys.stdin)["data"]["managed"]}
-assert "br-zone" in configs, "Explicit LAN assignment did not persist the direct LAN interface"
+assert "br-zone" in configs, "Explicit adoption did not persist the direct LAN interface"
 assert configs["br-zone"]["zone_type"] == "lan"
 print(configs["br-zone"]["update_at"])
 ')
-    router_api interfaces/zone --json "$request"
+    router_api interfaces/manage/br-zone --json "$request"
     router_api interfaces/all | python3 -c '
 import json, sys
 config = next(row["config"] for row in json.load(sys.stdin)["data"]["managed"] if row["config"]["name"] == "br-zone")
@@ -115,12 +115,14 @@ for name in ["wan0.41", "lan0.10", "trunk0.42"]:
     router_api interfaces/zone --json '{"iface_name":"uplink","zone":"undefined"}'
     router_api interfaces/vlan/uplink -X DELETE
     docker exec "$router" ip link add link trunk0 name external type vlan id 81
-    expect_error interfaces/bridge/external '{}' 422 iface.not_a_bridge DELETE
+    expect_error interfaces/bridge/external '{}' 409 iface.unmanaged DELETE
     expect_error interfaces/zone '{"iface_name":"trunk0","zone":"wan"}' 409 iface.has_vlan_children
     docker exec "$router" ip link del external
     router_api interfaces/zone --json '{"iface_name":"trunk0","zone":"wan"}'
-    # All three entry points should retain the pre-existing direct LAN bindings.
-    router_api interfaces/manage/br-ext -X POST
+    # Property edits now require prior explicit adoption.
+    for name in br-ext br-boot br-cpu; do
+        router_api "interfaces/manage/$name" --json '{"zone":"lan","lifecycle":"external"}'
+    done
     router_api interfaces/br-boot/boot/true -X POST
     router_api interfaces/br-cpu/cpu_balance --json 'null'
     router_api interfaces/all | python3 -c '

@@ -32,6 +32,7 @@ fn vlan(name: &str, parent: &str, vid: u16) -> NetworkIfaceConfig {
 fn port(name: &str) -> NetworkIfaceConfig {
     let mut config = NetworkIfaceConfig::crate_bridge(name.into(), Some(IfaceZoneType::Lan));
     config.create_dev_type = CreateDevType::NoNeedToCreate;
+    config.lifecycle = landscape_common::domain::iface::IfaceLifecycle::External;
     config
 }
 
@@ -311,8 +312,8 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
     let steps = (migrations.len() - start) as u32;
     down_transactional::<Migrator, _>(&db.database, Some(steps)).await.unwrap();
     db.database.execute_unprepared(r#"
-        INSERT INTO net_iface_configs(name,zone_type,create_dev_type) VALUES ('office','lan','{"t":"bridge"}');
-        INSERT INTO net_iface_configs(name,zone_type,create_dev_type,controller_name) VALUES ('p0','undefined','{"t":"no_need_to_create"}','office');
+        INSERT INTO net_iface_configs(name,zone_type,create_dev_type) VALUES ('br-0123456789ab','lan','{"t":"bridge"}');
+        INSERT INTO net_iface_configs(name,zone_type,create_dev_type,controller_name) VALUES ('p0','undefined','{"t":"no_need_to_create"}','br-0123456789ab');
         INSERT INTO dhcp_v4_server_configs (iface_name,enable,ip_range_start,server_ip_addr,network_mask,update_at,custom_options)
         VALUES ('missing',1,'10.0.1.12','10.0.1.1',24,123,'[]');
     "#).await.unwrap();
@@ -321,11 +322,11 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
     let mut lan = networks.list().await.unwrap().pop().unwrap();
     lan.name = "renamed".into();
     networks.checked_upsert(lan.clone()).await.unwrap();
-    assert!(db.iface_store().find_by_id("office".into()).await.unwrap().is_none());
+    assert!(db.iface_store().find_by_id("br-0123456789ab".into()).await.unwrap().is_none());
     let port = db.iface_store().find_by_id("p0".into()).await.unwrap().unwrap();
     assert!(port.controller_name.is_none());
     assert_eq!(port.zone_type, IfaceZoneType::Lan);
-    assert_eq!(networks.iface_for_network(lan.id).await.unwrap(), "office");
+    assert_eq!(networks.iface_for_network(lan.id).await.unwrap(), "br-0123456789ab");
     let pending = networks.list_orphans().await.unwrap();
     let id = pending[0].id;
     // Simulate a snapshot exported before membership required the LAN zone.
@@ -348,9 +349,9 @@ async fn migrated_orphan_can_be_assigned_after_rename_and_snapshot_restore() {
     assert!(active.enable);
     assert_eq!(active.config.ip_range_start.to_string(), "10.0.1.12");
     let deleted = networks.delete_network(lan.id).await.unwrap();
-    assert_eq!(deleted.iface_name, "office");
+    assert_eq!(deleted.iface_name, "br-0123456789ab");
     assert_eq!(deleted.dhcp.unwrap().config.ip_range_start, active.config.ip_range_start);
-    networks.ensure_iface_deletable("office").await.unwrap();
+    networks.ensure_iface_deletable("br-0123456789ab").await.unwrap();
 }
 
 #[tokio::test]
@@ -372,6 +373,7 @@ async fn replace_iface_memberships_moves_pvid_atomically_and_detects_stale_sets(
     {
         assert!(ports.replace_iface_memberships("p0", &versions, &invalid).await.is_err());
         assert_eq!(ports.iface_memberships("p0").await.unwrap(), before);
+        assert!(networks.pending_detaches().await.unwrap().is_empty());
     }
     let result = ports
         .replace_iface_memberships("p0", &versions, &BTreeMap::from([(a, true), (b, false)]))
@@ -383,6 +385,11 @@ async fn replace_iface_memberships_moves_pvid_atomically_and_detects_stale_sets(
         Err(DbError::Conflict)
     ));
     assert_eq!(ports.iface_memberships("p0").await.unwrap(), result);
+    assert!(networks.pending_detaches().await.unwrap().is_empty());
+    // The dedicated switch needs no pending work, even after its last VID is removed.
+    let versions = result.iter().map(|m| (m.lan_network_id, m.update_at)).collect();
+    ports.replace_iface_memberships("p0", &versions, &BTreeMap::new()).await.unwrap();
+    assert!(networks.pending_detaches().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -447,12 +454,47 @@ async fn warm_upgrade_makes_legacy_bridge_members_editable_without_reimport() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        db.lan_network_store().pending_detaches().await.unwrap(),
+        vec![("br_lan".into(), port.name.clone(), bridge.id)]
+    );
     let restored = members
         .replace_iface_memberships(&port.name, &Default::default(), &[(bridge.id, false)].into())
         .await
         .unwrap();
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0].lan_network_id, bridge.id);
+}
+
+#[tokio::test]
+async fn finishing_legacy_adoption_retains_original_membership_for_downgrade() {
+    use migration::{Migrator, MigratorTrait, runner::down_transactional};
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("upgrade.sqlite");
+    super::test_support::create_legacy_lan_db(&path).await.unwrap();
+    let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+    let networks = db.lan_network_store();
+    assert!(!networks.pending_legacy_bridges().await.unwrap().is_empty());
+    networks.finish_legacy_adoption().await.unwrap();
+    assert!(networks.pending_legacy_bridges().await.unwrap().is_empty());
+    let migrations = Migrator::migrations();
+    let start =
+        migrations.iter().position(|m| m.name() == "m20261216_000000_lan_networks").unwrap();
+    down_transactional::<Migrator, _>(&db.database, Some((migrations.len() - start) as u32))
+        .await
+        .unwrap();
+    let row = db
+        .database
+        .query_one(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT controller_name, zone_type FROM net_iface_configs WHERE name = 'p0'",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get_by_index::<String>(0).unwrap(), "br_lan");
+    assert_eq!(row.try_get_by_index::<String>(1).unwrap(), "undefined");
 }
 
 #[tokio::test]

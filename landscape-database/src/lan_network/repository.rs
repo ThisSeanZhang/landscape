@@ -165,12 +165,19 @@ pub(crate) async fn check_iface_delete(
     txn: &impl sea_orm::ConnectionTrait,
     name: &str,
 ) -> Result<(), DbError> {
-    if network::Entity::find()
-        .filter(network::Column::IfaceName.eq(name))
-        .one(txn)
-        .await
-        .map_err(DbError::database)?
-        .is_some()
+    check_iface_release(txn, name, false).await
+}
+
+pub(crate) async fn check_iface_release(
+    txn: &impl sea_orm::ConnectionTrait,
+    name: &str,
+    keep_direct: bool,
+) -> Result<(), DbError> {
+    let mut owners = network::Entity::find().filter(network::Column::IfaceName.eq(name));
+    if keep_direct {
+        owners = owners.filter(network::Column::CreateBridge.eq(true));
+    }
+    if owners.one(txn).await.map_err(DbError::database)?.is_some()
         || member::Entity::find()
             .filter(member::Column::IfaceName.eq(name))
             .one(txn)
@@ -204,6 +211,9 @@ impl RepoValidator<LanNetworkConfig> for LanNetworkRepository {
         }
         check_interface(txn, config).await?;
         let mut topology = super::topology::read_topology(txn).await?;
+        if let Some(old) = topology.networks.iter().find(|n| n.id == config.id) {
+            super::detach::retire(txn, old, Some(&config.mode)).await?;
+        }
         topology.networks.retain(|n| n.id != config.id);
         topology.networks.push(config.clone());
         validate_ownership(txn, &topology).await
@@ -250,6 +260,14 @@ pub(super) async fn check_member(
 
 #[async_trait::async_trait]
 impl RepoValidator<LanNetworkMemberConfig> for LanNetworkMemberRepository {
+    async fn before_delete(
+        &self,
+        txn: &DatabaseTransaction,
+        old: &LanNetworkMemberConfig,
+    ) -> Result<(), DbError> {
+        super::detach::remove_member(txn, old).await
+    }
+
     async fn check_zone(
         &self,
         txn: &DatabaseTransaction,
@@ -497,14 +515,15 @@ impl From<network::Model> for LanInterface {
 
 impl LanNetworkRepository {
     /// Only the original managed bridges may be adopted without a Linux link group.
-    pub async fn legacy_bridges(&self) -> Result<HashMap<DBId, String>, DbError> {
+    pub async fn pending_legacy_bridges(&self) -> Result<HashMap<DBId, String>, DbError> {
         use sea_orm::{
             ConnectionTrait,
-            sea_query::{Alias, Query},
+            sea_query::{Alias, Expr, Query},
         };
         let query = Query::select()
             .columns(["id", "iface_name"].map(Alias::new))
             .from(Alias::new("lan_legacy_bridges"))
+            .and_where(Expr::col(Alias::new("adoption_pending")).eq(true))
             .to_owned();
         self.db
             .query_all(self.db.get_database_backend().build(&query))
@@ -518,6 +537,25 @@ impl LanNetworkRepository {
                 ))
             })
             .collect()
+    }
+
+    /// The migration is the sole producer. A successful startup also retires
+    /// unused grants for networks removed or replaced by a snapshot.
+    pub async fn finish_legacy_adoption(&self) -> Result<(), DbError> {
+        use sea_orm::{
+            ConnectionTrait,
+            sea_query::{Alias, Expr, Query},
+        };
+        let query = Query::update()
+            .table(Alias::new("lan_legacy_bridges"))
+            .value(Alias::new("adoption_pending"), false)
+            .and_where(Expr::col(Alias::new("adoption_pending")).eq(true))
+            .to_owned();
+        self.db
+            .execute(self.db.get_database_backend().build(&query))
+            .await
+            .map_err(DbError::database)?;
+        Ok(())
     }
 
     /// Preflight before removing a kernel device. The write transaction repeats this check.

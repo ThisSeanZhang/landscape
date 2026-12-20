@@ -152,6 +152,7 @@ pub(super) async fn clear_dependencies(
     txn: &DatabaseTransaction,
     old: &LanNetworkConfig,
 ) -> Result<DeletedLanNetwork, DbError> {
+    super::detach::retire(txn, old, None).await?;
     let iface_name = old.iface_name();
     let dhcp = dhcp::Entity::find_by_id(old.id)
         .one(txn)

@@ -103,6 +103,7 @@ impl ConfigCliArgs {
         if let Some(wan_iface) = &wan_iface {
             ifaces.push(NetworkIfaceConfig {
                 name: wan_iface.clone(),
+                lifecycle: crate::domain::iface::IfaceLifecycle::External,
                 create_dev_type: CreateDevType::NoNeedToCreate,
                 controller_name: None,
                 zone_type: IfaceZoneType::Wan,
@@ -116,6 +117,7 @@ impl ConfigCliArgs {
             for member in &members {
                 ifaces.push(NetworkIfaceConfig {
                     name: member.clone(),
+                    lifecycle: crate::domain::iface::IfaceLifecycle::External,
                     create_dev_type: CreateDevType::NoNeedToCreate,
                     controller_name: None,
                     zone_type: IfaceZoneType::Lan,

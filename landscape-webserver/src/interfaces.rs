@@ -4,12 +4,12 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::iface::api::IfacesInfo;
 use landscape_common::{
-    domain::iface::api::VlanCreate,
-    domain::iface::{IfaceCpuSoftBalance, NetworkIfaceConfig},
-};
-use landscape_common::{
     domain::iface::api::{AddController, ChangeZone},
     domain::iface::{IfaceZoneType, WifiMode},
+};
+use landscape_common::{
+    domain::iface::api::{ManageIface, VlanCreate},
+    domain::iface::{IfaceCpuSoftBalance, NetworkIfaceConfig},
 };
 use std::net::IpAddr;
 use tracing::error;
@@ -24,7 +24,7 @@ pub fn get_iface_paths() -> OpenApiRouter<LandscapeApp> {
         .routes(routes!(get_ifaces))
         .routes(routes!(get_wan_ifaces))
         .routes(routes!(get_wan_candidates))
-        .routes(routes!(manage_ifaces))
+        .routes(routes!(manage_ifaces, unmanage_iface))
         .routes(routes!(create_dev))
         .routes(routes!(delete_iface))
         .routes(routes!(delete_bridge))
@@ -109,14 +109,36 @@ async fn get_wan_candidates(State(state): State<LandscapeApp>) -> LandscapeApiRe
     path = "/manage/{iface_name}",
     tag = "Interfaces",
     operation_id = "manage_iface",
+    request_body = ManageIface,
     params(("iface_name" = String, Path, description = "Interface name")),
     responses((status = 200, description = "Success"))
 )]
 async fn manage_ifaces(
     State(state): State<LandscapeApp>,
     Path(iface_name): Path<String>,
+    JsonBody(request): JsonBody<ManageIface>,
 ) -> LandscapeApiResult<()> {
-    state.managed.iface_config_service.manage_dev(iface_name).await?;
+    let wan = request.zone == IfaceZoneType::Wan;
+    state.managed.iface_config_service.manage_dev(iface_name.clone(), request).await?;
+    if wan {
+        ensure_wan_link_local(&iface_name).await;
+    }
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    delete,
+    path = "/manage/{iface_name}",
+    tag = "Interfaces",
+    operation_id = "unmanage_iface",
+    params(("iface_name" = String, Path, description = "Interface name")),
+    responses((status = 200, description = "Released without deleting the system device"))
+)]
+async fn unmanage_iface(
+    State(state): State<LandscapeApp>,
+    Path(iface_name): Path<String>,
+) -> LandscapeApiResult<()> {
+    state.managed.iface_config_service.unmanage_dev(&iface_name).await?;
     LandscapeApiResp::success(())
 }
 
@@ -238,17 +260,22 @@ async fn change_zone(
 ) -> LandscapeApiResult<()> {
     let deleted = state.managed.iface_config_service.change_zone(change_zone.clone()).await?;
     state.apply_iface_cascade_deleted(deleted).await;
-    if matches!(change_zone.zone, IfaceZoneType::Wan)
-        && get_existing_linklocal(&change_zone.iface_name).is_none()
-        && let Some(iface) = get_iface_by_name(&change_zone.iface_name).await
+    if change_zone.zone == IfaceZoneType::Wan {
+        ensure_wan_link_local(&change_zone.iface_name).await;
+    }
+    LandscapeApiResp::success(())
+}
+
+async fn ensure_wan_link_local(name: &str) {
+    if get_existing_linklocal(name).is_none()
+        && let Some(iface) = get_iface_by_name(name).await
         && let Some(ref mac) = iface.mac
     {
         let ll = mac.to_ipv6_link_local();
-        if !set_iface_ip_no_limit(&change_zone.iface_name, IpAddr::V6(ll), 64).await {
-            error!("Failed to set link-local address {ll} on {}", change_zone.iface_name);
+        if !set_iface_ip_no_limit(name, IpAddr::V6(ll), 64).await {
+            error!("Failed to set link-local address {ll} on {name}");
         }
     }
-    LandscapeApiResp::success(())
 }
 
 #[utoipa::path(

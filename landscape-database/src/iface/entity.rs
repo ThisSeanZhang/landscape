@@ -16,6 +16,7 @@ pub type NetIfaceConfigActiveModel = ActiveModel;
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
     pub name: String,
+    pub lifecycle: String,
     pub create_dev_type: DBJson,
     pub controller_name: Option<String>,
     pub zone_type: String,
@@ -35,6 +36,7 @@ impl TryFromModel<Model> for NetworkIfaceConfig {
     fn try_from_model(entity: Model) -> Result<Self, DbError> {
         Ok(NetworkIfaceConfig {
             name: entity.name,
+            lifecycle: decode_json_str(entity.lifecycle, "lifecycle")?,
             create_dev_type: decode_json(entity.create_dev_type, "create_dev_type")?,
             controller_name: entity.controller_name,
             zone_type: decode_json_str(entity.zone_type, "zone_type")?,
@@ -56,6 +58,8 @@ impl From<NetworkIfaceConfig> for ActiveModel {
 
 impl UpdateActiveModel<ActiveModel> for NetworkIfaceConfig {
     fn update(self, active: &mut ActiveModel) {
+        active.lifecycle =
+            Set(serde_json::to_value(self.lifecycle).unwrap().as_str().unwrap().to_owned());
         active.create_dev_type = Set(serde_json::to_value(&self.create_dev_type).unwrap());
         active.controller_name = Set(self.controller_name);
         active.zone_type =

@@ -9,7 +9,7 @@ export type BridgeAttachIssue =
   | "wifi_client_mode_warning";
 
 export function canManageBridgeAttachment(dev: NetDev) {
-  if (dev.dev_kind === "bridge") {
+  if (!dev.managed || dev.dev_kind === "bridge") {
     return false;
   }
 
@@ -24,7 +24,7 @@ export function getBridgeAttachIssue(
     return "device_not_found";
   }
 
-  if (controller.name === "docker0" || child.name === "docker0") {
+  if (!child.managed || controller.docker_bridge || child.docker_bridge) {
     return "connect_unavailable";
   }
 

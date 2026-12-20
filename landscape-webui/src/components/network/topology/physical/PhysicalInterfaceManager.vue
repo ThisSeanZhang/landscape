@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import IfaceManagement from "../../iface/IfaceManagement.vue";
 import IfaceMemberships from "../lan/IfaceMemberships.vue";
 import { useOrphanLanServices } from "./useOrphanLanServices";
 import { useElementSize, createReusableTemplate } from "@vueuse/core";
@@ -23,12 +24,7 @@ import { changeColor } from "seemly";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-import {
-  create_dev,
-  delete_iface,
-  delete_vlan,
-  manage_iface,
-} from "@/api/network";
+import { create_dev, delete_vlan } from "@/api/network";
 import { stop_and_del_wan_link } from "@/api/network/services/wan_link";
 import IpConfigModal from "@/components/network/ipconfig/IpConfigModal.vue";
 import WanDeleteConfirm from "@/components/network/iface/WanDeleteConfirm.vue";
@@ -43,8 +39,8 @@ import { canHostVlan } from "@/lib/network/lan";
 import {
   buildPhysicalInventory,
   buildLanInventory,
+  externalBridgePorts,
   type LanInventoryEntry,
-  isAdoptableIface,
   isVlan,
   type PhysicalNicEntry,
   type PhysicalPppDependent,
@@ -140,7 +136,6 @@ const collapsedKeys = ref<Set<string>>(new Set());
 const pppdCreateAttachIface = ref<string | null>(null);
 const pppdEditLink = ref<WanLink | undefined>(undefined);
 const vlanCreateParentIface = ref<string | null>(null);
-const managingIfaceName = ref<string | null>(null);
 const creatingDevName = ref<string | null>(null);
 
 const statByIfindex = computed(
@@ -254,7 +249,16 @@ const filteredNetworks = computed(() => {
       )
     )
       return [];
-    return [{ ...row, ports }];
+    const configured =
+      lan?.mode.t === "interface" && lan.mode.create_bridge
+        ? row.memberNames
+        : undefined;
+    const external = new Set(
+      bridge
+        ? externalBridgePorts(bridge, configured).map((dev) => dev.name)
+        : [],
+    );
+    return [{ ...row, ports, external }];
   });
 });
 const matchingLanIfaces = computed(
@@ -514,7 +518,12 @@ async function deleteWan(link: WanLink) {
 }
 
 function canDeleteVlan(dev: NetDev) {
-  return dev.managed && dev.zone_type === IfaceZoneType.undefined;
+  return (
+    dev.present &&
+    dev.owns_device &&
+    dev.controller_id === undefined &&
+    dev.zone_type === IfaceZoneType.undefined
+  );
 }
 
 async function deleteVlan(vlanDev: NetDev) {
@@ -523,20 +532,6 @@ async function deleteVlan(vlanDev: NetDev) {
     selectedIfaceId.value = null;
   }
   await Promise.all([wanLinkStore.UPDATE_INFO(), ifaceNodeStore.UPDATE_INFO()]);
-}
-
-async function adoptIface(dev: NetDev) {
-  if (!isAdoptableIface(dev)) return;
-  try {
-    managingIfaceName.value = dev.name;
-    await manage_iface(dev.name);
-    await Promise.all([
-      wanLinkStore.UPDATE_INFO(),
-      ifaceNodeStore.UPDATE_INFO(),
-    ]);
-  } finally {
-    managingIfaceName.value = null;
-  }
 }
 
 async function createMissingDev(dev: NetDev) {
@@ -550,14 +545,6 @@ async function createMissingDev(dev: NetDev) {
   } finally {
     creatingDevName.value = null;
   }
-}
-
-async function deleteOfflineIface(dev: NetDev) {
-  await delete_iface(dev.name);
-  if (selectedIfaceId.value === dev.index) {
-    selectedIfaceId.value = null;
-  }
-  await Promise.all([wanLinkStore.UPDATE_INFO(), ifaceNodeStore.UPDATE_INFO()]);
 }
 
 function createMenuOptions(dev: NetDev, allowVlan: boolean) {
@@ -920,18 +907,9 @@ const shellStyle = computed(() => ({
                       :show_switch="showSwitch(entry.dev)"
                       @refresh="refreshAll"
                     />
-                    <n-button
-                      v-if="isAdoptableIface(entry.dev)"
-                      size="tiny"
-                      secondary
-                      type="primary"
-                      :loading="managingIfaceName === entry.dev.name"
-                      @click="adoptIface(entry.dev)"
-                    >
-                      {{ t("topology.physical.manage_iface") }}
-                    </n-button>
+                    <IfaceManagement :dev="entry.dev" @refresh="refreshPpp" />
                     <n-dropdown
-                      v-if="entry.dev.present"
+                      v-if="entry.dev.present && entry.dev.managed"
                       trigger="click"
                       :options="createMenuOptions(entry.dev, true)"
                       @select="handleCreateSelect($event, entry.dev)"
@@ -948,25 +926,7 @@ const shellStyle = computed(() => ({
                         /></template>
                       </n-button>
                     </n-dropdown>
-                    <n-popconfirm
-                      v-if="entry.dev.can_delete_offline"
-                      @positive-click="deleteOfflineIface(entry.dev)"
-                    >
-                      <template #trigger>
-                        <n-button
-                          quaternary
-                          circle
-                          size="tiny"
-                          type="error"
-                          :title="t('topology.physical.delete_offline')"
-                        >
-                          <template #icon>
-                            <n-icon :component="TrashIcon" />
-                          </template>
-                        </n-button>
-                      </template>
-                      {{ t("topology.physical.delete_offline_confirm") }}
-                    </n-popconfirm>
+
                     <n-tag size="small" :type="statusTagType(entry.dev)">
                       {{ statusText(entry.dev) }}
                     </n-tag>
@@ -1071,16 +1031,10 @@ const shellStyle = computed(() => ({
                         >
                           {{ t("topology.physical.create_dev") }}
                         </n-button>
-                        <n-button
-                          v-if="isAdoptableIface(vlan.dev)"
-                          size="tiny"
-                          secondary
-                          type="primary"
-                          :loading="managingIfaceName === vlan.dev.name"
-                          @click="adoptIface(vlan.dev)"
-                        >
-                          {{ t("topology.physical.manage_iface") }}
-                        </n-button>
+                        <IfaceManagement
+                          :dev="vlan.dev"
+                          @refresh="refreshPpp"
+                        />
                         <n-dropdown
                           v-if="showSwitch(vlan.dev).pppd"
                           trigger="click"
@@ -1101,27 +1055,9 @@ const shellStyle = computed(() => ({
                             /></template>
                           </n-button>
                         </n-dropdown>
+
                         <n-popconfirm
-                          v-if="vlan.dev.can_delete_offline"
-                          @positive-click="deleteOfflineIface(vlan.dev)"
-                        >
-                          <template #trigger>
-                            <n-button
-                              quaternary
-                              circle
-                              size="tiny"
-                              type="error"
-                              :title="t('topology.physical.delete_offline')"
-                            >
-                              <template #icon>
-                                <n-icon :component="TrashIcon" />
-                              </template>
-                            </n-button>
-                          </template>
-                          {{ t("topology.physical.delete_offline_confirm") }}
-                        </n-popconfirm>
-                        <n-popconfirm
-                          v-else-if="canDeleteVlan(vlan.dev)"
+                          v-if="canDeleteVlan(vlan.dev)"
                           @positive-click="deleteVlan(vlan.dev)"
                         >
                           <template #trigger>
@@ -1422,7 +1358,15 @@ const shellStyle = computed(() => ({
                       }}
                     </span>
                     <template v-if="row.bridge">
-                      <div v-if="!row.lan" class="tree-services" @click.stop>
+                      <IfaceManagement
+                        :dev="row.bridge.dev"
+                        @refresh="refreshPpp"
+                      />
+                      <div
+                        v-if="!row.lan && row.bridge.dev.managed"
+                        class="tree-services"
+                        @click.stop
+                      >
                         <InterfaceServices
                           :node="row.bridge.dev"
                           @refresh="refreshAll"
@@ -1441,29 +1385,7 @@ const shellStyle = computed(() => ({
                       >
                         {{ t("topology.physical.create_dev") }}
                       </n-button>
-                      <n-popconfirm
-                        v-if="
-                          row.bridge.dev.name !== 'docker0' &&
-                          row.bridge.dev.can_delete_offline
-                        "
-                        @positive-click="deleteOfflineIface(row.bridge.dev)"
-                      >
-                        <template #trigger>
-                          <n-button
-                            quaternary
-                            circle
-                            size="tiny"
-                            type="error"
-                            :title="t('topology.physical.delete_offline')"
-                            @click.stop
-                          >
-                            <template #icon>
-                              <n-icon :component="TrashIcon" />
-                            </template>
-                          </n-button>
-                        </template>
-                        {{ t("topology.physical.delete_offline_confirm") }}
-                      </n-popconfirm>
+
                       <n-button
                         v-if="canCreateBridgeLan(row.bridge.dev)"
                         size="tiny"
@@ -1522,6 +1444,11 @@ const shellStyle = computed(() => ({
                       <div class="tree-identity">
                         <div class="tree-identity__main">
                           <span class="tree-name">{{ member.name }}</span>
+                          <n-tag
+                            v-if="row.external.has(member.name)"
+                            size="tiny"
+                            >{{ t("interface.external_port") }}</n-tag
+                          >
                           <span class="tree-child-label">
                             {{
                               member.wifi_info
@@ -1609,37 +1536,10 @@ const shellStyle = computed(() => ({
                     >
                       {{ t("topology.physical.create_dev") }}
                     </n-button>
-                    <n-button
-                      v-if="isAdoptableIface(dev)"
-                      size="tiny"
-                      secondary
-                      type="primary"
-                      :loading="managingIfaceName === dev.name"
-                      @click="adoptIface(dev)"
-                    >
-                      {{ t("topology.physical.manage_iface") }}
-                    </n-button>
+                    <IfaceManagement :dev="dev" @refresh="refreshPpp" />
+
                     <n-popconfirm
-                      v-if="dev.can_delete_offline"
-                      @positive-click="deleteOfflineIface(dev)"
-                    >
-                      <template #trigger>
-                        <n-button
-                          quaternary
-                          circle
-                          size="tiny"
-                          type="error"
-                          :title="t('topology.physical.delete_offline')"
-                        >
-                          <template #icon>
-                            <n-icon :component="TrashIcon" />
-                          </template>
-                        </n-button>
-                      </template>
-                      {{ t("topology.physical.delete_offline_confirm") }}
-                    </n-popconfirm>
-                    <n-popconfirm
-                      v-else-if="
+                      v-if="
                         dev.create_dev_type?.t === 'vlan' && canDeleteVlan(dev)
                       "
                       @positive-click="deleteVlan(dev)"
