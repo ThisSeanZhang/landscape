@@ -82,9 +82,6 @@ static __always_inline int xdp_napt_lan_state(const struct xdp_nat_view *view, _
         return NAPT_XDP_DROP;
     }
 
-    if (!mapping_new && !napt_dynamic_remote_allowed(mapping, dst_addr, remote_port, proto))
-        return NAPT_XDP_DROP;
-
     if (!mapping_new && mapping->kind == NAPT_MAPPING_DYNAMIC &&
         mapping->trigger_addr == dst_addr && mapping->trigger_port == remote_port) {
         __u8 allow_reuse = get_flow_allow_reuse_port(flow_mark) ? 1 : 0;
@@ -157,8 +154,6 @@ static __always_inline int xdp_napt_wan_state(const struct xdp_nat_view *view, _
     } else {
         gen = mapping->generation;
         if (!napt_dynamic_mapping_usable(mapping, gen)) return NAPT_XDP_DROP;
-        if (!napt_dynamic_remote_allowed(mapping, src_addr, remote_port, proto))
-            return NAPT_XDP_DROP;
         static_mapping = 0;
         target_addr = mapping->internal_addr;
     }
@@ -170,6 +165,8 @@ static __always_inline int xdp_napt_wan_state(const struct xdp_nat_view *view, _
     if (napt_ct_resolve(&key, mapping, &ct) != 0) ct = 0;
 
     if (!ct) {
+        if (!static_mapping && !napt_dynamic_remote_allowed(mapping, src_addr, remote_port, proto))
+            return NAPT_XDP_DROP;
         if (!allow_create) return NAPT_XDP_DROP;
 
         ct = napt_ct_create(ifindex, flow_mark, &key, external_port, gen, static_mapping,

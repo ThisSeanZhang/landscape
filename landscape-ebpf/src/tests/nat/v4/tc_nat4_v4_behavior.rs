@@ -676,16 +676,44 @@ fn lan_broadcast_is_not_natted() {
 }
 
 #[test]
-fn dynamic_mapping_without_allow_reuse_rejects_other_remote() {
+fn dynamic_mapping_without_allow_reuse_allows_lan_egress_and_reply_but_rejects_unsolicited_wan() {
+    // RFC 4787 EIM + APDF: LAN egress reusing the same source port toward a
+    // second remote MUST succeed even with allow_reuse == 0, replies from that
+    // actively-contacted remote MUST pass via its CT, and unsolicited inbound
+    // traffic from a third remote MUST still be dropped.
     with_skel(&[], &[], &[], |skel| {
         let other_remote = Ipv4Addr::new(10, 0, 0, 2);
+        let unsolicited_remote = Ipv4Addr::new(10, 0, 0, 3);
         seed_dynamic(skel, PROTO_UDP, LAN_HOST, LAN_PORT, UDP_NAT_PORT, REMOTE_IP, REMOTE_PORT, 0);
 
-        let (ret, _) = run(
+        let (ret, out) = run(
             &skel.progs.tc_v4_from_lan,
             &udp_pkt(LAN_HOST, other_remote, LAN_PORT, REMOTE_PORT),
         );
-        assert_eq!(ret, TC_ACT_SHOT);
+        assert_eq!(ret, TC_ACT_UNSPEC, "LAN source-port reuse egress must pass under RFC 4787 EIM");
+        let parsed = parse_udp(&out);
+        assert_eq!(parsed.src, WAN_IP);
+        assert_eq!(parsed.sport, UDP_NAT_PORT);
+
+        // Reply from the actively-contacted second remote hits its CT and passes.
+        let (ret, out) = run(
+            &skel.progs.tc_v4_from_wan,
+            &udp_pkt(other_remote, WAN_IP, REMOTE_PORT, UDP_NAT_PORT),
+        );
+        assert_eq!(ret, TC_ACT_OK, "reply from outbound-initiated second remote must pass");
+        let parsed = parse_udp(&out);
+        assert_eq!(parsed.dst, LAN_HOST);
+        assert_eq!(parsed.dport, LAN_PORT);
+
+        // Unsolicited inbound from a third remote (no CT, allow_reuse == 0) is rejected.
+        let (ret, _) = run(
+            &skel.progs.tc_v4_from_wan,
+            &udp_pkt(unsolicited_remote, WAN_IP, REMOTE_PORT, UDP_NAT_PORT),
+        );
+        assert_eq!(
+            ret, TC_ACT_SHOT,
+            "unsolicited WAN source must still be dropped when allow_reuse == 0"
+        );
 
         let (ret, _) =
             run(&skel.progs.tc_v4_from_lan, &udp_pkt(LAN_HOST, REMOTE_IP, LAN_PORT, REMOTE_PORT));
@@ -697,6 +725,7 @@ fn dynamic_mapping_without_allow_reuse_rejects_other_remote() {
 fn dynamic_mapping_with_allow_reuse_accepts_other_remote() {
     with_skel(&[], &[], &[], |skel| {
         let other_remote = Ipv4Addr::new(10, 0, 0, 2);
+        let unsolicited_remote = Ipv4Addr::new(10, 0, 0, 3);
         seed_dynamic(skel, PROTO_UDP, LAN_HOST, LAN_PORT, UDP_NAT_PORT, REMOTE_IP, REMOTE_PORT, 1);
 
         let (ret, _) = run(
@@ -704,6 +733,16 @@ fn dynamic_mapping_with_allow_reuse_accepts_other_remote() {
             &udp_pkt(LAN_HOST, other_remote, LAN_PORT, REMOTE_PORT),
         );
         assert_eq!(ret, TC_ACT_UNSPEC);
+
+        // With allow_reuse == 1 (Full Cone EIF), unsolicited WAN packets are accepted.
+        let (ret, out) = run(
+            &skel.progs.tc_v4_from_wan,
+            &udp_pkt(unsolicited_remote, WAN_IP, REMOTE_PORT, UDP_NAT_PORT),
+        );
+        assert_eq!(ret, TC_ACT_OK);
+        let parsed = parse_udp(&out);
+        assert_eq!(parsed.dst, LAN_HOST);
+        assert_eq!(parsed.dport, LAN_PORT);
     });
 }
 
@@ -1113,4 +1152,101 @@ fn dpi_stops_inspecting_pure_ack_stream() {
         assert_eq!(ct[off + 4], 0xff, "dpi.pkts == DPI_CT_DONE");
         assert_eq!(ct[off + 6], 16, "dpi.seen stops at DPI_MAX_INSPECT");
     });
+}
+
+#[test]
+fn xdp_dynamic_mapping_without_allow_reuse_enforces_eim_and_apdf() {
+    use crate::skel::xdp_nat4_v4::XdpNat4V4SkelBuilder;
+
+    const XDP_DROP: u32 = 1;
+    const XDP_PASS: u32 = 2;
+
+    let mut open_obj = std::mem::MaybeUninit::uninit();
+    let mut open = XdpNat4V4SkelBuilder::default().open(&mut open_obj).unwrap();
+    {
+        let rodata = open.maps.rodata_data.as_deref_mut().unwrap();
+        rodata.current_ifindex = 2;
+        rodata.current_l3_offset = 14;
+        rodata.land_nat_external_addr = u32::from_ne_bytes(WAN_IP.octets());
+        rodata.land_nat_udp_range_start = 32768;
+        rodata.land_nat_udp_range_end = 65535;
+        rodata.land_nat_tcp_range_start = 32768;
+        rodata.land_nat_tcp_range_end = 65535;
+    }
+    let skel = open.load().unwrap();
+
+    // Seed an active dynamic mapping with allow_reuse = 0 (trigger = REMOTE_IP:REMOTE_PORT).
+    let mut lan = [0u8; 16];
+    lan[0..2].copy_from_slice(&UDP_NAT_PORT.to_be_bytes());
+    lan[2] = KIND_DYNAMIC;
+    lan[3] = 0; // allow_reuse = 0
+    lan[4..8].copy_from_slice(&1u32.to_ne_bytes());
+    lan[8..12].copy_from_slice(&REMOTE_IP.octets());
+    lan[12..14].copy_from_slice(&REMOTE_PORT.to_be_bytes());
+    skel.maps
+        .napt_from_lan
+        .update(&from_lan_key(LAN_HOST, LAN_PORT, PROTO_UDP), &lan, MapFlags::ANY)
+        .unwrap();
+
+    let mut wan = [0u8; 32];
+    wan[0..4].copy_from_slice(&LAN_HOST.octets());
+    wan[4..6].copy_from_slice(&LAN_PORT.to_be_bytes());
+    wan[6] = KIND_DYNAMIC;
+    wan[7] = 0; // allow_reuse = 0
+    wan[8..12].copy_from_slice(&REMOTE_IP.octets());
+    wan[12..14].copy_from_slice(&REMOTE_PORT.to_be_bytes());
+    wan[16..20].copy_from_slice(&1u32.to_ne_bytes());
+    wan[24..32].copy_from_slice(&((1u64 << 56) | 1u64).to_ne_bytes());
+    skel.maps
+        .napt_from_wan
+        .update(&from_wan_index(PROTO_UDP, UDP_NAT_PORT).to_ne_bytes(), &wan, MapFlags::ANY)
+        .unwrap();
+
+    let other_remote = Ipv4Addr::new(10, 0, 0, 2);
+    let unsolicited_remote = Ipv4Addr::new(10, 0, 0, 3);
+
+    // 1) LAN egress reusing same source port to second remote passes (RFC 4787 EIM).
+    let pkt1 = udp_pkt(LAN_HOST, other_remote, LAN_PORT, REMOTE_PORT);
+    let mut out1 = vec![0u8; pkt1.len()];
+    let res1 = skel
+        .progs
+        .egress_nat_v4_v4
+        .test_run(ProgramInput {
+            data_in: Some(&pkt1),
+            data_out: Some(&mut out1),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(res1.return_value, XDP_PASS);
+    assert_eq!(parse_udp(&out1).sport, UDP_NAT_PORT);
+
+    // 2) WAN reply from the actively-contacted second remote passes via its CT.
+    let pkt2 = udp_pkt(other_remote, WAN_IP, REMOTE_PORT, UDP_NAT_PORT);
+    let mut out2 = vec![0u8; pkt2.len()];
+    let res2 = skel
+        .progs
+        .ingress_nat_v4_v4
+        .test_run(ProgramInput {
+            data_in: Some(&pkt2),
+            data_out: Some(&mut out2),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(res2.return_value, XDP_PASS);
+    assert_eq!(parse_udp(&out2).dst, LAN_HOST);
+    assert_eq!(parse_udp(&out2).dport, LAN_PORT);
+
+    // 3) Unsolicited WAN packet from a third remote is dropped (APDF).
+    let pkt3 = udp_pkt(unsolicited_remote, WAN_IP, REMOTE_PORT, UDP_NAT_PORT);
+    let mut out3 = vec![0u8; pkt3.len()];
+    let res3 = skel
+        .progs
+        .ingress_nat_v4_v4
+        .test_run(ProgramInput {
+            data_in: Some(&pkt3),
+            data_out: Some(&mut out3),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(res3.return_value, XDP_DROP);
 }

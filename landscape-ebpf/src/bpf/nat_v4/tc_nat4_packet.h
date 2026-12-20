@@ -84,9 +84,6 @@ static __always_inline int napt_lan_state(struct __sk_buff *skb, const struct tc
         return TC_ACT_SHOT;
     }
 
-    if (!mapping_new && !napt_dynamic_remote_allowed(mapping, dst_addr, remote_port, proto))
-        return TC_ACT_SHOT;
-
     if (!mapping_new && mapping->kind == NAPT_MAPPING_DYNAMIC &&
         mapping->trigger_addr == dst_addr && mapping->trigger_port == remote_port) {
         __u8 allow_reuse = get_flow_allow_reuse_port(flow_mark) ? 1 : 0;
@@ -165,7 +162,6 @@ static __always_inline int napt_wan_state(struct __sk_buff *skb, const struct tc
     } else {
         gen = mapping->generation;
         if (!napt_dynamic_mapping_usable(mapping, gen)) return TC_ACT_SHOT;
-        if (!napt_dynamic_remote_allowed(mapping, src_addr, remote_port, proto)) return TC_ACT_SHOT;
         is_static = 0;
         target_addr = mapping->internal_addr;
     }
@@ -177,6 +173,8 @@ static __always_inline int napt_wan_state(struct __sk_buff *skb, const struct tc
     if (napt_ct_resolve(&key, mapping, &ct) != 0) ct = 0;
 
     if (!ct) {
+        if (!is_static && !napt_dynamic_remote_allowed(mapping, src_addr, remote_port, proto))
+            return TC_ACT_SHOT;
         if (!allow_create || !view->ports_valid) return TC_ACT_SHOT;
 
         ct = napt_ct_create(skb->ifindex, flow_mark, &key, external_port, gen, is_static,
