@@ -82,6 +82,24 @@ impl IpRouteService {
         };
         if let Some(event) = flip {
             self.refresh_default_router().await;
+            if event.to == WanLinkHealthState::Unhealthy {
+                let routes = match family {
+                    IpFamily::Ipv4 => &self.ipv4_wan_ifaces,
+                    IpFamily::Ipv6 => &self.ipv6_wan_ifaces,
+                };
+                let link_chain_id = routes
+                    .read()
+                    .await
+                    .get(&RouteOwner::Link(event.link_id))
+                    .map(|target| target.link_chain_id)
+                    .unwrap_or(0);
+                if link_chain_id != 0 {
+                    // When a link silently blackholes without tearing down its
+                    // dataplane chain or NAT stage, retire only this failing
+                    // link's return-path pins for the affected address family.
+                    self.dataplane.invalidate_wan_link_cache(family, link_chain_id);
+                }
+            }
             self.route_events.send_health(event);
         }
     }

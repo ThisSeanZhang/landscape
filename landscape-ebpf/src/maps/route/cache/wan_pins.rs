@@ -160,7 +160,7 @@ impl RouteCache {
         }
     }
 
-    #[cfg(all(test, feature = "test-chain"))]
+    #[cfg(test)]
     pub(crate) fn wait_for_wan_pins(&self) {
         let until = Instant::now() + Duration::from_secs(3);
         while self.wan_pins.lock().unwrap().deadline.is_some() {
@@ -178,6 +178,15 @@ impl RouteCache {
         let mut pending = self.wan_pins.lock().unwrap();
         pending.changes.remove(&(family, chain));
         self.retire_pins(family, chain, None);
+    }
+
+    /// Retire every WAN return-path pin in `family` across all chains and
+    /// reclaim their `pin_mask` bits, leaving the other address family,
+    /// global `wan_gen`, and LAN cache untouched.
+    pub(crate) fn forget_wan_pins_for_family(&self, family: StageFamily) {
+        let mut pending = self.wan_pins.lock().unwrap();
+        pending.changes.retain(|&(f, _), _| f != family);
+        self.scan_wan_pins(family, |_, _| Some(Action::Invalidate));
     }
 
     fn retire_pins(&self, family: StageFamily, chain: u16, ifindex: Option<u32>) {
@@ -517,5 +526,233 @@ mod tests {
         cache.forget_wan_family(StageFamily::V6, 3);
         let remaining_pins = pin_count(&cache, RT_CACHE_TBL_V6_L2);
         assert_eq!(remaining_pins, 0, "invalidated WAN pins must clear their pin_mask bits");
+    }
+
+    #[test]
+    fn targeted_unhealthy_retire_preserves_healthy_wan_live_migration_and_reclaims_pin_mask() {
+        let root = isolated_pin_root("wan-pin-targeted-unhealthy");
+        let paths = Arc::new(LandscapeMapPath::from_root(&root));
+        let _map = redirect_able::init_xdp_redirect_able(&paths.xdp_redirect_able).unwrap();
+        assert!(redirect_able::set_xdp_redirect_able(&paths, 20, true));
+        assert!(redirect_able::set_xdp_redirect_able(&paths, 21, true));
+
+        let cache = Arc::new(RouteCache::new().unwrap());
+        let epochs = (cache.wan_gen_for_test(), cache.lan_epoch_for_test());
+        let local4 = Ipv4Addr::new(10, 0, 0, 2);
+        let remote4 = Ipv4Addr::new(203, 0, 113, 4);
+        let local6 = Ipv6Addr::new(0xfd00, 0, 0, 1, 0, 0, 0, 2);
+        let remote6 = Ipv6Addr::new(0x2001, 0xdb8, 9, 0, 0, 0, 0, 4);
+
+        let v4_pin = |ifindex, chain| Route4CacheValue {
+            ifindex,
+            link_chain_id: chain,
+            has_mac: 1,
+            is_pinned: 1,
+            ..Default::default()
+        };
+        let v6_pin = |ifindex, chain| Route6CacheValue {
+            ifindex,
+            link_chain_id: chain,
+            has_mac: 1,
+            is_pinned: 1,
+            ..Default::default()
+        };
+
+        // Chain 2 (WAN1, ifindex 10) and Chain 3 (WAN2, ifindex 11), both dual-stack,
+        // plus an outbound LAN L2 entry on WAN1.
+        cache.put_v4_l2(WAN_CACHE, local4, remote4, 8080, 1001, 6, v4_pin(10, 2));
+        cache.put_v4_l2(WAN_CACHE, local4, remote4, 8080, 1002, 6, v4_pin(11, 3));
+        cache.put_v4_l2(LAN_CACHE, local4, remote4, 8080, 1003, 6, v4_pin(10, 2));
+        cache.put_v6_l2(WAN_CACHE, local6, remote6, 8080, 2001, 6, v6_pin(10, 2));
+        cache.put_v6_l2(WAN_CACHE, local6, remote6, 8080, 2002, 6, v6_pin(11, 3));
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V4_L2), 2);
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V6_L2), 2);
+
+        // (a) Live migration via wan_pins debounce worker moves healthy WAN2 (chain 3)
+        // from ifindex 11 -> 21 while leaving WAN1 untouched and wan_gen unchanged.
+        let wan2_bind = |ifindex| {
+            Some(PinBinding {
+                ifindex,
+                address: Ipv4Addr::new(198, 51, 100, 2).into(),
+                prefix_len: 32,
+                has_mac: true,
+            })
+        };
+        cache.wan_binding_changed(&paths, StageFamily::V4, 3, wan2_bind(11), wan2_bind(21), true);
+        cache.wait_for_wan_pins();
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), local4, remote4, 8080, 1002, 6).unwrap(),
+            Route4CacheValue { xdp_redirect_able: 1, ..v4_pin(21, 3) }
+        );
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), local4, remote4, 8080, 1001, 6).unwrap().ifindex,
+            10
+        );
+        assert_eq!(epochs, (cache.wan_gen_for_test(), cache.lan_epoch_for_test()));
+
+        // (b) Silent Unhealthy on WAN1 IPv4 retires ONLY (V4, chain 2) and reclaims
+        // its pin_mask bit; healthy WAN2 V4, both V6 pins, LAN cache, and wan_gen survive.
+        cache.forget_wan_family(StageFamily::V4, 2);
+        assert!(cache.lookup_v4_l2(Some(WAN_CACHE), local4, remote4, 8080, 1001, 6).is_none());
+        assert_eq!(
+            pin_count(&cache, RT_CACHE_TBL_V4_L2),
+            1,
+            "failing link's pin_mask bit must be reclaimed while healthy WAN2's remains"
+        );
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), local4, remote4, 8080, 1002, 6).unwrap(),
+            Route4CacheValue { xdp_redirect_able: 1, ..v4_pin(21, 3) }
+        );
+        assert_eq!(
+            cache.lookup_v4_l2(Some(LAN_CACHE), local4, remote4, 8080, 1003, 6).unwrap().ifindex,
+            10
+        );
+        assert_eq!(
+            cache.lookup_v6_l2(Some(WAN_CACHE), local6, remote6, 8080, 2001, 6).unwrap().ifindex,
+            10
+        );
+        assert_eq!(
+            cache.lookup_v6_l2(Some(WAN_CACHE), local6, remote6, 8080, 2002, 6).unwrap().ifindex,
+            11
+        );
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V6_L2), 2);
+        assert_eq!(epochs, (cache.wan_gen_for_test(), cache.lan_epoch_for_test()));
+
+        // After WAN1 recovers and learns a fresh pin, subsequent binding migration still works.
+        cache.put_v4_l2(WAN_CACHE, local4, remote4, 8080, 1001, 6, v4_pin(10, 2));
+        let wan1_bind = |ifindex| {
+            Some(PinBinding {
+                ifindex,
+                address: Ipv4Addr::new(192, 0, 2, 1).into(),
+                prefix_len: 32,
+                has_mac: true,
+            })
+        };
+        cache.wan_binding_changed(&paths, StageFamily::V4, 2, wan1_bind(10), wan1_bind(20), true);
+        cache.wait_for_wan_pins();
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), local4, remote4, 8080, 1001, 6).unwrap(),
+            Route4CacheValue { xdp_redirect_able: 1, ..v4_pin(20, 2) }
+        );
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V4_L2), 2);
+        assert_eq!(epochs, (cache.wan_gen_for_test(), cache.lan_epoch_for_test()));
+    }
+
+    #[test]
+    fn forget_wan_pins_for_v6_clears_all_v6_pins_preserves_v4_and_allows_subsequent_migration() {
+        let root = isolated_pin_root("wan-pin-forget-v6-family");
+        let paths = Arc::new(LandscapeMapPath::from_root(&root));
+        let _map = redirect_able::init_xdp_redirect_able(&paths.xdp_redirect_able).unwrap();
+        assert!(redirect_able::set_xdp_redirect_able(&paths, 22, true));
+        assert!(redirect_able::set_xdp_redirect_able(&paths, 23, true));
+
+        let cache = Arc::new(RouteCache::new().unwrap());
+        let epochs = (cache.wan_gen_for_test(), cache.lan_epoch_for_test());
+        let local4 = Ipv4Addr::new(10, 0, 0, 3);
+        let remote4 = Ipv4Addr::new(203, 0, 113, 9);
+        let local6 = Ipv6Addr::new(0xfd00, 0, 0, 2, 0, 0, 0, 3);
+        let remote6 = Ipv6Addr::new(0x2001, 0xdb8, 10, 0, 0, 0, 0, 9);
+
+        let v4_pin = |ifindex, chain| Route4CacheValue {
+            ifindex,
+            link_chain_id: chain,
+            has_mac: 1,
+            is_pinned: 1,
+            ..Default::default()
+        };
+        let v6_pin = |ifindex, chain| Route6CacheValue {
+            ifindex,
+            link_chain_id: chain,
+            has_mac: 1,
+            is_pinned: 1,
+            ..Default::default()
+        };
+
+        cache.put_v4_l2(WAN_CACHE, local4, remote4, 443, 3001, 6, v4_pin(10, 2));
+        cache.put_v4_l2(WAN_CACHE, local4, remote4, 443, 3002, 6, v4_pin(11, 3));
+        cache.put_v6_l2(WAN_CACHE, local6, remote6, 443, 4001, 6, v6_pin(10, 2));
+        cache.put_v6_l2(WAN_CACHE, local6, remote6, 443, 4002, 6, v6_pin(11, 3));
+        cache.put_v6_l2(LAN_CACHE, local6, remote6, 443, 4003, 6, v6_pin(10, 2));
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V4_L2), 2);
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V6_L2), 2);
+
+        // Queue pending migrations in BOTH families to verify V6 retirement drops
+        // queued V6 moves without touching queued V4 moves.
+        let v6_bind = |ifindex| {
+            Some(PinBinding {
+                ifindex,
+                address: Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 1).into(),
+                prefix_len: 64,
+                has_mac: true,
+            })
+        };
+        let v4_bind = |ifindex| {
+            Some(PinBinding {
+                ifindex,
+                address: Ipv4Addr::new(198, 51, 100, 3).into(),
+                prefix_len: 32,
+                has_mac: true,
+            })
+        };
+        {
+            let mut pending = cache.wan_pins.lock().unwrap();
+            pending.changes.entry((StageFamily::V6, 2)).or_default().replace(
+                v6_bind(10),
+                v6_bind(22),
+                true,
+            );
+            pending.changes.entry((StageFamily::V4, 3)).or_default().replace(
+                v4_bind(11),
+                v4_bind(23),
+                true,
+            );
+        }
+
+        // Static NAT6 update retires ALL IPv6 WAN pins & clears cache6 pin_mask,
+        // without touching cache4 pins, V6 LAN cache, queued V4 moves, or wan_gen.
+        cache.forget_wan_pins_for_family(StageFamily::V6);
+        assert!(cache.lookup_v6_l2(Some(WAN_CACHE), local6, remote6, 443, 4001, 6).is_none());
+        assert!(cache.lookup_v6_l2(Some(WAN_CACHE), local6, remote6, 443, 4002, 6).is_none());
+        assert_eq!(
+            pin_count(&cache, RT_CACHE_TBL_V6_L2),
+            0,
+            "cache6 pin_mask must be completely cleared"
+        );
+        assert_eq!(
+            cache.lookup_v6_l2(Some(LAN_CACHE), local6, remote6, 443, 4003, 6).unwrap().ifindex,
+            10
+        );
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V4_L2), 2);
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), local4, remote4, 443, 3001, 6).unwrap().ifindex,
+            10
+        );
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), local4, remote4, 443, 3002, 6).unwrap().ifindex,
+            11
+        );
+        assert_eq!(epochs, (cache.wan_gen_for_test(), cache.lan_epoch_for_test()));
+
+        // Flushing pending migrations must still move the queued V4 pin while
+        // the cancelled V6 move stays dropped.
+        cache.flush_pins(&paths, &mut cache.wan_pins.lock().unwrap());
+        assert_eq!(
+            cache.lookup_v4_l2(Some(WAN_CACHE), local4, remote4, 443, 3002, 6).unwrap(),
+            Route4CacheValue { xdp_redirect_able: 1, ..v4_pin(23, 3) }
+        );
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V6_L2), 0);
+
+        // Fresh IPv6 pins learned after the static NAT6 flush must still be
+        // tracked and live-migrated cleanly on subsequent link changes.
+        cache.put_v6_l2(WAN_CACHE, local6, remote6, 443, 4001, 6, v6_pin(10, 2));
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V6_L2), 1);
+        cache.wan_binding_changed(&paths, StageFamily::V6, 2, v6_bind(10), v6_bind(22), true);
+        cache.wait_for_wan_pins();
+        assert_eq!(
+            cache.lookup_v6_l2(Some(WAN_CACHE), local6, remote6, 443, 4001, 6).unwrap(),
+            Route6CacheValue { xdp_redirect_able: 1, ..v6_pin(22, 2) }
+        );
+        assert_eq!(pin_count(&cache, RT_CACHE_TBL_V6_L2), 1);
+        assert_eq!(epochs, (cache.wan_gen_for_test(), cache.lan_epoch_for_test()));
     }
 }

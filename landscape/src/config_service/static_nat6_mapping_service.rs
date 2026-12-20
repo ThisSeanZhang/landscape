@@ -11,7 +11,8 @@ use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::domain::static_nat::config6::{
-    StaticNatMappingV6Config, StaticNatV6PortConfig, StaticNatV6Target,
+    RuntimeStaticNatMappingV6Config, StaticNatMappingV6Config, StaticNatV6PortConfig,
+    StaticNatV6Target,
 };
 use landscape_common::domain::wan::nat::dataplane::NatDataplane;
 use landscape_common::utils::time::get_f64_timestamp;
@@ -31,6 +32,7 @@ pub struct StaticNat6MappingService {
     wan_iid: Arc<u64>,
     directory: Arc<LanDeviceDirectory>,
     dataplane: Arc<dyn NatDataplane>,
+    last_runtime_configs: Arc<std::sync::Mutex<Option<Vec<RuntimeStaticNatMappingV6Config>>>>,
     refresh_notify: Arc<Notify>,
     cancel: CancellationToken,
 }
@@ -47,6 +49,7 @@ impl StaticNat6MappingService {
             wan_iid,
             directory,
             dataplane,
+            last_runtime_configs: Arc::new(std::sync::Mutex::new(None)),
             refresh_notify: Arc::new(Notify::new()),
             cancel: CancellationToken::new(),
         };
@@ -57,7 +60,7 @@ impl StaticNat6MappingService {
         }
 
         let directory_watch = service.directory.subscribe_watch();
-        service.refresh_once().await;
+        service.refresh_once(false).await;
         service.spawn_refresh_worker(directory_watch);
 
         service
@@ -77,6 +80,7 @@ impl StaticNat6MappingService {
 
             let mut directory_alive = true;
             loop {
+                let mut force_reconcile = false;
                 tokio::select! {
                     _ = cancel.cancelled() => break,
                     changed = directory_watch.changed(), if directory_alive => {
@@ -86,10 +90,14 @@ impl StaticNat6MappingService {
                         }
                     }
                     _ = this.refresh_notify.notified() => {}
-                    _ = ticker.tick() => {}
+                    _ = ticker.tick() => {
+                        // Safety-net reconcile against external bpffs map resets;
+                        // unchanged reconciles skip IPv6 WAN pin retirement.
+                        force_reconcile = true;
+                    }
                 }
 
-                this.refresh_once().await;
+                this.refresh_once(force_reconcile).await;
             }
 
             tracing::info!("static NAT v6 refresh worker stopped");
@@ -114,7 +122,7 @@ impl StaticNat6MappingService {
         self.cancel.cancel();
     }
 
-    async fn refresh_once(&self) {
+    async fn refresh_once(&self, force_reconcile: bool) {
         let device_ipv6_cache: DeviceIpv6Cache = self
             .directory
             .snapshot()
@@ -134,8 +142,59 @@ impl StaticNat6MappingService {
                 }
             };
 
-        self.dataplane.sync_static_nat6(&configs);
+        sync_runtime_configs_if_changed(
+            &self.last_runtime_configs,
+            &*self.dataplane,
+            configs,
+            force_reconcile,
+        );
     }
+}
+
+fn canonicalize_runtime_configs_v6(
+    mut configs: Vec<RuntimeStaticNatMappingV6Config>,
+) -> Vec<RuntimeStaticNatMappingV6Config> {
+    for config in &mut configs {
+        config.l4_protocols.sort_unstable();
+        config.l4_protocols.dedup();
+        if let StaticNatV6PortConfig::Ports { ports } = &mut config.port_config {
+            ports.sort_unstable();
+            ports.dedup();
+        }
+    }
+    fn port_key(cfg: &StaticNatV6PortConfig) -> (u8, &[u16]) {
+        match cfg {
+            StaticNatV6PortConfig::All => (0u8, &[]),
+            StaticNatV6PortConfig::Ports { ports } => (1u8, ports.as_slice()),
+        }
+    }
+    configs.sort_by(|a, b| {
+        a.lan_ipv6
+            .cmp(&b.lan_ipv6)
+            .then_with(|| a.l4_protocols.cmp(&b.l4_protocols))
+            .then_with(|| port_key(&a.port_config).cmp(&port_key(&b.port_config)))
+    });
+    configs.dedup();
+    configs
+}
+
+fn sync_runtime_configs_if_changed(
+    last_runtime_configs: &std::sync::Mutex<Option<Vec<RuntimeStaticNatMappingV6Config>>>,
+    dataplane: &dyn NatDataplane,
+    configs: Vec<RuntimeStaticNatMappingV6Config>,
+    force_reconcile: bool,
+) -> bool {
+    let canonical = canonicalize_runtime_configs_v6(configs);
+    let mut last = last_runtime_configs.lock().unwrap_or_else(|e| e.into_inner());
+    if !force_reconcile && last.as_ref() == Some(&canonical) {
+        return false;
+    }
+    if dataplane.sync_static_nat6(&canonical) {
+        *last = Some(canonical);
+    } else {
+        *last = None;
+    }
+    true
 }
 
 #[async_trait::async_trait]
@@ -184,12 +243,185 @@ fn default_static_mapping_v6_rules() -> Vec<StaticNatMappingV6Config> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use landscape_common::domain::static_nat::config4::RuntimeStaticNatMappingV4Config;
+
     use super::*;
+
+    struct CountingNatDataplane {
+        v6_sync_calls: AtomicUsize,
+        results: std::sync::Mutex<VecDeque<bool>>,
+    }
+
+    impl CountingNatDataplane {
+        fn new() -> Self {
+            Self {
+                v6_sync_calls: AtomicUsize::new(0),
+                results: std::sync::Mutex::new(VecDeque::new()),
+            }
+        }
+
+        fn push_result(&self, ok: bool) {
+            self.results.lock().unwrap().push_back(ok);
+        }
+
+        fn v6_sync_calls(&self) -> usize {
+            self.v6_sync_calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl NatDataplane for CountingNatDataplane {
+        fn sync_static_nat4(&self, _configs: &[RuntimeStaticNatMappingV4Config]) {}
+
+        fn sync_static_nat6(&self, _configs: &[RuntimeStaticNatMappingV6Config]) -> bool {
+            self.v6_sync_calls.fetch_add(1, Ordering::SeqCst);
+            self.results.lock().unwrap().pop_front().unwrap_or(true)
+        }
+    }
 
     #[test]
     fn default_dhcpv6_rule_targets_local_wan_iid() {
         let rules = default_static_mapping_v6_rules();
         assert_eq!(rules.len(), 1);
         assert!(matches!(rules[0].lan_target, Some(StaticNatV6Target::Local)));
+    }
+
+    #[test]
+    fn static_nat6_dedup_cache_skips_redundant_syncs_and_syncs_on_real_change() {
+        let cache = std::sync::Mutex::new(None);
+        let dp = CountingNatDataplane::new();
+
+        let cfg_a = RuntimeStaticNatMappingV6Config {
+            port_config: StaticNatV6PortConfig::Ports { ports: vec![546, 51820] },
+            lan_ipv6: "2001:db8:1::100".parse().unwrap(),
+            l4_protocols: vec![17, 6],
+        };
+        let cfg_b = RuntimeStaticNatMappingV6Config {
+            port_config: StaticNatV6PortConfig::All,
+            lan_ipv6: "::cafe".parse().unwrap(),
+            l4_protocols: vec![17],
+        };
+
+        assert!(sync_runtime_configs_if_changed(
+            &cache,
+            &dp,
+            vec![cfg_a.clone(), cfg_b.clone()],
+            false,
+        ));
+        assert_eq!(dp.v6_sync_calls(), 1);
+
+        let cfg_a_reordered = RuntimeStaticNatMappingV6Config {
+            port_config: StaticNatV6PortConfig::Ports { ports: vec![51820, 546, 546] },
+            lan_ipv6: "2001:db8:1::100".parse().unwrap(),
+            l4_protocols: vec![6, 17, 6],
+        };
+        assert!(!sync_runtime_configs_if_changed(
+            &cache,
+            &dp,
+            vec![cfg_b.clone(), cfg_a_reordered],
+            false,
+        ));
+        assert_eq!(dp.v6_sync_calls(), 1);
+
+        let cfg_c = RuntimeStaticNatMappingV6Config {
+            port_config: StaticNatV6PortConfig::Ports { ports: vec![443] },
+            lan_ipv6: "2001:db8:1::200".parse().unwrap(),
+            l4_protocols: vec![6],
+        };
+        assert!(sync_runtime_configs_if_changed(&cache, &dp, vec![cfg_a, cfg_b, cfg_c], false));
+        assert_eq!(dp.v6_sync_calls(), 2);
+    }
+
+    #[test]
+    fn static_nat6_retries_after_sync_failure_and_supports_periodic_force_reconcile() {
+        let cache = std::sync::Mutex::new(None);
+        let dp = CountingNatDataplane::new();
+
+        let cfg_a = RuntimeStaticNatMappingV6Config {
+            port_config: StaticNatV6PortConfig::Ports { ports: vec![546] },
+            lan_ipv6: "2001:db8:1::100".parse().unwrap(),
+            l4_protocols: vec![17],
+        };
+        let cfg_b = RuntimeStaticNatMappingV6Config {
+            port_config: StaticNatV6PortConfig::Ports { ports: vec![443] },
+            lan_ipv6: "2001:db8:1::200".parse().unwrap(),
+            l4_protocols: vec![6],
+        };
+
+        // Initial failure must leave cache empty so the next refresh retries automatically.
+        dp.push_result(false);
+        assert!(sync_runtime_configs_if_changed(&cache, &dp, vec![cfg_a.clone()], false));
+        assert_eq!(dp.v6_sync_calls(), 1);
+        assert!(cache.lock().unwrap().is_none());
+
+        // Subsequent identical non-forced refresh retries and succeeds.
+        dp.push_result(true);
+        assert!(sync_runtime_configs_if_changed(&cache, &dp, vec![cfg_a.clone()], false));
+        assert_eq!(dp.v6_sync_calls(), 2);
+        assert!(cache.lock().unwrap().is_some());
+
+        // Once cached, identical non-forced refresh is skipped.
+        assert!(!sync_runtime_configs_if_changed(&cache, &dp, vec![cfg_a.clone()], false));
+        assert_eq!(dp.v6_sync_calls(), 2);
+
+        // Failure on a later change clears the cache so reverting to cfg_a still retries.
+        dp.push_result(false);
+        assert!(sync_runtime_configs_if_changed(&cache, &dp, vec![cfg_a.clone(), cfg_b], false,));
+        assert_eq!(dp.v6_sync_calls(), 3);
+        assert!(cache.lock().unwrap().is_none());
+
+        dp.push_result(true);
+        assert!(sync_runtime_configs_if_changed(&cache, &dp, vec![cfg_a.clone()], false));
+        assert_eq!(dp.v6_sync_calls(), 4);
+        assert!(cache.lock().unwrap().is_some());
+
+        // Periodic forced reconcile re-pushes even when the cached config matches.
+        dp.push_result(true);
+        assert!(sync_runtime_configs_if_changed(&cache, &dp, vec![cfg_a], true));
+        assert_eq!(dp.v6_sync_calls(), 5);
+    }
+
+    #[test]
+    fn static_nat6_partial_write_failure_clears_cache_and_converges_when_desired_becomes_empty() {
+        let cache = std::sync::Mutex::new(None);
+        let dp = CountingNatDataplane::new();
+
+        let cfg_a = RuntimeStaticNatMappingV6Config {
+            port_config: StaticNatV6PortConfig::Ports { ports: vec![546] },
+            lan_ipv6: "2001:db8:1::100".parse().unwrap(),
+            l4_protocols: vec![17],
+        };
+        let cfg_b = RuntimeStaticNatMappingV6Config {
+            port_config: StaticNatV6PortConfig::Ports { ports: vec![443] },
+            lan_ipv6: "2001:db8:2::200".parse().unwrap(),
+            l4_protocols: vec![6],
+        };
+
+        // Initial sync succeeds and populates the dedup cache.
+        dp.push_result(true);
+        assert!(sync_runtime_configs_if_changed(&cache, &dp, vec![cfg_a], false));
+        assert_eq!(dp.v6_sync_calls(), 1);
+        assert!(cache.lock().unwrap().is_some());
+
+        // Simulated write-phase partial failure (delete_batch succeeded, update_batch
+        // failed -> dataplane defensively retired IPv6 WAN pins and returned false):
+        // service clears its dedup cache so the next update always reconciles.
+        dp.push_result(false);
+        assert!(sync_runtime_configs_if_changed(&cache, &dp, vec![cfg_b], false));
+        assert_eq!(dp.v6_sync_calls(), 2);
+        assert!(cache.lock().unwrap().is_none());
+
+        // Desired set subsequently becomes empty: because cache was cleared,
+        // service reconciles the empty set cleanly and re-caches Some([]).
+        dp.push_result(true);
+        assert!(sync_runtime_configs_if_changed(&cache, &dp, vec![], false));
+        assert_eq!(dp.v6_sync_calls(), 3);
+        assert_eq!(cache.lock().unwrap().as_ref().map(Vec::len), Some(0));
+
+        // Subsequent empty refresh is deduplicated.
+        assert!(!sync_runtime_configs_if_changed(&cache, &dp, vec![], false));
+        assert_eq!(dp.v6_sync_calls(), 3);
     }
 }

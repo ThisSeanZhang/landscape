@@ -202,6 +202,17 @@ pub trait RouteTableDataplane: Send + Sync {
     /// Recreate the LAN verdict-cache inner maps (invalidate all cached
     /// verdicts).
     fn invalidate_lan_cache(&self);
+
+    /// Retire WAN return-path pins owned by a single `(family, link_chain_id)`
+    /// without disturbing healthy links, the other address family, or LAN
+    /// cache entries (e.g. when a link's health check transitions to
+    /// `Unhealthy` while its dataplane chain stays attached).
+    fn invalidate_wan_link_cache(
+        &self,
+        _family: crate::domain::ddns::IpFamily,
+        _link_chain_id: u16,
+    ) {
+    }
 }
 
 /// No-op implementation for tests.
@@ -233,4 +244,11 @@ impl RouteTableDataplane for NoopRouteTableDataplane {
     }
 
     fn invalidate_lan_cache(&self) {}
+
+    fn invalidate_wan_link_cache(
+        &self,
+        _family: crate::domain::ddns::IpFamily,
+        _link_chain_id: u16,
+    ) {
+    }
 }

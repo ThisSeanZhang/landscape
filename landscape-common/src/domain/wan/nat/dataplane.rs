@@ -11,7 +11,10 @@ pub trait NatDataplane: Send + Sync {
     fn sync_static_nat4(&self, configs: &[RuntimeStaticNatMappingV4Config]);
 
     /// Reconcile the IPv6 static NAT map to `configs`.
-    fn sync_static_nat6(&self, configs: &[RuntimeStaticNatMappingV6Config]);
+    ///
+    /// Returns `true` when reconciliation succeeded (whether or not the map
+    /// contents changed), or `false` on error so callers can retry.
+    fn sync_static_nat6(&self, configs: &[RuntimeStaticNatMappingV6Config]) -> bool;
 }
 
 /// No-op implementation for tests.
@@ -20,5 +23,7 @@ pub struct NoopNatDataplane;
 impl NatDataplane for NoopNatDataplane {
     fn sync_static_nat4(&self, _configs: &[RuntimeStaticNatMappingV4Config]) {}
 
-    fn sync_static_nat6(&self, _configs: &[RuntimeStaticNatMappingV6Config]) {}
+    fn sync_static_nat6(&self, _configs: &[RuntimeStaticNatMappingV6Config]) -> bool {
+        true
+    }
 }
