@@ -1,6 +1,8 @@
 export default {
   "wan_link.not_found": "找不到 WAN 链路 (ID: {0})",
   "wan_link.runtime_status_not_found": "找不到 WAN 链路的运行时状态 (ID: {0})",
+  "wan_link.in_use":
+    "WAN 链路“{link}”仍在使用，请先解除或修改以下引用：{references}。",
   "wan_link.unknown_reference": "引用的 WAN 链路 '{link_id}' 不存在",
   "wan_link.empty_attach_iface": "挂载网卡名称不能为空",
   "wan_link.attach_iface_missing": "找不到挂载网卡 '{iface_name}'",

@@ -64,6 +64,7 @@ impl IfaceManagerService {
 
     pub async fn ensure_deletable_bridge(&self, name: &str) -> Result<(), IfaceError> {
         check_not_switch(name)?;
+        self.store_service.wan_link_store().ensure_iface_links_deletable(name).await?;
         self.store_service.lan_network_store().ensure_iface_deletable(name).await?;
         let stored = self.find_by_id(name.to_string()).await?;
         if let Some(ref cfg) = stored
@@ -79,6 +80,7 @@ impl IfaceManagerService {
 
     pub async fn ensure_deletable_vlan(&self, name: &str) -> Result<(), IfaceError> {
         check_not_switch(name)?;
+        self.store_service.wan_link_store().ensure_iface_links_deletable(name).await?;
         self.store_service.lan_network_store().ensure_iface_deletable(name).await?;
         let stored = self.find_by_id(name.to_string()).await?;
         if let Some(ref cfg) = stored {
@@ -205,10 +207,13 @@ impl IfaceManagerService {
             return Err(IfaceConfigError::VlanAlreadyExists { name: vlan_info.name }.into());
         }
 
-        self.checked_set(vlan_info.clone()).await?;
+        let saved = self.checked_set(vlan_info).await?;
 
-        if !crate::create_vlan(vlan_info.name.clone(), parent.index, vlan_config.vlan_id).await {
-            return Err(IfaceServiceError::CreateVlanFailed { name: vlan_info.name }.into());
+        if !crate::create_vlan(saved.name.clone(), parent.index, vlan_config.vlan_id).await {
+            if get_iface_by_name(&saved.name).await.is_none() {
+                self.store_service.iface_ops().rollback_vlan_create(&saved).await?;
+            }
+            return Err(IfaceServiceError::CreateVlanFailed { name: saved.name }.into());
         }
         Ok(())
     }
@@ -325,8 +330,12 @@ impl IfaceManagerService {
     ) -> Result<IfaceCascadeDeleted, IfaceError> {
         let mut link_config = self.resolve_existing_or_live_config(&iface_name).await?;
 
+        if link_config.zone_type == zone {
+            return Ok(IfaceCascadeDeleted::default());
+        }
         if matches!(zone, IfaceZoneType::Wan) {
             self.store_service.lan_network_store().ensure_iface_deletable(&iface_name).await?;
+            self.store_service.wan_link_store().ensure_iface_links_deletable(&iface_name).await?;
             if get_iface_by_name(&iface_name).await.is_some()
                 && crate::set_controller(&iface_name, None).await.is_none()
             {

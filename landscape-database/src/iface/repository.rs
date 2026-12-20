@@ -53,7 +53,22 @@ impl crate::validator::RepoValidator<NetworkIfaceConfig> for NetIfaceRepository 
     ) -> Result<(), DbError> {
         use landscape_common::domain::iface::CreateDevType;
         if let CreateDevType::Vlan { vlan_id, .. } = config.create_dev_type {
+            use crate::repository::TryFromModel;
+            use landscape_common::domain::iface::IfaceConfigError;
             crate::lan_network::repository::check_lan_vid(txn, vlan_id, None).await?;
+            for row in NetIfaceConfigEntity::find()
+                .filter(Column::Name.ne(&config.name))
+                .all(txn)
+                .await
+                .map_err(DbError::database)?
+            {
+                let other = NetworkIfaceConfig::try_from_model(row)?;
+                if other.create_dev_type == config.create_dev_type {
+                    return Err(crate::validator::reject(IfaceConfigError::VlanAlreadyExists {
+                        name: other.name,
+                    }));
+                }
+            }
         }
         crate::lan_network::repository::check_iface_memberships(txn, config).await
     }

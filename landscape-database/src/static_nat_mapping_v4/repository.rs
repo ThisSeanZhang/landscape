@@ -567,6 +567,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn static_nat_binding_blocks_link_removal_until_reassigned() {
+        let (provider, id) = wan_link_setup().await;
+        let mappings = provider.static_nat_mapping_v4_store();
+        let mut mapping = mappings.checked_upsert(mapping(Some(id), None)).await.unwrap().new;
+        let links = provider.wan_link_store();
+        assert!(links.delete_and_get(id).await.is_err());
+        mapping.wan_link_id = None;
+        mappings.checked_upsert(mapping).await.unwrap();
+        assert!(links.delete_and_get(id).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
     async fn wan_binding_mirror_is_rewritten_from_the_link() {
         let (provider, link_id) = wan_link_setup().await;
 

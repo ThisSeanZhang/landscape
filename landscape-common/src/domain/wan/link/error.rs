@@ -19,6 +19,10 @@ pub enum WanLinkConfigError {
     #[api_error(id = "wan_link.unknown_reference", status = 422)]
     UnknownReference { link_id: ConfigId },
 
+    #[error("WAN link '{link}' is still in use by {references}")]
+    #[api_error(id = "wan_link.in_use", status = 409)]
+    InUse { link: String, references: String },
+
     #[error("Attach interface name must not be empty")]
     #[api_error(id = "wan_link.empty_attach_iface", status = 422)]
     EmptyAttachIface,

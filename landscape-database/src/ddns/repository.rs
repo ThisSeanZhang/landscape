@@ -158,6 +158,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ddns_sources_protect_both_link_types() {
+        let (provider, profile_id, eth, ppp) = setup().await;
+        let mut cfg = job(vec![
+            DdnsSource::LocalWan {
+                link_id: eth,
+                iface_name: "eth0".into(),
+                family: IpFamily::Ipv4,
+            },
+            DdnsSource::EnrolledDevice {
+                device_id: Uuid::new_v4(),
+                wan_pd_link_id: ppp,
+                wan_pd_id: None,
+                family: IpFamily::Ipv6,
+            },
+        ]);
+        cfg.provider_profile_id = profile_id;
+        provider.ddns_job_store().checked_upsert(cfg).await.unwrap();
+        for id in [eth, ppp] {
+            assert!(provider.wan_link_store().delete_and_get(id).await.is_err());
+            assert!(provider.wan_link_store().find_by_id(id).await.unwrap().is_some());
+        }
+    }
+
+    #[tokio::test]
     async fn source_mirrors_are_rewritten_from_the_links() {
         let (provider, profile_id, eth_id, pppd_id) = setup().await;
 

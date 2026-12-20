@@ -446,6 +446,35 @@ mod wan_link_ref_tests {
     }
 
     #[tokio::test]
+    async fn referenced_link_blocks_direct_and_zone_deletion() {
+        use landscape_common::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
+        let (provider, id) = setup().await;
+        let mut iface = provider
+            .iface_store()
+            .upsert(NetworkIfaceConfig::crate_bridge("eth1".into(), Some(IfaceZoneType::Wan)))
+            .await
+            .unwrap()
+            .new;
+        let flows = provider.flow_rule_store();
+        let mut rule = flow_config(id, "ppp0");
+        rule.enable = false;
+        let rule = flows.checked_upsert(rule).await.unwrap().new;
+        let links = provider.wan_link_store();
+        assert!(links.ensure_iface_links_deletable("eth1").await.is_err());
+        assert!(links.delete_and_get(id).await.is_err());
+        iface.zone_type = IfaceZoneType::Lan;
+        assert!(provider.iface_ops().change_zone_cascade(iface.clone()).await.is_err());
+        assert_eq!(
+            provider.iface_store().find_by_id("eth1".into()).await.unwrap().unwrap().zone_type,
+            IfaceZoneType::Wan
+        );
+        assert!(links.find_by_id(id).await.unwrap().is_some());
+        flows.delete_and_get(rule.id).await.unwrap();
+        provider.iface_ops().change_zone_cascade(iface).await.unwrap();
+        assert!(links.find_by_id(id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn interface_target_mirror_is_rewritten_from_the_link() {
         let (provider, link_id) = setup().await;
 

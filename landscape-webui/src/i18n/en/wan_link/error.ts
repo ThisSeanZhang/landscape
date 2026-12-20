@@ -2,6 +2,8 @@ export default {
   "wan_link.not_found": "WAN link not found (ID: {0})",
   "wan_link.runtime_status_not_found":
     "WAN link runtime status not found (ID: {0})",
+  "wan_link.in_use":
+    "WAN link “{link}” is still in use. Reassign or remove these references first: {references}.",
   "wan_link.unknown_reference":
     "Referenced WAN link '{link_id}' does not exist",
   "wan_link.empty_attach_iface": "Attach interface name must not be empty",

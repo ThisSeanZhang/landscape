@@ -150,8 +150,9 @@ async fn delete_wan_link(
     if let Some(config) = state.managed.wan_link_service.find_by_id(id).await?
         && matches!(config.kind, WanLinkKind::Pppd { .. })
         && config.v4.enable
+        && landscape::get_iface_by_name(&config.attach_iface_name).await.is_some()
     {
-        // Legacy guard: an enabled PPPD link must be disabled before delete.
+        // A missing carrier prevents even a disable-only update. Allow orphan cleanup.
         Err(WanLinkError::Service(WanLinkServiceError::DeleteEnabledPppdLink(id)))?;
     }
     LandscapeApiResp::success(state.managed.wan_link_service.delete_and_stop_service(id).await?)

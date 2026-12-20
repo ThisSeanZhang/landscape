@@ -6,7 +6,9 @@ use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::link::{
     RuntimeWanLinkConfig, WanLinkConfig, WanLinkConfigError, WanLinkKind,
 };
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
+};
 
 use super::entity::{WanLinkConfigActiveModel, WanLinkConfigEntity, WanLinkConfigModel};
 use crate::DBId;
@@ -24,6 +26,82 @@ impl WanLinkRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
+
+    /// Check before detaching a controller or stopping a device. The deletion
+    /// transaction checks again to cover concurrent changes to references.
+    pub async fn ensure_iface_links_deletable(&self, iface: &str) -> Result<(), DbError> {
+        let links = WanLinkConfigEntity::find()
+            .filter(super::entity::Column::AttachIfaceName.eq(iface))
+            .all(&self.db)
+            .await
+            .map_err(DbError::database)?;
+        for row in links {
+            check_references(&self.db, &WanLinkConfig::try_from_model(row)?).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn check_references(db: &impl ConnectionTrait, link: &WanLinkConfig) -> Result<(), DbError> {
+    use crate::ddns::entity::DdnsJobEntity;
+    use crate::flow_rule::entity::FlowConfigEntity;
+    use crate::static_nat_mapping_v4::entity as nat4;
+    use crate::static_nat_mapping_v6::entity as nat6;
+    use landscape_common::domain::ddns::{DdnsJob, DdnsSource};
+    use landscape_common::domain::flow::{FlowTarget, config::FlowConfig};
+
+    // Disabled rules still reference the UUID and must remain editable.
+    let mut references = Vec::new();
+    for row in FlowConfigEntity::find().all(db).await.map_err(DbError::database)? {
+        let flow = FlowConfig::try_from_model(row)?;
+        if flow.flow_targets.iter().any(|entry| {
+            matches!(entry.target, FlowTarget::Interface { link_id, .. } if link_id == link.id)
+        }) {
+            references.push(format!("Flow #{} {}", flow.flow_id, flow.name));
+        }
+    }
+    for row in DdnsJobEntity::find().all(db).await.map_err(DbError::database)? {
+        let job = DdnsJob::try_from_model(row)?;
+        if job.sources.iter().any(|source| match source {
+            DdnsSource::LocalWan { link_id, .. } => *link_id == link.id,
+            DdnsSource::EnrolledDevice { wan_pd_link_id, .. } => *wan_pd_link_id == link.id,
+        }) {
+            references.push(format!("DDNS {}", job.name));
+        }
+    }
+    for row in nat4::Entity::find()
+        .filter(nat4::Column::WanLinkId.eq(link.id))
+        .all(db)
+        .await
+        .map_err(DbError::database)?
+    {
+        references.push(format!(
+            "NAT IPv4 {}",
+            row.name.filter(|s| !s.is_empty()).unwrap_or_else(|| row.id.to_string())
+        ));
+    }
+    for row in nat6::Entity::find()
+        .filter(nat6::Column::WanLinkId.eq(link.id))
+        .all(db)
+        .await
+        .map_err(DbError::database)?
+    {
+        references.push(format!(
+            "NAT IPv6 {}",
+            row.name.filter(|s| !s.is_empty()).unwrap_or_else(|| row.id.to_string())
+        ));
+    }
+    if !references.is_empty() {
+        return Err(reject(WanLinkConfigError::InUse {
+            link: if link.name.is_empty() {
+                link.section_iface_name().to_owned()
+            } else {
+                link.name.clone()
+            },
+            references: references.join(", "),
+        }));
+    }
+    Ok(())
 }
 
 /// Maps every stored link's uuid to its net iface name (see
@@ -251,6 +329,7 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         txn: &DatabaseTransaction,
         old: &WanLinkConfig,
     ) -> Result<(), DbError> {
+        check_references(txn, old).await?;
         if let WanLinkKind::Pppd { ppp_iface_name, .. } = &old.kind {
             NetIfaceConfigEntity::delete_by_id(ppp_iface_name.clone())
                 .exec(txn)
