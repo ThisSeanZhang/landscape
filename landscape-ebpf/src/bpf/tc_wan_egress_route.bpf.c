@@ -531,12 +531,15 @@ int tc_wan_egress_route(struct __sk_buff *skb) {
         return TC_ACT_OK;
     }
 
-    // LAN-originated forwarded handoff: traffic from LAN ifaces without
-    // an XDP fast path arrives here through the TC redirect.  The LAN
-    // side already ran its flow verdict and stamped the mark, so the
-    // direct workers skip the verdict and hand the preserved flow id to
-    // pick_wan (flow-0 default slots when the mark carries none).
-    if (likely(skb->ingress_ifindex != 0)) {
+    // LAN-originated forwarded handoff: when an earlier stage already finalized
+    // a terminal flow action (FLOW_REDIRECT / FLOW_DIRECT / FLOW_DROP /
+    // FLOW_ALLOW_REUSE), skip re-running flow_verdict and hand the preserved
+    // mark straight to pick_wan. Forwarded frames still carrying FLOW_KEEP_GOING
+    // (e.g. Docker/container bridge traffic with SO_MARK = flow_id or mark = 0,
+    // which bypassed LAN TC/XDP) fall through to TC_EGRESS_V4/6_SLOT so
+    // flow_match_map, flow4/6_ip_map (including allow_reuse_port / NAT1),
+    // flow4/6_dns_map, and L4 rules still apply.
+    if (likely(skb->ingress_ifindex != 0 && get_flow_action(mark) != FLOW_KEEP_GOING)) {
         if (is_ipv4) {
             bpf_tail_call_static(skb, &ls_wan_e_tails, TC_EGRESS_DIRECT_V4_SLOT);
             bpf_printk("bpf_tail_call_static error");

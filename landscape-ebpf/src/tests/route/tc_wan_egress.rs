@@ -452,6 +452,105 @@ fn wan_egress_entry_lan_handoff_without_flow_id_uses_default_slots() {
 }
 
 #[test]
+fn wan_egress_entry_bridged_container_keep_going_runs_flow_verdict_for_nat1_and_redirect() {
+    // Bridged container traffic (e.g. sing-box via docker0/veth) arrives at
+    // WAN TC egress with ingress_ifindex != 0, cb forwarded == 0, and
+    // SO_MARK = 2 (FLOW_KEEP_GOING, flow_id = 2). The entry MUST run
+    // route4_flow_verdict() so flow4_ip_map[2] rules (allow_reuse_port / NAT1
+    // or redirect to a pinned WAN flow) actually take effect.
+    load_skel!("tc-wan-eg-entry-bridge-nat1", skel);
+    let nat1_keep_going = normal_mark(FlowMarkAction::KeepGoing, 2, true);
+    seed_flow_rule_under(&skel, 2, remote_wan_addr(), nat1_keep_going);
+    seed_wan_slots(&skel, 2, TARGET_IFINDEX, false, None, 12);
+
+    let mut ctx = TestSkb {
+        ifindex: LOOPBACK_IFINDEX,
+        ingress_ifindex: 7,
+        mark: 2, // FLOW_KEEP_GOING + flow_id 2
+        ..Default::default()
+    };
+    let pkt = simple_ipv4_tcp(local_addr(), remote_wan_addr());
+    let (ret, _out, mark, forwarded, chain_id) = run_wan_egress_entry(&skel, &pkt, &mut ctx);
+
+    assert_eq!(ret, RET_REDIRECT, "bridged container flow 2 must route via flow 2 slot");
+    // FlowMark::from(KeepGoing) clears the low flow_id byte on encode, while
+    // route4_flow_verdict() stamps the resolved flow_id (2) back into the mark
+    // alongside the allow_reuse_port (NAT1) bit from flow4_ip_map[2].
+    assert_eq!(
+        mark,
+        nat1_keep_going | 2,
+        "route4_flow_verdict must preserve flow_id 2 and stamp allow_reuse_port (NAT1) bit from flow4_ip_map[2]"
+    );
+    assert_eq!(forwarded, 1);
+    assert_eq!(chain_id, 12);
+
+    // Same bridged container path when flow4_ip_map[2] redirects to flow 6 with NAT1.
+    load_skel!("tc-wan-eg-entry-bridge-redir", skel_redir);
+    let redir_flow6_nat1 = normal_mark(FlowMarkAction::Redirect, 6, true);
+    seed_flow_rule_under(&skel_redir, 2, remote_wan_addr(), redir_flow6_nat1);
+    seed_wan_slots(&skel_redir, 6, TARGET_IFINDEX, false, None, 14);
+
+    let mut ctx2 = TestSkb {
+        ifindex: LOOPBACK_IFINDEX,
+        ingress_ifindex: 7,
+        mark: 2,
+        ..Default::default()
+    };
+    let (ret, _out, mark, forwarded, chain_id) = run_wan_egress_entry(&skel_redir, &pkt, &mut ctx2);
+    assert_eq!(ret, RET_REDIRECT, "flow 2 rule redirecting to flow 6 must route via flow 6 slot");
+    assert_eq!(mark, redir_flow6_nat1);
+    assert_eq!(forwarded, 1);
+    assert_eq!(chain_id, 14);
+}
+
+#[test]
+fn wan_egress_entry_bridged_container_unmarked_classifies_via_flow_match_map() {
+    // Unmarked bridged container traffic (ingress_ifindex != 0, mark = 0)
+    // must still classify via flow_match_map and evaluate that flow's rules.
+    load_skel!("tc-wan-eg-entry-bridge-match", skel);
+    seed_flow_match_ip_v4(&skel.maps.flow_match_map, local_addr(), CLIENT_MAC, 5);
+    seed_flow_rule_under(&skel, 5, remote_wan_addr(), FLOW_REDIRECT_MARK);
+    seed_wan_slots(&skel, 5, TARGET_IFINDEX, false, None, 15);
+
+    let mut ctx = TestSkb {
+        ifindex: LOOPBACK_IFINDEX,
+        ingress_ifindex: 7,
+        mark: 0,
+        ..Default::default()
+    };
+    let pkt = simple_ipv4_tcp(local_addr(), remote_wan_addr());
+    let (ret, _out, mark, forwarded, chain_id) = run_wan_egress_entry(&skel, &pkt, &mut ctx);
+
+    assert_eq!(ret, RET_REDIRECT);
+    assert_eq!(mark, normal_mark(FlowMarkAction::Redirect, 5, false));
+    assert_eq!(forwarded, 1);
+    assert_eq!(chain_id, 15);
+}
+
+#[test]
+fn wan_egress_entry_lan_handoff_direct_action_still_skips_verdict() {
+    // A LAN handoff with terminal FLOW_DIRECT mark must continue taking
+    // TC_EGRESS_DIRECT_V4_SLOT and skip flow_verdict (flow 0 carries DROP).
+    load_skel!("tc-wan-eg-entry-handoff-direct", skel);
+    seed_flow_rule_under(&skel, 0, remote_wan_addr(), FLOW_DROP_MARK);
+    seed_wan_slots(&skel, 0, TARGET_IFINDEX, false, None, 9);
+
+    let mut ctx = TestSkb {
+        ifindex: LOOPBACK_IFINDEX,
+        ingress_ifindex: 7,
+        mark: FLOW_DIRECT_MARK,
+        ..Default::default()
+    };
+    let pkt = simple_ipv4_tcp(local_addr(), remote_wan_addr());
+    let (ret, _out, mark, forwarded, chain_id) = run_wan_egress_entry(&skel, &pkt, &mut ctx);
+
+    assert_eq!(ret, RET_REDIRECT, "terminal FLOW_DIRECT handoff must skip verdict");
+    assert_eq!(mark, FLOW_DIRECT_MARK);
+    assert_eq!(forwarded, 1);
+    assert_eq!(chain_id, 9);
+}
+
+#[test]
 fn wan_egress_entry_local_traffic_runs_verdict() {
     // Locally generated (ingress_ifindex == 0): the normal worker runs
     // the verdict (flow-0 trie rule redirects to flow 5's slot).

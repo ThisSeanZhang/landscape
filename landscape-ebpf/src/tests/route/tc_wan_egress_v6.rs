@@ -407,6 +407,35 @@ fn wan6_egress_entry_lan_handoff_without_flow_id_uses_default_slots() {
 }
 
 #[test]
+fn wan6_egress_entry_bridged_container_keep_going_runs_flow_verdict() {
+    // Symmetric v6 regression test: bridged container traffic arriving with
+    // ingress_ifindex != 0 and mark = 2 (FLOW_KEEP_GOING) must run
+    // route6_flow_verdict() so flow6_ip_map[2] rules (allow_reuse_port /
+    // redirect) take effect.
+    load_skel!("tc-wan6-eg-entry-bridge-nat1", skel);
+    let nat1_keep_going = normal_mark(FlowMarkAction::KeepGoing, 2, true);
+    seed_flow_rule_under(&skel, 2, remote_addr(), nat1_keep_going);
+    seed_wan_slots(&skel, 2, TARGET_IFINDEX, false, None, 13);
+
+    let mut ctx = TestSkb {
+        ifindex: LOOPBACK_IFINDEX,
+        ingress_ifindex: 7,
+        mark: 2,
+        ..Default::default()
+    };
+    let pkt = simple_ipv6_tcp_syn(local_addr(), remote_addr());
+    let (ret, _out, mark, forwarded, chain_id) = run_wan6_egress_entry(&skel, &pkt, &mut ctx);
+
+    assert_eq!(ret, RET_REDIRECT);
+    // FlowMark::from(KeepGoing) clears the low flow_id byte on encode, while
+    // route6_flow_verdict() stamps the resolved flow_id (2) back into the mark
+    // alongside the allow_reuse_port (NAT1) bit from flow6_ip_map[2].
+    assert_eq!(mark, nat1_keep_going | 2);
+    assert_eq!(forwarded, 1);
+    assert_eq!(chain_id, 13);
+}
+
+#[test]
 fn wan6_egress_entry_local_traffic_runs_verdict() {
     // Locally generated (ingress_ifindex == 0): the normal worker runs
     // the verdict (flow-0 trie rule redirects to flow 5's slot).
