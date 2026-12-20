@@ -10,6 +10,9 @@ export default {
   link_name: "Link name",
   access: "Connection type",
   encapsulation: "VLAN encapsulation",
+  nested_vlan:
+    "This interface already handles VLAN tagging. Remove the extra tags to save this link.",
+  remove_tags: "Remove extra tags",
   untagged: "Untagged",
   vlan_help:
     "Add tags directly to this link without creating a VLAN interface. For a VLAN sub-interface, usually choose Untagged.",

@@ -2,7 +2,25 @@ import { expect, test } from "./fixtures";
 
 import type { Page } from "@playwright/test";
 
-async function mockNic(page: Page, zone = "wan") {
+async function mockNic(page: Page, zone = "wan", withVlan = false) {
+  const vlan = {
+    config: {
+      name: "guest",
+      create_dev_type: { t: "vlan", parent_iface_name: "eth0", vlan_id: 100 },
+      zone_type: "wan",
+      enable_in_boot: true,
+      wifi_mode: "undefined",
+    },
+    status: {
+      iface_name: "guest",
+      index: 5,
+      dev_kind: "vlan",
+      dev_type: "ethernet",
+      dev_status: { t: "up" },
+      carrier: true,
+      is_wireless: false,
+    },
+  };
   await page.route("**/api/v1/interfaces/all", (route) =>
     route.fulfill({
       json: {
@@ -26,6 +44,7 @@ async function mockNic(page: Page, zone = "wan") {
                 is_wireless: false,
               },
             },
+            ...(withVlan ? [vlan] : []),
           ],
           unmanaged: [],
         },
@@ -33,6 +52,70 @@ async function mockNic(page: Page, zone = "wan") {
     }),
   );
 }
+
+test("a VLAN interface creates a direct link without another tag selector", async ({
+  page,
+}) => {
+  await mockNic(page, "wan", true);
+  let saved: { vlan?: { t: string } } | undefined;
+  await page.route("**/api/v1/services/wan-links", (route) => {
+    if (route.request().method() === "POST") {
+      saved = { ...route.request().postDataJSON(), id: "direct", update_at: 1 };
+      return route.fulfill({ json: { data: saved } });
+    }
+    return route.fulfill({ json: { data: saved ? [saved] : [] } });
+  });
+  await page.goto("/topology/physical");
+  await page
+    .locator(".tree-row.is-child")
+    .filter({ hasText: "guest" })
+    .getByTitle("Create sub-interface / config")
+    .click();
+  await page.getByText("New WAN Link", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByTestId("wan-access")).toBeVisible();
+  await expect(dialog.getByTestId("wan-vlan-mode")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.locator('[data-wan-id="direct"]')).toBeVisible();
+  expect(saved).toMatchObject({
+    attach_iface_name: "guest",
+    kind: { t: "ethernet" },
+  });
+  expect(saved?.vlan?.t ?? "none").toBe("none");
+});
+
+test("an existing nested VLAN needs explicit removal before saving", async ({
+  page,
+}) => {
+  await mockNic(page, "wan", true);
+  const endpoint = "**/api/v1/services/wan-links";
+  const link = {
+    id: "legacy",
+    name: "Legacy",
+    attach_iface_name: "guest",
+    kind: { t: "ethernet" },
+    vlan: { t: "single", vid: 41, pcp: 0 },
+    v4: { enable: true, model: { t: "dhcp_client" } },
+    update_at: 1,
+  };
+  await page.route(endpoint, (route) =>
+    route.fulfill({ json: { data: [link] } }),
+  );
+  await page.route(endpoint + "/legacy", (route) => {
+    Object.assign(link, route.request().postDataJSON());
+    return route.fulfill({ json: { data: link } });
+  });
+  await page.goto("/topology/physical");
+  const row = page.locator('[data-wan-id="legacy"]');
+  await row.getByRole("button", { name: "Edit WAN Link" }).click();
+  const dialog = page.getByRole("dialog");
+  const save = dialog.getByRole("button", { name: "Update", exact: true });
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("button", { name: "Remove extra tags" }).click();
+  await save.click();
+  await expect(row).toContainText("Untagged");
+  expect(link.vlan).toEqual({ t: "none" });
+});
 
 test("manage tagged links independently on a shared WAN interface", async ({
   page,

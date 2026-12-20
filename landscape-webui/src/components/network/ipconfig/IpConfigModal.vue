@@ -20,12 +20,15 @@ import ConfigModal from "@/components/common/ConfigModal.vue";
 import IpEdit from "@/components/common/IpEdit.vue";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import { useWanLinkStore } from "@/stores/network/wan_link";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
+import { isVlan } from "@/lib/network/physical_topology";
 import { useI18n } from "vue-i18n";
 
 const show_model = defineModel<boolean>("show", { required: true });
 const emit = defineEmits(["refresh"]);
 const { t } = useI18n();
 const wanLinkStore = useWanLinkStore();
+const devices = useIfaceNodeStore();
 
 const iface_info = defineProps<{
   iface_name: string;
@@ -73,11 +76,20 @@ const { link: draft, ready } = useWanLinkDraft(
   },
 );
 const saving = ref(false);
+const vlanCarrier = computed(() =>
+  devices.net_devs.some(
+    (dev) => dev.name === iface_info.iface_name && isVlan(dev),
+  ),
+);
+const nestedVlan = computed(
+  () => vlanCarrier.value && vlanIds(draft.value.vlan).length > 0,
+);
 
 const error = computed(() => {
   if (!ready.value) return;
   if (iface_info.linkId && !wanLinkStore.byId.has(iface_info.linkId))
     return "interface.link_missing";
+  if (nestedVlan.value) return "interface.nested_vlan";
   const model = iface_data.value.ip_model;
   if (
     model.t === "static" &&
@@ -190,8 +202,17 @@ function select_ip_model(value: WanIpMode) {
           />
         </div>
       </div>
-      <WanVlanFields v-model="draft.vlan" />
-      <n-alert v-if="error" type="error">{{ t(error) }}</n-alert>
+      <WanVlanFields v-if="!vlanCarrier" v-model="draft.vlan" />
+      <n-alert v-if="error" type="error">
+        {{ t(error) }}
+        <n-button
+          v-if="nestedVlan"
+          size="small"
+          @click="draft.vlan = { t: 'none' }"
+        >
+          {{ t("interface.remove_tags") }}
+        </n-button>
+      </n-alert>
       <template v-if="iface_data.ip_model.t === WanIpMode.Static">
         <div class="link-fields">
           <div>

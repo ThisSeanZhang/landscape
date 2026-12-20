@@ -63,6 +63,19 @@ where
         return Ok(());
     }
 
+    check_managed_zone(db, config).await.map(|_| ())
+}
+
+/// Return the validated row so carrier-specific checks use the same snapshot.
+pub(crate) async fn check_managed_zone<C, D>(
+    db: &C,
+    config: &D,
+) -> Result<NetworkIfaceConfig, DbError>
+where
+    C: ConnectionTrait,
+    D: ZoneAwareConfig,
+{
+    let iface_name = config.iface_name();
     let iface_config: NetworkIfaceConfig = NetIfaceConfigEntity::find_by_id(iface_name.to_string())
         .one(db)
         .await
@@ -71,7 +84,7 @@ where
         .transpose()?
         .ok_or_else(|| reject(IfaceConfigError::NotFound(iface_name.to_string())))?;
 
-    let allowed = match requirement {
+    let allowed = match D::zone_requirement() {
         ZoneRequirement::WanOnly | ZoneRequirement::WanOrPpp => {
             matches!(iface_config.zone_type, IfaceZoneType::Wan)
         }
@@ -82,7 +95,7 @@ where
     };
 
     if allowed {
-        Ok(())
+        Ok(iface_config)
     } else {
         Err(reject(IfaceConfigError::ZoneMismatch {
             service_name: D::service_kind(),

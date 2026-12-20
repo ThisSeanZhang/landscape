@@ -44,6 +44,7 @@ import {
   buildLanInventory,
   type LanInventoryEntry,
   isAdoptableIface,
+  isVlan,
   type PhysicalNicEntry,
   type PhysicalPppDependent,
 } from "@/lib/network/physical_topology";
@@ -157,10 +158,6 @@ function isHiddenDown(dev: NetDev) {
     !dev.virtual &&
     dev.dev_status.t === "down"
   );
-}
-
-function isVlanDev(dev: NetDev) {
-  return dev.dev_kind === "vlan" || dev.create_dev_type?.t === "vlan";
 }
 
 function toggleCollapse(key: string) {
@@ -1508,7 +1505,7 @@ const shellStyle = computed(() => ({
                           :component="
                             ifaceIcon({
                               wifi: Boolean(member.wifi_info),
-                              vlan: isVlanDev(member),
+                              vlan: isVlan(member),
                             })
                           "
                         />
@@ -1568,7 +1565,7 @@ const shellStyle = computed(() => ({
                         :component="
                           ifaceIcon({
                             wifi: Boolean(dev.wifi_info),
-                            vlan: isVlanDev(dev),
+                            vlan: isVlan(dev),
                             wan: dev.dev_type === 'ppp' || dev.virtual,
                           })
                         "

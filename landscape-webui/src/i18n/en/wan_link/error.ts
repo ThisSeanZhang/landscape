@@ -57,6 +57,8 @@ export default {
   "wan_link.vlan.invalid_pcp": "VLAN {field} ({pcp}) must be between 0 and 7",
   "wan_link.vlan.invalid_tpid":
     "QinQ outer_tpid ({tpid}) must be 0x88a8 (802.1ad) or 0x8100 (802.1Q)",
+  "wan_link.vlan.nested":
+    "VLAN interface '{iface_name}' already handles tagging. Use a WAN link without additional VLAN tags.",
   "wan_link.vlan.unsupported_for_pppd":
     "Native VLAN on WAN link is not supported in PPPD mode; attach PPPD to a kernel VLAN interface instead",
   "wan_link.delete_enabled_pppd":

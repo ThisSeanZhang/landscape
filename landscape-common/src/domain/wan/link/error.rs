@@ -139,6 +139,10 @@ pub enum WanLinkConfigError {
     #[api_error(id = "wan_link.vlan.invalid_tpid", status = 422)]
     InvalidVlanTpid { tpid: u16 },
 
+    #[error("VLAN interface '{iface_name}' requires a WAN link without additional VLAN tags")]
+    #[api_error(id = "wan_link.vlan.nested", status = 422)]
+    NestedVlan { iface_name: String },
+
     #[error(
         "Native VLAN on WAN link is not supported in PPPD mode; attach PPPD to a kernel VLAN interface instead"
     )]

@@ -42,8 +42,8 @@ pub struct WanLinkConfig {
     /// Pure remark; the reference key is the uuid.
     #[serde(default)]
     pub name: String,
-    /// The kernel interface the link rides on. Always the underlying
-    /// physical attach iface; for pppd links the pppX device is carried in
+    /// The kernel interface the link rides on, including a standalone VLAN
+    /// interface. For pppd links the pppX device is carried in
     /// the `Pppd` variant's `ppp_iface_name` (see
     /// `RuntimeWanLinkConfig::section_iface_name`).
     pub attach_iface_name: String,
@@ -53,7 +53,8 @@ pub struct WanLinkConfig {
     pub link_chain_id: u16,
     #[serde(default)]
     pub kind: WanLinkKind,
-    /// Optional native eBPF VLAN encapsulation (single 802.1Q or double QinQ).
+    /// Optional native eBPF encapsulation (802.1Q or QinQ). Omit or use
+    /// `none` when the attach interface already handles VLAN tagging.
     #[serde(default)]
     pub vlan: WanLinkVlanConfig,
     #[serde(default)]
@@ -86,6 +87,16 @@ impl LandscapeDBStore<Uuid> for WanLinkConfig {
 }
 
 impl WanLinkConfig {
+    /// A kernel VLAN device already handles encapsulation in both directions.
+    pub fn validate_vlan_carrier(&self, is_vlan: bool) -> Result<(), WanLinkConfigError> {
+        if is_vlan && self.vlan.is_tagged() {
+            return Err(WanLinkConfigError::NestedVlan {
+                iface_name: self.attach_iface_name.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// True when the link has an acquisition/anchor intent.
     /// - PPP kinds: gated by the service switch (`v4.enable`); PD cannot bring
     ///   the session up on its own.

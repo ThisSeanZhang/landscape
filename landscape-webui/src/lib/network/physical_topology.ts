@@ -106,7 +106,7 @@ export function isBridge(dev: NetDev): boolean {
   );
 }
 
-function isVlan(dev: NetDev): boolean {
+export function isVlan(dev: NetDev): boolean {
   return dev.dev_kind === "vlan" || dev.create_dev_type?.t === "vlan";
 }
 

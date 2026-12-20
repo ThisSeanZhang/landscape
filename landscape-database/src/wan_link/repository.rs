@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use landscape_common::database::error::DbError;
+use landscape_common::domain::iface::CreateDevType;
 use landscape_common::domain::static_nat::config4::StaticNatMappingV4Config;
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::link::{
@@ -190,8 +191,13 @@ fn check_carrier_pair(a: &WanLinkConfig, b: &WanLinkConfig) -> Result<(), DbErro
     }
 }
 
-pub(crate) fn validate_carrier_bindings(links: &[WanLinkConfig]) -> Result<(), DbError> {
+pub(crate) fn validate_carrier_bindings(
+    links: &[WanLinkConfig],
+    vlan_ifaces: &HashSet<&str>,
+) -> Result<(), DbError> {
     for (i, link) in links.iter().enumerate() {
+        link.validate_vlan_carrier(vlan_ifaces.contains(link.attach_iface_name.as_str()))
+            .map_err(reject)?;
         for other in &links[..i] {
             check_carrier_pair(link, other)?;
         }
@@ -206,7 +212,10 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         txn: &DatabaseTransaction,
         config: &WanLinkConfig,
     ) -> Result<(), DbError> {
-        crate::validator::check_zone(txn, config).await
+        let iface = crate::validator::check_managed_zone(txn, config).await?;
+        config
+            .validate_vlan_carrier(matches!(iface.create_dev_type, CreateDevType::Vlan { .. }))
+            .map_err(reject)
     }
 
     /// Cross-link rules (same-table old rows + the iface table) and
@@ -478,6 +487,80 @@ mod tests {
             lcp_echo_interval: None,
             redial_backoff_base_secs: None,
         }
+    }
+
+    #[tokio::test]
+    async fn vlan_carriers_only_accept_direct_wan_links_on_create_and_update() {
+        use landscape_common::domain::wan::link::WanLinkVlanConfig::{QinQ, Single};
+
+        for kind in [WanLinkKind::Ethernet, native_pppoe(), pppd("ppp0")] {
+            let provider = setup().await;
+            // The VLAN device has a custom name. Its type determines the rule.
+            let vlan = NetworkIfaceConfig::create_vlan(
+                "guest".into(),
+                "eth0".into(),
+                100,
+                Some(IfaceZoneType::Wan),
+            );
+            provider.iface_store().checked_upsert(vlan).await.unwrap();
+            let repo = provider.wan_link_store();
+            let direct = link(Uuid::new_v4(), "guest", kind);
+            let single = Single { vid: 41, pcp: 3 };
+            let qinq = QinQ {
+                outer_tpid: 0x88a8,
+                s_vid: 80,
+                s_pcp: 0,
+                c_vid: 41,
+                c_pcp: 0,
+            };
+            for tags in [single, qinq] {
+                let mut nested = direct.clone();
+                nested.vlan = tags;
+                assert!(matches!(
+                    repo.checked_upsert(nested).await,
+                    Err(DbError::Validation(ServiceConfigError::WanLink(
+                        WanLinkConfigError::NestedVlan { .. }
+                            | WanLinkConfigError::VlanUnsupportedForPppd
+                    )))
+                ));
+            }
+            let saved = repo.checked_upsert(direct).await.unwrap().new;
+            for tags in [single, qinq] {
+                let mut update = saved.clone();
+                update.vlan = tags;
+                assert!(repo.checked_upsert(update).await.is_err());
+            }
+            assert_eq!(repo.find_by_id(saved.id).await.unwrap().unwrap(), saved);
+        }
+    }
+
+    #[tokio::test]
+    async fn importing_wan_links_checks_the_attached_device_type() {
+        use landscape_common::domain::init::InitConfig;
+        use landscape_common::domain::wan::link::WanLinkVlanConfig::Single;
+
+        let mut config = InitConfig {
+            ifaces: vec![
+                iface("eth0", IfaceZoneType::Wan),
+                NetworkIfaceConfig::create_vlan(
+                    "guest".into(),
+                    "eth0".into(),
+                    100,
+                    Some(IfaceZoneType::Wan),
+                ),
+            ],
+            wan_links: vec![link(Uuid::new_v4(), "guest", WanLinkKind::Ethernet)],
+            ..Default::default()
+        };
+        config.wan_links[0].link_chain_id = 1;
+        LandscapeDBServiceProvider::validate_init_config_can_import(config.clone()).await.unwrap();
+        config.wan_links[0].vlan = Single { vid: 41, pcp: 0 };
+        assert!(matches!(
+            LandscapeDBServiceProvider::validate_init_config_can_import(config).await,
+            Err(DbError::Validation(ServiceConfigError::WanLink(
+                WanLinkConfigError::NestedVlan { .. }
+            )))
+        ));
     }
 
     #[tokio::test]

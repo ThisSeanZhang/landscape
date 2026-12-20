@@ -52,6 +52,8 @@ export default {
   "wan_link.vlan.invalid_pcp": "VLAN {field} ({pcp}) 必须介于 0～7 之间",
   "wan_link.vlan.invalid_tpid":
     "QinQ outer_tpid ({tpid}) 必须为 0x88a8 (802.1ad) 或 0x8100 (802.1Q)",
+  "wan_link.vlan.nested":
+    "VLAN 网卡“{iface_name}”已处理标签，WAN 链路不能再配置 VLAN 封装。",
   "wan_link.vlan.unsupported_for_pppd":
     "WAN 链路在 PPPD 模式下不支持原生 VLAN；请将 PPPD 挂载到内核 VLAN 接口",
   "wan_link.delete_enabled_pppd": "请先停用 PPPD 链路 (ID: {0}) 后再删除",

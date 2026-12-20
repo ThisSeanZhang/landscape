@@ -1,9 +1,33 @@
-use landscape_common::{database::error::DbError, domain::iface::NetworkIfaceConfig};
+use std::collections::HashSet;
+
+use landscape_common::database::error::DbError;
+use landscape_common::domain::iface::{CreateDevType, IfaceConfigError, NetworkIfaceConfig};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::iface::entity::Column;
 
 use super::entity::{NetIfaceConfigActiveModel, NetIfaceConfigEntity, NetIfaceConfigModel};
+
+/// Imports can list children before their parents and bypass checked writes.
+pub(crate) fn validate_vlan_parents(
+    ifaces: &[NetworkIfaceConfig],
+) -> Result<HashSet<&str>, DbError> {
+    let vlans: HashSet<_> = ifaces
+        .iter()
+        .filter(|iface| matches!(iface.create_dev_type, CreateDevType::Vlan { .. }))
+        .map(|iface| iface.name.as_str())
+        .collect();
+    for iface in ifaces {
+        if let CreateDevType::Vlan { parent_iface_name, .. } = &iface.create_dev_type
+            && vlans.contains(parent_iface_name.as_str())
+        {
+            return Err(crate::validator::reject(IfaceConfigError::InvalidVlanParent {
+                name: parent_iface_name.clone(),
+            }));
+        }
+    }
+    Ok(vlans)
+}
 
 #[derive(Clone)]
 pub struct NetIfaceRepository {
@@ -51,11 +75,9 @@ impl crate::validator::RepoValidator<NetworkIfaceConfig> for NetIfaceRepository 
         txn: &sea_orm::DatabaseTransaction,
         config: &mut NetworkIfaceConfig,
     ) -> Result<(), DbError> {
-        use landscape_common::domain::iface::CreateDevType;
-        if let CreateDevType::Vlan { vlan_id, .. } = config.create_dev_type {
+        if let CreateDevType::Vlan { vlan_id, parent_iface_name } = &config.create_dev_type {
             use crate::repository::TryFromModel;
-            use landscape_common::domain::iface::IfaceConfigError;
-            crate::lan_network::repository::check_lan_vid(txn, vlan_id, None).await?;
+            crate::lan_network::repository::check_lan_vid(txn, *vlan_id, None).await?;
             for row in NetIfaceConfigEntity::find()
                 .filter(Column::Name.ne(&config.name))
                 .all(txn)
@@ -63,6 +85,18 @@ impl crate::validator::RepoValidator<NetworkIfaceConfig> for NetIfaceRepository 
                 .map_err(DbError::database)?
             {
                 let other = NetworkIfaceConfig::try_from_model(row)?;
+                if let CreateDevType::Vlan { parent_iface_name: other_parent, .. } =
+                    &other.create_dev_type
+                    && (other.name == *parent_iface_name || *other_parent == config.name)
+                {
+                    return Err(crate::validator::reject(IfaceConfigError::InvalidVlanParent {
+                        name: if other.name == *parent_iface_name {
+                            other.name
+                        } else {
+                            config.name.clone()
+                        },
+                    }));
+                }
                 if other.create_dev_type == config.create_dev_type {
                     return Err(crate::validator::reject(IfaceConfigError::VlanAlreadyExists {
                         name: other.name,

@@ -320,6 +320,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn standalone_vlan_cannot_have_another_vlan_parent_in_either_order() {
+        use landscape_common::domain::init::InitConfig;
+
+        let parent = NetworkIfaceConfig::create_vlan("guest".into(), "eth0".into(), 100, None);
+        let child = NetworkIfaceConfig::create_vlan("extra".into(), "guest".into(), 41, None);
+        for (first, second) in [(&parent, &child), (&child, &parent)] {
+            let db = LandscapeDBServiceProvider::mem_test_db().await;
+            let store = db.iface_store();
+            store.checked_upsert(first.clone()).await.unwrap();
+            assert!(store.checked_upsert(second.clone()).await.is_err());
+            let cfg = InitConfig {
+                ifaces: vec![first.clone(), second.clone()],
+                ..Default::default()
+            };
+            assert!(
+                LandscapeDBServiceProvider::validate_init_config_can_import(cfg).await.is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn change_zone_cascade_atomically_deletes_services_and_updates_iface() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let lan_network_id = independent_network(&provider).await;

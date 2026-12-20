@@ -8,6 +8,8 @@ export default {
   link_name: "链路名称",
   access: "接入方式",
   encapsulation: "VLAN 封装",
+  nested_vlan: "此网卡已处理 VLAN 标签，请移除链路上的额外标签后再保存。",
+  remove_tags: "移除额外标签",
   untagged: "无标签",
   vlan_help:
     "直接在 WAN 链路上添加标签，不创建独立网卡。若接口本身是 VLAN 子接口，通常选“无标签”。",
