@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
+import type { LanNetworkConfig } from "@landscape-router/types/api/schemas";
 import { TrashIcon } from "@/icons";
 import { wanLinkName, type WanLink } from "@/lib/network/wan/wan_link";
 import WanImpact from "./WanImpact.vue";
-const { link, orphan } = defineProps<{ link: WanLink; orphan?: boolean }>();
+const { link, orphan, networks } = defineProps<{
+  link: WanLink;
+  orphan?: boolean;
+  networks: LanNetworkConfig[];
+}>();
 const emit = defineEmits<{ confirm: [link: WanLink] }>();
 const { t } = useI18n();
 const open = ref(false);
@@ -48,7 +53,12 @@ function confirm() {
           name: wanLinkName(link),
         })
       }}
-      <WanImpact :links="[link]" v-model:blocked="blocked" />
+      <WanImpact
+        :links="[link]"
+        :networks="networks"
+        v-model:blocked="blocked"
+        @navigate="open = false"
+      />
     </n-flex>
   </n-popconfirm>
 </template>

@@ -52,7 +52,7 @@ async fn check_references(db: &impl ConnectionTrait, link: &WanLinkConfig) -> Re
     use landscape_common::domain::flow::{FlowTarget, config::FlowConfig};
 
     // Disabled rules still reference the UUID and must remain editable.
-    let mut references = Vec::new();
+    let mut references = crate::lan_network::repository::pd_parent_references(db, link.id).await?;
     for row in FlowConfigEntity::find().all(db).await.map_err(DbError::database)? {
         let flow = FlowConfig::try_from_model(row)?;
         if flow.flow_targets.iter().any(|entry| {

@@ -395,6 +395,7 @@ test("unchanged zones and WAN links in use cannot be removed", async ({
   const api: Record<string, unknown> = {
     "services/wan-links": [link],
     "services/wan-link-shapers": [{ link_id: "fiber" }],
+    "services/lan_ipv6": [],
     "services/lan-networks/topology": { networks: [], members: [] },
     "flow/rules": [
       {
@@ -432,6 +433,85 @@ test("unchanged zones and WAN links in use cannot be removed", async ({
   const prompt = page.locator(".n-popconfirm");
   await expect(prompt).toContainText("Staff");
   await expect(prompt.getByRole("button").last()).toBeDisabled();
+});
+
+test("LAN IPv6 PD alone blocks WAN deletion and zone changes until reassigned", async ({
+  page,
+}) => {
+  await mockNic(page);
+  const api: Record<string, unknown> = {
+    "services/wan-links": [
+      {
+        name: "Office fiber",
+        id: "fiber",
+        attach_iface_name: "eth0",
+        kind: { t: "ethernet" },
+      },
+    ],
+    "services/lan-networks/topology": {
+      networks: [
+        {
+          id: "office",
+          name: "Office",
+          mode: { t: "vlan_filtering", vid: 24 },
+        },
+      ],
+      members: [],
+    },
+    "flow/rules": [],
+    "dns/ddns": [],
+    "nat/static_mappings/v4": [],
+    "nat/static_mappings/v6": [],
+    "services/wan-link-shapers": [],
+  };
+  for (const [path, data] of Object.entries(api))
+    await page.route("**/api/v1/" + path, (r) => r.fulfill({ json: { data } }));
+  let parent = "fiber";
+  await page.route("**/api/v1/services/lan_ipv6", (r) =>
+    r.fulfill({
+      json: {
+        data: [
+          {
+            lan_network_id: "office",
+            enable: false,
+            config: {
+              prefix_groups: [
+                { parent: { t: "static", base_prefix: "fd00::" } },
+                { parent: { t: "pd", link_id: parent } },
+                { parent: { t: "pd", link_id: parent } },
+              ],
+            },
+          },
+        ],
+      },
+    }),
+  );
+
+  const modal = await openZone(page);
+  await modal.getByText("LAN", { exact: true }).click();
+  const name = "LAN IPv6 PD · Office";
+  await expect(modal.getByRole("link", { name })).toBeVisible();
+  await expect(
+    modal.getByRole("button", { name: "Confirm", exact: true }),
+  ).toBeDisabled();
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  const remove = page
+    .locator('[data-wan-id="fiber"]')
+    .getByRole("button", { name: "Delete", exact: true });
+  await remove.click();
+  const prompt = page.locator(".n-popconfirm");
+  const dependency = prompt.getByRole("link", { name });
+  await expect(dependency).toBeVisible();
+  await expect(prompt.getByRole("button").last()).toBeDisabled();
+  await dependency.click();
+  await expect(prompt).not.toBeVisible();
+  await expect(page.locator(".editor")).toContainText("Office");
+
+  parent = "backup";
+  await page.goto("/topology/physical?iface=eth0");
+  await remove.click();
+  await expect(prompt.getByRole("button").last()).toBeEnabled();
+  await expect(prompt).not.toContainText(name);
 });
 
 test("WAN conversion lists existing LAN membership and links to the LAN", async ({

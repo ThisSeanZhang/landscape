@@ -690,7 +690,11 @@ const shellStyle = computed(() => ({
           >
             <template #icon><n-icon :component="EditIcon" /></template>
           </n-button>
-          <WanDeleteConfirm :link="link" @confirm="deleteWan" />
+          <WanDeleteConfirm
+            :networks="topology.networks"
+            :link="link"
+            @confirm="deleteWan"
+          />
         </div>
       </div>
     </DefineWanRows>
@@ -1122,6 +1126,7 @@ const shellStyle = computed(() => ({
                           />
                         </div>
                         <WanDeleteConfirm
+                          :networks="topology.networks"
                           v-if="canDeletePppd(dep.link)"
                           :link="dep.link"
                           @confirm="deleteWan"
@@ -1181,6 +1186,7 @@ const shellStyle = computed(() => ({
                         />
                       </div>
                       <WanDeleteConfirm
+                        :networks="topology.networks"
                         v-if="canDeletePppd(dep.link)"
                         :link="dep.link"
                         @confirm="deleteWan"
@@ -1630,6 +1636,7 @@ const shellStyle = computed(() => ({
                       >
                     </template>
                     <WanDeleteConfirm
+                      :networks="topology.networks"
                       v-if="'link' in row"
                       :link="row.link"
                       orphan

@@ -225,6 +225,8 @@ async function confirm() {
           <WanImpact
             v-if="links.length"
             :links="links"
+            :networks="topology.networks"
+            @navigate="show = false"
             v-model:blocked="blocked"
           />
           <n-alert v-if="vlanConflict" type="error" :show-icon="false">

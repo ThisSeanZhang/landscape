@@ -7,6 +7,9 @@ import {
   getStaticNatMappingsV4,
   getStaticNatMappingsV6,
 } from "@landscape-router/types/api/static-nat-mappings/static-nat-mappings";
+import { getAllLanIpv6Configs } from "@landscape-router/types/api/lan-ipv6/lan-ipv6";
+import type { LanNetworkConfig } from "@landscape-router/types/api/schemas";
+import { lanIface } from "@/lib/network/lan";
 import { listWanShapers } from "@landscape-router/types/api/wan-shaper/wan-shaper";
 import {
   wanCaption,
@@ -14,13 +17,17 @@ import {
   type WanLink,
 } from "@/lib/network/wan/wan_link";
 
-const { links } = defineProps<{ links: WanLink[] }>();
+const { links, networks } = defineProps<{
+  links: WanLink[];
+  networks: LanNetworkConfig[];
+}>();
+const emit = defineEmits(["navigate"]);
 const blocked = defineModel<boolean>("blocked", { required: true });
 const { t } = useI18n();
 const loading = ref(false);
 const incomplete = ref(false);
 const shaped = ref(new Set<string>());
-type Dependency = { route: string; label: string };
+type Dependency = { route: string; label: string; lan?: string };
 const references = ref<Dependency[]>([]);
 const ids = computed(() => links.map((l) => l.id));
 
@@ -39,24 +46,30 @@ watch(
     if (!keys.length) return;
     // This preview is advisory. The database rechecks references inside the deletion transaction.
     const opts = { silent: true };
-    const [flows, jobs, v4, v6, shapers] = await Promise.allSettled([
+    const [flows, jobs, v4, v6, shapers, lanIpv6] = await Promise.allSettled([
       getFlowRules(opts),
       listDdnsJobs(opts),
       getStaticNatMappingsV4(opts),
       getStaticNatMappingsV6(opts),
       listWanShapers(opts),
+      getAllLanIpv6Configs(opts),
     ]);
     if (cancelled) return;
     const refs: Dependency[] = [];
-    incomplete.value = [flows, jobs, v4, v6, shapers].some(
+    incomplete.value = [flows, jobs, v4, v6, shapers, lanIpv6].some(
       (result) => result.status === "rejected",
     );
-    function addReference(route: string, label: string, targets: string[]) {
+    function addReference(
+      route: string,
+      label: string,
+      targets: string[],
+      lan?: string,
+    ) {
       const matching = links.filter((l) => targets.includes(l.id));
       if (!matching.length) return;
       const names =
         links.length > 1 ? matching.map(wanLinkName).join(", ") : "";
-      refs.push({ route, label: names ? names + " → " + label : label });
+      refs.push({ route, lan, label: names ? names + " → " + label : label });
     }
     if (flows.status === "fulfilled")
       for (const flow of flows.value ?? []) {
@@ -92,6 +105,20 @@ watch(
             );
         }
     }
+    if (lanIpv6.status === "fulfilled")
+      for (const service of lanIpv6.value ?? []) {
+        const id = service.lan_network_id;
+        const network = networks.find((n) => n.id === id);
+        const name = network ? network.name || lanIface(network) : id;
+        addReference(
+          "routes.topology-physical",
+          "LAN IPv6 PD · " + name,
+          (service.config.prefix_groups ?? []).flatMap(({ parent }) =>
+            parent.t === "pd" && parent.link_id ? [parent.link_id] : [],
+          ),
+          id,
+        );
+      }
     if (shapers.status === "fulfilled")
       shaped.value = new Set((shapers.value ?? []).map((s) => s.link_id));
     references.value = refs;
@@ -118,7 +145,14 @@ watch(
       {{ t("interface.references") }}
       <ul>
         <li v-for="(item, i) in references" :key="i">
-          <router-link :to="{ name: item.route }">{{ item.label }}</router-link>
+          <router-link
+            :to="{
+              name: item.route,
+              query: item.lan ? { lan: item.lan } : undefined,
+            }"
+            @click="emit('navigate')"
+            >{{ item.label }}</router-link
+          >
         </li>
       </ul>
     </n-alert>

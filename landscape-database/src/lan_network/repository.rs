@@ -513,6 +513,44 @@ impl From<network::Model> for LanInterface {
     }
 }
 
+/// A LAN can consume the same PD parent in several prefix groups. Report it once,
+/// including disabled services, and use the UUID even if its network is missing.
+pub(crate) async fn pd_parent_references(
+    db: &impl sea_orm::ConnectionTrait,
+    link: DBId,
+) -> Result<Vec<String>, DbError> {
+    use landscape_common::domain::lan::ipv6::{LanIPv6ServiceConfigV2, PrefixParentSource};
+
+    let mut ids = Vec::new();
+    for row in ipv6::Entity::find().all(db).await.map_err(DbError::database)? {
+        let service = LanIPv6ServiceConfigV2::try_from_model(row)?;
+        if service.config.prefix_groups.iter().any(|group| {
+            matches!(group.parent, PrefixParentSource::Pd { link_id, .. } if link_id == link)
+        }) {
+            ids.push(service.lan_network_id);
+        }
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: HashMap<_, _> = network::Entity::find()
+        .filter(network::Column::Id.is_in(ids.iter().copied()))
+        .all(db)
+        .await
+        .map_err(DbError::database)?
+        .into_iter()
+        .map(LanInterface::from)
+        .map(|lan| (lan.id, if lan.name.is_empty() { lan.iface_name } else { lan.name }))
+        .collect();
+    Ok(ids
+        .into_iter()
+        .map(|id| {
+            let name = names.get(&id).cloned().unwrap_or_else(|| id.to_string());
+            format!("LAN IPv6 PD {name}")
+        })
+        .collect())
+}
+
 impl LanNetworkRepository {
     /// Only the original managed bridges may be adopted without a Linux link group.
     pub async fn pending_legacy_bridges(&self) -> Result<HashMap<DBId, String>, DbError> {

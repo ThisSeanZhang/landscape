@@ -206,6 +206,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pd_parent_blocks_link_removal_and_zone_change_until_reassigned() {
+        use landscape_common::database::{ServiceConfigError, error::DbError};
+        use landscape_common::domain::iface::IfaceZoneType;
+        use landscape_common::domain::wan::link::WanLinkConfigError;
+
+        let provider = setup().await;
+        let links = provider.wan_link_store();
+        let services = provider.lan_ipv6_v2_service_store();
+        let ifaces = provider.iface_store();
+        let mut iface = ifaces
+            .checked_upsert(
+                serde_json::from_value(serde_json::json!({
+                    "name": "eth9", "zone_type": "wan"
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .new;
+        let first = links.list().await.unwrap()[0].id;
+        let second = Uuid::new_v4();
+        links.upsert(link(second, "eth9", pppd("ppp10"))).await.unwrap();
+        let mut config = pd_config(first, "ppp9");
+        config.enable = false;
+        let mut saved = services.checked_upsert(config).await.unwrap().new;
+        iface.zone_type = IfaceZoneType::Lan;
+        let ops = provider.iface_ops();
+        for error in [
+            links.delete_and_get(first).await.err(),
+            links.ensure_iface_links_deletable("eth9").await.err(),
+            ops.change_zone_cascade(iface.clone()).await.err(),
+            ops.delete_iface_cascade("eth9".into()).await.err(),
+        ] {
+            assert!(
+                matches!(error,
+                    Some(DbError::Validation(ServiceConfigError::WanLink(
+                        WanLinkConfigError::InUse { ref references, .. }
+                    ))) if references == "LAN IPv6 PD ld_sw.1"
+                ),
+                "unexpected result: {error:?}"
+            );
+        }
+        assert_eq!(
+            ifaces.find_by_id("eth9".into()).await.unwrap().unwrap().zone_type,
+            IfaceZoneType::Wan
+        );
+        assert_eq!(links.list().await.unwrap().len(), 2);
+        assert_eq!(
+            services.find_by_id(saved.lan_network_id).await.unwrap().unwrap().update_at,
+            saved.update_at
+        );
+
+        // Another link on this carrier can take over the prefix without blocking the first.
+        let PrefixParentSource::Pd { link_id, .. } = &mut saved.config.prefix_groups[0].parent
+        else {
+            unreachable!()
+        };
+        *link_id = second;
+        let mut saved = services.checked_upsert(saved).await.unwrap().new;
+        assert!(links.delete_and_get(first).await.unwrap().is_some());
+        assert!(links.delete_and_get(second).await.is_err());
+        saved.config.prefix_groups[0].parent = PrefixParentSource::Static {
+            base_prefix: "fd00:1::".parse().unwrap(),
+            parent_prefix_len: 60,
+        };
+        services.checked_upsert(saved).await.unwrap();
+        let (_, deleted) = ops.change_zone_cascade(iface).await.unwrap();
+        assert_eq!(deleted.wan_links.len(), 1);
+        assert_eq!(deleted.wan_links[0].id, second);
+        assert_eq!(services.list().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn pd_parent_with_nil_link_id_is_rejected() {
         use landscape_common::database::ServiceConfigError;
         use landscape_common::database::error::DbError;
