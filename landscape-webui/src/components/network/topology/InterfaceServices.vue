@@ -23,7 +23,17 @@ import WifiServiceEditModal from "@/components/network/wifi/WifiServiceEditModal
 import { useRouteWanConfigStore } from "@/stores/network/status_route_wan";
 import { useWifiConfigStore } from "@/stores/network/status_wifi";
 
-const { node, list = false } = defineProps<{ node: NetDev; list?: boolean }>();
+const {
+  node,
+  list = false,
+  linkId,
+  deviceOnly,
+} = defineProps<{
+  node: NetDev;
+  list?: boolean;
+  linkId?: string;
+  deviceOnly?: boolean;
+}>();
 const emit = defineEmits<{ refresh: [] }>();
 const { t } = useI18n();
 const theme = useThemeVars();
@@ -58,7 +68,9 @@ const services = computed(() => {
   const show = new ServiceExhibitSwitch(node);
   const name = { iface_name: node.name };
   const iface = { ...name, zone: node.zone_type };
-  const link = wan.RESOLVE_NODE_LINK(node.name).value;
+  const link = linkId
+    ? wan.byId.get(linkId)
+    : wan.RESOLVE_NODE_LINK(node.name).value;
   const status = link && wan.status.get(link.id);
   const health = link?.health_check.enable
     ? (wan.health.get(link.id) ?? "unknown")
@@ -153,7 +165,12 @@ const services = computed(() => {
       editor: RouteWanServiceEditModal,
       props: iface,
     });
-  return items;
+  return items.filter((item) => {
+    const onDevice = item.key === "wifi" || item.key === "route_wan";
+    if (deviceOnly) return onDevice;
+    if (linkId && onDevice) return node.dev_type === "ppp";
+    return true;
+  });
 });
 function pillStyle(status?: ServiceStatus) {
   const color = get_service_status_color(status, theme.value);
@@ -197,7 +214,7 @@ function pillStyle(status?: ServiceStatus) {
           class="service-pill"
           :disabled="node.virtual"
           :aria-label="item.label"
-          :data-testid="`topology-node-${node.index}-service-${item.key}`"
+          :data-testid="`topology-node-${linkId ?? node.index}-service-${item.key}`"
           :style="pillStyle(item.status)"
           @click.stop="editing = item.key"
           @keydown.enter.stop
@@ -221,6 +238,9 @@ function pillStyle(status?: ServiceStatus) {
     :key="item.key"
     :is="item.editor"
     v-bind="item.props"
+    :link-id="
+      item.key === 'route_wan' || item.key === 'wifi' ? undefined : linkId
+    "
     :show="editing === item.key"
     @update:show="
       (show: boolean) => {

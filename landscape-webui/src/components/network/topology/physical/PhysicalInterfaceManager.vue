@@ -20,7 +20,7 @@ import {
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import {
@@ -30,6 +30,8 @@ import {
   manage_iface,
 } from "@/api/network";
 import { stop_and_del_wan_link } from "@/api/network/services/wan_link";
+import IpConfigModal from "@/components/network/ipconfig/IpConfigModal.vue";
+import WanDeleteConfirm from "@/components/network/iface/WanDeleteConfirm.vue";
 import VlanCreateModal from "@/components/network/iface/VlanCreateModal.vue";
 import PPPDCreateConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
 import InterfaceServices from "@/components/network/topology/InterfaceServices.vue";
@@ -46,8 +48,13 @@ import {
   type PhysicalPppDependent,
 } from "@/lib/network/physical_topology";
 import { ServiceExhibitSwitch } from "@/lib/network/services";
-import type { WanLink } from "@/lib/network/wan/wan_link";
+import {
+  wanCaption,
+  wanLinkEnabled,
+  type WanLink,
+} from "@/lib/network/wan/wan_link";
 import { formatRate } from "@/lib/util";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useIfaceNodeStore } from "@/stores/network/iface_node";
 import { useTopologyMetricsStore } from "@/stores/network/topology_metrics";
 import { useWanLinkStore } from "@/stores/network/wan_link";
@@ -63,6 +70,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const themeVars = useThemeVars();
+const frontEndStore = useFrontEndStore();
 const ifaceNodeStore = useIfaceNodeStore();
 const wanLinkStore = useWanLinkStore();
 const topologyMetrics = useTopologyMetricsStore();
@@ -72,6 +80,13 @@ const { width } = useElementSize(containerRef);
 const isDrawerMode = computed(() => width.value > 0 && width.value < 1080);
 
 const searchQuery = ref("");
+const selectedLinkId = ref<string>();
+const editingWan = ref<{ dev: NetDev; id?: string }>();
+const [DefineWanRows, WanRows] = createReusableTemplate<{
+  dev: NetDev;
+  links: WanLink[];
+  nested?: boolean;
+}>();
 const selectedIfaceId = ref<number | null>(null);
 const route = useRoute();
 const [DefineDetail, Detail] = createReusableTemplate();
@@ -100,6 +115,7 @@ watch(
 watch(
   selectedIfaceId,
   (index) => {
+    selectedLinkId.value = undefined;
     if (index !== null) {
       selectedLan.value = undefined;
       if (selectedLan.value) selectedIfaceId.value = null;
@@ -162,7 +178,11 @@ function isExpanded(key: string) {
 }
 
 function nicHasChildren(entry: PhysicalNicEntry) {
-  return entry.vlanDependents.length > 0 || entry.pppDependents.length > 0;
+  return (
+    entry.ethernetLinks.length > 0 ||
+    entry.vlanDependents.length > 0 ||
+    entry.pppDependents.length > 0
+  );
 }
 
 function matchesQuery(q: string, ...fields: Array<string | undefined>) {
@@ -184,13 +204,19 @@ const filteredPhysicalNics = computed(() => {
         entry.dev.name,
         entry.dev.mac,
         entry.parentBridge?.name,
-        entry.ethernetLink?.name,
+        ...entry.ethernetLinks.flatMap((link) => [
+          link.name,
+          wanCaption(link, t),
+        ]),
         ...entry.vlanDependents.flatMap((v) => [
           v.dev.name,
           v.dev.mac,
           v.vlanId !== undefined ? `vlan${v.vlanId}` : undefined,
           v.parentBridge?.name,
-          v.ethernetLink?.name,
+          ...v.ethernetLinks.flatMap((link) => [
+            link.name,
+            wanCaption(link, t),
+          ]),
           ...v.pppDependents.flatMap((p) => [p.pppIfaceName, p.link.name]),
         ]),
         ...entry.pppDependents.flatMap((p) => [p.pppIfaceName, p.link.name]),
@@ -316,6 +342,16 @@ const filteredOtherDevices = computed(() => {
   );
 });
 
+const selectedDeviceOnly = computed(
+  () =>
+    !selectedLinkId.value &&
+    inventory.value.physicalNics.some(
+      (n) =>
+        n.dev.index === selectedIfaceId.value ||
+        n.vlanDependents.some((v) => v.dev.index === selectedIfaceId.value),
+    ),
+);
+
 const selectedIface = computed(() =>
   ifaceNodeStore.net_devs.find(
     (dev) => !dev.virtual && dev.index === selectedIfaceId.value,
@@ -323,14 +359,26 @@ const selectedIface = computed(() =>
 );
 
 watch(
-  () => [props.focusIfaceName, ifaceNodeStore.net_devs.length] as const,
+  () =>
+    [
+      props.focusIfaceName,
+      ifaceNodeStore.net_devs.length,
+      route.query.link,
+      wanLinkStore.byId,
+    ] as const,
   ([name]) => {
     if (!name) return;
     const match = ifaceNodeStore.net_devs.find(
       (dev) => !dev.virtual && dev.name === name,
     );
     if (match) {
-      if (inventory.value.bridges.some((b) => b.dev.name === name))
+      const id = route.query.link;
+      if (typeof id === "string" && !wanLinkStore.loaded) return;
+      const link =
+        typeof id === "string" ? wanLinkStore.byId.get(id) : undefined;
+      if (link && link.attach_iface_name === name) {
+        revealLink(match, link);
+      } else if (inventory.value.bridges.some((b) => b.dev.name === name))
         openBridge(match);
       else selectDev(match);
       emit("focus-consumed");
@@ -345,7 +393,51 @@ watch(selectedIface, (val) => {
   }
 });
 
+function selectWan(dev: NetDev, link: WanLink) {
+  selectDev(dev);
+  if (selectedIfaceId.value === dev.index) selectedLinkId.value = link.id;
+}
+
+function revealLink(dev: NetDev, link: WanLink) {
+  const parent = inventory.value.physicalNics.find(
+    (n) =>
+      n.dev.name === dev.name ||
+      n.vlanDependents.some((v) => v.dev.name === dev.name),
+  );
+  if (parent) {
+    collapsedKeys.value.delete(`nic:${parent.dev.index}`);
+    if (isHiddenDown(parent.dev)) ifaceNodeStore.hide_down_dev = false;
+  }
+  searchQuery.value = "";
+  if (link.kind.t === "pppd") {
+    const ppp = ifaceNodeStore.net_devs.find(
+      (d) => d.name === link.ppp_iface_name,
+    );
+    if (ppp && !ppp.virtual) selectDev(ppp);
+    else pppdEditLink.value = link;
+  } else selectWan(dev, link);
+  void nextTick(() =>
+    containerRef.value
+      ?.querySelector(`[data-wan-id="${CSS.escape(link.id)}"]`)
+      ?.scrollIntoView({ block: "nearest" }),
+  );
+}
+
+function onWanSaved(id: string) {
+  const link = wanLinkStore.byId.get(id);
+  if (editingWan.value && link) revealLink(editingWan.value.dev, link);
+  void refreshAll();
+}
+
+watch(
+  () => wanLinkStore.byId,
+  (links) => {
+    if (selectedLinkId.value && !links.has(selectedLinkId.value)) closeDetail();
+  },
+);
+
 function selectDev(dev: NetDev) {
+  selectedLinkId.value = undefined;
   if (dev.virtual) {
     if (dev.wan_link) {
       pppdEditLink.value = dev.wan_link;
@@ -409,15 +501,16 @@ function pppStatusText(dep: PhysicalPppDependent) {
 }
 
 function canDeletePppd(link: WanLink) {
-  return link.kind.t === "pppd" && link.v4.enable !== true;
+  return (
+    link.kind.t === "pppd" &&
+    (!link.v4.enable ||
+      !ifaceNodeStore.net_devs.some(
+        (dev) => dev.name === link.attach_iface_name && dev.present,
+      ))
+  );
 }
 
-async function deletePppd(link: WanLink) {
-  await stop_and_del_wan_link(link.id);
-  await Promise.all([wanLinkStore.UPDATE_INFO(), ifaceNodeStore.UPDATE_INFO()]);
-}
-
-async function deleteOrphanWanLink(link: WanLink) {
+async function deleteWan(link: WanLink) {
   await stop_and_del_wan_link(link.id);
   await Promise.all([wanLinkStore.UPDATE_INFO(), ifaceNodeStore.UPDATE_INFO()]);
 }
@@ -470,8 +563,20 @@ async function deleteOfflineIface(dev: NetDev) {
 }
 
 function createMenuOptions(dev: NetDev, allowVlan: boolean) {
-  const canPppd = showSwitch(dev).pppd;
+  const canCreateWan = showSwitch(dev).ip_config;
   const options: Array<{ label: string; key: string; disabled?: boolean }> = [];
+  const busy = wanLinkStore.links.some(
+    (link) =>
+      link.attach_iface_name === dev.name && link.kind.t === "pppoe_native",
+  );
+  options.push({
+    key: "wan",
+    label: !canCreateWan
+      ? t("interface.need_wan")
+      : t("interface.create_wan") +
+        (busy ? " · " + t("interface.native_busy") : ""),
+    disabled: !canCreateWan || busy,
+  });
   if (allowVlan && dev.dev_type === "ethernet") {
     options.push({
       label: t("topology.physical.create_vlan_option"),
@@ -479,17 +584,19 @@ function createMenuOptions(dev: NetDev, allowVlan: boolean) {
     });
   }
   options.push({
-    label: canPppd
+    label: canCreateWan
       ? t("topology.physical.create_pppd_option")
       : t("topology.physical.create_pppd_need_wan"),
     key: "pppd",
-    disabled: !canPppd,
+    disabled: !canCreateWan || busy,
   });
   return options;
 }
 
 function handleCreateSelect(key: string | number, dev: NetDev) {
-  if (key === "vlan") {
+  if (key === "wan") {
+    editingWan.value = { dev };
+  } else if (key === "vlan") {
     vlanCreateParentIface.value = dev.name;
   } else if (key === "pppd") {
     pppdCreateAttachIface.value = dev.name;
@@ -498,10 +605,14 @@ function handleCreateSelect(key: string | number, dev: NetDev) {
 
 function linkHealthById(id?: string) {
   if (!id) return undefined;
-  const link = wanLinkStore.links.find((l) => l.id === id);
+  const link = wanLinkStore.byId.get(id);
   return link?.health_check.enable
     ? (wanLinkStore.health.get(id) ?? "unknown")
     : undefined;
+}
+
+async function refreshPpp() {
+  await Promise.all([ifaceNodeStore.UPDATE_INFO(), wanLinkStore.UPDATE_INFO()]);
 }
 
 async function refreshAll() {
@@ -528,6 +639,71 @@ const shellStyle = computed(() => ({
 
 <template>
   <div ref="containerRef" class="physical-shell" :style="shellStyle">
+    <DefineWanRows v-slot="{ dev, links, nested }">
+      <div
+        v-for="link in links"
+        :key="link.id"
+        :data-wan-id="link.id"
+        class="tree-row is-child wan-row"
+        :class="{
+          'is-grandchild': nested,
+          'is-selected': selectedLinkId === link.id,
+        }"
+        @click="selectWan(dev, link)"
+      >
+        <div class="tree-row__left">
+          <span class="tree-icon is-wan is-small"
+            ><n-icon :component="ifaceIcon({ wan: true })"
+          /></span>
+          <div class="tree-identity">
+            <div class="tree-identity__main">
+              <button
+                type="button"
+                class="tree-name wan-name"
+                @click.stop="selectWan(dev, link)"
+              >
+                {{ link.name || dev.name }}
+              </button>
+              <n-tag v-if="!wanLinkEnabled(link)" size="tiny">{{
+                t("common.disabled")
+              }}</n-tag>
+              <n-tag
+                v-if="linkHealthById(link.id)"
+                size="tiny"
+                :type="
+                  linkHealthById(link.id) === 'healthy'
+                    ? 'success'
+                    : linkHealthById(link.id) === 'unhealthy'
+                      ? 'error'
+                      : 'default'
+                "
+              >
+                {{ t("route_status.health_" + linkHealthById(link.id)) }}
+              </n-tag>
+            </div>
+            <span class="tree-child-label">{{ wanCaption(link, t) }}</span>
+          </div>
+        </div>
+        <div class="tree-row__right" @click.stop>
+          <InterfaceServices
+            :node="dev"
+            :link-id="link.id"
+            @refresh="refreshAll"
+          />
+          <n-button
+            quaternary
+            circle
+            size="small"
+            :aria-label="t('interface.edit_wan')"
+            :title="t('interface.edit_wan')"
+            @click="editingWan = { dev, id: link.id }"
+          >
+            <template #icon><n-icon :component="EditIcon" /></template>
+          </n-button>
+          <WanDeleteConfirm :link="link" @confirm="deleteWan" />
+        </div>
+      </div>
+    </DefineWanRows>
     <div class="inventory">
       <LanStatusAlerts v-if="!isDrawerMode || !(selectedIface || active)" />
       <!-- Toolbar -->
@@ -598,7 +774,8 @@ const shellStyle = computed(() => ({
                 <div
                   class="tree-row"
                   :class="{
-                    'is-selected': selectedIfaceId === entry.dev.index,
+                    'is-selected':
+                      !selectedLinkId && selectedIfaceId === entry.dev.index,
                     'is-unmanaged': !entry.dev.managed,
                     'is-missing': !entry.dev.present,
                   }"
@@ -684,24 +861,6 @@ const shellStyle = computed(() => ({
                           />
                           <span>{{ entry.parentBridge.name }}</span>
                         </button>
-                        <n-tag
-                          v-if="linkHealthById(entry.ethernetLink?.id)"
-                          size="tiny"
-                          :type="
-                            linkHealthById(entry.ethernetLink?.id) === 'healthy'
-                              ? 'success'
-                              : linkHealthById(entry.ethernetLink?.id) ===
-                                  'unhealthy'
-                                ? 'error'
-                                : 'default'
-                          "
-                        >
-                          {{
-                            t(
-                              `route_status.health_${linkHealthById(entry.ethernetLink?.id)}`,
-                            )
-                          }}
-                        </n-tag>
                       </div>
                       <div class="tree-identity__sub">
                         <span>
@@ -711,8 +870,8 @@ const shellStyle = computed(() => ({
                               : entry.dev.dev_type
                           }}
                         </span>
-                        <span v-if="entry.ethernetLink?.name"
-                          >· {{ entry.ethernetLink.name }}</span
+                        <span v-if="entry.dev.mac"
+                          >· {{ frontEndStore.MASK_INFO(entry.dev.mac) }}</span
                         >
                         <span v-if="statByIfindex.get(entry.dev.index)">
                           · ↑
@@ -735,9 +894,13 @@ const shellStyle = computed(() => ({
                   </div>
 
                   <div class="tree-row__right" @click.stop>
-                    <div class="tree-services">
+                    <div
+                      class="tree-services"
+                      v-if="showSwitch(entry.dev).wifi"
+                    >
                       <InterfaceServices
                         :node="entry.dev"
+                        device-only
                         @refresh="refreshAll"
                       />
                     </div>
@@ -771,6 +934,7 @@ const shellStyle = computed(() => ({
                         quaternary
                         circle
                         size="tiny"
+                        :aria-label="t('topology.physical.create_dependent')"
                         :title="t('topology.physical.create_dependent')"
                       >
                         <template #icon
@@ -803,7 +967,7 @@ const shellStyle = computed(() => ({
                   </div>
                 </div>
 
-                <!-- Children under this Physical NIC (VLAN sub-interfaces & dependent PPPoE links) -->
+                <!-- Native links and standalone child devices -->
                 <div
                   v-if="
                     nicHasChildren(entry) &&
@@ -811,6 +975,7 @@ const shellStyle = computed(() => ({
                   "
                   class="tree-children"
                 >
+                  <WanRows :dev="entry.dev" :links="entry.ethernetLinks" />
                   <!-- Child: VLAN sub-interfaces -->
                   <template
                     v-for="vlan in entry.vlanDependents"
@@ -819,7 +984,8 @@ const shellStyle = computed(() => ({
                     <div
                       class="tree-row is-child"
                       :class="{
-                        'is-selected': selectedIfaceId === vlan.dev.index,
+                        'is-selected':
+                          !selectedLinkId && selectedIfaceId === vlan.dev.index,
                         'is-unmanaged': !vlan.dev.managed,
                         'is-missing': !vlan.dev.present,
                       }"
@@ -884,41 +1050,11 @@ const shellStyle = computed(() => ({
                               />
                               <span>{{ vlan.parentBridge.name }}</span>
                             </button>
-                            <span
-                              v-if="vlan.ethernetLink?.name"
-                              class="tree-child-label"
-                              >{{ vlan.ethernetLink.name }}</span
-                            >
-                            <n-tag
-                              v-if="linkHealthById(vlan.ethernetLink?.id)"
-                              size="tiny"
-                              :type="
-                                linkHealthById(vlan.ethernetLink?.id) ===
-                                'healthy'
-                                  ? 'success'
-                                  : linkHealthById(vlan.ethernetLink?.id) ===
-                                      'unhealthy'
-                                    ? 'error'
-                                    : 'default'
-                              "
-                            >
-                              {{
-                                t(
-                                  `route_status.health_${linkHealthById(vlan.ethernetLink?.id)}`,
-                                )
-                              }}
-                            </n-tag>
                           </div>
                         </div>
                       </div>
 
                       <div class="tree-row__right" @click.stop>
-                        <div class="tree-services">
-                          <InterfaceServices
-                            :node="vlan.dev"
-                            @refresh="refreshAll"
-                          />
-                        </div>
                         <n-button
                           v-if="vlan.dev.can_create_dev"
                           size="tiny"
@@ -949,6 +1085,9 @@ const shellStyle = computed(() => ({
                             quaternary
                             circle
                             size="tiny"
+                            :aria-label="
+                              t('topology.physical.create_dependent')
+                            "
                             :title="t('topology.physical.create_dependent')"
                           >
                             <template #icon
@@ -999,10 +1138,16 @@ const shellStyle = computed(() => ({
                       </div>
                     </div>
 
+                    <WanRows
+                      :dev="vlan.dev"
+                      :links="vlan.ethernetLinks"
+                      :nested="true"
+                    />
                     <!-- Grandchild: PPPoE links attached to this VLAN -->
                     <div
                       v-for="dep in vlan.pppDependents"
                       :key="dep.link.id"
+                      :data-wan-id="dep.link.id"
                       class="tree-row is-child is-grandchild"
                       :class="{
                         'is-selected':
@@ -1018,7 +1163,7 @@ const shellStyle = computed(() => ({
                         </span>
                         <div class="tree-identity">
                           <div class="tree-identity__main">
-                            <n-tag size="tiny" type="warning">PPPoE</n-tag>
+                            <n-tag size="tiny" type="warning">PPPD</n-tag>
                             <span class="tree-name">{{
                               dep.pppIfaceName
                             }}</span>
@@ -1033,27 +1178,15 @@ const shellStyle = computed(() => ({
                         <div v-if="dep.dev" class="tree-services">
                           <InterfaceServices
                             :node="dep.dev"
+                            :link-id="dep.link.id"
                             @refresh="refreshAll"
                           />
                         </div>
-                        <n-popconfirm
+                        <WanDeleteConfirm
                           v-if="canDeletePppd(dep.link)"
-                          @positive-click="deletePppd(dep.link)"
-                        >
-                          <template #trigger>
-                            <n-button
-                              quaternary
-                              circle
-                              size="tiny"
-                              type="error"
-                            >
-                              <template #icon>
-                                <n-icon :component="TrashIcon" />
-                              </template>
-                            </n-button>
-                          </template>
-                          {{ t("common.confirm_delete") }}
-                        </n-popconfirm>
+                          :link="dep.link"
+                          @confirm="deleteWan"
+                        />
                         <n-button
                           quaternary
                           circle
@@ -1075,6 +1208,7 @@ const shellStyle = computed(() => ({
                   <div
                     v-for="dep in entry.pppDependents"
                     :key="dep.link.id"
+                    :data-wan-id="dep.link.id"
                     class="tree-row is-child"
                     :class="{
                       'is-selected':
@@ -1090,7 +1224,7 @@ const shellStyle = computed(() => ({
                       </span>
                       <div class="tree-identity">
                         <div class="tree-identity__main">
-                          <n-tag size="tiny" type="warning">PPPoE</n-tag>
+                          <n-tag size="tiny" type="warning">PPPD</n-tag>
                           <span class="tree-name">{{ dep.pppIfaceName }}</span>
                           <span v-if="dep.link.name" class="tree-child-label">
                             {{ dep.link.name }}
@@ -1103,22 +1237,15 @@ const shellStyle = computed(() => ({
                       <div v-if="dep.dev" class="tree-services">
                         <InterfaceServices
                           :node="dep.dev"
+                          :link-id="dep.link.id"
                           @refresh="refreshAll"
                         />
                       </div>
-                      <n-popconfirm
+                      <WanDeleteConfirm
                         v-if="canDeletePppd(dep.link)"
-                        @positive-click="deletePppd(dep.link)"
-                      >
-                        <template #trigger>
-                          <n-button quaternary circle size="tiny" type="error">
-                            <template #icon
-                              ><n-icon :component="TrashIcon"
-                            /></template>
-                          </n-button>
-                        </template>
-                        {{ t("common.confirm_delete") }}
-                      </n-popconfirm>
+                        :link="dep.link"
+                        @confirm="deleteWan"
+                      />
                       <n-button
                         quaternary
                         circle
@@ -1599,36 +1726,31 @@ const shellStyle = computed(() => ({
                         >{{ t("topology.physical.assign_lan") }}</n-button
                       >
                     </template>
+                    <WanDeleteConfirm
+                      v-if="'link' in row"
+                      :link="row.link"
+                      orphan
+                      @confirm="deleteWan"
+                    />
                     <n-popconfirm
-                      @positive-click="
-                        'service' in row
-                          ? resolveOrphan(row.service, 'delete')
-                          : deleteOrphanWanLink(row.link)
-                      "
+                      v-else
+                      @positive-click="resolveOrphan(row.service, 'delete')"
                     >
                       <template #trigger>
                         <n-button
                           size="tiny"
                           type="error"
                           secondary
-                          :disabled="'service' in row && !!resolvingOrphan"
+                          :disabled="!!resolvingOrphan"
                         >
                           <template #icon
                             ><n-icon :component="TrashIcon"
                           /></template>
-                          {{
-                            t(
-                              "service" in row
-                                ? "common.delete"
-                                : "topology.physical.delete_orphan_link",
-                            )
-                          }}
+                          {{ t("common.delete") }}
                         </n-button>
                       </template>
-                      {{ t("common.confirm_delete") }}
-                      <template v-if="'service' in row"
-                        >{{ row.name }} · {{ row.kind }}</template
-                      >
+                      {{ t("common.confirm_delete") }} {{ row.name }} ·
+                      {{ row.kind }}
                     </n-popconfirm>
                   </div>
                 </div>
@@ -1661,6 +1783,8 @@ const shellStyle = computed(() => ({
       <TopologyDetailPanel
         v-else-if="selectedIface"
         :node="selectedIface"
+        :link-id="selectedLinkId"
+        :device-only="selectedDeviceOnly"
         :in-drawer="isDrawerMode"
         @close="closeDetail"
       />
@@ -1672,7 +1796,7 @@ const shellStyle = computed(() => ({
       <Detail />
     </aside>
     <n-drawer
-      v-if="isDrawerMode"
+      v-if="isDrawerMode && !editingWan"
       placement="bottom"
       height="85%"
       :show="!!selectedIface || !!active"
@@ -1683,6 +1807,16 @@ const shellStyle = computed(() => ({
         <LanStatusAlerts />
       </div>
     </n-drawer>
+    <IpConfigModal
+      v-if="editingWan"
+      :show="true"
+      :create="!editingWan.id"
+      :link-id="editingWan.id"
+      :iface_name="editingWan.dev.name"
+      :zone="editingWan.dev.zone_type"
+      @update:show="!$event && (editingWan = undefined)"
+      @refresh="onWanSaved"
+    />
     <VlanCreateModal
       v-if="vlanCreateParentIface !== null"
       :show="true"
@@ -1696,7 +1830,7 @@ const shellStyle = computed(() => ({
       :attach_iface_name="pppdCreateAttachIface"
       :origin_value="undefined"
       @update:show="!$event && (pppdCreateAttachIface = null)"
-      @refresh="refreshAll"
+      @refresh="refreshPpp"
     />
     <PPPDCreateConfigModal
       v-if="pppdEditLink !== undefined"
@@ -1704,7 +1838,7 @@ const shellStyle = computed(() => ({
       :attach_iface_name="pppdEditLink.attach_iface_name"
       :origin_value="pppdEditLink"
       @update:show="!$event && (pppdEditLink = undefined)"
-      @refresh="refreshAll"
+      @refresh="refreshPpp"
     />
   </div>
 </template>
@@ -1991,6 +2125,17 @@ const shellStyle = computed(() => ({
   color: var(--pm-text);
 }
 
+.wan-name {
+  background: transparent;
+  font-family: inherit;
+  padding: 0;
+  border: none;
+  cursor: pointer;
+  text-align: start;
+}
+.wan-row .tree-child-label {
+  color: v-bind("themeVars.textColor2");
+}
 .tree-child-label {
   font-size: 12px;
   color: var(--pm-muted);

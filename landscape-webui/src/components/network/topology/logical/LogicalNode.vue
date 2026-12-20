@@ -43,13 +43,14 @@ const wanSubtitle = computed(() => {
   const data = props.data;
   if (data.kind !== "wan_link") return "";
   const model = data.link.v4.model.t;
-  const protocol = data.isPppd
-    ? "PPPoE"
-    : model === "dhcp_client"
-      ? "DHCP"
-      : model === "static"
-        ? t("topology.logical.static_ip")
-        : "WAN";
+  const protocol =
+    data.isPppd || data.link.kind.t === "pppoe_native"
+      ? "PPPoE"
+      : model === "dhcp_client"
+        ? "DHCP"
+        : model === "static"
+          ? t("topology.logical.static_ip")
+          : "WAN";
   return [protocol, mask(data.ipv4 || data.ipv6)].filter(Boolean).join(" · ");
 });
 
@@ -196,7 +197,10 @@ function deviceMonogram(dev: LanDeviceView) {
         </span>
       </div>
 
-      <div v-if="hasRate(data.metric)" class="logical-node__rates">
+      <div v-if="data.sharedPort && data.metric" class="logical-node__rates">
+        {{ t("interface.shared_rate", { name: data.link.attach_iface_name }) }}
+      </div>
+      <div v-else-if="hasRate(data.metric)" class="logical-node__rates">
         <span class="logical-node__rate">
           <b class="is-egress">↑</b>
           {{ formatRate(data.metric!.stats.egress_bps || 0) }}

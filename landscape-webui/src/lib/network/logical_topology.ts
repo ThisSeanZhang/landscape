@@ -1,6 +1,10 @@
 import { lanIface, lanVid } from "./lan";
 import type { NetDev } from "@/lib/network/dev";
-import type { WanLink } from "@/lib/network/wan/wan_link";
+import {
+  wanLinkEnabled,
+  wanLinkName,
+  type WanLink,
+} from "@/lib/network/wan/wan_link";
 import {
   type IfaceRealtimeStat,
   type IpRealtimeStat,
@@ -28,6 +32,7 @@ export interface LogicalWanLinkData {
   link: WanLink;
   manageIfaceName: string;
   isPppd: boolean;
+  sharedPort?: boolean;
   online: boolean;
   missing?: boolean;
   defaultRoute: boolean;
@@ -265,6 +270,11 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   });
 
   const wanNodes: LogicalGraphNode[] = [];
+  const linksByPort = new Map<string, number>();
+  for (const link of sortedLinks) {
+    const port = link.section_iface_name();
+    linksByPort.set(port, (linksByPort.get(port) ?? 0) + 1);
+  }
 
   for (const link of sortedLinks) {
     const isPppd = link.kind.t === "pppd";
@@ -281,16 +291,12 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
       ? (input.wanHealths.get(link.id) ?? "unknown")
       : undefined;
 
-    const v4Route = input.routeStatus?.ipv4_wan?.find(
-      (entry) =>
-        ("Link" in entry.owner && entry.owner.Link === link.id) ||
-        entry.info.iface_name === ifaceName,
-    );
-    const v6Route = input.routeStatus?.ipv6_wan?.find(
-      (entry) =>
-        ("Link" in entry.owner && entry.owner.Link === link.id) ||
-        entry.info.iface_name === ifaceName,
-    );
+    const sharedPort = (linksByPort.get(ifaceName) ?? 0) > 1;
+    // Netns routes and sibling links can share an interface name.
+    const ownsRoute = (entry: RouteStatusView["ipv4_wan"][number]) =>
+      "Link" in entry.owner && entry.owner.Link === link.id;
+    const v4Route = input.routeStatus?.ipv4_wan?.find(ownsRoute);
+    const v6Route = input.routeStatus?.ipv6_wan?.find(ownsRoute);
 
     const services: LogicalServiceBadge[] = [];
     if (link.nat.enable) {
@@ -326,9 +332,10 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     const missing = !liveDev?.present && !attachDev?.present;
     const online =
       !missing &&
+      wanLinkEnabled(link) &&
       (status?.session?.t === "running" ||
-        (Boolean(liveDev?.present) && liveDev?.dev_status.t === "up"));
-    const title = link.name?.trim() || `WAN ${wanNodes.length + 1}`;
+        (!status?.session && Boolean(v4Route || v6Route)));
+    const title = wanLinkName(link);
 
     const node: LogicalGraphNode = {
       id: `wan:${link.id}`,
@@ -341,6 +348,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         link,
         manageIfaceName,
         isPppd,
+        sharedPort,
         online,
         missing,
         defaultRoute: Boolean(
@@ -535,11 +543,13 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   let totalIngress = 0;
   let totalConns = 0;
   let wanOnlineCount = 0;
+  const countedPorts = new Set<number>();
 
   for (const wan of wanNodes) {
     const data = wan.data as LogicalWanLinkData;
     if (data.online) wanOnlineCount += 1;
-    if (data.metric) {
+    if (data.metric && !countedPorts.has(data.metric.ifindex)) {
+      countedPorts.add(data.metric.ifindex);
       totalEgress += data.metric.stats.egress_bps || 0;
       totalIngress += data.metric.stats.ingress_bps || 0;
       totalConns += data.metric.stats.active_conns || 0;
@@ -550,7 +560,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
       source: wan.id,
       target: "router-core",
       active: data.online,
-      animated: data.online && hasTraffic(data.metric),
+      animated: data.online && !data.sharedPort && hasTraffic(data.metric),
       tone: "wan",
     });
   }

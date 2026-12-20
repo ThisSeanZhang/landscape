@@ -416,3 +416,93 @@ describe("logical_topology", () => {
     ]);
   });
 });
+
+it("counts a shared interface once and uses per-link status and routes", () => {
+  const links = [41, 42, 43].map(
+    (vid) =>
+      new WanLink({
+        id: String(vid),
+        attach_iface_name: "eth0",
+        vlan: { t: "single", vid },
+        v4: { enable: vid !== 43, model: { t: "dhcp_client" } },
+      }),
+  );
+  const stopped = { t: "stop" } as const;
+  const base = {
+    state: "running" as const,
+    firewall: stopped,
+    health_check: stopped,
+    mss: stopped,
+    nat4: stopped,
+    nat6: stopped,
+    pd: stopped,
+  };
+  const { nodes } = buildLogicalTopology({
+    topology: { networks: [], members: [] },
+    devs: [makeDev({ name: "eth0", index: 4, zone_type: IfaceZoneType.wan })],
+    wanLinks: links,
+    wanHealths: new Map(),
+    wanStatuses: new Map<
+      string,
+      import("@landscape-router/types/api/schemas").WanLinkStatus
+    >([
+      ["41", { ...base, session: { t: "running" } }],
+      ["42", { ...base, state: "failed", session: { t: "failed" } }],
+      ["43", { ...base, session: { t: "running" } }],
+    ]),
+    routeStatus: {
+      ipv4_wan: [
+        {
+          owner: { Link: "41" },
+          info: {
+            iface_name: "eth0",
+            ifindex: 4,
+            iface_ip: "192.0.2.1",
+            gateway_ip: "192.0.2.254",
+            is_docker: false,
+            weight: 1,
+            default_route: true,
+          },
+        },
+      ],
+      ipv4_lan: [],
+      ipv6_lan: [],
+      ipv6_wan: [],
+    },
+    lanDevices: [],
+    dhcpV4StatusOf: () => undefined,
+    lanIpv6StatusOf: () => undefined,
+    ifaceStats: [
+      {
+        ifindex: 4,
+        last_report_time: 1,
+        stats: {
+          ingress_bps: 1000,
+          egress_bps: 500,
+          active_conns: 4,
+          egress_pps: 5,
+          ingress_pps: 10,
+        },
+      },
+    ],
+  });
+  const data = (id: string) => nodes.find((n) => n.id === id)?.data;
+  expect(data("router-core")).toMatchObject({
+    wanOnlineCount: 1,
+    ingressBps: 1000,
+    egressBps: 500,
+    activeConns: 4,
+  });
+  expect(data("wan:41")).toMatchObject({
+    online: true,
+    sharedPort: true,
+    ipv4: "192.0.2.1",
+    title: "eth0 · DHCP · VLAN 41",
+  });
+  expect(data("wan:42")).toMatchObject({
+    online: false,
+    ipv4: undefined,
+    defaultRoute: false,
+  });
+  expect(data("wan:43")).toMatchObject({ online: false });
+});

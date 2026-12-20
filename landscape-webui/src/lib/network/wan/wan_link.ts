@@ -48,8 +48,7 @@ function default_nat_range(): PortRange {
 
 /**
  * Frontend wrapper around the generated `WanLinkConfig` with every section
- * defaulted, so section modals can bind directly. The WAN link itself is
- * invisible to users; the UI stays iface-centric.
+ * defaulted, so section modals can bind directly.
  */
 export class WanLink {
   id: string;
@@ -113,6 +112,33 @@ export function default_ethernet_link(attach_iface_name: string): WanLink {
   return new WanLink({ attach_iface_name });
 }
 
+export function wanLinkName(link: WanLink): string {
+  if (link.name.trim()) return link.name.trim();
+  const dev = link.section_iface_name();
+  if (link.kind.t === "pppd") return dev;
+  const mode =
+    link.kind.t === "pppoe_native"
+      ? "PPPoE"
+      : link.v4.model.t === "dhcp_client"
+        ? "DHCP"
+        : link.v4.model.t === "static"
+          ? "IP"
+          : "WAN";
+  const ids = vlanIds(link.vlan);
+  const vlan =
+    ids.length === 2
+      ? "QinQ " + ids.join("/")
+      : ids.length
+        ? "VLAN " + ids[0]
+        : "";
+  return [dev, mode, vlan].filter(Boolean).join(" · ");
+}
+
+/** Ethernet can acquire an IPv6 prefix while IPv4 is disabled. */
+export function wanLinkEnabled(link: WanLink) {
+  return link.v4.enable || (link.kind.t === "ethernet" && link.pd.enable);
+}
+
 /**
  * User-visible label: the link's remark name, falling back to its net iface.
  * Returns "" when the referenced link no longer exists (deleted link).
@@ -123,7 +149,7 @@ export function link_label(
 ): string {
   const link = links.find((l) => l.id === link_id);
   if (link) {
-    return link.name || link.section_iface_name();
+    return wanLinkName(link);
   }
   return "";
 }
@@ -132,7 +158,7 @@ export function wan_link_options(
   links: WanLink[],
 ): { label: string; value: string }[] {
   return links.map((l) => ({
-    label: l.name || l.section_iface_name(),
+    label: wanLinkName(l),
     value: l.id,
   }));
 }
@@ -309,7 +335,7 @@ export type IpFormModel =
       t: "dhcpclient";
       hostname: string | null;
       default_router: boolean;
-      custome_opts: [];
+      custome_opts: unknown[];
     };
 
 export class IpConfigForm {
@@ -357,11 +383,11 @@ export function ip_form_from_link(link: WanLink): IpConfigForm {
         enable: link.v4.enable,
         ip_model: {
           t: "static",
-          ipv4: model.ipv4 ?? "0.0.0.0",
+          ipv4: model.ipv4 ?? "",
           ipv4_mask: model.ipv4_mask ?? 24,
           ipv6: model.ipv6 ?? null,
           default_router: !!model.default_router,
-          default_router_ip: model.default_router_ip ?? "0.0.0.0",
+          default_router_ip: model.default_router_ip ?? "",
         },
       });
     case "dhcp_client":
@@ -372,7 +398,7 @@ export function ip_form_from_link(link: WanLink): IpConfigForm {
           t: "dhcpclient",
           hostname: model.hostname ?? null,
           default_router: !!model.default_router,
-          custome_opts: [],
+          custome_opts: model.custome_opts ?? [],
         },
       });
     default:
@@ -392,24 +418,32 @@ export function apply_ip_form(link: WanLink, form: IpConfigForm): void {
       link.kind = { t: "ethernet" };
       link.v4.model = { t: "nothing" };
       break;
-    case "static":
+    case "static": {
+      const previous = link.v4.model.t === "static" ? link.v4.model : undefined;
       link.kind = { t: "ethernet" };
       link.v4.model = {
         t: "static",
-        ipv4: form.ip_model.ipv4,
-        ipv4_mask: form.ip_model.ipv4_mask,
+        ipv4: form.ip_model.ipv4 || null,
+        ipv4_mask:
+          previous &&
+          previous.ipv4_mask == null &&
+          form.ip_model.ipv4_mask === 24 &&
+          form.ip_model.ipv4 === (previous.ipv4 ?? "")
+            ? previous.ipv4_mask
+            : form.ip_model.ipv4_mask,
         ipv6: form.ip_model.ipv6,
         default_router: form.ip_model.default_router,
-        default_router_ip: form.ip_model.default_router_ip,
+        default_router_ip: form.ip_model.default_router_ip || null,
       };
       break;
+    }
     case "dhcpclient":
       link.kind = { t: "ethernet" };
       link.v4.model = {
         t: "dhcp_client",
         hostname: form.ip_model.hostname,
         default_router: form.ip_model.default_router,
-        custome_opts: [],
+        custome_opts: form.ip_model.custome_opts,
       };
       break;
     case "pppoe":
@@ -419,8 +453,12 @@ export function apply_ip_form(link: WanLink, form: IpConfigForm): void {
         password: form.ip_model.password,
         requested_mru: form.ip_model.mtu || DEFAULT_REQUESTED_MRU,
         ac_name: form.ip_model.ac_name === "" ? null : form.ip_model.ac_name,
-        lcp_echo_interval: null,
-        redial_backoff_base_secs: null,
+        lcp_echo_interval:
+          link.kind.t === "pppoe_native" ? link.kind.lcp_echo_interval : null,
+        redial_backoff_base_secs:
+          link.kind.t === "pppoe_native"
+            ? link.kind.redial_backoff_base_secs
+            : null,
       };
       link.v4.model = {
         t: "ipcp",
@@ -428,4 +466,53 @@ export function apply_ip_form(link: WanLink, form: IpConfigForm): void {
       };
       break;
   }
+}
+
+export function vlanIds(vlan: WanLink["vlan"]): number[] {
+  if (vlan?.t === "single") return [vlan.vid];
+  if (vlan?.t === "qinq") return [vlan.s_vid, vlan.c_vid];
+  return [];
+}
+
+export function wanCaption(link: WanLink, t: (key: string) => string) {
+  const mode =
+    link.kind.t === "pppoe_native"
+      ? t("interface.mode_pppoe_native")
+      : link.v4.model.t === "dhcp_client"
+        ? "DHCP"
+        : link.v4.model.t === "static"
+          ? t("interface.static_ip")
+          : t("interface.mode_none");
+  const ids = vlanIds(link.vlan);
+  const tags =
+    ids.length === 2
+      ? "QinQ " + ids.join(" / ")
+      : ids.length === 1
+        ? "VLAN " + ids[0]
+        : t("interface.untagged");
+  return mode + " · " + tags;
+}
+
+// Match the carrier rules in check_carrier_pair. PCP and TPID do not
+// distinguish inbound Ethernet links on a shared interface.
+export function wanCarrierConflict(
+  links: WanLink[],
+  draft: WanLink,
+  native: boolean,
+) {
+  const others = links.filter(
+    (l) => l.id !== draft.id && l.attach_iface_name === draft.attach_iface_name,
+  );
+  if (
+    (native && others.length) ||
+    others.some((l) => l.kind.t === "pppoe_native")
+  )
+    return "interface.native_conflict";
+  const tags = vlanIds(draft.vlan).join("/");
+  if (
+    others.some(
+      (l) => l.kind.t === "ethernet" && vlanIds(l.vlan).join("/") === tags,
+    )
+  )
+    return "interface.duplicate";
 }

@@ -13,10 +13,11 @@ import { defineStore } from "pinia";
 import { computed, ComputedRef, ref, toRaw } from "vue";
 
 /**
- * The WAN link set + per-link per-section runtime status. The topology stays
- * iface-centric: nodes resolve their link through the two indexes below.
+ * WAN links and their per-section runtime status. Use IDs for link editors.
+ * The interface indexes support device-only callers.
  */
 export const useWanLinkStore = defineStore("wan_link", () => {
+  const loaded = ref(false);
   const links = ref<WanLink[]>([]);
   const status = ref<Map<string, WanLinkStatus>>(
     new Map<string, WanLinkStatus>(),
@@ -36,6 +37,7 @@ export const useWanLinkStore = defineStore("wan_link", () => {
     ]);
     if (links_result !== undefined) {
       links.value = links_result;
+      loaded.value = true;
     }
     if (status_result !== undefined) {
       status.value = status_result;
@@ -54,6 +56,10 @@ export const useWanLinkStore = defineStore("wan_link", () => {
       health.value = health_map;
     }
   }
+
+  const byId = computed(
+    () => new Map(links.value.map((link) => [link.id, link])),
+  );
 
   /** ethernet-class links by their attach iface */
   const by_attach_iface = computed(() => {
@@ -97,8 +103,9 @@ export const useWanLinkStore = defineStore("wan_link", () => {
     );
   }
 
-  function DRAFT_NODE_LINK(name: string): WanLink | undefined {
-    const link = RESOLVE_NODE_LINK(name).value;
+  function DRAFT_NODE_LINK(name: string, id?: string): WanLink | undefined {
+    const link =
+      id !== undefined ? byId.value.get(id) : RESOLVE_NODE_LINK(name).value;
     return link && new WanLink(structuredClone(toRaw(link)));
   }
 
@@ -121,6 +128,8 @@ export const useWanLinkStore = defineStore("wan_link", () => {
 
   return {
     links,
+    byId,
+    loaded,
     status,
     health,
     routeStatus,

@@ -1,0 +1,313 @@
+import { expect, test } from "./fixtures";
+
+import type { Page } from "@playwright/test";
+
+async function mockNic(page: Page, zone = "wan") {
+  await page.route("**/api/v1/interfaces/all", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          managed: [
+            {
+              config: {
+                name: "eth0",
+                create_dev_type: { t: "no_need_to_create" },
+                zone_type: zone,
+                enable_in_boot: true,
+                wifi_mode: "undefined",
+              },
+              status: {
+                iface_name: "eth0",
+                index: 4,
+                dev_kind: "unknow",
+                dev_type: "ethernet",
+                dev_status: { t: "up" },
+                carrier: true,
+                is_wireless: false,
+              },
+            },
+          ],
+          unmanaged: [],
+        },
+      },
+    }),
+  );
+}
+
+test("manage tagged links independently on a shared WAN interface", async ({
+  page,
+}) => {
+  await mockNic(page);
+  const endpoint = "**/api/v1/services/wan-links";
+  const primary = {
+    id: "first",
+    name: "Primary",
+    attach_iface_name: "eth0",
+    kind: { t: "ethernet" },
+    v4: { enable: true, model: { t: "dhcp_client" } },
+    update_at: 1,
+  };
+  const links = new Map([[primary.id, primary]]);
+  await page.route(endpoint, (route) => {
+    if (route.request().method() === "POST") {
+      const data = {
+        ...route.request().postDataJSON(),
+        id: "second",
+        update_at: 2,
+      };
+      links.set(data.id, data);
+      return route.fulfill({ json: { data } });
+    }
+    return route.fulfill({ json: { data: [...links.values()] } });
+  });
+  await page.route(endpoint + "/second", (route) => {
+    if (route.request().method() === "DELETE") {
+      links.delete("second");
+      return route.fulfill({ json: { data: null } });
+    }
+    const data = route.request().postDataJSON();
+    links.set("second", data);
+    return route.fulfill({ json: { data } });
+  });
+  await page.goto("/topology/physical");
+  const first = page.locator('[data-wan-id="first"]');
+  const second = page.locator('[data-wan-id="second"]');
+  await expect(first).toContainText("Untagged");
+  const parent = page
+    .locator(".tree-row:not(.is-child)")
+    .filter({ hasText: "eth0" });
+  await expect(parent.locator(".service-pill")).toHaveCount(0);
+  await parent.getByTitle("Create sub-interface / config").click();
+  await page.getByText("New WAN Link", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const create = dialog.getByRole("button", { name: "Create", exact: true });
+  await expect(dialog.getByText(/already uses these tags/)).toBeVisible();
+  await expect(create).toBeDisabled();
+  await dialog.getByLabel("Link name", { exact: true }).fill("Backup");
+  await page.getByTestId("wan-access").click();
+  await page.getByText("PPPoE (Native)", { exact: true }).last().click();
+  await expect(dialog.getByText(/exclusive use/)).toBeVisible();
+  await page.getByTestId("wan-access").click();
+  await page.getByText("DHCP Client", { exact: true }).last().click();
+  await page.getByTestId("wan-vlan-mode").click();
+  await page.getByText("QinQ", { exact: true }).last().click();
+  await dialog.getByLabel("S-VID", { exact: true }).fill("100");
+  await dialog.getByLabel("C-VID", { exact: true }).fill("41");
+  await dialog.getByLabel("C-PCP", { exact: true }).fill("4");
+  await create.click();
+  await expect(second).toContainText("QinQ 100 / 41");
+  expect(links.get("second")).toMatchObject({
+    name: "Backup",
+    vlan: { t: "qinq", s_vid: 100, c_vid: 41, c_pcp: 4, outer_tpid: 0x88a8 },
+  });
+  await second.getByRole("button", { name: "Firewall" }).click();
+  await dialog.getByRole("switch", { name: "Enable", exact: true }).click();
+  await dialog.getByRole("button", { name: "Update" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(links.get("second")).toMatchObject({
+    firewall: { enable: true },
+    vlan: { c_vid: 41 },
+  });
+  await second.getByRole("button", { name: "Edit WAN Link" }).click();
+  await expect(dialog.getByLabel("C-PCP", { exact: true })).toHaveValue("4");
+  await dialog.getByLabel("Link name", { exact: true }).fill("Backup 2");
+  await dialog.getByRole("button", { name: "Update" }).click();
+  await expect(second).toContainText("Backup 2");
+  await second.getByRole("button", { name: "Delete" }).click();
+  await page.locator(".n-popconfirm .n-button--error-type").click();
+  await expect(second).toHaveCount(0);
+  await expect(first).toBeVisible();
+  expect([...links.values()]).toEqual([primary]);
+});
+
+test("create a single-tag native PPPoE link and switch it to static IP on mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockNic(page);
+  const endpoint = "**/api/v1/services/wan-links";
+  let payload: unknown;
+  await page.route(endpoint, (route) => {
+    if (route.request().method() === "POST") {
+      payload = { ...route.request().postDataJSON(), id: "dial", update_at: 1 };
+      return route.fulfill({ json: { data: payload } });
+    }
+    return route.fulfill({ json: { data: payload ? [payload] : [] } });
+  });
+  await page.route(endpoint + "/dial", (route) => {
+    payload = route.request().postDataJSON();
+    return route.fulfill({ json: { data: payload } });
+  });
+  await page.goto("/topology/physical");
+  await page.getByTitle("Create sub-interface / config").click();
+  await page.getByText("New WAN Link", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await page.getByTestId("wan-access").click();
+  await page.getByText("PPPoE (Native)", { exact: true }).last().click();
+  await page.getByTestId("wan-vlan-mode").click();
+  await page.getByText("802.1Q", { exact: true }).last().click();
+  const vid = dialog.getByLabel("VLAN ID", { exact: true });
+  await vid.fill("4095");
+  await vid.blur();
+  const create = dialog.getByRole("button", { name: "Create", exact: true });
+  await expect(create).toBeDisabled();
+  await vid.fill("41");
+  await dialog.getByLabel("Username", { exact: true }).fill("isp");
+  await dialog.getByLabel("Password", { exact: true }).fill("test");
+  await expect(create).toBeInViewport();
+  await create.click();
+  const link = page.locator('[data-wan-id="dial"]');
+  await expect(link).toContainText("VLAN 41");
+  expect(payload).toMatchObject({
+    kind: { t: "pppoe_native", username: "isp" },
+    v4: { model: { t: "ipcp" } },
+    vlan: { t: "single", vid: 41, pcp: 0 },
+  });
+  await page.getByRole("button", { name: "Close", exact: true }).last().click();
+  await link.getByRole("button", { name: "Edit WAN Link" }).click();
+  await page.getByTestId("wan-access").click();
+  await page.getByText("Static IP", { exact: true }).last().click();
+  await dialog.getByPlaceholder("IPv4").first().fill("192.0.2.10");
+  await dialog.getByRole("button", { name: "Update" }).click();
+  await expect(link).toContainText("Static IP");
+  expect(payload).toMatchObject({
+    id: "dial",
+    kind: { t: "ethernet" },
+    v4: { model: { t: "static", ipv4: "192.0.2.10" } },
+    vlan: { t: "single", vid: 41 },
+  });
+});
+
+async function openZone(page: Page) {
+  await page.goto("/topology/physical?iface=eth0");
+  await page.getByTestId("topology-detail-4-action-change_zone").click();
+  return page.getByRole("dialog").filter({ hasText: "Change Interface Zone" });
+}
+
+test("unchanged zones and WAN links in use cannot be removed", async ({
+  page,
+}) => {
+  await mockNic(page);
+  const link = {
+    name: "Office fiber",
+    id: "fiber",
+    attach_iface_name: "eth0",
+    kind: { t: "ethernet" },
+    v4: { enable: true, model: { t: "dhcp_client" } },
+  };
+  const api: Record<string, unknown> = {
+    "services/wan-links": [link],
+    "services/wan-link-shapers": [{ link_id: "fiber" }],
+    "services/lan-networks/topology": { networks: [], members: [] },
+    "flow/rules": [
+      {
+        flow_id: 2,
+        name: "Staff",
+        flow_targets: [{ target: { t: "interface", link_id: "fiber" } }],
+      },
+    ],
+    "dns/ddns": [
+      {
+        name: "Public DNS",
+        sources: [{ t: "enrolled_device", wan_pd_link_id: "fiber" }],
+      },
+    ],
+    "nat/static_mappings/v4": [{ wan_link_id: "other", name: "Unrelated" }],
+    "nat/static_mappings/v6": [{ wan_link_id: "fiber", name: "Camera" }],
+  };
+  for (const [path, data] of Object.entries(api))
+    await page.route("**/api/v1/" + path, (r) => r.fulfill({ json: { data } }));
+  const modal = await openZone(page);
+  const confirm = modal.getByRole("button", { name: "Confirm", exact: true });
+  await expect(confirm).toBeDisabled();
+  await modal.getByText("LAN", { exact: true }).click();
+  await expect(modal).toContainText("Office fiber");
+  await expect(modal).toContainText("Staff");
+  await expect(modal).toContainText("Public DNS");
+  await expect(modal).toContainText("Camera");
+  await expect(modal).not.toContainText("Unrelated");
+  await expect(confirm).toBeDisabled();
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  await page
+    .locator('[data-wan-id="fiber"]')
+    .getByRole("button", { name: "Delete", exact: true })
+    .click();
+  const prompt = page.locator(".n-popconfirm");
+  await expect(prompt).toContainText("Staff");
+  await expect(prompt.getByRole("button").last()).toBeDisabled();
+});
+
+test("WAN conversion lists existing LAN membership and links to the LAN", async ({
+  page,
+}) => {
+  await mockNic(page, "lan");
+  await page.route("**/api/v1/services/wan-links", (r) =>
+    r.fulfill({ json: { data: [] } }),
+  );
+  await page.route("**/api/v1/services/lan-networks/topology", (r) =>
+    r.fulfill({
+      json: {
+        data: {
+          networks: [
+            {
+              id: "office",
+              name: "Office",
+              mode: { t: "vlan_filtering", vid: 24 },
+            },
+          ],
+          members: [
+            { lan_network_id: "office", iface_name: "eth0", tagged: true },
+          ],
+        },
+      },
+    }),
+  );
+  const modal = await openZone(page);
+  await modal.getByText("WAN", { exact: true }).click();
+  const lan = modal.getByRole("link", { name: /Office.*VLAN 24.*Tagged/ });
+  await expect(lan).toBeVisible();
+  await expect(
+    modal.getByRole("button", { name: "Confirm", exact: true }),
+  ).toBeDisabled();
+  await lan.click();
+  await expect(page.locator(".editor")).toContainText("Office");
+});
+
+test("a free port can change zones once after the preview succeeds", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockNic(page, "lan");
+  await page.route("**/api/v1/services/wan-links", (r) =>
+    r.fulfill({ json: { data: [] } }),
+  );
+  await page.route("**/api/v1/services/lan-networks/topology", (r) =>
+    r.fulfill({ json: { data: { networks: [], members: [] } } }),
+  );
+  await page.route("**/api/v1/services/client/caller", (r) =>
+    r.fulfill({ json: { data: { iface_name: "other" } } }),
+  );
+  const changes: unknown[] = [];
+  await page.route("**/api/v1/interfaces/zone", (r) => {
+    changes.push(r.request().postDataJSON());
+    return r.fulfill({ json: { data: null } });
+  });
+  await page.goto("/topology/physical?iface=eth0");
+  const drawer = page.getByTestId("topology-detail-4");
+  await drawer
+    .locator(".topology-detail__title-actions button")
+    .first()
+    .click();
+  await page.getByText("Change zone", { exact: true }).click();
+  const modal = page
+    .getByRole("dialog")
+    .filter({ hasText: "Change Interface Zone" })
+    .last();
+  await modal.getByText("WAN", { exact: true }).click();
+  const confirm = modal.getByRole("button", { name: "Confirm", exact: true });
+  await expect(confirm).toBeInViewport();
+  await confirm.click();
+  await expect
+    .poll(() => changes)
+    .toEqual([{ iface_name: "eth0", zone: "wan" }]);
+});

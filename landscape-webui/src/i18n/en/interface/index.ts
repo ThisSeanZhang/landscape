@@ -1,4 +1,29 @@
 export default {
+  create_wan: "New WAN Link",
+  edit_wan: "Edit WAN Link",
+  need_wan: "New WAN Link (WAN zone required)",
+  native_busy: "Native PPPoE owns this interface",
+  native_conflict:
+    "Native PPPoE requires exclusive use of the interface. Choose another interface or connection type.",
+  duplicate:
+    "A link already uses these tags on this interface. Change the VLAN ID or edit the existing link.",
+  link_name: "Link name",
+  access: "Connection type",
+  encapsulation: "VLAN encapsulation",
+  untagged: "Untagged",
+  vlan_help:
+    "Add tags directly to this link without creating a VLAN interface. For a VLAN sub-interface, usually choose Untagged.",
+  pcp_help:
+    "Priority in the VLAN tag, from 0 to 7. Leave at 0 unless your ISP specifies a value.",
+  outer: "Outer",
+  inner: "Inner",
+  invalid_vlan:
+    "Enter a whole number from 1 to 4094 for each VLAN ID and 0 to 7 for PCP.",
+  remove_wan:
+    "Delete WAN link “{name}” and its services? This will disconnect the link.",
+  link_missing: "Link no longer exists. Refresh the page.",
+  tpid_help:
+    "Protocol identifier for the outer tag. Use 0x88A8 unless your ISP specifies a different value.",
   title: "Interface IPv4 Configuration Mode",
   mode_none: "None",
   mode_static: "Static IP",
@@ -15,19 +40,31 @@ export default {
   username: "Username",
   password: "Password",
   mtu: "MTU (Negotiation only, requires additional MSS clamping)",
-  ac_name:
-    "Requested AC name (leave empty unless needed, otherwise dialing may fail)",
+  ac_name: "AC name (optional)",
   ac_name_tip:
-    "When set, connection is limited to servers with matching AC name",
+    "Connect only to a matching access concentrator. Leave blank unless your ISP specifies a name.",
   dhcp_warn:
     "If firewall is enabled on this interface, configure rules to allow port 68",
   dhcp_hostname: "Hostname used in DHCP request",
   update: "Update",
+  current_zone: "Current zone · {name}",
   change_zone_title: "Change Interface Zone",
+  shared_rate: "Shared port traffic · {name}",
+  preview_failed: "Could not load network settings. Try again.",
+  partial_check:
+    "Some details are unavailable. The server will check references again on save.",
+  removed_links: "Links and services to be deleted",
+  shaping: "Includes traffic shaping",
+  references: "Reassign or remove these references before continuing.",
+  direct: "Direct",
+  lan_conflict:
+    "Detach this interface from the following LANs before switching to WAN.",
+  keep_lan: "LAN bindings to keep",
+  keep_children: "VLAN interfaces and settings to keep",
   change_zone_warning_1:
-    "Changing zone will reset all services running on this interface and delete its PPPoE dial-up configs",
+    "Changing zones removes existing WAN routing and Wi-Fi service settings on this interface and may interrupt connectivity.",
   change_zone_warning_2:
-    "It is recommended to set the IP configuration method in `/etc/network/interfaces` to manual",
+    "If this interface is managed in /etc/network/interfaces, consider setting its IP mode to manual.",
   zone_undefined: "Unassigned",
   console_parse_bitmask_failed: "Failed to parse bitmask:",
   console_get_config_failed: "Failed to get config:",

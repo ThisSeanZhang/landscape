@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
+import { useIfaceNodeStore } from "@/stores/network/iface_node";
 import { create_vlan } from "@/api/network";
 
 const showModal = defineModel<boolean>("show", { required: true });
@@ -17,22 +18,39 @@ const emit = defineEmits<{
 const { t } = useI18n();
 
 const topology = useLanTopologyStore();
-const conflict = computed(() =>
-  topology.snapshot?.networks.find(
-    (n) => n.mode.t === "vlan_filtering" && n.mode.vid === vlanId.value,
-  ),
+const devices = useIfaceNodeStore();
+const conflict = computed(
+  () =>
+    devices.net_devs.find(
+      (d) =>
+        d.vlan_id === vlanId.value &&
+        (d.vlan_parent_name === props.parent_iface_name ||
+          (d.peer_link_id !== undefined &&
+            devices.net_devs.some(
+              (p) =>
+                p.name === props.parent_iface_name &&
+                p.index === d.peer_link_id,
+            ))),
+    ) ??
+    topology.snapshot?.networks.find(
+      (n) => n.mode.t === "vlan_filtering" && n.mode.vid === vlanId.value,
+    ),
 );
 const loading = ref(false);
 const vlanId = ref<number | null>(100);
 const customName = ref<string>("");
 
-watch(showModal, (visible) => {
-  if (visible) {
-    void topology.refresh();
-    vlanId.value = 100;
-    customName.value = "";
-  }
-});
+watch(
+  showModal,
+  (visible) => {
+    if (visible) {
+      void topology.refresh();
+      vlanId.value = 100;
+      customName.value = "";
+    }
+  },
+  { immediate: true },
+);
 
 const defaultName = computed(() =>
   vlanId.value != null
@@ -68,8 +86,8 @@ async function submit() {
       name: trimmed.length > 0 ? trimmed : null,
     });
     showModal.value = false;
-    emit("refresh");
   } finally {
+    emit("refresh");
     loading.value = false;
   }
 }

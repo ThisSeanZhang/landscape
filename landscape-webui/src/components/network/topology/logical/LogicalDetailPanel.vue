@@ -452,7 +452,15 @@ const panelStyle = computed(() => ({
         "
         class="logical-detail__section"
       >
-        <h4>{{ t("topology.logical.realtime_traffic") }}</h4>
+        <h4>
+          {{
+            node.kind === "wan_link" && node.sharedPort
+              ? t("interface.shared_rate", {
+                  name: node.link.attach_iface_name,
+                })
+              : t("topology.logical.realtime_traffic")
+          }}
+        </h4>
         <div class="logical-detail__kv">
           <span>↑ {{ t("topology.logical.egress") }}</span>
           <span class="mono">
@@ -494,7 +502,7 @@ const panelStyle = computed(() => ({
         @click="
           router.push({
             name: 'routes.topology-physical',
-            query: { iface: node.manageIfaceName },
+            query: { iface: node.manageIfaceName, link: node.link.id },
           })
         "
       >

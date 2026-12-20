@@ -4,6 +4,7 @@ import { lanEditorKey } from "./lan/useLanEditor";
 import LanIfaceEditor from "./lan/LanIfaceEditor.vue";
 import { isLanIface } from "@/lib/network/lan";
 import { isBridge } from "@/lib/network/physical_topology";
+import { wanCaption } from "@/lib/network/wan/wan_link";
 import InterfaceServices from "./InterfaceServices.vue";
 import IfaceChangeZone from "@/components/network/iface/IfaceChangeZone.vue";
 import IfaceCpuSoftBalance from "@/components/network/iface/IfaceCpuSoftBalance.vue";
@@ -49,6 +50,8 @@ import { useI18n } from "vue-i18n";
 const props = defineProps<{
   node: NetDev;
   inDrawer?: boolean;
+  linkId?: string;
+  deviceOnly?: boolean;
 }>();
 
 const emit = defineEmits(["close"]);
@@ -79,8 +82,12 @@ watch(
 const show_switch = computed(() => new ServiceExhibitSwitch(props.node));
 
 const wanLinkStore = useWanLinkStore();
-const node_link = computed(
-  () => wanLinkStore.RESOLVE_NODE_LINK(props.node.name).value,
+const node_link = computed(() =>
+  props.deviceOnly
+    ? undefined
+    : props.linkId
+      ? wanLinkStore.byId.get(props.linkId)
+      : wanLinkStore.RESOLVE_NODE_LINK(props.node.name).value,
 );
 
 const runtime_snapshot = ref<WanLinkSectionsSnapshot | undefined>(undefined);
@@ -778,7 +785,7 @@ async function handleDeleteVlan() {
     :style="panelStyle"
   >
     <div
-      v-if="!inDrawer && action_sections.length"
+      v-if="!linkId && !inDrawer && action_sections.length"
       class="topology-detail__rail-shell"
     >
       <div class="topology-detail__rail">
@@ -815,8 +822,9 @@ async function handleDeleteVlan() {
         <div class="topology-detail__header-main">
           <div class="topology-detail__title-row">
             <h3 class="topology-detail__title">
-              {{ node.name
+              {{ linkId ? node_link?.name || node.name : node.name
               }}<span
+                v-if="!linkId"
                 class="topology-detail__title-suffix"
                 :title="t('topology.panel.ifindex')"
                 :style="{ color: themeVars.textColor3 }"
@@ -843,7 +851,7 @@ async function handleDeleteVlan() {
                 }}
               </n-tag>
               <n-dropdown
-                v-if="inDrawer && action_sections.length"
+                v-if="!linkId && inDrawer && action_sections.length"
                 trigger="click"
                 placement="bottom-end"
                 :options="
@@ -869,7 +877,10 @@ async function handleDeleteVlan() {
               </n-button>
             </div>
           </div>
-          <n-flex size="small" wrap align="center">
+          <n-text v-if="linkId && node_link" depth="3"
+            >{{ node.name }} · {{ wanCaption(node_link, t) }}</n-text
+          >
+          <n-flex v-else size="small" wrap align="center">
             <n-tag
               size="small"
               v-if="
@@ -909,7 +920,7 @@ async function handleDeleteVlan() {
               }}
             </n-tag>
           </n-flex>
-          <n-flex size="small" wrap align="center">
+          <n-flex v-if="!linkId" size="small" wrap align="center">
             <n-tag size="small" tertiary>
               {{ device_type_label }}
             </n-tag>
@@ -947,7 +958,11 @@ async function handleDeleteVlan() {
       <n-scrollbar class="topology-detail__content nowheel">
         <div class="topology-detail__content-inner">
           <n-flex vertical size="large">
-            <LanIfaceEditor v-if="lanEditor" :key="node.name" :dev="node" />
+            <LanIfaceEditor
+              v-if="lanEditor && !linkId"
+              :key="node.name"
+              :dev="node"
+            />
             <router-link
               v-else-if="!lanEditor && node.zone_type === IfaceZoneType.lan"
               :to="{
@@ -959,8 +974,10 @@ async function handleDeleteVlan() {
               {{ t("lan.manage") }}
             </router-link>
             <InterfaceServices
-              v-if="inDrawer"
-              :key="node.name"
+              v-if="inDrawer || linkId || deviceOnly"
+              :key="linkId ?? node.name"
+              :device-only="deviceOnly"
+              :link-id="linkId"
               :node="node"
               list
               @refresh="refreshGraph"
@@ -1017,7 +1034,7 @@ async function handleDeleteVlan() {
             </n-card>
 
             <n-card
-              v-if="!isLanIface(node)"
+              v-if="!linkId && !isLanIface(node)"
               size="small"
               embedded
               class="topology-detail__card--plain"

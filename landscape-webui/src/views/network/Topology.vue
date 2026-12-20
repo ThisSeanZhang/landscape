@@ -44,6 +44,7 @@ function clearFocusQuery() {
   if (route.query.iface !== undefined || route.query.lan !== undefined) {
     const rest = { ...route.query };
     delete rest.iface;
+    delete rest.link;
     delete rest.lan;
     void router.replace({ name: route.name as string, query: rest });
   }

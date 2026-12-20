@@ -212,7 +212,7 @@ describe("physical_topology", () => {
 
     const inv = buildPhysicalInventory(devs, [downLink]);
     expect(inv.physicalNics.map((n) => n.dev.name)).toEqual(["eth0"]);
-    expect(inv.physicalNics[0]!.ethernetLink?.id).toBe("link-down");
+    expect(inv.physicalNics[0]!.ethernetLinks[0]?.id).toBe("link-down");
     expect(inv.orphanWanLinks).toHaveLength(0);
   });
 

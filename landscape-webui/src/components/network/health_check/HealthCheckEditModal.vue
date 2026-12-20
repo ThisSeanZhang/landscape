@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWanLinkDraft } from "@/composables/useWanLinkDraft";
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useMessage, type FormInst, type FormRules } from "naive-ui";
@@ -9,11 +10,7 @@ import {
   update_wan_link,
 } from "@/api/network/services/wan_link";
 import { is_ipv4 } from "@/lib/common";
-import {
-  default_ethernet_link,
-  MAX_HEALTH_TARGETS,
-  WanLink,
-} from "@/lib/network/wan/wan_link";
+import { MAX_HEALTH_TARGETS } from "@/lib/network/wan/wan_link";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 
 const wanLinkStore = useWanLinkStore();
@@ -24,17 +21,11 @@ const emit = defineEmits(["refresh"]);
 
 const iface_info = defineProps<{
   iface_name: string;
+  linkId?: string;
 }>();
 
-const link = ref<WanLink>(default_ethernet_link(iface_info.iface_name));
+const { link, ready } = useWanLinkDraft(iface_info, show_model);
 const form_ref = ref<FormInst | null>(null);
-
-async function on_modal_enter() {
-  await wanLinkStore.UPDATE_INFO();
-  link.value =
-    wanLinkStore.DRAFT_NODE_LINK(iface_info.iface_name) ??
-    default_ethernet_link(iface_info.iface_name);
-}
 
 const form_rules: FormRules = {
   "probe.targets": {
@@ -66,6 +57,7 @@ const form_rules: FormRules = {
 };
 
 async function save_config() {
+  if (!ready.value) return;
   try {
     await form_ref.value?.validate();
   } catch (_err) {
@@ -93,7 +85,7 @@ async function save_config() {
     v-model:enabled="link.health_check.enable"
     :title="t('network.health_check.title')"
     width="600px"
-    @after-enter="on_modal_enter"
+    :switch-disabled="!ready"
   >
     <n-form ref="form_ref" :model="link.health_check" :rules="form_rules">
       <n-form-item path="probe.targets">
@@ -225,7 +217,7 @@ async function save_config() {
 
     <template #footer>
       <n-flex justify="end">
-        <n-button round type="primary" @click="save_config">
+        <n-button round type="primary" :disabled="!ready" @click="save_config">
           {{ t("common.update") }}
         </n-button>
       </n-flex>

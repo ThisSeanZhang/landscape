@@ -16,14 +16,14 @@ export interface PhysicalVlanDependent {
   dev: NetDev;
   vlanId?: number;
   parentBridge?: NetDev;
-  ethernetLink?: WanLink;
+  ethernetLinks: WanLink[];
   pppDependents: PhysicalPppDependent[];
 }
 
 export interface PhysicalNicEntry {
   dev: NetDev;
   parentBridge?: NetDev;
-  ethernetLink?: WanLink;
+  ethernetLinks: WanLink[];
   vlanDependents: PhysicalVlanDependent[];
   pppDependents: PhysicalPppDependent[];
 }
@@ -223,7 +223,7 @@ export function buildPhysicalInventory(
   const physicalNics: PhysicalNicEntry[] = physicalDevs.map((dev) => {
     const parentBridge = resolveParentBridge(dev);
 
-    const ethernetLink = wanLinks.find(
+    const ethernetLinks = wanLinks.filter(
       (link) => link.attach_iface_name === dev.name && link.kind.t !== "pppd",
     );
     const pppDependents = collectPppDependents(dev.name);
@@ -234,7 +234,7 @@ export function buildPhysicalInventory(
       dev: vlanDev,
       vlanId: vlanDev.vlan_id,
       parentBridge: resolveParentBridge(vlanDev),
-      ethernetLink: wanLinks.find(
+      ethernetLinks: wanLinks.filter(
         (link) =>
           link.attach_iface_name === vlanDev.name && link.kind.t !== "pppd",
       ),
@@ -244,7 +244,7 @@ export function buildPhysicalInventory(
     return {
       dev,
       parentBridge,
-      ethernetLink,
+      ethernetLinks,
       vlanDependents,
       pppDependents,
     };
