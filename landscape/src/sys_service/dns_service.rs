@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use hickory_proto::rr::RecordType;
-use landscape_common::event::hub::WanRouteEventReader;
+use landscape_common::event::hub::AppliedRoutesReader;
 use landscape_common::system::config::LanHostnameRuntimeConfig;
 use landscape_common::{
     domain::dns::error::{DnsConfigError, DnsError, DnsServiceError},
@@ -81,7 +81,7 @@ impl LandscapeDnsService {
         geo_site_service: GeoSiteService,
         dns_upstream_service: DnsUpstreamService,
         local_addrs: LocalAddrView,
-        wan_routes: WanRouteEventReader,
+        mut routes: AppliedRoutesReader,
         mut cache_config: watch::Receiver<CacheRuntimeConfig>,
         doh_config: watch::Receiver<DohRuntimeConfig>,
         cert_service: CertService,
@@ -125,6 +125,7 @@ impl LandscapeDnsService {
         let coordinator =
             Arc::new(DnsCoordinator::new(server, geo_site_service.matcher_registry(), source));
 
+        coordinator.apply_routes(&mut routes);
         // 创建即视为进入运行状态(server::new 已初始化运行):直接刷新各
         // flow 监听;状态由 `status_summary` 从运行资源投影,无需另行汇报
         match coordinator.refresh_all(FlowRuntimeRefreshKind::Full).await {
@@ -138,7 +139,7 @@ impl LandscapeDnsService {
                 tracing::error!(%error, "DNS service initial refresh failed");
             }
         }
-        coordinator.spawn_event_loop(receiver, wan_routes);
+        coordinator.spawn_event_loop(receiver, routes);
 
         let observer = coordinator.clone();
         landscape_common::concurrency::spawn_task(

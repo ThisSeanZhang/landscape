@@ -215,7 +215,7 @@ pub(crate) async fn build_app(
             geo_site_service.clone(),
             dns_upstream_service.clone(),
             route_service.local_addr_view(),
-            event_handle.subscribe_wan_route(),
+            event_handle.subscribe_applied_routes(),
             config_service.subscribe_dns_cache(),
             config_service.subscribe_doh(),
             cert_service.clone(),

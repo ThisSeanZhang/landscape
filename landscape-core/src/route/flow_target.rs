@@ -151,6 +151,7 @@ impl IpRouteService {
     /// maps in one batch.
     pub async fn sync_flow_wan_targets(&self, flow_configs: &[FlowConfig]) {
         let _sync_guard = self.flow_target_sync_lock.lock().await;
+        let started = self.route_revisions();
         let ipv4_wan_infos = self.clone_ipv4_wan_infos().await;
         let ipv6_wan_infos = self.clone_ipv6_wan_infos().await;
         let link_healths = self.clone_link_healths().await;
@@ -158,10 +159,12 @@ impl IpRouteService {
         let batch =
             collect_target_batch(flow_configs, &ipv4_wan_infos, &ipv6_wan_infos, &link_healths);
         match self.dataplane.replace_wan_targets(&batch).await {
-            Ok(outcome) if outcome.needs_cache_invalidation() => {
-                self.dataplane.invalidate_lan_cache();
+            Ok(outcome) => {
+                if outcome.needs_cache_invalidation() {
+                    self.dataplane.invalidate_lan_cache();
+                }
+                self.stage_flow_targets(&batch, Some(started));
             }
-            Ok(_) => {}
             Err(error) => tracing::error!(error = %error, "sync flow WAN targets failed"),
         }
     }
@@ -169,11 +172,14 @@ impl IpRouteService {
     /// Drop both WAN target selectors of `flow_id` (e.g. after the flow config
     /// is deleted).
     pub async fn clear_flow_wan_targets(&self, flow_id: FlowId) {
+        let _sync_guard = self.flow_target_sync_lock.lock().await;
         match self.dataplane.clear_wan_targets(flow_id).await {
-            Ok(outcome) if outcome.needs_cache_invalidation() => {
-                self.dataplane.invalidate_lan_cache();
+            Ok(outcome) => {
+                if outcome.needs_cache_invalidation() {
+                    self.dataplane.invalidate_lan_cache();
+                }
+                self.stage_flow_targets(&WanTargetBatch::clear(flow_id), None);
             }
-            Ok(_) => {}
             Err(error) => {
                 tracing::error!(flow_id, error = %error, "clear flow WAN targets failed");
             }

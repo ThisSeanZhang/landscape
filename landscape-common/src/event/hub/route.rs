@@ -1,6 +1,7 @@
 //! WAN state changes are published synchronously after the route state is updated.
 //! Consumers can re-read the current state if their broadcast reader lags.
 
+use crate::database::FlowId;
 use crate::{
     domain::{
         ddns::IpFamily,
@@ -8,7 +9,8 @@ use crate::{
     },
     route::RouteOwner,
 };
-use tokio::sync::broadcast;
+use std::collections::HashMap;
+use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 const ROUTE_CAPACITY: usize = 64;
@@ -38,6 +40,25 @@ pub struct WanLinkHealthEvent {
     /// Snapshot at the moment of the transition.
     pub info: WanLinkHealthInfo,
 }
+
+/// A generation changes even if a link redials with the same addresses.
+/// An absent entry means Landscape has not yet observed this exit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AppliedRoute {
+    pub generation: u64,
+    pub available: bool,
+}
+
+/// Latest successfully synchronized exits. Flow 0 is the default route.
+/// Keep withdrawn entries so a slow observer can distinguish a withdrawal
+/// from a route it has never seen, even after multiple coalesced changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppliedRoutes {
+    pub ipv4: HashMap<FlowId, AppliedRoute>,
+    pub ipv6: HashMap<FlowId, AppliedRoute>,
+}
+
+pub type AppliedRoutesReader = watch::Receiver<AppliedRoutes>;
 
 pub type WanRouteEventReader = broadcast::Receiver<WanRouteEvent>;
 pub type WanLinkHealthEventReader = broadcast::Receiver<WanLinkHealthEvent>;
@@ -92,6 +113,7 @@ impl WanChangeEventReader {
 /// enqueueing updates on the asynchronous device dispatcher.
 #[derive(Clone)]
 pub struct RouteEventSender {
+    pub(super) applied: watch::Sender<AppliedRoutes>,
     pub(super) routes: broadcast::Sender<WanRouteEvent>,
     pub(super) health: broadcast::Sender<WanLinkHealthEvent>,
 }
@@ -99,6 +121,7 @@ pub struct RouteEventSender {
 impl Default for RouteEventSender {
     fn default() -> Self {
         Self {
+            applied: watch::channel(AppliedRoutes::default()).0,
             routes: broadcast::channel(ROUTE_CAPACITY).0,
             health: broadcast::channel(HEALTH_CAPACITY).0,
         }
@@ -106,6 +129,10 @@ impl Default for RouteEventSender {
 }
 
 impl RouteEventSender {
+    pub fn send_applied(&self, routes: AppliedRoutes) {
+        self.applied.send_replace(routes);
+    }
+
     pub fn send_route(&self, event: WanRouteEvent) {
         let _ = self.routes.send(event);
     }

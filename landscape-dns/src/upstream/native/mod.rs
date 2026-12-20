@@ -365,9 +365,21 @@ pub(crate) struct UpstreamSnapshot {
     pub(crate) background_dials: usize,
 }
 
+/// Only proactive connections depend on Landscape's route availability.
+/// A real lookup can still use an externally managed route.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Warmup {
+    pub ipv4: bool,
+    pub ipv6: bool,
+}
+
+#[cfg(any(test, feature = "bench"))]
+const ALL_FAMILIES: Warmup = Warmup { ipv4: true, ipv6: true };
+
 /// The connection pool for one (mark, upstream) pair.
 #[derive(Debug)]
 pub(crate) struct UpstreamPool {
+    warmup: Warmup,
     flow_id: u32,
     dns_mark: u32,
     upstream_id: Uuid,
@@ -397,6 +409,7 @@ impl UpstreamPool {
     ///
     /// `tls_config` is an injection point: production passes `None` (platform
     /// verifier); tests pass a prepared config that trusts a test CA.
+    #[cfg(any(test, feature = "bench"))]
     pub(crate) fn new(
         flow_id: u32,
         dns_mark: u32,
@@ -404,6 +417,26 @@ impl UpstreamPool {
         provider: crate::upstream::native::mark::MarkRuntimeProvider,
         settings: &PoolSettings,
         tls_config: Option<Arc<rustls::ClientConfig>>,
+    ) -> Option<Arc<Self>> {
+        Self::new_with_warmup(
+            flow_id,
+            dns_mark,
+            upstream,
+            provider,
+            settings,
+            tls_config,
+            ALL_FAMILIES,
+        )
+    }
+
+    pub(super) fn new_with_warmup(
+        flow_id: u32,
+        dns_mark: u32,
+        upstream: &DnsUpstreamConfig,
+        provider: crate::upstream::native::mark::MarkRuntimeProvider,
+        settings: &PoolSettings,
+        tls_config: Option<Arc<rustls::ClientConfig>>,
+        warmup: Warmup,
     ) -> Option<Arc<Self>> {
         let config = PoolConfig::from_settings(&upstream.mode, settings);
         let connectors = transports::build_connectors(
@@ -424,6 +457,7 @@ impl UpstreamPool {
 
         let clock: Arc<dyn Clock> = Arc::new(MonotonicClock);
         let pool = Arc::new(Self {
+            warmup,
             flow_id,
             dns_mark,
             upstream_id: upstream.id,
@@ -463,6 +497,7 @@ impl UpstreamPool {
         clock: Arc<dyn Clock>,
     ) -> Arc<Self> {
         let pool = Arc::new(Self {
+            warmup: ALL_FAMILIES,
             flow_id: 7,
             dns_mark: 0x8000,
             upstream_id: Uuid::new_v4(),
@@ -1352,7 +1387,7 @@ impl UpstreamPool {
     /// first real query does not pay a cold TLS/QUIC handshake. Runs until
     /// the pool is dropped (Weak upgrade fails).
     fn spawn_warmup(self: &Arc<Self>) {
-        if self.config.min_conns == 0 {
+        if self.config.min_conns == 0 || !(self.warmup.ipv4 || self.warmup.ipv6) {
             return;
         }
         let weak = Arc::downgrade(self);
@@ -1380,7 +1415,10 @@ impl UpstreamPool {
             .connectors
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.transport() == DnsTransport::Stream)
+            .filter(|(_, c)| {
+                c.transport() == DnsTransport::Stream
+                    && if c.ip().is_ipv4() { self.warmup.ipv4 } else { self.warmup.ipv6 }
+            })
             .map(|(i, _)| i)
             .collect();
         for &i in &stream_idx {

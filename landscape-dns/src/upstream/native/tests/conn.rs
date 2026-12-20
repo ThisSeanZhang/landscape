@@ -1214,3 +1214,21 @@ async fn stale_timeout_preserves_fresh_response_in_either_completion_order() {
         assert_eq!(ep.dials(), 2);
     }
 }
+
+#[tokio::test]
+async fn withdrawn_family_skips_warmup_and_maintenance_but_accepts_queries() {
+    let connector = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    let config = PoolConfig::for_mode(&DnsUpstreamMode::Tls { domain: "example.com".into() });
+    let pool = UpstreamPool::with_connectors(vec![connector.clone()], config);
+    // Drop the background worker's weak handle and drive maintenance explicitly.
+    let mut pool = Arc::try_unwrap(pool).unwrap();
+    pool.warmup.ipv4 = false;
+    let pool = Arc::new(pool);
+    pool.warm_up_to_min().await;
+    pool.maintain().await;
+    assert_eq!(connector.dials(), 0);
+
+    connector.push(Ok(ok_answer()));
+    pool.lookup("example.com.", RecordType::A).await.unwrap();
+    assert_eq!(connector.dials(), 1);
+}

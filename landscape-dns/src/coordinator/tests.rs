@@ -121,7 +121,7 @@ async fn udp_bind_failure_recovers_without_a_config_change() {
             .await;
     Arc::get_mut(&mut coordinator).unwrap().server.udp_listener_addr = addr;
     let (_events, receiver) = tokio::sync::mpsc::channel(1);
-    let (_wan, wan_routes) = tokio::sync::broadcast::channel(1);
+    let (_wan, wan_routes) = tokio::sync::watch::channel(Default::default());
     coordinator.spawn_event_loop(receiver, wan_routes);
     coordinator.refresh_all(FlowRuntimeRefreshKind::Full).await.unwrap();
     assert_eq!(coordinator.server.failed_flow_ids().await, vec![1]);
@@ -137,12 +137,9 @@ async fn udp_bind_failure_recovers_without_a_config_change() {
 }
 
 #[tokio::test]
-async fn wan_change_replaces_the_resolver_in_an_installed_rule_even_after_lag() {
-    use landscape_common::event::hub::{WanRouteEvent, WanRouteEventKind};
-    use landscape_common::{
-        domain::{ddns::IpFamily, dns::config::DnsUpstreamConfig},
-        route::RouteOwner,
-    };
+async fn applied_routes_replace_installed_resolvers_even_when_changes_coalesce() {
+    use landscape_common::domain::dns::config::DnsUpstreamConfig;
+    use landscape_common::event::hub::{AppliedRoute, AppliedRoutes};
     use tokio::time::{Duration, timeout};
 
     let coordinator = test_coordinator(Arc::new(FakeSource { flow_rules: HashMap::new() })).await;
@@ -157,22 +154,24 @@ async fn wan_change_replaces_the_resolver_in_an_installed_rule_even_after_lag() 
     let first = resolver.current();
 
     let (_events, receiver) = tokio::sync::mpsc::channel(1);
-    let (wan, wan_routes) = tokio::sync::broadcast::channel(1);
-    let change = WanRouteEvent {
-        owner: RouteOwner::Link(uuid::Uuid::new_v4()),
-        family: IpFamily::Ipv4,
-        kind: WanRouteEventKind::Removed,
-    };
-    // Lose the IPv4 event. Only the IPv6 event fits in the queue.
-    wan.send(change.clone()).unwrap();
-    wan.send(WanRouteEvent { family: IpFamily::Ipv6, ..change.clone() }).unwrap();
+    let (wan, wan_routes) = tokio::sync::watch::channel(AppliedRoutes::default());
+    let active = AppliedRoute { generation: 1, available: true };
+    // Two updates before the observer runs. IPv4 must remain visible.
+    wan.send_modify(|routes| {
+        routes.ipv4.insert(0, active);
+    });
+    wan.send_modify(|routes| {
+        routes.ipv6.insert(0, active);
+    });
     coordinator.spawn_event_loop(receiver, wan_routes);
     timeout(Duration::from_secs(3), async {
         while Arc::ptr_eq(&first, &resolver.current()) {
             tokio::task::yield_now().await;
         }
         let second = resolver.current();
-        wan.send(WanRouteEvent { kind: WanRouteEventKind::Upserted, ..change }).unwrap();
+        wan.send_modify(|routes| {
+            routes.ipv4.get_mut(&0).unwrap().generation += 1;
+        });
         while Arc::ptr_eq(&second, &resolver.current()) {
             tokio::task::yield_now().await;
         }

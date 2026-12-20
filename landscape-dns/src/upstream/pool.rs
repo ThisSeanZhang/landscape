@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock, Weak};
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::{ddns::IpFamily, dns::config::DnsUpstreamConfig};
+use landscape_common::{
+    domain::{dns::config::DnsUpstreamConfig, flow::mark::FLOW_ID_MASK},
+    event::hub::AppliedRoutes,
+};
 use uuid::Uuid;
 
 use crate::upstream::{LandscapeResolver, create_resolver};
@@ -37,7 +40,16 @@ impl PooledResolver {
 /// removing the last rule releases its connections once in-flight queries finish.
 #[derive(Debug, Default)]
 pub struct ResolvePool {
-    resolvers: RwLock<HashMap<ResolverKey, Weak<PooledResolver>>>,
+    index: RwLock<ResolverIndex>,
+}
+
+#[derive(Debug, Default)]
+struct ResolverIndex {
+    resolvers: HashMap<ResolverKey, Weak<PooledResolver>>,
+    // Rebuilding an upstream invalidates its lookup key before all rules
+    // switch over. Keep observing every live generation if a refresh fails.
+    subscribers: Vec<(u32, Weak<PooledResolver>)>,
+    routes: AppliedRoutes,
 }
 
 impl ResolvePool {
@@ -52,16 +64,18 @@ impl ResolvePool {
     ) -> Option<Arc<PooledResolver>> {
         let key = (dns_mark, upstream.id);
         if let Some(resolver) = self
-            .resolvers
+            .index
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .resolvers
             .get(&key)
             .and_then(Weak::upgrade)
         {
             return Some(resolver);
         }
 
-        let mut resolvers = self.resolvers.write().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
+        let ResolverIndex { resolvers, routes, subscribers } = &mut *index;
         if let Some(resolver) = resolvers.get(&key).and_then(Weak::upgrade) {
             return Some(resolver);
         }
@@ -69,34 +83,48 @@ impl ResolvePool {
         let resolver = Arc::new(PooledResolver {
             flow_id,
             upstream: upstream.clone(),
-            active: ArcSwap::from_pointee(create_resolver(flow_id, dns_mark, upstream.clone())?),
+            active: ArcSwap::from_pointee(create_resolver(
+                flow_id,
+                dns_mark,
+                upstream.clone(),
+                routes,
+            )?),
         });
+        subscribers.retain(|(_, weak)| weak.strong_count() != 0);
+        subscribers.push((dns_mark, Arc::downgrade(&resolver)));
         resolvers.insert(key, Arc::downgrade(&resolver));
         Some(resolver)
     }
 
-    /// Replace transports in live rules without rebuilding listeners, matchers
-    /// or redirect state. A lagged observer cannot tell which family changed.
-    pub(crate) fn restart_for_wan(&self, family: Option<IpFamily>) -> usize {
-        let live: Vec<_> = self
-            .resolvers
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter_map(|(&(mark, _), weak)| Some((mark, weak.upgrade()?)))
-            .collect();
+    /// Only replace transports whose actual socket route changed. Direct and
+    /// Redirect rules can share a mark across multiple owning flows.
+    pub(crate) fn apply_routes(&self, routes: AppliedRoutes) -> usize {
+        let live: Vec<_> = {
+            let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
+            let old = std::mem::replace(&mut index.routes, routes.clone());
+            index
+                .subscribers
+                .iter()
+                .filter_map(|(mark, weak)| {
+                    let mark = *mark;
+                    let resolver = weak.upgrade()?;
+                    let id = mark & u32::from(FLOW_ID_MASK);
+                    let changed = resolver.upstream.ips.iter().any(|ip| {
+                        if ip.is_ipv4() {
+                            old.ipv4.get(&id) != routes.ipv4.get(&id)
+                        } else {
+                            old.ipv6.get(&id) != routes.ipv6.get(&id)
+                        }
+                    });
+                    changed.then_some((mark, resolver))
+                })
+                .collect()
+        };
         // TLS configuration and warm-up must not run under the index lock.
         let mut restarted = 0;
         for (mark, resolver) in live {
             let upstream = &resolver.upstream;
-            if !upstream.ips.iter().any(|ip| match family {
-                Some(IpFamily::Ipv4) => ip.is_ipv4(),
-                Some(IpFamily::Ipv6) => ip.is_ipv6(),
-                None => true,
-            }) {
-                continue;
-            }
-            if let Some(next) = create_resolver(resolver.flow_id, mark, upstream.clone()) {
+            if let Some(next) = create_resolver(resolver.flow_id, mark, upstream.clone(), &routes) {
                 resolver.active.store(Arc::new(next));
                 restarted += 1;
             } else {
@@ -106,23 +134,22 @@ impl ResolvePool {
         restarted
     }
 
-    /// Unconditionally drops every resolver for the given upstream ids. Old
-    /// instances stay alive until the last `Arc` (in-flight queries, rules)
-    /// is released, then their connections close naturally.
+    /// Disallow reuse while installed rules retain their route subscriptions.
     pub(crate) fn invalidate(&self, upstream_ids: &HashSet<Uuid>) {
         if upstream_ids.is_empty() {
             return;
         }
-        self.resolvers
+        self.index
             .write()
             .unwrap_or_else(|e| e.into_inner())
+            .resolvers
             .retain(|(_, upstream_id), _| !upstream_ids.contains(upstream_id));
     }
 
     /// Test-only snapshot of the current pool keys.
     #[cfg(test)]
     pub(crate) fn keys(&self) -> Vec<(u32, Uuid)> {
-        self.resolvers.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+        self.index.read().unwrap_or_else(|e| e.into_inner()).resolvers.keys().copied().collect()
     }
 }
 
@@ -167,9 +194,23 @@ mod tests {
         let old = a.current();
         let weak = Arc::downgrade(&old);
 
-        assert_eq!(pool.restart_for_wan(Some(IpFamily::Ipv6)), 0);
+        use landscape_common::event::hub::AppliedRoute;
+
+        let redirect = pool.get_or_create(1, 0x8005, &upstream).unwrap();
+        let original = redirect.current();
+        let mut routes = AppliedRoutes::default();
+        let active = AppliedRoute { generation: 1, available: true };
+        routes.ipv6.insert(0, active);
+        routes.ipv4.insert(1, active);
+        assert_eq!(pool.apply_routes(routes.clone()), 0);
         assert!(Arc::ptr_eq(&old, &a.current()));
-        assert_eq!(pool.restart_for_wan(Some(IpFamily::Ipv4)), 1);
+        routes.ipv4.insert(0, active);
+        assert_eq!(pool.apply_routes(routes.clone()), 1);
+        assert!(Arc::ptr_eq(&original, &redirect.current()));
+        assert_eq!(pool.apply_routes(routes.clone()), 0);
+        routes.ipv4.insert(5, active);
+        assert_eq!(pool.apply_routes(routes), 1);
+        assert!(!Arc::ptr_eq(&original, &redirect.current()));
         assert!(!Arc::ptr_eq(&old, &b.current()));
         assert!(Arc::ptr_eq(&a.current(), &b.current()));
         // Only an in-flight lookup can still own the retired resolver.
@@ -191,6 +232,25 @@ mod tests {
         let b_kept = pool.get_or_create(7, 0x8000, &upstream_b).unwrap();
         assert!(!Arc::ptr_eq(&a, &a_rebuilt));
         assert!(Arc::ptr_eq(&b, &b_kept));
+    }
+
+    #[tokio::test]
+    async fn invalidated_resolver_still_receives_routes_until_rules_release_it() {
+        let pool = ResolvePool::default();
+        let upstream = upstream();
+        let old_rule = pool.get_or_create(7, 0x8000, &upstream).unwrap();
+        let old = old_rule.current();
+        pool.invalidate(&HashSet::from([upstream.id]));
+        // Only one dependent rule managed to refresh.
+        let refreshed = pool.get_or_create(7, 0x8000, &upstream).unwrap();
+        let mut routes = AppliedRoutes::default();
+        routes.ipv4.entry(0).or_default().generation = 1;
+        assert_eq!(pool.apply_routes(routes.clone()), 2);
+        assert!(!Arc::ptr_eq(&old, &old_rule.current()));
+        drop(old_rule);
+        routes.ipv4.entry(0).or_default().generation += 1;
+        assert_eq!(pool.apply_routes(routes), 1);
+        assert!(Arc::ptr_eq(&refreshed, &pool.get_or_create(7, 0x8000, &upstream).unwrap()));
     }
 
     #[tokio::test]

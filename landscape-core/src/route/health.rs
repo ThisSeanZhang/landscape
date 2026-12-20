@@ -56,7 +56,12 @@ impl IpRouteService {
             let from = lock.get(&info.link_id).map_or(WanLinkHealthState::Unknown, |old| old.state);
             let to = info.state;
             lock.insert(info.link_id, info.clone());
-            (from != to).then_some(WanLinkHealthEvent { link_id: info.link_id, from, to, info })
+            (from != to).then(|| {
+                self.default_inputs_changed(
+                    from == WanLinkHealthState::Unhealthy || to == WanLinkHealthState::Unhealthy,
+                );
+                WanLinkHealthEvent { link_id: info.link_id, from, to, info }
+            })
         };
         if let Some(event) = flip {
             self.refresh_default_router().await;
@@ -70,9 +75,13 @@ impl IpRouteService {
         &self,
         link_id: Uuid,
     ) -> Option<WanLinkHealthEvent> {
-        let removed = self.link_healths.write().await.remove(&link_id);
-        removed.and_then(|old| {
-            (old.state != WanLinkHealthState::Unknown).then_some(WanLinkHealthEvent {
+        let mut healths = self.link_healths.write().await;
+        healths.remove(&link_id).and_then(|old| {
+            if old.state == WanLinkHealthState::Unknown {
+                return None;
+            }
+            self.default_inputs_changed(old.state == WanLinkHealthState::Unhealthy);
+            Some(WanLinkHealthEvent {
                 link_id,
                 from: old.state,
                 to: WanLinkHealthState::Unknown,

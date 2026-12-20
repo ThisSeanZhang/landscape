@@ -23,8 +23,9 @@ pub use ipv6::{
 };
 pub use lan_device::{LanDeviceChange, LanDeviceEvent, LanDeviceEventReader, LanDeviceEventSender};
 pub use route::{
-    RouteEventSender, WanChangeEvent, WanChangeEventReader, WanLinkHealthEvent,
-    WanLinkHealthEventReader, WanRouteEvent, WanRouteEventKind, WanRouteEventReader,
+    AppliedRoute, AppliedRoutes, AppliedRoutesReader, RouteEventSender, WanChangeEvent,
+    WanChangeEventReader, WanLinkHealthEvent, WanLinkHealthEventReader, WanRouteEvent,
+    WanRouteEventKind, WanRouteEventReader,
 };
 
 use tokio::sync::{broadcast, mpsc};
@@ -239,6 +240,7 @@ impl EventHub {
         } = self;
 
         let handle = EventHubHandle::new(
+            route_events.applied.subscribe(),
             route_events.routes.subscribe(),
             route_events.health.subscribe(),
             broadcast_tx.clone(),

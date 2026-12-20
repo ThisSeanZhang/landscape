@@ -44,27 +44,6 @@ fn affects_default_router(owner: &RouteOwner, target: &WanRouteTarget) -> bool {
     target.info.default_route || is_failover_backup_link(owner, target)
 }
 
-fn reconcile_wan_route(
-    routes: &mut WanRoutesByOwner,
-    owner: &RouteOwner,
-    target: WanRouteTarget,
-) -> WanRouteUpdate {
-    match routes.get(owner) {
-        // The whole entry (info + link_chain_id) participates in the
-        // comparison: a chain change must re-trigger the flow-target join
-        // so the eBPF selector values pick up the new chain.
-        Some(old) if old == &target => WanRouteUpdate::Noop,
-        _ => {
-            let mut refresh_default_router = affects_default_router(owner, &target);
-            if let Some(old_target) = routes.insert(owner.clone(), target) {
-                refresh_default_router =
-                    refresh_default_router || affects_default_router(owner, &old_target);
-            }
-            WanRouteUpdate::Changed { refresh_default_router }
-        }
-    }
-}
-
 type OwnerSortKey<'a> = (u8, [u8; 16], &'a str);
 type DefaultCandidateSortKey<'a> = (&'a str, u16, OwnerSortKey<'a>);
 type BackupCandidateSortKey<'a> = (bool, DefaultCandidateSortKey<'a>);
@@ -401,6 +380,25 @@ pub(crate) fn kernel_wan_policy_targets(routes: &WanRoutesByOwner) -> Vec<WanRou
 }
 
 impl IpRouteService {
+    fn reconcile_wan_route(
+        &self,
+        family: IpFamily,
+        routes: &mut WanRoutesByOwner,
+        owner: &RouteOwner,
+        target: WanRouteTarget,
+    ) -> WanRouteUpdate {
+        // A chain change must also trigger the flow-target join.
+        if routes.get(owner) == Some(&target) {
+            return WanRouteUpdate::Noop;
+        }
+        let affects_default = affects_default_router(owner, &target);
+        let old = routes.insert(owner.clone(), target);
+        let refresh_default_router = affects_default
+            || old.as_ref().is_some_and(|target| affects_default_router(owner, target));
+        self.session_changed(family, old.as_ref(), refresh_default_router);
+        WanRouteUpdate::Changed { refresh_default_router }
+    }
+
     pub(crate) async fn clone_ipv4_wan_infos(&self) -> WanRoutesByOwner {
         clone_locked_state(&self.ipv4_wan_ifaces).await
     }
@@ -444,6 +442,9 @@ impl IpRouteService {
             } else {
                 intents.ipv6_links.remove(&link_id)
             };
+            if v4_changed || v6_changed {
+                self.default_inputs_changed(false);
+            }
             v4_changed || v6_changed
         };
         if changed {
@@ -483,7 +484,7 @@ impl IpRouteService {
     pub async fn insert_ipv4_wan_route(&self, owner: &RouteOwner, target: WanRouteTarget) {
         let update = {
             let mut lock = self.ipv4_wan_ifaces.write().await;
-            reconcile_wan_route(&mut lock, owner, target)
+            self.reconcile_wan_route(IpFamily::Ipv4, &mut lock, owner, target)
         };
         let changed = !matches!(update, WanRouteUpdate::Noop);
         let refreshed = matches!(update, WanRouteUpdate::Changed { refresh_default_router: true });
@@ -500,7 +501,7 @@ impl IpRouteService {
     pub async fn insert_ipv6_wan_route(&self, owner: &RouteOwner, target: WanRouteTarget) {
         let update = {
             let mut lock = self.ipv6_wan_ifaces.write().await;
-            reconcile_wan_route(&mut lock, owner, target)
+            self.reconcile_wan_route(IpFamily::Ipv6, &mut lock, owner, target)
         };
         let changed = !matches!(update, WanRouteUpdate::Noop);
 
@@ -511,7 +512,12 @@ impl IpRouteService {
     }
 
     pub async fn remove_ipv4_wan_route(&self, owner: &RouteOwner) {
-        let removed = self.ipv4_wan_ifaces.write().await.remove(owner);
+        let removed = {
+            let mut routes = self.ipv4_wan_ifaces.write().await;
+            routes.remove(owner).inspect(|old| {
+                self.session_changed(IpFamily::Ipv4, Some(old), affects_default_router(owner, old))
+            })
+        };
         // Losing the last PPP address flushes kernel routes even if the same
         // address comes back before the worker consumes the removal notification.
         if let Some(entry) = &removed
@@ -552,7 +558,12 @@ impl IpRouteService {
     }
 
     pub async fn remove_ipv6_wan_route(&self, owner: &RouteOwner) {
-        let removed = self.ipv6_wan_ifaces.write().await.remove(owner);
+        let removed = {
+            let mut routes = self.ipv6_wan_ifaces.write().await;
+            routes.remove(owner).inspect(|old| {
+                self.session_changed(IpFamily::Ipv6, Some(old), affects_default_router(owner, old))
+            })
+        };
         let had_removed = removed.is_some();
         self.apply_removed_ipv6_wan_route(owner, removed).await;
         if had_removed {
@@ -594,6 +605,7 @@ impl IpRouteService {
 
     pub async fn refresh_default_router(&self) {
         let mut sync = self.default_router_sync.lock().await;
+        let (started_v4, started_v6) = self.route_revisions();
         let healths = self.clone_link_healths().await;
         let (has_v4_intent, has_v6_intent) = self.default_route_intents().await;
 
@@ -619,9 +631,14 @@ impl IpRouteService {
             if let Some(changed) =
                 sync_default_ipv4_wan_route(&*self.dataplane, ipv4_default.as_ref()).await
             {
-                sync.last_v4 = Some(ipv4_default);
+                sync.last_v4 = Some(ipv4_default.clone());
                 applied |= changed;
             }
+        }
+        if sync.last_v4.as_ref() == Some(&ipv4_default) {
+            self.route_changes().v4.set_default(started_v4, ipv4_default.as_ref());
+        } else {
+            self.route_changes().v4.require_default_refresh();
         }
 
         if v6_changed {
@@ -633,9 +650,14 @@ impl IpRouteService {
             if let Some(changed) =
                 sync_default_ipv6_wan_route(&*self.dataplane, ipv6_default.as_ref()).await
             {
-                sync.last_v6 = Some(ipv6_default);
+                sync.last_v6 = Some(ipv6_default.clone());
                 applied |= changed;
             }
+        }
+        if sync.last_v6.as_ref() == Some(&ipv6_default) {
+            self.route_changes().v6.set_default(started_v6, ipv6_default.as_ref());
+        } else {
+            self.route_changes().v6.require_default_refresh();
         }
 
         if applied {
@@ -749,11 +771,14 @@ impl IpRouteService {
                 loop {
                     tokio::select! {
                         _ = service.kernel_default_notify.notified() => {}
-                        _ = ticker.tick() => service.check_ppp_default_ipv4().await,
+                        _ = ticker.tick() => {
+                            service.check_ppp_default_ipv4().await;
+                            if service.default_refresh_pending() {
+                                service.refresh_default_router().await;
+                            }
+                        },
                     }
-                    service.reconcile_kernel_wan_policy_ipv4().await;
-                    service.reconcile_kernel_default_ipv4().await;
-                    service.reconcile_kernel_default_ipv6().await;
+                    service.reconcile_kernel_routes().await;
                 }
             },
         );
@@ -767,6 +792,7 @@ impl IpRouteService {
             let mut lock = self.ipv4_wan_ifaces.write().await;
             lock.retain(|key, value| {
                 if value.info.is_docker {
+                    self.session_changed(IpFamily::Ipv4, Some(value), true);
                     removed_ipv4_owners.push(key.clone());
                 }
                 !value.info.is_docker
@@ -778,6 +804,7 @@ impl IpRouteService {
             let mut lock = self.ipv6_wan_ifaces.write().await;
             lock.retain(|key, value| {
                 if value.info.is_docker {
+                    self.session_changed(IpFamily::Ipv6, Some(value), true);
                     removed_ipv6_owners.push(key.clone());
                 }
                 !value.info.is_docker

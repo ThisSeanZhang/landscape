@@ -90,20 +90,29 @@ pub(crate) fn create_resolver(
     flow_id: u32,
     mark_value: u32,
     config: DnsUpstreamConfig,
+    routes: &landscape_common::event::hub::AppliedRoutes,
 ) -> Option<LandscapeResolver> {
+    #[cfg(not(feature = "pool-native"))]
+    let _ = routes;
     // Opt-in gate: only explicitly opted-in upstreams use the self-managed pool.
     if config.use_experimental_pool.unwrap_or(false) {
         #[cfg(feature = "pool-native")]
         {
             let provider =
                 native::mark::MarkRuntimeProvider::new(mark_value, config.bind_config.clone());
-            return native::UpstreamPool::new(
+            let id = mark_value & u32::from(landscape_common::domain::flow::mark::FLOW_ID_MASK);
+            let warmup = native::Warmup {
+                ipv4: routes.ipv4.get(&id).is_none_or(|r| r.available),
+                ipv6: routes.ipv6.get(&id).is_none_or(|r| r.available),
+            };
+            return native::UpstreamPool::new_with_warmup(
                 flow_id,
                 mark_value,
                 &config,
                 provider,
                 &native::pool_config::PoolSettings::default(),
                 None,
+                warmup,
             )
             .map(LandscapeResolver::Native);
         }
@@ -129,7 +138,7 @@ mod tests {
                 use_experimental_pool: opt_in,
                 ..Default::default()
             };
-            let resolver = create_resolver(7, 0x8007, config).unwrap();
+            let resolver = create_resolver(7, 0x8007, config, &Default::default()).unwrap();
             let expect_native = opt_in == Some(true) && cfg!(feature = "pool-native");
             assert_eq!(matches!(resolver, LandscapeResolver::Legacy(_)), !expect_native);
         }

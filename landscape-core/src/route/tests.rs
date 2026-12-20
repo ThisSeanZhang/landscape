@@ -1122,6 +1122,7 @@ struct RecordingRouteDataplane {
     fail_next_v6: std::sync::atomic::AtomicBool,
     policy_calls: std::sync::Mutex<Vec<Vec<WanRouteTarget>>>,
     fail_next_policy: std::sync::atomic::AtomicBool,
+    fail_next_selector: std::sync::atomic::AtomicBool,
     wan_slots_v4: std::sync::Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
     wan_slots_v6: std::sync::Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
     wan_modes_v4:
@@ -1201,6 +1202,10 @@ impl landscape_common::route::dataplane::RouteTableDataplane for RecordingRouteD
         &self,
         batch: &WanTargetBatch,
     ) -> Result<PublishOutcome, PublishError> {
+        if self.fail_next_selector.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(PublishError::new("simulated selector failure"));
+        }
+
         fn active_targets(
             candidates: &[WanTargetCandidate],
         ) -> Vec<((u32, bool, bool, u16), u128)> {
@@ -2667,4 +2672,177 @@ fn sync_flow_wan_targets_skips_cache_invalidation_on_weight_swing_and_invalidate
         service.clear_flow_wan_targets(5).await;
         assert_eq!(dataplane.lan_cache_invalidations(), inv_before_clear + 1);
     });
+}
+
+#[tokio::test]
+async fn applied_routes_wait_for_kernel_and_retry_families_independently() {
+    let hub = landscape_common::event::hub::EventHub::new();
+    let dp = Arc::new(RecordingRouteDataplane::default());
+    let service = IpRouteService::with_events(dp.clone(), hub.route_sender());
+    let handle = hub.spawn();
+    let mut reader = handle.subscribe_applied_routes();
+    let link = named_uuid("wan1");
+    service
+        .insert_ipv4_link_route(link, ipv4_wan_route("wan1", Ipv4Addr::new(192, 0, 2, 10)))
+        .await;
+    service.insert_ipv6_link_route(link, ipv6_wan_default_route("wan1")).await;
+    assert!(!reader.has_changed().unwrap());
+
+    dp.set_fail_next_policy();
+    service.reconcile_kernel_routes().await;
+    {
+        let routes = reader.borrow_and_update();
+        assert!(routes.ipv4.is_empty());
+        assert!(routes.ipv6[&0].available);
+    }
+    service.reconcile_kernel_routes().await;
+    assert!(reader.borrow_and_update().ipv4[&0].available);
+    service.remove_ipv4_link_route(link).await;
+    dp.set_fail_next();
+    service.reconcile_kernel_routes().await;
+    assert!(!reader.has_changed().unwrap());
+    service.reconcile_kernel_routes().await;
+    assert!(!reader.borrow_and_update().ipv4[&0].available);
+    service.reconcile_kernel_routes().await;
+    assert!(!reader.has_changed().unwrap());
+    assert_eq!(handle.subscribe_applied_routes().borrow().ipv4[&0].generation, 2);
+}
+
+#[tokio::test]
+async fn applied_default_tracks_effective_health_and_intent_changes() {
+    let (service, hub) = test_ip_route_with_events();
+    let mut reader = hub.subscribe_applied_routes();
+    let primary = named_uuid("wan1");
+    let mut backup = ipv4_wan_route("wan2", Ipv4Addr::new(192, 0, 2, 2));
+    backup.info.default_route = false;
+    service.insert_ipv4_link_route(named_uuid("wan2"), backup).await;
+    service.reconcile_kernel_routes().await;
+    assert!(!reader.has_changed().unwrap());
+    service.set_link_default_intent(primary, true, false).await;
+    service.reconcile_kernel_routes().await;
+    assert!(reader.borrow_and_update().ipv4[&0].available);
+    service
+        .insert_ipv4_link_route(primary, ipv4_wan_route("wan1", Ipv4Addr::new(192, 0, 2, 3)))
+        .await;
+    service.reconcile_kernel_routes().await;
+    assert_eq!(reader.borrow_and_update().ipv4[&0].generation, 2);
+    service.update_link_health(health_info(primary, WanLinkHealthState::Healthy)).await;
+    service.reconcile_kernel_routes().await;
+    assert!(!reader.has_changed().unwrap());
+    for (generation, state) in
+        [(3, WanLinkHealthState::Unhealthy), (4, WanLinkHealthState::Healthy)]
+    {
+        service.update_link_health(health_info(primary, state)).await;
+        assert!(!reader.has_changed().unwrap());
+        service.reconcile_kernel_routes().await;
+        assert_eq!(reader.borrow_and_update().ipv4[&0].generation, generation);
+    }
+    service.remove_ipv4_link_route(primary).await;
+    service.reconcile_kernel_routes().await;
+    assert!(reader.borrow_and_update().ipv4[&0].available);
+    service.clear_link_default_intent(primary).await;
+    service.reconcile_kernel_routes().await;
+    assert!(!reader.borrow_and_update().ipv4[&0].available);
+}
+
+#[tokio::test]
+async fn applied_flows_track_same_address_redial_and_selector_removal() {
+    let (service, hub) = test_ip_route_with_events();
+    let mut reader = hub.subscribe_applied_routes();
+    let owner = link_owner("wan1");
+    let route = ipv4_wan_route("wan1", Ipv4Addr::new(192, 0, 2, 3));
+    let mut backup = ipv4_wan_route("wan2", Ipv4Addr::new(192, 0, 2, 4));
+    backup.info.default_route = false;
+    service.insert_ipv4_wan_route(&owner, route.clone()).await;
+    service.insert_ipv4_wan_route(&link_owner("wan2"), backup).await;
+    let flows = [
+        flow_config(7, true, vec![iface_target("wan1", 1)]),
+        flow_config(8, true, vec![iface_target("wan2", 1)]),
+    ];
+    service.sync_flow_wan_targets(&flows).await;
+    service.reconcile_kernel_routes().await;
+    assert_eq!(reader.borrow_and_update().ipv4[&7].generation, 1);
+    let started = service.route_revisions();
+    let old_batch = collect_target_batch(
+        &flows,
+        &service.clone_ipv4_wan_infos().await,
+        &HashMap::new(),
+        &HashMap::new(),
+    );
+    service.remove_ipv4_wan_route(&owner).await;
+    service.insert_ipv4_wan_route(&owner, route).await;
+    // The old selector write finishes after redial. Only the default route
+    // can be published until the next selector refresh has succeeded.
+    service.stage_flow_targets(&old_batch, Some(started));
+    service.reconcile_kernel_routes().await;
+    {
+        let routes = reader.borrow_and_update();
+        assert_eq!(routes.ipv4[&0].generation, 2);
+        assert_eq!(routes.ipv4[&7].generation, 1);
+    }
+    service.sync_flow_wan_targets(&flows).await;
+    service.reconcile_kernel_routes().await;
+    {
+        let routes = reader.borrow_and_update();
+        assert_eq!(routes.ipv4[&0].generation, 2);
+        assert_eq!(routes.ipv4[&7].generation, 2);
+        assert_eq!(routes.ipv4[&8].generation, 1);
+    }
+    service.sync_flow_wan_targets(&flows).await;
+    service.reconcile_kernel_routes().await;
+    assert!(!reader.has_changed().unwrap());
+    service.clear_flow_wan_targets(7).await;
+    service.reconcile_kernel_routes().await;
+    assert!(!reader.borrow_and_update().ipv4[&7].available);
+}
+
+#[tokio::test]
+async fn applied_routes_wait_for_selector_recovery_and_track_kernel_ecmp_changes() {
+    let hub = landscape_common::event::hub::EventHub::new();
+    let dp = Arc::new(RecordingRouteDataplane::default());
+    let service = IpRouteService::with_events(dp.clone(), hub.route_sender());
+    let handle = hub.spawn();
+    let mut reader = handle.subscribe_applied_routes();
+    dp.fail_next_selector.store(true, std::sync::atomic::Ordering::SeqCst);
+    service
+        .insert_ipv4_link_route(
+            named_uuid("wan1"),
+            ipv4_wan_route("wan1", Ipv4Addr::new(192, 0, 2, 10)),
+        )
+        .await;
+    service.reconcile_kernel_routes().await;
+    assert!(!reader.has_changed().unwrap());
+    service.refresh_default_router().await;
+    service.reconcile_kernel_routes().await;
+    assert_eq!(reader.borrow_and_update().ipv4[&0].generation, 1);
+
+    // Flow 0 still selects wan1, but the kernel now uses both nexthops.
+    service
+        .insert_ipv4_link_route(
+            named_uuid("wan2"),
+            ipv4_wan_route("wan2", Ipv4Addr::new(192, 0, 2, 11)),
+        )
+        .await;
+    service.reconcile_kernel_routes().await;
+    assert_eq!(reader.borrow_and_update().ipv4[&0].generation, 2);
+    assert_eq!(dp.calls().last().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn kernel_worker_publishes_flow_only_changes_without_a_wan_event() {
+    let (service, hub) = test_ip_route_with_events();
+    let mut reader = hub.subscribe_applied_routes();
+    service.spawn_kernel_default_sync_loop();
+    service
+        .insert_ipv4_link_route(
+            named_uuid("wan1"),
+            ipv4_wan_route("wan1", Ipv4Addr::new(192, 0, 2, 12)),
+        )
+        .await;
+    let wait = std::time::Duration::from_secs(2);
+    tokio::time::timeout(wait, reader.changed()).await.unwrap().unwrap();
+    assert!(reader.borrow_and_update().ipv4[&0].available);
+    service.sync_flow_wan_targets(&[flow_config(7, true, vec![iface_target("wan1", 1)])]).await;
+    tokio::time::timeout(wait, reader.changed()).await.unwrap().unwrap();
+    assert!(reader.borrow_and_update().ipv4[&7].available);
 }
