@@ -138,11 +138,11 @@ async fn udp_bind_failure_recovers_without_a_config_change() {
 
 #[tokio::test]
 async fn wan_change_replaces_the_resolver_in_an_installed_rule_even_after_lag() {
+    use landscape_common::event::hub::{WanRouteEvent, WanRouteEventKind};
     use landscape_common::{
         domain::{ddns::IpFamily, dns::config::DnsUpstreamConfig},
         route::RouteOwner,
     };
-    use landscape_core::route::{WanRouteEvent, WanRouteEventKind};
     use tokio::time::{Duration, timeout};
 
     let coordinator = test_coordinator(Arc::new(FakeSource { flow_rules: HashMap::new() })).await;

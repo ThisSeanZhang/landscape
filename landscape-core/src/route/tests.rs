@@ -17,7 +17,6 @@ use uuid::Uuid;
 
 use super::flow_target::collect_target_batch;
 use super::lan::{Ipv4LanBucketUpdate, Ipv6LanRouteUpdate, reconcile_ipv4_lan_bucket};
-use super::wan::{WanRouteEvent, WanRouteEventKind};
 use super::*;
 
 fn ifindex_for(iface_name: &str) -> u32 {
@@ -127,10 +126,57 @@ fn run_async_test(test: impl std::future::Future<Output = ()>) {
 }
 
 #[test]
+fn event_hub_delivers_route_and_health_changes_to_independent_subscribers() {
+    use landscape_common::event::hub::WanChangeEvent;
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    run_async_test(async {
+        let (service, hub) = test_ip_route_with_events();
+        let mut flow = hub.subscribe_wan_changes();
+        let mut dns = hub.subscribe_wan_route();
+        let mut health = hub.subscribe_wan_health();
+        let id = Uuid::new_v4();
+        let route = ipv4_wan_route("wan0", Ipv4Addr::new(198, 51, 100, 10));
+        service.insert_ipv4_link_route(id, route).await;
+        let up = dns.try_recv().unwrap();
+        assert_eq!(up.kind, WanRouteEventKind::Upserted);
+        assert_eq!(flow.recv().await.unwrap(), WanChangeEvent::Route(up.clone()));
+        assert_eq!(health.try_recv(), Err(TryRecvError::Empty));
+
+        // A late subscriber starts at the current tail. Health changes alone
+        // must not trigger a WAN route restart in DNS.
+        let mut ddns = hub.subscribe_wan_route();
+        service.update_link_health(health_info(id, WanLinkHealthState::Unhealthy)).await;
+        let down = health.try_recv().unwrap();
+        assert_eq!(down.to, WanLinkHealthState::Unhealthy);
+        assert_eq!(flow.recv().await.unwrap(), WanChangeEvent::Health(down));
+        assert_eq!(dns.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(ddns.try_recv(), Err(TryRecvError::Empty));
+
+        service.remove_ipv4_link_route(id).await;
+        let cleared = health.try_recv().unwrap();
+        assert_eq!(cleared.to, WanLinkHealthState::Unknown);
+        let removed = WanRouteEvent { kind: WanRouteEventKind::Removed, ..up };
+        for reader in [&mut dns, &mut ddns] {
+            assert_eq!(reader.try_recv().unwrap(), removed);
+        }
+        let changes = [flow.recv().await.unwrap(), flow.recv().await.unwrap()];
+        assert!(changes.contains(&WanChangeEvent::Route(removed)));
+        assert!(changes.contains(&WanChangeEvent::Health(cleared)));
+
+        // The hub handle must not keep either publisher alive.
+        drop(service);
+        assert!(matches!(flow.recv().await, Err(tokio::sync::broadcast::error::RecvError::Closed)));
+        assert_eq!(dns.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(health.try_recv(), Err(TryRecvError::Closed));
+    });
+}
+
+#[test]
 fn wan_route_events_only_fire_on_real_changes() {
     run_async_test(async {
-        let service = test_used_ip_route();
-        let mut events = service.subscribe_wan_route_events();
+        let (service, hub) = test_ip_route_with_events();
+        let mut events = hub.subscribe_wan_route();
         let route = ipv4_wan_route("wan0", Ipv4Addr::new(198, 51, 100, 10));
         let owner = RouteOwner::Link(Uuid::nil());
 
@@ -162,8 +208,8 @@ fn wan_route_events_only_fire_on_real_changes() {
 #[test]
 fn wan_route_events_fire_on_chain_change() {
     run_async_test(async {
-        let service = test_used_ip_route();
-        let mut events = service.subscribe_wan_route_events();
+        let (service, hub) = test_ip_route_with_events();
+        let mut events = hub.subscribe_wan_route();
         let owner = RouteOwner::Link(Uuid::nil());
 
         service
@@ -195,8 +241,8 @@ fn wan_route_events_fire_on_chain_change() {
 #[test]
 fn remove_all_wan_docker_notifies_and_refreshes_default_router() {
     run_async_test(async {
-        let service = test_used_ip_route();
-        let mut events = service.subscribe_wan_route_events();
+        let (service, hub) = test_ip_route_with_events();
+        let mut events = hub.subscribe_wan_route();
 
         let docker_owner = RouteOwner::Netns("docker0".to_string());
         let wan_owner = RouteOwner::Link(Uuid::nil());

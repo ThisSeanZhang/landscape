@@ -1,11 +1,11 @@
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
+use landscape_common::event::hub::WanRouteEventReader;
 use landscape_common::{
     concurrency::{spawn_task, task_label},
     domain::dns::error::DnsServiceError,
     event::dns::DnsEvent,
 };
-use landscape_core::route::WanRouteEvent;
 use tokio::sync::{broadcast, mpsc};
 
 use super::DnsCoordinator;
@@ -17,7 +17,7 @@ impl DnsCoordinator {
     pub fn spawn_event_loop(
         self: &Arc<Self>,
         mut receiver: mpsc::Receiver<DnsEvent>,
-        mut wan_routes: broadcast::Receiver<WanRouteEvent>,
+        mut wan_routes: WanRouteEventReader,
     ) {
         let coordinator = self.clone();
         spawn_task(task_label::task::DNS_SERVICE_OBSERVER, async move {

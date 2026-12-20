@@ -14,7 +14,7 @@ use super::runtime_state::{
     effective_ddns_ttl, runtime_message_for_reason,
 };
 use super::*;
-use crate::sys_service::route::WanRouteEventKind;
+use landscape_common::event::hub::WanRouteEventKind;
 
 #[test]
 fn task_registry_insert_and_duplicate() {

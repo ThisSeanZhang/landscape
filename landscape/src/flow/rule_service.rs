@@ -7,12 +7,12 @@ use landscape_common::{
     domain::flow::{config::FlowConfig, dataplane::FlowRuleDataplane},
     domain::wan::link::WanLinkHealthState,
     event::dns::DnsEvent,
-    event::hub::EnrolledDeviceEventReader,
+    event::hub::{EnrolledDeviceEventReader, WanChangeEvent, WanChangeEventReader},
 };
 use landscape_database::{
     flow_rule::repository::FlowConfigRepository, provider::LandscapeDBServiceProvider,
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast::error::RecvError, mpsc};
 use uuid::Uuid;
 
 use crate::sys_service::route::IpRouteService;
@@ -31,16 +31,13 @@ impl FlowRuleService {
         dns_events_tx: mpsc::Sender<DnsEvent>,
         route_service: IpRouteService,
         device_reader: EnrolledDeviceEventReader,
+        mut wan_changes: WanChangeEventReader,
         dataplane: Arc<dyn FlowRuleDataplane>,
     ) -> Self {
         let store = store_provider.flow_rule_store();
         let result = Self { store, dns_events_tx, route_service, dataplane };
-        // Subscribe before the initial sync so no WanRouteEvent or
-        // WanLinkHealthEvent can slip in between the sync and the
-        // subscription; events arriving during the sync only trigger a
-        // redundant, idempotent resync.
-        let wan_route_events = result.route_service.subscribe_wan_route_events();
-        let health_events = result.route_service.subscribe_health_events();
+        // Readers are subscribed before the initial sync. Changes during the
+        // sync trigger a redundant, idempotent refresh.
         result.refresh_flow_matches().await;
         result.sync_all_flow_wan_targets().await;
 
@@ -52,50 +49,25 @@ impl FlowRuleService {
             }
         });
 
-        // Recompute the per-flow WAN target selectors whenever the route service
-        // reports a WAN route change or an Unhealthy health transition; a
-        // single observer serializes both streams against each other.
         let this = result.clone();
         spawn_task(task_label::task::FLOW_WAN_ROUTE_OBSERVER, async move {
-            let mut route_events = wan_route_events;
-            let mut health_events = health_events;
-            let mut route_open = true;
-            let mut health_open = true;
-            while route_open || health_open {
-                let should_sync = tokio::select! {
-                    event = route_events.recv(), if route_open => match event {
-                        Ok(_) => true,
-                        Err(broadcast::error::RecvError::Lagged(missed)) => {
-                            tracing::warn!(
-                                "flow wan route observer missed {missed} route events; resyncing"
-                            );
-                            true
+            loop {
+                match wan_changes.recv().await {
+                    Ok(WanChangeEvent::Route(_)) => {}
+                    Ok(WanChangeEvent::Health(event)) => {
+                        // Only transitions into or out of Unhealthy affect target eligibility.
+                        if event.from != WanLinkHealthState::Unhealthy
+                            && event.to != WanLinkHealthState::Unhealthy
+                        {
+                            continue;
                         }
-                        Err(broadcast::error::RecvError::Closed) => {
-                            route_open = false;
-                            false
-                        }
-                    },
-                    event = health_events.recv(), if health_open => match event {
-                        Ok(ev) => {
-                            ev.from == WanLinkHealthState::Unhealthy
-                                || ev.to == WanLinkHealthState::Unhealthy
-                        }
-                        Err(broadcast::error::RecvError::Lagged(missed)) => {
-                            tracing::warn!(
-                                "flow wan route observer missed {missed} health events; resyncing"
-                            );
-                            true
-                        }
-                        Err(broadcast::error::RecvError::Closed) => {
-                            health_open = false;
-                            false
-                        }
-                    },
-                };
-                if should_sync {
-                    this.sync_all_flow_wan_targets().await;
+                    }
+                    Err(RecvError::Lagged(missed)) => {
+                        tracing::warn!(missed, "flow observer missed WAN changes, resyncing");
+                    }
+                    Err(RecvError::Closed) => break,
                 }
+                this.sync_all_flow_wan_targets().await;
             }
         });
 
@@ -177,7 +149,7 @@ mod tests {
         dataplane::{PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate},
     };
     use landscape_database::provider::LandscapeDBServiceProvider;
-    use tokio::sync::{broadcast, mpsc};
+    use tokio::sync::mpsc;
     use uuid::Uuid;
 
     use super::*;
@@ -265,7 +237,9 @@ mod tests {
     async fn health_events_drive_zero_redial_ecmp_failover_and_isolated_fail_open() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let dataplane = Arc::new(RecordingRouteDataplane::default());
-        let route_service = IpRouteService::new(dataplane.clone());
+        let hub = landscape_common::event::hub::EventHub::new();
+        let route_service = IpRouteService::with_events(dataplane.clone(), hub.route_sender());
+        let events = hub.spawn();
 
         let wan1_id = Uuid::new_v4();
         let wan2_id = Uuid::new_v4();
@@ -304,12 +278,12 @@ mod tests {
         }
 
         let (dns_tx, _dns_rx) = mpsc::channel(8);
-        let (_dev_tx, dev_rx) = broadcast::channel(8);
         let _flow_service = FlowRuleService::new(
             provider,
             dns_tx,
             route_service.clone(),
-            EnrolledDeviceEventReader::new(dev_rx),
+            events.subscribe_device(),
+            events.subscribe_wan_changes(),
             Arc::new(NoopFlowRuleDataplane),
         )
         .await;

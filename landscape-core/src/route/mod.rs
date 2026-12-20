@@ -18,18 +18,19 @@ mod lan;
 mod local_addr;
 mod wan;
 
-pub use health::{LinkHealths, WanLinkHealthEvent};
+pub use health::LinkHealths;
+pub use landscape_common::event::hub::{WanLinkHealthEvent, WanRouteEvent, WanRouteEventKind};
 pub use local_addr::LocalAddrView;
-pub use wan::{WanRouteEvent, WanRouteEventKind};
 
 use std::{collections::HashMap, net::IpAddr, sync::Arc};
 
 use arc_swap::ArcSwap;
+use landscape_common::event::hub::RouteEventSender;
 use landscape_common::route::{
     LanIPv6RouteKey, LanRouteInfo, RouteOwner, RouteTargetInfo, WanRouteTarget,
     dataplane::{NoopRouteTableDataplane, RouteTableDataplane},
 };
-use tokio::sync::{Mutex, Notify, RwLock, broadcast};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 pub(crate) type ShareRwLock<T> = Arc<RwLock<T>>;
 // Reachable local addresses grouped by interface index.
@@ -47,9 +48,8 @@ pub struct IpRouteService {
     pub(crate) dataplane: Arc<dyn RouteTableDataplane>,
     pub(crate) ipv4_wan_ifaces: ShareRwLock<WanRoutesByOwner>,
     pub(crate) ipv6_wan_ifaces: ShareRwLock<WanRoutesByOwner>,
-    pub(crate) wan_route_events: broadcast::Sender<WanRouteEvent>,
+    route_events: RouteEventSender,
     pub(crate) link_healths: ShareRwLock<health::LinkHealths>,
-    pub(crate) health_events: broadcast::Sender<health::WanLinkHealthEvent>,
     // Active WAN links whose config requests a Flow 0 default route per family.
     // Lets Flow 0 fail over to a healthy backup even while a primary link's
     // session is down/redialing, without promoting backups when no link wants
@@ -89,14 +89,21 @@ async fn clone_locked_state<T: Clone>(state: &ShareRwLock<T>) -> T {
 }
 
 impl IpRouteService {
+    /// Standalone service for tools and tests without event subscribers.
     pub fn new(dataplane: Arc<dyn RouteTableDataplane>) -> Self {
+        Self::with_events(dataplane, RouteEventSender::default())
+    }
+
+    pub fn with_events(
+        dataplane: Arc<dyn RouteTableDataplane>,
+        route_events: RouteEventSender,
+    ) -> Self {
         IpRouteService {
             dataplane,
             ipv4_wan_ifaces: Arc::new(RwLock::new(HashMap::new())),
             ipv6_wan_ifaces: Arc::new(RwLock::new(HashMap::new())),
-            wan_route_events: broadcast::channel(64).0,
+            route_events,
             link_healths: Arc::new(RwLock::new(HashMap::new())),
-            health_events: broadcast::channel(64).0,
             default_route_intents: Arc::new(RwLock::new(wan::DefaultRouteIntents::default())),
             default_router_sync: Arc::new(Mutex::new(wan::DefaultRouterSyncState::default())),
             flow_target_sync_lock: Arc::new(Mutex::new(())),
@@ -118,6 +125,16 @@ impl IpRouteService {
 #[doc(hidden)]
 pub fn test_used_ip_route() -> IpRouteService {
     IpRouteService::new(Arc::new(NoopRouteTableDataplane))
+}
+
+/// Test-only route service with the same event subscriptions as the application.
+#[doc(hidden)]
+pub fn test_ip_route_with_events() -> (IpRouteService, landscape_common::event::hub::EventHubHandle)
+{
+    let hub = landscape_common::event::hub::EventHub::new();
+    let service =
+        IpRouteService::with_events(Arc::new(NoopRouteTableDataplane), hub.route_sender());
+    (service, hub.spawn())
 }
 
 #[cfg(test)]

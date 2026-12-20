@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use hickory_proto::rr::RecordType;
+use landscape_common::event::hub::WanRouteEventReader;
 use landscape_common::system::config::LanHostnameRuntimeConfig;
 use landscape_common::{
     domain::dns::error::{DnsConfigError, DnsError, DnsServiceError},
@@ -28,9 +29,8 @@ use crate::dns::{
     rule_service::DNSRuleService, upstream_service::DnsUpstreamService,
 };
 use crate::{
-    cert::order_service::CertService,
-    geo::site_service::GeoSiteService,
-    sys_service::route::{IpRouteService, LocalAddrView},
+    cert::order_service::CertService, geo::site_service::GeoSiteService,
+    sys_service::route::LocalAddrView,
 };
 
 /// Bridges the route service's shared address snapshots into the DNS local
@@ -80,7 +80,8 @@ impl LandscapeDnsService {
         dns_redirect_rule_service: DNSRedirectService,
         geo_site_service: GeoSiteService,
         dns_upstream_service: DnsUpstreamService,
-        route_service: IpRouteService,
+        local_addrs: LocalAddrView,
+        wan_routes: WanRouteEventReader,
         mut cache_config: watch::Receiver<CacheRuntimeConfig>,
         doh_config: watch::Receiver<DohRuntimeConfig>,
         cert_service: CertService,
@@ -90,7 +91,6 @@ impl LandscapeDnsService {
         dns_result_sink: Arc<dyn DnsResultSink>,
         flow_socket_registrar: Arc<dyn FlowSocketRegistrar>,
     ) -> Self {
-        let wan_routes = route_service.subscribe_wan_route_events();
         let cache_runtime = cache_config.borrow_and_update().clone();
         if prepare_system_dns() {
             tracing::info!("system DNS redirected to local DNS service");
@@ -107,9 +107,8 @@ impl LandscapeDnsService {
             metric_reporter,
             cache_runtime,
             doh,
-            local_answer_provider: Some(Arc::new(RouteLocalAnswerProvider {
-                view: route_service.local_addr_view(),
-            }) as Arc<dyn LocalDnsAnswerProvider>),
+            local_answer_provider: Some(Arc::new(RouteLocalAnswerProvider { view: local_addrs })
+                as Arc<dyn LocalDnsAnswerProvider>),
             doh_advertise_provider: Some(
                 Arc::new(api_tls_resolver) as Arc<dyn landscape_dns::resolve::DohAdvertiseProvider>
             ),

@@ -96,6 +96,7 @@ pub(crate) async fn build_app(
     let ipv6_prefix_sender = event_hub.ipv6_prefix_sender();
     let lan_discovery_sender = event_hub.lan_discovery_sender();
     let lan_device_sender = event_hub.lan_device_sender();
+    let route_events = event_hub.route_sender();
     let event_handle = event_hub.spawn();
 
     startup_phase!(
@@ -121,8 +122,10 @@ pub(crate) async fn build_app(
         DNSRuleService::new(db_store_provider.clone(), dns_service_tx.clone()).await?
     );
 
-    let route_service =
-        startup_phase!("route_service.new", IpRouteService::new(ebpf_rt.clone().route_table()));
+    let route_service = startup_phase!(
+        "route_service.new",
+        IpRouteService::with_events(ebpf_rt.clone().route_table(), route_events)
+    );
     route_service.spawn_kernel_default_sync_loop();
 
     let flow_rule_service = startup_phase!(
@@ -132,6 +135,7 @@ pub(crate) async fn build_app(
             dns_service_tx.clone(),
             route_service.clone(),
             event_handle.subscribe_device(),
+            event_handle.subscribe_wan_changes(),
             ebpf_rt.clone().flow_rules(),
         )
         .await
@@ -210,7 +214,8 @@ pub(crate) async fn build_app(
             dns_redirect_service.clone(),
             geo_site_service.clone(),
             dns_upstream_service.clone(),
-            route_service.clone(),
+            route_service.local_addr_view(),
+            event_handle.subscribe_wan_route(),
             config_service.subscribe_dns_cache(),
             config_service.subscribe_doh(),
             cert_service.clone(),
@@ -274,6 +279,7 @@ pub(crate) async fn build_app(
         lan_device_directory.clone(),
         event_handle.subscribe_lan_device(),
         event_handle.subscribe_ipv6_prefix(),
+        event_handle.subscribe_wan_route(),
     )
     .await;
 

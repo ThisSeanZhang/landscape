@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use landscape_common::event::hub::{WanRouteEvent, WanRouteEventKind};
 use landscape_common::{
     domain::ddns::IpFamily,
     route::{
@@ -11,7 +12,6 @@ use landscape_common::{
         dataplane::{FlowWanTargets, RouteTableDataplane, WanTargetBatch, WanTargetCandidate},
     },
 };
-use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use super::{
@@ -34,19 +34,6 @@ pub(crate) struct DefaultRouterSyncState {
 enum WanRouteUpdate {
     Noop,
     Changed { refresh_default_router: bool },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WanRouteEventKind {
-    Upserted,
-    Removed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WanRouteEvent {
-    pub owner: RouteOwner,
-    pub family: IpFamily,
-    pub kind: WanRouteEventKind,
 }
 
 fn is_failover_backup_link(owner: &RouteOwner, target: &WanRouteTarget) -> bool {
@@ -428,7 +415,7 @@ impl IpRouteService {
         family: IpFamily,
         kind: WanRouteEventKind,
     ) {
-        let _ = self.wan_route_events.send(WanRouteEvent { owner: owner.clone(), family, kind });
+        self.route_events.send_route(WanRouteEvent { owner: owner.clone(), family, kind });
     }
 
     async fn default_route_intents(&self) -> (bool, bool) {
@@ -557,7 +544,7 @@ impl IpRouteService {
             self.kernel_default_notify.notify_one();
         }
         if let Some(event) = health_event {
-            let _ = self.health_events.send(event);
+            self.route_events.send_health(event);
         }
         if had_removed {
             self.notify_wan_route_change(owner, IpFamily::Ipv4, WanRouteEventKind::Removed);
@@ -603,10 +590,6 @@ impl IpRouteService {
 
     pub async fn get_all_ipv6_wan_routes(&self) -> WanRoutesByOwner {
         self.clone_ipv6_wan_infos().await
-    }
-
-    pub fn subscribe_wan_route_events(&self) -> broadcast::Receiver<WanRouteEvent> {
-        self.wan_route_events.subscribe()
     }
 
     pub async fn refresh_default_router(&self) {

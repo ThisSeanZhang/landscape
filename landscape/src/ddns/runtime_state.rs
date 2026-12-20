@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{DDNS_RETRY_INTERVAL_SECS, DDNS_SYNC_INTERVAL_SECS, DEFAULT_DDNS_RECORD_TTL};
 use crate::cert::dns_provider::build_record_updater;
-use crate::sys_service::route::WanRouteEvent;
+use landscape_common::event::hub::WanRouteEvent;
 
 /// A (record, family) pair previously published by this process and thus
 /// owned for remote cleanup.

@@ -6,6 +6,7 @@ pub mod iface;
 mod ipv4;
 mod ipv6;
 mod lan_device;
+mod route;
 
 pub use device::{EnrolledDeviceEvent, EnrolledDeviceEventReader, EnrolledDeviceEventSender};
 pub use discovery::{
@@ -21,6 +22,10 @@ pub use ipv6::{
     Ipv6AssignAddress,
 };
 pub use lan_device::{LanDeviceChange, LanDeviceEvent, LanDeviceEventReader, LanDeviceEventSender};
+pub use route::{
+    RouteEventSender, WanChangeEvent, WanChangeEventReader, WanLinkHealthEvent,
+    WanLinkHealthEventReader, WanRouteEvent, WanRouteEventKind, WanRouteEventReader,
+};
 
 use tokio::sync::{broadcast, mpsc};
 
@@ -45,6 +50,7 @@ const LAN_DEVICE_MPSC_CAPACITY: usize = 512;
 const LAN_DEVICE_BROADCAST_CAPACITY: usize = 512;
 
 pub struct EventHub {
+    route_events: RouteEventSender,
     rx: mpsc::Receiver<IfaceObserverAction>,
     broadcast_tx: broadcast::Sender<IfaceObserverAction>,
     broadcast_rx: broadcast::Receiver<IfaceObserverAction>,
@@ -119,6 +125,7 @@ impl EventHub {
             broadcast::channel(LAN_DEVICE_BROADCAST_CAPACITY);
 
         Self {
+            route_events: RouteEventSender::default(),
             rx,
             broadcast_tx,
             broadcast_rx,
@@ -158,6 +165,10 @@ impl EventHub {
         }
     }
 
+    pub fn route_sender(&self) -> RouteEventSender {
+        self.route_events.clone()
+    }
+
     pub fn iface_sender(&self) -> IfaceEventSender {
         IfaceEventSender::new(self.mpsc_tx.clone())
     }
@@ -188,6 +199,7 @@ impl EventHub {
 
     pub fn spawn(self) -> EventHubHandle {
         let Self {
+            route_events,
             rx,
             broadcast_tx,
             broadcast_rx,
@@ -227,6 +239,8 @@ impl EventHub {
         } = self;
 
         let handle = EventHubHandle::new(
+            route_events.routes.subscribe(),
+            route_events.health.subscribe(),
             broadcast_tx.clone(),
             broadcast_rx,
             frontend_broadcast_tx.clone(),

@@ -698,9 +698,9 @@ async fn health_check_runner_judges_and_cleans_up() {
     use super::health_check;
     use super::probe::{FakeProbe, WanHealthProbe};
 
-    let route_service = landscape_core::route::test_used_ip_route();
+    let (route_service, hub) = landscape_core::route::test_ip_route_with_events();
     let link_id = Uuid::new_v4();
-    let mut events = route_service.subscribe_health_events();
+    let mut events = hub.subscribe_wan_health();
 
     let (link_state, _state_rx) = LinkStateHandle::new(None);
     link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
@@ -751,9 +751,9 @@ async fn health_check_persistently_blind_rounds_fail_the_section() {
     use super::health_check;
     use super::probe::{FakeProbe, ProbeError, WanHealthProbe};
 
-    let route_service = landscape_core::route::test_used_ip_route();
+    let (route_service, hub) = landscape_core::route::test_ip_route_with_events();
     let link_id = Uuid::new_v4();
-    let mut events = route_service.subscribe_health_events();
+    let mut events = hub.subscribe_wan_health();
 
     let (link_state, _state_rx) = LinkStateHandle::new(None);
     link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
