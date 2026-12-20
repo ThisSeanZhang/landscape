@@ -62,7 +62,15 @@ static __always_inline int nat6_resolve(const struct ip6_scan_offsets *off,
     bool allow_reuse = get_flow_allow_reuse_port(flow_mark);
     struct nat6_timer_value *ct = bpf_map_lookup_elem(&nat6_timer_map, &key);
     if (unlikely(!ct)) {
-        struct static_nat6_mapping_value *rule = nat6_lookup_static(&key.local);
+        struct static_nat6_mapping_value *rule = NULL;
+        if (egress) {
+            enum nat6_egress_static_result static_res = nat6_lookup_egress_static(
+                &key.local, prefix, wan_ro_prefix6.q, wan_ro_npt_mask, &rule);
+            if (static_res == NAT6_EGRESS_STATIC_CONFLICT) return NAT_OP_ERR;
+        } else {
+            rule =
+                nat6_lookup_ingress_static(&key.local, prefix, wan_ro_prefix6.q, wan_ro_npt_mask);
+        }
         out->is_static = rule != NULL;
         out->replace = !rule || nat6_static_needs_prefix_replace(rule);
         out->client_prefix = prefix;
@@ -101,27 +109,38 @@ static __always_inline int nat6_resolve(const struct ip6_scan_offsets *off,
         }
     }
 
+    if (unlikely(ct->is_static || !ct->need_prefix_replace)) {
+        if (egress) {
+            if (prefix != ct->client_prefix) return NAT_OP_ERR;
+        } else if (ct->need_prefix_replace) {
+            __be64 expected_wan_prefix =
+                (ct->client_prefix & wan_ro_npt_mask) | (wan_ro_prefix6.q & ~wan_ro_npt_mask);
+            if (prefix != expected_wan_prefix) return NAT_OP_ERR;
+        } else if (prefix != ct->client_prefix ||
+                   (prefix & ~wan_ro_npt_mask) != (wan_ro_prefix6.q & ~wan_ro_npt_mask)) {
+            return NAT_OP_ERR;
+        }
+    }
+
     if (!icmp_error) {
         if (nat6_ct_advance_pkt(off->l4_protocol, off->tcp_phase,
                                 egress ? NAT_MAPPING_EGRESS : NAT_MAPPING_INGRESS, ct))
             return NAT_OP_ERR;
-        if (egress) {
+        if (egress && !ct->is_static) {
             bool moved = ((ct->client_prefix ^ prefix) & ~((u64)mask << 56)) != 0;
             if (unlikely(moved || (ct->is_trigger && ct->allow_reuse != allow_reuse))) {
-                if (!ct->is_static) {
-                    struct nat6_mapping_value *mapping =
-                        bpf_map_lookup_elem(&nat6_mapping_map, &key.local);
-                    /* Recheck after lookup: a retiring CT must never update its successor's
-                     * mapping. */
-                    if (mapping && *(volatile u64 *)&ct->status < TIMER_CLEAN_START) {
-                        bpf_spin_lock(&mapping->lock);
-                        if (moved) mapping->client_prefix = prefix;
-                        if (ct->is_trigger) {
-                            mapping->allow_reuse = allow_reuse;
-                            ct->allow_reuse = allow_reuse;
-                        }
-                        bpf_spin_unlock(&mapping->lock);
+                struct nat6_mapping_value *mapping =
+                    bpf_map_lookup_elem(&nat6_mapping_map, &key.local);
+                /* Recheck after lookup: a retiring CT must never update its successor's
+                 * mapping. */
+                if (mapping && *(volatile u64 *)&ct->status < TIMER_CLEAN_START) {
+                    bpf_spin_lock(&mapping->lock);
+                    if (moved) mapping->client_prefix = prefix;
+                    if (ct->is_trigger) {
+                        mapping->allow_reuse = allow_reuse;
+                        ct->allow_reuse = allow_reuse;
                     }
+                    bpf_spin_unlock(&mapping->lock);
                 }
                 ct->client_prefix = prefix;
                 ct->flow_id = get_flow_id(flow_mark);

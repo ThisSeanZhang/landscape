@@ -761,7 +761,8 @@ fn exact_ct_then_static_then_shared_dynamic_mapping_across_hooks() {
             frame(WAN_CLIENT, ROUTER, 53, false)
         );
 
-        // Wildcard translates; the exact static rule passes the same local endpoint through.
+        // Wildcard translates; the exact zero-prefix static rule only passes
+        // WAN-prefix endpoints through and blocks ULA clients from hijacking it.
         add_static_nat6_mapping(
             &tc.maps.nat6_static_map,
             [
@@ -773,7 +774,9 @@ fn exact_ct_then_static_then_shared_dynamic_mapping_across_hooks() {
                 },
             ],
         );
-        let c = frame(LAN_CLIENT, ROUTER, 54, false);
+        let c_ula = frame(LAN_CLIENT, ROUTER, 54, false);
+        run(&xdp.progs.egress_nat_v6, &c_ula, XDP_DROP, 0);
+        let c = frame(WAN_CLIENT, ROUTER, 54, false);
         assert_eq!(run(&xdp.progs.egress_nat_v6, &c, XDP_PASS, 0), c);
         assert_eq!(
             run(&xdp.progs.egress_nat_v6, &b, XDP_PASS, 0),

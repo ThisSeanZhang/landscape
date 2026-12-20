@@ -829,4 +829,374 @@ mod tests {
             panic!("expected IPv6 header in output");
         }
     }
+
+    #[test]
+    fn static_nat6_blocks_cross_subnet_nibble_collision_ct_hijack_and_squatting() {
+        let mut builder = TcNat6SkelBuilder::default();
+        let pin_root = crate::tests::isolated_pin_root("nat-v6-static-prefix-isolation");
+        builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
+        let mut open_object = MaybeUninit::uninit();
+        let mut open_skel = builder.open(&mut open_object).unwrap();
+        {
+            let rodata = open_skel.maps.rodata_data.as_deref_mut().unwrap();
+            rodata.wan_ro_prefix6.b = crate::stages::nat6::wan_ro_prefix6(Some(wan_ip()));
+            rodata.wan_ro_npt_mask = crate::stages::nat6::compute_npt_mask(60);
+        }
+        let skel = open_skel.load().unwrap();
+
+        // Static mapping for legitimate host fd00:1234:5678:abc5::100 (low nibble 0x5).
+        add_static_nat6_mapping(
+            &skel.maps.nat6_static_map,
+            vec![StaticNatMappingV6Item { port: 80, lan_ip: lan_host(), l4_protocol: 17 }],
+        );
+
+        // Attacker on another VLAN with colliding low nibble 0x5 and identical IID ::100.
+        let colliding_attacker = Ipv6Addr::from_str("fd00:dead:beef:1115::100").unwrap();
+        // Benign host on another VLAN with non-colliding low nibble 0x2 and same IID ::100.
+        let benign_other_vlan = Ipv6Addr::from_str("fd00:dead:beef:1112::100").unwrap();
+        let benign_wan_npt = Ipv6Addr::from_str("2409:8888:6666:4f22::100").unwrap();
+
+        // 1) Pre-CT squatting: attacker sends before legitimate host has any CT -> must DROP.
+        let squat_pkt = build_ipv6_udp(colliding_attacker, remote(), 80, 9999);
+        let mut ctx = TestSkb { ifindex: IFINDEX, ..Default::default() };
+        let mut out = vec![0u8; squat_pkt.len()];
+        let r = skel
+            .progs
+            .tc_nat_wan_egress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&squat_pkt),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut out),
+                ..Default::default()
+            })
+            .expect("squat egress test_run failed");
+        assert_eq!(
+            r.return_value as i32, TC_ACT_SHOT,
+            "colliding cross-subnet host must not squat static NAT6 slot"
+        );
+
+        // 2) Legitimate ingress to 2409:8888:6666:4f25::100:80 creates static CT for lan_host.
+        let legit_in = build_ipv6_udp(remote(), wan_npt_addr(), 9999, 80);
+        let mut out_in = vec![0u8; legit_in.len()];
+        let r = skel
+            .progs
+            .tc_nat_wan_ingress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&legit_in),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut out_in),
+                ..Default::default()
+            })
+            .expect("legit ingress failed");
+        assert_eq!(r.return_value as i32, 0);
+        let parsed = PacketHeaders::from_ethernet_slice(&out_in).unwrap();
+        let Some(etherparse::NetHeaders::Ipv6(ipv6, _)) = parsed.net else {
+            panic!("expected IPv6");
+        };
+        assert_eq!(Ipv6Addr::from(ipv6.destination), lan_host());
+
+        // 3) Post-CT hijack attempt: attacker sends egress with same (suffix, port, id_byte=0x5).
+        // Must DROP and MUST NOT overwrite static CT's client_prefix.
+        let mut out2 = vec![0u8; squat_pkt.len()];
+        let r = skel
+            .progs
+            .tc_nat_wan_egress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&squat_pkt),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut out2),
+                ..Default::default()
+            })
+            .expect("hijack egress failed");
+        assert_eq!(
+            r.return_value as i32, TC_ACT_SHOT,
+            "colliding cross-subnet host must be dropped when static CT exists"
+        );
+
+        // Verify subsequent WAN ingress still delivers to legitimate lan_host (not attacker!).
+        let mut out_in2 = vec![0u8; legit_in.len()];
+        let r = skel
+            .progs
+            .tc_nat_wan_ingress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&legit_in),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut out_in2),
+                ..Default::default()
+            })
+            .expect("post-hijack ingress failed");
+        assert_eq!(r.return_value as i32, 0);
+        let parsed = PacketHeaders::from_ethernet_slice(&out_in2).unwrap();
+        let Some(etherparse::NetHeaders::Ipv6(ipv6, _)) = parsed.net else {
+            panic!("expected IPv6");
+        };
+        assert_eq!(
+            Ipv6Addr::from(ipv6.destination),
+            lan_host(),
+            "static CT client_prefix must remain immutable"
+        );
+
+        // 4) Ingress prefix mismatch (wrong subnet nibble 4f20 or wrong WAN prefix 2409:9999) drops.
+        for bad_dst in [
+            Ipv6Addr::from_str("2409:8888:6666:4f20::100").unwrap(),
+            Ipv6Addr::from_str("2409:9999:0000:0005::100").unwrap(),
+        ] {
+            let bad_in = build_ipv6_udp(remote(), bad_dst, 9999, 80);
+            let mut bad_out = vec![0u8; bad_in.len()];
+            let r = skel
+                .progs
+                .tc_nat_wan_ingress_v6
+                .test_run(ProgramInput {
+                    data_in: Some(&bad_in),
+                    context_in: Some(ctx.as_mut_bytes()),
+                    data_out: Some(&mut bad_out),
+                    ..Default::default()
+                })
+                .expect("bad ingress test_run failed");
+            assert_eq!(
+                r.return_value as i32, TC_ACT_SHOT,
+                "ingress dst {bad_dst} with wrong prefix must be dropped"
+            );
+        }
+
+        // 5) Non-colliding VLAN host (nibble 0x2) still works via dynamic NAT6 without interference.
+        let benign_eg = build_ipv6_udp(benign_other_vlan, remote(), 80, 9999);
+        let mut benign_out = vec![0u8; benign_eg.len()];
+        let r = skel
+            .progs
+            .tc_nat_wan_egress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&benign_eg),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut benign_out),
+                ..Default::default()
+            })
+            .expect("benign egress failed");
+        assert_eq!(r.return_value as i32, -1);
+        let parsed = PacketHeaders::from_ethernet_slice(&benign_out).unwrap();
+        let Some(etherparse::NetHeaders::Ipv6(ipv6, _)) = parsed.net else {
+            panic!("expected IPv6");
+        };
+        assert_eq!(Ipv6Addr::from(ipv6.source), benign_wan_npt);
+    }
+
+    #[test]
+    fn static_nat6_zero_prefix_blocks_cross_id_byte_squatting_and_slash48_ct_collision() {
+        let mut builder = TcNat6SkelBuilder::default();
+        let pin_root = crate::tests::isolated_pin_root("nat-v6-zero-prefix-anti-squat");
+        builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
+        let mut open_object = MaybeUninit::uninit();
+        let mut open_skel = builder.open(&mut open_object).unwrap();
+        let pd_base = Ipv6Addr::from_str("2409:8888:6666:4f20::").unwrap();
+        {
+            let rodata = open_skel.maps.rodata_data.as_deref_mut().unwrap();
+            rodata.wan_ro_prefix6.b = crate::stages::nat6::wan_ro_prefix6(Some(pd_base));
+            rodata.wan_ro_npt_mask = crate::stages::nat6::compute_npt_mask(60);
+        }
+        let skel = open_skel.load().unwrap();
+
+        add_static_nat6_mapping(
+            &skel.maps.nat6_static_map,
+            vec![StaticNatMappingV6Item { port: 53, lan_ip: local_target(), l4_protocol: 17 }],
+        );
+
+        let mut ctx = TestSkb { ifindex: IFINDEX, ..Default::default() };
+        for attacker in [
+            Ipv6Addr::from_str("fd00:dead:beef:1110::cafe").unwrap(),
+            Ipv6Addr::from_str("fd00:dead:beef:1111::cafe").unwrap(),
+        ] {
+            let pkt = build_ipv6_udp(attacker, remote(), 53, 9999);
+            let mut out = vec![0u8; pkt.len()];
+            let r = skel
+                .progs
+                .tc_nat_wan_egress_v6
+                .test_run(ProgramInput {
+                    data_in: Some(&pkt),
+                    context_in: Some(ctx.as_mut_bytes()),
+                    data_out: Some(&mut out),
+                    ..Default::default()
+                })
+                .expect("zero-prefix squat egress failed");
+            assert_eq!(
+                r.return_value as i32, TC_ACT_SHOT,
+                "ULA attacker {attacker} must not squat zero-prefix static NAT6 slot"
+            );
+        }
+
+        // Legitimate PD GUA host 2409:8888:6666:4f21::cafe still passes ingress & egress.
+        let pd_gua = Ipv6Addr::from_str("2409:8888:6666:4f21::cafe").unwrap();
+        let in_pkt = build_ipv6_udp(remote(), pd_gua, 9999, 53);
+        let mut in_out = vec![0u8; in_pkt.len()];
+        let r = skel
+            .progs
+            .tc_nat_wan_ingress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&in_pkt),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut in_out),
+                ..Default::default()
+            })
+            .expect("pd gua ingress failed");
+        assert_eq!(r.return_value as i32, 0);
+
+        // /48 WAN prefix: two pass-through GUAs differing in byte 6 (0x01 vs 0x02)
+        // but sharing byte 7 (0x05) share nat6_timer_key.id_byte. Ingress for 0205
+        // must NOT hit 0105's CT.
+        let mut b48 = TcNat6SkelBuilder::default();
+        let pin48 = crate::tests::isolated_pin_root("nat-v6-slash48-ct-isolation");
+        b48.object_builder_mut().pin_root_path(&pin48).unwrap();
+        let mut oo48 = MaybeUninit::uninit();
+        let mut os48 = b48.open(&mut oo48).unwrap();
+        let wan48 = Ipv6Addr::from_str("2409:8888:6666::").unwrap();
+        {
+            let rodata = os48.maps.rodata_data.as_deref_mut().unwrap();
+            rodata.wan_ro_prefix6.b = crate::stages::nat6::wan_ro_prefix6(Some(wan48));
+            rodata.wan_ro_npt_mask = crate::stages::nat6::compute_npt_mask(48);
+        }
+        let skel48 = os48.load().unwrap();
+
+        let host_0105 = Ipv6Addr::from_str("2409:8888:6666:0105::cafe").unwrap();
+        let host_0205 = Ipv6Addr::from_str("2409:8888:6666:0205::cafe").unwrap();
+        add_ct6_entry(
+            &skel48.maps.nat6_timer_map,
+            17,
+            LOCAL_CLIENT_SUFFIX,
+            53,
+            0x05,
+            host_0105.octets()[..8].try_into().unwrap(),
+            remote(),
+            9999,
+            false,
+        );
+
+        let pkt_0205 = build_ipv6_udp(remote(), host_0205, 9999, 53);
+        let mut out_0205 = vec![0u8; pkt_0205.len()];
+        let r = skel48
+            .progs
+            .tc_nat_wan_ingress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&pkt_0205),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut out_0205),
+                ..Default::default()
+            })
+            .expect("slash48 mismatch ingress failed");
+        assert_eq!(
+            r.return_value as i32, TC_ACT_SHOT,
+            "/48 ingress to 0205::cafe must not hit 0105::cafe pass-through CT"
+        );
+    }
+
+    #[test]
+    fn static_nat6_all_port_zero_rule_passes_bidirectional_and_blocks_nibble_collision() {
+        let mut builder = TcNat6SkelBuilder::default();
+        let pin_root = crate::tests::isolated_pin_root("nat-v6-tc-static-port-zero");
+        builder.object_builder_mut().pin_root_path(&pin_root).unwrap();
+        let mut open_object = MaybeUninit::uninit();
+        let mut open_skel = builder.open(&mut open_object).unwrap();
+        {
+            let rodata = open_skel.maps.rodata_data.as_deref_mut().unwrap();
+            rodata.wan_ro_prefix6.b = crate::stages::nat6::wan_ro_prefix6(Some(wan_ip()));
+            rodata.wan_ro_npt_mask = crate::stages::nat6::compute_npt_mask(60);
+        }
+        let skel = open_skel.load().unwrap();
+
+        add_static_nat6_mapping(
+            &skel.maps.nat6_static_map,
+            vec![StaticNatMappingV6Item { port: 0, lan_ip: lan_host(), l4_protocol: 17 }],
+        );
+
+        let colliding_attacker = Ipv6Addr::from_str("fd00:dead:beef:1115::100").unwrap();
+        let benign_other_vlan = Ipv6Addr::from_str("fd00:dead:beef:1112::100").unwrap();
+        let benign_wan_npt = Ipv6Addr::from_str("2409:8888:6666:4f22::100").unwrap();
+        let mut ctx = TestSkb { ifindex: IFINDEX, ..Default::default() };
+
+        // 1) Colliding cross-subnet host cannot squat port==0 static rule.
+        let squat = build_ipv6_udp(colliding_attacker, remote(), 51820, 9999);
+        let mut out = vec![0u8; squat.len()];
+        let r = skel
+            .progs
+            .tc_nat_wan_egress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&squat),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut out),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(r.return_value as i32, TC_ACT_SHOT);
+
+        // 2) Legitimate host bidirectional traffic on arbitrary ports passes.
+        for port in [51820u16, 8443u16] {
+            let in_pkt = build_ipv6_udp(remote(), wan_npt_addr(), 9999, port);
+            let mut in_out = vec![0u8; in_pkt.len()];
+            let ri = skel
+                .progs
+                .tc_nat_wan_ingress_v6
+                .test_run(ProgramInput {
+                    data_in: Some(&in_pkt),
+                    context_in: Some(ctx.as_mut_bytes()),
+                    data_out: Some(&mut in_out),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(ri.return_value as i32, 0);
+            let parsed = PacketHeaders::from_ethernet_slice(&in_out).unwrap();
+            let Some(etherparse::NetHeaders::Ipv6(ipv6, _)) = parsed.net else {
+                panic!("expected IPv6");
+            };
+            assert_eq!(Ipv6Addr::from(ipv6.destination), lan_host());
+
+            let eg_pkt = build_ipv6_udp(lan_host(), remote(), port, 9999);
+            let mut eg_out = vec![0u8; eg_pkt.len()];
+            let re = skel
+                .progs
+                .tc_nat_wan_egress_v6
+                .test_run(ProgramInput {
+                    data_in: Some(&eg_pkt),
+                    context_in: Some(ctx.as_mut_bytes()),
+                    data_out: Some(&mut eg_out),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(re.return_value as i32, -1);
+            let parsed = PacketHeaders::from_ethernet_slice(&eg_out).unwrap();
+            let Some(etherparse::NetHeaders::Ipv6(ipv6, _)) = parsed.net else {
+                panic!("expected IPv6");
+            };
+            assert_eq!(Ipv6Addr::from(ipv6.source), wan_npt_addr());
+        }
+
+        // 3) Post-CT hijack blocked and non-colliding VLAN continues normally.
+        let r = skel
+            .progs
+            .tc_nat_wan_egress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&squat),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut out),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(r.return_value as i32, TC_ACT_SHOT);
+
+        let benign = build_ipv6_udp(benign_other_vlan, remote(), 51820, 9999);
+        let mut benign_out = vec![0u8; benign.len()];
+        let rb = skel
+            .progs
+            .tc_nat_wan_egress_v6
+            .test_run(ProgramInput {
+                data_in: Some(&benign),
+                context_in: Some(ctx.as_mut_bytes()),
+                data_out: Some(&mut benign_out),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rb.return_value as i32, -1);
+        let parsed = PacketHeaders::from_ethernet_slice(&benign_out).unwrap();
+        let Some(etherparse::NetHeaders::Ipv6(ipv6, _)) = parsed.net else {
+            panic!("expected IPv6");
+        };
+        assert_eq!(Ipv6Addr::from(ipv6.source), benign_wan_npt);
+    }
 }
