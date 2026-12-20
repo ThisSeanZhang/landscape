@@ -260,6 +260,51 @@ mod integration {
     use super::*;
 
     #[tokio::test]
+    async fn concurrent_discovery_matches_only_its_own_chain() {
+        ensure_test_env();
+        let dial = |chain_id| {
+            let (mut tx, from_client) = mpsc::channel(16);
+            let (to_client, mut rx) = mpsc::channel(16);
+            let mut config = test_config();
+            config.chain_id = chain_id;
+            let task = tokio::spawn(async move {
+                let status = ServiceHandle::new();
+                status.just_change_status(ServiceStatus::Staring);
+                status.just_change_status(ServiceStatus::Running);
+                let mut rx = PppoeRx::merged(&mut rx);
+                PppoeLink::new()
+                    .discover(&config, &mut rx, &mut tx, &status)
+                    .await
+                    .unwrap()
+                    .session_id
+            });
+            (to_client, from_client, task)
+        };
+        let (a, mut from_a, task_a) = dial(1);
+        let (b, mut from_b, task_b) = dial(1023);
+        let id_a = extract_host_uniq(&from_a.recv().await.unwrap()).unwrap();
+        let id_b = extract_host_uniq(&from_b.recv().await.unwrap()).unwrap();
+        assert_eq!(id_a >> 16, 1);
+        assert_eq!(id_b >> 16, 1023);
+        // Both listeners receive every discovery packet on this VLAN.
+        for tx in [&a, &b] {
+            tx.send(build_pado(id_a)).await.unwrap();
+            tx.send(build_pado(id_b)).await.unwrap();
+        }
+        for (rx, id) in [(&mut from_a, id_a), (&mut from_b, id_b)] {
+            let padr = rx.recv().await.unwrap();
+            assert_eq!(extract_pppoe_code(&padr), Some(0x19));
+            assert_eq!(extract_host_uniq(&padr), Some(id));
+        }
+        for tx in [&a, &b] {
+            tx.send(build_pads(id_b, 22)).await.unwrap();
+            tx.send(build_pads(id_a, 11)).await.unwrap();
+        }
+        assert_eq!(task_a.await.unwrap(), 11);
+        assert_eq!(task_b.await.unwrap(), 22);
+    }
+
+    #[tokio::test]
     async fn test_discovery_success() {
         ensure_test_env();
 

@@ -112,7 +112,7 @@ e2e-dns-negative-cache:
     ./tests/e2e/containerlab/cases/dns/negative-cache/run.sh
 
 # Run all PPPoE cases
-e2e-pppoe: e2e-pppoe-xdp e2e-pppoe-redial-udp e2e-pppoe-vlan e2e-pppoe-pppd-default-route (e2e-pppoe-pppd-default-route "--address-cycle") (e2e-pppoe-pppd-default-route "--drop-default")
+e2e-pppoe: e2e-pppoe-xdp e2e-pppoe-native-multi (e2e-pppoe-native-multi "--xdp") (e2e-pppoe-native-multi "--vlan") e2e-pppoe-redial-udp e2e-pppoe-vlan e2e-pppoe-pppd-default-route (e2e-pppoe-pppd-default-route "--address-cycle") (e2e-pppoe-pppd-default-route "--drop-default")
 
 # Check real HTTP/2 DoH connection reuse across a PPPoE mode switch or redial
 e2e-pppoe-mode-switch-dns *args:
@@ -121,6 +121,10 @@ e2e-pppoe-mode-switch-dns *args:
 # Check the pppd kernel default and DNS after redial, address loss or a kernel route flush
 e2e-pppoe-pppd-default-route *args:
     ./tests/e2e/containerlab/cases/pppoe/pppd-default-route/run.sh "$@"
+
+# Verify native PPPoE sessions sharing a carrier survive independent redials
+e2e-pppoe-native-multi *args:
+    ./tests/e2e/containerlab/cases/pppoe/native-multi/run.sh "$@"
 
 # Verify dual-stack native PPPoE XDP and cold LAN neighbour forwarding
 e2e-pppoe-xdp:

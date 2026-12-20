@@ -175,7 +175,7 @@ test("manage tagged links independently on a shared WAN interface", async ({
   await dialog.getByLabel("Link name", { exact: true }).fill("Backup");
   await page.getByTestId("wan-access").click();
   await page.getByText("PPPoE (Native)", { exact: true }).last().click();
-  await expect(dialog.getByText(/exclusive use/)).toBeVisible();
+  await expect(dialog.getByText(/cannot share an interface/)).toBeVisible();
   await page.getByTestId("wan-access").click();
   await page.getByText("DHCP Client", { exact: true }).last().click();
   await page.getByTestId("wan-vlan-mode").click();
@@ -511,4 +511,49 @@ test("a free port can change zones once after the preview succeeds", async ({
   await expect
     .poll(() => changes)
     .toEqual([{ iface_name: "eth0", zone: "wan" }]);
+});
+
+test("adding another WAN link to a native carrier defaults to native PPPoE", async ({
+  page,
+}) => {
+  await mockNic(page);
+  const first = {
+    id: "first",
+    attach_iface_name: "eth0",
+    link_chain_id: 1,
+    kind: {
+      t: "pppoe_native",
+      username: "first",
+      password: "test",
+      requested_mru: 1492,
+    },
+    v4: { enable: true, model: { t: "ipcp", default_router: true } },
+  };
+  let saved: unknown;
+  await page.route("**/api/v1/services/wan-links", (route) => {
+    if (route.request().method() === "POST") {
+      saved = {
+        ...route.request().postDataJSON(),
+        id: "second",
+        link_chain_id: 2,
+        update_at: 1,
+      };
+      return route.fulfill({ json: { data: saved } });
+    }
+    return route.fulfill({ json: { data: saved ? [first, saved] : [first] } });
+  });
+  await page.goto("/topology/physical");
+  await expect(page.locator('[data-wan-id="first"]')).toBeVisible();
+  await page.getByTitle("Create sub-interface / config").click();
+  await page.getByText("New WAN Link", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Username", { exact: true }).fill("second");
+  await dialog.getByLabel("Password", { exact: true }).fill("test");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.locator('[data-wan-id="second"]')).toBeVisible();
+  await expect(page.locator('[data-wan-id="first"]')).toBeVisible();
+  expect(saved).toMatchObject({
+    kind: { t: "pppoe_native", username: "second" },
+    attach_iface_name: "eth0",
+  });
 });

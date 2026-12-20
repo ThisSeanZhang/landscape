@@ -22,6 +22,7 @@
 | [wan/pd-vlan](wan/pd-vlan/README.md) | 通过 API 热切换为原生 eBPF VLAN 41 + DHCPv6-PD，验证入站 VLAN NS 应答、PD 获租、VLAN 网关 NS、IPv6 转发与停用时内核邻居清理 |
 | [wan/shaper](wan/shaper/README.md) | 通过 API 为 WAN 链路建立 CAKE 出口整形，核对 HTB+cake 树、限速，以及删除链路后自动拆除 tc |
 | [dns/negative-cache](dns/negative-cache/README.md) | LAN 查询 CNAME 指向的空答案，核对负缓存命中及到期后的 A 记录 |
+| [pppoe/native-multi](pppoe/native-multi/README.md) | 同口原生 PPPoE 双拨，分别验证 TC 与 XDP 下的分流和独立重拨 |
 | [pppoe/redial-udp](pppoe/redial-udp/README.md) | 接入端强制断开会话，重拨换址后已有 UDP 流恢复 |
 | [pppoe/pppd-default-route](pppoe/pppd-default-route/README.md) | 外部 pppd 重拨、同一设备恢复 IPv4 地址、内核默认路由被删除后，验证 LAN 转发和 DNS 自动恢复 |
 | [pppoe/mode-switch-dns](pppoe/mode-switch-dns/README.md) | 使用真实 TLS 和 HTTP/2，对照外部 pppd 重拨和切换原生 PPPoE 后的 DoH 连接复用、发送队列与恢复时间 |

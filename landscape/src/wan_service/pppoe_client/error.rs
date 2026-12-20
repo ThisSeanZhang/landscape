@@ -6,6 +6,7 @@ pub enum PppoeError {
     AuthFailed(String),
     IfaceNotFound(String),
     EbpfInitFailed(String),
+    SessionSetupFailed(String),
     LcpConfigRejected,
     IpRequiredButRejected,
     UnsupportedAuthType(u16),
@@ -33,6 +34,7 @@ impl fmt::Display for PppoeError {
             Self::AuthFailed(reason) => write!(f, "authentication failed: {reason}"),
             Self::IfaceNotFound(name) => write!(f, "interface not found: {name}"),
             Self::EbpfInitFailed(msg) => write!(f, "eBPF initialization failed: {msg}"),
+            Self::SessionSetupFailed(msg) => write!(f, "PPPoE session setup failed: {msg}"),
             Self::LcpConfigRejected => write!(f, "peer rejected LCP configuration"),
             Self::IpRequiredButRejected => write!(f, "peer rejected IPCP, no IPv4 assigned"),
             Self::UnsupportedAuthType(t) => write!(f, "unsupported authentication type: 0x{t:04x}"),
@@ -61,6 +63,7 @@ impl PppoeError {
             Self::AuthFailed(_)
                 | Self::IfaceNotFound(_)
                 | Self::EbpfInitFailed(_)
+                | Self::SessionSetupFailed(_)
                 | Self::LcpConfigRejected
                 | Self::IpRequiredButRejected
                 | Self::UnsupportedAuthType(_)

@@ -29,9 +29,8 @@ export default {
   create_wan: "New WAN Link",
   edit_wan: "Edit WAN Link",
   need_wan: "New WAN Link (WAN zone required)",
-  native_busy: "Native PPPoE owns this interface",
   native_conflict:
-    "Native PPPoE requires exclusive use of the interface. Choose another interface or connection type.",
+    "Native PPPoE cannot share an interface with a direct IP link or pppd.",
   duplicate:
     "A link already uses these tags on this interface. Change the VLAN ID or edit the existing link.",
   link_name: "Link name",

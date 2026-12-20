@@ -550,17 +550,14 @@ async function createMissingDev(dev: NetDev) {
 function createMenuOptions(dev: NetDev, allowVlan: boolean) {
   const canCreateWan = showSwitch(dev).ip_config;
   const options: Array<{ label: string; key: string; disabled?: boolean }> = [];
-  const busy = wanLinkStore.links.some(
+  const hasNative = wanLinkStore.links.some(
     (link) =>
       link.attach_iface_name === dev.name && link.kind.t === "pppoe_native",
   );
   options.push({
     key: "wan",
-    label: !canCreateWan
-      ? t("interface.need_wan")
-      : t("interface.create_wan") +
-        (busy ? " · " + t("interface.native_busy") : ""),
-    disabled: !canCreateWan || busy,
+    label: !canCreateWan ? t("interface.need_wan") : t("interface.create_wan"),
+    disabled: !canCreateWan,
   });
   if (allowVlan && dev.dev_type === "ethernet") {
     const enabled = canHostVlan(dev, topology.value);
@@ -581,7 +578,7 @@ function createMenuOptions(dev: NetDev, allowVlan: boolean) {
       ? t("topology.physical.create_pppd_option")
       : t("topology.physical.create_pppd_need_wan"),
     key: "pppd",
-    disabled: !canCreateWan || busy,
+    disabled: !canCreateWan || hasNative,
   });
   return options;
 }

@@ -72,7 +72,14 @@ const { link: draft, ready } = useWanLinkDraft(
     iface_data.value = link.is_new()
       ? new IpConfigForm({ iface_name: iface_info.iface_name })
       : ip_form_from_link(link);
-    if (link.is_new()) select_ip_model(WanIpMode.DHCPClient);
+    if (link.is_new()) {
+      const hasNative = wanLinkStore.links.some(
+        (other) =>
+          other.attach_iface_name === iface_info.iface_name &&
+          other.kind.t === "pppoe_native",
+      );
+      select_ip_model(hasNative ? WanIpMode.PPPoE : WanIpMode.DHCPClient);
+    }
   },
 );
 const saving = ref(false);

@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   apply_ip_form,
+  default_pppd_link,
+  wanCarrierConflict,
   ip_form_from_link,
   WanLink,
   wan_link_options,
@@ -45,5 +47,41 @@ describe("WAN link editing", () => {
     expect(wanLinkEnabled(l)).toBe(false);
     l.pd.enable = true;
     expect(wanLinkEnabled(l)).toBe(true);
+  });
+});
+
+describe("Native PPPoE carrier sharing", () => {
+  const first = new WanLink({
+    id: "first",
+    attach_iface_name: "eth0",
+    kind: {
+      t: "pppoe_native",
+      username: "lab",
+      password: "lab",
+      requested_mru: 1492,
+      ac_name: null,
+      lcp_echo_interval: null,
+      redial_backoff_base_secs: null,
+    },
+  });
+  it("allows a second native link on the same VLAN", () => {
+    const draft = new WanLink({ attach_iface_name: "eth0" });
+    expect(wanCarrierConflict([first], draft, true)).toBeUndefined();
+    draft.vlan = { t: "single", vid: 41, pcp: 0 };
+    const tagged = new WanLink({ ...first, vlan: draft.vlan });
+    expect(wanCarrierConflict([tagged], draft, true)).toBeUndefined();
+    expect(wanCarrierConflict([first], draft, false)).toBe(
+      "interface.native_conflict",
+    );
+  });
+  it("keeps direct IP and pppd incompatible with native links", () => {
+    for (const other of [
+      new WanLink({ attach_iface_name: "eth0" }),
+      default_pppd_link("eth0"),
+    ]) {
+      expect(wanCarrierConflict([other], first, true)).toBe(
+        "interface.native_conflict",
+      );
+    }
   });
 });

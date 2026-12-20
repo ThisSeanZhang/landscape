@@ -503,10 +503,7 @@ export function wanCarrierConflict(
   const others = links.filter(
     (l) => l.id !== draft.id && l.attach_iface_name === draft.attach_iface_name,
   );
-  if (
-    (native && others.length) ||
-    others.some((l) => l.kind.t === "pppoe_native")
-  )
+  if (others.some((l) => (l.kind.t === "pppoe_native") !== native))
     return "interface.native_conflict";
   const tags = vlanIds(draft.vlan).join("/");
   if (

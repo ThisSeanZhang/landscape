@@ -115,6 +115,7 @@ struct SectionAnchor {
 /// link; per-section status is published to the store.
 #[derive(Clone)]
 pub struct WanLinkService {
+    native_sessions: crate::wan_service::pppoe_client::NativeSessions,
     route_service: IpRouteService,
     ebpf_rt: Arc<EbpfRuntime>,
     health_probe: Arc<dyn WanHealthProbe>,
@@ -144,6 +145,7 @@ impl WanLinkService {
         static_nat4_store: StaticNatMappingV4Repository,
     ) -> Self {
         Self {
+            native_sessions: Default::default(),
             route_service,
             ebpf_rt,
             health_probe,
@@ -292,6 +294,7 @@ impl ServiceStarterTrait for WanLinkService {
             let attach = config.attach_iface_name.clone();
             let board = board.clone();
             let v4_runtime = v4_runtime.clone();
+            let native_sessions = self.native_sessions.clone();
             status.spawn_task_with_resource(
                 task_label::task::WAN_LINK_V4_SUPERVISOR,
                 attach.clone(),
@@ -306,6 +309,7 @@ impl ServiceStarterTrait for WanLinkService {
                         route_service,
                         chain_dataplane,
                         v4_runtime,
+                        native_sessions,
                         DEFAULT_RESTART_BACKOFF,
                     )
                     .await;
@@ -850,6 +854,7 @@ async fn run_v4_supervisor(
     route_service: IpRouteService,
     chain_dataplane: Arc<WanLinkDataplane>,
     v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    native_sessions: crate::wan_service::pppoe_client::NativeSessions,
     backoff: Duration,
 ) {
     let stop = link_status.stop_token();
@@ -894,12 +899,13 @@ async fn run_v4_supervisor(
         let rs = route_service.clone();
         let cd = chain_dataplane.clone();
         let vr = v4_runtime.clone();
+        let sessions = native_sessions.clone();
         let resource = iface.iface_name.clone();
         let join = run.spawn_task_with_resource(
             task_label::task::WAN_LINK_V4_SUPERVISOR,
             resource,
             async move {
-                v4::run(iface, runtime, run_child, rs, cd, session, vr).await;
+                v4::run(iface, runtime, run_child, rs, cd, session, vr, sessions).await;
             },
         );
         tokio::pin!(join);

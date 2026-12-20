@@ -24,6 +24,7 @@ mod test_runtime;
 
 pub use error::PppoeError;
 pub use runtime::run;
+pub use system::NativeSessions;
 
 pub(crate) type PppoeResult<T> = Result<T, PppoeError>;
 

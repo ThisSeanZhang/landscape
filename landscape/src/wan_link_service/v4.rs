@@ -15,6 +15,7 @@ use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 use crate::sys_service::route::IpRouteService;
+use crate::wan_service::pppoe_client::NativeSessions;
 
 /// v4 acquisition section. A PPP session is established while the link is
 /// active (v4 or PD enabled); the default route is taken only when v4 is
@@ -29,6 +30,7 @@ pub(super) async fn run(
     chain_dataplane: Arc<WanLinkDataplane>,
     session: Option<LinkStateHandle>,
     v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    native_sessions: NativeSessions,
 ) {
     let attach_iface_name = runtime.attach_iface_name.clone();
     let link_id = runtime.id;
@@ -141,6 +143,7 @@ pub(super) async fn run(
                 chain_dataplane,
                 session,
                 v4_runtime,
+                native_sessions,
             )
             .await;
         }
@@ -344,6 +347,7 @@ async fn run_pppoe_native(
     chain_dataplane: Arc<WanLinkDataplane>,
     session: Option<LinkStateHandle>,
     v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    native_sessions: NativeSessions,
 ) {
     if let Some(mac_addr) = iface.mac {
         let mut config = crate::wan_service::pppoe_client::PPPoEClientConfig::new(
@@ -367,6 +371,7 @@ async fn run_pppoe_native(
             chain_dataplane,
             session,
             v4_runtime,
+            native_sessions,
         )
         .await;
     } else {

@@ -3,22 +3,16 @@ set -euo pipefail
 case_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$case_dir/../../../lib/lab.sh"
 source "$lab_root/lib/capture.sh"
+source "$lab_root/lib/pppoe.sh"
 case_name=pppoe/xdp
 case_image_target=pppoe-xdp
 case_router_args=(--try-xdp)
 
 prepare_peers() {
     local node
-    # veth needs a single-buffer MTU and an XDP receiver at the far end for redirect.
-    "${CLANG:-clang}" -O2 -target bpf -x c -c -o peer.o - <<'BPF'
-__attribute__((section("xdp"),used)) int receive(void *ctx) { return 2; }
-BPF
-    docker exec "$router" ip link set lan0 mtu 1500
-    docker exec "$router" ip link set wan0 mtu 1500 address 02:00:00:00:01:01
+    prepare_pppoe_xdp
+    docker exec "$router" ip link set wan0 address 02:00:00:00:01:01
     for node in "$lan_peer" "$wan"; do
-        docker exec "$node" ip link set eth1 mtu 1500
-        docker cp peer.o "$node:/tmp/"
-        docker exec --privileged "$node" ip link set eth1 xdpdrv obj /tmp/peer.o sec xdp
         docker cp "$case_dir/probe.py" "$node:/tmp/"
     done
     docker exec "$lan_peer" sh -ec '

@@ -181,9 +181,9 @@ fn check_carrier_pair(a: &WanLinkConfig, b: &WanLinkConfig) -> Result<(), DbErro
                 iface_name: a.attach_iface_name.clone(),
             }))
         }
-        // PPPD has its own Linux PPP device. Native PPPoE still needs exclusive
-        // use of the carrier, even across different VLANs.
         (Pppd { .. }, _) | (_, Pppd { .. }) => Ok(()),
+        // Discovery is per chain and established sessions dispatch by VLAN and SID.
+        (PppoeNative { .. }, PppoeNative { .. }) => Ok(()),
         (Ethernet, Ethernet) if a.vlan.ingress_vids() != b.vlan.ingress_vids() => Ok(()),
         _ => Err(reject(WanLinkConfigError::DuplicateEthernetLink {
             iface_name: a.attach_iface_name.clone(),
@@ -565,23 +565,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_pppoe_still_requires_an_exclusive_carrier() {
+    async fn native_pppoe_rejects_ethernet_and_pppd_on_the_same_carrier() {
         use landscape_common::domain::wan::link::WanLinkVlanConfig::Single;
         let provider = setup().await;
         let repo = provider.wan_link_store();
         let mut native = link(Uuid::new_v4(), "eth0", native_pppoe());
         native.vlan = Single { vid: 41, pcp: 0 };
         repo.checked_upsert(native).await.unwrap();
-        for kind in [WanLinkKind::Ethernet, native_pppoe()] {
-            let mut other = link(Uuid::new_v4(), "eth0", kind);
-            other.vlan = Single { vid: 42, pcp: 0 };
-            assert!(matches!(
-                repo.checked_upsert(other).await,
-                Err(DbError::Validation(ServiceConfigError::WanLink(
-                    WanLinkConfigError::DuplicateEthernetLink { .. }
-                )))
-            ));
-        }
+        let mut other = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
+        other.vlan = Single { vid: 42, pcp: 0 };
+        assert!(matches!(
+            repo.checked_upsert(other).await,
+            Err(DbError::Validation(ServiceConfigError::WanLink(
+                WanLinkConfigError::DuplicateEthernetLink { .. }
+            )))
+        ));
         for (iface, kind) in [("eth0", pppd("ppp0")), ("eth1", native_pppoe())] {
             if iface == "eth1" {
                 repo.checked_upsert(link(Uuid::new_v4(), iface, pppd("ppp1"))).await.unwrap();
@@ -593,6 +591,39 @@ mod tests {
                 )))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn native_pppoe_sessions_can_share_a_carrier_and_vlan() {
+        use landscape_common::domain::init::InitConfig;
+        use landscape_common::domain::wan::link::{WanLinkV4Model, WanLinkVlanConfig};
+        let provider = setup().await;
+        let repo = provider.wan_link_store();
+        let mut links = Vec::new();
+        let mut chains = std::collections::HashSet::new();
+        for vid in [None, None, Some(41), Some(41), Some(42)] {
+            let mut config = link(Uuid::new_v4(), "eth0", native_pppoe());
+            if let Some(vid) = vid {
+                config.vlan = WanLinkVlanConfig::Single { vid, pcp: 0 };
+            }
+            config.v4.enable = true;
+            config.v4.model = WanLinkV4Model::Ipcp { default_router: false };
+            let saved = repo.checked_upsert(config).await.unwrap().new;
+            assert_ne!(saved.link_chain_id, 0);
+            assert!(chains.insert(saved.link_chain_id));
+            links.push(saved);
+        }
+        let mut update = links[0].clone();
+        update.link_chain_id = links[1].link_chain_id;
+        let saved = repo.checked_upsert(update).await.unwrap().new;
+        assert_eq!(saved.link_chain_id, links[0].link_chain_id);
+        LandscapeDBServiceProvider::validate_init_config_can_import(InitConfig {
+            ifaces: vec![iface("eth0", IfaceZoneType::Wan)],
+            wan_links: links,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

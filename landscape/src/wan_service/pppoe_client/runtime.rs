@@ -47,6 +47,7 @@ pub async fn run(
     dataplane: Arc<WanLinkDataplane>,
     session: Option<LinkStateHandle>,
     v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    native_sessions: super::NativeSessions,
 ) {
     status_rx.just_change_status(ServiceStatus::Staring);
 
@@ -264,6 +265,7 @@ pub async fn run(
             &nego_result,
             &route_service,
             &dataplane,
+            &native_sessions,
         )
         .await
         {

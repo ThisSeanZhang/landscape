@@ -122,6 +122,7 @@ pub(super) fn start_client(
                 std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
                     landscape_common::domain::wan::link::V4Runtime::Idle,
                 )),
+                Default::default(),
             )
             .await;
         });

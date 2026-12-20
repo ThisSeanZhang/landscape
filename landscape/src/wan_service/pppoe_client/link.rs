@@ -1,5 +1,3 @@
-use std::process;
-
 use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant, sleep};
 
@@ -64,7 +62,10 @@ impl PppoeLink {
         tx: &mut mpsc::Sender<Vec<u8>>,
         status_rx: &ServiceHandle,
     ) -> PppoeResult<SessionCtx> {
-        let host_uniq = process::id().swap_bytes();
+        // Control packets are fanned out to every client on the same VLAN.
+        // Keep the chain in the high half and vary the low half on redial.
+        let host_uniq =
+            (u32::from(config.chain_id) << 16) | u32::from(rand::random::<u16>().max(1));
         let mut state = DiscoveryState::Discovering;
         let mut retries: u8 = 0;
         let stop_token = status_rx.stop_token();
@@ -207,7 +208,7 @@ fn handle_discovery(
 
     let mut ac_cookie = None;
     let mut ac_name = None;
-    let mut matched = host_uniq == 0;
+    let mut matched = false;
     let mut error_tag = None;
     for tag in PPPoETag::from_bytes(&frame.payload) {
         if error_tag.is_none() {
@@ -222,7 +223,7 @@ fn handle_discovery(
     }
 
     if !matched {
-        tracing::warn!(iface = %config.iface_name, "received PADO with mismatched Host-Uniq");
+        tracing::debug!(iface = %config.iface_name, chain = config.chain_id, "ignoring PADO for another discovery");
         return Ok(None);
     }
 
@@ -277,7 +278,7 @@ fn handle_session_confirm(
         return Ok(None);
     }
 
-    let mut matched = host_uniq == 0;
+    let mut matched = false;
     let mut error_tag = None;
     for tag in PPPoETag::from_bytes(&frame.payload) {
         if error_tag.is_none() {
@@ -289,7 +290,7 @@ fn handle_session_confirm(
     }
 
     if !matched {
-        tracing::warn!(iface = %config.iface_name, "received PADS with mismatched Host-Uniq");
+        tracing::debug!(iface = %config.iface_name, chain = config.chain_id, "ignoring PADS for another discovery");
         return Ok(None);
     }
 
