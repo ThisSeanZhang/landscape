@@ -4,6 +4,7 @@ import type {
   LanDeviceView,
   EnrolledDevice,
 } from "@landscape-router/types/api/schemas";
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 
 test("refreshes an empty LAN device list and shows the new DHCP lease", async ({
@@ -358,33 +359,38 @@ test("creates confirmed tags immediately, retains them on cancel and saves only 
   await expect(cards.first()).toContainText("Office");
 });
 
-test("rasterizes uploads locally, keeps cancelled edits local and restores a preset", async ({
-  page,
-}) => {
-  let binding: EnrolledDevice = {
+async function openIconEditorFixture(page: Page) {
+  const binding: EnrolledDevice = {
     id: "printer",
     name: "Printer",
     mac: "02:00:00:00:00:02",
     tag_ids: [],
     icon: { t: "preset", name: "printer" },
   };
-  let writes = 0;
+  const mock = { binding, writes: 0 };
   for (const endpoint of ["services/lan/networks", "devices/tags"]) {
     await page.route("**/api/v1/" + endpoint, (route) =>
       route.fulfill({ json: { data: [] } }),
     );
   }
   await page.route("**/api/v1/devices/all", (route) =>
-    route.fulfill({ json: { data: [binding] } }),
+    route.fulfill({ json: { data: [mock.binding] } }),
   );
   await page.route("**/api/v1/devices/printer", (route) => {
     if (route.request().method() === "PUT") {
-      binding = route.request().postDataJSON();
-      writes++;
+      mock.binding = route.request().postDataJSON();
+      mock.writes++;
     }
-    return route.fulfill({ json: { data: binding } });
+    return route.fulfill({ json: { data: mock.binding } });
   });
   await page.goto("/mac-binding");
+  return mock;
+}
+
+test("rasterizes uploads locally, keeps cancelled edits local and restores a preset", async ({
+  page,
+}) => {
+  const mock = await openIconEditorFixture(page);
   const card = page.locator(".binding-card");
   const picker = page.getByRole("button", { name: "Choose device icon" });
   const edit = async () => {
@@ -419,7 +425,7 @@ test("rasterizes uploads locally, keeps cancelled edits local and restores a pre
   );
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(picker).toHaveCount(0);
-  expect(writes).toBe(0);
+  expect(mock.writes).toBe(0);
   await expect(card.locator(".binding-icon img")).toHaveCount(0);
   const privacy = page
     .getByRole("banner")
@@ -491,9 +497,9 @@ test("rasterizes uploads locally, keeps cancelled edits local and restores a pre
   }
   await confirm.click();
   await expect(picker.locator("img")).toBeVisible();
-  expect(writes).toBe(0);
+  expect(mock.writes).toBe(0);
   await save();
-  expect(binding.icon).toMatchObject({
+  expect(mock.binding.icon).toMatchObject({
     t: "uploaded",
     png_base64: expect.stringMatching(/^iVBOR/),
   });
@@ -516,14 +522,14 @@ test("rasterizes uploads locally, keeps cancelled edits local and restores a pre
   expect(rightPixel).toEqual([255, 0, 0, 255]);
   await privacy.click();
   await expect(icon.locator("img")).toHaveCount(0);
-  expect(writes).toBe(1);
+  expect(mock.writes).toBe(1);
   await edit();
   await expect(picker.locator("img")).toBeVisible();
   await expect(page.locator(".icon-upload img")).toBeVisible();
   await page.getByText("Presets", { exact: true }).click();
   await generic.click();
   await save();
-  expect(binding.icon).toEqual({ t: "preset", name: "generic" });
+  expect(mock.binding.icon).toEqual({ t: "preset", name: "generic" });
   await expect(card.locator(".binding-icon img")).toHaveCount(0);
 });
 
@@ -605,4 +611,76 @@ test("device saves wait for tag creation and lock the form during IP validation"
   await expect(picker).toBeHidden();
   expect(writes).toHaveLength(1);
   expect(writes[0]).toMatchObject({ name: "New NAS", tag_ids: ["office"] });
+});
+
+test("draws a transparent device icon and only writes it on device save", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  const mock = await openIconEditorFixture(page);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Edit Device Binding").click();
+  const picker = button("Choose device icon");
+  const dialog = page.locator(".icon-painter");
+  const area = dialog.locator(".draw-area");
+  const confirm = button("Use icon");
+  const open = async () => {
+    await picker.click();
+    await expect(button("Draw")).toBeInViewport({ ratio: 1 });
+    await button("Draw").click();
+    await expect(confirm).toBeDisabled();
+    await area.hover();
+  };
+  await open();
+  await area.click();
+  await expect(confirm).toBeEnabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(picker.locator("img")).toHaveCount(0);
+
+  await open();
+  await dialog.locator('input[type="color"]').fill("#ff0000");
+  const { x, y, width } = (await area.boundingBox())!;
+  const center = { x: x + width / 2, y: y + width / 2 };
+  await page.mouse.move(x + width / 4, center.y);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.75, center.y, { steps: 5 });
+  await page.mouse.up();
+  const pixel = () =>
+    area.evaluate((c: HTMLCanvasElement) => [
+      ...c.getContext("2d")!.getImageData(c.width / 2, c.height / 2, 1, 1).data,
+    ]);
+  expect(await pixel()).toEqual([255, 0, 0, 255]);
+  await button("Eraser").click();
+  await dialog.getByRole("slider").press("End");
+  await page.mouse.click(center.x, center.y);
+  expect(await pixel()).toEqual([0, 0, 0, 0]);
+  await button("Undo").click();
+  expect(await pixel()).toEqual([255, 0, 0, 255]);
+  await button("Redo").click();
+  expect(await pixel()).toEqual([0, 0, 0, 0]);
+  await button("Clear").click();
+  await expect(confirm).toBeDisabled();
+  await button("Undo").click();
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+  await expect(picker.locator("img")).toBeVisible();
+  expect(mock.writes).toBe(0);
+  await button("Save").click();
+  const image = page.locator(".binding-icon img");
+  await expect(image).toHaveJSProperty("naturalWidth", 128);
+  expect(mock.writes).toBe(1);
+  expect(mock.binding.icon).toMatchObject({
+    t: "uploaded",
+    png_base64: expect.stringMatching(/^iVBOR/),
+  });
+  const pixels = await image.evaluate((img: HTMLImageElement) => {
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    return [38, 64].map((x) => [...ctx.getImageData(x, 64, 1, 1).data]);
+  });
+  expect(pixels).toEqual([
+    [255, 0, 0, 255],
+    [0, 0, 0, 0],
+  ]);
 });

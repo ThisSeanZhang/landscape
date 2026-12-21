@@ -3,9 +3,10 @@ import type { EnrolledDeviceIcon } from "@landscape-router/types/api/schemas";
 import { computed, ref, shallowRef, watch } from "vue";
 import { useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
-import { ChevronDownIcon } from "@/icons";
+import { ChevronDownIcon, EditIcon } from "@/icons";
 import DeviceIcon from "./DeviceIcon.vue";
 import DeviceIconCropper from "./DeviceIconCropper.vue";
+import DeviceIconPainter from "./DeviceIconPainter.vue";
 import { loadIconImage } from "./iconUpload";
 import { presetIcon, deviceIconOptions } from "./deviceIcons";
 
@@ -19,6 +20,7 @@ const preset = computed(() =>
 const input = ref<HTMLInputElement>();
 const base64 = ref("");
 const image = shallowRef<HTMLImageElement>();
+const painting = ref(false);
 const busy = ref(false);
 const failed = ref(false);
 let request = 0;
@@ -32,8 +34,14 @@ watch(open, (visible) => {
 
 function select(next: EnrolledDeviceIcon) {
   image.value = undefined;
+  painting.value = false;
   icon.value = next;
   open.value = false;
+}
+
+function startPainting() {
+  open.value = false;
+  painting.value = true;
 }
 
 async function upload(source: File | string) {
@@ -77,7 +85,7 @@ function chooseFile() {
   <n-popover
     v-model:show="open"
     trigger="click"
-    placement="bottom-start"
+    placement="bottom"
     :show-arrow="false"
   >
     <template #trigger>
@@ -92,6 +100,12 @@ function chooseFile() {
       </n-button>
     </template>
     <n-tabs class="icon-picker" type="segment" size="small" v-model:value="tab">
+      <template #suffix>
+        <n-button size="small" secondary type="primary" @click="startPainting">
+          <template #icon><EditIcon /></template>
+          {{ t("device.draw_icon") }}
+        </n-button>
+      </template>
       <n-tab-pane name="preset" :tab="t('device.preset_icons')">
         <div
           class="icon-grid"
@@ -162,6 +176,11 @@ function chooseFile() {
       </n-tab-pane>
     </n-tabs>
   </n-popover>
+  <DeviceIconPainter
+    v-if="painting"
+    @cancel="painting = false"
+    @confirm="select({ t: 'uploaded', png_base64: $event })"
+  />
   <DeviceIconCropper
     v-if="image"
     :image="image"
@@ -184,6 +203,11 @@ function chooseFile() {
 }
 .icon-picker {
   width: min(282px, calc(100vw - 48px));
+}
+@media (max-width: 620px) {
+  .icon-picker {
+    width: min(256px, calc(100vw - 48px));
+  }
 }
 .icon-upload {
   font-size: 12px;
