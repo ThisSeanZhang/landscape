@@ -18,4 +18,6 @@ pub enum EnrolledDevice {
     DhcpCustomOptions,
     DhcpFilterOptions,
     Hostname,
+    ShowInTopology,
+    Icon,
 }

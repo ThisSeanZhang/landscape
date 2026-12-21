@@ -309,7 +309,12 @@ test("browser chrome and scaled desktops leave the default dashboard fully visib
 }) => {
   await mockOverview(page);
   await page.goto("/");
-  await expect(page.locator(".cpu-core-box")).toHaveCount(8);
+  const cores = page.locator(".cpu-core-box");
+  await expect(cores).toHaveCount(8);
+  await expect(cores.first()).toHaveText(/^100%(?:\s*2450 MHz)?$/);
+  await cores.first().hover();
+  await expect(page.getByText("CPU 0 · 100.0% · 2450 MHz")).toBeVisible();
+  await page.mouse.move(0, 0);
   await expect(
     page.locator(".dns-status-card .n-statistic").first(),
   ).toBeVisible();

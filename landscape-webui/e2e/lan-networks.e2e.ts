@@ -927,9 +927,11 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
           {
             id: "registered",
             name: "Office PC 7",
+            icon: { t: "preset", name: "desktop" },
+            show_in_topology: true,
             mac: "02:00:00:00:00:07",
             lan_network_id: "office",
-            tag: [],
+            tag_ids: [],
           },
         ],
       },
@@ -944,7 +946,7 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
   await page.goto("/");
   const map = page.locator(".logical-flow");
   const toolbar = page.locator(".logical-toolbar");
-  const clients = toolbar.getByRole("button", { name: "Clients" });
+  const clients = toolbar.getByRole("button", { name: "Show all devices" });
   await expect(clients).toHaveAttribute("aria-pressed", "false");
   const lan = map.locator(".is-lan_network");
   await expect(lan).toContainText("VLAN 10");
@@ -952,6 +954,13 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
   await expect(lan).not.toContainText("ld_sw");
   await expect(lan).toContainText("8/9 online");
   await expect(map.locator(".is-lan_clients")).toHaveCount(0);
+  const pinned = map.locator(".is-lan_client");
+  await expect(pinned).toHaveCount(1);
+  await expect(pinned).toContainText("Office PC 7");
+  const icon = await pinned
+    .locator(".logical-node__icon svg")
+    .evaluate((el) => el.innerHTML);
+  await expect(pinned).toHaveClass(/is-offline/);
   const bounds = (await map.boundingBox())!;
   const tools = (await toolbar.boundingBox())!;
   expect(tools.y - bounds.y).toBeCloseTo(12, 0);
@@ -972,14 +981,25 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
   const group = map.locator(".is-lan_clients");
   const offline = group.getByRole("button", { name: "Office PC 7" });
   await expect(offline).toHaveClass(/is-offline/);
+  expect(await offline.locator("svg").evaluate((el) => el.innerHTML)).toBe(
+    icon,
+  );
+  await expect(offline).toHaveText("");
   await offline.click();
   await expect(panel).toContainText("Offline");
   await expect(panel.locator("h3")).toHaveText("Office PC 7");
   await expect(page).toHaveURL("/");
   await panel.getByRole("button", { name: "Open IP Allocation" }).click();
   await expect(page.locator("tr.highlighted")).toContainText("Office PC 7");
-  await page.goto("/topology/logical");
+  await page.goto("/");
   await expect(clients).toHaveAttribute("aria-pressed", "true");
+  await clients.click();
+  await expect(pinned).toHaveCount(1);
+  await page.goto("/topology/logical");
+  await expect(clients).toHaveCount(0);
+  await expect(
+    toolbar.getByRole("button", { name: "Clients" }),
+  ).toHaveAttribute("aria-pressed", "true");
   await group.locator(".logical-node__header").click();
   await panel.getByRole("button", { name: "View all IP allocations" }).click();
   await expect(page.locator(".device-table tbody tr")).toHaveCount(9);

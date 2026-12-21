@@ -54,13 +54,6 @@ const getTempColor = (temp: number) => {
   if (temp >= 60) return themeVars.value.warningColor;
   return themeVars.value.successColor;
 };
-
-// Format CPU index for display
-const getCpuIndex = (name: string, index: number) => {
-  // Try to extract number from name like "CPU 0", "cpu1", etc.
-  const match = name.match(/\d+/);
-  return match ? match[0] : String(index);
-};
 </script>
 
 <template>
@@ -147,12 +140,9 @@ const getCpuIndex = (name: string, index: number) => {
               :class="{ dense }"
               :style="{ '--cores': Math.min(32, cpuCount) }"
             >
-              <n-tooltip v-for="(cpu, index) in cpus" :key="cpu.name">
+              <n-tooltip v-for="cpu in cpus" :key="cpu.name">
                 <template #trigger>
                   <div class="cpu-core-box">
-                    <span v-if="!dense" class="core-name">{{
-                      getCpuIndex(cpu.name, index)
-                    }}</span>
                     <span class="core-level"
                       ><span
                         :style="{
@@ -212,10 +202,6 @@ const getCpuIndex = (name: string, index: number) => {
   font-size: 13px;
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
-}
-.core-name {
-  color: v-bind("themeVars.textColor3");
-  font-size: 12px;
 }
 .core-level {
   background: v-bind("themeVars.dividerColor");

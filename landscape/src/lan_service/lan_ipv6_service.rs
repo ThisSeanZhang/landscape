@@ -480,6 +480,7 @@ impl LanIPv6ManagerService {
                             Err(_) => break,
                         };
                         let (old, new) = match &event {
+                            EnrolledDeviceEvent::Updated { old: Some(old), new } if old.same_ipv6_binding(new) => continue,
                             EnrolledDeviceEvent::Updated { old, new } => (old.as_ref(), Some(new)),
                             EnrolledDeviceEvent::Deleted { old } => (Some(old), None),
                         };

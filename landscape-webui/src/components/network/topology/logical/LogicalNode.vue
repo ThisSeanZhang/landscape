@@ -1,19 +1,14 @@
 <script setup lang="ts">
 import { Handle, Position } from "@vue-flow/core";
 import { wanStateTone } from "@/lib/network/logical_wan";
-import {
-  InfoIcon,
-  WarningIcon,
-  DevicesIcon,
-  LaptopIcon,
-  RouterIcon,
-} from "@/icons";
+import { InfoIcon, WarningIcon, DevicesIcon, RouterIcon } from "@/icons";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import type { LanDeviceView } from "@landscape-router/types/api/schemas";
+import DeviceIcon from "@/components/network/device/DeviceIcon.vue";
 import { ifaceIcon } from "@/components/network/topology/ifaceIcon";
 import {
   formatDeviceName,
@@ -93,8 +88,11 @@ const accentColor = computed(() => {
       return themeVars.value.warningColor;
     case "router":
       return themeVars.value.primaryColor;
-    case "lan_network":
     case "lan_client":
+      return props.data.online
+        ? themeVars.value.primaryColor
+        : themeVars.value.textColor3;
+    case "lan_network":
     case "lan_clients":
       return themeVars.value.infoColor;
   }
@@ -112,6 +110,7 @@ const nodeStyle = computed(() => ({
   "--ln-muted": themeVars.value.textColor2,
   "--ln-egress": themeVars.value.infoColor,
   "--ln-ingress": themeVars.value.successColor,
+  "--ln-primary": themeVars.value.primaryColor,
 }));
 
 const showLeftHandle = computed(() => props.data.kind !== "wan_link");
@@ -156,15 +155,6 @@ function hasSpeed(speed?: {
       speed.ingressBps > 0 ||
       (speed.activeConns ?? 0) > 0),
   );
-}
-
-function deviceMonogram(dev: LanDeviceView) {
-  if (frontEndStore.presentation_mode) return "";
-  const name = dev.display_name || dev.hostname;
-  if (name && name.trim().length > 0) {
-    return name.trim().slice(0, 1).toUpperCase();
-  }
-  return "";
 }
 </script>
 
@@ -454,7 +444,7 @@ function deviceMonogram(dev: LanDeviceView) {
       <div class="logical-node__header">
         <div class="logical-node__title-wrap">
           <span class="logical-node__icon is-small">
-            <n-icon :component="LaptopIcon" />
+            <DeviceIcon :icon="data.device.icon" :size="17" />
           </span>
           <div class="logical-node__title-col">
             <span class="logical-node__title">
@@ -564,7 +554,7 @@ function deviceMonogram(dev: LanDeviceView) {
                 ),
               }"
             >
-              {{ deviceMonogram(dev) }}
+              <DeviceIcon :icon="dev.icon" :size="16" />
             </button>
           </template>
           <div class="logical-node__device-tip">
@@ -580,6 +570,12 @@ function deviceMonogram(dev: LanDeviceView) {
                     : t("topology.logical.device_offline")
                 }}
               </span>
+            </div>
+            <div
+              v-if="dev.ipv4 || dev.ipv6_addrs.length"
+              class="logical-node__mono"
+            >
+              {{ mask(dev.ipv4?.ip ?? dev.ipv6_addrs[0]?.ip) }}
             </div>
             <div
               v-if="hasSpeed(data.speedByEntryId[dev.entry_id])"
@@ -930,11 +926,9 @@ button.logical-node__issue {
   box-sizing: border-box;
   display: inline-grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 700;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   line-height: 1;
   user-select: none;
   border: 1.5px solid var(--ln-border);
@@ -947,13 +941,13 @@ button.logical-node__issue {
 }
 
 .logical-node__device-circle.is-online {
-  border-color: color-mix(in srgb, var(--ln-ingress) 65%, transparent);
-  background: color-mix(in srgb, var(--ln-ingress) 18%, transparent);
-  color: var(--ln-ingress);
+  border-color: color-mix(in srgb, var(--ln-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--ln-primary) 10%, transparent);
+  color: var(--ln-primary);
 }
 
 .logical-node__device-circle.is-offline {
-  opacity: 0.52;
+  opacity: 0.75;
 }
 
 .logical-node__device-circle.is-active-traffic {

@@ -9,7 +9,7 @@ useTopologyData();
 
 <template>
   <section class="topology-widget" :aria-label="t('common.topology_divider')">
-    <LogicalTopologyView :initial-show-clients="false" />
+    <LogicalTopologyView dashboard />
   </section>
 </template>
 

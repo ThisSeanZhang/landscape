@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import DeviceTagPicker from "./DeviceTagPicker.vue";
+import DeviceIconPicker from "./DeviceIconPicker.vue";
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import { useMessage } from "naive-ui";
 import { isIP, isIPv4 } from "is-ip";
@@ -41,7 +43,7 @@ const origin_rule_json = ref<string>("");
 const rule = ref<EnrolledDevice>({
   name: "",
   mac: "",
-  tag: [],
+  tag_ids: [],
   dhcp_custom_options: [],
   dhcp_filter_options: [],
   hostname: undefined,
@@ -177,7 +179,7 @@ function exit() {
   rule.value = {
     name: "",
     mac: "",
-    tag: [],
+    tag_ids: [],
     dhcp_custom_options: [],
     dhcp_filter_options: [],
     hostname: undefined,
@@ -195,6 +197,7 @@ async function enter() {
       props.rule_id
         ? get_enrolled_device_by_id(props.rule_id)
         : Promise.resolve(null),
+      enrolledDeviceStore.loadTags(),
     ]);
 
     if (token !== enterToken.value || !show.value) return;
@@ -212,11 +215,12 @@ async function enter() {
       rule.value = {
         name: props.initialValues?.name ?? "",
         mac: props.initialValues?.mac ?? "",
-        tag: [],
+        tag_ids: [],
         dhcp_custom_options: [],
         dhcp_filter_options: [],
         remark: "",
         fake_name: "",
+        show_in_topology: false,
         hostname: undefined,
         ipv4: props.initialValues?.ipv4 ?? undefined,
         ipv6: undefined,
@@ -348,7 +352,12 @@ async function saveRule() {
     }
     message.success(t("device.save_success"));
     show.value = false;
-    await enrolledDeviceStore.UPDATE_INFO();
+    await Promise.all([
+      enrolledDeviceStore.UPDATE_INFO(true),
+      enrolledDeviceStore
+        .loadTags()
+        .catch(() => message.error(t("device.tags_load_failed"))),
+    ]);
     emit("refresh");
   } catch (e) {
     console.error(e);
@@ -384,10 +393,18 @@ async function saveRule() {
     >
       <n-grid :cols="2" x-gap="12">
         <n-form-item-gi :span="2" :label="t('device.name')" path="name">
-          <n-input
-            v-model:value="rule.name"
-            :placeholder="t('device.name_placeholder')"
-          />
+          <n-flex vertical :size="8" style="width: 100%">
+            <n-flex :wrap="false" :size="8">
+              <DeviceIconPicker v-model="rule.icon" />
+              <n-input
+                v-model:value="rule.name"
+                :placeholder="t('device.name_placeholder')"
+              />
+            </n-flex>
+            <n-checkbox v-model:checked="rule.show_in_topology">
+              {{ t("device.show_in_topology") }}
+            </n-checkbox>
+          </n-flex>
         </n-form-item-gi>
 
         <n-form-item-gi :span="2" :label="t('device.hostname')" path="hostname">
@@ -430,6 +447,7 @@ async function saveRule() {
         </n-form-item-gi>
 
         <n-form-item-gi
+          :span="2"
           :label="t('device.ipv4')"
           path="ipv4"
           :validation-status="ipv4RangeStatus"
@@ -454,8 +472,11 @@ async function saveRule() {
           </n-space>
         </n-form-item-gi>
 
-        <n-form-item-gi :span="2" :label="t('device.tag')" path="tag">
-          <n-dynamic-tags v-model:value="rule.tag" />
+        <n-form-item-gi :span="2" :label="t('device.tag')" path="tag_ids">
+          <DeviceTagPicker
+            v-model:ids="rule.tag_ids"
+            v-model:names="rule.new_tags"
+          />
         </n-form-item-gi>
 
         <n-form-item-gi :span="2" :label="t('device.remark')" path="remark">

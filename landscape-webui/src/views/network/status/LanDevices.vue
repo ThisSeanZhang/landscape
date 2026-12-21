@@ -23,6 +23,7 @@ import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { usePreferenceStore } from "@/stores/app/preference";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import { useLanDeviceStore } from "@/stores/network/lan_device";
+import DeviceIcon from "@/components/network/device/DeviceIcon.vue";
 import EnrolledDeviceEditModal from "@/components/network/device/EnrolledDeviceEditModal.vue";
 import PresenceDots from "@/components/network/lan_device/PresenceDots.vue";
 
@@ -40,13 +41,13 @@ const mobile = useMobileLayout();
 const expandedDevice = ref<string>();
 void networks.load().catch(() => undefined);
 
-async function refresh() {
+async function refresh(force = false) {
   loading.value = true;
   try {
     await Promise.all([
       networks.load(),
       lanDeviceStore.UPDATE_INFO(),
-      enrolledDeviceStore.UPDATE_INFO(),
+      enrolledDeviceStore.UPDATE_INFO(force),
     ]);
   } finally {
     loading.value = false;
@@ -76,7 +77,7 @@ const online_options = computed<SelectOption[]>(() => [
   { label: t("lan_device.online_no"), value: "offline" },
 ]);
 
-const show_devices = computed<LanDeviceView[]>(() => {
+const show_devices = computed(() => {
   return lanDeviceStore.devicesWithInterfaces.filter((device) => {
     if (iface_filter.value && iface_filter.value !== "all") {
       if ((device.iface_name ?? "") !== iface_filter.value) return false;
@@ -267,7 +268,7 @@ function quickBind(device: LanDeviceView) {
           />
         </label>
       </div>
-      <n-button :loading="loading" @click="refresh">{{
+      <n-button :loading="loading" @click="refresh(true)">{{
         t("common.refresh")
       }}</n-button>
     </div>
@@ -303,27 +304,34 @@ function quickBind(device: LanDeviceView) {
             @animationend.self="highlightedEntry = undefined"
           >
             <td class="assign-item device-name">
-              <button
-                v-if="mobile"
-                type="button"
-                :aria-expanded="expandedDevice === device.entry_id"
-                @click="
-                  expandedDevice =
-                    expandedDevice === device.entry_id
-                      ? undefined
-                      : device.entry_id
-                "
-              >
-                <n-icon
-                  :component="
-                    expandedDevice === device.entry_id
-                      ? ChevronUpIcon
-                      : ChevronDownIcon
-                  "
+              <div class="device-identity">
+                <DeviceIcon
+                  :icon="device.icon"
+                  :size="17"
+                  :color="device.online ? theme.primaryColor : theme.textColor3"
                 />
-                {{ device_name(device) || t("common.unnamed") }}
-              </button>
-              <template v-else>{{ device_name(device) }}</template>
+                <button
+                  v-if="mobile"
+                  type="button"
+                  :aria-expanded="expandedDevice === device.entry_id"
+                  @click="
+                    expandedDevice =
+                      expandedDevice === device.entry_id
+                        ? undefined
+                        : device.entry_id
+                  "
+                >
+                  <n-icon
+                    :component="
+                      expandedDevice === device.entry_id
+                        ? ChevronUpIcon
+                        : ChevronDownIcon
+                    "
+                  />
+                  {{ device_name(device) || t("common.unnamed") }}
+                </button>
+                <template v-else>{{ device_name(device) }}</template>
+              </div>
             </td>
             <td class="assign-item" :data-label="t('lan_device.mac_addr')">
               <n-flex justify="center" align="center" size="small">
@@ -686,6 +694,14 @@ function quickBind(device: LanDeviceView) {
 .table-scroll {
   flex: 1;
   min-height: 0;
+}
+.device-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.device-identity .n-icon {
+  flex-shrink: 0;
 }
 .assign-head {
   text-align: center;

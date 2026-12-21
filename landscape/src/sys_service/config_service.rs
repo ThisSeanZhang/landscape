@@ -307,6 +307,7 @@ impl LandscapeConfigService {
             static_nat_mappings_v6: self.store.static_nat_mapping_v6_store().list().await?,
             dns_redirects: self.store.dns_redirect_rule_store().list().await?,
             dns_upstream_configs: self.store.dns_upstream_config_store().list().await?,
+            device_tags: self.store.device_tag_store().list().await?,
             enrolled_devices: self.store.enrolled_device_store().list().await?,
             lan_ipv6s: self.store.lan_ipv6_v2_service_store().list().await?,
             cert_accounts: self.store.cert_account_store().list().await?,

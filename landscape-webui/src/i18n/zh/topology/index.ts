@@ -214,6 +214,8 @@ export default {
     online_clients: "{online}/{total} 在线",
     unavailable: "暂不可用",
     static_ip: "静态 IP",
+    show_inactive_networks: "显示非活跃网络",
+    show_all_devices: "显示全部设备",
     toggle_clients: "终端设备",
     toggle_clients_hint: "显示或隐藏 LAN 下的终端设备",
     kind_wan_link: "WAN 上联链路",

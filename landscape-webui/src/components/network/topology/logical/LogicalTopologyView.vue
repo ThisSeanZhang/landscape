@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { VueFlow, useVueFlow } from "@vue-flow/core";
 import { MiniMap } from "@vue-flow/minimap";
-import { useElementSize, useEventListener } from "@vueuse/core";
-import { DevicesIcon, FitIcon } from "@/icons";
+import {
+  useElementSize,
+  useEventListener,
+  useLocalStorage,
+} from "@vueuse/core";
+import { DevicesIcon, FitIcon, TopologyIcon } from "@/icons";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
@@ -28,9 +32,7 @@ import type { ServiceEditorKey } from "@/lib/network/services";
 import type { WanLink } from "@/lib/network/wan/wan_link";
 import LogicalNode from "./LogicalNode.vue";
 
-const props = withDefaults(defineProps<{ initialShowClients?: boolean }>(), {
-  initialShowClients: true,
-});
+const props = defineProps<{ dashboard?: boolean }>();
 
 const { t } = useI18n();
 const themeVars = useThemeVars();
@@ -43,7 +45,25 @@ const lanDeviceStore = useLanDeviceStore();
 const dhcpv4Store = useDHCPv4ConfigStore();
 const lanIpv6Store = useLanIPv6Store();
 
-const showClientSummary = ref(props.initialShowClients);
+const showInactiveNetworks = props.dashboard
+  ? useLocalStorage("dashboard.topology.showInactiveNetworks", false)
+  : ref(true);
+const showAllClients = props.dashboard
+  ? useLocalStorage("dashboard.topology.showAllClients", false)
+  : ref(true);
+const visibleClientIds = computed(() =>
+  props.dashboard && !showAllClients.value
+    ? lanDeviceStore.dashboardEntryIds
+    : undefined,
+);
+const showClientSummary = computed(
+  () => showAllClients.value || !!visibleClientIds.value?.size,
+);
+const clientLabel = computed(() =>
+  props.dashboard
+    ? t("topology.logical.show_all_devices")
+    : t("topology.logical.toggle_clients"),
+);
 onMounted(() => {
   topologyMetrics.src_ip_active = showClientSummary.value;
 });
@@ -105,6 +125,8 @@ const graphData = computed(() =>
     lanIpv6StatusOf: (name) =>
       lanIpv6Store.GET_STATUS_BY_IFACE_NAME(name).value,
     showClientSummary: showClientSummary.value,
+    visibleClientIds: visibleClientIds.value,
+    hideInactiveNetworks: !showInactiveNetworks.value,
   }),
 );
 
@@ -368,7 +390,7 @@ const flowStyle = computed(() => ({
   <div
     ref="containerRef"
     class="logical-canvas"
-    :class="{ compact }"
+    :class="{ compact, dashboard }"
     :style="flowStyle"
   >
     <div
@@ -390,18 +412,35 @@ const flowStyle = computed(() => ({
           <template #icon><n-icon :component="FitIcon" /></template>
         </n-button>
         <n-button
+          v-if="dashboard"
           size="small"
-          :type="showClientSummary ? 'primary' : 'default'"
+          :type="showInactiveNetworks ? 'primary' : 'default'"
           secondary
-          :aria-pressed="showClientSummary"
-          :aria-label="t('topology.logical.toggle_clients')"
-          :title="t('topology.logical.toggle_clients_hint')"
-          @click="showClientSummary = !showClientSummary"
+          :aria-pressed="showInactiveNetworks"
+          :aria-label="t('topology.logical.show_inactive_networks')"
+          :title="t('topology.logical.show_inactive_networks')"
+          @click="showInactiveNetworks = !showInactiveNetworks"
         >
-          <template #icon><n-icon :component="DevicesIcon" /></template>
-          <template v-if="!compact">{{
-            t("topology.logical.toggle_clients")
-          }}</template>
+          <template v-if="!compact" #icon
+            ><n-icon :component="TopologyIcon"
+          /></template>
+          {{ t("topology.logical.show_inactive_networks") }}
+        </n-button>
+        <n-button
+          size="small"
+          :type="showAllClients ? 'primary' : 'default'"
+          secondary
+          :aria-pressed="showAllClients"
+          :aria-label="clientLabel"
+          :title="
+            dashboard ? clientLabel : t('topology.logical.toggle_clients_hint')
+          "
+          @click="showAllClients = !showAllClients"
+        >
+          <template v-if="!dashboard || !compact" #icon
+            ><n-icon :component="DevicesIcon"
+          /></template>
+          <template v-if="dashboard || !compact">{{ clientLabel }}</template>
         </n-button>
       </div>
       <template v-if="compact">
@@ -534,7 +573,10 @@ const flowStyle = computed(() => ({
   content: "";
   flex: 0 0 calc(var(--panel-height) + 16px);
 }
-.logical-toolbar + .logical-list__item :deep(.logical-node__header) {
+.logical-canvas:not(.dashboard)
+  .logical-toolbar
+  + .logical-list__item
+  :deep(.logical-node__header) {
   padding-left: 46px;
 }
 .logical-list__item.is-client {
@@ -598,6 +640,13 @@ const flowStyle = computed(() => ({
 .compact .logical-toolbar {
   top: 18px;
   left: 14px;
+}
+
+.dashboard.compact .logical-toolbar {
+  position: static;
+  align-self: flex-start;
+  flex-wrap: wrap;
+  background: transparent;
 }
 
 .logical-flow :deep(.logical-minimap) {

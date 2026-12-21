@@ -363,6 +363,69 @@ describe("logical_topology", () => {
     ).toBe(true);
   });
 
+  it("filters before grouping, keeping full counts and hiding a down LAN with its clients", () => {
+    const lanDevices = Array.from({ length: 9 }, (_, i) => ({
+      entry_id: String(i),
+      iface_name: i === 8 ? "guest" : "office",
+      online: i === 0,
+      last_active: 0,
+      arp_presence: [],
+      ipv6_addrs: [],
+    }));
+    const visibleClientIds = new Set(["1", "2", "3", "4", "5", "6", "8"]);
+    const input = {
+      topology: {
+        networks: ["office", "guest"].map((id) => ({
+          ...configuredLan(id).networks[0],
+          id,
+        })),
+        members: [],
+      },
+      devs: [
+        makeDev({ name: "office", index: 1 }),
+        makeDev({ name: "guest", index: 2, dev_status: { t: "down" } }),
+      ],
+      wanLinks: [],
+      wanStatuses: new Map(),
+      wanHealths: new Map(),
+      ifaceStats: [],
+      lanDevices,
+      visibleClientIds,
+      hideInactiveNetworks: true,
+      dhcpV4StatusOf: () => undefined,
+      lanIpv6StatusOf: () => undefined,
+    };
+    const graph = buildLogicalTopology(input);
+    expect(graph.nodes.filter((n) => n.column === 3)).toHaveLength(6);
+    expect(graph.nodes.some((n) => n.id === "lan:guest")).toBe(false);
+    expect(graph.edges.some((e) => e.target.includes("guest"))).toBe(false);
+    expect(graph.nodes.find((n) => n.id === "router-core")?.data).toMatchObject(
+      { lanCount: 2, totalClientCount: 9, onlineClientCount: 1 },
+    );
+    expect(graph.nodes.find((n) => n.id === "lan:office")?.data).toMatchObject({
+      totalClientCount: 8,
+      onlineClientCount: 1,
+    });
+    visibleClientIds.add("7");
+    const clustered = buildLogicalTopology(input);
+    expect(
+      clustered.nodes.find((n) => n.id === "clients:office")?.data,
+    ).toMatchObject({ totalCount: 7, onlineCount: 0 });
+    expect(
+      clustered.edges.find((e) => e.target === "clients:office")?.active,
+    ).toBe(false);
+    expect(
+      buildLogicalTopology({
+        ...input,
+        hideInactiveNetworks: false,
+      }).nodes.some((n) => n.id === "client:guest:8"),
+    ).toBe(true);
+    visibleClientIds.clear();
+    expect(buildLogicalTopology(input).nodes.some((n) => n.column === 3)).toBe(
+      false,
+    );
+  });
+
   it("distinguishes LAN creation modes from the device a network binds", () => {
     const { nodes } = buildLogicalTopology({
       topology: {
@@ -602,6 +665,23 @@ describe("logical WAN diagnostics", () => {
       buildLogicalTopology(input).nodes[0]!.data as LogicalWanLinkData;
     return { link, input, status, read };
   }
+
+  it("hides stopped and disabled uplinks but keeps WAN failures visible", () => {
+    const { link, input, status, read } = fixture();
+    input.hideInactiveNetworks = true;
+    expect(read().state).toBe("connected");
+    status.session = { t: "failed" };
+    expect(read().state).toBe("failed");
+    status.session = { t: "stop" };
+    expect(buildLogicalTopology(input).edges).toHaveLength(0);
+    status.session = { t: "running" };
+    link.session.v4.enable = false;
+    expect(buildLogicalTopology(input).nodes.map((n) => n.id)).toEqual([
+      "router-core",
+    ]);
+    input.hideInactiveNetworks = false;
+    expect(read().state).toBe("disabled");
+  });
 
   it("separates missing, disabled, failed and unreadable WR from the session", () => {
     const { input, read } = fixture();

@@ -74,7 +74,7 @@ fn option_code_name(code: u8) -> &'static str {
 
 /// Newtype wrapper for [`dhcproto::v4::relay::RelayAgentInformation`].
 /// Required because the upstream type does not implement `utoipa::ToSchema`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "openapi", schema(value_type = Object))]
@@ -94,7 +94,7 @@ pub struct RelayAgentInfo(pub dhcproto::v4::relay::RelayAgentInformation);
 /// {"VendorExtensions": "ff0001"}
 /// {"RelayAgentInformation": {"AgentCircuitId": "010203"}}
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum CustomDhcpOption {
     /// Option 66 — TFTP server name (iPXE, string)
@@ -109,7 +109,7 @@ pub enum CustomDhcpOption {
     Dnr(DhcpV4DnrOptionConfig),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum DhcpV4DnrOptionConfig {

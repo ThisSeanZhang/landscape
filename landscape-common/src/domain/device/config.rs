@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
+use super::EnrolledDeviceIcon;
 use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
 use crate::database::validator::ValidatableConfig;
@@ -36,6 +37,15 @@ pub struct EnrolledDevice {
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub fake_name: Option<String>,
 
+    /// Show this device by default in the dashboard topology.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub show_in_topology: bool,
+
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub icon: EnrolledDeviceIcon,
+
     /// Optional remark for the device
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
@@ -59,10 +69,15 @@ pub struct EnrolledDevice {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false, value_type = String))]
     pub ipv6: Option<Ipv6Addr>,
-    /// Tags for grouping devices (e.g., "Family", "IoT")
+    /// References into the shared device tag catalog.
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub tag: Vec<String>,
+    pub tag_ids: Vec<Uuid>,
+
+    /// Names created or reused atomically on save. Old snapshots used "tag" for names.
+    #[serde(default, alias = "tag", skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub new_tags: Vec<String>,
 
     /// Per-device custom DHCP options (override global DHCP server custom_options)
     /// 注意：此字段的修改需要重启 DHCP 服务才能生效。
@@ -74,6 +89,29 @@ pub struct EnrolledDevice {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub dhcp_filter_options: Vec<u8>,
+}
+
+impl EnrolledDevice {
+    fn same_network_identity(&self, other: &Self) -> bool {
+        self.id == other.id && self.lan_network_id == other.lan_network_id && self.mac == other.mac
+    }
+
+    pub fn same_dhcpv4_binding(&self, other: &Self) -> bool {
+        self.same_network_identity(other)
+            && self.ipv4 == other.ipv4
+            && self.hostname == other.hostname
+            && self.dhcp_custom_options == other.dhcp_custom_options
+            && self.dhcp_filter_options == other.dhcp_filter_options
+    }
+
+    pub fn same_ipv6_binding(&self, other: &Self) -> bool {
+        self.same_network_identity(other) && self.ipv6 == other.ipv6
+    }
+
+    // The LAN directory consumes the display name as well as the network bindings.
+    pub fn same_runtime_config(&self, other: &Self) -> bool {
+        self.name == other.name && self.same_dhcpv4_binding(other) && self.same_ipv6_binding(other)
+    }
 }
 
 impl LandscapeDBStore<Uuid> for EnrolledDevice {
@@ -90,6 +128,7 @@ impl LandscapeDBStore<Uuid> for EnrolledDevice {
 
 impl ValidatableConfig for EnrolledDevice {
     fn validate(&self) -> Result<(), ServiceConfigError> {
+        self.icon.validate()?;
         validate_custom_options(&self.dhcp_custom_options)?;
         validate_filter_options(&self.dhcp_filter_options)?;
 
@@ -165,6 +204,48 @@ pub fn validate_static_ipv6_suffix(ipv6: Ipv6Addr) -> Result<(), EnrolledDeviceC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_updates_only_affect_the_relevant_bindings() {
+        let original: EnrolledDevice = serde_json::from_value(serde_json::json!({
+            "name": "NAS", "mac": "02:00:00:00:00:01", "lan_network_id": Uuid::new_v4(),
+            "ipv4": "192.0.2.10", "ipv6": "::10"
+        }))
+        .unwrap();
+        let mut edited = original.clone();
+        edited.tag_ids.push(Uuid::new_v4());
+        edited.icon = EnrolledDeviceIcon::Preset { name: super::super::DeviceIconPreset::Nas };
+        edited.show_in_topology = true;
+        edited.remark = Some("Office".into());
+        edited.fake_name = Some("Test".into());
+        edited.update_at += 1.0;
+        assert!(original.same_runtime_config(&edited));
+        edited.name = "Storage".into();
+        assert!(!original.same_runtime_config(&edited));
+        assert!(original.same_dhcpv4_binding(&edited));
+        assert!(original.same_ipv6_binding(&edited));
+
+        for (key, value) in [
+            ("ipv4", serde_json::json!("192.0.2.11")),
+            ("hostname", serde_json::json!("nas")),
+            ("dhcp_filter_options", serde_json::json!([66])),
+            ("dhcp_custom_options", serde_json::json!([{"BootfileName":"boot.ipxe"}])),
+            ("ipv6", serde_json::json!("::11")),
+            ("mac", serde_json::json!("02:00:00:00:00:02")),
+            ("lan_network_id", serde_json::json!(null)),
+        ] {
+            let mut json = serde_json::to_value(&original).unwrap();
+            json[key] = value;
+            let changed = serde_json::from_value(json).unwrap();
+            assert!(!original.same_runtime_config(&changed), "{key}");
+            assert_eq!(original.same_dhcpv4_binding(&changed), key == "ipv6", "{key}");
+            assert_eq!(
+                original.same_ipv6_binding(&changed),
+                !matches!(key, "mac" | "lan_network_id" | "ipv6"),
+                "{key}"
+            );
+        }
+    }
 
     #[test]
     fn static_ipv6_suffix_accepts_the_top_of_the_lan_namespace() {

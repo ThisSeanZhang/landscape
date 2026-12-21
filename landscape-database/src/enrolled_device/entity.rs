@@ -1,4 +1,4 @@
-use crate::repository::{TryFromModel, UpdateActiveModel};
+use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
 use landscape_common::database::error::DbError;
 use landscape_common::{domain::device::EnrolledDevice, net::MacAddr};
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
@@ -20,6 +20,8 @@ pub struct Model {
     pub lan_network_id: Option<Uuid>,
     pub name: String,
     pub fake_name: Option<String>,
+    pub show_in_topology: bool,
+    pub icon: DBJson,
     pub remark: Option<String>,
     pub mac: String,
     pub ipv4: Option<String>,
@@ -45,6 +47,8 @@ impl TryFromModel<Model> for EnrolledDevice {
             lan_network_id: entity.lan_network_id,
             name: entity.name,
             fake_name: entity.fake_name,
+            show_in_topology: entity.show_in_topology,
+            icon: decode_json(entity.icon, "icon")?,
             remark: entity.remark,
             mac: MacAddr::from_str(&entity.mac)
                 .ok_or_else(|| DbError::database_msg("failed to decode column 'mac'"))?,
@@ -64,7 +68,8 @@ impl TryFromModel<Model> for EnrolledDevice {
                     })
                 })
                 .transpose()?,
-            tag: serde_json::from_value(entity.tag).unwrap_or(vec![]),
+            tag_ids: decode_json(entity.tag, "tag")?,
+            new_tags: Vec::new(),
             dhcp_custom_options: serde_json::from_value(entity.dhcp_custom_options)
                 .unwrap_or_default(),
             dhcp_filter_options: serde_json::from_value(entity.dhcp_filter_options)
@@ -93,12 +98,14 @@ pub(crate) fn update(data: EnrolledDevice, active: &mut ActiveModel) {
     active.lan_network_id = Set(data.lan_network_id);
     active.name = Set(data.name);
     active.fake_name = Set(data.fake_name);
+    active.show_in_topology = Set(data.show_in_topology);
+    active.icon = Set(serde_json::json!(data.icon));
     active.remark = Set(data.remark);
     active.mac = Set(data.mac.to_string());
     active.ipv4 = Set(data.ipv4.map(|ip| ip.to_string()));
     active.ipv4_int = Set(data.ipv4.map(u32::from));
     active.ipv6 = Set(data.ipv6.map(|ip| ip.to_string()));
-    active.tag = Set(serde_json::to_value(&data.tag).unwrap_or(serde_json::Value::Array(vec![])));
+    active.tag = Set(serde_json::json!(data.tag_ids));
     active.dhcp_custom_options =
         Set(serde_json::to_value(&data.dhcp_custom_options)
             .unwrap_or(serde_json::Value::Array(vec![])));

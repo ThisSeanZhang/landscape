@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, expect, it, vi } from "vitest";
 import { listLanNetworkChoices } from "@landscape-router/types/api/route-lan/route-lan";
+import { get_enrolled_devices } from "@/api/network/enrolled_device";
 import { useLanNetworkStore } from "./lan_network";
 import { useEnrolledDeviceStore } from "./enrolled_device";
 import { useLanDeviceStore } from "./lan_device";
@@ -29,7 +30,7 @@ it("uses a static LAN only until an interface is observed, without changing live
     name: "Printer",
     mac: "02:00:00:00:00:01",
     lan_network_id: "office",
-    tag: [],
+    tag_ids: [],
   };
   devices.devices = [
     {
@@ -56,12 +57,30 @@ it("uses a static LAN only until an interface is observed, without changing live
     },
   ]);
   expect(devices.devices[0].iface_name).toBeUndefined();
+  expect(devices.dashboardEntryIds.size).toBe(0);
+  enrolled.bindings = [
+    {
+      ...binding,
+      icon: { t: "preset", name: "printer" },
+      show_in_topology: true,
+    },
+  ];
+  expect(devices.devicesWithInterfaces[0].icon).toEqual({
+    t: "preset",
+    name: "printer",
+  });
+  expect(devices.dashboardEntryIds.has("printer")).toBe(true);
   devices.devices[0].iface_name = "br_guest";
   expect(devices.devicesWithInterfaces.map((d) => d.iface_name)).toEqual([
     "br_guest",
   ]);
   delete devices.devices[0].iface_name;
   delete devices.devices[0].device_id;
+  expect(devices.devicesWithInterfaces[0].icon).toEqual({
+    t: "preset",
+    name: "printer",
+  });
+  expect(devices.dashboardEntryIds.has("printer")).toBe(true);
   expect(devices.devicesWithInterfaces[0].iface_name).toBe("ld_sw.10");
   enrolled.bindings = [{ ...binding, lan_network_id: undefined }];
   expect(devices.devicesWithInterfaces[0].iface_name).toBeUndefined();
@@ -90,7 +109,7 @@ it("keeps an unassigned device editable without activating any MAC or IP binding
     mac: "02:00:00:00:00:01",
     name: "phone",
     ipv4: "10.0.0.2",
-    tag: [],
+    tag_ids: [],
   };
   store.bindings = [device];
   expect(store.GET_BINDING_ID(device.mac)).toBe(device.id);
@@ -98,4 +117,47 @@ it("keeps an unassigned device editable without activating any MAC or IP binding
   expect(store.GET_BINDING(device.ipv4)).toBeUndefined();
   store.bindings = [{ ...device, lan_network_id: "office" }];
   expect(store.GET_BINDING(device.ipv4)?.id).toBe(device.id);
+});
+
+it("shares pending and recent reads, then renews expired device lists", async () => {
+  const load = vi
+    .mocked(get_enrolled_devices)
+    .mockReset()
+    .mockResolvedValue([]);
+  const store = useEnrolledDeviceStore();
+  const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    await Promise.all([store.UPDATE_INFO(), store.UPDATE_INFO()]);
+    await store.UPDATE_INFO();
+    expect(load).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(31_000);
+    await store.UPDATE_INFO();
+    expect(load).toHaveBeenCalledTimes(2);
+    await store.UPDATE_INFO(true);
+    expect(load).toHaveBeenCalledTimes(3);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it("a delayed read cannot overwrite a refresh after deleting a device", async () => {
+  const store = useEnrolledDeviceStore();
+  const stale = [{ name: "NAS", mac: "02:00:00:00:00:01", tag_ids: [] }];
+  store.bindings = stale;
+  let finish!: () => void;
+  vi.mocked(get_enrolled_devices)
+    .mockReset()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(stale);
+        }),
+    )
+    .mockResolvedValueOnce([]);
+  const earlier = store.UPDATE_INFO();
+  await store.UPDATE_INFO(true);
+  finish();
+  await earlier;
+  expect(store.bindings).toEqual([]);
+  expect(store.loading).toBe(false);
 });

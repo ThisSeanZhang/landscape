@@ -232,7 +232,7 @@ export function provideLanEditor(refresh: () => void) {
       await deleteLanNetwork(id);
       return undefined;
     });
-    await devices.UPDATE_INFO();
+    await devices.UPDATE_INFO(true);
   }
   // Submit the versions seen when the dialog opened, even if the store refreshed.
   async function saveMemberships(

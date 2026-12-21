@@ -1,5 +1,11 @@
 export default {
   "enrolled_device.not_found": "Enrolled device not found (ID: {0})",
+  "enrolled_device.invalid_icon":
+    "Use a static PNG up to 128 × 128 pixels and 64 KiB",
+  "enrolled_device.empty_tag_name": "Tag name cannot be empty",
+  "enrolled_device.tag_name_conflict": "A tag named “{name}” already exists",
+  "enrolled_device.invalid_tag_color": "Use a six-digit hex color",
+  "enrolled_device.tag_not_found": "Tag not found. Refresh and try again.",
   "enrolled_device.empty_hostname": "Hostname cannot be empty",
   "enrolled_device.invalid_hostname": "Invalid hostname '{hostname}'",
   "enrolled_device.hostname_too_long":

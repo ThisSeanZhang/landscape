@@ -20,7 +20,7 @@ it("omits optional blanks on create and update while retaining meaningful empty 
   const form = {
     mac: "02:00:00:00:00:01",
     name: "router",
-    tag: [],
+    tag_ids: [],
     hostname: " router ",
     ipv4: " ",
     lan_network_id: " ",
@@ -33,7 +33,7 @@ it("omits optional blanks on create and update while retaining meaningful empty 
   const expected = {
     mac: form.mac,
     name: "router",
-    tag: [],
+    tag_ids: [],
     hostname: "router",
     dhcp_filter_options: [0],
     update_at: 0,

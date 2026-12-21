@@ -10,6 +10,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
+png = { workspace = true }
 subtle = { workspace = true }
 http = { workspace = true }
 landscape-macro = { path = "../landscape-macro" }

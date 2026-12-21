@@ -1,17 +1,22 @@
 use landscape_common::database::controller::ConfigStoreController;
-use landscape_common::database::store::Change;
+use landscape_common::database::{
+    error::DbError,
+    store::{Change, ConfigStore},
+};
 use landscape_common::domain::device::{
-    EnrolledDevice, EnrolledDeviceConfigError, EnrolledDeviceError,
+    DeviceTag, EnrolledDevice, EnrolledDeviceConfigError, EnrolledDeviceError,
 };
 use landscape_common::event::hub::{EnrolledDeviceEvent, EnrolledDeviceEventSender};
 use landscape_database::dhcp_v4_server::repository::DHCPv4ServerRepository;
 use landscape_database::enrolled_device::repository::EnrolledDeviceRepository;
+use landscape_database::enrolled_device::tag::DeviceTagRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct EnrolledDeviceService {
     store: EnrolledDeviceRepository,
+    tags: DeviceTagRepository,
     dhcp_repo: DHCPv4ServerRepository,
     device_sender: EnrolledDeviceEventSender,
 }
@@ -23,7 +28,29 @@ impl EnrolledDeviceService {
     ) -> Self {
         let store = store_provider.enrolled_device_store();
         let dhcp_repo = store_provider.dhcp_v4_server_store();
-        Self { store, dhcp_repo, device_sender }
+        Self {
+            store,
+            tags: store_provider.device_tag_store(),
+            dhcp_repo,
+            device_sender,
+        }
+    }
+
+    pub async fn list_tags(&self) -> Result<Vec<DeviceTag>, DbError> {
+        self.tags.list().await
+    }
+
+    pub async fn create_tag(&self, tag: DeviceTag) -> Result<DeviceTag, DbError> {
+        Ok(self.tags.checked_upsert(tag).await?.new)
+    }
+
+    pub async fn update_tag(&self, tag: DeviceTag) -> Result<DeviceTag, DbError> {
+        self.tags.update_existing(tag).await
+    }
+
+    pub async fn delete_tag(&self, id: Uuid) -> Result<(), DbError> {
+        self.tags.delete_and_get(id).await?;
+        Ok(())
     }
 
     pub async fn validate_ip_range(
@@ -61,6 +88,9 @@ impl ConfigStoreController for EnrolledDeviceService {
 
     async fn notify_changed(&self, changes: Vec<Change<Self::Config>>) {
         for change in changes {
+            if change.old.as_ref().is_some_and(|old| old.same_runtime_config(&change.new)) {
+                continue;
+            }
             let _ = self
                 .device_sender
                 .send(EnrolledDeviceEvent::Updated { old: change.old, new: change.new })

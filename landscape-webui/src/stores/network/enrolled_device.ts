@@ -1,6 +1,10 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
-import type { EnrolledDevice } from "@landscape-router/types/api/schemas";
+import { listDeviceTags } from "@landscape-router/types/api/enrolled-devices/enrolled-devices";
+import type {
+  DeviceTag,
+  EnrolledDevice,
+} from "@landscape-router/types/api/schemas";
 import { get_enrolled_devices } from "@/api/network/enrolled_device";
 import { is_ipv4, is_mac, mask_string } from "@/lib/common";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
@@ -87,7 +91,23 @@ function normalizeLookupKey(key: string): string {
 export const useEnrolledDeviceStore = defineStore("enrolled_device", () => {
   const frontEndStore = useFrontEndStore();
   const bindings = ref<EnrolledDevice[]>([]);
+  const tags = ref<DeviceTag[]>([]);
+  const tagsById = computed(
+    () => new Map(tags.value.map((tag) => [tag.id, tag])),
+  );
+  const tagOptions = computed(() =>
+    tags.value.map((tag) => ({ label: tag.name, value: tag.id })),
+  );
+
+  async function loadTags() {
+    tags.value = (await listDeviceTags()).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+  }
+
   const loading = ref(false);
+  const cacheLifetimeMs = 30_000;
+  let validUntil = 0;
   let updatePromise: Promise<void> | null = null;
 
   // 建立 MAC 地址索引 Map
@@ -138,23 +158,32 @@ export const useEnrolledDeviceStore = defineStore("enrolled_device", () => {
     return binding?.lan_network_id ? binding : undefined;
   }
 
-  function UPDATE_INFO(): Promise<void> {
-    if (updatePromise) return updatePromise;
+  // Route changes share the list (including uploaded icons). A write or manual
+  // refresh starts a new read even if a pre-write request is still in flight.
+  function UPDATE_INFO(force = false): Promise<void> {
+    if (!force) {
+      if (updatePromise) return updatePromise;
+      if (Date.now() < validUntil) return Promise.resolve();
+    }
 
+    validUntil = 0;
     loading.value = true;
-    updatePromise = (async () => {
-      try {
-        const data = await get_enrolled_devices();
+    const request: Promise<void> = get_enrolled_devices()
+      .then((data) => {
+        if (request !== updatePromise) return;
         bindings.value = data;
-      } catch (error) {
+        validUntil = Date.now() + cacheLifetimeMs;
+      })
+      .catch((error) => {
         console.error("Failed to fetch enrolled devices:", error);
-      } finally {
+      })
+      .finally(() => {
+        if (request !== updatePromise) return;
         loading.value = false;
         updatePromise = null;
-      }
-    })();
-
-    return updatePromise;
+      });
+    updatePromise = request;
+    return request;
   }
 
   /**
@@ -227,6 +256,10 @@ export const useEnrolledDeviceStore = defineStore("enrolled_device", () => {
 
   return {
     bindings,
+    tags,
+    tagsById,
+    tagOptions,
+    loadTags,
     loading,
     UPDATE_INFO,
     GET_BINDING,

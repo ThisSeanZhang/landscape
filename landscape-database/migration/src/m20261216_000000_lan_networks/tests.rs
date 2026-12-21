@@ -153,7 +153,8 @@ async fn upgrade_from_0283_adopts_external_docker_bridge_and_preserves_services(
         INSERT INTO route_lan_service_configs (iface_name,enable,static_routes)
             VALUES ('docker0',0,'[{"next_hop":"fe80::1","subnet":"fd00::","sub_prefix":64}]');
         INSERT INTO enrolled_devices (id,name,iface_name,mac,tag,update_at)
-            VALUES (randomblob(16),'test','docker0','02:00:00:00:00:01','[]',1);
+            VALUES (randomblob(16),'test','docker0','02:00:00:00:00:01','[" IoT ","iot","Office"," "]',1),
+                   (randomblob(16),'phone',NULL,'02:00:00:00:00:02','["IOT"]',2);
     "#).await.unwrap();
     up_transactional::<Migrator, _>(&db, None).await.unwrap();
     let linked = r#"
@@ -172,6 +173,23 @@ async fn upgrade_from_0283_adopts_external_docker_bridge_and_preserves_services(
           AND v4.ip_range_end IS NULL AND json_extract(v4.custom_options,'$[0].test')=42
     "#;
     assert_eq!(scalar(&db, linked).await, 1);
+    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM device_tags").await, 2);
+    assert_eq!(
+        scalar(&db, "SELECT COUNT(DISTINCT json_extract(tag,'$[0]')) FROM enrolled_devices").await,
+        1
+    );
+    assert_eq!(
+        scalar(&db, "SELECT json_array_length(tag) FROM enrolled_devices WHERE name='test'").await,
+        2
+    );
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM enrolled_devices WHERE name='test' AND NOT show_in_topology AND json_extract(icon,'$.t')='preset' AND json_extract(icon,'$.name')='generic'"
+        )
+        .await,
+        1
+    );
     for table in ["lan_network_members", "lan_legacy_bridges"] {
         assert_eq!(scalar(&db, &format!("SELECT COUNT(*) FROM {table}")).await, 0);
     }
@@ -181,6 +199,10 @@ async fn upgrade_from_0283_adopts_external_docker_bridge_and_preserves_services(
 
     let rollback_steps = Migrator::migrations().len() - steps;
     down_transactional::<Migrator, _>(&db, Some(rollback_steps as u32)).await.unwrap();
+    assert_eq!(
+        scalar(&db, r#"SELECT COUNT(*) FROM enrolled_devices WHERE tag='["IoT","Office"]'"#).await,
+        1
+    );
     let external = "SELECT COUNT(*) FROM net_iface_configs
         WHERE name='docker0' AND create_dev_type='no_need_to_create'";
     assert_eq!(scalar(&db, external).await, 1);

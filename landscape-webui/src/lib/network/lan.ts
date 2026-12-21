@@ -1,9 +1,14 @@
 import type {
+  EnrolledDevice,
+  LanDeviceView,
   LanTopology,
   LanNetworkConfig,
   WanLinkVlanConfig,
 } from "@landscape-router/types/api/schemas";
 import { isContainerBridge, isDockerBridge, type NetDev } from "./dev";
+
+export type LanClient = LanDeviceView &
+  Pick<EnrolledDevice, "icon" | "show_in_topology">;
 
 export const maxTagged = 8;
 export const svi = (vid: number) => `ld_sw.${vid}`;

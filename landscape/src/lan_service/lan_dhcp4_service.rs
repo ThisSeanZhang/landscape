@@ -354,6 +354,11 @@ impl DHCPv4ServerManagerService {
         spawn_task(task_label::task::DHCP_V4_SERVICE_OBSERVER, async move {
             while let Ok(event) = device_reader.recv().await {
                 let (old, new) = match &event {
+                    EnrolledDeviceEvent::Updated { old: Some(old), new }
+                        if old.same_dhcpv4_binding(new) =>
+                    {
+                        continue;
+                    }
                     EnrolledDeviceEvent::Updated { old, new } => (old.as_ref(), Some(new)),
                     EnrolledDeviceEvent::Deleted { old } => (Some(old), None),
                 };

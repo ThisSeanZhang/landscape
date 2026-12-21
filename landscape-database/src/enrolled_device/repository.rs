@@ -215,6 +215,7 @@ impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
         txn: &DatabaseTransaction,
         config: &mut EnrolledDevice,
     ) -> Result<(), DbError> {
+        super::tag::resolve_tags(txn, config).await?;
         if let Some(ref hostname) = config.hostname {
             let trimmed = hostname.trim().to_string();
             config.hostname = Some(trimmed.clone());
@@ -303,12 +304,15 @@ mod tests {
             lan_network_id: None,
             name: "dev".to_string(),
             fake_name: None,
+            show_in_topology: false,
+            icon: Default::default(),
             remark: None,
             hostname: None,
             mac: MacAddr::new(0x02, 0, 0, 0, 0, suffix),
             ipv4: None,
             ipv6: None,
-            tag: vec![],
+            tag_ids: vec![],
+            new_tags: vec![],
             dhcp_custom_options: vec![],
             dhcp_filter_options: vec![],
         }
@@ -333,6 +337,108 @@ mod tests {
                 EnrolledDeviceConfigError::HostnameConflict { ref hostname }
             )) if hostname == "nas-box"
         ));
+    }
+
+    #[tokio::test]
+    async fn device_tags_share_names_and_remove_references_transactionally() {
+        use landscape_common::domain::device::DeviceTag;
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let tags = provider.device_tag_store();
+        let devices = provider.enrolled_device_store();
+        let make = |name: &str| DeviceTag::new(name.into(), "#123abc".into());
+        let mut iot = tags.checked_upsert(make("  IoT ")).await.unwrap().new;
+        assert_eq!(iot.name, "IoT");
+        assert!(tags.checked_upsert(make("iOT")).await.is_err());
+        assert!(tags.checked_upsert(make("  ")).await.is_err());
+        assert!(tags.checked_upsert(DeviceTag::new("x".into(), "bad".into())).await.is_err());
+
+        let mut first = device(1);
+        first.tag_ids = vec![iot.id, iot.id];
+        first.new_tags = vec!["IoT".into(), "Office".into(), "office ".into()];
+        let first = devices.checked_upsert(first).await.unwrap().new;
+        assert_eq!(first.tag_ids.len(), 2);
+        assert!(first.new_tags.is_empty());
+        assert_eq!(first.tag_ids[0], iot.id);
+        let mut duplicate = device(1);
+        duplicate.new_tags = vec!["should roll back".into()];
+        assert!(devices.checked_upsert(duplicate).await.is_err());
+        assert_eq!(tags.list().await.unwrap().len(), 2);
+
+        let mut second = device(2);
+        second.new_tags = vec![" iot".into()];
+        let second = devices.checked_upsert(second).await.unwrap().new;
+        assert_eq!(second.tag_ids, vec![iot.id]);
+        iot.name = "Home".into();
+        let saved = tags.update_existing(iot.clone()).await.unwrap();
+        assert_eq!(saved.name, "Home");
+        assert!(matches!(tags.update_existing(iot.clone()).await, Err(DbError::Conflict)));
+        tags.delete_and_get(iot.id).await.unwrap();
+        assert!(matches!(
+            tags.update_existing(saved).await,
+            Err(DbError::Validation(ServiceConfigError::EnrolledDevice(
+                EnrolledDeviceConfigError::TagNotFound(id)
+            ))) if id == iot.id
+        ));
+        assert!(tags.find_by_id(iot.id).await.unwrap().is_none());
+        let refreshed = devices.find_by_id(first.id).await.unwrap().unwrap();
+        assert!(refreshed.update_at > first.update_at);
+        assert_eq!(refreshed.tag_ids, first.tag_ids[1..]);
+        assert!(devices.find_by_id(second.id).await.unwrap().unwrap().tag_ids.is_empty());
+        assert!(devices.checked_upsert(first).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn tag_import_resolves_names_and_rejects_dangling_references() {
+        use landscape_common::domain::init::InitConfig;
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let mut config: InitConfig = serde_json::from_value(serde_json::json!({
+            "enrolled_devices":[{"name":"nas","mac":"02:00:00:00:00:01","tag":["NAS", " nas "]}]
+        }))
+        .unwrap();
+        provider.truncate_and_fit_from(Some(config.clone())).await.unwrap();
+        config.device_tags = provider.device_tag_store().list().await.unwrap();
+        config.enrolled_devices = provider.enrolled_device_store().list().await.unwrap();
+        assert_eq!(config.device_tags.len(), 1);
+        assert_eq!(config.enrolled_devices[0].tag_ids, vec![config.device_tags[0].id]);
+        provider.truncate_and_fit_from(Some(config.clone())).await.unwrap();
+        config.device_tags.clear();
+        assert!(provider.truncate_and_fit_from(Some(config)).await.is_err());
+        assert_eq!(provider.device_tag_store().list().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn device_display_defaults_and_preferences_round_trip() {
+        use landscape_common::domain::device::{DeviceIconPreset, EnrolledDeviceIcon};
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let repo = provider.enrolled_device_store();
+        let legacy: EnrolledDevice = serde_json::from_value(serde_json::json!({
+            "name": "nas", "mac": "02:00:00:00:00:01"
+        }))
+        .unwrap();
+        assert!(!legacy.show_in_topology);
+        assert_eq!(legacy.icon, EnrolledDeviceIcon::default());
+        let mut saved = repo.checked_upsert(legacy).await.unwrap().new;
+        const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        for (visible, icon) in [
+            (true, EnrolledDeviceIcon::Preset { name: DeviceIconPreset::Nas }),
+            (false, EnrolledDeviceIcon::Uploaded { png_base64: PIXEL.into() }),
+        ] {
+            saved.icon = icon.clone();
+            saved.show_in_topology = visible;
+            let mac = saved.mac.to_string();
+            repo.checked_upsert(saved).await.unwrap();
+            saved = repo.find_by_mac(mac).await.unwrap().unwrap();
+            assert_eq!(saved.show_in_topology, visible);
+            assert_eq!(saved.icon, icon);
+        }
+
+        saved.icon = EnrolledDeviceIcon::Uploaded { png_base64: "invalid".into() };
+        assert!(repo.checked_upsert(saved.clone()).await.is_err());
+        let invalid = landscape_common::domain::init::InitConfig {
+            enrolled_devices: vec![saved],
+            ..Default::default()
+        };
+        assert!(provider.truncate_and_fit_from(Some(invalid)).await.is_err());
     }
 
     #[tokio::test]

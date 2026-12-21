@@ -13,25 +13,34 @@ use sea_orm::{
 
 use crate::lan_network::repository::{LanNetworkMemberRepository, LanNetworkRepository};
 use crate::{
-    cert::repository::CertRepository, cert_account::repository::CertAccountRepository,
+    cert::repository::CertRepository,
+    cert_account::repository::CertAccountRepository,
     container::repository::ContainerRepository,
-    container_network::repository::ContainerNetworkRepository, ddns::repository::DdnsJobRepository,
+    container_network::repository::ContainerNetworkRepository,
+    ddns::repository::DdnsJobRepository,
     dhcp_v4_server::repository::DHCPv4ServerRepository,
     dns_provider_profile::repository::DnsProviderProfileRepository,
-    dns_redirect::repository::DNSRedirectRuleRepository, dns_rule::repository::DNSRuleRepository,
-    dns_upstream::repository::DnsUpstreamRepository, dst_ip_rule::repository::DstIpRuleRepository,
-    enrolled_device::repository::EnrolledDeviceRepository,
+    dns_redirect::repository::DNSRedirectRuleRepository,
+    dns_rule::repository::DNSRuleRepository,
+    dns_upstream::repository::DnsUpstreamRepository,
+    dst_ip_rule::repository::DstIpRuleRepository,
+    enrolled_device::{repository::EnrolledDeviceRepository, tag::DeviceTagRepository},
     firewall_blacklist::repository::FirewallBlacklistRepository,
-    firewall_rule::repository::FirewallRuleRepository, flow_rule::repository::FlowConfigRepository,
+    firewall_rule::repository::FirewallRuleRepository,
+    flow_rule::repository::FlowConfigRepository,
     flow_wan::repository::FlowWanServiceRepository,
     gateway::repository::GatewayHttpUpstreamRepository,
-    geo_ip::repository::GeoIpSourceConfigRepository, geo_site::repository::GeoSiteConfigRepository,
-    iface::repository::NetIfaceRepository, lan_ipv6_v2::repository::LanIPv6V2ServiceRepository,
+    geo_ip::repository::GeoIpSourceConfigRepository,
+    geo_site::repository::GeoSiteConfigRepository,
+    iface::repository::NetIfaceRepository,
+    lan_ipv6_v2::repository::LanIPv6V2ServiceRepository,
     route_wan::repository::RouteWanServiceRepository,
     static_nat_mapping_v4::repository::StaticNatMappingV4Repository,
     static_nat_mapping_v6::repository::StaticNatMappingV6Repository,
-    static_route::repository::StaticRouteRepository, wan_link::repository::WanLinkRepository,
-    wan_link_shaper::repository::WanLinkShaperRepository, wifi::repository::WifiServiceRepository,
+    static_route::repository::StaticRouteRepository,
+    wan_link::repository::WanLinkRepository,
+    wan_link_shaper::repository::WanLinkShaperRepository,
+    wifi::repository::WifiServiceRepository,
 };
 
 pub async fn db_action(
@@ -184,6 +193,7 @@ macro_rules! define_store {
                 mut cfg: InitConfig,
             ) -> Result<(), DbError> {
                 // Imports insert active models directly, bypassing checked_upsert.
+                crate::enrolled_device::tag::prepare_import(&mut cfg)?;
                 crate::lan_network::detach::before_import(txn).await?;
                 for iface in &mut cfg.ifaces {
                     if cfg.container_networks.iter().any(|n| n.bridge_name == iface.name) {
@@ -275,6 +285,7 @@ define_store!(
     static_nat_mapping_v6_store: (StaticNatMappingV6Repository, static_nat_mappings_v6),
     dns_redirect_rule_store: (DNSRedirectRuleRepository, dns_redirects),
     dns_upstream_config_store: (DnsUpstreamRepository, dns_upstream_configs),
+    device_tag_store: (DeviceTagRepository, device_tags),
     enrolled_device_store: (EnrolledDeviceRepository, enrolled_devices),
     lan_ipv6_v2_service_store: (LanIPv6V2ServiceRepository, lan_ipv6s),
     cert_account_store: (CertAccountRepository, cert_accounts),

@@ -230,6 +230,8 @@ export default {
     online_clients: "{online}/{total} online",
     unavailable: "Unavailable",
     static_ip: "Static IP",
+    show_inactive_networks: "Show inactive networks",
+    show_all_devices: "Show all devices",
     toggle_clients: "Clients",
     toggle_clients_hint: "Show or hide LAN clients",
     kind_wan_link: "WAN Uplink",
