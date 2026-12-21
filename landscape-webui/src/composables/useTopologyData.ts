@@ -6,12 +6,14 @@ import { useLanDeviceStore } from "@/stores/network/lan_device";
 import { useDHCPv4ConfigStore } from "@/stores/network/status_dhcp_v4";
 import { useLanIPv6Store } from "@/stores/network/status_lan_ipv6";
 import { useInterfaceMetrics } from "@/stores/network/topology_metrics";
+import { useRouteWanConfigStore } from "@/stores/network/status_route_wan";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 
 export function useTopologyData() {
   const topology = useLanTopologyStore();
   const ifaceNodeStore = useIfaceNodeStore();
   const wanLinkStore = useWanLinkStore();
+  const routeWanStore = useRouteWanConfigStore();
   const topologyMetrics = useInterfaceMetrics();
   const lanDeviceStore = useLanDeviceStore();
   const dhcpv4Store = useDHCPv4ConfigStore();
@@ -29,6 +31,7 @@ export function useTopologyData() {
         useLanNetworkStore().load(true),
         ifaceNodeStore.UPDATE_INFO(),
         wanLinkStore.UPDATE_INFO(),
+        routeWanStore.UPDATE_INFO(),
         lanDeviceStore.UPDATE_INFO(),
         dhcpv4Store.UPDATE_INFO(),
         lanIpv6Store.UPDATE_INFO(),

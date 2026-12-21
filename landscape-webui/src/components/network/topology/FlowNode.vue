@@ -5,7 +5,7 @@ import { Handle, Position } from "@vue-flow/core";
 import PPPDCreateConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
 import WifiModeChange from "@/components/network/wifi/WifiModeChange.vue";
 import InterfaceServices from "./InterfaceServices.vue";
-import { EditIcon, LinkIcon, TrashIcon } from "@/icons";
+import { LinkIcon, TrashIcon } from "@/icons";
 import { useThemeVars } from "naive-ui";
 import { changeColor } from "seemly";
 import { computed, ref } from "vue";
@@ -41,7 +41,6 @@ const themeVars = useThemeVars();
 const show_switch = computed(() => new ServiceExhibitSwitch(props.node));
 const ifaceNodeStore = useIfaceNodeStore();
 const show_pppd_create_modal = ref(false);
-const show_pppd_edit_modal = ref(false);
 const wanLinkStore = useWanLinkStore();
 
 const link_health = computed(() => {
@@ -253,19 +252,6 @@ const node_style = computed(() => ({
                 {{ t("common.confirm_delete") }}
               </n-popconfirm>
               <n-button
-                v-if="is_virtual_pppd || is_live_pppd"
-                quaternary
-                circle
-                size="tiny"
-                :focusable="false"
-                data-testid="topology-node-edit-pppd"
-                @click.stop="show_pppd_edit_modal = true"
-              >
-                <template #icon>
-                  <n-icon><EditIcon /></n-icon>
-                </template>
-              </n-button>
-              <n-button
                 v-if="show_switch.pppd"
                 quaternary
                 circle
@@ -355,13 +341,6 @@ const node_style = computed(() => ({
       v-model:show="show_pppd_create_modal"
       :attach_iface_name="node.name"
       :origin_value="undefined"
-      @refresh="refreshGraph"
-    />
-    <PPPDCreateConfigModal
-      v-if="pppd_link !== undefined"
-      v-model:show="show_pppd_edit_modal"
-      :attach_iface_name="pppd_link.attach_iface_name"
-      :origin_value="pppd_link"
       @refresh="refreshGraph"
     />
   </div>

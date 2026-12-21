@@ -240,10 +240,6 @@ function select_ip_model(value: WanIpMode) {
         </div>
       </template>
       <template v-else-if="iface_data.ip_model.t === WanIpMode.PPPoE">
-        <n-alert type="warning">
-          {{ t("interface.pppoe_native_warn_1") }}
-          {{ t("interface.pppoe_native_warn_2") }}
-        </n-alert>
         <div class="link-fields">
           <label
             >{{ t("interface.username") }}
@@ -291,7 +287,6 @@ function select_ip_model(value: WanIpMode) {
           iface_data.enable && iface_data.ip_model.t === WanIpMode.DHCPClient
         "
       >
-        <n-alert type="warning">{{ t("interface.dhcp_warn") }}</n-alert>
         <label
           >{{ t("interface.dhcp_hostname") }}
           <n-input v-model:value="iface_data.ip_model.hostname" />

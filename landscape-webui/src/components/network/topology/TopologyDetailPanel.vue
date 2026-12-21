@@ -4,7 +4,11 @@ import { lanEditorKey } from "./lan/useLanEditor";
 import LanIfaceEditor from "./lan/LanIfaceEditor.vue";
 import { isLanIface } from "@/lib/network/lan";
 import { externalBridgePorts, isBridge } from "@/lib/network/physical_topology";
-import { healthFamilies, wanCaption } from "@/lib/network/wan/wan_link";
+import {
+  healthFamilies,
+  wanCaption,
+  wanLinkEnabled,
+} from "@/lib/network/wan/wan_link";
 import InterfaceServices from "./InterfaceServices.vue";
 import IfaceChangeZone from "@/components/network/iface/IfaceChangeZone.vue";
 import IfaceCpuSoftBalance from "@/components/network/iface/IfaceCpuSoftBalance.vue";
@@ -89,6 +93,24 @@ const node_link = computed(() =>
       ? wanLinkStore.byId.get(props.linkId)
       : wanLinkStore.RESOLVE_NODE_LINK(props.node.name).value,
 );
+
+const linkState = computed(() => {
+  const link = node_link.value;
+  if (!link) return;
+  if (!wanLinkEnabled(link))
+    return { label: t("common.disabled"), tone: "default" } as const;
+  const state = wanLinkStore.status.get(link.id)?.state;
+  if (!state) return;
+  const states = {
+    running: { label: t("common.running"), tone: "success" },
+    starting: { label: t("common.starting"), tone: "warning" },
+    degraded: { label: t("topology.panel.degraded"), tone: "warning" },
+    failed: { label: t("common.failed"), tone: "error" },
+    stop: { label: t("common.stopped"), tone: "default" },
+    idle: { label: t("topology.panel.runtime_not_running"), tone: "default" },
+  } as const;
+  return states[state];
+});
 
 const runtime_snapshot = ref<WanLinkSectionsSnapshot | undefined>(undefined);
 const runtime_state = ref<"pending" | "ok" | "not_running" | "unavailable">(
@@ -853,7 +875,10 @@ async function handleDeleteVlan() {
         <div class="topology-detail__header-main">
           <div class="topology-detail__title-row">
             <h3 class="topology-detail__title">
-              {{ linkId ? node_link?.name || node.name : node.name
+              {{
+                linkId
+                  ? node_link?.name || node_link?.ppp_iface_name || node.name
+                  : node.name
               }}<span
                 v-if="!linkId && node.present"
                 class="topology-detail__title-suffix"
@@ -864,9 +889,18 @@ async function handleDeleteVlan() {
               >
             </h3>
             <div class="topology-detail__title-actions">
-              <n-tag v-if="node.name === 'docker0'" size="small" type="info">{{
-                t("topology.physical.docker_managed")
-              }}</n-tag>
+              <n-tag
+                v-if="linkId && linkState"
+                size="small"
+                :type="linkState.tone"
+                >{{ linkState.label }}</n-tag
+              >
+              <n-tag
+                v-else-if="node.name === 'docker0'"
+                size="small"
+                type="info"
+                >{{ t("topology.physical.docker_managed") }}</n-tag
+              >
               <n-tag v-else-if="unmanagedBridge" size="small">{{
                 t(
                   lanEditor?.isLanBridge(node.name)
@@ -909,7 +943,12 @@ async function handleDeleteVlan() {
             </div>
           </div>
           <n-text v-if="linkId && node_link" depth="3"
-            >{{ node.name }} · {{ wanCaption(node_link, t) }}</n-text
+            >{{ node_link.attach_iface_name }} ·
+            {{
+              node_link.ppp_iface_name
+                ? "PPPD · " + node_link.ppp_iface_name
+                : wanCaption(node_link, t)
+            }}</n-text
           >
           <n-flex v-else size="small" wrap align="center">
             <n-tag
@@ -1031,15 +1070,6 @@ async function handleDeleteVlan() {
             >
               {{ t("lan.manage") }}
             </router-link>
-            <InterfaceServices
-              v-if="inDrawer || linkId || deviceOnly"
-              :key="linkId ?? node.name"
-              :device-only="deviceOnly"
-              :link-id="linkId"
-              :node="node"
-              list
-              @refresh="refreshGraph"
-            />
             <n-card
               v-if="node_link !== undefined"
               size="small"
@@ -1090,6 +1120,24 @@ async function handleDeleteVlan() {
                 {{ runtime_placeholder }}
               </span>
             </n-card>
+
+            <InterfaceServices
+              :key="linkId ?? node.name"
+              :device-only="deviceOnly"
+              :link-id="linkId"
+              :node="node"
+              list
+              @refresh="refreshGraph"
+            />
+            <details v-if="linkId && node_link" :key="linkId" class="link-info">
+              <summary>{{ t("topology.panel.link_details") }}</summary>
+              <dl>
+                <dt>Chain ID</dt>
+                <dd>{{ node_link.link_chain_id }}</dd>
+                <dt>WAN Link ID</dt>
+                <dd>{{ node_link.id }}</dd>
+              </dl>
+            </details>
 
             <n-card
               v-if="!linkId && !isLanIface(node)"
@@ -1495,5 +1543,24 @@ async function handleDeleteVlan() {
   height: auto;
   min-height: 22px;
   max-width: 100%;
+}
+.link-info {
+  padding: 0 12px;
+  font-size: 13px;
+  color: v-bind("themeVars.textColor2");
+}
+.link-info summary {
+  cursor: pointer;
+}
+.link-info dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+}
+.link-info dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-family: monospace;
+  user-select: all;
 }
 </style>

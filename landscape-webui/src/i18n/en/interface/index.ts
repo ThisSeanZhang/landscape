@@ -58,9 +58,6 @@ export default {
   mode_static: "Static IP",
   mode_pppoe_native: "PPPoE (Native)",
   mode_dhcp_client: "DHCP Client",
-  pppoe_native_warn_1:
-    "Please confirm whether the current interface supports native XDP.",
-  pppoe_native_warn_2: "If not, use pppd mode for higher performance",
   static_ip: "Static IP",
   enable_ppp: "Enable PPP dialing",
   ppp_ipcp_hint:
@@ -76,8 +73,6 @@ export default {
   ac_name: "AC name (optional)",
   ac_name_tip:
     "Connect only to a matching access concentrator. Leave blank unless your ISP specifies a name.",
-  dhcp_warn:
-    "If firewall is enabled on this interface, configure rules to allow port 68",
   dhcp_hostname: "Hostname used in DHCP request",
   update: "Update",
   current_zone: "Current zone · {name}",

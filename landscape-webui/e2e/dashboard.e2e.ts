@@ -122,7 +122,7 @@ test("a phone opens WAN details before entering interface management to edit a s
     .click();
   await expect(page).toHaveURL(/topology\/physical/);
   const panel = page.getByTestId("topology-detail-4");
-  const services = panel.getByRole("region", { name: "Service entries" });
+  const services = panel.getByRole("region", { name: "Link settings" });
   const firewall = services.getByRole("button", { name: /Firewall/ });
   await expect(firewall).toContainText("Disabled");
   await expect.poll(() => panel.evaluate((el) => el.clientWidth)).toBe(320);
@@ -143,7 +143,7 @@ test("a phone opens WAN details before entering interface management to edit a s
   await expect(toggle).not.toBeChecked();
   await toggle.click();
   await editor.getByRole("button", { name: "Update" }).click();
-  await expect(firewall).toContainText("Running");
+  await expect(firewall).toContainText("Enabled");
   expect(writes).toBe(1);
 });
 

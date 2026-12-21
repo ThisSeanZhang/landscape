@@ -354,9 +354,6 @@ onUnmounted(() => {
 });
 
 onNodeClick(({ node }) => {
-  if (node.data?.virtual) {
-    return;
-  }
   selectedIfaceId.value = Number(node.id);
 });
 
@@ -426,7 +423,11 @@ onPaneClick(() => {
           class="topology-side-panel nopan nowheel"
           data-testid="topology-side-panel"
         >
-          <TopologyDetailPanel :node="selectedIface" @close="closePanel" />
+          <TopologyDetailPanel
+            :node="selectedIface"
+            :link-id="selectedIface.wan_link?.id"
+            @close="closePanel"
+          />
         </aside>
       </transition>
 

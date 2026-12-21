@@ -49,8 +49,6 @@ export default {
   mode_static: "静态IP",
   mode_pppoe_native: "PPPoE 原生拨号",
   mode_dhcp_client: "DHCP 客户端",
-  pppoe_native_warn_1: "请确认网卡支持原生 XDP。",
-  pppoe_native_warn_2: "如不支持，建议使用 PPPD 拨号。",
   static_ip: "静态 IP",
   enable_ppp: "启用拨号",
   ppp_ipcp_hint:
@@ -65,7 +63,6 @@ export default {
   mtu: "MTU (仅为协商, 需要额外开启 MSS 服务)",
   ac_name: "AC 名称（可选）",
   ac_name_tip: "仅连接名称匹配的接入集中器。运营商未指定时请留空。",
-  dhcp_warn: "本端口如果有开启防火墙, 那么需要配置规则将 68 端口开放",
   dhcp_hostname: "DHCP 时填充的主机名称",
   update: "更新",
   current_zone: "当前区域 · {name}",

@@ -37,6 +37,7 @@ function confirm() {
         circle
         size="small"
         type="error"
+        @click.stop
         :title="t('common.delete')"
         :aria-label="t('common.delete')"
       >

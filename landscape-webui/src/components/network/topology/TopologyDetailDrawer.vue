@@ -20,6 +20,7 @@ const emit = defineEmits<{ close: [] }>();
         v-if="node"
         :key="node.name"
         :node="node"
+        :link-id="node.wan_link?.id"
         in-drawer
         @close="emit('close')"
       />
