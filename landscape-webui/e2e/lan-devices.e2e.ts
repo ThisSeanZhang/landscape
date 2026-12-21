@@ -421,7 +421,21 @@ test("rasterizes uploads locally, keeps cancelled edits local and restores a pre
   await expect(picker).toHaveCount(0);
   expect(writes).toBe(0);
   await expect(card.locator(".binding-icon img")).toHaveCount(0);
+  const privacy = page
+    .getByRole("banner")
+    .getByRole("button", { name: "Privacy Mode" });
+  const icon = card.locator(".binding-icon");
+  await expect(icon).toHaveAttribute("title", "Printer");
+  const printer = await icon.locator("svg").innerHTML();
+  await privacy.click();
+  await expect(privacy).toHaveAttribute("aria-pressed", "true");
+  await expect(icon).toHaveAttribute("title", "Generic");
   await edit();
+  const generic = page.getByRole("button", { name: "Generic", exact: true });
+  expect(await icon.locator("svg").innerHTML()).toBe(
+    await generic.locator("svg").innerHTML(),
+  );
+  expect(await picker.locator("svg").first().innerHTML()).toBe(printer);
   await page.getByText("Upload", { exact: true }).click();
   await page.locator(".icon-upload input[type=file]").setInputFiles({
     name: "printer.svg",
@@ -483,6 +497,11 @@ test("rasterizes uploads locally, keeps cancelled edits local and restores a pre
     t: "uploaded",
     png_base64: expect.stringMatching(/^iVBOR/),
   });
+  await expect(icon).toHaveAttribute("title", "Generic");
+  await expect(icon.locator("svg")).toBeVisible();
+  await expect(icon.locator("img")).toHaveCount(0);
+  await privacy.click();
+  await expect(icon).toHaveAttribute("title", "Custom icon");
   await expect(card.locator(".binding-icon img")).toHaveJSProperty(
     "naturalWidth",
     128,
@@ -495,9 +514,14 @@ test("rasterizes uploads locally, keeps cancelled edits local and restores a pre
       return [...ctx.getImageData(110, 64, 1, 1).data];
     });
   expect(rightPixel).toEqual([255, 0, 0, 255]);
+  await privacy.click();
+  await expect(icon.locator("img")).toHaveCount(0);
+  expect(writes).toBe(1);
   await edit();
+  await expect(picker.locator("img")).toBeVisible();
+  await expect(page.locator(".icon-upload img")).toBeVisible();
   await page.getByText("Presets", { exact: true }).click();
-  await page.getByRole("button", { name: "Generic", exact: true }).click();
+  await generic.click();
   await save();
   expect(binding.icon).toEqual({ t: "preset", name: "generic" });
   await expect(card.locator(".binding-icon img")).toHaveCount(0);

@@ -11,7 +11,7 @@ import {
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 import {
-  SettingsIcon,
+  EditIcon,
   TopologyIcon,
   TrashIcon,
   WarningIcon,
@@ -96,11 +96,7 @@ async function del() {
         class="binding-icon"
         :icon="rule.icon"
         :size="22"
-        :title="
-          rule.icon?.t === 'uploaded'
-            ? t('device.uploaded_icon')
-            : t(`device.icons.${rule.icon?.name ?? 'generic'}`)
-        "
+        show-title
       />
       <div class="identity">
         <div class="name">
@@ -134,7 +130,7 @@ async function del() {
           :aria-label="t('device.edit_title')"
           @click="show_edit_modal = true"
         >
-          <template #icon><SettingsIcon /></template>
+          <template #icon><EditIcon /></template>
         </n-button>
         <n-popconfirm @positive-click="del()">
           <template #trigger>

@@ -87,7 +87,7 @@ function chooseFile() {
         :title="t('device.choose_icon')"
         class="icon-trigger"
       >
-        <DeviceIcon :icon="icon" :size="20" />
+        <DeviceIcon :icon="icon" :size="20" editing />
         <n-icon :component="ChevronDownIcon" :size="12" />
       </n-button>
     </template>
@@ -120,6 +120,7 @@ function chooseFile() {
             v-if="icon?.t === 'uploaded'"
             :icon="icon"
             :size="52"
+            editing
             style="align-self: center"
           />
           <input

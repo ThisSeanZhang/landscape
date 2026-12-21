@@ -10,28 +10,17 @@ const { t } = useI18n();
   <n-popover trigger="hover">
     <template #trigger>
       <n-button
-        v-if="frontEndStore.presentation_mode"
+        :aria-label="t('common.privacy_mode')"
+        :aria-pressed="frontEndStore.presentation_mode"
         text
         style="font-size: 24px"
         @click="
           frontEndStore.presentation_mode = !frontEndStore.presentation_mode
         "
       >
-        <n-icon>
-          <EyeOffIcon />
-        </n-icon>
-      </n-button>
-      <n-button
-        v-else
-        text
-        style="font-size: 24px"
-        @click="
-          frontEndStore.presentation_mode = !frontEndStore.presentation_mode
-        "
-      >
-        <n-icon>
-          <EyeIcon />
-        </n-icon>
+        <n-icon
+          :component="frontEndStore.presentation_mode ? EyeOffIcon : EyeIcon"
+        />
       </n-button>
     </template>
     <span>
