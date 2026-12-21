@@ -22,6 +22,7 @@ use super::{
 fn link_config(nat_enable: bool) -> WanLinkConfig {
     serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
+        "session": {},
         "attach_iface_name": "eth0",
         "nat": { "enable": nat_enable }
     }))
@@ -48,7 +49,7 @@ fn live_config_compares_kind_variants_and_retries_a_failed_instance() {
     }))
     .unwrap();
     for kind in [pppd_kind("one"), native, WanLinkKind::Ethernet] {
-        cfg.kind = kind;
+        cfg.session.kind = kind;
         cfg.update_at += 1.0;
         assert!(updates.queue(&cfg));
         assert!(rx.has_changed().is_err());
@@ -116,13 +117,13 @@ async fn kind_restart_drains_the_old_run_and_starts_with_the_latest_save() {
     let old = tokio::time::timeout(timeout, started.recv()).await.unwrap().unwrap();
 
     let mut next = first.clone();
-    next.kind = pppd_kind("one");
+    next.session.kind = pppd_kind("one");
     next.update_at += 1.0;
     updates.deliver(&manager, &next, timeout).await;
     tokio::time::timeout(timeout, old.status.stop_token().cancelled()).await.unwrap();
 
     let mut latest = next.clone();
-    latest.kind = pppd_kind("two");
+    latest.session.kind = pppd_kind("two");
     latest.update_at += 1.0;
     updates.deliver(&manager, &latest, timeout).await;
     updates.deliver(&manager, &next, timeout).await; // A delayed notification for the older write.
@@ -133,7 +134,7 @@ async fn kind_restart_drains_the_old_run_and_starts_with_the_latest_save() {
     let mut new = tokio::time::timeout(timeout, started.recv()).await.unwrap().unwrap();
     assert_eq!(old.status.current(), ServiceStatus::Stop);
     assert_eq!(new.initial, latest);
-    latest.kind = pppd_kind("three");
+    latest.session.kind = pppd_kind("three");
     latest.update_at += 1.0;
     assert!(!updates.queue(&latest));
     assert!(new.updates.has_changed().unwrap());
@@ -154,7 +155,7 @@ async fn deleting_a_draining_link_withdraws_its_queued_restart() {
     let manager = ServiceManager::init(vec![cfg.clone()], starter).await;
     let old = tokio::time::timeout(timeout, started.recv()).await.unwrap().unwrap();
 
-    cfg.kind = pppd_kind("one");
+    cfg.session.kind = pppd_kind("one");
     cfg.update_at += 1.0;
     updates.deliver(&manager, &cfg, timeout).await;
     tokio::time::timeout(timeout, old.status.stop_token().cancelled()).await.unwrap();
@@ -253,13 +254,17 @@ fn pd_toggle_changes_active_and_restarts_v4() {
     let applied: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
         "attach_iface_name": "eth0",
-        "pd": { "enable": true, "mac": "00:00:00:00:00:00", "expected_pd_len": 60 }
+        "session": {
+            "pd": { "enable": true, "mac": "00:00:00:00:00:00", "expected_pd_len": 60 }
+        }
     }))
     .unwrap();
     let new: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
         "attach_iface_name": "eth0",
-        "pd": { "enable": false, "mac": "00:00:00:00:00:00", "expected_pd_len": 60 }
+        "session": {
+            "pd": { "enable": false, "mac": "00:00:00:00:00:00", "expected_pd_len": 60 }
+        }
     }))
     .unwrap();
 
@@ -277,22 +282,26 @@ fn pd_default_router_toggle_restarts_pd_only() {
     let applied: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
         "attach_iface_name": "eth0",
-        "pd": {
-            "enable": true,
-            "default_router": true,
-            "mac": "00:00:00:00:00:00",
-            "expected_pd_len": 60
+        "session": {
+            "pd": {
+                "enable": true,
+                "default_router": true,
+                "mac": "00:00:00:00:00:00",
+                "expected_pd_len": 60
+            }
         }
     }))
     .unwrap();
     let new: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
         "attach_iface_name": "eth0",
-        "pd": {
-            "enable": true,
-            "default_router": false,
-            "mac": "00:00:00:00:00:00",
-            "expected_pd_len": 60
+        "session": {
+            "pd": {
+                "enable": true,
+                "default_router": false,
+                "mac": "00:00:00:00:00:00",
+                "expected_pd_len": 60
+            }
         }
     }))
     .unwrap();
@@ -308,29 +317,33 @@ fn pppd_disable_is_inactive_and_restarts_v4() {
     let applied: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
         "attach_iface_name": "eth0",
-        "kind": {
-            "t": "pppd",
-            "ppp_iface_name": "ppp0",
-            "peer_id": "u",
-            "password": "p",
-            "ac": null,
-            "plugin": "rp_pppoe"
-        },
-        "v4": { "enable": true, "model": { "t": "ipcp", "default_router": true } }
+        "session": {
+            "kind": {
+                "t": "pppd",
+                "ppp_iface_name": "ppp0",
+                "peer_id": "u",
+                "password": "p",
+                "ac": null,
+                "plugin": "rp_pppoe"
+            },
+            "v4": { "enable": true, "model": { "t": "ipcp", "default_router": true } }
+        }
     }))
     .unwrap();
     let new: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
         "attach_iface_name": "eth0",
-        "kind": {
-            "t": "pppd",
-            "ppp_iface_name": "ppp0",
-            "peer_id": "u",
-            "password": "p",
-            "ac": null,
-            "plugin": "rp_pppoe"
-        },
-        "v4": { "enable": false, "model": { "t": "ipcp", "default_router": true } }
+        "session": {
+            "kind": {
+                "t": "pppd",
+                "ppp_iface_name": "ppp0",
+                "peer_id": "u",
+                "password": "p",
+                "ac": null,
+                "plugin": "rp_pppoe"
+            },
+            "v4": { "enable": false, "model": { "t": "ipcp", "default_router": true } }
+        }
     }))
     .unwrap();
 
@@ -348,16 +361,18 @@ fn pppd_pd_alone_is_inactive() {
     let link: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
         "attach_iface_name": "eth0",
-        "kind": {
-            "t": "pppd",
-            "ppp_iface_name": "ppp0",
-            "peer_id": "u",
-            "password": "p",
-            "ac": null,
-            "plugin": "rp_pppoe"
-        },
-        "v4": { "enable": false, "model": { "t": "nothing" } },
-        "pd": { "enable": true, "mac": "00:00:00:00:00:00", "expected_pd_len": 60 }
+        "session": {
+            "kind": {
+                "t": "pppd",
+                "ppp_iface_name": "ppp0",
+                "peer_id": "u",
+                "password": "p",
+                "ac": null,
+                "plugin": "rp_pppoe"
+            },
+            "v4": { "enable": false, "model": { "t": "nothing" } },
+            "pd": { "enable": true, "mac": "00:00:00:00:00:00", "expected_pd_len": 60 }
+        }
     }))
     .unwrap();
 
@@ -367,8 +382,10 @@ fn pppd_pd_alone_is_inactive() {
     let eth: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
         "attach_iface_name": "eth0",
-        "v4": { "enable": false, "model": { "t": "nothing" } },
-        "pd": { "enable": true, "mac": "00:00:00:00:00:00", "expected_pd_len": 60 }
+        "session": {
+            "v4": { "enable": false, "model": { "t": "nothing" } },
+            "pd": { "enable": true, "mac": "00:00:00:00:00:00", "expected_pd_len": 60 }
+        }
     }))
     .unwrap();
     assert!(eth.active());
@@ -378,12 +395,14 @@ fn pppd_pd_alone_is_inactive() {
 fn normalized_nat_defaults_do_not_restart() {
     let applied: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
+        "session": {},
         "attach_iface_name": "eth0",
         "nat": { "enable": true }
     }))
     .unwrap();
     let new: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
+        "session": {},
         "attach_iface_name": "eth0",
         "nat": {
             "enable": true,
@@ -405,9 +424,11 @@ fn link_default_intents_tracks_active_v4_and_pd_default_router() {
     let disabled_primary: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
         "attach_iface_name": "enp1s0",
-        "kind": { "t": "pppoe_native", "username": "u", "password": "p", "requested_mru": 1492 },
-        "v4": { "enable": false, "model": { "t": "ipcp", "default_router": true } },
-        "pd": { "enable": false, "default_router": true, "mac": "02:00:00:00:00:01", "expected_pd_len": 60 }
+        "session": {
+            "kind": { "t": "pppoe_native", "username": "u", "password": "p", "requested_mru": 1492 },
+            "v4": { "enable": false, "model": { "t": "ipcp", "default_router": true } },
+            "pd": { "enable": false, "default_router": true, "mac": "02:00:00:00:00:01", "expected_pd_len": 60 }
+        }
     }))
     .unwrap();
     assert_eq!(link_default_intents(&disabled_primary), (false, false));
@@ -415,9 +436,11 @@ fn link_default_intents_tracks_active_v4_and_pd_default_router() {
     let active_primary: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0001",
         "attach_iface_name": "enp1s0.105",
-        "kind": { "t": "pppoe_native", "username": "u", "password": "p", "requested_mru": 1492 },
-        "v4": { "enable": true, "model": { "t": "ipcp", "default_router": true } },
-        "pd": { "enable": true, "default_router": true, "mac": "02:00:00:00:00:01", "expected_pd_len": 60 }
+        "session": {
+            "kind": { "t": "pppoe_native", "username": "u", "password": "p", "requested_mru": 1492 },
+            "v4": { "enable": true, "model": { "t": "ipcp", "default_router": true } },
+            "pd": { "enable": true, "default_router": true, "mac": "02:00:00:00:00:01", "expected_pd_len": 60 }
+        }
     }))
     .unwrap();
     assert_eq!(link_default_intents(&active_primary), (true, true));
@@ -425,9 +448,11 @@ fn link_default_intents_tracks_active_v4_and_pd_default_router() {
     let active_secondary: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0002",
         "attach_iface_name": "enp1s0.101",
-        "kind": { "t": "pppoe_native", "username": "u", "password": "p", "requested_mru": 1492 },
-        "v4": { "enable": true, "model": { "t": "ipcp", "default_router": false } },
-        "pd": { "enable": true, "default_router": false, "mac": "02:00:00:00:00:02", "expected_pd_len": 60 }
+        "session": {
+            "kind": { "t": "pppoe_native", "username": "u", "password": "p", "requested_mru": 1492 },
+            "v4": { "enable": true, "model": { "t": "ipcp", "default_router": false } },
+            "pd": { "enable": true, "default_router": false, "mac": "02:00:00:00:00:02", "expected_pd_len": 60 }
+        }
     }))
     .unwrap();
     assert_eq!(link_default_intents(&active_secondary), (false, false));
@@ -435,9 +460,11 @@ fn link_default_intents_tracks_active_v4_and_pd_default_router() {
     let v4_default_only: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0003",
         "attach_iface_name": "enp1s0.101",
-        "kind": { "t": "pppoe_native", "username": "u", "password": "p", "requested_mru": 1492 },
-        "v4": { "enable": true, "model": { "t": "ipcp", "default_router": true } },
-        "pd": { "enable": true, "default_router": false, "mac": "02:00:00:00:00:03", "expected_pd_len": 60 }
+        "session": {
+            "kind": { "t": "pppoe_native", "username": "u", "password": "p", "requested_mru": 1492 },
+            "v4": { "enable": true, "model": { "t": "ipcp", "default_router": true } },
+            "pd": { "enable": true, "default_router": false, "mac": "02:00:00:00:00:03", "expected_pd_len": 60 }
+        }
     }))
     .unwrap();
     assert_eq!(link_default_intents(&v4_default_only), (true, false));
@@ -445,8 +472,10 @@ fn link_default_intents_tracks_active_v4_and_pd_default_router() {
     let v6_only_eth: WanLinkConfig = serde_json::from_value(serde_json::json!({
         "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0004",
         "attach_iface_name": "eth0",
-        "v4": { "enable": false, "model": { "t": "nothing" } },
-        "pd": { "enable": true, "default_router": true, "mac": "02:00:00:00:00:04", "expected_pd_len": 60 }
+        "session": {
+            "v4": { "enable": false, "model": { "t": "nothing" } },
+            "pd": { "enable": true, "default_router": true, "mac": "02:00:00:00:00:04", "expected_pd_len": 60 }
+        }
     }))
     .unwrap();
     assert_eq!(link_default_intents(&v6_only_eth), (false, true));

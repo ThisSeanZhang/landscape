@@ -113,8 +113,8 @@ async function on_modal_enter() {
   await wanLinkStore.UPDATE_INFO();
   expectedPdLens.value = new Map(
     wanLinkStore.links
-      .filter((each) => each.pd.enable)
-      .map((each) => [each.id, each.pd.expected_pd_len]),
+      .filter((each) => each.session.pd.enable)
+      .map((each) => [each.id, each.session.pd.expected_pd_len]),
   );
   try {
     let config = await get_lan_ipv6_config(lanNetworkId);

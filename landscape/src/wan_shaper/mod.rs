@@ -62,7 +62,8 @@ pub fn build_iface_plans(
         if egress_iface.is_empty() {
             continue;
         }
-        let (derived_overhead, derived_mpu) = qdisc::derive_overhead_mpu(&link.kind, &link.vlan);
+        let (derived_overhead, derived_mpu) =
+            qdisc::derive_overhead_mpu(&link.session.kind, &link.vlan);
         let spec = LinkShaperSpec {
             chain_id: link.link_chain_id,
             egress_kbps: shaper.egress_kbps,
@@ -384,10 +385,11 @@ mod tests {
             name: String::new(),
             attach_iface_name: iface.to_string(),
             link_chain_id: chain,
-            kind,
+            session: landscape_common::domain::wan::link::WanSessionConfig {
+                kind,
+                ..Default::default()
+            },
             vlan,
-            v4: Default::default(),
-            pd: Default::default(),
             nat: Default::default(),
             firewall: Default::default(),
             mss: Default::default(),

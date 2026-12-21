@@ -26,18 +26,21 @@ const iface_info = defineProps<{
 }>();
 
 const { link, ready } = useWanLinkDraft(iface_info, show_model, (draft) => {
-  if (!draft.pd.mac || draft.pd.mac === "00:00:00:00:00:00")
-    draft.pd.mac = iface_info.mac ?? generateValidMAC();
+  if (!draft.session.pd.mac || draft.session.pd.mac === "00:00:00:00:00:00")
+    draft.session.pd.mac = iface_info.mac ?? generateValidMAC();
 });
 
 async function save_config() {
   if (!ready.value) return;
-  if (link.value.pd.mac === "" || link.value.pd.mac === undefined) {
+  if (
+    link.value.session.pd.mac === "" ||
+    link.value.session.pd.mac === undefined
+  ) {
     message.warning(t("lan_ipv6.mac_required"));
   } else if (
-    !Number.isInteger(link.value.pd.expected_pd_len) ||
-    link.value.pd.expected_pd_len < 56 ||
-    link.value.pd.expected_pd_len > 64
+    !Number.isInteger(link.value.session.pd.expected_pd_len) ||
+    link.value.session.pd.expected_pd_len < 56 ||
+    link.value.session.pd.expected_pd_len > 64
   ) {
     message.warning(t("lan_ipv6.expected_pd_len_invalid"));
   } else {
@@ -56,21 +59,23 @@ async function save_config() {
 <template>
   <ConfigModal
     v-model:show="show_model"
-    v-model:enabled="link.pd.enable"
+    v-model:enabled="link.session.pd.enable"
     :title="t('lan_ipv6.ipv6_pd_config')"
     width="600px"
     :switch-disabled="!ready"
   >
-    <n-form :model="link.pd">
+    <n-form :model="link.session.pd">
       <n-form-item :label="t('lan_ipv6.mac_hint')">
         <n-input
-          :value="link.pd.mac"
-          @update:value="(v: string) => (link.pd.mac = formatMacAddress(v))"
+          :value="link.session.pd.mac"
+          @update:value="
+            (v: string) => (link.session.pd.mac = formatMacAddress(v))
+          "
         ></n-input>
       </n-form-item>
       <n-form-item :label="t('lan_ipv6.expected_pd_len')">
         <n-input-number
-          v-model:value="link.pd.expected_pd_len"
+          v-model:value="link.session.pd.expected_pd_len"
           style="flex: 1"
           :min="56"
           :max="64"
@@ -80,7 +85,7 @@ async function save_config() {
       </n-form-item>
       <n-form-item :label="t('lan_ipv6.default_router')">
         <n-flex align="center" :size="12">
-          <n-switch v-model:value="link.pd.default_router" />
+          <n-switch v-model:value="link.session.pd.default_router" />
           <n-text depth="3">{{ t("lan_ipv6.default_router_desc") }}</n-text>
         </n-flex>
       </n-form-item>

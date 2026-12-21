@@ -160,13 +160,15 @@ describe("physical_topology", () => {
       id: "link-1",
       name: "PPPoE-1",
       attach_iface_name: "eth0",
-      kind: {
-        t: "pppd",
-        ppp_iface_name: "ppp0",
-        peer_id: "user",
-        password: "pwd",
-        ac: null,
-        plugin: "rp_pppoe",
+      session: {
+        kind: {
+          t: "pppd",
+          ppp_iface_name: "ppp0",
+          peer_id: "user",
+          password: "pwd",
+          ac: null,
+          plugin: "rp_pppoe",
+        },
       },
     });
 
@@ -232,13 +234,15 @@ describe("physical_topology", () => {
       id: "orphan-2",
       name: "Old PPPoE",
       attach_iface_name: "eth99",
-      kind: {
-        t: "pppd",
-        ppp_iface_name: "ppp9",
-        peer_id: "u",
-        password: "p",
-        ac: null,
-        plugin: "rp_pppoe",
+      session: {
+        kind: {
+          t: "pppd",
+          ppp_iface_name: "ppp9",
+          peer_id: "u",
+          password: "p",
+          ac: null,
+          plugin: "rp_pppoe",
+        },
       },
     });
 
@@ -280,13 +284,15 @@ describe("physical_topology", () => {
       id: "link-vlan-ppp",
       name: "ISP-VLAN41",
       attach_iface_name: "eth0.41",
-      kind: {
-        t: "pppd",
-        ppp_iface_name: "ppp1",
-        peer_id: "isp",
-        password: "pwd",
-        ac: null,
-        plugin: "rp_pppoe",
+      session: {
+        kind: {
+          t: "pppd",
+          ppp_iface_name: "ppp1",
+          peer_id: "isp",
+          password: "pwd",
+          ac: null,
+          plugin: "rp_pppoe",
+        },
       },
     });
 

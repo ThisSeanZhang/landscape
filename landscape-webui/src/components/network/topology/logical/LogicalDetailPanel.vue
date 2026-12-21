@@ -123,13 +123,13 @@ const runtimeRows = computed(() => {
   const link = props.node.link;
   const snap = runtimeSnapshot.value;
 
-  if (link.v4.enable) {
+  if (link.session.v4.enable) {
     rows.push({
       label: t("topology.panel.runtime_v4"),
       display: formatV4Runtime(snap.v4, runtimeRt, runtimeMask),
     });
   }
-  if (link.pd.enable) {
+  if (link.session.pd.enable) {
     const lease = pdLease(snap.pd);
     if (lease?.wan_ip) {
       rows.push({
@@ -148,7 +148,7 @@ const runtimeRows = computed(() => {
       display: formatServiceStatus(snap.nat4, runtimeRt),
     });
   }
-  if (link.nat.enable && link.pd.enable) {
+  if (link.nat.enable && link.session.pd.enable) {
     rows.push({
       label: t("topology.panel.runtime_nat6"),
       display: formatServiceStatus(snap.nat6, runtimeRt),

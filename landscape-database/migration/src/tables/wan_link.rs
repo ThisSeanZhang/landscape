@@ -9,6 +9,7 @@ pub enum WanLinks {
     AttachIfaceName,
     LinkChainId,
     Kind,
+    Session,
     Vlan,
     V4,
     Pd,

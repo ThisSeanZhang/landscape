@@ -96,7 +96,7 @@ run_case() {
     router_api interfaces/zone --json '{"iface_name":"trunk0","zone":"lan"}'
     expect_error interfaces/zone '{"iface_name":"trunk0","zone":"wan"}' 409 iface.has_vlan_children
     router_api interfaces/zone --json '{"iface_name":"trunk0","zone":"undefined"}'
-    expect_error services/wan-links '{"attach_iface_name":"uplink","vlan":{"t":"single","vid":22}}' 422 wan_link.vlan.nested
+    expect_error services/wan-links '{"attach_iface_name":"uplink","session":{},"vlan":{"t":"single","vid":22}}' 422 wan_link.vlan.nested
     router_api interfaces/all | python3 -c '
 import json, sys
 rows = {row["config"]["name"]: row for row in json.load(sys.stdin)["data"]["managed"]}

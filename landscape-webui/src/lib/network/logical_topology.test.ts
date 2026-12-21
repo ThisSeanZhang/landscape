@@ -80,13 +80,15 @@ describe("logical_topology", () => {
       id: "link-pppoe",
       name: "China Telecom",
       attach_iface_name: "eth0",
-      kind: {
-        t: "pppd",
-        ppp_iface_name: "ppp0",
-        peer_id: "user",
-        password: "pwd",
-        ac: null,
-        plugin: "rp_pppoe",
+      session: {
+        kind: {
+          t: "pppd",
+          ppp_iface_name: "ppp0",
+          peer_id: "user",
+          password: "pwd",
+          ac: null,
+          plugin: "rp_pppoe",
+        },
       },
       nat: {
         enable: true,
@@ -424,7 +426,7 @@ it("counts a shared interface once and uses per-link status and routes", () => {
         id: String(vid),
         attach_iface_name: "eth0",
         vlan: { t: "single", vid },
-        v4: { enable: vid !== 43, model: { t: "dhcp_client" } },
+        session: { v4: { enable: vid !== 43, model: { t: "dhcp_client" } } },
       }),
   );
   const stopped = { t: "stop" } as const;

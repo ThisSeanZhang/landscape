@@ -61,7 +61,7 @@ def check_lan_to_wan_http():
 link, = api("wan-links")
 path = f"wan-links/{link['id']}"
 config = api(path)
-config["v4"] = {
+config["session"]["v4"] = {
     "enable": True,
     "model": {
         "t": "dhcp_client",

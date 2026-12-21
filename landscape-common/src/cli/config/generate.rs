@@ -234,10 +234,12 @@ impl ConfigCliArgs {
             name: wan_iface.to_string(),
             attach_iface_name: wan_iface.to_string(),
             link_chain_id: 0,
-            kind: WanLinkKind::Ethernet,
+            session: crate::domain::wan::link::WanSessionConfig {
+                kind: WanLinkKind::Ethernet,
+                v4: WanLinkV4Config::default(),
+                pd: Default::default(),
+            },
             vlan: Default::default(),
-            v4: WanLinkV4Config::default(),
-            pd: Default::default(),
             nat: WanLinkNatConfig::default(),
             firewall: WanLinkFirewallConfig::default(),
             mss: WanLinkMssConfig::default(),
@@ -247,7 +249,7 @@ impl ConfigCliArgs {
 
         match self.wan_mode {
             WanMode::Dhcp => {
-                link.v4 = WanLinkV4Config {
+                link.session.v4 = WanLinkV4Config {
                     enable: true,
                     model: WanLinkV4Model::DhcpClient {
                         hostname: None,
@@ -260,7 +262,7 @@ impl ConfigCliArgs {
                 let raw = self.wan_ip.as_deref().ok_or(ConfigCliError::MissingWanIp)?;
                 let (ipv4, mask) = parse_ipv4_cidr(raw)?;
                 let gateway = self.wan_gateway.ok_or(ConfigCliError::MissingWanGateway)?;
-                link.v4 = WanLinkV4Config {
+                link.session.v4 = WanLinkV4Config {
                     enable: true,
                     model: WanLinkV4Model::Static {
                         ipv4: Some(ipv4),
@@ -273,7 +275,7 @@ impl ConfigCliArgs {
             }
             WanMode::Pppoe => {
                 let (username, password) = self.pppoe_credentials("pppoe")?;
-                link.kind = WanLinkKind::PppoeNative {
+                link.session.kind = WanLinkKind::PppoeNative {
                     username,
                     password,
                     requested_mru: u16::try_from(self.pppoe_mtu).unwrap_or(1492),
@@ -281,21 +283,21 @@ impl ConfigCliArgs {
                     lcp_echo_interval: None,
                     redial_backoff_base_secs: None,
                 };
-                link.v4 = WanLinkV4Config {
+                link.session.v4 = WanLinkV4Config {
                     enable: true,
                     model: WanLinkV4Model::Ipcp { default_router: self.default_route() },
                 };
             }
             WanMode::Pppd => {
                 let (peer_id, password) = self.pppoe_credentials("pppd")?;
-                link.kind = WanLinkKind::Pppd {
+                link.session.kind = WanLinkKind::Pppd {
                     ppp_iface_name: self.pppd_iface.clone(),
                     peer_id,
                     password,
                     ac: self.pppoe_ac_name.clone(),
                     plugin: self.pppd_plugin.into(),
                 };
-                link.v4 = WanLinkV4Config {
+                link.session.v4 = WanLinkV4Config {
                     enable: true,
                     model: WanLinkV4Model::Ipcp { default_router: self.default_route() },
                 };
@@ -468,9 +470,12 @@ mod tests {
         assert_eq!(init.wan_links.len(), 1);
         let link = &init.wan_links[0];
         assert_eq!(link.attach_iface_name, "eth0");
-        assert!(matches!(link.kind, WanLinkKind::Ethernet));
-        assert!(link.v4.enable);
-        assert!(matches!(&link.v4.model, WanLinkV4Model::DhcpClient { default_router: true, .. }));
+        assert!(matches!(link.session.kind, WanLinkKind::Ethernet));
+        assert!(link.session.v4.enable);
+        assert!(matches!(
+            &link.session.v4.model,
+            WanLinkV4Model::DhcpClient { default_router: true, .. }
+        ));
 
         assert_eq!(init.lan_networks.len(), 1);
         let restored: InitConfig = toml::from_str(&toml::to_string(&init).unwrap()).unwrap();
@@ -774,8 +779,8 @@ mod tests {
         assert_eq!(wan.zone_type, IfaceZoneType::Wan);
         assert_eq!(init.wan_links.len(), 1);
         let link = &init.wan_links[0];
-        assert!(!link.v4.enable);
-        assert!(matches!(link.v4.model, WanLinkV4Model::Nothing));
+        assert!(!link.session.v4.enable);
+        assert!(matches!(link.session.v4.model, WanLinkV4Model::Nothing));
         assert!(link.nat.enable);
         assert_eq!(init.route_wans.len(), 1);
         assert_eq!(init.route_wans[0].iface_name, "eth0");
@@ -811,7 +816,7 @@ mod tests {
 
         args.wan_gateway = Some(Ipv4Addr::new(203, 0, 113, 1));
         let init = args.build_init_config().unwrap();
-        match &init.wan_links[0].v4.model {
+        match &init.wan_links[0].session.v4.model {
             WanLinkV4Model::Static { ipv4, ipv4_mask, default_router_ip, .. } => {
                 assert_eq!(*ipv4, Some(Ipv4Addr::new(203, 0, 113, 2)));
                 assert_eq!(*ipv4_mask, Some(24));
@@ -833,9 +838,9 @@ mod tests {
         assert_eq!(init.wan_links.len(), 1);
         let link = &init.wan_links[0];
         assert!(link.mss.enable, "pppoe defaults to mss-clamp");
-        assert!(link.v4.enable);
-        assert!(matches!(link.v4.model, WanLinkV4Model::Ipcp { default_router: true }));
-        match &link.kind {
+        assert!(link.session.v4.enable);
+        assert!(matches!(link.session.v4.model, WanLinkV4Model::Ipcp { default_router: true }));
+        match &link.session.kind {
             WanLinkKind::PppoeNative { username, password, requested_mru, ac_name, .. } => {
                 assert_eq!(username, "user");
                 assert_eq!(password, "pass");
@@ -857,9 +862,9 @@ mod tests {
         assert_eq!(init.wan_links.len(), 1);
         let link = &init.wan_links[0];
         assert_eq!(link.attach_iface_name, "eth0");
-        assert!(link.v4.enable);
-        assert!(matches!(link.v4.model, WanLinkV4Model::Ipcp { default_router: true }));
-        match &link.kind {
+        assert!(link.session.v4.enable);
+        assert!(matches!(link.session.v4.model, WanLinkV4Model::Ipcp { default_router: true }));
+        match &link.session.kind {
             WanLinkKind::Pppd { ppp_iface_name, peer_id, password, plugin, .. } => {
                 assert_eq!(ppp_iface_name, DEFAULT_PPPD_IFACE);
                 assert_eq!(peer_id, "user");

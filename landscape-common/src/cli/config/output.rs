@@ -112,6 +112,9 @@ mod tests {
         assert_eq!(parsed.ifaces.len(), 2);
         assert_eq!(parsed.lan_network_members[0].iface_name, "eth1");
         assert_eq!(parsed.wan_links.len(), 1);
+        assert_eq!(parsed.wan_links[0].session, init.wan_links[0].session);
+        assert!(rendered.contains("[wan_links.session.v4]"));
+        assert!(!rendered.contains("[wan_links.v4]"));
         assert_eq!(parsed.dhcpv4_services.len(), 1);
     }
 

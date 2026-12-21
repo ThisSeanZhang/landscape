@@ -42,9 +42,9 @@ function mask(value?: string) {
 const wanSubtitle = computed(() => {
   const data = props.data;
   if (data.kind !== "wan_link") return "";
-  const model = data.link.v4.model.t;
+  const model = data.link.session.v4.model.t;
   const protocol =
-    data.isPppd || data.link.kind.t === "pppoe_native"
+    data.isPppd || data.link.session.kind.t === "pppoe_native"
       ? "PPPoE"
       : model === "dhcp_client"
         ? "DHCP"

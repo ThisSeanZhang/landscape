@@ -461,7 +461,7 @@ impl ServiceStarterTrait for WanLinkService {
             SectionTag::Pd,
             SectionKind::Pd,
             task_label::task::WAN_IPV6PD_OBSERVER,
-            |cfg| cfg.pd.enable,
+            |cfg| cfg.session.pd.enable,
             |state| state.is_up(),
             SectionScope::Session,
             {
@@ -645,8 +645,8 @@ fn link_default_intents(cfg: &WanLinkConfig) -> (bool, bool) {
     if !cfg.active() {
         return (false, false);
     }
-    let v4_default = v4_default_router(&cfg.v4, &cfg.kind);
-    let v6_default = cfg.pd.enable && cfg.pd.default_router;
+    let v4_default = v4_default_router(&cfg.session.v4, &cfg.session.kind);
+    let v6_default = cfg.session.pd.enable && cfg.session.pd.default_router;
     (v4_default, v6_default)
 }
 
@@ -736,10 +736,10 @@ async fn run_environment(
 fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<SectionTag> {
     let mut tags = Vec::new();
 
-    let v4_relevant = new.kind != applied.kind
+    let v4_relevant = new.session.kind != applied.session.kind
         || new.vlan != applied.vlan
         || new.attach_iface_name != applied.attach_iface_name
-        || new.v4 != applied.v4
+        || new.session.v4 != applied.session.v4
         || new.active() != applied.active();
     if v4_relevant {
         tags.push(SectionTag::V4);
@@ -861,7 +861,7 @@ async fn run_v4_supervisor(
 
     loop {
         let cfg = cfg_rx.borrow_and_update().clone();
-        if !cfg.v4.enable {
+        if !cfg.session.v4.enable {
             chain_dataplane.clear_gateway_arp();
         }
         if !cfg.active() {
@@ -1300,13 +1300,14 @@ impl WanLinkServiceManagerService {
             .await
             .unwrap_or_default()
             .into_iter()
-            .filter(|config| config.pd.enable)
+            .filter(|config| config.session.pd.enable)
             .map(|config| {
                 let actual_prefix = self.prefix_map.load_actual(&config.id);
                 (
                     config.id,
                     PdPrefixContext {
                         expected_pd_len: config
+                            .session
                             .pd
                             .expected_pd_len
                             .unwrap_or(DEFAULT_EXPECTED_PD_LEN),

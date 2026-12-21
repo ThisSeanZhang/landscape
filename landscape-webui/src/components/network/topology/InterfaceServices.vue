@@ -113,7 +113,7 @@ const services = computed(() => {
       short: "IP",
       label: t("topology.panel.open_ip_config"),
       status: sectionStatus(
-        link && link.v4.enable && link.v4.model.t !== "nothing",
+        link && link.session.v4.enable && link.session.v4.model.t !== "nothing",
         status?.session,
       ),
       editor: IpConfigModal,
@@ -152,7 +152,7 @@ const services = computed(() => {
       key: "ipv6pd",
       short: "PD",
       label: t("topology.panel.open_ipv6pd"),
-      status: sectionStatus(link?.pd.enable, status?.pd),
+      status: sectionStatus(link?.session.pd.enable, status?.pd),
       editor: IPv6PDEditModal,
       props: { ...withMac, mac: node.mac ?? null },
     });

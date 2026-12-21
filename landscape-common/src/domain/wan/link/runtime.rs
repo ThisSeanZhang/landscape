@@ -56,7 +56,7 @@ pub struct RuntimeWanLinkConfig {
 
 impl RuntimeWanLinkConfig {
     pub fn from_config(config: &WanLinkConfig) -> Self {
-        let kind = match &config.kind {
+        let kind = match &config.session.kind {
             WanLinkKind::Ethernet => RuntimeWanLinkKind::Ethernet,
             WanLinkKind::Pppd { ppp_iface_name, peer_id, password, ac, plugin } => {
                 RuntimeWanLinkKind::Pppd {
@@ -95,14 +95,18 @@ impl RuntimeWanLinkConfig {
             link_chain_id: config.link_chain_id,
             kind,
             v4: RuntimeWanLinkV4Config {
-                enable: config.v4.enable,
-                model: config.v4.model.clone(),
+                enable: config.session.v4.enable,
+                model: config.session.ipv4_model(),
             },
             pd: RuntimeWanLinkPdConfig {
-                enable: config.pd.enable,
-                default_router: config.pd.default_router,
-                mac: config.pd.mac,
-                expected_pd_len: config.pd.expected_pd_len.unwrap_or(DEFAULT_EXPECTED_PD_LEN),
+                enable: config.session.pd_active(),
+                default_router: config.session.pd.default_router,
+                mac: config.session.pd.mac,
+                expected_pd_len: config
+                    .session
+                    .pd
+                    .expected_pd_len
+                    .unwrap_or(DEFAULT_EXPECTED_PD_LEN),
             },
             nat: RuntimeWanLinkNatConfig {
                 enable: config.nat.enable,
@@ -263,6 +267,7 @@ mod tests {
     fn minimal_config() -> WanLinkConfig {
         serde_json::from_value(json!({
             "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
+            "session": {},
             "attach_iface_name": "eth0",
             "link_chain_id": 7,
         }))
@@ -317,7 +322,9 @@ mod tests {
                 "icmp_in_range": null
             },
             "mss": {"enable": true, "clamp_size": 1400},
-            "pd": {"enable": true, "mac": "02:00:00:00:00:01", "expected_pd_len": 64}
+            "session": {
+                "pd": {"enable": true, "mac": "02:00:00:00:00:01", "expected_pd_len": 64}
+            }
         }))
         .unwrap();
 
@@ -334,14 +341,16 @@ mod tests {
         let config: WanLinkConfig = serde_json::from_value(json!({
             "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
             "attach_iface_name": "eth0",
-            "kind": {
-                "t": "pppoe_native",
-                "username": "u",
-                "password": "p",
-                "requested_mru": 0,
-                "ac_name": null,
-                "lcp_echo_interval": null,
-                "redial_backoff_base_secs": null
+            "session": {
+                "kind": {
+                    "t": "pppoe_native",
+                    "username": "u",
+                    "password": "p",
+                    "requested_mru": 0,
+                    "ac_name": null,
+                    "lcp_echo_interval": null,
+                    "redial_backoff_base_secs": null
+                }
             }
         }))
         .unwrap();
@@ -364,13 +373,15 @@ mod tests {
         let config: WanLinkConfig = serde_json::from_value(json!({
             "id": "0b6e4e88-0a85-4e1f-8e15-7d1d3d0d0000",
             "attach_iface_name": "eth0",
-            "kind": {
-                "t": "pppd",
-                "ppp_iface_name": "ppp0",
-                "peer_id": "u",
-                "password": "p",
-                "ac": null,
-                "plugin": "rp_pppoe"
+            "session": {
+                "kind": {
+                    "t": "pppd",
+                    "ppp_iface_name": "ppp0",
+                    "peer_id": "u",
+                    "password": "p",
+                    "ac": null,
+                    "plugin": "rp_pppoe"
+                }
             }
         }))
         .unwrap();

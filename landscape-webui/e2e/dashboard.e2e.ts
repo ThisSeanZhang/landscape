@@ -85,7 +85,7 @@ test("a phone opens WAN details before entering interface management to edit a s
   const link = {
     id: "aaa",
     attach_iface_name: "eth-wan",
-    kind: { t: "ethernet" },
+    session: { kind: { t: "ethernet" } },
     firewall: { enable: false },
     update_at: 1,
   };

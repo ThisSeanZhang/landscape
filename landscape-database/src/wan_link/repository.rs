@@ -175,7 +175,7 @@ fn check_carrier_pair(a: &WanLinkConfig, b: &WanLinkConfig) -> Result<(), DbErro
     if a.attach_iface_name != b.attach_iface_name {
         return Ok(());
     }
-    match (&a.kind, &b.kind) {
+    match (&a.session.kind, &b.session.kind) {
         (Pppd { .. }, PppoeNative { .. }) | (PppoeNative { .. }, Pppd { .. }) => {
             Err(reject(WanLinkConfigError::PppoeModeConflict {
                 iface_name: a.attach_iface_name.clone(),
@@ -256,7 +256,7 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
             if let (
                 WanLinkKind::Pppd { ppp_iface_name, .. },
                 WanLinkKind::Pppd { ppp_iface_name: existing, .. },
-            ) = (&config.kind, &link.kind)
+            ) = (&config.session.kind, &link.session.kind)
                 && ppp_iface_name == existing
             {
                 return Err(reject(WanLinkConfigError::PppIfaceInUse {
@@ -265,7 +265,7 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
             }
 
             // The attach iface itself must not be another link's ppp device.
-            if let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind
+            if let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.session.kind
                 && *ppp_iface_name == config.attach_iface_name
             {
                 return Err(reject(WanLinkConfigError::AttachIfaceIsPppDevice {
@@ -277,12 +277,12 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         // A new ppp device must not collide with a managed iface row. An
         // unchanged ppp_iface_name is skipped: the row belongs to the link's
         // own ppp device (the store keeps an iface config row for it).
-        if let WanLinkKind::Pppd { ppp_iface_name, .. } = &config.kind {
+        if let WanLinkKind::Pppd { ppp_iface_name, .. } = &config.session.kind {
             let unchanged_name = existing_self.as_ref().is_some_and(|old| {
-                matches!(&old.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
+                matches!(&old.session.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
             });
             let existing_pppd = others.iter().any(|link| {
-                matches!(&link.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
+                matches!(&link.session.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
             });
             let managed_iface_exists = NetIfaceConfigEntity::find_by_id(ppp_iface_name.clone())
                 .one(txn)
@@ -339,7 +339,7 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         old: &WanLinkConfig,
     ) -> Result<(), DbError> {
         check_references(txn, old).await?;
-        if let WanLinkKind::Pppd { ppp_iface_name, .. } = &old.kind {
+        if let WanLinkKind::Pppd { ppp_iface_name, .. } = &old.session.kind {
             NetIfaceConfigEntity::delete_by_id(ppp_iface_name.clone())
                 .exec(txn)
                 .await
@@ -399,10 +399,12 @@ mod tests {
             name: String::new(),
             attach_iface_name: attach.to_string(),
             link_chain_id: 0,
-            kind,
+            session: landscape_common::domain::wan::link::WanSessionConfig {
+                kind,
+                v4: Default::default(),
+                pd: Default::default(),
+            },
             vlan: Default::default(),
-            v4: Default::default(),
-            pd: Default::default(),
             nat: Default::default(),
             firewall: Default::default(),
             mss: Default::default(),
@@ -606,8 +608,8 @@ mod tests {
             if let Some(vid) = vid {
                 config.vlan = WanLinkVlanConfig::Single { vid, pcp: 0 };
             }
-            config.v4.enable = true;
-            config.v4.model = WanLinkV4Model::Ipcp { default_router: false };
+            config.session.v4.enable = true;
+            config.session.v4.model = WanLinkV4Model::Ipcp { default_router: false };
             let saved = repo.checked_upsert(config).await.unwrap().new;
             assert_ne!(saved.link_chain_id, 0);
             assert!(chains.insert(saved.link_chain_id));
@@ -812,7 +814,7 @@ mod tests {
 
         // Renaming onto a managed name is still rejected.
         let mut old = repo.find_by_id(id).await.unwrap().unwrap();
-        old.kind = pppd("eth1");
+        old.session.kind = pppd("eth1");
         let result = repo.checked_upsert(old).await;
         assert!(result.is_err(), "a renamed ppp device colliding with a managed iface is rejected");
     }

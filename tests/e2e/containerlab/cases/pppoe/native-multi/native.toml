@@ -3,8 +3,8 @@
 id = "af920f22-0000-4000-8000-000000000002"
 name = "second"
 attach_iface_name = "wan0"
-kind = { t = "pppoe_native", username = "lab", password = "lab", requested_mru = 1492, redial_backoff_base_secs = 1 }
-v4 = { enable = true, model = { t = "ipcp", default_router = false } }
+session.kind = { t = "pppoe_native", username = "lab", password = "lab", requested_mru = 1492, redial_backoff_base_secs = 1 }
+session.v4 = { enable = true, model = { t = "ipcp", default_router = false } }
 nat = { enable = true }
 
 [[flow_rules]]

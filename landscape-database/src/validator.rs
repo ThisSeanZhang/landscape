@@ -118,7 +118,7 @@ async fn ppp_iface_is_declared<C: ConnectionTrait>(
         .map(WanLinkConfig::try_from_model)
         .collect::<Result<Vec<_>, _>>()?;
     for link in links {
-        let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind else {
+        let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.session.kind else {
             continue;
         };
         if ppp_iface_name != iface_name {
@@ -181,16 +181,18 @@ mod tests {
             name: String::new(),
             attach_iface_name: attach.to_string(),
             link_chain_id: 0,
-            kind: WanLinkKind::Pppd {
-                ppp_iface_name: ppp.to_string(),
-                peer_id: "peer".to_string(),
-                password: "pass".to_string(),
-                ac: None,
-                plugin: Default::default(),
+            session: landscape_common::domain::wan::link::WanSessionConfig {
+                kind: WanLinkKind::Pppd {
+                    ppp_iface_name: ppp.to_string(),
+                    peer_id: "peer".to_string(),
+                    password: "pass".to_string(),
+                    ac: None,
+                    plugin: Default::default(),
+                },
+                v4: Default::default(),
+                pd: Default::default(),
             },
             vlan: Default::default(),
-            v4: Default::default(),
-            pd: Default::default(),
             nat: Default::default(),
             firewall: Default::default(),
             mss: Default::default(),

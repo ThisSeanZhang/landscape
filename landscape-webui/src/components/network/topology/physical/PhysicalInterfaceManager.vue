@@ -320,7 +320,7 @@ const orphanGroups = computed(() =>
       rows: filteredOrphanWanLinks.value.map((link) => ({
         id: link.id,
         name: link.name || link.ppp_iface_name || link.attach_iface_name,
-        kind: link.kind.t === "pppd" ? "PPPoE" : "Ethernet",
+        kind: link.session.kind.t === "pppd" ? "PPPoE" : "Ethernet",
         issue: t("topology.physical.missing_iface", {
           name: link.attach_iface_name,
         }),
@@ -411,7 +411,7 @@ function revealLink(dev: NetDev, link: WanLink) {
     if (isHiddenDown(parent.dev)) ifaceNodeStore.hide_down_dev = false;
   }
   searchQuery.value = "";
-  if (link.kind.t === "pppd") {
+  if (link.session.kind.t === "pppd") {
     const ppp = ifaceNodeStore.net_devs.find(
       (d) => d.name === link.ppp_iface_name,
     );
@@ -469,7 +469,7 @@ function zoneTagType(zone: IfaceZoneType) {
 
 function statusTagType(dev: NetDev) {
   if (dev.virtual) {
-    return dev.wan_link?.v4.enable ? "warning" : "default";
+    return dev.wan_link?.session.v4.enable ? "warning" : "default";
   }
   if (!dev.present) return "error";
   if (dev.dev_status.t === "up") return "success";
@@ -479,7 +479,7 @@ function statusTagType(dev: NetDev) {
 
 function statusText(dev: NetDev) {
   if (dev.virtual) {
-    return dev.wan_link?.v4.enable
+    return dev.wan_link?.session.v4.enable
       ? t("pppoe.status_not_dialed")
       : t("pppoe.status_disabled");
   }
@@ -488,14 +488,14 @@ function statusText(dev: NetDev) {
 
 function pppStatusTagType(dep: PhysicalPppDependent) {
   if (!dep.dev || dep.dev.virtual) {
-    return dep.link.v4.enable ? "warning" : "default";
+    return dep.link.session.v4.enable ? "warning" : "default";
   }
   return statusTagType(dep.dev);
 }
 
 function pppStatusText(dep: PhysicalPppDependent) {
   if (!dep.dev || dep.dev.virtual) {
-    return dep.link.v4.enable
+    return dep.link.session.v4.enable
       ? t("pppoe.status_not_dialed")
       : t("pppoe.status_disabled");
   }
@@ -504,8 +504,8 @@ function pppStatusText(dep: PhysicalPppDependent) {
 
 function canDeletePppd(link: WanLink) {
   return (
-    link.kind.t === "pppd" &&
-    (!link.v4.enable ||
+    link.session.kind.t === "pppd" &&
+    (!link.session.v4.enable ||
       !ifaceNodeStore.net_devs.some(
         (dev) => dev.name === link.attach_iface_name && dev.present,
       ))
@@ -552,7 +552,8 @@ function createMenuOptions(dev: NetDev, allowVlan: boolean) {
   const options: Array<{ label: string; key: string; disabled?: boolean }> = [];
   const hasNative = wanLinkStore.links.some(
     (link) =>
-      link.attach_iface_name === dev.name && link.kind.t === "pppoe_native",
+      link.attach_iface_name === dev.name &&
+      link.session.kind.t === "pppoe_native",
   );
   options.push({
     key: "wan",

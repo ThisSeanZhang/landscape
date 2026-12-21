@@ -126,13 +126,13 @@ check({"idle", "stopped"}, "wan0", 42105)
 # A missing PD lease moves only IPv6. Restoring it reunites the families.
 for enabled, ipv6, port in [(False, "wan1", 42106), (True, "wan0", 42107)]:
     config = api(path)
-    config["pd"]["enable"] = enabled
+    config["session"]["pd"]["enable"] = enabled
     api(path, "PUT", config)
     check({"idle", "stopped"}, "wan0", port, ipv6=ipv6, primary_pd=enabled)
 
 # Drop only the IPv4 gateway, keeping both PD leases. IPv6 remains on the primary.
 for gateway, iface, port in [(None, "wan1", 42108), ("198.51.100.1", "wan0", 42109)]:
     config = api(path)
-    config["v4"]["model"]["default_router_ip"] = gateway
+    config["session"]["v4"]["model"]["default_router_ip"] = gateway
     api(path, "PUT", config)
     check({"idle", "stopped"}, iface, port, ipv6="wan0")

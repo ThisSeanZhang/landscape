@@ -153,8 +153,8 @@ async fn delete_wan_link(
     Path(id): Path<ConfigId>,
 ) -> LandscapeApiResult<Option<ServiceStatus>> {
     if let Some(config) = state.managed.wan_link_service.find_by_id(id).await?
-        && matches!(config.kind, WanLinkKind::Pppd { .. })
-        && config.v4.enable
+        && matches!(config.session.kind, WanLinkKind::Pppd { .. })
+        && config.active()
         && landscape::get_iface_by_name(&config.attach_iface_name).await.is_some()
     {
         // A missing carrier prevents even a disable-only update. Allow orphan cleanup.
@@ -180,9 +180,9 @@ async fn validate_wan_link(
     // A new ppp device must not collide with a live interface; an unchanged
     // ppp_iface_name is skipped: the live interface is the link's own ppp
     // device (created by its pppd).
-    if let WanLinkKind::Pppd { ppp_iface_name, .. } = &config.kind {
+    if let WanLinkKind::Pppd { ppp_iface_name, .. } = &config.session.kind {
         let unchanged_name = old.is_some_and(|old| {
-            matches!(&old.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
+            matches!(&old.session.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
         });
         if !unchanged_name && landscape::get_iface_by_name(ppp_iface_name).await.is_some() {
             return Err(WanLinkConfigError::PppIfaceConflictsWithExisting {
@@ -201,6 +201,28 @@ mod tests {
     use crate::error::LandscapeApiError;
 
     #[test]
+    fn wan_link_requests_require_nested_session() {
+        let mut payload = serde_json::json!({
+            "attach_iface_name": "eth0",
+            "v4": {"enable":true, "model":{"t":"dhcp_client"}}
+        });
+        assert!(serde_json::from_value::<CreateWanLinkConfig>(payload.clone()).is_err());
+        payload["session"] =
+            serde_json::json!({"v4": payload.as_object_mut().unwrap().remove("v4").unwrap()});
+        let body: CreateWanLinkConfig = serde_json::from_value(payload).unwrap();
+        let link: WanLinkConfig = body.into();
+        assert!(link.active());
+        let mut response = serde_json::to_value(link).unwrap();
+        for key in ["kind", "v4", "pd"] {
+            assert!(response.get(key).is_none());
+            assert!(response["session"].get(key).is_some());
+        }
+        assert!(serde_json::from_value::<UpdateWanLinkConfig>(response.clone()).is_ok());
+        response.as_object_mut().unwrap().remove("session");
+        assert!(serde_json::from_value::<UpdateWanLinkConfig>(response).is_err());
+    }
+
+    #[test]
     fn create_payload_only_allows_direct_links_on_vlan_interfaces() {
         for tags in [
             serde_json::json!({"t":"none"}),
@@ -208,6 +230,7 @@ mod tests {
             serde_json::json!({"t":"qinq","s_vid":80,"c_vid":41}),
         ] {
             let body: CreateWanLinkConfig = serde_json::from_value(serde_json::json!({
+                "session": {},
                 "attach_iface_name": "guest", "vlan": tags,
             }))
             .unwrap();

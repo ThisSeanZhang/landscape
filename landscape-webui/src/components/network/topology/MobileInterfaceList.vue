@@ -57,7 +57,7 @@ function role(dev: NetDev) {
 function status(dev: NetDev) {
   if (dev.virtual)
     return t(
-      dev.wan_link?.v4.enable
+      dev.wan_link?.session.v4.enable
         ? "pppoe.status_not_dialed"
         : "pppoe.status_disabled",
     );

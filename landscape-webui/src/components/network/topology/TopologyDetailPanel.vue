@@ -215,7 +215,7 @@ const runtime_rows = computed<RuntimeRow[]>(() => {
     return [];
   }
   const rows: RuntimeRow[] = [];
-  if (link.v4.enable) {
+  if (link.session.v4.enable) {
     const connected_secs = v4_connected_secs(snapshot.v4);
     rows.push({
       label: t("topology.panel.runtime_v4"),
@@ -227,7 +227,7 @@ const runtime_rows = computed<RuntimeRow[]>(() => {
           : t("topology.panel.runtime_connected"),
     });
   }
-  if (link.pd.enable) {
+  if (link.session.pd.enable) {
     const lease = pd_lease(snapshot.pd);
     if (lease?.wan_ip) {
       rows.push({
@@ -247,7 +247,7 @@ const runtime_rows = computed<RuntimeRow[]>(() => {
       display: formatServiceStatus(snapshot.nat4, runtime_rt),
     });
   }
-  if (link.nat.enable && link.pd.enable) {
+  if (link.nat.enable && link.session.pd.enable) {
     rows.push({
       label: t("topology.panel.runtime_nat6"),
       display: formatServiceStatus(snapshot.nat6, runtime_rt),

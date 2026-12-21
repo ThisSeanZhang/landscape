@@ -35,9 +35,9 @@ address_lease_time = 600
 id = "af920f22-0000-4000-8000-000000000001"
 name = "test-wan"
 attach_iface_name = "wan0"
-[wan_links.v4]
+[wan_links.session.v4]
 enable = true
-[wan_links.v4.model]
+[wan_links.session.v4.model]
 t = "static"
 ipv4 = "198.51.100.2"
 ipv4_mask = 24

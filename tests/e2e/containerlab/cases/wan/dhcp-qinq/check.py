@@ -69,7 +69,7 @@ config["vlan"] = {
     "c_vid": 41,
     "c_pcp": 0,
 }
-config["v4"] = {
+config["session"]["v4"] = {
     "enable": True,
     "model": {
         "t": "dhcp_client",

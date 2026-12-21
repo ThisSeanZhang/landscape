@@ -300,6 +300,7 @@ mod tests {
     fn wan_link(id: &str, attach: &str, chain: u16) -> WanLinkConfig {
         let mut link: WanLinkConfig = serde_json::from_value(serde_json::json!({
             "id": id,
+            "session": {},
             "attach_iface_name": attach,
         }))
         .unwrap();

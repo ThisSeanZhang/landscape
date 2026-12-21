@@ -616,12 +616,12 @@ function updatePdPoolLen(value: number | null) {
 async function searchIpv6Pd() {
   const wanLinkStore = useWanLinkStore();
   await wanLinkStore.UPDATE_INFO();
-  const pd_links = wanLinkStore.links.filter((each) => each.pd.enable);
+  const pd_links = wanLinkStore.links.filter((each) => each.session.pd.enable);
   pdLinks.value = pd_links;
   ipv6PdConfigs.value = pd_links.map((link) => ({
     link_id: link.id,
     iface_name: link.section_iface_name(),
-    expected_pd_len: link.pd.expected_pd_len,
+    expected_pd_len: link.session.pd.expected_pd_len,
   }));
   ipv6PdIfaces.value = new Map(
     pd_links

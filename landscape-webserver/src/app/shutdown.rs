@@ -144,12 +144,12 @@ impl LandscapeApp {
         let wan_links = self.managed.wan_link_service.list().await.unwrap_or_default();
 
         for link in &wan_links {
-            if link.v4.enable
+            if link.session.v4.enable
                 && let WanLinkV4Model::Static {
                     ipv4: Some(ipv4_addr),
                     ipv4_mask: Some(prefix_len),
                     ..
-                } = &link.v4.model
+                } = &link.session.ipv4_model()
             {
                 let ip = IpAddr::V4(*ipv4_addr);
                 tracing::info!(

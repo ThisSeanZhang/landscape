@@ -23,10 +23,8 @@ pub struct Model {
     pub name: String,
     pub attach_iface_name: String,
     pub link_chain_id: u16,
-    pub kind: DBJson,
+    pub session: DBJson,
     pub vlan: DBJson,
-    pub v4: DBJson,
-    pub pd: DBJson,
     pub nat: DBJson,
     pub firewall: DBJson,
     pub mss: DBJson,
@@ -108,10 +106,8 @@ impl TryFromModel<Model> for WanLinkConfig {
             name: entity.name,
             attach_iface_name: entity.attach_iface_name,
             link_chain_id: entity.link_chain_id,
-            kind: decode_json(entity.kind, "kind")?,
+            session: decode_json(entity.session, "session")?,
             vlan: serde_json::from_value(entity.vlan).unwrap_or_default(),
-            v4: decode_json(entity.v4, "v4")?,
-            pd: decode_json(entity.pd, "pd")?,
             nat: decode_json(entity.nat, "nat")?,
             firewall: decode_json(entity.firewall, "firewall")?,
             mss: decode_json(entity.mss, "mss")?,
@@ -134,10 +130,8 @@ impl UpdateActiveModel<ActiveModel> for WanLinkConfig {
         active.name = Set(self.name);
         active.attach_iface_name = Set(self.attach_iface_name);
         active.link_chain_id = Set(self.link_chain_id);
-        active.kind = Set(serde_json::to_value(&self.kind).unwrap());
+        active.session = Set(serde_json::to_value(&self.session).unwrap());
         active.vlan = Set(serde_json::to_value(self.vlan).unwrap());
-        active.v4 = Set(serde_json::to_value(&self.v4).unwrap());
-        active.pd = Set(serde_json::to_value(&self.pd).unwrap());
         active.nat = Set(serde_json::to_value(&self.nat).unwrap());
         active.firewall = Set(serde_json::to_value(&self.firewall).unwrap());
         active.mss = Set(serde_json::to_value(&self.mss).unwrap());
@@ -160,10 +154,8 @@ mod tests {
                 name TEXT NOT NULL DEFAULT '',
                 attach_iface_name TEXT NOT NULL,
                 link_chain_id INTEGER NOT NULL DEFAULT 0,
-                kind TEXT NOT NULL,
+                session TEXT NOT NULL,
                 vlan TEXT NOT NULL DEFAULT '{"t":"none"}',
-                v4 TEXT NOT NULL,
-                pd TEXT NOT NULL,
                 nat TEXT NOT NULL,
                 firewall TEXT NOT NULL,
                 mss TEXT NOT NULL,
@@ -181,6 +173,7 @@ mod tests {
     fn config(attach: &str, chain: u16) -> WanLinkConfig {
         let mut config: WanLinkConfig = serde_json::from_value(serde_json::json!({
             "id": Uuid::new_v4(),
+            "session": {},
             "attach_iface_name": attach,
         }))
         .unwrap();

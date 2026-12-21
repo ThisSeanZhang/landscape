@@ -1,5 +1,5 @@
 
-[wan_links.pd]
+[wan_links.session.pd]
 enable = true
 default_router = true
 mac = "02:00:00:00:01:01"

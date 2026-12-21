@@ -87,7 +87,7 @@ async fn get_wan_candidates(State(state): State<LandscapeApp>) -> LandscapeApiRe
         .list()
         .await?
         .into_iter()
-        .filter_map(|link| match link.kind {
+        .filter_map(|link| match link.session.kind {
             landscape_common::domain::wan::link::WanLinkKind::Pppd { ppp_iface_name, .. } => {
                 Some(ppp_iface_name)
             }

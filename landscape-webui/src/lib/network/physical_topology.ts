@@ -222,7 +222,7 @@ export function buildPhysicalInventory(
       .filter(
         (link) =>
           link.attach_iface_name === attachIfaceName &&
-          link.kind.t === "pppd" &&
+          link.session.kind.t === "pppd" &&
           link.ppp_iface_name,
       )
       .map((link) => {
@@ -250,7 +250,8 @@ export function buildPhysicalInventory(
     const parentBridge = resolveParentBridge(dev);
 
     const ethernetLinks = wanLinks.filter(
-      (link) => link.attach_iface_name === dev.name && link.kind.t !== "pppd",
+      (link) =>
+        link.attach_iface_name === dev.name && link.session.kind.t !== "pppd",
     );
     const pppDependents = collectPppDependents(dev.name);
 
@@ -262,7 +263,8 @@ export function buildPhysicalInventory(
       parentBridge: resolveParentBridge(vlanDev),
       ethernetLinks: wanLinks.filter(
         (link) =>
-          link.attach_iface_name === vlanDev.name && link.kind.t !== "pppd",
+          link.attach_iface_name === vlanDev.name &&
+          link.session.kind.t !== "pppd",
       ),
       pppDependents: collectPppDependents(vlanDev.name),
     }));

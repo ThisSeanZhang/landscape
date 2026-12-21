@@ -39,15 +39,15 @@ zone_type = "wan"
 id = "af920f22-0000-4000-8000-000000000001"
 name = "Primary"
 attach_iface_name = "wan0"
-[wan_links.v4]
+[wan_links.session.v4]
 enable = true
-[wan_links.v4.model]
+[wan_links.session.v4.model]
 t = "static"
 ipv4 = "198.51.100.2"
 ipv4_mask = 24
 default_router = false
 default_router_ip = "198.51.100.1"
-[wan_links.pd]
+[wan_links.session.pd]
 enable = true
 mac = "02:00:00:00:00:01"
 expected_pd_len = 56
@@ -66,15 +66,15 @@ recovery_threshold = 2
 id = "af920f22-0000-4000-8000-000000000002"
 name = "Backup"
 attach_iface_name = "wan1"
-[wan_links.v4]
+[wan_links.session.v4]
 enable = true
-[wan_links.v4.model]
+[wan_links.session.v4.model]
 t = "static"
 ipv4 = "203.0.113.2"
 ipv4_mask = 24
 default_router = true
 default_router_ip = "203.0.113.1"
-[wan_links.pd]
+[wan_links.session.pd]
 enable = true
 default_router = true
 mac = "02:00:00:00:00:02"

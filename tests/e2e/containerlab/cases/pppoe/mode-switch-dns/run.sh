@@ -64,7 +64,7 @@ switch_wan() {
         router_api "services/wan-links/$id" | python3 -c '
 import json, sys
 link = json.load(sys.stdin)["data"]
-link["kind"] = dict(t="pppoe_native", username="lab", password="lab",
+link["session"]["kind"] = dict(t="pppoe_native", username="lab", password="lab",
                     requested_mru=1492, redial_backoff_base_secs=1)
 print(json.dumps(link))
 ' | router_api "services/wan-links/$id" -X PUT --json @- >/dev/null

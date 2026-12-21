@@ -277,7 +277,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
   }
 
   for (const link of sortedLinks) {
-    const isPppd = link.kind.t === "pppd";
+    const isPppd = link.session.kind.t === "pppd";
     const ifaceName = link.ppp_iface_name ?? link.attach_iface_name;
     const liveDev = devByName.get(ifaceName);
     const attachDev = devByName.get(link.attach_iface_name);
@@ -306,11 +306,11 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         status: sectionStatus(link.nat.enable, status?.nat4),
       });
     }
-    if (link.pd.enable) {
+    if (link.session.pd.enable) {
       services.push({
         key: "pd",
         label: "PD",
-        status: sectionStatus(link.pd.enable, status?.pd),
+        status: sectionStatus(link.session.pd.enable, status?.pd),
       });
     }
     if (link.firewall.enable) {

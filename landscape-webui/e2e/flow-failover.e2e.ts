@@ -8,7 +8,7 @@ test("failover reuses weights as priorities without changing target order", asyn
     id: `00000000-0000-4000-8000-00000000000${i + 1}`,
     attach_iface_name: "wan" + i,
     name,
-    kind: { t: "ethernet" },
+    session: { kind: { t: "ethernet" } },
   }));
   const targets = links.map((link, i) => ({
     target: { t: "interface" as const, link_id: link.id },

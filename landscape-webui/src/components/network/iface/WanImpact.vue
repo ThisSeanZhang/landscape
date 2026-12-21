@@ -134,7 +134,7 @@ watch(
     <ul>
       <li v-for="link in links" :key="link.id">
         {{ link.name || link.section_iface_name() }} ·
-        {{ link.kind.t === "pppd" ? "PPPD" : wanCaption(link, t) }}
+        {{ link.session.kind.t === "pppd" ? "PPPD" : wanCaption(link, t) }}
         <n-text v-if="shaped.has(link.id)" type="warning">
           · {{ t("interface.shaping") }}</n-text
         >

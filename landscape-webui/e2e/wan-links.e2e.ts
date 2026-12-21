@@ -85,7 +85,7 @@ test("a VLAN interface creates a direct link without another tag selector", asyn
   await expect(page.locator('[data-wan-id="direct"]')).toBeVisible();
   expect(saved).toMatchObject({
     attach_iface_name: "guest",
-    kind: { t: "ethernet" },
+    session: { kind: { t: "ethernet" } },
   });
   expect(saved?.vlan?.t ?? "none").toBe("none");
 });
@@ -99,9 +99,11 @@ test("an existing nested VLAN needs explicit removal before saving", async ({
     id: "legacy",
     name: "Legacy",
     attach_iface_name: "guest",
-    kind: { t: "ethernet" },
+    session: {
+      kind: { t: "ethernet" },
+      v4: { enable: true, model: { t: "dhcp_client" } },
+    },
     vlan: { t: "single", vid: 41, pcp: 0 },
-    v4: { enable: true, model: { t: "dhcp_client" } },
     update_at: 1,
   };
   await page.route(endpoint, (route) =>
@@ -132,8 +134,10 @@ test("manage tagged links independently on a shared WAN interface", async ({
     id: "first",
     name: "Primary",
     attach_iface_name: "eth0",
-    kind: { t: "ethernet" },
-    v4: { enable: true, model: { t: "dhcp_client" } },
+    session: {
+      kind: { t: "ethernet" },
+      v4: { enable: true, model: { t: "dhcp_client" } },
+    },
     update_at: 1,
   };
   const links = new Map([[primary.id, primary]]);
@@ -248,8 +252,10 @@ test("create a single-tag native PPPoE link and switch it to static IP on mobile
   const link = page.locator('[data-wan-id="dial"]');
   await expect(link).toContainText("VLAN 41");
   expect(payload).toMatchObject({
-    kind: { t: "pppoe_native", username: "isp" },
-    v4: { model: { t: "ipcp" } },
+    session: {
+      kind: { t: "pppoe_native", username: "isp" },
+      v4: { model: { t: "ipcp" } },
+    },
     vlan: { t: "single", vid: 41, pcp: 0 },
   });
   await page.getByRole("button", { name: "Close", exact: true }).last().click();
@@ -261,8 +267,10 @@ test("create a single-tag native PPPoE link and switch it to static IP on mobile
   await expect(link).toContainText("Static IP");
   expect(payload).toMatchObject({
     id: "dial",
-    kind: { t: "ethernet" },
-    v4: { model: { t: "static", ipv4: "192.0.2.10" } },
+    session: {
+      kind: { t: "ethernet" },
+      v4: { model: { t: "static", ipv4: "192.0.2.10" } },
+    },
     vlan: { t: "single", vid: 41 },
   });
 });
@@ -389,8 +397,10 @@ test("unchanged zones and WAN links in use cannot be removed", async ({
     name: "Office fiber",
     id: "fiber",
     attach_iface_name: "eth0",
-    kind: { t: "ethernet" },
-    v4: { enable: true, model: { t: "dhcp_client" } },
+    session: {
+      kind: { t: "ethernet" },
+      v4: { enable: true, model: { t: "dhcp_client" } },
+    },
   };
   const api: Record<string, unknown> = {
     "services/wan-links": [link],
@@ -445,7 +455,7 @@ test("LAN IPv6 PD alone blocks WAN deletion and zone changes until reassigned", 
         name: "Office fiber",
         id: "fiber",
         attach_iface_name: "eth0",
-        kind: { t: "ethernet" },
+        session: { kind: { t: "ethernet" } },
       },
     ],
     "services/lan-networks/topology": {
@@ -601,13 +611,15 @@ test("adding another WAN link to a native carrier defaults to native PPPoE", asy
     id: "first",
     attach_iface_name: "eth0",
     link_chain_id: 1,
-    kind: {
-      t: "pppoe_native",
-      username: "first",
-      password: "test",
-      requested_mru: 1492,
+    session: {
+      kind: {
+        t: "pppoe_native",
+        username: "first",
+        password: "test",
+        requested_mru: 1492,
+      },
+      v4: { enable: true, model: { t: "ipcp", default_router: true } },
     },
-    v4: { enable: true, model: { t: "ipcp", default_router: true } },
   };
   let saved: unknown;
   await page.route("**/api/v1/services/wan-links", (route) => {
@@ -633,7 +645,7 @@ test("adding another WAN link to a native carrier defaults to native PPPoE", asy
   await expect(page.locator('[data-wan-id="second"]')).toBeVisible();
   await expect(page.locator('[data-wan-id="first"]')).toBeVisible();
   expect(saved).toMatchObject({
-    kind: { t: "pppoe_native", username: "second" },
+    session: { kind: { t: "pppoe_native", username: "second" } },
     attach_iface_name: "eth0",
   });
 });

@@ -74,7 +74,7 @@ def set_wan_vlan_pd(enabled):
     path = f"wan-links/{link['id']}"
     config = api(path)
     config["vlan"] = {"t": "single", "vid": 41}
-    config["pd"] = {
+    config["session"]["pd"] = {
         "enable": enabled,
         "default_router": enabled,
         "mac": pd_mac,

@@ -87,7 +87,7 @@ def check_frame(destination, port, mac):
 def set_ipv4(enabled):
     path = f"wan-links/{link['id']}"
     config = api(path)
-    config["v4"]["enable"] = enabled
+    config["session"]["v4"]["enable"] = enabled
     api(path, config)
 
 

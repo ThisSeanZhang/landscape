@@ -147,7 +147,7 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
           id: "orphan-wan",
           name: "Old WAN",
           attach_iface_name: "wan9",
-          kind: { t: "ethernet" },
+          session: { kind: { t: "ethernet" } },
         },
       ];
     else if (path === "lan/orphans" && !assigned)
@@ -861,7 +861,7 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
         id: "wan",
         name: "Fiber",
         attach_iface_name: "wan0",
-        kind: { t: "ethernet" },
+        session: { kind: { t: "ethernet" } },
       },
     ],
     lan_devices: Array.from({ length: 10 }, (_, index) => ({

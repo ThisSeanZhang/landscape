@@ -76,7 +76,7 @@ const { link: draft, ready } = useWanLinkDraft(
       const hasNative = wanLinkStore.links.some(
         (other) =>
           other.attach_iface_name === iface_info.iface_name &&
-          other.kind.t === "pppoe_native",
+          other.session.kind.t === "pppoe_native",
       );
       select_ip_model(hasNative ? WanIpMode.PPPoE : WanIpMode.DHCPClient);
     }

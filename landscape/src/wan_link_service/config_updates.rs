@@ -61,7 +61,8 @@ impl LinkConfigUpdates {
             if config.update_at < current.update_at {
                 return false;
             }
-            let same_dataplane = discriminant(&current.kind) == discriminant(&config.kind)
+            let same_dataplane = discriminant(&current.session.kind)
+                == discriminant(&config.session.kind)
                 && current.vlan == config.vlan;
             drop(current);
             if same_dataplane && tx.send(config.clone()).is_ok() {

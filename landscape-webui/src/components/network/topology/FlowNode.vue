@@ -62,7 +62,9 @@ const health_tag_type = computed(() => {
 
 const is_virtual_pppd = computed(() => props.node.virtual);
 const pppd_link = computed(() =>
-  props.node.wan_link?.kind.t === "pppd" ? props.node.wan_link : undefined,
+  props.node.wan_link?.session.kind.t === "pppd"
+    ? props.node.wan_link
+    : undefined,
 );
 const is_live_pppd = computed(
   () =>
@@ -73,12 +75,12 @@ const is_live_pppd = computed(
 const can_delete_pppd = computed(
   () =>
     (is_virtual_pppd.value || is_live_pppd.value) &&
-    pppd_link.value?.v4.enable !== true,
+    pppd_link.value?.session.v4.enable !== true,
 );
 
 const status_type = computed(() => {
   if (is_virtual_pppd.value) {
-    return pppd_link.value?.v4.enable ? "warning" : "default";
+    return pppd_link.value?.session.v4.enable ? "warning" : "default";
   }
   if (props.node.dev_status.t === "up") {
     return "success";
@@ -91,7 +93,7 @@ const status_type = computed(() => {
 
 const status_text = computed(() => {
   if (is_virtual_pppd.value) {
-    return pppd_link.value?.v4.enable
+    return pppd_link.value?.session.v4.enable
       ? t("pppoe.status_not_dialed")
       : t("pppoe.status_disabled");
   }

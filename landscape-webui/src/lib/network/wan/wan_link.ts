@@ -56,28 +56,40 @@ export class WanLink {
   attach_iface_name: string;
   link_chain_id: number;
   vlan?: WanLinkConfig["vlan"];
-  kind: WanLinkKind;
-  v4: WithDefaults<NonNullable<WanLinkConfig["v4"]>>;
-  pd: WithDefaults<NonNullable<WanLinkConfig["pd"]>>;
+  session: {
+    kind: WanLinkKind;
+    v4: WithDefaults<NonNullable<WanLinkConfig["session"]["v4"]>>;
+    pd: WithDefaults<NonNullable<WanLinkConfig["session"]["pd"]>>;
+  };
   nat: WithDefaults<NonNullable<WanLinkConfig["nat"]>>;
   firewall: WithDefaults<NonNullable<WanLinkConfig["firewall"]>>;
   mss: WithDefaults<NonNullable<WanLinkConfig["mss"]>>;
   health_check: HealthCheckForm;
   update_at?: number;
 
-  constructor(obj?: Partial<WanLink> & { attach_iface_name?: string }) {
+  constructor(
+    obj?: Partial<Omit<WanLink, "session">> & {
+      session?: Partial<WanLink["session"]>;
+    },
+  ) {
     this.id = obj?.id ?? ZERO_UUID;
     this.name = obj?.name ?? "";
     this.attach_iface_name = obj?.attach_iface_name ?? "";
     this.link_chain_id = obj?.link_chain_id ?? 0;
     this.vlan = obj?.vlan;
-    this.kind = obj?.kind ?? { t: "ethernet" };
-    this.v4 = obj?.v4 ?? { enable: false, model: { t: "nothing" } };
-    this.pd = obj?.pd ?? {
-      enable: false,
-      default_router: false,
-      mac: "00:00:00:00:00:00",
-      expected_pd_len: DEFAULT_EXPECTED_PD_LEN,
+    this.session = {
+      kind: obj?.session?.kind ?? { t: "ethernet" },
+      v4: {
+        ...(obj?.session?.v4 ?? { enable: false, model: { t: "nothing" } }),
+      },
+      pd: {
+        ...(obj?.session?.pd ?? {
+          enable: false,
+          default_router: false,
+          mac: "00:00:00:00:00:00",
+          expected_pd_len: DEFAULT_EXPECTED_PD_LEN,
+        }),
+      },
     };
     this.nat = {
       enable: obj?.nat?.enable ?? false,
@@ -97,13 +109,15 @@ export class WanLink {
 
   /** The iface the per-link sections (nat/mss/fw/pd) operate on. */
   section_iface_name(): string {
-    return this.kind.t === "pppd"
-      ? this.kind.ppp_iface_name
+    return this.session.kind.t === "pppd"
+      ? this.session.kind.ppp_iface_name
       : this.attach_iface_name;
   }
 
   get ppp_iface_name(): string | undefined {
-    return this.kind.t === "pppd" ? this.kind.ppp_iface_name : undefined;
+    return this.session.kind.t === "pppd"
+      ? this.session.kind.ppp_iface_name
+      : undefined;
   }
 }
 
@@ -115,13 +129,13 @@ export function default_ethernet_link(attach_iface_name: string): WanLink {
 export function wanLinkName(link: WanLink): string {
   if (link.name.trim()) return link.name.trim();
   const dev = link.section_iface_name();
-  if (link.kind.t === "pppd") return dev;
+  if (link.session.kind.t === "pppd") return dev;
   const mode =
-    link.kind.t === "pppoe_native"
+    link.session.kind.t === "pppoe_native"
       ? "PPPoE"
-      : link.v4.model.t === "dhcp_client"
+      : link.session.v4.model.t === "dhcp_client"
         ? "DHCP"
-        : link.v4.model.t === "static"
+        : link.session.v4.model.t === "static"
           ? "IP"
           : "WAN";
   const ids = vlanIds(link.vlan);
@@ -134,9 +148,12 @@ export function wanLinkName(link: WanLink): string {
   return [dev, mode, vlan].filter(Boolean).join(" · ");
 }
 
-/** Ethernet can acquire an IPv6 prefix while IPv4 is disabled. */
+/** On PPP the legacy v4 switch controls dialing. Ethernet supports PD alone. */
 export function wanLinkEnabled(link: WanLink) {
-  return link.v4.enable || (link.kind.t === "ethernet" && link.pd.enable);
+  return (
+    link.session.v4.enable ||
+    (link.session.kind.t === "ethernet" && link.session.pd.enable)
+  );
 }
 
 /**
@@ -170,15 +187,17 @@ export function default_pppd_link(attach_iface_name: string): WanLink {
   const date_str = (new Date().getTime() % ADAY).toString(36);
   return new WanLink({
     attach_iface_name,
-    kind: {
-      t: "pppd",
-      ppp_iface_name: `ppp-${attach_iface_name}-${date_str}`.substring(0, 15),
-      peer_id: "",
-      password: "",
-      ac: null,
-      plugin: "rp_pppoe",
+    session: {
+      kind: {
+        t: "pppd",
+        ppp_iface_name: `ppp-${attach_iface_name}-${date_str}`.substring(0, 15),
+        peer_id: "",
+        password: "",
+        ac: null,
+        plugin: "rp_pppoe",
+      },
+      v4: { enable: true, model: { t: "ipcp", default_router: true } },
     },
-    v4: { enable: true, model: { t: "ipcp", default_router: true } },
   });
 }
 
@@ -186,15 +205,19 @@ export function default_pppd_link(attach_iface_name: string): WanLink {
 export function wan_link_from_payload(payload: WanLinkConfig): WanLink {
   return new WanLink({
     ...payload,
-    v4: {
-      enable: payload.v4?.enable ?? false,
-      model: payload.v4?.model ?? { t: "nothing" },
-    },
-    pd: {
-      enable: payload.pd?.enable ?? false,
-      default_router: payload.pd?.default_router ?? false,
-      mac: payload.pd?.mac ?? "00:00:00:00:00:00",
-      expected_pd_len: payload.pd?.expected_pd_len ?? DEFAULT_EXPECTED_PD_LEN,
+    session: {
+      kind: payload.session.kind,
+      v4: {
+        enable: payload.session.v4?.enable ?? false,
+        model: payload.session.v4?.model ?? { t: "nothing" },
+      },
+      pd: {
+        enable: payload.session.pd?.enable ?? false,
+        default_router: payload.session.pd?.default_router ?? false,
+        mac: payload.session.pd?.mac ?? "00:00:00:00:00:00",
+        expected_pd_len:
+          payload.session.pd?.expected_pd_len ?? DEFAULT_EXPECTED_PD_LEN,
+      },
     },
     nat: {
       enable: payload.nat?.enable ?? false,
@@ -272,13 +295,14 @@ export class PppdLinkForm {
 }
 
 export function pppd_form_from_link(link: WanLink): PppdLinkForm {
-  const kind = link.kind.t === "pppd" ? link.kind : undefined;
+  const kind = link.session.kind.t === "pppd" ? link.session.kind : undefined;
   const default_router =
-    link.v4.model.t === "ipcp" ? !!link.v4.model.default_router : false;
+    link.session.v4.model.t !== "nothing" &&
+    !!link.session.v4.model.default_router;
   return new PppdLinkForm({
     attach_iface_name: link.attach_iface_name,
     iface_name: kind?.ppp_iface_name,
-    enable: link.v4.enable,
+    enable: link.session.v4.enable,
     pppd_config: {
       default_route: default_router,
       peer_id: kind?.peer_id ?? "",
@@ -290,7 +314,7 @@ export function pppd_form_from_link(link: WanLink): PppdLinkForm {
 }
 
 export function apply_pppd_form(link: WanLink, form: PppdLinkForm): void {
-  link.kind = {
+  link.session.kind = {
     t: "pppd",
     ppp_iface_name: form.iface_name,
     peer_id: form.pppd_config.peer_id,
@@ -298,7 +322,7 @@ export function apply_pppd_form(link: WanLink, form: PppdLinkForm): void {
     ac: form.pppd_config.ac === "" ? null : form.pppd_config.ac,
     plugin: form.pppd_config.plugin as "pppoe" | "rp_pppoe",
   };
-  link.v4 = {
+  link.session.v4 = {
     enable: form.enable,
     model: { t: "ipcp", default_router: form.pppd_config.default_route },
   };
@@ -358,29 +382,30 @@ export class IpConfigForm {
 }
 
 export function ip_form_from_link(link: WanLink): IpConfigForm {
-  if (link.kind.t === "pppoe_native") {
+  if (link.session.kind.t === "pppoe_native") {
     const default_router =
-      link.v4.model.t === "ipcp" ? !!link.v4.model.default_router : false;
+      link.session.v4.model.t !== "nothing" &&
+      !!link.session.v4.model.default_router;
     return new IpConfigForm({
       iface_name: link.attach_iface_name,
-      enable: link.v4.enable,
+      enable: link.session.v4.enable,
       ip_model: {
         t: "pppoe",
-        username: link.kind.username ?? "",
-        password: link.kind.password ?? "",
-        mtu: link.kind.requested_mru ?? DEFAULT_REQUESTED_MRU,
-        ac_name: link.kind.ac_name ?? null,
+        username: link.session.kind.username ?? "",
+        password: link.session.kind.password ?? "",
+        mtu: link.session.kind.requested_mru ?? DEFAULT_REQUESTED_MRU,
+        ac_name: link.session.kind.ac_name ?? null,
         default_router,
       },
     });
   }
 
-  const model = link.v4.model;
+  const model = link.session.v4.model;
   switch (model.t) {
     case "static":
       return new IpConfigForm({
         iface_name: link.attach_iface_name,
-        enable: link.v4.enable,
+        enable: link.session.v4.enable,
         ip_model: {
           t: "static",
           ipv4: model.ipv4 ?? "",
@@ -393,7 +418,7 @@ export function ip_form_from_link(link: WanLink): IpConfigForm {
     case "dhcp_client":
       return new IpConfigForm({
         iface_name: link.attach_iface_name,
-        enable: link.v4.enable,
+        enable: link.session.v4.enable,
         ip_model: {
           t: "dhcpclient",
           hostname: model.hostname ?? null,
@@ -405,23 +430,27 @@ export function ip_form_from_link(link: WanLink): IpConfigForm {
       // nothing / ipcp on an ethernet link → nothing
       return new IpConfigForm({
         iface_name: link.attach_iface_name,
-        enable: link.v4.enable,
+        enable: link.session.v4.enable,
         ip_model: { t: "nothing" },
       });
   }
 }
 
 export function apply_ip_form(link: WanLink, form: IpConfigForm): void {
-  link.v4.enable = form.enable;
+  link.session.v4.enable = form.enable;
   switch (form.ip_model.t) {
     case "nothing":
-      link.kind = { t: "ethernet" };
-      link.v4.model = { t: "nothing" };
+      link.session.kind = { t: "ethernet" };
+      link.session.v4.enable = false;
+      link.session.v4.model = { t: "nothing" };
       break;
     case "static": {
-      const previous = link.v4.model.t === "static" ? link.v4.model : undefined;
-      link.kind = { t: "ethernet" };
-      link.v4.model = {
+      const previous =
+        link.session.v4.model.t === "static"
+          ? link.session.v4.model
+          : undefined;
+      link.session.kind = { t: "ethernet" };
+      link.session.v4.model = {
         t: "static",
         ipv4: form.ip_model.ipv4 || null,
         ipv4_mask:
@@ -438,8 +467,8 @@ export function apply_ip_form(link: WanLink, form: IpConfigForm): void {
       break;
     }
     case "dhcpclient":
-      link.kind = { t: "ethernet" };
-      link.v4.model = {
+      link.session.kind = { t: "ethernet" };
+      link.session.v4.model = {
         t: "dhcp_client",
         hostname: form.ip_model.hostname,
         default_router: form.ip_model.default_router,
@@ -447,20 +476,22 @@ export function apply_ip_form(link: WanLink, form: IpConfigForm): void {
       };
       break;
     case "pppoe":
-      link.kind = {
+      link.session.kind = {
         t: "pppoe_native",
         username: form.ip_model.username,
         password: form.ip_model.password,
         requested_mru: form.ip_model.mtu || DEFAULT_REQUESTED_MRU,
         ac_name: form.ip_model.ac_name === "" ? null : form.ip_model.ac_name,
         lcp_echo_interval:
-          link.kind.t === "pppoe_native" ? link.kind.lcp_echo_interval : null,
+          link.session.kind.t === "pppoe_native"
+            ? link.session.kind.lcp_echo_interval
+            : null,
         redial_backoff_base_secs:
-          link.kind.t === "pppoe_native"
-            ? link.kind.redial_backoff_base_secs
+          link.session.kind.t === "pppoe_native"
+            ? link.session.kind.redial_backoff_base_secs
             : null,
       };
-      link.v4.model = {
+      link.session.v4.model = {
         t: "ipcp",
         default_router: form.ip_model.default_router,
       };
@@ -476,11 +507,11 @@ export function vlanIds(vlan: WanLink["vlan"]): number[] {
 
 export function wanCaption(link: WanLink, t: (key: string) => string) {
   const mode =
-    link.kind.t === "pppoe_native"
+    link.session.kind.t === "pppoe_native"
       ? t("interface.mode_pppoe_native")
-      : link.v4.model.t === "dhcp_client"
+      : link.session.v4.model.t === "dhcp_client"
         ? "DHCP"
-        : link.v4.model.t === "static"
+        : link.session.v4.model.t === "static"
           ? t("interface.static_ip")
           : t("interface.mode_none");
   const ids = vlanIds(link.vlan);
@@ -503,12 +534,13 @@ export function wanCarrierConflict(
   const others = links.filter(
     (l) => l.id !== draft.id && l.attach_iface_name === draft.attach_iface_name,
   );
-  if (others.some((l) => (l.kind.t === "pppoe_native") !== native))
+  if (others.some((l) => (l.session.kind.t === "pppoe_native") !== native))
     return "interface.native_conflict";
   const tags = vlanIds(draft.vlan).join("/");
   if (
     others.some(
-      (l) => l.kind.t === "ethernet" && vlanIds(l.vlan).join("/") === tags,
+      (l) =>
+        l.session.kind.t === "ethernet" && vlanIds(l.vlan).join("/") === tags,
     )
   )
     return "interface.duplicate";

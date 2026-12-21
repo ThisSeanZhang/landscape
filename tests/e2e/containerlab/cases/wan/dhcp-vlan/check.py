@@ -65,7 +65,7 @@ link, = api("wan-links")
 path = f"wan-links/{link['id']}"
 config = api(path)
 config["vlan"] = {"t": "single", "vid": 41}
-config["v4"] = {
+config["session"]["v4"] = {
     "enable": True,
     "model": {
         "t": "dhcp_client",
@@ -137,9 +137,8 @@ second = api(
     {
         "name": "qinq-secondary",
         "attach_iface_name": "wan0",
-        "kind": {"t": "ethernet"},
         "vlan": {"t": "qinq", "s_vid": 100, "c_vid": 41},
-        "v4": {"enable": True, "model": {**config["v4"]["model"], "default_router": False}},
+        "session": {"v4": {"enable": True, "model": {**config["session"]["v4"]["model"], "default_router": False}}},
     },
     method="POST",
 )

@@ -225,15 +225,16 @@ async fn delete_attached_services_in_tx(
         if link.attach_iface_name != iface_name {
             continue;
         }
-        let ppp_iface_before_delete = if let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.kind {
-            NetIfaceConfigEntity::find_by_id(ppp_iface_name.clone())
-                .one(txn)
-                .await?
-                .map(NetworkIfaceConfig::try_from_model)
-                .transpose()?
-        } else {
-            None
-        };
+        let ppp_iface_before_delete =
+            if let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.session.kind {
+                NetIfaceConfigEntity::find_by_id(ppp_iface_name.clone())
+                    .one(txn)
+                    .await?
+                    .map(NetworkIfaceConfig::try_from_model)
+                    .transpose()?
+            } else {
+                None
+            };
         if let Some(removed_link) =
             StoreWriter::<WanLinkConfigEntity, WanLinkConfig>::delete_and_get_in_tx(
                 txn,
@@ -309,16 +310,18 @@ mod tests {
             name: "pppoe".to_string(),
             attach_iface_name: attach.to_string(),
             link_chain_id: 0,
-            kind: WanLinkKind::Pppd {
-                ppp_iface_name: ppp.to_string(),
-                peer_id: "peer".to_string(),
-                password: "pass".to_string(),
-                ac: None,
-                plugin: Default::default(),
+            session: landscape_common::domain::wan::link::WanSessionConfig {
+                kind: WanLinkKind::Pppd {
+                    ppp_iface_name: ppp.to_string(),
+                    peer_id: "peer".to_string(),
+                    password: "pass".to_string(),
+                    ac: None,
+                    plugin: Default::default(),
+                },
+                v4: Default::default(),
+                pd: Default::default(),
             },
             vlan: Default::default(),
-            v4: Default::default(),
-            pd: Default::default(),
             nat: Default::default(),
             firewall: Default::default(),
             mss: Default::default(),
@@ -414,7 +417,7 @@ mod tests {
         let store = db.wan_link_store();
         store.upsert(pppd_link("br0", "ppp0")).await.unwrap();
         let mut second = pppd_link("br0", "ppp1");
-        second.kind = WanLinkKind::Ethernet;
+        second.session.kind = WanLinkKind::Ethernet;
         store.upsert(second).await.unwrap();
         let (change, deleted) = db.iface_ops().change_zone_cascade(iface.clone()).await.unwrap();
         assert_eq!(change.new.update_at, iface.update_at);

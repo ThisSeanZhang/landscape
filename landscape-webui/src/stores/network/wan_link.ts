@@ -65,7 +65,7 @@ export const useWanLinkStore = defineStore("wan_link", () => {
   const by_attach_iface = computed(() => {
     const map = new Map<string, WanLink>();
     for (const link of links.value) {
-      if (link.kind.t !== "pppd" && !map.has(link.attach_iface_name)) {
+      if (link.session.kind.t !== "pppd" && !map.has(link.attach_iface_name)) {
         map.set(link.attach_iface_name, link);
       }
     }

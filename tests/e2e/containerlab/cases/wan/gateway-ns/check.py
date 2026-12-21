@@ -72,7 +72,7 @@ def frames(packet_filter):
 def set_pd(enabled):
     path = f"wan-links/{link['id']}"
     config = api(path)
-    config["pd"] = {
+    config["session"]["pd"] = {
         "enable": enabled,
         "default_router": enabled,
         "mac": pd_mac,

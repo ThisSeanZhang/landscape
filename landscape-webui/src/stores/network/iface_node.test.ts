@@ -43,7 +43,7 @@ function net_dev(
 
 function pppd_link(ppp_iface_name: string, attach = "eth0"): WanLink {
   const link = default_pppd_link(attach);
-  link.kind = {
+  link.session.kind = {
     t: "pppd",
     ppp_iface_name,
     peer_id: "",
