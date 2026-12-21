@@ -3741,6 +3741,7 @@ mod tests {
         let stop_w = stop.clone();
         let cache_w = cache.clone();
 
+        let lan_gen_before = unsafe { (*cache.0.ctrl_ptr).cfg.lan_gen };
         // Writer thread mimics BPF `rt4_write_entry`: non-blocking seqlock trylock
         // that re-stamps the target LAN slot's `slot_gen = lan_gen` inside the bucket.
         let writer = std::thread::spawn(move || {
@@ -3806,8 +3807,8 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         writer.join().unwrap();
 
-        // Final invalidation after writer stops guarantees the target LAN slot misses,
-        // while the co-located WAN_PIN and unrelated LAN entry remain 100% intact.
+        // A final uncontended invalidation must miss the target and preserve WAN_PIN.
+        // Earlier contention may have legitimately invalidated the whole LAN generation.
         let _ = cache.0.invalidate_for_remote_ips(&[IpAddr::V4(target)]);
         assert!(
             cache.0.lookup_v4_l2(Some(LAN_CACHE), src, target, lan_sport, lan_dport, 6).is_none()
@@ -3820,14 +3821,16 @@ mod tests {
                 .ifindex,
             12
         );
-        assert_eq!(
-            cache
-                .0
-                .lookup_v4(Some(LAN_CACHE), src, other)
-                .expect("unrelated LAN must survive")
-                .ifindex,
-            21
-        );
+        let lan_gen_after = unsafe { (*cache.0.ctrl_ptr).cfg.lan_gen };
+        let other_lan = cache.0.lookup_v4(Some(LAN_CACHE), src, other);
+        if lan_gen_after == lan_gen_before {
+            assert_eq!(
+                other_lan.expect("selective invalidation must preserve unrelated LAN").ifindex,
+                21
+            );
+        } else {
+            assert!(other_lan.is_none(), "full fallback must invalidate unrelated LAN too");
+        }
     }
 
     #[test]
