@@ -150,7 +150,9 @@ const getTempColor = (temp: number) => {
                           backgroundColor: getUsageColor(cpu.usage),
                         }"
                     /></span>
-                    <span v-if="!dense">{{ Math.round(cpu.usage) }}%</span>
+                    <span v-if="!dense" class="core-usage"
+                      >{{ Math.round(cpu.usage) }}%</span
+                    >
                     <small
                       v-if="layout === 'expanded' && !dense && cpu.frequency"
                       class="frequency"
@@ -202,6 +204,15 @@ const getTempColor = (temp: number) => {
   font-size: 13px;
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
+}
+/* Expanded frequency labels use the card width for their font size. */
+.overview-sections:not(.expanded) .cpu-core-box {
+  container-type: inline-size;
+}
+@container (width < 36px) {
+  .core-usage {
+    display: none;
+  }
 }
 .core-level {
   background: v-bind("themeVars.dividerColor");

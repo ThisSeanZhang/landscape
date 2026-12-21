@@ -49,6 +49,8 @@ export default {
   ddns_reason_published: "DNS 记录已更新",
   ddns_reason_up_to_date: "DNS 记录已是最新",
   ddns_reason_waiting_wan_ip: "等待 WAN IP",
+  ddns_reason_waiting_lan_device_ip: "等待 LAN 设备获取可用的 IP 地址",
+  ddns_reason_waiting_wan_pd_prefix: "等待 WAN 获取 IPv6 前缀（PD）",
   ddns_reason_no_matching_source: "当前 IP 类型没有匹配的来源",
   ddns_reason_source_not_implemented: "所选 DDNS 来源暂未实现",
   ddns_reason_provider_profile_missing: "DNS 服务商配置不存在",

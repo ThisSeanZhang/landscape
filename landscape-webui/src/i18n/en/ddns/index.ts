@@ -49,6 +49,10 @@ export default {
   ddns_reason_published: "DNS record updated",
   ddns_reason_up_to_date: "DNS record is up to date",
   ddns_reason_waiting_wan_ip: "Waiting for WAN IP",
+  ddns_reason_waiting_lan_device_ip:
+    "Waiting for a usable IP address on the LAN device",
+  ddns_reason_waiting_wan_pd_prefix:
+    "Waiting for IPv6 prefix delegation on the WAN link",
   ddns_reason_no_matching_source: "No source matches this IP family",
   ddns_reason_source_not_implemented:
     "Selected DDNS source is not implemented yet",

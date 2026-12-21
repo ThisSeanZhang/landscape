@@ -333,6 +333,10 @@ function quickBind(device: LanDeviceView) {
             <td class="assign-item device-name">
               <div class="device-identity">
                 <DeviceIcon
+                  v-if="
+                    device.device_id ||
+                    enrolledDeviceStore.GET_BINDING_ID(device.mac)
+                  "
                   :icon="device.icon"
                   :size="17"
                   :color="device.online ? theme.primaryColor : theme.textColor3"
@@ -748,8 +752,8 @@ function quickBind(device: LanDeviceView) {
   text-align: start;
   overflow-wrap: anywhere;
 }
-.device-identity .n-icon {
-  flex-shrink: 0;
+.device-identity > :last-child {
+  grid-column: 2;
 }
 @media (min-width: 769px) {
   .device-table .name-head,

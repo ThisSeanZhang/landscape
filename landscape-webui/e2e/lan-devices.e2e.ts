@@ -151,10 +151,11 @@ test("IP allocation aligns device names and combines tags with interface and sta
   await refresh.click();
   const rows = page.locator(".device-identity");
   await expect(rows).toHaveText(["NAS", "Office printer", "Guest"]);
+  await expect(rows.nth(0).locator(".n-icon")).toBeVisible();
+  await expect(rows.nth(1).locator(".n-icon")).toBeVisible();
+  await expect(rows.nth(2).locator(".n-icon")).toHaveCount(0);
   const positions = await rows.evaluateAll((items) =>
-    items.map((item) =>
-      Array.from(item.children, (child) => child.getBoundingClientRect().x),
-    ),
+    items.map((item) => item.lastElementChild!.getBoundingClientRect().x),
   );
   expect(positions[1]).toEqual(positions[0]);
   expect(positions[2]).toEqual(positions[0]);

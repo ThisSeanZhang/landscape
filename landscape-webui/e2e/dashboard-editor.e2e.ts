@@ -340,6 +340,10 @@ test("browser chrome and scaled desktops leave the default dashboard fully visib
     });
     if (height >= 760) {
       await expect(page.locator(".cpu-stats")).toBeVisible();
+      await expect(cores.locator(".core-level").first()).toBeVisible();
+      await expect(cores.locator(".core-usage").first()).toBeVisible({
+        visible: width === 1920,
+      });
       const dividers = page.locator(".overview-sections > .n-divider");
       await expect(dividers).toHaveCount(4);
       const positions = await dividers.evaluateAll((lines) =>
