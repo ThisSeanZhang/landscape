@@ -261,8 +261,8 @@ const flowEdges = computed(() => {
   });
 });
 
-function scheduleFit(force = false) {
-  if (compact.value || (!force && !nodesInitialized.value)) return;
+function scheduleFit(mode: "readable" | "overview" = "readable") {
+  if (compact.value || !nodesInitialized.value) return;
   if (fitRafHandle !== null) {
     cancelAnimationFrame(fitRafHandle);
   }
@@ -270,9 +270,12 @@ function scheduleFit(force = false) {
     fitRafHandle = requestAnimationFrame(() => {
       fitRafHandle = requestAnimationFrame(() => {
         fitRafHandle = null;
-        void fitView({ padding: 0.08, duration: 200, maxZoom: 1.05 }).then(
-          revealSelection,
-        );
+        void fitView({
+          padding: 0.08,
+          duration: 200,
+          minZoom: mode === "readable" ? 0.9 : undefined,
+          maxZoom: 1.05,
+        }).then(revealSelection);
       });
     });
   });
@@ -302,7 +305,7 @@ function fitIfReady() {
 function handleNodesInitialized() {
   nodesInitialized.value = true;
   lastFittedSignature.value = structureSignature.value;
-  scheduleFit(true);
+  scheduleFit();
 }
 
 watch(
@@ -407,7 +410,7 @@ const flowStyle = computed(() => ({
           secondary
           :aria-label="t('topology.fit_view')"
           :title="t('topology.fit_view')"
-          @click="scheduleFit(true)"
+          @click="scheduleFit('overview')"
         >
           <template #icon><n-icon :component="FitIcon" /></template>
         </n-button>
@@ -473,7 +476,7 @@ const flowStyle = computed(() => ({
         :nodes-focusable="false"
         :nodes-connectable="false"
         :elements-selectable="false"
-        :zoom-on-scroll="false"
+        :zoom-on-scroll="true"
         :fit-view-on-init="false"
         :min-zoom="0.25"
         :max-zoom="1.5"

@@ -215,6 +215,9 @@ const getTempColor = (temp: number) => {
   width: 100%;
   min-height: 1px;
 }
+.widget-body.standard .core-meters:not(.dense) .core-level {
+  height: clamp(32px, calc(30cqh - 24px), 80px);
+}
 .dense {
   gap: 3px;
   max-height: clamp(44px, 30cqh, 108px);

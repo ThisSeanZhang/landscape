@@ -967,6 +967,56 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
   expect(writes).toEqual(["manage/eth0", "lan-networks", "manage/eth0"]);
 });
 
+test("large topologies open at readable scale and support wheel zoom and fit to view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const networks = Array.from({ length: 14 }, (_, i) => ({
+    id: `lan-${i}`,
+    name: `LAN ${i}`,
+    mode: { t: "vlan_filtering", vid: i + 10 },
+  }));
+  const svis = networks.map(({ mode }) => ({
+    vid: mode.vid,
+    ifindex: mode.vid,
+    up: true,
+  }));
+  await page.route("**/api/v1/services/lan-networks/topology", (route) =>
+    route.fulfill({ json: { data: { networks, members: [] } } }),
+  );
+  await page.route("**/api/v1/services/lan-networks/status", (route) =>
+    route.fulfill({ json: { data: { svis, ifaces: [], missing_ifaces: [] } } }),
+  );
+
+  for (const path of ["/", "/topology/logical"]) {
+    await page.goto(path);
+    const map = page.locator(".logical-flow");
+    const router = map.locator(".is-router");
+    const lans = map.locator(".is-lan_network");
+    const zoom = () =>
+      router.evaluate(
+        (node) =>
+          node.getBoundingClientRect().width /
+          (node as HTMLElement).offsetWidth,
+      );
+    await expect(lans).toHaveCount(networks.length);
+    await router.hover();
+    await expect(router).toBeInViewport({ ratio: 0.99 });
+    await expect(lans.first()).not.toBeInViewport();
+    const initialZoom = await zoom();
+    expect(initialZoom).toBeGreaterThanOrEqual(0.89);
+
+    await page.mouse.wheel(0, -200);
+    await expect.poll(zoom).toBeGreaterThan(initialZoom + 0.1);
+    await page.mouse.wheel(0, 400);
+    await expect.poll(zoom).toBeLessThan(initialZoom - 0.1);
+
+    await page.getByRole("button", { name: "Fit to view" }).click();
+    await expect(lans.first()).toBeInViewport({ ratio: 0.99 });
+    await expect(lans.last()).toBeInViewport({ ratio: 0.99 });
+  }
+});
+
 test("dashboard opens local details before navigating to a LAN or filtered IP allocation", async ({
   page,
 }) => {
