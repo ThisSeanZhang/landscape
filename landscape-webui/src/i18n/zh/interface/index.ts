@@ -21,6 +21,8 @@ export default {
   lifecycle: "设备管理方式",
   external: "仅管理配置",
   landscape: "由 Landscape 管理设备",
+  docker_hint:
+    "Landscape 只管理网络配置。网桥的创建、删除和成员管理仍由 Docker 负责。",
   external_hint: "设备由系统或外部程序创建。Landscape 不会重建或删除设备。",
   landscape_hint:
     "设备缺失时，Landscape 会在启动时重建，也允许通过控制台删除设备。",

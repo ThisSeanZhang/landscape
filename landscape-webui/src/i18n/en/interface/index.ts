@@ -22,6 +22,8 @@ export default {
   lifecycle: "Device management",
   external: "Configuration only",
   landscape: "Landscape manages the device",
+  docker_hint:
+    "Landscape manages network settings. Docker still creates and removes the bridge and manages its ports.",
   external_hint:
     "The system or another program creates the device. Landscape will never recreate or delete it.",
   landscape_hint:

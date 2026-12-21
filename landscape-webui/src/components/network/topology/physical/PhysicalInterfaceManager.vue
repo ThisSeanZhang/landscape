@@ -98,7 +98,6 @@ const {
   topology,
   selected: selectedLan,
   canAdd,
-  canCreateBridgeLan,
   directByIface,
   active,
   add,
@@ -1271,6 +1270,7 @@ const shellStyle = computed(() => ({
                     </span>
                     <template v-if="row.bridge">
                       <IfaceManagement
+                        v-if="!row.lan"
                         :dev="row.bridge.dev"
                         @refresh="refreshPpp"
                       />
@@ -1296,20 +1296,6 @@ const shellStyle = computed(() => ({
                         @click.stop="createMissingDev(row.bridge.dev)"
                       >
                         {{ t("topology.physical.create_dev") }}
-                      </n-button>
-
-                      <n-button
-                        v-if="canCreateBridgeLan(row.bridge.dev)"
-                        size="tiny"
-                        secondary
-                        type="primary"
-                        :disabled="!canAdd"
-                        @click.stop="add(row.bridge.dev.name)"
-                      >
-                        <template #icon
-                          ><n-icon :component="LanIcon"
-                        /></template>
-                        {{ t("lan.create_network") }}
                       </n-button>
                     </template>
                     <n-tag v-if="row.missing" size="small" type="error">{{

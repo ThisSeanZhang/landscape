@@ -24,7 +24,6 @@ import { useIfaceNodeStore } from "@/stores/network/iface_node";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import type { NetDev } from "@/lib/network/dev";
-import { isBridge } from "@/lib/network/physical_topology";
 import {
   availableVid,
   checkNetwork,
@@ -97,14 +96,6 @@ export function provideLanEditor(refresh: () => void) {
     return mode?.t === "interface" && mode.create_bridge;
   }
   const canAdd = computed(() => !!base.value && !busy.value && !store.failed);
-  function canCreateBridgeLan(dev: NetDev) {
-    return (
-      !!base.value &&
-      dev.present &&
-      isBridge(dev) &&
-      directIfaces.value.some((o) => o.value === dev.name && !o.disabled)
-    );
-  }
   const issues = computed(() => {
     if (!active.value || !dirty.value) return [];
     const issues = checkNetwork(active.value, topology.value, reserved.value);
@@ -178,16 +169,15 @@ export function provideLanEditor(refresh: () => void) {
   onMounted(() => window.addEventListener("beforeunload", warnUnload));
   onUnmounted(() => window.removeEventListener("beforeunload", warnUnload));
 
-  function add(existingIface?: string) {
+  function add() {
     if (!canAdd.value || !canLeave()) return;
     reset();
     active.value = {
       id: newLanId(),
-      name: existingIface ?? "",
+      name: "",
       enable_routing: true,
-      mode: existingIface
-        ? { t: "interface", iface_name: existingIface, create_bridge: false }
-        : nextVid.value === undefined
+      mode:
+        nextVid.value === undefined
           ? { t: "interface", iface_name: "", create_bridge: true }
           : { t: "vlan_filtering", vid: nextVid.value, pcp: 0 },
     };
@@ -283,7 +273,6 @@ export function provideLanEditor(refresh: () => void) {
     isLanBridge,
     hasVlanChildren,
     canAdd,
-    canCreateBridgeLan,
     add,
     remove,
     members,

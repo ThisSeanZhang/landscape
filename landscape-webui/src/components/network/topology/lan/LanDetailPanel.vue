@@ -9,6 +9,7 @@ import { useLanEditor } from "./useLanEditor";
 import LanSaveActions from "./LanSaveActions.vue";
 import LanFieldLabel from "./LanFieldLabel.vue";
 import LanServices from "./LanServices.vue";
+import IfaceManagement from "../../iface/IfaceManagement.vue";
 import IfaceStatus from "./IfaceStatus.vue";
 import LanMemberDialog from "./LanMemberDialog.vue";
 import type { NetDev } from "@/lib/network/dev";
@@ -234,6 +235,12 @@ function setType(type: string) {
           :input-props="{ 'aria-label': t('lan.linked_iface') }"
           @update:value="active.mode.iface_name = $event ?? ''"
         />
+        <n-text
+          v-if="!original && active.mode.iface_name === 'docker0'"
+          depth="3"
+        >
+          {{ t("lan.docker_hint") }}
+        </n-text>
       </div>
       <template v-else>
         <div class="field">
@@ -286,14 +293,21 @@ function setType(type: string) {
     <template v-if="bridge">
       <h3 class="members-heading">
         <span>{{ t("lan.bridge_info") }}</span>
-        <n-button
-          text
-          type="primary"
-          size="small"
-          @click="emit('select', bridge.dev)"
-        >
-          {{ t("lan.view_iface") }}
-        </n-button>
+        <n-flex align="center" size="small">
+          <IfaceManagement
+            v-if="!dirty && !stale"
+            :dev="bridge.dev"
+            @refresh="refresh()"
+          />
+          <n-button
+            text
+            type="primary"
+            size="small"
+            @click="emit('select', bridge.dev)"
+          >
+            {{ t("lan.view_iface") }}
+          </n-button>
+        </n-flex>
       </h3>
       <n-flex align="center" justify="space-between">
         <span

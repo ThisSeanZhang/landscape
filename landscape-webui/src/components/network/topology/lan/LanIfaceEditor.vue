@@ -26,16 +26,11 @@ const {
   selected,
   busy,
   saveMemberships,
-  add,
   refresh,
-  canCreateBridgeLan,
-  canAdd,
   directByIface,
   isLanBridge,
   hasVlanChildren,
 } = useLanEditor();
-const isDockerBridge = computed(() => props.dev.name === "docker0");
-const showCreateLan = computed(() => canCreateBridgeLan(props.dev));
 const direct = computed(() => directByIface.value.get(props.dev.name));
 const rows = computed(() => {
   const modes = ifaceMemberships(topology.value, props.dev.name);
@@ -114,7 +109,7 @@ async function save() {
 </script>
 <template>
   <section
-    v-if="base && (direct || rows.length || showCreateLan || isLanIface(dev))"
+    v-if="base && (direct || rows.length || isLanIface(dev))"
     class="memberships"
   >
     <n-flex align="center" justify="space-between">
@@ -126,16 +121,6 @@ async function save() {
         @click="selected = direct.id"
         >{{ direct.name || lanIface(direct) }}</n-button
       >
-      <n-button
-        v-else-if="showCreateLan"
-        size="small"
-        secondary
-        type="primary"
-        :disabled="!canAdd"
-        @click="add(dev.name)"
-      >
-        {{ t("lan.create_network") }}
-      </n-button>
       <n-button
         v-else-if="isLanIface(dev)"
         size="small"
@@ -168,12 +153,6 @@ async function save() {
         @refresh="refresh"
       />
     </template>
-    <n-text v-else-if="showCreateLan && isDockerBridge" depth="3">{{
-      t("lan.docker_hint")
-    }}</n-text>
-    <n-text v-else-if="showCreateLan && !dev.managed" depth="3">{{
-      t("lan.external_bridge_hint")
-    }}</n-text>
     <n-text v-else-if="!direct && !rows.length" depth="3">{{
       t("lan.unassigned")
     }}</n-text>

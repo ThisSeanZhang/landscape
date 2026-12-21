@@ -1,9 +1,6 @@
 export default {
   title: "LAN Networks",
   add: "Add LAN",
-  create_network: "Create LAN network",
-  external_bridge_hint:
-    "Creating a LAN links this bridge without taking over the bridge or its ports.",
   docker_hint:
     "Enable LAN services on this bridge while Docker manages the bridge and its ports.",
   remove: "Remove LAN",

@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import type { LanTopology } from "@landscape-router/types/api/schemas";
 
@@ -501,6 +502,21 @@ test("logical view keeps clients with their LAN across viewport changes", async 
   await expect(card).toBeInViewport({ ratio: 0.999 });
 });
 
+async function linkExistingBridge(page: Page, name: string) {
+  await page.getByRole("button", { name: "Add LAN", exact: true }).click();
+  const editor = page.locator(".physical-detail-aside .editor");
+  await editor.locator(".n-select").click();
+  const pick = (text: string) =>
+    page
+      .locator(".n-base-select-option")
+      .getByText(text, { exact: true })
+      .click();
+  await pick("Use existing interface");
+  await editor.getByLabel("Linked adapter", { exact: true }).click();
+  await pick(name);
+  await editor.getByLabel("Network name").fill(name);
+}
+
 test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape", async ({
   page,
 }) => {
@@ -563,10 +579,23 @@ test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape
       .filter({ hasText: new RegExp("^" + name + "$") })
       .first()
       .click();
-  const create = panel.getByRole("button", { name: "Create LAN network" });
+  const create = page.getByRole("button", { name: "Create LAN network" });
   await select("docker0");
   await expect(panel).toContainText("Managed by Docker");
-  await create.click();
+  await expect(create).toHaveCount(0);
+  const unlinked = page
+    .locator(".tree-row")
+    .filter({ hasText: "docker0" })
+    .first();
+  await unlinked.getByRole("button", { name: "Manage", exact: true }).click();
+  await expect(page.locator(".n-modal")).toContainText(
+    "Docker still creates and removes the bridge",
+  );
+  await page
+    .locator(".n-modal")
+    .getByRole("button", { name: "Cancel" })
+    .click();
+  await linkExistingBridge(page, "docker0");
   await expect(panel).toContainText("Use existing interface");
   await expect(panel.locator(".linked-iface .n-select")).toContainText(
     "docker0",
@@ -594,7 +623,10 @@ test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape
   const docker = group.locator(".lan-row");
   await expect(docker).toContainText("docker0");
   await expect(docker).toContainText("Managed by Docker");
-  await docker.getByRole("button", { name: "Manage", exact: true }).click();
+  await expect(
+    docker.getByRole("button", { name: "Manage", exact: true }),
+  ).toHaveCount(0);
+  await panel.getByRole("button", { name: "Manage", exact: true }).click();
   const modal = page.locator(".n-modal");
   await expect(modal.getByText("Device management")).toHaveCount(0);
   await expect(modal.getByText(/will remain in the LAN zone/)).toBeVisible();
@@ -780,7 +812,9 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
     .click();
   await modal.getByRole("button", { name: "Cancel" }).click();
   await expect(modal).toHaveCount(0);
-  await bridge.getByRole("button", create).click();
+  await bridge.locator(".tree-name").click();
+  await expect(page.getByRole("button", create)).toHaveCount(0);
+  await linkExistingBridge(page, "br-1");
   await expect(panel.getByLabel("Network name")).toHaveValue("br-1");
   await expect(panel).toContainText("Use existing interface");
   await expect(panel.locator(".linked-iface .n-select")).toContainText("br-1");
@@ -793,7 +827,7 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
   });
   await expect(bridge).toHaveCount(0);
   await expect(group.locator(".tree-branch")).toHaveCount(3);
-  await expect(row("br-2").getByRole("button", create)).toBeVisible();
+  await expect(row("br-2").getByRole("button", create)).toHaveCount(0);
   const merged = group.locator(".lan-row").filter({ hasText: "br-1" });
   await expect(merged.getByText("br-1", { exact: true })).toHaveCount(1);
   await expect(merged.getByRole("button", create)).toHaveCount(0);

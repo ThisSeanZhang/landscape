@@ -54,6 +54,16 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // Older releases recreate every configured bridge at boot. Leave
+        // docker0 to Docker even when rolling back past the lifecycle column.
+        let db = manager.get_connection();
+        let update = Query::update()
+            .table(Iface::Table)
+            .value(Iface::CreateDevType, serde_json::json!({"t":"no_need_to_create"}))
+            .and_where(Expr::col(Iface::Name).eq("docker0"))
+            .and_where(Expr::col(Iface::Lifecycle).eq("external"))
+            .to_owned();
+        db.execute(db.get_database_backend().build(&update)).await?;
         manager
             .alter_table(
                 Table::alter().table(Iface::Table).drop_column(Iface::Lifecycle).to_owned(),

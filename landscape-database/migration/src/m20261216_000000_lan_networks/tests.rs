@@ -135,3 +135,97 @@ async fn split_routes_preserves_order_orphans_and_explicit_opt_out() {
     assert_eq!(scalar(&db,"SELECT COUNT(*) FROM route_lan_service_configs WHERE iface_name='eth0' AND json_extract(static_routes,'$[1].next_hop')='fe80::1' AND NOT enable").await,1);
     assert_eq!(scalar(&db,"SELECT COUNT(*) FROM route_lan_service_configs WHERE (iface_name='empty' AND static_routes='[]') OR (iface_name='unset' AND static_routes IS NULL) OR (iface_name='old' AND update_at=456)").await,3);
 }
+
+#[tokio::test]
+async fn upgrade_from_0283_adopts_external_docker_bridge_and_preserves_services() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let steps = Migrator::migrations()
+        .iter()
+        .position(|m| m.name() == "m20261127_000000_wan_link_pd_default_router")
+        .unwrap();
+    up_transactional::<Migrator, _>(&db, Some(steps as u32)).await.unwrap();
+    db.execute_unprepared(r#"
+        INSERT INTO lan_ipv6_service_configs_v2 (iface_name,enable,config,update_at)
+            VALUES ('docker0',1,'{"mode":"slaac","prefix_groups":[]}',123),('gone',1,'{}',987);
+        INSERT INTO dhcp_v4_server_configs (iface_name,enable,ip_range_start,server_ip_addr,network_mask,
+            network_start,network_end,update_at,custom_options)
+            VALUES ('docker0',0,'172.17.0.2','172.17.0.1',16,2886795264,2886860799,124,'[{"test":42}]');
+        INSERT INTO route_lan_service_configs (iface_name,enable,static_routes)
+            VALUES ('docker0',0,'[{"next_hop":"fe80::1","subnet":"fd00::","sub_prefix":64}]');
+        INSERT INTO enrolled_devices (id,name,iface_name,mac,tag,update_at)
+            VALUES (randomblob(16),'test','docker0','02:00:00:00:00:01','[]',1);
+    "#).await.unwrap();
+    up_transactional::<Migrator, _>(&db, None).await.unwrap();
+    let linked = r#"
+        SELECT COUNT(*) FROM lan_networks n
+        JOIN net_iface_configs i ON i.name=n.iface_name
+        JOIN lan_ipv6_service_configs_v2 v6 ON v6.lan_network_id=n.id
+        JOIN dhcp_v4_server_configs v4 ON v4.lan_network_id=n.id
+        JOIN static_routes r ON r.lan_network_id=n.id
+        JOIN enrolled_devices d ON d.lan_network_id=n.id
+        WHERE n.name='docker0' AND n.mode='interface' AND n.iface_name='docker0'
+          AND NOT n.create_bridge AND NOT n.enable_routing
+          AND i.lifecycle='external' AND i.zone_type='lan' AND NOT i.enable_in_boot
+          AND i.controller_name IS NULL AND json_extract(i.create_dev_type,'$.t')='bridge'
+          AND v6.enable AND v6.update_at=123 AND json_extract(v6.config,'$.mode')='slaac'
+          AND NOT v4.enable AND v4.update_at=124 AND v4.network_end=2886860799
+          AND v4.ip_range_end IS NULL AND json_extract(v4.custom_options,'$[0].test')=42
+    "#;
+    assert_eq!(scalar(&db, linked).await, 1);
+    for table in ["lan_network_members", "lan_legacy_bridges"] {
+        assert_eq!(scalar(&db, &format!("SELECT COUNT(*) FROM {table}")).await, 0);
+    }
+    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM orphan_lan_services").await, 1);
+    let unrelated = "SELECT COUNT(*) FROM orphan_lan_services WHERE iface_name='gone'";
+    assert_eq!(scalar(&db, unrelated).await, 1);
+
+    let rollback_steps = Migrator::migrations().len() - steps;
+    down_transactional::<Migrator, _>(&db, Some(rollback_steps as u32)).await.unwrap();
+    let external = "SELECT COUNT(*) FROM net_iface_configs
+        WHERE name='docker0' AND create_dev_type='no_need_to_create'";
+    assert_eq!(scalar(&db, external).await, 1);
+    for table in [
+        "dhcp_v4_server_configs",
+        "lan_ipv6_service_configs_v2",
+        "route_lan_service_configs",
+        "enrolled_devices",
+    ] {
+        assert_eq!(
+            scalar(&db, &format!("SELECT COUNT(*) FROM {table} WHERE iface_name='docker0'")).await,
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn disabled_docker_service_reuses_an_existing_interface() {
+    let db = legacy_db().await;
+    db.execute_unprepared(r#"
+        INSERT INTO net_iface_configs (name,zone_type,enable_in_boot,update_at)
+            VALUES ('docker0','undefined',1,7);
+        INSERT INTO lan_ipv6_service_configs_v2 (iface_name,enable,config) VALUES ('docker0',0,'{}');
+    "#).await.unwrap();
+    up_transactional::<Migrator, _>(&db, None).await.unwrap();
+    let saved = "SELECT COUNT(*) FROM net_iface_configs WHERE name='docker0'
+        AND lifecycle='external' AND zone_type='lan' AND enable_in_boot AND update_at=7";
+    assert_eq!(scalar(&db, saved).await, 1);
+    let linked = "SELECT COUNT(*) FROM lan_networks n JOIN lan_ipv6_service_configs_v2 s
+        ON n.id=s.lan_network_id WHERE n.iface_name='docker0' AND NOT n.create_bridge
+        AND NOT n.enable_routing AND NOT s.enable";
+    assert_eq!(scalar(&db, linked).await, 1);
+}
+
+#[tokio::test]
+async fn skip_docker_without_services_or_with_a_wan_conflict() {
+    for sql in [
+        "INSERT INTO route_lan_service_configs (iface_name,enable) VALUES ('docker0',1)",
+        "INSERT INTO route_wan_service_configs (iface_name,enable) VALUES ('docker0',1);
+         INSERT INTO lan_ipv6_service_configs_v2 (iface_name,enable) VALUES ('docker0',1)",
+    ] {
+        let db = legacy_db().await;
+        db.execute_unprepared(sql).await.unwrap();
+        up_transactional::<Migrator, _>(&db, None).await.unwrap();
+        assert_eq!(scalar(&db, "SELECT COUNT(*) FROM lan_networks").await, 0);
+        assert_eq!(scalar(&db, "SELECT COUNT(*) FROM net_iface_configs").await, 0);
+    }
+}

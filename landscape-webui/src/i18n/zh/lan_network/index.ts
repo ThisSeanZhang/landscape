@@ -1,9 +1,7 @@
 export default {
   title: "LAN 网络",
   add: "新建 LAN",
-  create_network: "创建 LAN 网络",
   docker_hint: "创建 LAN 后，网桥和成员网卡仍由 Docker 管理。",
-  external_bridge_hint: "创建 LAN 只会关联现有网桥，不会接管网桥或成员网卡。",
   remove: "移除 LAN",
   unsaved: "未保存更改",
   discard: "放弃更改",

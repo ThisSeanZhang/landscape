@@ -162,7 +162,13 @@ async function submit() {
               </n-radio>
             </n-flex>
           </n-radio-group>
-          <n-text v-else depth="3">{{ t("interface.external_hint") }}</n-text>
+          <n-text v-else depth="3">{{
+            t(
+              dev.docker_bridge
+                ? "interface.docker_hint"
+                : "interface.external_hint",
+            )
+          }}</n-text>
         </template>
       </n-flex>
       <template #footer>
