@@ -55,6 +55,23 @@ assert_not_has() {
   if [[ -z "$present" ]]; then ok "$name"; else bad "$name" "unexpected:$present"; fi
 }
 
+# Select one [[ifaces]] table by name regardless of field order. Other tables
+# (notably [[lan_networks]]) can contain the same name.
+iface_config() {
+  awk -v expected="name = \"$1\"" '
+    /^\[/ {
+      if (found) exit
+      in_iface = ($0 == "[[ifaces]]")
+      block = ""
+    }
+    in_iface {
+      block = block $0 ORS
+      if ($0 == expected) found = 1
+    }
+    END { if (found) printf "%s", block }
+  ' <<<"$OUT"
+}
+
 # run <name> <expected_exit> <args...>: stores combined output in OUT and the
 # exit code in RC.
 run() {
@@ -77,10 +94,10 @@ assert_has "help lists flags" "$OUT" \
 
 echo "== generation =="
 run "dhcp" 0 --wan-iface eth0 --lan-iface br_lan --wan-mode dhcp --stdout
-assert_has "dhcp: wan iface" "$OUT" 'name = "eth0"' 'zone_type = "wan"'
+assert_has "dhcp: wan iface" "$(iface_config eth0)" 'zone_type = "wan"'
 assert_has "dhcp: lan bridge" "$OUT" '[[lan_networks]]' 'name = "br_lan"' \
   $'[lan_networks.mode]\nt = "interface"\niface_name = "br_lan"\ncreate_bridge = true'
-assert_not_has "dhcp: no legacy bridge iface" "$OUT" $'[[ifaces]]\nname = "br_lan"'
+assert_not_has "dhcp: no legacy bridge iface" "$(iface_config br_lan)" '[[ifaces]]'
 assert_has "dhcp: client model" "$OUT" 't = "dhcp_client"'
 assert_has "dhcp: dhcp server" "$OUT" '[[dhcpv4_services]]' 'server_ip_addr = "192.168.5.1"'
 assert_has "dhcp: base services" "$OUT" '[wan_links.nat.tcp_range]' '[[route_wans]]' 'enable_routing = true'
@@ -125,7 +142,7 @@ echo "== wan-only =="
 run "wan-only static" 0 --wan-iface eth0 --wan-mode static \
   --wan-ip 203.0.113.2/24 --wan-gateway 203.0.113.1 \
   --static-nat 22:22 --static-nat 6443:16443 --stdout
-assert_has "wan-only: wan iface" "$OUT" 'name = "eth0"' 'zone_type = "wan"'
+assert_has "wan-only: wan iface" "$(iface_config eth0)" 'zone_type = "wan"'
 assert_has "wan-only: static model" "$OUT" 't = "static"' 'ipv4 = "203.0.113.2"'
 assert_not_has "wan-only: no lan bridge" "$OUT" '[[lan_networks]]' '[[lan_network_members]]' 'zone_type = "lan"'
 assert_not_has "wan-only: no lan services" "$OUT" 'enable_routing = true' '[[dhcpv4_services]]'
@@ -145,10 +162,10 @@ lan_id=$(sed -n '/^\[\[lan_networks\]\]$/{n;s/^id = "\([^"]\+\)"$/\1/p;}' <<<"$O
 printf -v dhcp_binding '[[dhcpv4_services]]\nlan_network_id = "%s"' "$lan_id"
 assert_has "lan member: DHCP binding" "$OUT" "$dhcp_binding"
 for member in eth1 eth2; do
-  printf -v iface '[[ifaces]]\nname = "%s"\nzone_type = "lan"' "$member"
+  assert_has "lan member: $member" "$(iface_config "$member")" 'lifecycle = "external"' 'zone_type = "lan"'
   printf -v binding '[[lan_network_members]]\nlan_network_id = "%s"\niface_name = "%s"\ntagged = false' \
     "$lan_id" "$member"
-  assert_has "lan member: $member" "$OUT" "$iface" "$binding"
+  assert_has "lan member: $member binding" "$OUT" "$binding"
 done
 assert_not_has "lan member: no legacy controller" "$OUT" 'controller_name'
 
