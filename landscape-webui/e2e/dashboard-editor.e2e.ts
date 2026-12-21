@@ -1,4 +1,5 @@
 import { expect, test } from "./fixtures";
+import webuiPackage from "../package.json" with { type: "json" };
 import type { DashboardLayout } from "@landscape-router/types/api/schemas";
 import type { Page } from "@playwright/test";
 
@@ -200,7 +201,7 @@ async function mockOverview(page: Page) {
           host_name: "landscape",
           system_name: "Linux",
           kernel_version: "6.12",
-          landscape_version: "0.28.3",
+          landscape_version: webuiPackage.version,
           start_at: 1,
         },
       },

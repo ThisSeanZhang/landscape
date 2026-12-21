@@ -503,78 +503,67 @@ mod tests {
         assert!(build_rollback_plan(&state, &at_head, &all_migrations).is_err());
     }
 
-    #[tokio::test]
-    async fn execute_rollback_plan_moves_database_to_target_boundary() {
-        use sea_orm::ConnectionTrait;
-
-        // in-memory DB: every connection is a separate database, so force a single connection
-        let mut opt: ConnectOptions = "sqlite::memory:".into();
+    async fn migrated_database(steps: Option<u32>) -> DatabaseConnection {
+        // Each SQLite in-memory connection has its own database.
+        let mut opt = ConnectOptions::new("sqlite::memory:");
         opt.max_connections(1);
-        let database = Database::connect(opt).await.unwrap();
-        migration::runner::up_transactional::<Migrator, _>(&database, None).await.unwrap();
+        let db = Database::connect(opt).await.unwrap();
+        migration::runner::up_transactional::<Migrator, _>(&db, steps).await.unwrap();
+        db
+    }
 
-        let all_migrations = migration_names();
-        let current_head = applied_migration_names(&database).await.unwrap().pop().unwrap();
-        let current_state =
-            resolve_current_state(&current_head, &all_migrations, RELEASE_BOUNDARIES).unwrap();
+    async fn schema_columns(db: &DatabaseConnection) -> Vec<String> {
+        use sea_orm::{ConnectionTrait, Statement};
 
-        // Step 1: roll back unreleased migrations to the current release boundary (0.28.3).
-        let target_0283 =
-            build_rollback_targets(&current_state, &all_migrations, RELEASE_BOUNDARIES)
-                .unwrap()
-                .into_iter()
-                .find(|target| target.version == "0.28.3")
-                .unwrap();
-        let plan_0283 = build_rollback_plan(&current_state, &target_0283, &all_migrations).unwrap();
-        assert_eq!(plan_0283.steps, 16);
-        assert_eq!(
-            plan_0283.rollback_migrations,
-            vec![
-                "m20261221_000001_enrolled_device_topology",
-                "m20261221_000000_wan_session",
-                "m20261220_000001_lan_pending_detaches",
-                "m20261220_000000_iface_lifecycle",
-                "m20261216_000003_dashboard_layout",
-                "m20261216_000002_static_routes",
-                "m20261216_000001_lan_service_bindings",
-                "m20261216_000000_lan_networks",
-                "m20261211_000001_container",
-                "m20261211_000000_container_network",
-                "m20261210_000001_flow_rule_qos",
-                "m20261210_000000_wan_link_shaper",
-                "m20261207_000000_wan_link_vlan",
-                "m20261204_000000_iface_create_dev_type_json",
-                "m20261127_000001_flow_balance_mode",
-                "m20261127_000000_wan_link_pd_default_router",
-            ]
-        );
-
-        execute_rollback_plan(&database, &plan_0283).await.unwrap();
-
-        let applied = applied_migration_names(&database).await.unwrap();
-        assert_eq!(applied.last().unwrap(), "m20261031_053957_ddns_per_record_limit");
-        // Verify 0.28.3 schema column ddns_jobs.max_ips_per_record is preserved.
-        database
-            .execute_unprepared("SELECT max_ips_per_record FROM ddns_jobs LIMIT 0")
+        let sql = "SELECT t.name || '.' || c.name AS column_name
+                   FROM sqlite_schema AS t JOIN pragma_table_info(t.name) AS c
+                   WHERE t.type = 'table' AND t.name NOT LIKE 'sqlite_%'
+                   ORDER BY column_name";
+        db.query_all(Statement::from_string(db.get_database_backend(), sql))
             .await
-            .unwrap();
-
-        // Step 2: roll back from 0.28.3 to the previous release boundary (0.26.0).
-        let state_0283 =
-            resolve_current_state(applied.last().unwrap(), &all_migrations, RELEASE_BOUNDARIES)
-                .unwrap();
-        let target_0260 = build_rollback_targets(&state_0283, &all_migrations, RELEASE_BOUNDARIES)
             .unwrap()
             .into_iter()
-            .find(|target| target.version == "0.26.0")
-            .unwrap();
-        let plan_0260 = build_rollback_plan(&state_0283, &target_0260, &all_migrations).unwrap();
-        assert_eq!(plan_0260.steps, 1);
-        assert_eq!(plan_0260.rollback_migrations, vec!["m20261031_053957_ddns_per_record_limit"]);
+            .map(|row| row.try_get_by_index(0).unwrap())
+            .collect()
+    }
 
-        execute_rollback_plan(&database, &plan_0260).await.unwrap();
+    #[tokio::test]
+    async fn execute_rollback_plan_moves_database_to_target_boundary() {
+        let database = migrated_database(None).await;
+        let all_migrations = migration_names();
+        let mut applied = applied_migration_names(&database).await.unwrap();
+        assert_eq!(applied, all_migrations);
 
-        let applied_0260 = applied_migration_names(&database).await.unwrap();
-        assert_eq!(applied_0260.last().unwrap(), "m20261008_240001_wan_link_health_check");
+        // Undo any unreleased migrations first, then roll back one release.
+        for boundary in RELEASE_BOUNDARIES.iter().rev() {
+            let head = applied.last().unwrap();
+            if head == boundary.terminal_migration {
+                continue;
+            }
+
+            let state = resolve_current_state(head, &all_migrations, RELEASE_BOUNDARIES).unwrap();
+            let targets =
+                build_rollback_targets(&state, &all_migrations, RELEASE_BOUNDARIES).unwrap();
+            let target = targets.first().unwrap();
+            assert_eq!(target.version, boundary.version);
+            let plan = build_rollback_plan(&state, target, &all_migrations).unwrap();
+            let expected: Vec<_> = applied
+                .iter()
+                .rev()
+                .take_while(|name| *name != boundary.terminal_migration)
+                .cloned()
+                .collect();
+            assert_eq!(plan.steps as usize, expected.len());
+            assert_eq!(plan.rollback_migrations, expected);
+
+            execute_rollback_plan(&database, &plan).await.unwrap();
+            applied = applied_migration_names(&database).await.unwrap();
+            assert_eq!(applied.last().unwrap(), boundary.terminal_migration);
+            assert_eq!(applied, all_migrations[..applied.len()]);
+
+            // Compare the rolled-back schema with a fresh install at this boundary.
+            let fresh = migrated_database(Some(applied.len() as u32)).await;
+            assert_eq!(schema_columns(&database).await, schema_columns(&fresh).await);
+        }
     }
 }
