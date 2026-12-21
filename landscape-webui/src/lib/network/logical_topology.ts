@@ -1,8 +1,15 @@
+import type { ServiceEditorKey } from "./services";
+import {
+  wanConnectionState,
+  wanIssues,
+  type LogicalWanState,
+  type LoadState,
+  type WanIssue,
+} from "./logical_wan";
 import { lanIface, lanVid } from "./lan";
-import type { NetDev } from "@/lib/network/dev";
+import { isDockerBridge, type NetDev } from "@/lib/network/dev";
 import {
   healthFamilies,
-  wanLinkEnabled,
   wanLinkName,
   type WanLink,
 } from "@/lib/network/wan/wan_link";
@@ -10,6 +17,7 @@ import {
   type IfaceRealtimeStat,
   type IpRealtimeStat,
   type LanDeviceView,
+  type LanNetworkMode,
   type LanTopology,
   type LanSviStatus,
   type RouteStatusView,
@@ -22,6 +30,7 @@ export type LogicalNodeKind =
   "wan_link" | "router" | "lan_network" | "lan_client" | "lan_clients";
 
 export interface LogicalServiceBadge {
+  editor: ServiceEditorKey;
   key: string;
   label: string;
   status?: ServiceStatus;
@@ -34,6 +43,9 @@ export interface LogicalWanLinkData {
   manageIfaceName: string;
   isPppd: boolean;
   sharedPort?: boolean;
+  state: LogicalWanState;
+  issues: WanIssue[];
+  wr?: ServiceStatus;
   online: boolean;
   missing?: boolean;
   defaultRoute: boolean;
@@ -61,6 +73,9 @@ export interface LogicalRouterData {
 export interface LogicalLanNetworkData {
   kind: "lan_network";
   networkId: string;
+  mode:
+    "vlan" | "bridge" | "direct_iface" | "existing_bridge" | "docker_bridge";
+  ifaceName?: string;
   vid?: number;
   title: string;
   online: boolean;
@@ -133,6 +148,10 @@ export interface LogicalGraphInput {
   svis?: LanSviStatus[];
   devs: NetDev[];
   wanLinks: WanLink[];
+  deviceLoadState?: LoadState;
+  statusLoadState?: LoadState;
+  wrLoadState?: LoadState;
+  wrStatuses?: Map<string, ServiceStatus>;
   wanStatuses: Map<string, WanLinkStatus>;
   wanHealths: Map<string, WanLinkHealthState>;
   routeStatus?: RouteStatusView;
@@ -232,6 +251,19 @@ function computeDeviceSpeed(
   return { egressBps, ingressBps, activeConns };
 }
 
+// A LAN can bind an existing bridge without managing it or its ports.
+function logicalLanMode(
+  mode: LanNetworkMode,
+  dev?: NetDev,
+): LogicalLanNetworkData["mode"] {
+  if (mode.t === "vlan_filtering") return "vlan";
+  if (mode.create_bridge) return "bridge";
+  if (isDockerBridge(mode.iface_name)) return "docker_bridge";
+  if (dev?.dev_kind === "bridge" || dev?.create_dev_type?.t === "bridge")
+    return "existing_bridge";
+  return "direct_iface";
+}
+
 export function buildLogicalTopology(input: LogicalGraphInput): {
   nodes: LogicalGraphNode[];
   edges: LogicalGraphEdge[];
@@ -304,6 +336,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     if (link.nat.enable && link.session.v4.enable) {
       services.push({
         key: "nat4",
+        editor: "nat",
         label: "NAT4",
         status: sectionStatus(link.nat.enable, status?.nat4),
       });
@@ -311,6 +344,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     if (link.nat.enable && link.session.pd.enable) {
       services.push({
         key: "nat6",
+        editor: "nat",
         label: "NAT6",
         status: sectionStatus(link.nat.enable, status?.nat6),
       });
@@ -318,13 +352,15 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     if (link.session.pd.enable) {
       services.push({
         key: "pd",
-        label: "PD",
+        editor: "ipv6pd",
+        label: "IPv6-PD",
         status: sectionStatus(link.session.pd.enable, status?.pd),
       });
     }
     if (link.firewall.enable) {
       services.push({
         key: "fw",
+        editor: "firewall",
         label: "FW",
         status: sectionStatus(link.firewall.enable, status?.firewall),
       });
@@ -332,19 +368,49 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     if (link.mss.enable) {
       services.push({
         key: "mss",
+        editor: "mss_clamp",
         label: "MSS",
         status: sectionStatus(link.mss.enable, status?.mss),
       });
     }
 
     const metric = metricForIface(ifaceName);
-    const missing = !liveDev?.present && !attachDev?.present;
-    const online =
-      !missing &&
-      wanLinkEnabled(link) &&
-      ((status?.session?.t === "running" &&
-        (status.state === "running" || status.state === "degraded")) ||
-        (!status?.session && Boolean(v4Route || v6Route)));
+    const state = wanConnectionState(
+      link,
+      attachDev,
+      status,
+      Boolean(v4Route || v6Route),
+      input.deviceLoadState,
+      input.statusLoadState,
+    );
+    const online = state === "connected";
+    const wr =
+      input.wrLoadState === "ready" && liveDev?.present
+        ? input.wrStatuses?.get(link.section_iface_name())
+        : undefined;
+    const issues = wanIssues(
+      link,
+      state,
+      status,
+      Boolean(liveDev?.present),
+      wr,
+      input.wrLoadState ?? "pending",
+      {
+        IPv4: v4Route?.health ?? undefined,
+        IPv6: v6Route?.health ?? undefined,
+      },
+    );
+    if (online) {
+      for (const svc of services) {
+        if (svc.key !== "pd" && svc.status?.t === "failed")
+          issues.push({
+            key: "service",
+            editor: svc.editor,
+            tone: "warning",
+            params: { service: svc.label },
+          });
+      }
+    }
     const title = wanLinkName(link);
 
     const node: LogicalGraphNode = {
@@ -360,7 +426,10 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         isPppd,
         sharedPort,
         online,
-        missing,
+        state,
+        issues,
+        wr,
+        missing: state === "missing",
         defaultRoute: Boolean(
           v4Route?.info.default_route || v6Route?.info.default_route,
         ),
@@ -428,6 +497,9 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         kind: "lan_network",
         title,
         networkId: network.id,
+        mode: logicalLanMode(network.mode, dev),
+        ifaceName:
+          network.mode.t === "interface" ? network.mode.iface_name : undefined,
         vid,
         online: lanOnline,
         missing: index === undefined,

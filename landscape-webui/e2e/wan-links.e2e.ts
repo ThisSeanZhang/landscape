@@ -188,7 +188,7 @@ test("manage tagged links independently on a shared WAN interface", async ({
   await expect(parent.locator(".service-pill")).toHaveText(["WR"]);
   await expect(first.locator(".service-pill")).toHaveText([
     "IPv4",
-    "PD",
+    "IPv6-PD",
     "MSS",
     "HC",
     "NAT",
@@ -218,10 +218,6 @@ test("manage tagged links independently on a shared WAN interface", async ({
     vlan: { t: "qinq", s_vid: 100, c_vid: 41, c_pcp: 4, outer_tpid: 0x88a8 },
   });
   await second.getByText("FW", { exact: true }).click();
-  const settings = page.getByRole("region", { name: "Link settings" });
-  await expect(settings.getByRole("button")).toHaveCount(5);
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await settings.getByRole("button", { name: "Firewall" }).click();
   await dialog.getByRole("switch", { name: "Enable", exact: true }).click();
   await dialog.getByRole("button", { name: "Update" }).click();
   await expect(dialog).toHaveCount(0);
@@ -229,6 +225,9 @@ test("manage tagged links independently on a shared WAN interface", async ({
     firewall: { enable: true },
     vlan: { c_vid: 41 },
   });
+  await second.getByText("Backup", { exact: true }).click();
+  const settings = page.getByRole("region", { name: "Link settings" });
+  await expect(settings.getByRole("button")).toHaveCount(5);
   await settings
     .getByRole("button", { name: "Access and IP Settings" })
     .click();
@@ -289,8 +288,8 @@ test("create a single-tag native PPPoE link and switch it to static IP on mobile
     vlan: { t: "single", vid: 41, pcp: 0 },
   });
   await page.getByRole("button", { name: "Close", exact: true }).last().click();
-  await link.getByText("PD", { exact: true }).click();
-  await page.getByRole("button", { name: "Access and IP Settings" }).click();
+  await link.getByText("IPv6-PD", { exact: true }).click();
+  await expect(dialog.getByRole("switch", { name: "IPv6" })).toBeInViewport();
   await page.getByTestId("wan-access").click();
   await page.getByText("Static IP", { exact: true }).last().click();
   await dialog.getByPlaceholder("IPv4").first().fill("192.0.2.10");
@@ -822,15 +821,7 @@ test("editing an existing PPPD service initializes the form on first open", asyn
   await page.goto("/topology/physical");
   const ppp = page.locator('[data-wan-id="existing-ppp"]');
   await expect(ppp.getByText("WR", { exact: true })).toBeVisible();
-  await ppp.getByText("PD", { exact: true }).click();
-  const settings = page.getByRole("region", { name: "Link settings" });
-  await expect(settings.getByRole("button", { name: "IPv6 PD" })).toHaveCount(
-    0,
-  );
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await settings
-    .getByRole("button", { name: "Access and IP Settings" })
-    .click();
+  await ppp.getByText("IPv6-PD", { exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Edit PPPD Service")).toBeVisible();
   const iface = dialog.getByRole("textbox").nth(1);
@@ -930,9 +921,7 @@ test("WR follows its interface while IPv4 and PD show independent link status", 
   await expect(vlan).toHaveAccessibleName("WAN Route · Disabled");
   await vlan.click();
   const panel = page.getByTestId("topology-detail-5");
-  await expect(panel.getByRole("button", { name: "WAN Route" })).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await panel.getByRole("button", { name: "WAN Route" }).click();
+  await expect(panel).toHaveCount(0);
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("switch")).toBeEnabled();
   await expect(dialog.getByRole("switch")).not.toBeChecked();
@@ -942,9 +931,15 @@ test("WR follows its interface while IPv4 and PD show independent link status", 
   await expect(link.getByText("IPv4", { exact: true })).toHaveAccessibleName(
     "IPv4 · Running",
   );
-  const pd = link.getByText("PD", { exact: true });
-  await expect(pd).toHaveAccessibleName("IPv6 PD · Failed");
+  const pd = link.getByText("IPv6-PD", { exact: true });
+  await expect(pd).toHaveAccessibleName("IPv6-PD · Failed");
   await pd.click();
+  await expect(dialog.getByRole("switch", { name: "IPv6" })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await link.getByText("IPv4", { exact: true }).click();
+  await expect(dialog.getByRole("switch", { name: "IPv4" })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await link.getByText("Dual", { exact: true }).click();
   await expect(panel.getByText("Degraded")).toBeVisible();
   await expect(panel.getByRole("button", { name: "WAN Route" })).toHaveCount(0);
   await expect(dialog).toHaveCount(0);
@@ -1057,6 +1052,7 @@ test("interface actions and service indicators stay aligned across nested rows",
     for (const column of [
       tree.getByText("WR", { exact: true }),
       tree.getByText("IPv4", { exact: true }),
+      tree.getByText("IPv6-PD", { exact: true }),
       tree.getByText("FW", { exact: true }),
       actions,
     ]) {
@@ -1072,4 +1068,76 @@ test("interface actions and service indicators stay aligned across nested rows",
       true,
     );
   }
+});
+
+test("logical WAN keeps a connected VLAN online and directs WR fixes to its interface", async ({
+  page,
+}) => {
+  await mockNic(page, "wan", true);
+  const endpoint = "**/api/v1/services/wan-links";
+  const links = ["main", "spare"].map((name, index) => ({
+    id: name,
+    name,
+    attach_iface_name: "guest",
+    session: {
+      kind: { t: "ethernet" },
+      v4: { enable: index === 0, model: { t: "dhcp_client" } },
+      pd: { enable: index === 0 },
+    },
+    update_at: 1,
+  }));
+  await page.route(endpoint, (route) =>
+    route.fulfill({ json: { data: links } }),
+  );
+  await page.route(endpoint + "/status", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          main: {
+            state: "running",
+            session: { t: "running" },
+            ipv4: { t: "running" },
+            pd: { t: "running" },
+          },
+        },
+      },
+    }),
+  );
+  await page.route("**/api/v1/services/wan/status", (route) =>
+    route.fulfill({
+      json: { data: { eth0: { t: "running" }, guest: { t: "disabled" } } },
+    }),
+  );
+  await page.goto("/topology/logical");
+  const main = page.locator(".is-wan_link").filter({ hasText: "main" });
+  const spare = page.locator(".is-wan_link").filter({ hasText: "spare" });
+  await expect(main).toContainText("Connected");
+  await expect(main).toContainText("WR disabled on guest");
+  await expect(spare).toContainText("Disabled");
+  await expect(spare).not.toContainText("WR");
+  await page.route("**/api/v1/services/wan/guest", (route) =>
+    route.fulfill({
+      json: { data: { iface_name: "guest", enable: false, update_at: 1 } },
+    }),
+  );
+  await main.getByText("WR disabled on guest").click();
+  await expect(page.getByRole("dialog").getByRole("switch")).toBeEnabled();
+  await expect(page.locator(".logical-side-panel")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await main.getByRole("button", { name: "IPv6-PD · Running" }).press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("switch", { name: "IPv6" })).toBeFocused();
+  await expect(dialog.getByRole("switch", { name: "IPv4" })).toBeChecked();
+  await expect(page.locator(".logical-side-panel")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await main.getByText("main", { exact: true }).click();
+  await page
+    .getByRole("button", { name: "Manage WAN routing on guest" })
+    .click();
+  await expect(
+    page
+      .getByTestId("topology-detail-5")
+      .getByRole("button", { name: "WAN Route" }),
+  ).toBeVisible();
 });

@@ -20,8 +20,12 @@ import { useLanDeviceStore } from "@/stores/network/lan_device";
 import { useDHCPv4ConfigStore } from "@/stores/network/status_dhcp_v4";
 import { useLanIPv6Store } from "@/stores/network/status_lan_ipv6";
 import { useTopologyMetricsStore } from "@/stores/network/topology_metrics";
+import { useRouteWanConfigStore } from "@/stores/network/status_route_wan";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 import LogicalDetailPanel from "./LogicalDetailPanel.vue";
+import ServiceEditor from "../ServiceEditor.vue";
+import type { ServiceEditorKey } from "@/lib/network/services";
+import type { WanLink } from "@/lib/network/wan/wan_link";
 import LogicalNode from "./LogicalNode.vue";
 
 const props = withDefaults(defineProps<{ initialShowClients?: boolean }>(), {
@@ -33,6 +37,7 @@ const themeVars = useThemeVars();
 const lanTopology = useLanTopologyStore();
 const ifaceNodeStore = useIfaceNodeStore();
 const wanLinkStore = useWanLinkStore();
+const wrStore = useRouteWanConfigStore();
 const topologyMetrics = useTopologyMetricsStore();
 const lanDeviceStore = useLanDeviceStore();
 const dhcpv4Store = useDHCPv4ConfigStore();
@@ -67,6 +72,10 @@ const { width, height } = useElementSize(containerRef);
 const surfaceRef = ref<HTMLElement>();
 
 const compact = computed(() => width.value > 0 && width.value < 760);
+const editing = ref<{ service: ServiceEditorKey; link: WanLink }>();
+function openEditor(service: ServiceEditorKey, link: WanLink) {
+  editing.value = { service, link };
+}
 const selectedEntry = ref<string>();
 const selectedNodeId = ref<string | null>(null);
 const measuredHeights = ref<Map<string, number>>(new Map());
@@ -81,6 +90,10 @@ const graphData = computed(() =>
     svis: lanTopology.status?.svis,
     wanLinks: wanLinkStore.links,
     wanStatuses: wanLinkStore.status,
+    deviceLoadState: ifaceNodeStore.loadState,
+    statusLoadState: wanLinkStore.statusLoadState,
+    wrLoadState: wrStore.loadState,
+    wrStatuses: wrStore.status,
     wanHealths: wanLinkStore.health,
     routeStatus: wanLinkStore.routeStatus,
     ifaceStats: topologyMetrics.iface_stats,
@@ -144,7 +157,8 @@ function selectNode(id: string | null, entry?: string) {
 }
 
 useEventListener("keydown", (event) => {
-  if (event.key === "Escape" && selectedNodeId.value) selectNode(null);
+  if (event.key === "Escape" && !editing.value && selectedNodeId.value)
+    selectNode(null);
 });
 
 // Use the rendered bounds so opening a panel never changes the graph's zoom.
@@ -403,6 +417,7 @@ const flowStyle = computed(() => ({
           @keydown.space.prevent="selectNode(node.id)"
         >
           <LogicalNode
+            @edit="openEditor"
             :data="node.data"
             @client="selectNode(node.id, $event)"
             :selected="selectedNodeId === node.id"
@@ -428,6 +443,7 @@ const flowStyle = computed(() => ({
       >
         <template #node-logical="nodeProps">
           <LogicalNode
+            @edit="openEditor"
             :data="nodeProps.data.node"
             role="button"
             tabindex="0"
@@ -460,6 +476,13 @@ const flowStyle = computed(() => ({
         />
       </VueFlow>
     </div>
+    <ServiceEditor
+      v-if="editing"
+      :service="editing.service"
+      :link="editing.link"
+      :iface-name="editing.link.section_iface_name()"
+      @close="editing = undefined"
+    />
     <LogicalDetailPanel
       v-if="detail && selectedNodeId"
       class="logical-side-panel"
@@ -534,6 +557,11 @@ const flowStyle = computed(() => ({
   stroke-width: 2;
   stroke: var(--lt-muted);
   transition: opacity 0.18s ease;
+}
+
+.logical-flow
+  :deep(.vue-flow__edge.edge-tone-wan:not(.is-active) .vue-flow__edge-path) {
+  stroke-dasharray: 4 5;
 }
 
 .logical-flow

@@ -34,6 +34,7 @@ const wanLinkStore = useWanLinkStore();
 const devices = useIfaceNodeStore();
 
 const iface_info = defineProps<{
+  focusPd?: boolean;
   iface_name: string;
   linkId?: string;
   create?: boolean;
@@ -293,6 +294,7 @@ function select_ip_model(value: WanIpMode) {
         </label>
       </template>
       <WanIpSections
+        :focus-pd="focusPd"
         v-if="iface_data.ip_model.t !== WanIpMode.Nothing"
         v-model:ipv4="iface_data.enable"
         v-model:default4="iface_data.ip_model.default_router"

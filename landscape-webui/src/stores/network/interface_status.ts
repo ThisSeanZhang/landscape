@@ -9,14 +9,27 @@ export function defineInterfaceStatusStore<Id extends string>(
   return defineStore(id, () => {
     const status = ref(new Map<string, ServiceStatus>());
 
+    const loadState = ref<"pending" | "ready" | "failed">("pending");
+    let latestRequest = 0;
+
     async function UPDATE_INFO() {
-      status.value = await fetchStatus();
+      const id = ++latestRequest;
+      try {
+        const result = await fetchStatus();
+        if (id !== latestRequest) return;
+        status.value = result;
+        loadState.value = "ready";
+      } catch (error) {
+        if (id !== latestRequest) return;
+        loadState.value = "failed";
+        throw error;
+      }
     }
 
     function GET_STATUS_BY_IFACE_NAME(name: string) {
       return computed(() => status.value.get(name));
     }
 
-    return { UPDATE_INFO, GET_STATUS_BY_IFACE_NAME };
+    return { UPDATE_INFO, GET_STATUS_BY_IFACE_NAME, loadState, status };
   });
 }

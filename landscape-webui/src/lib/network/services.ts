@@ -132,3 +132,13 @@ export class ServiceExhibitSwitch {
     }
   }
 }
+
+export type ServiceEditorKey =
+  | "ip_config"
+  | "ipv6pd"
+  | "health_check"
+  | "mss_clamp"
+  | "nat"
+  | "firewall"
+  | "route_wan"
+  | "wifi";

@@ -853,7 +853,17 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
     "routing/status": {
       ipv4_wan: [],
       ipv6_wan: [],
-      ipv4_lan: [],
+      ipv4_lan: [
+        {
+          owner: "office",
+          info: {
+            iface_name: "ld_sw.10",
+            iface_ip: "192.168.10.1",
+            prefix: 24,
+            ifindex: 10,
+          },
+        },
+      ],
       ipv6_lan: [],
     },
     "wan-links": [
@@ -903,6 +913,9 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
   const clients = toolbar.getByRole("button", { name: "Clients" });
   await expect(clients).toHaveAttribute("aria-pressed", "false");
   const lan = map.locator(".is-lan_network");
+  await expect(lan).toContainText("VLAN 10");
+  await expect(lan).toContainText("192.168.10.1/24");
+  await expect(lan).not.toContainText("ld_sw");
   await expect(lan).toContainText("8/9 online");
   await expect(map.locator(".is-lan_clients")).toHaveCount(0);
   const bounds = (await map.boundingBox())!;
@@ -911,6 +924,7 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
   expect(tools.x - bounds.x).toBeCloseTo(12, 0);
   await lan.click();
   const panel = page.locator(".logical-side-panel");
+  await expect(panel).toContainText("VLAN network");
   await expect(panel.getByRole("button", { name: "Manage LAN" })).toBeVisible();
   await expect(page).toHaveURL("/");
   await expect(map).toHaveJSProperty("clientWidth", bounds.width - 2);

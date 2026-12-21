@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, type Component } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
 import { ChevronRightIcon } from "@/icons";
@@ -7,6 +7,7 @@ import { changeColor } from "seemly";
 import type { ServiceStatus } from "@landscape-router/types/api/schemas";
 import type { NetDev } from "@/lib/network/dev";
 import {
+  type ServiceEditorKey,
   ServiceExhibitSwitch,
   get_service_status_color,
   get_service_status_label,
@@ -17,14 +18,7 @@ import {
   wanServiceStatus,
 } from "@/lib/network/wan/wan_link";
 import { useWanLinkStore } from "@/stores/network/wan_link";
-import FirewallServiceEditModal from "@/components/firewall/FirewallServiceEditModal.vue";
-import HealthCheckEditModal from "@/components/network/health_check/HealthCheckEditModal.vue";
-import IpConfigModal from "@/components/network/ipconfig/IpConfigModal.vue";
-import PppdConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
-import MSSClampServiceEditModal from "@/components/network/mss_clamp/MSSClampServiceEditModal.vue";
-import NATEditModal from "@/components/nat/NATEditModal.vue";
-import RouteWanServiceEditModal from "@/components/network/route/wan/RouteWanServiceEditModal.vue";
-import WifiServiceEditModal from "@/components/network/wifi/WifiServiceEditModal.vue";
+import ServiceEditor from "./ServiceEditor.vue";
 import { useRouteWanConfigStore } from "@/stores/network/status_route_wan";
 import { useWifiConfigStore } from "@/stores/network/status_wifi";
 
@@ -45,7 +39,7 @@ const theme = useThemeVars();
 const wan = useWanLinkStore();
 const wifi = useWifiConfigStore();
 const wanRoute = useRouteWanConfigStore();
-const editing = ref<string>();
+const editing = ref<ServiceEditorKey>();
 const show = computed(() => new ServiceExhibitSwitch(node));
 const link = computed(() => {
   if (deviceOnly) return undefined;
@@ -74,7 +68,7 @@ watch(
 );
 
 interface Badge {
-  key: string;
+  key: ServiceEditorKey | "ipv4";
   short: string;
   label: string;
   status?: ServiceStatus;
@@ -109,7 +103,7 @@ const badges = computed(() => {
       },
       {
         key: "ipv6pd",
-        short: "PD",
+        short: "IPv6-PD",
         label: t("topology.panel.runtime_pd"),
         status: address(pd, status?.pd),
       },
@@ -176,11 +170,9 @@ const badges = computed(() => {
 });
 
 interface Setting {
-  key: string;
+  key: ServiceEditorKey;
   label: string;
   summary: string;
-  editor: Component;
-  props: Record<string, unknown>;
   disabled?: boolean;
 }
 
@@ -191,35 +183,20 @@ const settings = computed(() => {
   const toggle = (enabled: boolean) =>
     t(enabled ? "common.enabled" : "common.disabled");
   if (current) {
-    const name = {
-      iface_name: current.section_iface_name(),
-      linkId: current.id,
-    };
-    const iface = { ...name, zone: node.zone_type };
-    const pppd = current.session.kind.t === "pppd";
     const families = [
       current.session.v4.enable && "IPv4",
-      current.session.pd.enable && "PD",
+      current.session.pd.enable && "IPv6-PD",
     ].filter(Boolean);
     linkSettings.push(
       {
         key: "ip_config",
         label: t("topology.panel.open_ip_config"),
         summary: wanLinkEnabled(current) ? families.join(" + ") : toggle(false),
-        editor: pppd ? PppdConfigModal : IpConfigModal,
-        props: pppd
-          ? {
-              attach_iface_name: current.attach_iface_name,
-              origin_value: current,
-            }
-          : iface,
       },
       {
         key: "health_check",
         label: t("topology.panel.open_health_check"),
         summary: toggle(current.health_check.enable),
-        editor: HealthCheckEditModal,
-        props: name,
       },
       {
         key: "mss_clamp",
@@ -227,22 +204,16 @@ const settings = computed(() => {
         summary: current.mss.enable
           ? String(current.mss.clamp_size)
           : toggle(false),
-        editor: MSSClampServiceEditModal,
-        props: name,
       },
       {
         key: "nat",
         label: t("topology.panel.open_nat"),
         summary: toggle(current.nat.enable),
-        editor: NATEditModal,
-        props: iface,
       },
       {
         key: "firewall",
         label: t("topology.panel.open_firewall"),
         summary: toggle(current.firewall.enable),
-        editor: FirewallServiceEditModal,
-        props: iface,
       },
     );
   }
@@ -256,8 +227,6 @@ const settings = computed(() => {
             wanRoute.GET_STATUS_BY_IFACE_NAME(routeIface.value).value,
             t,
           ),
-      editor: RouteWanServiceEditModal,
-      props: { iface_name: routeIface.value, zone: node.zone_type },
       disabled: node.virtual,
     });
   if (!linkId && show.value.wifi)
@@ -268,8 +237,6 @@ const settings = computed(() => {
         wifi.GET_STATUS_BY_IFACE_NAME(node.name).value,
         t,
       ),
-      editor: WifiServiceEditModal,
-      props: { iface_name: node.name, zone: node.zone_type },
     });
   return [
     {
@@ -280,6 +247,10 @@ const settings = computed(() => {
     { key: "iface", label: t("topology.panel.services"), items: ifaceSettings },
   ].filter((group) => group.items.length);
 });
+
+function isLocked(item: Badge) {
+  return item.key === "route_wan" && node.virtual;
+}
 
 function badgeLabel(item: Badge) {
   return [item.label, get_service_status_label(item.status, t), item.verdict]
@@ -317,36 +288,47 @@ function pillStyle(status?: ServiceStatus) {
         <span class="service-state">{{ item.summary }}</span>
         <n-icon :component="ChevronRightIcon" aria-hidden="true" />
       </button>
-      <component
-        v-for="item in group.items"
-        :key="item.key"
-        :is="item.editor"
-        v-bind="item.props"
-        :show="editing === item.key"
-        @update:show="
-          (open: boolean) => {
-            if (!open && editing === item.key) editing = undefined;
-          }
-        "
-        @refresh="emit('refresh')"
-      />
     </section>
   </template>
   <div v-else-if="badges.length" class="service-pills">
     <n-tooltip v-for="item in badges" :key="item.key" trigger="hover">
       <template #trigger>
-        <span
-          class="service-pill"
-          role="img"
+        <button
+          type="button"
+          class="service-pill nodrag"
+          :aria-disabled="isLocked(item)"
+          @click.stop="
+            !isLocked(item) &&
+            (editing = item.key === 'ipv4' ? 'ip_config' : item.key)
+          "
+          @keydown.enter.stop
+          @keydown.space.stop
           :aria-label="badgeLabel(item)"
           :data-testid="`topology-node-${linkId ?? node.index}-service-${item.key}`"
           :style="pillStyle(item.status)"
-          >{{ item.short }}</span
         >
+          {{ item.short }}
+        </button>
       </template>
-      {{ badgeLabel(item) }}
+      {{ badgeLabel(item) }} ·
+      {{
+        t(
+          isLocked(item)
+            ? "pppoe.service_locked_hint"
+            : "topology.panel.click_configure",
+        )
+      }}
     </n-tooltip>
   </div>
+  <ServiceEditor
+    v-if="editing"
+    :service="editing"
+    :link="link"
+    :zone="node.zone_type"
+    :iface-name="routeIface ?? node.name"
+    @close="editing = undefined"
+    @refresh="emit('refresh')"
+  />
 </template>
 <style scoped>
 .service-pills {
@@ -354,7 +336,15 @@ function pillStyle(status?: ServiceStatus) {
   flex-wrap: wrap;
   gap: 6px;
 }
+.service-pill:not([aria-disabled="true"]):is(:hover, :focus-visible) {
+  outline: 1px solid currentColor;
+  outline-offset: 1px;
+}
+.service-pill[aria-disabled="true"] {
+  cursor: not-allowed;
+}
 .service-pill {
+  cursor: pointer;
   font-family: inherit;
   font-size: 11px;
   font-weight: 600;

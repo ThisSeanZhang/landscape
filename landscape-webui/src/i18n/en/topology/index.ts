@@ -63,7 +63,8 @@ export default {
     runtime_status: "Runtime status",
     runtime_connected: "Connected",
     runtime_v4: "IPv4",
-    runtime_pd: "IPv6 PD",
+    click_configure: "Click to configure",
+    runtime_pd: "IPv6-PD",
     runtime_ipv6: "IPv6",
     runtime_nat4: "NAT4",
     runtime_nat6: "NPT6",
@@ -164,6 +165,64 @@ export default {
   mode_physical_desc:
     "Manage physical interfaces, LAN networks, memberships and services",
   logical: {
+    attach_iface: "Access interface",
+    manage_wr: "Manage WAN routing on {iface}",
+    wan_state: {
+      disabled: "Disabled",
+      unknown: "Unknown",
+      loading: "Loading",
+      missing: "Missing interface",
+      no_carrier: "No carrier",
+      starting: "Connecting",
+      dialing: "Dialing",
+      stopping: "Stopping",
+      stopped: "Stopped",
+      failed: "Failed",
+      dial_failed: "Dial failed",
+      connected: "Connected",
+    },
+    wan_issue: {
+      wr_disabled: "WR disabled on {iface}",
+      wr_failed: "WR failed on {iface}",
+      wr_missing: "WR not configured on {iface}",
+      wr_unknown: "WR status unknown on {iface}",
+      wr_stopped: "WR stopped on {iface}",
+      waiting_ppp: "Waiting for {iface}",
+      health: "{family} health check unhealthy",
+      ipv4: "IPv4 address acquisition failed",
+      pd: "IPv6 prefix delegation failed",
+      service: "{service} failed",
+    },
+    wan_hint: {
+      disabled:
+        "Enable address acquisition in the access and IP settings to use this link.",
+      unknown: "Could not read the link status. Refresh to try again.",
+      missing:
+        "Check the device and the configured interface name for {iface}.",
+      no_carrier:
+        "Check that {iface} is up, then check its cable and upstream port.",
+      dial_failed:
+        "Check the dial logs, PPPoE credentials and access settings.",
+      failed: "Review the runtime status and check access and IP settings.",
+      stopped:
+        "The session has stopped. Check access settings and service logs.",
+      wr_disabled:
+        "Traffic forwarding on {iface} is affected. Enable WAN routing in the interface settings.",
+      wr_missing:
+        "Configure WAN routing in the interface settings for {iface}.",
+      wr_failed:
+        "Check the WAN routing logs for {iface} to diagnose the failure.",
+      wr_stopped:
+        "Check the WAN routing settings and service logs for {iface}.",
+      wr_unknown:
+        "Could not read the WAN routing status. Refresh to try again.",
+      waiting_ppp:
+        "WAN routing status will appear once the PPP interface exists.",
+      health: "Check {family} probe targets and upstream connectivity.",
+      ipv4: "Check IPv4 settings and the upstream connection.",
+      pd: "Check IPv6 PD settings and upstream prefix delegation.",
+      service: "Check the {service} settings and service logs.",
+    },
     default_route: "Default Route",
     router_core_subtitle: "Router Core",
     clients_short: "Online",

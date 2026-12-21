@@ -18,6 +18,7 @@ import { computed, ComputedRef, ref, toRaw } from "vue";
  */
 export const useWanLinkStore = defineStore("wan_link", () => {
   const loaded = ref(false);
+  const statusLoadState = ref<"pending" | "ready" | "failed">("pending");
   const links = ref<WanLink[]>([]);
   const status = ref<Map<string, WanLinkStatus>>(
     new Map<string, WanLinkStatus>(),
@@ -39,6 +40,7 @@ export const useWanLinkStore = defineStore("wan_link", () => {
       links.value = links_result;
       loaded.value = true;
     }
+    statusLoadState.value = status_result === undefined ? "failed" : "ready";
     if (status_result !== undefined) {
       status.value = status_result;
     }
@@ -133,6 +135,7 @@ export const useWanLinkStore = defineStore("wan_link", () => {
     links,
     byId,
     loaded,
+    statusLoadState,
     status,
     health,
     routeStatus,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onMounted, useTemplateRef } from "vue";
 import LanFieldLabel from "../topology/lan/LanFieldLabel.vue";
 import { useI18n } from "vue-i18n";
 import { formatMacAddress, generateValidMAC } from "@/lib/util";
@@ -8,7 +9,19 @@ const { t } = useI18n();
 const ipv4 = defineModel<boolean>("ipv4", { required: true });
 const default4 = defineModel<boolean>("default4", { required: true });
 const pd = defineModel<WanLink["session"]["pd"]>("pd", { required: true });
-const props = defineProps<{ ppp: boolean; mac?: string | null }>();
+const props = defineProps<{
+  focusPd?: boolean;
+  ppp: boolean;
+  mac?: string | null;
+}>();
+
+const pdSwitch = useTemplateRef("pdSwitch");
+onMounted(() => {
+  if (!props.focusPd) return;
+  const el = pdSwitch.value?.$el as HTMLElement | undefined;
+  el?.focus({ preventScroll: true });
+  el?.scrollIntoView({ block: "center" });
+});
 
 function togglePd(enable: boolean) {
   const current = pd.value;
@@ -46,6 +59,7 @@ function togglePd(enable: boolean) {
     <n-flex align="center" justify="space-between">
       <n-flex align="center">
         <n-switch
+          ref="pdSwitch"
           :value="pd.enable"
           aria-label="IPv6"
           @update:value="togglePd"

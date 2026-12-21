@@ -28,6 +28,7 @@ const frontEndStore = useFrontEndStore();
 const { t } = useI18n();
 const show = defineModel<boolean>("show", { required: true });
 const props = defineProps<{
+  focusPd?: boolean;
   attach_iface_name: string;
   origin_value: WanLink | undefined;
 }>();
@@ -174,6 +175,7 @@ async function confirm_config() {
         </n-form-item>
       </n-form>
       <WanIpSections
+        :focus-pd="focusPd"
         v-model:ipv4="value.enable"
         v-model:default4="value.pppd_config.default_route"
         v-model:pd="value.pd"

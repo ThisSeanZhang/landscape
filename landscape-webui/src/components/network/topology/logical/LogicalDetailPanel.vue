@@ -9,6 +9,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
+import { wanStateTone } from "@/lib/network/logical_wan";
 import { healthFamilies } from "@/lib/network/wan/wan_link";
 import { get_wan_link_runtime_status } from "@/api/network/services/wan_link";
 import {
@@ -36,7 +37,7 @@ const emit = defineEmits<{
   client: [entryId: string];
 }>();
 
-const { t } = useI18n();
+const { t, te } = useI18n();
 const router = useRouter();
 const themeVars = useThemeVars();
 const frontEndStore = useFrontEndStore();
@@ -51,7 +52,9 @@ const runtimeMask: RuntimeMask = (value) =>
   frontEndStore.MASK_INFO(value) || value;
 
 const activeLinkId = computed(() =>
-  props.node.kind === "wan_link" ? props.node.link?.id : undefined,
+  props.node.kind === "wan_link" && props.node.state !== "disabled"
+    ? props.node.link.id
+    : undefined,
 );
 
 async function refreshRuntime(linkId: string) {
@@ -236,22 +239,78 @@ const panelStyle = computed(() => ({
       <!-- WAN Link Detail -->
       <template v-if="node.kind === 'wan_link'">
         <div class="logical-detail__section">
-          <div v-if="node.ipv4" class="logical-detail__kv">
-            <span>IPv4</span><span class="mono">{{ mask(node.ipv4) }}</span>
-          </div>
-          <div v-if="node.ipv6" class="logical-detail__kv">
-            <span>IPv6</span><span class="mono">{{ mask(node.ipv6) }}</span>
+          <div class="logical-detail__kv">
+            <span>{{ t("topology.logical.status") }}</span>
+            <n-tag size="small" :type="wanStateTone[node.state]">{{
+              t(`topology.logical.wan_state.${node.state}`)
+            }}</n-tag>
           </div>
           <div class="logical-detail__kv">
-            <span>{{ t("topology.logical.status") }}</span
-            ><span>{{
-              t(
-                node.online
-                  ? "topology.logical.device_online"
-                  : "topology.logical.device_offline",
-              )
-            }}</span>
+            <span>{{ t("topology.logical.attach_iface") }}</span>
+            <span class="mono">{{ node.link.attach_iface_name }}</span>
           </div>
+          <div v-if="node.online && node.ipv4" class="logical-detail__kv">
+            <span>IPv4</span><span class="mono">{{ mask(node.ipv4) }}</span>
+          </div>
+          <div v-if="node.online && node.ipv6" class="logical-detail__kv">
+            <span>IPv6</span
+            ><span class="mono address">{{ mask(node.ipv6) }}</span>
+          </div>
+          <div
+            v-if="
+              node.wr &&
+              node.state !== 'disabled' &&
+              !node.issues.some((issue) => issue.key.startsWith('wr_'))
+            "
+            class="logical-detail__kv"
+          >
+            <span
+              >{{ t("topology.panel.open_route_wan") }} ·
+              {{ node.link.section_iface_name() }}</span
+            >
+            <n-tag
+              size="small"
+              :type="formatServiceStatus(node.wr, runtimeRt).tone"
+              >{{ formatServiceStatus(node.wr, runtimeRt).text }}</n-tag
+            >
+          </div>
+          <p
+            v-if="te(`topology.logical.wan_hint.${node.state}`)"
+            class="logical-detail__hint"
+          >
+            {{
+              t(`topology.logical.wan_hint.${node.state}`, {
+                iface: node.link.attach_iface_name,
+              })
+            }}
+          </p>
+          <n-alert
+            v-for="issue in node.issues"
+            :key="
+              issue.key + (issue.params.service ?? issue.params.family ?? '')
+            "
+            :type="issue.tone"
+            :show-icon="false"
+            :title="t(`topology.logical.wan_issue.${issue.key}`, issue.params)"
+          >
+            {{ t(`topology.logical.wan_hint.${issue.key}`, issue.params) }}
+            <n-button
+              v-if="issue.key.startsWith('wr_') && !node.isPppd"
+              text
+              type="primary"
+              class="logical-detail__wr-link"
+              @click="
+                router.push({
+                  name: 'routes.topology-physical',
+                  query: { iface: node.manageIfaceName },
+                })
+              "
+            >
+              {{
+                t("topology.logical.manage_wr", { iface: node.manageIfaceName })
+              }}
+            </n-button>
+          </n-alert>
         </div>
       </template>
 
@@ -295,6 +354,14 @@ const panelStyle = computed(() => ({
       <!-- LAN Network Detail -->
       <template v-else-if="node.kind === 'lan_network'">
         <div class="logical-detail__section">
+          <div class="logical-detail__kv">
+            <span>{{ t("lan.mode") }}</span>
+            <span>{{ t(`lan.${node.mode}`) }}</span>
+          </div>
+          <div v-if="node.ifaceName" class="logical-detail__kv">
+            <span>{{ t("lan.linked_iface") }}</span>
+            <span class="mono">{{ node.ifaceName }}</span>
+          </div>
           <div v-if="node.vid" class="logical-detail__kv">
             <span>VID</span><span>{{ node.vid }}</span>
           </div>
@@ -427,7 +494,7 @@ const panelStyle = computed(() => ({
       </template>
 
       <div
-        v-if="node.kind === 'wan_link' || runtimeRows.length"
+        v-if="activeLinkId || runtimeRows.length"
         class="logical-detail__section"
       >
         <h4>{{ t("topology.panel.runtime_status") }}</h4>
@@ -457,7 +524,8 @@ const panelStyle = computed(() => ({
       <!-- Live Traffic Section (if available on node) -->
       <div
         v-if="
-          (node.kind === 'wan_link' || node.kind === 'lan_network') &&
+          ((node.kind === 'wan_link' && node.online) ||
+            node.kind === 'lan_network') &&
           node.metric
         "
         class="logical-detail__section"
@@ -600,6 +668,16 @@ const panelStyle = computed(() => ({
   gap: 14px;
 }
 
+.logical-detail__hint {
+  margin: 0;
+  color: var(--ldp-muted);
+  font-size: 13px;
+}
+.logical-detail__wr-link {
+  display: flex;
+  margin-top: 8px;
+  font-size: 13px;
+}
 .logical-detail__section {
   display: flex;
   flex-direction: column;
