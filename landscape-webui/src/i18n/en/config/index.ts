@@ -9,6 +9,10 @@ import ui from "./ui";
 
 export default {
   directory: "Config Directory",
+  tab_general: "General",
+  tab_dns: "DNS",
+  tab_monitoring: "Monitoring",
+  tab_maintenance: "Maintenance",
   welcome: "Welcome, {username}",
 
   default_enabled: "Default (enabled)",

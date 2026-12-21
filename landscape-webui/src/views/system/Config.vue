@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
 import { usePreferenceStore } from "@/stores/app/preference";
 import { useMetricConfigStore } from "@/stores/system/metric_config";
 import { useDnsConfigStore } from "@/stores/system/dns_config";
 import { useLanHostnameConfigStore } from "@/stores/system/lan_hostname_config";
-import { useMessage } from "naive-ui";
+import { NTab, useMessage, type ScrollbarInst } from "naive-ui";
 import { useI18n } from "vue-i18n";
 
 import { useTimeConfigStore } from "@/stores/system/time_config";
@@ -36,6 +37,61 @@ const dnsStore = useDnsConfigStore();
 const lanHostnameStore = useLanHostnameConfigStore();
 const message = useMessage();
 
+const tabs = [
+  { name: "general", sections: ["ui", "time"] },
+  { name: "dns", sections: ["dns", "doh", "lan-hostname"] },
+  {
+    name: "monitoring",
+    sections: ["connect-metric", "dns-metric", "self-monitor"],
+  },
+  { name: "maintenance", sections: ["password", "backup"] },
+];
+const route = useRoute();
+const scroller = ref<ScrollbarInst>();
+const activeTab = ref("general");
+const linkedSection = ref("");
+const sections = computed(() => {
+  const tab = tabs.find(({ name }) => name === activeTab.value)!;
+  return tab.sections.filter(
+    (id) => id !== "self-monitor" || capabilities.HAS("mem_track"),
+  );
+});
+
+function switchTab(name: string) {
+  linkedSection.value = "";
+  activeTab.value = name;
+  scroller.value?.scrollTo({ top: 0 });
+}
+
+function navigateTabs(event: KeyboardEvent, index: number) {
+  const next = {
+    ArrowRight: (index + 1) % tabs.length,
+    ArrowLeft: (index + tabs.length - 1) % tabs.length,
+    Home: 0,
+    End: tabs.length - 1,
+  }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const name = tabs[next].name;
+  switchTab(name);
+  document.getElementById("tab-" + name)?.focus();
+}
+
+watch(
+  [() => route.query.section, () => route.query.tab],
+  ([section, tab]) => {
+    const id = typeof section === "string" ? section : "";
+    const target = tabs.find(({ sections }) => sections.includes(id));
+    switchTab(
+      target?.name ?? tabs.find(({ name }) => name === tab)?.name ?? "general",
+    );
+    if (target) linkedSection.value = id;
+  },
+  { immediate: true },
+);
+
+// The preceding cards can change height while their settings load.
+const loaded = ref(false);
 const sectionController = createConfigSectionsController(
   [
     {
@@ -135,6 +191,7 @@ async function handleRetrySection(id: ConfigSectionId) {
 
 onMounted(async () => {
   const failed = await sectionController.loadAll();
+  loaded.value = true;
   if (failed.length > 0) {
     for (const id of failed) {
       console.error(
@@ -160,69 +217,125 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="config-container">
-    <div class="main-content">
-      <n-space vertical size="large">
-        <UIConfigCard
-          :load-error="sectionStates.ui.error"
-          :retrying="sectionStates.ui.retrying"
-          @retry="handleRetrySection('ui')"
+  <div class="page-stack config-container">
+    <n-tabs
+      type="line"
+      role="tablist"
+      :aria-label="t('routes.config')"
+      :value="activeTab"
+      @update:value="switchTab"
+    >
+      <n-tab
+        v-for="({ name }, index) in tabs"
+        :key="name"
+        :name="name"
+        :id="'tab-' + name"
+        role="tab"
+        :aria-selected="activeTab === name"
+        :aria-controls="'panel-' + name"
+        :tabindex="activeTab === name ? 0 : -1"
+        @keydown="navigateTabs($event, index)"
+      >
+        {{ t("config.tab_" + name) }}
+      </n-tab>
+    </n-tabs>
+    <n-scrollbar
+      ref="scroller"
+      container-class="settings-scroll"
+      style="min-height: 0"
+    >
+      <div class="settings-body">
+        <section
+          v-show="activeTab === 'general'"
+          role="tabpanel"
+          id="panel-general"
+          aria-labelledby="tab-general"
+        >
+          <UIConfigCard
+            :load-error="sectionStates.ui.error"
+            :retrying="sectionStates.ui.retrying"
+            @retry="handleRetrySection('ui')"
+          />
+          <TimeConfigCard
+            :load-error="sectionStates.time.error"
+            :retrying="sectionStates.time.retrying"
+            @retry="handleRetrySection('time')"
+          />
+        </section>
+        <section
+          v-show="activeTab === 'dns'"
+          role="tabpanel"
+          id="panel-dns"
+          aria-labelledby="tab-dns"
+        >
+          <DNSConfigCard
+            :cache-load-error="sectionStates.dns_cache.error"
+            :cache-retrying="sectionStates.dns_cache.retrying"
+            :doh-load-error="sectionStates.doh.error"
+            :doh-retrying="sectionStates.doh.retrying"
+            @retry-cache="handleRetrySection('dns_cache')"
+            @retry-doh="handleRetrySection('doh')"
+          />
+          <LanHostnameConfigCard
+            :load-error="sectionStates.lan_hostname.error"
+            :retrying="sectionStates.lan_hostname.retrying"
+            @retry="handleRetrySection('lan_hostname')"
+          />
+        </section>
+        <section
+          v-show="activeTab === 'monitoring'"
+          role="tabpanel"
+          id="panel-monitoring"
+          aria-labelledby="tab-monitoring"
+        >
+          <MetricConfigCard
+            kind="connect"
+            :load-error="sectionStates.connect_metric.error"
+            :retrying="sectionStates.connect_metric.retrying"
+            @retry="handleRetrySection('connect_metric')"
+          />
+          <MetricConfigCard
+            kind="dns"
+            :load-error="sectionStates.dns_metric.error"
+            :retrying="sectionStates.dns_metric.retrying"
+            @retry="handleRetrySection('dns_metric')"
+          />
+          <SelfMonitorConfigCard v-if="capabilities.HAS('mem_track')" />
+        </section>
+        <section
+          v-show="activeTab === 'maintenance'"
+          role="tabpanel"
+          id="panel-maintenance"
+          aria-labelledby="tab-maintenance"
+        >
+          <PasswordConfigCard />
+          <BackupConfigCard />
+        </section>
+        <ConfigDirectory
+          :key="activeTab"
+          class="side-nav"
+          :sections="sections"
+          :target="loaded ? linkedSection : ''"
+          @select="linkedSection = ''"
         />
-        <DNSConfigCard
-          :cache-load-error="sectionStates.dns_cache.error"
-          :cache-retrying="sectionStates.dns_cache.retrying"
-          :doh-load-error="sectionStates.doh.error"
-          :doh-retrying="sectionStates.doh.retrying"
-          @retry-cache="handleRetrySection('dns_cache')"
-          @retry-doh="handleRetrySection('doh')"
-        />
-        <TimeConfigCard
-          :load-error="sectionStates.time.error"
-          :retrying="sectionStates.time.retrying"
-          @retry="handleRetrySection('time')"
-        />
-        <LanHostnameConfigCard
-          :load-error="sectionStates.lan_hostname.error"
-          :retrying="sectionStates.lan_hostname.retrying"
-          @retry="handleRetrySection('lan_hostname')"
-        />
-        <MetricConfigCard
-          kind="connect"
-          :load-error="sectionStates.connect_metric.error"
-          :retrying="sectionStates.connect_metric.retrying"
-          @retry="handleRetrySection('connect_metric')"
-        />
-        <MetricConfigCard
-          kind="dns"
-          :load-error="sectionStates.dns_metric.error"
-          :retrying="sectionStates.dns_metric.retrying"
-          @retry="handleRetrySection('dns_metric')"
-        />
-        <SelfMonitorConfigCard v-if="capabilities.HAS('mem_track')" />
-        <PasswordConfigCard />
-        <BackupConfigCard />
-      </n-space>
-    </div>
-
-    <ConfigDirectory class="side-nav" />
+      </div>
+    </n-scrollbar>
   </div>
 </template>
 
 <style scoped>
 .config-container {
   container-type: inline-size;
-  box-sizing: border-box;
-  align-self: flex-start;
-  width: 100%;
-  display: flex;
-  flex-direction: row;
-  align-items: flex-start;
-  gap: var(--page-gap);
 }
 
-.main-content {
-  flex: 1;
-  min-width: 0; /* 防止内容撑破 flex 容器 */
+.config-container > .n-tabs {
+  flex-shrink: 0;
+}
+
+.settings-body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--page-gap);
 }
 
 .side-nav {
@@ -232,10 +345,22 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-/* The sidebar and a docked terminal both reduce the space for settings. */
 @container (max-width: 840px) {
   .side-nav {
     display: none;
   }
+}
+
+[role="tabpanel"] {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+[role="tab"]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
 }
 </style>

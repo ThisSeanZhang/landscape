@@ -34,7 +34,7 @@ test("narrow screens keep settings and topology inside the page", async ({
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   for (const [path, selector] of [
-    ["/config", "#backup-config"],
+    ["/config?section=backup", "#backup-config"],
     ["/topology/logical", ".logical-list"],
   ]) {
     await page.goto(path);
@@ -90,29 +90,48 @@ test("physical interface scrollbar stays outside the list", async ({
   }
 });
 
-test("settings scroll independently of the header, sidebar and directory", async ({
+test("settings tabs keep drafts and scope the directory to the visible cards", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1360, height: 660 });
+  await page.route("**/api/v1/system/config/edit/time", (route) => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { data: { time: {}, hash: "initial" } } });
+  });
   await page.goto("/config");
-
   const header = page.getByRole("banner");
-  const directory = page.getByRole("link", { name: "System Preference" });
-  const backup = page.getByRole("link", { name: "Backup & Export" });
-  await expect(backup).toBeInViewport();
   const headerBox = await header.boundingBox();
-  await backup.click();
+  const directory = page.getByRole("navigation", { name: "Config Directory" });
+  const items = directory.getByRole("button");
+  await expect(items).toHaveText(["System Preference", "Time Synchronization"]);
+  const servers = page.locator("#time-config textarea").first();
+  await servers.fill("clock.example:123");
+  const general = page.getByRole("tab", { name: "General" });
+  await expect(general).toBeInViewport();
+  await general.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "DNS" })).toBeFocused();
+  await expect(items).toHaveText([
+    "DNS Cache",
+    "DNS over HTTPS (DoH)",
+    "LAN Hostname Config",
+  ]);
+  await expect(page.locator("#time-config")).toBeHidden();
+  await page.getByRole("tab", { name: "Monitoring" }).click();
+  await expect(items).toHaveText(["Connection metrics", "DNS metrics"]);
+  await page.getByRole("tab", { name: "Maintenance" }).click();
+  await expect(items).toHaveText(["Change Password", "Backup & Export"]);
+  await items.last().click();
   await expect(page.locator("#backup-config")).toBeInViewport();
-  await expect(directory).toBeInViewport();
+  await expect(general).toBeInViewport();
   await expect(page.locator('aside a[href="/api/docs"]')).toBeInViewport();
   expect(await header.boundingBox()).toEqual(headerBox);
-
   await page.getByTitle("WebShell").click();
   await expect(page.locator(".terminal-dock.at-right")).toBeInViewport();
   await expect(directory).toBeHidden();
-  await page.getByTitle("WebShell").click();
-  await directory.click();
+  await general.click();
   await expect(page.locator("#ui-config")).toBeInViewport();
+  await expect(servers).toHaveValue("clock.example:123");
+  await expect(page).toHaveURL("/config");
 });
 
 test("mobile navigation closes when switching between drawer and sidebar", async ({
@@ -219,40 +238,36 @@ test("CPU readings fit on one line with the sidebar expanded at 1080p", async ({
   ).toBe(true);
 });
 
-test("settings highlight the last section on scroll and respect explicit links at 1080p", async ({
+test("settings links select the right tab and keep local navigation out of the URL", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1440, height: 700 });
+  const path = "/config?section=lan-hostname";
+  await page.goto(path);
+  const nav = page.getByRole("navigation", { name: "Config Directory" });
+  const hostname = nav.getByRole("button", { name: "LAN Hostname Config" });
+  await expect(page.getByRole("tab", { name: "DNS" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(hostname).toHaveAttribute("aria-current", "location");
+  await expect(page.locator("#lan-hostname-config")).toBeInViewport();
+  await nav.getByRole("button", { name: "DNS Cache" }).click();
+  await expect(page.locator("#dns-config")).toBeInViewport();
+  await page
+    .locator(".settings-scroll")
+    .evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await expect(hostname).toHaveAttribute("aria-current", "location");
+  await page.getByRole("tab", { name: "Maintenance" }).click();
+  await expect(page).toHaveURL(path);
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto("/config");
-  const backup = page.getByRole("link", { name: "Backup & Export" });
-  const password = page.getByRole("link", { name: "Change Password" });
-  const doh = page.getByRole("link", { name: "DNS over HTTPS (DoH)" });
-  await expect(doh).toBeInViewport();
-  await page.evaluate(() => document.fonts.ready);
-  expect(
-    await doh.evaluate((link) => link.scrollWidth <= link.clientWidth),
-  ).toBe(true);
-
-  const main = page.locator(".main-body");
-  await main.evaluate((el) => el.scrollTo(0, el.scrollHeight));
-  await expect(backup).toHaveAttribute("aria-current", "location");
-  const bottomGap = await page
-    .locator("#backup-config")
-    .evaluate(
-      (card) => window.innerHeight - card.getBoundingClientRect().bottom,
-    );
-  expect(bottomGap).toBeCloseTo(12, 0);
-
-  await password.click();
-  await expect(password).toHaveAttribute("aria-current", "location");
-  await expect(page.locator("#password-config")).toBeInViewport();
+  const backup = nav.getByRole("button", { name: "Backup & Export" });
   await backup.click();
   await expect(backup).toHaveAttribute("aria-current", "location");
   await page.getByTitle("WebShell").click();
   await page.getByRole("button", { name: "Switch to bottom" }).click();
-  await expect(page.locator("#backup-config")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("#backup-config")).toBeInViewport();
   await expect(backup).toHaveAttribute("aria-current", "location");
-  await doh.click();
-  await expect(doh).toHaveAttribute("aria-current", "location");
-  await expect(page.locator("#doh-config")).toBeInViewport();
+  await page.reload();
+  await expect(hostname).toHaveAttribute("aria-current", "location");
 });

@@ -255,7 +255,7 @@ test("memory storage links to connection settings without querying history", asy
     ).toBeVisible();
     await expect(
       page.getByRole("link", { name: "Open connection storage settings" }),
-    ).toHaveAttribute("href", "/config#connect-metric-config");
+    ).toHaveAttribute("href", "/config?section=connect-metric");
   }
   expect(requests).toBe(0);
   await page.route("**/api/v1/system/config/edit/metric/connect", (route) =>

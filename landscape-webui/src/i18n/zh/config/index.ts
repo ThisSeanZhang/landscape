@@ -9,6 +9,10 @@ import ui from "./ui";
 
 export default {
   directory: "配置目录",
+  tab_general: "常规设置",
+  tab_dns: "DNS 设置",
+  tab_monitoring: "监控设置",
+  tab_maintenance: "系统维护",
   welcome: "欢迎, {username}",
 
   default_enabled: "默认（启用）",

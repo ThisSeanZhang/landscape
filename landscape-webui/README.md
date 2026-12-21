@@ -45,6 +45,7 @@
 | `/domains/certs`、`/domains/cert-accounts`、`/domains/dns-providers`     | `id=<记录 ID>`                                                                                               |
 | `/topology/logical`                                                      | `link=<WAN ID>`、`lan=<LAN ID>`、`device_id=<登记设备 UUID>`、`entry=<目录记录 UUID>`、`node=router-core`    |
 | `/topology/physical`                                                     | `iface=<接口名>`、`lan=<LAN ID>`、`link=<WAN ID>`。兼容同时传入 `iface` 和 `link` 的旧链接                   |
+| `/config`                                                                | `tab=general`、`dns`、`monitoring` 或 `maintenance`。`section` 可直接定位卡片，优先于 `tab`                  |
 | `/flow`                                                                  | `flow_id=<数字>`（0 为默认分流）、`shaper=<WAN ID>`                                                          |
 | `/firewall-nat/nat/v4`、`/firewall-nat/nat/v6`、`/firewall-nat/firewall` | `id=<规则 ID>`                                                                                               |
 | `/dns/redirect`、`/dns/upstream`、`/gateway`                             | `id=<记录 ID>`                                                                                               |
@@ -55,6 +56,15 @@
 | `/metrics/conn/iface`                                                    | `ifindex=<接口索引>`                                                                                         |
 | `/metrics/conn/live`、`/metrics/conn/history`                            | `conn=<cpu_id>:<create_time>`，时间戳保留原始字符串。图表可独立加载，只有当前结果中存在该连接时才定位行      |
 | `/geo/domain`、`/geo/ip`                                                 | `name=<来源>&key=<规则键>&detail=1`。链接也可以用 `detail_name` 和 `detail_key` 指定详情，同时保留原筛选条件 |
+
+系统设置可以用 `/config?section=dns-metric` 打开监控设置中的 DNS 指标。各 Tab 的 `section` 取值如下。
+
+| Tab           | section                                                          |
+| ------------- | ---------------------------------------------------------------- |
+| `general`     | `ui`、`time`                                                     |
+| `dns`         | `dns`、`doh`、`lan-hostname`                                     |
+| `monitoring`  | `connect-metric`、`dns-metric`、`self-monitor`（需要自监控支持） |
+| `maintenance` | `password`、`backup`                                             |
 
 已登记设备优先使用 `device_id` 定位。未登记设备可以通过 `entry` 定位，设备目录重建后该标识可能变化。
 

@@ -136,7 +136,7 @@ onMounted(loadConfig);
       <template #icon><n-icon :component="ClockIcon" /></template>
       <template #extra>
         <RouterLink
-          :to="{ name: 'routes.config', hash: '#dns-metric-config' }"
+          :to="{ name: 'routes.config', query: { section: 'dns-metric' } }"
           custom
           v-slot="{ href, navigate }"
         >

@@ -41,7 +41,7 @@ onMounted(load);
         }}</n-button>
         <RouterLink
           v-else
-          :to="{ name: 'routes.config', hash: '#connect-metric-config' }"
+          :to="{ name: 'routes.config', query: { section: 'connect-metric' } }"
         >
           {{ $t("metric.connect.history_state.settings") }}
         </RouterLink>

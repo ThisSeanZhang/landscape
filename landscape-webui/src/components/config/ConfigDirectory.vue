@@ -1,44 +1,31 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
 import { useEventListener, useResizeObserver } from "@vueuse/core";
-import { useRoute } from "vue-router";
 import { useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
-import { useCapabilityStore } from "@/stores/system/capability";
 
 const { t } = useI18n();
 const theme = useThemeVars();
-const capabilities = useCapabilityStore();
+const props = defineProps<{ sections: string[]; target: string }>();
+const emit = defineEmits<{ select: [] }>();
 const directory = useTemplateRef("directory");
 const scroller = computed(() =>
-  directory.value?.closest<HTMLElement>(".main-body"),
+  directory.value?.closest<HTMLElement>(".settings-scroll"),
 );
 
-const sections = computed(() => [
-  { id: "ui-config", title: t("config.ui_title") },
-  { id: "dns-config", title: t("config.dns_title") },
-  { id: "doh-config", title: t("config.doh_title") },
-  { id: "time-config", title: t("config.time_title") },
-  { id: "lan-hostname-config", title: t("config.lan_hostname_title") },
-  { id: "connect-metric-config", title: t("config.connect_metric_title") },
-  { id: "dns-metric-config", title: t("config.dns_metric_title") },
-  ...(capabilities.HAS("mem_track")
-    ? [{ id: "self-monitor-config", title: t("config.self_monitor_title") }]
-    : []),
-  { id: "password-config", title: t("config.password_title") },
-  { id: "backup-config", title: t("config.backup_title") },
-]);
+const current = ref(props.sections[0]);
+function card(id: string) {
+  return document.getElementById(id + "-config");
+}
 
-const current = ref("ui-config");
-// Several links can reach the same scroll limit on tall screens. Keep the
-// selected link active until the reader actually scrolls away.
+// Several cards can reach the same scroll limit on tall screens. Keep the
+// selected item active until the reader actually scrolls away.
 let selection: { top: number; width: number; height: number } | undefined;
 
 function selectSection(id: string) {
   const el = scroller.value;
-  const target = document.getElementById(id);
-  if (!el || !target || !sections.value.some((section) => section.id === id))
-    return;
+  const target = card(id);
+  if (!el || !target || !props.sections.includes(id)) return;
   target.scrollIntoView();
   current.value = id;
   selection = {
@@ -67,30 +54,23 @@ function syncSection() {
     el.scrollTop > 0 &&
     el.scrollHeight - el.clientHeight - el.scrollTop <= 1
   ) {
-    current.value = "backup-config";
+    current.value = props.sections[props.sections.length - 1];
     return;
   }
 
-  const nav = directory.value;
-  if (!nav || !nav.offsetHeight) return;
-  const top = nav.getBoundingClientRect().top + 1;
-  let active = "ui-config";
-  for (const { id } of sections.value) {
-    const card = document.getElementById(id);
-    if (card && card.getBoundingClientRect().top <= top) active = id;
+  const top = el.getBoundingClientRect().top + 1;
+  let active = props.sections[0];
+  for (const id of props.sections) {
+    const element = card(id);
+    if (element && element.getBoundingClientRect().top <= top) active = id;
   }
   current.value = active;
 }
 
 useEventListener(scroller, "scroll", syncSection);
 useResizeObserver([scroller, directory], syncSection);
-const route = useRoute();
-onMounted(() => selectSection(route.hash.slice(1)));
-watch(
-  () => route.hash,
-  (hash) => selectSection(hash.slice(1) || "ui-config"),
-  { flush: "post" },
-);
+onMounted(() => selectSection(props.target));
+watch(() => props.target, selectSection, { flush: "post" });
 </script>
 
 <template>
@@ -101,14 +81,19 @@ watch(
       :segmented="{ content: true }"
       class="anchor-card"
     >
-      <RouterLink
-        v-for="{ id, title } in sections"
+      <button
+        v-for="id in sections"
         :key="id"
-        :to="{ query: route.query, hash: '#' + id }"
+        type="button"
         :aria-current="current === id ? 'location' : undefined"
-        @click.exact="selectSection(id)"
-        >{{ title }}</RouterLink
+        :aria-controls="id + '-config'"
+        @click="
+          emit('select');
+          selectSection(id);
+        "
       >
+        {{ t("config." + id.replace("-", "_") + "_title") }}
+      </button>
     </n-card>
   </nav>
 </template>
@@ -119,28 +104,30 @@ watch(
   border-radius: 8px;
 }
 
-a {
+button {
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  width: 100%;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
   display: block;
   line-height: 1.5;
   color: v-bind("theme.textColor2");
-  text-decoration: none;
   overflow-wrap: anywhere;
 }
 
-a + a {
-  margin-top: 0.5em;
-}
-
-a:hover,
-a[aria-current] {
+button:hover,
+button[aria-current] {
   color: v-bind("theme.primaryColor");
 }
 
-a[aria-current] {
+button[aria-current] {
   position: relative;
 }
 
-a[aria-current]::before {
+button[aria-current]::before {
   content: "";
   position: absolute;
   inset: 0 auto 0 -16px;

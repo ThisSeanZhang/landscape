@@ -229,7 +229,7 @@ for (const [name, capabilities, store] of [
       await page
         .getByRole("link", { name: "Open DNS storage settings" })
         .click();
-      await expect(page).toHaveURL(/\/config#dns-metric-config$/);
+      await expect(page).toHaveURL("/config?section=dns-metric");
       const dnsCard = page.locator("#dns-metric-config");
       await expect(
         dnsCard.getByText("Storage backend", { exact: true }),
