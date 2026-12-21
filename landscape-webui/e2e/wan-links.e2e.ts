@@ -1204,3 +1204,65 @@ test("WAN route creates once, then edits by interface and keeps a deleted draft 
   await expect(toggle).not.toBeChecked();
   expect(writes).toEqual(["POST", "PUT"]);
 });
+
+test("renaming a WAN link preserves the raw settings and rejects stale edits", async ({
+  page,
+}) => {
+  await mockNic(page);
+  const endpoint = "**/api/v1/services/wan-links";
+  const link = {
+    id: "primary",
+    name: "Primary",
+    link_chain_id: 42,
+    attach_iface_name: "eth0",
+    session: {
+      kind: { t: "ethernet" },
+      v4: { enable: true, model: { t: "dhcp_client" } },
+    },
+    nat: { enable: true, tcp_range: null },
+    update_at: 1,
+  };
+  const writes: unknown[] = [];
+  await page.route(endpoint, (route) =>
+    route.fulfill({ json: { data: [link] } }),
+  );
+  await page.route(endpoint + "/primary", (route) => {
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      Object.assign(link, body, { update_at: link.update_at + 1 });
+    }
+    return route.fulfill({ json: { data: link } });
+  });
+  await page.goto("/topology/physical");
+  const row = page.locator('[data-wan-id="primary"]');
+  await row.getByText("Primary", { exact: true }).click();
+  const rename = page.getByRole("button", { name: "Rename", exact: true });
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByLabel("Link name");
+  const save = dialog.getByRole("button", { name: "Save" });
+  await rename.click();
+  await expect(dialog.locator("input")).toHaveCount(1);
+  await expect(name).toHaveValue("Primary");
+  await expect(name).toBeFocused();
+  await expect(save).toBeDisabled();
+  await name.fill("Discard this");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toEqual([]);
+  const expected = { ...link, name: "New label" };
+  await rename.click();
+  await name.fill("  New label  ");
+  await name.press("Enter");
+  await expect(row).toContainText("New label");
+  await expect(page.locator(".topology-detail__title")).toHaveText("New label");
+  expect(writes).toEqual([expected]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await rename.click();
+  await name.fill("Stale");
+  link.update_at++;
+  await save.click();
+  await expect(page.getByText(/Configuration conflict/i)).toBeVisible();
+  await expect(name).toHaveValue("Stale");
+  expect(writes).toHaveLength(1);
+});

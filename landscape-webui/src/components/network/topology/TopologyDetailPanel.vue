@@ -10,6 +10,7 @@ import {
   wanLinkEnabled,
 } from "@/lib/network/wan/wan_link";
 import InterfaceServices from "./InterfaceServices.vue";
+import WanLinkRename from "./WanLinkRename.vue";
 import IfaceChangeZone from "@/components/network/iface/IfaceChangeZone.vue";
 import IfaceCpuSoftBalance from "@/components/network/iface/IfaceCpuSoftBalance.vue";
 import IfaceDisableGuardModal from "@/components/network/iface/IfaceDisableGuardModal.vue";
@@ -874,20 +875,27 @@ async function handleDeleteVlan() {
       <div class="topology-detail__header">
         <div class="topology-detail__header-main">
           <div class="topology-detail__title-row">
-            <h3 class="topology-detail__title">
-              {{
-                linkId
-                  ? node_link?.name || node_link?.ppp_iface_name || node.name
-                  : node.name
-              }}<span
-                v-if="!linkId && node.present"
-                class="topology-detail__title-suffix"
-                :title="t('topology.panel.ifindex')"
-                :style="{ color: themeVars.textColor3 }"
-              >
-                #{{ node.index }}</span
-              >
-            </h3>
+            <div class="topology-detail__identity">
+              <h3 class="topology-detail__title">
+                {{
+                  linkId
+                    ? node_link?.name || node_link?.ppp_iface_name || node.name
+                    : node.name
+                }}<span
+                  v-if="!linkId && node.present"
+                  class="topology-detail__title-suffix"
+                  :title="t('topology.panel.ifindex')"
+                  :style="{ color: themeVars.textColor3 }"
+                >
+                  #{{ node.index }}</span
+                >
+              </h3>
+              <WanLinkRename
+                v-if="linkId && node_link"
+                :key="linkId"
+                :link="node_link"
+              />
+            </div>
             <div class="topology-detail__title-actions">
               <n-tag
                 v-if="linkId && linkState"
@@ -942,7 +950,10 @@ async function handleDeleteVlan() {
               </n-button>
             </div>
           </div>
-          <n-text v-if="linkId && node_link" depth="3"
+          <n-text
+            v-if="linkId && node_link"
+            depth="3"
+            style="overflow-wrap: anywhere"
             >{{ node_link.attach_iface_name }} ·
             {{
               node_link.ppp_iface_name
@@ -1317,6 +1328,13 @@ async function handleDeleteVlan() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.topology-detail__identity {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }
 
 .topology-detail__title {

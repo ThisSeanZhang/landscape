@@ -35,6 +35,7 @@ export default {
     "Native PPPoE cannot share an interface with a direct IP link or pppd.",
   duplicate:
     "A link already uses these tags on this interface. Change the VLAN ID or edit the existing link.",
+  rename_link: "Rename",
   link_name: "Link name",
   access: "Connection type",
   encapsulation: "VLAN encapsulation",

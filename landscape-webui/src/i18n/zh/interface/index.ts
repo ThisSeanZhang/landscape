@@ -31,6 +31,7 @@ export default {
   need_wan: "新建 WAN 链路（需先设为 WAN）",
   native_conflict: "原生 PPPoE 支持多拨，不能与直连 IP 或 pppd 共用同一网卡。",
   duplicate: "此接口已有相同封装的链路，请更换 VLAN ID 或编辑已有链路。",
+  rename_link: "重命名",
   link_name: "链路名称",
   access: "接入方式",
   encapsulation: "VLAN 封装",
