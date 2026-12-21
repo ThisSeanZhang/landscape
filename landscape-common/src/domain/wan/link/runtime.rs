@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use uuid::Uuid;
 
+use crate::domain::ddns::IpFamily;
 use crate::domain::wan::ipv6_pd::config::DEFAULT_EXPECTED_PD_LEN;
 use crate::domain::wan::pppd::PPPoEPlugin;
 use crate::net::MacAddr;
@@ -51,7 +52,9 @@ pub struct RuntimeWanLinkConfig {
     pub nat: RuntimeWanLinkNatConfig,
     pub firewall: RuntimeWanLinkFirewallConfig,
     pub mss: RuntimeWanLinkMssConfig,
+    /// IPv4 and IPv6 share the stored settings, but run independently.
     pub health_check: RuntimeWanLinkHealthCheckConfig,
+    pub health_check_v6: RuntimeWanLinkHealthCheckConfig,
 }
 
 impl RuntimeWanLinkConfig {
@@ -123,7 +126,14 @@ impl RuntimeWanLinkConfig {
                 enable: config.mss.enable,
                 clamp_size: config.mss.clamp_size.unwrap_or(DEFAULT_CLAMP_SIZE),
             },
-            health_check: RuntimeWanLinkHealthCheckConfig::from_config(&config.health_check),
+            health_check: RuntimeWanLinkHealthCheckConfig::from_config(
+                &config.health_check,
+                IpFamily::Ipv4,
+            ),
+            health_check_v6: RuntimeWanLinkHealthCheckConfig::from_config(
+                &config.health_check,
+                IpFamily::Ipv6,
+            ),
         }
     }
 
@@ -195,8 +205,7 @@ pub struct RuntimeWanLinkMssConfig {
     pub clamp_size: u16,
 }
 
-/// Health-check section with defaults filled in and the probe enum
-/// resolved for both address families.
+/// Health-check settings and targets for one address family.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeWanLinkHealthCheckConfig {
     pub enable: bool,
@@ -210,25 +219,27 @@ pub struct RuntimeWanLinkHealthCheckConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RuntimeWanHealthProbe {
-    /// ICMP echo with both address families.
     Icmp {
-        /// Configured targets; empty when only the gateway is probed.
+        /// An enabled check with no explicit targets probes only the gateway.
         targets: Vec<IpAddr>,
         probe_gateway: bool,
     },
 }
 
 impl RuntimeWanLinkHealthCheckConfig {
-    fn from_config(config: &WanLinkHealthCheckConfig) -> Self {
-        let probe = match &config.probe {
-            WanHealthProbeConfig::Icmp { targets, probe_gateway } => RuntimeWanHealthProbe::Icmp {
-                targets: targets.clone(),
-                probe_gateway: *probe_gateway,
-            },
-        };
+    pub fn from_config(config: &WanLinkHealthCheckConfig, family: IpFamily) -> Self {
+        let WanHealthProbeConfig::Icmp { targets, probe_gateway } = &config.probe;
+        let targets: Vec<_> = targets
+            .iter()
+            .copied()
+            .filter(|ip| match family {
+                IpFamily::Ipv4 => ip.is_ipv4(),
+                IpFamily::Ipv6 => ip.is_ipv6(),
+            })
+            .collect();
         Self {
-            enable: config.enable,
-            probe,
+            enable: config.enable && (!targets.is_empty() || *probe_gateway),
+            probe: RuntimeWanHealthProbe::Icmp { targets, probe_gateway: *probe_gateway },
             interval_secs: config.interval_secs.unwrap_or(DEFAULT_HEALTH_INTERVAL_SECS),
             timeout_ms: config.timeout_ms.unwrap_or(DEFAULT_HEALTH_TIMEOUT_MS),
             failure_threshold: config
@@ -283,28 +294,59 @@ mod tests {
         assert!(!runtime.firewall.enable);
         assert!(!runtime.mss.enable);
         assert!(!runtime.health_check.enable);
+        assert!(!runtime.health_check_v6.enable);
     }
 
     #[test]
-    fn from_config_keeps_both_health_families() {
+    fn health_checks_split_targets_and_share_probe_settings() {
         let mut config = minimal_config();
+        let v4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        let other_v6 = "2001:db8::1".parse().unwrap();
+        config.health_check.enable = true;
+        config.health_check.interval_secs = Some(5);
+        config.health_check.timeout_ms = Some(750);
+        config.health_check.failure_threshold = Some(4);
+        config.health_check.recovery_threshold = Some(2);
+        config.health_check.reliability = Some(2);
         config.health_check.probe = WanHealthProbeConfig::Icmp {
-            targets: vec![IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V6(Ipv6Addr::LOCALHOST)],
+            targets: vec![v6, v4, other_v6],
             probe_gateway: true,
         };
 
-        let health = RuntimeWanLinkConfig::from_config(&config).health_check;
+        let runtime = RuntimeWanLinkConfig::from_config(&config);
+        for (health, targets) in
+            [(runtime.health_check, vec![v4]), (runtime.health_check_v6, vec![v6, other_v6])]
+        {
+            assert!(health.enable);
+            assert_eq!(health.probe, RuntimeWanHealthProbe::Icmp { targets, probe_gateway: true });
+            assert_eq!(health.interval_secs, 5);
+            assert_eq!(health.timeout_ms, 750);
+            assert_eq!(health.failure_threshold, 4);
+            assert_eq!(health.recovery_threshold, 2);
+            assert_eq!(health.reliability, 2);
+        }
+    }
 
-        assert_eq!(
-            health.probe,
-            RuntimeWanHealthProbe::Icmp {
-                targets: vec![
-                    IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
-                    IpAddr::V6(Ipv6Addr::LOCALHOST)
-                ],
-                probe_gateway: true
-            }
-        );
+    #[test]
+    fn health_only_runs_for_enabled_families_with_targets_or_gateway() {
+        let mut config = minimal_config();
+        for (enable, targets, gateway, expected) in [
+            (true, vec!["192.0.2.1"], false, (true, false)),
+            (true, vec!["2001:db8::1"], false, (false, true)),
+            (true, vec!["192.0.2.1", "2001:db8::1"], false, (true, true)),
+            (true, vec![], true, (true, true)),
+            (true, vec![], false, (false, false)),
+            (false, vec!["192.0.2.1", "2001:db8::1"], true, (false, false)),
+        ] {
+            config.health_check.enable = enable;
+            config.health_check.probe = WanHealthProbeConfig::Icmp {
+                targets: targets.into_iter().map(|ip| ip.parse().unwrap()).collect(),
+                probe_gateway: gateway,
+            };
+            let runtime = RuntimeWanLinkConfig::from_config(&config);
+            assert_eq!((runtime.health_check.enable, runtime.health_check_v6.enable), expected);
+        }
     }
 
     #[test]

@@ -374,14 +374,22 @@ mod tests {
         assert_eq!(dataplane.target_ifaces_v4(4), isolated_wan2);
         assert_eq!(dataplane.target_ifaces_v6(4), isolated_wan2);
 
-        // A real HC transition away from the preferred link, then automatic failback.
-        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        // An IPv6-only outage must leave IPv4 weights and its preferred WAN intact.
         route_service
             .update_family_health(
                 landscape_common::domain::ddns::IpFamily::Ipv6,
                 health(wan2_id, WanLinkHealthState::Unhealthy),
             )
             .await;
+        wait_until(|| {
+            dataplane.target_ifaces_v6(5) == only_wan1_ecmp
+                && dataplane.target_ifaces_v6(6) == vec![(10, 1)]
+        })
+        .await;
+        assert_eq!(dataplane.target_ifaces_v4(5), dual);
+        assert_eq!(dataplane.target_ifaces_v4(6), isolated_wan2);
+
+        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
         wait_until(|| failover_uses(10)).await;
         route_service.update_link_health(health(wan2_id, WanLinkHealthState::Healthy)).await;
         route_service

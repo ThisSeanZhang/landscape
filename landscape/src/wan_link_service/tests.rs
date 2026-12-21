@@ -1159,41 +1159,35 @@ fn ppp_keeps_ipv4_and_restarts_only_on_master_toggle() {
 }
 
 #[test]
-fn health_only_runs_for_families_with_targets_or_gateway() {
+fn health_config_changes_restart_only_affected_families() {
     use landscape_common::domain::wan::link::WanHealthProbeConfig;
-    let mut cfg = link_config(false);
-    cfg.health_check.enable = true;
-    for (targets, gateway, expected) in [
-        (vec!["192.0.2.1"], false, (true, false)),
-        (vec!["2001:db8::1"], false, (false, true)),
-        (vec!["192.0.2.1", "2001:db8::1"], false, (true, true)),
-        (vec![], true, (true, true)),
-        (vec![], false, (false, false)),
-    ] {
+    let with_targets = |targets: &[&str]| {
+        let mut cfg = link_config(false);
+        cfg.health_check.enable = true;
         cfg.health_check.probe = WanHealthProbeConfig::Icmp {
-            targets: targets.into_iter().map(|ip| ip.parse().unwrap()).collect(),
-            probe_gateway: gateway,
+            targets: targets.iter().map(|ip| ip.parse().unwrap()).collect(),
+            probe_gateway: false,
         };
-        assert_eq!(
-            (super::health_check_enabled(&cfg, false), super::health_check_enabled(&cfg, true)),
-            expected
-        );
-    }
-}
-
-#[test]
-fn editing_ipv6_probes_preserves_ipv4_health() {
-    use landscape_common::domain::wan::link::WanHealthProbeConfig;
-    let mut cfg = link_config(false);
-    cfg.health_check.enable = true;
-    cfg.health_check.probe = WanHealthProbeConfig::Icmp {
-        targets: vec!["192.0.2.1".parse().unwrap()],
-        probe_gateway: false,
+        cfg
     };
-    let mut dual = cfg.clone();
-    let WanHealthProbeConfig::Icmp { targets, .. } = &mut dual.health_check.probe;
-    targets.push("2001:db8::1".parse().unwrap());
-    assert_eq!(config_change_tags(&cfg, &dual), vec![SectionTag::HealthCheckV6]);
+    let v4 = with_targets(&["192.0.2.1"]);
+    let dual = with_targets(&["192.0.2.1", "2001:db8::1"]);
+    assert_eq!(config_change_tags(&v4, &dual), vec![SectionTag::HealthCheckV6]);
+    assert_eq!(config_change_tags(&dual, &v4), vec![SectionTag::HealthCheckV6]);
+
+    let reordered = with_targets(&["2001:db8::1", "192.0.2.1"]);
+    assert!(config_change_tags(&dual, &reordered).is_empty());
+    let changed_v4 = with_targets(&["192.0.2.2", "2001:db8::1"]);
+    assert_eq!(config_change_tags(&dual, &changed_v4), vec![SectionTag::HealthCheck]);
+    let changed_v6 = with_targets(&["192.0.2.1", "2001:db8::2"]);
+    assert_eq!(config_change_tags(&dual, &changed_v6), vec![SectionTag::HealthCheckV6]);
+
+    let mut shared = dual.clone();
+    shared.health_check.timeout_ms = Some(750);
+    assert_eq!(
+        config_change_tags(&dual, &shared),
+        vec![SectionTag::HealthCheck, SectionTag::HealthCheckV6]
+    );
 }
 
 #[tokio::test]

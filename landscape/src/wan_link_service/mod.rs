@@ -31,8 +31,8 @@ use landscape_common::domain::lan::ipv6::{PdPrefixContext, PdPrefixContextMap};
 use landscape_common::domain::wan::ipv6_pd::config::DEFAULT_EXPECTED_PD_LEN;
 use landscape_common::domain::wan::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
 use landscape_common::domain::wan::link::{
-    LinkState, LinkStateHandle, RuntimeWanLinkConfig, SectionKind, SessionIface, SessionPhase,
-    SessionRuntime, SessionState, V4Runtime, WanHealthProbeConfig, WanLinkConfig,
+    LinkState, LinkStateHandle, RuntimeWanLinkConfig, RuntimeWanLinkHealthCheckConfig, SectionKind,
+    SessionIface, SessionPhase, SessionRuntime, SessionState, V4Runtime, WanLinkConfig,
     WanLinkRuntimeStatusStore, WanLinkSectionsSnapshot, WanLinkSectionsStatus, WanLinkStatus,
     WanLinkStatusHandle, WanLinkStatusStore, WanLinkV4Model, WanLinkVlanConfig,
 };
@@ -241,6 +241,7 @@ impl ServiceStarterTrait for WanLinkService {
         board.set_section(SectionKind::Firewall, ServiceStatus::Stop).await;
         board.set_section(SectionKind::Mss, ServiceStatus::Stop).await;
         board.set_section(SectionKind::HealthCheck, ServiceStatus::Stop).await;
+        board.set_section(SectionKind::HealthCheckV6, ServiceStatus::Stop).await;
 
         link_status.spawn_task_with_resource(
             task_label::task::WAN_LINK_GATEWAY_ARP,
@@ -528,8 +529,14 @@ impl ServiceStarterTrait for WanLinkService {
 
         for family in [IpFamily::Ipv4, IpFamily::Ipv6] {
             let enabled: fn(&WanLinkConfig) -> bool = match family {
-                IpFamily::Ipv4 => |cfg| health_check_enabled(cfg, false),
-                IpFamily::Ipv6 => |cfg| health_check_enabled(cfg, true),
+                IpFamily::Ipv4 => |cfg| {
+                    RuntimeWanLinkHealthCheckConfig::from_config(&cfg.health_check, IpFamily::Ipv4)
+                        .enable
+                },
+                IpFamily::Ipv6 => |cfg| {
+                    RuntimeWanLinkHealthCheckConfig::from_config(&cfg.health_check, IpFamily::Ipv6)
+                        .enable
+                },
             };
             let ready: fn(&SessionState) -> bool = match family {
                 IpFamily::Ipv4 => SessionState::has_v4_lease,
@@ -570,14 +577,16 @@ impl ServiceStarterTrait for WanLinkService {
                         let link_state = link_state.clone();
                         let health_runtime = health_runtime.clone();
                         Box::pin(async move {
-                            let runtime = RuntimeWanLinkConfig::from_config(&cfg);
                             health_check::run(
                                 family,
-                                runtime.id,
-                                runtime.link_chain_id,
+                                cfg.id,
+                                cfg.link_chain_id,
                                 iface,
                                 link_state,
-                                runtime.health_check,
+                                RuntimeWanLinkHealthCheckConfig::from_config(
+                                    &cfg.health_check,
+                                    family,
+                                ),
                                 status,
                                 probe,
                                 route_service,
@@ -610,13 +619,6 @@ async fn record_dataplane_failure(
             ..Default::default()
         },
     );
-}
-
-/// Health check needs something to probe: explicit targets or the gateway.
-fn health_check_enabled(cfg: &WanLinkConfig, v6: bool) -> bool {
-    let WanHealthProbeConfig::Icmp { targets, probe_gateway } = &cfg.health_check.probe;
-    cfg.health_check.enable
-        && (targets.iter().any(|target| target.is_ipv6() == v6) || *probe_gateway)
 }
 
 impl WanLinkService {
@@ -798,21 +800,10 @@ fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<Secti
         tags.push(SectionTag::Pd);
     }
     if new_rt.health_check != old_rt.health_check {
-        // Editing one family's targets must not reset the other family's verdict.
-        for (v6, tag) in [(false, SectionTag::HealthCheck), (true, SectionTag::HealthCheckV6)] {
-            let family_config = |cfg: &RuntimeWanLinkConfig| {
-                let mut health = cfg.health_check.clone();
-                let landscape_common::domain::wan::link::RuntimeWanHealthProbe::Icmp {
-                    targets,
-                    ..
-                } = &mut health.probe;
-                targets.retain(|target| target.is_ipv6() == v6);
-                health
-            };
-            if family_config(&new_rt) != family_config(&old_rt) {
-                tags.push(tag);
-            }
-        }
+        tags.push(SectionTag::HealthCheck);
+    }
+    if new_rt.health_check_v6 != old_rt.health_check_v6 {
+        tags.push(SectionTag::HealthCheckV6);
     }
 
     tags

@@ -16,7 +16,7 @@ start_wan() {
     docker exec -d "$node" sh -c \
         'exec python3 -u /tmp/pd_server.py eth1 "$1" "$2" 56 "$(cat /sys/class/net/eth1/address)" >/tmp/pd.log 2>&1' \
         sh "$gateway" "$prefix"
-    start_capture "$node" 'icmp or (udp and dst portrange 42101-42109)'
+    start_capture "$node" 'icmp or icmp6 or (udp and dst portrange 42101-42114)'
 }
 
 prepare_peers() {
@@ -41,6 +41,11 @@ case_diagnostics() {
 }
 
 run_case() {
+    # Send ICMPv6 replies for the delegated prefix via the router’s link-local address.
+    local router_ll
+    router_ll=$(docker exec "$router" ip -6 -o addr show dev wan0 scope link | awk '{print $4}' | cut -d/ -f1)
+    test -n "$router_ll"
+    docker exec "$wan" ip -6 route add 2001:db8:1000::/56 via "$router_ll" dev eth1
     docker exec "$router" ip -6 addr add 2001:db8:1000:1::1/64 dev ld_sw.10 nodad
     python3 -I "$case_dir/check.py" "$router" "$lan_peer" "$wan" "$backup" "$lab_root/lib/router-api.sh"
 }

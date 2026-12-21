@@ -8,6 +8,9 @@ import time
 router, client, wan, backup, api_script = sys.argv[1:]
 peers = {"wan0": wan, "wan1": backup}
 destinations = ["198.18.0.9", "2001:db8:ffff::9"]
+probe_v4 = "198.51.100.9"
+probe_v6 = "2001:db8:3000::9"
+inactive = frozenset({"idle", "stopped"})
 
 
 SEND = """
@@ -65,28 +68,36 @@ def frames(node, dst, port):
                 f"udp and dst port {port} and dst host {dst}")
 
 
-def check(state, ipv4, port, *, ipv6=None, primary_pd=True):
+def health_state(status, target):
+    if isinstance(status, str):
+        return status
+    running = status["running"]
+    assert [probe["target"] for probe in running["probes"]] == [target], running
+    return running["state"]
+
+
+def check(state, ipv4, port, *, ipv6=None, state_v6=inactive, primary_pd=True):
     ipv6 = ipv6 or ipv4
     expected = dict(zip(destinations, (ipv4, ipv6), strict=True))
     deadline = time.monotonic() + 45
     while True:
         primary = runtime("wan0")
         secondary = runtime("wan1")
-        hc = primary["health_check"]
-        current = hc["running"]["state"] if isinstance(hc, dict) else hc
+        current = health_state(primary["health_check"], probe_v4)
+        current_v6 = health_state(primary["health_check_v6"], probe_v6)
         ready = (
             primary["v4"].get("t") == secondary["v4"].get("t") == "static"
             and ("bound" in primary["pd"]) == primary_pd
             and "bound" in secondary["pd"]
         )
         targets = selectors()
-        if ready and current in state and all(
+        if ready and current in state and current_v6 in state_v6 and all(
             selected(targets.get(dst), iface) for dst, iface in expected.items()
         ):
             break
         if time.monotonic() >= deadline:
             raise AssertionError(
-                f"Expected HC {state}, PD={primary_pd} and {expected}, "
+                f"Expected HC {state}/{state_v6}, PD={primary_pd} and {expected}, "
                 f"got {primary}, {secondary}, {targets}"
             )
         time.sleep(0.4)
@@ -102,37 +113,54 @@ def check(state, ipv4, port, *, ipv6=None, primary_pd=True):
         else:
             raise AssertionError(f"No packet to {dst}:{port} on {iface}")
         assert not frames(other, dst, port), f"Unexpected packet to {dst}:{port} on standby"
-    print(f"PASS wan0 HC={current} PD={primary_pd}, IPv4={ipv4} IPv6={ipv6} "
+    print(f"PASS wan0 HC4={current} HC6={current_v6} PD={primary_pd}, IPv4={ipv4} IPv6={ipv6} "
           f"(Flow 7, UDP {port})", flush=True)
 
 
 links = {link["attach_iface_name"]: link for link in api("wan-links")}
 assert not links["wan1"]["health_check"]["enable"]
 check({"healthy"}, "wan0", 42101)
-peer(wan, "ip", "addr", "del", "198.51.100.9/32", "dev", "eth1")
+peer(wan, "ip", "addr", "del", f"{probe_v4}/32", "dev", "eth1")
 check({"unhealthy"}, "wan1", 42102, ipv6="wan0")
-peer(wan, "ip", "addr", "add", "198.51.100.9/32", "dev", "eth1")
+peer(wan, "ip", "addr", "add", f"{probe_v4}/32", "dev", "eth1")
 check({"healthy"}, "wan0", 42103)
-peer(wan, "ip", "addr", "del", "198.51.100.9/32", "dev", "eth1")
+peer(wan, "ip", "addr", "del", f"{probe_v4}/32", "dev", "eth1")
 check({"unhealthy"}, "wan1", 42104, ipv6="wan0")
 
-# Stopping HC must clear the stale negative verdict while the probe is still unreachable.
+# Add the IPv6 target to the live list while the IPv4 target is still down.
 path = f"wan-links/{links['wan0']['id']}"
+peer(wan, "ip", "-6", "addr", "add", f"{probe_v6}/128", "dev", "eth1", "nodad")
+config = api(path)
+config["health_check"]["probe"]["targets"].append(probe_v6)
+api(path, "PUT", config)
+check({"unhealthy"}, "wan1", 42105, ipv6="wan0", state_v6={"healthy"})
+peer(wan, "ip", "addr", "add", f"{probe_v4}/32", "dev", "eth1")
+check({"healthy"}, "wan0", 42106, state_v6={"healthy"})
+
+# Keep both PD leases and gateways intact throughout an IPv6-only outage.
+peer(wan, "ip", "-6", "addr", "del", f"{probe_v6}/128", "dev", "eth1")
+check({"healthy"}, "wan0", 42107, ipv6="wan1", state_v6={"unhealthy"})
+peer(wan, "ip", "-6", "addr", "add", f"{probe_v6}/128", "dev", "eth1", "nodad")
+check({"healthy"}, "wan0", 42108, state_v6={"healthy"})
+peer(wan, "ip", "addr", "del", f"{probe_v4}/32", "dev", "eth1")
+check({"unhealthy"}, "wan1", 42109, ipv6="wan0", state_v6={"healthy"})
+
+# Stopping HC must clear the stale negative verdict while the probe is still unreachable.
 config = api(path)
 config["health_check"]["enable"] = False
 api(path, "PUT", config)
-check({"idle", "stopped"}, "wan0", 42105)
+check(inactive, "wan0", 42110)
 
 # A missing PD lease moves only IPv6. Restoring it reunites the families.
-for enabled, ipv6, port in [(False, "wan1", 42106), (True, "wan0", 42107)]:
+for enabled, ipv6, port in [(False, "wan1", 42111), (True, "wan0", 42112)]:
     config = api(path)
     config["session"]["pd"]["enable"] = enabled
     api(path, "PUT", config)
-    check({"idle", "stopped"}, "wan0", port, ipv6=ipv6, primary_pd=enabled)
+    check(inactive, "wan0", port, ipv6=ipv6, primary_pd=enabled)
 
 # Drop only the IPv4 gateway, keeping both PD leases. IPv6 remains on the primary.
-for gateway, iface, port in [(None, "wan1", 42108), ("198.51.100.1", "wan0", 42109)]:
+for gateway, iface, port in [(None, "wan1", 42113), ("198.51.100.1", "wan0", 42114)]:
     config = api(path)
     config["session"]["v4"]["model"]["default_router_ip"] = gateway
     api(path, "PUT", config)
-    check({"idle", "stopped"}, iface, port, ipv6="wan0")
+    check(inactive, iface, port, ipv6="wan0")

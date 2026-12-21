@@ -63,8 +63,7 @@ pub(super) async fn run(
         swap_if_changed(&runtime, HealthCheckRuntime::Stopped);
         return;
     };
-    let RuntimeWanHealthProbe::Icmp { mut targets, probe_gateway } = config.probe;
-    targets.retain(|ip| ip.is_ipv4() == src.is_ipv4());
+    let RuntimeWanHealthProbe::Icmp { targets, probe_gateway } = config.probe;
     let mut evaluator = HealthEvaluator::new(
         link_id,
         config.failure_threshold,
