@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResourceLink from "@/components/common/ResourceLink.vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -14,6 +15,7 @@ const frontEndStore = useFrontEndStore();
 interface Props {
   prefix_status: IPV6PDPrefixStatus;
   iface_name: string;
+  linkId: string;
   show_action?: boolean;
 }
 
@@ -55,7 +57,11 @@ const status = computed(() => {
     :hoverable="true"
   >
     <template #header>
-      <StatusTitle :enable="status" :remark="props.iface_name"></StatusTitle>
+      <ResourceLink resource="wan" :resource-id="linkId"
+        ><StatusTitle
+          :enable="status"
+          :remark="frontEndStore.MASK_INFO(props.iface_name)"
+      /></ResourceLink>
     </template>
     <n-descriptions style="flex: 1" bordered label-placement="top" :column="3">
       <n-descriptions-item :label="t('lan_ipv6.prefix_info.prefix')">

@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import ResourceLink from "@/components/common/ResourceLink.vue";
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import type {
   LanDeviceView,
@@ -17,6 +18,7 @@ import {
 } from "@/icons";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useListFocus } from "@/composables/useRouteFocus";
 import { useRoute } from "vue-router";
 import { useThemeVars } from "naive-ui";
 import type { CountdownInst, SelectOption } from "naive-ui";
@@ -41,7 +43,7 @@ const { filterTag, loadTags, matchesTag } = useDeviceTagFilter();
 
 const loading = ref(false);
 const mobile = useMobileLayout();
-const expandedDevice = ref<string>();
+
 void networks.load().catch(() => undefined);
 void loadTags();
 
@@ -99,35 +101,45 @@ const show_devices = computed(() => {
   });
 });
 
-// Resolve a deep link once. Background updates must not steal the scroll position.
+const ready = ref(false);
 const highlightedEntry = ref<string>();
-const table = ref<HTMLElement>();
+const focus = useListFocus(
+  computed(() => lanDeviceStore.devicesWithInterfaces),
+  (device) => device.entry_id,
+  "entry",
+  {
+    ready: () => ready.value,
+    reveal(id) {
+      highlightedEntry.value = id;
+      if (!show_devices.value.some((device) => device.entry_id === id))
+        resetFilters();
+    },
+  },
+);
+const expandedDevice = computed(() =>
+  mobile.value ? focus.selected.value?.entry_id : undefined,
+);
+
 watch(
-  () => [route.query.entry, route.query.iface] as const,
-  async ([entry, iface], _, onCleanup) => {
-    let cancelled = false;
-    onCleanup(() => {
-      cancelled = true;
-    });
-    highlightedEntry.value = undefined;
-    expandedDevice.value = undefined;
+  () => route.query.iface,
+  (iface) => {
     resetFilters(typeof iface === "string" && iface ? iface : "all");
+  },
+  { immediate: true },
+);
+watch(
+  [() => route.query.entry, () => route.query.iface],
+  async ([entry, iface]) => {
+    if (!entry) highlightedEntry.value = undefined;
     if (!entry && !iface) return;
-    if (!lanDeviceStore.devices.length)
-      await lanDeviceStore.UPDATE_INFO().catch(() => undefined);
-    if (
-      cancelled ||
-      typeof entry !== "string" ||
-      !show_devices.value.some((device) => device.entry_id === entry)
-    )
-      return;
-    if (mobile.value) expandedDevice.value = entry;
-    highlightedEntry.value = entry;
-    await nextTick();
-    if (!cancelled)
-      table.value
-        ?.querySelector("tr.highlighted")
-        ?.scrollIntoView({ block: "center", inline: "nearest" });
+    if (!lanDeviceStore.devices.length) {
+      try {
+        await lanDeviceStore.UPDATE_INFO();
+      } catch {
+        return;
+      }
+    }
+    ready.value = true;
   },
   { immediate: true },
 );
@@ -320,10 +332,11 @@ function quickBind(device: LanDeviceView) {
             </th>
           </tr>
         </thead>
-        <tbody ref="table">
+        <tbody>
           <tr
             v-for="device in show_devices"
             :key="device.entry_id"
+            v-bind="focus.props(device)"
             :class="{
               expanded: expandedDevice === device.entry_id,
               highlighted: highlightedEntry === device.entry_id,
@@ -346,10 +359,9 @@ function quickBind(device: LanDeviceView) {
                   type="button"
                   :aria-expanded="expandedDevice === device.entry_id"
                   @click="
-                    expandedDevice =
-                      expandedDevice === device.entry_id
-                        ? undefined
-                        : device.entry_id
+                    expandedDevice === device.entry_id
+                      ? focus.clear()
+                      : focus.select(device)
                   "
                 >
                   <span>{{ device_name(device) || t("common.unnamed") }}</span>
@@ -370,12 +382,22 @@ function quickBind(device: LanDeviceView) {
               <n-flex justify="center" align="center" size="small">
                 <span>{{ frontEndStore.MASK_INFO(device.mac) }}</span>
                 <n-tag
-                  v-if="device.device_id"
+                  v-if="
+                    device.device_id ||
+                    enrolledDeviceStore.GET_BINDING_ID(device.mac)
+                  "
                   size="tiny"
                   type="primary"
                   :bordered="false"
                 >
-                  {{ t("lan_device.enrolled") }}
+                  <ResourceLink
+                    resource="device"
+                    :resource-id="
+                      device.device_id ||
+                      enrolledDeviceStore.GET_BINDING_ID(device.mac)
+                    "
+                    >{{ t("lan_device.enrolled") }}</ResourceLink
+                  >
                 </n-tag>
               </n-flex>
             </td>

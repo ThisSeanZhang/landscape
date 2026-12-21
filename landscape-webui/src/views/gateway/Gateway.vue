@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { useListFocus } from "@/composables/useRouteFocus";
 import type {
   GatewayStatus,
   HttpUpstreamRuleConfig,
@@ -153,6 +154,8 @@ watch(
     }
   },
 );
+
+const focus = useListFocus(rules, (row) => row.id);
 </script>
 <template>
   <div class="page-stack">
@@ -264,7 +267,11 @@ watch(
     </n-alert>
     <n-flex>
       <n-grid x-gap="12" y-gap="12" cols="1 600:2 1200:3 1600:3">
-        <n-grid-item v-for="rule in rules" :key="rule.id">
+        <n-grid-item
+          v-for="rule in rules"
+          :key="rule.id"
+          v-bind="focus.props(rule)"
+        >
           <GatewayRuleCard @refresh="refreshAll" :rule="rule" />
         </n-grid-item>
       </n-grid>

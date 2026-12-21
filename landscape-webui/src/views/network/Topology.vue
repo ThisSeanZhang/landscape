@@ -25,28 +25,13 @@ const route = useRoute();
 const router = useRouter();
 const themeVars = useThemeVars();
 
-const { refreshing, refreshAll } = useTopologyData();
+const { ready, refreshing, refreshAll } = useTopologyData();
 const mode = computed<TopologyMode>(() => props.mode);
-const focusIfaceName = computed(() =>
-  typeof route.query.iface === "string" && route.query.iface.length > 0
-    ? route.query.iface
-    : null,
-);
-
 function setMode(next: TopologyMode) {
   const targetName = `routes.topology-${next}`;
   if (route.name !== targetName) {
-    void router.push({ name: targetName });
-  }
-}
-
-function clearFocusQuery() {
-  if (route.query.iface !== undefined || route.query.lan !== undefined) {
-    const rest = { ...route.query };
-    delete rest.iface;
-    delete rest.link;
-    delete rest.lan;
-    void router.replace({ name: route.name as string, query: rest });
+    const { lan, link } = route.query;
+    void router.push({ name: targetName, query: { lan, link } });
   }
 }
 </script>
@@ -105,13 +90,8 @@ function clearFocusQuery() {
     </header>
 
     <div class="topology-page__content">
-      <LogicalTopologyView v-if="mode === 'logical'" />
-      <PhysicalInterfaceManager
-        v-else
-        :focus-iface-name="focusIfaceName"
-        @refresh="refreshAll"
-        @focus-consumed="clearFocusQuery"
-      />
+      <LogicalTopologyView v-if="mode === 'logical'" :ready="ready" />
+      <PhysicalInterfaceManager v-else :ready="ready" @refresh="refreshAll" />
     </div>
   </div>
 </template>

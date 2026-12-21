@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { useListFocus, useRouteFocus } from "@/composables/useRouteFocus";
 import type {
   LanRouteMode,
   RouteOwner,
@@ -25,6 +26,41 @@ const status = ref<RouteStatusView>({
   ipv6_lan: [],
 });
 
+const activeTab = ref("wan");
+const keys = ["wan4", "wan6", "lan4", "lan6"];
+const focus = useRouteFocus(keys);
+function switchTab(tab: string) {
+  activeTab.value = tab;
+  focus.clear();
+}
+function routeList<K extends keyof RouteStatusView>(
+  key: K,
+  param: string,
+  id: (row: RouteStatusView[K][number]) => string,
+) {
+  return useListFocus(
+    computed(() => status.value[key]),
+    id,
+    param,
+    {
+      focus,
+      reveal: () => {
+        activeTab.value = param.slice(0, 3);
+      },
+    },
+  );
+}
+function wanId(row: WanRouteEntry) {
+  return "Link" in row.owner ? row.owner.Link : "netns:" + row.owner.Netns;
+}
+const wan4 = routeList("ipv4_wan", "wan4", wanId);
+const wan6 = routeList("ipv6_wan", "wan6", wanId);
+const lan4 = routeList("ipv4_lan", "lan4", (row) => row.owner);
+const lan6 = routeList(
+  "ipv6_lan",
+  "lan6",
+  (row) => row.key.iface_name + "/" + row.key.subnet + "/" + row.key.prefix_len,
+);
 function owner_label(owner: RouteOwner): string {
   if ("Link" in owner) {
     return link_label(wanLinkStore.links, owner.Link) || owner.Link;
@@ -185,7 +221,12 @@ onMounted(refresh);
         t("common.refresh")
       }}</n-button>
     </n-flex>
-    <n-tabs type="line" display-directive="show">
+    <n-tabs
+      :value="activeTab"
+      @update:value="switchTab"
+      type="line"
+      display-directive="show"
+    >
       <n-tab-pane name="wan" :tab="t('route_status.tab_wan')">
         <n-flex vertical>
           <n-h3 prefix="bar" style="margin: 4px 0">
@@ -194,6 +235,7 @@ onMounted(refresh);
           <n-data-table
             :columns="wan_columns"
             :data="status.ipv4_wan"
+            :row-props="wan4.props"
             :bordered="false"
             size="small"
           />
@@ -203,6 +245,7 @@ onMounted(refresh);
           <n-data-table
             :columns="wan_columns"
             :data="status.ipv6_wan"
+            :row-props="wan6.props"
             :bordered="false"
             size="small"
           />
@@ -216,6 +259,7 @@ onMounted(refresh);
           <n-data-table
             :columns="lan_v4_columns"
             :data="status.ipv4_lan"
+            :row-props="lan4.props"
             :bordered="false"
             size="small"
           />
@@ -225,6 +269,7 @@ onMounted(refresh);
           <n-data-table
             :columns="lan_v6_columns"
             :data="status.ipv6_lan"
+            :row-props="lan6.props"
             :bordered="false"
             size="small"
           />

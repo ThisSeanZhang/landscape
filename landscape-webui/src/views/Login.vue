@@ -2,7 +2,7 @@
 import { ref } from "vue";
 import { do_login } from "@/api/system/auth";
 import type { LoginInfo } from "@landscape-router/types/api/schemas";
-import { useRouter, useRoute } from "vue-router";
+import { useRouter } from "vue-router";
 import { useMessage } from "naive-ui";
 
 import CopyRight from "@/components/common/CopyRight.vue";
@@ -14,7 +14,6 @@ const { t } = useI18n();
 const login_info = ref<LoginInfo>({ username: "", password: "" });
 
 const router = useRouter();
-const route = useRoute();
 const frontEndStore = useFrontEndStore();
 const message = useMessage();
 
@@ -29,9 +28,7 @@ async function login() {
   if (redirect === "/login") {
     redirect = "/";
   }
-  router.push({
-    path: redirect,
-  });
+  void router.push(redirect);
   message.success(t("config.welcome", { username: login_info.value.username }));
 }
 </script>

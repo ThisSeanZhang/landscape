@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRouteFocus, useListFocus } from "@/composables/useRouteFocus";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useMessage } from "naive-ui";
@@ -36,6 +37,9 @@ interface ShaperForm {
 const loading = ref(false);
 const links = ref<WanLink[]>([]);
 const forms = ref<ShaperForm[]>([]);
+const focus = useListFocus(forms, (form) => form.link_id, "shaper", {
+  focus: useRouteFocus(["flow_id", "shaper"]),
+});
 const saving = ref<Record<string, boolean>>({});
 
 const MAX_EGRESS_KBPS = 10_000_000;
@@ -165,7 +169,11 @@ onMounted(reload);
         :description="t('flow.shaper.empty')"
       />
       <n-grid v-else x-gap="12" y-gap="12" cols="1 1000:2 1600:3">
-        <n-grid-item v-for="form in forms" :key="form.link_id">
+        <n-grid-item
+          v-for="form in forms"
+          :key="form.link_id"
+          v-bind="focus.props(form)"
+        >
           <n-card size="small" style="height: 100%">
             <template #header>
               <n-flex align="center" :size="8">

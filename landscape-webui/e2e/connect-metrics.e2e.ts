@@ -103,6 +103,22 @@ test("live and history connection rows label protocol 58 as ICMPv6", async ({
         name: "Find GeoIP matches for " + record.src_ip,
       }),
     ).toHaveCount(0);
+    const other = view === "live" ? "history" : "live";
+    await page
+      .getByRole("button", {
+        name:
+          view === "live"
+            ? "View history of this connection"
+            : "View live status of this connection",
+      })
+      .click();
+    await expect(page).toHaveURL(
+      (url) =>
+        url.pathname === "/metrics/conn/" + other &&
+        url.searchParams.get("conn") === "0:100000000" &&
+        url.searchParams.get("src_ip") === record.src_ip,
+    );
+    await expect(page.locator(".n-drawer")).toBeVisible();
   }
 });
 
@@ -525,4 +541,33 @@ test("mobile connection details follow the same connection through refresh and s
   await page.getByRole("button", { name: "Filters (4)", exact: true }).click();
   await toggle.click();
   await expect(card.getByText("Protocol / Flow")).toBeHidden();
+});
+
+test("connection chart links retain the full timestamp even outside the current page", async ({
+  page,
+}) => {
+  const record = historyRecord("192.0.2.10");
+  record.key.create_time = "1800000000000000001";
+  await page.route("**/api/v1/system/info/capabilities", (r) =>
+    r.fulfill({ json: { data: ["metric_persistent"] } }),
+  );
+  await page.route(
+    /\/connections\/history(?:\?|$)/,
+    (r) => r.fulfill({ json: { data: { items: [record], total: 1 } } }),
+    { times: 1 },
+  );
+  await page.goto("/metrics/conn/history?flow_id=0");
+  const drawer = page.locator(".n-drawer");
+  await page.getByRole("button", { name: "View connection chart" }).click();
+  await expect(drawer).toContainText(record.src_ip);
+  await expect(page.locator("[data-route-focus]")).toContainText(record.src_ip);
+  expect(new URL(page.url()).searchParams.get("conn")).toBe(
+    "0:" + record.key.create_time,
+  );
+  const request = page.waitForRequest("**/api/v1/metrics/connections/chart");
+  await page.reload();
+  expect((await request).postDataJSON().key).toEqual(record.key);
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("/metrics/conn/history?flow_id=0");
 });

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRouteFocus, useListFocus } from "@/composables/useRouteFocus";
 import {
   delete_container,
   delete_container_network,
@@ -55,6 +56,40 @@ const containers = ref<ContainerDetail[]>([]);
 const networks = ref<ContainerNetwork[]>([]);
 const images = ref<ContainerImageSummary[]>([]);
 
+const keys = ["id", "network", "image"];
+const focus = useRouteFocus(keys);
+const containerFocus = useListFocus(
+  containers,
+  (row) => row.container.id,
+  "id",
+  {
+    focus,
+    reveal: () => {
+      activeTab.value = "containers";
+    },
+  },
+);
+const networkFocus = useListFocus(
+  networks,
+  (row) => row.id || row.name,
+  "network",
+  {
+    focus,
+    reveal: () => {
+      activeTab.value = "networks";
+    },
+  },
+);
+const imageFocus = useListFocus(images, (row) => row.id, "image", {
+  focus,
+  reveal: () => {
+    activeTab.value = "images";
+  },
+});
+function switchTab(tab: typeof activeTab.value) {
+  activeTab.value = tab;
+  focus.clear();
+}
 const loadingContainers = ref(false);
 const loadingNetworks = ref(false);
 const loadingImages = ref(false);
@@ -380,7 +415,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
 <template>
   <div class="page-stack">
     <n-flex vertical :size="12">
-      <n-tabs v-model:value="activeTab" type="line" animated>
+      <n-tabs :value="activeTab" @update:value="switchTab" type="line" animated>
         <!-- Containers Tab -->
         <n-tab-pane
           name="containers"
@@ -423,6 +458,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                 <n-grid-item
                   v-for="detail in containers"
                   :key="detail.container.id || detail.container.config.name"
+                  v-bind="containerFocus.props(detail)"
                 >
                   <n-card size="small" hoverable>
                     <template #header>
@@ -643,6 +679,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
             <n-data-table
               :columns="networkColumns"
               :data="networks"
+              :row-props="networkFocus.props"
               :loading="loadingNetworks"
               :bordered="false"
               :row-key="(row: ContainerNetwork) => row.id || row.name"
@@ -661,6 +698,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
         >
           <ContainerImagePanel
             :images="images"
+            :row-props="imageFocus.props"
             :loading="loadingImages"
             @refresh="refreshImages"
           />
@@ -673,6 +711,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
       :container="editingContainer"
       :networks="networks"
       :images="images"
+      :row-props="imageFocus.props"
       @saved="refreshContainers()"
     />
 

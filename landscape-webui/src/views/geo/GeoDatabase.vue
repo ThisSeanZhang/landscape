@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { useThemeVars } from "naive-ui";
+import { useThemeVars, type VirtualListInst } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { geoDatabases, type GeoKind } from "@/api/geo";
 import { useGeoCachePage } from "@/composables/useGeoCachePage";
@@ -46,6 +46,16 @@ const rows = computed(() =>
     key: JSON.stringify([entry.name, entry.key]),
     entry,
   })),
+);
+const list = ref<VirtualListInst>();
+watch(
+  [selectedId, list],
+  ([id, target]) => {
+    if (!id || !target) return;
+    const index = rows.value.findIndex((row) => row.key === id);
+    if (index >= 0) target.scrollTo({ index });
+  },
+  { flush: "post" },
 );
 function setLookup(value: string) {
   lookupInput.value = value;
@@ -166,7 +176,13 @@ const showSources = ref(false);
             }}</n-button>
           </template>
         </n-empty>
-        <n-virtual-list v-else :items="rows" :item-size="48" class="entry-list">
+        <n-virtual-list
+          v-else
+          ref="list"
+          :items="rows"
+          :item-size="48"
+          class="entry-list"
+        >
           <template #default="{ item }">
             <GeoCacheEntry
               :kind="kind"

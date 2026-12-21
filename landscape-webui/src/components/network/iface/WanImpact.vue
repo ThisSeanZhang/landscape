@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceLink from "@/components/common/ResourceLink.vue";
+import type { Resource } from "@/router/resources";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { getFlowRules } from "@landscape-router/types/api/flow-rules/flow-rules";
@@ -27,7 +29,11 @@ const { t } = useI18n();
 const loading = ref(false);
 const incomplete = ref(false);
 const shaped = ref(new Set<string>());
-type Dependency = { route: string; label: string; lan?: string };
+type Dependency = {
+  resource: Resource;
+  label: string;
+  id: string | number | undefined;
+};
 const references = ref<Dependency[]>([]);
 const ids = computed(() => links.map((l) => l.id));
 
@@ -60,35 +66,37 @@ watch(
       (result) => result.status === "rejected",
     );
     function addReference(
-      route: string,
+      resource: Resource,
       label: string,
       targets: string[],
-      lan?: string,
+      id: Dependency["id"],
     ) {
       const matching = links.filter((l) => targets.includes(l.id));
       if (!matching.length) return;
       const names =
         links.length > 1 ? matching.map(wanLinkName).join(", ") : "";
-      refs.push({ route, lan, label: names ? names + " → " + label : label });
+      refs.push({ resource, id, label: names ? names + " → " + label : label });
     }
     if (flows.status === "fulfilled")
       for (const flow of flows.value ?? []) {
         addReference(
-          "routes.flow",
+          "flow",
           t("routes.flow") + " · " + (flow.name || "#" + flow.flow_id),
           flow.flow_targets.flatMap(({ target }) =>
             target.t === "interface" ? [target.link_id] : [],
           ),
+          flow.flow_id,
         );
       }
     if (jobs.status === "fulfilled")
       for (const job of jobs.value ?? []) {
         addReference(
-          "routes.ddns",
+          "ddns",
           "DDNS · " + job.name,
           job.sources.map((s) =>
             s.t === "local_wan" ? s.link_id : s.wan_pd_link_id,
           ),
+          job.id,
         );
       }
     for (const [result, version] of [
@@ -99,9 +107,10 @@ watch(
         for (const nat of result.value ?? []) {
           if (nat.wan_link_id)
             addReference(
-              "routes.nat-v" + version,
+              version === "4" ? "nat4" : "nat6",
               "NAT IPv" + version + " · " + (nat.name || nat.id),
               [nat.wan_link_id],
+              nat.id,
             );
         }
     }
@@ -111,7 +120,7 @@ watch(
         const network = networks.find((n) => n.id === id);
         const name = network ? network.name || lanIface(network) : id;
         addReference(
-          "routes.topology-physical",
+          "lan",
           "LAN IPv6 PD · " + name,
           (service.config.prefix_groups ?? []).flatMap(({ parent }) =>
             parent.t === "pd" && parent.link_id ? [parent.link_id] : [],
@@ -136,7 +145,13 @@ watch(
         {{ link.name || link.section_iface_name() }} ·
         {{ link.session.kind.t === "pppd" ? "PPPD" : wanCaption(link, t) }}
         <n-text v-if="shaped.has(link.id)" type="warning">
-          · {{ t("interface.shaping") }}</n-text
+          ·
+          <ResourceLink
+            resource="shaper"
+            :resource-id="link.id"
+            @click="emit('navigate')"
+            >{{ t("interface.shaping") }}</ResourceLink
+          ></n-text
         >
       </li>
     </ul>
@@ -145,13 +160,11 @@ watch(
       {{ t("interface.references") }}
       <ul>
         <li v-for="(item, i) in references" :key="i">
-          <router-link
-            :to="{
-              name: item.route,
-              query: item.lan ? { lan: item.lan } : undefined,
-            }"
+          <ResourceLink
+            :resource="item.resource"
+            :resource-id="item.id"
             @click="emit('navigate')"
-            >{{ item.label }}</router-link
+            >{{ item.label }}</ResourceLink
           >
         </li>
       </ul>
@@ -168,10 +181,5 @@ watch(
 ul {
   margin: 0;
   padding-inline-start: 20px;
-}
-a {
-  color: inherit;
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 </style>

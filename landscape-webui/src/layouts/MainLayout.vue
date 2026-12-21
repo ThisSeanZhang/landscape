@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useThemeVars } from "naive-ui";
 import { ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useMobileLayout } from "@/composables/useMobileLayout";
@@ -9,6 +10,7 @@ import GlobalTerminal from "./GlobalTerminal.vue";
 import LandscapeSiderBar from "./LandscapeSiderBar.vue";
 import AppHeader from "./header/AppHeader.vue";
 
+const theme = useThemeVars();
 const mobile = useMobileLayout();
 const menuOpen = ref(false);
 const route = useRoute();
@@ -63,6 +65,7 @@ watch(
 
 <style scoped>
 .app-layout {
+  --route-focus-color: v-bind("theme.primaryColor");
   --app-header-height: 30px;
   --page-gutter-inline: 24px;
   --page-gutter-block: 12px;

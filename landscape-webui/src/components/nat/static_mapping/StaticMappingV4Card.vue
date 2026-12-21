@@ -1,14 +1,18 @@
 <script setup lang="ts">
+import ResourceLink from "@/components/common/ResourceLink.vue";
 import { delete_static_nat_mapping_v4 } from "@/api/firewall/static_nat_mapping";
 import type { StaticNatMappingV4ConfigView as StaticNatMappingV4Config } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 import { ArrowRightIcon } from "@/icons";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
+import { useWanLinkStore } from "@/stores/network/wan_link";
+import { link_label } from "@/lib/network/wan/wan_link";
 import { usePreferenceStore } from "@/stores/app/preference";
 import { useI18n } from "vue-i18n";
 
 const enrolledDeviceStore = useEnrolledDeviceStore();
+const wan = useWanLinkStore();
 const prefStore = usePreferenceStore();
 const frontEndStore = useFrontEndStore();
 const { t } = useI18n();
@@ -89,10 +93,26 @@ async function del() {
         </n-flex>
       </template>
 
+      <div v-if="rule.wan_link_id" class="stat-label">
+        WAN ·
+        <ResourceLink resource="wan" :resource-id="rule.wan_link_id">{{
+          frontEndStore.MASK_INFO(
+            link_label(wan.links, rule.wan_link_id) || rule.wan_link_id,
+          )
+        }}</ResourceLink>
+      </div>
       <div class="target-section">
         <div class="stat-label">{{ t("common.ipv4_target") }}</div>
         <div class="stat-value-row">
-          <div class="stat-value">{{ formatTarget() }}</div>
+          <div class="stat-value">
+            <ResourceLink
+              resource="device"
+              :resource-id="
+                target.t === 'device' ? target.device_id : undefined
+              "
+              >{{ formatTarget() }}</ResourceLink
+            >
+          </div>
           <div class="stat-tags">
             <n-tag
               v-for="proto in rule.l4_protocols"

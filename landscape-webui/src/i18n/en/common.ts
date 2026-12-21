@@ -1,4 +1,6 @@
 export default {
+  focus_missing:
+    "The linked item could not be found. It may have been removed.",
   navigation: "Navigation",
   expand_menu: "Expand menu",
   collapse_menu: "Collapse menu",

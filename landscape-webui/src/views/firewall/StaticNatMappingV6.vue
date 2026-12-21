@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { useListFocus } from "@/composables/useRouteFocus";
 import { get_static_nat_mappings_v6 } from "@/api/firewall/static_nat_mapping";
 import type { StaticNatMappingV6ConfigView as StaticNatMappingV6Config } from "@landscape-router/types/api/schemas";
 import { ref, onMounted } from "vue";
@@ -16,6 +17,8 @@ onMounted(async () => {
 });
 
 const show_edit_modal = ref(false);
+
+const focus = useListFocus(mapping_rules, (row) => row.id);
 </script>
 <template>
   <div class="page-stack">
@@ -26,7 +29,11 @@ const show_edit_modal = ref(false);
     </n-flex>
     <n-flex>
       <n-grid x-gap="12" y-gap="12" cols="1 600:2 1200:3 1600:3">
-        <n-grid-item v-for="rule in mapping_rules" :key="rule.id">
+        <n-grid-item
+          v-for="rule in mapping_rules"
+          :key="rule.id"
+          v-bind="focus.props(rule)"
+        >
           <StaticMappingV6Card @refresh="refresh_rules()" :rule="rule">
           </StaticMappingV6Card>
         </n-grid-item>

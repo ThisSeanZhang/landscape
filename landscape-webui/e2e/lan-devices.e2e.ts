@@ -154,6 +154,12 @@ test("IP allocation aligns device names and combines tags with interface and sta
   await expect(rows.nth(0).locator(".n-icon")).toBeVisible();
   await expect(rows.nth(1).locator(".n-icon")).toBeVisible();
   await expect(rows.nth(2).locator(".n-icon")).toHaveCount(0);
+  const enrolled = page.getByRole("link", { name: "Enrolled" });
+  await expect(enrolled.nth(0)).toHaveAttribute("href", "/mac-binding?id=nas");
+  await expect(enrolled.nth(1)).toHaveAttribute(
+    "href",
+    "/mac-binding?id=printer",
+  );
   const positions = await rows.evaluateAll((items) =>
     items.map((item) => item.lastElementChild!.getBoundingClientRect().x),
   );

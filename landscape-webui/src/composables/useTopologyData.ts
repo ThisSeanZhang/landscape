@@ -1,4 +1,5 @@
 import { onMounted, onUnmounted, ref } from "vue";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useIfaceNodeStore } from "@/stores/network/iface_node";
@@ -19,6 +20,7 @@ export function useTopologyData() {
   const dhcpv4Store = useDHCPv4ConfigStore();
   const lanIpv6Store = useLanIPv6Store();
 
+  const ready = ref(false);
   const refreshing = ref(false);
   let statusTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -29,6 +31,7 @@ export function useTopologyData() {
         topology.refresh(),
         topology.refreshStatus(),
         useLanNetworkStore().load(true),
+        useEnrolledDeviceStore().UPDATE_INFO(),
         ifaceNodeStore.UPDATE_INFO(),
         wanLinkStore.UPDATE_INFO(),
         routeWanStore.UPDATE_INFO(),
@@ -38,6 +41,7 @@ export function useTopologyData() {
         topologyMetrics.UPDATE_INFO(),
       ]);
     } finally {
+      ready.value = true;
       refreshing.value = false;
     }
   }
@@ -54,5 +58,5 @@ export function useTopologyData() {
       clearInterval(statusTimer);
     }
   });
-  return { refreshing, refreshAll };
+  return { ready, refreshing, refreshAll };
 }

@@ -14,7 +14,7 @@ const { t } = useI18n();
 const themeVars = useThemeVars();
 
 watch(
-  () => route.path,
+  () => route.fullPath,
   () => {
     historyStore.addRoute(route);
   },
@@ -27,7 +27,7 @@ function handleTagClose(path: string) {
     const lastRoute =
       historyStore.visitedRoutes[historyStore.visitedRoutes.length - 1];
     if (lastRoute) {
-      router.push(lastRoute.path);
+      router.push(lastRoute.fullPath ?? lastRoute.path);
     } else {
       router.push("/");
     }
@@ -47,7 +47,7 @@ function handleTagClose(path: string) {
         :key="tag.path"
         :type="tag.path === route.path ? 'primary' : 'default'"
         :closable="!tag.pinned"
-        @click="router.push(tag.path)"
+        @click="router.push(tag.fullPath ?? tag.path)"
         @close.stop="handleTagClose(tag.path)"
         style="
           cursor: pointer;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListFocus } from "@/composables/useRouteFocus";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
@@ -23,7 +24,7 @@ interface IfaceTrendSlot {
 
 const { t } = useI18n();
 const themeVars = useThemeVars();
-const selectedIfindex = ref<number | null>(null);
+
 const trendSlots = ref<IfaceTrendSlot[]>([]);
 
 const {
@@ -89,10 +90,6 @@ const trendSeries = computed(() => {
     .map(({ label, points }) => ({ label, points }));
 });
 
-function toggleIface(ifindex: number) {
-  selectedIfindex.value = selectedIfindex.value === ifindex ? null : ifindex;
-}
-
 const ifaceRows = computed(() =>
   [...ifaceStats.value].sort(
     (a, b) =>
@@ -102,6 +99,8 @@ const ifaceRows = computed(() =>
   ),
 );
 
+const focus = useListFocus(ifaceStats, (row) => row.ifindex, "ifindex");
+const selectedIfindex = computed(() => focus.selected.value?.ifindex ?? null);
 const totalStats = computed(() => {
   const stats = {
     ingressBps: 0,
@@ -179,7 +178,7 @@ onMounted(async () => {
       :single-target-label="
         selectedIfindex !== null ? ifaceName(selectedIfindex) : null
       "
-      @clear-target="selectedIfindex = null"
+      @clear-target="focus.clear"
     />
 
     <n-flex align="center" justify="space-between">
@@ -195,7 +194,7 @@ onMounted(async () => {
           size="small"
           :bordered="selectedIfindex === item.ifindex"
           style="background-color: #f9f9f910; cursor: pointer"
-          @click="toggleIface(item.ifindex)"
+          v-bind="focus.props(item)"
         >
           <n-flex align="center" justify="space-between">
             <n-flex vertical size="small">

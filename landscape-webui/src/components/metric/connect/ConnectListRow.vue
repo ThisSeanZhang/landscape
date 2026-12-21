@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { connectionId } from "@/router/resources";
 import { useRouter } from "vue-router";
 import GeoRuleLink from "@/components/geo/GeoRuleLink.vue";
 import { useThemeVars } from "naive-ui";
@@ -86,6 +87,7 @@ function switchView() {
     path:
       props.mode === "history" ? "/metrics/conn/live" : "/metrics/conn/history",
     query: {
+      conn: connectionId(item),
       src_ip: item.src_ip,
       dst_ip: item.dst_ip,
       port_start: item.src_port,

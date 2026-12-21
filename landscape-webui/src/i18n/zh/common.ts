@@ -1,4 +1,5 @@
 export default {
+  focus_missing: "找不到链接指向的项目，可能已被删除。",
   navigation: "导航",
   expand_menu: "展开菜单",
   collapse_menu: "收起菜单",

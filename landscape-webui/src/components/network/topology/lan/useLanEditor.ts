@@ -152,7 +152,16 @@ export function provideLanEditor(refresh: () => void) {
     if (!busy.value && !dirty.value) reset(saved.value, true);
   });
   onBeforeRouteLeave(canLeave);
-  onBeforeRouteUpdate((to, from) => to.path === from.path || canLeave());
+  onBeforeRouteUpdate((to, from) => {
+    if (to.path !== from.path) return canLeave();
+    if (!active.value || to.query.lan === selected.value) return true;
+    // A new draft has no URL. Dropping the previous selection keeps it open.
+    if (!original.value && !to.query.lan && !to.query.link && !to.query.iface)
+      return true;
+    if (!canLeave()) return false;
+    if (dirty.value) reset(saved.value);
+    return true;
+  });
   function warnUnload(e: BeforeUnloadEvent) {
     if (dirty.value) {
       e.preventDefault();

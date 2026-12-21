@@ -5,8 +5,7 @@ import {
   updateFlowRule,
 } from "@landscape-router/types/api/flow-rules/flow-rules";
 import { useMessage } from "naive-ui";
-import { computed } from "vue";
-import { ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import FlowMatchRule from "./match/FlowMatchRule.vue";
@@ -65,23 +64,26 @@ const balanceModeValue = computed<FlowBalanceMode["t"]>({
 
 const failover = computed(() => balanceModeValue.value === "failover");
 
-async function enter() {
-  if (props.rule_id) {
-    rule.value = await getFlowRule(props.rule_id);
-  } else {
-    rule.value = flow_config_default();
-  }
-
-  rule.value.flow_targets = normalizeFlowTargets(rule.value.flow_targets);
-  rule.value.balance_mode = rule.value.balance_mode ?? { t: "dst_ip" };
-
-  rule_json.value = JSON.stringify(rule.value);
-}
-
-function exit() {
-  rule.value = flow_config_default();
-  rule_json.value = JSON.stringify(rule.value);
-}
+// A direct link can mount the modal already open, without an enter transition.
+watch(
+  show,
+  async (open, _, onCleanup) => {
+    if (!open) return;
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+    });
+    const config = props.rule_id
+      ? await getFlowRule(props.rule_id)
+      : flow_config_default();
+    if (cancelled) return;
+    config.flow_targets = normalizeFlowTargets(config.flow_targets);
+    config.balance_mode ??= { t: "dst_ip" };
+    rule.value = config;
+    rule_json.value = JSON.stringify(config);
+  },
+  { immediate: true },
+);
 
 function findDuplicateEntryRules(rules: FlowEntryRule[]): string | null {
   const seen = new Set<string>();
@@ -172,8 +174,7 @@ function normalizeFlowTargets(
     :title="t('flow.edit.title')"
     :switch-disabled="!rule"
     width="600px"
-    @after-enter="enter"
-    @after-leave="exit"
+    @after-leave="rule = undefined"
   >
     <!-- {{ rule }} -->
     <n-form v-if="rule" style="flex: 1" ref="formRef" :model="rule" :cols="5">
@@ -275,7 +276,7 @@ function normalizeFlowTargets(
         <n-button
           :loading="commit_spin"
           @click="saveRule"
-          :disabled="!isModified"
+          :disabled="!rule || !isModified"
         >
           {{ t("common.save") }}
         </n-button>

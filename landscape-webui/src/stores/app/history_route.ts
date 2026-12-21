@@ -4,6 +4,7 @@ import { RouteLocationNormalized } from "vue-router";
 export interface HistoryRoute {
   name: string;
   path: string;
+  fullPath?: string;
   meta: any;
   pinned?: boolean;
 }
@@ -37,6 +38,7 @@ export const useHistoryRouteStore = defineStore("history_route", {
         if (current) {
           current.name = (route.name as string) || "Home";
           current.meta = route.meta;
+          current.fullPath = route.fullPath;
         }
       } else {
         // Visiting an unpinned route (new or existing): replace all unpinned ones with this one
@@ -45,6 +47,7 @@ export const useHistoryRouteStore = defineStore("history_route", {
           {
             name: (route.name as string) || "Home",
             path: route.path,
+            fullPath: route.fullPath,
             meta: route.meta,
             pinned: false,
           },

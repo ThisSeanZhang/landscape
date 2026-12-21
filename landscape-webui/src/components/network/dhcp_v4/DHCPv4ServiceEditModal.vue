@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import ResourceLink from "@/components/common/ResourceLink.vue";
 import { useServiceConfigEditor } from "@/composables/useServiceConfigEditor";
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import { computed, h, ref } from "vue";
-import { NButton, useMessage, useNotification } from "naive-ui";
+import { useMessage, useNotification } from "naive-ui";
 import { isIPv4 } from "is-ip";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import IpEdit from "@/components/common/IpEdit.vue";
@@ -18,11 +19,11 @@ import {
 import { check_iface_enrolled_devices_validity } from "@/api/network/enrolled_device";
 import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import { useI18n } from "vue-i18n";
-import { useRouter } from "vue-router";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 
 const message = useMessage();
 const notification = useNotification();
-const router = useRouter();
+const frontEnd = useFrontEndStore();
 const networks = useLanNetworkStore();
 const { t } = useI18n();
 
@@ -125,17 +126,27 @@ async function persist_config() {
         duration: 15000,
         action: () =>
           h(
-            NButton,
+            "div",
             {
-              text: true,
-              type: "primary",
-              onClick: () => {
-                router.push("/mac-binding");
+              style: {
+                maxHeight: "30vh",
+                overflow: "auto",
+                display: "grid",
+                gap: "4px",
               },
             },
-            {
-              default: () => t("device.go_to_manage"),
-            },
+            invalidBindings.map((device) =>
+              h(
+                ResourceLink,
+                { resource: "device", resourceId: device.id, key: device.id },
+                () =>
+                  invalidBindings.length === 1
+                    ? t("device.go_to_manage")
+                    : frontEnd.MASK_INFO(
+                        [device.name, device.mac].filter(Boolean).join(" · "),
+                      ),
+              ),
+            ),
           ),
       });
     } else {

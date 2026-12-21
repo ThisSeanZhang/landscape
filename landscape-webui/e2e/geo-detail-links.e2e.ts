@@ -200,6 +200,9 @@ test("IPv4 and IPv6 lookups filter GeoIP keys and expose matching networks", asy
     .click();
   await expect(details).toContainText("2001:db8::/32");
   await expect(details).not.toContainText("192.0.2.0/24");
+  await page.reload();
+  await expect(details).toContainText("2001:db8::/32");
+  await expect(entries).toHaveCount(2);
   await details.getByText("All networks", { exact: true }).click();
   await expect(details).toContainText("192.0.2.0/24");
   await page.getByRole("textbox", { name: "Select geo name" }).click();

@@ -4,6 +4,8 @@
   generic="T extends ConnectRealtimeStatus | ConnectHistoryStatus"
 >
 import { computed, ref, shallowRef, watch } from "vue";
+import { connectionId } from "@/router/resources";
+import { useRouteFocus } from "@/composables/useRouteFocus";
 import { useMobileLayout } from "@/composables/useMobileLayout";
 import { useThemeVars, type VirtualListInst } from "naive-ui";
 import {
@@ -37,7 +39,7 @@ const mobile = useMobileLayout();
 const cards = computed(() => mobile.value && props.mode === "live");
 const mobileRows = computed(() =>
   props.items.map((item) => ({
-    key: `${item.key.cpu_id}:${item.key.create_time}`,
+    key: connectionId(item),
     item,
   })),
 );
@@ -89,16 +91,52 @@ function toggleSort(key: ConnectSortKey) {
   list.value?.scrollTo({ top: 0 });
 }
 
-const showChart = ref(false);
+// A historical record can move to a different page. The chart endpoint
+// accepts the connection key directly, without paging through the log.
+const focus = useRouteFocus(["conn"]);
+const chartKey = computed(() => {
+  const match = focus.id.value?.match(/^(\d{1,10}):(\d{1,20})$/);
+  if (
+    !match ||
+    Number(match[1]) > 0xffffffff ||
+    BigInt(match[2]) > 0xffffffffffffffffn
+  )
+    return null;
+  // The timestamp is a u64. Keep its original string for the API.
+  return { cpu_id: Number(match[1]), create_time: match[2] };
+});
+const showChart = computed({
+  get: () => !!chartKey.value,
+  set: (open: boolean) => {
+    if (!open) focus.clear();
+  },
+});
 const selected = shallowRef<T>();
+const rowIndex = computed(() =>
+  chartKey.value
+    ? props.items.findIndex((item) => connectionId(item) === focus.id.value)
+    : -1,
+);
+watch(
+  [focus.id, () => rowIndex.value >= 0, list],
+  ([id, found, target]) => {
+    if (id && !chartKey.value) return focus.missing();
+    if (selected.value && connectionId(selected.value) !== id)
+      selected.value = undefined;
+    if (!found) return;
+    selected.value = props.items[rowIndex.value];
+    if (cards.value) expandedKey.value = id;
+    target?.scrollTo({ index: rowIndex.value });
+  },
+  { immediate: true, flush: "post" },
+);
 const chartTitle = computed(() => {
   const item = selected.value;
   if (!item) return "";
   return `${frontEnd.MASK_INFO(item.src_ip)}:${frontEnd.MASK_PORT(item.src_port)} → ${frontEnd.MASK_INFO(item.dst_ip)}:${frontEnd.MASK_PORT(item.dst_port)}`;
 });
 function openChart(item: T) {
-  selected.value = item;
-  showChart.value = true;
+  focus.set({ conn: connectionId(item) });
 }
 </script>
 
@@ -146,6 +184,7 @@ function openChart(item: T) {
             :item="row.item"
             :mode="mode"
             :index="index"
+            :data-route-focus="rowIndex === index ? 'connection' : undefined"
             mobile
             :expanded="expandedKey === row.key"
             @toggle="
@@ -226,6 +265,7 @@ function openChart(item: T) {
             :item="item"
             :mode="mode"
             :index="index"
+            :data-route-focus="rowIndex === index ? 'connection' : undefined"
             @filter="emit('filter', item)"
             @chart="openChart(item)"
           />
@@ -239,13 +279,14 @@ function openChart(item: T) {
     />
   </div>
   <ConnectChartDrawer
-    v-if="selected"
+    v-if="chartKey"
+    :key="focus.id.value"
     v-model:show="showChart"
     :type="mode"
-    :conn="selected.key"
-    :title="chartTitle"
-    :create-time-ms="selected.create_time_ms"
-    :last-report-time="selected.last_report_time"
+    :conn="chartKey"
+    :title="chartTitle || $t('metric.connect.tip.chart')"
+    :create-time-ms="selected?.create_time_ms"
+    :last-report-time="selected?.last_report_time"
   />
 </template>
 

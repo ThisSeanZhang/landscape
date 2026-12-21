@@ -3,6 +3,7 @@ import { useThemeVars } from "naive-ui";
 export const LAND_REDIRECT_ID_KEY = "ld_flow_edge";
 
 export class DockerContainerSummary {
+  Id?: string;
   Created: number | undefined;
   Names: string[] | undefined;
   State: DockerContainerStatus | undefined;
@@ -10,12 +11,14 @@ export class DockerContainerSummary {
   Labels: Map<string, string> | undefined;
 
   constructor(obj?: {
+    Id?: string;
     Created?: number;
     Names?: string[];
     State?: DockerContainerStatus;
     Image?: string;
     Labels?: any | undefined;
   }) {
+    this.Id = obj?.Id;
     this.Created = obj?.Created;
     this.Names = obj?.Names;
     this.State = obj?.State;

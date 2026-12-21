@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResourceLink from "@/components/common/ResourceLink.vue";
 import { computed, ref, watch } from "vue";
 import type {
   CertAccountConfig,
@@ -150,6 +151,22 @@ watch(
         </n-descriptions-item>
         <n-descriptions-item :label="t('cert.cert_type')">
           {{ mask_display(cert_type_key) }}
+        </n-descriptions-item>
+        <n-descriptions-item
+          v-if="cert.cert_type?.t === 'acme' && cert.cert_type.account_id"
+          :label="t('cert.acme_account')"
+        >
+          <ResourceLink
+            resource="certAccount"
+            :resource-id="cert.cert_type.account_id"
+            >{{
+              mask_display(
+                acme_account?.id === cert.cert_type.account_id
+                  ? acme_account.name
+                  : cert.cert_type.account_id,
+              )
+            }}</ResourceLink
+          >
         </n-descriptions-item>
         <n-descriptions-item :label="t('cert.cert_status')">
           {{ mask_display(status_key) }}

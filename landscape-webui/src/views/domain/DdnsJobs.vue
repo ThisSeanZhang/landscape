@@ -1,4 +1,6 @@
 <script lang="ts" setup>
+import ResourceLink from "@/components/common/ResourceLink.vue";
+import { useListFocus } from "@/composables/useRouteFocus";
 import { get_current_ip_prefix_info } from "@/api/network/services/ipv6pd";
 import {
   cancel_ddns_job_sync,
@@ -60,11 +62,12 @@ type SourceInputItem =
     };
 const loading = ref(false);
 const showModal = ref(false);
-const showDetailDrawer = ref(false);
+const focus = useListFocus(items, (job) => job.id, "job");
+const { visible: showDetailDrawer } = focus;
 const saving = ref(false);
 const syncingIds = ref<Set<string>>(new Set());
 const editingId = ref<string | null>(null);
-const detailJobId = ref<string | null>(null);
+
 const formRef = ref();
 const recordInputs = ref<string[]>([]);
 const sourceInputs = ref<SourceInputItem[]>([]);
@@ -145,9 +148,7 @@ const useProfileDefaultTtl = computed({
   },
 });
 
-const selectedDetailJob = computed(
-  () => items.value.find((item) => item.id === detailJobId.value) ?? null,
-);
+const selectedDetailJob = computed(() => focus.selected.value ?? null);
 
 const detailDrawerWidth = computed(() => {
   const width = windowWidth.value || 920;
@@ -278,10 +279,17 @@ function providerName(id: string) {
   return providerProfiles.value.find((item) => item.id === id)?.name ?? id;
 }
 
-function deviceName(id: string): string {
-  return (
-    enrolledDeviceStore.bindings.find((d) => d.id === id)?.name ??
-    frontEndStore.MASK_INFO(id)
+function wanSource(id: string) {
+  const label = link_label(wanLinks.value, id);
+  if (!label) return t("common.deleted_link");
+  return h(ResourceLink, { resource: "wan", resourceId: id }, () =>
+    frontEndStore.MASK_INFO(label),
+  );
+}
+
+function providerLink(id: string) {
+  return h(ResourceLink, { resource: "provider", resourceId: id }, () =>
+    frontEndStore.MASK_INFO(providerName(id)),
   );
 }
 
@@ -289,22 +297,19 @@ function sourceTags(job: DdnsJob | null) {
   if (!job) return null;
   const tags = job.sources.map((source) =>
     source.t === "local_wan"
-      ? h(
-          NTag,
-          { size: "small", type: "info" },
-          {
-            default: () =>
-              `${frontEndStore.MASK_INFO(link_label(wanLinks.value, source.link_id) || t("common.deleted_link"))} / ${source.family.toUpperCase()}`,
-          },
-        )
-      : h(
-          NTag,
-          { size: "small", type: "success" },
-          {
-            default: () =>
-              `${deviceName(source.device_id)} @${frontEndStore.MASK_INFO(link_label(wanLinks.value, source.wan_pd_link_id) || t("common.deleted_link"))}`,
-          },
-        ),
+      ? h(NTag, { size: "small", type: "info" }, () => [
+          wanSource(source.link_id),
+          " / " + source.family.toUpperCase(),
+        ])
+      : h(NTag, { size: "small", type: "success" }, () => [
+          h(
+            ResourceLink,
+            { resource: "device", resourceId: source.device_id },
+            () => enrolledDeviceStore.GET_DISPLAY_NAME_BY_ID(source.device_id),
+          ),
+          " @",
+          wanSource(source.wan_pd_link_id),
+        ]),
   );
   return h(NFlex, { size: 4, wrap: true }, { default: () => tags });
 }
@@ -592,11 +597,6 @@ function phase_label(task: DdnsTaskProgress): string {
   return parts.join(" · ");
 }
 
-function openDetailDrawer(job: DdnsJob) {
-  detailJobId.value = job.id ?? null;
-  showDetailDrawer.value = true;
-}
-
 const columns = computed<DataTableColumns<DdnsJob>>(() => [
   {
     title: t("ddns.job_name"),
@@ -626,8 +626,7 @@ const columns = computed<DataTableColumns<DdnsJob>>(() => [
     title: t("dns_provider.provider_profile"),
     key: "provider_profile_id",
     minWidth: 140,
-    render: (row) =>
-      frontEndStore.MASK_INFO(providerName(row.provider_profile_id)),
+    render: (row) => providerLink(row.provider_profile_id),
   },
   {
     title: t("common.enable"),
@@ -681,7 +680,7 @@ const columns = computed<DataTableColumns<DdnsJob>>(() => [
           {
             size: "small",
             secondary: true,
-            onClick: () => openDetailDrawer(row),
+            onClick: () => focus.select(row),
           },
           () => t("common.details"),
         ),
@@ -794,6 +793,7 @@ onMounted(async () => {
     <n-data-table
       :columns="columns"
       :data="items"
+      :row-props="focus.props"
       :bordered="false"
       :single-line="false"
     />
@@ -810,6 +810,18 @@ onMounted(async () => {
               <n-tag size="small">{{
                 frontEndStore.MASK_INFO(selectedDetailJob.zone_name)
               }}</n-tag>
+              <n-tag size="small">
+                <ResourceLink
+                  resource="provider"
+                  :resource-id="selectedDetailJob.provider_profile_id"
+                >
+                  {{
+                    frontEndStore.MASK_INFO(
+                      providerName(selectedDetailJob.provider_profile_id),
+                    )
+                  }}
+                </ResourceLink>
+              </n-tag>
               <component :is="() => sourceTags(selectedDetailJob)" />
               <n-tag
                 size="small"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useRouteFocus } from "@/composables/useRouteFocus";
 import { VueFlow, useVueFlow } from "@vue-flow/core";
 import { MiniMap } from "@vue-flow/minimap";
 import {
@@ -32,7 +33,7 @@ import type { ServiceEditorKey } from "@/lib/network/services";
 import type { WanLink } from "@/lib/network/wan/wan_link";
 import LogicalNode from "./LogicalNode.vue";
 
-const props = defineProps<{ dashboard?: boolean }>();
+const props = defineProps<{ dashboard?: boolean; ready?: boolean }>();
 
 const { t } = useI18n();
 const themeVars = useThemeVars();
@@ -96,8 +97,9 @@ const editing = ref<{ service: ServiceEditorKey; link: WanLink }>();
 function openEditor(service: ServiceEditorKey, link: WanLink) {
   editing.value = { service, link };
 }
-const selectedEntry = ref<string>();
-const selectedNodeId = ref<string | null>(null);
+const focus = useRouteFocus(["entry", "link", "lan", "node"]);
+const localNode = ref<string | null>(null);
+const localEntry = ref<string>();
 const measuredHeights = ref<Map<string, number>>(new Map());
 const nodesInitialized = ref(false);
 const lastFittedSignature = ref<string | null>(null);
@@ -154,6 +156,57 @@ const nodeMap = computed(
   () => new Map(layoutResult.value.nodes.map((n) => [n.id, n])),
 );
 
+// Client cards become a group above the aggregation threshold. Keep links
+// independent of that layout and resolve the current card by entry ID.
+const selectedNodeId = computed(() => {
+  if (props.dashboard) return localNode.value;
+  const id = focus.id.value;
+  if (!id) return null;
+  const nodes = nodeMap.value;
+  switch (focus.key.value) {
+    case "entry":
+      for (const { id: nodeId, data } of nodes.values()) {
+        if (data.kind === "lan_client" && data.device.entry_id === id)
+          return nodeId;
+        if (
+          data.kind === "lan_clients" &&
+          data.devices.some((d) => d.entry_id === id)
+        )
+          return nodeId;
+      }
+      return null;
+    case "link":
+      return nodes.get("wan:" + id)?.id ?? null;
+    case "lan":
+      return nodes.get("lan:" + id)?.id ?? null;
+    default:
+      return nodes.get(id)?.id ?? null;
+  }
+});
+const selectedEntry = computed(() =>
+  props.dashboard
+    ? localEntry.value
+    : focus.key.value === "entry"
+      ? focus.id.value
+      : undefined,
+);
+
+watch(
+  [focus.key, focus.id],
+  ([key]) => {
+    if (!props.dashboard && key === "entry") showAllClients.value = true;
+  },
+  { immediate: true },
+);
+
+watch(
+  [() => props.ready, focus.id, selectedNodeId],
+  ([ready, id, node]) => {
+    if (!props.dashboard && ready && id && !node) focus.missing();
+  },
+  { immediate: true, flush: "post" },
+);
+
 const detail = computed<LogicalNodeData | undefined>(() => {
   const data = selectedNodeId.value
     ? nodeMap.value.get(selectedNodeId.value)?.data
@@ -174,8 +227,29 @@ const detail = computed<LogicalNodeData | undefined>(() => {
 });
 
 function selectNode(id: string | null, entry?: string) {
-  selectedEntry.value = entry;
-  selectedNodeId.value = id;
+  if (props.dashboard) {
+    localEntry.value = entry;
+    localNode.value = id;
+    return;
+  }
+  if (!id) return focus.clear();
+  const data = nodeMap.value.get(id)?.data;
+  if (data?.kind === "wan_link") focus.set({ link: data.link.id });
+  else if (data?.kind === "lan_network") focus.set({ lan: data.networkId });
+  else if (data?.kind === "lan_client")
+    focus.set({ entry: data.device.entry_id });
+  else if (entry) focus.set({ entry });
+  else focus.set({ node: id });
+}
+
+function toggleClients() {
+  if (
+    showAllClients.value &&
+    (detail.value?.kind === "lan_client" ||
+      detail.value?.kind === "lan_clients")
+  )
+    selectNode(null);
+  showAllClients.value = !showAllClients.value;
 }
 
 useEventListener("keydown", (event) => {
@@ -198,6 +272,25 @@ function revealSelection() {
     list.scrollTop += Math.min(
       card.top - top,
       Math.max(0, card.bottom - panel.top + 8),
+    );
+    return;
+  }
+  const map = surfaceRef.value?.getBoundingClientRect();
+  if (
+    map &&
+    (card.left < map.left ||
+      card.top < map.top ||
+      card.bottom > map.bottom ||
+      card.left > map.right)
+  ) {
+    const viewport = getViewport();
+    void setViewport(
+      {
+        ...viewport,
+        x: viewport.x + (map.left + panel.left - card.left - card.right) / 2,
+        y: viewport.y + (map.top + map.bottom - card.top - card.bottom) / 2,
+      },
+      { duration: 160 },
     );
     return;
   }
@@ -312,7 +405,11 @@ watch(
   structureSignature,
   (sig) => {
     if (!sig) return;
-    if (selectedNodeId.value && !nodeMap.value.has(selectedNodeId.value)) {
+    if (
+      props.dashboard &&
+      selectedNodeId.value &&
+      !nodeMap.value.has(selectedNodeId.value)
+    ) {
       selectNode(null);
     }
     fitIfReady();
@@ -438,7 +535,7 @@ const flowStyle = computed(() => ({
           :title="
             dashboard ? clientLabel : t('topology.logical.toggle_clients_hint')
           "
-          @click="showAllClients = !showAllClients"
+          @click="toggleClients"
         >
           <template v-if="!dashboard || !compact" #icon
             ><n-icon :component="DevicesIcon"

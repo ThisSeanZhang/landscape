@@ -1,14 +1,18 @@
 <script setup lang="ts">
+import ResourceLink from "@/components/common/ResourceLink.vue";
 import { delete_static_nat_mapping_v6 } from "@/api/firewall/static_nat_mapping";
 import type { StaticNatMappingV6ConfigView as StaticNatMappingV6Config } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
+import { useWanLinkStore } from "@/stores/network/wan_link";
+import { link_label } from "@/lib/network/wan/wan_link";
 import { usePreferenceStore } from "@/stores/app/preference";
 import { useI18n } from "vue-i18n";
 
 const enrolledDeviceStore = useEnrolledDeviceStore();
+const wan = useWanLinkStore();
 const prefStore = usePreferenceStore();
 const frontEndStore = useFrontEndStore();
 const { t } = useI18n();
@@ -107,11 +111,27 @@ async function del() {
         </n-flex>
       </template>
 
+      <div v-if="rule.wan_link_id" class="stat-label">
+        WAN ·
+        <ResourceLink resource="wan" :resource-id="rule.wan_link_id">{{
+          frontEndStore.MASK_INFO(
+            link_label(wan.links, rule.wan_link_id) || rule.wan_link_id,
+          )
+        }}</ResourceLink>
+      </div>
       <div class="target-section">
         <div class="stat-label">{{ t("common.ipv6_target") }}</div>
         <div class="stat-value-row">
           <div class="stat-value text-ellipsis" :title="formatTarget()">
-            {{ formatTarget() }}
+            <template v-if="target.t === 'device' && target.device_ids?.length">
+              <template v-for="(id, index) in target.device_ids" :key="id">
+                {{ index ? ", " : ""
+                }}<ResourceLink resource="device" :resource-id="id">{{
+                  enrolledDeviceStore.GET_DISPLAY_NAME_BY_ID(id)
+                }}</ResourceLink>
+              </template>
+            </template>
+            <template v-else>{{ formatTarget() }}</template>
           </div>
           <div class="stat-tags">
             <n-tag

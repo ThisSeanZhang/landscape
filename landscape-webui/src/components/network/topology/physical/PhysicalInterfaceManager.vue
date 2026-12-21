@@ -3,7 +3,7 @@ import IfaceManagement from "../../iface/IfaceManagement.vue";
 import IfaceMemberships from "../lan/IfaceMemberships.vue";
 import { useOrphanLanServices } from "./useOrphanLanServices";
 import { useElementSize, createReusableTemplate } from "@vueuse/core";
-import { useRoute } from "vue-router";
+import { useRouteFocus } from "@/composables/useRouteFocus";
 import { provideLanEditor } from "../lan/useLanEditor";
 import LanDetailPanel from "../lan/LanDetailPanel.vue";
 import LanMemberActions from "../lan/LanMemberActions.vue";
@@ -60,11 +60,10 @@ import { useTopologyMetricsStore } from "@/stores/network/topology_metrics";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 
 const props = defineProps<{
-  focusIfaceName?: string | null;
+  ready: boolean;
 }>();
 
 const emit = defineEmits<{
-  "focus-consumed": [];
   refresh: [];
 }>();
 
@@ -93,7 +92,7 @@ const [DefineWanRows, WanRows] = createReusableTemplate<{
   nested?: boolean;
 }>();
 const selectedIfaceId = ref<number | null>(null);
-const route = useRoute();
+const focus = useRouteFocus(["lan", "link", "iface"]);
 const [DefineDetail, Detail] = createReusableTemplate();
 const {
   base,
@@ -127,16 +126,6 @@ watch(
   },
   { flush: "sync" },
 );
-watch(
-  () => [route.query.lan, base.value] as const,
-  ([id, snapshot]) => {
-    if (!snapshot || typeof id !== "string") return;
-    if (topology.value.networks.some((n) => n.id === id))
-      selectedLan.value = id;
-    emit("focus-consumed");
-  },
-  { immediate: true },
-);
 const collapsedKeys = ref<Set<string>>(new Set());
 
 const pppdCreateAttachIface = ref<string | null>(null);
@@ -154,6 +143,7 @@ const inventory = computed(() =>
 
 function isHiddenDown(dev: NetDev) {
   return (
+    dev.index !== selectedIfaceId.value &&
     dev.name !== "docker0" &&
     ifaceNodeStore.hide_down_dev &&
     !dev.virtual &&
@@ -191,7 +181,9 @@ function matchesQuery(q: string, ...fields: Array<string | undefined>) {
 const filteredPhysicalNics = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   const base = inventory.value.physicalNics.filter(
-    (entry) => !isHiddenDown(entry.dev),
+    (entry) =>
+      !isHiddenDown(entry.dev) ||
+      entry.vlanDependents.some((v) => v.dev.index === selectedIfaceId.value),
   );
   if (!q) return base;
   return base.filter(
@@ -368,31 +360,76 @@ const selectedIface = computed(() => {
   return ppp || devices.find((dev) => dev.index === selectedIfaceId.value);
 });
 
-watch(
+// Restore on navigation only. The editor owns local drafts and may veto
+// a selection change if the user cancels the unsaved-changes prompt.
+const selectedCarrier = computed(
   () =>
-    [
-      props.focusIfaceName,
-      ifaceNodeStore.net_devs.length,
-      route.query.link,
-      wanLinkStore.byId,
-    ] as const,
-  ([name]) => {
-    if (!name) return;
-    const match = ifaceNodeStore.net_devs.find(
-      (dev) => !dev.virtual && dev.name === name,
+    ifaceNodeStore.net_devs.find((dev) => dev.index === selectedIfaceId.value)
+      ?.name,
+);
+const savedLanId = computed(
+  () => topology.value.networks.find((n) => n.id === selectedLan.value)?.id,
+);
+function syncSelection(replace = false) {
+  if (savedLanId.value) focus.set({ lan: savedLanId.value }, replace);
+  else if (selectedCarrier.value)
+    focus.set(
+      { iface: selectedCarrier.value, link: selectedLinkId.value },
+      replace,
     );
-    if (match) {
-      const id = route.query.link;
-      if (typeof id === "string" && !wanLinkStore.loaded) return;
-      const link =
-        typeof id === "string" ? wanLinkStore.byId.get(id) : undefined;
-      if (link && link.attach_iface_name === name) {
-        revealLink(match, link);
-      } else if (inventory.value.bridges.some((b) => b.dev.name === name))
-        openBridge(match);
-      else selectDev(match);
-      emit("focus-consumed");
+  else focus.clear();
+}
+watch([savedLanId, selectedCarrier, selectedLinkId], () => {
+  // Do not write a transient ID for a new, unsaved LAN.
+  if (selectedLan.value && !savedLanId.value) return focus.clear();
+  if (focus.key.value === "lan" && focus.id.value === savedLanId.value) return;
+  if (focus.key.value === "link" && focus.id.value === selectedLinkId.value)
+    return;
+  if (
+    focus.key.value === "iface" &&
+    focus.id.value === selectedCarrier.value &&
+    !selectedLinkId.value
+  )
+    return;
+  syncSelection();
+});
+watch(
+  [focus.key, focus.id, () => props.ready],
+  async ([key, id, ready]) => {
+    if (!ready) return;
+    if (!key || !id) {
+      if (selectedLan.value && !savedLanId.value) return;
+      closeDetail();
+      if (selectedLan.value) syncSelection(true);
+      return;
     }
+    if (key === "lan") {
+      if (!topology.value.networks.some((n) => n.id === id))
+        return focus.missing();
+      if (selectedLan.value === id) return;
+      selectedLan.value = id;
+      if (selectedLan.value !== id) return syncSelection(true);
+    } else {
+      const link = key === "link" ? wanLinkStore.byId.get(id) : undefined;
+      if (key === "link" && !link) return focus.missing();
+      const name = link?.attach_iface_name ?? id;
+      const dev = ifaceNodeStore.net_devs.find((dev) => dev.name === name);
+      if (!dev) return focus.missing();
+      if (selectedCarrier.value === name && selectedLinkId.value === link?.id)
+        return;
+      if (link) selectWan(dev, link);
+      else if (inventory.value.bridges.some((b) => b.dev.name === name))
+        openBridge(dev);
+      else selectDev(dev);
+      if (!selectedLan.value) revealDevice(dev);
+    }
+    searchQuery.value = "";
+    await nextTick();
+    containerRef.value
+      ?.querySelector(
+        key === "link" ? ".wan-row.is-selected" : ".tree-row.is-selected",
+      )
+      ?.scrollIntoView({ block: "center", inline: "nearest" });
   },
   { immediate: true },
 );
@@ -408,7 +445,7 @@ function selectWan(dev: NetDev, link: WanLink) {
   if (selectedIfaceId.value === dev.index) selectedLinkId.value = link.id;
 }
 
-function revealLink(dev: NetDev, link: WanLink) {
+function revealDevice(dev: NetDev) {
   const parent = inventory.value.physicalNics.find(
     (n) =>
       n.dev.name === dev.name ||
@@ -416,8 +453,10 @@ function revealLink(dev: NetDev, link: WanLink) {
   );
   if (parent) {
     collapsedKeys.value.delete(`nic:${parent.dev.index}`);
-    if (isHiddenDown(parent.dev)) ifaceNodeStore.hide_down_dev = false;
   }
+}
+function revealLink(dev: NetDev, link: WanLink) {
+  revealDevice(dev);
   searchQuery.value = "";
   selectWan(dev, link);
   void nextTick(() =>

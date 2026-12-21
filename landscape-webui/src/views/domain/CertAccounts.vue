@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { useListFocus } from "@/composables/useRouteFocus";
 import { get_cert_accounts } from "@/api/domain/cert/account";
 import type { CertAccountConfig } from "@landscape-router/types/api/schemas";
 import { ref, onMounted } from "vue";
@@ -15,6 +16,8 @@ async function refresh() {
 onMounted(async () => {
   await refresh();
 });
+
+const focus = useListFocus(items, (row) => row.id);
 </script>
 
 <template>
@@ -33,7 +36,11 @@ onMounted(async () => {
     </n-flex>
     <n-flex v-else>
       <n-grid x-gap="12" y-gap="12" cols="1 600:2 1200:3">
-        <n-grid-item v-for="item in items" :key="item.id">
+        <n-grid-item
+          v-for="item in items"
+          :key="item.id"
+          v-bind="focus.props(item)"
+        >
           <CertAccountCard @refresh="refresh()" :rule="item" />
         </n-grid-item>
       </n-grid>

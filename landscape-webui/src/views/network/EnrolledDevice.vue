@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { useListFocus } from "@/composables/useRouteFocus";
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import DeviceTagManager from "@/components/network/device/DeviceTagManager.vue";
 import { useDeviceTagFilter } from "@/composables/useDeviceTagFilter";
@@ -29,6 +30,7 @@ const { filterTag, loadTags, matchesTag } = useDeviceTagFilter();
 const devices = computed(() => enrolledDeviceStore.bindings.filter(matchesTag));
 
 const show_edit_modal = ref(false);
+const devicesLoaded = ref(false);
 const refresh_loading = ref(false);
 
 async function refresh(force = false) {
@@ -36,13 +38,28 @@ async function refresh(force = false) {
   try {
     await Promise.all([
       networks.load(true),
-      enrolledDeviceStore.UPDATE_INFO(force),
+      enrolledDeviceStore.UPDATE_INFO(force).then(() => {
+        devicesLoaded.value = true;
+      }),
       loadTags(),
     ]);
   } finally {
     refresh_loading.value = false;
   }
 }
+
+const focus = useListFocus(
+  computed(() => enrolledDeviceStore.bindings),
+  (row) => row.id,
+  "id",
+  {
+    reveal: (id) => {
+      if (!devices.value.some((device) => device.id === id))
+        filterTag.value = null;
+    },
+    ready: () => devicesLoaded.value,
+  },
+);
 </script>
 
 <template>
@@ -77,7 +94,11 @@ async function refresh(force = false) {
 
     <n-spin :show="enrolledDeviceStore.loading">
       <n-grid x-gap="12" y-gap="12" cols="1 600:2 1000:3 1400:4">
-        <n-grid-item v-for="item in devices" :key="item.id">
+        <n-grid-item
+          v-for="item in devices"
+          :key="item.id"
+          v-bind="focus.props(item)"
+        >
           <EnrolledDeviceCard :rule="item" />
         </n-grid-item>
       </n-grid>

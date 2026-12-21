@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListFocus } from "@/composables/useRouteFocus";
 import { get_firewall_blacklists } from "@/api/firewall/blacklist";
 import FirewallBlacklistEditModal from "@/components/firewall/FirewallBlacklistEditModal.vue";
 import FirewallBlacklistCard from "@/components/firewall/FirewallBlacklistCard.vue";
@@ -17,6 +18,8 @@ async function read_configs() {
 onMounted(async () => {
   await read_configs();
 });
+
+const focus = useListFocus(configs, (row) => row.id);
 </script>
 <template>
   <div class="page-stack">
@@ -40,6 +43,7 @@ onMounted(async () => {
       <n-grid-item
         v-for="config in configs"
         :key="config.id"
+        v-bind="focus.props(config)"
         style="display: flex"
       >
         <FirewallBlacklistCard :rule="config" @refresh="read_configs()" />

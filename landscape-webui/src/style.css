@@ -51,3 +51,13 @@ body {
     width: 90vw !important;
   }
 }
+
+[data-route-item] {
+  cursor: pointer;
+}
+
+[data-route-focus] {
+  outline: 2px solid var(--route-focus-color, #2080f0);
+  outline-offset: -2px;
+  scroll-margin-block: 12px;
+}

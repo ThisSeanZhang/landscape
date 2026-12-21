@@ -1,10 +1,10 @@
 <script lang="ts" setup>
+import ResourceLink from "@/components/common/ResourceLink.vue";
 import { getFlowRuleByFlowId } from "@landscape-router/types/api/flow-rules/flow-rules";
 import type { ApiFlowConfig as FlowConfig } from "@landscape-router/types/api/schemas";
-import { onMounted, ref, watch, watchEffect } from "vue";
-import { DockerIcon, WiredIcon } from "@/icons";
+import { onMounted, ref, watch } from "vue";
+import FlowTargetTag from "./FlowTargetTag.vue";
 import { get_all_wan_links } from "@/api/network/services/wan_link";
-import { link_label } from "@/lib/network/wan/wan_link";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 
@@ -35,40 +35,23 @@ async function refresh() {
     get_all_wan_links(),
   ]);
 }
-
-function target_label(target: FlowConfig["flow_targets"][number]["target"]) {
-  return target.t === "netns"
-    ? target.container_name
-    : link_label(wan_links.value, target.link_id) || t("common.deleted_link");
-}
 </script>
 <template>
   <n-popover v-if="config" trigger="hover">
     <template #trigger>
       <n-flex align="center">
-        {{
+        <ResourceLink resource="flow" :resource-id="flow_id">{{
           config.remark
             ? frontEndStore.MASK_INFO(config.remark)
             : t("common.unnamed")
-        }}
-        <n-tag
-          size="small"
+        }}</ResourceLink>
+        <FlowTargetTag
           v-for="each in config.flow_targets"
-          :bordered="false"
-        >
-          {{ frontEndStore.MASK_INFO(target_label(each.target)) }}
-          <span v-if="config.balance_mode?.t === 'failover'">
-            · {{ t("flow.target_rule.priority") }} {{ each.weight ?? 1 }}
-          </span>
-          <span v-else-if="(each.weight ?? 1) !== 1">
-            ×{{ each.weight ?? 1 }}</span
-          >
-          <template #icon>
-            <n-icon
-              :component="each.target.t === 'netns' ? DockerIcon : WiredIcon"
-            />
-          </template>
-        </n-tag>
+          :item="each"
+          :links="wan_links"
+          :failover="config.balance_mode?.t === 'failover'"
+          size="small"
+        />
       </n-flex>
     </template>
     <FlowConfigCard :show_action="false" :config="config"></FlowConfigCard>

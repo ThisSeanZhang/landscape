@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { useListFocus } from "@/composables/useRouteFocus";
 import {
   delete_dns_provider_profile,
   get_dns_provider_profiles,
@@ -329,6 +330,7 @@ const columns = computed<DataTableColumns<DnsProviderProfile>>(() => [
   },
 ]);
 
+const focus = useListFocus(items, (row) => row.id);
 onMounted(refresh);
 </script>
 
@@ -347,7 +349,12 @@ onMounted(refresh);
       }}</n-button>
     </n-flex>
 
-    <n-data-table :columns="columns" :data="items" :bordered="false" />
+    <n-data-table
+      :columns="columns"
+      :data="items"
+      :row-props="focus.props"
+      :bordered="false"
+    />
 
     <n-modal
       v-model:show="showModal"

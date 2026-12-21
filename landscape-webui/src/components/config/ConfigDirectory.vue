@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useTemplateRef } from "vue";
+import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
 import { useEventListener, useResizeObserver } from "@vueuse/core";
+import { useRoute } from "vue-router";
 import { useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { useCapabilityStore } from "@/stores/system/capability";
@@ -83,7 +84,13 @@ function syncSection() {
 
 useEventListener(scroller, "scroll", syncSection);
 useResizeObserver([scroller, directory], syncSection);
-onMounted(() => selectSection(window.location.hash.slice(1)));
+const route = useRoute();
+onMounted(() => selectSection(route.hash.slice(1)));
+watch(
+  () => route.hash,
+  (hash) => selectSection(hash.slice(1) || "ui-config"),
+  { flush: "post" },
+);
 </script>
 
 <template>
@@ -94,13 +101,13 @@ onMounted(() => selectSection(window.location.hash.slice(1)));
       :segmented="{ content: true }"
       class="anchor-card"
     >
-      <a
+      <RouterLink
         v-for="{ id, title } in sections"
         :key="id"
-        :href="'#' + id"
+        :to="{ query: route.query, hash: '#' + id }"
         :aria-current="current === id ? 'location' : undefined"
         @click.exact="selectSection(id)"
-        >{{ title }}</a
+        >{{ title }}</RouterLink
       >
     </n-card>
   </nav>

@@ -1,4 +1,5 @@
 import { computed, ref, shallowRef, watch } from "vue";
+import { useRouteFocus } from "./useRouteFocus";
 import { useRoute, useRouter } from "vue-router";
 import type {
   GeoFileCacheKey,
@@ -38,8 +39,7 @@ export function useGeoCachePage(kind: GeoKind) {
     );
     return sortGeoKeys(matching, term);
   });
-  const detailKey = shallowRef<GeoFileCacheKey>();
-  const showDetail = ref(false);
+  const focus = useRouteFocus(["detail", "detail_name", "detail_key"]);
   const loading = ref(false);
   const failed = ref(false);
   let latestSearch = 0;
@@ -85,53 +85,40 @@ export function useGeoCachePage(kind: GeoKind) {
   );
   watch([name, key, lookupValue], () => {
     filter.value = { name: name.value, key: key.value };
-    showDetail.value = false;
   });
 
   function applyFilter(nextValue = lookupValue.value) {
     return router.replace({
+      hash: route.hash,
       query: {
         ...route.query,
         [database.lookupParam]: nextValue || undefined,
         name: filter.value.name || undefined,
         key: filter.value.key || undefined,
         detail: undefined,
+        detail_name: undefined,
+        detail_key: undefined,
       },
     });
   }
 
+  // Preserve the search results when selecting a row. Existing external
+  // links use the name and key filters as the detail target.
   function openDetail(entry: GeoFileCacheKey) {
-    detailKey.value = entry;
-    showDetail.value = true;
+    focus.set({ detail: 1, detail_name: entry.name, detail_key: entry.key });
   }
-  const linkedDetail = computed(() => {
-    if (route.query.detail !== "1" || !name.value || !key.value) return;
-    const target = key.value.toUpperCase();
+  const detailKey = computed(() => {
+    if (route.query.detail !== "1") return;
+    const source = route.query.detail_name ?? name.value;
+    const target = route.query.detail_key ?? key.value;
+    if (typeof source !== "string" || typeof target !== "string") return;
+    const upper = target.toUpperCase();
     return rules.value.find(
-      (entry) =>
-        entry.name === name.value && entry.key.toUpperCase() === target,
+      (entry) => entry.name === source && entry.key.toUpperCase() === upper,
     );
   });
-  watch(linkedDetail, (entry) => {
-    if (entry) openDetail(entry);
-    else showDetail.value = false;
-  });
-  watch(rules, (entries) => {
-    const current = detailKey.value;
-    if (!showDetail.value || !current) return;
-    const selected = entries.find(
-      (entry) => entry.name === current.name && entry.key === current.key,
-    );
-    if (selected) detailKey.value = selected;
-    else showDetail.value = false;
-  });
-
-  function closeDetail() {
-    showDetail.value = false;
-    if (route.query.detail === "1") {
-      return router.replace({ query: { ...route.query, detail: undefined } });
-    }
-  }
+  const showDetail = computed(() => !!detailKey.value);
+  const closeDetail = focus.clear;
 
   const matchedValues = computed(
     () =>

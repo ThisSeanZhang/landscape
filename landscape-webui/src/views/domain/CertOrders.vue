@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { useListFocus } from "@/composables/useRouteFocus";
 import {
   get_certs,
   get_cert_tasks,
@@ -32,8 +33,9 @@ const { t } = useI18n();
 const frontEndStore = useFrontEndStore();
 const show_edit_modal = ref(false);
 const edit_id = ref<string | null>(null);
-const show_info_modal = ref(false);
-const current_info_cert = ref<CertConfig | null>(null);
+const focus = useListFocus(items, (row) => row.id);
+const { visible: show_info_modal } = focus;
+const current_info_cert = computed(() => focus.selected.value ?? null);
 const loading_ids = ref<Set<string>>(new Set());
 let poll_timer: ReturnType<typeof setInterval> | null = null;
 let refresh_promise: Promise<void> | null = null;
@@ -221,11 +223,6 @@ function open_edit(id: string | null) {
   show_edit_modal.value = true;
 }
 
-function open_info(cert: CertConfig) {
-  current_info_cert.value = cert;
-  show_info_modal.value = true;
-}
-
 const columns = computed<DataTableColumns<CertConfig>>(() => [
   {
     title: t("cert.cert_name"),
@@ -342,7 +339,7 @@ const columns = computed<DataTableColumns<CertConfig>>(() => [
           {
             size: "small",
             secondary: true,
-            onClick: () => open_info(row),
+            onClick: () => focus.select(row),
           },
           () => t("cert.action_view"),
         ),
@@ -486,6 +483,7 @@ const columns = computed<DataTableColumns<CertConfig>>(() => [
     <n-data-table
       :columns="columns"
       :data="items"
+      :row-props="focus.props"
       :bordered="true"
       :single-line="false"
       size="small"
@@ -497,6 +495,10 @@ const columns = computed<DataTableColumns<CertConfig>>(() => [
       @refresh="refresh"
       v-model:show="show_edit_modal"
     />
-    <CertInfoModal :cert="current_info_cert" v-model:show="show_info_modal" />
+    <CertInfoModal
+      :key="current_info_cert?.id"
+      :cert="current_info_cert"
+      v-model:show="show_info_modal"
+    />
   </div>
 </template>

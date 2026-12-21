@@ -25,6 +25,7 @@ import { useI18n } from "vue-i18n";
 
 const props = defineProps<{
   images: ContainerImageSummary[];
+  rowProps: (row: ContainerImageSummary) => Record<string, unknown>;
   loading: boolean;
 }>();
 
@@ -279,6 +280,7 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
     <n-data-table
       :columns="columns"
       :data="images"
+      :row-props="rowProps"
       :loading="loading"
       :bordered="false"
       :row-key="(row: ContainerImageSummary) => row.id"

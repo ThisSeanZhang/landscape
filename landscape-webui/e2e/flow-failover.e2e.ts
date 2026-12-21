@@ -39,6 +39,10 @@ test("failover reuses weights as priorities without changing target order", asyn
     return route.fulfill({ json: { data: flow } });
   });
   await page.goto("/flow");
+  await expect(page.getByRole("link", { name: "Fiber" })).toHaveAttribute(
+    "href",
+    "/topology/physical?link=" + links[0].id,
+  );
   const edit = page.getByRole("button", { name: "Edit", exact: true });
   await edit.click();
   await expect(page.getByPlaceholder("Weight", { exact: true })).toHaveCount(2);

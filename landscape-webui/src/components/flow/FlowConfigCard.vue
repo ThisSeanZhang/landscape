@@ -8,10 +8,9 @@ import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { delFlowRule } from "@landscape-router/types/api/flow-rules/flow-rules";
 import FlowEntryRuleExhibit from "@/components/flow/FlowEntryRuleExhibit.vue";
 import { get_all_wan_links } from "@/api/network/services/wan_link";
-import { link_label } from "@/lib/network/wan/wan_link";
 import type { WanLink } from "@/lib/network/wan/wan_link";
 
-import { DockerIcon, WiredIcon } from "@/icons";
+import FlowTargetTag from "./FlowTargetTag.vue";
 
 const frontEndStore = useFrontEndStore();
 const { t } = useI18n();
@@ -35,12 +34,6 @@ const wan_links = ref<WanLink[]>([]);
 onMounted(async () => {
   wan_links.value = await get_all_wan_links();
 });
-
-function target_label(target: FlowConfig["flow_targets"][number]["target"]) {
-  return target.t === "netns"
-    ? target.container_name
-    : link_label(wan_links.value, target.link_id) || t("common.deleted_link");
-}
 
 async function refresh() {
   emit("refresh");
@@ -194,20 +187,12 @@ const show_remark = computed(
         >
           {{ t(`flow.edit.balance_mode_${config.balance_mode.t}`) }}
         </n-tag>
-        <n-tag v-for="each in config.flow_targets" :bordered="false">
-          {{ frontEndStore.MASK_INFO(target_label(each.target)) }}
-          <span v-if="config.balance_mode?.t === 'failover'">
-            · {{ t("flow.target_rule.priority") }} {{ each.weight ?? 1 }}
-          </span>
-          <span v-else-if="(each.weight ?? 1) !== 1">
-            ×{{ each.weight ?? 1 }}</span
-          >
-          <template #icon>
-            <n-icon
-              :component="each.target.t === 'netns' ? DockerIcon : WiredIcon"
-            />
-          </template>
-        </n-tag>
+        <FlowTargetTag
+          v-for="each in config.flow_targets"
+          :item="each"
+          :links="wan_links"
+          :failover="config.balance_mode?.t === 'failover'"
+        />
       </n-flex>
     </template>
 

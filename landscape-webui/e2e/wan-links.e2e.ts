@@ -446,12 +446,15 @@ test("unchanged zones and WAN links in use cannot be removed", async ({
     ],
     "dns/ddns": [
       {
+        id: "public",
         name: "Public DNS",
         sources: [{ t: "enrolled_device", wan_pd_link_id: "fiber" }],
       },
     ],
     "nat/static_mappings/v4": [{ wan_link_id: "other", name: "Unrelated" }],
-    "nat/static_mappings/v6": [{ wan_link_id: "fiber", name: "Camera" }],
+    "nat/static_mappings/v6": [
+      { id: "camera", wan_link_id: "fiber", name: "Camera" },
+    ],
   };
   for (const [path, data] of Object.entries(api))
     await page.route("**/api/v1/" + path, (r) => r.fulfill({ json: { data } }));
@@ -463,6 +466,16 @@ test("unchanged zones and WAN links in use cannot be removed", async ({
   await expect(modal).toContainText("Staff");
   await expect(modal).toContainText("Public DNS");
   await expect(modal).toContainText("Camera");
+  for (const [name, href] of [
+    ["Staff", "/flow?flow_id=2"],
+    ["Includes traffic shaping", "/flow?shaper=fiber"],
+    ["Public DNS", "/domains/ddns?job=public"],
+    ["Camera", "/firewall-nat/nat/v6?id=camera"],
+  ]) {
+    await expect(
+      modal.getByRole("link", { name: new RegExp(name) }),
+    ).toHaveAttribute("href", href);
+  }
   await expect(modal).not.toContainText("Unrelated");
   await expect(confirm).toBeDisabled();
   await modal.getByRole("button", { name: "Cancel" }).click();
@@ -1265,4 +1278,99 @@ test("renaming a WAN link preserves the raw settings and rejects stale edits", a
   await expect(page.getByText(/Configuration conflict/i)).toBeVisible();
   await expect(name).toHaveValue("Stale");
   expect(writes).toHaveLength(1);
+});
+
+test("physical selection survives reload and supports direct WAN and LAN links", async ({
+  page,
+}) => {
+  await mockNic(page);
+  await page.route("**/api/v1/services/wan-links", (route) =>
+    route.fulfill({
+      json: {
+        data: [
+          {
+            id: "fiber",
+            name: "Fiber",
+            attach_iface_name: "eth0",
+            session: { kind: { t: "ethernet" } },
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/v1/services/lan-networks/topology", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          networks: [
+            {
+              id: "office",
+              name: "Office",
+              mode: { t: "vlan_filtering", vid: 10 },
+            },
+          ],
+          members: [],
+        },
+      },
+    }),
+  );
+  await page.goto("/topology/physical?link=fiber");
+  const selected = page.locator(".tree-row.is-selected");
+  await expect(selected).toContainText("Fiber");
+  await page.locator(".lan-row").click();
+  await expect(page).toHaveURL("/topology/physical?lan=office");
+  await page.reload();
+  await expect(page.locator(".editor")).toContainText("Office");
+  await page.locator(".nic-list .tree-row:not(.is-child)").first().click();
+  await expect(page).toHaveURL("/topology/physical?iface=eth0");
+  await page.goBack();
+  await expect(page.locator(".editor")).toContainText("Office");
+  await page.getByRole("button", { name: "Edit LAN", exact: true }).click();
+  await page.getByLabel("Network name").fill("Draft");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.goBack();
+  await expect(page).toHaveURL("/topology/physical?lan=office");
+  await expect(page.getByLabel("Network name")).toHaveValue("Draft");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.goBack();
+  await expect(selected).toContainText("Fiber");
+});
+
+test("NAT card links to the assigned WAN without opening the editor", async ({
+  page,
+}) => {
+  await mockNic(page);
+  for (const [path, data] of Object.entries({
+    "services/wan-links": [
+      {
+        id: "fiber",
+        name: "Fiber",
+        attach_iface_name: "eth0",
+        session: { kind: { t: "ethernet" } },
+      },
+    ],
+    "services/lan-networks/topology": { networks: [], members: [] },
+    "nat/static_mappings/v4": [
+      {
+        id: "rule",
+        enable: true,
+        name: "Server",
+        remark: "",
+        l4_protocols: [6],
+        mapping_pair_ports: [{ wan_port: 80, lan_port: 80 }],
+        wan_link_id: "fiber",
+        lan_target: { t: "device", device_id: "nas" },
+      },
+    ],
+  }))
+    await page.route("**/api/v1/" + path, (route) =>
+      route.fulfill({ json: { data } }),
+    );
+  await page.goto("/firewall-nat/nat/v4?id=rule");
+  const card = page.locator("[data-route-focus]");
+  await expect(card.locator('a[href="/mac-binding?id=nas"]')).toBeVisible();
+  await card.locator('a[href="/topology/physical?link=fiber"]').click();
+  await expect(page).toHaveURL("/topology/physical?link=fiber");
+  await expect(page.locator(".tree-row.is-selected")).toContainText("Fiber");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
