@@ -28,6 +28,7 @@ export const useLanDeviceStore = defineStore("lan_device", () => {
         iface_name:
           device.iface_name || (lan ? ifaceByLan.get(lan) : undefined),
         icon: binding.icon,
+        tag_ids: binding.tag_ids,
         show_in_topology: binding.show_in_topology,
       };
     });

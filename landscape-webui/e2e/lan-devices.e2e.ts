@@ -31,6 +31,9 @@ test("refreshes an empty LAN device list and shows the new DHCP lease", async ({
   await page.route("**/api/v1/devices/all", (route) =>
     route.fulfill({ json: { data: [] } }),
   );
+  await page.route("**/api/v1/devices/tags", (route) =>
+    route.fulfill({ json: { data: [] } }),
+  );
 
   await page.goto("/network/lan-devices");
   const refresh = page.getByRole("button", { name: "Refresh", exact: true });
@@ -84,6 +87,98 @@ test("refreshes an empty LAN device list and shows the new DHCP lease", async ({
   await expect(page.getByText("No devices match these filters")).toBeVisible();
   await page.getByRole("button", { name: "Clear filters" }).click();
   await expect(name).toBeVisible();
+});
+
+test("IP allocation aligns device names and combines tags with interface and status", async ({
+  page,
+}) => {
+  const devices = [
+    {
+      entry_id: "a",
+      device_id: "nas",
+      hostname: "NAS",
+      iface_name: "lan0",
+      online: true,
+    },
+    {
+      entry_id: "b",
+      mac: "02:00:00:00:00:02",
+      hostname: "Office printer",
+      iface_name: "lan1",
+      online: false,
+    },
+    { entry_id: "c", hostname: "Guest", iface_name: "lan1", online: true },
+  ].map((device) => ({
+    ...device,
+    last_active: 0,
+    arp_presence: [],
+    ipv6_addrs: [],
+  })) satisfies LanDeviceView[];
+  const bindings: EnrolledDevice[] = [
+    {
+      id: "nas",
+      name: "NAS",
+      mac: "02:00:00:00:00:01",
+      tag_ids: ["storage", "office"],
+    },
+    {
+      id: "printer",
+      name: "Printer",
+      mac: "02:00:00:00:00:02",
+      tag_ids: ["office"],
+    },
+  ];
+  let tags = ["office", "storage"].map((id) => ({
+    id,
+    name: id.toUpperCase(),
+    color: "#2080f0",
+    update_at: 1,
+  }));
+  for (const [endpoint, data] of [
+    ["devices/all", bindings],
+    ["services/lan_devices", devices],
+    ["services/lan/networks", []],
+  ] as const) {
+    await page.route("**/api/v1/" + endpoint, (route) =>
+      route.fulfill({ json: { data } }),
+    );
+  }
+  await page.route("**/api/v1/devices/tags", (route) =>
+    route.fulfill({ json: { data: tags } }),
+  );
+  await page.goto("/network/lan-devices");
+  const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+  await refresh.click();
+  const rows = page.locator(".device-identity");
+  await expect(rows).toHaveText(["NAS", "Office printer", "Guest"]);
+  const positions = await rows.evaluateAll((items) =>
+    items.map((item) =>
+      Array.from(item.children, (child) => child.getBoundingClientRect().x),
+    ),
+  );
+  expect(positions[1]).toEqual(positions[0]);
+  expect(positions[2]).toEqual(positions[0]);
+  const choose = async (index: number, text: string) => {
+    await page.locator(".device-filters .n-select").nth(index).click();
+    await page
+      .locator(".n-base-select-option")
+      .getByText(text, { exact: true })
+      .click();
+  };
+  await choose(2, "OFFICE");
+  await expect(rows).toHaveText(["NAS", "Office printer"]);
+  await choose(0, "lan1");
+  await expect(rows).toHaveText(["Office printer"]);
+  await choose(1, "Online");
+  await expect(page.getByText("No devices match these filters")).toBeVisible();
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(rows).toHaveCount(3);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await choose(2, "STORAGE");
+  await expect(rows).toHaveText(["NAS"]);
+  tags = tags.filter((tag) => tag.id !== "storage");
+  await refresh.click();
+  await expect(rows).toHaveCount(3);
 });
 
 test("editing a binding saves its icon and dashboard marker and can reset both", async ({

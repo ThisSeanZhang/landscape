@@ -1,8 +1,8 @@
 <script lang="ts" setup>
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import DeviceTagManager from "@/components/network/device/DeviceTagManager.vue";
-import { useMessage } from "naive-ui";
-import { computed, watch, ref, onMounted, onUnmounted } from "vue";
+import { useDeviceTagFilter } from "@/composables/useDeviceTagFilter";
+import { computed, ref, onMounted, onUnmounted } from "vue";
 import { useI18n } from "vue-i18n";
 import EnrolledDeviceCard from "@/components/network/device/EnrolledDeviceCard.vue";
 import EnrolledDeviceEditModal from "@/components/network/device/EnrolledDeviceEditModal.vue";
@@ -10,7 +10,6 @@ import { AddIcon, RefreshIcon } from "@/icons";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import { useFetchIntervalStore } from "@/stores/app/fetch_interval";
 
-const message = useMessage();
 const networks = useLanNetworkStore();
 const { t } = useI18n();
 const enrolledDeviceStore = useEnrolledDeviceStore();
@@ -26,21 +25,8 @@ onUnmounted(() => {
 });
 
 const manageTags = ref(false);
-const filterTag = ref<string | null>(null);
-const devices = computed(() => {
-  const id = filterTag.value;
-  return id
-    ? enrolledDeviceStore.bindings.filter((device) =>
-        device.tag_ids.includes(id),
-      )
-    : enrolledDeviceStore.bindings;
-});
-watch(
-  () => enrolledDeviceStore.tagsById,
-  (tags) => {
-    if (filterTag.value && !tags.has(filterTag.value)) filterTag.value = null;
-  },
-);
+const { filterTag, loadTags, matchesTag } = useDeviceTagFilter();
+const devices = computed(() => enrolledDeviceStore.bindings.filter(matchesTag));
 
 const show_edit_modal = ref(false);
 const refresh_loading = ref(false);
@@ -51,9 +37,7 @@ async function refresh(force = false) {
     await Promise.all([
       networks.load(true),
       enrolledDeviceStore.UPDATE_INFO(force),
-      enrolledDeviceStore
-        .loadTags()
-        .catch(() => message.error(t("device.tags_load_failed"))),
+      loadTags(),
     ]);
   } finally {
     refresh_loading.value = false;

@@ -7,11 +7,13 @@ import type {
 } from "@landscape-router/types/api/schemas";
 
 import { useMobileLayout } from "@/composables/useMobileLayout";
+import { useDeviceTagFilter } from "@/composables/useDeviceTagFilter";
 import {
   AddCircleIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   EditIcon,
+  RefreshIcon,
 } from "@/icons";
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -35,11 +37,13 @@ const frontEndStore = useFrontEndStore();
 const prefStore = usePreferenceStore();
 const enrolledDeviceStore = useEnrolledDeviceStore();
 const lanDeviceStore = useLanDeviceStore();
+const { filterTag, loadTags, matchesTag } = useDeviceTagFilter();
 
 const loading = ref(false);
 const mobile = useMobileLayout();
 const expandedDevice = ref<string>();
 void networks.load().catch(() => undefined);
+void loadTags();
 
 async function refresh(force = false) {
   loading.value = true;
@@ -48,6 +52,7 @@ async function refresh(force = false) {
       networks.load(),
       lanDeviceStore.UPDATE_INFO(),
       enrolledDeviceStore.UPDATE_INFO(force),
+      force && loadTags(),
     ]);
   } finally {
     loading.value = false;
@@ -57,6 +62,12 @@ async function refresh(force = false) {
 // ── Filters ──
 const iface_filter = ref<string | null>("all");
 const online_filter = ref<string | null>("all");
+
+function resetFilters(iface = "all") {
+  iface_filter.value = iface;
+  online_filter.value = "all";
+  filterTag.value = null;
+}
 
 const iface_options = computed<SelectOption[]>(() => {
   const names = new Set<string>();
@@ -84,7 +95,7 @@ const show_devices = computed(() => {
     }
     if (online_filter.value === "online" && !device.online) return false;
     if (online_filter.value === "offline" && device.online) return false;
-    return true;
+    return matchesTag(device);
   });
 });
 
@@ -100,8 +111,7 @@ watch(
     });
     highlightedEntry.value = undefined;
     expandedDevice.value = undefined;
-    iface_filter.value = typeof iface === "string" && iface ? iface : "all";
-    online_filter.value = "all";
+    resetFilters(typeof iface === "string" && iface ? iface : "all");
     if (!entry && !iface) return;
     if (!lanDeviceStore.devices.length)
       await lanDeviceStore.UPDATE_INFO().catch(() => undefined);
@@ -255,7 +265,6 @@ function quickBind(device: LanDeviceView) {
             v-model:value="iface_filter"
             :options="iface_options"
             size="small"
-            style="width: 160px"
           />
         </label>
         <label>
@@ -264,20 +273,38 @@ function quickBind(device: LanDeviceView) {
             v-model:value="online_filter"
             :options="online_options"
             size="small"
-            style="width: 120px"
+          />
+        </label>
+        <label>
+          <span>{{ t("device.tag") }}</span>
+          <n-select
+            v-model:value="filterTag"
+            :options="enrolledDeviceStore.tagOptions"
+            :placeholder="t('lan_device.filter_all')"
+            size="small"
+            filterable
+            clearable
           />
         </label>
       </div>
-      <n-button :loading="loading" @click="refresh(true)">{{
-        t("common.refresh")
-      }}</n-button>
+      <n-button
+        :loading="loading"
+        :size="mobile ? 'small' : 'medium'"
+        :aria-label="t('common.refresh')"
+        @click="refresh(true)"
+      >
+        <template v-if="mobile" #icon><RefreshIcon /></template>
+        <span v-if="!mobile">{{ t("common.refresh") }}</span>
+      </n-button>
     </div>
 
     <n-scrollbar v-if="show_devices.length > 0" class="table-scroll">
       <n-table class="device-table" :bordered="true" striped size="small">
         <thead>
           <tr>
-            <th class="assign-head">{{ t("lan_device.name") }}</th>
+            <th class="assign-head name-head">
+              <span>{{ t("lan_device.name") }}</span>
+            </th>
             <th class="assign-head">{{ t("lan_device.mac_addr") }}</th>
             <th class="assign-head">{{ t("lan_device.ipv4") }}</th>
             <th class="assign-head">{{ t("lan_device.ipv6") }}</th>
@@ -321,6 +348,7 @@ function quickBind(device: LanDeviceView) {
                         : device.entry_id
                   "
                 >
+                  <span>{{ device_name(device) || t("common.unnamed") }}</span>
                   <n-icon
                     :component="
                       expandedDevice === device.entry_id
@@ -328,9 +356,10 @@ function quickBind(device: LanDeviceView) {
                         : ChevronDownIcon
                     "
                   />
-                  {{ device_name(device) || t("common.unnamed") }}
                 </button>
-                <template v-else>{{ device_name(device) }}</template>
+                <span v-else>{{
+                  device_name(device) || t("common.unnamed")
+                }}</span>
               </div>
             </td>
             <td class="assign-item" :data-label="t('lan_device.mac_addr')">
@@ -551,14 +580,9 @@ function quickBind(device: LanDeviceView) {
       "
     >
       <template v-if="lanDeviceStore.devices.length" #extra>
-        <n-button
-          size="small"
-          @click="
-            iface_filter = 'all';
-            online_filter = 'all';
-          "
-          >{{ t("common.clear_filters") }}</n-button
-        >
+        <n-button size="small" @click="resetFilters()">{{
+          t("common.clear_filters")
+        }}</n-button>
       </template>
     </n-empty>
   </div>
@@ -573,28 +597,35 @@ function quickBind(device: LanDeviceView) {
 
 <style scoped>
 .device-toolbar,
-.device-filters,
 .device-filters label {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
 }
 .device-toolbar {
   justify-content: space-between;
 }
+.device-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 220px) minmax(0, 180px) minmax(0, 220px);
+  gap: 12px;
+  flex: 1;
+}
+.device-filters label > span {
+  flex-shrink: 0;
+}
+.device-filters .n-select {
+  min-width: 0;
+}
 @media (max-width: 768px) {
   .device-filters {
-    flex: 1;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
   }
   .device-filters label {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 4px;
-  }
-  .device-filters :deep(.n-select) {
-    width: 100% !important;
   }
   .device-toolbar {
     align-items: end;
@@ -634,7 +665,11 @@ function quickBind(device: LanDeviceView) {
   .device-name button {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 6px;
+    padding: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
     min-height: 32px;
     font: inherit;
     font-weight: 600;
@@ -695,13 +730,36 @@ function quickBind(device: LanDeviceView) {
   flex: 1;
   min-height: 0;
 }
+.device-table {
+  --icon-size: 17px;
+  --name-gap: 8px;
+}
+.device-table .name-head {
+  text-align: start;
+}
+.name-head span {
+  margin-inline-start: calc(var(--icon-size) + var(--name-gap));
+}
 .device-identity {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: var(--icon-size) minmax(0, 1fr);
   align-items: center;
-  gap: 6px;
+  gap: var(--name-gap);
+  text-align: start;
+  overflow-wrap: anywhere;
 }
 .device-identity .n-icon {
   flex-shrink: 0;
+}
+@media (min-width: 769px) {
+  .device-table .name-head,
+  .device-table .device-name {
+    padding-inline-start: 14px;
+  }
+  .device-identity {
+    min-width: 96px;
+    max-width: 240px;
+  }
 }
 .assign-head {
   text-align: center;
