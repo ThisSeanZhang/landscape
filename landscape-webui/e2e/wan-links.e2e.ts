@@ -1141,3 +1141,66 @@ test("logical WAN keeps a connected VLAN online and directs WR fixes to its inte
       .getByRole("button", { name: "WAN Route" }),
   ).toBeVisible();
 });
+
+test("WAN route creates once, then edits by interface and keeps a deleted draft open", async ({
+  page,
+}) => {
+  await mockNic(page);
+  const base = "**/api/v1/services/wan";
+  const writes: string[] = [];
+  let exists = false;
+  await page.route(base + "/status", (route) =>
+    route.fulfill({ json: { data: { eth0: { t: "disabled" } } } }),
+  );
+  await page.route(base, (route) => {
+    const request = route.request();
+    writes.push(request.method());
+    expect(request.postDataJSON()).toMatchObject({
+      iface_name: "eth0",
+      enable: true,
+    });
+    exists = true;
+    return route.fulfill({ json: { data: null } });
+  });
+  await page.route(base + "/eth0", (route) => {
+    const request = route.request();
+    if (request.method() === "GET" && exists) {
+      return route.fulfill({
+        json: { data: { iface_name: "eth0", enable: true, update_at: 42 } },
+      });
+    }
+    if (request.method() !== "GET") {
+      writes.push(request.method());
+      expect(request.postDataJSON()).toMatchObject({
+        iface_name: "eth0",
+        enable: false,
+        update_at: 42,
+      });
+    }
+    return route.fulfill({
+      status: 404,
+      json: {
+        error_id: "service.config_not_found",
+        args: { service_name: "Route Wan" },
+      },
+    });
+  });
+  await page.goto("/topology/physical");
+  const badge = page.getByTestId("topology-node-4-service-route_wan");
+  const dialog = page.getByRole("dialog");
+  const save = dialog.getByRole("button", { name: "Update", exact: true });
+  await badge.click();
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes).toEqual(["POST"]);
+  await badge.click();
+  await expect(save).toBeEnabled();
+  const toggle = dialog.getByRole("switch");
+  await toggle.click();
+  await save.click();
+  await expect(
+    page.getByText("Route Wan service config not found"),
+  ).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  expect(writes).toEqual(["POST", "PUT"]);
+});

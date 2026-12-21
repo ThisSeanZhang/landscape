@@ -75,7 +75,7 @@ async fn add_static_nat_mapping_v6(
     JsonBody(config): JsonBody<CreateStaticNatMappingV6Config>,
 ) -> LandscapeApiResult<StaticNatMappingV6ConfigView> {
     let config: StaticNatMappingV6Config = config.into();
-    let result = state.managed.static_nat6_mapping_service.checked_set(config).await?;
+    let result = state.managed.static_nat6_mapping_service.insert(config).await?;
     LandscapeApiResp::success(result.into())
 }
 
@@ -95,11 +95,10 @@ async fn update_static_nat_mapping_v6(
     Path(id): Path<ConfigId>,
     JsonBody(body): JsonBody<UpdateStaticNatMappingV6Config>,
 ) -> LandscapeApiResult<StaticNatMappingV6ConfigView> {
-    state.managed.static_nat6_mapping_service.find_or_err(id).await?;
     // Path id wins; update_at must echo the client's last-seen version.
     let mut config: StaticNatMappingV6Config = body.into();
     config.id = id;
-    let result = state.managed.static_nat6_mapping_service.checked_set(config).await?;
+    let result = state.managed.static_nat6_mapping_service.update(config).await?;
     LandscapeApiResp::success(result.into())
 }
 
@@ -115,7 +114,7 @@ async fn add_many_static_nat_mappings_v6(
     JsonBody(configs): JsonBody<Vec<CreateStaticNatMappingV6Config>>,
 ) -> LandscapeApiResult<()> {
     let configs: Vec<StaticNatMappingV6Config> = configs.into_iter().map(Into::into).collect();
-    state.managed.static_nat6_mapping_service.checked_set_list(configs).await?;
+    state.managed.static_nat6_mapping_service.insert_many(configs).await?;
     LandscapeApiResp::success(())
 }
 

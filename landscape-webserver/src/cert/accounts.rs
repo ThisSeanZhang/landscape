@@ -13,7 +13,7 @@ use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
 pub fn get_cert_account_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(list_cert_accounts, create_cert_account))
-        .routes(routes!(get_cert_account, delete_cert_account))
+        .routes(routes!(get_cert_account, update_cert_account, delete_cert_account))
         .routes(routes!(register_cert_account))
         .routes(routes!(verify_cert_account))
         .routes(routes!(deactivate_cert_account))
@@ -43,7 +43,25 @@ async fn create_cert_account(
     State(state): State<LandscapeApp>,
     JsonBody(account): JsonBody<CertAccountConfig>,
 ) -> LandscapeApiResult<CertAccountConfig> {
-    let result = state.managed.cert_account_service.checked_set(account).await?;
+    let result = state.managed.cert_account_service.insert(account).await?;
+    LandscapeApiResp::success(result)
+}
+
+#[utoipa::path(
+    put,
+    path = "/accounts/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "Certificate Accounts",
+    request_body = CertAccountConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<CertAccountConfig>))
+)]
+async fn update_cert_account(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut account): JsonBody<CertAccountConfig>,
+) -> LandscapeApiResult<CertAccountConfig> {
+    account.id = id;
+    let result = state.managed.cert_account_service.update(account).await?;
     LandscapeApiResp::success(result)
 }
 

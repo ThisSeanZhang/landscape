@@ -1,6 +1,12 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, expect, it, vi } from "vitest";
 import { listLanNetworkChoices } from "@landscape-router/types/api/route-lan/route-lan";
+import {
+  listDeviceTags,
+  createDeviceTag,
+  updateDeviceTag,
+  deleteDeviceTag,
+} from "@landscape-router/types/api/enrolled-devices/enrolled-devices";
 import { get_enrolled_devices } from "@/api/network/enrolled_device";
 import { useLanNetworkStore } from "./lan_network";
 import { useEnrolledDeviceStore } from "./enrolled_device";
@@ -12,6 +18,15 @@ vi.mock("@landscape-router/types/api/route-lan/route-lan", () => ({
 vi.mock("@/stores/app/front_end_config", () => ({
   useFrontEndStore: () => ({ presentation_mode: false }),
 }));
+vi.mock(
+  "@landscape-router/types/api/enrolled-devices/enrolled-devices",
+  () => ({
+    listDeviceTags: vi.fn(),
+    createDeviceTag: vi.fn(),
+    updateDeviceTag: vi.fn(),
+    deleteDeviceTag: vi.fn(),
+  }),
+);
 vi.mock("@/api/network/enrolled_device", () => ({
   get_enrolled_devices: vi.fn(),
 }));
@@ -160,4 +175,39 @@ it("a delayed read cannot overwrite a refresh after deleting a device", async ()
   await earlier;
   expect(store.bindings).toEqual([]);
   expect(store.loading).toBe(false);
+});
+
+it("shares tag reads and discards snapshots overtaken by a write", async () => {
+  const store = useEnrolledDeviceStore();
+  const initial = { id: "one", name: "NAS", color: "#123456", update_at: 1 };
+  const added = { ...initial, id: "two", name: "Work" };
+  let finish!: () => void;
+  const load = vi
+    .mocked(listDeviceTags)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve([initial]);
+        }),
+    )
+    .mockResolvedValueOnce([initial, added]);
+  vi.mocked(createDeviceTag).mockResolvedValueOnce(added);
+  const first = store.loadTags();
+  const second = store.loadTags();
+  expect(load).toHaveBeenCalledTimes(1);
+  await store.createTag(added.name, added.color);
+  expect(store.tagsById.get("two")).toEqual(added);
+  finish();
+  await Promise.all([first, second]);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(store.tags).toEqual([initial, added]);
+
+  const renamed = { ...initial, name: "Home", update_at: 2 };
+  vi.mocked(updateDeviceTag).mockResolvedValueOnce(renamed);
+  await store.updateTag(renamed);
+  expect(store.tagsById.get("one")?.name).toBe("Home");
+  vi.mocked(deleteDeviceTag).mockResolvedValueOnce(undefined);
+  vi.mocked(get_enrolled_devices).mockResolvedValueOnce([]);
+  await store.deleteTag("one");
+  expect(store.tags).toEqual([added]);
 });

@@ -368,6 +368,7 @@ impl ReconcileGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::wan::link::{WanLinkKind, WanLinkVlanConfig};
     use landscape_common::domain::wan::shaper::DiffservMode;
     use std::sync::Mutex as StdMutex;
@@ -509,10 +510,16 @@ mod tests {
         let link_id = Uuid::new_v4();
         // Blind upsert: `before_save` still assigns a chain id.
         db.wan_link_store()
-            .upsert(link(link_id, "eth0", 0, WanLinkKind::Ethernet, WanLinkVlanConfig::None))
+            .upsert_unchecked(link(
+                link_id,
+                "eth0",
+                0,
+                WanLinkKind::Ethernet,
+                WanLinkVlanConfig::None,
+            ))
             .await
             .unwrap();
-        db.wan_link_shaper_store().upsert(shaper(link_id, true, 100_000)).await.unwrap();
+        db.wan_link_shaper_store().upsert_unchecked(shaper(link_id, true, 100_000)).await.unwrap();
 
         let mock = Arc::new(MockDataplane::default());
         let service = WanShaperService::new(db, mock.clone());
@@ -571,11 +578,17 @@ mod tests {
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let link_id = Uuid::new_v4();
         db.wan_link_store()
-            .upsert(link(link_id, "eth0", 0, WanLinkKind::Ethernet, WanLinkVlanConfig::None))
+            .upsert_unchecked(link(
+                link_id,
+                "eth0",
+                0,
+                WanLinkKind::Ethernet,
+                WanLinkVlanConfig::None,
+            ))
             .await
             .unwrap();
         let mut sh = shaper(link_id, true, 50_000);
-        db.wan_link_shaper_store().upsert(sh.clone()).await.unwrap();
+        db.wan_link_shaper_store().upsert_unchecked(sh.clone()).await.unwrap();
 
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -599,7 +612,7 @@ mod tests {
 
         // Update DB to 200_000 kbps while reconcile #1 holds the lock, and kick off reconcile #2.
         sh.egress_kbps = 200_000;
-        db.wan_link_shaper_store().upsert(sh).await.unwrap();
+        db.wan_link_shaper_store().upsert_unchecked(sh).await.unwrap();
         let svc2 = service.clone();
         let t2 = tokio::spawn(async move { svc2.reconcile_once().await });
         tokio::task::yield_now().await;

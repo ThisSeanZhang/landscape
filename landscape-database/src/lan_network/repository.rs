@@ -192,6 +192,10 @@ pub(crate) async fn check_iface_release(
 
 #[async_trait::async_trait]
 impl RepoValidator<LanNetworkConfig> for LanNetworkRepository {
+    fn missing(&self, config: &LanNetworkConfig) -> DbError {
+        reject(Error::UnknownNetwork { id: config.id })
+    }
+
     async fn check_zone(
         &self,
         _: &DatabaseTransaction,
@@ -260,6 +264,11 @@ pub(super) async fn check_member(
 
 #[async_trait::async_trait]
 impl RepoValidator<LanNetworkMemberConfig> for LanNetworkMemberRepository {
+    // Membership PUT uses a version as a precondition. A removal invalidates it.
+    fn missing(&self, _: &LanNetworkMemberConfig) -> DbError {
+        DbError::Conflict
+    }
+
     async fn before_delete(
         &self,
         txn: &DatabaseTransaction,

@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 
 use landscape_common::database::error::DbError;
 use landscape_common::database::repository::LandscapeDBStore;
-use landscape_common::database::store::Change;
+use landscape_common::database::store::{Change, WriteMode};
 use landscape_common::database::validator::ValidatableConfig;
 use sea_orm::error::RuntimeErr;
 use sea_orm::sea_query::{Expr, IntoValueTuple};
@@ -16,6 +16,13 @@ use sea_orm::{
 
 use crate::repository::{TryFromModel, UpdateActiveModel};
 use crate::validator::RepoValidator;
+
+#[derive(Clone, Copy)]
+pub(crate) enum InternalWriteMode {
+    Insert,
+    Update,
+    Upsert,
+}
 
 type IdTypeOf<E> = <<E as EntityTrait>::PrimaryKey as sea_orm::PrimaryKeyTrait>::ValueType;
 
@@ -120,7 +127,7 @@ pub(crate) fn retry_delay(retries: u32) -> std::time::Duration {
     std::time::Duration::from_millis(jitter_ms + backoff_ms)
 }
 
-/// Outcome of one `upsert_inner` attempt.
+/// Outcome of one transactional write attempt.
 pub(crate) enum UpsertErr {
     /// Optimistic-lock mismatch: stored `update_at` differs from the incoming one.
     Conflict,
@@ -209,18 +216,22 @@ where
         model.map(D::try_from_model).transpose()
     }
 
-    /// Blind upsert; `update_at` is refreshed to now.
-    pub(crate) async fn upsert(&self, config: D) -> Result<Change<D>, DbError> {
-        txn_retry_loop!(self, |txn| Self::upsert_in_tx(txn, config.clone()))
+    pub(crate) async fn write_unchecked(
+        &self,
+        config: D,
+        mode: InternalWriteMode,
+    ) -> Result<Change<D>, DbError> {
+        txn_retry_loop!(self, |txn| Self::write_unchecked_in_tx(txn, config.clone(), mode))
     }
 
     /// Validated optimistic-lock write: pure `ValidatableConfig` runs first,
     /// then `RepoValidator` (`check_zone` + `validate_cross`) and the
     /// conditional write execute atomically inside one transaction.
-    pub(crate) async fn checked_upsert<V>(
+    pub(crate) async fn checked_write<V>(
         &self,
         validator: &V,
         config: D,
+        mode: WriteMode,
     ) -> Result<Change<D>, DbError>
     where
         D: ValidatableConfig,
@@ -229,22 +240,26 @@ where
         <D as ValidatableConfig>::validate(&config)?;
         let config_ref = &config;
         txn_retry_loop!(self, |txn| {
-            Self::checked_upsert_in_tx(txn, validator, config_ref.clone())
+            Self::checked_write_in_tx(txn, validator, config_ref.clone(), mode)
         })
     }
 
     /// Batch blind upsert; all succeed or all roll back in a single transaction.
-    pub(crate) async fn upsert_many(&self, configs: Vec<D>) -> Result<Vec<Change<D>>, DbError> {
-        txn_retry_loop!(self, |txn| self.upsert_many_inner(txn, &configs, false))
+    pub(crate) async fn upsert_many_unchecked(
+        &self,
+        configs: Vec<D>,
+    ) -> Result<Vec<Change<D>>, DbError> {
+        txn_retry_loop!(self, |txn| self.upsert_many_inner(txn, &configs))
     }
 
     /// Batch validated optimistic-lock write; each item is validated and
     /// written sequentially inside one transaction so intra-batch conflicts
     /// are caught and any failure rolls back the entire batch.
-    pub(crate) async fn checked_upsert_many<V>(
+    pub(crate) async fn checked_write_many<V>(
         &self,
         validator: &V,
         configs: Vec<D>,
+        mode: WriteMode,
     ) -> Result<Vec<Change<D>>, DbError>
     where
         D: ValidatableConfig,
@@ -257,7 +272,8 @@ where
         txn_retry_loop!(self, |txn| async move {
             let mut changes = Vec::with_capacity(configs_ref.len());
             for config in configs_ref {
-                changes.push(Self::checked_upsert_in_tx(txn, validator, config.clone()).await?);
+                changes
+                    .push(Self::checked_write_in_tx(txn, validator, config.clone(), mode).await?);
             }
             Ok(changes)
         })
@@ -277,28 +293,43 @@ where
         txn_retry_loop!(self, |txn| Self::delete_and_get_in_tx(txn, validator, id_ref.clone()))
     }
 
-    /// Transaction-scoped blind upsert for composite multi-table operations.
-    pub(crate) async fn upsert_in_tx(
+    pub(crate) async fn write_unchecked_in_tx(
         txn: &DatabaseTransaction,
         config: D,
+        mode: InternalWriteMode,
     ) -> Result<Change<D>, UpsertErr> {
-        Self::upsert_inner(txn, config, false).await
+        let old = E::find_by_id(config.get_id()).one(txn).await?;
+        match (mode, old.is_some()) {
+            (InternalWriteMode::Insert, true) => return Err(UpsertErr::Conflict),
+            (InternalWriteMode::Update, false) => {
+                return Err(DbError::Validation(
+                    landscape_common::database::ServiceConfigError::NotFound {
+                        service_name: "Config",
+                    },
+                )
+                .into());
+            }
+            _ => {}
+        }
+        Self::write_inner(txn, config, old, false).await
     }
 
-    /// Transaction-scoped validated optimistic-lock write for composite
-    /// multi-table operations. Callers should run `ValidatableConfig::validate`
-    /// once before entering `txn_retry_loop!`.
-    pub(crate) async fn checked_upsert_in_tx<V>(
+    /// Composite operations validate content once before entering the retry loop.
+    pub(crate) async fn checked_write_in_tx<V: RepoValidator<D>>(
         txn: &DatabaseTransaction,
         validator: &V,
         mut config: D,
-    ) -> Result<Change<D>, UpsertErr>
-    where
-        V: RepoValidator<D>,
-    {
+        mode: WriteMode,
+    ) -> Result<Change<D>, UpsertErr> {
+        let old = E::find_by_id(config.get_id()).one(txn).await?;
+        match (mode, old.is_some()) {
+            (WriteMode::Insert, true) => return Err(UpsertErr::Conflict),
+            (WriteMode::Update, false) => return Err(validator.missing(&config).into()),
+            _ => {}
+        }
         validator.check_zone(txn, &config).await?;
         validator.validate_cross(txn, &mut config).await?;
-        Self::upsert_inner(txn, config, true).await
+        Self::write_inner(txn, config, old, true).await
     }
 
     /// Transaction-scoped read + `before_delete` + delete for composite
@@ -353,21 +384,22 @@ where
         &self,
         txn: &DatabaseTransaction,
         configs: &[D],
-        checked: bool,
     ) -> Result<Vec<Change<D>>, UpsertErr> {
         let mut changes = Vec::with_capacity(configs.len());
         for config in configs {
-            changes.push(Self::upsert_inner(txn, config.clone(), checked).await?);
+            changes.push(
+                Self::write_unchecked_in_tx(txn, config.clone(), InternalWriteMode::Upsert).await?,
+            );
         }
         Ok(changes)
     }
 
-    async fn upsert_inner(
+    async fn write_inner(
         txn: &DatabaseTransaction,
         mut config: D,
+        old_model: Option<E::Model>,
         checked: bool,
     ) -> Result<Change<D>, UpsertErr> {
-        let old_model = <E as EntityTrait>::find_by_id(config.get_id()).one(txn).await?;
         let old: Option<D> =
             old_model.as_ref().map(|model| D::try_from_model(model.clone())).transpose()?;
 
@@ -426,7 +458,7 @@ fn update_at_column<E: EntityTrait>() -> E::Column {
 /// Retryable SQLite result codes for concurrent-upsert races.
 ///
 /// - `1555` SQLITE_CONSTRAINT_PRIMARYKEY: another txn inserted the same key
-///   after our snapshot; retrying in a fresh txn turns it into an update.
+///   after our snapshot. Rechecking the key in a fresh transaction preserves intent.
 /// - `5` / `517` SQLITE_BUSY / SQLITE_BUSY_SNAPSHOT: WAL write-lock contention
 ///   the busy_timeout handler cannot wait out; a fresh txn re-reads the snapshot.
 ///
@@ -488,6 +520,7 @@ mod tests {
     use landscape_common::database::error::DbError;
     use landscape_common::database::repository::LandscapeDBStore;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
 
     use crate::iface::repository::NetIfaceRepository;
@@ -509,7 +542,7 @@ mod tests {
         let config = iface("br0");
         let stale_ts = config.get_update_at();
 
-        let change = store.upsert(config).await.unwrap();
+        let change = store.upsert_unchecked(config).await.unwrap();
 
         assert!(change.old.is_none());
         assert_eq!(change.new.name, "br0");
@@ -520,11 +553,11 @@ mod tests {
     async fn upsert_updates_existing_and_returns_old() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = repo(&provider);
-        store.upsert(iface("br0")).await.unwrap();
+        store.upsert_unchecked(iface("br0")).await.unwrap();
 
         let mut updated = iface("br0");
         updated.zone_type = IfaceZoneType::Wan;
-        let change = store.upsert(updated).await.unwrap();
+        let change = store.upsert_unchecked(updated).await.unwrap();
 
         let old = change.old.expect("old must be returned for existing row");
         assert_eq!(old.zone_type, IfaceZoneType::Lan);
@@ -532,28 +565,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checked_upsert_rejects_stale_timestamp() {
+    async fn update_rejects_stale_timestamp() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = repo(&provider);
-        let saved = store.upsert(iface("br0")).await.unwrap().new;
+        let saved = store.upsert_unchecked(iface("br0")).await.unwrap().new;
 
         // resubmit with a stale update_at → conflict
         let mut stale = iface("br0");
         stale.set_update_at(saved.get_update_at() - 1.0);
-        let result = store.checked_upsert(stale).await;
+        let result = store.update(stale).await;
 
         assert!(matches!(result, Err(DbError::Conflict)));
     }
 
     #[tokio::test]
-    async fn checked_upsert_succeeds_with_matching_timestamp() {
+    async fn update_succeeds_with_matching_timestamp() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = repo(&provider);
-        let saved = store.upsert(iface("br0")).await.unwrap().new;
+        let saved = store.upsert_unchecked(iface("br0")).await.unwrap().new;
 
         let mut update = saved.clone();
         update.zone_type = IfaceZoneType::Wan;
-        let change = store.checked_upsert(update).await.unwrap();
+        let change = store.update(update).await.unwrap();
 
         assert_eq!(change.old.unwrap().zone_type, IfaceZoneType::Lan);
         assert_eq!(change.new.zone_type, IfaceZoneType::Wan);
@@ -561,15 +594,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checked_upsert_many_rolls_back_all_on_conflict() {
+    async fn insert_many_rolls_back_all_on_conflict() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = repo(&provider);
-        let saved = store.upsert(iface("br0")).await.unwrap().new;
+        let saved = store.upsert_unchecked(iface("br0")).await.unwrap().new;
 
-        // first item is valid (id absent), second has the same id with a stale timestamp → whole txn rolls back
-        let mut stale = iface("br0");
-        stale.set_update_at(saved.get_update_at() - 1.0);
-        let result = store.checked_upsert_many(vec![iface("br1"), stale]).await;
+        // Even an exact version match cannot turn an insert into an update.
+        let result = store.insert_many(vec![iface("br1"), saved]).await;
 
         assert!(matches!(result, Err(DbError::Conflict)));
 
@@ -579,12 +610,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_many_rolls_back_on_missing_or_stale_rows() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let store = repo(&provider);
+        let first = store.insert(iface("br0")).await.unwrap().new;
+        let second = store.insert(iface("br1")).await.unwrap().new;
+        let mut edit = first.clone();
+        edit.zone_type = IfaceZoneType::Wan;
+        let next = store.update(second.clone()).await.unwrap().new;
+        assert!(matches!(
+            store.update_many(vec![edit.clone(), second]).await,
+            Err(DbError::Conflict)
+        ));
+        let changes = store.update_many(vec![edit, next.clone()]).await.unwrap();
+        assert_eq!(changes[0].old.as_ref().unwrap().get_update_at(), first.get_update_at());
+        assert_eq!(changes[0].new.zone_type, IfaceZoneType::Wan);
+        store.delete_and_get("br1".into()).await.unwrap();
+        let before = changes[0].new.clone();
+        assert!(matches!(
+            store.update_many(vec![before.clone(), next]).await,
+            Err(DbError::Validation(
+                landscape_common::database::ServiceConfigError::NotFound { .. }
+            ))
+        ));
+        assert_eq!(store.list().await.unwrap()[0].get_update_at(), before.get_update_at());
+        assert!(store.find_by_id("br1".into()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn internal_writes_skip_version_checks_but_respect_keys() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let store = repo(&provider);
+        let saved = store.insert_unchecked(iface("br0")).await.unwrap().new;
+        assert!(matches!(store.insert_unchecked(saved.clone()).await, Err(DbError::Conflict)));
+        let mut edit = saved.clone();
+        edit.set_update_at(0.0);
+        let change = store.update_unchecked(edit).await.unwrap();
+        assert!(change.new.get_update_at() > saved.get_update_at());
+        assert!(store.update_unchecked(iface("missing")).await.is_err());
+        assert_eq!(store.list().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_inserts_do_not_overwrite_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("insert.db");
+        let a = LandscapeDBServiceProvider::file_test_db(&path).await.iface_store();
+        let b = LandscapeDBServiceProvider::file_test_db(&path).await.iface_store();
+        let (a, b) = tokio::join!(a.insert(iface("br0")), b.insert(iface("br0")));
+        assert!(matches!(
+            (a, b),
+            (Ok(_), Err(DbError::Conflict)) | (Err(DbError::Conflict), Ok(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn upsert_many_applies_all_in_one_txn() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = repo(&provider);
 
-        let changes =
-            store.upsert_many(vec![iface("br0"), iface("br1"), iface("br2")]).await.unwrap();
+        let changes = store
+            .upsert_many_unchecked(vec![iface("br0"), iface("br1"), iface("br2")])
+            .await
+            .unwrap();
 
         assert_eq!(changes.len(), 3);
         assert!(changes.iter().all(|c| c.old.is_none()));
@@ -595,7 +683,7 @@ mod tests {
     async fn delete_and_get_returns_deleted_value() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = repo(&provider);
-        store.upsert(iface("br0")).await.unwrap();
+        store.upsert_unchecked(iface("br0")).await.unwrap();
 
         let deleted = store.delete_and_get("br0".to_string()).await.unwrap();
 
@@ -615,7 +703,7 @@ mod tests {
     async fn find_ids_keeps_input_order_and_skips_missing() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = repo(&provider);
-        store.upsert_many(vec![iface("br0"), iface("br1"), iface("br2")]).await.unwrap();
+        store.upsert_many_unchecked(vec![iface("br0"), iface("br1"), iface("br2")]).await.unwrap();
 
         let found = store
             .find_ids(vec!["br2".to_string(), "missing".to_string(), "br0".to_string()])
@@ -630,7 +718,7 @@ mod tests {
     async fn find_ids_keeps_duplicate_ids() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = repo(&provider);
-        store.upsert_many(vec![iface("br0"), iface("br1")]).await.unwrap();
+        store.upsert_many_unchecked(vec![iface("br0"), iface("br1")]).await.unwrap();
 
         let found = store
             .find_ids(vec!["br0".to_string(), "br1".to_string(), "br0".to_string()])
@@ -656,15 +744,15 @@ mod tests {
 
         // Back-to-back writes commonly land in the same millisecond; the second
         // version must still be strictly greater than the first.
-        let first = store.upsert(iface("br0")).await.unwrap().new;
-        let second = store.upsert(iface("br0")).await.unwrap().new;
+        let first = store.upsert_unchecked(iface("br0")).await.unwrap().new;
+        let second = store.upsert_unchecked(iface("br0")).await.unwrap().new;
 
         assert!(second.get_update_at() > first.get_update_at());
 
         // A stale client re-submitting the first version must lose.
         let mut stale = iface("br0");
         stale.set_update_at(first.get_update_at());
-        assert!(matches!(store.checked_upsert(stale).await, Err(DbError::Conflict)));
+        assert!(matches!(store.update(stale).await, Err(DbError::Conflict)));
     }
 
     #[tokio::test]
@@ -676,7 +764,10 @@ mod tests {
         // collapse into an update instead of surfacing a constraint error.
         let store_a = store.clone();
         let store_b = store.clone();
-        let (a, b) = tokio::join!(store_a.upsert(iface("br0")), store_b.upsert(iface("br0")),);
+        let (a, b) = tokio::join!(
+            store_a.upsert_unchecked(iface("br0")),
+            store_b.upsert_unchecked(iface("br0")),
+        );
 
         a.unwrap();
         b.unwrap();
@@ -700,7 +791,10 @@ mod tests {
             let provider_b = LandscapeDBServiceProvider::file_test_db(&path).await;
             let store_a = provider_a.iface_store();
             let store_b = provider_b.iface_store();
-            tokio::join!(store_a.upsert(iface("br0")), store_b.upsert(iface("br0")),)
+            tokio::join!(
+                store_a.upsert_unchecked(iface("br0")),
+                store_b.upsert_unchecked(iface("br0")),
+            )
         };
 
         a.unwrap();
@@ -716,7 +810,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_checked_upsert_on_existing_row_exactly_one_wins() {
+    async fn concurrent_update_on_existing_row_exactly_one_wins() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("checked.db");
 
@@ -726,7 +820,7 @@ mod tests {
         // DbError::Conflict — a lost update would silently let both succeed.
         //
         // Stability note (used to flake ~1-in-3 under the parallel suite while
-        // passing standalone): `upsert_inner` reads before it writes, so the
+        // passing standalone): `write_inner` reads before it writes, so the
         // UPDATE is a WAL read-to-write upgrade. While the rival writer merely
         // HOLDS the write lock, SQLite returns SQLITE_BUSY (code 5) immediately
         // — busy_timeout is deliberately skipped for such upgrades (deadlock
@@ -741,14 +835,14 @@ mod tests {
         // write lock for over a second.
         let base = {
             let provider = LandscapeDBServiceProvider::file_test_db(&path).await;
-            provider.iface_store().upsert(iface("br0")).await.unwrap().new
+            provider.iface_store().upsert_unchecked(iface("br0")).await.unwrap().new
         };
         let (a, b) = {
             let provider_a = LandscapeDBServiceProvider::file_test_db(&path).await;
             let provider_b = LandscapeDBServiceProvider::file_test_db(&path).await;
             let store_a = provider_a.iface_store();
             let store_b = provider_b.iface_store();
-            tokio::join!(store_a.checked_upsert(base.clone()), store_b.checked_upsert(base.clone()),)
+            tokio::join!(store_a.update(base.clone()), store_b.update(base.clone()),)
         };
 
         let successes = [&a, &b].iter().filter(|r| r.is_ok()).count();

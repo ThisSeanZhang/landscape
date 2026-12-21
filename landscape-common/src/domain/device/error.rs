@@ -22,6 +22,10 @@ pub enum EnrolledDeviceConfigError {
     #[api_error(id = "enrolled_device.invalid_icon", status = 422)]
     InvalidIcon,
 
+    #[error("Create tags first and supply their IDs in tag_ids")]
+    #[api_error(id = "enrolled_device.tag_ids_required", status = 422)]
+    TagIdsRequired,
+
     #[error("Tag name cannot be empty")]
     #[api_error(id = "enrolled_device.empty_tag_name", status = 422)]
     EmptyTagName,

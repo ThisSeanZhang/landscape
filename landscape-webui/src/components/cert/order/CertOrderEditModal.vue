@@ -6,7 +6,7 @@ import type {
   CertType,
   DnsProviderProfile,
 } from "@landscape-router/types/api/schemas";
-import { get_cert, push_cert } from "@/api/domain/cert/order";
+import { get_cert, create_cert, update_cert } from "@/api/domain/cert/order";
 import { get_cert_accounts } from "@/api/domain/cert/account";
 import { get_dns_provider_profiles } from "@/api/domain/provider_profile";
 import { useI18n } from "vue-i18n";
@@ -281,7 +281,11 @@ async function save() {
   try {
     await formRef.value?.validate();
     commit_spin.value = true;
-    await push_cert(rule.value);
+    if (props.rule_id) {
+      await update_cert(props.rule_id, rule.value);
+    } else {
+      await create_cert(rule.value);
+    }
     show.value = false;
     emit("refresh");
   } finally {

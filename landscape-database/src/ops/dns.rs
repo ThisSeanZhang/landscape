@@ -33,13 +33,18 @@ impl DnsSeedOps {
             if DNSRuleConfigEntity::find().one(txn).await?.is_some() {
                 return Ok::<_, UpsertErr>(false);
             }
-            StoreWriter::<DnsUpstreamConfigEntity, DnsUpstreamConfig>::upsert_in_tx(
+            StoreWriter::<DnsUpstreamConfigEntity, DnsUpstreamConfig>::write_unchecked_in_tx(
                 txn,
                 upstream_ref.clone(),
+                crate::writer::InternalWriteMode::Upsert,
             )
             .await?;
-            StoreWriter::<DNSRuleConfigEntity, DNSRuleConfig>::upsert_in_tx(txn, rule_ref.clone())
-                .await?;
+            StoreWriter::<DNSRuleConfigEntity, DNSRuleConfig>::write_unchecked_in_tx(
+                txn,
+                rule_ref.clone(),
+                crate::writer::InternalWriteMode::Upsert,
+            )
+            .await?;
             Ok(true)
         })
     }

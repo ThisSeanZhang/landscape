@@ -4,7 +4,11 @@ import { isIP } from "is-ip";
 import { computed } from "vue";
 import { ref } from "vue";
 import type { DnsUpstreamConfig } from "@landscape-router/types/api/schemas";
-import { get_dns_upstream, push_dns_upstream } from "@/api/dns/upstream";
+import {
+  get_dns_upstream,
+  create_dns_upstream,
+  update_dns_upstream,
+} from "@/api/dns/upstream";
 import { changeUpstreamProtocol, UPSTREAM_OPTIONS } from "@/lib/dns/rules";
 import {
   copy_context_to_clipboard,
@@ -156,7 +160,11 @@ async function submitRule() {
       }
 
       commit_spin.value = true;
-      await push_dns_upstream(rule.value);
+      if (props.rule_id) {
+        await update_dns_upstream(props.rule_id, rule.value);
+      } else {
+        await create_dns_upstream(rule.value);
+      }
       console.log("submit success");
       show.value = false;
       emit("refresh");
@@ -168,17 +176,26 @@ async function submitRule() {
 
 async function export_config() {
   if (rule.value) {
-    let configs = rule.value;
-    await copy_context_to_clipboard(message, JSON.stringify(configs, null, 2));
+    const { id, update_at, ...settings } = rule.value;
+    await copy_context_to_clipboard(message, JSON.stringify(settings, null, 2));
   }
 }
 
 async function import_rules() {
+  const current = rule.value;
+  if (!current || commit_spin.value) return;
   try {
-    if (rule.value) {
-      let rules = JSON.parse(await read_context_from_clipboard());
-      rule.value = rules;
-    }
+    const settings: DnsUpstreamConfig = JSON.parse(
+      await read_context_from_clipboard(),
+    );
+    if (!show.value || current !== rule.value || commit_spin.value) return;
+    if (
+      !Array.isArray(settings?.ips) ||
+      !UPSTREAM_OPTIONS.some((option) => option.value === settings.mode?.t)
+    )
+      return;
+    // Older clipboard data can include the source record's key and version.
+    rule.value = { ...settings, id: current.id, update_at: current.update_at };
   } catch (e) {}
 }
 </script>

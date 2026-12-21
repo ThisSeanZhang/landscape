@@ -1,3 +1,4 @@
+use landscape_common::database::store::WriteMode;
 use landscape_common::database::{error::DbError, validator::ValidatableConfig};
 use landscape_common::domain::lan::{
     dhcpv4::config::DHCPv4ServiceConfig,
@@ -115,10 +116,11 @@ impl LanNetworkRepository {
                         $field: serde_json::from_str(&row.config).map_err(DbError::database)?,
                     };
                     config.validate().map_err(DbError::from)?;
-                    let change = StoreWriter::<$entity, $config>::checked_upsert_in_tx(
+                    let change = StoreWriter::<$entity, $config>::checked_write_in_tx(
                         txn,
                         &<$repo>::new(self.db.clone()),
                         config,
+                        WriteMode::Insert,
                     )
                     .await?;
                     AssignedService::$variant(change.new)

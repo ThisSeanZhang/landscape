@@ -1,3 +1,4 @@
+use landscape_common::database::store::InternalConfigStore;
 use std::{
     collections::{HashMap, HashSet},
     net::Ipv6Addr,
@@ -96,7 +97,9 @@ impl StaticNat6MappingService {
     }
 
     async fn init_default_rules(&self) {
-        if let Err(error) = self.store.upsert_many(default_static_mapping_v6_rules()).await {
+        if let Err(error) =
+            self.store.upsert_many_unchecked(default_static_mapping_v6_rules()).await
+        {
             tracing::error!("failed to seed default static NAT v6 rules: {error:?}");
         }
     }

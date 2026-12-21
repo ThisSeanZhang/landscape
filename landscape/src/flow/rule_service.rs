@@ -132,13 +132,13 @@ impl ConfigStoreController for FlowRuleService {
 
 #[cfg(test)]
 mod tests {
+    use landscape_common::database::store::InternalConfigStore;
     use std::collections::HashMap;
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use landscape_common::database::FlowId;
-    use landscape_common::database::store::ConfigStore;
     use landscape_common::domain::flow::config::{FlowBalanceMode, FlowConfig};
     use landscape_common::domain::flow::dataplane::NoopFlowRuleDataplane;
     use landscape_common::domain::flow::{FlowTarget, WeightedFlowTarget};
@@ -262,7 +262,7 @@ mod tests {
             (6, FlowBalanceMode::Failover, dual_targets),
         ] {
             flow_store
-                .upsert(FlowConfig {
+                .upsert_unchecked(FlowConfig {
                     id: Uuid::new_v4(),
                     enable: true,
                     flow_id,

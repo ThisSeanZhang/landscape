@@ -214,6 +214,10 @@ crate::impl_repository!(
 
 #[async_trait::async_trait]
 impl RepoValidator<StaticNatMappingV4Config> for StaticNatMappingV4Repository {
+    fn missing(&self, config: &StaticNatMappingV4Config) -> DbError {
+        reject(StaticNatConfigError::NotFound(config.id))
+    }
+
     async fn check_zone(
         &self,
         _txn: &DatabaseTransaction,
@@ -268,6 +272,7 @@ mod tests {
     use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::static_nat::config::StaticMapPair;
     use landscape_common::domain::static_nat::config4::{
         StaticNatMappingV4Config, StaticNatV4Target,
@@ -287,7 +292,7 @@ mod tests {
     ) {
         provider
             .wan_link_store()
-            .upsert(WanLinkConfig {
+            .upsert_unchecked(WanLinkConfig {
                 id: Uuid::new_v4(),
                 name: String::new(),
                 attach_iface_name: attach.to_string(),
@@ -427,15 +432,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checked_upsert_rejects_port_inside_enabled_link_range() {
+    async fn insert_rejects_port_inside_enabled_link_range() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         insert_wan_nat_link(&provider, "wan0", Some((32768, 65535)), Some((32768, 65535)), true)
             .await;
 
-        let result = provider
-            .static_nat_mapping_v4_store()
-            .checked_upsert(new_port_mapping(true, 40000, 6))
-            .await;
+        let result =
+            provider.static_nat_mapping_v4_store().insert(new_port_mapping(true, 40000, 6)).await;
         assert!(matches!(
             result,
             Err(DbError::Validation(ServiceConfigError::StaticNat(
@@ -451,14 +454,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checked_upsert_allows_port_when_link_nat_disabled() {
+    async fn insert_allows_port_when_link_nat_disabled() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         insert_wan_nat_link(&provider, "wan0", Some((32768, 65535)), Some((32768, 65535)), false)
             .await;
 
         provider
             .static_nat_mapping_v4_store()
-            .checked_upsert(new_port_mapping(true, 40000, 6))
+            .insert(new_port_mapping(true, 40000, 6))
             .await
             .unwrap();
     }
@@ -471,7 +474,7 @@ mod tests {
 
         provider
             .static_nat_mapping_v4_store()
-            .checked_upsert(new_port_mapping(false, 40000, 6))
+            .insert(new_port_mapping(false, 40000, 6))
             .await
             .unwrap();
     }
@@ -480,9 +483,9 @@ mod tests {
     async fn duplicate_wan_port_with_enabled_mapping_rejected() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let repo = provider.static_nat_mapping_v4_store();
-        let existing = repo.upsert(new_port_mapping(true, 8080, 6)).await.unwrap().new;
+        let existing = repo.upsert_unchecked(new_port_mapping(true, 8080, 6)).await.unwrap().new;
 
-        let result = repo.checked_upsert(new_port_mapping(true, 8080, 6)).await;
+        let result = repo.insert(new_port_mapping(true, 8080, 6)).await;
         assert!(matches!(
             result,
             Err(DbError::Validation(ServiceConfigError::StaticNat(
@@ -499,18 +502,18 @@ mod tests {
     async fn duplicate_wan_port_with_other_protocol_allowed() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let repo = provider.static_nat_mapping_v4_store();
-        repo.upsert(new_port_mapping(true, 8080, 6)).await.unwrap();
+        repo.upsert_unchecked(new_port_mapping(true, 8080, 6)).await.unwrap();
 
-        repo.checked_upsert(new_port_mapping(true, 8080, 17)).await.unwrap();
+        repo.insert(new_port_mapping(true, 8080, 17)).await.unwrap();
     }
 
     #[tokio::test]
     async fn duplicate_wan_port_with_disabled_mapping_allowed() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let repo = provider.static_nat_mapping_v4_store();
-        repo.upsert(new_port_mapping(false, 8080, 6)).await.unwrap();
+        repo.upsert_unchecked(new_port_mapping(false, 8080, 6)).await.unwrap();
 
-        repo.checked_upsert(new_port_mapping(true, 8080, 6)).await.unwrap();
+        repo.insert(new_port_mapping(true, 8080, 6)).await.unwrap();
     }
 
     #[tokio::test]
@@ -518,11 +521,11 @@ mod tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let repo = provider.static_nat_mapping_v4_store();
         let id = Uuid::new_v4();
-        repo.upsert(port_mapping(id, true, 8080, 6)).await.unwrap();
+        repo.upsert_unchecked(port_mapping(id, true, 8080, 6)).await.unwrap();
 
         let mut stored = repo.find_by_id(id).await.unwrap().unwrap();
         stored.remark = "updated".to_string();
-        repo.checked_upsert(stored).await.unwrap();
+        repo.update(stored).await.unwrap();
     }
 
     fn mapping(
@@ -548,7 +551,7 @@ mod tests {
         let id = Uuid::new_v4();
         provider
             .wan_link_store()
-            .upsert(landscape_common::domain::wan::link::WanLinkConfig {
+            .upsert_unchecked(landscape_common::domain::wan::link::WanLinkConfig {
                 id,
                 name: String::new(),
                 attach_iface_name: "eth0".to_string(),
@@ -574,11 +577,11 @@ mod tests {
     async fn static_nat_binding_blocks_link_removal_until_reassigned() {
         let (provider, id) = wan_link_setup().await;
         let mappings = provider.static_nat_mapping_v4_store();
-        let mut mapping = mappings.checked_upsert(mapping(Some(id), None)).await.unwrap().new;
+        let mut mapping = mappings.insert(mapping(Some(id), None)).await.unwrap().new;
         let links = provider.wan_link_store();
         assert!(links.delete_and_get(id).await.is_err());
         mapping.wan_link_id = None;
-        mappings.checked_upsert(mapping).await.unwrap();
+        mappings.update(mapping).await.unwrap();
         assert!(links.delete_and_get(id).await.unwrap().is_some());
     }
 
@@ -588,7 +591,7 @@ mod tests {
 
         let saved = provider
             .static_nat_mapping_v4_store()
-            .checked_upsert(mapping(Some(link_id), Some("stale")))
+            .insert(mapping(Some(link_id), Some("stale")))
             .await
             .unwrap()
             .new;
@@ -601,7 +604,7 @@ mod tests {
 
         let saved = provider
             .static_nat_mapping_v4_store()
-            .checked_upsert(mapping(None, Some("eth0")))
+            .insert(mapping(None, Some("eth0")))
             .await
             .unwrap()
             .new;
@@ -614,18 +617,18 @@ mod tests {
 
         let result = provider
             .static_nat_mapping_v4_store()
-            .checked_upsert(mapping(Some(Uuid::new_v4()), Some("eth0")))
+            .insert(mapping(Some(Uuid::new_v4()), Some("eth0")))
             .await;
         assert!(result.is_err(), "an unknown wan_link_id must be rejected");
     }
 
     #[tokio::test]
-    async fn cross_domain_config_error_preserves_its_id_through_checked_upsert() {
+    async fn cross_domain_config_error_preserves_its_id_through_insert() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let mut config = new_port_mapping(true, 8080, 6);
         config.lan_target = Some(StaticNatV4Target::Device { device_id: Uuid::new_v4() });
 
-        let result = provider.static_nat_mapping_v4_store().checked_upsert(config).await;
+        let result = provider.static_nat_mapping_v4_store().insert(config).await;
         assert!(matches!(
             result,
             Err(DbError::Validation(ServiceConfigError::StaticNat(

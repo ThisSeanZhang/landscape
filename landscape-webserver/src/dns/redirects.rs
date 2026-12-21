@@ -15,7 +15,7 @@ pub fn get_dns_redirect_config_paths() -> OpenApiRouter<LandscapeApp> {
         .routes(routes!(get_dns_redirects, add_dns_redirects))
         .routes(routes!(add_many_dns_redirects))
         .routes(routes!(get_dynamic_dns_redirects, set_dynamic_dns_redirect_batch))
-        .routes(routes!(get_dns_redirect, del_dns_redirects))
+        .routes(routes!(get_dns_redirect, update_dns_redirect, del_dns_redirects))
 }
 
 #[utoipa::path(
@@ -59,7 +59,7 @@ async fn add_many_dns_redirects(
     State(state): State<LandscapeApp>,
     JsonBody(dns_redirects): JsonBody<Vec<DNSRedirectRule>>,
 ) -> LandscapeApiResult<()> {
-    state.managed.dns_redirect_service.checked_set_list(dns_redirects).await?;
+    state.managed.dns_redirect_service.insert_many(dns_redirects).await?;
     LandscapeApiResp::success(())
 }
 
@@ -102,7 +102,25 @@ async fn add_dns_redirects(
     State(state): State<LandscapeApp>,
     JsonBody(dns_redirect): JsonBody<DNSRedirectRule>,
 ) -> LandscapeApiResult<DNSRedirectRule> {
-    let result = state.managed.dns_redirect_service.checked_set(dns_redirect).await?;
+    let result = state.managed.dns_redirect_service.insert(dns_redirect).await?;
+    LandscapeApiResp::success(result)
+}
+
+#[utoipa::path(
+    put,
+    path = "/redirects/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "DNS Redirects",
+    request_body = DNSRedirectRule,
+    responses((status = 200, description = "Success", body = CommonApiResp<DNSRedirectRule>))
+)]
+async fn update_dns_redirect(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut dns_redirect): JsonBody<DNSRedirectRule>,
+) -> LandscapeApiResult<DNSRedirectRule> {
+    dns_redirect.id = id;
+    let result = state.managed.dns_redirect_service.update(dns_redirect).await?;
     LandscapeApiResp::success(result)
 }
 

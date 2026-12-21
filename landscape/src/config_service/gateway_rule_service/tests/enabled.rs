@@ -1,4 +1,6 @@
 use super::*;
+use landscape_common::database::store::InternalConfigStore;
+use landscape_common::database::store::WriteMode;
 use landscape_common::domain::dns::redirect::DynamicDnsRedirectBatch;
 use landscape_common::service::ServiceStatus;
 use landscape_database::repository::Repository;
@@ -64,7 +66,7 @@ async fn rule_mutations_update_storage_server_and_dns() {
     let (service, certs, _events_rx) = service().await;
     assert!(service.runtime.runtime_config().is_some());
     service.rules.reload_rules().await.unwrap();
-    let rule = service.rules.save_rule(rule()).await.unwrap();
+    let rule = service.rules.write_rule(WriteMode::Insert, rule()).await.unwrap();
     assert_eq!(service.rules.find_rule(rule.id).await.unwrap().unwrap().domains, rule.domains);
     assert_eq!(service.rules.routes.load().len(), 1);
     let batches = service.rules.dns_redirect_service.list_dynamic_batches().await;
@@ -80,13 +82,13 @@ async fn rule_mutations_update_storage_server_and_dns() {
     let mut conflict = rule.clone();
     conflict.id = uuid::Uuid::new_v4();
     assert!(matches!(
-        service.rules.save_rule(conflict).await,
+        service.rules.write_rule(WriteMode::Insert, conflict).await,
         Err(GatewayError::Rule(GatewayRuleConfigError::HostConflict { .. }))
     ));
     let mut invalid = rule.clone();
     invalid.domains.clear();
     assert!(matches!(
-        service.rules.save_rule(invalid).await,
+        service.rules.write_rule(WriteMode::Insert, invalid).await,
         Err(GatewayError::Rule(GatewayRuleConfigError::DomainsRequired { .. }))
     ));
     assert_eq!(service.rules.stored_rule_count().await, 1);
@@ -107,8 +109,8 @@ async fn rule_mutations_update_storage_server_and_dns() {
 #[tokio::test]
 async fn legacy_sni_rules_support_load_reload_restart_and_unrelated_mutations() {
     let (initial, certs, _events_rx) = service().await;
-    let sni = initial.rules.store.upsert(legacy_sni_rule(None)).await.unwrap().new;
-    let http = initial.rules.store.upsert(rule()).await.unwrap().new;
+    let sni = initial.rules.store.upsert_unchecked(legacy_sni_rule(None)).await.unwrap().new;
+    let http = initial.rules.store.upsert_unchecked(rule()).await.unwrap().new;
     assert!(matches!(sni.upstream.client_ip_headers, ClientIpHeaderPolicy::Standard));
 
     let service = gateway_fixture(
@@ -146,14 +148,14 @@ async fn legacy_sni_rules_support_load_reload_restart_and_unrelated_mutations() 
 
     let mut changed_http = http.clone();
     changed_http.name = "renamed-http".into();
-    service.rules.save_rule(changed_http).await.unwrap();
+    service.rules.write_rule(WriteMode::Update, changed_http).await.unwrap();
     service.rules.delete_rule(http.id).await.unwrap();
     assert_eq!(service.rules.routes.load().len(), 1);
 
     // A caller can read a historical rule, change only its name and save it.
     let mut renamed = read;
     renamed.name = "renamed-sni".into();
-    service.rules.save_rule(renamed).await.unwrap();
+    service.rules.write_rule(WriteMode::Update, renamed).await.unwrap();
     assert!(matches!(
         ConfigStore::find_by_id(&service.rules.store, sni.id)
             .await
@@ -175,7 +177,7 @@ mod publication_failures {
     #[tokio::test]
     async fn invalid_stored_candidate_preserves_live_rules_dns_and_existing_rows() {
         let (service, certs, _events_rx) = service().await;
-        let saved = service.rules.save_rule(rule()).await.unwrap();
+        let saved = service.rules.write_rule(WriteMode::Insert, rule()).await.unwrap();
         let before_routes = service.rules.routes.load_full();
         let before_dns = service.rules.dns_redirect_service.list_dynamic_batches().await;
         let before_config = service.runtime.runtime_config().unwrap();
@@ -187,7 +189,7 @@ mod publication_failures {
             name: "invalid header".into(),
             value: "value".into(),
         }];
-        let invalid = service.rules.store.upsert(invalid).await.unwrap().new;
+        let invalid = service.rules.store.upsert_unchecked(invalid).await.unwrap().new;
         assert!(matches!(
             service.rules.reload_rules().await,
             Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
@@ -202,7 +204,7 @@ mod publication_failures {
         let mut changed = saved.clone();
         changed.domains = vec!["changed.example.com".into()];
         assert!(matches!(
-            service.rules.save_rule(changed).await,
+            service.rules.write_rule(WriteMode::Update, changed).await,
             Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         assert!(matches!(
@@ -236,7 +238,7 @@ mod publication_failures {
     #[tokio::test]
     async fn startup_isolates_invalid_persisted_rules() {
         let (service, certs, _events_rx) = service().await;
-        let saved = service.rules.save_rule(rule()).await.unwrap();
+        let saved = service.rules.write_rule(WriteMode::Insert, rule()).await.unwrap();
         let before_routes = service.rules.routes.load_full();
         let before_dns = service.rules.dns_redirect_service.list_dynamic_batches().await;
         let mut invalid = saved;
@@ -244,7 +246,7 @@ mod publication_failures {
             name: "x-invalid".into(),
             value: "line one\r\nline two".into(),
         }];
-        service.rules.store.upsert(invalid).await.unwrap();
+        service.rules.store.upsert_unchecked(invalid).await.unwrap();
 
         let result = gateway_fixture(
             service.rules.store.clone(),
@@ -269,7 +271,7 @@ mod publication_failures {
     #[tokio::test]
     async fn database_read_failures_preserve_published_rules_and_dns() {
         let (service, certs, _events_rx) = service().await;
-        let saved = service.rules.save_rule(rule()).await.unwrap();
+        let saved = service.rules.write_rule(WriteMode::Insert, rule()).await.unwrap();
         let before_routes = service.rules.routes.load_full();
         let before_dns = service.rules.dns_redirect_service.list_dynamic_batches().await;
         let before_config = service.runtime.runtime_config().unwrap();
@@ -278,7 +280,7 @@ mod publication_failures {
 
         assert!(matches!(service.rules.reload_rules().await, Err(GatewayError::Database(_))));
         assert!(matches!(
-            service.rules.save_rule(saved.clone()).await,
+            service.rules.write_rule(WriteMode::Update, saved.clone()).await,
             Err(GatewayError::Database(_))
         ));
         assert!(matches!(
@@ -316,7 +318,7 @@ mod publication_failures {
     #[tokio::test]
     async fn database_write_failures_do_not_publish_prepared_routes_or_dns() {
         let (service, certs, _events_rx) = service().await;
-        let saved = service.rules.save_rule(rule()).await.unwrap();
+        let saved = service.rules.write_rule(WriteMode::Insert, rule()).await.unwrap();
         let before_routes = service.rules.routes.load_full();
         let before_dns = service.rules.dns_redirect_service.list_dynamic_batches().await;
         let db = Repository::db(&service.rules.store);
@@ -332,12 +334,15 @@ mod publication_failures {
         let mut added = rule();
         added.domains = vec!["added.example.com".into()];
         assert!(matches!(
-            service.rules.save_rule(added.clone()).await,
+            service.rules.write_rule(WriteMode::Insert, added.clone()).await,
             Err(GatewayError::Database(_))
         ));
         let mut changed = saved.clone();
         changed.domains = vec!["changed.example.com".into()];
-        assert!(matches!(service.rules.save_rule(changed).await, Err(GatewayError::Database(_))));
+        assert!(matches!(
+            service.rules.write_rule(WriteMode::Update, changed).await,
+            Err(GatewayError::Database(_))
+        ));
         assert!(matches!(
             service.rules.delete_rule(saved.id).await,
             Err(GatewayError::Database(_))
@@ -394,7 +399,7 @@ mod publication_failures {
         };
         service.runtime.restart(config.clone(), timeout).await.unwrap();
         assert_eq!(request().await, 404);
-        let saved = service.rules.save_rule(candidate).await.unwrap();
+        let saved = service.rules.write_rule(WriteMode::Insert, candidate).await.unwrap();
         let respond = async {
             let (mut stream, _) = upstream.accept().await.unwrap();
             let mut buf = [0; 4096];
@@ -434,7 +439,7 @@ mod publication_failures {
     async fn running_gateway_updates_and_disables_without_unneeded_storage_reads() {
         for table in ["gateway_http_upstream_rules", "certs"] {
             let (service, certs, _events_rx) = service().await;
-            service.rules.save_rule(rule()).await.unwrap();
+            service.rules.write_rule(WriteMode::Insert, rule()).await.unwrap();
             let reserved = std::net::TcpListener::bind("[::]:0").unwrap();
             let https_port = reserved.local_addr().unwrap().port();
             drop(reserved);
@@ -464,7 +469,7 @@ mod publication_failures {
                 let before_routes = service.rules.routes.load_full();
                 let mut added = rule();
                 added.domains = vec!["added.example.com".into()];
-                let saved = service.rules.save_rule(added).await.unwrap();
+                let saved = service.rules.write_rule(WriteMode::Insert, added).await.unwrap();
                 assert_eq!(
                     service.rules.find_rule(saved.id).await.unwrap().unwrap().domains,
                     saved.domains
@@ -487,7 +492,7 @@ mod publication_failures {
                     name: "invalid header".into(),
                     value: "value".into(),
                 }];
-                service.rules.store.upsert(invalid).await.unwrap();
+                service.rules.store.upsert_unchecked(invalid).await.unwrap();
             } else {
                 assert!(matches!(service.rules.list_rules().await, Err(GatewayError::Database(_))));
             }
@@ -549,9 +554,11 @@ mod initialization_failures {
     #[tokio::test]
     async fn repairs_publish_when_the_entire_rule_set_is_valid() {
         let (initial, certs, _events_rx) = service().await;
-        let mut first = initial.rules.store.upsert(invalid_rule("first")).await.unwrap().new;
-        let second = initial.rules.store.upsert(invalid_rule("second")).await.unwrap().new;
-        let third = initial.rules.store.upsert(invalid_rule("third")).await.unwrap().new;
+        let mut first =
+            initial.rules.store.upsert_unchecked(invalid_rule("first")).await.unwrap().new;
+        let second =
+            initial.rules.store.upsert_unchecked(invalid_rule("second")).await.unwrap().new;
+        let third = initial.rules.store.upsert_unchecked(invalid_rule("third")).await.unwrap().new;
         for enable in [true, false] {
             let failed = gateway_fixture(
                 initial.rules.store.clone(),
@@ -577,17 +584,17 @@ mod initialization_failures {
         .await;
         let rejected = invalid_rule("new");
         assert!(matches!(
-            failed.rules.save_rule(rejected.clone()).await,
+            failed.rules.write_rule(WriteMode::Insert, rejected.clone()).await,
             Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         assert!(failed.rules.find_rule(rejected.id).await.unwrap().is_none());
         assert!(matches!(
-            failed.rules.save_rule(legacy_sni_rule(None)).await,
+            failed.rules.write_rule(WriteMode::Insert, legacy_sni_rule(None)).await,
             Err(GatewayError::Rule(GatewayRuleConfigError::SniProxyHeaderUnsupported))
         ));
 
         first.upstream.request_headers.clear();
-        failed.rules.save_rule(first.clone()).await.unwrap();
+        failed.rules.write_rule(WriteMode::Update, first.clone()).await.unwrap();
         assert_uninitialized(&failed).await;
         assert!(failed.runtime.last_error().unwrap().contains("invalid"));
         // Deleting another row succeeds even while a third invalid row remains.
@@ -762,12 +769,12 @@ mod initialization_failures {
                 .unwrap()
                 .contains(&occupied.local_addr().unwrap().to_string())
         );
-        let first = gateway.rules.store.upsert(invalid_rule("first")).await.unwrap().new;
-        gateway.rules.store.upsert(invalid_rule("second")).await.unwrap();
+        let first = gateway.rules.store.upsert_unchecked(invalid_rule("first")).await.unwrap().new;
+        gateway.rules.store.upsert_unchecked(invalid_rule("second")).await.unwrap();
         let mut repaired = first.clone();
         repaired.upstream.request_headers.clear();
         assert!(matches!(
-            gateway.rules.save_rule(repaired).await,
+            gateway.rules.write_rule(WriteMode::Update, repaired).await,
             Err(GatewayError::Rule(GatewayRuleConfigError::InvalidHeaderName { .. }))
         ));
         assert!(matches!(
@@ -786,13 +793,13 @@ mod initialization_failures {
         use sea_orm::{ActiveModelTrait, ActiveValue::Set};
 
         let (initial, certs, _events_rx) = service().await;
-        let bad_match = initial.rules.store.upsert(rule()).await.unwrap().new;
+        let bad_match = initial.rules.store.upsert_unchecked(rule()).await.unwrap().new;
         let mut upstream_rule = rule();
         upstream_rule.domains = vec!["upstream.example.com".into()];
-        let bad_upstream = initial.rules.store.upsert(upstream_rule).await.unwrap().new;
+        let bad_upstream = initial.rules.store.upsert_unchecked(upstream_rule).await.unwrap().new;
         let mut good_rule = rule();
         good_rule.domains = vec!["good.example.com".into()];
-        let good = initial.rules.store.upsert(good_rule).await.unwrap().new;
+        let good = initial.rules.store.upsert_unchecked(good_rule).await.unwrap().new;
         let db = Repository::db(&initial.rules.store);
         let mut model: GatewayHttpUpstreamActiveModel = bad_match.clone().into();
         model.match_rule = Set(serde_json::json!({ "t": "private-invalid-variant" }));
@@ -805,7 +812,7 @@ mod initialization_failures {
         // malformed stored JSON before the write path decodes it.
         let before_routes = initial.rules.routes.load_full();
         assert!(matches!(
-            initial.rules.save_rule(good.clone()).await,
+            initial.rules.write_rule(WriteMode::Update, good.clone()).await,
             Err(GatewayError::Rule(GatewayRuleConfigError::InvalidStoredRule { .. }))
         ));
         assert!(matches!(

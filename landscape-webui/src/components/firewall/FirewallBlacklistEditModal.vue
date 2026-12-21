@@ -8,7 +8,8 @@ import IpEdit from "@/components/common/IpEdit.vue";
 import GeoIpKeySelect from "@/components/geo/ip/GeoIpKeySelect.vue";
 
 import {
-  push_firewall_blacklist,
+  create_firewall_blacklist,
+  update_firewall_blacklist,
   get_firewall_blacklist,
 } from "@/api/firewall/blacklist";
 import type {
@@ -113,14 +114,18 @@ async function saveConfig() {
     if (!validateSources()) return;
     try {
       commit_spin.value = true;
-      await push_firewall_blacklist(config.value);
+      if (props.id) {
+        await update_firewall_blacklist(props.id, config.value);
+      } else {
+        await create_firewall_blacklist(config.value);
+      }
       show.value = false;
-    } catch (e: any) {
-      message.error(`${e.response?.data || e.message}`);
+      emit("refresh");
+    } catch {
+      // The API interceptor reports the error. Keep the draft mounted.
     } finally {
       commit_spin.value = false;
     }
-    emit("refresh");
   }
 }
 </script>

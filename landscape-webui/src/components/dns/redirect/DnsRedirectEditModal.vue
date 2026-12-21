@@ -10,7 +10,11 @@ import {
   read_context_from_clipboard,
 } from "@/lib/common";
 import type { DNSRedirectRule } from "@landscape-router/types/api/schemas";
-import { get_dns_redirect, push_dns_redirect } from "@/api/dns/redirect";
+import {
+  get_dns_redirect,
+  create_dns_redirect,
+  update_dns_redirect,
+} from "@/api/dns/redirect";
 import { getFlowRules } from "@landscape-router/types/api/flow-rules/flow-rules";
 import { useI18n } from "vue-i18n";
 
@@ -112,7 +116,11 @@ async function saveRule() {
     try {
       await formRef.value?.validate();
       commit_spin.value = true;
-      await push_dns_redirect(rule.value);
+      if (props.rule_id) {
+        await update_dns_redirect(props.rule_id, rule.value);
+      } else {
+        await create_dns_redirect(rule.value);
+      }
       console.log("submit success");
       show.value = false;
       emit("refresh");

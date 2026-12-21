@@ -13,7 +13,11 @@ import type {
 } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";
-import { get_gateway_rule, push_gateway_rule } from "@/api/gateway";
+import {
+  get_gateway_rule,
+  create_gateway_rule,
+  update_gateway_rule,
+} from "@/api/gateway";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
 
@@ -408,7 +412,11 @@ async function saveRule() {
 
   commit_spin.value = true;
   try {
-    await push_gateway_rule(rule.value);
+    if (props.rule_id) {
+      await update_gateway_rule(props.rule_id, rule.value);
+    } else {
+      await create_gateway_rule(rule.value);
+    }
     show.value = false;
     emit("refresh");
   } finally {

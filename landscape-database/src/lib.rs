@@ -54,12 +54,12 @@ pub(crate) type DBTimestamp = f64;
 ///
 /// # 校验与删除钩子注入
 ///
-/// - `checked_upsert` / `checked_upsert_many`: 先执行纯 `ValidatableConfig::validate`,
+/// - `write` / `write_many`: 先执行纯 `ValidatableConfig::validate`,
 ///   随后在同一个写事务(`txn_retry_loop!`)内执行 `RepoValidator::check_zone`、
 ///   `RepoValidator::validate_cross` 与乐观锁条件写入;
 /// - `delete_and_get`: 在同一个事务内读取旧行、执行 `RepoValidator::before_delete`
 ///   (引用保护或子表级联删除)并删除目标行;
-/// - 盲写路径(`upsert` / `upsert_many`)不注入校验,专供可信系统路径。
+/// - 盲写路径(`InternalConfigStore`)不注入校验,专供可信系统路径。
 macro_rules! impl_repository {
     ($repo:ty, $model:ty, $entity:ty, $active:ty, $data:ty, $id:ty) => {
         impl crate::repository::Repository for $repo {
@@ -87,46 +87,28 @@ macro_rules! impl_repository {
             ) -> Result<Option<Self::Data>, landscape_common::database::error::DbError> {
                 crate::writer::StoreWriter::<$entity, $data>::new(&self.db).find_by_id(id).await
             }
-            async fn upsert(
+            async fn write(
                 &self,
                 config: Self::Data,
-            ) -> Result<
-                landscape_common::database::store::Change<Self::Data>,
-                landscape_common::database::error::DbError,
-            > {
-                crate::writer::StoreWriter::<$entity, $data>::new(&self.db).upsert(config).await
-            }
-            async fn checked_upsert(
-                &self,
-                config: Self::Data,
+                mode: landscape_common::database::store::WriteMode,
             ) -> Result<
                 landscape_common::database::store::Change<Self::Data>,
                 landscape_common::database::error::DbError,
             > {
                 crate::writer::StoreWriter::<$entity, $data>::new(&self.db)
-                    .checked_upsert(self, config)
+                    .checked_write(self, config, mode)
                     .await
             }
-            async fn upsert_many(
+            async fn write_many(
                 &self,
                 configs: Vec<Self::Data>,
+                mode: landscape_common::database::store::WriteMode,
             ) -> Result<
                 Vec<landscape_common::database::store::Change<Self::Data>>,
                 landscape_common::database::error::DbError,
             > {
                 crate::writer::StoreWriter::<$entity, $data>::new(&self.db)
-                    .upsert_many(configs)
-                    .await
-            }
-            async fn checked_upsert_many(
-                &self,
-                configs: Vec<Self::Data>,
-            ) -> Result<
-                Vec<landscape_common::database::store::Change<Self::Data>>,
-                landscape_common::database::error::DbError,
-            > {
-                crate::writer::StoreWriter::<$entity, $data>::new(&self.db)
-                    .checked_upsert_many(self, configs)
+                    .checked_write_many(self, configs, mode)
                     .await
             }
             async fn delete_and_get(
@@ -142,6 +124,53 @@ macro_rules! impl_repository {
                 ids: Vec<Self::Id>,
             ) -> Result<Vec<Self::Data>, landscape_common::database::error::DbError> {
                 crate::writer::StoreWriter::<$entity, $data>::new(&self.db).find_ids(ids).await
+            }
+        }
+        #[async_trait::async_trait]
+        impl landscape_common::database::store::InternalConfigStore for $repo {
+            async fn insert_unchecked(
+                &self,
+                config: Self::Data,
+            ) -> Result<
+                landscape_common::database::store::Change<Self::Data>,
+                landscape_common::database::error::DbError,
+            > {
+                crate::writer::StoreWriter::<$entity, $data>::new(&self.db)
+                    .write_unchecked(config, crate::writer::InternalWriteMode::Insert)
+                    .await
+            }
+            async fn update_unchecked(
+                &self,
+                config: Self::Data,
+            ) -> Result<
+                landscape_common::database::store::Change<Self::Data>,
+                landscape_common::database::error::DbError,
+            > {
+                crate::writer::StoreWriter::<$entity, $data>::new(&self.db)
+                    .write_unchecked(config, crate::writer::InternalWriteMode::Update)
+                    .await
+            }
+            async fn upsert_unchecked(
+                &self,
+                config: Self::Data,
+            ) -> Result<
+                landscape_common::database::store::Change<Self::Data>,
+                landscape_common::database::error::DbError,
+            > {
+                crate::writer::StoreWriter::<$entity, $data>::new(&self.db)
+                    .write_unchecked(config, crate::writer::InternalWriteMode::Upsert)
+                    .await
+            }
+            async fn upsert_many_unchecked(
+                &self,
+                configs: Vec<Self::Data>,
+            ) -> Result<
+                Vec<landscape_common::database::store::Change<Self::Data>>,
+                landscape_common::database::error::DbError,
+            > {
+                crate::writer::StoreWriter::<$entity, $data>::new(&self.db)
+                    .upsert_many_unchecked(configs)
+                    .await
             }
         }
     };

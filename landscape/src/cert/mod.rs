@@ -3,6 +3,7 @@ pub mod dns_provider;
 pub mod order_service;
 
 use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::database::store::WriteMode;
 use landscape_common::domain::cert::order::{CertConfig, CertStatus, CertType};
 use landscape_common::utils::time::get_f64_timestamp;
 use landscape_core::cert::parse_cert_validity_from_pem;
@@ -102,7 +103,10 @@ async fn ensure_auto_api_fallback_cert(cert_service: &CertService) -> Result<Cer
     };
 
     cert_service
-        .checked_set(auto_cert)
+        .write(
+            auto_cert,
+            if existing_auto_fallback.is_some() { WriteMode::Update } else { WriteMode::Insert },
+        )
         .await
         .map_err(|e| format!("failed to persist auto-generated fallback cert: {e}"))
 }

@@ -171,6 +171,10 @@ crate::impl_repository!(
 
 #[async_trait::async_trait]
 impl RepoValidator<StaticNatMappingV6Config> for StaticNatMappingV6Repository {
+    fn missing(&self, config: &StaticNatMappingV6Config) -> DbError {
+        reject(StaticNatConfigError::NotFound(config.id))
+    }
+
     async fn check_zone(
         &self,
         _txn: &DatabaseTransaction,

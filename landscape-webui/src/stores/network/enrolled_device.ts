@@ -1,6 +1,11 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
-import { listDeviceTags } from "@landscape-router/types/api/enrolled-devices/enrolled-devices";
+import {
+  listDeviceTags,
+  createDeviceTag,
+  updateDeviceTag,
+  deleteDeviceTag,
+} from "@landscape-router/types/api/enrolled-devices/enrolled-devices";
 import type {
   DeviceTag,
   EnrolledDevice,
@@ -99,10 +104,65 @@ export const useEnrolledDeviceStore = defineStore("enrolled_device", () => {
     tags.value.map((tag) => ({ label: tag.name, value: tag.id })),
   );
 
-  async function loadTags() {
-    tags.value = (await listDeviceTags()).sort((a, b) =>
-      a.name.localeCompare(b.name),
+  const tagColors = [
+    "#2080f0",
+    "#18a058",
+    "#d97706",
+    "#8b5cf6",
+    "#0891b2",
+    "#e05279",
+    "#6366f1",
+    "#64748b",
+  ];
+  let tagRevision = 0;
+  let tagRequest: Promise<void> | undefined;
+  function byName(a: DeviceTag, b: DeviceTag) {
+    return a.name.localeCompare(b.name);
+  }
+
+  async function readTags() {
+    // If a write overtakes the snapshot, fetch the full catalog again. This
+    // also keeps unrelated tags when the initial page load was still pending.
+    for (;;) {
+      const revision = tagRevision;
+      const snapshot = await listDeviceTags();
+      if (tagRevision !== revision) continue;
+      tags.value = snapshot.sort(byName);
+      return;
+    }
+  }
+
+  function loadTags() {
+    tagRequest ??= readTags().finally(() => {
+      tagRequest = undefined;
+    });
+    return tagRequest;
+  }
+
+  function applyTag(tag: DeviceTag) {
+    tagRevision++;
+    tags.value = [...tags.value.filter((item) => item.id !== tag.id), tag].sort(
+      byName,
     );
+    return tag;
+  }
+
+  async function createTag(
+    name: string,
+    color = tagColors[tags.value.length % tagColors.length],
+  ) {
+    return applyTag(await createDeviceTag({ name: name.trim(), color }));
+  }
+
+  async function updateTag(tag: DeviceTag) {
+    return applyTag(await updateDeviceTag(tag.id, tag));
+  }
+
+  async function deleteTag(id: string) {
+    await deleteDeviceTag(id);
+    tagRevision++;
+    tags.value = tags.value.filter((item) => item.id !== id);
+    await UPDATE_INFO(true);
   }
 
   const loading = ref(false);
@@ -260,6 +320,9 @@ export const useEnrolledDeviceStore = defineStore("enrolled_device", () => {
     tagsById,
     tagOptions,
     loadTags,
+    createTag,
+    updateTag,
+    deleteTag,
     loading,
     UPDATE_INFO,
     GET_BINDING,

@@ -44,8 +44,11 @@ impl GeoIpSourceConfigRepository {
         if let GeoIpSource::Url { next_update_at, .. } = &mut config.source {
             *next_update_at = get_f64_timestamp() + MILL_A_DAY as f64;
         }
-        match self.checked_upsert(config).await {
+        match self.update(config).await {
             Ok(_) | Err(DbError::Conflict) => Ok(true),
+            Err(DbError::Validation(
+                landscape_common::database::ServiceConfigError::NotFound { .. },
+            )) => Ok(false),
             Err(e) => Err(e),
         }
     }
@@ -64,6 +67,7 @@ crate::impl_trivial_validator!(GeoIpSourceConfigRepository, GeoIpSourceConfig);
 
 #[cfg(test)]
 mod tests {
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::{
         database::store::ConfigStore,
         domain::geo::{GeoIpFileFormat, GeoIpSource, GeoIpSourceConfig},
@@ -91,7 +95,7 @@ mod tests {
     async fn bump_refresh_schedule_advances_next_update_at() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = provider.geo_ip_rule_store();
-        let saved = store.upsert(url_config("geoip")).await.unwrap().new;
+        let saved = store.upsert_unchecked(url_config("geoip")).await.unwrap().new;
 
         assert!(store.bump_refresh_schedule(saved.id).await.unwrap());
 
@@ -106,7 +110,7 @@ mod tests {
     async fn bump_refresh_schedule_does_not_resurrect_deleted_config() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = provider.geo_ip_rule_store();
-        let saved = store.upsert(url_config("geoip")).await.unwrap().new;
+        let saved = store.upsert_unchecked(url_config("geoip")).await.unwrap().new;
 
         store.delete_and_get(saved.id).await.unwrap();
 

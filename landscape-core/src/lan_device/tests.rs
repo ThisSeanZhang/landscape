@@ -34,7 +34,7 @@ fn enrolled(
         ipv4,
         ipv6: None,
         tag_ids: Vec::new(),
-        new_tags: Vec::new(),
+        legacy_tags: Vec::new(),
         dhcp_custom_options: Vec::new(),
         dhcp_filter_options: Vec::new(),
     }

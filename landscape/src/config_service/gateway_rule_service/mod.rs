@@ -6,6 +6,7 @@ use crate::dns::redirect_service::DNSRedirectService;
 use arc_swap::ArcSwapOption;
 use landscape_common::database::ConfigId;
 use landscape_common::database::store::ConfigStore;
+use landscape_common::database::store::WriteMode;
 use landscape_common::domain::dns::redirect::DynamicDnsRedirectBatch;
 use landscape_common::domain::gateway::{
     GatewayError, GatewayRuleConfigError, HttpUpstreamRuleConfig,
@@ -114,8 +115,9 @@ impl GatewayRuleConfigService {
         Ok(rules)
     }
 
-    pub async fn save_rule(
+    pub async fn write_rule(
         &self,
+        mode: WriteMode,
         rule: HttpUpstreamRuleConfig,
     ) -> Result<HttpUpstreamRuleConfig, GatewayError> {
         let mut published_dns = self.published_dns.lock().await;
@@ -133,7 +135,7 @@ impl GatewayRuleConfigService {
             candidate.push(rule.clone());
         }
         if repairing {
-            let saved = self.store.checked_upsert(rule).await?.new;
+            let saved = self.store.write(rule, mode).await?.new;
             self.apply_repair(
                 PreparedGatewayRules::compile(&mut candidate).map_err(GatewayError::from),
                 &mut published_dns,
@@ -143,7 +145,7 @@ impl GatewayRuleConfigService {
         }
         let prepared = PreparedGatewayRules::compile(&mut candidate)?;
         // Persistence only changes update_at, which is not part of routing.
-        let saved = self.store.checked_upsert(rule).await?.new;
+        let saved = self.store.write(rule, mode).await?.new;
         self.publish_rules(prepared, &mut published_dns).await;
         Ok(saved)
     }

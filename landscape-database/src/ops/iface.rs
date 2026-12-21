@@ -1,5 +1,6 @@
 use landscape_common::database::error::DbError;
-use landscape_common::database::store::Change;
+use landscape_common::database::store::WriteMode;
+use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::database::validator::ValidatableConfig;
 use landscape_common::domain::iface::NetworkIfaceConfig;
 use landscape_common::domain::lan::wifi::WifiServiceConfig;
@@ -102,22 +103,8 @@ impl IfaceCascadeOps {
 
     /// A concurrent release must not turn a property edit into a new adoption.
     pub async fn update_managed(&self, config: NetworkIfaceConfig) -> Result<(), DbError> {
-        config.validate()?;
-        let repo = &NetIfaceRepository::new(self.db.clone());
-        let config = &config;
-        txn_retry_loop!(self, |txn| async move {
-            let change =
-                StoreWriter::<NetIfaceConfigEntity, NetworkIfaceConfig>::checked_upsert_in_tx(
-                    txn,
-                    repo,
-                    config.clone(),
-                )
-                .await?;
-            if change.old.is_none() {
-                return Err(UpsertErr::Conflict);
-            }
-            Ok::<_, UpsertErr>(())
-        })
+        NetIfaceRepository::new(self.db.clone()).update(config).await?;
+        Ok(())
     }
 
     /// Atomically removes all zone-dependent services attached to `config.name`
@@ -159,10 +146,11 @@ impl IfaceCascadeOps {
             .await?;
 
             let change =
-                StoreWriter::<NetIfaceConfigEntity, NetworkIfaceConfig>::checked_upsert_in_tx(
+                StoreWriter::<NetIfaceConfigEntity, NetworkIfaceConfig>::checked_write_in_tx(
                     txn,
                     iface_repo,
                     config_ref.clone(),
+                    WriteMode::Update,
                 )
                 .await?;
 
@@ -279,6 +267,7 @@ mod tests {
     use landscape_common::database::error::DbError;
     use landscape_common::database::repository::LandscapeDBStore;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
     use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
     use landscape_common::domain::lan::route::StaticRouteConfig;
@@ -292,7 +281,7 @@ mod tests {
     async fn independent_network(provider: &LandscapeDBServiceProvider) -> Uuid {
         provider
             .lan_network_store()
-            .checked_upsert(
+            .insert(
                 serde_json::from_value(
                     serde_json::json!({"mode":{"t":"vlan_filtering","vid":1},"name":"br0"}),
                 )
@@ -333,9 +322,8 @@ mod tests {
     #[tokio::test]
     async fn unmanage_never_cascades_and_stale_writes_cannot_readopt() {
         let db = LandscapeDBServiceProvider::mem_test_db().await;
-        let iface = db.iface_store().checked_upsert(trunk(IfaceZoneType::Wan)).await.unwrap().new;
-        let link =
-            db.wan_link_store().checked_upsert(pppd_link("uplink", "ppp0")).await.unwrap().new;
+        let iface = db.iface_store().insert(trunk(IfaceZoneType::Wan)).await.unwrap().new;
+        let link = db.wan_link_store().insert(pppd_link("uplink", "ppp0")).await.unwrap().new;
         let ops = db.iface_ops();
         assert!(ops.unmanage("uplink").await.is_err());
         assert_eq!(db.wan_link_store().list().await.unwrap().len(), 1);
@@ -352,13 +340,10 @@ mod tests {
         use landscape_common::domain::iface::IfaceConfigError;
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let store = db.iface_store();
-        store
-            .checked_upsert(NetworkIfaceConfig::crate_bridge("br-own".into(), None))
-            .await
-            .unwrap();
+        store.insert(NetworkIfaceConfig::crate_bridge("br-own".into(), None)).await.unwrap();
         let mut port = trunk(IfaceZoneType::Undefined);
         port.controller_name = Some("br-own".into());
-        let mut saved = store.checked_upsert(port).await.unwrap().new;
+        let mut saved = store.insert(port).await.unwrap().new;
         for name in ["uplink", "br-own"] {
             assert!(matches!(
                 db.iface_ops().unmanage(name).await,
@@ -375,10 +360,10 @@ mod tests {
     #[tokio::test]
     async fn unmanage_keeps_direct_lan_and_rejects_member_ports() {
         let db = LandscapeDBServiceProvider::mem_test_db().await;
-        db.iface_store().checked_upsert(trunk(IfaceZoneType::Lan)).await.unwrap();
+        db.iface_store().insert(trunk(IfaceZoneType::Lan)).await.unwrap();
         let networks = db.lan_network_store();
         let network = networks
-            .checked_upsert(
+            .insert(
                 serde_json::from_value(serde_json::json!({
                     "name":"office","mode":{"t":"vlan_filtering","vid":22}
                 }))
@@ -392,7 +377,7 @@ mod tests {
         assert!(db.iface_ops().unmanage("uplink").await.is_err());
         members.delete_and_get((network.id, "uplink".into())).await.unwrap();
         networks
-            .checked_upsert(
+            .insert(
                 serde_json::from_value(serde_json::json!({
                     "mode":{"t":"interface","iface_name":"uplink","create_bridge":false}
                 }))
@@ -410,15 +395,18 @@ mod tests {
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let iface = db
             .iface_store()
-            .upsert(NetworkIfaceConfig::crate_bridge("br0".into(), Some(IfaceZoneType::Wan)))
+            .upsert_unchecked(NetworkIfaceConfig::crate_bridge(
+                "br0".into(),
+                Some(IfaceZoneType::Wan),
+            ))
             .await
             .unwrap()
             .new;
         let store = db.wan_link_store();
-        store.upsert(pppd_link("br0", "ppp0")).await.unwrap();
+        store.upsert_unchecked(pppd_link("br0", "ppp0")).await.unwrap();
         let mut second = pppd_link("br0", "ppp1");
         second.session.kind = WanLinkKind::Ethernet;
-        store.upsert(second).await.unwrap();
+        store.upsert_unchecked(second).await.unwrap();
         let (change, deleted) = db.iface_ops().change_zone_cascade(iface.clone()).await.unwrap();
         assert_eq!(change.new.update_at, iface.update_at);
         assert!(deleted.wan_links.is_empty());
@@ -430,10 +418,10 @@ mod tests {
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let store = db.iface_store();
         let vlan = NetworkIfaceConfig::create_vlan("eth0.41".into(), "eth0".into(), 41, None);
-        let original = store.checked_upsert(vlan).await.unwrap().new;
+        let original = store.insert(vlan).await.unwrap().new;
         let mut edit = original.clone();
         edit.enable_in_boot = false;
-        let changed = store.checked_upsert(edit).await.unwrap().new;
+        let changed = store.update(edit).await.unwrap().new;
         db.iface_ops().rollback_vlan_create(&original).await.unwrap();
         assert!(store.find_by_id(original.name.clone()).await.unwrap().is_some());
         db.iface_ops().rollback_vlan_create(&changed).await.unwrap();
@@ -447,9 +435,9 @@ mod tests {
         let vlan = |name: &str, parent: &str| {
             NetworkIfaceConfig::create_vlan(name.into(), parent.into(), 41, None)
         };
-        store.checked_upsert(vlan("eth0.41", "eth0")).await.unwrap();
-        assert!(store.checked_upsert(vlan("extra", "eth0")).await.is_err());
-        store.checked_upsert(vlan("eth1.41", "eth1")).await.unwrap();
+        store.insert(vlan("eth0.41", "eth0")).await.unwrap();
+        assert!(store.insert(vlan("extra", "eth0")).await.is_err());
+        store.insert(vlan("eth1.41", "eth1")).await.unwrap();
     }
 
     fn trunk(zone: IfaceZoneType) -> NetworkIfaceConfig {
@@ -465,13 +453,13 @@ mod tests {
         use landscape_common::domain::iface::IfaceConfigError;
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let store = db.iface_store();
-        let parent = store.checked_upsert(trunk(IfaceZoneType::Undefined)).await.unwrap().new;
+        let parent = store.insert(trunk(IfaceZoneType::Undefined)).await.unwrap().new;
         for (name, vid, zone) in
             [("internet", 41, IfaceZoneType::Wan), ("home", 85, IfaceZoneType::Lan)]
         {
             let child =
                 NetworkIfaceConfig::create_vlan(name.into(), parent.name.clone(), vid, Some(zone));
-            store.checked_upsert(child).await.unwrap();
+            store.insert(child).await.unwrap();
         }
         let mut next = parent;
         for zone in [IfaceZoneType::Lan, IfaceZoneType::Undefined] {
@@ -496,11 +484,11 @@ mod tests {
     async fn legacy_vlan_can_be_retired_without_clearing_its_wan_parent() {
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let store = db.iface_store();
-        store.upsert(trunk(IfaceZoneType::Wan)).await.unwrap();
+        store.upsert_unchecked(trunk(IfaceZoneType::Wan)).await.unwrap();
         let links = db.wan_link_store();
-        let wan = links.checked_upsert(pppd_link("uplink", "ppp0")).await.unwrap().new;
+        let wan = links.insert(pppd_link("uplink", "ppp0")).await.unwrap().new;
         let mut child = store
-            .upsert(NetworkIfaceConfig::create_vlan(
+            .upsert_unchecked(NetworkIfaceConfig::create_vlan(
                 "office".into(),
                 "uplink".into(),
                 41,
@@ -522,9 +510,9 @@ mod tests {
         for zone in [IfaceZoneType::Wan, IfaceZoneType::Lan] {
             let db = LandscapeDBServiceProvider::mem_test_db().await;
             let store = db.iface_store();
-            store.checked_upsert(trunk(zone.clone())).await.unwrap();
+            store.insert(trunk(zone.clone())).await.unwrap();
             let allowed = zone == IfaceZoneType::Lan;
-            assert_eq!(store.checked_upsert(child.clone()).await.is_ok(), allowed);
+            assert_eq!(store.insert(child.clone()).await.is_ok(), allowed);
             assert_eq!(store.find_by_id(child.name.clone()).await.unwrap().is_some(), allowed);
             for ifaces in
                 [vec![child.clone(), trunk(zone.clone())], vec![trunk(zone.clone()), child.clone()]]
@@ -557,8 +545,8 @@ mod tests {
         for (first, second) in [(&parent, &child), (&child, &parent)] {
             let db = LandscapeDBServiceProvider::mem_test_db().await;
             let store = db.iface_store();
-            store.checked_upsert(first.clone()).await.unwrap();
-            assert!(store.checked_upsert(second.clone()).await.is_err());
+            store.insert(first.clone()).await.unwrap();
+            assert!(store.insert(second.clone()).await.is_err());
             let cfg = InitConfig {
                 ifaces: vec![first.clone(), second.clone()],
                 ..Default::default()
@@ -575,22 +563,30 @@ mod tests {
         let lan_network_id = independent_network(&provider).await;
         let iface = provider
             .iface_store()
-            .upsert(NetworkIfaceConfig::crate_bridge("br0".to_string(), Some(IfaceZoneType::Wan)))
+            .upsert_unchecked(NetworkIfaceConfig::crate_bridge(
+                "br0".to_string(),
+                Some(IfaceZoneType::Wan),
+            ))
             .await
             .unwrap()
             .new;
         provider
             .iface_store()
-            .upsert(NetworkIfaceConfig::crate_bridge(
+            .upsert_unchecked(NetworkIfaceConfig::crate_bridge(
                 "ppp-br0".to_string(),
                 Some(IfaceZoneType::Wan),
             ))
             .await
             .unwrap();
-        let link = provider.wan_link_store().upsert(pppd_link("br0", "ppp-br0")).await.unwrap().new;
+        let link = provider
+            .wan_link_store()
+            .upsert_unchecked(pppd_link("br0", "ppp-br0"))
+            .await
+            .unwrap()
+            .new;
         provider
             .route_wan_service_store()
-            .upsert(RouteWanServiceConfig {
+            .upsert_unchecked(RouteWanServiceConfig {
                 iface_name: "br0".to_string(),
                 enable: true,
                 update_at: 0.0,
@@ -599,7 +595,7 @@ mod tests {
             .unwrap();
         provider
             .dhcp_v4_server_store()
-            .checked_upsert(DHCPv4ServiceConfig {
+            .insert(DHCPv4ServiceConfig {
                 lan_network_id,
                 enable: true,
                 config: Default::default(),
@@ -609,7 +605,7 @@ mod tests {
             .unwrap();
         provider
             .static_route_store()
-            .checked_upsert(StaticRouteConfig {
+            .insert(StaticRouteConfig {
                 id: Uuid::new_v4(),
                 lan_network_id: Some(lan_network_id),
                 enable: true,
@@ -622,7 +618,7 @@ mod tests {
             .unwrap();
         provider
             .wifi_service_store()
-            .upsert(WifiServiceConfig {
+            .upsert_unchecked(WifiServiceConfig {
                 iface_name: "br0".to_string(),
                 enable: true,
                 config: String::new(),
@@ -657,13 +653,16 @@ mod tests {
         let lan_network_id = independent_network(&provider).await;
         let iface = provider
             .iface_store()
-            .upsert(NetworkIfaceConfig::crate_bridge("br0".to_string(), Some(IfaceZoneType::Lan)))
+            .upsert_unchecked(NetworkIfaceConfig::crate_bridge(
+                "br0".to_string(),
+                Some(IfaceZoneType::Lan),
+            ))
             .await
             .unwrap()
             .new;
         provider
             .dhcp_v4_server_store()
-            .checked_upsert(DHCPv4ServiceConfig {
+            .insert(DHCPv4ServiceConfig {
                 lan_network_id,
                 enable: true,
                 config: Default::default(),
@@ -672,7 +671,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Stale update_at causes checked_upsert_in_tx to fail with Conflict;
+        // Stale update_at causes checked_write_in_tx to fail with Conflict;
         // LAN services belong to the network even when the device has the same name.
         let mut stale = iface.clone();
         stale.zone_type = IfaceZoneType::Wan;
@@ -696,12 +695,15 @@ mod tests {
         let lan_network_id = independent_network(&provider).await;
         provider
             .iface_store()
-            .upsert(NetworkIfaceConfig::crate_bridge("br0".to_string(), Some(IfaceZoneType::Lan)))
+            .upsert_unchecked(NetworkIfaceConfig::crate_bridge(
+                "br0".to_string(),
+                Some(IfaceZoneType::Lan),
+            ))
             .await
             .unwrap();
         provider
             .static_route_store()
-            .checked_upsert(StaticRouteConfig {
+            .insert(StaticRouteConfig {
                 id: Uuid::new_v4(),
                 lan_network_id: Some(lan_network_id),
                 enable: true,

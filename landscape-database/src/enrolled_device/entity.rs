@@ -69,7 +69,7 @@ impl TryFromModel<Model> for EnrolledDevice {
                 })
                 .transpose()?,
             tag_ids: decode_json(entity.tag, "tag")?,
-            new_tags: Vec::new(),
+            legacy_tags: Vec::new(),
             dhcp_custom_options: serde_json::from_value(entity.dhcp_custom_options)
                 .unwrap_or_default(),
             dhcp_filter_options: serde_json::from_value(entity.dhcp_filter_options)

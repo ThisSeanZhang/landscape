@@ -1,40 +1,36 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import type { SelectOption } from "naive-ui";
+import { useMessage, type SelectOption } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 
 const { t } = useI18n();
 const store = useEnrolledDeviceStore();
+const props = defineProps<{ disabled?: boolean }>();
 const ids = defineModel<string[]>("ids", { required: true });
-const names = defineModel<string[]>("names");
+const message = useMessage();
 const search = ref("");
+const creating = ref(false);
+defineExpose({ creating });
 
-// UUIDs and pending names must remain distinct, even for UUID-shaped names.
-const pending = "new:";
-const selected = computed(() => [
-  ...ids.value,
-  ...(names.value ?? []).map((name) => pending + name),
-]);
+// A transient option is never part of the device model.
+const createPrefix = "new:";
 const options = computed(() => {
-  const items = [
-    ...store.tagOptions,
-    ...(names.value ?? []).map((name) => ({
-      value: pending + name,
-      label: name,
-    })),
-  ];
+  const items = store.tagOptions;
   const name = search.value.trim();
   if (!name) return items;
   const key = name.toLowerCase();
   const exact = items.find((item) => item.label.toLowerCase() === key);
   if (!exact) {
     return [
-      { value: pending + name, label: t("device.create_tag_named", { name }) },
+      {
+        value: createPrefix + name,
+        label: t("device.create_tag_named", { name }),
+      },
       ...items,
     ];
   }
-  if (selected.value.includes(exact.value)) {
+  if (ids.value.includes(exact.value)) {
     return [
       { value: "duplicate", label: t("device.tag_selected"), disabled: true },
       ...items,
@@ -51,13 +47,37 @@ function matches(pattern: string, option: SelectOption) {
     .includes(pattern.trim().toLowerCase());
 }
 
-function update(values: string[]) {
-  if (values.length > selected.value.length) search.value = "";
-  ids.value = values.filter((value) => !value.startsWith(pending));
-  const added = values
-    .filter((value) => value.startsWith(pending))
-    .map((value) => value.slice(pending.length));
-  names.value = added.length ? added : undefined;
+async function update(values: string[]) {
+  if (props.disabled || creating.value) return;
+  if (values.length > ids.value.length) search.value = "";
+  const create = values.find((value) => value.startsWith(createPrefix));
+  if (!create) {
+    ids.value = values;
+    return;
+  }
+
+  const original = ids.value;
+  creating.value = true;
+  try {
+    const tag = await store.createTag(create.slice(createPrefix.length));
+    if (ids.value === original && !original.includes(tag.id)) {
+      ids.value = [...original, tag.id];
+    }
+  } catch (error) {
+    // Another editor may have created the same name in the meantime.
+    if (
+      (error as { error_id?: string })?.error_id ===
+      "enrolled_device.tag_name_conflict"
+    ) {
+      await store
+        .loadTags()
+        .catch(() => message.error(t("device.tags_load_failed")));
+    } else if (error instanceof Error) {
+      message.error(error.message);
+    }
+  } finally {
+    creating.value = false;
+  }
 }
 </script>
 
@@ -67,7 +87,9 @@ function update(values: string[]) {
     multiple
     filterable
     clearable
-    :value="selected"
+    :value="ids"
+    :loading="creating"
+    :disabled="props.disabled || creating"
     :options="options"
     :placeholder="t('device.pick_tags')"
     :filter="matches"

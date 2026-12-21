@@ -2,6 +2,7 @@ import {
   getGeoIps,
   getGeoIpRule,
   addGeoIp,
+  updateGeoIp,
   addManyGeoIps,
   delGeoIp,
   getGeoIpCache,
@@ -41,10 +42,17 @@ export async function get_geo_ip_config(
   return getGeoIpRule(id);
 }
 
-export async function push_geo_ip_config(
+export async function create_geo_ip_config(
   config: GeoIpSourceConfig,
 ): Promise<void> {
   await addGeoIp(config);
+}
+
+export async function update_geo_ip_config(
+  id: string,
+  config: GeoIpSourceConfig,
+): Promise<void> {
+  await updateGeoIp(id, config);
 }
 
 export async function push_many_geo_ip_rule(

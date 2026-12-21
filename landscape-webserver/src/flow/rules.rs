@@ -18,7 +18,7 @@ use landscape_common::domain::flow::api::ApiFlowConfig;
 pub fn get_flow_rule_config_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_flow_rules, add_flow_rule))
-        .routes(routes!(get_flow_rule, del_flow_rule))
+        .routes(routes!(get_flow_rule, update_flow_rule, del_flow_rule))
         .routes(routes!(get_flow_rule_by_flow_id))
 }
 
@@ -87,7 +87,25 @@ async fn add_flow_rule(
     State(state): State<LandscapeApp>,
     JsonBody(flow_rule): JsonBody<ApiFlowConfig>,
 ) -> LandscapeApiResult<ApiFlowConfig> {
-    let result = state.managed.flow_rule_service.checked_set(flow_rule.into()).await?;
+    let result = state.managed.flow_rule_service.insert(flow_rule.into()).await?;
+    LandscapeApiResp::success(result.into())
+}
+
+#[utoipa::path(
+    put,
+    path = "/rules/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "Flow Rules",
+    request_body = ApiFlowConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<ApiFlowConfig>))
+)]
+async fn update_flow_rule(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut flow_rule): JsonBody<ApiFlowConfig>,
+) -> LandscapeApiResult<ApiFlowConfig> {
+    flow_rule.id = id;
+    let result = state.managed.flow_rule_service.update(flow_rule.into()).await?;
     LandscapeApiResp::success(result.into())
 }
 

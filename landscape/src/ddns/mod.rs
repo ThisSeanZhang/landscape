@@ -4,6 +4,7 @@ mod task_registry;
 #[cfg(test)]
 mod tests;
 
+use landscape_common::database::store::WriteMode;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -328,7 +329,11 @@ impl DdnsService {
         }
     }
 
-    pub async fn checked_set_job(&self, mut config: DdnsJob) -> Result<DdnsJob, DdnsError> {
+    pub async fn write_job(
+        &self,
+        mode: WriteMode,
+        mut config: DdnsJob,
+    ) -> Result<DdnsJob, DdnsError> {
         if self.tasks.has_task(config.id) {
             return Err(DdnsServiceError::TaskInProgress(config.id).into());
         }
@@ -353,7 +358,7 @@ impl DdnsService {
             _ => None,
         };
 
-        let saved = self.checked_set(config).await?;
+        let saved = self.write(config, mode).await?;
         if saved.enable {
             self.sync_enabled_job_now(&saved).await;
         } else {
@@ -535,7 +540,7 @@ impl ConfigStoreController for DdnsService {
     }
 
     // Remote cleanup on disable/delete is triggered by the API layer
-    // (checked_set_job/checked_delete), not here; notify only rebuilds state.
+    // (write_job/checked_delete), not here; notify only rebuilds state.
     async fn notify_changed(&self, changes: Vec<Change<Self::Config>>) {
         let jobs: Vec<DdnsJob> = changes.iter().map(|c| c.new.clone()).collect();
         self.apply_changes_to_runtime(&changes).await;

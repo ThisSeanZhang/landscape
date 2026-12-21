@@ -1,3 +1,4 @@
+use landscape_common::database::store::InternalConfigStore;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
@@ -60,7 +61,9 @@ impl StaticNat4MappingService {
     }
 
     async fn init_default_rules(&self) {
-        if let Err(error) = self.store.upsert_many(default_static_mapping_v4_rules()).await {
+        if let Err(error) =
+            self.store.upsert_many_unchecked(default_static_mapping_v4_rules()).await
+        {
             tracing::error!("failed to seed default static NAT v4 rules: {error:?}");
         }
     }

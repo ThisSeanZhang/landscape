@@ -9,8 +9,10 @@ import {
   restartContainer,
   startNativeContainer,
   stopNativeContainer,
-  upsertContainer,
-  upsertContainerNetwork,
+  createContainer,
+  updateContainer,
+  createContainerNetwork,
+  updateContainerNetwork,
 } from "@landscape-router/types/api/container/container";
 import {
   gcContainerImages,
@@ -38,10 +40,17 @@ export async function get_container(id: string): Promise<ContainerDetail> {
   return getContainer(id);
 }
 
-export async function upsert_container(
+export async function create_container(
   container: Container,
 ): Promise<Container> {
-  return upsertContainer(container);
+  return createContainer(container);
+}
+
+export async function update_container(
+  id: string,
+  container: Container,
+): Promise<Container> {
+  return updateContainer(id, container);
 }
 
 export async function delete_container(
@@ -87,10 +96,17 @@ export async function get_container_network(
   return getContainerNetwork(id);
 }
 
-export async function upsert_container_network(
+export async function create_container_network(
   network: ContainerNetwork,
 ): Promise<ContainerNetwork> {
-  return upsertContainerNetwork(network);
+  return createContainerNetwork(network);
+}
+
+export async function update_container_network(
+  id: string,
+  network: ContainerNetwork,
+): Promise<ContainerNetwork> {
+  return updateContainerNetwork(id, network);
 }
 
 export async function delete_container_network(id: string): Promise<void> {

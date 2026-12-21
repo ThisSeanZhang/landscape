@@ -753,6 +753,7 @@ impl LandscapeConfigService {
 mod tests {
     use super::*;
     use landscape_common::cli::web::WebCommArgs;
+    use landscape_common::database::store::InternalConfigStore;
 
     async fn service() -> (tempfile::TempDir, LandscapeConfigService) {
         let dir = tempfile::tempdir().unwrap();
@@ -947,7 +948,7 @@ mod tests {
             "upstream": { "targets": [{ "address": "127.0.0.1", "port": 8080 }] }
         }))
         .unwrap();
-        let id = store.upsert(rule).await.unwrap().new.id;
+        let id = store.upsert_unchecked(rule).await.unwrap().new.id;
         assert_eq!(service.export_init_config().await.unwrap().gateway_rules[0].id, id);
         Repository::db(&store)
             .execute_unprepared("UPDATE gateway_http_upstream_rules SET upstream = 'false'")

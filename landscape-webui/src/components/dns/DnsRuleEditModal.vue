@@ -8,6 +8,7 @@ import {
   getDnsRule,
   getFlowDnsRules,
   addDnsRules,
+  updateDnsRule,
 } from "@landscape-router/types/api/dns-rules/dns-rules";
 import {
   cloneRuleSources,
@@ -213,7 +214,11 @@ function confirmWarningContent(reason: CatchAllSaveWarningReason): string {
 async function submitRule(payload: DNSRuleConfig) {
   try {
     commit_spin.value = true;
-    await addDnsRules(payload);
+    if (props.rule_id) {
+      await updateDnsRule(props.rule_id, payload);
+    } else {
+      await addDnsRules(payload);
+    }
     show.value = false;
     emit("refresh");
   } catch (e: any) {

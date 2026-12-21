@@ -27,7 +27,7 @@ pub fn get_geo_site_config_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_geo_sites, add_geo_site))
         .routes(routes!(add_many_geo_sites))
-        .routes(routes!(get_geo_rule, del_geo_site))
+        .routes(routes!(get_geo_rule, update_geo_site, del_geo_site))
         .routes(routes!(download_geo_site_dat))
         .routes(routes!(download_geo_site_snapshot))
         .routes(routes!(get_geo_site_cache, refresh_geo_site_cache))
@@ -215,7 +215,25 @@ async fn add_geo_site(
     State(state): State<LandscapeApp>,
     JsonBody(dns_rule): JsonBody<GeoSiteSourceConfig>,
 ) -> LandscapeApiResult<GeoSiteSourceConfig> {
-    let result = state.managed.geo_site_service.checked_set(dns_rule).await?;
+    let result = state.managed.geo_site_service.insert(dns_rule).await?;
+    LandscapeApiResp::success(result)
+}
+
+#[utoipa::path(
+    put,
+    path = "/sites/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "Geo Sites",
+    request_body = GeoSiteSourceConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<GeoSiteSourceConfig>))
+)]
+async fn update_geo_site(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut dns_rule): JsonBody<GeoSiteSourceConfig>,
+) -> LandscapeApiResult<GeoSiteSourceConfig> {
+    dns_rule.id = id;
+    let result = state.managed.geo_site_service.update(dns_rule).await?;
     LandscapeApiResp::success(result)
 }
 
@@ -230,7 +248,7 @@ async fn add_many_geo_sites(
     State(state): State<LandscapeApp>,
     JsonBody(rules): JsonBody<Vec<GeoSiteSourceConfig>>,
 ) -> LandscapeApiResult<()> {
-    state.managed.geo_site_service.checked_set_list(rules).await?;
+    state.managed.geo_site_service.insert_many(rules).await?;
     LandscapeApiResp::success(())
 }
 

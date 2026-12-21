@@ -3,7 +3,7 @@ use std::fmt::Debug;
 use crate::database::FlowId;
 use crate::database::ServiceConfigError;
 use crate::database::error::DbError;
-use crate::database::store::{Change, ConfigFlowStore, ConfigStore};
+use crate::database::store::{Change, ConfigFlowStore, ConfigStore, WriteMode};
 
 /// Controller over [`ConfigStore`]: shared write orchestration (transactional,
 /// atomic optimistic lock, typed `DbError`) plus a minimal per-domain
@@ -11,13 +11,8 @@ use crate::database::store::{Change, ConfigFlowStore, ConfigStore};
 ///
 /// # Write semantics
 ///
-/// Every write in this trait **notifies**: `checked_set`/`checked_set_list`/
-/// `delete` dispatch to `notify_changed`/`notify_deleted` after the write
-/// succeeds. Domains that do not care (no overridden hook, or a no-op) simply
-/// ignore the notification. Blind server-authoritative writes (seeding, state
-/// machines, link-event sync) are deliberately NOT part of this trait: they go
-/// straight to the underlying [`ConfigStore`] primitives
-/// (`upsert`/`upsert_many`/`delete_and_get`) which never notify.
+/// Writes notify only after commit. Trusted internal writes are separate
+/// from this controller and never dispatch notifications.
 ///
 /// # Change delivery
 ///
@@ -50,17 +45,29 @@ pub trait ConfigStoreController: Send + Sync {
     /// Domain notification slot for deletes; `old` is the deleted value.
     async fn notify_deleted(&self, _old: Self::Config) {}
 
-    /// Optimistic-lock write, then notify. Returns the saved config with the
-    /// refreshed `update_at` for the client to echo back.
-    async fn checked_set(&self, config: Self::Config) -> Result<Self::Config, DbError> {
-        let change = self.get_store().checked_upsert(config).await?;
+    async fn insert(&self, config: Self::Config) -> Result<Self::Config, DbError> {
+        self.write(config, WriteMode::Insert).await
+    }
+
+    async fn update(&self, config: Self::Config) -> Result<Self::Config, DbError> {
+        self.write(config, WriteMode::Update).await
+    }
+
+    async fn write(&self, config: Self::Config, mode: WriteMode) -> Result<Self::Config, DbError> {
+        let change = self.get_store().write(config, mode).await?;
         self.notify_changed(vec![change.clone()]).await;
         Ok(change.new)
     }
 
     /// Atomic batch optimistic-lock write in one transaction, then notify.
-    async fn checked_set_list(&self, configs: Vec<Self::Config>) -> Result<(), DbError> {
-        let changes = self.get_store().checked_upsert_many(configs).await?;
+    async fn insert_many(&self, configs: Vec<Self::Config>) -> Result<(), DbError> {
+        let changes = self.get_store().insert_many(configs).await?;
+        self.notify_changed(changes).await;
+        Ok(())
+    }
+
+    async fn update_many(&self, configs: Vec<Self::Config>) -> Result<(), DbError> {
+        let changes = self.get_store().update_many(configs).await?;
         self.notify_changed(changes).await;
         Ok(())
     }

@@ -2,6 +2,7 @@ export default {
   "enrolled_device.not_found": "找不到已登记设备 (ID: {0})",
   "enrolled_device.invalid_icon":
     "设备图标必须是最大 128 × 128 像素、64 KiB 的静态 PNG 图片",
+  "enrolled_device.tag_ids_required": "请先创建标签，再使用标签 ID 保存设备",
   "enrolled_device.empty_tag_name": "标签名称不能为空",
   "enrolled_device.tag_name_conflict": "标签「{name}」已存在",
   "enrolled_device.invalid_tag_color": "请使用六位十六进制颜色值",

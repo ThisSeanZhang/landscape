@@ -10,6 +10,7 @@ pub mod probe;
 mod session;
 mod v4;
 
+use landscape_common::database::store::WriteMode;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -1207,11 +1208,15 @@ impl ConfigStoreServiceController for WanLinkServiceManagerService {
     }
 
     /// A kind change rebuilds the whole link. Same-kind edits use its section watches.
-    async fn handle_service_config(&self, config: Self::Config) -> Result<Self::Config, DbError> {
+    async fn write_service_config(
+        &self,
+        config: Self::Config,
+        mode: WriteMode,
+    ) -> Result<Self::Config, DbError> {
         let service = self.clone();
         spawn_task_with_resource(task_label::task::WAN_LINK_CONFIG, config.id, async move {
             let _save = service.config_gate.read().await;
-            let change = service.get_store().checked_upsert(config).await?;
+            let change = service.get_store().write(config, mode).await?;
             service.notify_changed(vec![change.clone()]).await;
             service
                 .config_updates

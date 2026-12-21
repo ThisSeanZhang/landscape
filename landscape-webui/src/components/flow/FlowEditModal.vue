@@ -2,6 +2,7 @@
 import {
   getFlowRule,
   addFlowRule,
+  updateFlowRule,
 } from "@landscape-router/types/api/flow-rules/flow-rules";
 import { useMessage } from "naive-ui";
 import { computed } from "vue";
@@ -140,15 +141,18 @@ async function saveRule() {
 
   try {
     commit_spin.value = true;
-    await addFlowRule(rule.value);
-    console.log("submit success");
+    if (props.rule_id) {
+      await updateFlowRule(props.rule_id, rule.value);
+    } else {
+      await addFlowRule(rule.value);
+    }
     show.value = false;
+    emit("refresh");
   } catch (_e: any) {
     // Error message already shown by axios interceptor
   } finally {
     commit_spin.value = false;
   }
-  emit("refresh");
 }
 
 function normalizeFlowTargets(

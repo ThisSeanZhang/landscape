@@ -83,6 +83,7 @@ mod flow_existence_tests {
     use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::dns::rule::{DNSRuleConfig, DnsRuleConfigError, FilterResult};
     use landscape_common::domain::flow::config::FlowConfig;
     use landscape_common::domain::flow::qos::QosClass;
@@ -123,11 +124,11 @@ mod flow_existence_tests {
     #[tokio::test]
     async fn qos_round_trips_through_storage() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(7)).await.unwrap();
 
         let mut rule = dns_rule(7);
         rule.qos = Some(QosClass::Bulk);
-        provider.dns_rule_store().checked_upsert(rule.clone()).await.unwrap();
+        provider.dns_rule_store().insert(rule.clone()).await.unwrap();
         let stored = provider.dns_rule_store().find_by_id(rule.id).await.unwrap().unwrap();
         assert_eq!(stored.qos, Some(QosClass::Bulk));
 
@@ -136,29 +137,29 @@ mod flow_existence_tests {
         let mut plain = dns_rule(7);
         plain.index = 1;
         plain.name = "dns-7-plain".to_string();
-        provider.dns_rule_store().checked_upsert(plain.clone()).await.unwrap();
+        provider.dns_rule_store().insert(plain.clone()).await.unwrap();
         let stored = provider.dns_rule_store().find_by_id(plain.id).await.unwrap().unwrap();
         assert_eq!(stored.qos, None);
     }
 
     #[tokio::test]
-    async fn upsert_flow_rule_succeeds_when_flow_exists() {
+    async fn insert_flow_rule_succeeds_when_flow_exists() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(7)).await.unwrap();
 
         let rule = dns_rule(7);
-        provider.dns_rule_store().checked_upsert(rule.clone()).await.unwrap();
+        provider.dns_rule_store().insert(rule.clone()).await.unwrap();
 
         let stored = provider.dns_rule_store().find_by_id(rule.id).await.unwrap();
         assert_eq!(stored.map(|rule| rule.flow_id), Some(7));
     }
 
     #[tokio::test]
-    async fn upsert_flow_rule_rejects_missing_flow() {
+    async fn insert_flow_rule_rejects_missing_flow() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
 
         let rule = dns_rule(99);
-        let result = provider.dns_rule_store().checked_upsert(rule.clone()).await;
+        let result = provider.dns_rule_store().insert(rule.clone()).await;
 
         assert!(matches!(result, Err(DbError::Validation(_))));
         assert!(provider.dns_rule_store().find_by_id(rule.id).await.unwrap().is_none());
@@ -169,20 +170,20 @@ mod flow_existence_tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
 
         let rule = dns_rule(landscape_common::domain::flow::DEFAULT_FLOW_ID);
-        provider.dns_rule_store().checked_upsert(rule.clone()).await.unwrap();
+        provider.dns_rule_store().insert(rule.clone()).await.unwrap();
 
         let stored = provider.dns_rule_store().find_by_id(rule.id).await.unwrap();
         assert_eq!(stored.map(|rule| rule.flow_id), Some(0));
     }
 
     #[tokio::test]
-    async fn batch_upsert_rejects_all_when_any_flow_missing() {
+    async fn batch_insert_rejects_all_when_any_flow_missing() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(7)).await.unwrap();
 
         let good = dns_rule(7);
         let bad = dns_rule(99);
-        let result = provider.dns_rule_store().checked_upsert_many(vec![good.clone(), bad]).await;
+        let result = provider.dns_rule_store().insert_many(vec![good.clone(), bad]).await;
 
         assert!(matches!(result, Err(DbError::Validation(_))));
         assert!(provider.dns_rule_store().find_by_id(good.id).await.unwrap().is_none());
@@ -191,14 +192,14 @@ mod flow_existence_tests {
     #[tokio::test]
     async fn moving_dns_rule_across_flows_preserves_domain_error() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
-        provider.flow_rule_store().upsert(flow(8)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(7)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(8)).await.unwrap();
 
-        let mut rule = provider.dns_rule_store().checked_upsert(dns_rule(7)).await.unwrap().new;
+        let mut rule = provider.dns_rule_store().insert(dns_rule(7)).await.unwrap().new;
         let id = rule.id;
         rule.flow_id = 8;
 
-        let result = provider.dns_rule_store().checked_upsert(rule).await;
+        let result = provider.dns_rule_store().update(rule).await;
         assert!(matches!(
             result,
             Err(DbError::Validation(ServiceConfigError::DnsRule(

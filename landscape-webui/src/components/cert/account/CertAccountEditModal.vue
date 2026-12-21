@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { CertAccountConfig } from "@landscape-router/types/api/schemas";
-import { get_cert_account, push_cert_account } from "@/api/domain/cert/account";
+import {
+  get_cert_account,
+  create_cert_account,
+  update_cert_account,
+} from "@/api/domain/cert/account";
 import { useI18n } from "vue-i18n";
 
 type Props = {
@@ -138,7 +142,11 @@ async function save() {
   try {
     await formRef.value?.validate();
     commit_spin.value = true;
-    await push_cert_account(rule.value);
+    if (props.rule_id) {
+      await update_cert_account(props.rule_id, rule.value);
+    } else {
+      await create_cert_account(rule.value);
+    }
     show.value = false;
     emit("refresh");
   } finally {

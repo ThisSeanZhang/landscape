@@ -416,7 +416,7 @@ mod tests {
         );
         port_rule.index = 50;
         port_rule.mark = FlowMark::new(FlowMarkAction::Drop, 0, false);
-        svc.checked_set(port_rule).await.unwrap();
+        svc.insert(port_rule).await.unwrap();
 
         let mut cidr_a = rule(
             0,
@@ -441,7 +441,7 @@ mod tests {
         cidr_b.mark = FlowMark::new(FlowMarkAction::Redirect, 6, false);
 
         let inv_before = *dp.invalidations.lock().unwrap();
-        svc.checked_set_list(vec![cidr_a, cidr_b]).await.unwrap();
+        svc.insert_many(vec![cidr_a, cidr_b]).await.unwrap();
 
         let ports = dp.port_marks.lock().unwrap().get(&0).cloned().unwrap_or_default();
         assert_eq!(ports.len(), 1, "batch CIDR upsert must not wipe existing L4 port rules");

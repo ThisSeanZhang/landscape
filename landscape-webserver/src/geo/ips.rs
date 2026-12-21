@@ -27,7 +27,7 @@ pub fn get_geo_ip_config_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_geo_ips, add_geo_ip))
         .routes(routes!(add_many_geo_ips))
-        .routes(routes!(get_geo_ip_rule, del_geo_ip))
+        .routes(routes!(get_geo_ip_rule, update_geo_ip, del_geo_ip))
         .routes(routes!(download_geo_ip_dat))
         .routes(routes!(download_geo_ip_snapshot))
         .routes(routes!(get_geo_ip_cache, refresh_geo_ip_cache))
@@ -212,7 +212,25 @@ async fn add_geo_ip(
     State(state): State<LandscapeApp>,
     JsonBody(dns_rule): JsonBody<GeoIpSourceConfig>,
 ) -> LandscapeApiResult<GeoIpSourceConfig> {
-    let result = state.managed.geo_ip_service.checked_set(dns_rule).await?;
+    let result = state.managed.geo_ip_service.insert(dns_rule).await?;
+    LandscapeApiResp::success(result)
+}
+
+#[utoipa::path(
+    put,
+    path = "/ips/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "Geo IPs",
+    request_body = GeoIpSourceConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<GeoIpSourceConfig>))
+)]
+async fn update_geo_ip(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut dns_rule): JsonBody<GeoIpSourceConfig>,
+) -> LandscapeApiResult<GeoIpSourceConfig> {
+    dns_rule.id = id;
+    let result = state.managed.geo_ip_service.update(dns_rule).await?;
     LandscapeApiResp::success(result)
 }
 
@@ -227,7 +245,7 @@ async fn add_many_geo_ips(
     State(state): State<LandscapeApp>,
     JsonBody(rules): JsonBody<Vec<GeoIpSourceConfig>>,
 ) -> LandscapeApiResult<()> {
-    state.managed.geo_ip_service.checked_set_list(rules).await?;
+    state.managed.geo_ip_service.insert_many(rules).await?;
     LandscapeApiResp::success(())
 }
 

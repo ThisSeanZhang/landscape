@@ -1,5 +1,6 @@
 use super::*;
 use crate::cert::account_service::CertAccountService;
+use landscape_common::database::store::WriteMode;
 use landscape_common::domain::gateway::{
     ClientIpHeaderPolicy, HttpUpstreamMatchRule, ProxyRequestHeader,
 };
@@ -71,7 +72,10 @@ async fn concurrent_rule_edits_publish_a_complete_snapshot_without_a_runtime() {
     let first = rule();
     let mut second = rule();
     second.domains = vec!["other.example.com".into()];
-    let (a, b) = tokio::join!(rules.save_rule(first), rules.save_rule(second));
+    let (a, b) = tokio::join!(
+        rules.write_rule(WriteMode::Insert, first),
+        rules.write_rule(WriteMode::Insert, second)
+    );
     a.unwrap();
     b.unwrap();
     assert!(original.is_empty());
@@ -140,7 +144,7 @@ async fn new_sni_rules_keep_strict_header_validation() {
     let (service, certs, _events_rx) = service().await;
     for policy in [None, Some("standard")] {
         assert!(matches!(
-            service.rules.save_rule(legacy_sni_rule(policy)).await,
+            service.rules.write_rule(WriteMode::Insert, legacy_sni_rule(policy)).await,
             Err(GatewayError::Rule(GatewayRuleConfigError::SniProxyHeaderUnsupported))
         ));
     }
@@ -150,13 +154,13 @@ async fn new_sni_rules_keep_strict_header_validation() {
         .request_headers
         .push(ProxyRequestHeader { name: "x-header".into(), value: "value".into() });
     assert!(matches!(
-        service.rules.save_rule(with_header).await,
+        service.rules.write_rule(WriteMode::Insert, with_header).await,
         Err(GatewayError::Rule(GatewayRuleConfigError::SniProxyHeaderUnsupported))
     ));
     assert_eq!(service.rules.stored_rule_count().await, 0);
     assert!(service.rules.routes.load().is_empty());
     assert!(service.rules.dns_redirect_service.list_dynamic_batches().await.is_empty());
-    service.rules.save_rule(legacy_sni_rule(Some("none"))).await.unwrap();
+    service.rules.write_rule(WriteMode::Insert, legacy_sni_rule(Some("none"))).await.unwrap();
     service.runtime.shutdown_and_wait(Duration::from_secs(1)).await.unwrap();
     certs.shutdown_and_wait(Duration::from_secs(1)).await;
 }

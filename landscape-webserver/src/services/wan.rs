@@ -16,8 +16,8 @@ use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
 pub fn get_route_wan_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_all_route_wan_status))
-        .routes(routes!(handle_route_wan_status))
-        .routes(routes!(get_route_wan_config, delete_and_stop_route_wan))
+        .routes(routes!(create_wan_config))
+        .routes(routes!(get_route_wan_config, update_wan_config, delete_and_stop_route_wan))
 }
 
 #[utoipa::path(
@@ -50,17 +50,35 @@ async fn get_route_wan_config(
 }
 
 #[utoipa::path(
-    put,
+    post,
     path = "/wan",
     tag = "Route WAN",
     request_body = RouteWanServiceConfig,
     responses((status = 200, description = "Success"))
 )]
-async fn handle_route_wan_status(
+async fn create_wan_config(
     State(state): State<LandscapeApp>,
     JsonBody(config): JsonBody<RouteWanServiceConfig>,
 ) -> LandscapeApiResult<()> {
-    state.managed.route_wan_service.handle_service_config(config).await?;
+    state.managed.route_wan_service.insert_service_config(config).await?;
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    put,
+    path = "/wan/{iface_name}",
+    params(("iface_name" = String, Path)),
+    tag = "Route WAN",
+    request_body = RouteWanServiceConfig,
+    responses((status = 200, description = "Success"))
+)]
+async fn update_wan_config(
+    State(state): State<LandscapeApp>,
+    Path(iface_name): Path<String>,
+    JsonBody(mut config): JsonBody<RouteWanServiceConfig>,
+) -> LandscapeApiResult<()> {
+    config.iface_name = iface_name;
+    state.managed.route_wan_service.update_service_config(config).await?;
     LandscapeApiResp::success(())
 }
 

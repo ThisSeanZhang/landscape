@@ -87,6 +87,7 @@ mod tests {
     use crate::provider::LandscapeDBServiceProvider;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::system::container::{
         Container, ContainerConfig, ContainerNetwork, ContainerNetworkMode,
     };
@@ -130,7 +131,7 @@ mod tests {
 
         let err = provider
             .container_store()
-            .checked_upsert(container("c1", ContainerNetworkMode::Bridge, None))
+            .insert(container("c1", ContainerNetworkMode::Bridge, None))
             .await
             .unwrap_err();
 
@@ -143,7 +144,7 @@ mod tests {
 
         let err = provider
             .container_store()
-            .checked_upsert(container("c1", ContainerNetworkMode::Bridge, Some(Uuid::new_v4())))
+            .insert(container("c1", ContainerNetworkMode::Bridge, Some(Uuid::new_v4())))
             .await
             .unwrap_err();
 
@@ -156,7 +157,7 @@ mod tests {
 
         let err = provider
             .container_store()
-            .checked_upsert(container("c1", ContainerNetworkMode::Veth, Some(Uuid::new_v4())))
+            .insert(container("c1", ContainerNetworkMode::Veth, Some(Uuid::new_v4())))
             .await
             .unwrap_err();
 
@@ -168,11 +169,11 @@ mod tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let network = network();
         let network_id = network.id;
-        provider.container_network_store().upsert(network).await.unwrap();
+        provider.container_network_store().upsert_unchecked(network).await.unwrap();
 
         provider
             .container_store()
-            .checked_upsert(container("c1", ContainerNetworkMode::Bridge, Some(network_id)))
+            .insert(container("c1", ContainerNetworkMode::Bridge, Some(network_id)))
             .await
             .unwrap();
     }
@@ -199,7 +200,7 @@ mod tests {
             update_at: 0.0,
         };
 
-        repo.upsert(container).await.unwrap();
+        repo.upsert_unchecked(container).await.unwrap();
         let rows = repo.list().await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].network_mode, ContainerNetworkMode::Veth);

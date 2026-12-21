@@ -30,16 +30,14 @@ test("failover reuses weights as priorities without changing target order", asyn
   await page.route("**/api/v1/docker/containers", (route) =>
     route.fulfill({ json: { data: [] } }),
   );
-  await page.route("**/api/v1/flow/rules", (route) => {
-    if (route.request().method() === "POST") {
-      flow = route.request().postDataJSON();
-      return route.fulfill({ json: { data: flow } });
-    }
-    return route.fulfill({ json: { data: [flow] } });
-  });
-  await page.route("**/api/v1/flow/rules/" + flow.id, (route) =>
-    route.fulfill({ json: { data: flow } }),
+  await page.route("**/api/v1/flow/rules", (route) =>
+    route.fulfill({ json: { data: [flow] } }),
   );
+  await page.route("**/api/v1/flow/rules/" + flow.id, (route) => {
+    if (route.request().method() === "PUT")
+      flow = route.request().postDataJSON();
+    return route.fulfill({ json: { data: flow } });
+  });
   await page.goto("/flow");
   const edit = page.getByRole("button", { name: "Edit", exact: true });
   await edit.click();

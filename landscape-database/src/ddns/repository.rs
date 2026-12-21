@@ -82,6 +82,7 @@ impl RepoValidator<DdnsJob> for DdnsJobRepository {
 #[cfg(test)]
 mod tests {
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::ddns::{DdnsJob, DdnsRecordConfig, DdnsSource, IpFamily};
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
     use sea_orm::prelude::Uuid;
@@ -138,7 +139,7 @@ mod tests {
         let profile_id = Uuid::new_v4();
         provider
             .dns_provider_profile_store()
-            .upsert(landscape_common::domain::dns::provider_profile::DnsProviderProfile {
+            .upsert_unchecked(landscape_common::domain::dns::provider_profile::DnsProviderProfile {
                 id: profile_id,
                 name: "profile".to_string(),
                 provider_config: Default::default(),
@@ -152,10 +153,14 @@ mod tests {
         let pppd_id = Uuid::new_v4();
         provider
             .wan_link_store()
-            .upsert(link(eth_id, "eth0", WanLinkKind::Ethernet))
+            .upsert_unchecked(link(eth_id, "eth0", WanLinkKind::Ethernet))
             .await
             .unwrap();
-        provider.wan_link_store().upsert(link(pppd_id, "eth1", pppd("ppp0"))).await.unwrap();
+        provider
+            .wan_link_store()
+            .upsert_unchecked(link(pppd_id, "eth1", pppd("ppp0")))
+            .await
+            .unwrap();
         (provider, profile_id, eth_id, pppd_id)
     }
 
@@ -176,7 +181,7 @@ mod tests {
             },
         ]);
         cfg.provider_profile_id = profile_id;
-        provider.ddns_job_store().checked_upsert(cfg).await.unwrap();
+        provider.ddns_job_store().insert(cfg).await.unwrap();
         for id in [eth, ppp] {
             assert!(provider.wan_link_store().delete_and_get(id).await.is_err());
             assert!(provider.wan_link_store().find_by_id(id).await.unwrap().is_some());
@@ -202,7 +207,7 @@ mod tests {
         ]);
         cfg.provider_profile_id = profile_id;
 
-        let saved = provider.ddns_job_store().checked_upsert(cfg).await.unwrap().new;
+        let saved = provider.ddns_job_store().insert(cfg).await.unwrap().new;
 
         // ethernet mirrors attach_iface_name; pppd mirrors ppp_iface_name
         match &saved.sources[0] {
@@ -223,7 +228,7 @@ mod tests {
 
         let result = provider
             .ddns_job_store()
-            .checked_upsert(job(vec![DdnsSource::LocalWan {
+            .insert(job(vec![DdnsSource::LocalWan {
                 link_id: Uuid::new_v4(),
                 iface_name: "eth0".to_string(),
                 family: IpFamily::Ipv4,
@@ -238,7 +243,7 @@ mod tests {
 
         let result = provider
             .ddns_job_store()
-            .checked_upsert(job(vec![DdnsSource::EnrolledDevice {
+            .insert(job(vec![DdnsSource::EnrolledDevice {
                 device_id: Uuid::new_v4(),
                 wan_pd_link_id: Uuid::new_v4(),
                 wan_pd_id: Some("ppp0".to_string()),

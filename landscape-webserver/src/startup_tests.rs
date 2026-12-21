@@ -1,3 +1,4 @@
+use landscape_common::database::store::InternalConfigStore;
 use landscape_common::{
     INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
     cli::web::WebCommArgs,
@@ -31,13 +32,17 @@ async fn assert_invalid_gateway_import_preserves_existing_state(lock_exists: boo
     let provider = LandscapeDBServiceProvider::file_test_db(&database_path).await;
     provider
         .iface_store()
-        .upsert(NetworkIfaceConfig::crate_bridge(
+        .upsert_unchecked(NetworkIfaceConfig::crate_bridge(
             "br-original".to_string(),
             Some(IfaceZoneType::Lan),
         ))
         .await
         .unwrap();
-    provider.gateway_http_upstream_store().upsert(gateway_rule("original")).await.unwrap();
+    provider
+        .gateway_http_upstream_store()
+        .upsert_unchecked(gateway_rule("original"))
+        .await
+        .unwrap();
     // Comparing full persisted rows also verifies that update_at was not refreshed.
     let original_ifaces =
         serde_json::to_value(provider.iface_store().list().await.unwrap()).unwrap();

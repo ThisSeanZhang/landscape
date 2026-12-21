@@ -2,6 +2,7 @@ use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
 use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::database::store::WriteMode;
 use landscape_common::domain::ddns::{DdnsJobRuntime, DdnsTaskProgress};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -79,7 +80,7 @@ async fn create_ddns_job(
     JsonBody(payload): JsonBody<ApiDdnsJob>,
 ) -> LandscapeApiResult<ApiDdnsJob> {
     LandscapeApiResp::success(
-        app.managed.ddns_service.checked_set_job(payload.into()).await?.into(),
+        app.managed.ddns_service.write_job(WriteMode::Insert, payload.into()).await?.into(),
     )
 }
 
@@ -148,7 +149,7 @@ async fn update_ddns_job(
 ) -> LandscapeApiResult<ApiDdnsJob> {
     payload.id = id;
     LandscapeApiResp::success(
-        app.managed.ddns_service.checked_set_job(payload.into()).await?.into(),
+        app.managed.ddns_service.write_job(WriteMode::Update, payload.into()).await?.into(),
     )
 }
 

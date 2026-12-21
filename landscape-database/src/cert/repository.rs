@@ -329,6 +329,7 @@ mod tests {
     use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::cert::CertConfigError;
     use landscape_common::domain::cert::order::{
         AcmeCertConfig, CertConfig, CertStatus, CertType, ChallengeType, GeneratedCertConfig,
@@ -357,24 +358,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checked_upsert_validates_domains_and_for_api_conflicts() {
+    async fn insert_validates_domains_and_for_api_conflicts() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = provider.cert_store();
 
         assert!(matches!(
-            store.checked_upsert(generated_cert(vec!["  "], false)).await,
+            store.insert(generated_cert(vec!["  "], false)).await,
             Err(DbError::Validation(ServiceConfigError::Cert(CertConfigError::EmptyDomains)))
         ));
 
-        let saved = store
-            .checked_upsert(generated_cert(vec!["  API.Example.com "], true))
-            .await
-            .unwrap()
-            .new;
+        let saved =
+            store.insert(generated_cert(vec!["  API.Example.com "], true)).await.unwrap().new;
         assert_eq!(saved.domains, vec!["api.example.com"]);
 
         assert!(matches!(
-            store.checked_upsert(generated_cert(vec!["api.example.com"], true)).await,
+            store.insert(generated_cert(vec!["api.example.com"], true)).await,
             Err(DbError::Validation(ServiceConfigError::Cert(
                 CertConfigError::ForApiDomainConflict(_)
             )))
@@ -409,12 +407,12 @@ mod tests {
             for_gateway: false,
             update_at: 0.0,
         };
-        let mut saved = store.checked_upsert(cert).await.unwrap().new;
+        let mut saved = store.insert(cert).await.unwrap().new;
         if let CertType::Acme(acme) = &mut saved.cert_type {
             acme.account_id = Uuid::new_v4();
         }
         assert!(matches!(
-            store.checked_upsert(saved).await,
+            store.update(saved).await,
             Err(DbError::Validation(ServiceConfigError::Cert(
                 CertConfigError::AcmeAccountChangeRequiresRevocation
             )))
@@ -451,7 +449,7 @@ mod tests {
             for_gateway: false,
             update_at: 0.0,
         };
-        let saved = store.upsert(cert).await.unwrap().new;
+        let saved = store.upsert_unchecked(cert).await.unwrap().new;
 
         // Claim Processing once; second claim is rejected
         let claimed =
@@ -465,7 +463,7 @@ mod tests {
         // Concurrent rename while ACME issuance is in flight
         let mut renamed = claimed.clone();
         renamed.name = "renamed".to_string();
-        store.upsert(renamed).await.unwrap();
+        store.upsert_unchecked(renamed).await.unwrap();
 
         let finished = store
             .finish_issuance(
@@ -490,7 +488,7 @@ mod tests {
             status: CertStatus::Processing,
             ..finished.clone()
         };
-        let saved2 = store.upsert(cert2).await.unwrap().new;
+        let saved2 = store.upsert_unchecked(cert2).await.unwrap().new;
         store.delete_and_get(saved2.id).await.unwrap();
         let after_delete = store
             .finish_issuance(saved2.id, CertIssuanceOutcome::Failed { message: "err".to_string() })
@@ -502,7 +500,7 @@ mod tests {
         // finish_revocation must return Conflict and not wipe a concurrently renewed certificate
         let mut renewed = finished.clone();
         renewed.certificate = Some("NEW-CERT".to_string());
-        store.upsert(renewed).await.unwrap();
+        store.upsert_unchecked(renewed).await.unwrap();
         let stale_revoke = store.finish_revocation(finished.id, "CERT", Ok(())).await;
         assert!(matches!(stale_revoke, Err(DbError::Conflict)));
         let still_valid = store.find_by_id(finished.id).await.unwrap().unwrap();

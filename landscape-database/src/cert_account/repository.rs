@@ -225,6 +225,7 @@ mod tests {
     use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::cert::CertConfigError;
     use landscape_common::domain::cert::account::{CertAccountConfig, ProviderConfig};
     use landscape_common::domain::cert::order::{
@@ -254,7 +255,7 @@ mod tests {
     async fn update_and_delete_blocked_when_active_cert_references_account() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let accounts = provider.cert_account_store();
-        let saved = accounts.checked_upsert(account(Uuid::new_v4())).await.unwrap().new;
+        let saved = accounts.insert(account(Uuid::new_v4())).await.unwrap().new;
 
         let cert = CertConfig {
             id: Uuid::new_v4(),
@@ -279,12 +280,12 @@ mod tests {
             for_gateway: false,
             update_at: 0.0,
         };
-        provider.cert_store().upsert(cert.clone()).await.unwrap();
+        provider.cert_store().upsert_unchecked(cert.clone()).await.unwrap();
 
         let mut modified = saved.clone();
         modified.name = "renamed".to_string();
         assert!(matches!(
-            accounts.checked_upsert(modified).await,
+            accounts.update(modified).await,
             Err(DbError::Validation(ServiceConfigError::Cert(
                 CertConfigError::AccountHasActiveCertificates(_)
             )))
@@ -311,7 +312,7 @@ mod tests {
         let accounts = provider.cert_account_store();
         let certs = provider.cert_store();
 
-        let saved_account = accounts.checked_upsert(account(Uuid::new_v4())).await.unwrap().new;
+        let saved_account = accounts.insert(account(Uuid::new_v4())).await.unwrap().new;
         let processing_cert = CertConfig {
             id: Uuid::new_v4(),
             name: "acme-cert".to_string(),
@@ -335,7 +336,7 @@ mod tests {
             for_gateway: false,
             update_at: 0.0,
         };
-        let saved_cert = certs.upsert(processing_cert).await.unwrap().new;
+        let saved_cert = certs.upsert_unchecked(processing_cert).await.unwrap().new;
 
         let pending_cert = CertConfig {
             id: Uuid::new_v4(),
@@ -360,7 +361,7 @@ mod tests {
             for_gateway: false,
             update_at: 0.0,
         };
-        let saved_pending_cert = certs.upsert(pending_cert).await.unwrap().new;
+        let saved_pending_cert = certs.upsert_unchecked(pending_cert).await.unwrap().new;
 
         // Phase 1: first begin_register succeeds, second sees Registering
         let claimed = accounts.begin_register(saved_account.id).await.unwrap().unwrap();
@@ -373,7 +374,7 @@ mod tests {
         // Simulate a concurrent non-status edit while HTTP is in flight
         let mut renamed = claimed.clone();
         renamed.name = "renamed-in-flight".to_string();
-        accounts.upsert(renamed).await.unwrap();
+        accounts.upsert_unchecked(renamed).await.unwrap();
 
         // Phase 2: finish with Error atomically updates account (preserving name),
         // cancels dependent Processing cert, and leaves non-Processing cert untouched
@@ -414,7 +415,7 @@ mod tests {
 
         let mut acc = account(Uuid::new_v4());
         acc.status = AccountStatus::Registered;
-        let saved_account = accounts.upsert(acc).await.unwrap().new;
+        let saved_account = accounts.upsert_unchecked(acc).await.unwrap().new;
 
         let active_cert = CertConfig {
             id: Uuid::new_v4(),
@@ -439,7 +440,7 @@ mod tests {
             for_gateway: false,
             update_at: 0.0,
         };
-        let saved_cert = certs.upsert(active_cert).await.unwrap().new;
+        let saved_cert = certs.upsert_unchecked(active_cert).await.unwrap().new;
 
         // Blocked while an active cert references the account
         assert!(matches!(

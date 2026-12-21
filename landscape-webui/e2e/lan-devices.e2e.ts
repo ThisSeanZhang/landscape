@@ -230,7 +230,7 @@ test("device cards stay the same height for long metadata and missing values", a
   }
 });
 
-test("selects shared tags, saves new tags only with the device and manages references", async ({
+test("creates confirmed tags immediately, retains them on cancel and saves only IDs", async ({
   page,
 }) => {
   const bindings: EnrolledDevice[] = [
@@ -249,7 +249,7 @@ test("selects shared tags, saves new tags only with the device and manages refer
     if (route.request().method() === "POST") {
       const tag = {
         ...route.request().postDataJSON(),
-        id: "one",
+        id: tags.length ? "two" : "one",
         update_at: 1,
       };
       tags.push(tag);
@@ -268,19 +268,8 @@ test("selects shared tags, saves new tags only with the device and manages refer
   });
   await page.route("**/api/v1/devices/nas", (route) => {
     if (route.request().method() === "PUT") {
-      const input: EnrolledDevice = route.request().postDataJSON();
-      saved = input;
-      tags.push({
-        id: "two",
-        name: input.new_tags?.[0] ?? "",
-        color: "#abcdef",
-        update_at: 1,
-      });
-      bindings[0] = {
-        ...input,
-        tag_ids: [...input.tag_ids, "two"],
-        new_tags: undefined,
-      };
+      saved = route.request().postDataJSON();
+      bindings[0] = saved!;
     }
     return route.fulfill({ json: { data: bindings[0] } });
   });
@@ -320,19 +309,31 @@ test("selects shared tags, saves new tags only with the device and manages refer
     await expect(page.getByText("Tag already selected")).toBeVisible();
     await page.keyboard.press("Control+a");
     await page.keyboard.type("Office");
-    await expect(page.getByText("Create “Office”")).toBeVisible();
-    await page.keyboard.press("Enter");
+    if (!save) {
+      await expect(page.getByText("Create “Office”")).toBeVisible();
+      expect(tags).toHaveLength(1);
+      await page.keyboard.press("Enter");
+    } else {
+      await page
+        .locator(".n-base-select-option")
+        .getByText("Office", { exact: true })
+        .click();
+    }
     await expect(picker).toContainText("Office");
+    expect(tags.map((tag) => tag.name)).toEqual(["IoT", "Office"]);
+    expect(saved).toBeUndefined();
     await page
       .getByRole("button", { name: save ? "Save" : "Cancel", exact: true })
       .click();
     await expect(picker).toHaveCount(0);
     if (!save) {
-      expect(tags).toHaveLength(1);
+      expect(tags).toHaveLength(2);
+      await expect(cards.first()).not.toContainText("Office");
       expect(saved).toBeUndefined();
     }
   }
-  expect(saved).toMatchObject({ tag_ids: ["one"], new_tags: ["Office"] });
+  expect(saved).toMatchObject({ tag_ids: ["one", "two"] });
+  expect(saved).not.toHaveProperty("new_tags");
   await expect(cards.first()).toContainText("Office");
   await page.locator(".tag-filter").click();
   await page
@@ -500,4 +501,84 @@ test("rasterizes uploads locally, keeps cancelled edits local and restores a pre
   await save();
   expect(binding.icon).toEqual({ t: "preset", name: "generic" });
   await expect(card.locator(".binding-icon img")).toHaveCount(0);
+});
+
+test("device saves wait for tag creation and lock the form during IP validation", async ({
+  page,
+}) => {
+  const device = {
+    id: "nas",
+    name: "NAS",
+    mac: "02:00:00:00:00:01",
+    tag_ids: [],
+    update_at: 3,
+    lan_network_id: "lan1",
+    ipv4: "192.0.2.10",
+  };
+  const base = "**/api/v1/devices/";
+  let finishTag!: () => void;
+  const tagPending = new Promise<void>((resolve) => {
+    finishTag = resolve;
+  });
+  let finishValidation!: () => void;
+  const validationPending = new Promise<void>((resolve) => {
+    finishValidation = resolve;
+  });
+  let saving = false;
+  const writes: EnrolledDevice[] = [];
+  await page.route("**/api/v1/services/lan/networks", (route) =>
+    route.fulfill({
+      json: { data: [{ id: "lan1", name: "Home", iface_name: "eth0" }] },
+    }),
+  );
+  await page.route(base + "all", (route) =>
+    route.fulfill({ json: { data: [device] } }),
+  );
+  await page.route(base + "nas", (route) => {
+    if (route.request().method() === "PUT")
+      writes.push(route.request().postDataJSON());
+    return route.fulfill({ json: { data: device } });
+  });
+  await page.route(base + "tags", async (route) => {
+    if (route.request().method() === "GET")
+      return route.fulfill({ json: { data: [] } });
+    await tagPending;
+    return route.fulfill({
+      json: {
+        data: { id: "office", name: "Office", color: "#2080f0", update_at: 4 },
+      },
+    });
+  });
+  await page.route(base + "validate_ip", async (route) => {
+    if (saving) await validationPending;
+    return route.fulfill({ json: { data: true } });
+  });
+  await page.goto("/mac-binding");
+  await page.getByRole("button", { name: "Edit Device Binding" }).click();
+  const name = page.getByPlaceholder("e.g. My phone");
+  await expect(name).toHaveValue("NAS");
+  await name.fill("New NAS");
+  const save = page.getByRole("button", { name: /Save$/ });
+  const picker = page.locator(".device-tag-picker");
+  await picker.click();
+  await page.keyboard.type("Office");
+  const creating = page.waitForRequest(base + "tags");
+  await page.keyboard.press("Enter");
+  await creating;
+  await expect(save).toBeDisabled();
+  finishTag();
+  await expect(picker).toContainText("Office");
+  await expect(save).toBeEnabled();
+  saving = true;
+  const validating = page.waitForRequest(base + "validate_ip");
+  await save.click();
+  await validating;
+  await expect(name).toBeDisabled();
+  await expect(picker.locator("input").first()).toBeDisabled();
+  await expect(save).toBeDisabled();
+  expect(writes).toHaveLength(0);
+  finishValidation();
+  await expect(picker).toBeHidden();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ name: "New NAS", tag_ids: ["office"] });
 });

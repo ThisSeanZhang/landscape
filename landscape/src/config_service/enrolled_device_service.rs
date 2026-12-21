@@ -40,12 +40,19 @@ impl EnrolledDeviceService {
         self.tags.list().await
     }
 
+    pub async fn get_tag(&self, id: Uuid) -> Result<DeviceTag, DbError> {
+        self.tags
+            .find_by_id(id)
+            .await?
+            .ok_or_else(|| DbError::Validation(EnrolledDeviceConfigError::TagNotFound(id).into()))
+    }
+
     pub async fn create_tag(&self, tag: DeviceTag) -> Result<DeviceTag, DbError> {
-        Ok(self.tags.checked_upsert(tag).await?.new)
+        Ok(self.tags.insert(tag).await?.new)
     }
 
     pub async fn update_tag(&self, tag: DeviceTag) -> Result<DeviceTag, DbError> {
-        self.tags.update_existing(tag).await
+        Ok(self.tags.update(tag).await?.new)
     }
 
     pub async fn delete_tag(&self, id: Uuid) -> Result<(), DbError> {

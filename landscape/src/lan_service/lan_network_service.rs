@@ -106,7 +106,7 @@ impl LanNetworkService {
             ));
         }
         self.check_direct_binding(&config.mode).await?;
-        Ok(self.networks.checked_upsert(config.into()).await?.new)
+        Ok(self.networks.insert(config.into()).await?.new)
     }
 
     async fn check_retiring_bridge(

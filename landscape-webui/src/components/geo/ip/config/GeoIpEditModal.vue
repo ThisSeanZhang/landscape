@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { get_geo_ip_config, push_geo_ip_config } from "@/api/geo/ip";
+import {
+  get_geo_ip_config,
+  create_geo_ip_config,
+  update_geo_ip_config,
+} from "@/api/geo/ip";
 import type {
   GeoIpSourceConfig,
   GeoIpDirectItem,
@@ -90,7 +94,11 @@ async function saveRule() {
   if (rule.value) {
     try {
       commit_spin.value = true;
-      await push_geo_ip_config(rule.value);
+      if (props.id) {
+        await update_geo_ip_config(props.id, rule.value);
+      } else {
+        await create_geo_ip_config(rule.value);
+      }
       show.value = false;
       emit("refresh");
     } finally {

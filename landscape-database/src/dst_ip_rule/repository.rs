@@ -119,6 +119,7 @@ mod flow_existence_tests {
     use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::flow::DstIpRuleConfigError;
     use landscape_common::domain::flow::config::FlowConfig;
     use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
@@ -160,11 +161,11 @@ mod flow_existence_tests {
     #[tokio::test]
     async fn qos_round_trips_through_storage() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(7)).await.unwrap();
 
         let mut rule = ip_rule(7);
         rule.qos = Some(QosClass::Voice);
-        provider.dst_ip_rule_store().checked_upsert(rule.clone()).await.unwrap();
+        provider.dst_ip_rule_store().insert(rule.clone()).await.unwrap();
         let stored = provider.dst_ip_rule_store().find_by_id(rule.id).await.unwrap().unwrap();
         assert_eq!(stored.qos, Some(QosClass::Voice));
 
@@ -172,29 +173,29 @@ mod flow_existence_tests {
         // default class (BestEffort).
         let mut plain = ip_rule(7);
         plain.index = 1;
-        provider.dst_ip_rule_store().checked_upsert(plain.clone()).await.unwrap();
+        provider.dst_ip_rule_store().insert(plain.clone()).await.unwrap();
         let stored = provider.dst_ip_rule_store().find_by_id(plain.id).await.unwrap().unwrap();
         assert_eq!(stored.qos, None);
     }
 
     #[tokio::test]
-    async fn upsert_flow_rule_succeeds_when_flow_exists() {
+    async fn insert_flow_rule_succeeds_when_flow_exists() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(7)).await.unwrap();
 
         let rule = ip_rule(7);
-        provider.dst_ip_rule_store().checked_upsert(rule.clone()).await.unwrap();
+        provider.dst_ip_rule_store().insert(rule.clone()).await.unwrap();
 
         let stored = provider.dst_ip_rule_store().find_by_id(rule.id).await.unwrap();
         assert_eq!(stored.map(|rule| rule.flow_id), Some(7));
     }
 
     #[tokio::test]
-    async fn upsert_flow_rule_rejects_missing_flow() {
+    async fn insert_flow_rule_rejects_missing_flow() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
 
         let rule = ip_rule(99);
-        let result = provider.dst_ip_rule_store().checked_upsert(rule.clone()).await;
+        let result = provider.dst_ip_rule_store().insert(rule.clone()).await;
 
         assert!(matches!(result, Err(DbError::Validation(_))));
         assert!(provider.dst_ip_rule_store().find_by_id(rule.id).await.unwrap().is_none());
@@ -205,21 +206,20 @@ mod flow_existence_tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
 
         let rule = ip_rule(landscape_common::domain::flow::DEFAULT_FLOW_ID);
-        provider.dst_ip_rule_store().checked_upsert(rule.clone()).await.unwrap();
+        provider.dst_ip_rule_store().insert(rule.clone()).await.unwrap();
 
         let stored = provider.dst_ip_rule_store().find_by_id(rule.id).await.unwrap();
         assert_eq!(stored.map(|rule| rule.flow_id), Some(0));
     }
 
     #[tokio::test]
-    async fn batch_upsert_rejects_all_when_any_flow_missing() {
+    async fn batch_insert_rejects_all_when_any_flow_missing() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(7)).await.unwrap();
 
         let good = ip_rule(7);
         let bad = ip_rule(99);
-        let result =
-            provider.dst_ip_rule_store().checked_upsert_many(vec![good.clone(), bad]).await;
+        let result = provider.dst_ip_rule_store().insert_many(vec![good.clone(), bad]).await;
 
         assert!(matches!(result, Err(DbError::Validation(_))));
         assert!(provider.dst_ip_rule_store().find_by_id(good.id).await.unwrap().is_none());
@@ -228,14 +228,14 @@ mod flow_existence_tests {
     #[tokio::test]
     async fn moving_dst_ip_rule_across_flows_preserves_domain_error() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.flow_rule_store().upsert(flow(7)).await.unwrap();
-        provider.flow_rule_store().upsert(flow(8)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(7)).await.unwrap();
+        provider.flow_rule_store().upsert_unchecked(flow(8)).await.unwrap();
 
-        let mut rule = provider.dst_ip_rule_store().checked_upsert(ip_rule(7)).await.unwrap().new;
+        let mut rule = provider.dst_ip_rule_store().insert(ip_rule(7)).await.unwrap().new;
         let id = rule.id;
         rule.flow_id = 8;
 
-        let result = provider.dst_ip_rule_store().checked_upsert(rule).await;
+        let result = provider.dst_ip_rule_store().update(rule).await;
         assert!(matches!(
             result,
             Err(DbError::Validation(ServiceConfigError::DstIpRule(
@@ -245,7 +245,7 @@ mod flow_existence_tests {
     }
 
     #[tokio::test]
-    async fn upsert_flow_rule_rejects_more_than_32_enabled_port_rules_and_rolls_back() {
+    async fn insert_flow_rule_rejects_more_than_32_enabled_port_rules_and_rolls_back() {
         use landscape_common::database::ServiceConfigError;
         use landscape_common::domain::flow::DstIpRuleConfigError;
         use landscape_common::domain::flow::ip_mark::{
@@ -271,14 +271,14 @@ mod flow_existence_tests {
         let mut r1 = ip_rule(0);
         r1.index = 10;
         r1.source = make_ports(1000, 30);
-        store.checked_upsert(r1.clone()).await.unwrap();
+        store.insert(r1.clone()).await.unwrap();
 
         // Disabled rules with extra ports do not count toward the active 32-slot limit.
         let mut r_disabled = ip_rule(0);
         r_disabled.index = 15;
         r_disabled.enable = false;
         r_disabled.source = make_ports(5000, 10);
-        let r_disabled = store.checked_upsert(r_disabled).await.unwrap().new;
+        let r_disabled = store.insert(r_disabled).await.unwrap().new;
 
         // Adding 2 new ports + 1 duplicate of an existing port reaches exactly 32 distinct -> OK.
         let mut r2 = ip_rule(0);
@@ -290,17 +290,17 @@ mod flow_existence_tests {
             end_port: 1000,
         }));
         assert_eq!(FLOW_L4_MAX_RULES_PER_FLOW, 32);
-        let mut r2 = store.checked_upsert(r2).await.unwrap().new;
+        let mut r2 = store.insert(r2).await.unwrap().new;
 
         // Updating r2 in place without increasing total distinct ports must not self-collide.
         r2.remark = "updated-remark".to_string();
-        let r2 = store.checked_upsert(r2).await.unwrap().new;
+        let r2 = store.update(r2).await.unwrap().new;
         assert_eq!(r2.remark, "updated-remark");
 
         // Enabling r_disabled (which carries 10 extra ports) must be rejected and rolled back.
         let mut enable_attempt = r_disabled.clone();
         enable_attempt.enable = true;
-        let enable_res = store.checked_upsert(enable_attempt).await;
+        let enable_res = store.update(enable_attempt).await;
         assert!(matches!(
             enable_res,
             Err(DbError::Validation(ServiceConfigError::DstIpRule(
@@ -313,7 +313,7 @@ mod flow_existence_tests {
         let mut r3 = ip_rule(0);
         r3.index = 30;
         r3.source = make_ports(2000, 1);
-        let res = store.checked_upsert(r3.clone()).await;
+        let res = store.insert(r3.clone()).await;
         assert!(matches!(
             res,
             Err(DbError::Validation(ServiceConfigError::DstIpRule(
@@ -322,14 +322,14 @@ mod flow_existence_tests {
         ));
         assert!(store.find_by_id(r3.id).await.unwrap().is_none());
 
-        // Batch upsert that would exceed 32 distinct ports must roll back the entire batch.
+        // Batch insert that would exceed 32 distinct ports must roll back the entire batch.
         let mut b1 = ip_rule(0);
         b1.index = 40;
         b1.source = make_ports(1000, 1); // duplicate, harmless alone
         let mut b2 = ip_rule(0);
         b2.index = 41;
         b2.source = make_ports(3000, 1); // pushes distinct count to 33
-        let batch_res = store.checked_upsert_many(vec![b1.clone(), b2.clone()]).await;
+        let batch_res = store.insert_many(vec![b1.clone(), b2.clone()]).await;
         assert!(matches!(
             batch_res,
             Err(DbError::Validation(ServiceConfigError::DstIpRule(

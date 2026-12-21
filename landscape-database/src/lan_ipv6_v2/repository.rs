@@ -87,6 +87,7 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
 #[cfg(test)]
 mod tests {
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::lan::ipv6::{
         IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig,
         PrefixParentSource, RaPrefixConfig, RouterFlags,
@@ -99,7 +100,7 @@ mod tests {
     async fn add_network(provider: &LandscapeDBServiceProvider, vid: u16) {
         provider
             .lan_network_store()
-            .checked_upsert(
+            .insert(
                 serde_json::from_value(serde_json::json!({
                     "mode":{"t":"vlan_filtering","vid":vid}, "id":Uuid::from_u128(vid.into())
                 }))
@@ -142,7 +143,11 @@ mod tests {
     async fn setup() -> LandscapeDBServiceProvider {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         add_network(&provider, 1).await;
-        provider.wan_link_store().upsert(link(Uuid::new_v4(), "eth9", pppd("ppp9"))).await.unwrap();
+        provider
+            .wan_link_store()
+            .upsert_unchecked(link(Uuid::new_v4(), "eth9", pppd("ppp9")))
+            .await
+            .unwrap();
         provider
     }
 
@@ -200,7 +205,7 @@ mod tests {
         // a stale mirror on a valid reference is refreshed
         let saved = provider
             .lan_ipv6_v2_service_store()
-            .checked_upsert(pd_config(link_id, "stale-name"))
+            .insert(pd_config(link_id, "stale-name"))
             .await
             .unwrap()
             .new;
@@ -218,7 +223,7 @@ mod tests {
         let services = provider.lan_ipv6_v2_service_store();
         let ifaces = provider.iface_store();
         let mut iface = ifaces
-            .checked_upsert(
+            .insert(
                 serde_json::from_value(serde_json::json!({
                     "name": "eth9", "zone_type": "wan"
                 }))
@@ -229,10 +234,10 @@ mod tests {
             .new;
         let first = links.list().await.unwrap()[0].id;
         let second = Uuid::new_v4();
-        links.upsert(link(second, "eth9", pppd("ppp10"))).await.unwrap();
+        links.upsert_unchecked(link(second, "eth9", pppd("ppp10"))).await.unwrap();
         let mut config = pd_config(first, "ppp9");
         config.enable = false;
-        let mut saved = services.checked_upsert(config).await.unwrap().new;
+        let mut saved = services.insert(config).await.unwrap().new;
         iface.zone_type = IfaceZoneType::Lan;
         let ops = provider.iface_ops();
         for error in [
@@ -266,14 +271,14 @@ mod tests {
             unreachable!()
         };
         *link_id = second;
-        let mut saved = services.checked_upsert(saved).await.unwrap().new;
+        let mut saved = services.update(saved).await.unwrap().new;
         assert!(links.delete_and_get(first).await.unwrap().is_some());
         assert!(links.delete_and_get(second).await.is_err());
         saved.config.prefix_groups[0].parent = PrefixParentSource::Static {
             base_prefix: "fd00:1::".parse().unwrap(),
             parent_prefix_len: 60,
         };
-        services.checked_upsert(saved).await.unwrap();
+        services.update(saved).await.unwrap();
         let (_, deleted) = ops.change_zone_cascade(iface).await.unwrap();
         assert_eq!(deleted.wan_links.len(), 1);
         assert_eq!(deleted.wan_links[0].id, second);
@@ -288,10 +293,8 @@ mod tests {
 
         let provider = setup().await;
 
-        let result = provider
-            .lan_ipv6_v2_service_store()
-            .checked_upsert(pd_config(Uuid::nil(), "ppp9"))
-            .await;
+        let result =
+            provider.lan_ipv6_v2_service_store().insert(pd_config(Uuid::nil(), "ppp9")).await;
         assert!(
             matches!(
                 result,
@@ -311,10 +314,8 @@ mod tests {
 
         let provider = setup().await;
 
-        let result = provider
-            .lan_ipv6_v2_service_store()
-            .checked_upsert(pd_config(Uuid::new_v4(), "ppp9"))
-            .await;
+        let result =
+            provider.lan_ipv6_v2_service_store().insert(pd_config(Uuid::new_v4(), "ppp9")).await;
         assert!(
             matches!(
                 result,
@@ -335,12 +336,12 @@ mod tests {
             parent_prefix_len: 60,
         };
 
-        let result = provider.lan_ipv6_v2_service_store().checked_upsert(config).await;
+        let result = provider.lan_ipv6_v2_service_store().insert(config).await;
         assert!(result.is_ok(), "no PD parents → nothing to resolve");
     }
 
     #[tokio::test]
-    async fn cross_network_prefix_slot_conflict_is_rejected_by_checked_upsert() {
+    async fn cross_network_prefix_slot_conflict_is_rejected_by_insert() {
         use landscape_common::database::ServiceConfigError;
         use landscape_common::database::error::DbError;
         use landscape_common::domain::lan::ipv6::LanIPv6ConfigError;
@@ -353,11 +354,11 @@ mod tests {
             base_prefix: "fd00:1::".parse().unwrap(),
             parent_prefix_len: 60,
         };
-        provider.lan_ipv6_v2_service_store().checked_upsert(first.clone()).await.unwrap();
+        provider.lan_ipv6_v2_service_store().insert(first.clone()).await.unwrap();
 
         let mut second = first;
         second.lan_network_id = Uuid::from_u128(2);
-        let err = provider.lan_ipv6_v2_service_store().checked_upsert(second).await.unwrap_err();
+        let err = provider.lan_ipv6_v2_service_store().insert(second).await.unwrap_err();
         assert!(matches!(
             err,
             DbError::Validation(ServiceConfigError::LanIpv6(

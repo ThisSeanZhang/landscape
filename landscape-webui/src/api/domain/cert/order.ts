@@ -3,6 +3,7 @@ import {
   getCert,
   getCertInfo,
   createCert,
+  updateCert,
   deleteCert,
   issueCert,
   cancelCert,
@@ -24,8 +25,15 @@ export async function get_cert(id: string): Promise<CertConfig> {
   return getCert(id);
 }
 
-export async function push_cert(config: CertConfig): Promise<CertConfig> {
+export async function create_cert(config: CertConfig): Promise<CertConfig> {
   return createCert(config);
+}
+
+export async function update_cert(
+  id: string,
+  config: CertConfig,
+): Promise<CertConfig> {
+  return updateCert(id, config);
 }
 
 export async function delete_cert(id: string): Promise<void> {

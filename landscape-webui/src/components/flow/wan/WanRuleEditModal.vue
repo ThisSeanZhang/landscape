@@ -106,14 +106,13 @@ async function saveRule() {
       } else {
         await push_dst_ip_rules_rule(rule.value);
       }
-      console.log("submit success");
       show.value = false;
-    } catch (e: any) {
-      message.error(`${e.response.data}`);
+      emit("refresh");
+    } catch {
+      // The API interceptor reports the conflict. Keep the draft open.
     } finally {
       commit_spin.value = false;
     }
-    emit("refresh");
   }
 }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useServiceConfigEditor } from "@/composables/useServiceConfigEditor";
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import type { ServiceKind } from "@/lib/network/ipv6/lan_ipv6_v2_helpers";
 import { computed, ref } from "vue";
@@ -8,6 +9,7 @@ import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import {
   get_lan_ipv6_config,
+  create_lan_ipv6_config,
   update_lan_ipv6_config,
 } from "@/api/network/services/lan_ipv6";
 import type {
@@ -35,6 +37,13 @@ const iface_info = defineProps<{
   zone: IfaceZoneType;
 }>();
 
+const { load, save, ready } = useServiceConfigEditor(
+  show_model,
+  get_lan_ipv6_config,
+  create_lan_ipv6_config,
+  update_lan_ipv6_config,
+  "service.config_not_found",
+);
 const service_config = ref<LanIPv6ServiceConfigV2>();
 const expectedPdLens = ref<Map<string, number>>(new Map());
 const origin_config_json = ref("");
@@ -117,12 +126,10 @@ async function on_modal_enter() {
       .map((each) => [each.id, each.session.pd.expected_pd_len]),
   );
   try {
-    let config = await get_lan_ipv6_config(lanNetworkId);
-    if (config) {
-      service_config.value = config;
-    } else {
-      service_config.value = default_config(lanNetworkId);
-    }
+    const result = await load(lanNetworkId);
+    if (!result) return;
+    const { config } = result;
+    service_config.value = config ?? default_config(lanNetworkId);
     if (!service_config.value.config.prefix_groups) {
       service_config.value.config.prefix_groups = [];
     }
@@ -139,8 +146,10 @@ async function on_modal_enter() {
     if (service_config.value.config.lifetime == null) {
       service_config.value.config.lifetime = 300;
     }
-  } catch (e) {
-    service_config.value = default_config(lanNetworkId);
+  } catch {
+    message.error(t("config.load_failed"));
+    show_model.value = false;
+    return;
   }
 
   origin_config_json.value = service_config.value
@@ -207,7 +216,7 @@ async function save_config() {
 
   try {
     if (service_config.value) {
-      await update_lan_ipv6_config(service_config.value);
+      if (!(await save(service_config.value))) return;
       show_model.value = false;
       emit("refresh");
     }
@@ -496,7 +505,7 @@ function replace_group_sources(
     </n-form>
     <template #footer>
       <n-flex justify="end">
-        <n-button round type="primary" @click="save_config">
+        <n-button round type="primary" :disabled="!ready" @click="save_config">
           {{ t("lan_ipv6.update") }}
         </n-button>
       </n-flex>

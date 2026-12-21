@@ -14,7 +14,7 @@ pub fn get_dns_rule_config_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_dns_rules, add_dns_rules))
         .routes(routes!(add_many_dns_rules))
-        .routes(routes!(get_dns_rule, del_dns_rules))
+        .routes(routes!(get_dns_rule, update_dns_rule, del_dns_rules))
         .routes(routes!(get_flow_dns_rules))
 }
 
@@ -75,7 +75,7 @@ async fn add_many_dns_rules(
     State(state): State<LandscapeApp>,
     JsonBody(dns_rules): JsonBody<Vec<DNSRuleConfig>>,
 ) -> LandscapeApiResult<()> {
-    state.managed.dns_rule_service.checked_set_list(dns_rules).await?;
+    state.managed.dns_rule_service.insert_many(dns_rules).await?;
     LandscapeApiResp::success(())
 }
 
@@ -90,7 +90,25 @@ async fn add_dns_rules(
     State(state): State<LandscapeApp>,
     JsonBody(dns_rule): JsonBody<DNSRuleConfig>,
 ) -> LandscapeApiResult<DNSRuleConfig> {
-    let result = state.managed.dns_rule_service.checked_set(dns_rule).await?;
+    let result = state.managed.dns_rule_service.insert(dns_rule).await?;
+    LandscapeApiResp::success(result)
+}
+
+#[utoipa::path(
+    put,
+    path = "/rules/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "DNS Rules",
+    request_body = DNSRuleConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>))
+)]
+async fn update_dns_rule(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut dns_rule): JsonBody<DNSRuleConfig>,
+) -> LandscapeApiResult<DNSRuleConfig> {
+    dns_rule.id = id;
+    let result = state.managed.dns_rule_service.update(dns_rule).await?;
     LandscapeApiResp::success(result)
 }
 

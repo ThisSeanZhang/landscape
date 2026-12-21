@@ -3,6 +3,7 @@ use landscape::config_service::gateway_rule_service::GatewayRuleConfigService;
 use landscape::sys_service::{config_service::LandscapeConfigService, gateway::GatewayService};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
+use landscape_common::database::store::WriteMode;
 use landscape_common::domain::gateway::{
     GatewayError, GatewayRuleConfigError, HttpUpstreamRuleConfig,
 };
@@ -18,7 +19,7 @@ use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
 pub fn get_gateway_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(list_gateway_rules, create_gateway_rule))
-        .routes(routes!(get_gateway_rule, delete_gateway_rule))
+        .routes(routes!(get_gateway_rule, update_gateway_rule, delete_gateway_rule))
         .routes(routes!(get_gateway_status, restart_gateway))
 }
 
@@ -60,7 +61,26 @@ async fn create_gateway_rule(
     State(state): State<LandscapeApp>,
     JsonBody(config): JsonBody<HttpUpstreamRuleConfig>,
 ) -> LandscapeApiResult<HttpUpstreamRuleConfig> {
-    let saved = state.managed.gateway_rules.save_rule(config).await?;
+    let saved = state.managed.gateway_rules.write_rule(WriteMode::Insert, config).await?;
+
+    LandscapeApiResp::success(saved)
+}
+
+#[utoipa::path(
+    put,
+    path = "/rules/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "Gateway",
+    request_body = HttpUpstreamRuleConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<HttpUpstreamRuleConfig>))
+)]
+async fn update_gateway_rule(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut config): JsonBody<HttpUpstreamRuleConfig>,
+) -> LandscapeApiResult<HttpUpstreamRuleConfig> {
+    config.id = id;
+    let saved = state.managed.gateway_rules.write_rule(WriteMode::Update, config).await?;
 
     LandscapeApiResp::success(saved)
 }
@@ -169,7 +189,7 @@ mod tests {
     use landscape::cert::{account_service::CertAccountService, order_service::CertService};
     use landscape::dns::redirect_service::DNSRedirectService;
     use landscape_common::cli::web::WebCommArgs;
-    use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     #[cfg(not(feature = "gateway"))]
     use landscape_common::domain::gateway::GatewayServiceError;
     use landscape_common::system::config::{
@@ -204,7 +224,7 @@ mod tests {
             "upstream": { "targets": [{ "address": "127.0.0.1", "port": 8080 }] }
         }))
         .unwrap();
-        db.gateway_http_upstream_store().upsert(rule).await.unwrap();
+        db.gateway_http_upstream_store().upsert_unchecked(rule).await.unwrap();
         let rules = GatewayRuleConfigService::new(db.gateway_http_upstream_store(), dns).await;
         let service =
             GatewayService::init_service(rules.clone(), runtime.gateway.clone(), &certs).await;
@@ -300,7 +320,8 @@ mod tests {
                 }
             }))
             .unwrap();
-            stored_rules.push(db.gateway_http_upstream_store().upsert(rule).await.unwrap().new);
+            stored_rules
+                .push(db.gateway_http_upstream_store().upsert_unchecked(rule).await.unwrap().new);
         }
         let rules = GatewayRuleConfigService::new(db.gateway_http_upstream_store(), dns).await;
         let service =
@@ -318,7 +339,7 @@ mod tests {
         assert_eq!(rules.list_rules().await.unwrap().len(), 2);
         let mut repaired = rules.find_rule(stored_rules[0].id).await.unwrap().unwrap();
         repaired.upstream.request_headers.clear();
-        rules.save_rule(repaired).await.unwrap();
+        rules.write_rule(WriteMode::Update, repaired).await.unwrap();
         let partially_repaired = build_gateway_status(&service, &rules, &config_service).await;
         assert_eq!(partially_repaired.status, ServiceStatus::Failed);
         assert_eq!(partially_repaired.rule_count, 2);

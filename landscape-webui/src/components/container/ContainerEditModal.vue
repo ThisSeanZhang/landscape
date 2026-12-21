@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { pull_container_image, upsert_container } from "@/api/container/native";
+import {
+  pull_container_image,
+  create_container,
+  update_container,
+} from "@/api/container/native";
 import useContainerImgTask from "@/stores/container/container_img_task";
 import CapabilityPicker from "@/components/container/CapabilityPicker.vue";
 import type {
@@ -478,7 +482,11 @@ async function handleSave() {
 
   saving.value = true;
   try {
-    await upsert_container(payload);
+    if (props.container?.id) {
+      await update_container(props.container.id, payload);
+    } else {
+      await create_container(payload);
+    }
     message.success(t("container.container.save_success"));
     show.value = false;
     emit("saved");

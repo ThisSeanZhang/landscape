@@ -16,7 +16,7 @@ async fn setup() -> LanNetworkService {
     let mut port = NetworkIfaceConfig::crate_bridge("p0".into(), Some(IfaceZoneType::Lan));
     port.create_dev_type = CreateDevType::NoNeedToCreate;
     port.lifecycle = landscape_common::domain::iface::IfaceLifecycle::External;
-    db.iface_store().checked_upsert(port).await.unwrap();
+    db.iface_store().insert(port).await.unwrap();
     LanNetworkService::new(&db)
 }
 
@@ -168,7 +168,7 @@ async fn direct_lan_checks_external_vlan_parent_on_create_and_update() -> Result
     let mut wan = NetworkIfaceConfig::crate_bridge("wan0".into(), Some(IfaceZoneType::Wan));
     wan.create_dev_type = CreateDevType::NoNeedToCreate;
     wan.lifecycle = landscape_common::domain::iface::IfaceLifecycle::External;
-    service.ifaces.checked_upsert(wan).await?;
+    service.ifaces.insert(wan).await?;
     ip("link add wan0 type dummy");
     ip("link add p0 type dummy");
     ip("link add link wan0 name blocked type vlan id 41");
@@ -197,7 +197,7 @@ async fn startup_uses_network_members_and_only_creates_svis() -> Result<()> {
     let mut port = NetworkIfaceConfig::crate_bridge("p0".into(), Some(IfaceZoneType::Lan));
     port.create_dev_type = CreateDevType::NoNeedToCreate;
     port.lifecycle = landscape_common::domain::iface::IfaceLifecycle::External;
-    db.iface_store().checked_upsert(port).await?;
+    db.iface_store().insert(port).await?;
     service.save_member(office.id, "p0".into(), false, None).await?;
     service.save_member(guest.id, "p0".into(), true, None).await?;
     ip("link add p0 type dummy");
@@ -219,7 +219,7 @@ async fn hotplug_restores_vlan_member_after_parent_appears() -> Result<()> {
     let service = LanNetworkService::new(&db);
     let office = service.create(network(30)).await?;
     db.iface_store()
-        .checked_upsert(NetworkIfaceConfig::create_vlan(
+        .insert(NetworkIfaceConfig::create_vlan(
             "p0.10".into(),
             "p0".into(),
             10,
@@ -230,7 +230,7 @@ async fn hotplug_restores_vlan_member_after_parent_appears() -> Result<()> {
     let mut external =
         NetworkIfaceConfig::create_vlan("p0.20".into(), "p0".into(), 20, Some(IfaceZoneType::Lan));
     external.lifecycle = landscape_common::domain::iface::IfaceLifecycle::External;
-    db.iface_store().checked_upsert(external).await?;
+    db.iface_store().insert(external).await?;
     service.save_member(office.id, "p0.20".into(), false, None).await?;
     let boot = service.initialize(MAC).await?.unwrap();
     assert!(boot.missing_ifaces.contains("p0.10"));
@@ -432,7 +432,7 @@ async fn member_tc_tracks_route_changes_and_link_recreation() -> Result<()> {
         let mut iface = NetworkIfaceConfig::crate_bridge(name.into(), Some(IfaceZoneType::Lan));
         iface.create_dev_type = CreateDevType::NoNeedToCreate;
         iface.lifecycle = landscape_common::domain::iface::IfaceLifecycle::External;
-        db.iface_store().checked_upsert(iface).await?;
+        db.iface_store().insert(iface).await?;
         service.save_member(home.id, name.into(), false, None).await?;
         ip(&format!("link add {name} type dummy"));
     }

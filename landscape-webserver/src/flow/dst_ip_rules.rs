@@ -65,7 +65,7 @@ async fn get_dst_ip_rule(
 }
 
 #[utoipa::path(
-    post,
+    put,
     path = "/dst_ip_rules/{id}",
     tag = "Destination IP Rules",
     params(("id" = Uuid, Path, description = "Destination IP rule ID")),
@@ -74,10 +74,11 @@ async fn get_dst_ip_rule(
 )]
 async fn modify_dst_ip_rules(
     State(state): State<LandscapeApp>,
-    Path(_id): Path<ConfigId>,
-    JsonBody(rule): JsonBody<WanIpRuleConfig>,
+    Path(id): Path<ConfigId>,
+    JsonBody(mut rule): JsonBody<WanIpRuleConfig>,
 ) -> LandscapeApiResult<WanIpRuleConfig> {
-    let result = state.managed.dst_ip_rule_service.checked_set(rule).await?;
+    rule.id = id;
+    let result = state.managed.dst_ip_rule_service.update(rule).await?;
     LandscapeApiResp::success(result)
 }
 
@@ -92,7 +93,7 @@ async fn add_dst_ip_rules(
     State(state): State<LandscapeApp>,
     JsonBody(rule): JsonBody<WanIpRuleConfig>,
 ) -> LandscapeApiResult<WanIpRuleConfig> {
-    let result = state.managed.dst_ip_rule_service.checked_set(rule).await?;
+    let result = state.managed.dst_ip_rule_service.insert(rule).await?;
     LandscapeApiResp::success(result)
 }
 
@@ -107,7 +108,7 @@ async fn add_many_dst_ip_rules(
     State(state): State<LandscapeApp>,
     JsonBody(rules): JsonBody<Vec<WanIpRuleConfig>>,
 ) -> LandscapeApiResult<()> {
-    state.managed.dst_ip_rule_service.checked_set_list(rules).await?;
+    state.managed.dst_ip_rule_service.insert_many(rules).await?;
     LandscapeApiResp::success(())
 }
 

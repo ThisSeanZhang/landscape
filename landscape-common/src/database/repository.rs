@@ -10,7 +10,7 @@ const MIN_TS_STEP: f64 = 1.0;
 ///
 /// `update_at` doubles as the optimistic-lock version: every persisted write
 /// refreshes it to a value strictly greater than the stored one, so clients
-/// holding a stale value always fail `checked_upsert` with `DbError::Conflict`.
+/// holding a stale value always fail `update` with `DbError::Conflict`.
 /// Clients must echo the `update_at` they received back unchanged.
 ///
 /// `next_update_at`/`refresh_update_at` keep the version policy (strictly

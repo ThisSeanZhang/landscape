@@ -121,6 +121,7 @@ mod tests {
     use crate::provider::LandscapeDBServiceProvider;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::system::container::{
         Container, ContainerConfig, ContainerNetwork, ContainerNetworkMode,
     };
@@ -143,10 +144,10 @@ mod tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let network = network();
         let network_id = network.id;
-        provider.container_network_store().upsert(network).await.unwrap();
+        provider.container_network_store().upsert_unchecked(network).await.unwrap();
         provider
             .container_store()
-            .upsert(Container {
+            .upsert_unchecked(Container {
                 id: sea_orm::prelude::Uuid::new_v4(),
                 enable: true,
                 config: ContainerConfig {
@@ -173,11 +174,11 @@ mod tests {
     #[tokio::test]
     async fn update_core_fields_rejected_while_referenced_by_container() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        let saved = provider.container_network_store().checked_upsert(network()).await.unwrap().new;
+        let saved = provider.container_network_store().insert(network()).await.unwrap().new;
         let network_id = saved.id;
         provider
             .container_store()
-            .upsert(Container {
+            .upsert_unchecked(Container {
                 id: sea_orm::prelude::Uuid::new_v4(),
                 enable: true,
                 config: ContainerConfig {
@@ -199,21 +200,20 @@ mod tests {
         // Metadata-only update (name/remark) is allowed.
         let mut meta_update = saved.clone();
         meta_update.remark = "updated remark".to_string();
-        let saved =
-            provider.container_network_store().checked_upsert(meta_update).await.unwrap().new;
+        let saved = provider.container_network_store().update(meta_update).await.unwrap().new;
 
         // Disabling or changing bridge/gateway/prefix while referenced is rejected.
         let mut disable_update = saved.clone();
         disable_update.enable = false;
         assert!(matches!(
-            provider.container_network_store().checked_upsert(disable_update).await.unwrap_err(),
+            provider.container_network_store().update(disable_update).await.unwrap_err(),
             DbError::Validation(_)
         ));
 
         let mut gw_update = saved;
         gw_update.gateway = "10.199.1.1".to_string();
         assert!(matches!(
-            provider.container_network_store().checked_upsert(gw_update).await.unwrap_err(),
+            provider.container_network_store().update(gw_update).await.unwrap_err(),
             DbError::Validation(_)
         ));
     }
@@ -224,7 +224,7 @@ mod tests {
         let mut net = network();
         net.enable = false;
         let net_id = net.id;
-        let saved = provider.container_network_store().checked_upsert(net).await.unwrap().new;
+        let saved = provider.container_network_store().insert(net).await.unwrap().new;
 
         let container = Container {
             id: sea_orm::prelude::Uuid::new_v4(),
@@ -242,12 +242,11 @@ mod tests {
             remark: String::new(),
             update_at: 0.0,
         };
-        provider.container_store().upsert(container).await.unwrap();
+        provider.container_store().upsert_unchecked(container).await.unwrap();
 
         let mut enable_update = saved;
         enable_update.enable = true;
-        let reenabled =
-            provider.container_network_store().checked_upsert(enable_update).await.unwrap().new;
+        let reenabled = provider.container_network_store().update(enable_update).await.unwrap().new;
         assert!(reenabled.enable);
     }
 
@@ -256,7 +255,7 @@ mod tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let network = network();
         let network_id = network.id;
-        provider.container_network_store().upsert(network).await.unwrap();
+        provider.container_network_store().upsert_unchecked(network).await.unwrap();
 
         let deleted = provider.container_network_store().delete_and_get(network_id).await.unwrap();
 
@@ -279,7 +278,7 @@ mod tests {
             update_at: 0.0,
         };
 
-        repo.upsert(network).await.unwrap();
+        repo.upsert_unchecked(network).await.unwrap();
         let rows = repo.list().await.unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].prefix, 24);

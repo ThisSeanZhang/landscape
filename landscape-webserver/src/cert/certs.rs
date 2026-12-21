@@ -2,6 +2,7 @@ use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
 use landscape_common::database::controller::ConfigStoreController;
+use landscape_common::database::store::WriteMode;
 use landscape_common::domain::cert::order::{CertConfig, CertParsedInfo};
 use landscape_common::domain::cert::runtime::CertTaskProgress;
 use utoipa_axum::router::OpenApiRouter;
@@ -14,7 +15,7 @@ use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
 pub fn get_cert_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(list_certs, create_cert))
-        .routes(routes!(get_cert, delete_cert))
+        .routes(routes!(get_cert, update_cert, delete_cert))
         .routes(routes!(get_cert_info))
         .routes(routes!(list_cert_tasks))
         .routes(routes!(issue_cert))
@@ -57,7 +58,25 @@ async fn create_cert(
     State(state): State<LandscapeApp>,
     JsonBody(config): JsonBody<CertConfig>,
 ) -> LandscapeApiResult<CertConfig> {
-    let result = state.managed.cert_service.create_or_update_cert(config).await?;
+    let result = state.managed.cert_service.write_cert(WriteMode::Insert, config).await?;
+    LandscapeApiResp::success(result)
+}
+
+#[utoipa::path(
+    put,
+    path = "/certs/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "Certificates",
+    request_body = CertConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<CertConfig>))
+)]
+async fn update_cert(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut config): JsonBody<CertConfig>,
+) -> LandscapeApiResult<CertConfig> {
+    config.id = id;
+    let result = state.managed.cert_service.write_cert(WriteMode::Update, config).await?;
     LandscapeApiResp::success(result)
 }
 

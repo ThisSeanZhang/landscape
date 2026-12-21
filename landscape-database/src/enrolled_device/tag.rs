@@ -12,7 +12,6 @@ use sea_orm::{ActiveValue::Set, DatabaseTransaction, QueryOrder, QuerySelect, en
 use super::entity as device;
 use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
 use crate::validator::{RepoValidator, reject};
-use crate::writer::{StoreWriter, txn_retry_loop};
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "device_tags")]
@@ -69,29 +68,16 @@ impl DeviceTagRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
-
-    pub async fn update_existing(&self, tag: DeviceTag) -> Result<DeviceTag, DbError> {
-        tag.validate()?;
-        let tag = &tag;
-        txn_retry_loop!(self, |txn| async move {
-            // A stale editor must never recreate a deleted tag. Lock until the versioned write.
-            Entity::find_by_id(tag.id)
-                .lock_exclusive()
-                .one(txn)
-                .await?
-                .ok_or_else(|| reject(TagError::TagNotFound(tag.id)))?;
-            let change =
-                StoreWriter::<Entity, DeviceTag>::checked_upsert_in_tx(txn, self, tag.clone())
-                    .await?;
-            Ok(change.new)
-        })
-    }
 }
 
 crate::impl_repository!(DeviceTagRepository, Model, Entity, ActiveModel, DeviceTag, Uuid);
 
 #[async_trait::async_trait]
 impl RepoValidator<DeviceTag> for DeviceTagRepository {
+    fn missing(&self, tag: &DeviceTag) -> DbError {
+        reject(TagError::TagNotFound(tag.id))
+    }
+
     async fn check_zone(&self, _: &DatabaseTransaction, _: &DeviceTag) -> Result<(), DbError> {
         Ok(())
     }
@@ -180,7 +166,7 @@ impl TagIndex {
                 return Err(reject(TagError::TagNotFound(*id)));
             }
         }
-        for raw in std::mem::take(&mut config.new_tags) {
+        for raw in std::mem::take(&mut config.legacy_tags) {
             let name = raw.trim();
             if name.is_empty() {
                 continue;
@@ -202,26 +188,31 @@ impl TagIndex {
     }
 }
 
-pub(super) async fn resolve_tags(
+pub(super) async fn validate_tag_ids(
     txn: &DatabaseTransaction,
-    config: &mut EnrolledDevice,
+    ids: &mut Vec<Uuid>,
 ) -> Result<(), DbError> {
-    if config.tag_ids.is_empty() && config.new_tags.is_empty() {
+    if ids.is_empty() {
         return Ok(());
     }
-    let mut index = TagIndex::default();
-    for row in Entity::find()
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    // Hold the referenced tags through the device write, in a stable lock order.
+    let existing = Entity::find()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::Id.is_in(ids.iter().copied()))
         .order_by_asc(Column::Id)
         .lock_shared()
+        .into_tuple::<Uuid>()
         .all(txn)
         .await
-        .map_err(DbError::database)?
-    {
-        index.ids.insert(row.id);
-        index.names.insert(row.name_key, row.id);
+        .map_err(DbError::database)?;
+    for id in existing {
+        seen.remove(&id);
     }
-    for tag in index.resolve(config)? {
-        ActiveModel::from(tag).insert(txn).await.map_err(DbError::database)?;
+    if let Some(id) = ids.iter().find(|id| seen.contains(id)) {
+        return Err(reject(TagError::TagNotFound(*id)));
     }
     Ok(())
 }

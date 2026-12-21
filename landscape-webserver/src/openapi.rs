@@ -481,6 +481,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn config_writes_use_distinct_create_and_update_routes() {
+        let spec = build_full_openapi_spec();
+        let paths = &spec.paths.paths;
+        for collection in [
+            "cert/accounts",
+            "cert/certs",
+            "devices/tags",
+            "dns/ddns",
+            "dns/provider_profiles",
+            "dns/redirects",
+            "dns/rules",
+            "dns/upstreams",
+            "firewall/blacklists",
+            "flow/dst_ip_rules",
+            "flow/rules",
+            "gateway/rules",
+            "geo/ips",
+            "geo/sites",
+            "nat/static_mappings/v4",
+            "nat/static_mappings/v6",
+            "services/wan-link-shapers",
+            "services/wan-links",
+            "services/dhcp_v4",
+            "services/lan_ipv6",
+            "services/wan",
+            "services/wifi",
+            #[cfg(feature = "container")]
+            "container/containers",
+            #[cfg(feature = "container")]
+            "container/networks",
+        ] {
+            let key = match collection {
+                "services/dhcp_v4" | "services/lan_ipv6" => "lan_network_id",
+                "services/wan" | "services/wifi" => "iface_name",
+                _ => "id",
+            };
+            let base = format!("/api/v1/{collection}");
+            let single = format!("{base}/{{{key}}}");
+            let create = &paths[&base];
+            let edit = &paths[&single];
+            assert!(create.post.is_some() && create.put.is_none(), "{base}");
+            assert!(edit.put.is_some() && edit.post.is_none(), "{single}");
+            assert!(edit.get.is_some() && edit.delete.is_some(), "{single}");
+        }
+        assert!(paths["/api/v1/devices/all"].post.is_some());
+        assert!(paths["/api/v1/devices/{id}"].put.is_some());
+        for (path, methods) in paths.iter().filter(|(path, _)| path.ends_with("/batch")) {
+            assert!(methods.post.is_some() && methods.put.is_none(), "{path}");
+        }
+    }
+
+    #[test]
     fn lan_network_management_and_existing_choices_are_registered() {
         let spec = build_full_openapi_spec();
         let paths = &spec.paths.paths;

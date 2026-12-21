@@ -65,7 +65,7 @@ async fn create_wan_shaper(
     // id/update_at are server-assigned by the DTO conversion; the store
     // validates the link reference and the one-shaper-per-link rule.
     let payload: WanLinkShaperConfig = payload.into();
-    LandscapeApiResp::success(state.managed.wan_shaper_service.checked_set(payload).await?)
+    LandscapeApiResp::success(state.managed.wan_shaper_service.insert(payload).await?)
 }
 
 #[utoipa::path(
@@ -86,10 +86,9 @@ async fn update_wan_shaper(
     JsonBody(body): JsonBody<UpdateWanLinkShaperConfig>,
 ) -> LandscapeApiResult<WanLinkShaperConfig> {
     // Path id wins; update_at must echo the client's last-seen version.
-    state.managed.wan_shaper_service.find_or_err(id).await?;
     let mut payload: WanLinkShaperConfig = body.into();
     payload.id = id;
-    LandscapeApiResp::success(state.managed.wan_shaper_service.checked_set(payload).await?)
+    LandscapeApiResp::success(state.managed.wan_shaper_service.update(payload).await?)
 }
 
 #[utoipa::path(

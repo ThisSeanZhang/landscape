@@ -1,3 +1,4 @@
+use landscape_common::database::store::ConfigStore;
 use landscape_common::database::{error::DbError, store::Change, validator::ValidatableConfig};
 use landscape_common::domain::{
     device::EnrolledDevice,
@@ -74,18 +75,7 @@ impl LanNetworkRepository {
         &self,
         config: LanNetworkConfig,
     ) -> Result<LanNetworkConfig, DbError> {
-        config.validate()?;
-        let config = &config;
-        txn_retry_loop!(self, |txn| async move {
-            require_network(txn, config.id).await?;
-            let change = StoreWriter::<network::Entity, LanNetworkConfig>::checked_upsert_in_tx(
-                txn,
-                self,
-                config.clone(),
-            )
-            .await?;
-            Ok(change.new)
-        })
+        Ok(self.update(config).await?.new)
     }
 
     pub async fn delete_network(&self, id: DBId) -> Result<DeletedLanNetwork, DbError> {
@@ -130,21 +120,11 @@ impl LanNetworkMemberRepository {
             tagged,
             update_at: version.unwrap_or_default(),
         };
-        config.validate()?;
-        let config = &config;
-        txn_retry_loop!(self, |txn| async move {
-            let change =
-                StoreWriter::<member::Entity, LanNetworkMemberConfig>::checked_upsert_in_tx(
-                    txn,
-                    self,
-                    config.clone(),
-                )
-                .await?;
-            if change.old.is_some() != version.is_some() {
-                return Err(UpsertErr::Conflict);
-            }
-            Ok(change.new)
-        })
+        let change = match version {
+            Some(_) => self.update(config).await?,
+            None => self.insert(config).await?,
+        };
+        Ok(change.new)
     }
 }
 
@@ -265,7 +245,12 @@ impl LanNetworkMemberRepository {
                     config.validate().map_err(DbError::from)?;
                     check_member(txn, &config).await?;
                     // Versions and modes were checked for the whole interface in this transaction.
-                    let change = Writer::upsert_in_tx(txn, config).await?;
+                    let change = Writer::write_unchecked_in_tx(
+                        txn,
+                        config,
+                        crate::writer::InternalWriteMode::Upsert,
+                    )
+                    .await?;
                     result.insert(id, change.new);
                 }
             }

@@ -2,6 +2,7 @@ import {
   getDnsUpstreams,
   getDnsUpstream,
   addDnsUpstream,
+  updateDnsUpstream,
   delDnsUpstream,
   addManyDnsUpstreams,
 } from "@landscape-router/types/api/dns-upstreams/dns-upstreams";
@@ -15,10 +16,17 @@ export async function get_dns_upstream(id: string): Promise<DnsUpstreamConfig> {
   return getDnsUpstream(id);
 }
 
-export async function push_dns_upstream(
+export async function create_dns_upstream(
   rule: DnsUpstreamConfig,
 ): Promise<void> {
   await addDnsUpstream(rule);
+}
+
+export async function update_dns_upstream(
+  id: string,
+  rule: DnsUpstreamConfig,
+): Promise<void> {
+  await updateDnsUpstream(id, rule);
 }
 
 export async function delete_dns_upstream(id: string): Promise<void> {

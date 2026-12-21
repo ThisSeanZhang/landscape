@@ -7,7 +7,8 @@ import type {
 import {
   getAllDhcpV4ServiceStatus,
   getDhcpV4ServiceConfig,
-  handleDhcpV4ServiceConfig,
+  createDhcpV4Config,
+  updateDhcpV4Config,
   deleteAndStopDhcpV4Service,
 } from "@landscape-router/types/api/dhcpv4/dhcpv4";
 
@@ -21,13 +22,20 @@ export async function get_all_dhcp_v4_status(): Promise<
 export async function get_iface_dhcp_v4_config(
   lanNetworkId: string,
 ): Promise<DHCPv4ServiceConfig> {
-  return getDhcpV4ServiceConfig(lanNetworkId);
+  return getDhcpV4ServiceConfig(lanNetworkId, { silent: true });
+}
+
+export async function create_dhcp_v4_config(
+  dhcp_v4_config: DHCPv4ServiceConfig,
+): Promise<void> {
+  await createDhcpV4Config(dhcp_v4_config);
 }
 
 export async function update_dhcp_v4_config(
+  key: string,
   dhcp_v4_config: DHCPv4ServiceConfig,
 ): Promise<void> {
-  await handleDhcpV4ServiceConfig(dhcp_v4_config);
+  await updateDhcpV4Config(key, dhcp_v4_config);
 }
 
 export async function stop_and_del_iface_dhcp_v4(name: string): Promise<void> {

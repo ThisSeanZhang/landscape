@@ -116,16 +116,15 @@ for (const kind of ["sites", "ips"] as const) {
       });
     }
 
-    const [post] = await Promise.all([
+    const [put] = await Promise.all([
       page.waitForRequest(
         (r) =>
-          r.method() === "POST" &&
-          new URL(r.url()).pathname ===
-            "/api/v1/" + (dns ? base : base + "/office"),
+          r.method() === "PUT" &&
+          new URL(r.url()).pathname === "/api/v1/" + base + "/office",
       ),
       page.getByRole("button", { name: "Save", exact: true }).click(),
     ]);
-    expect(post.postDataJSON().source).toEqual([
+    expect(put.postDataJSON().source).toEqual([
       {
         ...saved,
         name: "second",

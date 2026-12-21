@@ -1,6 +1,7 @@
 import {
   listGatewayRules,
   createGatewayRule,
+  updateGatewayRule,
   getGatewayRule,
   deleteGatewayRule,
   getGatewayStatus,
@@ -27,10 +28,17 @@ export async function get_gateway_rule(
   return getGatewayRule(id);
 }
 
-export async function push_gateway_rule(
+export async function create_gateway_rule(
   rule: HttpUpstreamRuleConfig,
 ): Promise<void> {
   await createGatewayRule(rule);
+}
+
+export async function update_gateway_rule(
+  id: string,
+  rule: HttpUpstreamRuleConfig,
+): Promise<void> {
+  await updateGatewayRule(id, rule);
 }
 
 export async function delete_gateway_rule(id: string): Promise<void> {

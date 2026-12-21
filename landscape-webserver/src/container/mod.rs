@@ -2,6 +2,7 @@
 
 use axum::extract::{Path, Query, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
+use landscape_common::database::store::WriteMode;
 use landscape_common::system::container::{
     Container, ContainerDetail, ContainerImagePullReq, ContainerImageSummary, ContainerImageTask,
     ContainerLogsResp, ContainerNetwork, ContainerRuntimeState,
@@ -17,15 +18,15 @@ use crate::error::LandscapeApiResult;
 pub fn get_container_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         // Containers
-        .routes(routes!(list_containers, upsert_container))
-        .routes(routes!(get_container, delete_container))
+        .routes(routes!(list_containers, create_container))
+        .routes(routes!(get_container, update_container, delete_container))
         .routes(routes!(start_container))
         .routes(routes!(stop_container))
         .routes(routes!(restart_container))
         .routes(routes!(get_container_logs))
         // Container networks
-        .routes(routes!(list_container_networks, upsert_container_network))
-        .routes(routes!(get_container_network, delete_container_network))
+        .routes(routes!(list_container_networks, create_container_network))
+        .routes(routes!(get_container_network, update_container_network, delete_container_network))
         // Container images
         .routes(routes!(get_container_images))
         .routes(routes!(pull_container_image))
@@ -55,15 +56,32 @@ async fn list_containers(
     post,
     path = "/containers",
     tag = "Container",
-    operation_id = "upsert_container",
     request_body = Container,
     responses((status = 200, description = "Success", body = CommonApiResp<Container>))
 )]
-async fn upsert_container(
+async fn create_container(
     State(state): State<LandscapeApp>,
     JsonBody(container): JsonBody<Container>,
 ) -> LandscapeApiResult<Container> {
-    let saved = state.container_service.upsert_container(container).await?;
+    let saved = state.container_service.write_container(WriteMode::Insert, container).await?;
+    LandscapeApiResp::success(saved)
+}
+
+#[utoipa::path(
+    put,
+    path = "/containers/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "Container",
+    request_body = Container,
+    responses((status = 200, description = "Success", body = CommonApiResp<Container>))
+)]
+async fn update_container(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut container): JsonBody<Container>,
+) -> LandscapeApiResult<Container> {
+    container.id = id;
+    let saved = state.container_service.write_container(WriteMode::Update, container).await?;
     LandscapeApiResp::success(saved)
 }
 
@@ -202,15 +220,32 @@ async fn list_container_networks(
     post,
     path = "/networks",
     tag = "Container",
-    operation_id = "upsert_container_network",
     request_body = ContainerNetwork,
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerNetwork>))
 )]
-async fn upsert_container_network(
+async fn create_container_network(
     State(state): State<LandscapeApp>,
     JsonBody(network): JsonBody<ContainerNetwork>,
 ) -> LandscapeApiResult<ContainerNetwork> {
-    let saved = state.container_service.upsert_network(network).await?;
+    let saved = state.container_service.write_network(WriteMode::Insert, network).await?;
+    LandscapeApiResp::success(saved)
+}
+
+#[utoipa::path(
+    put,
+    path = "/networks/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "Container",
+    request_body = ContainerNetwork,
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerNetwork>))
+)]
+async fn update_container_network(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut network): JsonBody<ContainerNetwork>,
+) -> LandscapeApiResult<ContainerNetwork> {
+    network.id = id;
+    let saved = state.container_service.write_network(WriteMode::Update, network).await?;
     LandscapeApiResp::success(saved)
 }
 

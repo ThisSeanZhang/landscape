@@ -1,10 +1,11 @@
 use super::*;
+use landscape_common::database::store::WriteMode;
 use landscape_common::domain::gateway::GatewayServiceError;
 
 #[tokio::test]
 async fn rules_compile_without_a_server_and_leave_gateway_dns_empty() {
     let (service, certs, _events) = service().await;
-    let saved = service.rules.save_rule(rule()).await.unwrap();
+    let saved = service.rules.write_rule(WriteMode::Insert, rule()).await.unwrap();
     assert_eq!(service.rules.routes.load().len(), 1);
     assert_eq!(service.rules.find_rule(saved.id).await.unwrap().unwrap().domains, saved.domains);
     service

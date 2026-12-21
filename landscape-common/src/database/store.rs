@@ -23,6 +23,13 @@ impl<D> Change<D> {
     }
 }
 
+/// Which rows a validated write may affect. The check and write share a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMode {
+    Insert,
+    Update,
+}
+
 /// Unified storage interface: write operations return `Change`, batch writes
 /// are all-or-nothing in a single transaction, and reads propagate `DbError`.
 ///
@@ -32,12 +39,7 @@ impl<D> Change<D> {
 ///   [`LandscapeDBStore`](super::repository::LandscapeDBStore) trait; every
 ///   entity must have an `update_at` field. Every write refreshes it to a value
 ///   strictly greater than the stored one, so clients holding a stale value
-///   always fail `checked_upsert` with `DbError::Conflict`. Clients must echo
-///   the `update_at` they received back unchanged.
-/// - Concurrent `upsert`s of the same id are safe: the loser of a simultaneous
-///   insert becomes an update instead of surfacing a constraint error.
-/// - `checked_upsert`/`checked_upsert_many` compare and write atomically
-///   (`WHERE update_at = ?`), so a lost update is impossible even under concurrency.
+///   fail an update with `DbError::Conflict`. Inserts always require a new key.
 #[async_trait::async_trait]
 pub trait ConfigStore: Send + Sync {
     type Data: Send + Sync + Debug;
@@ -49,24 +51,40 @@ pub trait ConfigStore: Send + Sync {
     /// Reads a single row; `Ok(None)` if the id is missing.
     async fn find_by_id(&self, id: Self::Id) -> Result<Option<Self::Data>, DbError>;
 
-    /// Blind upsert; `update_at` is refreshed server-side without conflict checking.
-    async fn upsert(&self, config: Self::Data) -> Result<Change<Self::Data>, DbError>;
+    /// Validate and write with explicit intent, in one transaction.
+    async fn write(
+        &self,
+        config: Self::Data,
+        mode: WriteMode,
+    ) -> Result<Change<Self::Data>, DbError>;
 
-    /// Optimistic-lock write: the stored `update_at` must match the incoming one,
-    /// otherwise `DbError::Conflict`; on success `update_at` is refreshed to now.
-    async fn checked_upsert(&self, config: Self::Data) -> Result<Change<Self::Data>, DbError>;
+    async fn insert(&self, config: Self::Data) -> Result<Change<Self::Data>, DbError> {
+        self.write(config, WriteMode::Insert).await
+    }
 
-    /// Batch blind upsert in a single transaction; any failure rolls back everything.
-    async fn upsert_many(
+    async fn update(&self, config: Self::Data) -> Result<Change<Self::Data>, DbError> {
+        self.write(config, WriteMode::Update).await
+    }
+
+    async fn write_many(
         &self,
         configs: Vec<Self::Data>,
+        mode: WriteMode,
     ) -> Result<Vec<Change<Self::Data>>, DbError>;
 
-    /// Batch optimistic-lock write in a single transaction; any failure rolls back everything.
-    async fn checked_upsert_many(
+    async fn insert_many(
         &self,
         configs: Vec<Self::Data>,
-    ) -> Result<Vec<Change<Self::Data>>, DbError>;
+    ) -> Result<Vec<Change<Self::Data>>, DbError> {
+        self.write_many(configs, WriteMode::Insert).await
+    }
+
+    async fn update_many(
+        &self,
+        configs: Vec<Self::Data>,
+    ) -> Result<Vec<Change<Self::Data>>, DbError> {
+        self.write_many(configs, WriteMode::Update).await
+    }
 
     /// Read and delete within a transaction, returning the deleted value.
     async fn delete_and_get(&self, id: Self::Id) -> Result<Option<Self::Data>, DbError>;
@@ -80,4 +98,17 @@ pub trait ConfigStore: Send + Sync {
 #[async_trait::async_trait]
 pub trait ConfigFlowStore: ConfigStore {
     async fn find_by_flow_id(&self, flow_id: FlowId) -> Result<Vec<Self::Data>, DbError>;
+}
+
+/// Trusted initialization and synchronization only. Skips domain and version
+/// checks while retaining transactions, key constraints and server timestamps.
+#[async_trait::async_trait]
+pub trait InternalConfigStore: ConfigStore {
+    async fn insert_unchecked(&self, config: Self::Data) -> Result<Change<Self::Data>, DbError>;
+    async fn update_unchecked(&self, config: Self::Data) -> Result<Change<Self::Data>, DbError>;
+    async fn upsert_unchecked(&self, config: Self::Data) -> Result<Change<Self::Data>, DbError>;
+    async fn upsert_many_unchecked(
+        &self,
+        configs: Vec<Self::Data>,
+    ) -> Result<Vec<Change<Self::Data>>, DbError>;
 }

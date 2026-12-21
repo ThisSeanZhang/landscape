@@ -13,7 +13,7 @@ use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
 pub fn get_firewall_blacklist_config_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_firewall_blacklists, add_firewall_blacklist))
-        .routes(routes!(get_firewall_blacklist, del_firewall_blacklist))
+        .routes(routes!(get_firewall_blacklist, update_firewall_blacklist, del_firewall_blacklist))
 }
 
 #[utoipa::path(
@@ -57,7 +57,25 @@ async fn add_firewall_blacklist(
     State(state): State<LandscapeApp>,
     JsonBody(config): JsonBody<FirewallBlacklistConfig>,
 ) -> LandscapeApiResult<FirewallBlacklistConfig> {
-    let result = state.managed.firewall_blacklist_service.checked_set(config).await?;
+    let result = state.managed.firewall_blacklist_service.insert(config).await?;
+    LandscapeApiResp::success(result)
+}
+
+#[utoipa::path(
+    put,
+    path = "/blacklists/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "Firewall Blacklists",
+    request_body = FirewallBlacklistConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<FirewallBlacklistConfig>))
+)]
+async fn update_firewall_blacklist(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut config): JsonBody<FirewallBlacklistConfig>,
+) -> LandscapeApiResult<FirewallBlacklistConfig> {
+    config.id = id;
+    let result = state.managed.firewall_blacklist_service.update(config).await?;
     LandscapeApiResp::success(result)
 }
 

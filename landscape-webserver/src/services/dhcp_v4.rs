@@ -1,3 +1,4 @@
+use landscape_common::database::store::WriteMode;
 use std::collections::HashMap;
 
 use axum::extract::{Path, State};
@@ -16,8 +17,12 @@ use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
 pub fn get_dhcp_v4_service_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_all_iface_service_status))
-        .routes(routes!(handle_service_config))
-        .routes(routes!(get_iface_service_config, delete_and_stop_iface_service))
+        .routes(routes!(create_dhcp_v4_config))
+        .routes(routes!(
+            get_iface_service_config,
+            update_dhcp_v4_config,
+            delete_and_stop_iface_service
+        ))
 }
 
 #[utoipa::path(
@@ -54,19 +59,43 @@ async fn get_iface_service_config(
 }
 
 #[utoipa::path(
-    put,
+    post,
     path = "/dhcp_v4",
     tag = "DHCPv4",
-    operation_id = "handle_dhcp_v4_service_config",
     request_body = DHCPv4ServiceConfig,
     responses((status = 200, description = "Success"))
 )]
-async fn handle_service_config(
+async fn create_dhcp_v4_config(
     State(state): State<LandscapeApp>,
     JsonBody(config): JsonBody<DHCPv4ServiceConfig>,
 ) -> LandscapeApiResult<()> {
+    write_config(state, config, WriteMode::Insert).await
+}
+
+#[utoipa::path(
+    put,
+    path = "/dhcp_v4/{lan_network_id}",
+    params(("lan_network_id" = uuid::Uuid, Path)),
+    tag = "DHCPv4",
+    request_body = DHCPv4ServiceConfig,
+    responses((status = 200, description = "Success"))
+)]
+async fn update_dhcp_v4_config(
+    State(state): State<LandscapeApp>,
+    Path(lan_network_id): Path<uuid::Uuid>,
+    JsonBody(mut config): JsonBody<DHCPv4ServiceConfig>,
+) -> LandscapeApiResult<()> {
+    config.lan_network_id = lan_network_id;
+    write_config(state, config, WriteMode::Update).await
+}
+
+async fn write_config(
+    state: LandscapeApp,
+    config: DHCPv4ServiceConfig,
+    mode: WriteMode,
+) -> LandscapeApiResult<()> {
     let mut applied = state.managed.lan_lifecycle.state.lock().await;
-    state.managed.dhcp_v4_server_service.handle_service_config(config).await?;
+    state.managed.dhcp_v4_server_service.write_service_config(config, mode).await?;
     state.apply_lan(&mut applied).await?;
     LandscapeApiResp::success(())
 }

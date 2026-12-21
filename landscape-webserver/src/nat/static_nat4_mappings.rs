@@ -78,7 +78,7 @@ async fn add_static_nat_mapping_v4(
     JsonBody(config): JsonBody<CreateStaticNatMappingV4Config>,
 ) -> LandscapeApiResult<StaticNatMappingV4ConfigView> {
     let config: StaticNatMappingV4Config = config.into();
-    let result = state.managed.static_nat4_mapping_service.checked_set(config).await?;
+    let result = state.managed.static_nat4_mapping_service.insert(config).await?;
     LandscapeApiResp::success(result.into())
 }
 
@@ -98,11 +98,10 @@ async fn update_static_nat_mapping_v4(
     Path(id): Path<ConfigId>,
     JsonBody(body): JsonBody<UpdateStaticNatMappingV4Config>,
 ) -> LandscapeApiResult<StaticNatMappingV4ConfigView> {
-    state.managed.static_nat4_mapping_service.find_or_err(id).await?;
     // Path id wins; update_at must echo the client's last-seen version.
     let mut config: StaticNatMappingV4Config = body.into();
     config.id = id;
-    let result = state.managed.static_nat4_mapping_service.checked_set(config).await?;
+    let result = state.managed.static_nat4_mapping_service.update(config).await?;
     LandscapeApiResp::success(result.into())
 }
 
@@ -118,7 +117,7 @@ async fn add_many_static_nat_mappings_v4(
     JsonBody(configs): JsonBody<Vec<CreateStaticNatMappingV4Config>>,
 ) -> LandscapeApiResult<()> {
     let configs: Vec<StaticNatMappingV4Config> = configs.into_iter().map(Into::into).collect();
-    state.managed.static_nat4_mapping_service.checked_set_list(configs).await?;
+    state.managed.static_nat4_mapping_service.insert_many(configs).await?;
     LandscapeApiResp::success(())
 }
 

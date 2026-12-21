@@ -50,6 +50,7 @@ const rule = ref<EnrolledDevice>({
 });
 
 const commit_spin = ref(false);
+const tagPicker = ref<InstanceType<typeof DeviceTagPicker>>();
 const optionEditorRef = ref<InstanceType<typeof CustomDhcpOptionEditor>>();
 
 const ipv4RangeStatus = ref<"success" | "error" | undefined>(undefined);
@@ -127,6 +128,7 @@ const isModified = computed(() => {
 
 const canSave = computed(() => {
   return (
+    !tagPicker.value?.creating &&
     hasBasicValidity.value &&
     hasValidIpv4Range.value &&
     (props.rule_id ? isModified.value : true)
@@ -332,6 +334,7 @@ const rules = {
 };
 
 async function saveRule() {
+  if (!canSave.value || commit_spin.value) return;
   if (optionEditorRef.value?.hasDuplicate) {
     message.error(t("dhcp_v4.duplicate_option_check"));
     return;
@@ -340,10 +343,16 @@ async function saveRule() {
     message.error(t("dhcp_v4.invalid_option_check"));
     return;
   }
-  await formRef.value?.validate();
-
+  const token = enterToken.value;
+  commit_spin.value = true;
   try {
-    commit_spin.value = true;
+    try {
+      await formRef.value.validate();
+    } catch {
+      // Naive UI displays validation errors on the corresponding fields.
+      return;
+    }
+    if (!show.value || token !== enterToken.value || !canSave.value) return;
 
     if (props.rule_id) {
       await update_enrolled_device(props.rule_id, rule.value);
@@ -352,12 +361,7 @@ async function saveRule() {
     }
     message.success(t("device.save_success"));
     show.value = false;
-    await Promise.all([
-      enrolledDeviceStore.UPDATE_INFO(true),
-      enrolledDeviceStore
-        .loadTags()
-        .catch(() => message.error(t("device.tags_load_failed"))),
-    ]);
+    await enrolledDeviceStore.UPDATE_INFO(true);
     emit("refresh");
   } catch (e) {
     console.error(e);
@@ -368,7 +372,7 @@ async function saveRule() {
         t("device.save_failed"),
     );
   } finally {
-    commit_spin.value = false;
+    if (token === enterToken.value) commit_spin.value = false;
   }
 }
 </script>
@@ -376,6 +380,9 @@ async function saveRule() {
 <template>
   <n-modal
     :auto-focus="false"
+    :mask-closable="!commit_spin"
+    :close-on-esc="!commit_spin"
+    :closable="!commit_spin"
     v-model:show="show"
     style="width: 600px"
     preset="card"
@@ -388,6 +395,8 @@ async function saveRule() {
       :rules="rules"
       ref="formRef"
       :model="rule"
+      :disabled="commit_spin"
+      :inert="commit_spin"
       label-placement="left"
       label-width="100"
     >
@@ -474,8 +483,9 @@ async function saveRule() {
 
         <n-form-item-gi :span="2" :label="t('device.tag')" path="tag_ids">
           <DeviceTagPicker
+            ref="tagPicker"
             v-model:ids="rule.tag_ids"
-            v-model:names="rule.new_tags"
+            :disabled="commit_spin"
           />
         </n-form-item-gi>
 
@@ -512,12 +522,14 @@ async function saveRule() {
     <template #footer>
       <n-flex justify="end">
         <n-space>
-          <n-button @click="show = false">{{ t("device.cancel") }}</n-button>
+          <n-button :disabled="commit_spin" @click="show = false">{{
+            t("device.cancel")
+          }}</n-button>
           <n-button
             type="primary"
             :loading="commit_spin"
             @click="saveRule"
-            :disabled="!canSave"
+            :disabled="commit_spin || !canSave"
           >
             {{ t("device.save") }}
           </n-button>

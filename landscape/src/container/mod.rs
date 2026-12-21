@@ -4,6 +4,7 @@
 //! runtime, the in-flight image pull task manager, and event-driven
 //! per-container supervisor tasks for `RestartPolicy` enforcement.
 
+use landscape_common::database::store::WriteMode;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
@@ -278,11 +279,15 @@ impl LandscapeContainerService {
         Ok(ContainerDetail { container, runtime })
     }
 
-    pub async fn upsert_container(&self, container: Container) -> Result<Container, DbError> {
+    pub async fn write_container(
+        &self,
+        mode: WriteMode,
+        container: Container,
+    ) -> Result<Container, DbError> {
         let op_lock = self.container_op_lock(container.id);
         let _guard = op_lock.lock().await;
 
-        let saved = self.container_store.checked_upsert(container).await?.new;
+        let saved = self.container_store.write(container, mode).await?.new;
         if !saved.enable
             && let Err(error) = self.stop_supervisor_and_runtime(saved.id).await
         {
@@ -721,11 +726,12 @@ impl LandscapeContainerService {
             .ok_or(ContainerApiError::NetworkNotFound(id))
     }
 
-    pub async fn upsert_network(
+    pub async fn write_network(
         &self,
+        mode: WriteMode,
         network: ContainerNetwork,
     ) -> Result<ContainerNetwork, DbError> {
-        let change = self.network_store.checked_upsert(network).await?;
+        let change = self.network_store.write(network, mode).await?;
         let saved = change.new;
 
         // `ensure_bridge` declaratively converges the bridge's IPv4 address

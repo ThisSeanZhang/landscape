@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::database::controller::ConfigStoreController;
 use crate::database::error::DbError;
 use crate::database::repository::LandscapeDBStore;
-use crate::database::store::ConfigStore;
+use crate::database::store::{ConfigStore, WriteMode};
 use crate::service::ServiceStatus;
 use crate::service::manager::{ServiceKeyProvider, ServiceManager, ServiceStarterTrait};
 
@@ -17,7 +17,7 @@ use crate::service::manager::{ServiceKeyProvider, ServiceManager, ServiceStarter
 /// The store is the authority for *intent*: it always holds the latest
 /// validated config the user submitted, never older than the runtime.
 ///
-/// 1. `checked_upsert` writes atomically — validation (content → zone →
+/// 1. `write` writes atomically — validation (content → zone →
 ///    cross-domain, injected by `impl_repository!`) and the staleness check
 ///    (`update_at` optimistic lock → `DbError::Conflict`) both live inside
 ///    the store write, so a rejection happens with zero side effects:
@@ -48,8 +48,20 @@ where
 
     /// Persist-first pipeline: validated atomic write → notify → bounded
     /// delivery. See the trait docs for the write-ordering contract.
-    async fn handle_service_config(&self, config: Self::Config) -> Result<Self::Config, DbError> {
-        let change = self.get_store().checked_upsert(config).await?;
+    async fn insert_service_config(&self, config: Self::Config) -> Result<Self::Config, DbError> {
+        self.write_service_config(config, WriteMode::Insert).await
+    }
+
+    async fn update_service_config(&self, config: Self::Config) -> Result<Self::Config, DbError> {
+        self.write_service_config(config, WriteMode::Update).await
+    }
+
+    async fn write_service_config(
+        &self,
+        config: Self::Config,
+        mode: WriteMode,
+    ) -> Result<Self::Config, DbError> {
+        let change = self.get_store().write(config, mode).await?;
         self.notify_changed(vec![change.clone()]).await;
         let saved = change.new;
         self.get_service().deliver_bounded(saved.clone(), self.deliver_timeout()).await;
@@ -122,7 +134,7 @@ mod service_controller_tests {
     struct MockStore {
         rows: Arc<Mutex<HashMap<String, MockConfig>>>,
         ts: Arc<AtomicU64>,
-        fail_checked_upsert: Arc<AtomicBool>,
+        fail_write: Arc<AtomicBool>,
     }
 
     impl MockStore {
@@ -150,23 +162,23 @@ mod service_controller_tests {
             Ok(self.get(&id))
         }
 
-        async fn upsert(&self, mut config: MockConfig) -> Result<Change<MockConfig>, DbError> {
-            let old = self.get(&config.id);
-            config.update_at = self.next_ts();
-            self.rows.lock().unwrap().insert(config.id.clone(), config.clone());
-            Ok(Change { old, new: config })
-        }
-
-        async fn checked_upsert(
+        async fn write(
             &self,
             mut config: MockConfig,
+            mode: crate::database::store::WriteMode,
         ) -> Result<Change<MockConfig>, DbError> {
-            if self.fail_checked_upsert.load(Ordering::SeqCst) {
+            if self.fail_write.load(Ordering::SeqCst) {
                 return Err(DbError::Conflict);
             }
+            use crate::database::store::WriteMode;
             let old = self.get(&config.id);
+            if old.is_none() && mode == WriteMode::Update {
+                return Err(
+                    crate::database::ServiceConfigError::NotFound { service_name: "Mock" }.into()
+                );
+            }
             if let Some(old) = &old
-                && old.update_at != config.update_at
+                && (mode == WriteMode::Insert || old.update_at != config.update_at)
             {
                 return Err(DbError::Conflict);
             }
@@ -175,24 +187,14 @@ mod service_controller_tests {
             Ok(Change { old, new: config })
         }
 
-        async fn upsert_many(
+        async fn write_many(
             &self,
             configs: Vec<MockConfig>,
+            mode: WriteMode,
         ) -> Result<Vec<Change<MockConfig>>, DbError> {
             let mut changes = Vec::with_capacity(configs.len());
             for config in configs {
-                changes.push(self.upsert(config).await?);
-            }
-            Ok(changes)
-        }
-
-        async fn checked_upsert_many(
-            &self,
-            configs: Vec<MockConfig>,
-        ) -> Result<Vec<Change<MockConfig>>, DbError> {
-            let mut changes = Vec::with_capacity(configs.len());
-            for config in configs {
-                changes.push(self.checked_upsert(config).await?);
+                changes.push(self.write(config, mode).await?);
             }
             Ok(changes)
         }
@@ -348,7 +350,7 @@ mod service_controller_tests {
         let controller = controller(store.clone(), starter.clone()).await;
 
         let config = MockConfig { id: "wan0".to_string(), value: 1, update_at: 0.0 };
-        let saved = controller.handle_service_config(config).await.unwrap();
+        let saved = controller.insert_service_config(config).await.unwrap();
 
         assert!(saved.update_at > 0.0);
         assert_eq!(store.get("wan0").unwrap().value, 1);
@@ -372,7 +374,7 @@ mod service_controller_tests {
             value: 8,
             update_at: old.update_at + 1.0,
         };
-        let result = controller.handle_service_config(stale).await;
+        let result = controller.update_service_config(stale).await;
 
         assert!(matches!(result, Err(DbError::Conflict)));
         assert_eq!(store.get("wan0").unwrap(), old);
@@ -387,9 +389,9 @@ mod service_controller_tests {
         starter.auto_start.store(true, Ordering::SeqCst);
         let controller = controller(store.clone(), starter.clone()).await;
 
-        store.fail_checked_upsert.store(true, Ordering::SeqCst);
+        store.fail_write.store(true, Ordering::SeqCst);
         let result = controller
-            .handle_service_config(MockConfig { id: "wan0".to_string(), value: 1, update_at: 0.0 })
+            .insert_service_config(MockConfig { id: "wan0".to_string(), value: 1, update_at: 0.0 })
             .await;
 
         assert!(matches!(result, Err(DbError::Conflict)));
@@ -407,7 +409,7 @@ mod service_controller_tests {
         let controller = controller(store.clone(), starter).await;
 
         let saved = controller
-            .handle_service_config(MockConfig { id: "wan0".to_string(), value: 1, update_at: 0.0 })
+            .insert_service_config(MockConfig { id: "wan0".to_string(), value: 1, update_at: 0.0 })
             .await
             .unwrap();
 
@@ -425,14 +427,14 @@ mod service_controller_tests {
         let controller = controller(store.clone(), starter.clone()).await;
 
         controller
-            .handle_service_config(MockConfig { id: "wan0".to_string(), value: 1, update_at: 0.0 })
+            .insert_service_config(MockConfig { id: "wan0".to_string(), value: 1, update_at: 0.0 })
             .await
             .unwrap();
         wait_status(&controller, "wan0", ServiceStatus::Running).await;
 
         starter.fail_next.store(true, Ordering::SeqCst);
         let saved = controller
-            .handle_service_config(MockConfig {
+            .update_service_config(MockConfig {
                 id: "wan0".to_string(),
                 value: 2,
                 update_at: store.get("wan0").unwrap().update_at,
@@ -462,7 +464,7 @@ mod service_controller_tests {
         let controller = controller(store.clone(), starter.clone()).await;
 
         let saved = controller
-            .handle_service_config(MockConfig { id: "wan0".to_string(), value: 1, update_at: 0.0 })
+            .insert_service_config(MockConfig { id: "wan0".to_string(), value: 1, update_at: 0.0 })
             .await
             .unwrap();
 
@@ -499,11 +501,11 @@ mod service_controller_tests {
             .await
             .unwrap();
 
-        // 第三份:经 handle_service_config 投递须等满 deliver_timeout 后放弃,
+        // 第三份:经 insert_service_config 投递须等满 deliver_timeout 后放弃,
         // 但入库与通知照常完成
         let started_at = tokio::time::Instant::now();
         let saved = controller
-            .handle_service_config(MockConfig { id: "wan0".to_string(), value: 3, update_at: 0.0 })
+            .insert_service_config(MockConfig { id: "wan0".to_string(), value: 3, update_at: 0.0 })
             .await
             .unwrap();
         let elapsed = started_at.elapsed();
@@ -533,7 +535,7 @@ mod service_controller_tests {
         assert!(missing.is_none());
 
         controller
-            .handle_service_config(MockConfig { id: "wan0".to_string(), value: 3, update_at: 0.0 })
+            .insert_service_config(MockConfig { id: "wan0".to_string(), value: 3, update_at: 0.0 })
             .await
             .unwrap();
 

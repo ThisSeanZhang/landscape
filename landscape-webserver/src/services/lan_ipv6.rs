@@ -1,3 +1,4 @@
+use landscape_common::database::store::WriteMode;
 use std::collections::HashMap;
 
 use axum::extract::{Path, State};
@@ -18,8 +19,8 @@ pub fn get_lan_ipv6_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_all_status))
         .routes(routes!(get_all_lan_ipv6_configs))
-        .routes(routes!(handle_lan_ipv6))
-        .routes(routes!(get_lan_ipv6_config, delete_and_stop_lan_ipv6))
+        .routes(routes!(create_lan_ipv6_config))
+        .routes(routes!(get_lan_ipv6_config, update_lan_ipv6_config, delete_and_stop_lan_ipv6))
 }
 
 #[utoipa::path(
@@ -70,22 +71,47 @@ async fn get_lan_ipv6_config(
 }
 
 #[utoipa::path(
-    put,
+    post,
     path = "/lan_ipv6",
     tag = "LAN IPv6",
     request_body = ApiLanIPv6ServiceConfigV2,
     responses((status = 200, description = "Success"))
 )]
-async fn handle_lan_ipv6(
+async fn create_lan_ipv6_config(
     State(state): State<LandscapeApp>,
     JsonBody(payload): JsonBody<ApiLanIPv6ServiceConfigV2>,
+) -> LandscapeApiResult<()> {
+    write_config(state, payload, WriteMode::Insert).await
+}
+
+#[utoipa::path(
+    put,
+    path = "/lan_ipv6/{lan_network_id}",
+    params(("lan_network_id" = uuid::Uuid, Path)),
+    tag = "LAN IPv6",
+    request_body = ApiLanIPv6ServiceConfigV2,
+    responses((status = 200, description = "Success"))
+)]
+async fn update_lan_ipv6_config(
+    State(state): State<LandscapeApp>,
+    Path(lan_network_id): Path<uuid::Uuid>,
+    JsonBody(mut payload): JsonBody<ApiLanIPv6ServiceConfigV2>,
+) -> LandscapeApiResult<()> {
+    payload.lan_network_id = lan_network_id;
+    write_config(state, payload, WriteMode::Update).await
+}
+
+async fn write_config(
+    state: LandscapeApp,
+    payload: ApiLanIPv6ServiceConfigV2,
+    mode: WriteMode,
 ) -> LandscapeApiResult<()> {
     let mut applied = state.managed.lan_lifecycle.state.lock().await;
     let config: LanIPv6ServiceConfigV2 = payload.into();
     let pd_contexts = state.managed.wan_link_service.get_pd_prefix_contexts().await;
     config.config.validate_with_pd_context(Some(&pd_contexts))?;
 
-    state.managed.lan_ipv6_service.handle_service_config(config).await?;
+    state.managed.lan_ipv6_service.write_service_config(config, mode).await?;
     state.managed.static_nat6_mapping_service.request_refresh();
     state.apply_lan(&mut applied).await?;
     LandscapeApiResp::success(())

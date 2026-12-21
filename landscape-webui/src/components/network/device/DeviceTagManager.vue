@@ -5,12 +5,6 @@ import { useMessage } from "naive-ui";
 import { EditIcon, TrashIcon } from "@/icons";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
 import type { DeviceTag } from "@landscape-router/types/api/schemas";
-import {
-  createDeviceTag,
-  updateDeviceTag,
-  deleteDeviceTag,
-} from "@landscape-router/types/api/enrolled-devices/enrolled-devices";
-
 const show = defineModel<boolean>("show", { required: true });
 const { t } = useI18n();
 const message = useMessage();
@@ -46,13 +40,8 @@ async function save() {
   try {
     const input = { name: name.value.trim(), color: color.value };
     const tag = editing.value;
-    const saved = tag
-      ? await updateDeviceTag(tag.id, { ...tag, ...input })
-      : await createDeviceTag(input);
-    store.tags = [
-      ...store.tags.filter((item) => item.id !== saved.id),
-      saved,
-    ].sort((a, b) => a.name.localeCompare(b.name));
+    if (tag) await store.updateTag({ ...tag, ...input });
+    else await store.createTag(input.name, input.color);
     edit();
   } catch (error) {
     message.error(
@@ -67,10 +56,8 @@ async function remove(tag: DeviceTag) {
   if (busy.value) return;
   busy.value = true;
   try {
-    await deleteDeviceTag(tag.id);
-    store.tags = store.tags.filter((item) => item.id !== tag.id);
+    await store.deleteTag(tag.id);
     if (editing.value?.id === tag.id) edit();
-    await store.UPDATE_INFO(true);
   } catch (error) {
     message.error(
       error instanceof Error ? error.message : t("device.delete_tag_failed"),

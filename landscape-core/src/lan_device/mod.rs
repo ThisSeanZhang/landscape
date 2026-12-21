@@ -301,7 +301,7 @@ impl From<DirectorySeedDevice> for EnrolledDevice {
             ipv4: seed.ipv4,
             ipv6: seed.ipv6,
             tag_ids: vec![],
-            new_tags: vec![],
+            legacy_tags: vec![],
             dhcp_custom_options: vec![],
             dhcp_filter_options: vec![],
         }

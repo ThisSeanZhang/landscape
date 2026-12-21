@@ -14,7 +14,7 @@ pub fn get_dns_upstream_config_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_dns_upstreams, add_dns_upstream))
         .routes(routes!(add_many_dns_upstreams))
-        .routes(routes!(get_dns_upstream, del_dns_upstream))
+        .routes(routes!(get_dns_upstream, update_dns_upstream, del_dns_upstream))
 }
 
 #[utoipa::path(
@@ -58,7 +58,7 @@ async fn add_many_dns_upstreams(
     State(state): State<LandscapeApp>,
     JsonBody(dns_upstreams): JsonBody<Vec<DnsUpstreamConfig>>,
 ) -> LandscapeApiResult<()> {
-    state.managed.dns_upstream_service.checked_set_list(dns_upstreams).await?;
+    state.managed.dns_upstream_service.insert_many(dns_upstreams).await?;
     LandscapeApiResp::success(())
 }
 
@@ -73,7 +73,25 @@ async fn add_dns_upstream(
     State(state): State<LandscapeApp>,
     JsonBody(dns_upstream): JsonBody<DnsUpstreamConfig>,
 ) -> LandscapeApiResult<DnsUpstreamConfig> {
-    let result = state.managed.dns_upstream_service.checked_set(dns_upstream).await?;
+    let result = state.managed.dns_upstream_service.insert(dns_upstream).await?;
+    LandscapeApiResp::success(result)
+}
+
+#[utoipa::path(
+    put,
+    path = "/upstreams/{id}",
+    params(("id" = uuid::Uuid, Path)),
+    tag = "DNS Upstreams",
+    request_body = DnsUpstreamConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<DnsUpstreamConfig>))
+)]
+async fn update_dns_upstream(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<uuid::Uuid>,
+    JsonBody(mut dns_upstream): JsonBody<DnsUpstreamConfig>,
+) -> LandscapeApiResult<DnsUpstreamConfig> {
+    dns_upstream.id = id;
+    let result = state.managed.dns_upstream_service.update(dns_upstream).await?;
     LandscapeApiResp::success(result)
 }
 

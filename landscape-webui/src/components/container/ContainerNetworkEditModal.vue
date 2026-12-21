@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { upsert_container_network } from "@/api/container/native";
+import {
+  create_container_network,
+  update_container_network,
+} from "@/api/container/native";
 import type { ContainerNetwork } from "@landscape-router/types/api/schemas";
 import { useMessage } from "naive-ui";
 import { computed, ref, watch } from "vue";
@@ -91,7 +94,11 @@ async function handleSave() {
       remark: remark.value.trim(),
       update_at: updateAt.value,
     };
-    await upsert_container_network(payload);
+    if (props.network?.id) {
+      await update_container_network(props.network.id, payload);
+    } else {
+      await create_container_network(payload);
+    }
     message.success(t("container.network.save_success"));
     show.value = false;
     emit("saved");

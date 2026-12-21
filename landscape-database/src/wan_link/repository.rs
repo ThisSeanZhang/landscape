@@ -207,6 +207,10 @@ pub(crate) fn validate_carrier_bindings(
 
 #[async_trait::async_trait]
 impl RepoValidator<WanLinkConfig> for WanLinkRepository {
+    fn missing(&self, config: &WanLinkConfig) -> DbError {
+        reject(WanLinkConfigError::NotFound(config.id))
+    }
+
     async fn check_zone(
         &self,
         txn: &DatabaseTransaction,
@@ -354,6 +358,7 @@ mod tests {
     use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::iface::{
         CreateDevType, IfaceZoneType, NetworkIfaceConfig, WifiMode,
     };
@@ -436,7 +441,7 @@ mod tests {
     ) {
         provider
             .static_nat_mapping_v4_store()
-            .upsert(StaticNatMappingV4Config {
+            .upsert_unchecked(StaticNatMappingV4Config {
                 id: Uuid::new_v4(),
                 name: None,
                 enable: true,
@@ -456,8 +461,8 @@ mod tests {
 
     async fn setup() -> LandscapeDBServiceProvider {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.iface_store().upsert(iface("eth0", IfaceZoneType::Wan)).await.unwrap();
-        provider.iface_store().upsert(iface("eth1", IfaceZoneType::Wan)).await.unwrap();
+        provider.iface_store().upsert_unchecked(iface("eth0", IfaceZoneType::Wan)).await.unwrap();
+        provider.iface_store().upsert_unchecked(iface("eth1", IfaceZoneType::Wan)).await.unwrap();
         provider
     }
 
@@ -465,9 +470,9 @@ mod tests {
     async fn second_ethernet_class_link_on_same_iface_rejected() {
         let provider = setup().await;
         let repo = provider.wan_link_store();
-        repo.upsert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)).await.unwrap();
+        repo.upsert_unchecked(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)).await.unwrap();
 
-        let result = repo.checked_upsert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)).await;
+        let result = repo.insert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)).await;
         assert!(result.is_err(), "two ethernet-class links on one attach iface");
     }
 
@@ -475,9 +480,9 @@ mod tests {
     async fn pppd_stacks_alongside_ethernet_link() {
         let provider = setup().await;
         let repo = provider.wan_link_store();
-        repo.upsert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)).await.unwrap();
+        repo.upsert_unchecked(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)).await.unwrap();
 
-        let result = repo.checked_upsert(link(Uuid::new_v4(), "eth0", pppd("ppp0"))).await;
+        let result = repo.insert(link(Uuid::new_v4(), "eth0", pppd("ppp0"))).await;
         assert!(result.is_ok(), "PPPD may stack alongside an ethernet-class link");
     }
 
@@ -505,7 +510,7 @@ mod tests {
                 100,
                 Some(IfaceZoneType::Wan),
             );
-            provider.iface_store().checked_upsert(vlan).await.unwrap();
+            provider.iface_store().insert(vlan).await.unwrap();
             let repo = provider.wan_link_store();
             let direct = link(Uuid::new_v4(), "guest", kind);
             let single = Single { vid: 41, pcp: 3 };
@@ -520,18 +525,18 @@ mod tests {
                 let mut nested = direct.clone();
                 nested.vlan = tags;
                 assert!(matches!(
-                    repo.checked_upsert(nested).await,
+                    repo.insert(nested).await,
                     Err(DbError::Validation(ServiceConfigError::WanLink(
                         WanLinkConfigError::NestedVlan { .. }
                             | WanLinkConfigError::VlanUnsupportedForPppd
                     )))
                 ));
             }
-            let saved = repo.checked_upsert(direct).await.unwrap().new;
+            let saved = repo.insert(direct).await.unwrap().new;
             for tags in [single, qinq] {
                 let mut update = saved.clone();
                 update.vlan = tags;
-                assert!(repo.checked_upsert(update).await.is_err());
+                assert!(repo.update(update).await.is_err());
             }
             assert_eq!(repo.find_by_id(saved.id).await.unwrap().unwrap(), saved);
         }
@@ -573,21 +578,21 @@ mod tests {
         let repo = provider.wan_link_store();
         let mut native = link(Uuid::new_v4(), "eth0", native_pppoe());
         native.vlan = Single { vid: 41, pcp: 0 };
-        repo.checked_upsert(native).await.unwrap();
+        repo.insert(native).await.unwrap();
         let mut other = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
         other.vlan = Single { vid: 42, pcp: 0 };
         assert!(matches!(
-            repo.checked_upsert(other).await,
+            repo.insert(other).await,
             Err(DbError::Validation(ServiceConfigError::WanLink(
                 WanLinkConfigError::DuplicateEthernetLink { .. }
             )))
         ));
         for (iface, kind) in [("eth0", pppd("ppp0")), ("eth1", native_pppoe())] {
             if iface == "eth1" {
-                repo.checked_upsert(link(Uuid::new_v4(), iface, pppd("ppp1"))).await.unwrap();
+                repo.insert(link(Uuid::new_v4(), iface, pppd("ppp1"))).await.unwrap();
             }
             assert!(matches!(
-                repo.checked_upsert(link(Uuid::new_v4(), iface, kind)).await,
+                repo.insert(link(Uuid::new_v4(), iface, kind)).await,
                 Err(DbError::Validation(ServiceConfigError::WanLink(
                     WanLinkConfigError::PppoeModeConflict { .. }
                 )))
@@ -610,14 +615,14 @@ mod tests {
             }
             config.session.v4.enable = true;
             config.session.v4.model = WanLinkV4Model::Ipcp { default_router: false };
-            let saved = repo.checked_upsert(config).await.unwrap().new;
+            let saved = repo.insert(config).await.unwrap().new;
             assert_ne!(saved.link_chain_id, 0);
             assert!(chains.insert(saved.link_chain_id));
             links.push(saved);
         }
         let mut update = links[0].clone();
         update.link_chain_id = links[1].link_chain_id;
-        let saved = repo.checked_upsert(update).await.unwrap().new;
+        let saved = repo.update(update).await.unwrap().new;
         assert_eq!(saved.link_chain_id, links[0].link_chain_id);
         LandscapeDBServiceProvider::validate_init_config_can_import(InitConfig {
             ifaces: vec![iface("eth0", IfaceZoneType::Wan)],
@@ -632,9 +637,9 @@ mod tests {
     async fn duplicate_ppp_iface_name_rejected() {
         let provider = setup().await;
         let repo = provider.wan_link_store();
-        repo.upsert(link(Uuid::new_v4(), "eth0", pppd("ppp0"))).await.unwrap();
+        repo.upsert_unchecked(link(Uuid::new_v4(), "eth0", pppd("ppp0"))).await.unwrap();
 
-        let result = repo.checked_upsert(link(Uuid::new_v4(), "eth1", pppd("ppp0"))).await;
+        let result = repo.insert(link(Uuid::new_v4(), "eth1", pppd("ppp0"))).await;
         assert!(result.is_err(), "ppp iface names must be unique across links");
     }
 
@@ -655,23 +660,23 @@ mod tests {
             s_pcp: 0,
             c_pcp: 0,
         };
-        let mut wan = provider.wan_link_store().checked_upsert(wan).await.unwrap().new;
+        let mut wan = provider.wan_link_store().insert(wan).await.unwrap().new;
         let network = |vid: u16| -> LanNetworkConfig {
             serde_json::from_value(serde_json::json!({"mode":{"t":"vlan_filtering","vid":vid}}))
                 .unwrap()
         };
         for vid in [80, 90] {
             assert!(matches!(
-                networks.checked_upsert(network(vid)).await,
+                networks.insert(network(vid)).await,
                 Err(DbError::Validation(ServiceConfigError::LanNetwork(
                     LanNetworkConfigError::VidInUse { .. }
                 )))
             ));
         }
-        networks.checked_upsert(network(100)).await.unwrap();
+        networks.insert(network(100)).await.unwrap();
         wan.vlan = WanLinkVlanConfig::Single { vid: 100, pcp: 0 };
         assert!(matches!(
-            provider.wan_link_store().checked_upsert(wan).await,
+            provider.wan_link_store().update(wan).await,
             Err(DbError::Validation(ServiceConfigError::LanNetwork(
                 LanNetworkConfigError::VidInUse { vid: 100, .. }
             )))
@@ -698,10 +703,10 @@ mod tests {
             c_pcp: 0,
         };
         for vlan in [Untagged, Single { vid: 41, pcp: 0 }, Single { vid: 42, pcp: 0 }] {
-            repo.checked_upsert(tagged(vlan)).await.unwrap();
+            repo.insert(tagged(vlan)).await.unwrap();
         }
         for vlan in [qinq(41, 42), qinq(41, 43), qinq(42, 41)] {
-            repo.checked_upsert(tagged(vlan)).await.unwrap();
+            repo.insert(tagged(vlan)).await.unwrap();
         }
         for vlan in [
             Single { vid: 41, pcp: 7 },
@@ -715,7 +720,7 @@ mod tests {
             },
         ] {
             assert!(matches!(
-                repo.checked_upsert(tagged(vlan)).await,
+                repo.insert(tagged(vlan)).await,
                 Err(DbError::Validation(ServiceConfigError::WanLink(
                     WanLinkConfigError::DuplicateEthernetLink { .. }
                 )))
@@ -724,10 +729,10 @@ mod tests {
         let saved = repo.list().await.unwrap();
         let mut changed = saved.iter().find(|l| l.vlan == qinq(42, 41)).unwrap().clone();
         changed.vlan = qinq(41, 42);
-        assert!(repo.checked_upsert(changed.clone()).await.is_err());
+        assert!(repo.update(changed.clone()).await.is_err());
         assert_eq!(repo.find_by_id(changed.id).await.unwrap().unwrap().vlan, qinq(42, 41));
         changed.vlan = qinq(41, 44);
-        let updated = repo.checked_upsert(changed.clone()).await.unwrap().new;
+        let updated = repo.update(changed.clone()).await.unwrap().new;
         assert_eq!(updated.link_chain_id, changed.link_chain_id);
         assert_eq!(repo.list().await.unwrap().len(), 6);
         let mut snapshot = landscape_common::domain::init::InitConfig {
@@ -745,23 +750,23 @@ mod tests {
     async fn attach_iface_equal_to_foreign_ppp_device_rejected() {
         let provider = setup().await;
         let repo = provider.wan_link_store();
-        repo.upsert(link(Uuid::new_v4(), "eth0", pppd("ppp0"))).await.unwrap();
+        repo.upsert_unchecked(link(Uuid::new_v4(), "eth0", pppd("ppp0"))).await.unwrap();
         // Register the ppp device as a managed WAN iface so the zone check
         // passes and the cross-link rule is what rejects the write.
-        provider.iface_store().upsert(iface("ppp0", IfaceZoneType::Wan)).await.unwrap();
+        provider.iface_store().upsert_unchecked(iface("ppp0", IfaceZoneType::Wan)).await.unwrap();
 
-        let result = repo.checked_upsert(link(Uuid::new_v4(), "ppp0", WanLinkKind::Ethernet)).await;
+        let result = repo.insert(link(Uuid::new_v4(), "ppp0", WanLinkKind::Ethernet)).await;
         assert!(result.is_err(), "attach iface must not be another link's ppp device");
     }
 
     #[tokio::test]
     async fn non_wan_attach_iface_rejected_with_zone_mismatch() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.iface_store().upsert(iface("br0", IfaceZoneType::Lan)).await.unwrap();
+        provider.iface_store().upsert_unchecked(iface("br0", IfaceZoneType::Lan)).await.unwrap();
 
         let err = match provider
             .wan_link_store()
-            .checked_upsert(link(Uuid::new_v4(), "br0", WanLinkKind::Ethernet))
+            .insert(link(Uuid::new_v4(), "br0", WanLinkKind::Ethernet))
             .await
         {
             Err(err) => err,
@@ -784,12 +789,14 @@ mod tests {
     #[tokio::test]
     async fn ppp_name_conflicting_with_managed_iface_rejected_on_create() {
         let provider = setup().await;
-        provider.iface_store().upsert(iface("ppp0", IfaceZoneType::Undefined)).await.unwrap();
+        provider
+            .iface_store()
+            .upsert_unchecked(iface("ppp0", IfaceZoneType::Undefined))
+            .await
+            .unwrap();
 
-        let result = provider
-            .wan_link_store()
-            .checked_upsert(link(Uuid::new_v4(), "eth0", pppd("ppp0")))
-            .await;
+        let result =
+            provider.wan_link_store().insert(link(Uuid::new_v4(), "eth0", pppd("ppp0"))).await;
         assert!(result.is_err(), "a new ppp device must not collide with a managed iface row");
     }
 
@@ -801,21 +808,21 @@ mod tests {
         let provider = setup().await;
         let repo = provider.wan_link_store();
         let id = Uuid::new_v4();
-        repo.upsert(link(id, "eth0", pppd("ppp0"))).await.unwrap();
+        repo.upsert_unchecked(link(id, "eth0", pppd("ppp0"))).await.unwrap();
 
         // The link's own ppp device got managed (iface config row exists).
-        provider.iface_store().upsert(iface("ppp0", IfaceZoneType::Wan)).await.unwrap();
+        provider.iface_store().upsert_unchecked(iface("ppp0", IfaceZoneType::Wan)).await.unwrap();
 
         // Echo back the stored update_at like a real client, change a field.
         let mut old = repo.find_by_id(id).await.unwrap().unwrap();
         old.name = "renamed".to_string();
-        let result = repo.checked_upsert(old).await;
+        let result = repo.update(old).await;
         assert!(result.is_ok(), "unchanged ppp_iface_name is the link's own device");
 
         // Renaming onto a managed name is still rejected.
         let mut old = repo.find_by_id(id).await.unwrap().unwrap();
         old.session.kind = pppd("eth1");
-        let result = repo.checked_upsert(old).await;
+        let result = repo.update(old).await;
         assert!(result.is_err(), "a renamed ppp device colliding with a managed iface is rejected");
     }
 
@@ -828,7 +835,7 @@ mod tests {
 
         let result = provider
             .wan_link_store()
-            .checked_upsert(nat_link(Uuid::new_v4(), true, Some((32768, 65535)), None))
+            .insert(nat_link(Uuid::new_v4(), true, Some((32768, 65535)), None))
             .await;
         assert!(matches!(
             result,
@@ -851,7 +858,7 @@ mod tests {
 
         provider
             .wan_link_store()
-            .checked_upsert(nat_link(Uuid::new_v4(), false, Some((32768, 65535)), None))
+            .insert(nat_link(Uuid::new_v4(), false, Some((32768, 65535)), None))
             .await
             .unwrap();
     }
@@ -863,7 +870,7 @@ mod tests {
 
         provider
             .wan_link_store()
-            .checked_upsert(nat_link(Uuid::new_v4(), true, Some((1024, 2048)), None))
+            .insert(nat_link(Uuid::new_v4(), true, Some((1024, 2048)), None))
             .await
             .unwrap();
     }
@@ -875,7 +882,7 @@ mod tests {
 
         let result = provider
             .wan_link_store()
-            .checked_upsert(nat_link(Uuid::new_v4(), true, None, Some((10000, 20000))))
+            .insert(nat_link(Uuid::new_v4(), true, None, Some((10000, 20000))))
             .await;
         assert!(result.is_err(), "UDP mapping port must not fall in the link's udp range");
     }
@@ -885,16 +892,8 @@ mod tests {
         let provider = setup().await;
         let repo = provider.wan_link_store();
 
-        let a = repo
-            .checked_upsert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet))
-            .await
-            .unwrap()
-            .new;
-        let b = repo
-            .checked_upsert(link(Uuid::new_v4(), "eth1", WanLinkKind::Ethernet))
-            .await
-            .unwrap()
-            .new;
+        let a = repo.insert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)).await.unwrap().new;
+        let b = repo.insert(link(Uuid::new_v4(), "eth1", WanLinkKind::Ethernet)).await.unwrap().new;
 
         assert_ne!(a.link_chain_id, 0);
         assert_ne!(b.link_chain_id, 0);
@@ -906,17 +905,14 @@ mod tests {
         let provider = setup().await;
         let repo = provider.wan_link_store();
 
-        let saved = repo
-            .checked_upsert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet))
-            .await
-            .unwrap()
-            .new;
+        let saved =
+            repo.insert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)).await.unwrap().new;
         let original = saved.link_chain_id;
         assert_ne!(original, 0);
 
         let mut update = saved;
         update.link_chain_id = 0;
-        let updated = repo.checked_upsert(update).await.unwrap().new;
+        let updated = repo.update(update).await.unwrap().new;
         assert_eq!(updated.link_chain_id, original, "chain id is immutable after creation");
     }
 
@@ -926,15 +922,15 @@ mod tests {
         let path = dir.path().join("chain_alloc.db");
 
         let provider_a = LandscapeDBServiceProvider::file_test_db(&path).await;
-        provider_a.iface_store().upsert(iface("eth0", IfaceZoneType::Wan)).await.unwrap();
-        provider_a.iface_store().upsert(iface("eth1", IfaceZoneType::Wan)).await.unwrap();
+        provider_a.iface_store().upsert_unchecked(iface("eth0", IfaceZoneType::Wan)).await.unwrap();
+        provider_a.iface_store().upsert_unchecked(iface("eth1", IfaceZoneType::Wan)).await.unwrap();
         let provider_b = LandscapeDBServiceProvider::file_test_db(&path).await;
 
         let repo_a = provider_a.wan_link_store();
         let repo_b = provider_b.wan_link_store();
         let (a, b) = tokio::join!(
-            repo_a.checked_upsert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)),
-            repo_b.checked_upsert(link(Uuid::new_v4(), "eth1", WanLinkKind::Ethernet)),
+            repo_a.insert(link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet)),
+            repo_b.insert(link(Uuid::new_v4(), "eth1", WanLinkKind::Ethernet)),
         );
 
         let a = a.unwrap().new;

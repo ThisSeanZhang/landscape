@@ -1,3 +1,4 @@
+use landscape_common::database::store::InternalConfigStore;
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -490,11 +491,11 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
     let name = landscape_common::LANDSCAPE_DEFAULT_LAN_NAME.to_string();
     let store = db_store_provider.iface_store();
     for cfg in &default_configs {
-        store.upsert(cfg.clone()).await?;
+        store.upsert_unchecked(cfg.clone()).await?;
     }
     db_store_provider
         .lan_network_store()
-        .checked_upsert(LanNetworkConfig {
+        .insert(LanNetworkConfig {
             id: lan_network_id,
             name: name.clone(),
             mode: landscape_common::domain::lan::network::LanNetworkMode::Interface {
@@ -515,10 +516,10 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
             update_at: now,
         })
         .collect();
-    db_store_provider.lan_network_member_store().checked_upsert_many(members).await?;
+    db_store_provider.lan_network_member_store().insert_many(members).await?;
     db_store_provider
         .dhcp_v4_server_store()
-        .checked_upsert(DHCPv4ServiceConfig::new(lan_network_id))
+        .insert(DHCPv4ServiceConfig::new(lan_network_id))
         .await?;
     write_init_lock(home_path)?;
 

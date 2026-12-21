@@ -561,7 +561,7 @@ test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape
         enable: false,
         config: { mode: "slaac", ra_flag: {}, prefix_groups: [] },
       };
-    if (path === "lan_ipv6" && req.method() === "PUT") {
+    if (path === "lan_ipv6/" + id && req.method() === "PUT") {
       expect(req.postDataJSON()).toMatchObject({
         lan_network_id: id,
         enable: true,
@@ -658,7 +658,7 @@ test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape
   await expect(
     panel.getByRole("button", { name: /LAN IPv6.*Running/ }),
   ).toBeVisible();
-  expect(writes).toEqual(["lan-networks", "lan_ipv6"]);
+  expect(writes).toEqual(["lan-networks", "lan_ipv6/" + id]);
   await select("veth0");
   await expect(panel).toContainText("docker0");
   await expect(panel.getByTestId("topology-detach-controller")).toHaveCount(0);

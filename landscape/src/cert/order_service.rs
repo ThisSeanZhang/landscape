@@ -1,3 +1,4 @@
+use landscape_common::database::store::WriteMode;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
@@ -417,8 +418,9 @@ impl CertService {
 
     /// Create or update a certificate. For Manual type with certificate present,
     /// parse the cert to extract domains/expiry/issued_at and set status to Valid.
-    pub async fn create_or_update_cert(
+    pub async fn write_cert(
         &self,
+        mode: WriteMode,
         mut config: CertConfig,
     ) -> Result<CertConfig, CertError> {
         use landscape_common::domain::cert::order::normalize_cert_domains;
@@ -502,7 +504,7 @@ impl CertService {
             }
         }
 
-        Ok(self.checked_set(config).await?)
+        Ok(self.write(config, mode).await?)
     }
 
     async fn resolve_dns_provider_profile(

@@ -127,6 +127,7 @@ mod tests {
     use landscape_common::database::ServiceConfigError;
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::cert::order::{
         AcmeCertConfig, CertConfig, CertType, ChallengeType, DnsProviderConfig,
     };
@@ -150,33 +151,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checked_upsert_rejects_manual_provider_and_duplicate_names() {
+    async fn insert_rejects_manual_provider_and_duplicate_names() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = provider.dns_provider_profile_store();
 
         let mut manual = cf_profile("manual");
         manual.provider_config = DnsProviderConfig::Manual;
         assert!(matches!(
-            store.checked_upsert(manual).await,
+            store.insert(manual).await,
             Err(DbError::Validation(ServiceConfigError::DnsProviderProfile(
                 DnsProviderProfileConfigError::ManualNotAllowed
             )))
         ));
 
-        let saved = store.checked_upsert(cf_profile("  primary-cf  ")).await.unwrap().new;
+        let saved = store.insert(cf_profile("  primary-cf  ")).await.unwrap().new;
         assert_eq!(saved.name, "primary-cf");
 
         assert!(matches!(
-            store.checked_upsert(cf_profile("primary-cf")).await,
+            store.insert(cf_profile("primary-cf")).await,
             Err(DbError::Validation(ServiceConfigError::DnsProviderProfile(
                 DnsProviderProfileConfigError::NameConflict(_)
             )))
         ));
 
         // Intra-batch cross-row conflict must reject the second item and roll back the first.
-        let result = store
-            .checked_upsert_many(vec![cf_profile("batch-dup"), cf_profile("  batch-dup ")])
-            .await;
+        let result =
+            store.insert_many(vec![cf_profile("batch-dup"), cf_profile("  batch-dup ")]).await;
         assert!(matches!(
             result,
             Err(DbError::Validation(ServiceConfigError::DnsProviderProfile(
@@ -190,7 +190,7 @@ mod tests {
     async fn delete_rejects_profile_referenced_by_ddns_or_cert() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let store = provider.dns_provider_profile_store();
-        let saved = store.checked_upsert(cf_profile("in-use")).await.unwrap().new;
+        let saved = store.insert(cf_profile("in-use")).await.unwrap().new;
 
         let job = DdnsJob {
             id: Uuid::new_v4(),
@@ -204,7 +204,7 @@ mod tests {
             records: vec![DdnsRecordConfig { name: "@".to_string(), enable: true }],
             update_at: 0.0,
         };
-        provider.ddns_job_store().upsert(job.clone()).await.unwrap();
+        provider.ddns_job_store().upsert_unchecked(job.clone()).await.unwrap();
 
         assert!(matches!(
             store.delete_and_get(saved.id).await,
@@ -237,7 +237,7 @@ mod tests {
             for_gateway: false,
             update_at: 0.0,
         };
-        provider.cert_store().upsert(cert.clone()).await.unwrap();
+        provider.cert_store().upsert_unchecked(cert.clone()).await.unwrap();
 
         assert!(matches!(
             store.delete_and_get(saved.id).await,

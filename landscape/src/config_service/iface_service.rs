@@ -236,7 +236,7 @@ impl IfaceManagerService {
         // The repository enforces LAN ownership, including existing direct bindings.
         config.zone_type = request.zone;
         config.lifecycle = request.lifecycle;
-        self.checked_set(config).await?;
+        self.insert(config).await?;
         Ok(())
     }
 
@@ -332,7 +332,7 @@ impl IfaceManagerService {
             vlan_config.vlan_id,
         )?;
 
-        let saved = self.checked_set(vlan_info).await?;
+        let saved = self.insert(vlan_info).await?;
 
         if !create_vlan_with_state(
             &saved.name,
@@ -652,6 +652,7 @@ impl ConfigStoreController for IfaceManagerService {
 mod tests {
     use landscape_common::database::ServiceConfigError;
     use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::lan::wifi::WifiServiceConfig;
 
     use super::*;
@@ -665,7 +666,7 @@ mod tests {
 
     async fn seed_wifi(db: &LandscapeDBServiceProvider, name: &str) -> WifiServiceConfig {
         db.wifi_service_store()
-            .upsert(WifiServiceConfig {
+            .upsert_unchecked(WifiServiceConfig {
                 iface_name: name.to_owned(),
                 enable: false,
                 config: String::new(),
@@ -685,7 +686,7 @@ mod tests {
         port.create_dev_type = CreateDevType::NoNeedToCreate;
         port.controller_name = Some("br-own".into());
         let name = port.name.clone();
-        db.iface_store().checked_upsert(port).await.unwrap();
+        db.iface_store().insert(port).await.unwrap();
         assert!(svc.delete_offline_iface(name.clone()).await.is_err());
         let detach = AddController {
             link_name: name.clone(),
@@ -775,7 +776,7 @@ mod tests {
         // A dummy stands in for a previously managed physical port in this namespace.
         for name in ["br-own", "p0"] {
             let iface = get_iface_by_name(name).await.unwrap();
-            svc.checked_set(from_live_iface(&iface, &[])).await.unwrap();
+            svc.insert(from_live_iface(&iface, &[])).await.unwrap();
         }
         let bridge = get_iface_by_name("br-own").await.unwrap().index;
         let detach = AddController {
@@ -871,7 +872,7 @@ mod tests {
             "mode": {"t":"interface","iface_name":name,"create_bridge":false}
         }))
         .unwrap();
-        db.lan_network_store().checked_upsert(lan).await.unwrap();
+        db.lan_network_store().insert(lan).await.unwrap();
         let wifi = seed_wifi(&db, &name).await;
         let request = ManageIface {
             zone: IfaceZoneType::Lan,
@@ -974,7 +975,7 @@ mod tests {
         let mut port = NetworkIfaceConfig::crate_bridge("vport".into(), None);
         port.create_dev_type = CreateDevType::NoNeedToCreate;
         port.lifecycle = IfaceLifecycle::External;
-        svc.checked_set(port).await.unwrap();
+        svc.insert(port).await.unwrap();
         assert!(
             svc.change_zone(ChangeZone {
                 iface_name: "vport".into(),
@@ -997,12 +998,12 @@ mod tests {
         let mut iface = NetworkIfaceConfig::crate_bridge(name.clone(), Some(IfaceZoneType::Lan));
         iface.create_dev_type = CreateDevType::NoNeedToCreate;
         iface.lifecycle = landscape_common::domain::iface::IfaceLifecycle::External;
-        svc.checked_set(iface).await.unwrap();
+        svc.insert(iface).await.unwrap();
         let lan = serde_json::from_value(serde_json::json!({
             "mode":{"t":"vlan_filtering","vid":42}, "name":"test"
         }))
         .unwrap();
-        let id = provider.lan_network_store().checked_upsert(lan).await.unwrap().new.id;
+        let id = provider.lan_network_store().insert(lan).await.unwrap().new.id;
         let members = provider.lan_network_member_store();
         let binding = members.save_member(id, name.clone(), false, None).await.unwrap();
 
@@ -1063,7 +1064,7 @@ mod tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let svc = service_without_boot_init(provider);
 
-        svc.checked_set(NetworkIfaceConfig {
+        svc.insert(NetworkIfaceConfig {
             name: "eth_mock0".to_string(),
             lifecycle: landscape_common::domain::iface::IfaceLifecycle::External,
             create_dev_type: CreateDevType::NoNeedToCreate,
@@ -1098,7 +1099,7 @@ mod tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let svc = service_without_boot_init(provider);
 
-        svc.checked_set(NetworkIfaceConfig {
+        svc.insert(NetworkIfaceConfig {
             name: "eth_mock0".to_string(),
             lifecycle: landscape_common::domain::iface::IfaceLifecycle::External,
             create_dev_type: CreateDevType::NoNeedToCreate,
@@ -1154,7 +1155,7 @@ mod tests {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
         let svc = service_without_boot_init(provider);
 
-        svc.checked_set(NetworkIfaceConfig {
+        svc.insert(NetworkIfaceConfig {
             name: "eth_mock0".to_string(),
             lifecycle: landscape_common::domain::iface::IfaceLifecycle::External,
             create_dev_type: CreateDevType::NoNeedToCreate,
@@ -1168,7 +1169,7 @@ mod tests {
         .await
         .unwrap();
 
-        svc.checked_set(NetworkIfaceConfig::create_vlan(
+        svc.insert(NetworkIfaceConfig::create_vlan(
             "vlan100".to_string(),
             "nonexistent_parent_xyz".to_string(),
             100,

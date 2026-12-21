@@ -2,6 +2,7 @@ import {
   getGeoSites,
   getGeoRule,
   addGeoSite,
+  updateGeoSite,
   addManyGeoSites,
   delGeoSite,
   getGeoSiteCache,
@@ -41,10 +42,17 @@ export async function get_geo_site_config(
   return getGeoRule(id);
 }
 
-export async function push_geo_site_config(
+export async function create_geo_site_config(
   config: GeoSiteSourceConfig,
 ): Promise<void> {
   await addGeoSite(config);
+}
+
+export async function update_geo_site_config(
+  id: string,
+  config: GeoSiteSourceConfig,
+): Promise<void> {
+  await updateGeoSite(id, config);
 }
 
 export async function push_many_geo_site_rule(

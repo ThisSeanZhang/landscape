@@ -111,7 +111,7 @@ async fn create_wan_link(
     // id/update_at are server-assigned by the DTO conversion.
     let payload: WanLinkConfig = payload.into();
     validate_wan_link(&payload, None).await?;
-    LandscapeApiResp::success(state.managed.wan_link_service.handle_service_config(payload).await?)
+    LandscapeApiResp::success(state.managed.wan_link_service.insert_service_config(payload).await?)
 }
 
 #[utoipa::path(
@@ -137,7 +137,7 @@ async fn update_wan_link(
     let mut payload: WanLinkConfig = body.into();
     payload.id = id;
     validate_wan_link(&payload, Some(&old)).await?;
-    LandscapeApiResp::success(state.managed.wan_link_service.handle_service_config(payload).await?)
+    LandscapeApiResp::success(state.managed.wan_link_service.update_service_config(payload).await?)
 }
 
 #[utoipa::path(

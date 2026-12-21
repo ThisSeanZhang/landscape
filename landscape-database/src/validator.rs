@@ -24,6 +24,11 @@ pub(crate) fn reject(err: impl Into<ServiceConfigError>) -> DbError {
 /// upgrades retry cleanly.
 #[async_trait::async_trait]
 pub(crate) trait RepoValidator<D>: Send + Sync {
+    /// Domain-specific error for an update of a deleted or unknown row.
+    fn missing(&self, _config: &D) -> DbError {
+        DbError::Validation(ServiceConfigError::NotFound { service_name: "Config" })
+    }
+
     /// Zone-aware domains delegate to [`check_zone`]; non-zone domains return `Ok(())`.
     async fn check_zone(&self, txn: &DatabaseTransaction, config: &D) -> Result<(), DbError>;
 
@@ -139,7 +144,7 @@ async fn ppp_iface_is_declared<C: ConnectionTrait>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::database::store::ConfigStore;
+    use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::iface::zone::ServiceKind;
     use landscape_common::domain::iface::{CreateDevType, NetworkIfaceConfig, WifiMode};
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
@@ -204,8 +209,12 @@ mod tests {
     #[tokio::test]
     async fn ppp_iface_declared_by_a_wan_link_is_accepted() {
         let provider = LandscapeDBServiceProvider::mem_test_db().await;
-        provider.iface_store().upsert(wan_iface("ens6")).await.unwrap();
-        provider.wan_link_store().upsert(pppd_link("ens6", "ppp-ens6-1i73")).await.unwrap();
+        provider.iface_store().upsert_unchecked(wan_iface("ens6")).await.unwrap();
+        provider
+            .wan_link_store()
+            .upsert_unchecked(pppd_link("ens6", "ppp-ens6-1i73"))
+            .await
+            .unwrap();
 
         let probe = PppProbe("ppp-ens6-1i73".to_string());
         assert!(check_zone(&provider.database(), &probe).await.is_ok());

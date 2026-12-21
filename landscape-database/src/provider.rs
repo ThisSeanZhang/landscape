@@ -192,7 +192,7 @@ macro_rules! define_store {
                 txn: &DatabaseTransaction,
                 mut cfg: InitConfig,
             ) -> Result<(), DbError> {
-                // Imports insert active models directly, bypassing checked_upsert.
+                // Imports insert active models directly, bypassing validated writes.
                 crate::enrolled_device::tag::prepare_import(&mut cfg)?;
                 crate::lan_network::detach::before_import(txn).await?;
                 for iface in &mut cfg.ifaces {

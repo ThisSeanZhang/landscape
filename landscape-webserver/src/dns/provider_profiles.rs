@@ -55,7 +55,7 @@ async fn create_provider_profile(
     State(app): State<LandscapeApp>,
     JsonBody(payload): JsonBody<DnsProviderProfile>,
 ) -> LandscapeApiResult<DnsProviderProfile> {
-    LandscapeApiResp::success(app.managed.dns_provider_profile_service.checked_set(payload).await?)
+    LandscapeApiResp::success(app.managed.dns_provider_profile_service.insert(payload).await?)
 }
 
 #[utoipa::path(
@@ -88,7 +88,7 @@ async fn update_provider_profile(
     JsonBody(mut payload): JsonBody<DnsProviderProfile>,
 ) -> LandscapeApiResult<DnsProviderProfile> {
     payload.id = id;
-    LandscapeApiResp::success(app.managed.dns_provider_profile_service.checked_set(payload).await?)
+    LandscapeApiResp::success(app.managed.dns_provider_profile_service.update(payload).await?)
 }
 
 #[utoipa::path(

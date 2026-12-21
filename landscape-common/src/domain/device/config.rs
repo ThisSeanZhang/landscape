@@ -74,10 +74,10 @@ pub struct EnrolledDevice {
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub tag_ids: Vec<Uuid>,
 
-    /// Names created or reused atomically on save. Old snapshots used "tag" for names.
-    #[serde(default, alias = "tag", skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "openapi", schema(required = false))]
-    pub new_tags: Vec<String>,
+    /// Only configuration import resolves legacy tag names. Live edits use tag_ids.
+    #[serde(default, rename = "tag", alias = "new_tags", skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(ignore))]
+    pub legacy_tags: Vec<String>,
 
     /// Per-device custom DHCP options (override global DHCP server custom_options)
     /// 注意：此字段的修改需要重启 DHCP 服务才能生效。
@@ -128,6 +128,9 @@ impl LandscapeDBStore<Uuid> for EnrolledDevice {
 
 impl ValidatableConfig for EnrolledDevice {
     fn validate(&self) -> Result<(), ServiceConfigError> {
+        if !self.legacy_tags.is_empty() {
+            return Err(EnrolledDeviceConfigError::TagIdsRequired.into());
+        }
         self.icon.validate()?;
         validate_custom_options(&self.dhcp_custom_options)?;
         validate_filter_options(&self.dhcp_filter_options)?;

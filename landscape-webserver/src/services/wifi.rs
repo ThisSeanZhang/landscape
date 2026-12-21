@@ -16,8 +16,12 @@ use crate::{api::LandscapeApiResp, error::LandscapeApiResult};
 pub fn get_wifi_service_paths() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new()
         .routes(routes!(get_all_iface_service_status))
-        .routes(routes!(handle_service_config))
-        .routes(routes!(get_iface_service_config, delete_and_stop_iface_service))
+        .routes(routes!(create_wifi_config))
+        .routes(routes!(
+            get_iface_service_config,
+            update_wifi_config,
+            delete_and_stop_iface_service
+        ))
 }
 
 #[utoipa::path(
@@ -52,18 +56,35 @@ async fn get_iface_service_config(
 }
 
 #[utoipa::path(
-    put,
+    post,
     path = "/wifi",
     tag = "WiFi",
-    operation_id = "handle_wifi_service_config",
     request_body = WifiServiceConfig,
     responses((status = 200, description = "Success"))
 )]
-async fn handle_service_config(
+async fn create_wifi_config(
     State(state): State<LandscapeApp>,
     JsonBody(config): JsonBody<WifiServiceConfig>,
 ) -> LandscapeApiResult<()> {
-    state.managed.wifi_service.handle_service_config(config).await?;
+    state.managed.wifi_service.insert_service_config(config).await?;
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    put,
+    path = "/wifi/{iface_name}",
+    params(("iface_name" = String, Path)),
+    tag = "WiFi",
+    request_body = WifiServiceConfig,
+    responses((status = 200, description = "Success"))
+)]
+async fn update_wifi_config(
+    State(state): State<LandscapeApp>,
+    Path(iface_name): Path<String>,
+    JsonBody(mut config): JsonBody<WifiServiceConfig>,
+) -> LandscapeApiResult<()> {
+    config.iface_name = iface_name;
+    state.managed.wifi_service.update_service_config(config).await?;
     LandscapeApiResp::success(())
 }
 

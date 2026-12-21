@@ -2,6 +2,7 @@ import {
   listCertAccounts,
   getCertAccount,
   createCertAccount,
+  updateCertAccount,
   deleteCertAccount,
   registerCertAccount,
   verifyCertAccount,
@@ -17,10 +18,17 @@ export async function get_cert_account(id: string): Promise<CertAccountConfig> {
   return getCertAccount(id);
 }
 
-export async function push_cert_account(
+export async function create_cert_account(
   config: CertAccountConfig,
 ): Promise<CertAccountConfig> {
   return createCertAccount(config);
+}
+
+export async function update_cert_account(
+  id: string,
+  config: CertAccountConfig,
+): Promise<CertAccountConfig> {
+  return updateCertAccount(id, config);
 }
 
 export async function delete_cert_account(id: string): Promise<void> {
