@@ -47,13 +47,21 @@ export function externalBridgePorts(
   );
 }
 
+interface LanInventoryPort {
+  name: string;
+  dev?: NetDev;
+  configured: boolean;
+  tagged?: boolean;
+  external?: boolean;
+}
+
 export interface LanInventoryEntry {
   key: string;
   name: string;
   iface: string;
   lan?: LanNetworkConfig;
   bridge?: VirtualBridgeEntry;
-  memberNames: string[];
+  ports: LanInventoryPort[];
   missing: boolean;
 }
 
@@ -68,11 +76,43 @@ export function buildLanInventory(
     devices &&
     new Set(devices.filter((d) => d.present && !d.virtual).map((d) => d.name));
   const unbound = new Map(bridges.map((bridge) => [bridge.dev.name, bridge]));
-  const members = new Map<string, string[]>();
-  for (const { lan_network_id, iface_name } of topology.members) {
-    const names = members.get(lan_network_id) ?? [];
-    names.push(iface_name);
-    members.set(lan_network_id, names);
+  const byName = new Map(devices?.map((dev) => [dev.name, dev]));
+  const members = new Map<string, LanTopology["members"]>();
+  for (const member of topology.members) {
+    const group = members.get(member.lan_network_id) ?? [];
+    group.push(member);
+    members.set(member.lan_network_id, group);
+  }
+
+  function portsFor(lan?: LanNetworkConfig, bridge?: VirtualBridgeEntry) {
+    // Keep saved members even when the adapter or the bridge is missing.
+    const ports = new Map<string, LanInventoryPort>();
+    const configured = lan?.id ? members.get(lan.id) : undefined;
+    for (const member of configured ?? []) {
+      const name = member.iface_name;
+      ports.set(name, {
+        name,
+        dev: byName.get(name),
+        configured: true,
+        tagged: lan?.mode.t === "vlan_filtering" ? !!member.tagged : undefined,
+      });
+    }
+    if (bridge) {
+      const configuredNames =
+        lan?.mode.t === "interface" && lan.mode.create_bridge
+          ? [...ports.keys()]
+          : undefined;
+      const external = new Set(externalBridgePorts(bridge, configuredNames));
+      for (const dev of bridge.members) {
+        ports.set(dev.name, {
+          name: dev.name,
+          dev,
+          configured: ports.has(dev.name),
+          external: external.has(dev),
+        });
+      }
+    }
+    return sortByName([...ports.values()]);
   }
   const rows: LanInventoryEntry[] = topology.networks.map((lan) => {
     const iface = lanIface(lan);
@@ -89,7 +129,7 @@ export function buildLanInventory(
         : lan.mode.t === "interface" &&
           !lan.mode.create_bridge &&
           present?.has(iface) === false,
-      memberNames: lan.id ? (members.get(lan.id) ?? []) : [],
+      ports: portsFor(lan, bridge),
     };
   });
   for (const [iface, bridge] of unbound) {
@@ -98,7 +138,7 @@ export function buildLanInventory(
       name: iface,
       iface,
       bridge,
-      memberNames: [],
+      ports: portsFor(undefined, bridge),
       missing: !bridge.dev.present,
     });
   }

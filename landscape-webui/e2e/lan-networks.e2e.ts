@@ -2,6 +2,12 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import type { LanTopology } from "@landscape-router/types/api/schemas";
 
+function networkBranch(page: Page, name: string) {
+  return page.locator(".network-section .tree-branch").filter({
+    has: page.locator(".lan-row").getByText(name, { exact: true }),
+  });
+}
+
 test("saves one LAN or one interface and blocks occupied VIDs", async ({
   page,
 }) => {
@@ -117,6 +123,10 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
         status: 409,
         json: { error_id: "config.conflict" },
       });
+    } else if (path === "lan-networks/" + id && req.method() === "PUT") {
+      expect(req.postDataJSON().update_at).toBe(saved.networks[0].update_at);
+      data = saved.networks[0] = { ...req.postDataJSON(), update_at: 7 };
+      changes.push(path);
     } else if (path === "lan/networks")
       data = saved.networks.map((n) => ({
         ...n,
@@ -180,8 +190,11 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
   const search = page.locator(".physical-search input");
   await search.fill("Office");
   await expect(
-    page.locator(".tree-name").filter({ hasText: /^lan0$/ }),
+    page.locator(".nic-list .tree-name").filter({ hasText: /^lan0$/ }),
   ).toBeVisible();
+  await expect(
+    page.locator(".network-section .is-child .tree-name"),
+  ).toHaveText("lan0");
   await expect(
     page.locator(".tree-name").filter({ hasText: /^lan1$/ }),
   ).toHaveCount(0);
@@ -198,15 +211,37 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
   ).toBeVisible();
   await page.locator(".lan-row").getByText("Office", { exact: true }).click();
   const app = page.locator("body");
-  await expect(
-    app.getByText("XDP not enabled for this interface"),
-  ).toBeVisible();
+  await expect(networkBranch(page, "Office").locator(".runtime")).toHaveCount(
+    0,
+  );
   const btn = (name: string) => app.getByRole("button", { name, exact: true });
   const apply = app
     .locator(".editor")
     .getByRole("button", { name: "Save LAN", exact: true });
   const confirm = () =>
     page.locator(".n-popconfirm").getByRole("button").last().click();
+  const editor = app.locator(".editor");
+  const edit = btn("Edit LAN");
+  await expect(editor.locator(".lan-summary")).toContainText("VLAN network");
+  const routing = editor
+    .locator(".lan-summary dt", { hasText: "LAN routing" })
+    .locator("+ dd");
+  await expect(routing).toHaveText("Disabled");
+  await expect(routing.locator("svg")).toBeVisible();
+  await expect(editor.locator(".runtime")).toHaveCount(0);
+  await expect(editor.locator("input")).toHaveCount(0);
+  await expect(btn("Remove LAN")).toHaveCount(0);
+  await edit.click();
+  await expect(apply).toBeDisabled();
+  await btn("Cancel").click();
+  await expect(editor.locator(".lan-summary")).toBeVisible();
+  await edit.click();
+  await app.getByLabel("Network name").fill("Do not save");
+  await btn("Discard").click();
+  await confirm();
+  await expect(editor.locator("strong").first()).toHaveText("Office");
+  await expect(editor.locator("input")).toHaveCount(0);
+  expect(changes).toEqual([]);
   const orphan = app.locator(".orphan-lan");
   for (const group of [orphan, app.locator(".orphan-wan")]) {
     await expect(group.locator(".tree-section__count")).toHaveText("1");
@@ -241,13 +276,13 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
   );
   await page.getByRole("button", { name: "Manage LAN" }).click();
   await expect(page).toHaveURL(/topology\/physical/);
-  await expect(app.getByLabel("Network name")).toHaveValue("Office");
+  await expect(app.locator(".editor strong").first()).toHaveText("Office");
   await page.getByRole("tab", { name: "Interface Management" }).click();
   await page
     .getByRole("button", { name: "Office · Native 10", exact: true })
     .first()
     .click();
-  await expect(app.getByLabel("Network name")).toHaveValue("Office");
+  await expect(app.locator(".editor strong").first()).toHaveText("Office");
   await expect(
     app.getByRole("button", { name: /LAN Route|Static routes/ }),
   ).toHaveCount(0);
@@ -289,6 +324,8 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
   await apply.click();
   await expect(apply).toBeHidden();
   expect(changes).toEqual(["lan-networks"]);
+  await expect(routing).toHaveText("Enabled");
+  await expect(routing.locator("svg")).toHaveCount(0);
   const pick = async (text: string) => {
     await page
       .locator(".n-base-select-option")
@@ -296,23 +333,25 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
       .last()
       .click();
   };
-  await expect(app.locator(".editor .iface")).toHaveCount(0);
-  await btn("Add interface").click();
+  const guestBranch = networkBranch(page, "Guest");
+  await expect(guestBranch.locator(".is-child")).toHaveCount(0);
+  await guestBranch.getByRole("button", { name: "Add interface" }).click();
   const memberDialog = app.locator(".member-dialog");
   await memberDialog.locator(".n-select").click();
   await pick("lan1.30");
-  await expect(
-    memberDialog.getByText("Tagged", { exact: true }).locator(".."),
-  ).toHaveClass(/disabled/);
+  const nativeMode = memberDialog.getByRole("radio", { name: "Native" });
+  const taggedMode = memberDialog.getByRole("radio", { name: "Tagged" });
+  await expect(taggedMode).toBeDisabled();
+  await expect(nativeMode).toBeChecked();
   await memberDialog.locator(".n-select").click();
   await pick("lan0");
-  await expect(
-    memberDialog.getByText("Native", { exact: true }).locator(".."),
-  ).toHaveClass(/disabled/);
+  await expect(nativeMode).toBeDisabled();
+  await expect(taggedMode).toBeChecked();
   expect(changes).toHaveLength(1);
   await btn("Save").click();
   await expect.poll(() => changes.length).toBe(2);
-  await expect(app.locator(".editor .iface")).toHaveCount(1);
+  await expect(guestBranch.locator(".is-child")).toHaveCount(1);
+  await expect(guestBranch.locator(".is-child")).toContainText("Tagged");
   await app
     .locator(".tree-name")
     .filter({ hasText: /^lan1$/ })
@@ -331,16 +370,16 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
   await btn("Save").click();
   const membership = app.locator(".membership").filter({ hasText: "Guest" });
   await membership.getByRole("button", { name: /Guest/ }).click();
-  await expect(app.getByLabel("Network name")).toHaveValue("Guest");
+  await expect(app.locator(".editor strong").first()).toHaveText("Guest");
   await expect.poll(() => changes.length).toBe(3);
   expect(changes.slice(1)).toEqual([
     "lan-networks/ifaces/lan0",
     "lan-networks/ifaces/lan1",
   ]);
   expect(saved.members).toHaveLength(3);
-  const lan1 = app.locator(".editor .iface").filter({ hasText: "lan1" });
+  const lan1 = guestBranch.locator(".is-child").filter({ hasText: "lan1" });
   const action = async (label: string) => {
-    await lan1.locator("button[aria-label]").click();
+    await lan1.getByRole("button", { name: "Actions · lan1" }).click();
     await page.locator(".n-dropdown-option").filter({ hasText: label }).click();
   };
   const switchToTagged = async () => {
@@ -361,6 +400,7 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
   await memberDialog.getByRole("button", { name: "Remove from LAN" }).click();
   await expect(lan1).toHaveCount(0);
   expect(saved.members.map((m) => m.iface_name)).toEqual(["lan0", "lan0"]);
+  await edit.click();
   await btn("Remove LAN").click();
   await confirm();
   await expect(page.locator(".lan-row")).toHaveCount(1);
@@ -403,7 +443,9 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
       create_bridge: bridge,
     });
     if (bridge) {
-      await btn("Add interface").click();
+      await networkBranch(page, name)
+        .getByRole("button", { name: "Add interface" })
+        .click();
       await memberDialog.locator(".n-select").click();
       await expect(
         page.locator(".n-base-select-option").filter({ hasText: "lan0" }),
@@ -411,8 +453,13 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
       await page.keyboard.press("Escape");
       await btn("Cancel").click();
     } else {
-      await expect(btn("Add interface")).toHaveCount(0);
+      await expect(
+        networkBranch(page, name).getByRole("button", {
+          name: "Add interface",
+        }),
+      ).toHaveCount(0);
     }
+    await edit.click();
     await btn("Remove LAN").click();
     await confirm();
     await expect(page.locator(".lan-row")).toHaveCount(1);
@@ -420,12 +467,21 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
     await page.locator(".lan-row").getByText("Office", { exact: true }).click();
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(app.getByLabel("Network name")).toBeInViewport();
+  await expect(edit).toBeInViewport();
   await expect(apply).toBeHidden();
   await expect(
     app.getByRole("button", { name: /DHCPv4.*Running/ }),
   ).toBeVisible();
+  await edit.click();
+  await expect(app.getByLabel("Network name")).toBeInViewport();
+  await app.getByLabel("Network name").fill("Work");
+  await apply.click();
+  await expect(edit).toBeVisible();
+  await expect(editor.locator("strong").first()).toHaveText("Work");
+  await expect(editor.locator("input")).toHaveCount(0);
+  expect(changes[changes.length - 1]).toBe("lan-networks/" + id);
   stale = true;
+  await edit.click();
   await app.getByLabel("Network name").fill("Keep edits");
   await expect(apply).toBeInViewport();
   await apply.click();
@@ -609,7 +665,7 @@ test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape
   await panel.getByLabel("Network name").fill("Containers");
   expect(writes).toEqual([]);
   await page.getByRole("button", { name: "Save LAN" }).click();
-  await expect(panel.getByRole("button", { name: "Remove LAN" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Edit LAN" })).toBeVisible();
   expect(topology.networks[0].mode).toEqual({
     t: "interface",
     iface_name: "docker0",
@@ -632,7 +688,11 @@ test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape
   await expect(modal.getByText(/will remain in the LAN zone/)).toBeVisible();
   await modal.getByRole("button", { name: "Cancel" }).click();
   await expect(modal).toHaveCount(0);
-  await expect(panel.locator(".iface")).toContainText("veth0");
+  await expect(panel).not.toContainText("veth0");
+  await expect(group.locator(".is-child")).toContainText("veth0");
+  await expect(
+    group.locator(".is-child").getByRole("button", { name: /Actions/ }),
+  ).toHaveCount(0);
   const toggle = docker.locator(".tree-toggle");
   await toggle.click();
   await expect(group.locator(".is-child")).toHaveCount(0);
@@ -645,7 +705,9 @@ test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape
   }
   await search.clear();
   await select("Containers");
-  await expect(panel.getByLabel("Network name")).toHaveValue("Containers");
+  await expect(panel.locator(".editor strong").first()).toHaveText(
+    "Containers",
+  );
   await expect(create).toHaveCount(0);
   await panel.getByRole("button", { name: /LAN IPv6.*Disabled/ }).click();
   const dialog = page.getByRole("dialog");
@@ -777,17 +839,28 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
   await expect(owned).toContainText("Managed bridge");
   await expect(owned.getByRole("button", create)).toHaveCount(0);
   await owned.locator(".tree-name").click();
-  await expect(panel.getByLabel("Network name")).toHaveValue("br-2");
-  await expect(panel.getByLabel("Bridge name")).toHaveValue("br-3");
+  await expect(panel.locator(".editor strong").first()).toHaveText("br-2");
+  await expect(panel.locator(".lan-summary")).toContainText("br-3");
+  await expect(panel.locator(".editor input")).toHaveCount(0);
   await expect(
-    panel.getByRole("button", { name: "Add interface" }),
+    owned.getByRole("button", { name: "Add interface" }),
   ).toBeVisible();
   await expect(panel).toContainText("Managed bridge");
   await expect(panel).toContainText("External ports (veth123)");
-  await expect(panel).toContainText("Managed ports (0)");
+  await expect(
+    panel.getByRole("button", { name: "Add interface" }),
+  ).toHaveCount(0);
+  await expect(
+    group
+      .locator(".is-child")
+      .filter({ hasText: "veth123" })
+      .getByRole("button", { name: /Actions/ }),
+  ).toHaveCount(0);
   await expect(
     page.locator(".tree-name").filter({ hasText: "veth123" }),
   ).toHaveCount(1);
+  await panel.getByRole("button", { name: "Edit LAN" }).click();
+  await expect(panel.getByLabel("Bridge name")).toHaveValue("br-3");
   await expect(
     panel.getByRole("button", { name: "Remove LAN" }),
   ).toBeDisabled();
@@ -837,7 +910,7 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
   await expect(group.locator(".tree-branch")).toHaveCount(1);
   await merged.locator(".tree-name").click();
   await expect(panel.getByRole("button", create)).toHaveCount(0);
-  await expect(panel.getByLabel("Network name")).toHaveValue("br-1");
+  await expect(panel.locator(".editor strong").first()).toHaveText("br-1");
   await expect(panel).toContainText("02:00:00:00:00:01");
   await expect(panel).toContainText("Use existing interface");
   await expect(
@@ -849,14 +922,14 @@ test("keeps interface adoption separate from linking br-1 to a LAN", async ({
   await panel.getByRole("button", { name: "View interface" }).click();
   await expect(panel.locator(".topology-detail")).toBeVisible();
   await merged.locator(".tree-name").click();
-  await expect(panel.getByLabel("Linked adapter")).toHaveValue("br-1");
+  await expect(panel.locator(".lan-summary")).toContainText("br-1");
   await expect(merged).not.toHaveClass(/is-missing/);
   unmanaged.splice(1, 1);
   await page.reload();
   await expect(merged).toHaveClass(/is-missing/);
   await expect(merged).toContainText("Not present");
   await merged.locator(".tree-name").click();
-  await expect(panel.getByLabel("Linked adapter")).toHaveValue("br-1");
+  await expect(panel.locator(".lan-summary")).toContainText("br-1");
   await expect(panel).toContainText("Not present");
   await expect(panel).not.toContainText("Not bridged");
   await expect(page.getByText(/Waiting for interfaces/)).toHaveCount(0);
@@ -1125,3 +1198,165 @@ for (const moved of [false, true]) {
     }
   });
 }
+
+test("LAN forwarding follows the actual hook and the selected VID", async ({
+  page,
+}) => {
+  const names = ["lan0", "lan1", "lan1.40", "br0", "br1", "lan2", "lan3"];
+  const managed = names.map((name, index) => ({
+    config: {
+      name,
+      zone_type: "lan",
+      wifi_mode: "undefined",
+      create_dev_type:
+        name === "lan1.40"
+          ? { t: "vlan", parent_iface_name: "lan1", vlan_id: 40 }
+          : { t: "no_need_to_create" },
+    },
+    status: {
+      iface_name: name,
+      index: index + 2,
+      dev_type: "ethernet",
+      carrier: true,
+      dev_status: { t: "up" },
+      dev_kind: name.startsWith("br")
+        ? "bridge"
+        : name === "lan1.40"
+          ? "vlan"
+          : "unknow",
+    },
+  }));
+  const topology: LanTopology = {
+    networks: [
+      ...[10, 20].map((vid) => ({
+        id: "v" + vid,
+        name: "VLAN " + vid,
+        enable_routing: true,
+        mode: { t: "vlan_filtering" as const, vid },
+      })),
+      ...["br0", "br1", "lan1.40", "lan2"].map((iface_name) => ({
+        id: iface_name,
+        name: "Network " + iface_name,
+        enable_routing: true,
+        mode: {
+          t: "interface" as const,
+          iface_name,
+          create_bridge: iface_name === "br0",
+        },
+      })),
+    ],
+    members: [
+      { lan_network_id: "v10", iface_name: "lan0", tagged: false },
+      { lan_network_id: "v20", iface_name: "lan0", tagged: true },
+      { lan_network_id: "v10", iface_name: "lan1", tagged: true },
+      { lan_network_id: "br0", iface_name: "lan3", tagged: false },
+    ],
+  };
+  const ifaces = names.map((iface_name, index) => ({
+    iface_name,
+    ifindex: index + 2,
+    up: true,
+    tc: true,
+    routed_vids: index < 2 ? [10] : [],
+    xdp: iface_name === "lan0" || iface_name === "lan2",
+    xdp_fallback: iface_name === "lan1" ? "not_requested" : "attach_failed",
+  }));
+  await page.route("**/api/v1/interfaces/all", (route) =>
+    route.fulfill({ json: { data: { managed, unmanaged: [] } } }),
+  );
+  await page.route("**/api/v1/services/**", (route) => {
+    const path = new URL(route.request().url()).pathname.split("/services/")[1];
+    const data =
+      path === "lan-networks/topology"
+        ? topology
+        : path === "lan-networks/status"
+          ? { pending: false, svis: [], missing_ifaces: [], ifaces }
+          : path.endsWith("/status")
+            ? {}
+            : [];
+    return route.fulfill({ json: { data } });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/topology/physical");
+  const open = (name: string) =>
+    page.locator(".lan-row").getByText(name, { exact: true }).click();
+  const editor = page.locator(".editor");
+  const summary = editor.locator(".lan-summary");
+  const office = networkBranch(page, "VLAN 10");
+  const guest = networkBranch(page, "VLAN 20");
+  const shared = office.locator(".is-child").filter({ hasText: "lan0" });
+  await expect(office.locator(".is-child .tree-name")).toHaveText([
+    "lan0",
+    "lan1",
+  ]);
+  await expect(office.locator(".is-child").first()).toContainText("Native");
+  await expect(guest.locator(".is-child")).toContainText("Tagged");
+  await expect(
+    networkBranch(page, "Network br0").locator(".is-child .tree-name"),
+  ).toHaveText("lan3");
+  await expect(
+    networkBranch(page, "Network br0").locator(".is-child"),
+  ).not.toContainText("Native");
+  await expect(
+    networkBranch(page, "Network lan2").locator(".is-child"),
+  ).toHaveCount(0);
+  const toggle = office.locator(".tree-toggle");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(office.locator(".is-child")).toHaveCount(0);
+  await guest.getByRole("button", { name: "lan0", exact: true }).press("Enter");
+  await expect(page.locator(".topology-detail__title")).toContainText("lan0");
+  await toggle.click();
+  await expect(office.locator(".is-child")).toHaveCount(2);
+  await open("VLAN 10");
+  await expect(summary.locator(".runtime")).toHaveCount(0);
+  await expect(shared.locator(".runtime .n-tag")).toHaveText(["TC", "XDP"]);
+  await expect(
+    office
+      .locator(".is-child")
+      .filter({ hasText: "lan1" })
+      .locator(".runtime .n-tag"),
+  ).toHaveText(["TC"]);
+  await office.getByRole("button", { name: "Help for XDP" }).hover();
+  await expect(
+    page.getByText("XDP not enabled for this interface"),
+  ).toBeVisible();
+  await open("VLAN 20");
+  await expect(guest.locator(".is-child")).toContainText(
+    "Forwarding inactive for VID 20",
+  );
+  await expect(guest.locator(".runtime .n-tag")).toHaveCount(0);
+  await expect(editor).not.toContainText("lan0");
+  await shared.getByRole("button", { name: "lan0", exact: true }).click();
+  const memberships = page.locator(".membership");
+  await expect(
+    memberships.filter({ hasText: "VID 10" }).locator(".runtime .n-tag"),
+  ).toHaveText(["TC", "XDP"]);
+  await expect(memberships.filter({ hasText: "VID 20" })).toContainText(
+    "Forwarding inactive for VID 20",
+  );
+  for (const name of ["br0", "br1", "lan1.40"]) {
+    await open("Network " + name);
+    await expect(summary.locator(".runtime .n-tag")).toHaveText(["TC"]);
+    await expect(
+      editor.getByRole("button", { name: "Help for XDP" }),
+    ).toHaveCount(0);
+    await expect(
+      networkBranch(page, "Network " + name).locator(".runtime"),
+    ).toHaveCount(0);
+    if (name === "br0") {
+      await expect(editor).not.toContainText("lan3");
+      const port = networkBranch(page, "Network br0").locator(".is-child");
+      await port.getByRole("button", { name: "Actions · lan3" }).click();
+      await expect(
+        page.getByText("Remove from LAN", { exact: true }),
+      ).toBeVisible();
+      await expect(page.getByText("Change mode", { exact: true })).toHaveCount(
+        0,
+      );
+      await page.keyboard.press("Escape");
+    }
+  }
+  await open("Network lan2");
+  await expect(summary.locator(".runtime .n-tag")).toHaveText(["TC", "XDP"]);
+});

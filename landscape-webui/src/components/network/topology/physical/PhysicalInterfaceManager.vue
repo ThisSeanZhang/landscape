@@ -6,6 +6,8 @@ import { useElementSize, createReusableTemplate } from "@vueuse/core";
 import { useRoute } from "vue-router";
 import { provideLanEditor } from "../lan/useLanEditor";
 import LanDetailPanel from "../lan/LanDetailPanel.vue";
+import LanMemberActions from "../lan/LanMemberActions.vue";
+import IfaceStatus from "../lan/IfaceStatus.vue";
 import LanStatusAlerts from "../lan/LanStatusAlerts.vue";
 import {
   AddIcon,
@@ -38,7 +40,6 @@ import { canHostVlan } from "@/lib/network/lan";
 import {
   buildPhysicalInventory,
   buildLanInventory,
-  externalBridgePorts,
   type LanInventoryEntry,
   isVlan,
   type PhysicalNicEntry,
@@ -233,13 +234,22 @@ const activeNetwork = computed(
     active.value &&
     networkRows.value.find((row) => row.lan?.id === active.value?.id),
 );
+const externalPorts = computed(() => {
+  const row = activeNetwork.value;
+  const mode = row?.lan?.mode;
+  return row && mode?.t === "interface" && mode.create_bridge
+    ? row.ports.filter((port) => port.external).map((port) => port.name)
+    : [];
+});
 const filteredNetworks = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   return networkRows.value.flatMap((row) => {
     const { bridge, lan } = row;
     // Keep saved LAN configuration accessible even if its bridge is down.
     if (!lan && bridge && isHiddenDown(bridge.dev)) return [];
-    const ports = bridge?.members.filter((dev) => !isHiddenDown(dev)) ?? [];
+    const visiblePorts = row.ports.filter(
+      ({ dev }) => !dev || !isHiddenDown(dev),
+    );
     if (
       !matchesQuery(
         q,
@@ -247,21 +257,11 @@ const filteredNetworks = computed(() => {
         row.iface,
         bridge?.dev.mac,
         lan?.mode.t === "vlan_filtering" ? "vid " + lan.mode.vid : undefined,
-        ...row.memberNames,
-        ...ports.flatMap((dev) => [dev.name, dev.mac]),
+        ...row.ports.flatMap(({ name, dev }) => [name, dev?.mac]),
       )
     )
       return [];
-    const configured =
-      lan?.mode.t === "interface" && lan.mode.create_bridge
-        ? row.memberNames
-        : undefined;
-    const external = new Set(
-      bridge
-        ? externalBridgePorts(bridge, configured).map((dev) => dev.name)
-        : [],
-    );
-    return [{ ...row, ports, external }];
+    return [{ ...row, visiblePorts }];
   });
 });
 const matchingLanIfaces = computed(
@@ -269,7 +269,7 @@ const matchingLanIfaces = computed(
     new Set(
       filteredNetworks.value
         .filter((row) => row.lan)
-        .flatMap((row) => [row.iface, ...row.memberNames]),
+        .flatMap((row) => [row.iface, ...row.ports.map((port) => port.name)]),
     ),
 );
 function openNetwork(row: LanInventoryEntry) {
@@ -1156,7 +1156,7 @@ const shellStyle = computed(() => ({
                 >
                   <div class="tree-row__left">
                     <button
-                      v-if="row.ports.length"
+                      v-if="row.visiblePorts.length"
                       type="button"
                       class="tree-toggle"
                       :aria-expanded="isExpanded(row.key)"
@@ -1243,12 +1243,6 @@ const shellStyle = computed(() => ({
                           }}
                         </n-tag>
                       </div>
-                      <div
-                        v-if="!row.bridge && row.memberNames.length"
-                        class="tree-identity__sub"
-                      >
-                        {{ row.memberNames.join(" · ") }}
-                      </div>
                     </div>
                   </div>
                   <div class="tree-row__right">
@@ -1256,15 +1250,17 @@ const shellStyle = computed(() => ({
                       v-if="
                         row.ports.length ||
                         row.lan?.mode.t === 'vlan_filtering' ||
-                        row.memberNames.length
+                        row.lan?.mode.create_bridge
                       "
                       class="tree-section__count"
+                      :class="{
+                        'members-visible':
+                          row.visiblePorts.length && isExpanded(row.key),
+                      }"
                     >
                       {{
                         t("topology.logical.member_count", {
-                          count:
-                            row.bridge?.members.length ??
-                            row.memberNames.length,
+                          count: row.ports.length,
                         })
                       }}
                     </span>
@@ -1308,59 +1304,105 @@ const shellStyle = computed(() => ({
                     >
                       {{ statusText(row.bridge.dev) }}
                     </n-tag>
+                    <LanMemberActions
+                      v-if="
+                        row.lan?.id &&
+                        (row.lan.mode.t === 'vlan_filtering' ||
+                          row.lan.mode.create_bridge)
+                      "
+                      :network="row.lan"
+                      @expand="collapsedKeys.delete(row.key)"
+                    />
                   </div>
                 </div>
                 <div
-                  v-if="row.ports.length && isExpanded(row.key)"
+                  v-if="row.visiblePorts.length && isExpanded(row.key)"
                   class="tree-children"
                 >
                   <div
-                    v-for="member in row.ports"
-                    :key="member.index"
+                    v-for="{
+                      name,
+                      dev,
+                      tagged,
+                      external,
+                      configured,
+                    } in row.visiblePorts"
+                    :key="name"
                     class="tree-row is-child"
                     :class="{
-                      'is-selected': selectedIfaceId === member.index,
-                      'is-missing': !member.present,
+                      'is-selected': selectedIfaceId === dev?.index,
+                      'is-missing': dev
+                        ? !dev.present
+                        : ifaceNodeStore.loadState === 'ready',
+                      'is-readonly': !dev,
                     }"
-                    @click="selectDev(member)"
+                    @click="dev && selectDev(dev)"
                   >
                     <div class="tree-row__left">
                       <span
                         class="tree-carrier"
-                        :class="{ 'is-up': member.carrier }"
+                        :class="{ 'is-up': dev?.carrier }"
                       />
                       <span class="tree-icon is-small">
                         <n-icon
                           :component="
                             ifaceIcon({
-                              wifi: Boolean(member.wifi_info),
-                              vlan: isVlan(member),
+                              wifi: !!dev?.wifi_info,
+                              vlan: dev && isVlan(dev),
                             })
                           "
                         />
                       </span>
                       <div class="tree-identity">
                         <div class="tree-identity__main">
-                          <span class="tree-name">{{ member.name }}</span>
-                          <n-tag
-                            v-if="row.external.has(member.name)"
-                            size="tiny"
-                            >{{ t("interface.external_port") }}</n-tag
-                          >
-                          <span class="tree-child-label">
-                            {{
-                              member.wifi_info
-                                ? member.wifi_info.wifi_type.t
-                                : member.dev_type
-                            }}
-                          </span>
+                          <button v-if="dev" type="button" class="tree-name">
+                            {{ name }}
+                          </button>
+                          <span v-else class="tree-name">{{ name }}</span>
+                          <n-tag v-if="tagged !== undefined" size="tiny">{{
+                            tagged ? "Tagged" : "Native"
+                          }}</n-tag>
+                          <n-tag v-if="external" size="tiny">{{
+                            t("interface.external_port")
+                          }}</n-tag>
+                          <span v-if="dev" class="tree-child-label">{{
+                            dev.wifi_info?.wifi_type.t ?? dev.dev_type
+                          }}</span>
                         </div>
                       </div>
                     </div>
                     <div class="tree-row__right">
-                      <n-tag size="tiny" :type="statusTagType(member)">
-                        {{ statusText(member) }}
-                      </n-tag>
+                      <span
+                        v-if="
+                          row.lan?.mode.t === 'vlan_filtering' &&
+                          row.lan.enable_routing &&
+                          dev?.present
+                        "
+                        class="port-forwarding"
+                        @click.stop
+                      >
+                        <IfaceStatus :name="name" :vid="row.lan.mode.vid" />
+                      </span>
+                      <n-tag
+                        v-if="dev"
+                        size="tiny"
+                        :type="statusTagType(dev)"
+                        >{{ statusText(dev) }}</n-tag
+                      >
+                      <n-tag
+                        v-else-if="ifaceNodeStore.loadState === 'ready'"
+                        size="tiny"
+                        type="error"
+                        >{{ t("topology.link_state.notpresent") }}</n-tag
+                      >
+                      <n-text v-else depth="3">{{ t("lan.unknown") }}</n-text>
+                      <LanMemberActions
+                        v-if="row.lan?.id && configured"
+                        :network="row.lan"
+                        :name="name"
+                        :dev="dev"
+                        @select="selectDev"
+                      />
                     </div>
                   </div>
                 </div>
@@ -1582,6 +1624,7 @@ const shellStyle = computed(() => ({
         v-if="active"
         :key="active.id"
         :bridge="activeNetwork?.bridge"
+        :external="externalPorts"
         :missing="activeNetwork?.missing"
         @select="selectDev"
       />
@@ -1678,6 +1721,34 @@ const shellStyle = computed(() => ({
   text-align: left;
   overflow-wrap: anywhere;
   cursor: pointer;
+}
+.network-section {
+  container-type: inline-size;
+}
+.port-forwarding {
+  display: inline-flex;
+  font-size: 12px;
+}
+@container (max-width: 460px) {
+  .network-section .members-visible {
+    display: none;
+  }
+}
+@container (max-width: 520px) {
+  .network-section .is-child .tree-child-label {
+    display: none;
+  }
+  .network-section .tree-row.is-child {
+    padding-left: 36px;
+    gap: 6px;
+  }
+  .network-section .tree-row.is-child::before,
+  .network-section .tree-row.is-child::after {
+    left: 17px;
+  }
+  .network-section .tree-row.is-child::after {
+    width: 12px;
+  }
 }
 .physical-main-scroll {
   flex: 1;
@@ -2059,6 +2130,9 @@ const shellStyle = computed(() => ({
   .tree-toggle-spacer {
     display: none;
   }
+  .network-section .tree-toggle-spacer {
+    display: block;
+  }
   .tree-row__left {
     gap: 5px;
   }
@@ -2184,7 +2258,8 @@ const shellStyle = computed(() => ({
   flex-direction: column;
 }
 
-.physical-detail-aside :deep(.topology-detail-shell) {
+.physical-detail-aside :deep(.topology-detail-shell),
+.physical-detail-aside :deep(.editor) {
   height: auto;
   max-height: 100%;
   min-height: 0;

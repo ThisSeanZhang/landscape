@@ -126,13 +126,52 @@ describe("physical_topology", () => {
       ["Guest", "guest", undefined],
       ["br-2", undefined, "br-2"],
     ]);
-    expect(rows[0]!.memberNames).toEqual(["eth0"]);
+    expect(rows[0]!.ports.map((p) => p.name)).toEqual(["eth0"]);
     expect(rows[0]!.bridge?.members.map((m) => m.name)).toEqual(["eth0"]);
     expect(
       buildLanInventory({ networks: [], members: [] }, bridges).map(
         (row) => row.name,
       ),
     ).toEqual(["br-1", "br-2"]);
+  });
+
+  it("keeps per-LAN port modes and merges saved bridge members with live ports", () => {
+    const shared = makeDev({ name: "eth1", index: 1 });
+    const bridge = makeDev({ name: "br0", index: 2, dev_kind: "bridge" });
+    const managed = makeDev({ name: "eth2", index: 3, controller_id: 2 });
+    const guest = makeDev({ name: "veth0", index: 4, controller_id: 2 });
+    const devices = [shared, bridge, managed, guest];
+    const rows = buildLanInventory(
+      {
+        networks: [
+          { id: "a", mode: { t: "vlan_filtering", vid: 10 } },
+          { id: "b", mode: { t: "vlan_filtering", vid: 20 } },
+          {
+            id: "c",
+            mode: { t: "interface", iface_name: "br0", create_bridge: true },
+          },
+        ],
+        members: [
+          { lan_network_id: "a", iface_name: "eth1" },
+          { lan_network_id: "b", iface_name: "eth1", tagged: true },
+          { lan_network_id: "c", iface_name: "eth10" },
+          { lan_network_id: "c", iface_name: "eth2" },
+        ],
+      },
+      [{ dev: bridge, members: [managed, guest] }],
+      devices,
+    );
+    expect(rows[0]!.ports).toEqual([
+      { name: "eth1", dev: shared, configured: true, tagged: false },
+    ]);
+    expect(rows[1]!.ports).toEqual([
+      { name: "eth1", dev: shared, configured: true, tagged: true },
+    ]);
+    expect(rows[2]!.ports).toEqual([
+      { name: "eth2", dev: managed, configured: true, external: false },
+      { name: "eth10", configured: true, dev: undefined },
+      { name: "veth0", dev: guest, configured: false, external: true },
+    ]);
   });
 
   it("marks direct bindings missing only after inventory loads, including devices without iface records", () => {

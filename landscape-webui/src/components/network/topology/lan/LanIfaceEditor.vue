@@ -14,6 +14,7 @@ import {
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useLanEditor } from "./useLanEditor";
 import IfaceStatus from "./IfaceStatus.vue";
+import LanRoutingState from "./LanRoutingState.vue";
 import LanServices from "./LanServices.vue";
 
 const props = defineProps<{ dev: NetDev }>();
@@ -41,6 +42,7 @@ const rows = computed(() => {
       label: n.name || lanIface(n),
       iface: lanIface(n),
       vid: lanVid(n),
+      routing: n.enable_routing,
       tagged: modes[n.id!],
     }))
     .sort((a, b) => Number(a.tagged) - Number(b.tagged));
@@ -141,9 +143,15 @@ async function save() {
       </n-flex>
       <n-flex align="center" justify="space-between">
         <n-text depth="3">{{ t("lan.routing_state") }}</n-text>
-        <span>{{
-          t(direct.enable_routing ? "common.enabled" : "common.disabled")
-        }}</span>
+        <LanRoutingState :enabled="direct.enable_routing" />
+      </n-flex>
+      <n-flex
+        v-if="direct.enable_routing && dev.present"
+        align="center"
+        justify="space-between"
+      >
+        <n-text depth="3">{{ t("lan.forwarding_status") }}</n-text>
+        <IfaceStatus :name="dev.name" :bridge="isLanBridge(dev.name)" />
       </n-flex>
       <strong>{{ t("lan.services") }}</strong>
       <LanServices
@@ -161,9 +169,18 @@ async function save() {
         <n-button text type="primary" @click="selected = row.id"
           >{{ row.label }}{{ row.vid ? " · VID " + row.vid : "" }}</n-button
         >
-        <n-tag size="small">{{ row.tagged ? "Tagged" : "Native" }}</n-tag>
+        <n-tag v-if="row.vid" size="small">{{
+          row.tagged ? "Tagged" : "Native"
+        }}</n-tag>
       </n-flex>
-      <IfaceStatus v-if="row.vid" :name="dev.name" :vid="row.vid" />
+      <n-flex
+        v-if="row.vid && row.routing"
+        align="center"
+        justify="space-between"
+      >
+        <n-text depth="3">{{ t("lan.forwarding_status") }}</n-text>
+        <IfaceStatus :name="dev.name" :vid="row.vid" />
+      </n-flex>
       <LanServices :network-id="row.id" :iface="row.iface" @refresh="refresh" />
     </div>
     <n-modal

@@ -1,28 +1,28 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { AddIcon, CloseIcon, TrashIcon } from "@/icons";
+import { ref } from "vue";
+import { CloseIcon, EditIcon, TrashIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
-import { lanIface, membershipOptions, nativeOnly } from "@/lib/network/lan";
+import { lanIface } from "@/lib/network/lan";
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useLanEditor } from "./useLanEditor";
 import LanSaveActions from "./LanSaveActions.vue";
 import LanFieldLabel from "./LanFieldLabel.vue";
+import LanRoutingState from "./LanRoutingState.vue";
 import LanServices from "./LanServices.vue";
 import IfaceManagement from "../../iface/IfaceManagement.vue";
 import IfaceStatus from "./IfaceStatus.vue";
-import LanMemberDialog from "./LanMemberDialog.vue";
 import type { NetDev } from "@/lib/network/dev";
-import {
-  externalBridgePorts,
-  type VirtualBridgeEntry,
-} from "@/lib/network/physical_topology";
+import type { VirtualBridgeEntry } from "@/lib/network/physical_topology";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 
-const props = defineProps<{ bridge?: VirtualBridgeEntry; missing?: boolean }>();
+defineProps<{
+  bridge?: VirtualBridgeEntry;
+  missing?: boolean;
+  external: string[];
+}>();
 const frontEnd = useFrontEndStore();
 const emit = defineEmits<{ select: [dev: NetDev] }>();
-const dialog = ref<{ action: "add" | "edit" | "remove"; name?: string }>();
 const manualIface = ref(false);
 const { t } = useI18n();
 const theme = useThemeVars();
@@ -30,44 +30,17 @@ const store = useLanTopologyStore();
 const {
   active,
   selected,
+  editing,
   original,
   nextVid,
   directIfaces,
   busy,
   dirty,
   stale,
-  members,
-  topology,
   liveSvi,
   remove,
   refresh,
 } = useLanEditor();
-const external = computed(() => {
-  const mode = original.value?.mode;
-  if (!props.bridge || mode?.t !== "interface" || !mode.create_bridge)
-    return [];
-  return externalBridgePorts(
-    props.bridge,
-    members.value.map((m) => m.iface_name),
-  );
-});
-function memberMenu(name: string, dev?: NetDev) {
-  const modes = membershipOptions(topology.value, active.value!.id!, name);
-  return [
-    { key: "view", label: t("lan.view_iface"), disabled: !dev },
-    {
-      key: "edit",
-      label: t("lan.edit_member"),
-      disabled: !dev || nativeOnly(dev) || !modes.native || !modes.tagged,
-    },
-    { key: "remove", label: t("lan.remove_member") },
-  ];
-}
-function memberAction(key: string, name: string, dev?: NetDev) {
-  if (key === "view" && dev) emit("select", dev);
-  else if (key === "edit" || key === "remove")
-    dialog.value = { action: key, name };
-}
 function setType(type: string) {
   const lan = active.value;
   if (!lan || original.value) return;
@@ -95,10 +68,10 @@ function setType(type: string) {
       '--hint': theme.textColor3,
     }"
   >
-    <n-flex align="center" justify="space-between">
+    <n-flex align="center" justify="space-between" :wrap="false">
       <n-flex align="center" size="small" style="min-width: 0"
-        ><strong>{{ active.name || t("lan.title") }}</strong
-        ><small v-if="active.name !== lanIface(active)">{{
+        ><strong>{{ active.name || lanIface(active) || t("lan.title") }}</strong
+        ><small v-if="active.name && active.name !== lanIface(active)">{{
           lanIface(active)
         }}</small>
         <n-tag v-if="missing" size="small" type="error">{{
@@ -112,11 +85,22 @@ function setType(type: string) {
           >{{ liveSvi?.up ? "UP" : "DOWN" }}</n-tag
         >
       </n-flex>
-      <n-flex align="center" size="small"
-        ><n-popconfirm v-if="original" @positive-click="remove">
+      <n-flex align="center" size="small" :wrap="false" style="flex: none">
+        <n-button
+          v-if="!editing"
+          size="small"
+          secondary
+          type="primary"
+          :disabled="store.failed"
+          @click="editing = true"
+        >
+          <template #icon><n-icon :component="EditIcon" /></template>
+          {{ t("lan.edit") }}
+        </n-button>
+        <n-popconfirm v-else-if="original" @positive-click="remove">
           <template #trigger
             ><n-button
-              :disabled="!!external.length"
+              :disabled="!!external.length || dirty || stale || store.failed"
               size="small"
               quaternary
               type="error"
@@ -144,11 +128,73 @@ function setType(type: string) {
     >
       {{
         t("interface.external_ports", {
-          members: external.map((d) => d.name).join(", "),
+          members: external.join(", "),
         })
       }}
     </n-alert>
-    <div class="fields">
+    <dl v-if="!editing" class="lan-summary">
+      <dt>{{ t("lan.mode") }}</dt>
+      <dd>
+        {{
+          t(
+            active.mode.t === "vlan_filtering"
+              ? "lan.vlan"
+              : active.mode.create_bridge
+                ? "lan.bridge"
+                : "lan.direct",
+          )
+        }}
+      </dd>
+      <template v-if="active.mode.t === 'vlan_filtering'">
+        <dt>VID</dt>
+        <dd>{{ active.mode.vid }}</dd>
+        <dt>{{ t("lan.pcp") }}</dt>
+        <dd>{{ active.mode.pcp ?? 0 }}</dd>
+      </template>
+      <template v-else>
+        <dt>
+          {{
+            t(
+              active.mode.create_bridge
+                ? "lan.bridge_name"
+                : "lan.linked_iface",
+            )
+          }}
+        </dt>
+        <dd>{{ active.mode.iface_name }}</dd>
+      </template>
+      <dt>
+        <LanFieldLabel
+          v-if="active.mode.t === 'vlan_filtering'"
+          :label="t('lan.routing_state')"
+          :hint="t('lan.vlan_routing_hint')"
+        />
+        <template v-else>{{ t("lan.routing_state") }}</template>
+      </dt>
+      <dd><LanRoutingState :enabled="active.enable_routing" /></dd>
+      <template
+        v-if="
+          active.enable_routing && active.mode.t === 'interface' && !missing
+        "
+      >
+        <dt>{{ t("lan.forwarding_status") }}</dt>
+        <dd>
+          <IfaceStatus
+            :name="active.mode.iface_name"
+            :bridge="active.mode.create_bridge || !!bridge"
+          />
+        </dd>
+      </template>
+      <template
+        v-if="active.mode.t === 'vlan_filtering' || active.mode.create_bridge"
+      >
+        <dt>{{ t("lan.mac") }}</dt>
+        <dd>
+          {{ active.mac ? frontEnd.MASK_INFO(active.mac) : t("lan.inherit") }}
+        </dd>
+      </template>
+    </dl>
+    <div v-else class="fields">
       <label
         >{{ t("lan.name")
         }}<n-input
@@ -291,7 +337,7 @@ function setType(type: string) {
     />
     <n-text v-else depth="3">{{ t("lan.save_first") }}</n-text>
     <template v-if="bridge">
-      <h3 class="members-heading">
+      <h3 class="bridge-heading">
         <span>{{ t("lan.bridge_info") }}</span>
         <n-flex align="center" size="small">
           <IfaceManagement
@@ -345,98 +391,6 @@ function setType(type: string) {
         }}
       </n-text>
     </template>
-    <IfaceStatus
-      v-if="
-        active.mode.t === 'interface' &&
-        !missing &&
-        !dirty &&
-        (!bridge ||
-          store.status?.ifaces.some((i) => i.iface_name === bridge?.dev.name))
-      "
-      :name="active.mode.iface_name"
-      :vid="0"
-    />
-    <template
-      v-if="active.mode.t === 'vlan_filtering' || active.mode.create_bridge"
-    >
-      <h3 class="members-heading">
-        <span
-          >{{ t(external.length ? "lan.managed_ifaces" : "lan.ifaces") }} ({{
-            members.length
-          }})</span
-        >
-        <n-button
-          size="small"
-          type="primary"
-          secondary
-          :disabled="dirty || stale || store.failed"
-          @click="dialog = { action: 'add' }"
-        >
-          <template #icon><n-icon :component="AddIcon" /></template
-          >{{ t("lan.add_member") }}
-        </n-button>
-      </h3>
-      <n-text v-if="!members.length && !external.length && !dirty" depth="3">{{
-        t("lan.no_members")
-      }}</n-text>
-      <div v-for="m in members" :key="m.iface_name" class="iface">
-        <n-button
-          text
-          :disabled="!m.dev"
-          @click="m.dev && emit('select', m.dev)"
-          >{{ m.iface_name }}</n-button
-        >
-        <n-tag size="small">{{ m.tagged ? "Tagged" : "Native" }}</n-tag>
-        <n-text :type="m.dev?.dev_status.t === 'up' ? 'success' : 'default'">{{
-          t("topology.link_state." + (m.dev?.dev_status.t ?? "notpresent"))
-        }}</n-text>
-        <n-dropdown
-          trigger="click"
-          :options="memberMenu(m.iface_name, m.dev)"
-          @select="memberAction($event, m.iface_name, m.dev)"
-        >
-          <n-button
-            size="small"
-            quaternary
-            :disabled="dirty || stale || store.failed"
-            :aria-label="t('common.actions') + ' · ' + m.iface_name"
-          >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 18 18"
-              fill="currentColor"
-              aria-hidden="true"
-            >
-              <circle v-for="x in [3, 9, 15]" :key="x" :cx="x" cy="9" r="1.6" />
-            </svg>
-          </n-button>
-        </n-dropdown>
-        <IfaceStatus
-          v-if="!dirty && active.mode.t === 'vlan_filtering'"
-          :name="m.iface_name"
-          :vid="active.mode.vid"
-        />
-      </div>
-      <LanMemberDialog
-        v-if="dialog"
-        :network="active"
-        v-bind="dialog"
-        @close="dialog = undefined"
-      />
-    </template>
-    <template v-else-if="bridge">
-      <h3>{{ t("lan.ifaces") }} ({{ bridge.members.length }})</h3>
-      <n-text v-if="!bridge.members.length" depth="3">{{
-        t("topology.panel.no_children")
-      }}</n-text>
-      <div v-for="dev in bridge.members" :key="dev.name" class="iface">
-        <n-button text @click="emit('select', dev)">{{ dev.name }}</n-button>
-        <n-text :type="dev.dev_status.t === 'up' ? 'success' : 'default'">{{
-          t("topology.link_state." + dev.dev_status.t)
-        }}</n-text>
-      </div>
-    </template>
     <LanSaveActions />
   </div>
 </template>
@@ -468,6 +422,24 @@ small {
   color: var(--hint);
   font-size: 12px;
 }
+.lan-summary {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 8px 12px;
+  margin: 4px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.lan-summary dt {
+  color: v-bind("theme.textColor2");
+}
+.lan-summary dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -487,27 +459,13 @@ h3 {
   margin: 8px 0 0;
   padding-top: 16px;
 }
-.members-heading,
-.iface {
+.bridge-heading {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
-.iface {
-  padding: 10px 0;
-  border-top: 1px solid var(--line);
-  font-size: 13px;
-}
-.iface > :first-child {
-  margin-right: auto;
-}
-.iface .runtime {
-  order: 3;
-  flex-basis: 100%;
-}
-
 .wide,
 .fields label:first-child,
 .fields label:last-child {

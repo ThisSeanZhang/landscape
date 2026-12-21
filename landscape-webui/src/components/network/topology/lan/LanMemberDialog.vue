@@ -108,7 +108,7 @@ async function save() {
         >{{ t("lan.no_ifaces") }}</n-text
       >
       <n-form-item
-        v-if="choice"
+        v-if="choice && network.mode.t === 'vlan_filtering'"
         style="margin-top: 16px"
         :label="t('lan.member_mode')"
         :show-feedback="false"

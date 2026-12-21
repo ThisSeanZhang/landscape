@@ -1,5 +1,6 @@
 export default {
   title: "LAN 网络",
+  edit: "编辑 LAN",
   add: "新建 LAN",
   docker_hint: "创建 LAN 后，网桥和成员网卡仍由 Docker 管理。",
   remove: "移除 LAN",
@@ -17,6 +18,9 @@ export default {
   from_list: "从列表选择",
   linked: "已关联 LAN",
   routing_state: "LAN 路由转发",
+  forwarding_status: "转发状态",
+  vlan_routing_hint:
+    "启用后，成员网卡会按此网络的 VID 处理路由转发。展开网络可查看每个成员口的转发状态。",
   field_help: "{label}说明",
   bridge_hint: "新建一个由 Landscape 管理的网桥，加入的网卡由这个网桥独占。",
   direct_hint: "将 LAN 关联到已有网卡或网桥，无需新建网桥。",
@@ -44,7 +48,6 @@ export default {
   inherit: "继承网桥 MAC",
   services: "网络服务",
   save_first: "请先保存当前 LAN，再编辑服务或成员网卡。",
-  managed_ifaces: "受管成员",
   ifaces: "成员网卡",
   assigned: "所属网络",
   manage_networks: "管理网络",
@@ -55,7 +58,6 @@ export default {
   no_networks: "暂无可加入的网络。请先创建 LAN。",
   membership_conflict:
     "网卡所属网络已变更。请关闭弹窗，重新打开后查看最新配置。",
-  no_members: "尚未添加成员网卡",
   add_member: "添加网卡",
   edit_member: "修改接入模式",
   remove_member: "移出网络",
@@ -67,7 +69,8 @@ export default {
   native_only: "仅支持 Native",
   unknown: "状态未知",
   absent: "未接入网桥",
-  no_tc: "TC 已脱离",
+  vid_inactive: "VID {vid} 转发未生效",
+  no_tc: "TC 未挂载",
   manage: "管理 LAN",
   unassigned: "未加入 LAN",
   issue: {

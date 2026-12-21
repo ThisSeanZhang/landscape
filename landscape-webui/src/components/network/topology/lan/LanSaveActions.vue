@@ -3,20 +3,20 @@ import { CheckIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
 import { useLanEditor } from "./useLanEditor";
 const { t } = useI18n();
-const { base, dirty, busy, blocked, submit, discard, issues, stale } =
+const { base, editing, dirty, busy, blocked, submit, discard, issues, stale } =
   useLanEditor();
 </script>
 <template>
-  <footer v-if="dirty || (stale && base)" class="lan-actions">
-    <n-alert v-if="stale && base" type="warning">{{ t("lan.stale") }}</n-alert>
+  <footer v-if="editing && base" class="lan-actions">
+    <n-alert v-if="stale" type="warning">{{ t("lan.stale") }}</n-alert>
     <n-alert v-if="issues.length" type="error"
       ><div v-for="(issue, i) in issues" :key="i">
         {{ t("lan.issue." + issue.key, issue.args) }}
       </div></n-alert
     >
-    <div v-if="dirty" class="buttons">
-      <n-text type="warning">{{ t("lan.unsaved") }}</n-text>
-      <n-popconfirm @positive-click="discard">
+    <div class="buttons">
+      <n-text v-if="dirty" type="warning">{{ t("lan.unsaved") }}</n-text>
+      <n-popconfirm v-if="dirty" @positive-click="discard">
         <template #trigger
           ><n-button :disabled="!!busy">{{
             t("lan.discard")
@@ -24,6 +24,9 @@ const { base, dirty, busy, blocked, submit, discard, issues, stale } =
         >
         {{ t("lan.leave") }}
       </n-popconfirm>
+      <n-button v-else :disabled="busy" @click="discard">{{
+        t("common.cancel")
+      }}</n-button>
       <n-button
         type="primary"
         :loading="busy"
@@ -54,7 +57,7 @@ const { base, dirty, busy, blocked, submit, discard, issues, stale } =
   gap: 8px;
   flex-wrap: wrap;
 }
-.buttons > :first-child {
+.buttons > .n-text {
   margin-right: auto;
   font-size: 13px;
 }

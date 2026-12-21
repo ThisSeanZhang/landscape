@@ -59,6 +59,7 @@ export function provideLanEditor(refresh: () => void) {
   );
   const active = ref<LanNetworkConfig>();
   const original = ref<LanNetworkConfig>();
+  const editing = ref(false);
   const busy = ref(false);
   const conflict = ref(false);
   const dirty = computed(
@@ -131,16 +132,8 @@ export function provideLanEditor(refresh: () => void) {
         a.name.localeCompare(b.name, undefined, { numeric: true }),
       ),
   );
-  const members = computed(() =>
-    topology.value.members
-      .filter((m) => m.lan_network_id === active.value?.id)
-      .map((m) => ({
-        ...m,
-        dev: ifaceStore.net_devs.find((d) => d.name === m.iface_name),
-      })),
-  );
-
-  function reset(network?: LanNetworkConfig) {
+  function reset(network?: LanNetworkConfig, keepEditing = false) {
+    if (!keepEditing) editing.value = false;
     conflict.value = false;
     original.value = network;
     active.value = network ? JSON.parse(JSON.stringify(network)) : undefined;
@@ -156,7 +149,7 @@ export function provideLanEditor(refresh: () => void) {
     },
   });
   watch(base, () => {
-    if (!busy.value && !dirty.value) reset(saved.value);
+    if (!busy.value && !dirty.value) reset(saved.value, true);
   });
   onBeforeRouteLeave(canLeave);
   onBeforeRouteUpdate((to, from) => to.path === from.path || canLeave());
@@ -172,6 +165,7 @@ export function provideLanEditor(refresh: () => void) {
   function add() {
     if (!canAdd.value || !canLeave()) return;
     reset();
+    editing.value = true;
     active.value = {
       id: newLanId(),
       name: "",
@@ -258,6 +252,7 @@ export function provideLanEditor(refresh: () => void) {
     base,
     topology,
     selected,
+    editing,
     busy,
     active,
     original,
@@ -275,7 +270,6 @@ export function provideLanEditor(refresh: () => void) {
     canAdd,
     add,
     remove,
-    members,
     saveMemberships,
     submit,
     discard,

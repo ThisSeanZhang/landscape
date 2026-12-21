@@ -4,7 +4,7 @@ import { useMediaQuery } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { HelpIcon } from "@/icons";
 
-defineProps<{ label: string; hint: string }>();
+defineProps<{ label: string; hint: string; iconOnly?: boolean }>();
 const { t } = useI18n();
 const canHover = useMediaQuery("(hover: hover)");
 const open = ref(false);
@@ -12,7 +12,7 @@ const open = ref(false);
 
 <template>
   <span class="field-label">
-    {{ label }}
+    <template v-if="!iconOnly">{{ label }}</template>
     <n-tooltip
       v-model:show="open"
       :trigger="canHover ? 'hover' : 'click'"
@@ -51,7 +51,7 @@ button {
   width: 24px;
   height: 24px;
   font-size: 15px;
-  color: var(--hint);
+  color: var(--hint, currentColor);
   cursor: help;
 }
 button:hover,

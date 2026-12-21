@@ -1,5 +1,6 @@
 export default {
   title: "LAN Networks",
+  edit: "Edit LAN",
   add: "Add LAN",
   docker_hint:
     "Enable LAN services on this bridge while Docker manages the bridge and its ports.",
@@ -19,6 +20,9 @@ export default {
   from_list: "Select from list",
   linked: "Linked LAN",
   routing_state: "LAN routing",
+  forwarding_status: "Forwarding status",
+  vlan_routing_hint:
+    "Member interfaces route traffic for this VID when enabled. Expand the network to check forwarding on each port.",
   field_help: "Help for {label}",
   bridge_hint:
     "Create a bridge managed by Landscape. Its member interfaces are dedicated to this bridge.",
@@ -50,7 +54,6 @@ export default {
   inherit: "Use bridge MAC",
   services: "Network services",
   save_first: "Save this LAN before editing services or memberships.",
-  managed_ifaces: "Managed ports",
   ifaces: "Member interfaces",
   assigned: "Assigned networks",
   manage_networks: "Manage networks",
@@ -61,7 +64,6 @@ export default {
   no_networks: "No networks available. Create a LAN first.",
   membership_conflict:
     "Memberships have changed. Close this dialog and reopen it to review the latest assignments.",
-  no_members: "No member interfaces yet",
   add_member: "Add interface",
   edit_member: "Change mode",
   remove_member: "Remove from LAN",
@@ -74,7 +76,8 @@ export default {
   native_only: "Native only",
   unknown: "Status unknown",
   absent: "Not bridged",
-  no_tc: "TC detached",
+  vid_inactive: "Forwarding inactive for VID {vid}",
+  no_tc: "TC not attached",
   manage: "Manage LAN",
   unassigned: "No LAN assigned",
   issue: {
