@@ -59,6 +59,20 @@ export default {
   manage_networks: "Manage networks",
   native: "Native network",
   tagged: "Tagged networks",
+  native_mode: "Native",
+  tagged_mode: "Tagged",
+  native_tip: "For untagged traffic from devices like computers or TVs.",
+  tagged_tip: "Set VLAN {vid} on the connected switch or access point too.",
+  native_taken: "This interface already has a native network.",
+  tagged_limit:
+    "This interface has reached the limit of {max} tagged networks.",
+  native_short: "Native",
+  tagged_short: "Tagged",
+  membership: "{mode} {vid}",
+  native_hint:
+    "Native carries untagged traffic from devices like PCs or TVs. Choose one native network per interface.",
+  tagged_hint:
+    "Tagged connects to a switch or AP with the same VLAN ID. One interface can carry multiple tagged networks.",
   none: "None",
   exclusive: "A managed bridge uses this interface exclusively.",
   no_networks: "No networks available. Create a LAN first.",

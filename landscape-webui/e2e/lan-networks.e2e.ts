@@ -339,13 +339,32 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
   const memberDialog = app.locator(".member-dialog");
   await memberDialog.locator(".n-select").click();
   await pick("lan1.30");
+  const modeHelp = memberDialog.getByRole("button", {
+    name: "Help for Membership mode",
+  });
+  await modeHelp.hover();
+  await expect(page.getByText(/Native carries untagged traffic/)).toBeVisible();
+  await expect(page.getByText(/same VLAN ID/)).toBeVisible();
+  await modeHelp.press("Escape");
+  await expect(page.getByText(/Native carries untagged traffic/)).toBeHidden();
+  await expect(memberDialog).toBeVisible();
   const nativeMode = memberDialog.getByRole("radio", { name: "Native" });
   const taggedMode = memberDialog.getByRole("radio", { name: "Tagged" });
   await expect(taggedMode).toBeDisabled();
+  await memberDialog.getByText("Native", { exact: true }).hover();
+  await expect(page.getByText(/For untagged traffic/)).toBeVisible();
+  await memberDialog.getByText("Tagged", { exact: true }).hover();
+  await expect(page.getByText("Native only", { exact: true })).toBeVisible();
   await expect(nativeMode).toBeChecked();
   await memberDialog.locator(".n-select").click();
   await pick("lan0");
   await expect(nativeMode).toBeDisabled();
+  await memberDialog.getByText("Native", { exact: true }).hover();
+  await expect(page.getByText(/already has a native network/)).toBeVisible();
+  await memberDialog.getByText("Tagged", { exact: true }).hover();
+  await expect(
+    page.getByText(/Set VLAN 20 on the connected switch/),
+  ).toBeVisible();
   await expect(taggedMode).toBeChecked();
   expect(changes).toHaveLength(1);
   await btn("Save").click();
@@ -360,6 +379,14 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
   await expect(app.locator(".membership")).toHaveCount(0);
   const networkDialog = app.locator(".network-dialog");
   await btn("Manage networks").click();
+  await networkDialog
+    .getByRole("button", { name: "Help for Native network" })
+    .focus();
+  await expect(page.getByText(/Native carries untagged traffic/)).toBeVisible();
+  await networkDialog
+    .getByRole("button", { name: "Help for Tagged networks" })
+    .focus();
+  await expect(page.getByText(/same VLAN ID/)).toBeVisible();
   await networkDialog.locator(".n-select").first().click();
   await pick("Guest");
   await btn("Cancel").click();
@@ -1291,6 +1318,8 @@ test("LAN forwarding follows the actual hook and the selected VID", async ({
   ]);
   await expect(office.locator(".is-child").first()).toContainText("Native");
   await expect(guest.locator(".is-child")).toContainText("Tagged");
+  await guest.getByText("Tagged", { exact: true }).hover();
+  await expect(page.getByText(/same VLAN ID/)).toBeVisible();
   await expect(
     networkBranch(page, "Network br0").locator(".is-child .tree-name"),
   ).toHaveText("lan3");

@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useMediaQuery } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import {
   ifaceMemberships,
   membershipOptions,
+  maxTagged,
   nativeOnly,
   lanIface,
 } from "@/lib/network/lan";
 import { useLanEditor } from "./useLanEditor";
+import LanFieldLabel from "./LanFieldLabel.vue";
 import type { LanNetworkConfig } from "@landscape-router/types/api/schemas";
 
 const props = defineProps<{
@@ -17,6 +20,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: [] }>();
 const { t } = useI18n();
+const canHover = useMediaQuery("(hover: hover)");
 const { topology, ifaces, busy, saveMemberships, hasVlanChildren } =
   useLanEditor();
 const snapshot = topology.value;
@@ -34,12 +38,14 @@ const options = computed(() =>
     if (id in ifaceMemberships(snapshot, dev.name) && props.name !== dev.name)
       return [];
     const modes = membershipOptions(snapshot, id, dev.name);
-    const allowTagged = modes.tagged && !nativeOnly(dev);
+    const onlyNative = nativeOnly(dev);
+    const allowTagged = modes.tagged && !onlyNative;
     return [
       {
         value: dev.name,
         label: dev.name,
         native: modes.native,
+        onlyNative,
         tagged: allowTagged,
         disabled:
           (!modes.native && !allowTagged) ||
@@ -51,6 +57,29 @@ const options = computed(() =>
 const choice = computed(() =>
   options.value.find((o) => o.value === name.value),
 );
+const modeOptions = computed(() => {
+  const port = choice.value;
+  const { mode } = props.network;
+  if (!port || mode.t !== "vlan_filtering") return [];
+  return [
+    {
+      value: false,
+      label: t("lan.native_mode"),
+      disabled: !port.native,
+      hint: t(port.native ? "lan.native_tip" : "lan.native_taken"),
+    },
+    {
+      value: true,
+      label: t("lan.tagged_mode"),
+      disabled: !port.tagged,
+      hint: port.tagged
+        ? t("lan.tagged_tip", { vid: mode.vid })
+        : port.onlyNative
+          ? t("lan.native_only")
+          : t("lan.tagged_limit", { max: maxTagged }),
+    },
+  ];
+});
 function choose(value: string) {
   name.value = value;
   tagged.value = !choice.value?.native;
@@ -108,18 +137,33 @@ async function save() {
         >{{ t("lan.no_ifaces") }}</n-text
       >
       <n-form-item
-        v-if="choice && network.mode.t === 'vlan_filtering'"
+        v-if="modeOptions.length"
         style="margin-top: 16px"
-        :label="t('lan.member_mode')"
         :show-feedback="false"
       >
+        <template #label>
+          <LanFieldLabel
+            :label="t('lan.member_mode')"
+            :hint="[t('lan.native_hint'), t('lan.tagged_hint')].join('\n\n')"
+          />
+        </template>
         <n-radio-group v-model:value="tagged" :disabled="busy">
-          <n-radio-button :value="false" :disabled="!choice.native"
-            >Native</n-radio-button
+          <n-radio-button
+            v-for="option in modeOptions"
+            :key="option.label"
+            :value="option.value"
+            :disabled="option.disabled"
           >
-          <n-radio-button :value="true" :disabled="!choice.tagged"
-            >Tagged</n-radio-button
-          >
+            <n-tooltip
+              :disabled="!canHover"
+              style="max-width: min(280px, 60vw)"
+            >
+              <template #trigger>
+                <span class="mode-label">{{ option.label }}</span>
+              </template>
+              {{ option.hint }}
+            </n-tooltip>
+          </n-radio-button>
         </n-radio-group>
       </n-form-item>
     </n-form>
@@ -140,3 +184,12 @@ async function save() {
     >
   </n-modal>
 </template>
+
+<style scoped>
+/* Include the radio button's padding in the hover target. */
+.mode-label::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+</style>

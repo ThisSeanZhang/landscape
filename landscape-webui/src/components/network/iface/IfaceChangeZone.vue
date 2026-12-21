@@ -73,9 +73,7 @@ function bindings(name: string) {
     if (!direct && (!n.id || !(n.id in memberships))) return [];
     const mode = direct
       ? t("interface.direct")
-      : memberships[n.id!]
-        ? "Tagged"
-        : "Untagged";
+      : t(memberships[n.id!] ? "lan.tagged_mode" : "lan.native_mode");
     return [
       {
         id: n.id,

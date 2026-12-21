@@ -28,7 +28,13 @@ function membershipLabel({ lan, tagged }: (typeof rows.value)[number]) {
       ? t("lan.linked")
       : name;
   }
-  return [lan?.name, (tagged ? "Tagged " : "Native ") + lan?.mode.vid]
+  return [
+    lan?.name,
+    t("lan.membership", {
+      mode: t(tagged ? "lan.tagged_short" : "lan.native_short"),
+      vid: lan?.mode.vid,
+    }),
+  ]
     .filter(Boolean)
     .join(" · ");
 }

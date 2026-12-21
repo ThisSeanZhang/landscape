@@ -16,7 +16,11 @@ const open = ref(false);
     <n-tooltip
       v-model:show="open"
       :trigger="canHover ? 'hover' : 'click'"
-      style="max-width: min(280px, 76vw)"
+      style="
+        max-width: min(308px, 62vw);
+        box-sizing: border-box;
+        white-space: pre-line;
+      "
     >
       <template #trigger>
         <button

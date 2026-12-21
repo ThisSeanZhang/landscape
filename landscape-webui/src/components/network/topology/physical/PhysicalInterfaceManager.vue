@@ -7,6 +7,7 @@ import { useRoute } from "vue-router";
 import { provideLanEditor } from "../lan/useLanEditor";
 import LanDetailPanel from "../lan/LanDetailPanel.vue";
 import LanMemberActions from "../lan/LanMemberActions.vue";
+import LanMemberTag from "../lan/LanMemberTag.vue";
 import IfaceStatus from "../lan/IfaceStatus.vue";
 import LanStatusAlerts from "../lan/LanStatusAlerts.vue";
 import {
@@ -1359,9 +1360,11 @@ const shellStyle = computed(() => ({
                             {{ name }}
                           </button>
                           <span v-else class="tree-name">{{ name }}</span>
-                          <n-tag v-if="tagged !== undefined" size="tiny">{{
-                            tagged ? "Tagged" : "Native"
-                          }}</n-tag>
+                          <LanMemberTag
+                            v-if="tagged !== undefined"
+                            :tagged="tagged"
+                            size="tiny"
+                          />
                           <n-tag v-if="external" size="tiny">{{
                             t("interface.external_port")
                           }}</n-tag>

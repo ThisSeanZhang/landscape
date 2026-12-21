@@ -14,6 +14,8 @@ import {
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
 import { useLanEditor } from "./useLanEditor";
 import IfaceStatus from "./IfaceStatus.vue";
+import LanFieldLabel from "./LanFieldLabel.vue";
+import LanMemberTag from "./LanMemberTag.vue";
 import LanRoutingState from "./LanRoutingState.vue";
 import LanServices from "./LanServices.vue";
 
@@ -169,9 +171,7 @@ async function save() {
         <n-button text type="primary" @click="selected = row.id"
           >{{ row.label }}{{ row.vid ? " · VID " + row.vid : "" }}</n-button
         >
-        <n-tag v-if="row.vid" size="small">{{
-          row.tagged ? "Tagged" : "Native"
-        }}</n-tag>
+        <LanMemberTag v-if="row.vid" :tagged="row.tagged" size="small" />
       </n-flex>
       <n-flex
         v-if="row.vid && row.routing"
@@ -201,7 +201,13 @@ async function save() {
         t("lan.no_networks")
       }}</n-text>
       <n-form v-else label-placement="top">
-        <n-form-item :label="t('lan.native')" :show-feedback="false">
+        <n-form-item :show-feedback="false">
+          <template #label>
+            <LanFieldLabel
+              :label="t('lan.native')"
+              :hint="t('lan.native_hint')"
+            />
+          </template>
           <n-select
             v-model:value="native"
             clearable
@@ -214,9 +220,15 @@ async function save() {
         <n-form-item
           v-if="!nativeOnly(dev) && !exclusive"
           style="margin-top: 16px"
-          :label="t('lan.tagged') + ' · ' + tagged.length + ' / ' + maxTagged"
           :show-feedback="false"
         >
+          <template #label>
+            <LanFieldLabel
+              :label="t('lan.tagged')"
+              :hint="t('lan.tagged_hint')"
+            />
+            <span> · {{ tagged.length }} / {{ maxTagged }}</span>
+          </template>
           <n-select
             v-model:value="tagged"
             clearable
