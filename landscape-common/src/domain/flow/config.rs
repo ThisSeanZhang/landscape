@@ -22,8 +22,7 @@ pub enum FlowBalanceMode {
     #[default]
     DstIp,
     FiveTuple,
-    /// IPv4 selects the highest positive priority among available routes.
-    /// IPv6 follows IPv4 when possible, otherwise uses its own best route.
+    /// IPv4 and IPv6 independently select the highest positive priority among available routes.
     Failover,
 }
 

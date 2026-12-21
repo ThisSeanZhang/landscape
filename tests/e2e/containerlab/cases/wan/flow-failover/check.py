@@ -110,11 +110,11 @@ links = {link["attach_iface_name"]: link for link in api("wan-links")}
 assert not links["wan1"]["health_check"]["enable"]
 check({"healthy"}, "wan0", 42101)
 peer(wan, "ip", "addr", "del", "198.51.100.9/32", "dev", "eth1")
-check({"unhealthy"}, "wan1", 42102)
+check({"unhealthy"}, "wan1", 42102, ipv6="wan0")
 peer(wan, "ip", "addr", "add", "198.51.100.9/32", "dev", "eth1")
 check({"healthy"}, "wan0", 42103)
 peer(wan, "ip", "addr", "del", "198.51.100.9/32", "dev", "eth1")
-check({"unhealthy"}, "wan1", 42104)
+check({"unhealthy"}, "wan1", 42104, ipv6="wan0")
 
 # Stopping HC must clear the stale negative verdict while the probe is still unreachable.
 path = f"wan-links/{links['wan0']['id']}"
@@ -130,9 +130,9 @@ for enabled, ipv6, port in [(False, "wan1", 42106), (True, "wan0", 42107)]:
     api(path, "PUT", config)
     check({"idle", "stopped"}, "wan0", port, ipv6=ipv6, primary_pd=enabled)
 
-# Drop only the IPv4 gateway, keeping both PD leases. IPv6 follows IPv4.
+# Drop only the IPv4 gateway, keeping both PD leases. IPv6 remains on the primary.
 for gateway, iface, port in [(None, "wan1", 42108), ("198.51.100.1", "wan0", 42109)]:
     config = api(path)
     config["v4"]["model"]["default_router_ip"] = gateway
     api(path, "PUT", config)
-    check({"idle", "stopped"}, iface, port)
+    check({"idle", "stopped"}, iface, port, ipv6="wan0")

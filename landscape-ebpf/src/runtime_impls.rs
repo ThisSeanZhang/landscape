@@ -7,7 +7,10 @@
 //! boundary as `Box<dyn DataplaneGuard>`: dropping it tears the state
 //! down.
 
+use landscape_common::domain::ddns::IpFamily;
+use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::maps;
@@ -206,6 +209,8 @@ impl WanRouteDataplane for EbpfWanRouteDataplane {
 pub struct EbpfRouteTableDataplane {
     rt: Arc<EbpfRuntime>,
     last_policy_chains: Mutex<BTreeSet<u16>>,
+    installed_v4: AtomicBool,
+    installed_v6: AtomicBool,
 }
 
 impl EbpfRouteTableDataplane {
@@ -213,6 +218,8 @@ impl EbpfRouteTableDataplane {
         Self {
             rt,
             last_policy_chains: Mutex::new(BTreeSet::new()),
+            installed_v4: AtomicBool::new(false),
+            installed_v6: AtomicBool::new(false),
         }
     }
 }
@@ -238,48 +245,37 @@ impl RouteTableDataplane for EbpfRouteTableDataplane {
         &self,
         nexthops: &[landscape_common::route::RouteTargetInfo],
     ) -> bool {
-        // No WAN IPv4 default target: leave the kernel default route (if
-        // any) untouched.
-        if nexthops.is_empty() {
-            return true;
-        }
-
-        run_kernel_default_sync("ipv4", &kernel_default_ipv4_args(nexthops)).await
+        sync_default("-4", &self.installed_v4, nexthops).await
     }
 
-    async fn kernel_default_ipv4_missing(&self) -> bool {
-        // Leave existing defaults alone, including routes installed by other managers.
-        match tokio::process::Command::new("ip")
-            .args(["-4", "route", "show", "table", "main", "exact", "default"])
-            .output()
-            .await
-        {
-            Ok(output) if output.status.success() => output.stdout.is_empty(),
-            Ok(output) => {
-                tracing::warn!(
-                    "inspect IPv4 default route failed: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                false
-            }
-            Err(e) => {
-                tracing::warn!("inspect IPv4 default route failed: {e}");
-                false
-            }
-        }
+    async fn sync_kernel_default_ipv6(&self, nexthops: &[RouteTargetInfo]) -> bool {
+        sync_default("-6", &self.installed_v6, nexthops).await
     }
 
-    async fn sync_kernel_default_ipv6(
-        &self,
-        nexthops: &[landscape_common::route::RouteTargetInfo],
-    ) -> bool {
-        // No WAN IPv6 default target: leave the kernel default route (if
-        // any) untouched.
-        if nexthops.is_empty() {
-            return true;
-        }
+    async fn kernel_default_missing(&self, family: IpFamily, expected: &[RouteTargetInfo]) -> bool {
+        let family = match family {
+            IpFamily::Ipv4 => "-4",
+            IpFamily::Ipv6 => "-6",
+        };
+        let Some(rows) = read_defaults(family, "main").await else { return false };
+        default_missing(&rows, expected)
+    }
 
-        run_kernel_default_sync("ipv6", &kernel_default_ipv6_args(nexthops)).await
+    async fn kernel_wan_policy_ipv4_missing(&self, expected: &[WanRouteTarget]) -> bool {
+        let Some(rows) = read_defaults("-4", "all").await else { return false };
+        expected.iter().any(|target| {
+            let Some(table) = crate::wan_policy_route::skip_route_table_id(target.link_chain_id)
+            else {
+                return false;
+            };
+            let table = table.to_string();
+            !rows.iter().any(|row| {
+                row["table"] == table
+                    && hop_matches(row, &target.info)
+                    && (target.info.iface_ip.is_unspecified()
+                        || row["prefsrc"] == target.info.iface_ip.to_string())
+            })
+        })
     }
 
     async fn sync_kernel_wan_policy_ipv4(
@@ -293,6 +289,101 @@ impl RouteTableDataplane for EbpfRouteTableDataplane {
     fn invalidate_lan_cache(&self) {
         self.rt.route_cache().invalidate_lan();
     }
+}
+
+// Local routing protocol number used to distinguish managed main-table
+// defaults from boot, RA, DHCP and administrator-installed routes.
+const LANDSCAPE_ROUTE_PROTO: &str = "241";
+
+async fn sync_default(family: &str, installed: &AtomicBool, hops: &[RouteTargetInfo]) -> bool {
+    // The single writer only withdraws routes it has installed. The protocol
+    // filter also protects a replacement installed by another manager.
+    if hops.is_empty() && !installed.load(Ordering::Relaxed) {
+        return true;
+    }
+    let args = if hops.is_empty() {
+        [
+            family,
+            "route",
+            "flush",
+            "table",
+            "main",
+            "proto",
+            LANDSCAPE_ROUTE_PROTO,
+            "exact",
+            "default",
+        ]
+        .map(String::from)
+        .to_vec()
+    } else if family == "-4" {
+        kernel_default_ipv4_args(hops)
+    } else {
+        kernel_default_ipv6_args(hops)
+    };
+    if !run_kernel_default_sync(family, &args).await {
+        return false;
+    }
+    installed.store(!hops.is_empty(), Ordering::Relaxed);
+    true
+}
+
+async fn read_defaults(family: &str, table: &str) -> Option<Vec<serde_json::Value>> {
+    let output = tokio::process::Command::new("ip")
+        .args(["-j", "-N", family, "route", "show", "table", table, "exact", "default"])
+        .output()
+        .await
+        .inspect_err(|err| tracing::warn!(family, table, %err, "cannot run ip route show"))
+        .ok()?;
+    if !output.status.success() {
+        tracing::warn!(family, table, stderr = %String::from_utf8_lossy(&output.stderr), "ip route show failed");
+        return None;
+    }
+    serde_json::from_slice(&output.stdout)
+        .inspect_err(|err| tracing::warn!(family, table, %err, "invalid ip route JSON"))
+        .ok()
+}
+
+fn hop_matches(row: &serde_json::Value, expected: &RouteTargetInfo) -> bool {
+    row["dev"] == expected.iface_name
+        && if expected.dev_only_nexthop {
+            row.get("gateway").is_none()
+        } else {
+            row["gateway"] == expected.gateway_ip.to_string()
+        }
+}
+
+fn default_missing(rows: &[serde_json::Value], expected: &[RouteTargetInfo]) -> bool {
+    let Some(first) = expected.first() else { return false };
+    // ip route replace without an explicit metric uses 0 for v4 and 1024 for v6.
+    let metric = if first.iface_ip.is_ipv6() { 1024 } else { 0 };
+    let mut hops = Vec::new();
+    let mut external = false;
+    for row in rows {
+        if row.get("from").is_some() || row["metric"].as_u64().unwrap_or(0) != metric {
+            continue;
+        }
+        if row["protocol"] != LANDSCAPE_ROUTE_PROTO {
+            external = true;
+            continue;
+        }
+        // Accept both a single multipath object and one row per nexthop.
+        if let Some(paths) = row["nexthops"].as_array() {
+            hops.extend(paths);
+        } else {
+            hops.push(row);
+        }
+    }
+    if hops.is_empty() {
+        return !external;
+    }
+    if hops.len() != expected.len() {
+        return true;
+    }
+    for target in expected {
+        let Some(index) = hops.iter().position(|row| hop_matches(row, target)) else { return true };
+        hops.swap_remove(index);
+    }
+    false
 }
 
 /// Run `ip` for one family's kernel default route, logging the command and
@@ -324,6 +415,7 @@ fn kernel_default_route_args(
     nexthops: &[landscape_common::route::RouteTargetInfo],
 ) -> Vec<String> {
     let mut args: Vec<String> = prefix.iter().map(|arg| (*arg).to_string()).collect();
+    args.extend(["proto".to_string(), LANDSCAPE_ROUTE_PROTO.to_string()]);
     if let Some(mtu) = nexthops.iter().filter_map(|n| n.mtu).filter(|&m| m > 0).min() {
         args.push("mtu".to_string());
         args.push(mtu.to_string());
@@ -459,6 +551,8 @@ mod kernel_default_tests {
                 "route",
                 "replace",
                 "default",
+                "proto",
+                LANDSCAPE_ROUTE_PROTO,
                 "nexthop",
                 "via",
                 "192.168.1.1",
@@ -482,6 +576,8 @@ mod kernel_default_tests {
                 "route",
                 "replace",
                 "default",
+                "proto",
+                LANDSCAPE_ROUTE_PROTO,
                 "nexthop",
                 "via",
                 "192.168.1.1",
@@ -510,6 +606,8 @@ mod kernel_default_tests {
                 "route",
                 "replace",
                 "default",
+                "proto",
+                LANDSCAPE_ROUTE_PROTO,
                 "mtu",
                 "1480",
                 "nexthop",
@@ -528,5 +626,50 @@ mod kernel_default_tests {
                 "1",
             ])
         );
+    }
+
+    #[test]
+    fn check_only_managed_main_defaults_and_ignore_source_routes() {
+        use serde_json::json;
+        let expected = [target("wan0", "192.0.2.1", 1, false)];
+        assert!(default_missing(&[], &expected));
+        assert!(default_missing(&[json!({"from":"2001:db8::/56","dev":"wan0"})], &expected));
+        assert!(!default_missing(&[json!({"protocol":"static","dev":"external"})], &expected));
+        let mut row = json!({"protocol":LANDSCAPE_ROUTE_PROTO,"gateway":"192.0.2.1","dev":"wan0"});
+        assert!(!default_missing(&[row.clone()], &expected));
+        row["dev"] = "other".into();
+        assert!(default_missing(&[row.clone()], &expected));
+        row["dev"] = "wan0".into();
+        row["gateway"] = "192.0.2.2".into();
+        assert!(default_missing(&[row], &expected));
+    }
+
+    #[test]
+    fn managed_defaults_coexist_with_other_metrics_and_support_both_ecmp_formats() {
+        use serde_json::json;
+        let other = json!({"protocol":"4","metric":100,"dev":"mgmt"});
+        assert!(default_missing(
+            std::slice::from_ref(&other),
+            &[target("wan0", "192.0.2.1", 1, false)]
+        ));
+        let targets = [1, 2].map(|i| {
+            RouteTargetInfo::new_gateway_v6(
+                i,
+                &format!("wan{i}"),
+                None,
+                "2001:db8::1".parse().unwrap(),
+                format!("fe80::{i}").parse().unwrap(),
+                true,
+            )
+        });
+        let rows = [1,2].map(|i| json!({"dev":format!("wan{i}"),"gateway":format!("fe80::{i}"),"protocol":LANDSCAPE_ROUTE_PROTO,"metric":1024}));
+        assert!(default_missing(&[other], &targets));
+        assert!(!default_missing(&[json!({"dev":"external","metric":1024})], &targets));
+        assert!(!default_missing(&rows, &targets));
+        assert!(!default_missing(
+            &[json!({"protocol":LANDSCAPE_ROUTE_PROTO,"metric":1024,"nexthops":rows})],
+            &targets
+        ));
+        assert!(default_missing(&rows[..1], &targets));
     }
 }

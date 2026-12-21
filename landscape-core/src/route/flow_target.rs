@@ -87,33 +87,25 @@ fn balanced_targets(
         .collect()
 }
 
-/// IPv4 leads. IPv6 follows its owner when available and can fail over by
-/// itself without changing IPv4. Within each family, fail open if every
-/// resolved owner is unhealthy. min_by_key keeps the first equal priority.
-fn failover_targets(
+/// Each family selects its highest priority available owner independently.
+/// Fail open if every resolved owner is unhealthy.
+fn failover_target(
     flow: &FlowConfig,
-    v4: &WanRoutesByOwner,
-    v6: &WanRoutesByOwner,
+    routes: &WanRoutesByOwner,
     healths: &LinkHealths,
-) -> (Vec<WanTargetCandidate>, Vec<WanTargetCandidate>) {
-    let choose = |routes: &WanRoutesByOwner, preferred: Option<&RouteOwner>| {
-        flow.flow_targets
-            .iter()
-            .filter(|target| target.weight > 0)
-            .filter_map(|target| {
-                let owner = route_owner_of(&target.target);
-                let route = routes.get(&owner)?;
-                let available = is_owner_available(healths, &owner);
-                let follows_v4 = preferred == Some(&owner);
-                let rank = (available, follows_v4, target.weight);
-                Some((rank, owner, WanTargetCandidate::from_target(route, 1)))
-            })
-            .min_by_key(|(rank, _, _)| Reverse(*rank))
-    };
-    let ipv4 = choose(v4, None);
-    let ipv6 = choose(v6, ipv4.as_ref().map(|(_, owner, _)| owner));
-    let single = |(_, _, candidate)| candidate;
-    (ipv4.into_iter().map(single).collect(), ipv6.into_iter().map(single).collect())
+) -> Vec<WanTargetCandidate> {
+    flow.flow_targets
+        .iter()
+        .filter(|target| target.weight > 0)
+        .filter_map(|target| {
+            let owner = route_owner_of(&target.target);
+            let route = routes.get(&owner)?;
+            Some(((is_owner_available(healths, &owner), target.weight), route))
+        })
+        .min_by_key(|(rank, _)| Reverse(*rank))
+        .map(|(_, route)| WanTargetCandidate::from_target(route, 1))
+        .into_iter()
+        .collect()
 }
 
 pub(super) fn collect_target_batch(
@@ -121,6 +113,7 @@ pub(super) fn collect_target_batch(
     v4: &WanRoutesByOwner,
     v6: &WanRoutesByOwner,
     healths: &LinkHealths,
+    healths_v6: &LinkHealths,
 ) -> WanTargetBatch {
     let mut batch = WanTargetBatch::default();
     for flow in flow_configs {
@@ -131,9 +124,11 @@ pub(super) fn collect_target_batch(
             continue;
         }
         let (ipv4, ipv6) = match flow.balance_mode {
-            FlowBalanceMode::Failover => failover_targets(flow, v4, v6, healths),
+            FlowBalanceMode::Failover => {
+                (failover_target(flow, v4, healths), failover_target(flow, v6, healths_v6))
+            }
             FlowBalanceMode::DstIp | FlowBalanceMode::FiveTuple => {
-                (balanced_targets(flow, v4, healths), balanced_targets(flow, v6, healths))
+                (balanced_targets(flow, v4, healths), balanced_targets(flow, v6, healths_v6))
             }
         };
         if !flow.flow_targets.is_empty() && ipv4.is_empty() && ipv6.is_empty() {
@@ -156,8 +151,14 @@ impl IpRouteService {
         let ipv6_wan_infos = self.clone_ipv6_wan_infos().await;
         let link_healths = self.clone_link_healths().await;
 
-        let batch =
-            collect_target_batch(flow_configs, &ipv4_wan_infos, &ipv6_wan_infos, &link_healths);
+        let healths_v6 = self.get_ipv6_link_healths().await;
+        let batch = collect_target_batch(
+            flow_configs,
+            &ipv4_wan_infos,
+            &ipv6_wan_infos,
+            &link_healths,
+            &healths_v6,
+        );
         match self.dataplane.replace_wan_targets(&batch).await {
             Ok(outcome) => {
                 if outcome.needs_cache_invalidation() {

@@ -57,7 +57,9 @@ test("failover reuses weights as priorities without changing target order", asyn
   await page.getByText("Failover", { exact: true }).click();
   await help.hover();
   await expect(hcHint).toBeVisible();
-  await expect(page.getByText(/IPv6 follows IPv4 when possible/)).toBeVisible();
+  await expect(
+    page.getByText(/IPv4 and IPv6 fail over independently/),
+  ).toBeVisible();
   await expect(page.getByText(/Per-Destination: traffic/)).toBeHidden();
   await expect(priority.first()).toHaveValue("10");
   await expect(priority.last()).toHaveValue("20");

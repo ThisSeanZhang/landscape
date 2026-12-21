@@ -51,6 +51,7 @@ pub struct IpRouteService {
     pub(crate) ipv6_wan_ifaces: ShareRwLock<WanRoutesByOwner>,
     route_events: RouteEventSender,
     route_changes: Arc<std::sync::Mutex<applied::RouteChanges>>,
+    pub(crate) link_healths_v6: ShareRwLock<health::LinkHealths>,
     pub(crate) link_healths: ShareRwLock<health::LinkHealths>,
     // Active WAN links whose config requests a Flow 0 default route per family.
     // Lets Flow 0 fail over to a healthy backup even while a primary link's
@@ -106,6 +107,7 @@ impl IpRouteService {
             ipv6_wan_ifaces: Arc::new(RwLock::new(HashMap::new())),
             route_events,
             route_changes: Default::default(),
+            link_healths_v6: Arc::new(RwLock::new(HashMap::new())),
             link_healths: Arc::new(RwLock::new(HashMap::new())),
             default_route_intents: Arc::new(RwLock::new(wan::DefaultRouteIntents::default())),
             default_router_sync: Arc::new(Mutex::new(wan::DefaultRouterSyncState::default())),

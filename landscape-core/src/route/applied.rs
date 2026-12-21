@@ -145,14 +145,15 @@ impl IpRouteService {
     }
 
     // Called while the changed health or intent is still write-locked.
-    pub(super) fn default_inputs_changed(&self, refresh_flows: bool) {
+    pub(super) fn default_inputs_changed(&self, family: IpFamily, refresh_flows: bool) {
         let mut changes = self.route_changes();
-        let RouteChanges { v4, v6, .. } = &mut *changes;
-        for family in [v4, v6] {
-            family.require_default_refresh();
-            if refresh_flows {
-                family.last_flow_input_change = family.revision;
-            }
+        let family = match family {
+            IpFamily::Ipv4 => &mut changes.v4,
+            IpFamily::Ipv6 => &mut changes.v6,
+        };
+        family.require_default_refresh();
+        if refresh_flows {
+            family.last_flow_input_change = family.revision;
         }
     }
 

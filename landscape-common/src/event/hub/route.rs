@@ -34,6 +34,7 @@ pub struct WanRouteEvent {
 /// `Unknown` on its own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WanLinkHealthEvent {
+    pub family: IpFamily,
     pub link_id: Uuid,
     pub from: WanLinkHealthState,
     pub to: WanLinkHealthState,
@@ -184,6 +185,7 @@ mod tests {
 
         let link_id = Uuid::new_v4();
         let event = WanLinkHealthEvent {
+            family: IpFamily::Ipv4,
             link_id,
             from: WanLinkHealthState::Unhealthy,
             to: WanLinkHealthState::Unknown,

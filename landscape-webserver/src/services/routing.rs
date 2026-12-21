@@ -139,6 +139,7 @@ async fn get_routing_status(
             WanRouteEntry { owner, info: target.info, health }
         })
         .collect();
+    let link_healths = state.route_service.get_ipv6_link_healths().await;
     let mut ipv6_wan: Vec<WanRouteEntry> = ipv6_wan
         .into_iter()
         .map(|(owner, target)| {

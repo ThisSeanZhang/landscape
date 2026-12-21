@@ -62,7 +62,7 @@ export default {
     target_rules_desc_2: "除非 `DNS 规则` 或者 `目标 IP` 将流量重定向到别的流",
     balance_mode_failover: "主备模式",
     balance_mode_desc_failover:
-      "IPv6 优先跟随 IPv4。主线仅丢失 IPv6 路由时，只有 IPv6 切换，恢复后自动回切。未启用健康检查的出口默认可用。若所有出口都不健康，仍尝试有路由的出口。",
+      "IPv4 和 IPv6 根据各自的路由和健康状态独立切换。主线恢复后，对应的流量自动回切。未启用健康检查的出口默认可用。若所有出口都不健康，仍尝试有路由的出口。",
     failover_priority_hint:
       "优先级越高越先使用，相同时按列表顺序选择。0 表示不参与。",
     all_zero_priority_warning: "至少需要一个出口的优先级大于 0",

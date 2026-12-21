@@ -376,12 +376,30 @@ mod tests {
 
         // A real HC transition away from the preferred link, then automatic failback.
         route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        route_service
+            .update_family_health(
+                landscape_common::domain::ddns::IpFamily::Ipv6,
+                health(wan2_id, WanLinkHealthState::Unhealthy),
+            )
+            .await;
         wait_until(|| failover_uses(10)).await;
         route_service.update_link_health(health(wan2_id, WanLinkHealthState::Healthy)).await;
+        route_service
+            .update_family_health(
+                landscape_common::domain::ddns::IpFamily::Ipv6,
+                health(wan2_id, WanLinkHealthState::Healthy),
+            )
+            .await;
         wait_until(|| failover_uses(11)).await;
 
         // WAN1 flips Unhealthy: Flow 2 and Flow 5 converge both v4 & v6 to WAN2 in 0s.
         route_service.update_link_health(health(wan1_id, WanLinkHealthState::Unhealthy)).await;
+        route_service
+            .update_family_health(
+                landscape_common::domain::ddns::IpFamily::Ipv6,
+                health(wan1_id, WanLinkHealthState::Unhealthy),
+            )
+            .await;
         wait_until(|| {
             dataplane.target_ifaces_v4(5) == only_wan2_ecmp
                 && dataplane.target_ifaces_v6(5) == only_wan2_ecmp
@@ -394,6 +412,12 @@ mod tests {
 
         // Both WAN1 & WAN2 Unhealthy: Flow 2 & Flow 5 fail-open back to both targets; Flow 4 stays WAN2.
         route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        route_service
+            .update_family_health(
+                landscape_common::domain::ddns::IpFamily::Ipv6,
+                health(wan2_id, WanLinkHealthState::Unhealthy),
+            )
+            .await;
         wait_until(|| {
             dataplane.target_ifaces_v4(5) == dual
                 && dataplane.target_ifaces_v6(5) == dual
@@ -406,6 +430,12 @@ mod tests {
         // WAN1 recovers Healthy while WAN2 stays Unhealthy: Flow 2 & Flow 5 converge to WAN1,
         // while isolated Flow 4 MUST remain pinned to WAN2 (never leak to WAN1).
         route_service.update_link_health(health(wan1_id, WanLinkHealthState::Healthy)).await;
+        route_service
+            .update_family_health(
+                landscape_common::domain::ddns::IpFamily::Ipv6,
+                health(wan1_id, WanLinkHealthState::Healthy),
+            )
+            .await;
         wait_until(|| {
             dataplane.target_ifaces_v4(5) == only_wan1_ecmp
                 && dataplane.target_ifaces_v6(5) == only_wan1_ecmp
@@ -419,6 +449,12 @@ mod tests {
 
         // WAN2 recovers Healthy: Flow 2 & Flow 5 restore 2:3 dual-stack ECMP.
         route_service.update_link_health(health(wan2_id, WanLinkHealthState::Healthy)).await;
+        route_service
+            .update_family_health(
+                landscape_common::domain::ddns::IpFamily::Ipv6,
+                health(wan2_id, WanLinkHealthState::Healthy),
+            )
+            .await;
         wait_until(|| {
             dataplane.target_ifaces_v4(5) == dual
                 && dataplane.target_ifaces_v6(5) == dual
@@ -431,13 +467,26 @@ mod tests {
         // Stopping HC clears a previous Unhealthy verdict. An unmonitored WAN2
         // is just as eligible as the verified Healthy WAN1, so its priority wins.
         route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        route_service
+            .update_family_health(
+                landscape_common::domain::ddns::IpFamily::Ipv6,
+                health(wan2_id, WanLinkHealthState::Unhealthy),
+            )
+            .await;
         wait_until(|| failover_uses(10)).await;
         route_service.clear_link_health(wan2_id).await;
+        route_service
+            .clear_family_health(landscape_common::domain::ddns::IpFamily::Ipv6, wan2_id)
+            .await;
         wait_until(|| failover_uses(11)).await;
 
-        // Losing just the IPv4 route moves both families to WAN1 for failover only.
+        // Losing just the IPv4 route moves only IPv4 to WAN1 for failover only.
         route_service.remove_ipv4_link_route(wan2_id).await;
-        wait_until(|| failover_uses(10)).await;
+        wait_until(|| {
+            dataplane.target_ifaces_v4(6) == vec![(10, 1)]
+                && dataplane.target_ifaces_v6(6) == vec![(11, 1)]
+        })
+        .await;
         assert_eq!(dataplane.target_ifaces_v4(5), only_wan1_ecmp);
         assert_eq!(dataplane.target_ifaces_v6(5), dual);
     }

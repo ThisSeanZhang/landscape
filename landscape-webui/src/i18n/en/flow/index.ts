@@ -66,7 +66,7 @@ export default {
       "unless DNS rules or destination IP rules redirect traffic to another flow",
     balance_mode_failover: "Failover",
     balance_mode_desc_failover:
-      "IPv6 follows IPv4 when possible. If only the IPv6 route is lost, only IPv6 switches and returns when the route recovers. Exits without health checks count as available. If all exits are unhealthy, exits with routes remain eligible.",
+      "IPv4 and IPv6 fail over independently based on their routes and health checks. Each returns to its preferred exit when it recovers. Exits without health checks count as available. If all exits are unhealthy, exits with routes remain eligible.",
     failover_priority_hint:
       "Higher priority wins. List order breaks ties. Set priority to 0 to exclude an exit.",
     all_zero_priority_warning:

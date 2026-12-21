@@ -168,27 +168,30 @@ pub trait RouteTableDataplane: Send + Sync {
         self.replace_wan_targets(&WanTargetBatch::clear(flow_id)).await
     }
 
-    /// Replace the kernel IPv4 default route with the weighted nexthops
-    /// derived from the WAN route state; an empty slice leaves the kernel
-    /// default route untouched (landscape never deletes a route it may not
-    /// own). Returns `false` when the sync failed and should be retried.
+    /// Replace the kernel default or withdraw only the default installed by this
+    /// manager when the slice is empty. A failed sync is retried.
     async fn sync_kernel_default_ipv4(&self, nexthops: &[RouteTargetInfo]) -> bool;
 
-    /// Report a confirmed absence of an IPv4 default in the main table.
-    /// Unknown state (including a failed inspection) must not trigger a write.
-    async fn kernel_default_ipv4_missing(&self) -> bool {
+    /// Report confirmed drift in a managed default. An inspection error does
+    /// not justify rewriting the kernel route.
+    async fn kernel_default_missing(
+        &self,
+        _family: crate::domain::ddns::IpFamily,
+        _expected: &[RouteTargetInfo],
+    ) -> bool {
         false
     }
 
-    /// Replace the kernel IPv6 default route with the weighted nexthops
-    /// derived from the WAN route state; an empty slice leaves the kernel
-    /// default route untouched. Returns `false` when the sync failed and
-    /// should be retried.
+    async fn kernel_wan_policy_ipv4_missing(&self, _expected: &[WanRouteTarget]) -> bool {
+        false
+    }
+
+    /// Like IPv4, only a managed default may be withdrawn.
     async fn sync_kernel_default_ipv6(&self, nexthops: &[RouteTargetInfo]) -> bool;
 
     /// Synchronize per-WAN-link kernel IPv4 policy routes (`ip rule` +
     /// dedicated routing table) used by `SkipRoute`-marked local sockets
-    /// such as WAN health-check probes. Unlike `sync_kernel_default_ipv4`, an
+    /// such as WAN health-check probes. An
     /// empty slice cleans up stale managed policy rules and tables. Returns
     /// `false` when any update failed and should be retried.
     async fn sync_kernel_wan_policy_ipv4(&self, targets: &[WanRouteTarget]) -> bool {
