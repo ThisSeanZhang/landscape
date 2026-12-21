@@ -47,12 +47,12 @@ struct CurrentSchemaState {
 // reached via the manual step-based rollback path.
 pub const RELEASE_BOUNDARIES: &[ReleaseBoundary] = &[
     ReleaseBoundary {
-        version: "0.26.0",
-        terminal_migration: "m20261008_240001_wan_link_health_check",
-    },
-    ReleaseBoundary {
         version: "0.28.3",
         terminal_migration: "m20261031_053957_ddns_per_record_limit",
+    },
+    ReleaseBoundary {
+        version: "0.29.0",
+        terminal_migration: "m20261221_000001_enrolled_device_topology",
     },
 ];
 
