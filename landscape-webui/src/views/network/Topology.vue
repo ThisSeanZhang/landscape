@@ -30,8 +30,7 @@ const mode = computed<TopologyMode>(() => props.mode);
 function setMode(next: TopologyMode) {
   const targetName = `routes.topology-${next}`;
   if (route.name !== targetName) {
-    const { lan, link } = route.query;
-    void router.push({ name: targetName, query: { lan, link } });
+    void router.push({ name: targetName });
   }
 }
 </script>

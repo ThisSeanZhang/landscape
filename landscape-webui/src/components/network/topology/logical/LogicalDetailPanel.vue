@@ -12,10 +12,8 @@ import { useRouter } from "vue-router";
 import { wanStateTone } from "@/lib/network/logical_wan";
 import { healthFamilies } from "@/lib/network/wan/wan_link";
 import { get_wan_link_runtime_status } from "@/api/network/services/wan_link";
-import {
-  formatDeviceName,
-  type LogicalNodeData,
-} from "@/lib/network/logical_topology";
+import { formatDeviceName } from "@/lib/network/lan_device";
+import type { LogicalNodeData } from "@/lib/network/logical_topology";
 import { formatPackets, formatRate } from "@/lib/util";
 import {
   formatHealthRuntime,
@@ -214,9 +212,10 @@ const panelStyle = computed(() => ({
                   name: node.parentLanName,
                 })
               : node.kind === "lan_client"
-                ? node.title
-                  ? mask(node.title)
-                  : t("topology.logical.unnamed_device")
+                ? formatDeviceName(
+                    node.device,
+                    frontEndStore.presentation_mode,
+                  ) || t("topology.logical.unnamed_device")
                 : node.title
           }}
         </h3>
@@ -469,7 +468,7 @@ const panelStyle = computed(() => ({
                 />
                 <span class="logical-detail__client-name">
                   {{
-                    frontEndStore.MASK_INFO(formatDeviceName(dev)) ||
+                    formatDeviceName(dev, frontEndStore.presentation_mode) ||
                     t("topology.logical.unnamed_device")
                   }}
                 </span>
@@ -597,19 +596,15 @@ const panelStyle = computed(() => ({
             name: 'routes.lan-devices',
             query:
               node.kind === 'lan_client'
-                ? { entry: node.device.entry_id }
+                ? node.device.device_id
+                  ? { device_id: node.device.device_id }
+                  : { entry: node.device.entry_id }
                 : { iface: node.ifaceName },
           })
         "
       >
         <template #icon><n-icon :component="ExternalLinkIcon" /></template>
-        {{
-          t(
-            node.kind === "lan_client"
-              ? "topology.logical.open_lan_devices"
-              : "topology.logical.open_all_lan_devices",
-          )
-        }}
+        {{ t("topology.logical.open_lan_devices") }}
       </n-button>
     </div>
   </aside>

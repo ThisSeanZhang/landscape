@@ -7,6 +7,16 @@ import type {
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 
+async function showAllDevices(page: Page) {
+  const status = page.locator(".device-filters .n-select").nth(1);
+  await expect(status).toHaveText("Online");
+  await status.click();
+  await page
+    .locator(".n-base-select-option")
+    .getByText("All", { exact: true })
+    .click();
+}
+
 test("refreshes an empty LAN device list and shows the new DHCP lease", async ({
   page,
 }) => {
@@ -62,6 +72,8 @@ test("refreshes an empty LAN device list and shows the new DHCP lease", async ({
   await expect(row.getByText(device.iface_name, { exact: true })).toBeVisible();
   await expect(row.getByRole("button")).toBeEnabled();
   const ipOnlyRow = page.getByRole("row").filter({ hasText: "ip-only-client" });
+  await expect(ipOnlyRow).toHaveCount(0);
+  await showAllDevices(page);
   await expect(ipOnlyRow.getByRole("button")).toBeDisabled();
   await expect(page.getByText("No LAN devices observed yet")).toBeHidden();
 
@@ -71,6 +83,7 @@ test("refreshes an empty LAN device list and shows the new DHCP lease", async ({
   await expect(page.getByText(device.mac, { exact: true })).toBeHidden();
   await name.click();
   await expect(page.getByText(device.mac, { exact: true })).toBeVisible();
+  await expect(page).toHaveURL("/network/lan-devices");
   await expect(
     page.getByRole("button", { name: "Add Device Binding" }).first(),
   ).toBeEnabled();
@@ -150,6 +163,8 @@ test("IP allocation aligns device names and combines tags with interface and sta
   const refresh = page.getByRole("button", { name: "Refresh", exact: true });
   await refresh.click();
   const rows = page.locator(".device-identity");
+  await expect(rows).toHaveText(["NAS", "Guest"]);
+  await showAllDevices(page);
   await expect(rows).toHaveText(["NAS", "Office printer", "Guest"]);
   await expect(rows.nth(0).locator(".n-icon")).toBeVisible();
   await expect(rows.nth(1).locator(".n-icon")).toBeVisible();
@@ -785,4 +800,86 @@ test("draws a transparent device icon and only writes it on device save", async 
     [255, 0, 0, 255],
     [0, 0, 0, 0],
   ]);
+});
+
+test("IP allocation sorts by numeric addresses and searches every IPv6 address", async ({
+  page,
+}) => {
+  const devices = [
+    {
+      hostname: "Ten",
+      ipv4: { ip: "192.0.2.10", source: "lease" },
+      ipv6_addrs: [
+        { ip: "fe80::ab", source: "link_local" },
+        { ip: "2001:db8::2", source: "static" },
+      ],
+    },
+    { hostname: "None", ipv6_addrs: [] },
+    {
+      hostname: "Two",
+      ipv4: { ip: "192.0.2.2", source: "arp" },
+      ipv6_addrs: [{ ip: "2001:db8::10", source: "slaac" }],
+    },
+  ].map((d, i) => ({
+    ...d,
+    entry_id: String(i),
+    online: i !== 1,
+    iface_name: "lan0",
+    last_active: 0,
+    arp_presence: [],
+  }));
+  for (const [path, data] of Object.entries({
+    "services/lan_devices": devices,
+    "services/lan/networks": [],
+    "devices/all": [],
+    "devices/tags": [],
+  }))
+    await page.route("**/api/v1/" + path, (r) => r.fulfill({ json: { data } }));
+  const path = "/network/lan-devices?iface=lan0&entry=2";
+  await page.goto(path);
+  await expect(page.locator("tr[data-route-focus]")).toContainText("Two");
+  const names = page.locator(".device-identity");
+  const v4 = page.getByRole("button", { name: "IPv4", exact: true });
+  const v6 = page.getByRole("button", { name: "IPv6", exact: true });
+  const search = page.getByPlaceholder("Search IPv4 or IPv6");
+  await expect(names).toHaveText(["Ten", "Two"]);
+  await showAllDevices(page);
+  await expect(names).toHaveText(["Ten", "None", "Two"]);
+  await v4.click();
+  await expect(names).toHaveText(["Two", "Ten", "None"]);
+  await expect(page.locator("th[aria-sort=ascending]")).toHaveText("IPv4");
+  await v4.click();
+  await expect(names).toHaveText(["Ten", "Two", "None"]);
+  await v4.click();
+  await expect(names).toHaveText(["Ten", "None", "Two"]);
+  await v6.click();
+  await expect(names).toHaveText(["Ten", "Two", "None"]);
+  await v6.click();
+  await expect(names).toHaveText(["Two", "Ten", "None"]);
+  await search.fill("192.0.2.2");
+  await expect(names).toHaveText(["Two"]);
+  await search.fill("  FE80::AB ");
+  await expect(names).toHaveText(["Ten"]);
+  await expect(page.locator("tbody")).toContainText("fe80::ab");
+  await search.fill("2001:0db8:0000:0000:0000:0000:0000:0010");
+  await expect(names).toHaveText(["Two"]);
+  await search.fill("192.0.2.");
+  await expect(names).toHaveText(["Two", "Ten"]);
+  await search.fill("no ip");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(names).toHaveText(["Two", "Ten", "None"]);
+  await expect(search).toHaveValue("");
+  await page.setViewportSize({ width: 320, height: 720 });
+  await v6.click();
+  await v6.click();
+  await expect(names).toHaveText(["Ten", "Two", "None"]);
+  await expect(page.getByText("2001:db8::2", { exact: true })).toBeVisible();
+  await search.fill("fe80:");
+  await expect(names).toHaveText(["Ten"]);
+  await expect(page).toHaveURL(path);
+  await expect(page.getByText(/fe80::ab/)).toBeVisible();
+  const toolbar = page.locator(".device-toolbar");
+  expect(
+    await toolbar.evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBeTruthy();
 });

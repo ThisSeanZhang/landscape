@@ -1,50 +1,61 @@
 import { useMessage } from "naive-ui";
-import { computed, nextTick, ref, useId, watch, type Ref } from "vue";
+import {
+  computed,
+  nextTick,
+  ref,
+  shallowRef,
+  useId,
+  watch,
+  type Ref,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 
 type FocusId = string | number | null | undefined;
 
-// Only change the keys owned by this view. A selection is a history entry,
-// while dismissing it should not reopen the panel on the next Back.
+// URL parameters are inputs. In-page selection overrides them locally until
+// navigation supplies a different target. An empty override dismisses the panel.
 export function useRouteFocus(keys: string[]) {
   const route = useRoute();
   const router = useRouter();
   const name = route.name;
   const message = useMessage();
   const { t } = useI18n();
+  const local = shallowRef<Record<string, string>>();
+  watch(
+    keys.map((key) => () => route.query[key]),
+    () => {
+      local.value = undefined;
+    },
+  );
+  const linked = computed(() => local.value === undefined);
+  const params = computed(() => local.value ?? route.query);
   const key = computed(() =>
     keys.find((key) => {
-      const value = route.query[key];
+      const value = params.value[key];
       return typeof value === "string" && value.length > 0;
     }),
   );
   const id = computed(() => {
-    const value = key.value && route.query[key.value];
+    const value = key.value && params.value[key.value];
     return typeof value === "string" ? value : undefined;
   });
 
-  function set(values: Record<string, FocusId>, replace = false) {
-    if (route.name !== name) return;
-    const query = { ...route.query };
-    for (const key of keys) {
-      const value = values[key];
-      if (value == null || value === "") delete query[key];
-      else query[key] = String(value);
-    }
-    const location = { path: route.path, query, hash: route.hash };
-    if (replace) void router.replace(location);
-    else void router.push(location);
+  function set(values: Record<string, string>) {
+    local.value = values;
   }
   function clear() {
-    if (key.value) set({}, true);
+    set({});
   }
   function missing() {
     if (route.name !== name) return;
+    if (!linked.value) return clear();
     message.warning(t("common.focus_missing"));
-    clear();
+    const query = { ...route.query };
+    for (const key of keys) delete query[key];
+    void router.replace({ path: route.path, query, hash: route.hash });
   }
-  return { key, id, set, clear, missing };
+  return { key, id, params, linked, set, clear, missing };
 }
 
 // Lists replace their initial empty array when the first request succeeds.
@@ -55,6 +66,7 @@ export function useListFocus<T>(
   param = "id",
   options: {
     focus?: ReturnType<typeof useRouteFocus>;
+    interactive?: boolean;
     reveal?: (id: string) => void;
     ready?: () => boolean;
   } = {},
@@ -89,10 +101,11 @@ export function useListFocus<T>(
   });
 
   watch(
-    [id, visible, options.ready ?? loaded],
-    async ([target, found, ready], _, onCleanup) => {
+    [id, visible, options.ready ?? loaded, focus.linked],
+    async ([target, found, ready, linked], _, onCleanup) => {
       if (!target || !ready) return;
       if (!found) return focus.missing();
+      if (!linked) return;
       options.reveal?.(target);
       let cancelled = false;
       onCleanup(() => {
@@ -109,18 +122,20 @@ export function useListFocus<T>(
 
   function select(row: T) {
     const value = getId(row);
-    if (value != null) focus.set({ [param]: value });
+    if (value != null) focus.set({ [param]: String(value) });
   }
   function props(row: T) {
     const value = getId(row);
     if (value == null) return {};
     const active = id.value === String(value);
+    const attrs = { "data-route-focus": active ? marker : undefined };
+    if (!options.interactive) return attrs;
     function toggle() {
       if (active) focus.clear();
       else select(row);
     }
     return {
-      "data-route-focus": active ? marker : undefined,
+      ...attrs,
       tabindex: 0,
       "data-route-item": "",
       onClick(event: MouseEvent) {

@@ -18,6 +18,7 @@ export default {
   actions: "Actions",
   enrolled: "Enrolled",
   unknown: "Unknown",
+  search_ip: "Search IPv4 or IPv6",
   filter_all: "All",
   filter_iface: "Interface",
   filter_online: "Online",

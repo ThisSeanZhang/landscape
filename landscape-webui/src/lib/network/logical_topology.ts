@@ -96,7 +96,6 @@ export interface ClientSpeed {
 
 export interface LogicalLanClientData {
   kind: "lan_client";
-  title: string;
   parentLanName: string;
   online: boolean;
   speed?: ClientSpeed;
@@ -208,17 +207,6 @@ function hasTraffic(metric?: IfaceRealtimeStat): boolean {
     (metric.stats.egress_bps || 0) > 0 ||
     (metric.stats.ingress_bps || 0) > 0 ||
     (metric.stats.active_conns || 0) > 0
-  );
-}
-
-export function formatDeviceName(device: LanClient): string {
-  return (
-    device.display_name?.trim() ||
-    device.hostname?.trim() ||
-    device.ipv4?.ip ||
-    device.ipv6_addrs[0]?.ip ||
-    device.mac ||
-    ""
   );
 }
 
@@ -558,7 +546,6 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
               : DEFAULT_NODE_HEIGHTS.lan_client,
             data: {
               kind: "lan_client",
-              title: formatDeviceName(dev),
               parentLanName: title,
               online: dev.online,
               speed,

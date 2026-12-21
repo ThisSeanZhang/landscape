@@ -8,7 +8,9 @@ import type {
 import { isContainerBridge, isDockerBridge, type NetDev } from "./dev";
 
 export type LanClient = LanDeviceView &
-  Partial<Pick<EnrolledDevice, "icon" | "show_in_topology" | "tag_ids">>;
+  Partial<
+    Pick<EnrolledDevice, "icon" | "show_in_topology" | "tag_ids" | "fake_name">
+  >;
 
 export const maxTagged = 8;
 export const svi = (vid: number) => `ld_sw.${vid}`;

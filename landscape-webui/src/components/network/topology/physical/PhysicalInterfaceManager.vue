@@ -367,40 +367,12 @@ const selectedCarrier = computed(
     ifaceNodeStore.net_devs.find((dev) => dev.index === selectedIfaceId.value)
       ?.name,
 );
-const savedLanId = computed(
-  () => topology.value.networks.find((n) => n.id === selectedLan.value)?.id,
-);
-function syncSelection(replace = false) {
-  if (savedLanId.value) focus.set({ lan: savedLanId.value }, replace);
-  else if (selectedCarrier.value)
-    focus.set(
-      { iface: selectedCarrier.value, link: selectedLinkId.value },
-      replace,
-    );
-  else focus.clear();
-}
-watch([savedLanId, selectedCarrier, selectedLinkId], () => {
-  // Do not write a transient ID for a new, unsaved LAN.
-  if (selectedLan.value && !savedLanId.value) return focus.clear();
-  if (focus.key.value === "lan" && focus.id.value === savedLanId.value) return;
-  if (focus.key.value === "link" && focus.id.value === selectedLinkId.value)
-    return;
-  if (
-    focus.key.value === "iface" &&
-    focus.id.value === selectedCarrier.value &&
-    !selectedLinkId.value
-  )
-    return;
-  syncSelection();
-});
 watch(
   [focus.key, focus.id, () => props.ready],
   async ([key, id, ready]) => {
     if (!ready) return;
     if (!key || !id) {
-      if (selectedLan.value && !savedLanId.value) return;
       closeDetail();
-      if (selectedLan.value) syncSelection(true);
       return;
     }
     if (key === "lan") {
@@ -408,7 +380,7 @@ watch(
         return focus.missing();
       if (selectedLan.value === id) return;
       selectedLan.value = id;
-      if (selectedLan.value !== id) return syncSelection(true);
+      if (selectedLan.value !== id) return;
     } else {
       const link = key === "link" ? wanLinkStore.byId.get(id) : undefined;
       if (key === "link" && !link) return focus.missing();

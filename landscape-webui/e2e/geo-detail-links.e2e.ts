@@ -95,6 +95,7 @@ test("DNS GeoSite link filters the list and opens the referenced key", async ({
   expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
     name: source.name,
     key: source.key.toLowerCase(),
+    detail: "1",
   });
   await expect(
     page.getByRole("button", { name: /View GeoSite details/ }),
@@ -200,7 +201,12 @@ test("IPv4 and IPv6 lookups filter GeoIP keys and expose matching networks", asy
     .click();
   await expect(details).toContainText("2001:db8::/32");
   await expect(details).not.toContainText("192.0.2.0/24");
-  await page.reload();
+  expect(new URL(page.url()).searchParams.has("detail")).toBe(false);
+  await page.goto(
+    "/geo/ip?ip=" +
+      encodeURIComponent(ipv6) +
+      "&detail=1&detail_name=AAA&detail_key=BBB%2BCCC",
+  );
   await expect(details).toContainText("2001:db8::/32");
   await expect(entries).toHaveCount(2);
   await details.getByText("All networks", { exact: true }).click();

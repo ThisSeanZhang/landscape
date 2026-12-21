@@ -561,13 +561,14 @@ test("connection chart links retain the full timestamp even outside the current 
   await page.getByRole("button", { name: "View connection chart" }).click();
   await expect(drawer).toContainText(record.src_ip);
   await expect(page.locator("[data-route-focus]")).toContainText(record.src_ip);
-  expect(new URL(page.url()).searchParams.get("conn")).toBe(
-    "0:" + record.key.create_time,
-  );
+  await expect(page).toHaveURL("/metrics/conn/history?flow_id=0");
   const request = page.waitForRequest("**/api/v1/metrics/connections/chart");
-  await page.reload();
+  const path =
+    "/metrics/conn/history?flow_id=0&conn=0:" + record.key.create_time;
+  await page.goto(path);
   expect((await request).postDataJSON().key).toEqual(record.key);
   await expect(drawer).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page).toHaveURL("/metrics/conn/history?flow_id=0");
+  await expect(drawer).toHaveCount(0);
+  await expect(page).toHaveURL(path);
 });

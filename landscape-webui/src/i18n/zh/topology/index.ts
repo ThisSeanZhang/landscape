@@ -237,7 +237,6 @@ export default {
     ingress: "下行",
     clients_title: "{name} 终端列表",
     open_lan_devices: "查看 IP 分配",
-    open_all_lan_devices: "查看全部 IP 分配",
     manage_in_physical: "在物理接口管理中编辑",
   },
   physical: {

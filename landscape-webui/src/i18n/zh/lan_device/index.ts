@@ -18,6 +18,7 @@ export default {
   actions: "操作",
   enrolled: "已登记",
   unknown: "未知",
+  search_ip: "搜索 IPv4 或 IPv6",
   filter_all: "全部",
   filter_iface: "接口",
   filter_online: "在线状态",

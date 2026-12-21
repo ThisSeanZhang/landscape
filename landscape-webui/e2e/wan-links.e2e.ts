@@ -1318,17 +1318,21 @@ test("physical selection survives reload and supports direct WAN and LAN links",
   const selected = page.locator(".tree-row.is-selected");
   await expect(selected).toContainText("Fiber");
   await page.locator(".lan-row").click();
-  await expect(page).toHaveURL("/topology/physical?lan=office");
-  await page.reload();
   await expect(page.locator(".editor")).toContainText("Office");
+  await expect(page).toHaveURL("/topology/physical?link=fiber");
+  await page.reload();
+  await expect(selected).toContainText("Fiber");
   await page.locator(".nic-list .tree-row:not(.is-child)").first().click();
-  await expect(page).toHaveURL("/topology/physical?iface=eth0");
-  await page.goBack();
+  await expect(selected).toContainText("eth0");
+  await expect(page).toHaveURL("/topology/physical?link=fiber");
+  await page.goto("/topology/physical?lan=office");
   await expect(page.locator(".editor")).toContainText("Office");
   await page.getByRole("button", { name: "Edit LAN", exact: true }).click();
   await page.getByLabel("Network name").fill("Draft");
-  page.once("dialog", (dialog) => dialog.dismiss());
-  await page.goBack();
+  // Dismissing beforeunload cancels navigation, so there is no load event.
+  const prompt = page.waitForEvent("dialog");
+  await page.evaluate(() => history.back());
+  await (await prompt).dismiss();
   await expect(page).toHaveURL("/topology/physical?lan=office");
   await expect(page.getByLabel("Network name")).toHaveValue("Draft");
   page.once("dialog", (dialog) => dialog.accept());

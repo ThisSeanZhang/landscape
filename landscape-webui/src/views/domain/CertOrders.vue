@@ -33,7 +33,7 @@ const { t } = useI18n();
 const frontEndStore = useFrontEndStore();
 const show_edit_modal = ref(false);
 const edit_id = ref<string | null>(null);
-const focus = useListFocus(items, (row) => row.id);
+const focus = useListFocus(items, (row) => row.id, "id", { interactive: true });
 const { visible: show_info_modal } = focus;
 const current_info_cert = computed(() => focus.selected.value ?? null);
 const loading_ids = ref<Set<string>>(new Set());

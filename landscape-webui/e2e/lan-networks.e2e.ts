@@ -1077,6 +1077,7 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
           {
             id: "registered",
             name: "Office PC 7",
+            fake_name: "Blue Moon",
             icon: { t: "preset", name: "desktop" },
             show_in_topology: true,
             mac: "02:00:00:00:00:07",
@@ -1107,6 +1108,12 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
   const pinned = map.locator(".is-lan_client");
   await expect(pinned).toHaveCount(1);
   await expect(pinned).toContainText("Office PC 7");
+  const privacy = page
+    .getByRole("banner")
+    .getByRole("button", { name: "Privacy Mode" });
+  await privacy.click();
+  await expect(pinned).toContainText("Blue Moon");
+  await privacy.click();
   const icon = await pinned
     .locator(".logical-node__icon svg")
     .evaluate((el) => el.innerHTML);
@@ -1138,9 +1145,16 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
   await offline.click();
   await expect(panel).toContainText("Offline");
   await expect(panel.locator("h3")).toHaveText("Office PC 7");
+  await privacy.click();
+  await expect(group.getByRole("button", { name: "Blue Moon" })).toBeVisible();
+  await expect(panel.locator("h3")).toHaveText("Blue Moon");
+  await expect(panel).not.toContainText("Office PC 7");
+  await expect(panel).not.toContainText("02:00:00:00:00:07");
+  await privacy.click();
   await expect(page).toHaveURL("/");
   await panel.getByRole("button", { name: "Open IP Allocation" }).click();
   await expect(page.locator("tr.highlighted")).toContainText("Office PC 7");
+  await expect(page).toHaveURL("/network/lan-devices?device_id=registered");
   await page.goto("/");
   await expect(clients).toHaveAttribute("aria-pressed", "true");
   await clients.click();
@@ -1151,7 +1165,18 @@ test("dashboard opens local details before navigating to a LAN or filtered IP al
     toolbar.getByRole("button", { name: "Clients" }),
   ).toHaveAttribute("aria-pressed", "true");
   await group.locator(".logical-node__header").click();
-  await panel.getByRole("button", { name: "View all IP allocations" }).click();
+  await privacy.click();
+  await expect(panel).toContainText("Blue Moon");
+  await expect(panel).not.toContainText("Office PC");
+  await privacy.click();
+  await panel.getByRole("button", { name: "Open IP Allocation" }).click();
+  await expect(page.locator(".device-table tbody tr")).toHaveCount(8);
+  await expect(page.locator(".device-table")).not.toContainText("Office PC 7");
+  await page.locator(".device-filters .n-select").nth(1).click();
+  await page
+    .locator(".n-base-select-option")
+    .getByText("All", { exact: true })
+    .click();
   await expect(page.locator(".device-table tbody tr")).toHaveCount(9);
   await expect(
     page.locator(".device-table tbody tr").filter({ hasText: "Office PC 7" }),

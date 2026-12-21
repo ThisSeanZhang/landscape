@@ -217,6 +217,7 @@ test("mobile topology shows the selected device above the panel and opens its IP
   await panel.getByRole("button", { name: "Open IP Allocation" }).click();
   const row = page.locator("tr.highlighted.expanded");
   await expect(row).toContainText("Laptop 29");
+  await expect(page).toHaveURL("/network/lan-devices?entry=device-29");
   await expect(row).toBeInViewport({ ratio: 0.99 });
   await expect(row).toHaveCount(0);
   await expect(page.locator("tr.expanded")).toContainText("Laptop 29");

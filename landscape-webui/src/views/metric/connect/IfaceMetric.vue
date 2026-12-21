@@ -99,7 +99,9 @@ const ifaceRows = computed(() =>
   ),
 );
 
-const focus = useListFocus(ifaceStats, (row) => row.ifindex, "ifindex");
+const focus = useListFocus(ifaceStats, (row) => row.ifindex, "ifindex", {
+  interactive: true,
+});
 const selectedIfindex = computed(() => focus.selected.value?.ifindex ?? null);
 const totalStats = computed(() => {
   const stats = {

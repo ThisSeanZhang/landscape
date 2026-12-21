@@ -85,6 +85,7 @@ export function useGeoCachePage(kind: GeoKind) {
   );
   watch([name, key, lookupValue], () => {
     filter.value = { name: name.value, key: key.value };
+    if (!route.query.detail) focus.clear();
   });
 
   function applyFilter(nextValue = lookupValue.value) {
@@ -105,12 +106,12 @@ export function useGeoCachePage(kind: GeoKind) {
   // Preserve the search results when selecting a row. Existing external
   // links use the name and key filters as the detail target.
   function openDetail(entry: GeoFileCacheKey) {
-    focus.set({ detail: 1, detail_name: entry.name, detail_key: entry.key });
+    focus.set({ detail: "1", detail_name: entry.name, detail_key: entry.key });
   }
   const detailKey = computed(() => {
-    if (route.query.detail !== "1") return;
-    const source = route.query.detail_name ?? name.value;
-    const target = route.query.detail_key ?? key.value;
+    if (focus.params.value.detail !== "1") return;
+    const source = focus.params.value.detail_name ?? name.value;
+    const target = focus.params.value.detail_key ?? key.value;
     if (typeof source !== "string" || typeof target !== "string") return;
     const upper = target.toUpperCase();
     return rules.value.find(

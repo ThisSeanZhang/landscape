@@ -155,8 +155,9 @@ export function provideLanEditor(refresh: () => void) {
   onBeforeRouteUpdate((to, from) => {
     if (to.path !== from.path) return canLeave();
     if (!active.value || to.query.lan === selected.value) return true;
-    // A new draft has no URL. Dropping the previous selection keeps it open.
-    if (!original.value && !to.query.lan && !to.query.link && !to.query.iface)
+    if (
+      ["lan", "link", "iface"].every((key) => to.query[key] === from.query[key])
+    )
       return true;
     if (!canLeave()) return false;
     if (dirty.value) reset(saved.value);

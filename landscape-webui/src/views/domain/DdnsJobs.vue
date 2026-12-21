@@ -62,7 +62,9 @@ type SourceInputItem =
     };
 const loading = ref(false);
 const showModal = ref(false);
-const focus = useListFocus(items, (job) => job.id, "job");
+const focus = useListFocus(items, (job) => job.id, "job", {
+  interactive: true,
+});
 const { visible: showDetailDrawer } = focus;
 const saving = ref(false);
 const syncingIds = ref<Set<string>>(new Set());

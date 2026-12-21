@@ -25,8 +25,10 @@ export const useLanDeviceStore = defineStore("lan_device", () => {
       const lan = binding.lan_network_id;
       return {
         ...device,
+        device_id: binding.id,
         iface_name:
           device.iface_name || (lan ? ifaceByLan.get(lan) : undefined),
+        fake_name: binding.fake_name,
         icon: binding.icon,
         tag_ids: binding.tag_ids,
         show_in_topology: binding.show_in_topology,

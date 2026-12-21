@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useRouteFocus } from "@/composables/useRouteFocus";
+import { useLanDeviceFocus } from "@/composables/useLanDeviceFocus";
 import { VueFlow, useVueFlow } from "@vue-flow/core";
 import { MiniMap } from "@vue-flow/minimap";
 import {
@@ -16,7 +16,6 @@ import { useI18n } from "vue-i18n";
 import {
   buildLogicalTopology,
   computeLogicalLayout,
-  formatDeviceName,
   type LogicalNodeData,
 } from "@/lib/network/logical_topology";
 import { useLanTopologyStore } from "@/stores/network/lan_topology";
@@ -97,7 +96,10 @@ const editing = ref<{ service: ServiceEditorKey; link: WanLink }>();
 function openEditor(service: ServiceEditorKey, link: WanLink) {
   editing.value = { service, link };
 }
-const focus = useRouteFocus(["entry", "link", "lan", "node"]);
+const focus = useLanDeviceFocus(
+  () => !props.dashboard && !!props.ready,
+  ["link", "lan", "node"],
+);
 const localNode = ref<string | null>(null);
 const localEntry = ref<string>();
 const measuredHeights = ref<Map<string, number>>(new Map());
@@ -219,7 +221,6 @@ const detail = computed<LogicalNodeData | undefined>(() => {
   return {
     kind: "lan_client",
     device,
-    title: formatDeviceName(device),
     parentLanName: data.parentLanName,
     online: device.online,
     speed: data.speedByEntryId[device.entry_id],

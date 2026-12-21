@@ -7,13 +7,11 @@ import { changeColor } from "seemly";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
-import type { LanDeviceView } from "@landscape-router/types/api/schemas";
+import type { LanClient } from "@/lib/network/lan";
 import DeviceIcon from "@/components/network/device/DeviceIcon.vue";
 import { ifaceIcon } from "@/components/network/topology/ifaceIcon";
-import {
-  formatDeviceName,
-  type LogicalNodeData,
-} from "@/lib/network/logical_topology";
+import { formatDeviceName } from "@/lib/network/lan_device";
+import type { LogicalNodeData } from "@/lib/network/logical_topology";
 import type { WanLink } from "@/lib/network/wan/wan_link";
 import {
   type ServiceEditorKey,
@@ -139,9 +137,11 @@ function hasRate(metric?: {
   );
 }
 
-function deviceLabel(dev: LanDeviceView) {
-  const raw = formatDeviceName(dev);
-  return raw ? mask(raw) : t("topology.logical.unnamed_device");
+function deviceLabel(dev: LanClient) {
+  return (
+    formatDeviceName(dev, frontEndStore.presentation_mode) ||
+    t("topology.logical.unnamed_device")
+  );
 }
 
 function hasSpeed(speed?: {
@@ -448,11 +448,7 @@ function hasSpeed(speed?: {
           </span>
           <div class="logical-node__title-col">
             <span class="logical-node__title">
-              {{
-                data.title
-                  ? mask(data.title)
-                  : t("topology.logical.unnamed_device")
-              }}
+              {{ deviceLabel(data.device) }}
             </span>
             <span class="logical-node__subtitle">
               {{ data.parentLanName }}
