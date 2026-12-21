@@ -35,7 +35,6 @@ use libbpf_rs::MapCore;
 use crate::bpf_error::LandscapeEbpfError;
 use crate::bpf_error::LdEbpfResult;
 use crate::chain::wan_ctrl::{VlanEncap, VlanKey};
-use crate::maps::wan_trie::dispatcher::WanTrieDispatcher;
 use crate::route_backbone::RouteBackbone;
 use crate::route_backbone::pinned_map;
 
@@ -93,6 +92,8 @@ struct Inner {
     ifindex: Option<u32>,
     has_eth_header: bool,
     is_ppp: bool,
+    native_session: Option<(VlanKey, u16)>,
+    native_generation: u64,
     v4: Option<AddrBind>,
     v6: Option<AddrBind>,
     closed: bool,
@@ -100,6 +101,19 @@ struct Inner {
     gateway_arp: GatewayArpState,
     xdp: XdpChainState,
     tc: TcChainState,
+}
+
+impl Inner {
+    fn native_on_current_iface(&self) -> bool {
+        self.native_session.is_some_and(|(key, _)| Some(key.ifindex) == self.ifindex)
+    }
+
+    fn take_native_session(&mut self, generation: u64) -> Option<(VlanKey, u16)> {
+        if generation != self.native_generation {
+            return None;
+        }
+        self.native_session.take()
+    }
 }
 
 /// The per-link WAN dataplane: roots, stage tables and trie
@@ -333,6 +347,18 @@ impl WanLinkDataplane {
         // `tmpl.session_id` is network byte order like every wire field.
         let session = tmpl.session_id_host();
         let vlan_key = self.vlan_key(ifindex);
+        // Publish and retire trie keys under the same lock as close and guard
+        // removal. A redial may reuse the exact same VLAN and session id.
+        let mut inner = self.inner.lock().unwrap();
+        if inner.closed {
+            return Err("WAN link closed during PPPoE setup".into());
+        }
+        if let Some((prev_key, prev_id)) = inner.native_session
+            && (prev_key, prev_id) != (vlan_key, session)
+            && self.id != 0
+        {
+            self.backbone.trie().del_ppp_session_vlan(prev_key, prev_id);
+        }
         if self.id != 0 {
             if let Err(e) =
                 self.backbone.trie().set_ppp_session_vlan(vlan_key, session, self.id as u32)
@@ -342,11 +368,13 @@ impl WanLinkDataplane {
         } else {
             tracing::warn!(ifindex, "pppoe session with unassigned chain 0; trie publish skipped");
         }
+        inner.native_generation = inner.native_generation.wrapping_add(1);
+        inner.native_session = Some((vlan_key, session));
+        self.sync_wan_binding(&mut inner);
         Ok(Box::new(PppTrieGuard {
+            dataplane: self.clone(),
             _inner: Box::new(handle),
-            wan_trie: self.backbone.trie().clone(),
-            vlan_key,
-            session,
+            generation: inner.native_generation,
         }))
     }
 
@@ -397,6 +425,11 @@ impl WanLinkDataplane {
             mac,
             is_pppoe: matches!(kind, BindKind::NativePppoe),
         };
+        if let Some(old) = inner.v4
+            && (old.ifindex != bind.ifindex || old.addr != bind.addr)
+        {
+            self.unpublish_bind(&old);
+        }
         self.publish_bind(&bind);
         inner.v4 = Some(bind);
         self.sync_wan_binding(&mut inner);
@@ -452,6 +485,7 @@ impl WanLinkDataplane {
         if inner.closed {
             return;
         }
+        inner.is_ppp = mac.is_none();
         self.observe_interface(&mut inner, ifindex, mac.is_some());
         let bind = AddrBind {
             ifindex,
@@ -461,6 +495,11 @@ impl WanLinkDataplane {
             mac,
             is_pppoe,
         };
+        if let Some(old) = inner.v6
+            && (old.ifindex != bind.ifindex || old.addr != bind.addr || old.mask != bind.mask)
+        {
+            self.unpublish_bind(&old);
+        }
         self.publish_bind(&bind);
         inner.v6 = Some(bind);
         self.sync_wan_binding(&mut inner);
@@ -529,6 +568,11 @@ impl WanLinkDataplane {
         if inner.closed {
             return;
         }
+        if let Some((key, session)) = inner.native_session.take()
+            && self.id != 0
+        {
+            self.backbone.trie().del_ppp_session_vlan(key, session);
+        }
         inner.clear_gateway_macs();
         inner.gateway_arp = GatewayArpState::default();
         if let Some(bind) = inner.v4.take() {
@@ -584,17 +628,25 @@ impl WanLinkDataplane {
 /// Wraps a PPPoE dataplane guard so its dispatch-trie session entry is
 /// unpublished when the session goes away.
 struct PppTrieGuard {
+    dataplane: Arc<WanLinkDataplane>,
     _inner: Box<dyn DataplaneGuard>,
-    wan_trie: Arc<WanTrieDispatcher>,
-    vlan_key: VlanKey,
-    session: u16,
+    generation: u64,
 }
 
 impl DataplaneGuard for PppTrieGuard {}
 
 impl Drop for PppTrieGuard {
     fn drop(&mut self) {
-        self.wan_trie.del_ppp_session_vlan(self.vlan_key, self.session);
+        let dp = &self.dataplane;
+        let mut inner = dp.inner.lock().unwrap();
+        if let Some((key, session)) = inner.take_native_session(self.generation) {
+            if dp.id != 0 {
+                dp.backbone.trie().del_ppp_session_vlan(key, session);
+            }
+            if !inner.closed {
+                dp.sync_wan_binding(&mut inner);
+            }
+        }
     }
 }
 
@@ -614,6 +666,19 @@ impl Drop for WanLinkDataplane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_guard_cannot_remove_reused_session() {
+        let session = (VlanKey::untagged(7), 41);
+        let mut inner = Inner {
+            native_session: Some(session),
+            native_generation: 2,
+            ..Default::default()
+        };
+        assert_eq!(inner.take_native_session(1), None);
+        assert_eq!(inner.take_native_session(2), Some(session));
+        assert_eq!(inner.take_native_session(2), None);
+    }
 
     fn bind4(ifindex: u32) -> AddrBind {
         AddrBind {

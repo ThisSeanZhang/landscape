@@ -28,7 +28,11 @@ impl GatewayArpState {
 impl Inner {
     fn gateway_arp_target(&self) -> Option<GatewayArpTarget> {
         let bind = self.v4?;
-        if !self.has_eth_header || bind.is_pppoe || Some(bind.ifindex) != self.ifindex {
+        if !self.has_eth_header
+            || self.native_on_current_iface()
+            || bind.is_pppoe
+            || Some(bind.ifindex) != self.ifindex
+        {
             return None;
         }
         let (IpAddr::V4(local_ip), IpAddr::V4(gateway_ip)) = (bind.addr, bind.gateway?) else {
@@ -46,7 +50,11 @@ impl Inner {
 
     fn gateway_ns_target(&self) -> Option<GatewayNsTarget> {
         let bind = self.v6?;
-        if !self.has_eth_header || bind.is_pppoe || Some(bind.ifindex) != self.ifindex {
+        if !self.has_eth_header
+            || self.native_on_current_iface()
+            || bind.is_pppoe
+            || Some(bind.ifindex) != self.ifindex
+        {
             return None;
         }
         let IpAddr::V6(gateway_ip) = bind.gateway? else {

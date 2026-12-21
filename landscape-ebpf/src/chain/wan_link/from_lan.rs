@@ -34,6 +34,7 @@ impl WanEgressBinding {
             ifindex: inner.ifindex.unwrap_or_default(),
             has_l2: inner.has_eth_header,
             is_p2p: inner.is_ppp,
+            is_pppoe: inner.native_on_current_iface(),
             ..Self::default()
         };
         // A hotplug observation can precede the new interface's address bind.
@@ -42,7 +43,7 @@ impl WanEgressBinding {
             && let IpAddr::V4(ip) = bind.addr
         {
             binding.has_ipv4 = true;
-            binding.is_pppoe = bind.is_pppoe;
+            binding.is_pppoe |= bind.is_pppoe;
             binding.wan_ip4 = ip.to_bits().to_be();
             let prefix = bind.mask.min(32);
             let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
@@ -57,7 +58,10 @@ impl WanEgressBinding {
             && let IpAddr::V6(ip) = bind.addr
         {
             binding.has_ipv6 = true;
-            binding.is_pppoe = bind.is_pppoe;
+            if !binding.has_ipv4 {
+                binding.source_mac = bind.mac.map(|mac| mac.octets()).unwrap_or_default();
+            }
+            binding.is_pppoe |= bind.is_pppoe;
             binding.wan_ip6 = ip.octets();
             let prefix = bind.mask.min(128);
             for (i, byte) in binding.wan_mask6.iter_mut().enumerate() {
@@ -130,3 +134,44 @@ impl WanLinkDataplane {
 
 #[cfg(all(test, feature = "test-chain"))]
 mod tests;
+
+#[cfg(test)]
+mod binding_tests {
+    use super::super::AddrBind;
+    use super::*;
+    use landscape_common::net::MacAddr;
+
+    #[test]
+    fn native_encapsulation_and_mac_survive_family_churn() {
+        let mac = MacAddr::new(2, 0, 0, 0, 0, 1);
+        let v4 = AddrBind {
+            ifindex: 7,
+            addr: "192.0.2.1".parse().unwrap(),
+            gateway: None,
+            mask: 32,
+            mac: Some(mac),
+            is_pppoe: true,
+        };
+        let v6 = AddrBind {
+            addr: "2001:db8::1".parse().unwrap(),
+            mask: 128,
+            is_pppoe: false,
+            ..v4
+        };
+        let mut inner = Inner {
+            ifindex: Some(7),
+            has_eth_header: true,
+            v4: Some(v4),
+            v6: Some(v6),
+            ..Default::default()
+        };
+        assert!(WanEgressBinding::from_link(&inner).is_pppoe);
+        inner.native_session = Some((crate::chain::wan_ctrl::VlanKey::untagged(7), 41));
+        inner.v4 = None;
+        let only_v6 = WanEgressBinding::from_link(&inner);
+        assert!(only_v6.is_pppoe && only_v6.has_ipv6 && !only_v6.has_ipv4);
+        assert_eq!(only_v6.source_mac, mac.octets());
+        inner.ifindex = Some(8);
+        assert!(!WanEgressBinding::from_link(&inner).is_pppoe);
+    }
+}

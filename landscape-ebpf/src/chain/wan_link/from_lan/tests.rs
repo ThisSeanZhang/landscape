@@ -506,7 +506,7 @@ fn xdp_pppoe_uses_the_current_session_for_both_families() {
 
     let (_pins, dp) = dataplane();
     let mut previous = None;
-    for id in [0x1234u16, 0x5678] {
+    for id in [0x1234u16, 0x5678, 0x5678] {
         let tmpl = PppoeEgressTmpl {
             dmac: [2, 0, 0, 0, 1, id as u8],
             smac: MAC.octets(),
@@ -517,6 +517,9 @@ fn xdp_pppoe_uses_the_current_session_for_both_families() {
         };
         let session = dp.attach_pppoe_session(IFINDEX, tmpl, 1492).unwrap();
         drop(previous.replace(session));
+        let prefix = crate::maps::wan_trie::builder::ppp_entry(IFINDEX, id, 0).prefix;
+        assert_eq!(dp.backbone.trie().resolve(prefix[..8].try_into().unwrap()), u32::from(dp.id));
+        assert_eq!(dp.inner.lock().unwrap().native_session, Some((dp.vlan_key(IFINDEX), id)));
         dp.bind_pppoe_ipv4(IFINDEX, IP, GATEWAY, MAC);
         dp.bind_pppoe_ipv6(IFINDEX, IP6, Some(GATEWAY6), 56, Some(MAC));
 
@@ -555,5 +558,7 @@ fn xdp_pppoe_uses_the_current_session_for_both_families() {
         }
     }
     drop(previous);
+    assert!(dp.inner.lock().unwrap().native_session.is_none());
     dp.close();
+    assert!(dp.attach_pppoe_session(IFINDEX, PppoeEgressTmpl::default(), 1492).is_err());
 }

@@ -240,13 +240,13 @@ impl WanLinkDataplane {
         if inner.closed {
             return Err(LandscapeEbpfError::Context {
                 context: "install PPPoE exit on closed wan link dataplane".to_string(),
-                source: libbpf_rs::Error::from_raw_os_error(-libc::EINVAL),
+                source: libbpf_rs::Error::from_raw_os_error(libc::EINVAL),
             });
         }
         if inner.tc.plain_exit.is_none() {
             return Err(LandscapeEbpfError::Context {
                 context: "install PPPoE exit without a plain chain exit".to_string(),
-                source: libbpf_rs::Error::from_raw_os_error(-libc::EINVAL),
+                source: libbpf_rs::Error::from_raw_os_error(libc::EINVAL),
             });
         }
 
