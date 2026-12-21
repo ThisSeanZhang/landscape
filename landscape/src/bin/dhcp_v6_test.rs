@@ -64,6 +64,7 @@ async fn main() {
             1,
             args.iface_name,
             iface.index,
+            false,
             None,
             iface.mac,
             mac_addr,

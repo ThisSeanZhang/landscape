@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures::FutureExt;
-use landscape_common::domain::wan::link::{
-    LinkStateHandle, PppdRuntime, SessionIface, V4Runtime, WanV4Lease, swap_if_changed,
-};
+use landscape_common::domain::wan::link::{PppdRuntime, SessionRuntime, swap_if_changed};
 use landscape_common::service::ServiceHandle;
 use landscape_common::service::ServiceStatus;
 use landscape_common::utils::time::now_ms;
@@ -198,25 +196,23 @@ async fn stop_pppd_process_async(
 /// and redials on failure. Returns `false` only when the supervisor itself
 /// panicked/cancelled, `true` on a graceful stop.
 ///
-/// Withdraw stale routes during redial and always perform a final idempotent
+/// Withdraw the session during redial and always perform a final idempotent
 /// cleanup on exit, including when the supervisor loop panics.
 pub(crate) async fn run_pppd_supervisor(
     ppp_iface_name: String,
-    as_router: bool,
     service_status: ServiceHandle,
     env: Arc<dyn PppdEnv>,
     timings: PppdTimings,
-    session: Option<LinkStateHandle>,
-    v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    session_runtime: Arc<ArcSwap<SessionRuntime>>,
 ) -> bool {
+    let mut drained_on_stop = false;
     let graceful = AssertUnwindSafe(supervise_loop(
         ppp_iface_name.clone(),
-        as_router,
         service_status,
         env.clone(),
         timings,
-        session.clone(),
-        v4_runtime,
+        session_runtime,
+        &mut drained_on_stop,
     ))
     .catch_unwind()
     .await
@@ -225,21 +221,19 @@ pub(crate) async fn run_pppd_supervisor(
         false
     });
 
-    env.cleanup(&ppp_iface_name).await;
-    if let Some(session) = session {
-        session.session_down();
+    if !drained_on_stop {
+        env.cleanup().await;
     }
     graceful
 }
 
 async fn supervise_loop(
     ppp_iface_name: String,
-    as_router: bool,
     service_status: ServiceHandle,
     env: Arc<dyn PppdEnv>,
     timings: PppdTimings,
-    session: Option<LinkStateHandle>,
-    v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    session_runtime: Arc<ArcSwap<SessionRuntime>>,
+    drained_on_stop: &mut bool,
 ) -> bool {
     let mut retry = PppdRetryController::new();
     let mut ticker = tokio::time::interval(timings.poll_interval);
@@ -270,8 +264,8 @@ async fn supervise_loop(
                     retry.failure_count()
                 );
                 swap_if_changed(
-                    &v4_runtime,
-                    V4Runtime::Pppd(PppdRuntime::RestartBackoff {
+                    &session_runtime,
+                    SessionRuntime::Pppd(PppdRuntime::RestartBackoff {
                         failure_count: retry.failure_count(),
                         retry_in_secs: backoff.as_secs(),
                     }),
@@ -283,7 +277,7 @@ async fn supervise_loop(
             }
         };
 
-        swap_if_changed(&v4_runtime, V4Runtime::Pppd(PppdRuntime::Spawning));
+        swap_if_changed(&session_runtime, SessionRuntime::Pppd(PppdRuntime::Spawning));
 
         let mut session_started_at: Option<u64> = None;
         let mut should_stop = false;
@@ -300,38 +294,12 @@ async fn supervise_loop(
                 }
                 _ = ticker.tick() => {
                     let state = env.poll_addr(&ppp_iface_name).await;
-                    if state.is_ready() {
-                        if session_started_at.is_none() {
-                            session_started_at = Some(now_ms());
-                        }
-                        if state != last_state {
-                            env.on_addr_ready(&state, as_router, &ppp_iface_name).await;
-                            if let (Some(session), PppIpv4State::Ready { ifindex, local, .. }) =
-                                (session.as_ref(), &state)
-                            {
-                                session.session_up(
-                                    SessionIface::new(*ifindex, ppp_iface_name.clone(), None),
-                                    Some(WanV4Lease::new(*ifindex, *local)),
-                                );
-                            }
-                        }
-                    } else if state != last_state {
-                        if let Some(session) = &session {
-                            // A PPP device without an IPv4 lease can still carry IPv6.
-                            let snapshot = session.snapshot();
-                            if let PppIpv4State::Partial { ifindex, .. } = &state
-                                && let Some(iface) = snapshot.session.iface()
-                                && iface.ifindex == *ifindex
-                            {
-                                session.session_up(iface.clone(), None);
-                            } else {
-                                session.session_down();
-                            }
-                        }
-                        if session_started_at.is_some() {
-                            // With persist, IPCP can redial without a child exit.
+                    if state != last_state {
+                        env.address_changed(&state, &ppp_iface_name).await;
+                        if state.is_ready() {
+                            session_started_at.get_or_insert_with(now_ms);
+                        } else {
                             log_session_end(&ppp_iface_name, &mut session_started_at, "address lost");
-                            env.cleanup(&ppp_iface_name).await;
                         }
                     }
 
@@ -340,8 +308,8 @@ async fn supervise_loop(
                     }
                     last_state = state;
                     swap_if_changed(
-                        &v4_runtime,
-                        V4Runtime::Pppd(pppd_runtime(&last_state, session_started_at)),
+                        &session_runtime,
+                        SessionRuntime::Pppd(pppd_runtime(&last_state, session_started_at)),
                     );
 
                     if !health.is_healthy() && tokio::time::Instant::now() >= startup_deadline {
@@ -356,16 +324,14 @@ async fn supervise_loop(
             }
         }
 
+        // Drain dependents before SIGTERM can remove the PPP device.
+        // A persistent pppd can also exit before the next address poll.
+        if should_stop || !matches!(last_state, PppIpv4State::Missing) {
+            env.cleanup().await;
+            *drained_on_stop = should_stop;
+        }
         stop_pppd_process_async(child.as_mut(), &ppp_iface_name, &timings).await;
-        if !should_stop && session_started_at.is_some() {
-            // The child can exit before the next address poll.
-            env.cleanup(&ppp_iface_name).await;
-        }
         log_session_end(&ppp_iface_name, &mut session_started_at, "process exited");
-
-        if let Some(session) = session.as_ref() {
-            session.session_down();
-        }
 
         if should_stop {
             return true;
@@ -378,8 +344,8 @@ async fn supervise_loop(
             retry.failure_count()
         );
         swap_if_changed(
-            &v4_runtime,
-            V4Runtime::Pppd(PppdRuntime::RestartBackoff {
+            &session_runtime,
+            SessionRuntime::Pppd(PppdRuntime::RestartBackoff {
                 failure_count: retry.failure_count(),
                 retry_in_secs: backoff.as_secs(),
             }),

@@ -1,6 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
   apply_ip_form,
+  pdConfigError,
+  ipFormError,
+  wanServiceStatus,
+  apply_pppd_form,
+  pppd_form_from_link,
+  healthFamilies,
   default_pppd_link,
   wanCarrierConflict,
   ip_form_from_link,
@@ -87,5 +93,100 @@ describe("Native PPPoE carrier sharing", () => {
         "interface.native_conflict",
       );
     }
+  });
+});
+
+it("stopping PPP retains PD and both route preferences", () => {
+  const link = default_pppd_link("wan0");
+  const form = pppd_form_from_link(link);
+  form.enable = false;
+  form.pd.enable = true;
+  form.pd.default_router = true;
+  form.pppd_config.default_route = false;
+  expect(link.session.pd.enable).toBe(false);
+  apply_pppd_form(link, form);
+  expect(wanLinkEnabled(link)).toBe(false);
+  expect(link.session.v4).toEqual({
+    enable: false,
+    model: { t: "ipcp", default_router: false },
+  });
+  expect(link.session.pd.default_router).toBe(true);
+  expect(pppd_form_from_link(link)).toEqual(form);
+  form.enable = true;
+  apply_pppd_form(link, form);
+  expect(wanLinkEnabled(link)).toBe(true);
+  expect(link.session.pd.enable).toBe(true);
+});
+
+it("shows only configured probe families", () => {
+  const link = default_pppd_link("wan0");
+  link.health_check.enable = true;
+  link.session.pd.enable = true;
+  link.health_check.probe.targets = ["2001:db8::1"];
+  expect(healthFamilies(link)).toEqual(["IPv6"]);
+  link.health_check.probe.targets.push("192.0.2.1");
+  expect(healthFamilies(link)).toEqual(["IPv4", "IPv6"]);
+  link.session.pd.enable = false;
+  expect(healthFamilies(link)).toEqual(["IPv4"]);
+  link.health_check.probe.targets = [];
+  expect(healthFamilies(link)).toEqual([]);
+  link.health_check.probe.probe_gateway = true;
+  expect(healthFamilies(link)).toEqual(["IPv4"]);
+});
+
+it("checks hidden PD and static fields and rejects fractional PPP MTUs", () => {
+  const link = new WanLink({ attach_iface_name: "eth0" });
+  const pd = link.session.pd;
+  expect(pdConfigError({ ...pd, mac: "00:11" })).toBe("device.mac_invalid");
+  expect(pdConfigError({ ...pd, expected_pd_len: 55 })).toBe(
+    "lan_ipv6.expected_pd_len_invalid",
+  );
+  const form = ip_form_from_link(link);
+  form.enable = false;
+  form.ip_model = {
+    t: "static",
+    ipv4: "999.1.2.3",
+    ipv4_mask: 24,
+    ipv6: null,
+    default_router: false,
+    default_router_ip: "",
+  };
+  expect(ipFormError(form)).toBe("common.ip_format_invalid");
+  form.ip_model.ipv4 = "";
+  expect(ipFormError(form)).toBeUndefined();
+  form.ip_model.ipv4_mask = 33;
+  expect(ipFormError(form)).toBe("common.ip_format_invalid");
+  form.ip_model = {
+    t: "pppoe",
+    username: "",
+    password: "",
+    ac_name: null,
+    mtu: 1450.5,
+    default_router: true,
+  };
+  expect(ipFormError(form)).toBe("interface.invalid_pppoe_mtu");
+  form.ip_model.mtu = 1492;
+  expect(ipFormError(form)).toBeUndefined();
+});
+it("keeps the original session when applying a different mode to a save attempt", () => {
+  const link = default_pppd_link("eth0");
+  const before = structuredClone(link.session);
+  const attempt = new WanLink(link);
+  const form = ip_form_from_link(link);
+  form.enable = false;
+  form.ip_model = { t: "nothing" };
+  apply_ip_form(attempt, form);
+  expect(link.session).toEqual(before);
+  expect(attempt.session.kind.t).toBe("ethernet");
+});
+it("surfaces failed or starting families in a combined service badge", () => {
+  expect(wanServiceStatus({ t: "running" }, { t: "failed" })).toEqual({
+    t: "failed",
+  });
+  expect(wanServiceStatus({ t: "staring" }, { t: "running" })).toEqual({
+    t: "staring",
+  });
+  expect(wanServiceStatus(undefined, { t: "running" })).toEqual({
+    t: "running",
   });
 });

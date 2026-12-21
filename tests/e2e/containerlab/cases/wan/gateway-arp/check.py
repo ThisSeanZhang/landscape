@@ -87,6 +87,9 @@ def check_frame(destination, port, mac):
 def set_ipv4(enabled):
     path = f"wan-links/{link['id']}"
     config = api(path)
+    # Keep Ethernet up across the IPv4 toggle. A full session restart
+    # would mask a stale confirmed MAC left by the IPv4 worker.
+    config["session"]["pd"].update(enable=True, mac=router_mac)
     config["session"]["v4"]["enable"] = enabled
     api(path, config)
 

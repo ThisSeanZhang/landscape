@@ -9,6 +9,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
+import { healthFamilies } from "@/lib/network/wan/wan_link";
 import { get_wan_link_runtime_status } from "@/api/network/services/wan_link";
 import {
   formatDeviceName,
@@ -123,10 +124,15 @@ const runtimeRows = computed(() => {
   const link = props.node.link;
   const snap = runtimeSnapshot.value;
 
+  const ppp =
+    snap.session?.t === "pppoe" || snap.session?.t === "pppd"
+      ? snap.session
+      : undefined;
+  const address = ppp ?? snap.v4;
   if (link.session.v4.enable) {
     rows.push({
-      label: t("topology.panel.runtime_v4"),
-      display: formatV4Runtime(snap.v4, runtimeRt, runtimeMask),
+      label: ppp ? "IPv4 · IPCP" : t("topology.panel.runtime_v4"),
+      display: formatV4Runtime(address, runtimeRt, runtimeMask),
     });
   }
   if (link.session.pd.enable) {
@@ -142,7 +148,7 @@ const runtimeRows = computed(() => {
       display: formatPdRuntime(snap.pd, runtimeRt, runtimeMask),
     });
   }
-  if (link.nat.enable) {
+  if (link.nat.enable && link.session.v4.enable) {
     rows.push({
       label: t("topology.panel.runtime_nat4"),
       display: formatServiceStatus(snap.nat4, runtimeRt),
@@ -166,10 +172,14 @@ const runtimeRows = computed(() => {
       display: formatServiceStatus(snap.firewall, runtimeRt),
     });
   }
-  if (link.health_check.enable) {
-    const h = formatHealthRuntime(snap.health_check, runtimeRt, runtimeMask);
+  for (const family of healthFamilies(link)) {
+    const h = formatHealthRuntime(
+      family === "IPv4" ? snap.health_check : snap.health_check_v6,
+      runtimeRt,
+      runtimeMask,
+    );
     rows.push({
-      label: t("topology.panel.runtime_health"),
+      label: family + " · " + t("topology.panel.runtime_health"),
       display: h.verdict,
     });
   }

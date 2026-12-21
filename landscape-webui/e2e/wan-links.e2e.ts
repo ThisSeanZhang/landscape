@@ -649,3 +649,107 @@ test("adding another WAN link to a native carrier defaults to native PPPoE", asy
     attach_iface_name: "eth0",
   });
 });
+
+test("native PPPoE includes IPv4 and exposes an optional IPv6 PD switch", async ({
+  page,
+}) => {
+  await mockNic(page);
+  let saved: object | undefined;
+  await page.route("**/api/v1/services/wan-links", (route) => {
+    if (route.request().method() === "POST") {
+      saved = { ...route.request().postDataJSON(), id: "v6", update_at: 1 };
+      return route.fulfill({ json: { data: saved } });
+    }
+    return route.fulfill({ json: { data: saved ? [saved] : [] } });
+  });
+  await page.goto("/topology/physical");
+  await page.getByTitle("Create sub-interface / config").click();
+  await page.getByText("New WAN Link", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByTestId("wan-access").click();
+  await page.getByText("PPPoE (Native)", { exact: true }).last().click();
+  await dialog.getByLabel("Username", { exact: true }).fill("isp");
+  await dialog.getByLabel("Password", { exact: true }).fill("test");
+  await expect(dialog.getByRole("switch", { name: "IPv4" })).toHaveCount(0);
+  await expect(
+    dialog.getByRole("switch", { name: "Enable PPP dialing" }),
+  ).toBeChecked();
+  await dialog.getByRole("switch", { name: "IPv6" }).click();
+  await dialog.getByRole("checkbox").last().click();
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.locator('[data-wan-id="v6"]')).toBeVisible();
+  expect(saved).toMatchObject({
+    session: {
+      kind: { t: "pppoe_native", username: "isp" },
+      v4: { enable: true, model: { t: "ipcp", default_router: false } },
+      pd: {
+        enable: true,
+        default_router: true,
+        expected_pd_len: 60,
+        mac: expect.stringMatching(/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i),
+      },
+    },
+  });
+});
+
+test("Ethernet supports IPv6 PD without IPv4", async ({ page }) => {
+  await mockNic(page);
+  let saved: object | undefined;
+  await page.route("**/api/v1/services/wan-links", (route) => {
+    if (route.request().method() === "POST") {
+      saved = { ...route.request().postDataJSON(), id: "only6", update_at: 1 };
+      return route.fulfill({ json: { data: saved } });
+    }
+    return route.fulfill({ json: { data: saved ? [saved] : [] } });
+  });
+  await page.goto("/topology/physical");
+  await page.getByTitle("Create sub-interface / config").click();
+  await page.getByText("New WAN Link", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByRole("switch", { name: "Enable PPP dialing" }),
+  ).toHaveCount(0);
+  await dialog.getByRole("switch", { name: "IPv4" }).click();
+  await dialog.getByRole("switch", { name: "IPv6" }).click();
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.locator('[data-wan-id="only6"]')).toBeVisible();
+  expect(saved).toMatchObject({
+    session: {
+      kind: { t: "ethernet" },
+      v4: { enable: false },
+      pd: { enable: true },
+    },
+  });
+});
+
+test("disabled address settings keep invalid fields visible until corrected", async ({
+  page,
+}) => {
+  await mockNic(page);
+  await page.route("**/api/v1/services/wan-links", (route) =>
+    route.fulfill({ json: { data: [] } }),
+  );
+  await page.goto("/topology/physical");
+  await page.getByTitle("Create sub-interface / config").click();
+  await page.getByText("New WAN Link", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const save = dialog.getByRole("button", { name: "Create", exact: true });
+  await dialog.getByTestId("wan-access").click();
+  await page.getByText("Static IP", { exact: true }).last().click();
+  const address = dialog.getByPlaceholder("IPv4").first();
+  await address.fill("999.1.1.1");
+  await dialog.getByRole("switch", { name: "IPv4" }).click();
+  await expect(save).toBeDisabled();
+  await expect(address).toBeVisible();
+  await address.fill("192.0.2.12");
+  await expect(save).toBeEnabled();
+  const pd = dialog.getByRole("switch", { name: "IPv6" });
+  await pd.click();
+  const mac = dialog.getByLabel("DHCPv6-PD MAC");
+  await mac.fill("ab:cd");
+  await pd.click();
+  await expect(save).toBeDisabled();
+  await expect(mac).toBeVisible();
+  await mac.fill("02:00:00:00:00:01");
+  await expect(save).toBeEnabled();
+});

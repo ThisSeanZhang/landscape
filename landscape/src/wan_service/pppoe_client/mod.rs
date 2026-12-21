@@ -44,7 +44,6 @@ pub struct PPPoEClientConfig {
     pub iface_mac: MacAddr,
     pub peer_id: String,
     pub password: String,
-    pub default_router: bool,
     pub requested_mru: u16,
     pub ac_name: Option<String>,
     /// LCP echo keepalive interval in seconds. `None` uses the default
@@ -67,7 +66,6 @@ impl PPPoEClientConfig {
         iface_mac: MacAddr,
         peer_id: String,
         password: String,
-        default_router: bool,
         requested_mru: u16,
         ac_name: Option<String>,
     ) -> Self {
@@ -79,7 +77,6 @@ impl PPPoEClientConfig {
             iface_mac,
             peer_id,
             password,
-            default_router,
             requested_mru: if requested_mru == 0 {
                 DEFAULT_CLIENT_MRU
             } else {

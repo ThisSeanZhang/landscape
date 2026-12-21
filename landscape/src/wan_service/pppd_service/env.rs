@@ -1,20 +1,10 @@
 use std::io;
-use std::net::IpAddr;
 use std::net::Ipv4Addr;
 use std::process::ExitStatus;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
 
-use landscape_common::route::LanRouteInfo;
-use landscape_common::route::LanRouteMode;
-use landscape_common::route::RouteTargetInfo;
-use landscape_common::route::WanRouteTarget;
-use landscape_ebpf::chain::wan_link::WanLinkDataplane;
-
-use crate::sys_service::route::IpRouteService;
-
-use uuid::Uuid;
+use landscape_common::domain::wan::link::{LinkStateHandle, SessionAccess, SessionIface};
 
 const PPPD_RETRY_BASE_SECS: u64 = 4;
 const PPPD_RETRY_MAX_SECS: u64 = 10 * 60;
@@ -88,89 +78,12 @@ pub(crate) trait PppdChild: Send {
 pub(crate) trait PppdEnv: Send + Sync {
     async fn spawn(&self, iface: &str) -> io::Result<Box<dyn PppdChild>>;
     async fn poll_addr(&self, iface: &str) -> PppIpv4State;
-    async fn on_addr_ready(&self, state: &PppIpv4State, as_router: bool, iface: &str);
-    async fn cleanup(&self, iface: &str);
-}
-
-/// Side-effect boundary for IPv4 binding and route management.
-///
-/// Abstracted so [`SystemPppdEnv`]'s decision logic can be tested without
-/// touching the real `IpRouteService` or `WanLinkDataplane`. The kernel
-/// default route is derived from the WAN route state (`default_route` +
-/// `dev_only_nexthop` on the inserted [`RouteTargetInfo`]), so the sink
-/// needs no separate default-route methods.
-#[async_trait::async_trait]
-pub(crate) trait PppRouteSink: Send + Sync {
-    fn bind_ipv4(&self, ifindex: u32, local: Ipv4Addr, peer: Ipv4Addr, mask: u8);
-    async fn insert_wan_route(&self, iface: &str, info: RouteTargetInfo);
-    async fn insert_lan_route(&self, iface: &str, info: LanRouteInfo);
-    async fn remove_wan_route(&self, iface: &str);
-    async fn remove_lan_route(&self, iface: &str);
-}
-
-pub(crate) struct SystemRouteSink {
-    route_service: IpRouteService,
-    chain_dataplane: Arc<WanLinkDataplane>,
-    link_id: Uuid,
-    chain_id: u16,
-}
-
-impl SystemRouteSink {
-    pub(crate) fn new(
-        route_service: IpRouteService,
-        chain_dataplane: Arc<WanLinkDataplane>,
-        link_id: Uuid,
-        chain_id: u16,
-    ) -> Self {
-        Self { route_service, chain_dataplane, link_id, chain_id }
-    }
-}
-
-#[async_trait::async_trait]
-impl PppRouteSink for SystemRouteSink {
-    fn bind_ipv4(&self, ifindex: u32, local: Ipv4Addr, peer: Ipv4Addr, mask: u8) {
-        self.chain_dataplane.bind_ppp_ipv4(ifindex, local, peer, mask);
-    }
-
-    async fn insert_wan_route(&self, _iface: &str, info: RouteTargetInfo) {
-        self.route_service
-            .insert_ipv4_link_route(self.link_id, WanRouteTarget::link(self.chain_id, info))
-            .await;
-    }
-
-    async fn insert_lan_route(&self, iface: &str, info: LanRouteInfo) {
-        self.route_service.insert_ipv4_lan_route(iface, info).await;
-    }
-
-    async fn remove_wan_route(&self, _iface: &str) {
-        self.route_service.remove_ipv4_link_route(self.link_id).await;
-    }
-
-    async fn remove_lan_route(&self, iface: &str) {
-        self.route_service.remove_ipv4_lan_route(iface).await;
-    }
+    async fn address_changed(&self, state: &PppIpv4State, iface: &str);
+    async fn cleanup(&self);
 }
 
 pub(crate) struct SystemPppdEnv {
-    sink: Arc<dyn PppRouteSink>,
-}
-
-impl SystemPppdEnv {
-    pub(crate) fn new(
-        route_service: IpRouteService,
-        chain_dataplane: Arc<WanLinkDataplane>,
-        link_id: Uuid,
-        chain_id: u16,
-    ) -> Self {
-        Self {
-            sink: Arc::new(SystemRouteSink::new(route_service, chain_dataplane, link_id, chain_id)),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_sink(sink: Arc<dyn PppRouteSink>) -> Self {
-        Self { sink }
-    }
+    pub session: LinkStateHandle,
 }
 
 struct TokioPppChild {
@@ -225,38 +138,36 @@ impl PppdEnv for SystemPppdEnv {
         PppIpv4State::from_snapshot(crate::get_ppp_address(iface).await)
     }
 
-    async fn on_addr_ready(&self, state: &PppIpv4State, as_router: bool, iface: &str) {
-        let PppIpv4State::Ready { ifindex, local, peer } = state else {
-            return;
-        };
-
-        self.sink.bind_ipv4(*ifindex, *local, *peer, 32);
-
-        self.sink
-            .insert_wan_route(
-                iface,
-                RouteTargetInfo::new_p2p_v4(*ifindex, iface, *local, *peer, as_router),
-            )
-            .await;
-
-        self.sink
-            .insert_lan_route(
-                iface,
-                LanRouteInfo {
-                    vid: None,
-                    ifindex: *ifindex,
-                    iface_name: iface.to_string(),
-                    iface_ip: IpAddr::V4(*local),
-                    mac: None,
-                    prefix: 32,
-                    mode: LanRouteMode::WanReachable,
-                },
-            )
-            .await;
+    async fn address_changed(&self, state: &PppIpv4State, name: &str) {
+        match *state {
+            PppIpv4State::Ready { ifindex, local, peer } => {
+                self.session.session_up(
+                    SessionIface::new(ifindex, name, None).with_ppp(
+                        SessionAccess::Pppd,
+                        local,
+                        peer,
+                    ),
+                    None,
+                );
+            }
+            PppIpv4State::Partial { ifindex, .. } => {
+                // IPCP can reset in place while the same device still carries IPv6.
+                let snapshot = self.session.snapshot();
+                if let Some(iface) =
+                    snapshot.session.iface().filter(|iface| iface.ifindex == ifindex)
+                {
+                    let mut iface = iface.clone();
+                    iface.ipcp = None;
+                    self.session.session_up(iface, None);
+                } else {
+                    self.cleanup().await;
+                }
+            }
+            PppIpv4State::Missing => self.cleanup().await,
+        }
     }
 
-    async fn cleanup(&self, iface: &str) {
-        self.sink.remove_wan_route(iface).await;
-        self.sink.remove_lan_route(iface).await;
+    async fn cleanup(&self) {
+        self.session.drain_session().await;
     }
 }

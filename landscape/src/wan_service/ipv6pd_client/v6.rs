@@ -333,6 +333,7 @@ pub async fn dhcp_v6_pd_client(
     chain_id: u16,
     iface_name: String,
     ifindex: u32,
+    is_pppoe_session: bool,
     // session's IPv6CP link-local (SessionIface::v6_linklocal); kept
     // bound on the iface as a stable DHCPv6 source (chain steering is
     // the SkipRouteAndStage SO_MARK above, not the address)
@@ -391,7 +392,6 @@ pub async fn dhcp_v6_pd_client(
     let (message_tx, mut message_rx) = tokio::sync::mpsc::channel::<(Vec<u8>, SocketAddr)>(1024);
 
     // 接收数据
-    let is_pppoe_session = session_ll.is_some();
     let vlan_ctrl_sub = if chain_dataplane.vlan().layers() > 0 && !is_pppoe_session {
         match chain_dataplane.ctrl_hub().subscribe(
             chain_dataplane.vlan_key(ifindex),
@@ -1323,12 +1323,6 @@ async fn handle_packet(
                                 info.iface_ip = IpAddr::V6(wan_addr);
                             }
                             info.gateway_ip = IpAddr::V6(ipv6addr);
-                            route_service
-                                .insert_ipv6_link_route(
-                                    link_id,
-                                    WanRouteTarget::link(chain_id, info),
-                                )
-                                .await;
                             replace_ip_route(
                                 &ia_prefix,
                                 ipv6addr,
@@ -1338,6 +1332,12 @@ async fn handle_packet(
                                 is_pppoe_session,
                                 chain_dataplane,
                             );
+                            route_service
+                                .insert_ipv6_link_route(
+                                    link_id,
+                                    WanRouteTarget::link(chain_id, info),
+                                )
+                                .await;
                             let wan_v6_prefix = WanV6Prefix {
                                 prefix_ip: ia_prefix.prefix_ip,
                                 prefix_len: ia_prefix.prefix_len,

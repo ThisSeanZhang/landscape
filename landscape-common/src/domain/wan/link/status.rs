@@ -33,6 +33,7 @@ pub enum WanLinkState {
 pub struct WanLinkStatus {
     pub state: WanLinkState,
     pub session: ServiceStatus,
+    pub ipv4: ServiceStatus,
     pub pd: ServiceStatus,
     pub nat4: ServiceStatus,
     pub nat6: ServiceStatus,
@@ -41,14 +42,17 @@ pub struct WanLinkStatus {
     /// Lifecycle of the health-check section; not part of the `state`
     /// aggregation.
     pub health_check: ServiceStatus,
+    pub health_check_v6: ServiceStatus,
 }
 
 impl WanLinkStatus {
     /// `session = None` means the link has no session child (no acquisition
     /// intent).
+    #[allow(clippy::too_many_arguments)]
     pub fn compute_state(
         active: bool,
         session: Option<ServiceStatus>,
+        ipv4: ServiceStatus,
         pd: ServiceStatus,
         nat4: ServiceStatus,
         nat6: ServiceStatus,
@@ -59,7 +63,9 @@ impl WanLinkStatus {
             return WanLinkState::Idle;
         }
 
-        let sections = [pd, nat4, nat6, firewall, mss];
+        let acquisition_failed = ipv4 == ServiceStatus::Failed || pd == ServiceStatus::Failed;
+        let has_address = ipv4 == ServiceStatus::Running || pd == ServiceStatus::Running;
+        let sections = [ipv4, pd, nat4, nat6, firewall, mss];
         let any_section_active =
             sections.iter().any(|s| matches!(s, ServiceStatus::Staring | ServiceStatus::Running));
         let any_section_failed = sections.iter().any(|s| matches!(s, ServiceStatus::Failed));
@@ -75,7 +81,9 @@ impl WanLinkStatus {
                 }
             }
             Some(ServiceStatus::Running) | None => {
-                if any_section_failed {
+                if acquisition_failed && !has_address {
+                    WanLinkState::Failed
+                } else if any_section_failed {
                     WanLinkState::Degraded
                 } else if sections.iter().any(|s| matches!(s, ServiceStatus::Staring)) {
                     WanLinkState::Starting
@@ -92,6 +100,7 @@ impl WanLinkStatus {
         self.state = Self::compute_state(
             active,
             Some(self.session.clone()),
+            self.ipv4.clone(),
             self.pd.clone(),
             self.nat4.clone(),
             self.nat6.clone(),
@@ -103,12 +112,14 @@ impl WanLinkStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionKind {
+    Ipv4,
     Pd,
     Nat4,
     Nat6,
     Firewall,
     Mss,
     HealthCheck,
+    HealthCheckV6,
 }
 
 pub type WanLinkStatusStore = Arc<RwLock<HashMap<Uuid, WanLinkStatus>>>;
@@ -140,11 +151,13 @@ impl WanLinkStatusHandle {
 
     pub async fn set_section(&self, kind: SectionKind, status: ServiceStatus) {
         self.update(|entry| match kind {
+            SectionKind::Ipv4 => entry.ipv4 = status,
             SectionKind::Pd => entry.pd = status,
             SectionKind::Nat4 => entry.nat4 = status,
             SectionKind::Nat6 => entry.nat6 = status,
             SectionKind::Firewall => entry.firewall = status,
             SectionKind::Mss => entry.mss = status,
+            SectionKind::HealthCheckV6 => entry.health_check_v6 = status,
             SectionKind::HealthCheck => entry.health_check = status,
         })
         .await;
@@ -185,6 +198,7 @@ mod tests {
             WanLinkStatus::compute_state(
                 false,
                 Some(failed()),
+                dead(),
                 failed(),
                 failed(),
                 failed(),
@@ -198,7 +212,16 @@ mod tests {
     #[test]
     fn session_failed_means_link_failed() {
         assert_eq!(
-            WanLinkStatus::compute_state(true, Some(failed()), ok(), ok(), ok(), ok(), ok()),
+            WanLinkStatus::compute_state(
+                true,
+                Some(failed()),
+                dead(),
+                ok(),
+                ok(),
+                ok(),
+                ok(),
+                ok()
+            ),
             WanLinkState::Failed
         );
     }
@@ -206,7 +229,16 @@ mod tests {
     #[test]
     fn failed_section_degrades_a_running_link() {
         assert_eq!(
-            WanLinkStatus::compute_state(true, Some(ok()), ok(), ok(), failed(), dead(), failed()),
+            WanLinkStatus::compute_state(
+                true,
+                Some(ok()),
+                dead(),
+                ok(),
+                ok(),
+                failed(),
+                dead(),
+                failed()
+            ),
             WanLinkState::Degraded
         );
     }
@@ -214,7 +246,16 @@ mod tests {
     #[test]
     fn stopped_session_with_live_sections_is_degraded() {
         assert_eq!(
-            WanLinkStatus::compute_state(true, Some(dead()), ok(), ok(), dead(), dead(), dead()),
+            WanLinkStatus::compute_state(
+                true,
+                Some(dead()),
+                dead(),
+                ok(),
+                ok(),
+                dead(),
+                dead(),
+                dead()
+            ),
             WanLinkState::Degraded
         );
     }
@@ -222,8 +263,34 @@ mod tests {
     #[test]
     fn no_session_follows_sections() {
         assert_eq!(
-            WanLinkStatus::compute_state(true, None, ok(), ok(), dead(), dead(), dead()),
+            WanLinkStatus::compute_state(true, None, dead(), ok(), ok(), dead(), dead(), dead()),
             WanLinkState::Running
         );
+    }
+
+    #[test]
+    fn ipv4_participates_in_status_priority() {
+        let mut link = WanLinkStatus {
+            session: ok(),
+            ipv4: ServiceStatus::Staring,
+            nat4: failed(),
+            ..Default::default()
+        };
+        link.refresh(true);
+        assert_eq!(link.state, WanLinkState::Degraded);
+        link.nat4 = dead();
+        link.refresh(true);
+        assert_eq!(link.state, WanLinkState::Starting);
+        link.ipv4 = failed();
+        link.refresh(true);
+        assert_eq!(link.state, WanLinkState::Failed);
+        link.pd = ok();
+        link.refresh(true);
+        assert_eq!(link.state, WanLinkState::Degraded);
+        link.session = dead();
+        link.ipv4 = ok();
+        link.pd = dead();
+        link.refresh(true);
+        assert_eq!(link.state, WanLinkState::Degraded);
     }
 }

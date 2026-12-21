@@ -65,10 +65,6 @@ pub enum WanLinkConfigError {
     #[api_error(id = "wan_link.invalid_mss_clamp_size", status = 422)]
     InvalidMssClampSize { clamp_size: u16 },
 
-    #[error("Health check ICMP targets must be IPv4 addresses")]
-    #[api_error(id = "wan_link.health_check.ipv6_unsupported", status = 422)]
-    HealthCheckIpv6Unsupported,
-
     #[error("Health check enabled but nothing to probe: set targets or probe_gateway")]
     #[api_error(id = "wan_link.health_check.nothing_to_probe", status = 422)]
     HealthCheckNothingToProbe,

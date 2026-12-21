@@ -29,7 +29,6 @@ fn test_config(echo_interval: Option<u64>) -> PPPoEClientConfig {
         MacAddr::new(0x02, 0x03, 0x04, 0x05, 0x06, 0x07),
         "testuser".into(),
         "testpass".into(),
-        false,
         1492,
         None,
     );

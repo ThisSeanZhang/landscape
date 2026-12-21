@@ -133,7 +133,7 @@ pub enum PdRuntime {
 #[serde(rename_all = "snake_case")]
 pub struct HealthProbeStatus {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
-    pub target: Ipv4Addr,
+    pub target: std::net::IpAddr,
     #[cfg_attr(
         feature = "openapi",
         schema(required = true, nullable = true, value_type = Option<u64>)
@@ -156,6 +156,18 @@ pub enum HealthCheckRuntime {
         rtt_ewma_ms: Option<f64>,
         probes: Vec<HealthProbeStatus>,
     },
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum SessionRuntime {
+    #[default]
+    Idle,
+    Ethernet,
+    Pppoe(PppoeRuntime),
+    Pppd(PppdRuntime),
     Stopped,
 }
 
@@ -185,6 +197,7 @@ impl From<DhcpV4Runtime> for V4Runtime {
 
 #[derive(Debug, Clone, Default)]
 pub struct WanLinkSectionsStatus {
+    session: Arc<ArcSwap<SessionRuntime>>,
     v4: Arc<ArcSwap<V4Runtime>>,
     pd: Arc<ArcSwap<PdRuntime>>,
     nat4: Arc<ArcSwap<ServiceStatus>>,
@@ -192,9 +205,14 @@ pub struct WanLinkSectionsStatus {
     mss: Arc<ArcSwap<ServiceStatus>>,
     firewall: Arc<ArcSwap<ServiceStatus>>,
     health_check: Arc<ArcSwap<HealthCheckRuntime>>,
+    health_check_v6: Arc<ArcSwap<HealthCheckRuntime>>,
 }
 
 impl WanLinkSectionsStatus {
+    pub fn session_slot(&self) -> Arc<ArcSwap<SessionRuntime>> {
+        self.session.clone()
+    }
+
     pub fn v4_slot(&self) -> Arc<ArcSwap<V4Runtime>> {
         self.v4.clone()
     }
@@ -217,6 +235,10 @@ impl WanLinkSectionsStatus {
 
     pub fn pd(&self) -> PdRuntime {
         (**self.pd.load()).clone()
+    }
+
+    pub fn health_check_v6_slot(&self) -> Arc<ArcSwap<HealthCheckRuntime>> {
+        self.health_check_v6.clone()
     }
 
     pub fn health_check_slot(&self) -> Arc<ArcSwap<HealthCheckRuntime>> {
@@ -280,14 +302,23 @@ impl WanLinkSectionsStatus {
     }
 
     pub fn snapshot(&self) -> WanLinkSectionsSnapshot {
+        let session = (**self.session.load()).clone();
         WanLinkSectionsSnapshot {
-            v4: self.v4(),
+            // Older v1 clients read PPP negotiation details from v4.
+            v4: match &session {
+                SessionRuntime::Pppoe(ppp) => V4Runtime::Pppoe(ppp.clone()),
+                SessionRuntime::Pppd(ppp) => V4Runtime::Pppd(ppp.clone()),
+                SessionRuntime::Stopped => V4Runtime::Stopped,
+                _ => self.v4(),
+            },
+            session,
             pd: self.pd(),
             nat4: self.nat4(),
             nat6: self.nat6(),
             mss: self.mss(),
             firewall: self.firewall(),
             health_check: self.health_check(),
+            health_check_v6: (**self.health_check_v6.load()).clone(),
         }
     }
 }
@@ -295,6 +326,7 @@ impl WanLinkSectionsStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WanLinkSectionsSnapshot {
+    pub session: SessionRuntime,
     pub v4: V4Runtime,
     pub pd: PdRuntime,
     pub nat4: ServiceStatus,
@@ -302,6 +334,7 @@ pub struct WanLinkSectionsSnapshot {
     pub mss: ServiceStatus,
     pub firewall: ServiceStatus,
     pub health_check: HealthCheckRuntime,
+    pub health_check_v6: HealthCheckRuntime,
 }
 
 #[derive(Clone, Default)]

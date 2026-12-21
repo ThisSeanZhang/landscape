@@ -3,7 +3,8 @@
 //! and pushes snapshots to the route service. Section status mirrors the
 //! checker lifecycle only; the verdict lives in the route service.
 
-use std::net::{IpAddr, Ipv4Addr};
+use landscape_common::domain::ddns::IpFamily;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,6 +40,7 @@ enum RoundOutcome {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
+    family: IpFamily,
     link_id: Uuid,
     chain_id: u16,
     iface: SessionIface,
@@ -51,16 +53,18 @@ pub(super) async fn run(
 ) {
     let stop = service_status.stop_token();
 
-    // This section runs with SectionScope::SessionAndLease: the framework
-    // restarts it when the lease address changes, so the probe source ip is
-    // stable for this whole run.
-    let Some(IpAddr::V4(src)) = link_state.snapshot().session.v4_ip() else {
-        service_status.just_change_status(ServiceStatus::Failed);
+    let snapshot = link_state.snapshot();
+    let src = match family {
+        IpFamily::Ipv4 => snapshot.session.v4_ip(),
+        IpFamily::Ipv6 => snapshot.session.wan_v6_addr.map(IpAddr::V6),
+    };
+    let Some(src) = src else {
+        service_status.just_change_status(ServiceStatus::Stop);
         swap_if_changed(&runtime, HealthCheckRuntime::Stopped);
         return;
     };
-
-    let RuntimeWanHealthProbe::Icmp { targets, probe_gateway } = config.probe;
+    let RuntimeWanHealthProbe::Icmp { mut targets, probe_gateway } = config.probe;
+    targets.retain(|ip| ip.is_ipv4() == src.is_ipv4());
     let mut evaluator = HealthEvaluator::new(
         link_id,
         config.failure_threshold,
@@ -69,7 +73,7 @@ pub(super) async fn run(
     );
 
     // Silent init push (Unknown -> Unknown never broadcasts).
-    route_service.update_link_health(evaluator.info().clone()).await;
+    route_service.update_family_health(family, evaluator.info().clone()).await;
 
     service_status.just_change_status(ServiceStatus::Running);
     swap_if_changed(
@@ -92,23 +96,29 @@ pub(super) async fn run(
 
     loop {
         tokio::select! {
+            biased;
             _ = stop.cancelled() => break,
             _ = ticker.tick() => {
-                let round_targets =
-                    round_targets(&route_service, link_id, &targets, probe_gateway).await;
+                let round_targets = tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    targets = round_targets(&route_service, family, link_id, &targets, probe_gateway) => targets,
+                };
                 if round_targets.is_empty() {
+                    route_service.clear_family_health(family, link_id).await;
+                    blind_rounds = 0;
+                    evaluator = HealthEvaluator::new(link_id,config.failure_threshold,config.recovery_threshold,config.reliability);
+                    publish_round(&runtime, evaluator.info(), &[], None);
                     continue;
                 }
-                match probe_round(
-                    &probe,
-                    &iface.iface_name,
-                    src,
-                    chain_id,
-                    &round_targets,
-                    config.timeout_ms,
-                )
-                .await
-                {
+                // A blocking ICMP worker can finish in the background. Do not
+                // hold the session gate or publish its result after cancellation.
+                let outcome = tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    result = probe_round(&probe, &iface, src, chain_id, &round_targets, config.timeout_ms) => result,
+                };
+                match outcome {
                     RoundOutcome::Evidence(results) => {
                         blind_rounds = 0;
                         if let Some(transition) = evaluator.apply_round(&results) {
@@ -128,7 +138,7 @@ pub(super) async fn run(
                                 WanLinkHealthState::Unknown => {}
                             }
                         }
-                        route_service.update_link_health(evaluator.info().clone()).await;
+                        route_service.update_family_health(family, evaluator.info().clone()).await;
                         publish_round(
                             &runtime,
                             evaluator.info(),
@@ -156,7 +166,7 @@ pub(super) async fn run(
         }
     }
 
-    route_service.clear_link_health(link_id).await;
+    route_service.clear_family_health(family, link_id).await;
     service_status.just_change_status(if failed {
         ServiceStatus::Failed
     } else {
@@ -168,7 +178,7 @@ pub(super) async fn run(
 fn publish_round(
     runtime: &Arc<ArcSwap<HealthCheckRuntime>>,
     info: &WanLinkHealthInfo,
-    attempted: &[Ipv4Addr],
+    attempted: &[IpAddr],
     evidence: Option<&Vec<TargetProbe>>,
 ) {
     let probes = attempted
@@ -196,14 +206,22 @@ fn publish_round(
 /// gateway (re-resolved every round; it may change without an epoch bump).
 async fn round_targets(
     route_service: &IpRouteService,
+    family: IpFamily,
     link_id: Uuid,
-    targets: &[Ipv4Addr],
+    targets: &[IpAddr],
     probe_gateway: bool,
-) -> Vec<Ipv4Addr> {
+) -> Vec<IpAddr> {
     let mut round = targets.to_vec();
-    if probe_gateway
-        && let Some(info) = route_service.get_ipv4_wan_route(&RouteOwner::Link(link_id)).await
-        && let IpAddr::V4(gateway) = info.gateway_ip
+    if !probe_gateway {
+        return round;
+    }
+    let owner = RouteOwner::Link(link_id);
+    let gateway = match family {
+        IpFamily::Ipv4 => route_service.get_ipv4_wan_route(&owner).await,
+        IpFamily::Ipv6 => route_service.get_ipv6_wan_route(&owner).await,
+    }
+    .map(|info| info.gateway_ip);
+    if let Some(gateway) = gateway
         && !gateway.is_unspecified()
         && !round.contains(&gateway)
     {
@@ -216,18 +234,28 @@ async fn round_targets(
 /// slowest probe, independent of the target count.
 async fn probe_round(
     probe: &Arc<dyn WanHealthProbe>,
-    dev: &str,
-    src: Ipv4Addr,
+    iface: &SessionIface,
+    src: IpAddr,
     chain_id: u16,
-    targets: &[Ipv4Addr],
+    targets: &[IpAddr],
     timeout_ms: u16,
 ) -> RoundOutcome {
     let timeout = Duration::from_millis(timeout_ms.into());
     let rounds = join_all(targets.iter().map(|&target| {
         let probe = probe.clone();
-        let dev = dev.to_string();
+        let dev = &iface.iface_name;
         async move {
-            match probe.ping_v4(&dev, src, chain_id, target, timeout).await {
+            let outcome = match (src,target) {
+                (IpAddr::V4(src), IpAddr::V4(target)) => probe.ping_v4(dev, src, chain_id, target, timeout).await,
+                (IpAddr::V6(src), IpAddr::V6(target)) => {
+                    let src = if target.is_unicast_link_local() {
+                        iface.v6_linklocal.unwrap_or(src)
+                    } else {src};
+                    probe.ping_v6(dev, iface.ifindex, src, chain_id, target, timeout).await
+                }
+                _ => return None,
+            };
+            match outcome {
                 Ok(rtt) => Some(TargetProbe { target, rtt }),
                 Err(err) => {
                     tracing::warn!(iface = %dev, chain_id, target = %target, error = %err, "health-check probe error");

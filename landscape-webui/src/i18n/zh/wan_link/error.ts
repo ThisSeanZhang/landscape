@@ -22,8 +22,6 @@ export default {
     "expected_pd_len ({len}) 必须介于 56～64 之间",
   "wan_link.invalid_mss_clamp_size":
     "clamp_size ({clamp_size}) 必须介于 536～1500 之间",
-  "wan_link.health_check.ipv6_unsupported":
-    "健康检查 ICMP 目标仅支持 IPv4 地址",
   "wan_link.health_check.nothing_to_probe":
     "启用健康检查时必须配置探测目标或开启网关探测",
   "wan_link.health_check.too_many_targets":

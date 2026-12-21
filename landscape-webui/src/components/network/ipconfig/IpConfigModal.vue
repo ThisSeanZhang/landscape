@@ -6,14 +6,17 @@ import {
 } from "@/api/network/services/wan_link";
 import {
   apply_ip_form,
+  WanLink,
+  ipFormError,
+  pdConfigError,
   vlanIds,
   wanCarrierConflict,
   IpConfigForm,
   ip_form_from_link,
   WanIpMode,
 } from "@/lib/network/wan/wan_link";
-import { isIPv4 } from "is-ip";
 import LanFieldLabel from "../topology/lan/LanFieldLabel.vue";
+import WanIpSections from "./WanIpSections.vue";
 import WanVlanFields from "./WanVlanFields.vue";
 import { computed, ref } from "vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";
@@ -42,11 +45,7 @@ const iface_data = ref<IpConfigForm>(
 );
 
 const ip_config_options = computed(() => {
-  let result = [
-    {
-      label: t("interface.mode_none"),
-      value: WanIpMode.Nothing,
-    },
+  const result = [
     {
       label: t("interface.mode_static"),
       value: WanIpMode.Static,
@@ -72,13 +71,14 @@ const { link: draft, ready } = useWanLinkDraft(
     iface_data.value = link.is_new()
       ? new IpConfigForm({ iface_name: iface_info.iface_name })
       : ip_form_from_link(link);
-    if (link.is_new()) {
+    if (link.is_new() || iface_data.value.ip_model.t === WanIpMode.Nothing) {
       const hasNative = wanLinkStore.links.some(
         (other) =>
           other.attach_iface_name === iface_info.iface_name &&
           other.session.kind.t === "pppoe_native",
       );
       select_ip_model(hasNative ? WanIpMode.PPPoE : WanIpMode.DHCPClient);
+      if (!link.is_new()) iface_data.value.enable = false;
     }
   },
 );
@@ -97,17 +97,10 @@ const error = computed(() => {
   if (iface_info.linkId && !wanLinkStore.byId.has(iface_info.linkId))
     return "interface.link_missing";
   if (nestedVlan.value) return "interface.nested_vlan";
-  const model = iface_data.value.ip_model;
-  if (
-    model.t === "static" &&
-    ((!model.ipv4 && !model.ipv6) ||
-      (model.ipv4 && !isIPv4(model.ipv4)) ||
-      !Number.isInteger(model.ipv4_mask) ||
-      model.ipv4_mask < 0 ||
-      model.ipv4_mask > 32 ||
-      (model.default_router_ip && !isIPv4(model.default_router_ip)))
-  )
-    return "common.ip_format_invalid";
+  const pdError = pdConfigError(draft.value.session.pd);
+  if (pdError) return pdError;
+  const ipError = ipFormError(iface_data.value);
+  if (ipError) return ipError;
   const vlan = draft.value.vlan;
   const pcp =
     vlan?.t === "single"
@@ -131,7 +124,7 @@ async function update_mode() {
   if (!ready.value || saving.value || error.value) return;
   saving.value = true;
   try {
-    const link = draft.value;
+    const link = new WanLink(draft.value);
     apply_ip_form(link, iface_data.value);
     const saved = link.is_new()
       ? await create_wan_link(link)
@@ -157,6 +150,8 @@ function select_ip_model(value: WanIpMode) {
       ipv6: null,
     };
   } else if (value === WanIpMode.PPPoE) {
+    if (iface_data.value.ip_model.t !== WanIpMode.PPPoE)
+      iface_data.value.enable = true;
     iface_data.value.ip_model = {
       t: WanIpMode.PPPoE,
       default_router: false,
@@ -178,15 +173,14 @@ function select_ip_model(value: WanIpMode) {
 
 <template>
   <ConfigModal
+    hide-switch
     v-model:show="show_model"
-    v-model:enabled="iface_data.enable"
     :title="
       t(iface_info.create ? 'interface.create_wan' : 'interface.edit_wan') +
       ' · ' +
       iface_info.iface_name
     "
     width="600px"
-    :switch-disabled="!ready || saving"
   >
     <n-spin v-if="!ready" />
     <n-flex v-else vertical :size="14" class="link-form">
@@ -220,7 +214,12 @@ function select_ip_model(value: WanIpMode) {
           {{ t("interface.remove_tags") }}
         </n-button>
       </n-alert>
-      <template v-if="iface_data.ip_model.t === WanIpMode.Static">
+      <template
+        v-if="
+          iface_data.ip_model.t === WanIpMode.Static &&
+          (iface_data.enable || ipFormError(iface_data))
+        "
+      >
         <div class="link-fields">
           <div>
             {{ t("interface.static_ip") }}
@@ -269,6 +268,7 @@ function select_ip_model(value: WanIpMode) {
             <n-input-number
               v-model:value="iface_data.ip_model.mtu"
               :min="576"
+              :precision="0"
               :max="1492"
               :input-props="{ 'aria-label': 'MTU' }"
             />
@@ -286,26 +286,30 @@ function select_ip_model(value: WanIpMode) {
           </div>
         </div>
       </template>
-      <template v-else-if="iface_data.ip_model.t === WanIpMode.DHCPClient">
+      <template
+        v-else-if="
+          iface_data.enable && iface_data.ip_model.t === WanIpMode.DHCPClient
+        "
+      >
         <n-alert type="warning">{{ t("interface.dhcp_warn") }}</n-alert>
         <label
           >{{ t("interface.dhcp_hostname") }}
           <n-input v-model:value="iface_data.ip_model.hostname" />
         </label>
       </template>
-      <n-flex
-        v-if="
-          iface_info.zone === IfaceZoneType.wan &&
-          iface_data.ip_model.t !== WanIpMode.Nothing
+      <WanIpSections
+        v-if="iface_data.ip_model.t !== WanIpMode.Nothing"
+        v-model:ipv4="iface_data.enable"
+        v-model:default4="iface_data.ip_model.default_router"
+        v-model:pd="draft.session.pd"
+        :ppp="iface_data.ip_model.t === WanIpMode.PPPoE"
+        :mac="
+          iface_data.ip_model.t === WanIpMode.PPPoE
+            ? null
+            : devices.net_devs.find((dev) => dev.name === iface_info.iface_name)
+                ?.mac
         "
-        align="center"
-      >
-        {{ t("interface.set_default_route") }}
-        <n-switch
-          v-model:value="iface_data.ip_model.default_router"
-          :aria-label="t('interface.set_default_route')"
-        />
-      </n-flex>
+      />
     </n-flex>
 
     <template #footer>

@@ -4,7 +4,7 @@ import { lanEditorKey } from "./lan/useLanEditor";
 import LanIfaceEditor from "./lan/LanIfaceEditor.vue";
 import { isLanIface } from "@/lib/network/lan";
 import { externalBridgePorts, isBridge } from "@/lib/network/physical_topology";
-import { wanCaption } from "@/lib/network/wan/wan_link";
+import { healthFamilies, wanCaption } from "@/lib/network/wan/wan_link";
 import InterfaceServices from "./InterfaceServices.vue";
 import IfaceChangeZone from "@/components/network/iface/IfaceChangeZone.vue";
 import IfaceCpuSoftBalance from "@/components/network/iface/IfaceCpuSoftBalance.vue";
@@ -215,12 +215,17 @@ const runtime_rows = computed<RuntimeRow[]>(() => {
     return [];
   }
   const rows: RuntimeRow[] = [];
+  const ppp =
+    snapshot.session?.t === "pppoe" || snapshot.session?.t === "pppd"
+      ? snapshot.session
+      : undefined;
+  const address = ppp ?? snapshot.v4;
   if (link.session.v4.enable) {
-    const connected_secs = v4_connected_secs(snapshot.v4);
+    const connected_secs = v4_connected_secs(address);
     rows.push({
-      label: t("topology.panel.runtime_v4"),
-      display: formatV4Runtime(snapshot.v4, runtime_rt, runtime_mask),
-      time: v4_lease_secs(snapshot.v4) ?? connected_secs,
+      label: ppp ? "IPv4 · IPCP" : t("topology.panel.runtime_v4"),
+      display: formatV4Runtime(address, runtime_rt, runtime_mask),
+      time: v4_lease_secs(address) ?? connected_secs,
       time_label:
         connected_secs === undefined
           ? undefined
@@ -241,7 +246,7 @@ const runtime_rows = computed<RuntimeRow[]>(() => {
       time: lease?.preferred_secs,
     });
   }
-  if (link.nat.enable) {
+  if (link.nat.enable && link.session.v4.enable) {
     rows.push({
       label: t("topology.panel.runtime_nat4"),
       display: formatServiceStatus(snapshot.nat4, runtime_rt),
@@ -265,14 +270,14 @@ const runtime_rows = computed<RuntimeRow[]>(() => {
       display: formatServiceStatus(snapshot.firewall, runtime_rt),
     });
   }
-  if (link.health_check.enable) {
+  for (const family of healthFamilies(link)) {
     const health = formatHealthRuntime(
-      snapshot.health_check,
+      family === "IPv4" ? snapshot.health_check : snapshot.health_check_v6,
       runtime_rt,
       runtime_mask,
     );
     rows.push({
-      label: t("topology.panel.runtime_health"),
+      label: family + " · " + t("topology.panel.runtime_health"),
       display: health.verdict,
       details: health.details,
     });

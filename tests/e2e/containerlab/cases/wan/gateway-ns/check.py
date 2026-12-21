@@ -157,3 +157,21 @@ set_pd(True)
 wait_for("fresh confirmation after re-enable", lambda: confirmed_or_none() == gateway_mac, 60)
 check_frame(offlink, 42003, gateway_mac)
 print("PASS explicit IPv6 disable cleared the MAC and re-enable learned it again")
+
+# Ethernet stays active with PD alone, including after a full stop and start.
+path = f"wan-links/{link['id']}"
+config = api(path)
+assert config["session"]["v4"]["enable"] and config["session"]["pd"]["enable"]
+config["session"]["v4"]["enable"] = False
+api(path, config)
+wait_for("static IPv4 removal", lambda: not peer(router, "ip", "-4", "-o", "addr", "show", "dev", "wan0"))
+wait_for("IPv6-only gateway confirmation", lambda: confirmed_or_none() == gateway_mac, 60)
+check_frame(offlink, 42004, gateway_mac)
+set_pd(False)
+wait_for("gateway confirmation removal", lambda: confirmed_or_none() in (None, zero_mac))
+wait_for("IPv6 default removal", lambda: not peer(router, "ip", "-6", "route", "show", "default", "dev", "wan0"))
+set_pd(True)
+wait_for("IPv6-only restart", lambda: confirmed_or_none() == gateway_mac, 60)
+assert not peer(router, "ip", "-4", "-o", "addr", "show", "dev", "wan0")
+check_frame(offlink, 42005, gateway_mac)
+print("PASS IPv6-only Ethernet forwarding after IPv4 teardown and PD-only restart")

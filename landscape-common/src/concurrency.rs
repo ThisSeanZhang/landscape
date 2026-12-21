@@ -191,6 +191,8 @@ pub mod task_label {
         pub const WAN_LINK_GATEWAY_ARP: &str = "wan.link.gateway_arp";
         /// WAN link config watch deregistration on link exit.
         pub const WAN_LINK_CLEANUP: &str = "wan.link.cleanup";
+        /// Runs the WAN carrier or PPP session.
+        pub const WAN_LINK_SESSION: &str = "wan.link.session";
         /// WAN link v4 acquisition supervisor (per-run restart driver).
         pub const WAN_LINK_V4_SUPERVISOR: &str = "wan.link.v4.supervisor";
         /// WAN link dependent section supervisor (nat/mss/firewall/pd).

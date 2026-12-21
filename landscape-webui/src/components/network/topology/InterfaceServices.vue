@@ -11,6 +11,11 @@ import {
   get_service_status_color,
   get_service_status_label,
 } from "@/lib/network/services";
+import {
+  healthFamilies,
+  wanLinkEnabled,
+  wanServiceStatus,
+} from "@/lib/network/wan/wan_link";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 import FirewallServiceEditModal from "@/components/firewall/FirewallServiceEditModal.vue";
 import HealthCheckEditModal from "@/components/network/health_check/HealthCheckEditModal.vue";
@@ -72,9 +77,11 @@ const services = computed(() => {
     ? wan.byId.get(linkId)
     : wan.RESOLVE_NODE_LINK(node.name).value;
   const status = link && wan.status.get(link.id);
-  const health = link?.health_check.enable
-    ? (wan.health.get(link.id) ?? "unknown")
-    : undefined;
+  const families = link ? healthFamilies(link) : [];
+  const health =
+    link && families.length
+      ? (wan.health.get(link.id) ?? "unknown")
+      : undefined;
   const items: {
     key: string;
     short: string;
@@ -102,7 +109,14 @@ const services = computed(() => {
       key: "health_check",
       short: "HC",
       label: t("topology.panel.open_health_check"),
-      status: sectionStatus(link?.health_check.enable, status?.health_check),
+      status: sectionStatus(
+        families.length > 0,
+        wanServiceStatus(
+          ...families.map((f) =>
+            f === "IPv4" ? status?.health_check : status?.health_check_v6,
+          ),
+        ),
+      ),
       verdict: health && t("route_status.health_" + health),
       editor: HealthCheckEditModal,
       props: name,
@@ -113,8 +127,13 @@ const services = computed(() => {
       short: "IP",
       label: t("topology.panel.open_ip_config"),
       status: sectionStatus(
-        link && link.session.v4.enable && link.session.v4.model.t !== "nothing",
-        status?.session,
+        link && wanLinkEnabled(link),
+        status?.session?.t !== "running"
+          ? status?.session
+          : wanServiceStatus(
+              link?.session.v4.enable ? status.ipv4 : undefined,
+              link?.session.pd.enable ? status.pd : undefined,
+            ),
       ),
       editor: IpConfigModal,
       props: iface,
@@ -124,7 +143,13 @@ const services = computed(() => {
       key: "nat",
       short: "NAT",
       label: t("topology.panel.open_nat"),
-      status: sectionStatus(link?.nat.enable, status?.nat4),
+      status: sectionStatus(
+        link && link.nat.enable && wanLinkEnabled(link),
+        wanServiceStatus(
+          link?.session.v4.enable ? status?.nat4 : undefined,
+          link?.session.pd.enable ? status?.nat6 : undefined,
+        ),
+      ),
       editor: NATEditModal,
       props: iface,
     });
@@ -152,7 +177,10 @@ const services = computed(() => {
       key: "ipv6pd",
       short: "PD",
       label: t("topology.panel.open_ipv6pd"),
-      status: sectionStatus(link?.session.pd.enable, status?.pd),
+      status: sectionStatus(
+        link && wanLinkEnabled(link) && link.session.pd.enable,
+        status?.pd,
+      ),
       editor: IPv6PDEditModal,
       props: { ...withMac, mac: node.mac ?? null },
     });

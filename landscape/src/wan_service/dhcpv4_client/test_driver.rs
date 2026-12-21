@@ -1,5 +1,7 @@
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::{DhcpV4Runtime, LinkState, LinkStateHandle, V4Runtime};
+use landscape_common::domain::wan::link::{
+    DhcpV4Runtime, LinkState, LinkStateHandle, SessionIface, V4Runtime,
+};
 use landscape_common::net_proto::dhcp::{
     DhcpV4Message, DhcpV4MessageType as MessageType, DhcpV4OptionCode as OptionCode,
 };
@@ -60,11 +62,12 @@ impl DhcpV4SystemOps for MockOps {
         self.calls.lock().unwrap().push(OpsCall::Setup);
     }
 
-    async fn apply_lease(&mut self, params: &LeaseParams) {
+    async fn apply_lease(&mut self, params: &LeaseParams) -> bool {
         self.calls.lock().unwrap().push(OpsCall::Apply {
             yiaddr: params.yiaddr,
             lease_time: params.lease_time,
         });
+        true
     }
 
     async fn release(&mut self) {
@@ -91,6 +94,7 @@ fn spawn_driver() -> Harness {
     let ops_calls = Arc::new(Mutex::new(Vec::new()));
     let ops = MockOps { calls: ops_calls.clone() };
     let (link, link_rx) = LinkStateHandle::new(None);
+    link.session_up(SessionIface::new(42, "test0", Some(TEST_MAC)), None);
     let runtime = Arc::new(ArcSwap::from_pointee(V4Runtime::Idle));
     let status = ServiceHandle::new();
     let task =
@@ -182,7 +186,7 @@ async fn complete_dora(h: &Harness) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn dora_binds_lease_and_raises_session() {
+async fn dora_binds_lease_on_existing_session() {
     let h = spawn_driver();
     complete_dora(&h).await;
 
@@ -242,7 +246,7 @@ async fn nak_during_requesting_restarts_discover() {
     assert_eq!(msg_type_of(&rediscover), Some(MessageType::Discover));
     assert_eq!(dest, Ipv4Addr::BROADCAST);
     assert_ne!(rediscover.xid(), xid);
-    assert!(!h.link_rx.borrow().session.is_up());
+    assert!(!h.link_rx.borrow().session.has_v4_lease());
     // No address was ever applied, so the NAK must not release anything.
     assert!(!h.ops_calls.lock().unwrap().iter().any(|c| matches!(c, OpsCall::Release)));
 
@@ -250,7 +254,7 @@ async fn nak_during_requesting_restarts_discover() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn nak_during_renewing_releases_lease_and_drops_session() {
+async fn nak_during_renewing_releases_only_ipv4_lease() {
     let h = spawn_driver();
     complete_dora(&h).await;
     wait_for(|| modes_contains(&h, false)).await;
@@ -263,7 +267,8 @@ async fn nak_during_renewing_releases_lease_and_drops_session() {
 
     h.tx.send(server_msg(MessageType::Nak, renew.xid())).await.unwrap();
     wait_for(|| h.ops_calls.lock().unwrap().iter().any(|c| matches!(c, OpsCall::Release))).await;
-    wait_for(|| !h.link_rx.borrow().session.is_up()).await;
+    wait_for(|| !h.link_rx.borrow().session.has_v4_lease()).await;
+    assert!(h.link_rx.borrow().session.is_up());
 
     shutdown(h).await;
 }
@@ -286,5 +291,7 @@ async fn stop_releases_lease_and_finalizes_status() {
     );
     assert_eq!(calls.last(), Some(&OpsCall::Release), "release must be the final ops call");
     assert_eq!(h.status.current(), ServiceStatus::Stop);
+    assert!(h.link_rx.borrow().session.is_up());
+    assert!(!h.link_rx.borrow().session.has_v4_lease());
     assert_eq!(**runtime.load(), V4Runtime::Stopped);
 }

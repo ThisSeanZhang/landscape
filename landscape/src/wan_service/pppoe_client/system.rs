@@ -7,14 +7,13 @@ use landscape_common::domain::iface::get_interface_index_by_name;
 use landscape_common::domain::wan::chain::dataplane::PppoeEgressTmpl;
 use landscape_common::ebpf::DataplaneGuard;
 use landscape_common::net::MacAddr;
-use landscape_common::route::{LanRouteInfo, LanRouteMode, RouteTargetInfo, WanRouteTarget};
+
 use landscape_ebpf::chain::wan_ctrl::VlanKey;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 use uuid::Uuid;
 
 use crate::get_existing_linklocal;
-use crate::sys_service::route::IpRouteService;
 
 use super::PPPoEClientConfig;
 use super::error::PppoeError;
@@ -231,14 +230,7 @@ pub(crate) struct SessionHandle {
 }
 
 impl SessionHandle {
-    pub(crate) async fn shutdown(
-        self,
-        route_service: &IpRouteService,
-        dataplane: &Arc<WanLinkDataplane>,
-    ) {
-        route_service.remove_ipv4_link_route(self.kernel.link).await;
-        route_service.remove_ipv4_wan_reachable(self.kernel.link).await;
-        dataplane.unbind_wan_ipv4();
+    pub(crate) fn shutdown(self) {
         tracing::info!(
             iface = %self.kernel.iface,
             link_id = %self.kernel.link,
@@ -252,7 +244,6 @@ pub(crate) async fn create_session(
     config: &PPPoEClientConfig,
     lcp: &LcpPhaseResult,
     nego: &NegotiationResult,
-    route_service: &IpRouteService,
     dataplane: &Arc<WanLinkDataplane>,
     sessions: &NativeSessions,
 ) -> Result<SessionHandle, PppoeError> {
@@ -290,36 +281,6 @@ pub(crate) async fn create_session(
         sessions.install(config, lcp, nego, dataplane.vlan_key(index))?;
     let session_guard =
         dataplane.attach_pppoe_session(index, tmpl, mru).map_err(PppoeError::EbpfInitFailed)?;
-
-    dataplane.bind_pppoe_ipv4(index, client_ip, server_ip, iface_mac);
-
-    let lan_info = LanRouteInfo {
-        vid: None,
-        ifindex: index,
-        iface_name: iface_name.clone(),
-        iface_ip: IpAddr::V4(client_ip),
-        mac: Some(iface_mac),
-        prefix: 32,
-        mode: LanRouteMode::WanReachable,
-    };
-    route_service.insert_ipv4_wan_reachable(config.link_id, lan_info).await;
-    route_service
-        .insert_ipv4_link_route(
-            config.link_id,
-            WanRouteTarget::link(
-                config.chain_id,
-                RouteTargetInfo::new_gateway_v4(
-                    index,
-                    iface_name,
-                    Some(iface_mac),
-                    client_ip,
-                    server_ip,
-                    config.default_router,
-                )
-                .with_mtu(Some(mru)),
-            ),
-        )
-        .await;
 
     tracing::info!(
         "native PPPoE eBPF TC enabled for iface={} session_id={}",
@@ -491,7 +452,6 @@ mod tests {
                 MacAddr::new(2, 0, 0, 0, 0, 1),
                 "user".into(),
                 "pass".into(),
-                false,
                 1492,
                 None,
             );

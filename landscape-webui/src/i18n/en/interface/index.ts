@@ -62,12 +62,16 @@ export default {
     "Please confirm whether the current interface supports native XDP.",
   pppoe_native_warn_2: "If not, use pppd mode for higher performance",
   static_ip: "Static IP",
+  enable_ppp: "Enable PPP dialing",
+  ppp_ipcp_hint:
+    "PPP negotiates an IPv4 address using IPCP. Stopping the session stops both address families and keeps your IPv6 settings.",
   set_default_route: "Set default route",
   yes: "Yes",
   no: "No",
   route_ip: "Route IP",
   username: "Username",
   password: "Password",
+  invalid_pppoe_mtu: "MTU must be an integer from 576 to 1492",
   mtu: "MTU (Negotiation only, requires additional MSS clamping)",
   ac_name: "AC name (optional)",
   ac_name_tip:

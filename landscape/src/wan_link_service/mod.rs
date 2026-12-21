@@ -7,6 +7,7 @@ mod nat4;
 mod nat6;
 mod pd;
 pub mod probe;
+mod session;
 mod v4;
 
 use std::collections::HashMap;
@@ -24,14 +25,15 @@ use landscape_common::concurrency::{spawn_task, spawn_task_with_resource, task_l
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::{Change, ConfigStore};
+use landscape_common::domain::ddns::IpFamily;
 use landscape_common::domain::lan::ipv6::{PdPrefixContext, PdPrefixContextMap};
 use landscape_common::domain::wan::ipv6_pd::config::DEFAULT_EXPECTED_PD_LEN;
 use landscape_common::domain::wan::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
 use landscape_common::domain::wan::link::{
     LinkState, LinkStateHandle, RuntimeWanLinkConfig, SectionKind, SessionIface, SessionPhase,
-    SessionState, V4Runtime, WanHealthProbeConfig, WanLinkConfig, WanLinkKind,
+    SessionRuntime, SessionState, V4Runtime, WanHealthProbeConfig, WanLinkConfig,
     WanLinkRuntimeStatusStore, WanLinkSectionsSnapshot, WanLinkSectionsStatus, WanLinkStatus,
-    WanLinkStatusHandle, WanLinkStatusStore, WanLinkV4Config, WanLinkV4Model, WanLinkVlanConfig,
+    WanLinkStatusHandle, WanLinkStatusStore, WanLinkV4Model, WanLinkVlanConfig,
 };
 use landscape_common::event::hub::iface::IfaceObserverAction;
 use landscape_common::event::hub::{IAPrefixEventSender, IfaceEventReader};
@@ -64,18 +66,15 @@ const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// `SessionState` rather than individual tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SectionTag {
+    Session,
     V4,
     Nat4,
-    /// Never broadcast: nat6 has no runtime config of its own (port
-    /// ranges are v4-only), so nothing reconfigures this section; the
-    /// tag exists so the section can filter reconfig events like the
-    /// others.
-    #[allow(dead_code)]
     Nat6,
     Mss,
     Firewall,
     Pd,
     HealthCheck,
+    HealthCheckV6,
 }
 
 enum Step {
@@ -99,6 +98,8 @@ type SectionRunner =
 enum SectionScope {
     Session,
     SessionAndLease,
+    SessionAndV6,
+    Acquisition,
 }
 
 /// The session facts a section's run started with.
@@ -107,10 +108,11 @@ struct SectionAnchor {
     epoch: u64,
     /// `v4_ip()` at start; compared only for `SessionAndLease` scopes.
     lease: Option<IpAddr>,
+    ipcp: Option<landscape_common::domain::wan::link::IpcpResult>,
 }
 
-/// One WAN link. The v4 section produces the link's `SessionState`; nat / mss /
-/// firewall / pd wait on it and re-attach when the session is rebuilt or their
+/// The session publishes the carrier and negotiated PPP parameters. IPv4,
+/// PD and dependent services re-attach when their inputs or their
 /// config changes. A dead run is retried after a backoff instead of failing the
 /// link; per-section status is published to the store.
 #[derive(Clone)]
@@ -228,8 +230,6 @@ impl ServiceStarterTrait for WanLinkService {
         let v4_runtime = sections.v4_slot();
         let pd_runtime = sections.pd_slot();
 
-        let (reconfig_tx, _reconfig_rx) = broadcast::channel(32);
-
         let board = WanLinkStatusHandle::new(config.id, self.status_store.clone(), active);
         board
             .set_session(if active { ServiceStatus::Staring } else { ServiceStatus::Disabled })
@@ -258,7 +258,6 @@ impl ServiceStarterTrait for WanLinkService {
             let link_state = link_state.clone();
             let iface_rx = self.iface_events.subscribe();
             let env_cfg_rx = cfg_rx.clone();
-            let reconfig_tx = reconfig_tx.clone();
             let attach_iface = config.attach_iface_name.clone();
             let env_config = config.clone();
             let board = board.clone();
@@ -272,7 +271,6 @@ impl ServiceStarterTrait for WanLinkService {
                         link_state,
                         iface_rx,
                         env_cfg_rx,
-                        reconfig_tx,
                         board,
                         route_service,
                         env_config,
@@ -288,27 +286,23 @@ impl ServiceStarterTrait for WanLinkService {
             let link_state = link_state.clone();
             let state_rx = state_rx.clone();
             let cfg_rx = cfg_rx.clone();
-            let reconfig_rx = reconfig_tx.subscribe();
-            let route_service = self.route_service.clone();
             let chain_dataplane = dataplane.clone();
             let attach = config.attach_iface_name.clone();
             let board = board.clone();
-            let v4_runtime = v4_runtime.clone();
+            let session_runtime = sections.session_slot();
             let native_sessions = self.native_sessions.clone();
             status.spawn_task_with_resource(
-                task_label::task::WAN_LINK_V4_SUPERVISOR,
+                task_label::task::WAN_LINK_SESSION,
                 attach.clone(),
                 async move {
-                    run_v4_supervisor(
+                    run_session_supervisor(
                         task_status,
                         link_state,
                         board,
                         state_rx,
                         cfg_rx,
-                        reconfig_rx,
-                        route_service,
                         chain_dataplane,
-                        v4_runtime,
+                        session_runtime,
                         native_sessions,
                         DEFAULT_RESTART_BACKOFF,
                     )
@@ -322,11 +316,44 @@ impl ServiceStarterTrait for WanLinkService {
             &board,
             state_rx.clone(),
             cfg_rx.clone(),
-            reconfig_tx.subscribe(),
+            SectionTag::V4,
+            SectionKind::Ipv4,
+            task_label::task::WAN_LINK_V4_SUPERVISOR,
+            |cfg| cfg.session.ipv4_active(),
+            |state| {
+                state.iface().is_some_and(|iface| {
+                    iface.access == landscape_common::domain::wan::link::SessionAccess::Ethernet
+                        || iface.ipcp.is_some()
+                })
+            },
+            SectionScope::Acquisition,
+            {
+                let route_service = self.route_service.clone();
+                let dp = dataplane.clone();
+                let state = link_state.clone();
+                Arc::new(move |iface, cfg, status| {
+                    Box::pin(v4::run(
+                        iface,
+                        RuntimeWanLinkConfig::from_config(&cfg),
+                        status,
+                        route_service.clone(),
+                        dp.clone(),
+                        state.clone(),
+                        v4_runtime.clone(),
+                    ))
+                })
+            },
+        );
+
+        self.spawn_section(
+            &link_status,
+            &board,
+            state_rx.clone(),
+            cfg_rx.clone(),
             SectionTag::Nat4,
             SectionKind::Nat4,
             task_label::task::NAT_RUN,
-            |cfg| cfg.nat.enable,
+            |cfg| cfg.nat.enable && cfg.session.v4.enable,
             |state| state.has_v4_lease(),
             SectionScope::SessionAndLease,
             {
@@ -377,11 +404,10 @@ impl ServiceStarterTrait for WanLinkService {
             &board,
             state_rx.clone(),
             cfg_rx.clone(),
-            reconfig_tx.subscribe(),
             SectionTag::Nat6,
             SectionKind::Nat6,
             task_label::task::NAT_RUN,
-            |cfg| cfg.nat.enable,
+            |cfg| cfg.nat.enable && cfg.session.pd_active(),
             |state| state.has_v6_prefix(),
             SectionScope::Session,
             {
@@ -404,7 +430,6 @@ impl ServiceStarterTrait for WanLinkService {
             &board,
             state_rx.clone(),
             cfg_rx.clone(),
-            reconfig_tx.subscribe(),
             SectionTag::Mss,
             SectionKind::Mss,
             task_label::task::MSS_CLAMP_RUN,
@@ -430,7 +455,6 @@ impl ServiceStarterTrait for WanLinkService {
             &board,
             state_rx.clone(),
             cfg_rx.clone(),
-            reconfig_tx.subscribe(),
             SectionTag::Firewall,
             SectionKind::Firewall,
             task_label::task::FIREWALL_RUN,
@@ -457,12 +481,11 @@ impl ServiceStarterTrait for WanLinkService {
             &board,
             state_rx.clone(),
             cfg_rx.clone(),
-            reconfig_tx.subscribe(),
             SectionTag::Pd,
             SectionKind::Pd,
             task_label::task::WAN_IPV6PD_OBSERVER,
-            |cfg| cfg.session.pd.enable,
-            |state| state.is_up(),
+            |cfg| cfg.session.pd_active(),
+            |state| state.iface().is_some_and(SessionIface::ipv6_ready),
             SectionScope::Session,
             {
                 let route_service = self.route_service.clone();
@@ -502,47 +525,69 @@ impl ServiceStarterTrait for WanLinkService {
             },
         );
 
-        self.spawn_section(
-            &link_status,
-            &board,
-            state_rx.clone(),
-            cfg_rx.clone(),
-            reconfig_tx.subscribe(),
-            SectionTag::HealthCheck,
-            SectionKind::HealthCheck,
-            task_label::task::WAN_LINK_HEALTH_CHECK,
-            health_check_enabled,
-            |state| state.has_v4_lease(),
-            SectionScope::SessionAndLease,
-            {
-                let probe = self.health_probe.clone();
-                let route_service = self.route_service.clone();
-                let link_state = link_state.clone();
-                let health_runtime = sections.health_check_slot();
-                Arc::new(move |iface, cfg, status| {
-                    let probe = probe.clone();
-                    let route_service = route_service.clone();
+        for family in [IpFamily::Ipv4, IpFamily::Ipv6] {
+            let enabled: fn(&WanLinkConfig) -> bool = match family {
+                IpFamily::Ipv4 => |cfg| health_check_enabled(cfg, false),
+                IpFamily::Ipv6 => |cfg| health_check_enabled(cfg, true),
+            };
+            let ready: fn(&SessionState) -> bool = match family {
+                IpFamily::Ipv4 => SessionState::has_v4_lease,
+                IpFamily::Ipv6 => |state| state.wan_v6_addr.is_some(),
+            };
+            let (tag, kind, scope, health_runtime) = match family {
+                IpFamily::Ipv4 => (
+                    SectionTag::HealthCheck,
+                    SectionKind::HealthCheck,
+                    SectionScope::SessionAndLease,
+                    sections.health_check_slot(),
+                ),
+                IpFamily::Ipv6 => (
+                    SectionTag::HealthCheckV6,
+                    SectionKind::HealthCheckV6,
+                    SectionScope::SessionAndV6,
+                    sections.health_check_v6_slot(),
+                ),
+            };
+            self.spawn_section(
+                &link_status,
+                &board,
+                state_rx.clone(),
+                cfg_rx.clone(),
+                tag,
+                kind,
+                task_label::task::WAN_LINK_HEALTH_CHECK,
+                enabled,
+                ready,
+                scope,
+                {
+                    let probe = self.health_probe.clone();
+                    let route_service = self.route_service.clone();
                     let link_state = link_state.clone();
-                    let health_runtime = health_runtime.clone();
-                    Box::pin(async move {
-                        let runtime = RuntimeWanLinkConfig::from_config(&cfg);
-                        health_check::run(
-                            runtime.id,
-                            runtime.link_chain_id,
-                            iface,
-                            link_state,
-                            runtime.health_check,
-                            status,
-                            probe,
-                            route_service,
-                            health_runtime,
-                        )
-                        .await;
+                    Arc::new(move |iface, cfg, status| {
+                        let probe = probe.clone();
+                        let route_service = route_service.clone();
+                        let link_state = link_state.clone();
+                        let health_runtime = health_runtime.clone();
+                        Box::pin(async move {
+                            let runtime = RuntimeWanLinkConfig::from_config(&cfg);
+                            health_check::run(
+                                family,
+                                runtime.id,
+                                runtime.link_chain_id,
+                                iface,
+                                link_state,
+                                runtime.health_check,
+                                status,
+                                probe,
+                                route_service,
+                                health_runtime,
+                            )
+                            .await;
+                        })
                     })
-                })
-            },
-        );
-
+                },
+            );
+        }
         link_status.just_change_status(ServiceStatus::Running);
 
         link_status
@@ -567,9 +612,10 @@ async fn record_dataplane_failure(
 }
 
 /// Health check needs something to probe: explicit targets or the gateway.
-fn health_check_enabled(cfg: &WanLinkConfig) -> bool {
+fn health_check_enabled(cfg: &WanLinkConfig, v6: bool) -> bool {
     let WanHealthProbeConfig::Icmp { targets, probe_gateway } = &cfg.health_check.probe;
-    cfg.health_check.enable && (!targets.is_empty() || *probe_gateway)
+    cfg.health_check.enable
+        && (targets.iter().any(|target| target.is_ipv6() == v6) || *probe_gateway)
 }
 
 impl WanLinkService {
@@ -580,7 +626,6 @@ impl WanLinkService {
         board: &WanLinkStatusHandle,
         state_rx: watch::Receiver<LinkState>,
         cfg_rx: watch::Receiver<WanLinkConfig>,
-        reconfig_rx: broadcast::Receiver<SectionTag>,
         tag: SectionTag,
         kind: SectionKind,
         label: &'static str,
@@ -598,7 +643,6 @@ impl WanLinkService {
                 board,
                 state_rx,
                 cfg_rx,
-                reconfig_rx,
                 tag,
                 kind,
                 label,
@@ -625,39 +669,21 @@ async fn refresh_carrier(link_state: &LinkStateHandle, attach_iface: &str) {
     }
 }
 
-fn v4_default_router(v4: &WanLinkV4Config, kind: &WanLinkKind) -> bool {
-    if !v4.enable {
-        return false;
-    }
-    match (kind, &v4.model) {
-        (WanLinkKind::Ethernet, WanLinkV4Model::Static { default_router, .. })
-        | (WanLinkKind::Ethernet, WanLinkV4Model::DhcpClient { default_router, .. })
-        | (
-            WanLinkKind::Pppd { .. } | WanLinkKind::PppoeNative { .. },
-            WanLinkV4Model::Ipcp { default_router },
-        ) => *default_router,
-        (WanLinkKind::Pppd { .. } | WanLinkKind::PppoeNative { .. }, _)
-        | (WanLinkKind::Ethernet, WanLinkV4Model::Nothing | WanLinkV4Model::Ipcp { .. }) => false,
-    }
-}
-
 fn link_default_intents(cfg: &WanLinkConfig) -> (bool, bool) {
-    if !cfg.active() {
-        return (false, false);
-    }
-    let v4_default = v4_default_router(&cfg.session.v4, &cfg.session.kind);
-    let v6_default = cfg.session.pd.enable && cfg.session.pd.default_router;
-    (v4_default, v6_default)
+    let session = &cfg.session;
+    (
+        session.v4.enable && session.ipv4_model().default_router(),
+        session.pd_active() && session.pd.default_router,
+    )
 }
 
-/// Maintains the link's carrier and broadcasts `SectionTag`s on config change.
+/// Maintains the carrier and both families' default route preferences.
 #[allow(clippy::too_many_arguments)]
 async fn run_environment(
     link_status: ServiceHandle,
     link_state: LinkStateHandle,
     mut iface_rx: broadcast::Receiver<IfaceObserverAction>,
     mut cfg_rx: watch::Receiver<WanLinkConfig>,
-    reconfig_tx: broadcast::Sender<SectionTag>,
     board: WanLinkStatusHandle,
     route_service: IpRouteService,
     initial_config: WanLinkConfig,
@@ -717,9 +743,6 @@ async fn run_environment(
                 let (v4_default, v6_default) = link_default_intents(&new);
                 route_service.set_link_default_intent(link_id, v4_default, v6_default).await;
 
-                for tag in config_change_tags(&applied, &new) {
-                    let _ = reconfig_tx.send(tag);
-                }
                 applied = new;
             }
         }
@@ -728,28 +751,38 @@ async fn run_environment(
     route_service.clear_link_default_intent(link_id).await;
 }
 
-/// Section tags a config change requires.
-///
-/// `V4` covers an `active()` flip too: an ethernet link with v4 disabled anchors
-/// its session only while PD is enabled, so `pd.enable true -> false` must
-/// restart v4 to drop the lease-less anchor and its sections.
+/// Acquisition tasks depend on address parameters only. Route preference
+/// changes are applied directly by the route service, including on renewal.
 fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<SectionTag> {
     let mut tags = Vec::new();
-
-    let v4_relevant = new.session.kind != applied.session.kind
+    if new.session.kind != applied.session.kind
         || new.vlan != applied.vlan
         || new.attach_iface_name != applied.attach_iface_name
-        || new.session.v4 != applied.session.v4
-        || new.active() != applied.active();
-    if v4_relevant {
+        || new.active() != applied.active()
+    {
+        tags.push(SectionTag::Session);
+    }
+    let acquisition = |cfg: &WanLinkConfig| {
+        let mut model = cfg.session.ipv4_model();
+        match &mut model {
+            WanLinkV4Model::Static { default_router, .. }
+            | WanLinkV4Model::DhcpClient { default_router, .. }
+            | WanLinkV4Model::Ipcp { default_router } => *default_router = false,
+            _ => {}
+        }
+        (cfg.session.v4.enable, model)
+    };
+    if acquisition(new) != acquisition(applied) {
         tags.push(SectionTag::V4);
     }
-
     // Resolved-spec diff: normalized defaults must not respawn.
     let new_rt = RuntimeWanLinkConfig::from_config(new);
     let old_rt = RuntimeWanLinkConfig::from_config(applied);
-    if new_rt.nat != old_rt.nat {
+    if new_rt.nat != old_rt.nat || new_rt.v4.enable != old_rt.v4.enable {
         tags.push(SectionTag::Nat4);
+    }
+    if new_rt.nat.enable != old_rt.nat.enable || new_rt.pd.enable != old_rt.pd.enable {
+        tags.push(SectionTag::Nat6);
     }
     if new_rt.mss != old_rt.mss {
         tags.push(SectionTag::Mss);
@@ -757,11 +790,28 @@ fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<Secti
     if new_rt.firewall != old_rt.firewall {
         tags.push(SectionTag::Firewall);
     }
-    if new_rt.pd != old_rt.pd {
+    if new_rt.pd.enable != old_rt.pd.enable
+        || new_rt.pd.mac != old_rt.pd.mac
+        || new_rt.pd.expected_pd_len != old_rt.pd.expected_pd_len
+    {
         tags.push(SectionTag::Pd);
     }
     if new_rt.health_check != old_rt.health_check {
-        tags.push(SectionTag::HealthCheck);
+        // Editing one family's targets must not reset the other family's verdict.
+        for (v6, tag) in [(false, SectionTag::HealthCheck), (true, SectionTag::HealthCheckV6)] {
+            let family_config = |cfg: &RuntimeWanLinkConfig| {
+                let mut health = cfg.health_check.clone();
+                let landscape_common::domain::wan::link::RuntimeWanHealthProbe::Icmp {
+                    targets,
+                    ..
+                } = &mut health.probe;
+                targets.retain(|target| target.is_ipv6() == v6);
+                health
+            };
+            if family_config(&new_rt) != family_config(&old_rt) {
+                tags.push(tag);
+            }
+        }
     }
 
     tags
@@ -772,6 +822,9 @@ async fn wait_carrier_up(
     stop: &CancellationToken,
 ) -> bool {
     loop {
+        if stop.is_cancelled() {
+            return false;
+        }
         if state_rx.borrow_and_update().carrier.is_some() {
             return true;
         }
@@ -802,26 +855,6 @@ async fn wait_carrier_invalidated(state_rx: &mut watch::Receiver<LinkState>, ifi
     }
 }
 
-async fn wait_session_ready(
-    state_rx: &mut watch::Receiver<LinkState>,
-    stop: &CancellationToken,
-    ready: fn(&SessionState) -> bool,
-) -> bool {
-    loop {
-        if ready(&state_rx.borrow_and_update().session) {
-            return true;
-        }
-        tokio::select! {
-            _ = stop.cancelled() => return false,
-            changed = state_rx.changed() => {
-                if changed.is_err() {
-                    return false;
-                }
-            }
-        }
-    }
-}
-
 async fn wait_section_invalidated(
     state_rx: &mut watch::Receiver<LinkState>,
     scope: SectionScope,
@@ -831,8 +864,12 @@ async fn wait_section_invalidated(
         {
             let snapshot = state_rx.borrow_and_update();
             let session = &snapshot.session;
-            let lease_changed =
-                scope == SectionScope::SessionAndLease && session.v4_ip() != anchor.lease;
+            let lease_changed = match scope {
+                SectionScope::Acquisition => session.iface().and_then(|i| i.ipcp) != anchor.ipcp,
+                SectionScope::Session => false,
+                SectionScope::SessionAndLease => session.v4_ip() != anchor.lease,
+                SectionScope::SessionAndV6 => session.wan_v6_addr.map(IpAddr::V6) != anchor.lease,
+            };
             if !session.is_up() || session.epoch != anchor.epoch || lease_changed {
                 return;
             }
@@ -844,35 +881,32 @@ async fn wait_section_invalidated(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_v4_supervisor(
+async fn run_session_supervisor(
     link_status: ServiceHandle,
     link_state: LinkStateHandle,
     board: WanLinkStatusHandle,
     mut state_rx: watch::Receiver<LinkState>,
     mut cfg_rx: watch::Receiver<WanLinkConfig>,
-    mut reconfig_rx: broadcast::Receiver<SectionTag>,
-    route_service: IpRouteService,
     chain_dataplane: Arc<WanLinkDataplane>,
-    v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    session_runtime: Arc<ArcSwap<SessionRuntime>>,
     native_sessions: crate::wan_service::pppoe_client::NativeSessions,
     backoff: Duration,
 ) {
     let stop = link_status.stop_token();
 
     loop {
+        if stop.is_cancelled() {
+            return;
+        }
         let cfg = cfg_rx.borrow_and_update().clone();
-        if !cfg.session.v4.enable {
+        if !cfg.session.ipv4_active() {
             chain_dataplane.clear_gateway_arp();
         }
         if !cfg.active() {
             board.set_session(ServiceStatus::Disabled).await;
             tokio::select! {
                 _ = stop.cancelled() => return,
-                event = reconfig_rx.recv() => {
-                    if matches!(event, Err(broadcast::error::RecvError::Closed)) {
-                        return;
-                    }
-                }
+                changed = cfg_rx.changed() => if changed.is_err() { return; },
             }
             continue;
         }
@@ -894,18 +928,20 @@ async fn run_v4_supervisor(
         let run = ServiceHandle::new();
         run.just_change_status(ServiceStatus::Staring);
         board.set_session(run.current()).await;
+        if stop.is_cancelled() {
+            return;
+        }
         let run_child = run.clone();
-        let session = Some(link_state.clone());
-        let rs = route_service.clone();
+        let session = link_state.clone();
         let cd = chain_dataplane.clone();
-        let vr = v4_runtime.clone();
+        let vr = session_runtime.clone();
         let sessions = native_sessions.clone();
         let resource = iface.iface_name.clone();
         let join = run.spawn_task_with_resource(
-            task_label::task::WAN_LINK_V4_SUPERVISOR,
+            task_label::task::WAN_LINK_SESSION,
             resource,
             async move {
-                v4::run(iface, runtime, run_child, rs, cd, session, vr, sessions).await;
+                session::run(iface, runtime, run_child, cd, session, vr, sessions).await;
             },
         );
         tokio::pin!(join);
@@ -918,15 +954,26 @@ async fn run_v4_supervisor(
             tokio::select! {
                 _ = stop.cancelled() => step = Some(Step::Stop),
                 _ = wait_carrier_invalidated(&mut state_rx, run_ifindex) => step = Some(Step::Restart),
-                event = reconfig_rx.recv() => match event {
-                    Ok(SectionTag::V4) => step = Some(Step::Restart),
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => step = Some(Step::Stop),
+                changed = cfg_rx.changed() => {
+                    if changed.is_err() {
+                        step = Some(Step::Stop);
+                    } else {
+                        let next = cfg_rx.borrow_and_update();
+                        if !next.session.ipv4_active() {
+                            chain_dataplane.clear_gateway_arp();
+                        }
+                        if config_change_tags(&cfg, &next).contains(&SectionTag::Session) {
+                            step = Some(Step::Restart);
+                        }
+                    }
                 },
                 _ = &mut join => step = Some(Step::Ended),
                 _ = status_ticker.tick() => {
-                    board.set_session(run.current()).await;
+                    let status = match run.current() {
+                        ServiceStatus::Running if !state_rx.borrow().session.is_up() => ServiceStatus::Staring,
+                        status => status,
+                    };
+                    board.set_session(status).await;
                 }
             }
 
@@ -938,13 +985,13 @@ async fn run_v4_supervisor(
                     return;
                 }
                 Some(Step::Restart) => {
-                    link_state.session_down();
                     run.wait_stop().await;
+                    link_state.drain_session().await;
                     board.set_session(ServiceStatus::Stop).await;
                     break;
                 }
                 Some(Step::Ended) => {
-                    link_state.session_down();
+                    link_state.drain_session().await;
                     board.set_session(run.current()).await;
                     retry = true;
                     break;
@@ -967,7 +1014,6 @@ async fn run_dependent_section(
     board: WanLinkStatusHandle,
     mut state_rx: watch::Receiver<LinkState>,
     mut cfg_rx: watch::Receiver<WanLinkConfig>,
-    mut reconfig_rx: broadcast::Receiver<SectionTag>,
     my_tag: SectionTag,
     kind: SectionKind,
     label: &'static str,
@@ -980,37 +1026,62 @@ async fn run_dependent_section(
     let stop = link_status.stop_token();
 
     loop {
+        if stop.is_cancelled() {
+            return;
+        }
         let cfg = cfg_rx.borrow_and_update().clone();
         if !enabled(&cfg) {
             board.set_section(kind, ServiceStatus::Stop).await;
-            let mut stop_now = false;
             tokio::select! {
-                _ = stop.cancelled() => stop_now = true,
-                event = reconfig_rx.recv() => {
-                    if matches!(event, Err(broadcast::error::RecvError::Closed)) {
-                        stop_now = true;
-                    }
-                }
-            }
-            if stop_now {
-                return;
+                _ = stop.cancelled() => return,
+                changed = cfg_rx.changed() => if changed.is_err() { return; },
             }
             continue;
         }
 
-        if !wait_session_ready(&mut state_rx, &stop, ready).await {
-            board.set_section(kind, ServiceStatus::Stop).await;
-            return;
+        let session = state_rx.borrow_and_update().session.clone();
+        if !ready(&session) {
+            let blocked = kind == SectionKind::Pd && session.is_up();
+            board
+                .set_section(
+                    kind,
+                    if blocked { ServiceStatus::Failed } else { ServiceStatus::Stop },
+                )
+                .await;
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                changed = cfg_rx.changed() => if changed.is_err() { return; },
+                changed = state_rx.changed() => if changed.is_err() { return; },
+            }
+            continue;
+        }
+        let gate = state_rx.borrow().dependents.clone();
+        let dependent = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return,
+            permit = gate.read_owned() => permit,
+        };
+        match cfg_rx.has_changed() {
+            Ok(true) => continue,
+            Err(_) => return,
+            Ok(false) => {}
         }
         let (iface, anchor) = {
             let snapshot = state_rx.borrow_and_update();
+            if !ready(&snapshot.session) {
+                continue;
+            }
             match &snapshot.session.phase {
                 SessionPhase::Up { iface, .. } => {
                     let anchor = SectionAnchor {
                         epoch: snapshot.session.epoch,
+                        ipcp: iface.ipcp,
                         lease: match scope {
-                            SectionScope::Session => None,
+                            SectionScope::Session | SectionScope::Acquisition => None,
                             SectionScope::SessionAndLease => snapshot.session.v4_ip(),
+                            SectionScope::SessionAndV6 => {
+                                snapshot.session.wan_v6_addr.map(IpAddr::V6)
+                            }
                         },
                     };
                     (iface.clone(), anchor)
@@ -1022,12 +1093,16 @@ async fn run_dependent_section(
         let run = ServiceHandle::new();
         run.just_change_status(ServiceStatus::Staring);
         board.set_section(kind, run.current()).await;
+        if stop.is_cancelled() {
+            return;
+        }
         let run_child = run.clone();
         let runner = runner.clone();
         let iface_child = iface.clone();
         let cfg_child = cfg.clone();
         let resource = iface.iface_name.clone();
         let join = run.spawn_task_with_resource(label, resource, async move {
+            let _dependent = dependent;
             runner(iface_child, cfg_child, run_child).await;
         });
         tokio::pin!(join);
@@ -1042,11 +1117,12 @@ async fn run_dependent_section(
                 _ = wait_section_invalidated(&mut state_rx, scope, &anchor) => {
                     step = Some(Step::Restart)
                 }
-                event = reconfig_rx.recv() => match event {
-                    Ok(tag) if tag == my_tag => step = Some(Step::Restart),
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => step = Some(Step::Stop),
+                changed = cfg_rx.changed() => {
+                    if changed.is_err() {
+                        step = Some(Step::Stop);
+                    } else if config_change_tags(&cfg, &cfg_rx.borrow_and_update()).contains(&my_tag) {
+                        step = Some(Step::Restart);
+                    }
                 },
                 _ = &mut join => step = Some(Step::Ended),
                 _ = status_ticker.tick() => {

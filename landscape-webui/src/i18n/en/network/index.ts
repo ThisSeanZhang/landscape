@@ -39,9 +39,9 @@ export default {
   },
   health_check: {
     title: "WAN Link Health Check",
-    targets: "Probe Targets (IPv4)",
+    targets: "Probe Targets (IPv4 / IPv6)",
     targets_tooltip:
-      "Up to 4 IPv4 targets. With gateway probing enabled, the gateway learned by the session is probed additionally each round.",
+      "Up to 4 IPv4 or IPv6 targets. With gateway probing enabled, the gateway learned by the session is probed additionally each round.",
     target_placeholder: "e.g. 1.1.1.1",
     add_target: "Add Probe Target",
     probe_gateway: "Probe Default Gateway",
@@ -61,9 +61,9 @@ export default {
       "Consecutive successful rounds required to mark an unhealthy link healthy again. Range 1-100, default 3; keep it no smaller than the failure threshold to avoid flapping.",
     reliability: "Min Targets Up per Round",
     reliability_tooltip:
-      "Each round pings every enabled target (configured targets plus the gateway if enabled). A round counts as successful only when at least this many targets answer. Consecutive failed rounds up to the failure threshold mark the link unhealthy; recovery threshold consecutive successes restore it. Range 1-100, and must not exceed the total target count. Example: targets 1.1.1.1, 8.8.8.8 plus the gateway make 3; set to 2, a single dead target does not fail the round.",
+      "IPv4 and IPv6 are evaluated separately. If a family has fewer targets than the threshold, every probeable target in that family must respond.",
     reliability_range: "Reliability must be between 1 and 100",
-    invalid_target: "Probe targets must be valid IPv4 addresses",
+    invalid_target: "Probe targets must be valid IPv4 or IPv6 addresses",
     nothing_to_probe:
       "Nothing to probe: add at least one target or enable gateway probing",
     save_failed: "Save failed",

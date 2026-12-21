@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { wanLinkEnabled } from "@/lib/network/wan/wan_link";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useThemeVars } from "naive-ui";
@@ -57,7 +58,7 @@ function role(dev: NetDev) {
 function status(dev: NetDev) {
   if (dev.virtual)
     return t(
-      dev.wan_link?.session.v4.enable
+      dev.wan_link && wanLinkEnabled(dev.wan_link)
         ? "pppoe.status_not_dialed"
         : "pppoe.status_disabled",
     );

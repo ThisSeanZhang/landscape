@@ -1,6 +1,7 @@
 import { lanIface, lanVid } from "./lan";
 import type { NetDev } from "@/lib/network/dev";
 import {
+  healthFamilies,
   wanLinkEnabled,
   wanLinkName,
   type WanLink,
@@ -287,9 +288,10 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
       ? link.attach_iface_name
       : (liveDev?.name ?? link.attach_iface_name);
     const status = input.wanStatuses.get(link.id);
-    const health = link.health_check.enable
-      ? (input.wanHealths.get(link.id) ?? "unknown")
-      : undefined;
+    const health =
+      healthFamilies(link).length > 0
+        ? (input.wanHealths.get(link.id) ?? "unknown")
+        : undefined;
 
     const sharedPort = (linksByPort.get(ifaceName) ?? 0) > 1;
     // Netns routes and sibling links can share an interface name.
@@ -299,11 +301,18 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     const v6Route = input.routeStatus?.ipv6_wan?.find(ownsRoute);
 
     const services: LogicalServiceBadge[] = [];
-    if (link.nat.enable) {
+    if (link.nat.enable && link.session.v4.enable) {
       services.push({
         key: "nat4",
         label: "NAT4",
         status: sectionStatus(link.nat.enable, status?.nat4),
+      });
+    }
+    if (link.nat.enable && link.session.pd.enable) {
+      services.push({
+        key: "nat6",
+        label: "NAT6",
+        status: sectionStatus(link.nat.enable, status?.nat6),
       });
     }
     if (link.session.pd.enable) {
@@ -333,7 +342,8 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
     const online =
       !missing &&
       wanLinkEnabled(link) &&
-      (status?.session?.t === "running" ||
+      ((status?.session?.t === "running" &&
+        (status.state === "running" || status.state === "degraded")) ||
         (!status?.session && Boolean(v4Route || v6Route)));
     const title = wanLinkName(link);
 

@@ -50,7 +50,10 @@ export const useWanLinkStore = defineStore("wan_link", () => {
         ...(route_result.ipv6_wan ?? []),
       ]) {
         if ("Link" in entry.owner) {
-          health_map.set(entry.owner.Link, entry.health ?? "unknown");
+          const last = health_map.get(entry.owner.Link);
+          // The overview shows the worst known verdict. Detail rows are per family.
+          if (!last || last === "unknown" || entry.health === "unhealthy")
+            health_map.set(entry.owner.Link, entry.health ?? "unknown");
         }
       }
       health.value = health_map;

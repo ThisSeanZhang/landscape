@@ -6,6 +6,7 @@ import {
 } from "@/api/network/services/wan_link";
 import {
   apply_pppd_form,
+  pdConfigError,
   default_pppd_link,
   PppdLinkForm,
   pppd_form_from_link,
@@ -13,6 +14,7 @@ import {
 } from "@/lib/network/wan/wan_link";
 import { computed, ref } from "vue";
 import type { SelectOption } from "naive-ui";
+import WanIpSections from "../ipconfig/WanIpSections.vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useI18n } from "vue-i18n";
@@ -40,7 +42,9 @@ const PPP_IFACE_NAME_PATTERN = /^[A-Za-z0-9_-]{1,15}$/;
 const initial_snapshot = ref("");
 
 const isModified = computed(
-  () => JSON.stringify(value.value) !== initial_snapshot.value,
+  () =>
+    initial_snapshot.value !== "" &&
+    JSON.stringify(value.value) !== initial_snapshot.value,
 );
 
 async function init_conf_value() {
@@ -57,6 +61,11 @@ async function init_conf_value() {
 
 async function confirm_config() {
   if (isModified.value) {
+    const error = pdConfigError(value.value.pd);
+    if (error) {
+      window.$message.error(t(error));
+      return;
+    }
     if (!value.value.iface_name || value.value.iface_name.trim() === "") {
       window.$message.error(t("pppoe.editor.iface_required"));
       return;
@@ -102,76 +111,82 @@ async function confirm_config() {
 </script>
 <template>
   <ConfigModal
+    hide-switch
     v-model:show="show"
-    v-model:enabled="value.enable"
     :title="
       isEditing ? t('pppoe.editor.title') : t('pppoe.editor.create_title')
     "
     width="600px"
+    max-height="calc(100dvh - 48px)"
+    @after-leave="initial_snapshot = ''"
     @after-enter="init_conf_value"
   >
-    <!-- <template #header-extra> 噢! </template> -->
-    <!-- {{ origin_value }} -->
+    <n-spin :show="!initial_snapshot">
+      <div
+        style="
+          max-height: calc(100dvh - 200px);
+          overflow-y: auto;
+          padding-inline: 2px 10px;
+        "
+      >
+        <n-form style="flex: 1" ref="formRef" :model="value" :cols="4">
+          <n-form-item :label="t('pppoe.editor.attach_iface')">
+            <n-input :value="attach_iface_name" disabled />
+          </n-form-item>
 
-    <n-form style="flex: 1" ref="formRef" :model="value" :cols="4">
-      <n-form-item :label="t('pppoe.editor.attach_iface')">
-        <n-input :value="attach_iface_name" disabled />
-      </n-form-item>
+          <n-form-item :label="t('pppoe.editor.ppp_iface_name')">
+            <n-input
+              v-model:value="value.iface_name"
+              clearable
+              :disabled="isEditing"
+            />
+          </n-form-item>
 
-      <n-grid :cols="5">
-        <n-form-item-gi :span="2" :label="t('pppoe.editor.default_route')">
-          <n-switch v-model:value="value.pppd_config.default_route">
-            <template #checked> {{ t("common.enable") }} </template>
-            <template #unchecked> {{ t("common.disable") }} </template>
-          </n-switch>
-        </n-form-item-gi>
+          <n-form-item :label="t('pppoe.editor.username')">
+            <n-input
+              :type="frontEndStore.presentation_mode ? 'password' : 'text'"
+              show-password-on="click"
+              v-model:value="value.pppd_config.peer_id"
+            />
+          </n-form-item>
 
-        <n-form-item-gi :label="t('pppoe.editor.ppp_iface_name')" :span="2">
-          <n-input
-            v-model:value="value.iface_name"
-            clearable
-            :disabled="isEditing"
-          />
-        </n-form-item-gi>
-      </n-grid>
+          <n-form-item :label="t('pppoe.editor.password')">
+            <n-input
+              :type="frontEndStore.presentation_mode ? 'password' : 'text'"
+              show-password-on="click"
+              v-model:value="value.pppd_config.password"
+            />
+          </n-form-item>
 
-      <n-form-item :label="t('pppoe.editor.username')">
-        <n-input
-          :type="frontEndStore.presentation_mode ? 'password' : 'text'"
-          show-password-on="click"
-          v-model:value="value.pppd_config.peer_id"
+          <n-form-item>
+            <template #label>
+              <Notice>
+                {{ t("pppoe.editor.ac_name") }}
+                <template #msg> {{ t("pppoe.editor.ac_name_tip") }} </template>
+              </Notice>
+            </template>
+            <n-input
+              :type="frontEndStore.presentation_mode ? 'password' : 'text'"
+              show-password-on="click"
+              v-model:value="value.pppd_config.ac"
+            />
+          </n-form-item>
+
+          <n-form-item :label="t('pppoe.editor.plugin')">
+            <n-select
+              v-model:value="value.pppd_config.plugin"
+              :options="pluginOptions"
+            />
+          </n-form-item>
+        </n-form>
+        <WanIpSections
+          v-model:ipv4="value.enable"
+          v-model:default4="value.pppd_config.default_route"
+          v-model:pd="value.pd"
+          ppp
         />
-      </n-form-item>
-
-      <n-form-item :label="t('pppoe.editor.password')">
-        <n-input
-          :type="frontEndStore.presentation_mode ? 'password' : 'text'"
-          show-password-on="click"
-          v-model:value="value.pppd_config.password"
-        />
-      </n-form-item>
-
-      <n-form-item>
-        <template #label>
-          <Notice>
-            {{ t("pppoe.editor.ac_name") }}
-            <template #msg> {{ t("pppoe.editor.ac_name_tip") }} </template>
-          </Notice>
-        </template>
-        <n-input
-          :type="frontEndStore.presentation_mode ? 'password' : 'text'"
-          show-password-on="click"
-          v-model:value="value.pppd_config.ac"
-        />
-      </n-form-item>
-
-      <n-form-item :label="t('pppoe.editor.plugin')">
-        <n-select
-          v-model:value="value.pppd_config.plugin"
-          :options="pluginOptions"
-        />
-      </n-form-item>
-    </n-form>
+      </div>
+    </n-spin>
     <template #footer>
       <n-flex justify="space-between">
         <n-button @click="show = false">{{ t("common.cancel") }}</n-button>

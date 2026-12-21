@@ -420,7 +420,7 @@ describe("logical_topology", () => {
 });
 
 it("counts a shared interface once and uses per-link status and routes", () => {
-  const links = [41, 42, 43].map(
+  const links = [41, 42, 43, 44].map(
     (vid) =>
       new WanLink({
         id: String(vid),
@@ -434,6 +434,8 @@ it("counts a shared interface once and uses per-link status and routes", () => {
     state: "running" as const,
     firewall: stopped,
     health_check: stopped,
+    health_check_v6: stopped,
+    ipv4: stopped,
     mss: stopped,
     nat4: stopped,
     nat6: stopped,
@@ -451,6 +453,15 @@ it("counts a shared interface once and uses per-link status and routes", () => {
       ["41", { ...base, session: { t: "running" } }],
       ["42", { ...base, state: "failed", session: { t: "failed" } }],
       ["43", { ...base, session: { t: "running" } }],
+      [
+        "44",
+        {
+          ...base,
+          state: "starting",
+          session: { t: "running" },
+          ipv4: { t: "staring" },
+        },
+      ],
     ]),
     routeStatus: {
       ipv4_wan: [
@@ -507,4 +518,5 @@ it("counts a shared interface once and uses per-link status and routes", () => {
     defaultRoute: false,
   });
   expect(data("wan:43")).toMatchObject({ online: false });
+  expect(data("wan:44")).toMatchObject({ online: false });
 });

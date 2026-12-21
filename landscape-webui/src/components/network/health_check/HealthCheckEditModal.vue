@@ -9,7 +9,7 @@ import {
   create_wan_link,
   update_wan_link,
 } from "@/api/network/services/wan_link";
-import { is_ipv4 } from "@/lib/common";
+import { isIP } from "is-ip";
 import { MAX_HEALTH_TARGETS } from "@/lib/network/wan/wan_link";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 
@@ -32,7 +32,11 @@ const form_rules: FormRules = {
     trigger: ["blur", "input"],
     validator: () => {
       const health = link.value.health_check;
-      if (health.probe.targets.some((target) => !is_ipv4(target))) {
+      if (
+        health.probe.targets.some(
+          (target) => !isIP(target) || target.includes("%"),
+        )
+      ) {
         return new Error(t("network.health_check.invalid_target"));
       }
       if (

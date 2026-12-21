@@ -1,6 +1,5 @@
 use super::cmd::enter_netns;
 use super::env::ClientIfaceInfo;
-use landscape::sys_service::route::IpRouteService;
 use landscape::wan_service::pppoe_client::{PPPoEClientConfig, run};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_ebpf::runtime::EbpfRuntime;
@@ -83,7 +82,6 @@ pub(super) fn start_client(
         iface_mac: info.mac,
         peer_id: spec.username.clone(),
         password: spec.password.clone(),
-        default_router: false,
         requested_mru: spec.mtu,
         ac_name: None,
         lcp_echo_interval: spec.echo_interval_secs,
@@ -106,11 +104,9 @@ pub(super) fn start_client(
                 &ebpf_rt, cfg.index, true, false,
             )
             .expect("attach tc_wan_ingress_intro in client ns");
-            let route_service = IpRouteService::new(ebpf_rt.clone().route_table());
             run(
                 cfg,
                 status_for_task,
-                route_service,
                 landscape_ebpf::chain::wan_link::WanLinkDataplane::new(
                     ebpf_rt.backbone().clone(),
                     1,
@@ -120,7 +116,7 @@ pub(super) fn start_client(
                 .expect("wan link dataplane in client ns"),
                 None,
                 std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
-                    landscape_common::domain::wan::link::V4Runtime::Idle,
+                    landscape_common::domain::wan::link::SessionRuntime::Idle,
                 )),
                 Default::default(),
             )

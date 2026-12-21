@@ -4,7 +4,7 @@
 //! judges while still traversing egress policy/NAT stages.
 
 use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::time::{Duration, Instant};
 
 use landscape_common::domain::flow::mark::SocketMark;
@@ -30,6 +30,19 @@ pub(crate) fn skip_route_probe_mark(chain_id: u16) -> Option<u32> {
 /// tests can drive it with a fake.
 #[async_trait::async_trait]
 pub trait WanHealthProbe: Send + Sync {
+    async fn ping_v6(
+        &self,
+        dev: &str,
+        ifindex: u32,
+        src: Ipv6Addr,
+        chain_id: u16,
+        target: Ipv6Addr,
+        timeout: Duration,
+    ) -> Result<Option<Duration>, ProbeError> {
+        let _ = (dev, ifindex, src, chain_id, target, timeout);
+        Err(std::io::Error::from(ErrorKind::Unsupported).into())
+    }
+
     async fn ping_v4(
         &self,
         dev: &str,
@@ -41,10 +54,27 @@ pub trait WanHealthProbe: Send + Sync {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct IcmpV4Probe;
+pub struct IcmpProbe;
 
 #[async_trait::async_trait]
-impl WanHealthProbe for IcmpV4Probe {
+impl WanHealthProbe for IcmpProbe {
+    async fn ping_v6(
+        &self,
+        dev: &str,
+        ifindex: u32,
+        src: Ipv6Addr,
+        chain_id: u16,
+        target: Ipv6Addr,
+        timeout: Duration,
+    ) -> Result<Option<Duration>, ProbeError> {
+        let dev = dev.to_owned();
+        tokio::task::spawn_blocking(move || {
+            icmp_ping_blocking(&dev, ifindex, src.into(), chain_id, target.into(), timeout)
+        })
+        .await
+        .map_err(ProbeError::Task)?
+    }
+
     async fn ping_v4(
         &self,
         dev: &str,
@@ -55,7 +85,7 @@ impl WanHealthProbe for IcmpV4Probe {
     ) -> Result<Option<Duration>, ProbeError> {
         let dev = dev.to_string();
         tokio::task::spawn_blocking(move || {
-            icmp_ping_blocking(&dev, src, chain_id, target, timeout)
+            icmp_ping_blocking(&dev, 0, src.into(), chain_id, target.into(), timeout)
         })
         .await
         .map_err(ProbeError::Task)?
@@ -64,14 +94,26 @@ impl WanHealthProbe for IcmpV4Probe {
 
 fn icmp_ping_blocking(
     dev: &str,
-    src: Ipv4Addr,
+    ifindex: u32,
+    src: IpAddr,
     chain_id: u16,
-    target: Ipv4Addr,
+    target: IpAddr,
     timeout: Duration,
 ) -> Result<Option<Duration>, ProbeError> {
-    let socket = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?;
+    let v6 = target.is_ipv6();
+    let address = |ip| match ip {
+        IpAddr::V6(addr) if addr.is_unicast_link_local() => {
+            SocketAddr::V6(SocketAddrV6::new(addr, 0, 0, ifindex))
+        }
+        _ => SocketAddr::from((ip, 0)),
+    };
+    let socket = if v6 {
+        Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))?
+    } else {
+        Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?
+    };
     socket.bind_device(Some(dev.as_bytes()))?;
-    socket.bind(&SockAddr::from(SocketAddr::from((src, 0))))?;
+    socket.bind(&SockAddr::from(address(src)))?;
     if let Some(mark) = skip_route_probe_mark(chain_id) {
         // Carry the link's chain in the SkipRoute mark so both Linux policy
         // routing (dedicated per-link table) and TC WAN egress pin this probe
@@ -82,10 +124,15 @@ fn icmp_ping_blocking(
 
     let ident: u16 = rand::random();
     let seq: u16 = rand::random();
-    let request = echo_request(ident, seq);
+    let mut request = echo_request(ident, seq);
+    if v6 {
+        // Linux supplies the ICMPv6 checksum, including the pseudo-header.
+        request[0] = 128;
+        request[2..4].fill(0);
+    }
 
     let start = Instant::now();
-    let dest = SockAddr::from(SocketAddr::from((target, 0)));
+    let dest = SockAddr::from(address(target));
     socket.send_to(&request, &dest)?;
 
     let mut buf = [std::mem::MaybeUninit::<u8>::new(0); 1500];
@@ -103,12 +150,20 @@ fn icmp_ping_blocking(
             }
             Err(e) => return Err(e.into()),
         };
-        if !from.as_socket().is_some_and(|addr| addr.ip() == IpAddr::V4(target)) {
+        if !from.as_socket().is_some_and(|addr| addr.ip() == target) {
             continue;
         }
         // SAFETY: recv_from initialized the first `len` bytes of `buf`.
         let packet = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) };
-        let Some(icmp) = echo_reply_payload(packet) else { continue };
+        let icmp = if v6 {
+            if packet.len() < 8 || packet[..2] != [129, 0] {
+                continue;
+            }
+            packet
+        } else {
+            let Some(payload) = echo_reply_payload(packet) else { continue };
+            payload
+        };
         let reply_id = u16::from_be_bytes([icmp[4], icmp[5]]);
         let reply_seq = u16::from_be_bytes([icmp[6], icmp[7]]);
         if reply_id == ident && reply_seq == seq {
@@ -244,11 +299,27 @@ mod tests {
             eprintln!("skipping: no CAP_NET_RAW for raw ICMP sockets");
             return;
         }
-        let probe = IcmpV4Probe;
+        let probe = IcmpProbe;
         let rtt = probe
             .ping_v4("lo", Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST, Duration::from_secs(2))
             .await
             .expect("raw socket is available");
         assert!(rtt.is_some(), "loopback echo must answer");
+        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+            assert!(
+                probe
+                    .ping_v6(
+                        "lo",
+                        1,
+                        Ipv6Addr::LOCALHOST,
+                        0,
+                        Ipv6Addr::LOCALHOST,
+                        Duration::from_secs(2)
+                    )
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 }

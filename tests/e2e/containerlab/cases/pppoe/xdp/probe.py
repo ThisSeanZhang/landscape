@@ -34,8 +34,10 @@ def serve(node):
                 key.fileobj.sendto(message, peer)
 
 
-def send(node):
+def send(node, family=None):
     for address, port in ENDPOINTS[node]:
+        if family == "v4" and ":" in address:
+            continue
         with udp(address) as sock:
             if node == "client":
                 sock.bind((WAN6, 0))

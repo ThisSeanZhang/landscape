@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { pdConfigError } from "@/lib/network/wan/wan_link";
 import { useWanLinkDraft } from "@/composables/useWanLinkDraft";
 import { useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
@@ -32,17 +33,9 @@ const { link, ready } = useWanLinkDraft(iface_info, show_model, (draft) => {
 
 async function save_config() {
   if (!ready.value) return;
-  if (
-    link.value.session.pd.mac === "" ||
-    link.value.session.pd.mac === undefined
-  ) {
-    message.warning(t("lan_ipv6.mac_required"));
-  } else if (
-    !Number.isInteger(link.value.session.pd.expected_pd_len) ||
-    link.value.session.pd.expected_pd_len < 56 ||
-    link.value.session.pd.expected_pd_len > 64
-  ) {
-    message.warning(t("lan_ipv6.expected_pd_len_invalid"));
+  const error = pdConfigError(link.value.session.pd);
+  if (error) {
+    message.warning(t(error));
   } else {
     if (link.value.is_new()) {
       await create_wan_link(link.value);

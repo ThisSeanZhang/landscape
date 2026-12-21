@@ -24,8 +24,6 @@ export default {
     "expected_pd_len ({len}) must be between 56 and 64",
   "wan_link.invalid_mss_clamp_size":
     "clamp_size ({clamp_size}) must be between 536 and 1500",
-  "wan_link.health_check.ipv6_unsupported":
-    "Health check ICMP targets must be IPv4 addresses",
   "wan_link.health_check.nothing_to_probe":
     "Health check is enabled without probe targets or gateway probing",
   "wan_link.health_check.too_many_targets":

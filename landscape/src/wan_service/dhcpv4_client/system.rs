@@ -127,6 +127,8 @@ pub(crate) async fn apply_lease(
                 ),
             )
             .await;
+    } else {
+        services.route_service.remove_ipv4_link_route(config.link_id).await;
     }
 }
 
@@ -137,10 +139,6 @@ pub(crate) async fn release(
 ) {
     if let Some(prev) = applied {
         run_ip_cmd(&build_del_args(prev.ip, prev.prefix, &config.iface_name)).await;
-    }
-
-    if let Some(session) = services.session.as_ref() {
-        session.session_down();
     }
 
     services.route_service.remove_ipv4_link_route(config.link_id).await;

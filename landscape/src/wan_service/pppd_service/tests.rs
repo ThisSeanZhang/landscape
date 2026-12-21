@@ -1,5 +1,4 @@
 use std::io;
-use std::net::IpAddr;
 use std::net::Ipv4Addr;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
@@ -7,25 +6,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::{LinkStateHandle, V4Runtime};
+use landscape_common::domain::wan::link::{LinkStateHandle, SessionRuntime};
 use landscape_common::domain::wan::pppd::PPPDConfig;
 use landscape_common::domain::wan::pppd::PPPoEPlugin;
-use landscape_common::route::LanRouteInfo;
-use landscape_common::route::LanRouteMode;
-use landscape_common::route::RouteTargetInfo;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::env::{PppIpv4State, PppRouteSink, PppdChild, PppdEnv, PppdTimings, SystemPppdEnv};
+use super::env::{PppIpv4State, PppdChild, PppdEnv, PppdTimings, SystemPppdEnv};
 use super::supervisor::{PppSessionHealth, PppdRetryController, run_pppd_supervisor};
 use super::{PppdConfigStore, create_pppd_thread};
 
 const ATTACH: &str = "eth0";
 const PPP: &str = "ppp0";
 
-fn v4_slot() -> Arc<ArcSwap<V4Runtime>> {
-    Arc::new(ArcSwap::from_pointee(V4Runtime::Idle))
+fn session_slot() -> Arc<ArcSwap<SessionRuntime>> {
+    Arc::new(ArcSwap::from_pointee(SessionRuntime::Idle))
 }
 
 fn running_status() -> ServiceHandle {
@@ -103,6 +99,7 @@ struct FakeState {
 }
 
 struct FakeEnv {
+    publisher: SystemPppdEnv,
     config: FakeConfig,
     state: Arc<Mutex<FakeState>>,
     spawn_tx: mpsc::UnboundedSender<tokio::time::Instant>,
@@ -113,6 +110,7 @@ impl FakeEnv {
     fn new(config: FakeConfig) -> Self {
         let (spawn_tx, spawn_rx) = mpsc::unbounded_channel();
         Self {
+            publisher: SystemPppdEnv { session: LinkStateHandle::new(None).0 },
             config,
             state: Arc::new(Mutex::new(FakeState {
                 spawn_count: 0,
@@ -192,11 +190,17 @@ impl PppdEnv for FakeEnv {
         self.state.lock().unwrap().current_addr.clone()
     }
 
-    async fn on_addr_ready(&self, state: &PppIpv4State, _as_router: bool, _iface: &str) {
-        self.state.lock().unwrap().addr_ready_calls.push(state.clone());
+    async fn address_changed(&self, state: &PppIpv4State, name: &str) {
+        self.publisher.address_changed(state, name).await;
+        if state.is_ready() {
+            self.state.lock().unwrap().addr_ready_calls.push(state.clone());
+        } else if matches!(state, PppIpv4State::Missing) {
+            self.state.lock().unwrap().cleanup_calls += 1;
+        }
     }
 
-    async fn cleanup(&self, _iface: &str) {
+    async fn cleanup(&self) {
+        self.publisher.cleanup().await;
         self.state.lock().unwrap().cleanup_calls += 1;
     }
 }
@@ -240,60 +244,7 @@ fn spawn_supervisor(
     timings: PppdTimings,
 ) -> tokio::task::JoinHandle<bool> {
     let env_dyn: Arc<dyn PppdEnv> = env.clone();
-    tokio::spawn(run_pppd_supervisor(
-        PPP.to_string(),
-        true,
-        status,
-        env_dyn,
-        timings,
-        None,
-        v4_slot(),
-    ))
-}
-
-// ── fake route sink / config store ───────────────────────────
-
-#[derive(Debug, PartialEq)]
-enum SinkCall {
-    Bind { ifindex: u32, local: Ipv4Addr, peer: Ipv4Addr, mask: u8 },
-    WanRoute { iface: String, info: RouteTargetInfo },
-    LanRoute { iface: String, info: LanRouteInfo },
-    RemoveWan(String),
-    RemoveLan(String),
-}
-
-#[derive(Default)]
-struct RecordingRouteSink {
-    calls: Mutex<Vec<SinkCall>>,
-}
-
-impl RecordingRouteSink {
-    fn take(&self) -> Vec<SinkCall> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
-    }
-}
-
-#[async_trait::async_trait]
-impl PppRouteSink for RecordingRouteSink {
-    fn bind_ipv4(&self, ifindex: u32, local: Ipv4Addr, peer: Ipv4Addr, mask: u8) {
-        self.calls.lock().unwrap().push(SinkCall::Bind { ifindex, local, peer, mask });
-    }
-
-    async fn insert_wan_route(&self, iface: &str, info: RouteTargetInfo) {
-        self.calls.lock().unwrap().push(SinkCall::WanRoute { iface: iface.to_string(), info });
-    }
-
-    async fn insert_lan_route(&self, iface: &str, info: LanRouteInfo) {
-        self.calls.lock().unwrap().push(SinkCall::LanRoute { iface: iface.to_string(), info });
-    }
-
-    async fn remove_wan_route(&self, iface: &str) {
-        self.calls.lock().unwrap().push(SinkCall::RemoveWan(iface.to_string()));
-    }
-
-    async fn remove_lan_route(&self, iface: &str) {
-        self.calls.lock().unwrap().push(SinkCall::RemoveLan(iface.to_string()));
-    }
+    tokio::spawn(run_pppd_supervisor(PPP.to_string(), status, env_dyn, timings, session_slot()))
 }
 
 #[derive(Default)]
@@ -398,87 +349,19 @@ fn session_health_requires_reset_or_change() {
 // ── env route logic ──────────────────────────────────────────
 
 #[tokio::test]
-async fn system_env_ready_as_router_applies_bind_and_routes() {
-    let sink = Arc::new(RecordingRouteSink::default());
-    let dyn_sink: Arc<dyn PppRouteSink> = sink.clone();
-    let env = SystemPppdEnv::with_sink(dyn_sink);
-
-    env.on_addr_ready(&ready(2), true, PPP).await;
-    let calls = sink.take();
-
-    assert_eq!(
-        calls[0],
-        SinkCall::Bind {
-            ifindex: 7,
-            local: Ipv4Addr::new(10, 0, 0, 2),
-            peer: Ipv4Addr::new(10, 0, 0, 1),
-            mask: 32,
-        }
-    );
-    match &calls[1] {
-        SinkCall::WanRoute { iface, info } => {
-            assert_eq!(iface, PPP);
-            assert_eq!(info.ifindex, 7);
-            assert_eq!(info.weight, 1);
-            assert!(info.default_route);
-            assert!(info.dev_only_nexthop);
-            assert_eq!(info.iface_ip, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
-            assert_eq!(info.gateway_ip, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)));
-        }
-        other => panic!("unexpected call {other:?}"),
-    }
-    match &calls[2] {
-        SinkCall::LanRoute { iface, info } => {
-            assert_eq!(iface, PPP);
-            assert_eq!(info.ifindex, 7);
-            assert_eq!(info.prefix, 32);
-            assert_eq!(info.mode, LanRouteMode::WanReachable);
-            assert_eq!(info.iface_ip, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)));
-        }
-        other => panic!("unexpected call {other:?}"),
-    }
-    assert_eq!(calls.len(), 3);
-}
-
-#[tokio::test]
-async fn system_env_ready_non_router_marks_wan_route_non_default() {
-    let sink = Arc::new(RecordingRouteSink::default());
-    let dyn_sink: Arc<dyn PppRouteSink> = sink.clone();
-    let env = SystemPppdEnv::with_sink(dyn_sink);
-
-    env.on_addr_ready(&ready(2), false, PPP).await;
-    let calls = sink.take();
-
-    match &calls[1] {
-        SinkCall::WanRoute { info, .. } => assert!(!info.default_route),
-        other => panic!("unexpected call {other:?}"),
-    }
-    assert_eq!(calls.len(), 3);
-}
-
-#[tokio::test]
-async fn system_env_ignores_non_ready() {
-    let sink = Arc::new(RecordingRouteSink::default());
-    let dyn_sink: Arc<dyn PppRouteSink> = sink.clone();
-    let env = SystemPppdEnv::with_sink(dyn_sink);
-
-    env.on_addr_ready(&PppIpv4State::Missing, true, PPP).await;
-    env.on_addr_ready(&partial(2), true, PPP).await;
-
-    assert!(sink.take().is_empty());
-}
-
-#[tokio::test]
-async fn system_env_cleanup_removes_wan_and_lan() {
-    let sink = Arc::new(RecordingRouteSink::default());
-    let dyn_sink: Arc<dyn PppRouteSink> = sink.clone();
-    let env = SystemPppdEnv::with_sink(dyn_sink);
-
-    env.cleanup(PPP).await;
-    assert_eq!(
-        sink.take(),
-        vec![SinkCall::RemoveWan(PPP.to_string()), SinkCall::RemoveLan(PPP.to_string()),]
-    );
+async fn pppd_publishes_negotiation_without_installing_ipv4() {
+    let (session, rx) = LinkStateHandle::new(None);
+    let env = SystemPppdEnv { session };
+    env.address_changed(&partial(2), PPP).await;
+    assert!(!rx.borrow().session.is_up());
+    env.address_changed(&ready(2), PPP).await;
+    let snapshot = rx.borrow().session.clone();
+    let iface = snapshot.iface().unwrap();
+    assert_eq!(iface.ifindex, 7);
+    assert_eq!(iface.ipcp.unwrap().local, Ipv4Addr::new(10, 0, 0, 2));
+    assert!(!snapshot.has_v4_lease());
+    env.cleanup().await;
+    assert!(!rx.borrow().session.is_up());
 }
 
 // ── L2: async supervisor ─────────────────────────────────────
@@ -493,7 +376,12 @@ async fn normal_dial_then_graceful_stop() {
     env.set_addr(ready(2));
     wait_until(|| env.addr_ready_calls() == vec![ready(2)], Duration::from_secs(1)).await;
 
+    let session = &env.publisher.session;
+    let lease = session.snapshot().dependents.read_owned().await;
     status.just_change_status(ServiceStatus::Stopping);
+    wait_until(|| !session.snapshot().session.is_up(), Duration::from_secs(1)).await;
+    assert!(env.signals(0).is_empty(), "pppd must outlive its dependents");
+    drop(lease);
     let graceful = tokio::time::timeout(Duration::from_secs(2), task)
         .await
         .expect("supervisor did not stop")
@@ -628,25 +516,35 @@ async fn address_changes_are_applied_idempotently() {
 async fn same_device_address_cycle_withdraws_only_the_lease_then_republishes() {
     let env = Arc::new(FakeEnv::new(FakeConfig::default()));
     let status = running_status();
-    let (session, rx) = LinkStateHandle::new(None);
+    let rx = env.publisher.session.subscribe();
     let task = tokio::spawn(run_pppd_supervisor(
         PPP.to_string(),
-        true,
         status.clone(),
         env.clone(),
         fast_timings(),
-        Some(session),
-        v4_slot(),
+        session_slot(),
     ));
     wait_until(|| env.spawn_count() == 1, Duration::from_secs(1)).await;
     env.set_addr(ready(2));
-    wait_until(|| rx.borrow().session.has_v4_lease(), Duration::from_secs(1)).await;
+    wait_until(
+        || rx.borrow().session.iface().is_some_and(|iface| iface.ipcp.is_some()),
+        Duration::from_secs(1),
+    )
+    .await;
     env.set_addr(partial(2));
-    wait_until(|| env.cleanup_calls() == 1, Duration::from_secs(1)).await;
+    wait_until(
+        || rx.borrow().session.iface().is_some_and(|iface| iface.ipcp.is_none()),
+        Duration::from_secs(1),
+    )
+    .await;
     assert!(rx.borrow().session.is_up());
-    assert!(!rx.borrow().session.has_v4_lease());
+    assert!(!rx.borrow().session.iface().is_some_and(|iface| iface.ipcp.is_some()));
     env.set_addr(ready(2));
-    wait_until(|| rx.borrow().session.has_v4_lease(), Duration::from_secs(1)).await;
+    wait_until(
+        || rx.borrow().session.iface().is_some_and(|iface| iface.ipcp.is_some()),
+        Duration::from_secs(1),
+    )
+    .await;
     assert_eq!(env.addr_ready_calls(), vec![ready(2), ready(2)]);
     assert_eq!(env.spawn_count(), 1);
     status.just_change_status(ServiceStatus::Stopping);
@@ -753,8 +651,7 @@ async fn lifecycle_normal_stop_sets_stop_and_deletes_config() {
         status.clone(),
         env_dyn,
         store_dyn,
-        None,
-        v4_slot(),
+        session_slot(),
     ));
 
     tokio::time::timeout(
@@ -789,8 +686,7 @@ async fn config_write_failure_sets_failed_without_side_effects() {
         status.clone(),
         env_dyn,
         store_dyn,
-        None,
-        v4_slot(),
+        session_slot(),
     )
     .await;
 
@@ -816,8 +712,7 @@ async fn supervisor_panic_sets_failed_and_cleans_up() {
         status.clone(),
         env_dyn,
         store_dyn,
-        None,
-        v4_slot(),
+        session_slot(),
     )
     .await;
 

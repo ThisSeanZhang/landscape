@@ -54,6 +54,38 @@ case_diagnostics() {
     docker exec "$lan_peer" tcpdump -ner /tmp/exchange.pcap | tail -10
 }
 
+update_link() {
+    local id=$1 field=$2 enabled=$3
+    router_api "services/wan-links/$id" | python3 -c '
+import json, sys
+link = json.load(sys.stdin)["data"]
+obj = link
+*parents, key = sys.argv[1].split(".")
+for field in parents:
+    obj = obj[field]
+obj[key] = json.loads(sys.argv[2])
+print(json.dumps(link))
+' "$field" "$enabled" | router_api "services/wan-links/$id" -X PUT --json @- >/dev/null
+}
+
+wait_sections() {
+    local id=$1 session=$2 v4=$3 pd=$4 deadline=$((SECONDS + 15))
+    until router_api services/wan-links/status | python3 -c '
+import json, sys
+status = json.load(sys.stdin)["data"][sys.argv[1]]
+ok = status["session"]["t"] == sys.argv[2]
+ok &= all(status[key]["t"] == sys.argv[3] for key in ("ipv4", "nat4"))
+ok &= all(status[key]["t"] == sys.argv[4] for key in ("pd", "nat6"))
+sys.exit(not ok)
+' "$id" "$session" "$v4" "$pd"; do
+        if (( SECONDS >= deadline )); then
+            router_api services/wan-links/status >&2
+            return 1
+        fi
+        sleep 0.25
+    done
+}
+
 run_case() {
     docker exec "$router" timeout 60 sh -ec '
         until ip -6 route show | grep -q "default from 2001:db8:1000::/56 via fe80::41 dev wan0"; do sleep 0.5; done
@@ -68,7 +100,27 @@ run_case() {
     docker exec "$wan" python3 /tmp/probe.py send client
     docker exec "$lan_peer" python3 /tmp/probe.py send wan
     docker exec "$lan_peer" python3 /tmp/probe.py check-lan "$(docker exec "$router" cat /sys/class/net/ld_sw.10/address)"
+    # Changing the default route or PD must not redial PPP or remove IPCP.
+    local id
+    id=$(router_api services/wan-links | python3 -c 'import json,sys; link, = json.load(sys.stdin)["data"]; print(link["id"])')
+    update_link "$id" session.v4.model.default_router false
+    docker exec "$router" timeout 10 sh -ec 'while ip -4 route show default dev wan0 | grep -q "^default"; do sleep 0.25; done'
+    wait_sections "$id" running running running
+    docker exec "$router" ip -4 addr show dev wan0 | grep -Fq "inet 198.51.100.2 "
+    update_link "$id" session.v4.model.default_router true
+    docker exec "$router" timeout 10 sh -ec 'until ip -4 route show default dev wan0 | grep -q "^default"; do sleep 0.25; done'
+    update_link "$id" session.pd.enable false
+    wait_sections "$id" running running stop
+    docker exec "$lan_peer" python3 /tmp/probe.py send wan v4
+    update_link "$id" session.pd.enable true
+    wait_sections "$id" running running running
+    docker exec "$lan_peer" python3 /tmp/probe.py send wan
     docker exec "$wan" python3 /tmp/probe.py check-wan
+    # In PPP mode the legacy v4 switch controls dialing, even with PD selected.
+    update_link "$id" session.v4.enable false
+    wait_sections "$id" disabled stop stop
+    docker exec "$router" timeout 10 sh -ec 'while ip -4 addr show dev wan0 | grep -q "inet 198.51.100.2 "; do sleep 0.25; done'
+    echo "PASS: PPP session stopped with PD still selected"
 }
 
 layout="$lab_root/topologies/pppoe/single-wan"

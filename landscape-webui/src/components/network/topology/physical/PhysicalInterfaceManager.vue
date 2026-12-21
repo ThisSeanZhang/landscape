@@ -48,6 +48,7 @@ import {
 import { ServiceExhibitSwitch } from "@/lib/network/services";
 import {
   wanCaption,
+  healthFamilies,
   wanLinkEnabled,
   type WanLink,
 } from "@/lib/network/wan/wan_link";
@@ -469,7 +470,7 @@ function zoneTagType(zone: IfaceZoneType) {
 
 function statusTagType(dev: NetDev) {
   if (dev.virtual) {
-    return dev.wan_link?.session.v4.enable ? "warning" : "default";
+    return dev.wan_link && wanLinkEnabled(dev.wan_link) ? "warning" : "default";
   }
   if (!dev.present) return "error";
   if (dev.dev_status.t === "up") return "success";
@@ -479,7 +480,7 @@ function statusTagType(dev: NetDev) {
 
 function statusText(dev: NetDev) {
   if (dev.virtual) {
-    return dev.wan_link?.session.v4.enable
+    return dev.wan_link && wanLinkEnabled(dev.wan_link)
       ? t("pppoe.status_not_dialed")
       : t("pppoe.status_disabled");
   }
@@ -488,14 +489,14 @@ function statusText(dev: NetDev) {
 
 function pppStatusTagType(dep: PhysicalPppDependent) {
   if (!dep.dev || dep.dev.virtual) {
-    return dep.link.session.v4.enable ? "warning" : "default";
+    return wanLinkEnabled(dep.link) ? "warning" : "default";
   }
   return statusTagType(dep.dev);
 }
 
 function pppStatusText(dep: PhysicalPppDependent) {
   if (!dep.dev || dep.dev.virtual) {
-    return dep.link.session.v4.enable
+    return wanLinkEnabled(dep.link)
       ? t("pppoe.status_not_dialed")
       : t("pppoe.status_disabled");
   }
@@ -505,7 +506,7 @@ function pppStatusText(dep: PhysicalPppDependent) {
 function canDeletePppd(link: WanLink) {
   return (
     link.session.kind.t === "pppd" &&
-    (!link.session.v4.enable ||
+    (!wanLinkEnabled(link) ||
       !ifaceNodeStore.net_devs.some(
         (dev) => dev.name === link.attach_iface_name && dev.present,
       ))
@@ -597,7 +598,7 @@ function handleCreateSelect(key: string | number, dev: NetDev) {
 function linkHealthById(id?: string) {
   if (!id) return undefined;
   const link = wanLinkStore.byId.get(id);
-  return link?.health_check.enable
+  return link && healthFamilies(link).length > 0
     ? (wanLinkStore.health.get(id) ?? "unknown")
     : undefined;
 }

@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 defineOptions({ inheritAttrs: false });
 
 const show = defineModel<boolean>("show", { required: true });
-const enabled = defineModel<boolean>("enabled", { required: true });
+const enabled = defineModel<boolean>("enabled");
 
 const props = withDefaults(
   defineProps<{
@@ -15,6 +15,7 @@ const props = withDefaults(
     maxHeight?: string;
     closable?: boolean;
     switchDisabled?: boolean;
+    hideSwitch?: boolean;
   }>(),
   {
     width: "600px",
@@ -73,6 +74,7 @@ function closeModal() {
         <div :style="headerStyle">
           <span>{{ title }}</span>
           <n-switch
+            v-if="!hideSwitch"
             v-model:value="enabled"
             :disabled="switchDisabled"
             :aria-label="t('common.enable')"

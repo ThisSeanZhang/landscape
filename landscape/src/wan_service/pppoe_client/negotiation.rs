@@ -307,8 +307,14 @@ fn build_result(ipcp: &IpcpState, ipv6cp: &Ipv6cpState, echo_req_id: u8) -> Nego
     NegotiationResult {
         client_ip: ipcp.our_ip.unwrap_or(Ipv4Addr::UNSPECIFIED),
         server_ip: ipcp.peer_ip.unwrap_or(Ipv4Addr::UNSPECIFIED),
-        ipv6cp_client_id: ipv6cp.our_confirmed_id.clone(),
-        ipv6cp_server_id: ipv6cp.peer_id.clone(),
+        ipv6cp_client_id: ipv6cp
+            .our_confirmed_id
+            .clone()
+            .filter(|_| !ipv6cp.rejected && ipv6cp.peer_id.is_some()),
+        ipv6cp_server_id: ipv6cp
+            .peer_id
+            .clone()
+            .filter(|_| !ipv6cp.rejected && ipv6cp.our_confirmed_id.is_some()),
         echo_req_id,
     }
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { healthFamilies, wanLinkEnabled } from "@/lib/network/wan/wan_link";
 import type { IfaceRealtimeStat } from "@landscape-router/types/api/schemas";
 import { Handle, Position } from "@vue-flow/core";
 import PPPDCreateConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
@@ -45,7 +46,7 @@ const wanLinkStore = useWanLinkStore();
 
 const link_health = computed(() => {
   const link = wanLinkStore.RESOLVE_NODE_LINK(props.node.name).value;
-  return link?.health_check.enable
+  return link && healthFamilies(link).length > 0
     ? (wanLinkStore.health.get(link.id) ?? "unknown")
     : undefined;
 });
@@ -75,12 +76,14 @@ const is_live_pppd = computed(
 const can_delete_pppd = computed(
   () =>
     (is_virtual_pppd.value || is_live_pppd.value) &&
-    pppd_link.value?.session.v4.enable !== true,
+    (!pppd_link.value || !wanLinkEnabled(pppd_link.value)),
 );
 
 const status_type = computed(() => {
   if (is_virtual_pppd.value) {
-    return pppd_link.value?.session.v4.enable ? "warning" : "default";
+    return pppd_link.value && wanLinkEnabled(pppd_link.value)
+      ? "warning"
+      : "default";
   }
   if (props.node.dev_status.t === "up") {
     return "success";
@@ -93,7 +96,7 @@ const status_type = computed(() => {
 
 const status_text = computed(() => {
   if (is_virtual_pppd.value) {
-    return pppd_link.value?.session.v4.enable
+    return pppd_link.value && wanLinkEnabled(pppd_link.value)
       ? t("pppoe.status_not_dialed")
       : t("pppoe.status_disabled");
   }

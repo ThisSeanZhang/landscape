@@ -4,7 +4,7 @@ use arc_swap::ArcSwap;
 use tokio::time::{Duration, Instant, sleep};
 
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, PppoeRuntime, SessionIface, V4Runtime, WanV4Lease, swap_if_changed,
+    LinkStateHandle, PppoeRuntime, SessionAccess, SessionIface, SessionRuntime, swap_if_changed,
 };
 use landscape_common::net_proto::ppp::{PPPOption, PointToPoint};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -12,7 +12,6 @@ use landscape_common::utils::time::now_ms;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 use super::PPPoEClientConfig;
-use crate::sys_service::route::IpRouteService;
 
 use super::error::PppoeError;
 use super::lcp::{AUTH_PROTO_CHAP, CHAP_ALGORITHM_MD5};
@@ -28,25 +27,22 @@ use super::{
 
 async fn shutdown_session(
     session_handle: &mut Option<SessionHandle>,
-    route_service: &IpRouteService,
-    dataplane: &Arc<WanLinkDataplane>,
     session: Option<&LinkStateHandle>,
 ) {
-    if let Some(handle) = session_handle.take() {
-        handle.shutdown(route_service, dataplane).await;
-    }
     if let Some(session) = session {
-        session.session_down();
+        session.drain_session().await;
+    }
+    if let Some(handle) = session_handle.take() {
+        handle.shutdown();
     }
 }
 
 pub async fn run(
     config: PPPoEClientConfig,
     status_rx: ServiceHandle,
-    route_service: IpRouteService,
     dataplane: Arc<WanLinkDataplane>,
     session: Option<LinkStateHandle>,
-    v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    session_runtime: Arc<ArcSwap<SessionRuntime>>,
     native_sessions: super::NativeSessions,
 ) {
     status_rx.just_change_status(ServiceStatus::Staring);
@@ -60,7 +56,8 @@ pub async fn run(
             iface_name = %config.iface_name,
             "PPPoE eBPF channel created fail"
         );
-        status_rx.just_change_status(ServiceStatus::Stop);
+        swap_if_changed(&session_runtime, SessionRuntime::Stopped);
+        status_rx.just_change_status(ServiceStatus::Failed);
         return;
     };
     let mut tx = chans.tx;
@@ -87,8 +84,8 @@ pub async fn run(
             let backoff_base = config.redial_backoff_base_secs.unwrap_or(5 * 60);
             let delay = Duration::from_secs((backoff_base * retry_count).min(30 * 60));
             swap_if_changed(
-                &v4_runtime,
-                V4Runtime::Pppoe(PppoeRuntime::RedialBackoff {
+                &session_runtime,
+                SessionRuntime::Pppoe(PppoeRuntime::RedialBackoff {
                     retry_count,
                     retry_in_secs: delay.as_secs(),
                 }),
@@ -96,7 +93,7 @@ pub async fn run(
             tokio::select! {
                 _ = sleep(delay) => {},
                 _ = stop_token.cancelled() => {
-                    shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref()).await;
+                    shutdown_session(&mut session_handle, session.as_ref()).await;
                     status_rx.just_change_status(ServiceStatus::Stop);
                     break;
                 }
@@ -137,7 +134,7 @@ pub async fn run(
         rx.drain_session();
         let mut link = PppoeLink::new();
 
-        swap_if_changed(&v4_runtime, V4Runtime::Pppoe(PppoeRuntime::Dialing));
+        swap_if_changed(&session_runtime, SessionRuntime::Pppoe(PppoeRuntime::Dialing));
         let dial = async {
             let ctx = link.discover(&config, &mut rx, &mut tx, &status_rx).await?;
             super::lcp::run_lcp(&config, &ctx, &mut rx, &mut link, &mut tx, &status_rx).await
@@ -154,15 +151,13 @@ pub async fn run(
                     "LCP phase fatal error, exiting"
                 );
                 teardown_half_open_session(&config, &link, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref())
-                    .await;
+                shutdown_session(&mut session_handle, session.as_ref()).await;
                 status_rx.just_change_status(ServiceStatus::Failed);
                 break;
             }
             Err(e @ PppoeError::ServiceStopped) => {
                 teardown_half_open_session(&config, &link, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref())
-                    .await;
+                shutdown_session(&mut session_handle, session.as_ref()).await;
                 status_rx.just_change_status(ServiceStatus::Stop);
                 break;
             }
@@ -173,8 +168,7 @@ pub async fn run(
                     "LCP phase error, retrying"
                 );
                 teardown_half_open_session(&config, &link, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref())
-                    .await;
+                shutdown_session(&mut session_handle, session.as_ref()).await;
                 // Same peer-teardown rule as the negotiation phase below:
                 // a PADT closing a not-yet-negotiated session is not a
                 // line failure either.
@@ -196,7 +190,7 @@ pub async fn run(
             "LCP phase completed"
         );
 
-        swap_if_changed(&v4_runtime, V4Runtime::Pppoe(PppoeRuntime::Negotiating));
+        swap_if_changed(&session_runtime, SessionRuntime::Pppoe(PppoeRuntime::Negotiating));
         let nego_result = match super::negotiation::run_with_io(
             &config,
             &lcp_result,
@@ -215,15 +209,13 @@ pub async fn run(
                     "Negotiation phase fatal error, exiting"
                 );
                 teardown_negotiating_session(&config, &lcp_result, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref())
-                    .await;
+                shutdown_session(&mut session_handle, session.as_ref()).await;
                 status_rx.just_change_status(ServiceStatus::Failed);
                 break;
             }
             Err(PppoeError::ServiceStopped) => {
                 send_terminate_and_padt(&config, &lcp_result, &mut tx).await;
-                shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref())
-                    .await;
+                shutdown_session(&mut session_handle, session.as_ref()).await;
                 status_rx.just_change_status(ServiceStatus::Stop);
                 break;
             }
@@ -234,8 +226,7 @@ pub async fn run(
                     "Negotiation phase error, retrying"
                 );
                 teardown_negotiating_session(&config, &lcp_result, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref())
-                    .await;
+                shutdown_session(&mut session_handle, session.as_ref()).await;
                 // A peer-initiated teardown (PADT / LCP Terminate) during
                 // negotiation is not a dial failure: the first redial
                 // skips the backoff, same as a dropped established
@@ -257,13 +248,12 @@ pub async fn run(
             "PPPoE session established, negotiation phase completed"
         );
 
-        shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref()).await;
+        shutdown_session(&mut session_handle, session.as_ref()).await;
 
         match super::system::create_session(
             &config,
             &lcp_result,
             &nego_result,
-            &route_service,
             &dataplane,
             &native_sessions,
         )
@@ -272,8 +262,8 @@ pub async fn run(
             Ok(handle) => {
                 session_handle = Some(handle);
                 swap_if_changed(
-                    &v4_runtime,
-                    V4Runtime::Pppoe(PppoeRuntime::Online {
+                    &session_runtime,
+                    SessionRuntime::Pppoe(PppoeRuntime::Online {
                         local_ip: nego_result.client_ip,
                         peer_ip: nego_result.server_ip,
                         session_id: lcp_result.session_id,
@@ -287,13 +277,18 @@ pub async fn run(
                             config.iface_name.clone(),
                             Some(config.iface_mac),
                         )
+                        .with_ppp(
+                            SessionAccess::NativePppoe,
+                            nego_result.client_ip,
+                            nego_result.server_ip,
+                        )
                         .with_v6_linklocal(
                             session_handle
                                 .as_ref()
                                 .and_then(|handle| handle.ipv6cp_client_linklocal),
                         )
                         .with_mtu(session_handle.as_ref().map(|handle| handle.mtu)),
-                        Some(WanV4Lease::new(config.index, nego_result.client_ip)),
+                        None,
                     );
                 }
                 if !status_rx.is_running() {
@@ -332,14 +327,12 @@ pub async fn run(
         .await
         {
             Ok(()) => {
-                shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref())
-                    .await;
+                shutdown_session(&mut session_handle, session.as_ref()).await;
                 status_rx.just_change_status(ServiceStatus::Stop);
                 break;
             }
             Err(PppoeError::ServiceStopped) => {
-                shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref())
-                    .await;
+                shutdown_session(&mut session_handle, session.as_ref()).await;
                 status_rx.just_change_status(ServiceStatus::Stop);
                 break;
             }
@@ -361,8 +354,7 @@ pub async fn run(
                     )
                     .await;
                 }
-                shutdown_session(&mut session_handle, &route_service, &dataplane, session.as_ref())
-                    .await;
+                shutdown_session(&mut session_handle, session.as_ref()).await;
                 // An established session lost to echo failure / peer hangup
                 // / PADT redials immediately (see redial_immediately_after);
                 // other keepalive errors (channel loss) keep the existing
@@ -375,7 +367,7 @@ pub async fn run(
         }
     }
 
-    swap_if_changed(&v4_runtime, V4Runtime::Stopped);
+    swap_if_changed(&session_runtime, SessionRuntime::Stopped);
 }
 
 /// Test compatibility entry point: keepalive over a single merged frame

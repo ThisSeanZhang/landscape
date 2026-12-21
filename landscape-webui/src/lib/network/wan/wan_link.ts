@@ -1,9 +1,11 @@
+import { isIPv4 } from "is-ip";
 import type {
   PortRange,
   WanLinkHealthCheckConfig,
   WanHealthProbeConfig,
   WanLinkConfig,
   WanLinkKind,
+  ServiceStatus,
 } from "@landscape-router/types/api/schemas";
 
 /** Placeholder for links that have not been persisted yet (server assigns). */
@@ -263,7 +265,21 @@ function health_check_from_raw(
 
 // ── pppd modal form adapter (keeps the legacy form shape) ────────────
 
+export function pdConfigError(
+  pd: WanLink["session"]["pd"],
+): string | undefined {
+  if (!/^([a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(pd.mac))
+    return "device.mac_invalid";
+  if (
+    !Number.isInteger(pd.expected_pd_len) ||
+    pd.expected_pd_len < 56 ||
+    pd.expected_pd_len > 64
+  )
+    return "lan_ipv6.expected_pd_len_invalid";
+}
+
 export class PppdLinkForm {
+  pd: WanLink["session"]["pd"];
   attach_iface_name: string;
   iface_name: string;
   enable: boolean;
@@ -280,10 +296,12 @@ export class PppdLinkForm {
     iface_name?: string;
     enable?: boolean;
     pppd_config?: PppdLinkForm["pppd_config"];
+    pd: WanLink["session"]["pd"];
   }) {
     this.attach_iface_name = obj.attach_iface_name;
     this.iface_name = obj.iface_name ?? "";
     this.enable = obj.enable ?? true;
+    this.pd = { ...obj.pd };
     this.pppd_config = obj.pppd_config ?? {
       default_route: true,
       peer_id: "",
@@ -302,6 +320,7 @@ export function pppd_form_from_link(link: WanLink): PppdLinkForm {
   return new PppdLinkForm({
     attach_iface_name: link.attach_iface_name,
     iface_name: kind?.ppp_iface_name,
+    pd: link.session.pd,
     enable: link.session.v4.enable,
     pppd_config: {
       default_route: default_router,
@@ -314,6 +333,7 @@ export function pppd_form_from_link(link: WanLink): PppdLinkForm {
 }
 
 export function apply_pppd_form(link: WanLink, form: PppdLinkForm): void {
+  link.session.pd = { ...form.pd };
   link.session.kind = {
     t: "pppd",
     ppp_iface_name: form.iface_name,
@@ -544,4 +564,52 @@ export function wanCarrierConflict(
     )
   )
     return "interface.duplicate";
+}
+
+/** Keep the two topology views in sync with the probe configuration. */
+export function healthFamilies(link: WanLink): ("IPv4" | "IPv6")[] {
+  if (!link.health_check.enable || !wanLinkEnabled(link)) return [];
+  const { probe_gateway, targets } = link.health_check.probe;
+  return (["IPv4", "IPv6"] as const).filter(
+    (family) =>
+      (family === "IPv4" ? link.session.v4.enable : link.session.pd.enable) &&
+      (probe_gateway ||
+        targets.some((ip) => ip.includes(":") === (family === "IPv6"))),
+  );
+}
+
+// Only sections requested for this link should contribute to a combined badge.
+export function wanServiceStatus(
+  ...sections: (ServiceStatus | undefined)[]
+): ServiceStatus | undefined {
+  for (const value of [
+    "failed",
+    "staring",
+    "stopping",
+    "stop",
+    "running",
+    "disabled",
+  ] as const) {
+    if (sections.some((s) => s?.t === value)) return { t: value };
+  }
+  return undefined;
+}
+
+export function ipFormError(form: IpConfigForm): string | undefined {
+  const model = form.ip_model;
+  if (
+    model.t === "pppoe" &&
+    (!Number.isInteger(model.mtu) || model.mtu < 576 || model.mtu > 1492)
+  )
+    return "interface.invalid_pppoe_mtu";
+  if (
+    model.t === "static" &&
+    ((form.enable && !model.ipv4 && !model.ipv6) ||
+      (model.ipv4 && !isIPv4(model.ipv4)) ||
+      !Number.isInteger(model.ipv4_mask) ||
+      model.ipv4_mask < 0 ||
+      model.ipv4_mask > 32 ||
+      (model.default_router_ip && !isIPv4(model.default_router_ip)))
+  )
+    return "common.ip_format_invalid";
 }

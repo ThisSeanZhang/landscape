@@ -2,14 +2,32 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use tokio::sync::watch;
+use std::sync::Arc;
+use tokio::sync::{RwLock, watch};
 
 use crate::domain::iface::SysIface;
 use crate::net::MacAddr;
 
+/// The PPP session supplies the address pair consumed by the IPv4 service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpcpResult {
+    pub local: Ipv4Addr,
+    pub peer: Ipv4Addr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SessionAccess {
+    #[default]
+    Ethernet,
+    Pppd,
+    NativePppoe,
+}
+
 /// The interface a link's sections operate on: attach iface or ppp device.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionIface {
+    pub access: SessionAccess,
+    pub ipcp: Option<IpcpResult>,
     pub ifindex: u32,
     pub iface_name: String,
     pub mac: Option<MacAddr>,
@@ -23,12 +41,24 @@ pub struct SessionIface {
 impl SessionIface {
     pub fn new(ifindex: u32, iface_name: impl Into<String>, mac: Option<MacAddr>) -> Self {
         Self {
+            access: SessionAccess::Ethernet,
+            ipcp: None,
             ifindex,
             iface_name: iface_name.into(),
             mac,
             v6_linklocal: None,
             mtu: None,
         }
+    }
+
+    pub fn with_ppp(mut self, access: SessionAccess, local: Ipv4Addr, peer: Ipv4Addr) -> Self {
+        self.access = access;
+        self.ipcp = Some(IpcpResult { local, peer });
+        self
+    }
+
+    pub fn ipv6_ready(&self) -> bool {
+        self.access != SessionAccess::NativePppoe || self.v6_linklocal.is_some()
     }
 
     pub fn with_v6_linklocal(mut self, addr: Option<Ipv6Addr>) -> Self {
@@ -159,7 +189,7 @@ pub struct SessionState {
     pub v6_prefix: Option<WanV6Prefix>,
     /// WAN-side /128 (prefix + shared IID); `None` when not derivable.
     pub wan_v6_addr: Option<Ipv6Addr>,
-    /// Bumped only on re-anchor (`Up(A)` → `Up(B)`), not on lease changes.
+    /// Incremented on disconnect or re-anchor, including same-address redials.
     pub epoch: u64,
 }
 
@@ -196,6 +226,9 @@ impl SessionState {
 pub struct LinkState {
     /// Physical attach interface; `None` while it is absent.
     pub carrier: Option<SysIface>,
+    /// Each dependent holds a reader through cleanup. Session teardown
+    /// drains those readers before releasing encapsulation and addresses.
+    pub dependents: Arc<RwLock<()>>,
     pub session: SessionState,
 }
 
@@ -206,7 +239,7 @@ pub struct LinkStateHandle {
 
 impl LinkStateHandle {
     pub fn new(carrier: Option<SysIface>) -> (Self, watch::Receiver<LinkState>) {
-        let (tx, rx) = watch::channel(LinkState { carrier, session: SessionState::default() });
+        let (tx, rx) = watch::channel(LinkState { carrier, ..Default::default() });
         (Self { tx }, rx)
     }
 
@@ -235,12 +268,16 @@ impl LinkStateHandle {
         });
     }
 
-    /// Publishes a session anchor. `epoch` bumps only on re-anchor; lease-only
+    /// Publishes a session anchor. Lease-only
     /// changes restart just the `SessionAndLease` sections.
     pub fn session_up(&self, iface: SessionIface, lease: Option<WanV4Lease>) {
         self.tx.send_if_modified(|state| {
             let reanchor = match &state.session.phase {
-                SessionPhase::Up { iface: old_iface, .. } => old_iface != &iface,
+                SessionPhase::Up { iface: old_iface, .. } => {
+                    let mut old = old_iface.clone();
+                    old.ipcp = iface.ipcp;
+                    old != iface
+                }
                 SessionPhase::Down => false,
             };
             let new_phase = SessionPhase::Up { iface, lease };
@@ -258,11 +295,31 @@ impl LinkStateHandle {
         });
     }
 
+    pub fn set_v4_lease(&self, value: Option<WanV4Lease>) {
+        self.tx.send_if_modified(|state| {
+            let SessionPhase::Up { lease, iface } = &mut state.session.phase else {
+                return false;
+            };
+            if *lease == value || value.is_some_and(|lease| lease.ifindex != iface.ifindex) {
+                return false;
+            }
+            *lease = value;
+            true
+        });
+    }
+
+    pub async fn drain_session(&self) {
+        self.session_down();
+        let gate = self.snapshot().dependents;
+        drop(gate.write().await);
+    }
+
     pub fn session_down(&self) {
         self.tx.send_if_modified(|state| {
             if !state.session.phase.is_up() {
                 return false;
             }
+            state.session.epoch = state.session.epoch.wrapping_add(1);
             state.session.phase = SessionPhase::Down;
             state.session.v6_prefix = None;
             state.session.wan_v6_addr = None;
@@ -274,7 +331,10 @@ impl LinkStateHandle {
     /// Unchanged updates are no-ops.
     pub fn set_v6_prefix(&self, prefix: WanV6Prefix, wan_addr: Option<Ipv6Addr>) {
         self.tx.send_if_modified(|state| {
-            if state.session.v6_prefix == Some(prefix) && state.session.wan_v6_addr == wan_addr {
+            if !state.session.is_up()
+                || (state.session.v6_prefix == Some(prefix)
+                    && state.session.wan_v6_addr == wan_addr)
+            {
                 return false;
             }
             state.session.v6_prefix = Some(prefix);
@@ -327,15 +387,15 @@ mod tests {
         assert_eq!(rx.borrow().session.epoch, 0);
         assert!(rx.borrow().session.has_v4_lease());
 
-        // Down -> Up again: still no bump.
+        // The new session can have the exact same addresses.
         handle.session_down();
         handle.session_up(iface(), Some(lease([10, 0, 0, 3])));
-        assert_eq!(rx.borrow().session.epoch, 0);
+        assert_eq!(rx.borrow().session.epoch, 1);
 
         // Re-anchor (Up -> Up with a different iface): bump.
         let other = SessionIface::new(7, "eth1", None);
         handle.session_up(other, Some(WanV4Lease::new(7, Ipv4Addr::new(10, 0, 0, 4))));
-        assert_eq!(rx.borrow().session.epoch, 1);
+        assert_eq!(rx.borrow().session.epoch, 2);
     }
 
     #[test]
@@ -421,5 +481,27 @@ mod tests {
         handle.session_down();
         assert!(!rx.borrow().session.has_v6_prefix());
         assert_eq!(rx.borrow().session.wan_v6_addr(), None);
+    }
+
+    #[tokio::test]
+    async fn drain_withdraws_both_families_before_releasing_encapsulation() {
+        let (handle, rx) = LinkStateHandle::new(None);
+        handle.session_up(iface(), Some(lease([10, 0, 0, 2])));
+        handle.set_v6_prefix(v6_prefix(1), Some(wan_addr(1)));
+        let reader = handle.snapshot().dependents.read_owned().await;
+        let drain = handle.drain_session();
+        tokio::pin!(drain);
+        tokio::select! {
+            biased;
+            _ = &mut drain => panic!("drained before dependent cleanup"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert!(!rx.borrow().session.is_up());
+        handle.set_v4_lease(Some(lease([10, 0, 0, 3])));
+        handle.set_v6_prefix(v6_prefix(2), Some(wan_addr(2)));
+        assert!(!rx.borrow().session.has_v4_lease());
+        assert!(!rx.borrow().session.has_v6_prefix());
+        drop(reader);
+        drain.await;
     }
 }

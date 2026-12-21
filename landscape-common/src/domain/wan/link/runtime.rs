@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::ops::Range;
 
 use uuid::Uuid;
@@ -196,7 +196,7 @@ pub struct RuntimeWanLinkMssConfig {
 }
 
 /// Health-check section with defaults filled in and the probe enum
-/// resolved (IPv6 filtered out).
+/// resolved for both address families.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeWanLinkHealthCheckConfig {
     pub enable: bool,
@@ -210,10 +210,10 @@ pub struct RuntimeWanLinkHealthCheckConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RuntimeWanHealthProbe {
-    /// ICMP echo with resolved IPv4 targets.
+    /// ICMP echo with both address families.
     Icmp {
-        /// Configured IPv4 targets; empty when only the gateway is probed.
-        targets: Vec<Ipv4Addr>,
+        /// Configured targets; empty when only the gateway is probed.
+        targets: Vec<IpAddr>,
         probe_gateway: bool,
     },
 }
@@ -221,16 +221,10 @@ pub enum RuntimeWanHealthProbe {
 impl RuntimeWanLinkHealthCheckConfig {
     fn from_config(config: &WanLinkHealthCheckConfig) -> Self {
         let probe = match &config.probe {
-            WanHealthProbeConfig::Icmp { targets, probe_gateway } => {
-                let targets: Vec<Ipv4Addr> = targets
-                    .iter()
-                    .filter_map(|target| match target {
-                        IpAddr::V4(v4) => Some(*v4),
-                        IpAddr::V6(_) => None,
-                    })
-                    .collect();
-                RuntimeWanHealthProbe::Icmp { targets, probe_gateway: *probe_gateway }
-            }
+            WanHealthProbeConfig::Icmp { targets, probe_gateway } => RuntimeWanHealthProbe::Icmp {
+                targets: targets.clone(),
+                probe_gateway: *probe_gateway,
+            },
         };
         Self {
             enable: config.enable,
@@ -292,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn from_config_filters_v6_health_targets() {
+    fn from_config_keeps_both_health_families() {
         let mut config = minimal_config();
         config.health_check.probe = WanHealthProbeConfig::Icmp {
             targets: vec![IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V6(Ipv6Addr::LOCALHOST)],
@@ -304,7 +298,10 @@ mod tests {
         assert_eq!(
             health.probe,
             RuntimeWanHealthProbe::Icmp {
-                targets: vec![Ipv4Addr::new(1, 1, 1, 1)],
+                targets: vec![
+                    IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+                    IpAddr::V6(Ipv6Addr::LOCALHOST)
+                ],
                 probe_gateway: true
             }
         );

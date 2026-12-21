@@ -387,7 +387,7 @@ pub struct WanLinkHealthCheckConfig {
 pub enum WanHealthProbeConfig {
     /// ICMP echo bound to the section iface and source address.
     Icmp {
-        /// Probe targets; v1 accepts IPv4 only. Empty means only the
+        /// IPv4 and IPv6 targets are grouped by address family. Empty means only the
         /// gateway (if `probe_gateway`) is probed. At most
         /// [`MAX_HEALTH_TARGETS`] targets may be configured.
         #[serde(default)]
@@ -539,9 +539,6 @@ impl ValidatableConfig for WanLinkConfig {
 
         let health = &self.health_check;
         let WanHealthProbeConfig::Icmp { targets, probe_gateway } = &health.probe;
-        if targets.iter().any(|target| !target.is_ipv4()) {
-            return Err(WanLinkConfigError::HealthCheckIpv6Unsupported.into());
-        }
         if health.enable && targets.is_empty() && !*probe_gateway {
             return Err(WanLinkConfigError::HealthCheckNothingToProbe.into());
         }
@@ -672,7 +669,7 @@ mod tests {
             targets: vec![IpAddr::V6(Ipv6Addr::LOCALHOST)],
             probe_gateway: false,
         };
-        assert!(config.validate().is_err(), "v6 targets are rejected in v1");
+        assert!(config.validate().is_ok(), "IPv6 probe targets are supported");
 
         let mut config = minimal();
         config.health_check.enable = true;
