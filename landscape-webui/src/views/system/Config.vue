@@ -363,4 +363,30 @@ onBeforeUnmount(() => {
   outline: 2px solid currentColor;
   outline-offset: -2px;
 }
+
+@container (max-width: 480px) {
+  .config-container :deep(.n-tabs-nav) {
+    --n-tab-gap: var(--page-gap);
+  }
+
+  .settings-body :deep(.n-card-header) {
+    flex-wrap: wrap;
+    gap: var(--page-gap);
+  }
+
+  .settings-body :deep(.n-card-header__main) {
+    flex-basis: max-content;
+  }
+
+  .settings-body :deep(.n-form-item--left-labelled) {
+    grid-template-areas: "label" "blank" "feedback";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+  }
+
+  .settings-body :deep(.n-form-item-label) {
+    min-width: 100%;
+    text-align: start;
+  }
+}
 </style>

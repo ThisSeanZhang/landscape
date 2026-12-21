@@ -271,3 +271,25 @@ test("settings links select the right tab and keep local navigation out of the U
   await page.reload();
   await expect(hostname).toHaveAttribute("aria-current", "location");
 });
+
+test("settings keep linked sections reachable on mobile and honor optional monitoring", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.route("**/api/v1/system/info/capabilities", (r) =>
+    r.fulfill({ json: { data: ["mem_track"] } }),
+  );
+  await page.goto("/config?tab=maintenance");
+  await expect(page.getByRole("tab", { name: "Maintenance" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(page.locator("#password-config")).toBeInViewport();
+  await page.goto("/config?section=self-monitor");
+  await expect(page.locator("#self-monitor-config")).toBeInViewport();
+  await expect(page.locator(".side-nav")).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 750 });
+  await expect(
+    page.locator(".side-nav").getByRole("button", { name: "Self-monitoring" }),
+  ).toHaveAttribute("aria-current", "location");
+});
