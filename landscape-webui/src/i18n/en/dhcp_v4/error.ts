@@ -19,6 +19,8 @@ export default {
   "dhcp.empty_option_value": "{option} must not be empty",
   "dhcp.non_ascii_option_value": "{option} must contain only ASCII characters",
   "dhcp.option_value_too_long": "{option} is too long ({len} bytes, max {max})",
+  "dhcp.invalid_ntp_servers":
+    "Option 42 requires 1 to 63 valid unicast IPv4 addresses",
   "dhcp.invalid_vendor_hex":
     "VendorExtensions must be an even-length hexadecimal string",
   "dhcp.invalid_relay_agent_info":

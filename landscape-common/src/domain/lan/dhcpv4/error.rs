@@ -70,6 +70,10 @@ pub enum DhcpConfigError {
     #[api_error(id = "dhcp.invalid_relay_agent_info", status = 422)]
     InvalidRelayAgentInfo,
 
+    #[error("Option 42 requires 1 to 63 unicast IPv4 addresses")]
+    #[api_error(id = "dhcp.invalid_ntp_servers", status = 422)]
+    InvalidNtpServers,
+
     #[error("Invalid DNR domain '{domain}'")]
     #[api_error(id = "dhcp.invalid_dnr_domain", status = 422)]
     InvalidDnrDomain { domain: String },

@@ -58,6 +58,7 @@ fn option_code_name(code: u8) -> &'static str {
         12 => "Host Name",
         15 => "Domain Name",
         28 => "Broadcast Address",
+        42 => "NTP Servers",
         43 => "Vendor Extensions",
         51 => "Address Lease Time",
         53 => "Message Type",
@@ -97,6 +98,8 @@ pub struct RelayAgentInfo(pub dhcproto::v4::relay::RelayAgentInformation);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum CustomDhcpOption {
+    /// Option 42 — NTP servers in preference order.
+    NtpServers(DhcpV4NtpOptionConfig),
     /// Option 66 — TFTP server name (iPXE, string)
     TFTPServerName(String),
     /// Option 67 — Boot file name (iPXE, string)
@@ -107,6 +110,17 @@ pub enum CustomDhcpOption {
     RelayAgentInformation(RelayAgentInfo),
     /// Option 162 — Discovery of Network-designated Resolvers (RFC 9463)
     Dnr(DhcpV4DnrOptionConfig),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum DhcpV4NtpOptionConfig {
+    Local,
+    Custom {
+        #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
+        ips: Vec<Ipv4Addr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +146,7 @@ impl CustomDhcpOption {
     /// DHCP option code for this custom option.
     pub fn code(&self) -> u8 {
         match self {
+            CustomDhcpOption::NtpServers(_) => 42,
             CustomDhcpOption::TFTPServerName(_) => 66,
             CustomDhcpOption::BootfileName(_) => 67,
             CustomDhcpOption::VendorExtensions(_) => 43,
@@ -153,6 +168,12 @@ impl CustomDhcpOption {
             CustomDhcpOption::RelayAgentInformation(RelayAgentInfo(info)) => {
                 DhcpV4Option::RelayAgentInformation(info.clone())
             }
+            CustomDhcpOption::NtpServers(DhcpV4NtpOptionConfig::Custom { ips }) => {
+                DhcpV4Option::NtpServers(ips.clone())
+            }
+            CustomDhcpOption::NtpServers(DhcpV4NtpOptionConfig::Local) => {
+                unreachable!("local NTP requires the DHCP server address")
+            }
             CustomDhcpOption::Dnr(_) => unreachable!("DNR is encoded with runtime context"),
         }
     }
@@ -162,6 +183,9 @@ impl CustomDhcpOption {
     /// Returns an error if the underlying dhcproto encoding fails
     /// (e.g. malformed RelayAgentInformation sub-options).
     pub fn to_raw(&self) -> Result<(u8, Vec<u8>), String> {
+        if matches!(self, CustomDhcpOption::NtpServers(DhcpV4NtpOptionConfig::Local)) {
+            return Err("local NTP requires the DHCP server address".to_string());
+        }
         if matches!(self, CustomDhcpOption::Dnr(_)) {
             return Err("DNR option requires runtime DNS context".to_string());
         }
@@ -256,6 +280,15 @@ impl CustomDhcpOption {
                 // `to_raw()` never hit an unexpected encode failure at
                 // DHCP server startup time.
                 self.to_raw().map_err(|_| DhcpConfigError::InvalidRelayAgentInfo)?;
+            }
+            CustomDhcpOption::NtpServers(DhcpV4NtpOptionConfig::Local) => {}
+            CustomDhcpOption::NtpServers(DhcpV4NtpOptionConfig::Custom { ips }) => {
+                if ips.is_empty()
+                    || ips.len() > MAX_CUSTOM_OPTION_DATA_LEN / 4
+                    || ips.iter().any(|ip| matches!(ip.octets()[0], 0 | 127 | 224..=255))
+                {
+                    return Err(DhcpConfigError::InvalidNtpServers);
+                }
             }
             CustomDhcpOption::Dnr(config) => validate_dnr_config(config)?,
         }
@@ -547,6 +580,21 @@ mod tests {
     use super::*;
 
     // ── CustomDhcpOption serde ────────────────────────────────────
+
+    #[test]
+    fn ntp_servers_validate_and_encode_in_order() {
+        let json = r#"{"NtpServers":{"mode":"custom","ips":["192.0.2.2","192.0.2.1"]}}"#;
+        let opt: CustomDhcpOption = serde_json::from_str(json).unwrap();
+        opt.validate().unwrap();
+        assert_eq!(opt.to_raw().unwrap(), (42, vec![192, 0, 2, 2, 192, 0, 2, 1]));
+        let custom = |ips| CustomDhcpOption::NtpServers(DhcpV4NtpOptionConfig::Custom { ips });
+        let ip = Ipv4Addr::new(192, 0, 2, 1);
+        assert!(custom(vec![ip; 63]).validate().is_ok());
+        for invalid in [vec![], vec![ip; 64], vec![Ipv4Addr::LOCALHOST], vec![Ipv4Addr::BROADCAST]]
+        {
+            assert!(custom(invalid).validate().is_err());
+        }
+    }
 
     #[test]
     fn serde_tftp_server_name() {

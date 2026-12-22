@@ -16,6 +16,14 @@ export default {
   duplicate_option_check:
     "Duplicate option types found. Please fix before saving",
   invalid_option_check: "Invalid DHCP option value. Please fix before saving",
+  option_ntp: {
+    use_local: "Use this DHCP server’s address",
+    use_custom: "Custom NTP servers",
+    local_hint:
+      "Advertise this DHCP server’s IPv4 address. Enable the NTP server separately in Time Synchronization.",
+    custom_hint:
+      "Enter 1 to 63 IPv4 addresses in preference order. Press Enter after each address.",
+  },
   option_dnr: {
     use_local: "Use Local DoH",
     use_custom: "Custom DoH",

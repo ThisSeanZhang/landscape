@@ -16,6 +16,7 @@ export default {
   "dhcp.empty_option_value": "{option} 不能为空",
   "dhcp.non_ascii_option_value": "{option} 仅允许包含 ASCII 字符",
   "dhcp.option_value_too_long": "{option} 长度过长（{len} 字节，上限 {max}）",
+  "dhcp.invalid_ntp_servers": "选项 42 需要 1 至 63 个有效的单播 IPv4 地址",
   "dhcp.invalid_vendor_hex": "VendorExtensions 必须是偶数长度的十六进制字符串",
   "dhcp.invalid_relay_agent_info":
     "RelayAgentInformation 内容为空或超过 255 字节上限",

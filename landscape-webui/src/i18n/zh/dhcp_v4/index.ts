@@ -14,6 +14,13 @@ export default {
   invalid_ipv4_check: "请输入有效的 IPv4 地址和掩码后再保存",
   duplicate_option_check: "存在重复的 Option 类型，请修改后再保存",
   invalid_option_check: "存在无效的 DHCP Option 值，请修改后再保存",
+  option_ntp: {
+    use_local: "使用本机 DHCP 服务地址",
+    use_custom: "自定义 NTP 服务器",
+    local_hint:
+      "下发当前 DHCP 服务的 IPv4 地址。请在时间同步配置中单独开启 NTP 授时。",
+    custom_hint: "按优先顺序输入 1 至 63 个 IPv4 地址，按回车确认。",
+  },
   option_dnr: {
     use_local: "使用本机 DoH",
     use_custom: "自定义 DoH",

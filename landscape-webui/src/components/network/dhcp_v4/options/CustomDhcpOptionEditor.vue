@@ -4,10 +4,12 @@ import DHCPOptionTFTPServer from "./DHCPOptionTFTPServer.vue";
 import DHCPOptionBootfileName from "./DHCPOptionBootfileName.vue";
 import DHCPOptionVendorExtensions from "./DHCPOptionVendorExtensions.vue";
 import DHCPOptionRelayAgentInfo from "./DHCPOptionRelayAgentInfo.vue";
+import DHCPOptionNtp from "./DHCPOptionNtp.vue";
 import DHCPOptionDnr from "./DHCPOptionDnr.vue";
 import type {
   CustomDhcpOption,
   DhcpV4DnrOptionConfig,
+  DhcpV4NtpOptionConfig,
   RelayAgentInfo,
 } from "@landscape-router/types/api/schemas";
 
@@ -16,6 +18,7 @@ const model = defineModel<CustomDhcpOption[]>({ required: true });
 const typeOptions = [
   { label: "TFTP Server Name (66)", value: "TFTPServerName" as const },
   { label: "Bootfile Name (67)", value: "BootfileName" as const },
+  { label: "NTP Servers (42)", value: "NtpServers" as const },
   { label: "Vendor Extensions (43)", value: "VendorExtensions" as const },
   { label: "Relay Agent Info (82)", value: "RelayAgentInformation" as const },
   { label: "Encrypted DNS Discovery (162)", value: "Dnr" as const },
@@ -73,6 +76,13 @@ const validationErrors = computed(() => {
       continue;
     }
 
+    if (key === "NtpServers") {
+      if (!isValidNtp(value as DhcpV4NtpOptionConfig)) {
+        errors.push("Option 42 requires 1 to 63 unicast IPv4 addresses");
+      }
+      continue;
+    }
+
     if (key === "Dnr") {
       if (value === null || typeof value !== "object" || Array.isArray(value)) {
         errors.push("DNR must be a JSON object");
@@ -123,6 +133,7 @@ function isInvalid(opt: CustomDhcpOption): boolean {
       Object.keys(value).length === 0
     );
   }
+  if (key === "NtpServers") return !isValidNtp(value as DhcpV4NtpOptionConfig);
   if (key === "Dnr") {
     return (
       value === null ||
@@ -142,7 +153,7 @@ function getDefaultValue(
   newType: string,
 ): string | RelayAgentInfo | DhcpV4DnrOptionConfig {
   if (newType === "RelayAgentInformation") return {};
-  if (newType === "Dnr") return { mode: "local" };
+  if (newType === "NtpServers" || newType === "Dnr") return { mode: "local" };
   return "";
 }
 
@@ -158,6 +169,22 @@ function onChangeType(opt: CustomDhcpOption, newType: string): void {
     getDefaultValue(newType);
 }
 
+function isValidNtp(value: DhcpV4NtpOptionConfig): boolean {
+  if (value?.mode === "local") return true;
+  return (
+    value?.mode === "custom" &&
+    Array.isArray(value.ips) &&
+    value.ips.length > 0 &&
+    value.ips.length <= 63 &&
+    value.ips.every(
+      (ip) =>
+        typeof ip === "string" &&
+        !/(^|\.)0\d/.test(ip) &&
+        isValidServerIpv4(ip),
+    )
+  );
+}
+
 function isValidDnr(value: DhcpV4DnrOptionConfig): boolean {
   if (value.mode === "local") return true;
   if (value.mode !== "custom") return false;
@@ -171,7 +198,7 @@ function isValidDnr(value: DhcpV4DnrOptionConfig): boolean {
   if (value.domains?.some((domain) => !isValidDomain(domain))) return false;
   if (value.doh_path && !isValidDohPath(value.doh_path)) return false;
   const ips = value.ips ?? [];
-  return ips.every(isValidDnrIpv4);
+  return ips.every(isValidServerIpv4);
 }
 
 function isValidDomain(domain: string): boolean {
@@ -214,7 +241,7 @@ function isValidDohPath(path: string): boolean {
   return !value.includes("?") && !value.includes("#");
 }
 
-function isValidDnrIpv4(ip: string): boolean {
+function isValidServerIpv4(ip: string): boolean {
   const parts = ip.split(".");
   if (parts.length !== 4) return false;
   const octets = parts.map((part) => {
@@ -265,6 +292,10 @@ function isValidDnrIpv4(ip: string): boolean {
           <DHCPOptionRelayAgentInfo
             v-else-if="getVariant(value) === 'RelayAgentInformation'"
             v-model="value.RelayAgentInformation"
+          />
+          <DHCPOptionNtp
+            v-else-if="getVariant(value) === 'NtpServers'"
+            v-model="value.NtpServers"
           />
           <DHCPOptionDnr
             v-else-if="getVariant(value) === 'Dnr'"
