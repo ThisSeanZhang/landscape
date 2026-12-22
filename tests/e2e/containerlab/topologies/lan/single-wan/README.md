@@ -22,7 +22,9 @@ source tests/e2e/containerlab/topologies/lan/single-wan/config.sh
 target/debug/landscape-webserver config --stdout "${single_wan_config_args[@]}"
 ```
 
-[VLAN 父接口](../../../cases/lan/vlan-parent/README.md)、[IPv6](../../../cases/lan/ipv6/README.md)和 [DNS 负缓存](../../../cases/dns/negative-cache/README.md)仍通过 `run_single_wan_lab_with_toml` 将附加配置拼到[固定 UUID 的基础配置](landscape_init.toml)后。[多 LAN 拓扑](../multi/README.md)也复用这份基础配置。直接向 CLI 输出追加 TOML 可能导致重复表或失效的 UUID 引用。
+[VLAN 父接口](../../../cases/lan/vlan-parent/README.md)用例通过 `run_single_wan_lab --external-iface trunk0` 登记额外的未分区接口，启动后再用 API 绑定外部网桥。
+
+[IPv6](../../../cases/lan/ipv6/README.md) 和 [DNS 负缓存](../../../cases/dns/negative-cache/README.md)仍通过 `run_single_wan_lab_with_toml` 将附加配置拼到[固定 UUID 的基础配置](landscape_init.toml)后。[多 LAN 拓扑](../multi/README.md)也复用这份基础配置。直接向 CLI 输出追加 TOML 可能导致重复表或失效的 UUID 引用。
 
 入口先通过管理 API 确认 lan0 和 wan0 存在，确认 ld_sw.10 已配置网关地址，再检查两个接口上 Landscape 的 TC ingress 程序。使用此拓扑的可运行用例包括[静态 IPv4 转发](../../../cases/lan/static-forward/README.md)、[DHCPv4 首次获租](../../../cases/lan/dhcp-acquire/README.md)、[DHCPv4 续租](../../../cases/lan/dhcp-renew/README.md)、[SLAAC 与 IPv6 DNS](../../../cases/lan/ipv6/README.md)和[ACME DNS-01 签发](../../../cases/acme/dns-01/README.md)。
 
