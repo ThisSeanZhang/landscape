@@ -1,17 +1,23 @@
-use std::{collections::HashSet, net::Ipv4Addr};
+use std::{collections::HashMap, net::Ipv4Addr};
 
 use crate::{
     domain::iface::{IfaceZoneType, VLAN_ID_MAX, VLAN_ID_MIN},
     domain::init::InitConfig,
     domain::lan::{
         dhcpv4::config::{DHCPv4ServerConfig, DHCPv4ServiceConfig},
+        ipv6::{
+            IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig,
+            PrefixParentSource, RaPrefixConfig,
+            config::{default_lifetime, ra_flag_default},
+        },
         network::{LanNetworkConfig, LanNetworkMemberConfig, LanNetworkMode, is_switch_iface},
     },
+    domain::wan::ipv6_pd::DEFAULT_EXPECTED_PD_LEN,
     utils::id::gen_database_uuid,
 };
 
 use super::{
-    ConfigCliArgs, ConfigCliError, DEFAULT_LAN_IP,
+    ConfigCliArgs, ConfigCliError, DEFAULT_LAN_IP, LanIpv6Mode,
     generate::{external_iface, parse_ipv4_cidr},
 };
 
@@ -28,6 +34,9 @@ impl ConfigCliArgs {
         if self.no_lan_dhcp && self.lan_ip.is_some() {
             return Err(ConfigCliError::LanIpWithoutDhcp);
         }
+        if !self.lan_tagged_member.is_empty() && self.lan_vid.is_none() {
+            return Err(ConfigCliError::MissingLanVid);
+        }
         let mode = match self.lan_vid {
             Some(vid @ VLAN_ID_MIN..=VLAN_ID_MAX) => LanNetworkMode::VlanFiltering { vid, pcp: 0 },
             Some(vid) => return Err(ConfigCliError::InvalidLanVid(vid)),
@@ -43,9 +52,14 @@ impl ConfigCliArgs {
             update_at: now,
         });
 
-        let mut seen = HashSet::new();
-        for member in &self.lan_member {
-            if !seen.insert(member) {
+        let mut seen = HashMap::new();
+        let untagged = self.lan_member.iter().map(|name| (name, false));
+        let tagged = self.lan_tagged_member.iter().map(|name| (name, true));
+        for (member, tagged) in untagged.chain(tagged) {
+            if let Some(previous) = seen.insert(member, tagged) {
+                if previous != tagged {
+                    return Err(ConfigCliError::ConflictingLanMember(member.clone()));
+                }
                 continue;
             }
             let conflicts_with_lan =
@@ -58,12 +72,20 @@ impl ConfigCliArgs {
             init.lan_network_members.push(LanNetworkMemberConfig {
                 lan_network_id,
                 iface_name: member.clone(),
-                tagged: false,
+                tagged,
                 update_at: now,
             });
         }
         if !self.no_lan_dhcp {
             init.dhcpv4_services.push(self.build_dhcp_config(lan_network_id, now)?);
+        }
+        if let Some(LanIpv6Mode::Slaac) = self.lan_ipv6 {
+            init.lan_ipv6s.push(LanIPv6ServiceConfigV2 {
+                lan_network_id,
+                enable: true,
+                config: build_slaac_config(init)?,
+                update_at: now,
+            });
         }
         Ok(())
     }
@@ -97,6 +119,44 @@ impl ConfigCliArgs {
             update_at: now,
         })
     }
+}
+
+fn build_slaac_config(init: &InitConfig) -> Result<LanIPv6ConfigV2, ConfigCliError> {
+    let link = init
+        .wan_links
+        .first()
+        .filter(|link| link.session.pd_active())
+        .ok_or(ConfigCliError::MissingSlaacParent)?;
+    let expected_pd_len_snapshot =
+        link.session.pd.expected_pd_len.unwrap_or(DEFAULT_EXPECTED_PD_LEN);
+    if expected_pd_len_snapshot >= 64 {
+        return Err(ConfigCliError::InsufficientPdSpace);
+    }
+    let lifetime = default_lifetime();
+    Ok(LanIPv6ConfigV2 {
+        mode: IPv6ServiceMode::Slaac,
+        ad_interval: lifetime,
+        lifetime,
+        ra_flag: ra_flag_default(),
+        prefix_groups: vec![LanPrefixGroupConfig {
+            group_id: "wan-pd".into(),
+            parent: PrefixParentSource::Pd {
+                link_id: link.id,
+                depend_iface: link.section_iface_name().into(),
+                expected_pd_len_snapshot,
+            },
+            // The first /64 (index 0) belongs to the WAN.
+            ra: Some(RaPrefixConfig {
+                pool_index: 1,
+                preferred_lifetime: lifetime,
+                valid_lifetime: lifetime * 2,
+            }),
+            na: None,
+            pd: None,
+        }],
+        dhcpv6: None,
+        rdnss_link_local_only: false,
+    })
 }
 
 fn parse_dhcp_range(raw: &str) -> Result<(Ipv4Addr, Option<Ipv4Addr>), ConfigCliError> {

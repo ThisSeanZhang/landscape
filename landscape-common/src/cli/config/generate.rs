@@ -147,11 +147,12 @@ pub(super) fn parse_ipv4_cidr(raw: &str) -> Result<(Ipv4Addr, u8), ConfigCliErro
 mod tests {
     use super::*;
     use crate::{
-        cli::config::{DEFAULT_LAN_IP, DEFAULT_PPPD_IFACE, DEFAULT_PPPOE_MTU},
+        cli::config::{DEFAULT_LAN_IP, DEFAULT_PPPD_IFACE, DEFAULT_PPPOE_MTU, LanIpv6Mode},
+        domain::lan::ipv6::PrefixParentSource,
         domain::lan::network::LanNetworkMode,
         domain::static_nat::{config::StaticMapPair, config4::StaticNatV4Target},
         domain::wan::{
-            link::{WanLinkKind, WanLinkV4Model},
+            link::{WanLinkKind, WanLinkV4Model, WanLinkVlanConfig},
             pppd::PPPoEPlugin,
         },
     };
@@ -183,6 +184,9 @@ mod tests {
 
         assert_eq!(init.wan_links.len(), 1);
         let link = &init.wan_links[0];
+        assert_eq!(link.vlan, WanLinkVlanConfig::None);
+        assert!(!link.session.pd.enable);
+        assert!(init.lan_ipv6s.is_empty());
         assert_eq!(link.attach_iface_name, "eth0");
         assert!(matches!(link.session.kind, WanLinkKind::Ethernet));
         assert!(link.session.v4.enable);
@@ -769,6 +773,127 @@ mod tests {
         args.enable = vec!["mss-clamp".to_string()];
         let init = args.build_init_config().unwrap();
         assert!(init.wan_links[0].mss.enable);
+    }
+
+    #[test]
+    fn single_wan_vlan_checks_vid_priority_and_pppd() {
+        let mut args = base_args();
+        for (vid, pcp) in [(1, None), (4094, Some(7))] {
+            args.wan_vid = Some(vid);
+            args.wan_pcp = pcp;
+            let init = args.build_init_config().unwrap();
+            assert_eq!(
+                init.wan_links[0].vlan,
+                WanLinkVlanConfig::Single { vid, pcp: pcp.unwrap_or(0) }
+            );
+        }
+        for (vid, pcp) in [(0, 0), (4095, 0), (41, 8)] {
+            args.wan_vid = Some(vid);
+            args.wan_pcp = Some(pcp);
+            assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidWanConfig(_))));
+        }
+        args.wan_vid = None;
+        args.wan_pcp = Some(0);
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::MissingWanVid)));
+
+        args.wan_vid = Some(41);
+        args.pppoe_username = Some("user".into());
+        args.pppoe_password = Some("pass".into());
+        args.wan_mode = WanMode::Pppoe;
+        let init = args.build_init_config().unwrap();
+        assert_eq!(init.wan_links[0].vlan, WanLinkVlanConfig::Single { vid: 41, pcp: 0 });
+        args.wan_mode = WanMode::Pppd;
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidWanConfig(_))));
+    }
+
+    #[test]
+    fn tagged_members_share_lan_identity_and_reject_conflicting_roles() {
+        let mut args = ConfigCliArgs {
+            lan_member: vec!["lan0".into()],
+            lan_tagged_member: vec!["lan1".into(), "lan1".into(), "lan2".into()],
+            ..base_args()
+        };
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::MissingLanVid)));
+        args.lan_vid = Some(10);
+        let init = args.build_init_config().unwrap();
+        let members: Vec<_> = init
+            .lan_network_members
+            .iter()
+            .map(|m| {
+                assert_eq!(m.lan_network_id, init.lan_networks[0].id);
+                (m.iface_name.as_str(), m.tagged)
+            })
+            .collect();
+        assert_eq!(members, [("lan0", false), ("lan1", true), ("lan2", true)]);
+        assert_eq!(init.ifaces.len(), 4);
+        args.lan_tagged_member = vec!["lan0".into()];
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::ConflictingLanMember(_))));
+        for name in ["eth0", "ld_sw", "ld_sw.10"] {
+            args.lan_tagged_member = vec![name.into()];
+            assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidLanMember(_))));
+        }
+    }
+
+    #[test]
+    fn pd_only_wan_uses_local_unicast_identity_and_respects_default_route() {
+        let mut args = ConfigCliArgs {
+            wan_mode: WanMode::None,
+            wan_pd: true,
+            no_wan_default_route: true,
+            ..base_args()
+        };
+        let init = args.build_init_config().unwrap();
+        let session = &init.wan_links[0].session;
+        assert!(!session.ipv4_active());
+        assert!(session.pd_active());
+        assert!(!session.pd.default_router);
+        assert!(session.pd.mac.is_local() && session.pd.mac.is_unicast());
+        for mac in ["00:00:00:00:00:00", "01:00:00:00:00:01", "1:2:3:4:5:6", "zz:00:00:00:00:01"] {
+            args.wan_pd_mac = Some(mac.into());
+            assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidPdMac)));
+        }
+        args.wan_pd_mac = None;
+        for len in [55, 65] {
+            args.wan_pd_len = Some(len);
+            assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidWanConfig(_))));
+        }
+        args.wan_pd_len = Some(64);
+        args.build_init_config().unwrap();
+        args.lan_ipv6 = Some(LanIpv6Mode::Slaac);
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::InsufficientPdSpace)));
+    }
+
+    #[test]
+    fn slaac_uses_the_pppd_session_and_tracks_the_pd_length() {
+        let mut args = ConfigCliArgs {
+            wan_mode: WanMode::Pppd,
+            pppoe_username: Some("user".into()),
+            pppoe_password: Some("pass".into()),
+            pppd_iface: "ppp9".into(),
+            lan_ipv6: Some(LanIpv6Mode::Slaac),
+            no_lan_dhcp: true,
+            ..base_args()
+        };
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::MissingSlaacParent)));
+        args.wan_pd = true;
+        for len in [None, Some(56), Some(63)] {
+            args.wan_pd_len = len;
+            let init = args.build_init_config().unwrap();
+            let link = &init.wan_links[0];
+            assert!(link.session.pd.default_router);
+            let group = &init.lan_ipv6s[0].config.prefix_groups[0];
+            assert_eq!(
+                group.parent,
+                PrefixParentSource::Pd {
+                    link_id: link.id,
+                    depend_iface: "ppp9".into(),
+                    expected_pd_len_snapshot: len.unwrap_or(60),
+                }
+            );
+            assert_eq!(group.ra.as_ref().unwrap().pool_index, 1);
+        }
+        args.wan_iface = None;
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::MissingSlaacParent)));
     }
 
     #[test]

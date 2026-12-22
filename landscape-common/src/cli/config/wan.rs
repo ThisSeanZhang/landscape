@@ -8,9 +8,11 @@ use crate::{
     },
     domain::wan::link::{
         WanLinkConfig, WanLinkFirewallConfig, WanLinkHealthCheckConfig, WanLinkKind,
-        WanLinkMssConfig, WanLinkNatConfig, WanLinkV4Config, WanLinkV4Model,
+        WanLinkMssConfig, WanLinkNatConfig, WanLinkPdConfig, WanLinkV4Config, WanLinkV4Model,
+        WanLinkVlanConfig,
     },
     domain::wan::{nat::config::NatConfig, route::RouteWanServiceConfig},
+    net::MacAddr,
     utils::id::gen_database_uuid,
 };
 
@@ -94,7 +96,11 @@ impl ConfigCliArgs {
                 v4: WanLinkV4Config::default(),
                 pd: Default::default(),
             },
-            vlan: Default::default(),
+            vlan: match (self.wan_vid, self.wan_pcp) {
+                (Some(vid), pcp) => WanLinkVlanConfig::Single { vid, pcp: pcp.unwrap_or_default() },
+                (None, Some(_)) => return Err(ConfigCliError::MissingWanVid),
+                (None, None) => WanLinkVlanConfig::None,
+            },
             nat: WanLinkNatConfig::default(),
             firewall: WanLinkFirewallConfig::default(),
             mss: WanLinkMssConfig::default(),
@@ -164,6 +170,19 @@ impl ConfigCliArgs {
             WanMode::None => {}
         }
 
+        if self.wan_pd {
+            link.session.pd = WanLinkPdConfig {
+                enable: true,
+                default_router: self.default_route(),
+                mac: self.pd_client_mac(link.id)?,
+                expected_pd_len: self.wan_pd_len,
+            };
+        } else if self.wan_pd_len.is_some() {
+            return Err(ConfigCliError::MissingWanPd("wan-pd-len"));
+        } else if self.wan_pd_mac.is_some() {
+            return Err(ConfigCliError::MissingWanPd("wan-pd-mac"));
+        }
+
         if enabled.contains(&"nat") {
             let defaults = NatConfig::default();
             link.nat = WanLinkNatConfig {
@@ -183,7 +202,25 @@ impl ConfigCliArgs {
             };
         }
 
+        link.validate().map_err(|e| ConfigCliError::InvalidWanConfig(e.to_string()))?;
         Ok(link)
+    }
+
+    fn pd_client_mac(&self, link_id: uuid::Uuid) -> Result<MacAddr, ConfigCliError> {
+        let Some(raw) = &self.wan_pd_mac else {
+            // Derive a local unicast DUID-LL identity without probing the deployment host.
+            let [a, b, c, d, e, f, ..] = *link_id.as_bytes();
+            return Ok(MacAddr::new((a & 0xfc) | 0x02, b, c, d, e, f));
+        };
+        if !raw
+            .split(':')
+            .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(ConfigCliError::InvalidPdMac);
+        }
+        MacAddr::from_str(raw)
+            .filter(|mac| !mac.is_zero() && mac.is_unicast())
+            .ok_or(ConfigCliError::InvalidPdMac)
     }
 
     fn parse_static_nat_pairs(&self) -> Result<Vec<StaticMapPair>, ConfigCliError> {

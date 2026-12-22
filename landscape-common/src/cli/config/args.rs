@@ -19,6 +19,11 @@ pub enum WanMode {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LanIpv6Mode {
+    Slaac,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 pub enum PppdPluginArg {
     #[default]
@@ -87,8 +92,15 @@ pub struct ConfigCliArgs {
     #[arg(long, value_name = "NAME")]
     pub wan_iface: Option<String>,
 
-    /// WAN address acquisition mode (`none` registers the interface without
-    /// configuring an address)
+    /// Single WAN VLAN tag (1-4094, unsupported with pppd)
+    #[arg(long, value_name = "VID")]
+    pub wan_vid: Option<u16>,
+
+    /// Priority for --wan-vid (0-7, default: 0)
+    #[arg(long, value_name = "PCP")]
+    pub wan_pcp: Option<u8>,
+
+    /// WAN IPv4 mode (`none` skips IPv4 and still allows --wan-pd)
     #[arg(long, value_enum, default_value_t = WanMode::Dhcp)]
     pub wan_mode: WanMode,
 
@@ -103,6 +115,18 @@ pub struct ConfigCliArgs {
     /// Static WAN IPv6 address
     #[arg(long, value_name = "ADDR")]
     pub wan_ipv6: Option<Ipv6Addr>,
+
+    /// Enable DHCPv6 prefix delegation on the WAN, independently of IPv4
+    #[arg(long)]
+    pub wan_pd: bool,
+
+    /// Expected prefix length for --wan-pd (56-64, default: 60)
+    #[arg(long, value_name = "LEN")]
+    pub wan_pd_len: Option<u8>,
+
+    /// Unicast MAC for the --wan-pd client ID (default: generated once per configuration)
+    #[arg(long, value_name = "MAC")]
+    pub wan_pd_mac: Option<String>,
 
     /// Do not install a default route for the WAN interface
     #[arg(long)]
@@ -157,6 +181,14 @@ pub struct ConfigCliArgs {
     #[arg(long = "lan-member", value_name = "NAME")]
     pub lan_member: Vec<String>,
 
+    /// Tagged LAN member interface (repeatable, requires --lan-vid)
+    #[arg(long, value_name = "NAME")]
+    pub lan_tagged_member: Vec<String>,
+
+    /// Advertise a /64 from --wan-pd on the LAN (requires a /56 to /63 delegation)
+    #[arg(long, value_enum)]
+    pub lan_ipv6: Option<LanIpv6Mode>,
+
     /// Skip the LAN DHCPv4 server and its IPv4 address. Conflicts with --lan-ip.
     #[arg(long)]
     pub no_lan_dhcp: bool,
@@ -191,10 +223,15 @@ impl Default for ConfigCliArgs {
             admin_pass: None,
             external_iface: Vec::new(),
             wan_iface: None,
+            wan_vid: None,
+            wan_pcp: None,
             wan_mode: WanMode::Dhcp,
             wan_ip: None,
             wan_gateway: None,
             wan_ipv6: None,
+            wan_pd: false,
+            wan_pd_len: None,
+            wan_pd_mac: None,
             no_wan_default_route: false,
             pppoe_username: None,
             pppoe_password: None,
@@ -207,6 +244,8 @@ impl Default for ConfigCliArgs {
             lan_vid: None,
             lan_ip: None,
             lan_member: Vec::new(),
+            lan_tagged_member: Vec::new(),
+            lan_ipv6: None,
             no_lan_dhcp: false,
             lan_dhcp_range: None,
             lan_dhcp_lease: None,

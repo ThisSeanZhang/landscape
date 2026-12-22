@@ -13,7 +13,7 @@ mod lan;
 mod output;
 mod wan;
 
-pub use args::{ConfigCliArgs, PppdPluginArg, WanMode};
+pub use args::{ConfigCliArgs, LanIpv6Mode, PppdPluginArg, WanMode};
 pub use error::ConfigCliError;
 pub use output::{ConfigOutput, render_init_config, write_init_config_file};
 
@@ -119,6 +119,11 @@ mod tests {
             "admin-pass",
             "external-iface",
             "wan-iface",
+            "wan-vid",
+            "wan-pcp",
+            "wan-pd",
+            "wan-pd-len",
+            "wan-pd-mac",
             "wan-mode",
             "wan-ip",
             "wan-gateway",
@@ -135,6 +140,8 @@ mod tests {
             "lan-vid",
             "lan-ip",
             "lan-member",
+            "lan-tagged-member",
+            "lan-ipv6",
             "no-lan-dhcp",
             "lan-dhcp-range",
             "lan-dhcp-lease",
@@ -169,6 +176,7 @@ mod tests {
     #[test]
     fn config_cli_enums_are_locked() {
         let cmd = config_command();
+        assert_eq!(possible_values(&cmd, "lan-ipv6"), BTreeSet::from(["slaac".to_string()]));
         assert_eq!(
             possible_values(&cmd, "wan-mode"),
             BTreeSet::from(["dhcp", "static", "pppoe", "pppd", "none"].map(str::to_string))

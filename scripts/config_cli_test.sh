@@ -93,6 +93,8 @@ run "help" 0 --help
 assert_has "help lists flags" "$OUT" \
   "--external-iface" "--wan-mode" "--lan-name" "--lan-vid" "--pppoe-username" "--pppd-plugin" "--lan-dhcp-range" "--enable"
 assert_not_has "help hides legacy LAN alias" "$OUT" "--lan-iface"
+assert_has "help lists VLAN and IPv6 flags" "$OUT" "--wan-vid" "--wan-pcp" "--wan-pd" \
+  "--wan-pd-len" "--wan-pd-mac" "--lan-tagged-member" "--lan-ipv6"
 
 echo "== generation =="
 run "external interfaces" 0 --external-iface trunk0 --external-iface trunk1 --stdout
@@ -192,6 +194,21 @@ assert_not_has "VLAN filtering: no dedicated bridge" "$OUT" 'create_bridge'
 run "invalid LAN VID" 1 --lan-name Home --lan-vid 4095 --stdout
 assert_has "invalid LAN VID message" "$OUT" '--lan-vid' '1 and 4094'
 
+run "tagged dual-stack deployment" 0 --wan-iface wan0 --wan-mode static \
+  --wan-ip 198.51.100.2/24 --wan-gateway 198.51.100.1 --wan-vid 41 --wan-pcp 3 \
+  --wan-pd --wan-pd-len 56 --wan-pd-mac 02:00:00:00:00:41 --lan-name Home --lan-vid 10 \
+  --lan-member lan0 --lan-tagged-member lan1 --lan-ipv6 slaac --stdout
+assert_has "WAN tag and PD" "$OUT" $'[wan_links.vlan]\nt = "single"\nvid = 41\npcp = 3' \
+  $'[wan_links.session.pd]\nenable = true\ndefault_router = true' 'mac = "02:00:00:00:00:41"' 'expected_pd_len = 56'
+assert_has "LAN members and delegated prefix" "$OUT" $'iface_name = "lan0"\ntagged = false' \
+  $'iface_name = "lan1"\ntagged = true' 'mode = "slaac"' 'expected_pd_len_snapshot = 56' 'pool_index = 1'
+
+run "PD only" 0 --wan-iface wan0 --wan-mode none --wan-pd --no-wan-default-route --stdout
+assert_has "PD without default route" "$OUT" $'[wan_links.session.pd]\nenable = true\ndefault_router = false'
+run "absent sides ignore VLAN and IPv6 flags" 0 --wan-pcp 5 --wan-pd-len 56 \
+  --lan-tagged-member lan0 --lan-ipv6 slaac --stdout
+assert_not_has "absent sides: no links or networks" "$OUT" '[[wan_links]]' '[[lan_networks]]' '[[lan_ipv6s]]'
+
 run "dhcp explicit mss" 0 --wan-iface eth0 --lan-name br_lan --enable mss-clamp --stdout
 assert_has "dhcp explicit mss-clamp" "$OUT" 'clamp_size = 1492'
 
@@ -287,6 +304,20 @@ assert_has "none+iface: wan registered" "$OUT" 'name = "eth0"' 'zone_type = "wan
 assert_not_has "none+iface: no address config" "$OUT" 't = "dhcp_client"' 't = "static"' 't = "ipcp"'
 
 echo "== validation errors =="
+run "PCP without VID" 1 --wan-iface wan0 --wan-pcp 0 --stdout
+assert_has "PCP requires VID" "$OUT" "--wan-pcp" "--wan-vid"
+run "pppd VLAN" 1 --wan-iface wan0 --wan-mode pppd --pppoe-username u --pppoe-password p --wan-vid 41 --stdout
+assert_has "pppd VLAN error" "$OUT" "VLAN" "PPPD"
+run "untagged and tagged" 1 --lan-name Home --lan-vid 10 --lan-member lan0 --lan-tagged-member lan0 --stdout
+assert_has "member conflict" "$OUT" "--lan-member" "--lan-tagged-member"
+run "PD length without PD" 1 --wan-iface wan0 --wan-pd-len 56 --stdout
+assert_has "PD length requires PD" "$OUT" "--wan-pd-len requires --wan-pd"
+run "PD MAC without PD" 1 --wan-iface wan0 --wan-pd-mac 02:00:00:00:00:41 --stdout
+assert_has "PD MAC requires PD" "$OUT" "--wan-pd-mac requires --wan-pd"
+run "SLAAC without PD" 1 --wan-iface wan0 --lan-name Home --lan-ipv6 slaac --stdout
+assert_has "SLAAC requires PD" "$OUT" "--lan-ipv6 slaac" "--wan-pd"
+run "SLAAC with /64" 1 --wan-iface wan0 --wan-pd --wan-pd-len 64 --lan-name Home --lan-ipv6 slaac --stdout
+assert_has "SLAAC prefix capacity" "$OUT" "--wan-pd-len" "56-63"
 run "lan ip without dhcp" 1 --lan-name Home --lan-ip 192.0.2.1/24 --no-lan-dhcp --stdout
 assert_has "lan ip without dhcp error" "$OUT" "--lan-ip" "--no-lan-dhcp"
 run "empty admin-user" 1 --wan-iface eth0 --lan-name br_lan --admin-user ""

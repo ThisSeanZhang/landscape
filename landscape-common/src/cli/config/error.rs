@@ -10,6 +10,14 @@ pub enum ConfigCliError {
     MissingWanIp,
     #[error("--wan-gateway is required for --wan-mode static")]
     MissingWanGateway,
+    #[error("--wan-pcp requires --wan-vid")]
+    MissingWanVid,
+    #[error("invalid WAN configuration: {0}")]
+    InvalidWanConfig(String),
+    #[error("--{0} requires --wan-pd")]
+    MissingWanPd(&'static str),
+    #[error("--wan-pd-mac must be a nonzero unicast MAC in xx:xx:xx:xx:xx:xx format")]
+    InvalidPdMac,
     #[error("--pppoe-username and --pppoe-password are required for --wan-mode {0}")]
     MissingPppoeCredentials(&'static str),
     #[error("--pppoe-mtu must be between 576 and 1492, got {0}")]
@@ -34,6 +42,16 @@ pub enum ConfigCliError {
     InvalidStaticNatConfig(String),
     #[error("--lan-vid must be between 1 and 4094, got {0}")]
     InvalidLanVid(u16),
+    #[error("--lan-tagged-member requires --lan-vid")]
+    MissingLanVid,
+    #[error("interface '{0}' cannot be both --lan-member and --lan-tagged-member")]
+    ConflictingLanMember(String),
+    #[error("--lan-ipv6 slaac requires --wan-iface and --wan-pd")]
+    MissingSlaacParent,
+    #[error(
+        "--lan-ipv6 slaac requires --wan-pd-len 56-63 because the first /64 is reserved for WAN"
+    )]
+    InsufficientPdSpace,
     #[error(
         "--lan-ip cannot be used with --no-lan-dhcp because DHCPv4 manages the LAN IPv4 address"
     )]

@@ -1,11 +1,17 @@
 use landscape_common::database::store::InternalConfigStore;
 use landscape_common::{
     INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
-    cli::{ConfigCliArgs, config::WanMode, web::WebCommArgs},
+    cli::{
+        ConfigCliArgs,
+        config::{LanIpv6Mode, WanMode},
+        web::WebCommArgs,
+    },
     database::store::ConfigStore,
     domain::gateway::{GatewayRuleConfigError, HttpUpstreamRuleConfig, ProxyRequestHeader},
     domain::iface::{IfaceZoneType, NetworkIfaceConfig},
     domain::init::{InitConfig, InitConfigError},
+    domain::lan::ipv6::{IPv6ServiceMode, PrefixParentSource},
+    domain::wan::link::WanLinkVlanConfig,
     system::config::RuntimeConfig,
 };
 use landscape_database::provider::LandscapeDBServiceProvider;
@@ -40,6 +46,46 @@ async fn generated_single_wan_config_passes_startup_import() {
     assert_eq!(init.dhcpv4_services[0].lan_network_id, lan.id);
     assert_eq!(init.route_wans[0].iface_name, "wan0");
     assert!(init.wan_links[0].nat.enable);
+}
+
+#[tokio::test]
+async fn generated_vlan_and_slaac_bindings_survive_startup_import() {
+    let home = tempfile::tempdir().unwrap();
+    let args = ConfigCliArgs {
+        dir: Some(home.path().into()),
+        wan_iface: Some("wan0".into()),
+        wan_vid: Some(41),
+        wan_pcp: Some(3),
+        wan_pd: true,
+        wan_pd_len: Some(56),
+        wan_pd_mac: Some("02:00:00:00:00:41".into()),
+        lan_name: Some("Home".into()),
+        lan_vid: Some(10),
+        lan_tagged_member: vec!["lan0".into()],
+        lan_ipv6: Some(LanIpv6Mode::Slaac),
+        ..Default::default()
+    };
+    run_config_cli(&args).await.unwrap();
+    let parsed = landscape::boot::boot_check(home.path()).unwrap().unwrap();
+    let init = landscape::boot::prepare_init_config_import(parsed).await.unwrap();
+    let link = &init.wan_links[0];
+    assert_eq!(link.vlan, WanLinkVlanConfig::Single { vid: 41, pcp: 3 });
+    assert!(link.session.pd_active());
+    assert_eq!(link.session.pd.mac.to_string(), "02:00:00:00:00:41");
+    let member = &init.lan_network_members[0];
+    assert!(member.tagged);
+    assert_eq!(member.lan_network_id, init.lan_networks[0].id);
+    let slaac = &init.lan_ipv6s[0];
+    assert_eq!(slaac.lan_network_id, member.lan_network_id);
+    assert_eq!(slaac.config.mode, IPv6ServiceMode::Slaac);
+    assert_eq!(
+        slaac.config.prefix_groups[0].parent,
+        PrefixParentSource::Pd {
+            link_id: link.id,
+            depend_iface: "wan0".into(),
+            expected_pd_len_snapshot: 56,
+        }
+    );
 }
 
 fn gateway_rule(name: &str) -> HttpUpstreamRuleConfig {

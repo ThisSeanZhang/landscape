@@ -167,7 +167,7 @@ pub struct LanIPv6ConfigV2 {
     pub rdnss_link_local_only: bool,
 }
 
-fn default_lifetime() -> u32 {
+pub(crate) fn default_lifetime() -> u32 {
     300
 }
 
