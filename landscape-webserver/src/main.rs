@@ -19,6 +19,7 @@ use landscape::boot::{
 use landscape_common::{
     VERSION,
     cli::web::{DbAction, LAND_ARGS, LAND_HOME_PATH, LandscapeAction},
+    cli::{ConfigCliArgs, ConfigCliError},
     concurrency::{runtime_thread_name_fn, spawn_task, task_label, thread_name},
     database::error::DbError,
     database::store::ConfigStore,
@@ -360,22 +361,19 @@ fn main() -> Result<(), StartupError> {
     runtime.block_on(async_main())
 }
 
+async fn run_config_cli(args: &ConfigCliArgs) -> Result<(), ConfigCliError> {
+    let candidate = args.build_init_config()?;
+    let prepared = prepare_init_config_import(candidate).await?;
+    args.write_output(&prepared)
+}
+
 async fn async_main() -> Result<(), StartupError> {
-    let home_path = LAND_HOME_PATH.clone();
-
-    let lock_exists = home_path.join(landscape_common::INIT_LOCK_FILE_NAME).exists();
-    let init_exists = home_path.join(landscape_common::INIT_FILE_NAME).exists();
-    let db_exists = home_path.join(landscape_common::LANDSCAPE_DB_SQLITE_NAME).exists();
-
     let args = (*LAND_ARGS).clone();
 
-    // The `config` subcommand only generates a landscape_init.toml. It does not
-    // touch the database, eBPF or the running system, so handle it before any
-    // logging / time-sync side effects.
+    // Import preflight uses only in-memory SQLite. Keep config generation
+    // independent of the live database, initialization lock and logging.
     if let Some(LandscapeAction::Config(config_args)) = &args.action {
-        landscape_common::cli::config::run_config_cli(config_args)
-            .map_err(|e| StartupError::Config(e.to_string()))?;
-        return Ok(());
+        return run_config_cli(config_args).await.map_err(|e| StartupError::Config(e.to_string()));
     }
 
     // Geo pipeline commands are pure file-to-file stages: they must not touch
@@ -391,6 +389,10 @@ async fn async_main() -> Result<(), StartupError> {
         };
     }
 
+    let home_path = LAND_HOME_PATH.clone();
+    let lock_exists = home_path.join(landscape_common::INIT_LOCK_FILE_NAME).exists();
+    let init_exists = home_path.join(landscape_common::INIT_FILE_NAME).exists();
+    let db_exists = home_path.join(landscape_common::LANDSCAPE_DB_SQLITE_NAME).exists();
     let init_config_to_import = if args.action.is_none() { boot_check(&home_path)? } else { None };
     let config = RuntimeConfig::new_with_file_config(
         args.clone(),

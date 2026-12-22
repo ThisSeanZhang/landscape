@@ -7,7 +7,8 @@
 #
 # The binary defaults to target/debug/landscape-webserver (overridable with the
 # first argument or the BIN environment variable). The script only exercises the
-# `config` subcommand, so it never touches the database, eBPF or the network.
+# `config` subcommand. Import preflight uses in-memory SQLite, leaving the
+# live database, eBPF and network untouched.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -220,6 +221,28 @@ fi
 run "re-write without force" 1 --wan-iface eth0 --lan-name br_lan --dir "$WORK"
 assert_has "re-write error message" "$OUT" "already exists" "--force"
 run "re-write with force" 0 --wan-iface eth0 --lan-name br_lan --dir "$WORK" --force
+
+echo "== import preflight =="
+run "preflight: invalid member" 1 --lan-name br_lan --lan-member lo --stdout
+assert_has "preflight: indexed member error" "$OUT" 'lan_network_members[0]' 'lo'
+
+# Each side is valid alone, but a LAN bridge cannot own the WAN interface.
+conflict=(--wan-iface eth0 --lan-name eth0)
+"$BIN" config "${conflict[@]}" --stdout >"$WORK/stdout" 2>"$WORK/stderr"
+RC=$?
+if [[ $RC -eq 1 && ! -s "$WORK/stdout" ]]; then
+  ok "preflight: rejected snapshot emits no TOML"
+else
+  bad "preflight: expected exit 1 and empty stdout" "exit=$RC"
+fi
+assert_has "preflight: conflict reported on stderr" "$(<"$WORK/stderr")" "Invalid init config" "eth0"
+cp "$FILE" "$WORK/original.toml"
+run "preflight: force cannot bypass validation" 1 "${conflict[@]}" --dir "$WORK" --force
+if cmp -s "$WORK/original.toml" "$FILE"; then
+  ok "preflight: original file preserved"
+else
+  bad "preflight: original file changed"
+fi
 
 echo "== silent ignore (absent side) =="
 run "lan-only via omitted wan-iface" 0 --lan-name br_lan --stdout

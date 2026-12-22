@@ -1,7 +1,7 @@
 use landscape_common::database::store::InternalConfigStore;
 use landscape_common::{
     INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
-    cli::web::WebCommArgs,
+    cli::{ConfigCliArgs, config::WanMode, web::WebCommArgs},
     database::store::ConfigStore,
     domain::gateway::{GatewayRuleConfigError, HttpUpstreamRuleConfig, ProxyRequestHeader},
     domain::iface::{IfaceZoneType, NetworkIfaceConfig},
@@ -10,7 +10,37 @@ use landscape_common::{
 };
 use landscape_database::provider::LandscapeDBServiceProvider;
 
-use super::{StartupError, prepare_startup_init};
+use super::{StartupError, prepare_startup_init, run_config_cli};
+
+#[tokio::test]
+async fn generated_single_wan_config_passes_startup_import() {
+    let home = tempfile::tempdir().unwrap();
+    let args = ConfigCliArgs {
+        dir: Some(home.path().to_path_buf()),
+        wan_iface: Some("wan0".into()),
+        wan_mode: WanMode::Static,
+        wan_ip: Some("198.51.100.2/24".into()),
+        wan_gateway: Some("198.51.100.1".parse().unwrap()),
+        lan_name: Some("Home".into()),
+        lan_vid: Some(10),
+        lan_member: vec!["lan0".into()],
+        lan_ip: "192.0.2.1/24".into(),
+        lan_dhcp_range: Some("192.0.2.100-192.0.2.150".into()),
+        lan_dhcp_lease: Some(600),
+        ..Default::default()
+    };
+    run_config_cli(&args).await.unwrap();
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1);
+
+    let parsed = landscape::boot::boot_check(home.path()).unwrap().unwrap();
+    let init = landscape::boot::prepare_init_config_import(parsed).await.unwrap();
+    let lan = &init.lan_networks[0];
+    assert_eq!(lan.iface_name(), "ld_sw.10");
+    assert_eq!(init.lan_network_members[0].lan_network_id, lan.id);
+    assert_eq!(init.dhcpv4_services[0].lan_network_id, lan.id);
+    assert_eq!(init.route_wans[0].iface_name, "wan0");
+    assert!(init.wan_links[0].nat.enable);
+}
 
 fn gateway_rule(name: &str) -> HttpUpstreamRuleConfig {
     serde_json::from_value(serde_json::json!({
