@@ -1166,6 +1166,64 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn slow_upstream_does_not_hold_back_later_tcp_queries() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            use crate::listener::tcp::spawn_tcp_listener;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+            async fn send(stream: &mut tokio::net::TcpStream, id: u16, name: &str) {
+                let mut query = Message::new(id, MessageType::Query, OpCode::Query);
+                query.add_query(Query::query(Name::from_ascii(name).unwrap(), RecordType::A));
+                let bytes = query.to_vec().unwrap();
+                stream.write_u16(bytes.len() as u16).await.unwrap();
+                stream.write_all(&bytes).await.unwrap();
+            }
+            async fn recv(stream: &mut tokio::net::TcpStream) -> Message {
+                let read = async {
+                    let len = stream.read_u16().await.unwrap();
+                    let mut bytes = vec![0; len.into()];
+                    stream.read_exact(&mut bytes).await.unwrap();
+                    Message::from_vec(&bytes).unwrap()
+                };
+                tokio::time::timeout(Duration::from_secs(4), read).await.unwrap()
+            }
+
+            let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            let release = Arc::new(tokio::sync::Notify::new());
+            server.push_udp(ScriptedAction::AnswerOn(release.clone()));
+            let fast = Ipv4Addr::new(10, 0, 0, 1);
+            let handler = make_test_handler(
+                vec![server_rule(&server, true)],
+                vec![test_static_redirect_rule("fast.example.com", vec![fast.into()], 60)],
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut stream =
+                tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+            let (token, tasks) = (CancellationToken::new(), TaskTracker::new());
+            spawn_tcp_listener(1, listener, handler, token.clone(), tasks.clone());
+
+            send(&mut stream, 1, "www.example.com.").await;
+            send(&mut stream, 2, "fast.example.com.").await;
+            // The upstream is held, so only the redirect can answer.
+            assert_eq!(recv(&mut stream).await.id, 2);
+
+            // A client that is done sending still gets the pending answer.
+            stream.shutdown().await.unwrap();
+            release.notify_one();
+            let slow = recv(&mut stream).await;
+            assert_eq!(slow.id, 1);
+            assert_eq!(slow.answers[0].data.to_string(), "1.2.3.4");
+            assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+
+            token.cancel();
+            tasks.close();
+            tokio::time::timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+        }
+
+        #[tokio::test]
         async fn zero_soa_minimum_allows_next_query_to_recover() {
             if !mark_supported_or_fail() {
                 return;
