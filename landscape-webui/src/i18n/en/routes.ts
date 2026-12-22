@@ -34,6 +34,7 @@ export default {
   "ipv6-pd": "Upstream PD Prefix",
   "lan-devices": "IP Allocation",
   routes: "Route Tables (Experimental)",
+  "portal-profiles": "Portal profiles",
   "mac-binding": "Devices",
   domains: "Domains & Certificates",
   ddns: "DDNS",

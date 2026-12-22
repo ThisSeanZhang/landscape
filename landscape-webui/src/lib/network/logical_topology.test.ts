@@ -539,6 +539,7 @@ it("counts a shared interface once and uses per-link status and routes", () => {
     state: "running" as const,
     firewall: stopped,
     health_check: stopped,
+    portal: stopped,
     health_check_v6: stopped,
     ipv4: stopped,
     mss: stopped,
@@ -646,6 +647,7 @@ describe("logical WAN diagnostics", () => {
         firewall: stop,
         mss: stop,
         health_check: stop,
+        portal: stop,
         health_check_v6: stop,
       };
     const input: import("./logical_topology").LogicalGraphInput = {

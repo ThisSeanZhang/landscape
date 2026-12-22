@@ -66,6 +66,7 @@ export class WanLink {
   nat: WithDefaults<NonNullable<WanLinkConfig["nat"]>>;
   firewall: WithDefaults<NonNullable<WanLinkConfig["firewall"]>>;
   mss: WithDefaults<NonNullable<WanLinkConfig["mss"]>>;
+  portal: NonNullable<WanLinkConfig["portal"]>;
   health_check: HealthCheckForm;
   update_at?: number;
 
@@ -101,6 +102,7 @@ export class WanLink {
     };
     this.firewall = obj?.firewall ?? { enable: false };
     this.mss = obj?.mss ?? { enable: false, clamp_size: DEFAULT_CLAMP_SIZE };
+    this.portal = obj?.portal ?? { enable: false };
     this.health_check = obj?.health_check ?? default_health_check();
     this.update_at = obj?.update_at;
   }

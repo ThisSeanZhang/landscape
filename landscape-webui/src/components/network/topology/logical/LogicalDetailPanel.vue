@@ -19,6 +19,7 @@ import {
   formatHealthRuntime,
   formatPdRuntime,
   formatServiceStatus,
+  formatPortalRuntime,
   formatV4Runtime,
   upstreamDnsRows,
   type RuntimeDisplay,
@@ -138,6 +139,12 @@ const runtimeRows = computed(() => {
     });
   }
   rows.push(...upstreamDnsRows(snap.upstream_dns, runtimeRt, runtimeMask));
+  if (link.portal.enable && snap.portal) {
+    rows.push({
+      label: t("network.portal.title"),
+      display: formatPortalRuntime(snap.portal, runtimeRt),
+    });
+  }
   if (link.session.pd.enable) {
     const lease = pdLease(snap.pd);
     if (lease?.wan_ip) {

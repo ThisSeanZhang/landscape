@@ -1,5 +1,6 @@
 import type {
   HealthCheckRuntime,
+  PortalRuntime,
   PdRuntime,
   ServiceStatus,
   V4Runtime,
@@ -21,6 +22,21 @@ const identity_mask: RuntimeMask = (value) => value;
 export interface RuntimeDisplay {
   text: string;
   tone: TagTone;
+}
+
+export function formatPortalRuntime(
+  state: PortalRuntime,
+  t: RuntimeT,
+): RuntimeDisplay {
+  const tone: TagTone =
+    state === "online"
+      ? "success"
+      : state === "rejected" || state === "invalid_config"
+        ? "error"
+        : state === "retry"
+          ? "warning"
+          : "default";
+  return { text: t("network.portal.state." + state), tone };
 }
 
 export function formatV4Runtime(

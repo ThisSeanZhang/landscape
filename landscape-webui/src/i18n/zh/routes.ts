@@ -34,6 +34,7 @@ export default {
   "ipv6-pd": "上游 PD 前缀",
   "lan-devices": "IP 分配情况",
   routes: "路由表（实验性）",
+  "portal-profiles": "Portal 认证模板",
   "mac-binding": "设备管理",
   domains: "域名与证书",
   ddns: "DDNS",

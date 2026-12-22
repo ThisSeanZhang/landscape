@@ -1,5 +1,6 @@
 import type { RouteRecordRaw } from "vue-router";
 import EnrolledDevice from "@/views/network/EnrolledDevice.vue";
+import PortalProfiles from "@/views/network/PortalProfiles.vue";
 import Flow from "@/views/network/Flow.vue";
 import Topology from "@/views/network/Topology.vue";
 import IPv6PD from "@/views/network/status/IPv6PD.vue";
@@ -30,6 +31,11 @@ export const networkRoutes: RouteRecordRaw[] = [
     path: "/flow",
     name: "routes.flow",
     component: Flow,
+  },
+  {
+    path: "/network/portal-profiles",
+    name: "routes.portal-profiles",
+    component: PortalProfiles,
   },
   {
     path: "/mac-binding",

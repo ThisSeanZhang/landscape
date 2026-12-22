@@ -29,6 +29,7 @@ import {
   formatHealthRuntime,
   formatPdRuntime,
   formatServiceStatus,
+  formatPortalRuntime,
   formatV4Runtime,
   upstreamDnsRows,
   type RuntimeDisplay,
@@ -259,6 +260,12 @@ const runtime_rows = computed<RuntimeRow[]>(() => {
   rows.push(
     ...upstreamDnsRows(snapshot.upstream_dns, runtime_rt, runtime_mask),
   );
+  if (link.portal.enable && snapshot.portal) {
+    rows.push({
+      label: t("network.portal.title"),
+      display: formatPortalRuntime(snapshot.portal, runtime_rt),
+    });
+  }
   if (link.session.pd.enable) {
     const lease = pd_lease(snapshot.pd);
     if (lease?.wan_ip) {

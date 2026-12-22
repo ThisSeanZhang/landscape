@@ -195,6 +195,11 @@ const settings = computed(() => {
         summary: wanLinkEnabled(current) ? families.join(" + ") : toggle(false),
       },
       {
+        key: "portal",
+        label: t("network.portal.title"),
+        summary: toggle(current.portal.enable ?? false),
+      },
+      {
         key: "health_check",
         label: t("topology.panel.open_health_check"),
         summary: toggle(current.health_check.enable),
