@@ -12,6 +12,8 @@ use super::{
     PppoeResult, SessionPacket, parse_session_packet,
 };
 
+const MAX_DISCOVERY_DELAY: Duration = Duration::from_secs(15);
+
 /// The session confirmed by PADS.
 #[derive(Clone)]
 pub(crate) struct SessionCtx {
@@ -123,7 +125,7 @@ impl PppoeLink {
                         DiscoveryState::RequestSession { req } => send_padr(config, host_uniq, req, tx).await?,
                     }
                     // RFC 2516 §8. PADI and PADR each start their own backoff.
-                    let delay = Duration::from_secs(DEFAULT_TIMEOUT << retries);
+                    let delay = Duration::from_secs(DEFAULT_TIMEOUT << retries).min(MAX_DISCOVERY_DELAY);
                     timeout_sleep.as_mut().reset(Instant::now() + delay);
                 }
             }

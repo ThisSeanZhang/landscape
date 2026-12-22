@@ -681,13 +681,17 @@ mod integration {
         drop(handle);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_discovery_timeout() {
-        ensure_test_env();
-        tokio::time::pause();
+        check_discovery_timeout(false).await;
+        check_discovery_timeout(true).await;
+    }
 
-        let (mut client_tx, _from_client) = mpsc::channel::<Vec<u8>>(16);
-        let (_to_client, mut client_rx) = mpsc::channel::<Vec<u8>>(16);
+    async fn check_discovery_timeout(send_offer: bool) {
+        ensure_test_env();
+
+        let (mut client_tx, mut from_client) = mpsc::channel::<Vec<u8>>(16);
+        let (to_client, mut client_rx) = mpsc::channel::<Vec<u8>>(16);
         let config = test_config();
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
@@ -698,10 +702,29 @@ mod integration {
                 async move { run(&config, &mut client_tx, &mut client_rx, &status).await },
             );
 
-        // Tokio advances the paused clock through the exponential backoff.
-        let result = handle.await.expect("task should not panic");
+        async fn expect_attempts(rx: &mut mpsc::Receiver<Vec<u8>>, code: u8) -> u32 {
+            let start = tokio::time::Instant::now();
+            let first = rx.recv().await.unwrap();
+            assert_eq!(extract_pppoe_code(&first), Some(code));
+            for at in [3, 9, 21, 36, 51] {
+                assert_eq!(rx.recv().await.unwrap(), first);
+                assert_eq!(start.elapsed().as_secs(), at);
+            }
+            extract_host_uniq(&first).unwrap()
+        }
 
+        let host_uniq = expect_attempts(&mut from_client, 0x09).await;
+        if send_offer {
+            // Offer a session on the last PADI so PADR must restart at 3s.
+            to_client.send(build_pado(host_uniq)).await.unwrap();
+            assert_eq!(expect_attempts(&mut from_client, 0x19).await, host_uniq);
+        }
+
+        let last_send = tokio::time::Instant::now();
+        let result = handle.await.expect("task should not panic");
         assert!(matches!(result, Err(super::super::error::PppoeError::DiscoveryTimeout)));
+        assert_eq!(last_send.elapsed().as_secs(), 15);
+        assert!(from_client.recv().await.is_none());
     }
 
     #[tokio::test]
