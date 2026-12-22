@@ -52,4 +52,4 @@ print(f"PASS SLAAC {hosts}, RA default route and DNS over IPv6 via {sys.argv[1]}
 PY
 }
 
-run_single_wan_lab "$case_dir/slaac.toml"
+run_single_wan_lab_with_toml "$case_dir/slaac.toml"

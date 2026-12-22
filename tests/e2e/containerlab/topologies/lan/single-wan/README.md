@@ -13,7 +13,16 @@ client:eth1 ─── lan0 [ Landscape ] wan0 ─── eth1:wan
 | router 的 wan0 | 198.51.100.2/24，转发流量的 NAT 源地址 |
 | wan 的 eth1 | 198.51.100.1/24，在 TCP 8080 提供 HTTP 服务并记录请求来源 |
 
-节点和接线见[场景拓扑](topology.clab.yml)，路由、NAT、DHCP 地址池与租期见[初始化配置](landscape_init.toml)。
+节点和接线见[场景拓扑](topology.clab.yml)。默认入口 `run_single_wan_lab` 在路由器容器内运行 `landscape-webserver config --stdout`，使用[单 WAN 参数](config.sh)生成带版本号的完整配置。路由器和宿主机上的 DHCP 探针读取同一份配置。每轮生成的 UUID 都可能变化，探针应通过配置或 API 获取关联 ID。
+
+拓扑通过 `--disable firewall,time` 显式关闭 WAN 防火墙和时间同步，避免系统默认值变化影响实验。从仓库根目录用 Bash 查看生成结果时，可使用本地构建的同版本二进制。
+
+```bash
+source tests/e2e/containerlab/topologies/lan/single-wan/config.sh
+target/debug/landscape-webserver config --stdout "${single_wan_config_args[@]}"
+```
+
+[VLAN 父接口](../../../cases/lan/vlan-parent/README.md)、[IPv6](../../../cases/lan/ipv6/README.md)和 [DNS 负缓存](../../../cases/dns/negative-cache/README.md)仍通过 `run_single_wan_lab_with_toml` 将附加配置拼到[固定 UUID 的基础配置](landscape_init.toml)后。[多 LAN 拓扑](../multi/README.md)也复用这份基础配置。直接向 CLI 输出追加 TOML 可能导致重复表或失效的 UUID 引用。
 
 入口先通过管理 API 确认 lan0 和 wan0 存在，确认 ld_sw.10 已配置网关地址，再检查两个接口上 Landscape 的 TC ingress 程序。使用此拓扑的可运行用例包括[静态 IPv4 转发](../../../cases/lan/static-forward/README.md)、[DHCPv4 首次获租](../../../cases/lan/dhcp-acquire/README.md)、[DHCPv4 续租](../../../cases/lan/dhcp-renew/README.md)、[SLAAC 与 IPv6 DNS](../../../cases/lan/ipv6/README.md)和[ACME DNS-01 签发](../../../cases/acme/dns-01/README.md)。
 

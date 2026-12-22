@@ -140,4 +140,4 @@ assert not {"uplink", "office"}.intersection(rows)
     bash "$lab_root/lib/check-forward.sh" "$lan_peer" "$wan"
 }
 
-run_single_wan_lab "$case_dir/trunk.toml"
+run_single_wan_lab_with_toml "$case_dir/trunk.toml"

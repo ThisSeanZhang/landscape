@@ -21,4 +21,4 @@ run_case() {
     diff -u <(printf '%s\n' alias.cache.example.org. target.cache.example.org. alias.cache.example.org. target.cache.example.org.) "$work/queries"
 }
 
-run_single_wan_lab "$case_dir/dns.toml"
+run_single_wan_lab_with_toml "$case_dir/dns.toml"
