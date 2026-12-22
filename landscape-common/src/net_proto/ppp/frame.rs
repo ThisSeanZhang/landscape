@@ -287,17 +287,6 @@ impl PointToPoint {
         }
     }
 
-    /// Configure-Ack echoing this Configure-Request's options verbatim.
-    pub fn get_config_ack(&self) -> Vec<u8> {
-        let mut result = vec![];
-        result.extend(self.protocol.to_be_bytes());
-        result.push(2);
-        result.push(self.id);
-        result.extend(self.length.to_be_bytes());
-        result.extend(self.payload.clone());
-        result
-    }
-
     pub fn get_termination_ack(&self) -> Vec<u8> {
         let mut result = vec![];
         result.extend(self.protocol.to_be_bytes());

@@ -223,6 +223,37 @@ fn ipv6cp_reject(id: u8) -> Vec<u8> {
     .convert_to_payload()
 }
 
+fn lcp_config_request(id: u8) -> Vec<u8> {
+    // MRU 1492, Auth CHAP/MD5, Magic-Number — same shape as the peer's
+    // first-round request.
+    let payload = vec![
+        1, 4, 0x05, 0xd4, // MRU 1492
+        3, 5, 0xc2, 0x23, 0x05, // Auth CHAP, MD5
+        5, 6, 0xfe, 0xed, 0xfa, 0xce, // Magic-Number
+    ];
+    let len = (payload.len() + 4) as u16;
+    PointToPoint {
+        protocol: 0xc021,
+        code: 1,
+        id,
+        length: len,
+        payload,
+    }
+    .convert_to_payload()
+}
+
+fn lcp_config_ack(id: u8, payload: Vec<u8>) -> Vec<u8> {
+    let len = (payload.len() + 4) as u16;
+    PointToPoint {
+        protocol: 0xc021,
+        code: 2,
+        id,
+        length: len,
+        payload,
+    }
+    .convert_to_payload()
+}
+
 fn lcp_proto_reject(id: u8, proto: u16) -> Vec<u8> {
     let payload = proto.to_be_bytes().to_vec();
     let len = (payload.len() + 4) as u16;
@@ -451,6 +482,103 @@ mod auth_tests {
 
         let result = run(&config, &lcp, &mut client_tx, &mut client_rx, &status).await;
         assert!(matches!(result, Err(PppoeError::UnsupportedAuthType(0x9999))));
+    }
+}
+
+mod renegotiation_tests {
+    use super::*;
+
+    /// Regression: some BRAS restart LCP after the first CHAP Response
+    /// instead of returning CHAP Success. The client must re-enter the
+    /// LCP phase in the same session, then run a second CHAP round and
+    /// complete NCP.
+    #[tokio::test]
+    async fn test_lcp_renegotiation_during_chap() {
+        ensure_test_env();
+
+        let (client_tx, mut from_client) = mpsc::channel(16);
+        let (to_client, client_rx) = mpsc::channel(16);
+        let config = test_config();
+        let lcp = mock_lcp(0xc223);
+        let status = ServiceHandle::new();
+        status.just_change_status(ServiceStatus::Staring);
+        status.just_change_status(ServiceStatus::Running);
+
+        let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
+        let sid = lcp.session_id;
+
+        // Drain immediate Echo-Request sent at entry
+        let _echo = from_client.recv().await.unwrap();
+
+        // First CHAP round: Challenge -> Response, then the peer
+        // restarts LCP instead of sending CHAP Success.
+        send_session(&to_client, sid, chap_challenge(0x01, b"first-challenge-123456"));
+        let resp = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected first CHAP Response");
+        assert!(extract_ppp(&resp, sid).unwrap().is_chap());
+
+        send_session(&to_client, sid, lcp_config_request(0x10));
+
+        // Re-entering LCP: client Acks the peer request and sends its own.
+        let ack_raw = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected LCP Configure-Ack");
+        let ack = extract_ppp(&ack_raw, sid).unwrap();
+        assert!(ack.is_lcp_config() && ack.is_ack() && ack.id == 0x10);
+
+        let req_raw = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected our LCP Configure-Request");
+        let req = extract_ppp(&req_raw, sid).unwrap();
+        assert!(req.is_lcp_config() && req.is_request());
+
+        // Ack our request; LCP is open again.
+        send_session(&to_client, sid, lcp_config_ack(req.id, req.payload.clone()));
+
+        // Second attempt restarts auth: drain its immediate Echo-Request,
+        // then run the second CHAP round to Success.
+        let echo2 = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected Echo-Request on renegotiated attempt");
+        assert!(extract_ppp(&echo2, sid).unwrap().is_echo_request());
+
+        send_session(&to_client, sid, chap_challenge(0x02, b"second-challenge-12345"));
+        let resp2 = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected second CHAP Response");
+        let resp2_ppp = extract_ppp(&resp2, sid).unwrap();
+        assert!(resp2_ppp.is_chap() && resp2_ppp.id == 0x02);
+        send_session(&to_client, sid, chap_status(3, resp2_ppp.id));
+
+        // NCP restarts from scratch and completes.
+        let raw1 = from_client.recv().await.unwrap();
+        let raw2 = from_client.recv().await.unwrap();
+        let (ipcp_ppp, v6_ppp) = {
+            let a = extract_ppp(&raw1, sid).unwrap();
+            let b = extract_ppp(&raw2, sid).unwrap();
+            if a.is_ipcp() { (a, b) } else { (b, a) }
+        };
+        send_session(&to_client, sid, ipcp_ack(ipcp_ppp.id, Ipv4Addr::new(10, 0, 0, 100)));
+        send_session(&to_client, sid, ipcp_request(0x01, Ipv4Addr::new(10, 0, 0, 254)));
+        let _server_ack = from_client.recv().await.unwrap();
+        let server_v6_id = [0x01u8, 2, 3, 4, 5, 6, 7, 8];
+        send_session(&to_client, sid, ipv6cp_ack(v6_ppp.id, &v6_ppp.payload[2..]));
+        send_session(&to_client, sid, ipv6cp_request(0x01, &server_v6_id));
+        let _v6_ack = from_client.recv().await.unwrap();
+
+        let result = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("negotiation should succeed after LCP renegotiation");
+        assert_eq!(result.client_ip, Ipv4Addr::new(10, 0, 0, 100));
+        assert_eq!(result.server_ip, Ipv4Addr::new(10, 0, 0, 254));
     }
 }
 

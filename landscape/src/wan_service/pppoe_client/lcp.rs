@@ -102,16 +102,62 @@ pub(crate) async fn run_lcp(
     tx: &mut mpsc::Sender<Vec<u8>>,
     status_rx: &ServiceHandle,
 ) -> PppoeResult<LcpPhaseResult> {
-    let magic_number =
-        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as u32;
+    run_lcp_inner(config, ctx, None, None, rx, link, tx, status_rx).await
+}
+
+/// Re-enter the LCP phase within an established PPPoE session after the
+/// peer restarted LCP mid-negotiation (some BRAS, e.g. Huawei, do this
+/// after the first CHAP Response and expect a second LCP+auth round,
+/// like pppd handles). `initial_raw` is the peer Configure-Request that
+/// triggered the renegotiation; it is handled first so we do not have
+/// to wait for the peer to retransmit it.
+pub(crate) async fn run_lcp_renegotiation(
+    config: &PPPoEClientConfig,
+    previous: &LcpPhaseResult,
+    initial_raw: Vec<u8>,
+    rx: &mut PppoeRx<'_>,
+    link: &mut PppoeLink,
+    tx: &mut mpsc::Sender<Vec<u8>>,
+    status_rx: &ServiceHandle,
+) -> PppoeResult<LcpPhaseResult> {
+    let ctx = SessionCtx {
+        session_id: previous.session_id,
+        server_mac: previous.server_mac.clone(),
+    };
+    run_lcp_inner(config, &ctx, Some(previous), Some(initial_raw), rx, link, tx, status_rx).await
+}
+
+async fn run_lcp_inner(
+    config: &PPPoEClientConfig,
+    ctx: &SessionCtx,
+    previous: Option<&LcpPhaseResult>,
+    initial_raw: Option<Vec<u8>>,
+    rx: &mut PppoeRx<'_>,
+    link: &mut PppoeLink,
+    tx: &mut mpsc::Sender<Vec<u8>>,
+    status_rx: &ServiceHandle,
+) -> PppoeResult<LcpPhaseResult> {
+    let magic_number = previous.map(|prev| prev.magic_number).unwrap_or_else(|| {
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as u32
+    });
 
     let mut state = LcpState::new(config, ctx);
+    if let Some(prev) = previous {
+        state.our_mru = prev.mru;
+        state.our_magic = prev.magic_number;
+    }
     let mut lcp_retries: u8 = 0;
     let stop_token = status_rx.stop_token();
 
     let timeout_sleep = sleep(Duration::from_secs(0));
     tokio::pin!(timeout_sleep);
     timeout_sleep.as_mut().reset(Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT));
+
+    if let Some(raw) = initial_raw
+        && let Some(result) = handle_lcp_packet(&raw, &mut state, config, magic_number, tx).await?
+    {
+        return Ok(result);
+    }
 
     loop {
         tokio::select! {
