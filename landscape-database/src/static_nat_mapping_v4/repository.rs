@@ -226,7 +226,7 @@ impl RepoValidator<StaticNatMappingV4Config> for StaticNatMappingV4Repository {
         Ok(())
     }
 
-    async fn validate_cross(
+    async fn normalize(
         &self,
         txn: &DatabaseTransaction,
         config: &mut StaticNatMappingV4Config,
@@ -237,6 +237,14 @@ impl RepoValidator<StaticNatMappingV4Config> for StaticNatMappingV4Repository {
             &mut config.wan_iface_name,
         )
         .await?;
+        Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &StaticNatMappingV4Config,
+    ) -> Result<(), DbError> {
         validate_runtime_target_v4(txn, config).await?;
         if !config.enable {
             return Ok(());

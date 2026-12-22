@@ -14,15 +14,16 @@ pub mod log;
 pub async fn prepare_init_config_import(
     mut config: InitConfig,
 ) -> Result<InitConfig, InitConfigError> {
+    config
+        .config
+        .validate_for_import()
+        .map_err(|error| InitConfigError::Invalid { reason: error.to_string() })?;
     crate::config_service::gateway_rule_service::prepare_gateway_rules_for_import(
         &mut config.gateway_rules,
     )?;
-    landscape_database::provider::LandscapeDBServiceProvider::validate_init_config_can_import(
-        config.clone(),
-    )
-    .await
-    .map_err(|error| InitConfigError::Invalid { reason: error.to_string() })?;
-    Ok(config)
+    landscape_database::provider::LandscapeDBServiceProvider::prepare_init_config(config)
+        .await
+        .map_err(|error| InitConfigError::Invalid { reason: error.to_string() })
 }
 
 #[derive(Debug, thiserror::Error)]

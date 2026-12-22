@@ -172,6 +172,23 @@ crate::impl_repository!(
 fn check_carrier_pair(a: &WanLinkConfig, b: &WanLinkConfig) -> Result<(), DbError> {
     use WanLinkKind::{Ethernet, Pppd, PppoeNative};
 
+    // Either side can be the newly added link. Snapshot order is arbitrary.
+    for (owner, other) in [(a, b), (b, a)] {
+        if let Pppd { ppp_iface_name, .. } = &owner.session.kind {
+            if ppp_iface_name == &other.attach_iface_name {
+                return Err(reject(WanLinkConfigError::AttachIfaceIsPppDevice {
+                    iface_name: ppp_iface_name.clone(),
+                }));
+            }
+            if matches!(&other.session.kind, Pppd { ppp_iface_name: name, .. } if name == ppp_iface_name)
+            {
+                return Err(reject(WanLinkConfigError::PppIfaceInUse {
+                    ppp_iface_name: ppp_iface_name.clone(),
+                }));
+            }
+        }
+    }
+
     if a.attach_iface_name != b.attach_iface_name {
         return Ok(());
     }
@@ -256,26 +273,6 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
 
         for link in &others {
             check_carrier_pair(config, link)?;
-
-            if let (
-                WanLinkKind::Pppd { ppp_iface_name, .. },
-                WanLinkKind::Pppd { ppp_iface_name: existing, .. },
-            ) = (&config.session.kind, &link.session.kind)
-                && ppp_iface_name == existing
-            {
-                return Err(reject(WanLinkConfigError::PppIfaceInUse {
-                    ppp_iface_name: ppp_iface_name.clone(),
-                }));
-            }
-
-            // The attach iface itself must not be another link's ppp device.
-            if let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.session.kind
-                && *ppp_iface_name == config.attach_iface_name
-            {
-                return Err(reject(WanLinkConfigError::AttachIfaceIsPppDevice {
-                    iface_name: config.attach_iface_name.clone(),
-                }));
-            }
         }
 
         // A new ppp device must not collide with a managed iface row. An

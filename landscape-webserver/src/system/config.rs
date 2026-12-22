@@ -301,6 +301,29 @@ targets = [{{ address = "127.0.0.1", port = 443 }}]
     }
 
     #[tokio::test]
+    async fn invalid_system_or_snapshot_upload_preserves_files_and_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let init = home.path().join(INIT_FILE_NAME);
+        let lock = home.path().join(INIT_LOCK_FILE_NAME);
+        std::fs::write(&init, "previous").unwrap();
+        std::fs::write(&lock, "locked").unwrap();
+        for section in [
+            "[config.time]\nenabled = true\nservers = []",
+            "[[route_wans]]\niface_name = 'missing'\nenable = true",
+        ] {
+            let input = format!("version = '{VERSION}'\n{section}");
+            for upload_only in [true, false] {
+                assert!(matches!(
+                    import_init_config_content(home.path(), &input, upload_only).await,
+                    Err(LandscapeApiError::InitConfig(InitConfigError::Invalid { .. }))
+                ));
+                assert_eq!(std::fs::read_to_string(&init).unwrap(), "previous");
+                assert_eq!(std::fs::read_to_string(&lock).unwrap(), "locked");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn invalid_gateway_upload_preserves_existing_files_and_lock() {
         let cases = [
             ("host", r#"request_headers = [{ name = "bad header", value = "x" }]"#, "bad header"),

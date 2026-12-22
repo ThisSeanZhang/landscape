@@ -82,12 +82,20 @@ impl RepoValidator<DeviceTag> for DeviceTagRepository {
         Ok(())
     }
 
-    async fn validate_cross(
+    async fn normalize(
         &self,
-        txn: &DatabaseTransaction,
+        _txn: &DatabaseTransaction,
         tag: &mut DeviceTag,
     ) -> Result<(), DbError> {
         tag.name = tag.name.trim().to_owned();
+        Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        tag: &DeviceTag,
+    ) -> Result<(), DbError> {
         if Entity::find()
             .filter(Column::NameKey.eq(tag.name_key()))
             .filter(Column::Id.ne(tag.id))

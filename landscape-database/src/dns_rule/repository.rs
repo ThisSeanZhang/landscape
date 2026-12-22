@@ -66,7 +66,6 @@ impl RepoValidator<DNSRuleConfig> for DNSRuleRepository {
         txn: &DatabaseTransaction,
         config: &mut DNSRuleConfig,
     ) -> Result<(), DbError> {
-        ensure_flow_exists(txn, config.flow_id).await?;
         if let Some(existing) =
             DNSRuleConfigEntity::find_by_id(config.id).one(txn).await.map_err(DbError::database)?
             && existing.flow_id != config.flow_id
@@ -74,6 +73,14 @@ impl RepoValidator<DNSRuleConfig> for DNSRuleRepository {
             return Err(reject(DnsRuleConfigError::CannotChangeFlow(config.id)));
         }
         Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &DNSRuleConfig,
+    ) -> Result<(), DbError> {
+        ensure_flow_exists(txn, config.flow_id).await
     }
 }
 

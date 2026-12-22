@@ -40,10 +40,10 @@ impl crate::validator::RepoValidator<ContainerNetwork> for ContainerNetworkRepos
         Ok(())
     }
 
-    async fn validate_cross(
+    async fn validate_snapshot(
         &self,
         txn: &DatabaseTransaction,
-        config: &mut ContainerNetwork,
+        config: &ContainerNetwork,
     ) -> Result<(), DbError> {
         let name_taken = ContainerNetworkEntity::find()
             .filter(ContainerNetworkColumn::Name.eq(&config.name))
@@ -68,7 +68,14 @@ impl crate::validator::RepoValidator<ContainerNetwork> for ContainerNetworkRepos
                 config.bridge_name.clone(),
             )));
         }
+        Ok(())
+    }
 
+    async fn validate_cross(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &mut ContainerNetwork,
+    ) -> Result<(), DbError> {
         // If this network is already referenced by containers, allow editing
         // metadata (`name`/`remark`) but reject disabling it or changing its
         // bridge/subnet fields.

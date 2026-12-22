@@ -62,12 +62,20 @@ impl RepoValidator<DnsProviderProfile> for DnsProviderProfileRepository {
         Ok(())
     }
 
-    async fn validate_cross(
+    async fn normalize(
         &self,
-        txn: &DatabaseTransaction,
+        _txn: &DatabaseTransaction,
         config: &mut DnsProviderProfile,
     ) -> Result<(), DbError> {
         config.name = config.name.trim().to_string();
+        Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &DnsProviderProfile,
+    ) -> Result<(), DbError> {
         if let Some(existing) = find_by_name_in(txn, &config.name).await?
             && existing.id != config.id
         {

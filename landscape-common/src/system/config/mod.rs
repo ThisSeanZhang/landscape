@@ -82,6 +82,21 @@ pub struct LandscapeConfig {
     pub gateway: LandscapeGatewayConfig,
 }
 
+impl LandscapeConfig {
+    /// A backup must be valid without the repairs used for an existing local config.
+    pub fn validate_for_import(&self) -> Result<(), ConfigUpdateError> {
+        self.metric.connect.validate()?;
+        self.metric.dns.validate()?;
+        self.self_monitor.validate()?;
+        self.dns.cache.validate()?;
+        self.dns.doh.validate()?;
+        self.lan_hostname.validate()?;
+        self.time.validate()?;
+        self.gateway.validate()?;
+        Ok(())
+    }
+}
+
 impl Serialize for LandscapeConfig {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         Self::serialize(self, s)

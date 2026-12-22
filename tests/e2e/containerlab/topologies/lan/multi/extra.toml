@@ -68,7 +68,7 @@ lifetime = 60
 [[lan_ipv6s.config.prefix_groups]]
 group_id = "lan20"
 parent = { t = "static", base_prefix = "2001:db8:20::", parent_prefix_len = 56 }
-ra = { pool_index = 1 }
+ra = { pool_index = 2 }
 
 [[lan_ipv6s]]
 lan_network_id = "af920f22-0000-4000-8000-000000000030"
@@ -79,7 +79,7 @@ lifetime = 60
 [[lan_ipv6s.config.prefix_groups]]
 group_id = "lan30"
 parent = { t = "static", base_prefix = "2001:db8:30::", parent_prefix_len = 56 }
-ra = { pool_index = 1 }
+ra = { pool_index = 3 }
 
 [[orphan_lan_services]]
 id = "af920f22-0000-4000-8000-000000000081"

@@ -16,14 +16,14 @@ pub(crate) fn reject(err: impl Into<ServiceConfigError>) -> DbError {
 
 /// Repository-internal transactional validation and pre-delete hooks.
 ///
-/// All methods run inside [`crate::writer::StoreWriter`]'s `txn_retry_loop!`
+/// Hooks run in a checked write or in a snapshot import
 /// against the active write transaction `txn`, so cross-table/cross-row checks
 /// and cascade deletes share the exact snapshot and atomicity of the write.
 /// Never query `self.db` inside these hooks — always pass `txn` so pooled
 /// single-connection in-memory databases cannot deadlock and WAL snapshot
 /// upgrades retry cleanly.
 #[async_trait::async_trait]
-pub(crate) trait RepoValidator<D>: Send + Sync {
+pub(crate) trait RepoValidator<D: Send + Sync>: Send + Sync {
     /// Domain-specific error for an update of a deleted or unknown row.
     fn missing(&self, _config: &D) -> DbError {
         DbError::Validation(ServiceConfigError::NotFound { service_name: "Config" })
@@ -32,13 +32,31 @@ pub(crate) trait RepoValidator<D>: Send + Sync {
     /// Zone-aware domains delegate to [`check_zone`]; non-zone domains return `Ok(())`.
     async fn check_zone(&self, txn: &DatabaseTransaction, config: &D) -> Result<(), DbError>;
 
-    /// Cross-table / cross-row validation and normalization inside the write txn.
-    /// On retry, `StoreWriter` passes a fresh clone of the caller's input.
+    /// Canonicalize before insertion. During restore only earlier tables (notably
+    /// WAN links) are available here. Check other references in validate_snapshot.
+    async fn normalize(&self, _txn: &DatabaseTransaction, _config: &mut D) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Read-only invariants shared by checked writes and complete snapshots.
+    /// Ignore the candidate's own key, as it is already present during restore.
+    async fn validate_snapshot(
+        &self,
+        _txn: &DatabaseTransaction,
+        _config: &D,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Additional rules for a change against an existing database. May perform
+    /// transactional side effects, so this hook never runs during restore.
     async fn validate_cross(
         &self,
-        txn: &DatabaseTransaction,
-        config: &mut D,
-    ) -> Result<(), DbError>;
+        _txn: &DatabaseTransaction,
+        _config: &mut D,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
 
     /// Pre-delete hook inside the delete txn (invoked when the row exists,
     /// before `Entity::delete_by_id`). Can reject deletion (reference checks)

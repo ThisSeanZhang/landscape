@@ -55,8 +55,7 @@ pub(crate) type DBTimestamp = f64;
 /// # 校验与删除钩子注入
 ///
 /// - `write` / `write_many`: 先执行纯 `ValidatableConfig::validate`,
-///   随后在同一个写事务(`txn_retry_loop!`)内执行 `RepoValidator::check_zone`、
-///   `RepoValidator::validate_cross` 与乐观锁条件写入;
+///   随后在同一个写事务内执行区域检查、规范化、变更校验、快照校验和乐观锁条件写入。
 /// - `delete_and_get`: 在同一个事务内读取旧行、执行 `RepoValidator::before_delete`
 ///   (引用保护或子表级联删除)并删除目标行;
 /// - 盲写路径(`InternalConfigStore`)不注入校验,专供可信系统路径。

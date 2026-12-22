@@ -255,19 +255,25 @@ impl crate::validator::RepoValidator<CertConfig> for CertRepository {
         Ok(())
     }
 
-    async fn validate_cross(
+    async fn normalize(
         &self,
-        txn: &sea_orm::DatabaseTransaction,
+        _txn: &sea_orm::DatabaseTransaction,
         config: &mut CertConfig,
     ) -> Result<(), DbError> {
-        use crate::validator::reject;
-        use landscape_common::domain::cert::CertConfigError;
         use landscape_common::domain::cert::order::normalize_cert_domains;
 
         if matches!(config.cert_type, CertType::Generated(_) | CertType::Acme(_)) {
             config.domains = normalize_cert_domains(&config.domains);
         }
 
+        Ok(())
+    }
+
+    async fn validate_cross(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+        config: &mut CertConfig,
+    ) -> Result<(), DbError> {
         if let CertType::Acme(new_acme) = &config.cert_type
             && let Some(existing) = CertEntity::find_by_id(config.id)
                 .one(txn)
@@ -284,6 +290,14 @@ impl crate::validator::RepoValidator<CertConfig> for CertRepository {
             }
         }
 
+        Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+        config: &CertConfig,
+    ) -> Result<(), DbError> {
         if config.for_api {
             let normalized_domains: HashSet<String> = config
                 .domains

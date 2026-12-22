@@ -86,10 +86,10 @@ impl RepoValidator<DHCPv4ServiceConfig> for DHCPv4ServerRepository {
         crate::lan_network::repository::require_network(txn, config.lan_network_id).await
     }
 
-    async fn validate_cross(
+    async fn validate_snapshot(
         &self,
         txn: &DatabaseTransaction,
-        config: &mut DHCPv4ServiceConfig,
+        config: &DHCPv4ServiceConfig,
     ) -> Result<(), DbError> {
         if let Some(conflict_network_id) = check_ip_range_conflict_in(
             txn,

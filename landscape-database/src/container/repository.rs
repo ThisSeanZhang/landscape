@@ -42,10 +42,10 @@ impl crate::validator::RepoValidator<Container> for ContainerRepository {
     /// `network_id` references a persisted `container_networks` row. It is
     /// required in `bridge` mode and forbidden otherwise, and must resolve to
     /// an existing network.
-    async fn validate_cross(
+    async fn validate_snapshot(
         &self,
         txn: &DatabaseTransaction,
-        config: &mut Container,
+        config: &Container,
     ) -> Result<(), DbError> {
         let name_taken = ContainerEntity::find()
             .filter(ContainerColumn::Name.eq(&config.config.name))
