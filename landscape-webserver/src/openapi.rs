@@ -193,6 +193,7 @@ pub fn build_services_openapi_router() -> OpenApiRouter<LandscapeApp> {
         .merge(get_route_lan_paths())
         .merge(get_lan_network_paths())
         .merge(get_wan_link_paths())
+        .merge(crate::services::portal_profiles::get_portal_profile_paths())
         .merge(get_wan_shaper_paths())
         .merge(get_client_paths())
         .merge(get_iface_ipconfig_paths())

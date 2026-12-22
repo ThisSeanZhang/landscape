@@ -207,6 +207,7 @@ pub struct WanLinkSectionsStatus {
     nat6: Arc<ArcSwap<ServiceStatus>>,
     mss: Arc<ArcSwap<ServiceStatus>>,
     firewall: Arc<ArcSwap<ServiceStatus>>,
+    portal: Arc<ArcSwap<PortalRuntime>>,
     health_check: Arc<ArcSwap<HealthCheckRuntime>>,
     health_check_v6: Arc<ArcSwap<HealthCheckRuntime>>,
 }
@@ -222,6 +223,7 @@ impl WanLinkSectionsStatus {
             nat6: Default::default(),
             mss: Default::default(),
             firewall: Default::default(),
+            portal: Default::default(),
             health_check: Default::default(),
             health_check_v6: Default::default(),
         }
@@ -257,6 +259,10 @@ impl WanLinkSectionsStatus {
 
     pub fn health_check_v6_slot(&self) -> Arc<ArcSwap<HealthCheckRuntime>> {
         self.health_check_v6.clone()
+    }
+
+    pub fn portal_slot(&self) -> Arc<ArcSwap<PortalRuntime>> {
+        self.portal.clone()
     }
 
     pub fn health_check_slot(&self) -> Arc<ArcSwap<HealthCheckRuntime>> {
@@ -336,6 +342,7 @@ impl WanLinkSectionsStatus {
             nat6: self.nat6(),
             mss: self.mss(),
             firewall: self.firewall(),
+            portal: **self.portal.load(),
             health_check: self.health_check(),
             health_check_v6: (**self.health_check_v6.load()).clone(),
         }
@@ -353,8 +360,25 @@ pub struct WanLinkSectionsSnapshot {
     pub nat6: ServiceStatus,
     pub mss: ServiceStatus,
     pub firewall: ServiceStatus,
+    pub portal: PortalRuntime,
     pub health_check: HealthCheckRuntime,
     pub health_check_v6: HealthCheckRuntime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PortalRuntime {
+    #[default]
+    Idle,
+    Probing,
+    Authenticating,
+    Verifying,
+    Online,
+    Retry,
+    Rejected,
+    InvalidConfig,
+    Stopped,
 }
 
 #[derive(Clone, Default)]

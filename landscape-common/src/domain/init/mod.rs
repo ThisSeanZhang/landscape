@@ -53,6 +53,8 @@ pub struct InitConfig {
     pub orphan_lan_services: Vec<OrphanLanService>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<FlowWanServiceConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty", with = "portal_profiles_toml")]
+    pub portal_profiles: Vec<crate::domain::wan::link::PortalProfile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub wan_links: Vec<WanLinkConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -109,6 +111,73 @@ pub struct InitConfig {
     pub container_registries: Vec<ContainerRegistry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub containers: Vec<Container>,
+}
+
+/// Serialize `PortalProfile::config` as a JSON string inside TOML backups so
+/// arbitrary JSON values (including `null` inside JSON bodies or `json_eq` rules)
+/// round-trip losslessly without hitting TOML's lack of a null type.
+mod portal_profiles_toml {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+    use uuid::Uuid;
+
+    use crate::domain::wan::link::{PortalProfile, PortalProfileConfig};
+    use crate::utils::{id::gen_database_uuid, time::get_f64_timestamp};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PortalProfileToml {
+        #[serde(default = "gen_database_uuid")]
+        id: Uuid,
+        name: String,
+        #[serde(default)]
+        remark: Option<String>,
+        #[serde(default = "get_f64_timestamp")]
+        update_at: f64,
+        config_json: String,
+    }
+
+    pub fn serialize<S>(profiles: &[PortalProfile], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let encoded: Vec<PortalProfileToml> = profiles
+            .iter()
+            .map(|p| {
+                let config_json =
+                    serde_json::to_string(&p.config).map_err(serde::ser::Error::custom)?;
+                Ok(PortalProfileToml {
+                    id: p.id,
+                    name: p.name.clone(),
+                    remark: p.remark.clone(),
+                    update_at: p.update_at,
+                    config_json,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        encoded.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<PortalProfile>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let items = Vec::<PortalProfileToml>::deserialize(deserializer)?;
+        items
+            .into_iter()
+            .map(|item| {
+                let config: PortalProfileConfig =
+                    serde_json::from_str(&item.config_json).map_err(D::Error::custom)?;
+                Ok(PortalProfile {
+                    id: item.id,
+                    name: item.name,
+                    remark: item.remark,
+                    update_at: item.update_at,
+                    config,
+                    expected_linked_wan_ids: None,
+                })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

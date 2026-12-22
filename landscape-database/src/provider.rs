@@ -3,6 +3,7 @@ use std::time::Duration;
 use landscape_common::{
     database::{error::DbError, validator::ValidatableConfig},
     domain::init::{InitConfig, InitConfigError},
+    domain::wan::link::{PortalProfile, WanLinkConfig},
     system::config::StoreRuntimeConfig,
 };
 use migration::Migrator;
@@ -137,6 +138,35 @@ impl LandscapeDBServiceProvider {
         }
 
         Ok(Self { database })
+    }
+
+    /// Export both sides of the profile reference from a single read snapshot.
+    pub async fn wan_portal_snapshot(
+        &self,
+    ) -> Result<(Vec<PortalProfile>, Vec<WanLinkConfig>), DbError> {
+        use crate::repository::TryFromModel;
+        use sea_orm::{AccessMode, ConnectionTrait, DbBackend, IsolationLevel};
+
+        // SQLite read transactions already pin a snapshot on the first SELECT.
+        let txn = if self.database.get_database_backend() == DbBackend::Sqlite {
+            self.database.begin().await
+        } else {
+            self.database
+                .begin_with_config(Some(IsolationLevel::RepeatableRead), Some(AccessMode::ReadOnly))
+                .await
+        }
+        .map_err(DbError::database)?;
+        let profiles = crate::portal_profile::entity::Entity::find()
+            .all(&txn)
+            .await
+            .map_err(DbError::database)?;
+        let links =
+            crate::wan_link::entity::Entity::find().all(&txn).await.map_err(DbError::database)?;
+        txn.commit().await.map_err(DbError::database)?;
+        Ok((
+            profiles.into_iter().map(PortalProfile::try_from_model).collect::<Result<_, _>>()?,
+            links.into_iter().map(WanLinkConfig::try_from_model).collect::<Result<_, _>>()?,
+        ))
     }
 
     pub async fn mem_test_db() -> Self {
@@ -408,6 +438,7 @@ define_store!(
     wifi_service_store: (WifiServiceRepository, wifi_configs),
     firewall_rule_store: (FirewallRuleRepository, firewall_rules),
     firewall_blacklist_store: (FirewallBlacklistRepository, firewall_blacklists),
+    portal_profile_store: (crate::portal_profile::repository::PortalProfileRepository, portal_profiles),
     wan_link_store: (WanLinkRepository, wan_links),
     wan_link_shaper_store: (WanLinkShaperRepository, wan_link_shapers),
     flow_rule_store: (FlowConfigRepository, flow_rules),

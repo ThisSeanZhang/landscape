@@ -1266,3 +1266,46 @@ async fn cancelled_supervisor_does_not_reuse_a_ready_carrier() {
     }));
     assert!(!super::wait_carrier_up(&mut rx, &stop).await);
 }
+
+#[tokio::test]
+async fn portal_waits_for_ipv4_and_restarts_on_redial_or_configuration_change() {
+    let status = ServiceHandle::new();
+    status.just_change_status(ServiceStatus::Staring);
+    let (link, rx) = LinkStateHandle::new(None);
+    let mut cfg = link_config(false);
+    cfg.portal.enable = true;
+    let (config, changes) = watch::channel(cfg.clone());
+    let starts = Arc::new(AtomicUsize::new(0));
+    let task = tokio::spawn(run_dependent_section(
+        status.clone(),
+        board(),
+        rx,
+        changes,
+        SectionTag::Portal,
+        SectionKind::Portal,
+        "wan.link.test.portal",
+        |cfg| cfg.portal.enable,
+        |s| s.has_v4_lease(),
+        SectionScope::SessionAndLease,
+        counting_runner(starts.clone()),
+        Duration::from_millis(10),
+    ));
+    let iface = SessionIface::new(1, "lo", None);
+    link.session_up(iface.clone(), None);
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    let address = Some(lease([127, 0, 0, 1]));
+    link.set_v4_lease(address);
+    wait_until(|| starts.load(Ordering::SeqCst) == 1).await;
+    link.drain_session().await;
+    link.session_up(iface, address);
+    wait_until(|| starts.load(Ordering::SeqCst) == 2).await;
+
+    let mut changed = cfg.clone();
+    changed.portal.dns_servers.push(std::net::Ipv4Addr::LOCALHOST);
+    assert_eq!(config_change_tags(&cfg, &changed), vec![SectionTag::Portal]);
+    config.send(changed).unwrap();
+    wait_until(|| starts.load(Ordering::SeqCst) == 3).await;
+    status.just_change_status(ServiceStatus::Stopping);
+    tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+}

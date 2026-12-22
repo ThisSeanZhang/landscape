@@ -105,6 +105,7 @@ mod tests {
             firewall: Default::default(),
             mss: Default::default(),
             health_check: Default::default(),
+            portal: Default::default(),
             update_at: 0.0,
         }
     }

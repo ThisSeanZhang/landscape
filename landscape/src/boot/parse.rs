@@ -121,4 +121,47 @@ mod tests {
             Err(InitConfigError::VersionMismatch { .. })
         ));
     }
+
+    #[test]
+    fn portal_profiles_with_json_nulls_round_trip_through_toml_export_and_import() {
+        let profile: landscape_common::domain::wan::link::PortalProfile =
+            serde_json::from_value(serde_json::json!({
+                "name": "JSON Null Profile",
+                "remark": "Has nested null values",
+                "config": {
+                    "t": "http",
+                    "probe": {
+                        "request": {"method": "GET", "url": "http://probe.example.com/ok"},
+                        "online": {"t": "json_eq", "path": "/error", "value": null},
+                        "login_required": {"t": "status", "code": 302}
+                    },
+                    "login": [{
+                        "name": "login",
+                        "request": {
+                            "method": "POST",
+                            "url": "https://portal.example.com/login",
+                            "body": {
+                                "t": "json",
+                                "value": {
+                                    "username": "${username}",
+                                    "password": "${password}",
+                                    "extra": null,
+                                    "nested": [1, null, {"opt": null}]
+                                }
+                            }
+                        },
+                        "expect": {"t": "json_eq", "path": "/error", "value": null}
+                    }]
+                }
+            }))
+            .unwrap();
+        let exported = InitConfig {
+            version: VERSION.to_string(),
+            portal_profiles: vec![profile.clone()],
+            ..Default::default()
+        };
+        let toml_text = toml::to_string(&exported).unwrap();
+        let imported = parse_and_validate_init_config(&toml_text).unwrap();
+        assert_eq!(imported.portal_profiles, vec![profile]);
+    }
 }

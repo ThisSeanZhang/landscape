@@ -17,6 +17,7 @@ pub mod iface;
 pub mod lan_ipv6_v2;
 pub mod lan_network;
 pub mod ops;
+pub mod portal_profile;
 pub mod provider;
 pub mod rollback;
 pub mod wan_link;

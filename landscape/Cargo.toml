@@ -19,6 +19,10 @@ landscape-dns = { path = "../landscape-dns" }
 landscape-gateway = { path = "../landscape-gateway", optional = true }
 http = { workspace = true }
 httpdate = { workspace = true }
+url = { workspace = true }
+regex = { workspace = true }
+encoding_rs = { workspace = true }
+num-bigint = { workspace = true }
 http-body-util = { workspace = true }
 hyper-rustls = { workspace = true }
 hyper-util = { workspace = true }
