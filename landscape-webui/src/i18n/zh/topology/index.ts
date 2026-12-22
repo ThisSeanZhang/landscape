@@ -63,6 +63,8 @@ export default {
     runtime_status: "运行状态",
     runtime_connected: "已连接",
     runtime_v4: "IPv4",
+    runtime_ipcp_primary_dns: "协商主 DNS · {ip}",
+    runtime_ipcp_secondary_dns: "协商备用 DNS · {ip}",
     click_configure: "点击配置",
     runtime_pd: "IPv6-PD",
     runtime_ipv6: "IPv6",

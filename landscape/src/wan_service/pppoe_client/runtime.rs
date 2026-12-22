@@ -449,6 +449,8 @@ pub async fn run(
                                 SessionRuntime::Pppoe(PppoeRuntime::Online {
                                     local_ip: nego_result.client_ip,
                                     peer_ip: nego_result.server_ip,
+                                    primary_dns: nego_result.primary_dns,
+                                    secondary_dns: nego_result.secondary_dns,
                                     session_id: ctx.session_id,
                                     connected_at: now_ms(),
                                 }),

@@ -35,6 +35,9 @@ pub(super) trait Protocol {
         last_nak: &[u8],
     ) -> Option<Self::Local>;
     fn reject(local: Self::Local, _options: &[&[u8]]) -> PppoeResult<Self::Local>;
+    fn fallback(_local: Self::Local) -> Option<Self::Local> {
+        None
+    }
     fn exhausted() -> PppoeError;
     fn timeout() -> PppoeError;
 }
@@ -184,6 +187,14 @@ impl<P: Protocol> ControlFsm<P> {
         if self.deadline > now || self.opened().is_some() {
             return Ok(None);
         }
+        // Leave one attempt for a peer that silently drops optional settings.
+        if self.retries == 1
+            && !matches!(self.state, State::AckRcvd)
+            && let Some(local) = P::fallback(self.local.value)
+        {
+            self.retries -= 1;
+            return Ok(Some(self.replace_request(local, now)));
+        }
         self.retries = self.retries.checked_sub(1).ok_or_else(P::timeout)?;
         self.deadline = now + RETRY;
         if matches!(self.state, State::AckRcvd) {
@@ -267,7 +278,10 @@ impl<P: Protocol> ControlFsm<P> {
                 return Ok(None);
             };
             if self.received_naks >= MAX_NAK_LOOPS {
-                return Err(P::exhausted());
+                let fallback = P::fallback(next).ok_or_else(P::exhausted)?;
+                self.received_naks = 0;
+                self.retries = P::RETRIES;
+                return Ok(Some(self.replace_request(fallback, now)));
             }
             self.received_naks += 1;
             next

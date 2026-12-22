@@ -472,3 +472,114 @@ fn ipv6cp_can_close_and_reopen_without_repeating_ipcp() {
     assert_eq!(dual.network.client_ip, CLIENT);
     assert_eq!(dual.network.ipv6cp_server_id, Some([2; 8]));
 }
+
+#[test]
+fn ipcp_dns_requires_exact_ack_and_survives_partial_naks() {
+    let now = Instant::now();
+    let (mut net, mut requests) = Network::start(1200, 1, now);
+    let req = packet(requests.remove(0));
+    assert_eq!(req.payload, [3, 6, 0, 0, 0, 0, 129, 6, 0, 0, 0, 0, 131, 6, 0, 0, 0, 0]);
+    let peer = PointToPoint::get_ipcp_request_only_client_ip(77, SERVER);
+    assert_eq!(net.input(&peer, now).unwrap(), [peer.gen_ack()]);
+    for malformed in [
+        vec![3, 6, 10, 0, 0, 1, 129, 5, 1, 2, 3],
+        vec![129, 6, 192, 0, 2, 53, 129, 6, 192, 0, 2, 54],
+        vec![131, 6, 192, 0, 2, 54, 129, 6, 192, 0, 2, 53],
+    ] {
+        assert!(net.input(&packet(req.gen_nak(malformed)), now).unwrap().is_empty());
+    }
+    let nak = packet(req.gen_nak(vec![3, 6, 10, 0, 0, 1, 129, 6, 192, 0, 2, 53]));
+    let adjusted = packet(net.input(&nak, now).unwrap().remove(0));
+    let next = packet(adjusted.gen_nak(vec![131, 6, 192, 0, 2, 54]));
+    let final_req = packet(net.input(&next, now).unwrap().remove(0));
+    assert_eq!(
+        final_req.payload,
+        [3, 6, 10, 0, 0, 1, 129, 6, 192, 0, 2, 53, 131, 6, 192, 0, 2, 54]
+    );
+    net.input(&packet(adjusted.gen_ack()), now).unwrap();
+    let mut bad_ack = packet(final_req.gen_ack());
+    bad_ack.payload[17] = 99;
+    net.input(&bad_ack, now).unwrap();
+    assert!(net.result(false).is_none());
+    net.input(&packet(final_req.gen_ack()), now).unwrap();
+    let result = net.result(false).unwrap();
+    assert_eq!(result.client_ip, CLIENT);
+    assert_eq!(result.primary_dns, Some([192, 0, 2, 53].into()));
+    assert_eq!(result.secondary_dns, Some([192, 0, 2, 54].into()));
+}
+
+#[test]
+fn ipcp_dns_rejection_preserves_ip_and_remaining_options() {
+    let now = Instant::now();
+    for (reject, remaining, primary, secondary) in [
+        (6..12, vec![131, 6, 192, 0, 2, 54], None, Some([192, 0, 2, 54].into())),
+        (12..18, vec![129, 6, 192, 0, 2, 53], Some([192, 0, 2, 53].into()), None),
+        (6..18, vec![], None, None),
+    ] {
+        let (mut net, mut requests) = Network::start(1200, 1, now);
+        let req = packet(requests.remove(0));
+        let refused = packet(req.gen_reject(req.payload[reject].to_vec()));
+        let reduced = packet(net.input(&refused, now).unwrap().remove(0));
+        assert_ne!(req.id, reduced.id);
+        assert_eq!(reduced.payload.len(), 6 + remaining.len());
+        let mut options = vec![3, 6, 10, 0, 0, 1];
+        options.extend(remaining);
+        let nak = packet(reduced.gen_nak(options.clone()));
+        let assigned = packet(net.input(&nak, now).unwrap().remove(0));
+        assert_eq!(assigned.payload, options);
+        net.input(&packet(assigned.gen_ack()), now).unwrap();
+        net.input(&PointToPoint::get_ipcp_request_only_client_ip(7, SERVER), now).unwrap();
+        let config = net.result(false).unwrap();
+        assert_eq!(config.client_ip, CLIENT);
+        assert_eq!((config.primary_dns, config.secondary_dns), (primary, secondary));
+    }
+}
+
+#[test]
+fn ipcp_silent_peer_gets_an_address_only_retry() {
+    let now = Instant::now();
+    let (mut net, mut requests) = Network::start(1200, 1, now);
+    let original = packet(requests.remove(0));
+    for _ in 0..10 {
+        let retry = packet(net.timeout(net.deadline().unwrap()).unwrap().remove(0));
+        if retry.payload.len() == 6 {
+            assert_ne!(retry.id, original.id);
+            assert_eq!(retry.payload, [3, 6, 0, 0, 0, 0]);
+            return;
+        }
+    }
+    panic!("no IPCP fallback");
+}
+
+#[test]
+fn ipcp_zero_dns_is_not_published() {
+    let now = Instant::now();
+    let (mut net, mut requests) = Network::start(1200, 1, now);
+    let initial = packet(requests.remove(0));
+    let nak = packet(initial.gen_nak(vec![3, 6, 10, 0, 0, 1, 129, 6, 0, 0, 0, 0]));
+    let next = packet(net.input(&nak, now).unwrap().remove(0));
+    assert_eq!(next.payload, [3, 6, 10, 0, 0, 1, 131, 6, 0, 0, 0, 0]);
+    net.input(&packet(next.gen_ack()), now).unwrap();
+    net.input(&PointToPoint::get_ipcp_request_only_client_ip(7, SERVER), now).unwrap();
+    let config = net.result(false).unwrap();
+    assert_eq!((config.primary_dns, config.secondary_dns), (None, None));
+}
+
+#[test]
+fn ipcp_repeated_dns_naks_fall_back_without_losing_assigned_ip() {
+    let now = Instant::now();
+    let (mut net, mut requests) = Network::start(1200, 1, now);
+    let original = packet(requests.remove(0));
+    let assign = packet(original.gen_nak(vec![3, 6, 10, 0, 0, 1]));
+    let mut req = packet(net.input(&assign, now).unwrap().remove(0));
+    for _ in 0..super::super::super::MAX_NAK_LOOPS {
+        let nak = packet(req.gen_nak(vec![129, 6, 192, 0, 2, 53]));
+        req = packet(net.input(&nak, now).unwrap().remove(0));
+    }
+    assert_eq!(req.payload, [3, 6, 10, 0, 0, 1]);
+    net.input(&packet(req.gen_ack()), now).unwrap();
+    net.input(&PointToPoint::get_ipcp_request_only_client_ip(7, SERVER), now).unwrap();
+    let config = net.result(false).unwrap();
+    assert_eq!(config.client_ip, CLIENT);
+    assert_eq!((config.primary_dns, config.secondary_dns), (None, None));
+}

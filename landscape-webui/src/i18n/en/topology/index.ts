@@ -63,6 +63,8 @@ export default {
     runtime_status: "Runtime status",
     runtime_connected: "Connected",
     runtime_v4: "IPv4",
+    runtime_ipcp_primary_dns: "Offered primary DNS · {ip}",
+    runtime_ipcp_secondary_dns: "Offered secondary DNS · {ip}",
     click_configure: "Click to configure",
     runtime_pd: "IPv6-PD",
     runtime_ipv6: "IPv6",

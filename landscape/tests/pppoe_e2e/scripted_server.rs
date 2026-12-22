@@ -570,7 +570,12 @@ fn ppp_pap_ack(id: u8) -> Vec<u8> {
 
 fn ppp_ipcp_nak(id: u8, ip: Ipv4Addr) -> Vec<u8> {
     let ip = ip.octets();
-    ppp_payload(0x8021, 3, id, vec![3, 6, ip[0], ip[1], ip[2], ip[3]])
+    ppp_payload(
+        0x8021,
+        3,
+        id,
+        vec![3, 6, ip[0], ip[1], ip[2], ip[3], 129, 6, 192, 0, 2, 53, 131, 6, 192, 0, 2, 54],
+    )
 }
 
 fn ppp_ipcp_request(id: u8, ip: Ipv4Addr) -> Vec<u8> {

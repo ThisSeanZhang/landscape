@@ -459,6 +459,8 @@ mod tests {
             let nego = NetworkConfig {
                 client_ip: Ipv4Addr::new(192, 0, 2, client),
                 server_ip: Ipv4Addr::new(192, 0, 2, 1),
+                primary_dns: None,
+                secondary_dns: None,
                 ipv6cp_client_id: Some(id),
                 ipv6cp_server_id: None,
             };

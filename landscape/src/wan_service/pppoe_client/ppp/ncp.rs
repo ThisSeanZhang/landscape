@@ -13,6 +13,8 @@ pub(super) const IDS_PER_ROUND: u8 = (MAX_NCP_RETRIES + 1) * (super::super::MAX_
 pub(crate) struct NetworkConfig {
     pub client_ip: Ipv4Addr,
     pub server_ip: Ipv4Addr,
+    pub primary_dns: Option<Ipv4Addr>,
+    pub secondary_dns: Option<Ipv4Addr>,
     pub ipv6cp_client_id: Option<[u8; 8]>,
     pub ipv6cp_server_id: Option<[u8; 8]>,
 }
@@ -20,6 +22,17 @@ pub(crate) struct NetworkConfig {
 struct Ipcp;
 
 const IP_ADDRESS: u8 = 3;
+const PRIMARY_DNS: u8 = 129;
+const SECONDARY_DNS: u8 = 131;
+
+// RFC 1877 §§1.1, 1.3. Some(0.0.0.0) requests an address. None omits
+// a rejected option. Only nonzero values in the final Ack are displayed.
+#[derive(Clone, Copy)]
+struct IpcpLocal {
+    ip: Ipv4Addr,
+    primary_dns: Option<Ipv4Addr>,
+    secondary_dns: Option<Ipv4Addr>,
+}
 
 fn ip_option(kind: u8, ip: Ipv4Addr) -> [u8; 6] {
     let [a, b, c, d] = ip.octets();
@@ -71,16 +84,24 @@ fn new_iid(other: [u8; 8]) -> [u8; 8] {
 }
 
 impl Protocol for Ipcp {
-    type Local = Ipv4Addr;
+    type Local = IpcpLocal;
     type Peer = Ipv4Addr;
     const NUMBER: u16 = 0x8021;
     const RETRIES: u8 = MAX_NCP_RETRIES;
-    fn options(local: Ipv4Addr) -> Vec<u8> {
-        ip_option(IP_ADDRESS, local).to_vec()
+    fn options(local: IpcpLocal) -> Vec<u8> {
+        let mut opts = Vec::with_capacity(18);
+        opts.extend(ip_option(IP_ADDRESS, local.ip));
+        if let Some(dns) = local.primary_dns {
+            opts.extend(ip_option(PRIMARY_DNS, dns));
+        }
+        if let Some(dns) = local.secondary_dns {
+            opts.extend(ip_option(SECONDARY_DNS, dns));
+        }
+        opts
     }
     fn request(
         &self,
-        _: Ipv4Addr,
+        _: IpcpLocal,
         opts: &[&[u8]],
         escalate: bool,
     ) -> PppoeResult<Decision<Ipv4Addr>> {
@@ -98,12 +119,51 @@ impl Protocol for Ipcp {
             other => Ok(other),
         }
     }
-    fn nak(_: Ipv4Addr, _: Option<Ipv4Addr>, opts: &[&[u8]], _: &[u8]) -> Option<Ipv4Addr> {
-        let [opt] = opts else { return None };
-        ip(opt).filter(|v| !v.is_unspecified())
+    fn nak(
+        mut local: IpcpLocal,
+        _: Option<Ipv4Addr>,
+        opts: &[&[u8]],
+        _: &[u8],
+    ) -> Option<IpcpLocal> {
+        // A Nak can suggest IP and DNS together, or only the options that
+        // need changing. Validate the entire ordered subset before committing.
+        let mut last = 0;
+        for &opt in opts {
+            let [kind, 6, a, b, c, d] = *opt else { return None };
+            if kind <= last {
+                return None;
+            }
+            last = kind;
+            let addr = Ipv4Addr::new(a, b, c, d);
+            match kind {
+                IP_ADDRESS if !addr.is_unspecified() => local.ip = addr,
+                PRIMARY_DNS if local.primary_dns.is_some() => {
+                    local.primary_dns = (!addr.is_unspecified()).then_some(addr)
+                }
+                SECONDARY_DNS if local.secondary_dns.is_some() => {
+                    local.secondary_dns = (!addr.is_unspecified()).then_some(addr)
+                }
+                _ => return None,
+            }
+        }
+        Some(local)
     }
-    fn reject(_: Ipv4Addr, _: &[&[u8]]) -> PppoeResult<Ipv4Addr> {
-        Err(Self::exhausted())
+    fn reject(mut local: IpcpLocal, opts: &[&[u8]]) -> PppoeResult<IpcpLocal> {
+        for opt in opts {
+            match opt[0] {
+                PRIMARY_DNS => local.primary_dns = None,
+                SECONDARY_DNS => local.secondary_dns = None,
+                _ => return Err(Self::exhausted()),
+            }
+        }
+        Ok(local)
+    }
+    fn fallback(local: IpcpLocal) -> Option<IpcpLocal> {
+        (local.primary_dns.is_some() || local.secondary_dns.is_some()).then_some(IpcpLocal {
+            ip: local.ip,
+            primary_dns: None,
+            secondary_dns: None,
+        })
     }
     fn timeout() -> PppoeError {
         PppoeError::IpcpTimeout
@@ -205,7 +265,12 @@ pub(super) struct Network {
 
 impl Network {
     pub fn start(mtu: u16, id: u8, now: Instant) -> (Self, Vec<Vec<u8>>) {
-        let (v4, ip) = ControlFsm::start(Ipcp, Ipv4Addr::UNSPECIFIED, id, now);
+        let local = IpcpLocal {
+            ip: Ipv4Addr::UNSPECIFIED,
+            primary_dns: Some(Ipv4Addr::UNSPECIFIED),
+            secondary_dns: Some(Ipv4Addr::UNSPECIFIED),
+        };
+        let (v4, ip) = ControlFsm::start(Ipcp, local, id, now);
         let mut requests = vec![ip];
         // RFC 5072 §2 and RFC 8200 §5. No link-layer fragmentation is available.
         let v6 = (mtu >= 1280).then(|| {
@@ -282,7 +347,7 @@ impl Network {
     }
 
     pub fn result(&self, already_online: bool) -> Option<NetworkConfig> {
-        let (client_ip, server_ip) = self.v4.opened()?;
+        let (local, server_ip) = self.v4.opened()?;
         // Coalesce initial setup. Once IPv4 is up, an IPv6CP restart must
         // not keep it offline while waiting for the peer (RFC 1661 §3.6).
         let (ipv6cp_client_id, ipv6cp_server_id) =
@@ -292,8 +357,10 @@ impl Network {
                 None => return None,
             };
         Some(NetworkConfig {
-            client_ip,
+            client_ip: local.ip,
             server_ip,
+            primary_dns: local.primary_dns.filter(|ip| !ip.is_unspecified()),
+            secondary_dns: local.secondary_dns.filter(|ip| !ip.is_unspecified()),
             ipv6cp_client_id,
             ipv6cp_server_id,
         })

@@ -74,6 +74,15 @@ async fn basic_connect_and_stop() {
         .await
         .expect("client should reach Running after full negotiation");
 
+    use landscape_common::domain::wan::link::{PppoeRuntime, SessionRuntime};
+    let runtime = client.runtime.load_full();
+    let SessionRuntime::Pppoe(PppoeRuntime::Online { primary_dns, secondary_dns, .. }) = &*runtime
+    else {
+        panic!("expected an online PPPoE session");
+    };
+    assert_eq!(*primary_dns, Some([192, 0, 2, 53].into()));
+    assert_eq!(*secondary_dns, Some([192, 0, 2, 54].into()));
+
     client.stop_and_join(Duration::from_secs(15)).expect("client should stop cleanly");
     server.wait().expect("server should observe the client termination");
     drop(env);

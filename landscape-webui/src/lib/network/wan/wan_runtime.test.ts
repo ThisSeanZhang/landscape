@@ -7,6 +7,7 @@ import type {
 import { describe, expect, it } from "vitest";
 import {
   formatHealthRuntime,
+  formatIpcpDns,
   formatPdRuntime,
   formatServiceStatus,
   formatV4Runtime,
@@ -257,5 +258,48 @@ describe("formatHealthRuntime", () => {
         'runtime_health_avg {"ms":5.3}',
       ],
     });
+  });
+});
+
+describe("formatIpcpDns", () => {
+  const online = {
+    local_ip: "100.64.1.1",
+    peer_ip: "100.64.1.2",
+    session_id: 31,
+    connected_at: 1_700_000_000_000,
+  };
+
+  it("shows only negotiated addresses and preserves the secondary role", () => {
+    expect(formatIpcpDns({ t: "idle" }, t)).toEqual([]);
+    expect(formatIpcpDns({ t: "pppoe", online }, t)).toEqual([]);
+    expect(
+      formatIpcpDns(
+        {
+          t: "pppoe",
+          online: { ...online, primary_dns: null, secondary_dns: "192.0.2.54" },
+        },
+        t,
+      ),
+    ).toEqual(['runtime_ipcp_secondary_dns {"ip":"192.0.2.54"}']);
+  });
+
+  it("masks both negotiated addresses", () => {
+    expect(
+      formatIpcpDns(
+        {
+          t: "pppoe",
+          online: {
+            ...online,
+            primary_dns: "192.0.2.53",
+            secondary_dns: "192.0.2.54",
+          },
+        },
+        t,
+        () => "***",
+      ),
+    ).toEqual([
+      'runtime_ipcp_primary_dns {"ip":"***"}',
+      'runtime_ipcp_secondary_dns {"ip":"***"}',
+    ]);
   });
 });

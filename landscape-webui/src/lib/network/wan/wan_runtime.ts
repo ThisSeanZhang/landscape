@@ -94,6 +94,29 @@ function formatDhcpV4(
   };
 }
 
+export function formatIpcpDns(
+  rt: V4Runtime,
+  t: RuntimeT,
+  mask: RuntimeMask = identity_mask,
+): string[] {
+  if (rt.t !== "pppoe" || !("online" in rt)) return [];
+  const { primary_dns, secondary_dns } = rt.online;
+  const details: string[] = [];
+  if (primary_dns) {
+    details.push(
+      t("topology.panel.runtime_ipcp_primary_dns", { ip: mask(primary_dns) }),
+    );
+  }
+  if (secondary_dns) {
+    details.push(
+      t("topology.panel.runtime_ipcp_secondary_dns", {
+        ip: mask(secondary_dns),
+      }),
+    );
+  }
+  return details;
+}
+
 function formatPppoe(
   rt: V4Runtime,
   t: RuntimeT,

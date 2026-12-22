@@ -139,22 +139,8 @@ async fn assign_address(
     send_session(to, sid, ipcp_nak(id, addr));
     let adjusted = extract_ppp(&from.recv().await.unwrap(), sid).unwrap();
     assert!(adjusted.is_ipcp() && adjusted.is_request());
-    assert_eq!(&adjusted.payload[2..], &addr.octets());
+    assert_eq!(&adjusted.payload[2..6], &addr.octets());
     send_session(to, sid, adjusted.gen_ack());
-}
-
-fn ipcp_ack(id: u8, ip: Ipv4Addr) -> Vec<u8> {
-    let octets = ip.octets();
-    let payload = [3, 6, octets[0], octets[1], octets[2], octets[3]];
-    let len = (payload.len() + 4) as u16;
-    PointToPoint {
-        protocol: 0x8021,
-        code: 2,
-        id,
-        length: len,
-        payload: payload.to_vec(),
-    }
-    .convert_to_payload()
 }
 
 fn ipcp_nak(id: u8, suggested_ip: Ipv4Addr) -> Vec<u8> {
@@ -635,7 +621,7 @@ mod ipcp_tests {
         assert_eq!(adj_ip, suggested, "adjusted request should use suggested IP");
 
         // Send Ack
-        send_session(&to_client, sid, ipcp_ack(adj_ppp.id, suggested));
+        send_session(&to_client, sid, adj_ppp.gen_ack());
 
         // Server sends IPCP Config-Request to announce its IP
         let server_ip = Ipv4Addr::new(10, 0, 0, 1);

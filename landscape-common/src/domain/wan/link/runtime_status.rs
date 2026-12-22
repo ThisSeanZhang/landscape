@@ -56,6 +56,11 @@ pub enum PppoeRuntime {
         #[cfg_attr(feature = "openapi", schema(value_type = String))]
         peer_ip: Ipv4Addr,
         session_id: u16,
+        /// IPCP DNS addresses reported by the peer, for display only.
+        #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, nullable = true))]
+        primary_dns: Option<Ipv4Addr>,
+        #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, nullable = true))]
+        secondary_dns: Option<Ipv4Addr>,
         /// Unix milliseconds when this session was established.
         #[cfg_attr(feature = "openapi", schema(value_type = f64))]
         connected_at: u64,
