@@ -15,7 +15,7 @@ use super::link::SessionCtx;
 use super::rx::{PppoeRx, SessionEvent};
 
 use super::error::PppoeError;
-use super::lcp::LcpPhaseResult;
+use super::lcp::{LcpPhaseResult, run_lcp_renegotiation};
 use super::{
     DEFAULT_TIMEOUT, LCP_ECHO_INTERVAL, MAX_ECHO_FAILURES, PppoeResult, SessionPacket,
     echo_reply_is_valid_liveness,
@@ -104,6 +104,13 @@ pub(crate) async fn run(
     run_with_io(config, lcp, tx, &mut io, &mut link, status_rx).await
 }
 
+enum AttemptOutcome {
+    Done(NegotiationResult),
+    /// Peer restarted LCP mid-negotiation; carries the raw
+    /// Configure-Request frame that triggered it.
+    Renegotiate(Vec<u8>),
+}
+
 pub(crate) async fn run_with_io(
     config: &PPPoEClientConfig,
     lcp: &LcpPhaseResult,
@@ -112,6 +119,36 @@ pub(crate) async fn run_with_io(
     link: &mut PppoeLink,
     status_rx: &ServiceHandle,
 ) -> PppoeResult<NegotiationResult> {
+    // Some BRAS (e.g. Huawei) restart LCP after the first CHAP Response
+    // instead of returning CHAP Success, expecting a second LCP+auth
+    // round within the same PPPoE session (pppd completes this fine).
+    // Re-enter the LCP phase, then restart authentication and NCP from
+    // scratch with the renegotiated parameters.
+    let mut current = lcp.clone();
+    loop {
+        match run_attempt(config, &current, tx, rx, link, status_rx).await? {
+            AttemptOutcome::Done(result) => return Ok(result),
+            AttemptOutcome::Renegotiate(initial_raw) => {
+                tracing::info!(
+                    iface = %config.iface_name,
+                    "peer restarted LCP during negotiation, renegotiating"
+                );
+                current =
+                    run_lcp_renegotiation(config, &current, initial_raw, rx, link, tx, status_rx)
+                        .await?;
+            }
+        }
+    }
+}
+
+async fn run_attempt(
+    config: &PPPoEClientConfig,
+    lcp: &LcpPhaseResult,
+    tx: &mut mpsc::Sender<Vec<u8>>,
+    rx: &mut PppoeRx<'_>,
+    link: &mut PppoeLink,
+    status_rx: &ServiceHandle,
+) -> PppoeResult<AttemptOutcome> {
     let mut auth: Option<Box<dyn Authenticator>> = match lcp.auth_type {
         0xc023 => Some(Box::new(PapAuthenticator::new(&config.peer_id, &config.password))),
         0xc223 => Some(Box::new(ChapAuthenticator::new(&config.peer_id, &config.password))),
@@ -206,17 +243,22 @@ pub(crate) async fn run_with_io(
                 } else if ppp.is_ipcp() {
                     handle_ipcp_packet(config, lcp, &mut ipcp, &ppp, tx).await?;
                     if ipcp.done() && ipv6cp.done() {
-                        return Ok(build_result(&ipcp, &ipv6cp, echo_req_id));
+                        return Ok(AttemptOutcome::Done(build_result(&ipcp, &ipv6cp, echo_req_id)));
                     }
                     timeout_sleep.as_mut().reset(Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT));
                 } else if ppp.is_ipv6cp() {
                     handle_ipv6cp_packet(config, lcp, &mut ipv6cp, &ppp, tx).await?;
                     if ipcp.done() && ipv6cp.done() {
-                        return Ok(build_result(&ipcp, &ipv6cp, echo_req_id));
+                        return Ok(AttemptOutcome::Done(build_result(&ipcp, &ipv6cp, echo_req_id)));
                     }
                     timeout_sleep.as_mut().reset(Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT));
                 } else if ppp.is_lcp_config() {
-                    if ppp.is_echo_request() {
+                    if ppp.is_request() {
+                        // Peer restarted LCP: hand the frame to the
+                        // outer loop, which re-enters the LCP phase
+                        // and then restarts auth/NCP.
+                        return Ok(AttemptOutcome::Renegotiate(raw));
+                    } else if ppp.is_echo_request() {
                         // One-way liveness evidence only: does not reset the
                         // echo failure count (pppd semantics).
                         send_echo_reply(config, lcp, &ppp, tx).await?;
@@ -241,7 +283,7 @@ pub(crate) async fn run_with_io(
                                 ipv6cp.rejected = true;
                                 tracing::warn!(iface = %config.iface_name, "peer rejected IPv6CP");
                                 if ipcp.done() && ipv6cp.done() {
-                                    return Ok(build_result(&ipcp, &ipv6cp, echo_req_id));
+                                    return Ok(AttemptOutcome::Done(build_result(&ipcp, &ipv6cp, echo_req_id)));
                                 }
                             } else if proto == 0xc023 {
                                 return Err(PppoeError::AuthFailed(
@@ -280,7 +322,7 @@ pub(crate) async fn run_with_io(
                             ipv6cp.rejected = true;
                             tracing::warn!(iface = %config.iface_name, "IPv6CP timeout, marking as unavailable");
                             if ipcp.done() && ipv6cp.done() {
-                                return Ok(build_result(&ipcp, &ipv6cp, echo_req_id));
+                                return Ok(AttemptOutcome::Done(build_result(&ipcp, &ipv6cp, echo_req_id)));
                             }
                         } else {
                             send_ipv6cp_request(config, lcp, &mut ipv6cp, tx).await?;
