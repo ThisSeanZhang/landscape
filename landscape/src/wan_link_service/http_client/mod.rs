@@ -3,10 +3,12 @@
 //! when the link session, source address or chain changes.
 
 mod connector;
+mod resolver;
 #[cfg(test)]
 mod tests;
 
 use std::error::Error;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +18,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper_rustls::{HttpsConnector, MaybeHttpsStream};
 use hyper_util::client::legacy::{self, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use landscape_common::domain::wan::link::LinkStateHandle;
 use tokio::net::TcpStream;
 use tower::timeout::Timeout;
 use tower::util::BoxCloneSyncService;
@@ -23,6 +26,7 @@ use tower::util::BoxCloneSyncService;
 pub use super::socket::WanSocketBinding;
 use connector::WanConnector;
 pub use connector::{SystemResolver, WanHttpResolver};
+pub use resolver::WanLinkResolver;
 
 #[derive(Clone)]
 pub struct WanHttpOptions {
@@ -51,6 +55,8 @@ impl Default for WanHttpOptions {
 pub enum WanHttpError {
     #[error("a WAN interface and source address are required")]
     InvalidBinding,
+    #[error("invalid WAN DNS server address: {0}")]
+    InvalidDnsServer(Ipv4Addr),
     #[error("expected an absolute HTTP or HTTPS URI without userinfo")]
     InvalidUri,
     #[error("invalid HTTP request: {0}")]
@@ -85,6 +91,32 @@ impl WanHttpClient {
     /// link's assigned chain ID for policy routing.
     pub fn new(binding: WanSocketBinding) -> Result<Self, WanHttpError> {
         Self::with_options(binding, WanHttpOptions::default())
+    }
+
+    /// Build a client for the current IPv4 session. Each new connection reads
+    /// the link's latest DNS servers. Rebuild on an address or session change.
+    pub fn for_link(link: &LinkStateHandle, chain_id: u16) -> Result<Self, WanHttpError> {
+        Self::for_link_with_dns(link, chain_id, &[])
+    }
+
+    /// A nonempty list restricts this client to the specified DNS servers.
+    /// An empty list uses the link's DNS, or system DNS when the link has none.
+    pub fn for_link_with_dns(
+        link: &LinkStateHandle,
+        chain_id: u16,
+        dns_servers: &[Ipv4Addr],
+    ) -> Result<Self, WanHttpError> {
+        let state = link.snapshot();
+        let iface = state.session.iface().ok_or(WanHttpError::InvalidBinding)?;
+        let binding = WanSocketBinding {
+            iface_name: iface.iface_name.clone(),
+            ifindex: iface.ifindex,
+            src: state.session.v4_ip().ok_or(WanHttpError::InvalidBinding)?,
+            chain_id,
+        };
+        let resolver = WanLinkResolver::new(link, &state.session).with_dns_servers(dns_servers)?;
+        let options = WanHttpOptions { resolver: Arc::new(resolver), ..Default::default() };
+        Self::with_options(binding, options)
     }
 
     pub fn with_options(
