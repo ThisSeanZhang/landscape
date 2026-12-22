@@ -1,5 +1,6 @@
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hickory_proto::rr::{
     RData, Record, RecordType,
@@ -139,6 +140,32 @@ pub struct DNSResolveRuntime {
     resolver: Arc<PooledResolver>,
 
     enable_ip_validation: bool,
+    failure_log: FailureLog,
+}
+
+/// An unreachable upstream fails every query, so each rule logs at most one
+/// failure per interval.
+const FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Default)]
+struct FailureLog {
+    /// Time of the last logged failure and the failures skipped since.
+    state: Mutex<(Option<Instant>, u64)>,
+}
+
+impl FailureLog {
+    /// Whether to log a failure happening `now`; returns the number skipped
+    /// since the previous logged one.
+    fn admit(&self, now: Instant) -> Option<u64> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (last, suppressed) = &mut *state;
+        if last.is_some_and(|last| now.duration_since(last) < FAILURE_LOG_INTERVAL) {
+            *suppressed += 1;
+            return None;
+        }
+        *last = Some(now);
+        Some(std::mem::take(suppressed))
+    }
 }
 
 impl DNSResolveRuntime {
@@ -174,6 +201,7 @@ impl DNSResolveRuntime {
             resolver,
             mark,
             enable_ip_validation,
+            failure_log: FailureLog::default(),
         })
     }
 
@@ -242,7 +270,9 @@ impl DNSResolveRuntime {
             if matches!(err, hickory_resolver::net::NetError::Timeout) {
                 return DnsServiceError::Timeout;
             }
-            tracing::error!(flow_id = self.flow_id, rule_id = %self.rule_id, domain = %domain.raw(), %err, "DNS resolution failed");
+            if let Some(suppressed) = self.failure_log.admit(Instant::now()) {
+                tracing::error!(flow_id = self.flow_id, rule_id = %self.rule_id, domain = %domain.raw(), %err, suppressed, "DNS resolution failed");
+            }
             DnsServiceError::Internal
         })
     }
@@ -318,6 +348,17 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn repeated_failures_are_logged_once_per_interval() {
+        let log = FailureLog::default();
+        let start = Instant::now();
+        assert_eq!(log.admit(start), Some(0));
+        assert_eq!(log.admit(start), None);
+        assert_eq!(log.admit(start + FAILURE_LOG_INTERVAL / 2), None);
+        assert_eq!(log.admit(start + FAILURE_LOG_INTERVAL), Some(2));
+        assert_eq!(log.admit(start + FAILURE_LOG_INTERVAL * 2), Some(0));
+    }
 
     #[test]
     fn dynamic_redirect_solution_preserves_source_and_ttl() {
