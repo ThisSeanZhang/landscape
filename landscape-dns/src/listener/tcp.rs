@@ -8,9 +8,11 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::stream::{self, FuturesUnordered, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -33,6 +35,10 @@ pub(crate) const DNS_TCP_MAX_MESSAGE_SIZE: usize = u16::MAX as usize;
 
 /// Per-flow cap on concurrently served DNS/TCP connections.
 const MAX_IN_FLIGHT_CONNECTIONS: usize = 256;
+
+/// Per-connection cap on queries resolved at the same time. Further ones
+/// wait in the socket buffer.
+const MAX_PIPELINED_QUERIES: usize = 16;
 
 pub(crate) fn spawn_tcp_listener(
     flow_id: u32,
@@ -90,59 +96,93 @@ async fn serve(
     tracing::info!("[flow: {flow_id}]: dns/tcp listener down");
 }
 
-/// Serve one DNS/TCP connection: sequential length-prefixed queries until the
-/// peer closes, an idle timeout fires, or the stream is malformed.
+/// Serve one DNS/TCP connection until the peer closes, it sits idle with no
+/// query pending, or the stream is malformed.
 ///
-/// Pipelined queries are buffered implicitly by the socket and answered in
-/// order; none of them are rejected (RFC 7766 §6.2.1.1).
+/// Pipelined queries are resolved concurrently and answered as they finish,
+/// so a slow upstream does not hold back cache hits behind it. Clients match
+/// responses by message ID (RFC 7766 §6.2.1.1, §7).
 async fn handle_connection<S>(
     flow_id: u32,
-    mut stream: S,
+    stream: S,
     src: SocketAddr,
     handler: DnsRequestHandler,
     token: CancellationToken,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    loop {
-        let frame = tokio::select! {
-            _ = token.cancelled() => return,
-            result = tokio::time::timeout(DNS_TCP_IDLE_TIMEOUT, read_frame(&mut stream)) => match result {
-                Ok(Ok(Some(frame))) => frame,
-                Ok(Ok(None)) => return,
-                Ok(Err(e)) => {
-                    tracing::debug!("[flow: {flow_id}]: dns/tcp frame from {src} error: {e}");
-                    return;
-                }
-                Err(_) => {
-                    tracing::debug!("[flow: {flow_id}]: dns/tcp connection from {src} idle timeout");
-                    return;
-                }
-            },
-        };
+    let (reader, mut writer) = tokio::io::split(stream);
+    // The stream owns a partially read frame, so other select branches can
+    // win without losing bytes.
+    let mut frames = pin!(stream::unfold(reader, |mut reader| async {
+        let frame = read_frame(&mut reader).await.transpose()?;
+        Some((frame, reader))
+    }));
+    let mut pending = FuturesUnordered::new();
+    let mut reading = true;
+    let mut idle = pin!(tokio::time::sleep(DNS_TCP_IDLE_TIMEOUT));
 
-        let response_bytes = match wire::decode(&frame, src, wire::Protocol::Tcp) {
-            wire::DecodeOutcome::Request(request) => {
-                let response = handler.handle(&request).await;
-                // TCP is not limited by the EDNS UDP payload size: never
-                // truncate here, the 16-bit length prefix is the only cap.
-                wire::encode_response(&response, MAX_EDNS_PAYLOAD)
+    // Queries received before the peer stopped sending are still answered.
+    while reading || !pending.is_empty() {
+        let response_bytes = tokio::select! {
+            _ = token.cancelled() => return,
+            Some(response) = pending.next() => response,
+            frame = frames.next(), if reading && pending.len() < MAX_PIPELINED_QUERIES => {
+                let frame = match frame {
+                    Some(Ok(frame)) => frame,
+                    Some(Err(e)) => {
+                        tracing::debug!("[flow: {flow_id}]: dns/tcp frame from {src} error: {e}");
+                        reading = false;
+                        continue;
+                    }
+                    None => {
+                        reading = false;
+                        continue;
+                    }
+                };
+                match wire::decode(&frame, src, wire::Protocol::Tcp) {
+                    wire::DecodeOutcome::Request(request) => {
+                        let handler = &handler;
+                        pending.push(async move {
+                            let response = handler.handle(&request).await;
+                            // TCP is not limited by the EDNS UDP payload size: never
+                            // truncate here, the 16-bit length prefix is the only cap.
+                            wire::encode_response(&response, MAX_EDNS_PAYLOAD)
+                        });
+                        continue;
+                    }
+                    wire::DecodeOutcome::Reply { message, .. } => {
+                        wire::encode_response(&message, MAX_EDNS_PAYLOAD)
+                    }
+                    wire::DecodeOutcome::Ignore | wire::DecodeOutcome::Malformed => {
+                        // Not a query we can answer (or no usable DNS header): close
+                        // the connection instead of keeping a bogus exchange alive.
+                        tracing::debug!("[flow: {flow_id}]: dns/tcp invalid message from {src}");
+                        reading = false;
+                        continue;
+                    }
+                }
             }
-            wire::DecodeOutcome::Reply { message, .. } => {
-                wire::encode_response(&message, MAX_EDNS_PAYLOAD)
-            }
-            wire::DecodeOutcome::Ignore | wire::DecodeOutcome::Malformed => {
-                // Not a query we can answer (or no usable DNS header): close
-                // the connection instead of keeping a bogus exchange alive.
-                tracing::debug!("[flow: {flow_id}]: dns/tcp invalid message from {src}");
+            _ = &mut idle, if pending.is_empty() => {
+                tracing::debug!("[flow: {flow_id}]: dns/tcp connection from {src} idle timeout");
                 return;
             }
         };
 
-        if let Err(e) = write_frame(&mut stream, &response_bytes).await {
-            tracing::debug!("[flow: {flow_id}]: dns/tcp response to {src} failed: {e}");
-            return;
+        // Bounded, so a peer that stops reading cannot hold its slot forever.
+        let write = write_frame(&mut writer, &response_bytes);
+        match tokio::time::timeout(DNS_TCP_IDLE_TIMEOUT, write).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::debug!("[flow: {flow_id}]: dns/tcp response to {src} failed: {e}");
+                return;
+            }
+            Err(_) => {
+                tracing::debug!("[flow: {flow_id}]: dns/tcp response to {src} timed out");
+                return;
+            }
         }
+        idle.as_mut().reset(tokio::time::Instant::now() + DNS_TCP_IDLE_TIMEOUT);
     }
 }
 
@@ -278,8 +318,7 @@ mod tests {
         stop(token, tracker).await;
     }
 
-    /// Two queries on one connection: the second must be answered after the
-    /// first, in order (RFC 7766 §6.2.1.1 pipelining support).
+    /// One connection serves several queries in turn.
     #[tokio::test]
     async fn serves_multiple_queries_on_one_connection() {
         let (addr, token, tracker) = spawn_test_listener().await;
@@ -297,7 +336,7 @@ mod tests {
 
     /// Two queries written before reading any response are both answered.
     #[tokio::test]
-    async fn answers_pipelined_queries_in_order() {
+    async fn answers_every_pipelined_query() {
         let (addr, token, tracker) = spawn_test_listener().await;
         let mut stream = TcpStream::connect(addr).await.unwrap();
 
@@ -306,10 +345,25 @@ mod tests {
 
         let first = Message::from_vec(&recv_message(&mut stream).await).unwrap();
         let second = Message::from_vec(&recv_message(&mut stream).await).unwrap();
-        assert_eq!(first.id, 0x0011);
-        assert_eq!(second.id, 0x0022);
+        let mut ids = [first.id, second.id];
+        ids.sort();
+        assert_eq!(ids, [0x0011, 0x0022]);
 
         stop(token, tracker).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closes_connection_when_the_peer_stops_reading() {
+        let addrs: Vec<IpAddr> =
+            (1..=40).map(|i| IpAddr::V4(Ipv4Addr::new(192, 0, 2, i))).collect();
+        let handler = redirect_test_handler_with_addrs("www.example.com.", addrs, 60);
+        // Room for the query, but not for the response.
+        let (mut client, server) = duplex(64);
+        write_frame(&mut client, &query_bytes(1)).await.unwrap();
+
+        let src = "127.0.0.1:53000".parse().unwrap();
+        let serve = handle_connection(1, server, src, handler, CancellationToken::new());
+        tokio::time::timeout(DNS_TCP_IDLE_TIMEOUT * 2, serve).await.unwrap();
     }
 
     #[tokio::test]
