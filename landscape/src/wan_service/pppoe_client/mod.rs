@@ -1,17 +1,19 @@
+use bytes::{Buf, BufMut};
 use landscape_common::net::MacAddr;
 use landscape_common::net_proto::ppp::PointToPoint;
 use landscape_common::net_proto::pppoe::PPPoEFrame;
 
 use uuid::Uuid;
 
-pub(crate) mod auth;
+mod driver;
 mod error;
-mod lcp;
 mod link;
-mod negotiation;
+mod ppp;
 mod runtime;
 mod rx;
 mod system;
+#[cfg(test)]
+mod test_support;
 
 #[cfg(test)]
 mod test_lcp;
@@ -99,24 +101,28 @@ pub(crate) const MAX_LCP_RETRIES: u8 = 5;
 /// considered dead. Shared by the negotiation and keepalive phases.
 pub(crate) const MAX_ECHO_FAILURES: u8 = 5;
 
-/// Maximum number of consecutive Configure-Naks sent while answering peer
-/// LCP renegotiation requests before disagreeing options are escalated to
-/// Configure-Reject (pppd's `DEFMAXNAKLOOPS` / `reject_if_disagree`
-/// behavior; RFC 1661 §4.5 recommends loop detection for exactly this
-/// negotiation ping-pong).
+/// RFC 1661 §§4.5–4.6 recommend a Max-Failure limit of five Naks without
+/// an intervening Ack. We also bound incoming Naks to prevent endless retries.
 pub(crate) const MAX_NAK_LOOPS: u8 = 5;
 
-/// LCP option types (RFC 1661 Appendix A).
+/// LCP option types (RFC 1661 §6).
 pub(crate) const OPT_MRU: u8 = 1;
 pub(crate) const OPT_AUTH: u8 = 3;
 pub(crate) const OPT_MAGIC: u8 = 5;
 
-pub(crate) fn build_l2_header(dst: &[u8], src_mac: MacAddr, ethertype: u16) -> [u8; 14] {
-    let mut header = [0u8; 14];
-    header[..6].copy_from_slice(dst);
-    header[6..12].copy_from_slice(&src_mac.octets());
-    header[12..14].copy_from_slice(&ethertype.to_be_bytes());
-    header
+async fn send_frame(
+    dst: &[u8],
+    src: MacAddr,
+    ethertype: u16,
+    frame: PPPoEFrame,
+    tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
+) -> PppoeResult<()> {
+    let mut packet = Vec::with_capacity(14 + PPPoEFrame::HEADER_LEN + frame.payload.len());
+    packet.put_slice(dst);
+    packet.put_slice(&src.octets());
+    packet.put_u16(ethertype);
+    frame.write_to(&mut packet);
+    tx.send(packet).await.map_err(|_| PppoeError::ChannelClosed)
 }
 
 pub(crate) async fn send_pppoe_session_frame(
@@ -126,7 +132,6 @@ pub(crate) async fn send_pppoe_session_frame(
     payload: Vec<u8>,
     tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
 ) -> Result<(), PppoeError> {
-    let l2 = build_l2_header(server_mac, src_mac, ETH_P_PPOES);
     let frame = PPPoEFrame {
         ver: 1,
         t: 1,
@@ -135,32 +140,24 @@ pub(crate) async fn send_pppoe_session_frame(
         length: payload.len() as u16,
         payload,
     };
-    let packet: Vec<u8> = [l2.to_vec(), frame.convert_to_payload()].concat();
-    tx.send(packet).await.map_err(|_| PppoeError::ChannelClosed)?;
-    Ok(())
+    send_frame(server_mac, src_mac, ETH_P_PPOES, frame, tx).await
 }
 
-/// Send a PPPoE PADT (code 0xa7) on the discovery ethertype to close the
-/// session at the PPPoE layer (RFC 2516 §5.6). Best-effort: callers that are
-/// already tearing down may ignore errors.
+/// Send PADT on the discovery EtherType (RFC 2516 §§5, 5.5). Callers
+/// already tearing down a session may ignore transmission errors.
 pub(crate) async fn send_padt(
     server_mac: &[u8],
     src_mac: MacAddr,
     session_id: u16,
     tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
 ) -> Result<(), PppoeError> {
-    let l2 = build_l2_header(server_mac, src_mac, ETH_P_PPOED);
     let frame = PPPoEFrame::get_padt(session_id);
-    let packet: Vec<u8> = [l2.to_vec(), frame.convert_to_payload()].concat();
-    tx.send(packet).await.map_err(|_| PppoeError::ChannelClosed)?;
-    Ok(())
+    send_frame(server_mac, src_mac, ETH_P_PPOED, frame, tx).await
 }
 
 /// An inbound frame for an established PPPoE session.
 pub(crate) enum SessionPacket {
-    /// PPPoE PADT: the peer terminated the session (RFC 2516 §5.6). PADT
-    /// arrives on the discovery ethertype (0x8863) and must be acted on
-    /// immediately instead of waiting for LCP echo timeouts.
+    /// PADT ends the session immediately (RFC 2516 §5.5).
     Padt,
     Ppp(PointToPoint),
 }
@@ -174,26 +171,20 @@ pub(crate) fn parse_session_packet(
     session_id: u16,
     server_mac: &[u8],
 ) -> Option<SessionPacket> {
-    if raw.len() < 16 {
-        return None;
-    }
+    let (src, ethertype, payload) = link::extract_l2(raw)?;
     // Only frames from the established peer count: on a shared medium a
     // stray PADT from another host (session-id collision or broadcast)
     // must not tear down our session.
-    if &raw[6..12] != server_mac {
+    if src != server_mac {
         return None;
     }
-    let ethertype = u16::from_be_bytes([raw[12], raw[13]]);
     if ethertype != ETH_P_PPOES && ethertype != ETH_P_PPOED {
         return None;
     }
-    let frame = PPPoEFrame::new(&raw[14..])?;
+    let frame = PPPoEFrame::parse(payload)?;
     if frame.is_terminate() {
-        // A PADT closes the session only when it carries exactly our
-        // session id: RFC 2516 §5.6 requires the PADT to carry the id of
-        // the session being closed and the id MUST NOT be zero, and pppd
-        // matches it strictly — so a stray PADT with another (or a
-        // broadcast, sid 0) id must not tear down our session.
+        // PADT identifies the session to close (RFC 2516 §5.5).
+        // Match the ID assigned in PADS (§5.4), even for a known peer MAC.
         if frame.sid == session_id {
             return Some(SessionPacket::Padt);
         }
@@ -202,19 +193,13 @@ pub(crate) fn parse_session_packet(
     if ethertype != ETH_P_PPOES || frame.sid != session_id {
         return None;
     }
-    PointToPoint::new(&frame.payload).map(SessionPacket::Ppp)
+    PointToPoint::new(frame.payload).map(SessionPacket::Ppp)
 }
 
-/// RFC 1661 §5.8: an Echo-Reply carries the sender's 4-byte Magic-Number
-/// followed by a Data field of "zero or more octets" — pppd copies the
-/// request payload verbatim into its reply, so replies longer than 4 bytes
-/// are legal and only shorter ones are malformed. The reply only counts as
-/// liveness evidence when the Magic-Number differs from our own (an equal
-/// magic means the link is looped, RFC 1661 §6.4).
+/// An Echo-Reply carries a four-byte Magic-Number and optional data
+/// (RFC 1661 §5.8). Seeing our negotiated value indicates a loop (§6.4).
 pub(crate) fn echo_reply_is_valid_liveness(ppp: &PointToPoint, own_magic: u32) -> bool {
-    ppp.payload.len() >= 4
-        && u32::from_be_bytes([ppp.payload[0], ppp.payload[1], ppp.payload[2], ppp.payload[3]])
-            != own_magic
+    ppp.payload.as_slice().try_get_u32().is_ok_and(|magic| magic != own_magic)
 }
 
 #[cfg(test)]
@@ -278,8 +263,7 @@ mod tests {
         ));
         // Trailing Data beyond the Magic-Number is legal (RFC 1661 §5.8).
         assert!(echo_reply_is_valid_liveness(&reply(vec![1, 2, 3, 4, 5]), 0xDEAD_BEEF));
-        // 16-byte reply as produced by pppd with lcp-rtt-file enabled:
-        // magic + RTT magic + seconds + nanoseconds.
+        // A 16-byte reply with a Magic-Number, RTT marker, seconds and nanoseconds.
         let mut rtt = 0xFEED_FACE_u32.to_be_bytes().to_vec();
         rtt.extend(0x5254_5443_u32.to_be_bytes());
         rtt.extend(1_700_000_000u32.to_be_bytes());
@@ -307,8 +291,7 @@ mod tests {
 
     #[test]
     fn broadcast_padt_sid_zero_from_server_mac_ignored() {
-        // RFC 2516 §5.6: a PADT's session id MUST NOT be zero; pppd
-        // matches the sid strictly, so a broadcast id must be ignored.
+        // A zero ID does not match the established session (RFC 2516 §5.5).
         let raw = wrap_eth(&SERVER_MAC, ETH_P_PPOED, PPPoEFrame::get_padt(0).convert_to_payload());
         assert!(
             parse_session_packet(&raw, SID, &SERVER_MAC).is_none(),

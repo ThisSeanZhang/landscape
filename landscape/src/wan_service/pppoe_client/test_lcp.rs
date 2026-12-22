@@ -8,9 +8,10 @@ use landscape_common::service::{ServiceHandle, ServiceStatus};
 
 use super::PPPoEClientConfig;
 
-use super::lcp::{run, run_lcp};
 use super::link::PppoeLink;
+use super::ppp::lcp::AuthProtocol;
 use super::rx::PppoeRx;
+use super::test_support::{discover as run, run_lcp};
 use super::{DEFAULT_TIMEOUT, ETH_P_PPOED, ETH_P_PPOES, MAX_DISCOVERY_RETRIES, MAX_LCP_RETRIES};
 
 fn ensure_test_env() {
@@ -81,10 +82,6 @@ fn build_lcp_config_request(id: u8, mru: u16, magic: u32, auth_type: u16) -> Vec
     PointToPoint::request_mru_with_auth(id, mru, magic, auth_type)
 }
 
-fn build_lcp_config_ack(id: u8, mru: u16, magic: u32) -> Vec<u8> {
-    PointToPoint::ack_mru(id, mru, magic)
-}
-
 fn build_lcp_config_nak(id: u8, mru: u16, magic: u32) -> Vec<u8> {
     PointToPoint::nak_mru(id, mru, magic)
 }
@@ -147,75 +144,10 @@ mod unit {
     use super::*;
 
     #[test]
-    fn parse_lcp_mru_magic_options_full() {
-        ensure_test_env();
-        let payload = [1, 4, 0x05, 0xd4, 5, 6, 0x12, 0x34, 0x56, 0x78];
-        let (mru, magic) = super::super::lcp::parse_lcp_mru_magic_options(&payload);
-        assert_eq!(mru, Some(1492));
-        assert_eq!(magic, Some(0x1234_5678));
-    }
-
-    #[test]
-    fn parse_lcp_mru_magic_options_empty() {
-        ensure_test_env();
-        let (mru, magic) = super::super::lcp::parse_lcp_mru_magic_options(&[]);
-        assert_eq!(mru, None);
-        assert_eq!(magic, None);
-    }
-
-    #[test]
-    fn parse_lcp_mru_magic_options_mru_only() {
-        ensure_test_env();
-        let payload = [1, 4, 0x05, 0xd4];
-        let (mru, magic) = super::super::lcp::parse_lcp_mru_magic_options(&payload);
-        assert_eq!(mru, Some(1492));
-        assert_eq!(magic, None);
-    }
-
-    #[test]
-    fn parse_lcp_request_options_full() {
-        ensure_test_env();
-        let payload = [1, 4, 0x05, 0xd4, 3, 4, 0xc0, 0x23, 5, 6, 0x12, 0x34, 0x56, 0x78];
-        let (mru, magic, auth, algorithm, count) =
-            super::super::lcp::parse_lcp_request_options(&payload);
-        assert_eq!(mru, Some(1492));
-        assert_eq!(magic, Some(0x1234_5678));
-        assert_eq!(auth, Some(0xc023));
-        assert_eq!(algorithm, None, "PAP carries no algorithm byte");
-        assert_eq!(count, 3);
-    }
-
-    #[test]
-    fn parse_lcp_request_options_chap_algorithm() {
-        ensure_test_env();
-        let payload = [1, 4, 0x05, 0xd4, 3, 5, 0xc2, 0x23, 0x05, 5, 6, 0x12, 0x34, 0x56, 0x78];
-        let (mru, magic, auth, algorithm, count) =
-            super::super::lcp::parse_lcp_request_options(&payload);
-        assert_eq!(mru, Some(1492));
-        assert_eq!(magic, Some(0x1234_5678));
-        assert_eq!(auth, Some(0xc223));
-        assert_eq!(algorithm, Some(0x05), "CHAP algorithm byte must be recorded");
-        assert_eq!(count, 3);
-    }
-
-    #[test]
-    fn parse_lcp_request_options_missing_auth() {
-        ensure_test_env();
-        let payload = [1, 4, 0x05, 0xd4, 5, 6, 0x12, 0x34, 0x56, 0x78];
-        let (mru, magic, auth, algorithm, count) =
-            super::super::lcp::parse_lcp_request_options(&payload);
-        assert_eq!(mru, Some(1492));
-        assert_eq!(magic, Some(0x1234_5678));
-        assert_eq!(auth, None);
-        assert_eq!(algorithm, None);
-        assert_eq!(count, 2);
-    }
-
-    #[test]
     fn discovery_tag_error_formats_reason() {
         ensure_test_env();
         assert_eq!(
-            super::super::lcp::discovery_tag_error(&PPPoETag::ServiceNameError(
+            super::super::link::discovery_tag_error(&PPPoETag::ServiceNameError(
                 b"no such service".to_vec()
             ))
             .as_deref(),
@@ -223,12 +155,12 @@ mod unit {
         );
         // An empty message degrades to the bare tag name
         assert_eq!(
-            super::super::lcp::discovery_tag_error(&PPPoETag::ACSystemError(vec![])).as_deref(),
+            super::super::link::discovery_tag_error(&PPPoETag::ACSystemError(vec![])).as_deref(),
             Some("AC-System-Error")
         );
         // Non-error tags are not errors
-        assert_eq!(super::super::lcp::discovery_tag_error(&PPPoETag::AcName(vec![])), None);
-        assert_eq!(super::super::lcp::discovery_tag_error(&PPPoETag::HostUniq(1)), None);
+        assert_eq!(super::super::link::discovery_tag_error(&PPPoETag::AcName(vec![])), None);
+        assert_eq!(super::super::link::discovery_tag_error(&PPPoETag::HostUniq(1)), None);
     }
 
     #[test]
@@ -241,15 +173,16 @@ mod unit {
             .chain([0x88, 0x63]) // ethertype
             .chain([0xaa, 0xbb]) // payload
             .collect();
-        let (src, payload) = super::super::lcp::extract_l2(&data).unwrap();
+        let (src, ethertype, payload) = super::super::link::extract_l2(&data).unwrap();
         assert_eq!(src, &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
-        assert_eq!(payload, &[0x88, 0x63, 0xaa, 0xbb]);
+        assert_eq!(ethertype, 0x8863);
+        assert_eq!(payload, &[0xaa, 0xbb]);
     }
 
     #[test]
     fn extract_l2_too_short() {
         ensure_test_env();
-        assert!(super::super::lcp::extract_l2(&[0u8; 10]).is_none());
+        assert!(super::super::link::extract_l2(&[0u8; 10]).is_none());
     }
 }
 
@@ -347,10 +280,8 @@ mod integration {
         drop(handle);
     }
 
-    /// pppd semantics (lcp.c:1618-1663): a CHAP request with an algorithm
-    /// this client cannot run (only MD5 is implemented) is answered with a
-    /// Configure-Nak suggesting CHAP/MD5 in its 5-byte form; the peer's
-    /// retry with MD5 is then Acked and the negotiation continues.
+    /// For an unsupported algorithm, suggest CHAP/MD5 in a Configure-Nak
+    /// (RFC 1661 §5.3). RFC 1994 §3 defines the five-byte option and MD5 code 5.
     #[tokio::test]
     async fn test_unsupported_chap_algorithm_naked_then_md5_acked() {
         ensure_test_env();
@@ -374,9 +305,12 @@ mod integration {
         let session_id = 0x0042u16;
         to_client.send(build_pads(host_uniq, session_id)).await.unwrap();
 
-        // CHAP with SHA-256 (algorithm 0x81): must be Naked
+        // The client does not support algorithm 0x81.
         let req = build_lcp_config_request_auth(1, 1492, 0xDEAD_BEEF, &[3, 5, 0xc2, 0x23, 0x81]);
         to_client.send(build_pppoe_session(session_id, req)).await.unwrap();
+
+        let initial = from_client.recv().await.unwrap();
+        assert!(PointToPoint::new(&initial[20..]).unwrap().is_request());
 
         let nak = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
@@ -407,15 +341,13 @@ mod integration {
         drop(handle);
     }
 
-    /// A CHAP option without the algorithm byte is unusable (RFC 1994
-    /// §4.1) and an unknown authentication protocol (e.g. EAP) cannot run
-    /// either: both are Naked suggesting CHAP/MD5.
+    /// CHAP requires an algorithm byte (RFC 1994 §3). During initial LCP
+    /// negotiation we suggest CHAP/MD5 for incomplete CHAP or unsupported EAP.
     #[tokio::test]
     async fn test_chap_without_algorithm_and_eap_are_naked() {
         ensure_test_env();
 
-        // CHAP without the algorithm byte (RFC 1994 §4.1 violation), and
-        // EAP (0xc227) — an authentication this client cannot run.
+        // CHAP without an algorithm, followed by EAP (0xc227).
         for auth_option in [vec![3, 4, 0xc2, 0x23], vec![3, 4, 0xc2, 0x27]] {
             let (mut client_tx, mut from_client) = mpsc::channel::<Vec<u8>>(16);
             let (to_client, mut client_rx) = mpsc::channel::<Vec<u8>>(16);
@@ -439,6 +371,9 @@ mod integration {
             let req = build_lcp_config_request_auth(7, 1492, 0xDEAD_BEEF, &auth_option);
             to_client.send(build_pppoe_session(session_id, req)).await.unwrap();
 
+            let initial = from_client.recv().await.unwrap();
+            assert!(PointToPoint::new(&initial[20..]).unwrap().is_request());
+
             let nak = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
                 .await
                 .unwrap()
@@ -452,9 +387,8 @@ mod integration {
         }
     }
 
-    /// pppd nakloops bound: a peer that keeps requesting an unsupported
-    /// authentication gets at most MAX_NAK_LOOPS Naks before the phase
-    /// fails instead of ping-ponging forever.
+    /// We fail LCP when unsupported authentication persists past the
+    /// Max-Failure threshold (RFC 1661 §4.6).
     #[tokio::test]
     async fn test_unsupported_auth_nak_cap_fails_lcp() {
         ensure_test_env();
@@ -478,6 +412,8 @@ mod integration {
         let session_id = 0x0042u16;
         to_client.send(build_pads(host_uniq, session_id)).await.unwrap();
 
+        let initial = from_client.recv().await.unwrap();
+        assert!(PointToPoint::new(&initial[20..]).unwrap().is_request());
         let rounds = super::super::MAX_NAK_LOOPS;
         for i in 1..=rounds {
             let req =
@@ -502,9 +438,8 @@ mod integration {
         assert!(matches!(result, Err(super::super::error::PppoeError::LcpConfigRejected)));
     }
 
-    /// RFC 2516 §5.4: a PADO carrying Service-Name-Error fails the
-    /// discovery immediately (pppd parsePADOTags) instead of waiting for
-    /// the discovery timeouts.
+    /// RFC 2516 Appendix A defines Service-Name-Error. We also treat it
+    /// as a refusal in PADO, although §5.4 describes it in PADS.
     #[tokio::test]
     async fn test_pado_service_name_error_rejected() {
         ensure_test_env();
@@ -549,8 +484,8 @@ mod integration {
         );
     }
 
-    /// RFC 2516 §5.4: a PADS carrying an error tag means the AC denied the
-    /// session — fail fast instead of grinding through the LCP timeouts.
+    /// A Generic-Error in PADS (RFC 2516 §5.4 and Appendix A) ends
+    /// discovery before LCP starts.
     #[tokio::test]
     async fn test_pads_generic_error_rejected() {
         ensure_test_env();
@@ -603,10 +538,8 @@ mod integration {
         );
     }
 
-    /// RFC 2516 §5.4 + shared medium: another AC's error-tagged PADO with a
-    /// mismatched Host-Uniq is not addressed to us and must not fail the
-    /// discovery — a later PADO from the target AC still establishes the
-    /// flow (answered with a PADR).
+    /// Host-Uniq associates PADO with its PADI (RFC 2516 Appendix A).
+    /// Ignore an unrelated error and keep waiting for our offer.
     #[tokio::test]
     async fn test_pado_error_tag_with_wrong_host_uniq_ignored() {
         ensure_test_env();
@@ -648,9 +581,8 @@ mod integration {
         drop(handle);
     }
 
-    /// RFC 2516 §5.4: an error-tagged PADS with a mismatched Host-Uniq is
-    /// not addressed to us and is ignored — a later correct PADS still
-    /// enters the LCP phase.
+    /// Host-Uniq associates PADS with its PADR (RFC 2516 Appendix A).
+    /// Only a matching confirmation can end discovery.
     #[tokio::test]
     async fn test_pads_error_tag_with_wrong_host_uniq_ignored() {
         ensure_test_env();
@@ -696,6 +628,9 @@ mod integration {
 
         let lcp_req = build_lcp_config_request(1, 1492, 0xDEAD_BEEF, 0xc023);
         to_client.send(build_pppoe_session(session_id, lcp_req)).await.unwrap();
+
+        let initial = from_client.recv().await.unwrap();
+        assert!(PointToPoint::new(&initial[20..]).unwrap().is_request());
 
         let ack = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
@@ -818,15 +753,6 @@ mod integration {
         let lcp_req = build_lcp_config_request(1, peer_mru, peer_magic, auth_type);
         to_client.send(build_pppoe_session(session_id, lcp_req)).await.unwrap();
 
-        // Read our LCP Ack to peer's Request
-        let our_ack = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
-            .await
-            .unwrap()
-            .expect("expected our LCP Ack");
-        let ack_ppp = extract_lcp_packet(&our_ack, session_id).expect("valid LCP Ack packet");
-        assert!(ack_ppp.is_lcp_config());
-        assert!(ack_ppp.is_ack());
-
         // Read our LCP Config-Request
         let our_req = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
@@ -834,10 +760,15 @@ mod integration {
             .expect("expected our LCP Config-Request");
         let req_ppp = extract_lcp_packet(&our_req, session_id).expect("valid LCP Request packet");
         assert!(req_ppp.is_request());
-        let our_req_id = req_ppp.id;
-
+        let our_ack = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected our LCP Ack");
+        let ack_ppp = extract_lcp_packet(&our_ack, session_id).expect("valid LCP Ack packet");
+        assert!(ack_ppp.is_lcp_config());
+        assert!(ack_ppp.is_ack());
         // Send Ack to our Config-Request
-        let ack_to_us = build_lcp_config_ack(our_req_id, 1492, 0xDEAD_0000);
+        let ack_to_us = req_ppp.gen_ack();
         to_client.send(build_pppoe_session(session_id, ack_to_us)).await.unwrap();
 
         // Wait for lcp::run to complete
@@ -847,10 +778,10 @@ mod integration {
             .expect("task should not panic");
 
         let lcp_result = result.expect("LCP phase should succeed");
-        assert_eq!(lcp_result.session_id, session_id);
-        assert_eq!(lcp_result.server_mac, SERVER_MAC.to_vec());
-        assert_eq!(lcp_result.mru, 1492);
-        assert_eq!(lcp_result.auth_type, auth_type);
+        assert_eq!(lcp_result.ctx.session_id, session_id);
+        assert_eq!(lcp_result.ctx.server_mac, SERVER_MAC.to_vec());
+        assert_eq!(lcp_result.lcp.local.mru, 1492);
+        assert_eq!(lcp_result.lcp.peer.auth, AuthProtocol::Pap);
     }
 
     /// Regression: the AC often sends its first LCP Configure-Request right
@@ -897,7 +828,12 @@ mod integration {
         to_client.send(build_pppoe_session(session_id, lcp_req)).await.unwrap();
         to_client.send(build_pads(host_uniq, session_id)).await.unwrap();
 
-        // It must still be answered after PADS: our Ack first.
+        let our_req = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected our LCP Config-Request");
+        let req_ppp = extract_lcp_packet(&our_req, session_id).expect("valid LCP Request packet");
+        assert!(req_ppp.is_request());
         let our_ack = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
             .unwrap()
@@ -906,14 +842,7 @@ mod integration {
         assert!(ack_ppp.is_lcp_config());
         assert!(ack_ppp.is_ack());
 
-        let our_req = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
-            .await
-            .unwrap()
-            .expect("expected our LCP Config-Request");
-        let req_ppp = extract_lcp_packet(&our_req, session_id).expect("valid LCP Request packet");
-        assert!(req_ppp.is_request());
-
-        let ack_to_us = build_lcp_config_ack(req_ppp.id, 1492, 0xDEAD_0000);
+        let ack_to_us = req_ppp.gen_ack();
         to_client.send(build_pppoe_session(session_id, ack_to_us)).await.unwrap();
 
         let result = tokio::time::timeout(Duration::from_secs(2), handle)
@@ -922,8 +851,8 @@ mod integration {
             .expect("task should not panic");
 
         let lcp_result = result.expect("LCP phase should succeed without losing the first request");
-        assert_eq!(lcp_result.session_id, session_id);
-        assert_eq!(lcp_result.auth_type, auth_type);
+        assert_eq!(lcp_result.ctx.session_id, session_id);
+        assert_eq!(lcp_result.lcp.peer.auth, AuthProtocol::Pap);
     }
 
     /// Production path regression: discovery runs on its own `0x8863` channel
@@ -973,6 +902,12 @@ mod integration {
         ses_tx.send(build_pppoe_session(session_id, lcp_req)).await.unwrap();
         disc_tx.send(build_pads(host_uniq, session_id)).await.unwrap();
 
+        let our_req = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected our LCP Config-Request");
+        let req_ppp = extract_lcp_packet(&our_req, session_id).expect("valid LCP Request packet");
+        assert!(req_ppp.is_request());
         let our_ack = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
             .unwrap()
@@ -981,14 +916,7 @@ mod integration {
         assert!(ack_ppp.is_lcp_config());
         assert!(ack_ppp.is_ack());
 
-        let our_req = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
-            .await
-            .unwrap()
-            .expect("expected our LCP Config-Request");
-        let req_ppp = extract_lcp_packet(&our_req, session_id).expect("valid LCP Request packet");
-        assert!(req_ppp.is_request());
-
-        let ack_to_us = build_lcp_config_ack(req_ppp.id, 1492, 0xDEAD_0000);
+        let ack_to_us = req_ppp.gen_ack();
         ses_tx.send(build_pppoe_session(session_id, ack_to_us)).await.unwrap();
 
         let result = tokio::time::timeout(Duration::from_secs(2), handle)
@@ -997,8 +925,8 @@ mod integration {
             .expect("task should not panic");
 
         let lcp_result = result.expect("LCP phase should succeed over split channels");
-        assert_eq!(lcp_result.session_id, session_id);
-        assert_eq!(lcp_result.auth_type, auth_type);
+        assert_eq!(lcp_result.ctx.session_id, session_id);
+        assert_eq!(lcp_result.lcp.peer.auth, AuthProtocol::Pap);
     }
 
     #[tokio::test]
@@ -1034,13 +962,13 @@ mod integration {
         to_client.send(build_pppoe_session(session_id, lcp_req)).await.unwrap();
 
         // Read our Ack + our Config-Request
-        let _our_ack = from_client.recv().await.unwrap();
         let our_req = from_client.recv().await.unwrap();
+        let _our_ack = from_client.recv().await.unwrap();
         let req_ppp = extract_lcp_packet(&our_req, session_id).unwrap();
         let our_req_id = req_ppp.id;
 
         // Send LCP Config-Reject
-        let reject = [0xc0u8, 0x21, 4, our_req_id, 0, 4];
+        let reject = [0xc0u8, 0x21, 4, our_req_id, 0, 8, 1, 4, 5, 212];
         to_client.send(build_pppoe_session(session_id, reject.to_vec())).await.unwrap();
 
         let result = tokio::time::timeout(Duration::from_secs(2), handle)
@@ -1132,8 +1060,8 @@ mod integration {
         to_client.send(build_pppoe_session(session_id, lcp_req)).await.unwrap();
 
         // Read our Ack + our Config-Request
-        let _our_ack = from_client.recv().await.unwrap();
         let our_req = from_client.recv().await.unwrap();
+        let _our_ack = from_client.recv().await.unwrap();
         let req_ppp = extract_lcp_packet(&our_req, session_id).unwrap();
         let our_req_id = req_ppp.id;
 
@@ -1149,11 +1077,12 @@ mod integration {
         let adj_ppp = extract_lcp_packet(&our_adj_req, session_id).unwrap();
         assert!(adj_ppp.is_request());
 
-        let (mru, _, _, _, _) = super::super::lcp::parse_lcp_request_options(&adj_ppp.payload);
+        let mru = Some(u16::from_be_bytes([adj_ppp.payload[2], adj_ppp.payload[3]]));
         assert_eq!(mru, Some(1400), "MRU should be min(1492, 1400) = 1400");
 
         // Send Ack to adjusted request
-        let ack = build_lcp_config_ack(our_req_id + 1, 1400, 0xCAFE_0000);
+        assert_eq!(adj_ppp.id, our_req_id + 1);
+        let ack = adj_ppp.gen_ack();
         to_client.send(build_pppoe_session(session_id, ack)).await.unwrap();
 
         let result = tokio::time::timeout(Duration::from_secs(2), handle)
@@ -1162,7 +1091,7 @@ mod integration {
             .expect("task should not panic");
 
         let lcp_result = result.expect("LCP phase should succeed after Nak");
-        assert_eq!(lcp_result.mru, 1400);
+        assert_eq!(lcp_result.lcp.local.mru, 1400);
     }
 
     #[tokio::test]
@@ -1256,8 +1185,8 @@ mod integration {
         assert!(matches!(result, Err(super::super::error::PppoeError::LcpTimeout)));
     }
 
-    /// A PADT (RFC 2516 §5.6) after PADS must terminate the LCP negotiation
-    /// phase immediately with `PadtReceived` instead of grinding through the
+    /// PADT ends the session (RFC 2516 §5.5), so LCP negotiation stops
+    /// immediately instead of waiting for a timeout.
     /// LCP retransmission timeouts.
     #[tokio::test]
     async fn test_padt_during_lcp_negotiation() {
@@ -1391,6 +1320,9 @@ mod integration {
         let lcp_req = build_lcp_config_request(1, 1492, 0xDEAD_BEEF, 0xc023);
         to_client.send(build_pppoe_session(session_id, lcp_req)).await.unwrap();
 
+        let initial = from_client.recv().await.unwrap();
+        assert!(PointToPoint::new(&initial[20..]).unwrap().is_request());
+
         let ack = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
             .unwrap()
@@ -1473,6 +1405,9 @@ mod integration {
         // LCP phase would begin — verify by sending peer Config-Request and reading Ack
         let lcp_req = build_lcp_config_request(1, 1492, 0xDEAD_BEEF, 0xc023);
         to_client.send(build_pppoe_session(0x0042, lcp_req)).await.unwrap();
+
+        let initial = from_client.recv().await.unwrap();
+        assert!(PointToPoint::new(&initial[20..]).unwrap().is_request());
 
         let ack = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
@@ -1639,6 +1574,9 @@ mod integration {
         }
         .convert_to_payload();
         ses_tx.send(build_pppoe_session(session_id, term_req)).await.unwrap();
+
+        let initial = from_client.recv().await.unwrap();
+        assert!(PointToPoint::new(&initial[20..]).unwrap().is_request());
 
         let ack_raw = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await

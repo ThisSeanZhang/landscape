@@ -13,10 +13,11 @@ pub enum PppoeError {
 
     // === Retryable: can retry dialing ===
     DiscoveryTimeout,
-    /// The AC answered PADO/PADS with an RFC 2516 §5.4 error tag
-    /// (Service-Name-Error / AC-System-Error / Generic-Error).
+    /// The AC returned a discovery error tag (RFC 2516 Appendix A).
     DiscoveryRejected(String),
     LcpTimeout,
+    IpcpTimeout,
+    RenegotiationLimit,
     EchoFailed(u8),
     PeerTerminated,
     PadtReceived,
@@ -41,6 +42,8 @@ impl fmt::Display for PppoeError {
             Self::DiscoveryTimeout => write!(f, "PPPoE discovery timeout"),
             Self::DiscoveryRejected(reason) => write!(f, "discovery rejected by peer: {reason}"),
             Self::LcpTimeout => write!(f, "LCP negotiation timeout"),
+            Self::IpcpTimeout => write!(f, "IPCP negotiation timeout"),
+            Self::RenegotiationLimit => write!(f, "too many successive LCP restarts"),
             Self::EchoFailed(n) => {
                 write!(f, "LCP echo keepalive failed ({n} consecutive failures)")
             }

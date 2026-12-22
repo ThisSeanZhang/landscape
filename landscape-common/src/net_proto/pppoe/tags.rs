@@ -1,3 +1,5 @@
+use bytes::{Buf, BufMut};
+
 macro_rules! pppoe_tags {
     ( $( { $num:expr, $name:ident, $comment:expr, $type:ty } ),* $(,)? ) => {
         #[derive(Debug, Clone)]
@@ -13,60 +15,43 @@ macro_rules! pppoe_tags {
         }
 
         impl PPPoETag {
-            pub fn from_bytes(data: &[u8]) -> Vec<PPPoETag> {
+            pub fn from_bytes(mut data: &[u8]) -> Vec<PPPoETag> {
                 let mut tags = vec![];
-                let mut start_index = 0;
-                loop {
-                    if 4 + start_index > data.len() {
-                        break;
-                    }
-                    let tag_type = u16::from_be_bytes([data[start_index], data[start_index + 1]]);
-                    let tag_len = u16::from_be_bytes([data[start_index + 2], data[start_index + 3]]);
-                    let next_index = 4 + start_index + tag_len as usize;
-                    if next_index > data.len() {
-                        break;
-                    }
-                    let tag_data = if tag_len == 0 {
-                        vec![]
-                    } else {
-                        data[start_index + 4..next_index].to_vec()
-                    };
-                    match tag_type {
+                while data.remaining() >= 4 {
+                    let tag_type = data.get_u16();
+                    let len = usize::from(data.get_u16());
+                    let Some((value, rest)) = data.split_at_checked(len) else { break };
+                    data = rest;
+                    let tag = match tag_type {
                         $(
-                            $num => {
-                                let option = <$type as TagDefined>::decode(&tag_data);
-                                if let Some(option) = option {
-                                    tags.push(Self::$name(option));
-                                } else {
-                                    tags.push(PPPoETag::Other($num, tag_data.to_vec()));
-                                }
-                            }
+                            $num => <$type as TagDefined>::decode(value)
+                                .map(Self::$name)
+                                .unwrap_or_else(|| Self::Other(tag_type, value.to_vec())),
                         )*
-                        tag_type_value => {
-                            tags.push(PPPoETag::Other(tag_type_value, tag_data.to_vec()));
+                        _ => {
+                            tags.push(Self::Other(tag_type, value.to_vec()));
                             break;
-                        },
-                    }
-                    start_index = next_index;
+                        }
+                    };
+                    tags.push(tag);
                 }
                 tags
             }
 
+            pub fn write_to(self, out: &mut impl BufMut) {
+                let (code, data) = match self {
+                    $(Self::$name(value) => ($num, <$type as TagDefined>::encode(value)),)*
+                    Self::Other(code, data) => (code, data),
+                };
+                out.put_u16(code);
+                out.put_u16(data.len() as u16);
+                out.put_slice(&data);
+            }
+
             pub fn decode_options(self) -> Vec<u8> {
-                match self {
-                    $(
-                        PPPoETag::$name(value) => {
-                            let data = <$type as TagDefined>::encode(value);
-                            let length = data.len() as u16;
-                            [($num as u16).to_be_bytes().to_vec(), length.to_be_bytes().to_vec(), data]
-                                .concat()
-                        }
-                    )*
-                    PPPoETag::Other(tag_code, data) => {
-                        let length = data.len() as u16;
-                        [tag_code.to_be_bytes().to_vec(), length.to_be_bytes().to_vec(), data].concat()
-                    }
-                }
+                let mut out = Vec::new();
+                self.write_to(&mut out);
+                out
             }
         }
     }
@@ -114,10 +99,7 @@ impl TagDefined for u32 {
     where
         Self: Sized,
     {
-        if data.len() != 4 {
-            return None;
-        }
-        Some(u32::from_be_bytes([data[0], data[1], data[2], data[3]]))
+        Some(u32::from_be_bytes(data.try_into().ok()?))
     }
 
     fn encode(self) -> Vec<u8> {

@@ -10,12 +10,12 @@ use landscape_common::service::{ServiceHandle, ServiceStatus};
 
 use super::PPPoEClientConfig;
 use super::error::PppoeError;
-use super::lcp::LcpPhaseResult;
 use super::link::{PppoeLink, SessionCtx};
-use super::runtime::{
-    keepalive, keepalive_with_io, teardown_half_open_session, teardown_negotiating_session,
-};
+use super::ppp::lcp::{AuthProtocol, Local, NegotiatedLcp, Peer};
+use super::runtime::{teardown_half_open_session, teardown_negotiating_session};
 use super::rx::PppoeRx;
+use super::test_support::Fixture;
+use super::test_support::{keepalive, keepalive_with_io};
 
 fn ensure_test_env() {
     unsafe { std::env::set_var("LANDSCAPE_IGNORE_CLI_ARGS", "1") };
@@ -39,26 +39,23 @@ fn test_config(echo_interval: Option<u64>) -> PPPoEClientConfig {
 const SERVER_MAC: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
 const SID: u16 = 0x0042;
 
-fn mock_lcp() -> LcpPhaseResult {
-    LcpPhaseResult {
-        session_id: SID,
-        server_mac: SERVER_MAC.to_vec(),
-        mru: 1492,
-        magic_number: 0xDEAD_BEEF,
-        auth_type: 0xc023,
-        auth_algorithm: None,
-        peer_mru: 1492,
-        peer_magic: 0xFEED_FACE,
+fn mock_lcp() -> Fixture {
+    Fixture {
+        ctx: SessionCtx { session_id: SID, server_mac: SERVER_MAC.to_vec() },
+        lcp: NegotiatedLcp {
+            local: Local { mru: 1492, magic: 0xDEAD_BEEF },
+            peer: Peer {
+                mru: 1492,
+                magic: 0xFEED_FACE,
+                auth: AuthProtocol::Pap,
+            },
+        },
     }
 }
-
-/// A session established with CHAP/MD5 (RFC 1994 §4.1).
-fn mock_chap_lcp() -> LcpPhaseResult {
-    LcpPhaseResult {
-        auth_type: 0xc223,
-        auth_algorithm: Some(0x05),
-        ..mock_lcp()
-    }
+fn mock_chap_lcp() -> Fixture {
+    let mut fixture = mock_lcp();
+    fixture.lcp.peer.auth = AuthProtocol::ChapMd5;
+    fixture
 }
 
 fn wrap_eth(ethertype: u16, payload: Vec<u8>) -> Vec<u8> {
@@ -81,7 +78,7 @@ fn send_session_frame(to_client: &mpsc::Sender<Vec<u8>>, ppp_payload: Vec<u8>) {
     to_client.try_send(wrap_eth(0x8864, frame.convert_to_payload())).expect("send session packet");
 }
 
-/// PADT travels on the discovery ethertype (0x8863) per RFC 2516 §5.6.
+/// PADT uses the discovery EtherType 0x8863 (RFC 2516 §§5, 5.5).
 fn send_padt(to_client: &mpsc::Sender<Vec<u8>>, sid: u16) {
     let frame = PPPoEFrame::get_padt(sid);
     to_client.try_send(wrap_eth(0x8863, frame.convert_to_payload())).expect("send PADT");
@@ -122,7 +119,7 @@ fn lcp_config_request_packet(id: u8, mru: u16, magic: u32) -> Vec<u8> {
 /// (MRU matches the established config, magic is fresh).
 fn lcp_config_request_with_auth(id: u8, auth_option: &[u8], magic: u32) -> Vec<u8> {
     let mut payload = vec![1, 4];
-    payload.extend(mock_lcp().peer_mru.to_be_bytes());
+    payload.extend(mock_lcp().lcp.peer.mru.to_be_bytes());
     payload.extend(auth_option);
     payload.extend([5, 6]);
     payload.extend(magic.to_be_bytes());
@@ -162,7 +159,7 @@ struct KeepaliveHarness {
     handle: JoinHandle<Result<(), PppoeError>>,
 }
 
-fn spawn_keepalive(config: PPPoEClientConfig, lcp: LcpPhaseResult) -> KeepaliveHarness {
+fn spawn_keepalive(config: PPPoEClientConfig, lcp: Fixture) -> KeepaliveHarness {
     let (client_tx, from_client) = mpsc::channel(16);
     let (to_client, client_rx) = mpsc::channel(16);
     let status = ServiceHandle::new();
@@ -171,7 +168,7 @@ fn spawn_keepalive(config: PPPoEClientConfig, lcp: LcpPhaseResult) -> KeepaliveH
 
     let task_status = status.clone();
     let handle = tokio::spawn(async move {
-        keepalive(&config, &lcp, 0, &mut client_tx.clone(), &mut { client_rx }, &task_status).await
+        keepalive(&config, &lcp, &mut client_tx.clone(), &mut { client_rx }, &task_status).await
     });
 
     KeepaliveHarness { to_client, from_client, status, handle }
@@ -230,11 +227,11 @@ async fn split_padt_is_detected_during_keepalive() {
     let handle = tokio::spawn(async move {
         let mut rx = PppoeRx::split(&mut disc_rx, &mut ses_rx);
         let ctx = SessionCtx {
-            session_id: lcp.session_id,
-            server_mac: lcp.server_mac.clone(),
+            session_id: lcp.ctx.session_id,
+            server_mac: lcp.ctx.server_mac.clone(),
         };
         let mut link = PppoeLink::for_session(&ctx);
-        keepalive_with_io(&config, &lcp, 0, &mut client_tx, &mut rx, &mut link, &task_status).await
+        keepalive_with_io(&config, &lcp, &mut client_tx, &mut rx, &mut link, &task_status).await
     });
 
     // The initial Echo-Request is sent before the loop; draining it proves the
@@ -257,9 +254,8 @@ async fn split_padt_is_detected_during_keepalive() {
     );
 }
 
-/// RFC 2516 §5.6: a PADT's session id MUST NOT be zero, and pppd matches
-/// the sid strictly — a broadcast PADT (sid 0) must be ignored, even from
-/// the established peer's MAC.
+/// PADT must identify the session (RFC 2516 §5.5). A zero ID does not
+/// match this session even when the peer MAC matches.
 #[tokio::test]
 async fn broadcast_padt_with_sid_zero_ignored() {
     ensure_test_env();
@@ -356,9 +352,8 @@ async fn echo_reply_with_own_magic_is_not_liveness() {
     feeder.abort();
 }
 
-/// An Echo-Reply without a well-formed Magic-Number is malformed and must
-/// not count as liveness (RFC 1661 §5.4): the session must still fail on
-/// echo timeouts.
+/// RFC 1661 §5.8 requires a four-byte Magic-Number in Echo-Reply.
+/// A shorter reply cannot reset the failure counter.
 #[tokio::test(start_paused = true)]
 async fn malformed_echo_reply_is_not_liveness() {
     ensure_test_env();
@@ -409,10 +404,8 @@ async fn malformed_echo_reply_is_not_liveness() {
     feeder.abort();
 }
 
-/// A peer Echo-Request proves the peer is alive but not that it can hear
-/// us: only valid replies to our own Echo-Requests count as liveness
-/// (pppd semantics). The session must still fail on echo timeouts when
-/// the peer never answers our requests.
+/// RFC 1661 §5.8 distinguishes requests from replies. We reset the failure
+/// counter only on a valid reply because a request proves only one-way reachability.
 #[tokio::test(start_paused = true)]
 async fn peer_echo_request_alone_keeps_failure_count() {
     ensure_test_env();
@@ -501,9 +494,10 @@ async fn lcp_config_request_matching_is_acked() {
 
     send_session_frame(
         &h.to_client,
-        lcp_config_request_packet(3, mock_lcp().peer_mru, mock_lcp().peer_magic),
+        lcp_config_request_packet(3, mock_lcp().lcp.peer.mru, mock_lcp().lcp.peer.magic),
     );
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_ack(), "matching renegotiation must be acked, code={}", reply.code);
     assert_eq!(reply.id, 3);
@@ -513,27 +507,19 @@ async fn lcp_config_request_matching_is_acked() {
 }
 
 #[tokio::test]
-async fn lcp_config_request_mismatch_is_naked() {
+async fn lcp_config_request_smaller_mru_restarts_negotiation() {
     ensure_test_env();
     let mut h = spawn_keepalive(test_config(Some(600)), mock_lcp());
-
-    let echo = next_ppp_from_client(&mut h).await;
-    assert!(echo.is_echo_request());
-
-    send_session_frame(&h.to_client, lcp_config_request_packet(4, 1400, mock_lcp().peer_magic));
-
-    let reply = next_ppp_from_client(&mut h).await;
-    assert!(reply.is_nak(), "differing options must be naked, code={}", reply.code);
-    assert_eq!(reply.id, 4);
-    assert!(reply.payload.starts_with(&[1, 4]), "nak options must start with MRU");
-    assert_eq!(
-        u16::from_be_bytes([reply.payload[2], reply.payload[3]]),
-        mock_lcp().peer_mru,
-        "nak must suggest the established MRU"
-    );
-
+    assert!(next_ppp_from_client(&mut h).await.is_echo_request());
+    let request = lcp_config_request_packet(4, 1400, 0x12345678);
+    send_session_frame(&h.to_client, request.clone());
+    let ours = next_ppp_from_client(&mut h).await;
+    assert!(ours.is_lcp_config() && ours.is_request());
+    let ack = next_ppp_from_client(&mut h).await;
+    assert_eq!(ack.convert_to_payload(), PointToPoint::new(&request).unwrap().gen_ack());
+    send_session_frame(&h.to_client, ours.gen_ack());
+    assert!(next_ppp_from_client(&mut h).await.is_pap_auth());
     h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
 fn lcp_config_request_with_payload(id: u8, payload: Vec<u8>) -> Vec<u8> {
@@ -559,10 +545,11 @@ async fn lcp_config_request_with_unknown_option_is_rejected() {
 
     // MRU matching the established config + an unrecognized option (type 11)
     let mut payload = vec![1, 4];
-    payload.extend(mock_lcp().peer_mru.to_be_bytes());
+    payload.extend(mock_lcp().lcp.peer.mru.to_be_bytes());
     payload.extend([0x0b, 4, 0xaa, 0xbb]);
     send_session_frame(&h.to_client, lcp_config_request_with_payload(5, payload));
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_reject(), "unknown option must be rejected, code={}", reply.code);
     assert_eq!(reply.id, 5);
@@ -576,8 +563,8 @@ async fn lcp_config_request_with_unknown_option_is_rejected() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-/// A recognized option with an illegal length is malformed and must also be
-/// refused with a Configure-Reject echoing the option as received.
+/// We reject a complete option with an invalid length by echoing it
+/// unchanged in Configure-Reject (RFC 1661 §5.4).
 #[tokio::test]
 async fn lcp_config_request_with_malformed_known_option_is_rejected() {
     ensure_test_env();
@@ -589,6 +576,7 @@ async fn lcp_config_request_with_malformed_known_option_is_rejected() {
     // MRU option (type 1) with a bogus length of 3 (must be 4)
     send_session_frame(&h.to_client, lcp_config_request_with_payload(6, vec![1, 3, 0x05]));
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_reject(), "malformed option must be rejected, code={}", reply.code);
     assert_eq!(reply.id, 6);
@@ -598,12 +586,7 @@ async fn lcp_config_request_with_malformed_known_option_is_rejected() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-// ── CHAP renegotiation (pppd lcp.c:1618-1663) ─────────────────────────────
-
-/// pppd semantics: a well-formed CHAP Authentication-Protocol option (3
-/// data bytes: protocol + algorithm) requesting the established auth must
-/// be Acked — it must not be rejected just because its data is longer
-/// than PAP's.
+/// Ack the established CHAP option unchanged (RFC 1661 §5.2, RFC 1994 §3).
 #[tokio::test]
 async fn chap_renegotiation_matching_is_acked() {
     ensure_test_env();
@@ -617,6 +600,7 @@ async fn chap_renegotiation_matching_is_acked() {
         lcp_config_request_with_auth(3, &[3, 5, 0xc2, 0x23, 0x05], 0x1234_5678),
     );
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_ack(), "matching CHAP renegotiation must be acked, code={}", reply.code);
     assert_eq!(reply.id, 3);
@@ -625,9 +609,8 @@ async fn chap_renegotiation_matching_is_acked() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-/// A CHAP request with a different algorithm cannot be honored mid-session
-/// (authentication already ran): Naked suggesting the established values in
-/// the 5-byte CHAP form (pppd `CILEN_CHAP`).
+/// Suggest the established algorithm in a five-byte CHAP option
+/// (RFC 1661 §5.3, RFC 1994 §3).
 #[tokio::test]
 async fn chap_renegotiation_different_algorithm_is_naked() {
     ensure_test_env();
@@ -641,6 +624,7 @@ async fn chap_renegotiation_different_algorithm_is_naked() {
         lcp_config_request_with_auth(4, &[3, 5, 0xc2, 0x23, 0x81], 0x1234_5678),
     );
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_nak(), "changed CHAP algorithm must be naked, code={}", reply.code);
     assert_eq!(reply.id, 4);
@@ -654,8 +638,8 @@ async fn chap_renegotiation_different_algorithm_is_naked() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-/// PAP requested on a CHAP-established session: Naked suggesting CHAP,
-/// including the algorithm byte (pppd lcp.c:1626-1628).
+/// We decline a switch to PAP and propose CHAP in the Configure-Nak
+/// (RFC 1661 §§5.3, 6.2).
 #[tokio::test]
 async fn pap_renegotiation_on_chap_session_is_naked_suggesting_chap() {
     ensure_test_env();
@@ -669,6 +653,7 @@ async fn pap_renegotiation_on_chap_session_is_naked_suggesting_chap() {
         lcp_config_request_with_auth(5, &[3, 4, 0xc0, 0x23], 0x1234_5678),
     );
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_nak(), "PAP on a CHAP session must be naked, code={}", reply.code);
     assert_eq!(reply.id, 5);
@@ -682,8 +667,8 @@ async fn pap_renegotiation_on_chap_session_is_naked_suggesting_chap() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-/// A CHAP option without the algorithm byte is malformed (RFC 1994 §4.1)
-/// and must be refused with a Configure-Reject echoing the option.
+/// CHAP requires an algorithm byte (RFC 1994 §3). During renegotiation we
+/// echo the incomplete option in Configure-Reject (RFC 1661 §5.4).
 #[tokio::test]
 async fn chap_option_without_algorithm_is_rejected() {
     ensure_test_env();
@@ -697,6 +682,7 @@ async fn chap_option_without_algorithm_is_rejected() {
         lcp_config_request_with_auth(6, &[3, 4, 0xc2, 0x23], 0x1234_5678),
     );
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_reject(), "CHAP without algorithm must be rejected, code={}", reply.code);
     assert_eq!(reply.id, 6);
@@ -706,8 +692,7 @@ async fn chap_option_without_algorithm_is_rejected() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-/// An auth option too short to carry the protocol is malformed and must be
-/// refused with a Configure-Reject (pppd rejects `cilen < CILEN_SHORT`).
+/// The authentication option needs a two-byte protocol number (RFC 1661 §6.2).
 #[tokio::test]
 async fn auth_option_without_protocol_is_rejected() {
     ensure_test_env();
@@ -718,6 +703,7 @@ async fn auth_option_without_protocol_is_rejected() {
 
     send_session_frame(&h.to_client, lcp_config_request_with_auth(7, &[3, 2], 0x1234_5678));
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(
         reply.is_reject(),
@@ -731,9 +717,7 @@ async fn auth_option_without_protocol_is_rejected() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-/// pppd semantics (lcp.c:1727-1749): a peer renegotiating with a fresh
-/// random Magic-Number must be Acked. Only a magic equal to our own
-/// (looped link, RFC 1661 §6.4) is Naked.
+/// Accept a fresh peer Magic-Number unless it matches our own (RFC 1661 §6.4).
 #[tokio::test]
 async fn renegotiation_with_fresh_peer_magic_is_acked() {
     ensure_test_env();
@@ -744,9 +728,10 @@ async fn renegotiation_with_fresh_peer_magic_is_acked() {
 
     send_session_frame(
         &h.to_client,
-        lcp_config_request_packet(3, mock_lcp().peer_mru, 0x1234_5678),
+        lcp_config_request_packet(3, mock_lcp().lcp.peer.mru, 0x1234_5678),
     );
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_ack(), "fresh peer magic must be acked, code={}", reply.code);
     assert_eq!(reply.id, 3);
@@ -755,9 +740,8 @@ async fn renegotiation_with_fresh_peer_magic_is_acked() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-/// RFC 1661 §6.4: a peer magic equal to our own means the link is
-/// looped-back. The request must be Naked with a suggested magic
-/// different from our own.
+/// A matching Magic-Number suggests a possible loop. Propose a different
+/// value in Configure-Nak (RFC 1661 §6.4).
 #[tokio::test]
 async fn renegotiation_with_own_magic_is_naked() {
     ensure_test_env();
@@ -768,15 +752,16 @@ async fn renegotiation_with_own_magic_is_naked() {
 
     send_session_frame(
         &h.to_client,
-        lcp_config_request_packet(4, mock_lcp().peer_mru, mock_lcp().magic_number),
+        lcp_config_request_packet(4, mock_lcp().lcp.peer.mru, mock_lcp().lcp.local.magic),
     );
 
+    assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_nak(), "own-magic collision must be naked, code={}", reply.code);
     assert_eq!(reply.id, 4);
     assert_eq!(
         reply.payload,
-        [vec![5, 6], (!mock_lcp().magic_number | 1).to_be_bytes().to_vec()].concat(),
+        [vec![5, 6], (!mock_lcp().lcp.local.magic | 1).to_be_bytes().to_vec()].concat(),
         "nak must suggest a magic different from our own"
     );
 
@@ -784,9 +769,8 @@ async fn renegotiation_with_own_magic_is_naked() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-/// pppd excludes Magic-Number from the reject_if_disagree escalation
-/// (lcp.c:1824-1826): even past MAX_NAK_LOOPS a magic collision keeps
-/// being Naked, never Rejected.
+/// Keep proposing a different Magic-Number on collision (RFC 1661 §6.4)
+/// even after reaching the Max-Failure limit (§4.6).
 #[tokio::test]
 async fn magic_collision_never_escalates_to_reject() {
     ensure_test_env();
@@ -799,9 +783,12 @@ async fn magic_collision_never_escalates_to_reject() {
     for i in 1..=rounds {
         send_session_frame(
             &h.to_client,
-            lcp_config_request_packet(i, mock_lcp().peer_mru, mock_lcp().magic_number),
+            lcp_config_request_packet(i, mock_lcp().lcp.peer.mru, mock_lcp().lcp.local.magic),
         );
 
+        if i == 1 {
+            assert!(next_ppp_from_client(&mut h).await.is_request());
+        }
         let reply = next_ppp_from_client(&mut h).await;
         assert!(
             reply.is_nak(),
@@ -815,12 +802,8 @@ async fn magic_collision_never_escalates_to_reject() {
     let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
 }
 
-/// pppd-aligned anti-ping-pong (RFC 1661 §4.5 loop avoidance): after
-/// MAX_NAK_LOOPS consecutive Naks the client escalates disagreeing options
-/// to Configure-Reject instead of Naking forever. A compliant peer then
-/// drops the option and the next matching request is Acked. No
-/// Terminate-Request is ever sent for this. The disagreement is driven by
-/// MRU — Magic-Number never escalates (see magic_collision_never_* above).
+/// After Max-Failure Naks without an Ack, reject the invalid MRU
+/// (RFC 1661 §§4.5–4.6). A valid retry can still complete negotiation.
 #[tokio::test]
 async fn renegotiation_nak_escalates_to_reject() {
     ensure_test_env();
@@ -829,8 +812,8 @@ async fn renegotiation_nak_escalates_to_reject() {
     let echo = next_ppp_from_client(&mut h).await;
     assert!(echo.is_echo_request());
 
-    let peer_mru = mock_lcp().peer_mru;
-    let peer_auth = mock_lcp().auth_type;
+    let peer_mru = mock_lcp().lcp.peer.mru;
+    let peer_auth = 0xc023_u16;
 
     // Disagreeing MRU plus a fresh (acceptable) peer magic each round.
     let request_with_mru = |id: u8, mru: u16, magic: u32| {
@@ -844,9 +827,12 @@ async fn renegotiation_nak_escalates_to_reject() {
     };
 
     for i in 1..=super::MAX_NAK_LOOPS {
-        let mru = 1400 + u16::from(i);
+        let mru = u16::from(i);
         send_session_frame(&h.to_client, request_with_mru(i, mru, 0x1111_0000 + u32::from(i)));
 
+        if i == 1 {
+            assert!(next_ppp_from_client(&mut h).await.is_request());
+        }
         let reply = next_ppp_from_client(&mut h).await;
         assert!(reply.is_nak(), "request {i} within the cap must be Naked, code={}", reply.code);
         assert_eq!(reply.id, i);
@@ -858,7 +844,7 @@ async fn renegotiation_nak_escalates_to_reject() {
     }
 
     for i in 0..2u8 {
-        let mru = 1300 + u16::from(i);
+        let mru = 10 + u16::from(i);
         send_session_frame(&h.to_client, request_with_mru(10 + i, mru, 0x2222_0000 + u32::from(i)));
 
         let reply = next_ppp_from_client(&mut h).await;
@@ -964,7 +950,7 @@ async fn half_open_teardown_sends_padt_only_after_pads_and_not_after_peer_padt()
         .await;
     assert!(rx.try_recv().is_err(), "must not send PADT before PADS");
 
-    // After PADS, peer sent PADT: RFC 2516 §5.6 forbids answering a PADT with PADT.
+    // PADT ends the session (RFC 2516 §5.5). We skip a redundant PADT.
     let ctx = SessionCtx { session_id: SID, server_mac: SERVER_MAC.to_vec() };
     let established = PppoeLink::for_session(&ctx);
     teardown_half_open_session(&config, &established, &PppoeError::PadtReceived, &mut tx).await;
@@ -986,7 +972,7 @@ async fn fatal_negotiation_teardown_sends_terminate_then_padt() {
     let lcp = mock_lcp();
     let (mut tx, mut rx) = mpsc::channel(8);
 
-    teardown_negotiating_session(&config, &lcp, &PppoeError::AuthFailed("PAP".into()), &mut tx)
+    teardown_negotiating_session(&config, &lcp.ctx, &PppoeError::AuthFailed("PAP".into()), &mut tx)
         .await;
 
     let term_raw = rx.try_recv().expect("expected LCP Terminate-Request");

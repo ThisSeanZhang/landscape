@@ -1,6 +1,8 @@
 use super::cmd::enter_netns;
 use super::env::ClientIfaceInfo;
 use landscape::wan_service::pppoe_client::{PPPoEClientConfig, run};
+use landscape_common::domain::wan::link::LinkStateHandle;
+use landscape_common::route::dataplane::{FlowWanTargets, WanTargetBatch, WanTargetCandidate};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_ebpf::runtime::EbpfRuntime;
 use std::sync::Arc;
@@ -23,8 +25,22 @@ pub(super) struct ClientSpec {
 
 pub(super) struct ClientHandle {
     pub(super) status: ServiceHandle,
+    pub(super) link: LinkStateHandle,
     done_rx: std::sync::mpsc::Receiver<()>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ClientHandle {
+    fn drop(&mut self) {
+        if self.thread.is_some() {
+            // A failed assertion must not leave the client dialing in a
+            // detached namespace once the test releases its map space.
+            if !self.status.is_exit() {
+                self.status.just_change_status(ServiceStatus::Stopping);
+            }
+            let _ = self.join_inner(Duration::from_secs(5));
+        }
+    }
 }
 
 impl ClientHandle {
@@ -66,6 +82,8 @@ pub(super) fn start_client(
     spec: &ClientSpec,
 ) -> ClientHandle {
     let status = ServiceHandle::new();
+    let (link, _) = LinkStateHandle::new(None);
+    let client_link = link.clone();
     // Move to `Staring` synchronously before spawning so observers can never
     // mistake the watch channel's initial `Stop` value for a terminal state
     // (run() also sets `Staring`, which is then a harmless no-op warning).
@@ -104,6 +122,24 @@ pub(super) fn start_client(
                 &ebpf_rt, cfg.index, true, false,
             )
             .expect("attach tc_wan_ingress_intro in client ns");
+            // The standalone client has no route service. Give host traffic
+            // the same default WAN target that service publishes for IPCP.
+            let target = WanTargetCandidate {
+                ifindex: cfg.index,
+                link_chain_id: cfg.chain_id,
+                has_mac: true,
+                is_docker: false,
+                weight: 1,
+            };
+            ebpf_rt
+                .clone()
+                .route_table()
+                .replace_wan_targets(&WanTargetBatch::new(
+                    vec![FlowWanTargets::new(0, vec![target])],
+                    vec![],
+                ))
+                .await
+                .expect("publish single-link WAN target");
             run(
                 cfg,
                 status_for_task,
@@ -114,7 +150,7 @@ pub(super) fn start_client(
                     false,
                 )
                 .expect("wan link dataplane in client ns"),
-                None,
+                Some(client_link),
                 std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(
                     landscape_common::domain::wan::link::SessionRuntime::Idle,
                 )),
@@ -126,7 +162,7 @@ pub(super) fn start_client(
         let _ = done_tx.send(());
     });
 
-    ClientHandle { status, done_rx, thread: Some(thread) }
+    ClientHandle { status, link, done_rx, thread: Some(thread) }
 }
 
 // ── status observation ───────────────────────────────────────────────────────

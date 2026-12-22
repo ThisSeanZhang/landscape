@@ -1,34 +1,37 @@
+use bytes::{Buf, BufMut};
 use serde::{Deserialize, Serialize};
 
 use super::tags::PPPoETag;
 use crate::net_proto::ppp::PointToPoint;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct PPPoEFrame {
+pub struct PPPoEFrame<P = Vec<u8>> {
     pub ver: u8,
     pub t: u8,
     pub code: u8,
     pub sid: u16,
     pub length: u16,
-    pub payload: Vec<u8>,
+    pub payload: P,
 }
 
-impl PPPoEFrame {
-    pub fn new(data: &[u8]) -> Option<PPPoEFrame> {
-        if data.len() < 6 {
-            return None;
-        }
-        let ver = data[0] >> 4;
-        let t = data[0] & 0x0f;
-        let sid = u16::from_be_bytes([data[2], data[3]]);
-        let length = u16::from_be_bytes([data[4], data[5]]);
-        Some(PPPoEFrame {
-            ver,
-            t,
-            code: data[1],
+impl<P> PPPoEFrame<P> {
+    // RFC 2516 §4 excludes the header and Ethernet padding from LENGTH.
+    fn decode<'a>(mut data: &'a [u8]) -> Option<Self>
+    where
+        P: From<&'a [u8]>,
+    {
+        let ver_type = data.try_get_u8().ok()?;
+        let code = data.try_get_u8().ok()?;
+        let sid = data.try_get_u16().ok()?;
+        let length = data.try_get_u16().ok()?;
+        let payload = data.get(..usize::from(length))?.into();
+        Some(Self {
+            ver: ver_type >> 4,
+            t: ver_type & 0x0f,
+            code,
             sid,
             length,
-            payload: data[6..].to_vec(),
+            payload,
         })
     }
 
@@ -43,41 +46,67 @@ impl PPPoEFrame {
     pub fn is_confirm(&self) -> bool {
         self.code == 0x65
     }
+}
+
+impl PPPoEFrame {
+    pub const HEADER_LEN: usize = 6;
+
+    pub fn new(data: &[u8]) -> Option<Self> {
+        Self::decode(data)
+    }
+
+    /// Borrow the payload while processing a received Ethernet frame.
+    pub fn parse(data: &[u8]) -> Option<PPPoEFrame<&[u8]>> {
+        PPPoEFrame::decode(data)
+    }
+
+    pub fn write_to(&self, out: &mut impl BufMut) {
+        out.put_u8((self.ver << 4) | (self.t & 0x0f));
+        out.put_u8(self.code);
+        out.put_u16(self.sid);
+        out.put_u16(self.payload.len() as u16);
+        out.put_slice(&self.payload);
+    }
 
     pub fn convert_to_payload(self) -> Vec<u8> {
-        let mut result = vec![(self.ver << 4) | (self.t & 0x0f), self.code];
-        result.extend(self.sid.to_be_bytes());
-        result.extend((self.payload.len() as u16).to_be_bytes());
-        result.extend(self.payload);
-        result
+        let mut out = Vec::with_capacity(Self::HEADER_LEN + self.payload.len());
+        self.write_to(&mut out);
+        out
+    }
+
+    fn discovery(code: u8, payload: Vec<u8>) -> Self {
+        Self {
+            ver: 1,
+            t: 1,
+            code,
+            sid: 0,
+            length: payload.len() as u16,
+            payload,
+        }
     }
 
     pub fn get_discover_with_host_uniq(host_uniq: u32) -> PPPoEFrame {
-        let mut result = PPPoEFrame::new(&[17, 9, 0, 0, 0, 4, 1, 1, 0, 0]).unwrap();
-        result.payload.extend(PPPoETag::HostUniq(host_uniq).decode_options());
-        result
+        let mut payload = PPPoETag::ServiceName(Vec::new()).decode_options();
+        PPPoETag::HostUniq(host_uniq).write_to(&mut payload);
+        Self::discovery(0x09, payload)
     }
 
     pub fn get_offer_with_host_uniq(host_uniq: u32) -> PPPoEFrame {
-        let mut result = PPPoEFrame::new(&[17, 7, 0, 0, 0, 0]).unwrap();
-        result.payload.extend(PPPoETag::HostUniq(host_uniq).decode_options());
-        result.length = result.payload.len() as u16;
-        result
+        Self::discovery(0x07, PPPoETag::HostUniq(host_uniq).decode_options())
     }
 
     pub fn get_request(host_uniq_id: u32, ac_cookie: Option<Vec<u8>>) -> PPPoEFrame {
-        let mut result = PPPoEFrame::new(&[17, 25, 0, 0, 0, 12, 1, 1, 0, 0]).unwrap();
+        let mut payload = PPPoETag::ServiceName(Vec::new()).decode_options();
         if host_uniq_id != 0 {
-            result.payload.extend(PPPoETag::HostUniq(host_uniq_id).decode_options());
-            if let Some(ac_cookie) = ac_cookie {
-                result.payload.extend(PPPoETag::AcCookie(ac_cookie).decode_options());
+            PPPoETag::HostUniq(host_uniq_id).write_to(&mut payload);
+            if let Some(cookie) = ac_cookie {
+                PPPoETag::AcCookie(cookie).write_to(&mut payload);
             }
         }
-        result.length = result.payload.len() as u16;
-        result
+        Self::discovery(0x19, payload)
     }
 
-    /// PPPoE Active Discovery Terminate (RFC 2516 §5.6, code 0xa7). Sent on
+    /// PPPoE Active Discovery Terminate (RFC 2516 §5.5, code 0xa7). Sent on
     /// the discovery ethertype (0x8863) to close a session immediately.
     pub fn get_padt(sid: u16) -> PPPoEFrame {
         PPPoEFrame {
@@ -111,6 +140,40 @@ impl PPPoEFrame {
 #[cfg(test)]
 mod tests {
     use super::PPPoEFrame;
+
+    #[test]
+    fn borrowed_payload_excludes_ethernet_padding() {
+        let raw = [0x11, 0, 0x12, 0x34, 0, 2, 0xc0, 0x21, 0xff, 0xff];
+        let frame = PPPoEFrame::parse(&raw).unwrap();
+        assert_eq!(frame.sid, 0x1234);
+        assert!(std::ptr::eq(frame.payload, &raw[6..8]));
+        assert_eq!(PPPoEFrame::new(&raw).unwrap().convert_to_payload(), raw[..8]);
+        for end in 0..8 {
+            assert!(PPPoEFrame::parse(&raw[..end]).is_none());
+            assert!(PPPoEFrame::new(&raw[..end]).is_none());
+        }
+    }
+
+    #[test]
+    fn discovery_requests_encode_tags_in_wire_order() {
+        let id = 0x1234_5678;
+        let discover = PPPoEFrame::get_discover_with_host_uniq(id);
+        assert_eq!(discover.length, 12);
+        assert_eq!(
+            discover.convert_to_payload(),
+            [0x11, 9, 0, 0, 0, 12, 1, 1, 0, 0, 1, 3, 0, 4, 0x12, 0x34, 0x56, 0x78]
+        );
+        let request = PPPoEFrame::get_request(id, Some(vec![0xaa, 0xbb]));
+        let mut packet = vec![0x88, 0x63];
+        request.write_to(&mut packet);
+        assert_eq!(
+            packet,
+            [
+                0x88, 0x63, 0x11, 0x19, 0, 0, 0, 18, 1, 1, 0, 0, 1, 3, 0, 4, 0x12, 0x34, 0x56,
+                0x78, 1, 4, 0, 2, 0xaa, 0xbb
+            ]
+        );
+    }
 
     #[test]
     fn discover() {

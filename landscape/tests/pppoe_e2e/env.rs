@@ -55,9 +55,8 @@ pub(super) struct PPPoETestEnv {
 }
 
 impl PPPoETestEnv {
-    /// Bring up the topology: two netns joined by a veth pair.  The PPPoE
-    /// server side is provided by the scripted server, not by an external
-    /// `pppoe-server` binary.
+    /// Connect two network namespaces with a veth pair. Each test starts
+    /// its own PPPoE peer in the server namespace.
     pub(super) fn up(cfg: &EnvConfig) -> Result<Self, String> {
         // 1. Create both network namespaces
         cmd_ok("ip", &["netns", "add", &cfg.client_ns])?;

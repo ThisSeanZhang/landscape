@@ -11,12 +11,13 @@ use landscape_common::service::{ServiceHandle, ServiceStatus};
 use super::PPPoEClientConfig;
 
 use super::error::PppoeError;
-use super::lcp::LcpPhaseResult;
 use super::link::{PppoeLink, SessionCtx};
-use super::negotiation::NegotiationResult;
-use super::negotiation::{run, run_with_io};
+use super::ppp::NegotiatedSession;
+use super::ppp::lcp::{AuthProtocol, Local, NegotiatedLcp, Peer};
 use super::rx::PppoeRx;
-use super::{DEFAULT_TIMEOUT, ETH_P_PPOES, LCP_ECHO_INTERVAL};
+use super::test_support::Fixture;
+use super::test_support::{negotiate as run, run_with_io};
+use super::{DEFAULT_TIMEOUT, ETH_P_PPOES};
 
 fn ensure_test_env() {
     unsafe { std::env::set_var("LANDSCAPE_IGNORE_CLI_ARGS", "1") };
@@ -37,16 +38,13 @@ fn test_config() -> PPPoEClientConfig {
 
 const SERVER_MAC: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
 
-fn mock_lcp(auth_type: u16) -> LcpPhaseResult {
-    LcpPhaseResult {
-        session_id: 0x0042,
-        server_mac: SERVER_MAC.to_vec(),
-        mru: 1492,
-        magic_number: 0xDEAD_BEEF,
-        auth_type,
-        auth_algorithm: (auth_type == 0xc223).then_some(0x05),
-        peer_mru: 1492,
-        peer_magic: 0xFEED_FACE,
+fn mock_lcp(auth: AuthProtocol) -> Fixture {
+    Fixture {
+        ctx: SessionCtx { session_id: 0x42, server_mac: SERVER_MAC.to_vec() },
+        lcp: NegotiatedLcp {
+            local: Local { mru: 1492, magic: 0xDEAD_BEEF },
+            peer: Peer { mru: 1492, magic: 0xFEED_FACE, auth },
+        },
     }
 }
 
@@ -71,7 +69,7 @@ fn send_session(to_client: &mpsc::Sender<Vec<u8>>, sid: u16, ppp_payload: Vec<u8
     to_client.try_send(raw).expect("send session packet");
 }
 
-/// PPPoE PADT arrives on the discovery ethertype (RFC 2516 §5.6).
+/// PADT uses the discovery EtherType (RFC 2516 §§5, 5.5).
 fn send_padt(to_client: &mpsc::Sender<Vec<u8>>, sid: u16) {
     let frame = PPPoEFrame::get_padt(sid);
     let raw = wrap_eth(&SERVER_MAC, &SERVER_MAC, 0x8863, frame.convert_to_payload());
@@ -131,6 +129,20 @@ fn chap_status(code: u8, id: u8) -> Vec<u8> {
     .convert_to_payload()
 }
 
+async fn assign_address(
+    to: &mpsc::Sender<Vec<u8>>,
+    from: &mut mpsc::Receiver<Vec<u8>>,
+    sid: u16,
+    id: u8,
+    addr: Ipv4Addr,
+) {
+    send_session(to, sid, ipcp_nak(id, addr));
+    let adjusted = extract_ppp(&from.recv().await.unwrap(), sid).unwrap();
+    assert!(adjusted.is_ipcp() && adjusted.is_request());
+    assert_eq!(&adjusted.payload[2..], &addr.octets());
+    send_session(to, sid, adjusted.gen_ack());
+}
+
 fn ipcp_ack(id: u8, ip: Ipv4Addr) -> Vec<u8> {
     let octets = ip.octets();
     let payload = [3, 6, octets[0], octets[1], octets[2], octets[3]];
@@ -169,17 +181,6 @@ fn ipcp_request(id: u8, ip: Ipv4Addr) -> Vec<u8> {
         id,
         length: len,
         payload: payload.to_vec(),
-    }
-    .convert_to_payload()
-}
-
-fn ipcp_reject(id: u8) -> Vec<u8> {
-    PointToPoint {
-        protocol: 0x8021,
-        code: 4,
-        id,
-        length: 4,
-        payload: vec![],
     }
     .convert_to_payload()
 }
@@ -284,11 +285,11 @@ fn lcp_terminate_request(id: u8) -> Vec<u8> {
 
 fn spawn_nego(
     config: PPPoEClientConfig,
-    lcp: LcpPhaseResult,
+    lcp: Fixture,
     mut client_tx: mpsc::Sender<Vec<u8>>,
     mut client_rx: mpsc::Receiver<Vec<u8>>,
     status: &ServiceHandle,
-) -> tokio::task::JoinHandle<Result<NegotiationResult, PppoeError>> {
+) -> tokio::task::JoinHandle<Result<NegotiatedSession, PppoeError>> {
     let status_c = status.clone();
     tokio::spawn(async move { run(&config, &lcp, &mut client_tx, &mut client_rx, &status_c).await })
 }
@@ -310,7 +311,7 @@ async fn do_pap_auth(
 
     send_session(to_client, sid, pap_pkt(2, req_id)); // Ack
 
-    // Drain the immediate Echo-Request sent at entry of negotiation::run()
+    // Drain the immediate Echo-Request sent when LCP opens
     let _echo = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
         .await
         .unwrap()
@@ -348,7 +349,7 @@ mod auth_tests {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
@@ -356,14 +357,14 @@ mod auth_tests {
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
 
         // PAP Request already sent. Read + Ack (also drains immediate Echo-Request).
-        do_pap_auth(&mut from_client, &to_client, lcp.session_id).await;
+        do_pap_auth(&mut from_client, &to_client, lcp.ctx.session_id).await;
 
         // After auth, should see IPCP Request (0.0.0.0)
         let ipcp_req = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
             .unwrap()
             .expect("expected IPCP Request after auth");
-        let ppp = extract_ppp(&ipcp_req, lcp.session_id).unwrap();
+        let ppp = extract_ppp(&ipcp_req, lcp.ctx.session_id).unwrap();
         assert!(ppp.is_ipcp());
         assert!(ppp.is_request(), "should be IPCP Config-Request");
 
@@ -378,7 +379,7 @@ mod auth_tests {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
@@ -387,11 +388,11 @@ mod auth_tests {
 
         // Read PAP Request
         let pap_req = from_client.recv().await.expect("expected PAP Request");
-        let ppp = extract_ppp(&pap_req, lcp.session_id).unwrap();
+        let ppp = extract_ppp(&pap_req, lcp.ctx.session_id).unwrap();
         let req_id = ppp.id;
 
         // Send PAP Nak → should fail
-        send_session(&to_client, lcp.session_id, pap_pkt(3, req_id));
+        send_session(&to_client, lcp.ctx.session_id, pap_pkt(3, req_id));
 
         let result = tokio::time::timeout(Duration::from_secs(2), handle).await.unwrap().unwrap();
         assert!(matches!(result, Err(PppoeError::AuthFailed(_))));
@@ -404,7 +405,7 @@ mod auth_tests {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc223);
+        let lcp = mock_lcp(AuthProtocol::ChapMd5);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
@@ -416,27 +417,27 @@ mod auth_tests {
 
         // CHAP: server sends Challenge first
         let challenge = b"randomchallenge12345678";
-        send_session(&to_client, lcp.session_id, chap_challenge(0x01, challenge));
+        send_session(&to_client, lcp.ctx.session_id, chap_challenge(0x01, challenge));
 
         // Read CHAP Response
         let chap_resp = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
             .unwrap()
             .expect("expected CHAP Response");
-        let ppp = extract_ppp(&chap_resp, lcp.session_id).unwrap();
+        let ppp = extract_ppp(&chap_resp, lcp.ctx.session_id).unwrap();
         assert!(ppp.is_chap());
         let resp_id = ppp.id;
         assert_eq!(resp_id, 0x01);
 
         // Send CHAP Success
-        send_session(&to_client, lcp.session_id, chap_status(3, resp_id));
+        send_session(&to_client, lcp.ctx.session_id, chap_status(3, resp_id));
 
         // Should see IPCP Request after auth
         let ipcp_req = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
             .unwrap()
             .expect("expected IPCP after CHAP auth");
-        assert!(extract_ppp(&ipcp_req, lcp.session_id).unwrap().is_ipcp());
+        assert!(extract_ppp(&ipcp_req, lcp.ctx.session_id).unwrap().is_ipcp());
 
         drop(to_client);
         drop(handle);
@@ -449,39 +450,28 @@ mod auth_tests {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc223);
+        let lcp = mock_lcp(AuthProtocol::ChapMd5);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
 
+        assert!(
+            extract_ppp(&from_client.recv().await.unwrap(), lcp.ctx.session_id)
+                .unwrap()
+                .is_echo_request()
+        );
         // Send Challenge
-        send_session(&to_client, lcp.session_id, chap_challenge(1, b"test-challenge"));
+        send_session(&to_client, lcp.ctx.session_id, chap_challenge(1, b"test-challenge"));
         let resp = from_client.recv().await.unwrap();
-        let ppp = extract_ppp(&resp, lcp.session_id).unwrap();
+        let ppp = extract_ppp(&resp, lcp.ctx.session_id).unwrap();
 
         // Send CHAP Failure
-        send_session(&to_client, lcp.session_id, chap_status(4, ppp.id));
+        send_session(&to_client, lcp.ctx.session_id, chap_status(4, ppp.id));
 
         let result = tokio::time::timeout(Duration::from_secs(2), handle).await.unwrap().unwrap();
         assert!(matches!(result, Err(PppoeError::AuthFailed(_))));
-    }
-
-    #[tokio::test]
-    async fn test_unsupported_auth_type() {
-        ensure_test_env();
-
-        let (mut client_tx, _from_client) = mpsc::channel(2);
-        let (_to_client, mut client_rx) = mpsc::channel(2);
-        let config = test_config();
-        let lcp = mock_lcp(0x9999); // invalid
-        let status = ServiceHandle::new();
-        status.just_change_status(ServiceStatus::Staring);
-        status.just_change_status(ServiceStatus::Running);
-
-        let result = run(&config, &lcp, &mut client_tx, &mut client_rx, &status).await;
-        assert!(matches!(result, Err(PppoeError::UnsupportedAuthType(0x9999))));
     }
 }
 
@@ -499,13 +489,13 @@ mod renegotiation_tests {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc223);
+        let lcp = mock_lcp(AuthProtocol::ChapMd5);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Drain immediate Echo-Request sent at entry
         let _echo = from_client.recv().await.unwrap();
@@ -519,22 +509,24 @@ mod renegotiation_tests {
             .expect("expected first CHAP Response");
         assert!(extract_ppp(&resp, sid).unwrap().is_chap());
 
-        send_session(&to_client, sid, lcp_config_request(0x10));
+        let mut restart = lcp_config_request(0x10);
+        restart[8..10].copy_from_slice(&1400u16.to_be_bytes());
+        send_session(&to_client, sid, restart);
 
-        // Re-entering LCP: client Acks the peer request and sends its own.
-        let ack_raw = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
-            .await
-            .unwrap()
-            .expect("expected LCP Configure-Ack");
-        let ack = extract_ppp(&ack_raw, sid).unwrap();
-        assert!(ack.is_lcp_config() && ack.is_ack() && ack.id == 0x10);
-
+        // Re-entering LCP: client sends its own request before Acking the peer.
         let req_raw = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
             .unwrap()
             .expect("expected our LCP Configure-Request");
         let req = extract_ppp(&req_raw, sid).unwrap();
         assert!(req.is_lcp_config() && req.is_request());
+
+        let ack_raw = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
+            .await
+            .unwrap()
+            .expect("expected LCP Configure-Ack");
+        let ack = extract_ppp(&ack_raw, sid).unwrap();
+        assert!(ack.is_lcp_config() && ack.is_ack() && ack.id == 0x10);
 
         // Ack our request; LCP is open again.
         send_session(&to_client, sid, lcp_config_ack(req.id, req.payload.clone()));
@@ -547,6 +539,8 @@ mod renegotiation_tests {
             .expect("expected Echo-Request on renegotiated attempt");
         assert!(extract_ppp(&echo2, sid).unwrap().is_echo_request());
 
+        // A delayed Success for the old response cannot authenticate the new round.
+        send_session(&to_client, sid, chap_status(3, 0x01));
         send_session(&to_client, sid, chap_challenge(0x02, b"second-challenge-12345"));
         let resp2 = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
             .await
@@ -564,7 +558,14 @@ mod renegotiation_tests {
             let b = extract_ppp(&raw2, sid).unwrap();
             if a.is_ipcp() { (a, b) } else { (b, a) }
         };
-        send_session(&to_client, sid, ipcp_ack(ipcp_ppp.id, Ipv4Addr::new(10, 0, 0, 100)));
+        assign_address(
+            &to_client,
+            &mut from_client,
+            sid,
+            ipcp_ppp.id,
+            Ipv4Addr::new(10, 0, 0, 100),
+        )
+        .await;
         send_session(&to_client, sid, ipcp_request(0x01, Ipv4Addr::new(10, 0, 0, 254)));
         let _server_ack = from_client.recv().await.unwrap();
         let server_v6_id = [0x01u8, 2, 3, 4, 5, 6, 7, 8];
@@ -577,8 +578,9 @@ mod renegotiation_tests {
             .unwrap()
             .unwrap()
             .expect("negotiation should succeed after LCP renegotiation");
-        assert_eq!(result.client_ip, Ipv4Addr::new(10, 0, 0, 100));
-        assert_eq!(result.server_ip, Ipv4Addr::new(10, 0, 0, 254));
+        assert_eq!(result.lcp.mtu(), 1400);
+        assert_eq!(result.network.client_ip, Ipv4Addr::new(10, 0, 0, 100));
+        assert_eq!(result.network.server_ip, Ipv4Addr::new(10, 0, 0, 254));
     }
 }
 
@@ -592,14 +594,14 @@ mod ipcp_tests {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
 
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
         // do_pap_and_read_ncp_requests internally drains the immediate Echo-Request
         let (ipcp_ppp, _v6_ppp) =
             do_pap_and_read_ncp_requests(&mut from_client, &to_client, sid).await;
@@ -658,8 +660,8 @@ mod ipcp_tests {
             .unwrap()
             .unwrap()
             .expect("negotiation should succeed");
-        assert_eq!(result.client_ip, suggested);
-        assert_eq!(result.server_ip, server_ip);
+        assert_eq!(result.network.client_ip, suggested);
+        assert_eq!(result.network.server_ip, server_ip);
     }
 
     #[tokio::test]
@@ -669,18 +671,18 @@ mod ipcp_tests {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
 
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
         let (ipcp_ppp, _v6) = do_pap_and_read_ncp_requests(&mut from_client, &to_client, sid).await;
 
         // Send IPCP Reject
-        send_session(&to_client, sid, ipcp_reject(ipcp_ppp.id));
+        send_session(&to_client, sid, ipcp_ppp.gen_reject(ipcp_ppp.payload.clone()));
 
         let result = tokio::time::timeout(Duration::from_secs(2), handle).await.unwrap().unwrap();
         assert!(matches!(result, Err(PppoeError::IpRequiredButRejected)));
@@ -697,13 +699,13 @@ mod ipv6cp_tests {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // PAP + get both NCP requests (do_pap_auth internally drains the immediate Echo-Request)
         do_pap_auth(&mut from_client, &to_client, sid).await;
@@ -720,7 +722,8 @@ mod ipv6cp_tests {
         assert!(v6_ppp.is_ipv6cp() && v6_ppp.is_request());
 
         // Ack IPCP
-        send_session(&to_client, sid, ipcp_ack(ipcp_ppp.id, Ipv4Addr::new(10, 0, 0, 1)));
+        assign_address(&to_client, &mut from_client, sid, ipcp_ppp.id, Ipv4Addr::new(10, 0, 0, 1))
+            .await;
         // Server IP
         send_session(&to_client, sid, ipcp_request(0x01, Ipv4Addr::new(10, 0, 0, 254)));
         let _server_ack = from_client.recv().await.unwrap();
@@ -731,16 +734,15 @@ mod ipv6cp_tests {
         // Negotiation should complete
         let result = tokio::time::timeout(Duration::from_secs(2), handle).await.unwrap().unwrap();
         assert!(result.is_ok(), "proto-reject IPv6CP should not be fatal: {:?}", result.err());
-        assert!(result.unwrap().ipv6cp_server_id.is_none());
+        assert!(result.unwrap().network.ipv6cp_server_id.is_none());
     }
 }
 
 mod integration {
     use super::*;
 
-    /// RFC 1661: every new Echo-Request must use a fresh Identifier. The
-    /// negotiation phase must advance the id on each timer-driven
-    /// (re)transmission, not only after a reply.
+    /// RFC 1661 §5.8 permits reusing the Identifier for retransmissions.
+    /// This client advances it on every probe, even before a reply arrives.
     #[tokio::test]
     async fn test_echo_request_ids_advance_on_retransmit() {
         ensure_test_env();
@@ -750,13 +752,13 @@ mod integration {
         let (to_client, client_rx) = mpsc::channel(16);
         let mut config = test_config();
         config.lcp_echo_interval = Some(1);
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Drain the PAP request and the initial Echo-Request
         let _pap = from_client.recv().await.unwrap();
@@ -794,13 +796,13 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // PAP (do_pap_auth internally drains the immediate Echo-Request)
         do_pap_auth(&mut from_client, &to_client, sid).await;
@@ -820,7 +822,14 @@ mod integration {
         assert!(v6_ppp.is_ipv6cp() && v6_ppp.is_request(), "IPv6CP is a request");
 
         // Ack IPCP
-        send_session(&to_client, sid, ipcp_ack(ipcp_ppp.id, Ipv4Addr::new(10, 0, 0, 100)));
+        assign_address(
+            &to_client,
+            &mut from_client,
+            sid,
+            ipcp_ppp.id,
+            Ipv4Addr::new(10, 0, 0, 100),
+        )
+        .await;
         // Server IP
         send_session(&to_client, sid, ipcp_request(0x01, Ipv4Addr::new(10, 0, 0, 254)));
         let _server_ack = from_client.recv().await.unwrap();
@@ -837,9 +846,9 @@ mod integration {
             .unwrap()
             .expect("full negotiation should succeed");
 
-        assert_eq!(result.client_ip, Ipv4Addr::new(10, 0, 0, 100));
-        assert_eq!(result.server_ip, Ipv4Addr::new(10, 0, 0, 254));
-        assert_eq!(result.ipv6cp_server_id, Some(server_v6_id.to_vec()));
+        assert_eq!(result.network.client_ip, Ipv4Addr::new(10, 0, 0, 100));
+        assert_eq!(result.network.server_ip, Ipv4Addr::new(10, 0, 0, 254));
+        assert_eq!(result.network.ipv6cp_server_id, Some(server_v6_id));
     }
 
     #[tokio::test]
@@ -849,13 +858,13 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Read PAP Request (client sends it at entry)
         let _pap = from_client.recv().await.unwrap();
@@ -887,13 +896,13 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Read PAP Request (client sends it at entry)
         let _pap = from_client.recv().await.unwrap();
@@ -921,7 +930,7 @@ mod integration {
         let (disc_tx, mut disc_rx) = mpsc::channel(16);
         let (_ses_tx, mut ses_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
@@ -933,14 +942,14 @@ mod integration {
             tokio::spawn(async move {
                 let mut rx = PppoeRx::split(&mut disc_rx, &mut ses_rx);
                 let ctx = SessionCtx {
-                    session_id: lcp.session_id,
-                    server_mac: lcp.server_mac.clone(),
+                    session_id: lcp.ctx.session_id,
+                    server_mac: lcp.ctx.server_mac.clone(),
                 };
                 let mut link = PppoeLink::for_session(&ctx);
                 run_with_io(&config, &lcp, &mut client_tx, &mut rx, &mut link, &task_status).await
             })
         };
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Entry: PAP Request, then the immediate Echo-Request.
         let _pap = tokio::time::timeout(Duration::from_secs(2), from_client.recv())
@@ -969,20 +978,21 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // PAP + get both NCP requests
         let (ipcp_ppp, v6_ppp) =
             do_pap_and_read_ncp_requests(&mut from_client, &to_client, sid).await;
 
         // Ack IPCP
-        send_session(&to_client, sid, ipcp_ack(ipcp_ppp.id, Ipv4Addr::new(10, 0, 0, 1)));
+        assign_address(&to_client, &mut from_client, sid, ipcp_ppp.id, Ipv4Addr::new(10, 0, 0, 1))
+            .await;
         // Server IP
         send_session(&to_client, sid, ipcp_request(0x01, Ipv4Addr::new(10, 0, 0, 254)));
         let _ = from_client.recv().await.unwrap(); // server ack
@@ -993,7 +1003,7 @@ mod integration {
         // Negotiation should complete (IPCP already done, IPv6CP rejected)
         let result = tokio::time::timeout(Duration::from_secs(2), handle).await.unwrap().unwrap();
         assert!(result.is_ok(), "proto-reject IPv6CP should not be fatal");
-        assert!(result.unwrap().ipv6cp_server_id.is_none());
+        assert!(result.unwrap().network.ipv6cp_server_id.is_none());
     }
 
     #[tokio::test]
@@ -1003,13 +1013,13 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // PAP
         do_pap_auth(&mut from_client, &to_client, sid).await;
@@ -1040,13 +1050,13 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Complete PAP auth (also drains the immediate echo request)
         do_pap_auth(&mut from_client, &to_client, sid).await;
@@ -1065,7 +1075,7 @@ mod integration {
         let (mut client_tx, _from_client) = mpsc::channel(16);
         let (_to_client, mut client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
@@ -1089,7 +1099,7 @@ mod integration {
         let (mut client_tx, _from_client) = mpsc::channel(2);
         let (to_client, mut client_rx) = mpsc::channel(2);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
@@ -1106,13 +1116,13 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Read PAP Request
         let _pap = from_client.recv().await.unwrap();
@@ -1121,7 +1131,7 @@ mod integration {
         let _echo = from_client.recv().await.unwrap();
 
         // Send LCP Echo-Request from peer
-        let echo_req = PointToPoint::gen_echo_request_with_magic(0xAB, lcp.magic_number);
+        let echo_req = PointToPoint::gen_echo_request_with_magic(0xAB, lcp.lcp.local.magic);
         send_session(&to_client, sid, echo_req);
 
         // Read Echo-Reply from client
@@ -1145,13 +1155,13 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Drain immediate Echo-Request sent at entry
         // PAP request is sent first by client. Read and Ack it.
@@ -1160,7 +1170,7 @@ mod integration {
         assert!(pap_ppp.is_pap_auth());
         send_session(&to_client, sid, pap_pkt(2, pap_ppp.id));
 
-        // Drain immediate Echo-Request sent at entry of negotiation::run()
+        // Drain immediate Echo-Request sent when LCP opens
         let _echo = from_client.recv().await.unwrap();
 
         // Drain NCP requests triggered by auth success
@@ -1168,7 +1178,7 @@ mod integration {
         let _raw2 = from_client.recv().await.unwrap();
 
         // Send LCP Echo-Request from peer → should trigger Echo-Reply
-        let echo_req = PointToPoint::gen_echo_request_with_magic(0x01, lcp.magic_number);
+        let echo_req = PointToPoint::gen_echo_request_with_magic(0x01, lcp.lcp.local.magic);
         send_session(&to_client, sid, echo_req);
 
         // Read Echo-Reply
@@ -1182,7 +1192,7 @@ mod integration {
         assert_eq!(ppp.id, 0x01);
 
         // Send another Echo-Request — echo_failures within the client should reset
-        let echo_req2 = PointToPoint::gen_echo_request_with_magic(0x02, lcp.magic_number);
+        let echo_req2 = PointToPoint::gen_echo_request_with_magic(0x02, lcp.lcp.local.magic);
         send_session(&to_client, sid, echo_req2);
 
         // Read Echo-Reply with id 0x02
@@ -1205,55 +1215,21 @@ mod integration {
 
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
-        let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let mut config = test_config();
+        config.lcp_echo_interval = Some(1);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
-        // Complete PAP
-        let pap_raw = from_client.recv().await.unwrap();
-        let pap_ppp = extract_ppp(&pap_raw, sid).unwrap();
-        send_session(&to_client, sid, pap_pkt(2, pap_ppp.id));
-
-        // Drain initial NCP requests
-        from_client.recv().await.unwrap();
-        from_client.recv().await.unwrap();
-
-        // Advance in small steps, responding to IPCP to keep timeouts reset.
-        // Echo timer fires at LCP_ECHO_INTERVAL (20 s).
-        let mut echo_found: Option<PointToPoint> = None;
-        let mut elapsed = 0u64;
-
-        while echo_found.is_none() && elapsed < super::LCP_ECHO_INTERVAL + 10 {
-            tokio::time::advance(Duration::from_secs(2)).await;
-            elapsed += 2;
-
-            // Drain all buffered packets (try_recv is non-blocking, works with pause())
-            loop {
-                match from_client.try_recv() {
-                    Ok(raw) => {
-                        let Some(ppp) = extract_ppp(&raw, sid) else { continue };
-                        if ppp.is_lcp_config() && ppp.is_echo_request() {
-                            echo_found = Some(ppp);
-                            break;
-                        }
-                        if ppp.is_ipcp() && ppp.is_request() {
-                            let ip = Ipv4Addr::new(10, 0, 0, (elapsed as u8 % 100) + 1);
-                            send_session(&to_client, sid, ipcp_nak(ppp.id, ip));
-                        }
-                    }
-                    Err(mpsc::error::TryRecvError::Disconnected) => break,
-                    Err(mpsc::error::TryRecvError::Empty) => break,
-                }
-            }
-        }
-
-        assert!(echo_found.is_some(), "client should send LCP Echo-Request after {elapsed}s");
-        assert_eq!(echo_found.unwrap().protocol, 0xc021, "protocol is LCP");
+        do_pap_and_read_ncp_requests(&mut from_client, &to_client, sid).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let raw = from_client.recv().await.unwrap();
+        let echo = extract_ppp(&raw, sid).unwrap();
+        assert!(echo.is_lcp_config() && echo.is_echo_request());
 
         drop(to_client);
         drop(handle);
@@ -1266,13 +1242,13 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Read PAP Request
         let _pap = from_client.recv().await.unwrap();
@@ -1317,50 +1293,24 @@ mod integration {
 
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
-        let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let mut config = test_config();
+        config.lcp_echo_interval = Some(1);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
-        // Drain immediate Echo-Request sent at entry
-        let _immediate_echo = from_client.recv().await.unwrap();
-
-        // Complete PAP
-        let pap_raw = from_client.recv().await.unwrap();
-        send_session(&to_client, sid, pap_pkt(2, extract_ppp(&pap_raw, sid).unwrap().id));
-
-        // Drain initial NCP requests
-        from_client.recv().await.unwrap();
-        from_client.recv().await.unwrap();
-
-        // Advance past MAX_ECHO_FAILURES × LCP_ECHO_INTERVAL
-        // (first echo already sent, echo_failures=1, need 5 more timer fires)
-        // Keep IPCP alive with Nak responses to prevent NCP timeout.
-        let total = super::super::MAX_ECHO_FAILURES as u64 * super::super::LCP_ECHO_INTERVAL + 1;
-        let mut elapsed = 0u64;
-
-        while elapsed < total {
-            tokio::time::advance(Duration::from_secs(2)).await;
-            elapsed += 2;
-
-            while let Ok(raw) = from_client.try_recv() {
-                if let Some(ppp) = extract_ppp(&raw, sid)
-                    && ppp.is_ipcp()
-                    && ppp.is_request()
-                {
-                    send_session(
-                        &to_client,
-                        sid,
-                        ipcp_nak(ppp.id, Ipv4Addr::new(10, 0, 0, (elapsed as u8 % 100) + 1)),
-                    );
-                }
-            }
+        let pap = extract_ppp(&from_client.recv().await.unwrap(), sid).unwrap();
+        assert!(pap.is_pap_auth());
+        assert!(extract_ppp(&from_client.recv().await.unwrap(), sid).unwrap().is_echo_request());
+        send_session(&to_client, sid, pap_pkt(2, pap.id));
+        for _ in 0..2 {
+            from_client.recv().await.unwrap();
         }
-
+        // The short echo interval expires before NCP retries run out.
         let result = handle.await.expect("negotiation should have exited");
 
         assert!(matches!(result, Err(PppoeError::EchoFailed(_))));
@@ -1374,7 +1324,7 @@ mod integration {
         let (mut client_tx, _from_client) = mpsc::channel(16);
         let (_to_client, mut client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
@@ -1385,7 +1335,7 @@ mod integration {
 
         // PAP request is sent, but we never respond.
         // Advance past MAX_AUTH_RETRIES × DEFAULT_TIMEOUT.
-        let total = (super::super::negotiation::MAX_AUTH_RETRIES as u64 + 1) * DEFAULT_TIMEOUT;
+        let total = (super::super::ppp::MAX_AUTH_RETRIES as u64 + 1) * DEFAULT_TIMEOUT;
         tokio::time::advance(Duration::from_secs(total + 1)).await;
 
         let result = handle.await.expect("negotiation should have exited");
@@ -1399,13 +1349,13 @@ mod integration {
         let (client_tx, mut from_client) = mpsc::channel(16);
         let (to_client, client_rx) = mpsc::channel(16);
         let config = test_config();
-        let lcp = mock_lcp(0xc023);
+        let lcp = mock_lcp(AuthProtocol::Pap);
         let status = ServiceHandle::new();
         status.just_change_status(ServiceStatus::Staring);
         status.just_change_status(ServiceStatus::Running);
 
         let handle = spawn_nego(config.clone(), lcp.clone(), client_tx, client_rx, &status);
-        let sid = lcp.session_id;
+        let sid = lcp.ctx.session_id;
 
         // Read PAP Request
         let _pap = from_client.recv().await.unwrap();

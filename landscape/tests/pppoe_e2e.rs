@@ -1,15 +1,17 @@
 //! End-to-end smoke tests for the native PPPoE client
 //! (`landscape::wan_service::pppoe_client::run`).
 //!
-//! Each test builds a real two-namespace topology (client/server veth pair),
-//! runs a scripted PPPoE server in the server namespace, and drives the real
-//! client (eBPF raw socket, TC attach, netlink/system state) inside the client
-//! namespace.
+//! Each test connects two network namespaces with a veth pair. The native
+//! client uses eBPF and netlink in one namespace. The other namespace runs
+//! a scripted peer or a PPPoE access concentrator.
 //!
-//! Run as root with:
+//! Data path tests also require kernel PPPoE support, /dev/ppp, rp-pppoe
+//! with kernel support, pppd with pppoe.so, unshare, mount and ping.
+//! Run as root. The first command runs only the scripted scenarios.
 //!
 //! ```text
-//! cargo test -p landscape --test pppoe_e2e -- --include-ignored --nocapture
+//! cargo test -p landscape --test pppoe_e2e scenarios:: -- --ignored
+//! cargo test -p landscape --test pppoe_e2e -- --ignored --test-threads=1
 //! ```
 
 #[path = "pppoe_e2e/mod.rs"]

@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use landscape_common::domain::wan::link::{
     LinkStateHandle, PppoeRuntime, SessionAccess, SessionIface, SessionRuntime, swap_if_changed,
 };
-use landscape_common::net_proto::ppp::{PPPOption, PointToPoint};
+use landscape_common::net_proto::ppp::PointToPoint;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_common::utils::time::now_ms;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
@@ -24,17 +24,13 @@ use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 use super::PPPoEClientConfig;
 use crate::netlink::handle::create_connection_with_messages;
 
+use super::driver::{Driver, Transition};
 use super::error::PppoeError;
-use super::lcp::{AUTH_PROTO_CHAP, CHAP_ALGORITHM_MD5};
-use super::link::PppoeLink;
-#[cfg(test)]
-use super::link::SessionCtx;
-use super::rx::{PppoeRx, SessionEvent};
+use super::link::{PppoeLink, SessionCtx};
+use super::ppp::PppSession;
+use super::rx::PppoeRx;
 use super::system::SessionHandle;
-use super::{
-    LCP_ECHO_INTERVAL, MAX_ECHO_FAILURES, MAX_NAK_LOOPS, OPT_AUTH, OPT_MAGIC, OPT_MRU, PppoeResult,
-    SessionPacket, echo_reply_is_valid_liveness, send_padt, send_pppoe_session_frame,
-};
+use super::{send_padt, send_pppoe_session_frame};
 
 pub(crate) const DEFAULT_REDIAL_BACKOFF_BASE_SECS: u64 = 5;
 pub(crate) const DEFAULT_REDIAL_BACKOFF_MAX_SECS: u64 = 5 * 60;
@@ -66,7 +62,7 @@ pub(crate) enum BackoffWaitOutcome {
 }
 
 /// Lock the carrier-recovery sequence baseline right before a dial attempt
-/// (`discover` + `lcp::run_lcp`) starts, so any `LOWER_UP` transition occurring
+/// (discovery and LCP) starts, so any `LOWER_UP` transition occurring
 /// during the dial window remains unread and wakes `wait_redial_backoff`
 /// immediately.
 pub(crate) fn mark_dial_attempt_carrier_baseline(carrier_wake: &mut watch::Receiver<u64>) {
@@ -389,434 +385,151 @@ pub async fn run(
         // any LOWER_UP recovery observed during discovery/LCP is never discarded
         // when transitioning into wait_redial_backoff.
         mark_dial_attempt_carrier_baseline(carrier_watcher.receiver_mut());
-        let dial = async {
-            let ctx = link.discover(&config, &mut rx, &mut tx, &status_rx).await?;
-            super::lcp::run_lcp(&config, &ctx, &mut rx, &mut link, &mut tx, &status_rx).await
+        let result = link.discover(&config, &mut rx, &mut tx, &status_rx).await;
+        let err = match result {
+            Err(err) => {
+                teardown_half_open_session(&config, &link, &err, &mut tx).await;
+                err
+            }
+            Ok(ctx) => {
+                let mut driver = Driver {
+                    config: &config,
+                    ctx: &ctx,
+                    tx: &mut tx,
+                    rx: &mut rx,
+                    link: &mut link,
+                    stop: stop_token.clone(),
+                };
+                let mut ppp = PppSession::start(
+                    &config,
+                    rand::random::<u32>().max(1),
+                    Instant::now().into_std(),
+                );
+                let err = loop {
+                    match driver.next(&mut ppp).await {
+                        Err(e) => break e,
+                        Ok(Transition::Opened(lcp)) => {
+                            tracing::info!(
+                                iface = %config.iface_name, sid = ctx.session_id, mtu = lcp.mtu(),
+                                peer_magic = lcp.peer.magic, auth = ?lcp.peer.auth, "LCP opened"
+                            );
+                            swap_if_changed(
+                                &session_runtime,
+                                SessionRuntime::Pppoe(PppoeRuntime::Negotiating),
+                            );
+                        }
+                        Ok(Transition::Down) => {
+                            // LCP restart: withdraw only the upper layers. Keep the
+                            // SID, control channels and queued session frames intact.
+                            tracing::info!(iface = %config.iface_name, sid = ctx.session_id, "restarting LCP");
+                            swap_if_changed(
+                                &session_runtime,
+                                SessionRuntime::Pppoe(PppoeRuntime::Negotiating),
+                            );
+                            if session_handle.is_some() {
+                                shutdown_session(&mut session_handle, session.as_ref()).await;
+                            }
+                        }
+                        Ok(Transition::Online(negotiated)) => {
+                            let nego_result = &negotiated.network;
+                            let handle = match super::system::create_session(
+                                &config,
+                                &ctx,
+                                &negotiated,
+                                &dataplane,
+                                &native_sessions,
+                            )
+                            .await
+                            {
+                                Ok(handle) => handle,
+                                Err(e) => break e,
+                            };
+                            retry_count = 0;
+                            swap_if_changed(
+                                &session_runtime,
+                                SessionRuntime::Pppoe(PppoeRuntime::Online {
+                                    local_ip: nego_result.client_ip,
+                                    peer_ip: nego_result.server_ip,
+                                    session_id: ctx.session_id,
+                                    connected_at: now_ms(),
+                                }),
+                            );
+                            if let Some(session) = session.as_ref() {
+                                session.session_up(
+                                    SessionIface::new(
+                                        config.index,
+                                        config.iface_name.clone(),
+                                        Some(config.iface_mac),
+                                    )
+                                    .with_ppp(
+                                        SessionAccess::NativePppoe,
+                                        nego_result.client_ip,
+                                        nego_result.server_ip,
+                                    )
+                                    .with_v6_linklocal(handle.ipv6cp_client_linklocal)
+                                    .with_mtu(Some(handle.mtu)),
+                                    None,
+                                );
+                            }
+                            session_handle = Some(handle);
+                            if !status_rx.is_running() {
+                                status_rx.just_change_status(ServiceStatus::Running);
+                            }
+
+                            tracing::info!(
+                                iface = %config.iface_name, sid = ctx.session_id,
+                                client_ip = %nego_result.client_ip, server_ip = %nego_result.server_ip,
+                                "PPPoE session online"
+                            );
+                        }
+                    }
+                };
+                if !ppp.is_open() {
+                    teardown_half_open_session(&config, &link, &err, &mut tx).await;
+                } else if matches!(err, PppoeError::ServiceStopped) {
+                    driver.hangup().await;
+                } else if session_handle.is_some() {
+                    if should_send_padt(&err) {
+                        let _ =
+                            send_padt(&ctx.server_mac, config.iface_mac, ctx.session_id, &mut tx)
+                                .await;
+                    }
+                } else {
+                    teardown_negotiating_session(&config, &ctx, &err, &mut tx).await;
+                }
+                err
+            }
         };
-        let lcp_result = match dial.await {
-            Ok(r) => {
-                retry_count = 0;
-                r
-            }
-            Err(e) if e.is_fatal() => {
-                tracing::error!(
-                    iface_name = %config.iface_name,
-                    error = %e,
-                    "LCP phase fatal error, exiting"
-                );
-                teardown_half_open_session(&config, &link, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, session.as_ref()).await;
-                status_rx.just_change_status(ServiceStatus::Failed);
-                break;
-            }
-            Err(e @ PppoeError::ServiceStopped) => {
-                teardown_half_open_session(&config, &link, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, session.as_ref()).await;
-                status_rx.just_change_status(ServiceStatus::Stop);
-                break;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    iface_name = %config.iface_name,
-                    error = %e,
-                    "LCP phase error, retrying"
-                );
-                teardown_half_open_session(&config, &link, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, session.as_ref()).await;
-                // Same peer-teardown rule as the negotiation phase below:
-                // a PADT closing a not-yet-negotiated session is not a
-                // line failure either.
-                immediate_redial = redial_immediately_after(&e);
-                retry_count += 1;
-                continue;
-            }
-        };
-
-        tracing::info!(
-            iface_name = %config.iface_name,
-            session_id = lcp_result.session_id,
-            server_mac = ?lcp_result.server_mac,
-            our_mru = lcp_result.mru,
-            our_magic = format_args!("0x{:08x}", lcp_result.magic_number),
-            peer_mru = lcp_result.peer_mru,
-            peer_magic = format_args!("0x{:08x}", lcp_result.peer_magic),
-            auth_type = format_args!("0x{:04x}", lcp_result.auth_type),
-            "LCP phase completed"
-        );
-
-        swap_if_changed(&session_runtime, SessionRuntime::Pppoe(PppoeRuntime::Negotiating));
-        let nego_result = match super::negotiation::run_with_io(
-            &config,
-            &lcp_result,
-            &mut tx,
-            &mut rx,
-            &mut link,
-            &status_rx,
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(e) if e.is_fatal() => {
-                tracing::error!(
-                    iface_name = %config.iface_name,
-                    error = %e,
-                    "Negotiation phase fatal error, exiting"
-                );
-                teardown_negotiating_session(&config, &lcp_result, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, session.as_ref()).await;
-                status_rx.just_change_status(ServiceStatus::Failed);
-                break;
-            }
-            Err(PppoeError::ServiceStopped) => {
-                send_terminate_and_padt(&config, &lcp_result, &mut tx).await;
-                shutdown_session(&mut session_handle, session.as_ref()).await;
-                status_rx.just_change_status(ServiceStatus::Stop);
-                break;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    iface_name = %config.iface_name,
-                    error = %e,
-                    "Negotiation phase error, retrying"
-                );
-                teardown_negotiating_session(&config, &lcp_result, &e, &mut tx).await;
-                shutdown_session(&mut session_handle, session.as_ref()).await;
-                // A peer-initiated teardown (PADT / LCP Terminate) during
-                // negotiation is not a dial failure: the first redial
-                // skips the backoff, same as a dropped established
-                // session.  (The retry_count == 1 gate keeps a BR that
-                // always PADTs new sessions from being hammered.)
-                immediate_redial = redial_immediately_after(&e);
-                retry_count += 1;
-                continue;
-            }
-        };
-
-        tracing::info!(
-            iface_name = %config.iface_name,
-            client_ip = %nego_result.client_ip,
-            server_ip = %nego_result.server_ip,
-            ipv6cp_client_id = ?nego_result.ipv6cp_client_id,
-            ipv6cp_server_id = ?nego_result.ipv6cp_server_id,
-            session_id = lcp_result.session_id,
-            "PPPoE session established, negotiation phase completed"
-        );
-
+        let was_online = session_handle.is_some();
         shutdown_session(&mut session_handle, session.as_ref()).await;
-
-        match super::system::create_session(
-            &config,
-            &lcp_result,
-            &nego_result,
-            &dataplane,
-            &native_sessions,
-        )
-        .await
-        {
-            Ok(handle) => {
-                session_handle = Some(handle);
-                swap_if_changed(
-                    &session_runtime,
-                    SessionRuntime::Pppoe(PppoeRuntime::Online {
-                        local_ip: nego_result.client_ip,
-                        peer_ip: nego_result.server_ip,
-                        session_id: lcp_result.session_id,
-                        connected_at: now_ms(),
-                    }),
-                );
-                if let Some(session) = session.as_ref() {
-                    session.session_up(
-                        SessionIface::new(
-                            config.index,
-                            config.iface_name.clone(),
-                            Some(config.iface_mac),
-                        )
-                        .with_ppp(
-                            SessionAccess::NativePppoe,
-                            nego_result.client_ip,
-                            nego_result.server_ip,
-                        )
-                        .with_v6_linklocal(
-                            session_handle
-                                .as_ref()
-                                .and_then(|handle| handle.ipv6cp_client_linklocal),
-                        )
-                        .with_mtu(session_handle.as_ref().map(|handle| handle.mtu)),
-                        None,
-                    );
-                }
-                if !status_rx.is_running() {
-                    status_rx.just_change_status(ServiceStatus::Running);
-                }
-                tracing::info!(
-                    iface_name = %config.iface_name,
-                    "PPPoE eBPF and system state applied, session is fully established"
-                );
-            }
-            Err(e) => {
-                tracing::error!(
-                    iface_name = %config.iface_name,
-                    error = %e,
-                    "Failed to apply eBPF/system state, session cannot proceed"
-                );
-                // Session negotiated but system setup failed — tell the BR we
-                // are going away before cleaning up.
-                send_terminate_and_padt(&config, &lcp_result, &mut tx).await;
-                status_rx.just_change_status(ServiceStatus::Failed);
-                break;
-            }
+        if matches!(err, PppoeError::ServiceStopped) {
+            status_rx.just_change_status(ServiceStatus::Stop);
+            break;
         }
-
-        retry_count = 0;
-
-        match keepalive_with_io(
-            &config,
-            &lcp_result,
-            nego_result.echo_req_id,
-            &mut tx,
-            &mut rx,
-            &mut link,
-            &status_rx,
-        )
-        .await
-        {
-            Ok(()) => {
-                shutdown_session(&mut session_handle, session.as_ref()).await;
-                status_rx.just_change_status(ServiceStatus::Stop);
-                break;
-            }
-            Err(PppoeError::ServiceStopped) => {
-                shutdown_session(&mut session_handle, session.as_ref()).await;
-                status_rx.just_change_status(ServiceStatus::Stop);
-                break;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    iface_name = %config.iface_name,
-                    error = %e,
-                    "Keepalive lost, reconnecting"
-                );
-                // pppd's PPPoEDisconnectDevice sends PADT on every teardown
-                // path so the BR frees the session; after a received PADT
-                // the session is already closed (RFC 2516 §5.6).
-                if !matches!(e, PppoeError::PadtReceived) {
-                    let _ = send_padt(
-                        &lcp_result.server_mac,
-                        config.iface_mac,
-                        lcp_result.session_id,
-                        &mut tx,
-                    )
-                    .await;
-                }
-                shutdown_session(&mut session_handle, session.as_ref()).await;
-                // An established session lost to echo failure / peer hangup
-                // / PADT redials immediately (see redial_immediately_after);
-                // other keepalive errors (channel loss) keep the existing
-                // immediate-retry behaviour.
-                immediate_redial =
-                    matches!(e, PppoeError::ChannelClosed) || redial_immediately_after(&e);
-                retry_count += 1;
-                continue;
-            }
+        if err.is_fatal() {
+            tracing::error!(iface = %config.iface_name, error = %err, "PPPoE session failed");
+            status_rx.just_change_status(ServiceStatus::Failed);
+            break;
         }
+        tracing::warn!(iface = %config.iface_name, error = %err, "PPPoE session lost, retrying");
+        immediate_redial = redial_immediately_after(&err)
+            || (was_online && matches!(err, PppoeError::ChannelClosed));
+        retry_count += 1;
     }
-
     swap_if_changed(&session_runtime, SessionRuntime::Stopped);
 }
 
-/// Test compatibility entry point: keepalive over a single merged frame
-/// channel (the pre-split client API).
-#[cfg(test)]
-pub(crate) async fn keepalive(
-    config: &PPPoEClientConfig,
-    lcp: &super::lcp::LcpPhaseResult,
-    initial_echo_id: u8,
-    tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
-    rx: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
-    status_rx: &ServiceHandle,
-) -> PppoeResult<()> {
-    let ctx = SessionCtx {
-        session_id: lcp.session_id,
-        server_mac: lcp.server_mac.clone(),
-    };
-    let mut link = PppoeLink::for_session(&ctx);
-    let mut io = PppoeRx::merged(rx);
-    keepalive_with_io(config, lcp, initial_echo_id, tx, &mut io, &mut link, status_rx).await
-}
-
-pub(crate) async fn keepalive_with_io(
-    config: &PPPoEClientConfig,
-    lcp: &super::lcp::LcpPhaseResult,
-    initial_echo_id: u8,
-    tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
-    rx: &mut PppoeRx<'_>,
-    link: &mut PppoeLink,
-    status_rx: &ServiceHandle,
-) -> PppoeResult<()> {
-    let mut echo_req_id: u8 = initial_echo_id;
-    let mut echo_failures: u8 = 0;
-    // Consecutive unanswered Naks sent while answering peer LCP
-    // renegotiation requests (pppd `nakloops`).
-    let mut renego_nak_loops: u8 = 0;
-
-    let payload = PointToPoint::gen_echo_request_with_magic(echo_req_id, lcp.magic_number);
-    send_pppoe_session_frame(&lcp.server_mac, config.iface_mac, lcp.session_id, payload, tx)
-        .await?;
-    echo_failures += 1;
-    echo_req_id = echo_req_id.wrapping_add(1);
-
-    let echo_interval = config.lcp_echo_interval.unwrap_or(LCP_ECHO_INTERVAL);
-
-    let echo_sleep = sleep(Duration::from_secs(0));
-    tokio::pin!(echo_sleep);
-    echo_sleep.as_mut().reset(Instant::now() + Duration::from_secs(echo_interval));
-
-    let stop_token = status_rx.stop_token();
-
-    loop {
-        tokio::select! {
-            _ = stop_token.cancelled() => {
-                // Graceful hangup: tell the peer we are going away instead of
-                // vanishing silently, then wait (bounded) for the Terminate-Ack
-                // so the frame is actually flushed to the wire.
-                let term = PointToPoint::get_termination_request(echo_req_id).convert_to_payload();
-                if send_pppoe_session_frame(
-                    &lcp.server_mac, config.iface_mac, lcp.session_id, term, tx,
-                )
-                .await
-                .is_ok()
-                {
-                    let ack_wait = sleep(Duration::from_secs(2));
-                    tokio::pin!(ack_wait);
-                    loop {
-                        tokio::select! {
-                            _ = &mut ack_wait => break,
-                            event = rx.next_event(link) => {
-                                let Some(SessionEvent::Frame(raw)) = event else { break };
-                                if let Some(SessionPacket::Ppp(ppp)) =
-                                    super::parse_session_packet(&raw, lcp.session_id, &lcp.server_mac)
-                                    && ppp.is_lcp_config() && ppp.is_termination_ack() {
-                                        break;
-                                    }
-                            }
-                        }
-                    }
-                }
-                // Close the PPPoE session itself (RFC 2516 §5.6) so the BR
-                // frees it immediately.
-                let _ = send_padt(&lcp.server_mac, config.iface_mac, lcp.session_id, tx).await;
-                return Err(PppoeError::ServiceStopped);
-            }
-            event = rx.next_event(link) => {
-                let raw = match event {
-                    None => return Err(PppoeError::ChannelClosed),
-                    Some(SessionEvent::LinkDown) => return Err(PppoeError::PadtReceived),
-                    Some(SessionEvent::Frame(raw)) => raw,
-                };
-
-                let ppp = match super::parse_session_packet(&raw, lcp.session_id, &lcp.server_mac) {
-                    Some(SessionPacket::Padt) => {
-                        // RFC 2516 §5.6: the session is terminated — no
-                        // point waiting for echo timeouts.
-                        tracing::warn!(
-                            iface = %config.iface_name,
-                            session_id = lcp.session_id,
-                            "received PADT, session terminated by peer"
-                        );
-                        return Err(PppoeError::PadtReceived);
-                    }
-                    Some(SessionPacket::Ppp(ppp)) => ppp,
-                    None => { continue; }
-                };
-
-                if ppp.is_lcp_config() {
-                    if ppp.is_echo_request() {
-                        // A peer Echo-Request is one-way liveness evidence only:
-                        // it does not prove the peer can hear us, so it must
-                        // not reset the echo failure count (pppd semantics).
-                        let reply = ppp.gen_reply_with_magic(lcp.magic_number);
-                        send_pppoe_session_frame(
-                            &lcp.server_mac, config.iface_mac, lcp.session_id, reply, tx,
-                        ).await?;
-                    } else if ppp.is_echo_reply() {
-                        if echo_reply_is_valid_liveness(&ppp, lcp.magic_number) {
-                            echo_failures = 0;
-                        } else if echo_reply_has_own_magic(&ppp, lcp.magic_number) {
-                            // RFC 1661 §6.4: the peer echoed our own magic
-                            // number back — the link is looped, so this
-                            // reply must not count as liveness.
-                            tracing::error!(
-                                iface = %config.iface_name,
-                                "echo reply carries our own magic number, link is looped"
-                            );
-                        } else {
-                            // RFC 1661 §5.4: no well-formed Magic-Number —
-                            // not liveness evidence.
-                            tracing::warn!(
-                                iface = %config.iface_name,
-                                "malformed echo reply ignored (bad Magic-Number)"
-                            );
-                        }
-                    } else if ppp.is_termination() {
-                        tracing::warn!(
-                            iface = %config.iface_name,
-                            "peer sent LCP termination request"
-                        );
-                        let ack = ppp.get_termination_ack();
-                        send_pppoe_session_frame(
-                            &lcp.server_mac, config.iface_mac, lcp.session_id, ack, tx,
-                        ).await?;
-                        return Err(PppoeError::PeerTerminated);
-                    } else if ppp.is_termination_ack() {
-                        return Err(PppoeError::PeerTerminated);
-                    } else if ppp.is_request() {
-                        // The peer wants to (re)negotiate LCP options while
-                        // Established — answer instead of ignoring it, so
-                        // the peer does not tear the session down.
-                        handle_lcp_renegotiation_request(
-                            config,
-                            lcp,
-                            &mut renego_nak_loops,
-                            &ppp,
-                            tx,
-                        )
-                        .await?;
-                    }
-                }
-            }
-            _ = &mut echo_sleep => {
-                let payload = PointToPoint::gen_echo_request_with_magic(
-                    echo_req_id, lcp.magic_number,
-                );
-                send_pppoe_session_frame(
-                    &lcp.server_mac, config.iface_mac, lcp.session_id, payload, tx,
-                ).await?;
-                echo_failures += 1;
-                if echo_failures > MAX_ECHO_FAILURES {
-                    return Err(PppoeError::EchoFailed(echo_failures));
-                }
-                echo_req_id = echo_req_id.wrapping_add(1);
-                echo_sleep.as_mut().reset(
-                    Instant::now() + Duration::from_secs(echo_interval)
-                );
-            }
-        }
-    }
-}
-
-/// Best-effort goodbye for a session being torn down without the keepalive
-/// graceful-stop handshake: an LCP Terminate-Request followed by a PPPoE PADT
-/// (RFC 2516 §5.6) so the BR frees the session instead of keeping it around
-/// until its own echo timeouts fire.
+/// Send LCP Terminate-Request (RFC 1661 §5.5) before PADT. RFC 2516 §5.5
+/// prohibits further PPP traffic once either side sends PADT.
 async fn send_terminate_and_padt(
     config: &PPPoEClientConfig,
-    lcp: &super::lcp::LcpPhaseResult,
+    ctx: &SessionCtx,
     tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
 ) {
     let term = PointToPoint::get_termination_request(0).convert_to_payload();
     let _ =
-        send_pppoe_session_frame(&lcp.server_mac, config.iface_mac, lcp.session_id, term, tx).await;
-    let _ = send_padt(&lcp.server_mac, config.iface_mac, lcp.session_id, tx).await;
+        send_pppoe_session_frame(&ctx.server_mac, config.iface_mac, ctx.session_id, term, tx).await;
+    let _ = send_padt(&ctx.server_mac, config.iface_mac, ctx.session_id, tx).await;
 }
 
 /// Free a PPPoE session confirmed by PADS when the LCP phase ends before
@@ -838,32 +551,27 @@ pub(crate) async fn teardown_half_open_session(
 /// Tear down an LCP-Opened session when the negotiation phase fails.
 pub(crate) async fn teardown_negotiating_session(
     config: &PPPoEClientConfig,
-    lcp: &super::lcp::LcpPhaseResult,
+    ctx: &SessionCtx,
     err: &PppoeError,
     tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
 ) {
     if should_send_terminate(err) {
-        send_terminate_and_padt(config, lcp, tx).await;
+        send_terminate_and_padt(config, ctx, tx).await;
     } else if should_send_padt(err) {
         // The peer closed LCP itself (Terminate-Ack was already sent by the
         // negotiation phase); only the PPPoE session still needs freeing.
-        let _ = send_padt(&lcp.server_mac, config.iface_mac, lcp.session_id, tx).await;
+        let _ = send_padt(&ctx.server_mac, config.iface_mac, ctx.session_id, tx).await;
     }
 }
 
-/// Whether the LCP Terminate-Request half of the goodbye is appropriate
-/// when the negotiation phase fails with `e`: not after the peer already
-/// closed LCP (its Terminate-Request was answered with a Terminate-Ack by
-/// the failed phase) and not after a PADT (RFC 2516 §5.6 forbids further
-/// traffic on a PADT-terminated session).
+/// A peer Terminate-Request has already been acknowledged (RFC 1661 §5.5).
+/// After PADT, even PPP termination packets are forbidden (RFC 2516 §5.5).
 fn should_send_terminate(e: &PppoeError) -> bool {
     !matches!(e, PppoeError::PadtReceived | PppoeError::PeerTerminated)
 }
 
-/// Whether a PPPoE PADT should still be sent so the BR frees the session:
-/// pppd's PPPoEDisconnectDevice sends PADT on every teardown path, so an
-/// LCP-terminated session still gets one. Only a received PADT means the
-/// PPPoE session is already gone — nothing may follow it.
+/// PADT signals that the PPPoE session has ended (RFC 2516 §5.5).
+/// We send it even after LCP termination unless the peer already sent it.
 fn should_send_padt(e: &PppoeError) -> bool {
     !matches!(e, PppoeError::PadtReceived)
 }
@@ -877,136 +585,6 @@ fn should_send_padt(e: &PppoeError) -> bool {
 /// hammered.
 fn redial_immediately_after(e: &PppoeError) -> bool {
     matches!(e, PppoeError::PadtReceived | PppoeError::PeerTerminated | PppoeError::EchoFailed(_))
-}
-
-/// RFC 1661 §6.4: an Echo-Reply whose Magic-Number equals our own indicates
-/// a looped link. Returns `true` when the reply is such a loop indication.
-fn echo_reply_has_own_magic(ppp: &PointToPoint, own_magic: u32) -> bool {
-    ppp.payload.len() >= 4
-        && u32::from_be_bytes([ppp.payload[0], ppp.payload[1], ppp.payload[2], ppp.payload[3]])
-            == own_magic
-}
-
-/// Answer an LCP Config-Request received while Established (RFC 1661
-/// renegotiation): Ack when every recognized option matches the values we
-/// negotiated; Nak recognized options that differ, suggesting the
-/// established values; Reject unrecognized or malformed options outright
-/// (RFC 1661 §5.4 — a Reject takes precedence over a Nak).
-///
-/// Known limitation: `PPPOption::from_bytes` stops at a truncated option at
-/// the end of the payload, so trailing garbage beyond the last parseable
-/// option is ignored.
-async fn handle_lcp_renegotiation_request(
-    config: &PPPoEClientConfig,
-    lcp: &super::lcp::LcpPhaseResult,
-    nak_loops: &mut u8,
-    ppp: &PointToPoint,
-    tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
-) -> Result<(), PppoeError> {
-    // pppd-aligned loop avoidance (RFC 1661 §4.5): once MAX_NAK_LOOPS
-    // consecutive Naks went unanswered, disagreeing options are escalated
-    // to Configure-Reject (pppd's `reject_if_disagree`) so a renegotiation
-    // that never converges cannot ping-pong forever. The counter resets on
-    // every Ack.
-    let reject_if_disagree = *nak_loops >= MAX_NAK_LOOPS;
-
-    let mut nak_options: Vec<u8> = Vec::new();
-    let mut reject_options: Vec<u8> = Vec::new();
-    for op in PPPOption::from_bytes(&ppp.payload) {
-        match op.t {
-            // Known options with an illegal length are malformed and are
-            // refused like unrecognized ones. The auth option is only
-            // malformed when it cannot even carry the protocol (pppd
-            // lcp.c:1594-1603 rejects `cilen < CILEN_SHORT` only); CHAP
-            // additionally requires its algorithm byte (RFC 1994 §4.1,
-            // read by pppd at lcp.c:1647).
-            OPT_MRU if op.data.len() != 2 => reject_options.extend(op.convert_to_payload()),
-            OPT_AUTH if op.data.len() < 2 => reject_options.extend(op.convert_to_payload()),
-            OPT_AUTH
-                if u16::from_be_bytes([op.data[0], op.data[1]]) == AUTH_PROTO_CHAP
-                    && op.data.len() < 3 =>
-            {
-                reject_options.extend(op.convert_to_payload())
-            }
-            OPT_MAGIC if op.data.len() != 4 => reject_options.extend(op.convert_to_payload()),
-            OPT_MRU => {
-                let mru = u16::from_be_bytes([op.data[0], op.data[1]]);
-                if mru != lcp.peer_mru {
-                    if reject_if_disagree {
-                        reject_options.extend(op.convert_to_payload());
-                    } else {
-                        nak_options.extend([OPT_MRU, 4]);
-                        nak_options.extend(lcp.peer_mru.to_be_bytes());
-                    }
-                }
-            }
-            // pppd semantics (lcp.c:1618-1663): a well-formed request for
-            // the established auth is Acked. A mid-session change of the
-            // protocol — or, for CHAP, of the algorithm — cannot be
-            // honored (authentication already ran), so it is Naked with
-            // the established values. CHAP is suggested in its 5-byte
-            // form including the algorithm (pppd's `CILEN_CHAP`),
-            // falling back to MD5 when the established option omitted it.
-            OPT_AUTH => {
-                let auth = u16::from_be_bytes([op.data[0], op.data[1]]);
-                let algorithm = op.data.get(2).copied();
-                let differs = auth != lcp.auth_type
-                    || (auth == AUTH_PROTO_CHAP && algorithm != lcp.auth_algorithm);
-                if differs {
-                    if reject_if_disagree {
-                        reject_options.extend(op.convert_to_payload());
-                    } else if lcp.auth_type == AUTH_PROTO_CHAP {
-                        nak_options.extend([OPT_AUTH, 5]);
-                        nak_options.extend(lcp.auth_type.to_be_bytes());
-                        nak_options.push(lcp.auth_algorithm.unwrap_or(CHAP_ALGORITHM_MD5));
-                    } else {
-                        nak_options.extend([OPT_AUTH, 4]);
-                        nak_options.extend(lcp.auth_type.to_be_bytes());
-                    }
-                }
-            }
-            // pppd semantics (lcp.c:1727-1749): any peer magic different
-            // from our own is fine and must be Acked — the peer picks a
-            // fresh random magic on every renegotiation. Only a magic
-            // equal to ours means the link is looped (RFC 1661 §6.4) and
-            // is Naked with a different suggestion. Magic is exempt from
-            // the reject_if_disagree escalation (lcp.c:1824-1826).
-            OPT_MAGIC => {
-                let magic = u32::from_be_bytes([op.data[0], op.data[1], op.data[2], op.data[3]]);
-                if magic == lcp.magic_number {
-                    // The `| 1` keeps the suggestion non-zero: a zero
-                    // Magic-Number means the option is not negotiated.
-                    nak_options.extend([OPT_MAGIC, 6]);
-                    nak_options.extend((!lcp.magic_number | 1).to_be_bytes());
-                }
-            }
-            // Unrecognized options must be refused (RFC 1661 §5.4).
-            _ => reject_options.extend(op.convert_to_payload()),
-        }
-    }
-
-    let reply = if !reject_options.is_empty() {
-        tracing::warn!(
-            iface = %config.iface_name,
-            "refusing peer LCP renegotiation options (unrecognized/malformed or Nak cap reached)"
-        );
-        ppp.gen_reject(reject_options)
-    } else if nak_options.is_empty() {
-        tracing::info!(
-            iface = %config.iface_name,
-            "acknowledged peer LCP renegotiation request"
-        );
-        *nak_loops = 0;
-        ppp.gen_ack()
-    } else {
-        tracing::warn!(
-            iface = %config.iface_name,
-            "peer LCP renegotiation differs from established config, sending Nak"
-        );
-        *nak_loops = nak_loops.saturating_add(1);
-        ppp.gen_nak(nak_options)
-    };
-    send_pppoe_session_frame(&lcp.server_mac, config.iface_mac, lcp.session_id, reply, tx).await
 }
 
 #[cfg(test)]
@@ -1031,8 +609,6 @@ mod tests {
 
     #[test]
     fn goodbye_padt_is_sent_after_lcp_termination_but_not_after_padt() {
-        // pppd sends PADT on every teardown path; only a received PADT has
-        // already closed the PPPoE session.
         assert!(should_send_padt(&PppoeError::PeerTerminated));
         assert!(!should_send_padt(&PppoeError::PadtReceived));
         assert!(should_send_padt(&PppoeError::EchoFailed(6)));

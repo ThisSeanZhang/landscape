@@ -17,8 +17,8 @@ use crate::get_existing_linklocal;
 
 use super::PPPoEClientConfig;
 use super::error::PppoeError;
-use super::lcp::LcpPhaseResult;
-use super::negotiation::NegotiationResult;
+use super::link::SessionCtx;
+use super::ppp::{NegotiatedSession, NetworkConfig};
 
 /// Native sessions share kernel addresses and neighbours on a carrier, even
 /// across VLANs. Keep ownership local to this WAN service and network namespace.
@@ -83,8 +83,8 @@ impl NativeSessions {
     fn install(
         &self,
         config: &PPPoEClientConfig,
-        lcp: &LcpPhaseResult,
-        nego: &NegotiationResult,
+        ctx: &SessionCtx,
+        nego: &NetworkConfig,
         vlan: VlanKey,
     ) -> Result<(KernelLease, Option<Ipv6Addr>), PppoeError> {
         let iface = &config.iface_name;
@@ -98,7 +98,7 @@ impl NativeSessions {
             || carrier
                 .sessions
                 .values()
-                .any(|p| (p.vlan == vlan && p.sid == lcp.session_id) || p.client == nego.client_ip)
+                .any(|p| (p.vlan == vlan && p.sid == ctx.session_id) || p.client == nego.client_ip)
         {
             return Err(PppoeError::SessionSetupFailed(format!(
                 "duplicate native PPPoE session or address on {iface}"
@@ -106,16 +106,16 @@ impl NativeSessions {
         }
         set_address(iface, nego.client_ip, nego.server_ip)?;
         let mac = MacAddr::new(
-            lcp.server_mac[0],
-            lcp.server_mac[1],
-            lcp.server_mac[2],
-            lcp.server_mac[3],
-            lcp.server_mac[4],
-            lcp.server_mac[5],
+            ctx.server_mac[0],
+            ctx.server_mac[1],
+            ctx.server_mac[2],
+            ctx.server_mac[3],
+            ctx.server_mac[4],
+            ctx.server_mac[5],
         );
         let mut neighbours =
-            vec![IpAddr::V4(nego.server_ip), IpAddr::V6(eui64_linklocal_from_mac(&lcp.server_mac))];
-        if let Some(id) = nego.ipv6cp_server_id.as_deref().filter(|id| id.len() == 8) {
+            vec![IpAddr::V4(nego.server_ip), IpAddr::V6(eui64_linklocal_from_mac(&ctx.server_mac))];
+        if let Some(id) = nego.ipv6cp_server_id.as_ref() {
             let remote = IpAddr::V6(iface_id_linklocal(id));
             if !neighbours.contains(&remote) {
                 neighbours.push(remote);
@@ -125,25 +125,24 @@ impl NativeSessions {
             set_neighbour(iface, addr, mac);
         }
 
-        let linklocal =
-            nego.ipv6cp_client_id.as_deref().filter(|id| id.len() == 8).and_then(|id| {
-                let addr = iface_id_linklocal(id);
-                if carrier.sessions.values().any(|p| p.linklocal == Some(addr)) {
-                    return Some(addr);
-                }
-                if carrier.sessions.values().any(|p| p.linklocal.is_some()) {
-                    // Never flush a sibling's negotiated link-local address.
-                    return install_linklocal(iface, addr);
-                }
-                let (prev, new) = setup_linklocal(iface, Some(id));
-                carrier.previous_linklocal = prev;
-                new
-            });
+        let linklocal = nego.ipv6cp_client_id.as_ref().and_then(|id| {
+            let addr = iface_id_linklocal(id);
+            if carrier.sessions.values().any(|p| p.linklocal == Some(addr)) {
+                return Some(addr);
+            }
+            if carrier.sessions.values().any(|p| p.linklocal.is_some()) {
+                // Never flush a sibling's negotiated link-local address.
+                return install_linklocal(iface, addr);
+            }
+            let (prev, new) = setup_linklocal(iface, Some(id));
+            carrier.previous_linklocal = prev;
+            new
+        });
         carrier.sessions.insert(
             config.link_id,
             Peer {
                 vlan,
-                sid: lcp.session_id,
+                sid: ctx.session_id,
                 client: nego.client_ip,
                 gateway: nego.server_ip,
                 mac,
@@ -242,15 +241,13 @@ impl SessionHandle {
 
 pub(crate) async fn create_session(
     config: &PPPoEClientConfig,
-    lcp: &LcpPhaseResult,
-    nego: &NegotiationResult,
+    ctx: &SessionCtx,
+    negotiated: &NegotiatedSession,
     dataplane: &Arc<WanLinkDataplane>,
     sessions: &NativeSessions,
 ) -> Result<SessionHandle, PppoeError> {
-    let mut mru = lcp.mru.min(config.requested_mru);
-    if lcp.peer_mru > 0 {
-        mru = mru.min(lcp.peer_mru);
-    }
+    let mru = negotiated.lcp.mtu();
+    let nego = &negotiated.network;
     let client_ip = nego.client_ip;
     let server_ip = nego.server_ip;
     let iface_name = &config.iface_name;
@@ -263,29 +260,29 @@ pub(crate) async fn create_session(
         client_ip,
         server_ip,
         mru,
-        lcp.session_id
+        ctx.session_id
     );
 
     // Install encapsulation before publishing a route that can redirect LAN traffic.
-    let dmac: [u8; 6] = lcp.server_mac[..6].try_into().expect("server MAC must be 6 bytes");
+    let dmac: [u8; 6] = ctx.server_mac[..6].try_into().expect("server MAC must be 6 bytes");
     let tmpl = PppoeEgressTmpl {
         dmac,
         smac: iface_mac.octets(),
         eth_proto: (0x8864u16).to_be(),
         ver_type: 0x11,
         code: 0x00,
-        session_id: lcp.session_id.to_be(),
+        session_id: ctx.session_id.to_be(),
         ..Default::default()
     };
     let (kernel, client_linklocal_v6) =
-        sessions.install(config, lcp, nego, dataplane.vlan_key(index))?;
+        sessions.install(config, ctx, nego, dataplane.vlan_key(index))?;
     let session_guard =
         dataplane.attach_pppoe_session(index, tmpl, mru).map_err(PppoeError::EbpfInitFailed)?;
 
     tracing::info!(
         "native PPPoE eBPF TC enabled for iface={} session_id={}",
         iface_name,
-        lcp.session_id
+        ctx.session_id
     );
 
     Ok(SessionHandle {
@@ -455,24 +452,17 @@ mod tests {
                 1492,
                 None,
             );
-            let lcp = LcpPhaseResult {
+            let ctx = SessionCtx {
                 session_id: sid,
                 server_mac: vec![2, 0, 0, 0, 0, 2],
-                mru: 1492,
-                magic_number: 1,
-                auth_type: 0xc023,
-                auth_algorithm: None,
-                peer_mru: 1492,
-                peer_magic: 2,
             };
-            let nego = NegotiationResult {
+            let nego = NetworkConfig {
                 client_ip: Ipv4Addr::new(192, 0, 2, client),
                 server_ip: Ipv4Addr::new(192, 0, 2, 1),
-                ipv6cp_client_id: Some(id.to_vec()),
+                ipv6cp_client_id: Some(id),
                 ipv6cp_server_id: None,
-                echo_req_id: 0,
             };
-            sessions.install(&config, &lcp, &nego, VlanKey::untagged(index))
+            sessions.install(&config, &ctx, &nego, VlanKey::untagged(index))
         };
         let show = |kind| {
             let out = Command::new("ip").args([kind, "show", "dev", iface]).output().unwrap();

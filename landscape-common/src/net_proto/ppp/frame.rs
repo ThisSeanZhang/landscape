@@ -1,5 +1,6 @@
 use std::net::Ipv4Addr;
 
+use bytes::{Buf, BufMut};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -13,30 +14,29 @@ pub struct PointToPoint {
 }
 
 impl PointToPoint {
-    pub fn new(data: &[u8]) -> Option<PointToPoint> {
-        if data.len() < 6 {
-            return None;
-        }
-        let protocol = u16::from_be_bytes([data[0], data[1]]);
-        let code = data[2];
-        let id = data[3];
-        let length = u16::from_be_bytes([data[4], data[5]]);
-        if length < 4 {
-            return None;
-        }
+    pub fn new(mut data: &[u8]) -> Option<Self> {
+        let protocol = data.try_get_u16().ok()?;
+        let code = data.try_get_u8().ok()?;
+        let id = data.try_get_u8().ok()?;
+        // PPP Length includes Code, Identifier and Length, but not Protocol (RFC 1661 §5).
+        let length = data.try_get_u16().ok()?;
+        let payload = data.get(..usize::from(length.checked_sub(4)?))?.to_vec();
+        Some(Self { protocol, code, id, length, payload })
+    }
 
-        let data_end = length as usize + 2;
-        if data_end > data.len() {
-            return None;
-        }
+    fn header(protocol: u16, code: u8, id: u8, length: u16) -> Vec<u8> {
+        let mut out = Vec::with_capacity(2 + usize::from(length));
+        out.put_u16(protocol);
+        out.put_u8(code);
+        out.put_u8(id);
+        out.put_u16(length);
+        out
+    }
 
-        Some(PointToPoint {
-            protocol,
-            code,
-            id,
-            length,
-            payload: data[6..data_end].to_vec(),
-        })
+    fn encode(&self, code: u8, length: u16, payload: &[u8]) -> Vec<u8> {
+        let mut out = Self::header(self.protocol, code, self.id, length);
+        out.put_slice(payload);
+        out
     }
 
     pub fn is_lcp_config(&self) -> bool {
@@ -107,17 +107,21 @@ impl PointToPoint {
         self.code == 4
     }
 
+    fn mru_packet(code: u8, id: u8, mru: u16, magic: u32, auth: Option<u16>) -> Vec<u8> {
+        let mut out = Self::header(0xc021, code, id, if auth.is_some() { 18 } else { 14 });
+        out.put_slice(&[1, 4]);
+        out.put_u16(mru);
+        if let Some(protocol) = auth {
+            out.put_slice(&[3, 4]);
+            out.put_u16(protocol);
+        }
+        out.put_slice(&[5, 6]);
+        out.put_u32(magic);
+        out
+    }
+
     pub fn request_mru(request_id: u8, mru: u16, magic_number: u32) -> Vec<u8> {
-        let len = 14_u16;
-        [
-            [0xc0, 0x21, 1, request_id].to_vec(),
-            len.to_be_bytes().to_vec(),
-            [1, 4].to_vec(),
-            mru.to_be_bytes().to_vec(),
-            [5, 6].to_vec(),
-            magic_number.to_be_bytes().to_vec(),
-        ]
-        .concat()
+        Self::mru_packet(1, request_id, mru, magic_number, None)
     }
 
     pub fn request_mru_with_auth(
@@ -126,99 +130,43 @@ impl PointToPoint {
         magic_number: u32,
         auth_type: u16,
     ) -> Vec<u8> {
-        let len = 18_u16;
-        [
-            [0xc0, 0x21, 1, request_id].to_vec(),
-            len.to_be_bytes().to_vec(),
-            [1, 4].to_vec(),
-            mru.to_be_bytes().to_vec(),
-            [3, 4].to_vec(),
-            auth_type.to_be_bytes().to_vec(),
-            [5, 6].to_vec(),
-            magic_number.to_be_bytes().to_vec(),
-        ]
-        .concat()
+        Self::mru_packet(1, request_id, mru, magic_number, Some(auth_type))
     }
 
     pub fn ack_mru(request_id: u8, mru: u16, magic_number: u32) -> Vec<u8> {
-        let len = 14_u16;
-        [
-            [0xc0, 0x21, 2, request_id].to_vec(),
-            len.to_be_bytes().to_vec(),
-            [1, 4].to_vec(),
-            mru.to_be_bytes().to_vec(),
-            [5, 6].to_vec(),
-            magic_number.to_be_bytes().to_vec(),
-        ]
-        .concat()
+        Self::mru_packet(2, request_id, mru, magic_number, None)
     }
 
     pub fn nak_mru(request_id: u8, mru: u16, magic_number: u32) -> Vec<u8> {
-        let len = 14_u16;
-        [
-            [0xc0, 0x21, 3, request_id].to_vec(),
-            len.to_be_bytes().to_vec(),
-            [1, 4].to_vec(),
-            mru.to_be_bytes().to_vec(),
-            [5, 6].to_vec(),
-            magic_number.to_be_bytes().to_vec(),
-        ]
-        .concat()
+        Self::mru_packet(3, request_id, mru, magic_number, None)
     }
 
     pub fn gen_reject(&self, reject_option: Vec<u8>) -> Vec<u8> {
-        let mut result = vec![];
-        result.extend(self.protocol.to_be_bytes());
-        result.push(4);
-        result.push(self.id);
-        result.extend((reject_option.len() as u16 + 4_u16).to_be_bytes());
-        result.extend(reject_option);
-        result
+        self.encode(4, reject_option.len() as u16 + 4, &reject_option)
     }
 
-    /// Configure-Nak mirroring this packet's protocol and identifier,
-    /// carrying the given options (RFC 1661 §6.4).
+    /// Configure-Nak mirrors the request protocol and identifier (RFC 1661 §5.3).
     pub fn gen_nak(&self, nak_option: Vec<u8>) -> Vec<u8> {
-        let mut result = vec![];
-        result.extend(self.protocol.to_be_bytes());
-        result.push(3);
-        result.push(self.id);
-        result.extend((nak_option.len() as u16 + 4_u16).to_be_bytes());
-        result.extend(nak_option);
-        result
+        self.encode(3, nak_option.len() as u16 + 4, &nak_option)
     }
 
     pub fn gen_ack(&self) -> Vec<u8> {
-        let mut result = vec![];
-        result.extend(self.protocol.to_be_bytes());
-        result.push(2);
-        result.push(self.id);
-        result.extend(self.length.to_be_bytes());
-        result.extend(self.payload.clone());
-        result
+        self.encode(2, self.length, &self.payload)
     }
 
     pub fn gen_reply_with_magic(&self, magic_number: u32) -> Vec<u8> {
-        let mut result = vec![];
-        result.extend(self.protocol.to_be_bytes());
-        result.push(10);
-        result.push(self.id);
-        result.extend(8_u16.to_be_bytes());
-        result.extend(magic_number.to_be_bytes());
-        result
+        self.encode(10, 8, &magic_number.to_be_bytes())
     }
 
     pub fn gen_echo_request_with_magic(id: u8, magic_number: u32) -> Vec<u8> {
-        let mut result = vec![0xc0, 0x21];
-        result.push(9);
-        result.push(id);
-        result.extend(8_u16.to_be_bytes());
-        result.extend(magic_number.to_be_bytes());
-        result
+        let mut out = Self::header(0xc021, 9, id, 8);
+        out.put_u32(magic_number);
+        out
     }
 
     pub fn gen_pap(peer_id: &str, password: &str) -> PointToPoint {
-        let mut payload = vec![peer_id.len() as u8];
+        let mut payload = Vec::with_capacity(2 + peer_id.len() + password.len());
+        payload.put_u8(peer_id.len() as u8);
         payload.extend(peer_id.as_bytes());
         payload.push(password.len() as u8);
         payload.extend(password.as_bytes());
@@ -238,14 +186,11 @@ impl PointToPoint {
         hasher.update(password.as_bytes());
         hasher.update(challenge);
         let hash = hasher.finalize();
-        let mut payload = vec![16u8];
-        payload.extend(hash.as_slice());
-        payload.extend(peer_id.as_bytes());
-        let length = (payload.len() + 4) as u16;
-        let mut result = vec![0xc2, 0x23, 2, id];
-        result.extend(length.to_be_bytes());
-        result.extend(payload);
-        result
+        let mut out = Self::header(0xc223, 2, id, (4 + 1 + hash.len() + peer_id.len()) as u16);
+        out.put_u8(hash.len() as u8);
+        out.put_slice(&hash);
+        out.put_slice(peer_id.as_bytes());
+        out
     }
 
     pub fn get_ipcp_request_only_client_ip(id: u8, ip: Ipv4Addr) -> PointToPoint {
@@ -288,29 +233,29 @@ impl PointToPoint {
     }
 
     pub fn get_termination_ack(&self) -> Vec<u8> {
-        let mut result = vec![];
-        result.extend(self.protocol.to_be_bytes());
-        result.push(6);
-        result.push(self.id);
-        result.extend(self.length.to_be_bytes());
-        result.extend(self.payload.clone());
-        result
+        self.encode(6, self.length, &self.payload)
     }
 
     pub fn convert_to_payload(&self) -> Vec<u8> {
-        let mut result = vec![];
-        result.extend(self.protocol.to_be_bytes());
-        result.push(self.code);
-        result.push(self.id);
-        result.extend(self.length.to_be_bytes());
-        result.extend(self.payload.clone());
-        result
+        self.encode(self.code, self.length, &self.payload)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_packet_checks_length_and_preserves_ack_options() {
+        let raw = [0xc0, 0x21, 1, 7, 0, 8, 1, 4, 5, 0xd4, 0xff];
+        for end in 0..10 {
+            assert!(PointToPoint::new(&raw[..end]).is_none());
+        }
+        assert!(PointToPoint::new(&[0xc0, 0x21, 1, 7, 0, 3]).is_none());
+        let request = PointToPoint::new(&raw).unwrap();
+        assert_eq!(request.convert_to_payload(), raw[..10]);
+        assert_eq!(request.gen_ack(), [0xc0, 0x21, 2, 7, 0, 8, 1, 4, 5, 0xd4]);
+    }
 
     #[test]
     fn gen_chap_response_packet_structure() {

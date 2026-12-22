@@ -1,3 +1,4 @@
+use bytes::Buf;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant, sleep};
 
@@ -164,15 +165,15 @@ impl PppoeLink {
     }
 }
 
-pub(crate) fn extract_l2(data: &[u8]) -> Option<(&[u8], &[u8])> {
-    if data.len() < 14 {
-        return None;
-    }
-    Some((&data[6..12], &data[12..]))
+pub(super) fn extract_l2(data: &[u8]) -> Option<(&[u8; 6], u16, &[u8])> {
+    let (_, rest) = data.split_first_chunk::<6>()?;
+    let (src, mut payload) = rest.split_first_chunk::<6>()?;
+    let ethertype = payload.try_get_u16().ok()?;
+    Some((src, ethertype, payload))
 }
 
-/// RFC 2516 §5.4: a PADO/PADS carrying one of the error tags means the AC
-/// refuses to serve the request (Service-Name mismatch, no resources, ...).
+/// RFC 2516 Appendix A defines the discovery error tags. We treat them
+/// as a refusal in both PADO and PADS, after matching Host-Uniq.
 pub(crate) fn discovery_tag_error(tag: &PPPoETag) -> Option<String> {
     let (name, msg): (&str, &Vec<u8>) = match tag {
         PPPoETag::ServiceNameError(msg) => ("Service-Name-Error", msg),
@@ -192,14 +193,10 @@ fn handle_discovery(
     config: &PPPoEClientConfig,
     host_uniq: u32,
 ) -> PppoeResult<Option<RequestSession>> {
-    let Some((src_mac, eth_payload)) = extract_l2(raw) else {
+    let Some((src_mac, ETH_P_PPOED, payload)) = extract_l2(raw) else {
         return Ok(None);
     };
-    if eth_payload.len() < 4 || u16::from_be_bytes([eth_payload[0], eth_payload[1]]) != ETH_P_PPOED
-    {
-        return Ok(None);
-    }
-    let Some(frame) = PPPoEFrame::new(&eth_payload[2..]) else {
+    let Some(frame) = PPPoEFrame::parse(payload) else {
         return Ok(None);
     };
     if !frame.is_offer() {
@@ -210,7 +207,7 @@ fn handle_discovery(
     let mut ac_name = None;
     let mut matched = false;
     let mut error_tag = None;
-    for tag in PPPoETag::from_bytes(&frame.payload) {
+    for tag in PPPoETag::from_bytes(frame.payload) {
         if error_tag.is_none() {
             error_tag = discovery_tag_error(&tag);
         }
@@ -261,14 +258,10 @@ fn handle_session_confirm(
     host_uniq: u32,
     server_mac: &[u8],
 ) -> PppoeResult<Option<u16>> {
-    let Some((src_mac, eth_payload)) = extract_l2(raw) else {
+    let Some((src_mac, ETH_P_PPOED, payload)) = extract_l2(raw) else {
         return Ok(None);
     };
-    if eth_payload.len() < 4 || u16::from_be_bytes([eth_payload[0], eth_payload[1]]) != ETH_P_PPOED
-    {
-        return Ok(None);
-    }
-    let Some(frame) = PPPoEFrame::new(&eth_payload[2..]) else {
+    let Some(frame) = PPPoEFrame::parse(payload) else {
         return Ok(None);
     };
     if !frame.is_confirm() {
@@ -280,7 +273,7 @@ fn handle_session_confirm(
 
     let mut matched = false;
     let mut error_tag = None;
-    for tag in PPPoETag::from_bytes(&frame.payload) {
+    for tag in PPPoETag::from_bytes(frame.payload) {
         if error_tag.is_none() {
             error_tag = discovery_tag_error(&tag);
         }
@@ -326,11 +319,9 @@ async fn send_padi(
     tx: &mut mpsc::Sender<Vec<u8>>,
 ) -> PppoeResult<()> {
     tracing::info!(iface = %config.iface_name, host_uniq, "sending PADI");
-    let l2 = super::build_l2_header(&MacAddr::broadcast().octets(), config.iface_mac, ETH_P_PPOED);
     let frame = PPPoEFrame::get_discover_with_host_uniq(host_uniq);
-    let packet: Vec<u8> = [l2.to_vec(), frame.convert_to_payload()].concat();
-    tx.send(packet).await.map_err(|_| PppoeError::ChannelClosed)?;
-    Ok(())
+    super::send_frame(&MacAddr::broadcast().octets(), config.iface_mac, ETH_P_PPOED, frame, tx)
+        .await
 }
 
 async fn send_padr(
@@ -341,9 +332,6 @@ async fn send_padr(
     tx: &mut mpsc::Sender<Vec<u8>>,
 ) -> PppoeResult<()> {
     tracing::info!(iface = %config.iface_name, host_uniq, "sending PADR");
-    let l2 = super::build_l2_header(server_mac, config.iface_mac, ETH_P_PPOED);
     let frame = PPPoEFrame::get_request(host_uniq, ac_cookie);
-    let packet: Vec<u8> = [l2.to_vec(), frame.convert_to_payload()].concat();
-    tx.send(packet).await.map_err(|_| PppoeError::ChannelClosed)?;
-    Ok(())
+    super::send_frame(server_mac, config.iface_mac, ETH_P_PPOED, frame, tx).await
 }
