@@ -98,6 +98,8 @@ impl std::fmt::Display for TimeSyncAction {
 pub struct TimeSyncStatus {
     pub enabled: bool,
     pub running: bool,
+    pub server_running: bool,
+    pub server_error: Option<String>,
     pub current_source: TimeSyncSource,
     pub sync_stage: TimeSyncStage,
     pub last_action: TimeSyncAction,

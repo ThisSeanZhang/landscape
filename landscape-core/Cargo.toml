@@ -20,6 +20,9 @@ dashmap = { workspace = true }
 futures-util = { workspace = true, features = ["std"] }
 idna = { workspace = true }
 libc = { workspace = true }
+md-5 = { workspace = true }
+nix = { workspace = true, features = ["net", "socket", "uio"] }
+socket2 = { workspace = true }
 pem = { workspace = true }
 regex = { workspace = true }
 rustls = { workspace = true }

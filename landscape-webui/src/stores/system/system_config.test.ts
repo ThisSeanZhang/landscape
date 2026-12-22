@@ -96,6 +96,7 @@ describe("time settings", () => {
     vi.mocked(get_time_config_edit).mockResolvedValue({
       time: {
         enabled: false,
+        server_enabled: true,
         servers: ["old:123"],
         sync_interval_secs: 3600,
         timeout_secs: 3,
@@ -111,6 +112,7 @@ describe("time settings", () => {
     expect(update_time_config).toHaveBeenCalledWith({
       new_time: {
         enabled: false,
+        server_enabled: true,
         servers: ["first:123", "second:123"],
         sync_interval_secs: 3600,
         timeout_secs: 3,

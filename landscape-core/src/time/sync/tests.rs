@@ -88,6 +88,11 @@ fn ntp_ok(offset_ms: f64) -> io::Result<NtpQueryResult> {
         offset_ms,
         delay_ms: 30.0,
         sample_count: 1,
+        stratum: 2,
+        leap: 0,
+        peer: [192, 0, 2, 1].into(),
+        root_delay_secs: 0.01,
+        root_dispersion_secs: 0.02,
     })
 }
 
@@ -98,6 +103,7 @@ fn ntp_err() -> io::Result<NtpQueryResult> {
 fn test_config() -> TimeRuntimeConfig {
     TimeRuntimeConfig {
         enabled: true,
+        server_enabled: false,
         servers: vec!["fake.pool.ntp.org".to_string()],
         sync_interval_secs: 60,
         timeout_secs: 2,
@@ -457,5 +463,192 @@ async fn direct_update_normalizes_zero_runtime_before_reenabling() {
     run_until(|| service.status().last_action == TimeSyncAction::InitialStep).await;
     assert_eq!(service.inner.config_tx.borrow().sync_interval_secs, 1);
     run_until(|| service.status().next_attempt_in_secs == Some(1)).await;
+    service.stop().await;
+}
+
+async fn wait_for_status(service: &SyncTimeService, ready: impl Fn(&TimeSyncStatus) -> bool) {
+    tokio::time::timeout(StdDuration::from_secs(3), async {
+        while !ready(&service.status()) {
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("unexpected status: {:?}", service.status()));
+}
+
+async fn query_server(port: u16, host: &str, version: u8) -> [u8; 48] {
+    use tokio::net::UdpSocket;
+    let addr = std::net::SocketAddr::new(host.parse().unwrap(), port);
+    let local = if addr.is_ipv4() { "127.0.0.1:0" } else { "[::1]:0" };
+    let socket = UdpSocket::bind(local).await.unwrap();
+    let mut request = [0u8; 48];
+    request[2] = 6;
+    request[40..48].copy_from_slice(b"origtime");
+    // Neither a server reply nor malformed datagrams should produce a response.
+    request[0] = 0x24;
+    socket.send_to(&request, addr).await.unwrap();
+    request[0] = (version << 3) | 3;
+    socket.send_to(&request[..47], addr).await.unwrap();
+    let mut extended = [0u8; 49];
+    extended[..48].copy_from_slice(&request);
+    socket.send_to(&extended, addr).await.unwrap();
+    request[40..48].copy_from_slice(b"accepted");
+    socket.send_to(&request, addr).await.unwrap();
+
+    let mut reply = [0u8; 48];
+    let (len, from) = tokio::time::timeout(StdDuration::from_secs(2), socket.recv_from(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(from, addr);
+    assert_eq!(len, 48);
+    assert_eq!(reply[0] & 0x3f, (version << 3) | 4);
+    assert_eq!(reply[2], 6);
+    assert_eq!(&reply[24..32], b"accepted");
+    assert_ne!(reply[32..40], [0; 8]);
+    assert_ne!(reply[40..48], [0; 8]);
+    reply
+}
+
+fn ipv6_loopback() -> Option<std::net::UdpSocket> {
+    match std::net::UdpSocket::bind("[::1]:0") {
+        Ok(socket) => Some(socket),
+        Err(err)
+            if matches!(err.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL)) =>
+        {
+            None
+        }
+        Err(err) => panic!("cannot bind IPv6 loopback: {err}"),
+    }
+}
+
+#[tokio::test]
+async fn ipv6_port_conflict_does_not_start_a_partial_listener() {
+    let Some(occupied) = ipv6_loopback() else { return };
+    let port = occupied.local_addr().unwrap().port();
+    let config = TimeRuntimeConfig { server_enabled: true, ..test_config() };
+    let service = SyncTimeService::start_on_port(
+        FakeNtpClient::new(vec![ntp_ok(1.0)]),
+        FakeClock::new(false),
+        config,
+        port,
+    );
+    wait_for_status(&service, |s| s.server_error.is_some() && s.last_success_at.is_some()).await;
+    assert!(!service.status().server_running);
+    // The successful IPv4 bind must have been rolled back.
+    drop(std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap());
+    service.stop().await;
+}
+
+#[tokio::test]
+async fn listener_conflict_is_isolated_and_toggles_do_not_resync() {
+    let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    let ntp = FakeNtpClient::new(vec![ntp_ok(1.0), ntp_ok(2.0)]);
+    let mut config = TimeRuntimeConfig { server_enabled: true, ..disabled_config() };
+    let service =
+        SyncTimeService::start_on_port(ntp.clone(), FakeClock::new(false), config.clone(), port);
+    wait_for_status(&service, |s| s.sync_stage == TimeSyncStage::Disabled).await;
+    assert!(!service.status().server_running);
+    assert!(service.status().server_error.is_none());
+    assert_eq!(ntp.query_count(), 0);
+
+    config.enabled = true;
+    service.update_config(config.clone());
+    wait_for_status(&service, |s| s.server_error.is_some() && s.last_success_at.is_some()).await;
+    assert!(!service.status().server_running);
+    assert!(service.status().last_error.is_none());
+    drop(occupied);
+    config.server_enabled = false;
+    service.update_config(config.clone());
+    wait_for_status(&service, |s| s.server_error.is_none()).await;
+    config.server_enabled = true;
+    service.update_config(config.clone());
+    wait_for_status(&service, |s| s.server_running).await;
+    let reply = query_server(port, "127.0.0.2", 3).await;
+    assert_eq!(reply[0] >> 6, 0);
+    assert_eq!(reply[1], 3);
+    assert_eq!(&reply[12..16], &[192, 0, 2, 1]);
+    assert_ne!(reply[16..24], [0; 8]);
+    assert_eq!(ntp.query_count(), 1);
+
+    config.enabled = false;
+    service.update_config(config.clone());
+    wait_for_status(&service, |s| !s.server_running && s.sync_stage == TimeSyncStage::Disabled)
+        .await;
+    drop(std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap());
+    config.enabled = true;
+    service.update_config(config);
+    wait_for_status(&service, |s| s.server_running && s.current_source == TimeSyncSource::Ntp)
+        .await;
+    assert_eq!(query_server(port, "127.0.0.1", 4).await[1], 3);
+    if ipv6_loopback().is_some() {
+        assert_eq!(query_server(port, "::1", 4).await[1], 3);
+    }
+    service.stop().await;
+    assert!(!service.status().server_running);
+    drop(std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap());
+}
+
+async fn assert_server_silent(port: u16) {
+    for host in ["127.0.0.1", "[::1]"] {
+        if host == "[::1]" && ipv6_loopback().is_none() {
+            continue;
+        }
+        let servers = [format!("{host}:{port}")];
+        let err = UdpNtpClient.query(&servers, StdDuration::from_millis(100), 1).await.unwrap_err();
+        // Even an unsynchronized reply would yield InvalidData instead of a timeout.
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+}
+
+#[tokio::test]
+async fn listener_stays_silent_until_synced_and_resumes_after_failures() {
+    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (calls, mut queries) = tokio::sync::mpsc::unbounded_channel();
+    let config = TimeRuntimeConfig { server_enabled: true, ..test_config() };
+    let clock = FakeClock::new(false);
+    let service =
+        SyncTimeService::start_on_port(Arc::new(PendingNtp(calls)), clock.clone(), config, port);
+    let next_query =
+        async |queries: &mut tokio::sync::mpsc::UnboundedReceiver<(String, NtpReply)>| {
+            tokio::time::timeout(StdDuration::from_secs(2), queries.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .1
+        };
+
+    let first = next_query(&mut queries).await;
+    wait_for_status(&service, |s| s.server_running).await;
+    assert_server_silent(port).await;
+    first.send(ntp_ok(1.0)).unwrap();
+    wait_for_status(&service, |s| s.current_source == TimeSyncSource::Ntp).await;
+    let servers = [format!("127.0.0.1:{port}")];
+    let sample = UdpNtpClient.query(&servers, StdDuration::from_secs(2), 1).await.unwrap();
+    assert_eq!(sample.stratum, 3);
+    assert!(sample.offset_ms.abs() < 1000.0);
+
+    for (fail_set, action) in
+        [(false, TimeSyncAction::FallbackSystem), (true, TimeSyncAction::NtpSetFailed)]
+    {
+        clock.set_fail(fail_set);
+        service.sync_now().unwrap();
+        next_query(&mut queries)
+            .await
+            .send(if fail_set { ntp_ok(2.0) } else { ntp_err() })
+            .unwrap();
+        wait_for_status(&service, |s| s.server_running && s.last_action == action).await;
+        assert_server_silent(port).await;
+
+        clock.set_fail(false);
+        service.sync_now().unwrap();
+        next_query(&mut queries).await.send(ntp_ok(3.0)).unwrap();
+        wait_for_status(&service, |s| s.current_source == TimeSyncSource::Ntp).await;
+        assert_eq!(query_server(port, "127.0.0.1", 3).await[1], 3);
+        if ipv6_loopback().is_some() {
+            assert_eq!(query_server(port, "::1", 4).await[1], 3);
+        }
+    }
     service.stop().await;
 }

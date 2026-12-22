@@ -179,6 +179,7 @@ impl RuntimeConfig {
          Self-monitor: {:?}\n\
           [Time]\n\
           Enabled: {}\n\
+          NTP Server Enabled: {}\n\
           NTP Servers: {}\n\
           Sync Interval: {}s\n\
           Timeout: {}s\n\
@@ -198,6 +199,7 @@ impl RuntimeConfig {
             self.metric_dns,
             self.self_monitor,
             self.time.enabled,
+            self.time.server_enabled,
             self.time.servers.join(", "),
             self.time.sync_interval_secs,
             self.time.timeout_secs,

@@ -31,6 +31,8 @@ import {
 } from "@landscape-router/types/api/system-config/system-config";
 import i18n from "@/i18n";
 
+export { getTimeSyncStatus } from "@landscape-router/types/api/system-config/system-config";
+
 export {
   getConnectMetricConfig,
   updateConnectMetricConfig,

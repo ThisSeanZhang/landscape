@@ -58,6 +58,7 @@ pub fn ntp_server_endpoint(server: &str) -> Option<(Cow<'_, str>, u16)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimeRuntimeConfig {
     pub enabled: bool,
+    pub server_enabled: bool,
     pub servers: Vec<String>,
     pub sync_interval_secs: u64,
     pub timeout_secs: u64,
@@ -69,6 +70,7 @@ impl Default for TimeRuntimeConfig {
     fn default() -> Self {
         Self {
             enabled: DEFAULT_TIME_ENABLE,
+            server_enabled: false,
             servers: DEFAULT_TIME_SERVERS.iter().map(|server| (*server).to_string()).collect(),
             sync_interval_secs: DEFAULT_TIME_SYNC_INTERVAL_SECS,
             timeout_secs: DEFAULT_TIME_TIMEOUT_SECS,
@@ -142,6 +144,7 @@ impl RuntimeConfigSource for LandscapeTimeConfig {
         let defaults = TimeRuntimeConfig::default();
         TimeRuntimeConfig {
             enabled: self.enabled.unwrap_or(defaults.enabled),
+            server_enabled: self.server_enabled.unwrap_or(defaults.server_enabled),
             servers: self.servers.clone().unwrap_or(defaults.servers),
             sync_interval_secs: self.sync_interval_secs.unwrap_or(defaults.sync_interval_secs),
             timeout_secs: self.timeout_secs.unwrap_or(defaults.timeout_secs),
@@ -226,6 +229,7 @@ mod tests {
     fn clearing_fields_restores_defaults_after_file_round_trip() {
         let mut file_config = LandscapeTimeConfig {
             enabled: Some(true),
+            server_enabled: Some(true),
             servers: Some(vec!["custom:123".into()]),
             sync_interval_secs: Some(123),
             timeout_secs: Some(10),
@@ -240,6 +244,8 @@ mod tests {
         let restarted = reloaded.to_runtime().unwrap();
         assert_eq!(updated, restarted);
         assert_ne!(customized, updated);
+        assert!(customized.server_enabled);
+        assert!(!updated.server_enabled);
         assert_eq!(updated.servers, TimeRuntimeConfig::default().servers);
         assert_eq!(
             (LandscapeTimeConfig { samples_per_server: Some(0), ..Default::default() })
@@ -268,6 +274,7 @@ mod tests {
     fn normalization_is_idempotent_and_preserves_other_fields() {
         let runtime = TimeRuntimeConfig {
             enabled: false,
+            server_enabled: true,
             servers: vec!["custom:123".into()],
             sync_interval_secs: 0,
             timeout_secs: 0,
@@ -280,6 +287,7 @@ mod tests {
         assert_eq!(runtime.timeout_secs, 1);
         assert_eq!(runtime.samples_per_server, 1);
         assert!(!runtime.enabled);
+        assert!(runtime.server_enabled);
         assert_eq!(runtime.servers, vec!["custom:123"]);
         assert_eq!(runtime.step_threshold_ms, 0);
     }

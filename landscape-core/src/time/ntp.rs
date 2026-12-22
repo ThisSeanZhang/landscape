@@ -9,7 +9,7 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use landscape_common::DEFAULT_TIME_FALLBACK_SERVER;
 use landscape_common::system::time::ntp_server_endpoint;
 
-const NTP_UNIX_OFFSET_SECS: u64 = ((70_u64 * 365) + 17) * 24 * 60 * 60;
+pub(super) const NTP_UNIX_OFFSET_SECS: u64 = ((70_u64 * 365) + 17) * 24 * 60 * 60;
 
 #[derive(Clone, Debug)]
 pub struct NtpQueryResult {
@@ -18,6 +18,11 @@ pub struct NtpQueryResult {
     pub offset_ms: f64,
     pub delay_ms: f64,
     pub sample_count: u8,
+    pub stratum: u8,
+    pub leap: u8,
+    pub peer: std::net::IpAddr,
+    pub root_delay_secs: f64,
+    pub root_dispersion_secs: f64,
 }
 
 /// Abstract NTP query so the sync loop can be tested against a scripted source.
@@ -164,6 +169,11 @@ async fn query_ntp_time_from_server(server: &str) -> io::Result<NtpQueryResult> 
             return Err(Error::new(ErrorKind::InvalidData, "kiss-o'-death NTP response"));
         }
 
+        let leap = response[0] >> 6;
+        if leap == 3 || stratum >= 16 {
+            return Err(Error::new(ErrorKind::InvalidData, "unsynchronized NTP server"));
+        }
+
         let t2 = parse_ntp_timestamp(&response[32..40])?;
         let t3 = parse_ntp_timestamp(&response[40..48])?;
         let offset_ms = ((signed_duration_ms(t2, t1) + signed_duration_ms(t3, t4)) as f64) / 2.0;
@@ -180,6 +190,13 @@ async fn query_ntp_time_from_server(server: &str) -> io::Result<NtpQueryResult> 
             offset_ms,
             delay_ms,
             sample_count: 1,
+            stratum,
+            leap,
+            peer: addr.ip(),
+            root_delay_secs: i32::from_be_bytes(response[4..8].try_into().unwrap()) as f64
+                / 65536.0,
+            root_dispersion_secs: u32::from_be_bytes(response[8..12].try_into().unwrap()) as f64
+                / 65536.0,
         });
     }
 

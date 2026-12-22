@@ -6,6 +6,7 @@ import { get_time_config_edit, update_time_config } from "@/api/system/config";
 
 export const useTimeConfigStore = defineStore("time_config", () => {
   const enabled = ref<"default" | "enabled" | "disabled">("default");
+  const serverEnabled = ref<boolean>();
   const servers = ref("");
   const syncIntervalSecs = ref<number | null>(null);
   const timeoutSecs = ref<number | null>(null);
@@ -26,6 +27,7 @@ export const useTimeConfigStore = defineStore("time_config", () => {
         : time.enabled
           ? "enabled"
           : "disabled";
+    serverEnabled.value = time.server_enabled;
     servers.value = time.servers?.join("\n") ?? "";
     syncIntervalSecs.value = time.sync_interval_secs ?? null;
     timeoutSecs.value = time.timeout_secs ?? null;
@@ -46,6 +48,7 @@ export const useTimeConfigStore = defineStore("time_config", () => {
       const new_time: LandscapeTimeConfig = {
         enabled:
           enabled.value === "default" ? undefined : enabled.value === "enabled",
+        server_enabled: serverEnabled.value,
         servers: serverList.length ? serverList : undefined,
         sync_interval_secs: syncIntervalSecs.value ?? undefined,
         timeout_secs: timeoutSecs.value ?? undefined,
@@ -61,6 +64,7 @@ export const useTimeConfigStore = defineStore("time_config", () => {
 
   return {
     enabled,
+    serverEnabled,
     servers,
     syncIntervalSecs,
     timeoutSecs,

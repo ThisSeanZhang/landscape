@@ -4,7 +4,7 @@ use std::{
     time::{Duration as StdDuration, SystemTime, UNIX_EPOCH},
 };
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use async_trait::async_trait;
 use landscape_common::{
     concurrency::thread_name,
@@ -42,10 +42,19 @@ impl SystemClock for RealSystemClock {
     }
 }
 
-type StatusRef = Arc<ArcSwap<TimeSyncStatus>>;
+mod server;
+
+struct SyncState {
+    snapshot: ArcSwap<TimeSyncStatus>,
+    // Only publish an upstream sample after the system clock was successfully set.
+    reference: ArcSwapOption<NtpQueryResult>,
+}
+
+type StatusRef = Arc<SyncState>;
 
 struct ServiceInner {
     config_tx: watch::Sender<TimeRuntimeConfig>,
+    server_tx: watch::Sender<bool>,
     status: StatusRef,
     stop_token: CancellationToken,
     sync_now: Arc<Notify>,
@@ -71,21 +80,41 @@ impl SyncTimeService {
         system_clock: Arc<dyn SystemClock>,
         config: TimeRuntimeConfig,
     ) -> Self {
+        Self::start_on_port(ntp_client, system_clock, config, 123)
+    }
+
+    fn start_on_port(
+        ntp_client: Arc<dyn NtpClient>,
+        system_clock: Arc<dyn SystemClock>,
+        config: TimeRuntimeConfig,
+        port: u16,
+    ) -> Self {
         let config = config.normalized();
+        let (server_tx, server_rx) = watch::channel(config.enabled && config.server_enabled);
         let enabled = config.enabled;
         let (config_tx, config_rx) = watch::channel(config);
-        let status: StatusRef = Arc::new(ArcSwap::from_pointee(TimeSyncStatus {
-            enabled,
-            running: true,
-            current_source: TimeSyncSource::System,
-            sync_stage: TimeSyncStage::Startup,
-            last_action: TimeSyncAction::Startup,
-            ..Default::default()
-        }));
+        let status = Arc::new(SyncState {
+            reference: ArcSwapOption::empty(),
+            snapshot: ArcSwap::from_pointee(TimeSyncStatus {
+                enabled,
+                running: true,
+                current_source: TimeSyncSource::System,
+                sync_stage: TimeSyncStage::Startup,
+                last_action: TimeSyncAction::Startup,
+                ..Default::default()
+            }),
+        });
         let stop_token = CancellationToken::new();
         let sync_now = Arc::new(Notify::new());
         let tracker = TaskTracker::new();
 
+        tracker.spawn(
+            TaggedFuture::new(
+                subsystem_from_task_label(thread_name::fixed::TIME_SYNC),
+                server::run(port, server_rx, stop_token.clone(), status.clone()),
+            )
+            .instrument(tracing::info_span!("task", task = "ntp_server")),
+        );
         tracker.spawn(
             TaggedFuture::new(
                 subsystem_from_task_label(thread_name::fixed::TIME_SYNC),
@@ -102,13 +131,26 @@ impl SyncTimeService {
         );
 
         Self {
-            inner: Arc::new(ServiceInner { config_tx, status, stop_token, sync_now, tracker }),
+            inner: Arc::new(ServiceInner {
+                config_tx,
+                server_tx,
+                status,
+                stop_token,
+                sync_now,
+                tracker,
+            }),
         }
     }
 
     pub fn update_config(&self, config: TimeRuntimeConfig) {
         let config = config.normalized();
         self.inner.config_tx.send_if_modified(|current| {
+            // A listener-only edit must not cancel an in-flight sample or step the clock.
+            let serve = config.enabled && config.server_enabled;
+            if (current.enabled && current.server_enabled) != serve {
+                self.inner.server_tx.send_replace(serve);
+            }
+            current.server_enabled = config.server_enabled;
             if *current == config {
                 return false;
             }
@@ -118,7 +160,7 @@ impl SyncTimeService {
     }
 
     pub fn status(&self) -> TimeSyncStatus {
-        let mut status = self.inner.status.load_full().as_ref().clone();
+        let mut status = self.inner.status.snapshot.load_full().as_ref().clone();
         status.enabled = self.inner.config_tx.borrow().enabled;
         status
     }
@@ -147,7 +189,7 @@ impl SyncTimeService {
 }
 
 fn store_status(status: &StatusRef, mutate: impl Fn(&mut TimeSyncStatus)) {
-    status.rcu(|current| {
+    status.snapshot.rcu(|current| {
         let mut next = TimeSyncStatus::clone(current);
         mutate(&mut next);
         Arc::new(next)
@@ -155,6 +197,7 @@ fn store_status(status: &StatusRef, mutate: impl Fn(&mut TimeSyncStatus)) {
 }
 
 fn record_disabled_status(status: &StatusRef) {
+    status.reference.store(None);
     store_status(status, |next| {
         next.enabled = false;
         next.running = true;
@@ -300,7 +343,7 @@ async fn sync_with_config(
             _ = tokio::time::sleep(StdDuration::from_secs(period_secs)) => {}
         }
         let attempt_at = now_ms() as f64;
-        let is_initial = status.load().last_success_at.is_none();
+        let is_initial = status.snapshot.load().last_success_at.is_none();
 
         let query_result = ntp_client
             .query(
@@ -330,6 +373,7 @@ async fn sync_with_config(
                             "System time updated from NTP sync"
                         );
                         record_ntp_success(status, &result, attempt_at, is_initial, action);
+                        status.reference.store(Some(Arc::new(result)));
                     }
                     Err(err) => {
                         backoff_secs = advance_backoff(backoff_secs);
@@ -338,6 +382,7 @@ async fn sync_with_config(
                             error = %err,
                             "NTP sync succeeded but failed to update system clock"
                         );
+                        status.reference.store(None);
                         record_ntp_set_failure(
                             status,
                             &result,
@@ -355,7 +400,9 @@ async fn sync_with_config(
                     "NTP sync failed, falling back to system clock"
                 );
                 // Only claim the clock is synced if we stepped it at least once.
-                let system_clock_synced = status.load().last_system_clock_update_at.is_some();
+                let system_clock_synced =
+                    status.snapshot.load().last_system_clock_update_at.is_some();
+                status.reference.store(None);
                 record_ntp_error(
                     status,
                     &err.to_string(),
