@@ -76,14 +76,15 @@ async fn basic_connect_and_stop() {
 
     use landscape_common::domain::wan::link::{PppoeRuntime, SessionRuntime};
     let runtime = client.runtime.load_full();
-    let SessionRuntime::Pppoe(PppoeRuntime::Online { primary_dns, secondary_dns, .. }) = &*runtime
-    else {
-        panic!("expected an online PPPoE session");
-    };
-    assert_eq!(*primary_dns, Some([192, 0, 2, 53].into()));
-    assert_eq!(*secondary_dns, Some([192, 0, 2, 54].into()));
+    assert!(matches!(&*runtime, SessionRuntime::Pppoe(PppoeRuntime::Online { .. })));
+    let link = client.link.clone();
+    assert_eq!(
+        link.snapshot().session.upstream_dns.ipv4,
+        [std::net::Ipv4Addr::new(192, 0, 2, 53), std::net::Ipv4Addr::new(192, 0, 2, 54),]
+    );
 
     client.stop_and_join(Duration::from_secs(15)).expect("client should stop cleanly");
+    assert!(link.snapshot().session.upstream_dns.ipv4.is_empty());
     server.wait().expect("server should observe the client termination");
     drop(env);
 }

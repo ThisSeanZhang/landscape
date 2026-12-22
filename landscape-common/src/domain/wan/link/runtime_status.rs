@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use uuid::Uuid;
 
+use super::state::{LinkState, WanUpstreamDns};
 use crate::domain::wan::link::health::WanLinkHealthState;
 use crate::service::ServiceStatus;
 
@@ -56,11 +58,6 @@ pub enum PppoeRuntime {
         #[cfg_attr(feature = "openapi", schema(value_type = String))]
         peer_ip: Ipv4Addr,
         session_id: u16,
-        /// IPCP DNS addresses reported by the peer, for display only.
-        #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, nullable = true))]
-        primary_dns: Option<Ipv4Addr>,
-        #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, nullable = true))]
-        secondary_dns: Option<Ipv4Addr>,
         /// Unix milliseconds when this session was established.
         #[cfg_attr(feature = "openapi", schema(value_type = f64))]
         connected_at: u64,
@@ -200,8 +197,9 @@ impl From<DhcpV4Runtime> for V4Runtime {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct WanLinkSectionsStatus {
+    link_state: watch::Receiver<LinkState>,
     session: Arc<ArcSwap<SessionRuntime>>,
     v4: Arc<ArcSwap<V4Runtime>>,
     pd: Arc<ArcSwap<PdRuntime>>,
@@ -214,6 +212,21 @@ pub struct WanLinkSectionsStatus {
 }
 
 impl WanLinkSectionsStatus {
+    pub fn new(link_state: watch::Receiver<LinkState>) -> Self {
+        Self {
+            link_state,
+            session: Default::default(),
+            v4: Default::default(),
+            pd: Default::default(),
+            nat4: Default::default(),
+            nat6: Default::default(),
+            mss: Default::default(),
+            firewall: Default::default(),
+            health_check: Default::default(),
+            health_check_v6: Default::default(),
+        }
+    }
+
     pub fn session_slot(&self) -> Arc<ArcSwap<SessionRuntime>> {
         self.session.clone()
     }
@@ -317,6 +330,7 @@ impl WanLinkSectionsStatus {
                 _ => self.v4(),
             },
             session,
+            upstream_dns: self.link_state.borrow().session.upstream_dns.clone(),
             pd: self.pd(),
             nat4: self.nat4(),
             nat6: self.nat6(),
@@ -331,6 +345,7 @@ impl WanLinkSectionsStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WanLinkSectionsSnapshot {
+    pub upstream_dns: WanUpstreamDns,
     pub session: SessionRuntime,
     pub v4: V4Runtime,
     pub pd: PdRuntime,
@@ -390,8 +405,29 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_reads_ipcp_dns_from_the_current_session() {
+        use super::super::state::{LinkStateHandle, SessionAccess, SessionIface, WanV4Lease};
+        let (link, rx) = LinkStateHandle::new(None);
+        let sections = WanLinkSectionsStatus::new(rx);
+        let local = Ipv4Addr::new(192, 0, 2, 10);
+        let peer = Ipv4Addr::new(192, 0, 2, 1);
+        let iface =
+            SessionIface::new(3, "test0", None).with_ppp(SessionAccess::NativePppoe, local, peer);
+        let dns = WanUpstreamDns::from_ipv4([peer]);
+        link.session_up_with_dns(iface.clone(), None, dns.clone());
+        link.set_v4_lease(Some(WanV4Lease::new(3, local)));
+        assert_eq!(sections.snapshot().upstream_dns, dns);
+        link.set_v4_lease(None);
+        assert_eq!(sections.snapshot().upstream_dns, dns);
+        link.session_down();
+        assert!(sections.snapshot().upstream_dns.ipv4.is_empty());
+        link.session_up(iface, None);
+        assert!(sections.snapshot().upstream_dns.ipv4.is_empty());
+    }
+
+    #[test]
     fn v4_slot_shares_the_cell() {
-        let sections = WanLinkSectionsStatus::default();
+        let sections = WanLinkSectionsStatus::new(watch::channel(LinkState::default()).1);
         let slot = sections.v4_slot();
 
         slot.store(Arc::new(V4Runtime::Dhcp(DhcpV4Runtime::Requesting {
@@ -411,7 +447,7 @@ mod tests {
     fn store_install_remove_snapshot() {
         let store = WanLinkRuntimeStatusStore::default();
         let id = Uuid::new_v4();
-        let sections = Arc::new(WanLinkSectionsStatus::default());
+        let sections = Arc::new(WanLinkSectionsStatus::new(watch::channel(LinkState::default()).1));
         sections.set_v4(V4Runtime::Dhcp(DhcpV4Runtime::Bound {
             ip: Ipv4Addr::new(1, 2, 3, 4),
             prefix: 24,

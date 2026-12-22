@@ -242,7 +242,9 @@ async fn request_lease(h: &Harness) -> u32 {
 
 async fn complete_dora_with_lease(h: &Harness, lease: u32) {
     let xid = request_lease(h).await;
-    h.tx.send(ack_msg(xid, OFFER_IP, lease)).await.unwrap();
+    let mut ack = ack_msg(xid, OFFER_IP, lease);
+    ack.opts_mut().insert(DhcpOption::DomainNameServer(vec![SERVER_IP]));
+    h.tx.send(ack).await.unwrap();
     wait_for(|| {
         h.ops_calls.lock().unwrap().iter().any(|c| {
             matches!(c, OpsCall::Apply { yiaddr, lease_time } if *yiaddr == OFFER_IP && *lease_time == u64::from(lease))
@@ -292,6 +294,40 @@ async fn lease_expiring_during_apply_is_released_without_publication() {
     assert_eq!(udp_ip(&h), None);
     assert!(matches!(runtime_now(&h), V4Runtime::Dhcp(DhcpV4Runtime::Discovering { .. })));
     assert_eq!(msg_type_of(&sent_at(&h, 2).0), Some(MessageType::Discover));
+    shutdown(h).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_ip_renewal_replaces_dns_and_an_ack_without_option_six_clears_it() {
+    let h = spawn_driver();
+    complete_dora(&h).await;
+    assert_eq!(h.link_rx.borrow().session.upstream_dns.ipv4, [SERVER_IP]);
+    let epoch = h.link_rx.borrow().session.epoch;
+    let first = Ipv4Addr::new(192, 0, 2, 53);
+    let second = Ipv4Addr::new(192, 0, 2, 54);
+
+    tokio::time::advance(Duration::from_secs(50)).await;
+    wait_for(|| sent_len(&h) >= 3).await;
+    let (renew, _) = sent_at(&h, 2);
+    assert_eq!(h.link_rx.borrow().session.upstream_dns.ipv4, [SERVER_IP]);
+    let mut ack = ack_msg(renew.xid(), OFFER_IP, 100);
+    ack.opts_mut().insert(DhcpOption::DomainNameServer(vec![
+        first,
+        Ipv4Addr::UNSPECIFIED,
+        second,
+        first,
+        SERVER_IP,
+    ]));
+    h.tx.send(ack).await.unwrap();
+    wait_for(|| h.link_rx.borrow().session.upstream_dns.ipv4 == [first, second, SERVER_IP]).await;
+
+    tokio::time::advance(Duration::from_secs(50)).await;
+    wait_for(|| sent_len(&h) >= 4).await;
+    let (renew, _) = sent_at(&h, 3);
+    h.tx.send(ack_msg(renew.xid(), OFFER_IP, 100)).await.unwrap();
+    wait_for(|| h.link_rx.borrow().session.upstream_dns.ipv4.is_empty()).await;
+    assert_eq!(h.link_rx.borrow().session.epoch, epoch);
+    assert_eq!(h.link_rx.borrow().session.v4_ip(), Some(IpAddr::V4(OFFER_IP)));
     shutdown(h).await;
 }
 
@@ -564,6 +600,7 @@ async fn nak_during_renewing_releases_only_ipv4_lease() {
     h.tx.send(server_msg(MessageType::Nak, renew.xid())).await.unwrap();
     wait_for(|| h.ops_calls.lock().unwrap().iter().any(|c| matches!(c, OpsCall::Release))).await;
     wait_for(|| !h.link_rx.borrow().session.has_v4_lease()).await;
+    assert!(h.link_rx.borrow().session.upstream_dns.ipv4.is_empty());
     assert!(h.link_rx.borrow().session.is_up());
 
     shutdown(h).await;
@@ -589,5 +626,6 @@ async fn stop_releases_lease_and_finalizes_status() {
     assert_eq!(h.status.current(), ServiceStatus::Stop);
     assert!(h.link_rx.borrow().session.is_up());
     assert!(!h.link_rx.borrow().session.has_v4_lease());
+    assert!(h.link_rx.borrow().session.upstream_dns.ipv4.is_empty());
     assert_eq!(**runtime.load(), V4Runtime::Stopped);
 }

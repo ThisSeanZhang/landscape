@@ -1,9 +1,9 @@
 use arc_swap::ArcSwap;
 use landscape_common::LANDSCAPE_DEFAULE_DHCP_V4_SERVER_PORT;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, V4Runtime, WanV4Lease, swap_if_changed,
+    LinkStateHandle, V4Runtime, WanUpstreamDns, WanV4Lease, swap_if_changed,
 };
-use landscape_common::net_proto::udp::dhcp::DhcpV4Message;
+use landscape_common::net_proto::udp::dhcp::{DhcpV4Message, DhcpV4Option, DhcpV4OptionCode};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use std::io;
 use std::net::Ipv4Addr;
@@ -202,7 +202,16 @@ pub(crate) async fn run_with<IO, OPS>(
                         break 'driver;
                     }
                     if let Some(session) = session.as_ref() {
-                        session.set_v4_lease(Some(WanV4Lease::new(config.ifindex, params.yiaddr)));
+                        let dns = match params.options.get(DhcpV4OptionCode::DomainNameServer) {
+                            Some(DhcpV4Option::DomainNameServer(servers)) => {
+                                WanUpstreamDns::from_ipv4(servers.iter().copied())
+                            }
+                            _ => WanUpstreamDns::default(),
+                        };
+                        session.set_v4_lease_with_dns(
+                            Some(WanV4Lease::new(config.ifindex, params.yiaddr)),
+                            dns,
+                        );
                     }
                 }
                 FsmAction::ReleaseLease => {

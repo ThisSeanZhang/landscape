@@ -223,7 +223,8 @@ async fn saves_during_failed_setup_start_the_latest_config() {
 #[tokio::test]
 async fn failed_dataplane_replaces_both_wan_status_views() {
     use landscape_common::domain::wan::link::{
-        WanLinkRuntimeStatusStore, WanLinkState, WanLinkStatus, WanLinkStatusStore,
+        WanLinkRuntimeStatusStore, WanLinkSectionsStatus, WanLinkState, WanLinkStatus,
+        WanLinkStatusStore,
     };
 
     let id = Uuid::new_v4();
@@ -238,7 +239,7 @@ async fn failed_dataplane_replaces_both_wan_status_views() {
         },
     );
     let runtime = WanLinkRuntimeStatusStore::default();
-    runtime.install(id, Arc::default());
+    runtime.install(id, Arc::new(WanLinkSectionsStatus::new(LinkStateHandle::new(None).1)));
 
     super::record_dataplane_failure(id, &statuses, &runtime).await;
     let statuses = statuses.read().await;

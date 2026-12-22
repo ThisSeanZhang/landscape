@@ -109,7 +109,8 @@ enum SectionScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SectionAnchor {
     epoch: u64,
-    /// `v4_ip()` at start; compared only for `SessionAndLease` scopes.
+    v4_lease_generation: u64,
+    /// Source address at start for address-dependent scopes.
     lease: Option<IpAddr>,
     ipcp: Option<landscape_common::domain::wan::link::IpcpResult>,
 }
@@ -227,7 +228,7 @@ impl ServiceStarterTrait for WanLinkService {
         };
 
         let cfg_rx = config_tx.subscribe();
-        let sections = Arc::new(WanLinkSectionsStatus::default());
+        let sections = Arc::new(WanLinkSectionsStatus::new(state_rx.clone()));
         sections.set_v4(V4Runtime::Idle);
         self.runtime_status_store.install(config.id, sections.clone());
         let v4_runtime = sections.v4_slot();
@@ -861,7 +862,10 @@ async fn wait_section_invalidated(
             let lease_changed = match scope {
                 SectionScope::Acquisition => session.iface().and_then(|i| i.ipcp) != anchor.ipcp,
                 SectionScope::Session => false,
-                SectionScope::SessionAndLease => session.v4_ip() != anchor.lease,
+                SectionScope::SessionAndLease => {
+                    session.v4_lease_generation != anchor.v4_lease_generation
+                        || session.v4_ip() != anchor.lease
+                }
                 SectionScope::SessionAndV6 => session.wan_v6_addr.map(IpAddr::V6) != anchor.lease,
             };
             if !session.is_up() || session.epoch != anchor.epoch || lease_changed {
@@ -1069,6 +1073,7 @@ async fn run_dependent_section(
                 SessionPhase::Up { iface, .. } => {
                     let anchor = SectionAnchor {
                         epoch: snapshot.session.epoch,
+                        v4_lease_generation: snapshot.session.v4_lease_generation,
                         ipcp: iface.ipcp,
                         lease: match scope {
                             SectionScope::Session | SectionScope::Acquisition => None,

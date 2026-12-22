@@ -7,10 +7,10 @@ import type {
 import { describe, expect, it } from "vitest";
 import {
   formatHealthRuntime,
-  formatIpcpDns,
   formatPdRuntime,
   formatServiceStatus,
   formatV4Runtime,
+  upstreamDnsRows,
 } from "./wan_runtime";
 
 const t = (key: string, params?: Record<string, unknown>) => {
@@ -261,45 +261,33 @@ describe("formatHealthRuntime", () => {
   });
 });
 
-describe("formatIpcpDns", () => {
-  const online = {
-    local_ip: "100.64.1.1",
-    peer_ip: "100.64.1.2",
-    session_id: 31,
-    connected_at: 1_700_000_000_000,
-  };
-
-  it("shows only negotiated addresses and preserves the secondary role", () => {
-    expect(formatIpcpDns({ t: "idle" }, t)).toEqual([]);
-    expect(formatIpcpDns({ t: "pppoe", online }, t)).toEqual([]);
-    expect(
-      formatIpcpDns(
-        {
-          t: "pppoe",
-          online: { ...online, primary_dns: null, secondary_dns: "192.0.2.54" },
-        },
-        t,
-      ),
-    ).toEqual(['runtime_ipcp_secondary_dns {"ip":"192.0.2.54"}']);
+describe("upstreamDnsRows", () => {
+  it("omits empty DNS and displays a single address without a number", () => {
+    expect(upstreamDnsRows({ ipv4: [] }, t)).toEqual([]);
+    expect(upstreamDnsRows({ ipv4: ["192.0.2.54"] }, t)).toEqual([
+      {
+        label: "runtime_upstream_dns",
+        display: { text: "192.0.2.54", tone: "default" },
+      },
+    ]);
   });
 
-  it("masks both negotiated addresses", () => {
-    expect(
-      formatIpcpDns(
-        {
-          t: "pppoe",
-          online: {
-            ...online,
-            primary_dns: "192.0.2.53",
-            secondary_dns: "192.0.2.54",
-          },
-        },
-        t,
-        () => "***",
-      ),
-    ).toEqual([
-      'runtime_ipcp_primary_dns {"ip":"***"}',
-      'runtime_ipcp_secondary_dns {"ip":"***"}',
+  it("keeps server order and masks each address, including DHCP lists longer than two", () => {
+    const ipv4 = ["192.0.2.54", "192.0.2.53", "192.0.2.55"];
+    const rows = upstreamDnsRows(
+      { ipv4 },
+      t,
+      (ip) => `***.${ip.split(".").pop()}`,
+    );
+    expect(rows.map((row) => row.display.text)).toEqual([
+      "***.54",
+      "***.53",
+      "***.55",
+    ]);
+    expect(rows.map((row) => row.label)).toEqual([
+      'runtime_upstream_dns_index {"index":1}',
+      'runtime_upstream_dns_index {"index":2}',
+      'runtime_upstream_dns_index {"index":3}',
     ]);
   });
 });

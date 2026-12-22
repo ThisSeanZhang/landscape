@@ -20,6 +20,7 @@ import {
   formatPdRuntime,
   formatServiceStatus,
   formatV4Runtime,
+  upstreamDnsRows,
   type RuntimeDisplay,
   type RuntimeMask,
   type RuntimeT,
@@ -136,6 +137,7 @@ const runtimeRows = computed(() => {
       display: formatV4Runtime(address, runtimeRt, runtimeMask),
     });
   }
+  rows.push(...upstreamDnsRows(snap.upstream_dns, runtimeRt, runtimeMask));
   if (link.session.pd.enable) {
     const lease = pdLease(snap.pd);
     if (lease?.wan_ip) {
