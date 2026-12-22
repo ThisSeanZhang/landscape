@@ -18,6 +18,7 @@ landscape-database = { path = "../landscape-database" }
 landscape-dns = { path = "../landscape-dns" }
 landscape-gateway = { path = "../landscape-gateway", optional = true }
 http = { workspace = true }
+httpdate = { workspace = true }
 http-body-util = { workspace = true }
 hyper-rustls = { workspace = true }
 hyper-util = { workspace = true }

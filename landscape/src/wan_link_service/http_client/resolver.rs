@@ -3,6 +3,7 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hickory_proto::op::{Message, MessageType, Query, ResponseCode};
@@ -19,6 +20,58 @@ use super::{SystemResolver, WanHttpError, WanHttpResolver, WanSocketBinding};
 
 const SERVER_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_CNAME_HOPS: usize = 8;
+
+/// Verifies that a link-bound client still matches the live WAN session.
+#[derive(Clone)]
+pub(super) struct SessionGuard {
+    state: watch::Receiver<LinkState>,
+    epoch: u64,
+    v4_lease_generation: u64,
+    binding: Arc<WanSocketBinding>,
+}
+
+impl SessionGuard {
+    pub(super) fn new(
+        link: &LinkStateHandle,
+        session: &SessionState,
+        binding: Arc<WanSocketBinding>,
+    ) -> Self {
+        Self {
+            state: link.subscribe(),
+            epoch: session.epoch,
+            v4_lease_generation: session.v4_lease_generation,
+            binding,
+        }
+    }
+
+    pub(super) fn check(&self) -> io::Result<()> {
+        let state = self.state.borrow();
+        let session = &state.session;
+        if self.state.has_changed().is_err()
+            || session.epoch != self.epoch
+            || session.v4_lease_generation != self.v4_lease_generation
+            || session.v4_ip() != Some(self.binding.src)
+            || !session.iface().is_some_and(|iface| {
+                iface.ifindex == self.binding.ifindex && iface.iface_name == self.binding.iface_name
+            })
+        {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "WAN session changed"));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn invalidated(&self) {
+        let mut rx = self.state.clone();
+        loop {
+            if self.check().is_err() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
 
 /// Selects one DNS source per lookup, in order of preference: client override,
 /// live WAN session, system. A failed lookup never switches sources.

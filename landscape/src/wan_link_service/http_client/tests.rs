@@ -238,3 +238,86 @@ async fn https_verifies_certificate_and_preserves_hostname_with_custom_resolutio
     assert_eq!(client.get(&url).await.unwrap().body(), "ok");
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn lease_revocation_permanently_invalidates_pooled_client() {
+    use landscape_common::domain::wan::link::{SessionIface, WanV4Lease};
+    let addr = serve(Router::new().route("/", get(|| async { "ok" }))).await;
+    let url = format!("http://{addr}/");
+    let (link, _) = LinkStateHandle::new(None);
+    let lease = Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST));
+    link.session_up(SessionIface::new(1, "lo", None), lease);
+    let client = WanHttpClient::for_link(&link, 0).unwrap();
+    link.set_v4_lease(lease);
+    assert_eq!(client.get(&url).await.unwrap().body(), "ok");
+    link.set_v4_lease(None);
+    link.set_v4_lease(lease);
+    assert!(matches!(client.get(&url).await, Err(WanHttpError::SessionChanged)));
+    assert_eq!(WanHttpClient::for_link(&link, 0).unwrap().get(&url).await.unwrap().body(), "ok");
+}
+
+#[tokio::test]
+async fn link_bound_client_enforces_session_epoch_across_literals_overrides_pool_and_inflight() {
+    use landscape_common::domain::wan::link::{SessionIface, WanV4Lease};
+
+    let app = Router::new().route("/fast", get(|| async { "ok" })).route(
+        "/slow",
+        get(|| async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            "late"
+        }),
+    );
+    let addr = serve(app).await;
+    let port = addr.port();
+
+    let (link, _) = LinkStateHandle::new(None);
+    link.session_up(
+        SessionIface::new(1, "lo", None),
+        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+    );
+
+    // IP literal host_override must be rejected instead of silently ignored.
+    assert!(matches!(
+        WanHttpClient::for_link_with_dns_and_override(
+            &link,
+            0,
+            &[],
+            Some(("127.0.0.1", Ipv4Addr::LOCALHOST)),
+        ),
+        Err(WanHttpError::InvalidUri)
+    ));
+
+    let client = WanHttpClient::for_link_with_dns_and_override(
+        &link,
+        0,
+        &[],
+        Some(("portal.test", Ipv4Addr::LOCALHOST)),
+    )
+    .unwrap();
+
+    // Prime pooled connections for both IP literal and host override paths.
+    assert_eq!(client.get(&format!("http://{addr}/fast")).await.unwrap().body(), "ok");
+    assert_eq!(client.get(&format!("http://portal.test:{port}/fast")).await.unwrap().body(), "ok");
+
+    // In-flight request cancels promptly when session changes.
+    let inflight_client = client.clone();
+    let inflight =
+        tokio::spawn(async move { inflight_client.get(&format!("http://{addr}/slow")).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    link.session_down();
+    link.session_up(
+        SessionIface::new(1, "lo", None),
+        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+    );
+    assert!(matches!(inflight.await.unwrap(), Err(WanHttpError::SessionChanged)));
+
+    // Subsequent requests over IP literal (pooled) and HostOverrideResolver also fail.
+    assert!(matches!(
+        client.get(&format!("http://{addr}/fast")).await,
+        Err(WanHttpError::SessionChanged)
+    ));
+    assert!(matches!(
+        client.get(&format!("http://portal.test:{port}/fast")).await,
+        Err(WanHttpError::SessionChanged)
+    ));
+}

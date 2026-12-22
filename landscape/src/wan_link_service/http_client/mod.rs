@@ -3,12 +3,14 @@
 //! when the link session, source address or chain changes.
 
 mod connector;
+mod cookies;
 mod resolver;
 #[cfg(test)]
 mod tests;
 
 use std::error::Error;
-use std::net::Ipv4Addr;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +30,8 @@ use connector::WanConnector;
 pub use connector::{SystemResolver, WanHttpResolver};
 pub use resolver::WanLinkResolver;
 
+const DEFAULT_POOL_MAX_IDLE_PER_HOST: usize = 2;
+
 #[derive(Clone)]
 pub struct WanHttpOptions {
     /// Shared deadline for name resolution, TCP connect and TLS handshake.
@@ -36,6 +40,8 @@ pub struct WanHttpOptions {
     pub request_timeout: Duration,
     /// Maximum buffered response body size. Defaults to 1 MiB.
     pub max_response_bytes: usize,
+    /// Set to zero when routing may change between requests.
+    pub pool_max_idle_per_host: usize,
     /// Defaults to system DNS. Supply a link-specific resolver for split DNS.
     pub resolver: Arc<dyn WanHttpResolver>,
 }
@@ -46,6 +52,7 @@ impl Default for WanHttpOptions {
             connect_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(15),
             max_response_bytes: 1024 * 1024,
+            pool_max_idle_per_host: DEFAULT_POOL_MAX_IDLE_PER_HOST,
             resolver: Arc::new(SystemResolver),
         }
     }
@@ -63,6 +70,8 @@ pub enum WanHttpError {
     Request(#[from] http::Error),
     #[error("TLS configuration failed: {0}")]
     Tls(#[from] rustls::Error),
+    #[error("WAN session changed")]
+    SessionChanged,
     #[error("WAN connection timed out")]
     ConnectTimeout,
     #[error("WAN HTTP request timed out")]
@@ -81,8 +90,26 @@ type HttpConnector =
 #[derive(Clone)]
 pub struct WanHttpClient {
     client: Client<HttpConnector, Full<Bytes>>,
+    cookies: Option<Arc<cookies::CookieJar>>,
+    session_guard: Option<resolver::SessionGuard>,
     request_timeout: Duration,
     max_response_bytes: usize,
+}
+
+struct HostOverrideResolver {
+    host: String,
+    ip: Ipv4Addr,
+    inner: Arc<dyn WanHttpResolver>,
+}
+
+#[async_trait::async_trait]
+impl WanHttpResolver for HostOverrideResolver {
+    async fn resolve(&self, binding: &WanSocketBinding, host: &str) -> io::Result<Vec<IpAddr>> {
+        if host.eq_ignore_ascii_case(&self.host) {
+            return Ok(vec![IpAddr::V4(self.ip)]);
+        }
+        self.inner.resolve(binding, host).await
+    }
 }
 
 impl WanHttpClient {
@@ -106,6 +133,33 @@ impl WanHttpClient {
         chain_id: u16,
         dns_servers: &[Ipv4Addr],
     ) -> Result<Self, WanHttpError> {
+        Self::for_link_with_dns_and_override(link, chain_id, dns_servers, None)
+    }
+
+    /// Like [`Self::for_link_with_dns`], with an optional static IPv4 override for one
+    /// hostname (preserves HTTP Host and TLS SNI while bypassing DNS for that host).
+    pub fn for_link_with_dns_and_override(
+        link: &LinkStateHandle,
+        chain_id: u16,
+        dns_servers: &[Ipv4Addr],
+        host_override: Option<(&str, Ipv4Addr)>,
+    ) -> Result<Self, WanHttpError> {
+        Self::for_link_with_pool_limit(
+            link,
+            chain_id,
+            dns_servers,
+            host_override,
+            DEFAULT_POOL_MAX_IDLE_PER_HOST,
+        )
+    }
+
+    pub(super) fn for_link_with_pool_limit(
+        link: &LinkStateHandle,
+        chain_id: u16,
+        dns_servers: &[Ipv4Addr],
+        host_override: Option<(&str, Ipv4Addr)>,
+        pool_max_idle_per_host: usize,
+    ) -> Result<Self, WanHttpError> {
         let state = link.snapshot();
         let iface = state.session.iface().ok_or(WanHttpError::InvalidBinding)?;
         let binding = WanSocketBinding {
@@ -115,8 +169,33 @@ impl WanHttpClient {
             chain_id,
         };
         let resolver = WanLinkResolver::new(link, &state.session).with_dns_servers(dns_servers)?;
-        let options = WanHttpOptions { resolver: Arc::new(resolver), ..Default::default() };
-        Self::with_options(binding, options)
+        let resolver: Arc<dyn WanHttpResolver> = match host_override {
+            Some((host, ip)) if !host.is_empty() => {
+                let bare_host =
+                    host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
+                if bare_host.parse::<IpAddr>().is_ok() {
+                    return Err(WanHttpError::InvalidUri);
+                }
+                if ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
+                    return Err(WanHttpError::InvalidDnsServer(ip));
+                }
+                Arc::new(HostOverrideResolver {
+                    host: host.to_owned(),
+                    ip,
+                    inner: Arc::new(resolver),
+                })
+            }
+            _ => Arc::new(resolver),
+        };
+        let guard = resolver::SessionGuard::new(link, &state.session, Arc::new(binding.clone()));
+        let options = WanHttpOptions {
+            resolver,
+            pool_max_idle_per_host,
+            ..Default::default()
+        };
+        let mut client = Self::with_options(binding, options)?;
+        client.session_guard = Some(guard);
+        Ok(client)
     }
 
     pub fn with_options(
@@ -156,13 +235,21 @@ impl WanHttpClient {
         let https = HttpsConnector::from((tcp, tls));
         let client = Client::builder(TokioExecutor::new())
             .pool_timer(TokioTimer::new())
-            .pool_max_idle_per_host(2)
+            .pool_max_idle_per_host(options.pool_max_idle_per_host)
             .build(HttpConnector::new(Timeout::new(https, options.connect_timeout)));
         Ok(Self {
             client,
+            cookies: None,
+            session_guard: None,
             request_timeout: options.request_timeout,
             max_response_bytes: options.max_response_bytes,
         })
+    }
+
+    /// Start an isolated, in-memory cookie session shared only by subsequent clones.
+    pub fn with_cookie_jar(mut self) -> Self {
+        self.cookies = Some(Arc::default());
+        self
     }
 
     pub async fn get(&self, url: &str) -> Result<Response<Bytes>, WanHttpError> {
@@ -179,7 +266,10 @@ impl WanHttpClient {
 
     /// Send a request with caller-provided headers and body. Return all HTTP
     /// statuses (including redirects) to the caller for interpretation.
-    pub async fn request(&self, request: Request<Bytes>) -> Result<Response<Bytes>, WanHttpError> {
+    pub async fn request(
+        &self,
+        mut request: Request<Bytes>,
+    ) -> Result<Response<Bytes>, WanHttpError> {
         let uri = request.uri();
         let authority = uri.authority().ok_or(WanHttpError::InvalidUri)?;
         if !matches!(uri.scheme_str(), Some("http" | "https"))
@@ -189,7 +279,17 @@ impl WanHttpClient {
         {
             return Err(WanHttpError::InvalidUri);
         }
-        tokio::time::timeout(self.request_timeout, async {
+        if let Some(guard) = &self.session_guard {
+            guard.check().map_err(|_| WanHttpError::SessionChanged)?;
+        }
+        let cookie_uri = self.cookies.as_ref().map(|jar| (jar, uri.clone()));
+        if let Some((jar, uri)) = &cookie_uri
+            && !request.headers().contains_key(http::header::COOKIE)
+            && let Some(value) = jar.header(uri)
+        {
+            request.headers_mut().insert(http::header::COOKIE, value);
+        }
+        let send = async {
             let response = self.client.request(request.map(Full::new)).await.map_err(|err| {
                 if err.source().is_some_and(|e| e.is::<tower::timeout::error::Elapsed>()) {
                     WanHttpError::ConnectTimeout
@@ -206,7 +306,24 @@ impl WanHttpClient {
                         WanHttpError::Body(err)
                     }
                 })?;
+            if let Some(guard) = &self.session_guard {
+                guard.check().map_err(|_| WanHttpError::SessionChanged)?;
+            }
+            if let Some((jar, uri)) = cookie_uri {
+                jar.store(&uri, &parts.headers);
+            }
             Ok(Response::from_parts(parts, body.to_bytes()))
+        };
+        tokio::time::timeout(self.request_timeout, async {
+            if let Some(guard) = &self.session_guard {
+                tokio::select! {
+                    biased;
+                    _ = guard.invalidated() => Err(WanHttpError::SessionChanged),
+                    result = send => result,
+                }
+            } else {
+                send.await
+            }
         })
         .await
         .map_err(|_| WanHttpError::RequestTimeout)?
