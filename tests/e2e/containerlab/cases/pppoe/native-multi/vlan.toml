@@ -1,5 +1,0 @@
-
-# Apply the same VLAN as the first session to the second WAN link.
-[wan_links.vlan]
-t = "single"
-vid = 41

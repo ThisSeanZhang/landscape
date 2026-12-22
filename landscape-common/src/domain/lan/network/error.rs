@@ -39,6 +39,12 @@ pub enum LanNetworkConfigError {
     #[api_error(id = "lan_network.invalid_iface_name", status = 422)]
     InvalidIfaceName { iface_name: String },
 
+    #[error(
+        "LAN interface '{iface_name}' must support Ethernet and have a non-zero unicast MAC address"
+    )]
+    #[api_error(id = "lan_network.unsupported_interface", status = 422)]
+    UnsupportedInterface { iface_name: String },
+
     #[error("VID {vid} is already used by '{owner}'")]
     #[api_error(id = "lan_network.vid_in_use", status = 409)]
     VidInUse { vid: u16, owner: String },

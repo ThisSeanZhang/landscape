@@ -35,12 +35,51 @@ def peer(node, *args):
     return command("docker", "exec", node, *args)
 
 
-def api(path, method="GET", payload=None):
-    args = ["bash", api_script, router, f"services/{path}", "-X", method]
+def router_api(path, method="GET", payload=None):
+    args = ["bash", api_script, router, path, "-X", method]
     if payload is not None:
         args.extend(["--json", "@-"])
     body = json.dumps(payload) if payload is not None else None
     return json.loads(command(*args, body=body))["data"]
+
+
+def api(path, method="GET", payload=None):
+    return router_api(f"services/{path}", method, payload)
+
+
+def configure_failover():
+    primary, = api("wan-links")
+    primary["name"] = "Primary"
+    primary["session"]["pd"] = {"enable": True, "mac": "02:00:00:00:00:01", "expected_pd_len": 56}
+    primary["health_check"] = {
+        "enable": True, "probe": {"t": "icmp", "targets": [probe_v4]},
+        "interval_secs": 1, "timeout_ms": 350, "failure_threshold": 2, "recovery_threshold": 2,
+    }
+    api(f"wan-links/{primary['id']}", "PUT", primary)
+
+    # A client that misses Flow 7 must take wan1, even when the primary is healthy.
+    router_api("interfaces/zone", "POST", {"iface_name": "wan1", "zone": "wan"})
+    api("wan", "POST", {"iface_name": "wan1", "enable": True})
+    secondary = api("wan-links", "POST", {
+        "name": "Backup", "attach_iface_name": "wan1",
+        "session": {
+            "v4": {"enable": True, "model": {
+                "t": "static", "ipv4": "203.0.113.2", "ipv4_mask": 24,
+                "default_router": True, "default_router_ip": "203.0.113.1",
+            }},
+            "pd": {"enable": True, "default_router": True, "mac": "02:00:00:00:00:02", "expected_pd_len": 56},
+        },
+        "nat": {"enable": True},
+    })
+    router_api("flow/rules", "POST", {
+        "flow_id": 7, "enable": True, "remark": "Dual-stack failover",
+        "balance_mode": {"t": "failover"},
+        "flow_match_rules": [{"mode": {"t": "mac", "mac_addr": "02:00:00:00:10:07"}}],
+        "flow_targets": [
+            {"target": {"t": "interface", "link_id": secondary["id"]}, "weight": 10},
+            {"target": {"t": "interface", "link_id": primary["id"]}, "weight": 20},
+        ],
+    })
 
 
 def runtime(iface):
@@ -117,7 +156,11 @@ def check(state, ipv4, port, *, ipv6=None, state_v6=inactive, primary_pd=True):
           f"(Flow 7, UDP {port})", flush=True)
 
 
+configure_failover()
 links = {link["attach_iface_name"]: link for link in api("wan-links")}
+for iface, link in links.items():
+    assert link["session"]["v4"]["model"]["default_router"] == (iface == "wan1"), link
+    assert link["session"]["pd"]["default_router"] == (iface == "wan1"), link
 assert not links["wan1"]["health_check"]["enable"]
 check({"healthy"}, "wan0", 42101)
 peer(wan, "ip", "addr", "del", f"{probe_v4}/32", "dev", "eth1")

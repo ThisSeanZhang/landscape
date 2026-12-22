@@ -7,6 +7,8 @@ use landscape_common::{
 };
 
 pub mod log;
+mod parse;
+pub use parse::parse_and_validate_init_config;
 
 /// Prepare a boot/import snapshot before changing the live database or files.
 /// Callers check file versions separately; automatic initialization also uses
@@ -14,15 +16,11 @@ pub mod log;
 pub async fn prepare_init_config_import(
     mut config: InitConfig,
 ) -> Result<InitConfig, InitConfigError> {
+    config.config.validate_for_import()?;
     crate::config_service::gateway_rule_service::prepare_gateway_rules_for_import(
         &mut config.gateway_rules,
     )?;
-    landscape_database::provider::LandscapeDBServiceProvider::validate_init_config_can_import(
-        config.clone(),
-    )
-    .await
-    .map_err(|error| InitConfigError::Invalid { reason: error.to_string() })?;
-    Ok(config)
+    landscape_database::provider::LandscapeDBServiceProvider::prepare_init_config(config).await
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -34,13 +32,10 @@ pub enum BootError {
     ReadInitConfig { path: String, source: std::io::Error },
 
     #[error("failed to parse init config {path}: {source}")]
-    ParseInitConfig { path: String, source: toml::de::Error },
+    ParseInitConfig { path: String, source: InitConfigError },
 
     #[error("check boot lock file failed: is not a file")]
     InvalidLockFile,
-
-    #[error(transparent)]
-    VersionMismatch(#[from] InitConfigError),
 }
 
 pub const INIT_LOCK_FILE_CONTENT: &str = r#"⚠ 警告 ⚠
@@ -70,11 +65,9 @@ pub fn boot_check<P: AsRef<Path>>(home_path: P) -> Result<Option<InitConfig>, Bo
             let config_raw = std::fs::read_to_string(&config_path).map_err(|source| {
                 BootError::ReadInitConfig { path: config_path.display().to_string(), source }
             })?;
-            let init_config: InitConfig = toml::from_str(&config_raw).map_err(|source| {
+            parse_and_validate_init_config(&config_raw).map_err(|source| {
                 BootError::ParseInitConfig { path: config_path.display().to_string(), source }
-            })?;
-            check_init_config_version(&init_config)?;
-            init_config
+            })?
         } else {
             InitConfig::default()
         };
@@ -88,11 +81,6 @@ pub fn boot_check<P: AsRef<Path>>(home_path: P) -> Result<Option<InitConfig>, Bo
     }
 
     Err(BootError::InvalidLockFile)
-}
-
-pub fn check_init_config_version(init_config: &InitConfig) -> Result<(), BootError> {
-    validate_init_config_version(init_config)?;
-    Ok(())
 }
 
 pub fn write_init_lock<P: AsRef<Path>>(home_path: P) -> Result<(), BootError> {
@@ -179,10 +167,21 @@ mod tests {
             &mut config.gateway_rules,
         )
         .unwrap();
-        assert!(matches!(
-            prepare_init_config_import(config).await,
-            Err(landscape_common::domain::init::InitConfigError::Invalid { .. })
-        ));
+        let err = prepare_init_config_import(config).await.unwrap_err();
+        assert!(err.to_string().contains("gateway_rules[1]:"), "{err}");
+    }
+
+    #[test]
+    fn boot_rejects_unknown_sections_before_creating_files() {
+        let home = tempfile::tempdir().unwrap();
+        let input = format!("version = '{VERSION}'\n[[wan_link]]");
+        let file = home.path().join(INIT_FILE_NAME);
+        std::fs::write(&file, &input).unwrap();
+        let error = boot_check(home.path()).unwrap_err();
+        assert!(error.to_string().contains("Unknown field: wan_link"), "{error}");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), input);
+        assert!(!home.path().join(INIT_LOCK_FILE_NAME).exists());
+        assert!(!home.path().join(LAND_CONFIG).exists());
     }
 
     #[test]

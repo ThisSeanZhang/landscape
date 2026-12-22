@@ -3,6 +3,7 @@ set -euo pipefail
 case_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$case_dir/../../../lib/lab.sh"
 source "$lab_root/lib/capture.sh"
+source "$lab_root/lib/lan.sh"
 case_name=lan/multi
 # Includes tcpdump, bpftool and Scapy for the DNS probes.
 case_image_target=wan-ns
@@ -45,7 +46,6 @@ EOF
     '
     # Use the real proxy peer, and expose only its inspect identity to Landscape.
     proxy_id=$(docker inspect --format '{{.Id}}' "$proxy")
-    sed "s/PROXY_NAME/$proxy/g" "$case_dir/policy.toml" > policy.toml
     docker cp "$case_dir/docker_info.py" "$router:/tmp/"
     docker exec -d "$router" sh -ec 'exec python3 /tmp/docker_info.py "$@" >/tmp/docker-info.log 2>&1' sh "$proxy_id" "/$proxy"
     docker exec "$router" timeout 5 sh -ec 'until test -S /var/run/docker.sock; do sleep 0.1; done'
@@ -63,7 +63,16 @@ case_diagnostics() {
     docker exec "$trunk" ip -n v30 -br addr
 }
 
+generate_multi_config() {
+    generate_init_config "$@"
+    # Orphans can only be imported. These two records have no LAN or WAN references.
+    printf '\n'
+    cat "$case_dir/orphans.toml"
+}
+
 run_case() {
+    add_tagged_lan 20 lan1
+    add_tagged_lan 30 lan1
     local probe=("$case_dir/probe.py" "$LANDSCAPE_LAB_NAME" "$lab_root/lib/router-api.sh" "$proxy_id")
     python3 -I -u "${probe[@]}"
     docker exec "$router" timeout 40 sh -ec '
@@ -76,5 +85,6 @@ run_case() {
     python3 -I -u "${probe[@]}" --after-restart
 }
 
-run_lab "$layout/topology.clab.yml" "$lab_root/topologies/lan/single-wan/landscape_init.toml" client \
-    "$case_dir/../ipv6/slaac.toml" "$layout/extra.toml" policy.toml
+source "$lab_root/topologies/lan/single-wan/config.sh"
+run_lab_with_config "$layout/topology.clab.yml" client generate_multi_config \
+    "${single_wan_config_args[@]}" --lan-member lan1 --external-iface lan2

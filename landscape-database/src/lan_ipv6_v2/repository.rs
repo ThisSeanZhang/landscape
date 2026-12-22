@@ -43,9 +43,8 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
 
     /// PD prefix-group parents reference wan links by uuid
     /// (`parent.link_id`); resolve strictly and refresh the
-    /// `depend_iface` mirror, then verify global /64 slot uniqueness across
-    /// all stored LAN IPv6 configs.
-    async fn validate_cross(
+    /// `depend_iface` mirror.
+    async fn normalize(
         &self,
         txn: &DatabaseTransaction,
         config: &mut LanIPv6ServiceConfigV2,
@@ -70,7 +69,16 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
                 }
             }
         }
+        Ok(())
+    }
 
+    // A single edit needs the other stored LANs. Import validates the whole
+    // candidate set once in memory before inserting any rows.
+    async fn validate_cross(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &mut LanIPv6ServiceConfigV2,
+    ) -> Result<(), DbError> {
         use crate::repository::TryFromModel;
         let existing: Vec<LanIPv6ServiceConfigV2> = LanIPv6ServiceConfigV2Entity::find()
             .all(txn)

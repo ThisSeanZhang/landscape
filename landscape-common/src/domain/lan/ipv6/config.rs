@@ -167,7 +167,7 @@ pub struct LanIPv6ConfigV2 {
     pub rdnss_link_local_only: bool,
 }
 
-fn default_lifetime() -> u32 {
+pub(crate) fn default_lifetime() -> u32 {
     300
 }
 
@@ -227,7 +227,7 @@ impl LandscapeDBStore<Uuid> for LanIPv6ServiceConfigV2 {
 }
 
 pub fn ra_flag_default() -> RouterFlags {
-    0xc0.into()
+    0x40.into()
 }
 
 impl crate::database::validator::ValidatableConfig for LanIPv6ServiceConfigV2 {
@@ -239,6 +239,14 @@ impl crate::database::validator::ValidatableConfig for LanIPv6ServiceConfigV2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_ra_flag_matches_default_slaac_mode() {
+        let config: LanIPv6ConfigV2 = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(config.mode, IPv6ServiceMode::Slaac);
+        assert!(!config.ra_flag.managed_address_config);
+        assert!(config.ra_flag.other_config);
+    }
 
     #[test]
     fn ra_interval_and_rdnss_lifetime_follow_configured_lifetime() {

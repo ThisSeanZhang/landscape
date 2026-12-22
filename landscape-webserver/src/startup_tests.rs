@@ -1,16 +1,92 @@
 use landscape_common::database::store::InternalConfigStore;
 use landscape_common::{
     INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
-    cli::web::WebCommArgs,
+    cli::{
+        ConfigCliArgs,
+        config::{LanIpv6Mode, WanMode},
+        web::WebCommArgs,
+    },
     database::store::ConfigStore,
-    domain::gateway::{HttpUpstreamRuleConfig, ProxyRequestHeader},
+    domain::gateway::{GatewayRuleConfigError, HttpUpstreamRuleConfig, ProxyRequestHeader},
     domain::iface::{IfaceZoneType, NetworkIfaceConfig},
     domain::init::{InitConfig, InitConfigError},
+    domain::lan::ipv6::{IPv6ServiceMode, PrefixParentSource},
+    domain::wan::link::WanLinkVlanConfig,
     system::config::RuntimeConfig,
 };
 use landscape_database::provider::LandscapeDBServiceProvider;
 
-use super::{StartupError, prepare_startup_init};
+use super::{StartupError, prepare_startup_init, run_config_cli};
+
+#[tokio::test]
+async fn generated_single_wan_config_passes_startup_import() {
+    let home = tempfile::tempdir().unwrap();
+    let args = ConfigCliArgs {
+        dir: Some(home.path().to_path_buf()),
+        wan_iface: Some("wan0".into()),
+        wan_mode: WanMode::Static,
+        wan_ip: Some("198.51.100.2/24".into()),
+        wan_gateway: Some("198.51.100.1".parse().unwrap()),
+        lan_name: Some("Home".into()),
+        lan_vid: Some(10),
+        lan_member: vec!["lan0".into()],
+        lan_ip: Some("192.0.2.1/24".into()),
+        lan_dhcp_range: Some("192.0.2.100-192.0.2.150".into()),
+        lan_dhcp_lease: Some(600),
+        ..Default::default()
+    };
+    run_config_cli(&args).await.unwrap();
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1);
+
+    let parsed = landscape::boot::boot_check(home.path()).unwrap().unwrap();
+    let init = landscape::boot::prepare_init_config_import(parsed).await.unwrap();
+    let lan = &init.lan_networks[0];
+    assert_eq!(lan.iface_name(), "ld_sw.10");
+    assert_eq!(init.lan_network_members[0].lan_network_id, lan.id);
+    assert_eq!(init.dhcpv4_services[0].lan_network_id, lan.id);
+    assert_eq!(init.route_wans[0].iface_name, "wan0");
+    assert!(init.wan_links[0].nat.enable);
+}
+
+#[tokio::test]
+async fn generated_vlan_and_slaac_bindings_survive_startup_import() {
+    let home = tempfile::tempdir().unwrap();
+    let args = ConfigCliArgs {
+        dir: Some(home.path().into()),
+        wan_iface: Some("wan0".into()),
+        wan_vid: Some(41),
+        wan_pcp: Some(3),
+        wan_pd: true,
+        wan_pd_len: Some(56),
+        wan_pd_mac: Some("02:00:00:00:00:41".into()),
+        lan_name: Some("Home".into()),
+        lan_vid: Some(10),
+        lan_tagged_member: vec!["lan0".into()],
+        lan_ipv6: Some(LanIpv6Mode::Slaac),
+        ..Default::default()
+    };
+    run_config_cli(&args).await.unwrap();
+    let parsed = landscape::boot::boot_check(home.path()).unwrap().unwrap();
+    let init = landscape::boot::prepare_init_config_import(parsed).await.unwrap();
+    let link = &init.wan_links[0];
+    assert_eq!(link.vlan, WanLinkVlanConfig::Single { vid: 41, pcp: 3 });
+    assert!(link.session.pd_active());
+    assert_eq!(link.session.pd.mac.to_string(), "02:00:00:00:00:41");
+    let member = &init.lan_network_members[0];
+    assert!(member.tagged);
+    assert_eq!(member.lan_network_id, init.lan_networks[0].id);
+    let slaac = &init.lan_ipv6s[0];
+    assert_eq!(slaac.lan_network_id, member.lan_network_id);
+    assert_eq!(slaac.config.mode, IPv6ServiceMode::Slaac);
+    assert_eq!(
+        slaac.config.prefix_groups[0].parent,
+        PrefixParentSource::Pd {
+            link_id: link.id,
+            depend_iface: "wan0".into(),
+            expected_pd_len_snapshot: 56,
+        }
+    );
+}
 
 fn gateway_rule(name: &str) -> HttpUpstreamRuleConfig {
     serde_json::from_value(serde_json::json!({
@@ -88,15 +164,19 @@ async fn assert_invalid_gateway_import_preserves_existing_state(lock_exists: boo
     // other services' persisted configuration and leave gateway rules unusable.
     assert!(!runtime.gateway.enable);
     let result = prepare_startup_init(home.path(), &runtime, Some(import)).await;
-    let reason = match result {
-        Err(StartupError::InitConfig(InitConfigError::Invalid { reason })) => reason,
-        Err(StartupError::InitConfig(InitConfigError::Gateway(error))) => error.to_string(),
+    match result {
+        Err(StartupError::InitConfig(InitConfigError::GatewayRuleAt(error))) => {
+            assert_eq!(error.index, 0);
+            assert!(matches!(
+                error.source,
+                GatewayRuleConfigError::InvalidHeaderName { name } if name == "bad header"
+            ));
+        }
         Err(other) => {
             panic!("invalid gateway import failed with unexpected error: {other:?}")
         }
         Ok(_) => panic!("invalid gateway import must fail during startup preflight"),
-    };
-    assert!(reason.contains("bad header"), "unexpected import error: {reason}");
+    }
 
     assert_eq!(
         serde_json::to_value(provider.iface_store().list().await.unwrap()).unwrap(),

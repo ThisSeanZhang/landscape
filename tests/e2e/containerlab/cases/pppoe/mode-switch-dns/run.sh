@@ -8,6 +8,7 @@ case_image_target=pppoe-doh
 scenario=switch
 pool=legacy
 dual=false
+ips=(203.0.113.53)
 burst=false
 for arg in "$@"; do
     case "$arg" in
@@ -18,6 +19,7 @@ for arg in "$@"; do
         *) echo "Usage: $0 [--redial] [--native-pool] [--dual] [--burst]" >&2; exit 2 ;;
     esac
 done
+if "$dual"; then ips+=(203.0.113.54); fi
 
 prepare_peers() {
     start_pppoe_ac
@@ -39,14 +41,24 @@ prepare_peers() {
     docker cp "$work/ca.crt" "$router:/tmp/"
     docker exec "$router" sh -ec 'cat /tmp/ca.crt >> /etc/ssl/certs/ca-certificates.crt'
     docker exec -d "$wan" sh -ec 'exec python3 -u /tmp/doh.py serve >/tmp/doh.log 2>&1'
-    cp "$case_dir/landscape_init.toml" "$work/dns.toml"
     if "$dual"; then
         docker exec "$wan" ip addr add 203.0.113.54/32 dev lo
-        sed -i 's/^ips = .*/ips = ["203.0.113.53", "203.0.113.54"]/' "$work/dns.toml"
     fi
-    if [[ $pool == native ]]; then
-        sed -i 's/use_experimental_pool = false/use_experimental_pool = true/' "$work/dns.toml"
-    fi
+}
+
+configure_doh() {
+    # Keep routing on both the PPP device and the carrier used after the switch.
+    router_api services/wan --json '{"iface_name":"wan0","enable":true}' >/dev/null
+    python3 -c '
+import json, sys
+print(json.dumps({
+    "remark": "Isolated HTTP/2 DoH",
+    "mode": {"t": "https", "domain": "doh.example.org", "http_endpoint": "/dns-query"},
+    "ips": sys.argv[2:],
+    "port": 443,
+    "use_experimental_pool": sys.argv[1] == "native"
+}))
+' "$pool" "${ips[@]}" | configure_redial_dns "PPPoE mode switch"
 }
 
 case_diagnostics() {
@@ -59,15 +71,7 @@ switch_wan() {
     if [[ $scenario == redial ]]; then
         docker exec "$wan" sh -ec 'read -r pid < /run/ppp0.pid; kill -TERM "$pid"'
     else
-        local id
-        id=$(router_api services/wan-links | python3 -c 'import json,sys; link, = json.load(sys.stdin)["data"]; print(link["id"])')
-        router_api "services/wan-links/$id" | python3 -c '
-import json, sys
-link = json.load(sys.stdin)["data"]
-link["session"]["kind"] = dict(t="pppoe_native", username="lab", password="lab",
-                    requested_mru=1492, redial_backoff_base_secs=1)
-print(json.dumps(link))
-' | router_api "services/wan-links/$id" -X PUT --json @- >/dev/null
+        start_native_pppoe >/dev/null
     fi
 }
 
@@ -79,8 +83,6 @@ check_route() {
     ' sh "$1"
     # The route can appear just before native PPPoE has applied its TC programs.
     local ip attempt
-    local ips=(203.0.113.53)
-    if "$dual"; then ips+=(203.0.113.54); fi
     for ip in "${ips[@]}"; do
         for attempt in 1 2 3; do
             if docker exec "$router" python3 /tmp/doh.py fresh "$2-${ip##*.}" "$1" "$ip"; then
@@ -108,6 +110,7 @@ run_case() {
     local burst_status=0
     local old=198.51.100.2 new=198.51.100.3 start i pid
     echo "Testing scenario=$scenario pool=$pool dual=$dual burst=$burst"
+    configure_doh
     pid=$(docker exec "$router" cat /tmp/landscape.pid)
     docker exec "$lan_peer" ip addr add 192.0.2.10/24 dev eth1
     docker exec "$lan_peer" ip route add default via 192.0.2.1
@@ -174,5 +177,4 @@ run_case() {
     return 1
 }
 
-layout="$lab_root/topologies/pppoe/single-wan"
-run_lab "$layout/topology.clab.yml" "$layout/pppd.toml" client dns.toml
+run_pppd_lab

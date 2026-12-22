@@ -3,6 +3,7 @@ set -euo pipefail
 case_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$case_dir/../../../lib/lab.sh"
 source "$lab_root/lib/capture.sh"
+source "$lab_root/lib/pppoe.sh"
 case_name=pppoe/redial-udp
 case_image_target=pppoe
 
@@ -26,6 +27,7 @@ case_diagnostics() {
 }
 
 run_case() {
+    start_native_pppoe >/dev/null
     docker exec "$lan_peer" ip addr add 192.0.2.10/24 dev eth1
     docker exec "$lan_peer" ip route add default via 192.0.2.1
     docker cp "$case_dir/client.py" "$lan_peer:/tmp/"
@@ -51,5 +53,4 @@ else:
 PY
 }
 
-layout="$lab_root/topologies/pppoe/single-wan"
-run_lab "$layout/topology.clab.yml" "$layout/landscape_init.toml" client
+run_pppoe_lab --wan-mode none

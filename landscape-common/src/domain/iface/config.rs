@@ -194,7 +194,16 @@ pub struct IfaceCpuSoftBalance {
     pub rps: String,
 }
 
-const IFACE_NAME_MAX_LEN: usize = 15;
+pub(crate) const IFACE_NAME_MAX_LEN: usize = 15;
+
+/// Names usable for external ports, excluding loopback and the LAN switch.
+pub fn is_valid_port_name(name: &str) -> bool {
+    !matches!(name, "" | "." | ".." | "lo")
+        && !crate::domain::lan::network::is_switch_iface(name)
+        && name.len() <= IFACE_NAME_MAX_LEN
+        && !name.contains(['/', ':', '\0'])
+        && !name.chars().any(char::is_whitespace)
+}
 
 fn valid_device_name(name: &str, allow_dots: bool) -> bool {
     !matches!(name, "" | "lo" | "." | "..")

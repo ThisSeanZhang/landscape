@@ -99,7 +99,6 @@ impl RepoValidator<WanIpRuleConfig> for DstIpRuleRepository {
         txn: &DatabaseTransaction,
         config: &mut WanIpRuleConfig,
     ) -> Result<(), DbError> {
-        ensure_flow_exists(txn, config.flow_id).await?;
         if let Some(existing) = DstIpRuleConfigEntity::find_by_id(config.id)
             .one(txn)
             .await
@@ -108,8 +107,16 @@ impl RepoValidator<WanIpRuleConfig> for DstIpRuleRepository {
         {
             return Err(reject(DstIpRuleConfigError::CannotChangeFlow(config.id)));
         }
-        ensure_flow_port_rule_limit(txn, config).await?;
         Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &WanIpRuleConfig,
+    ) -> Result<(), DbError> {
+        ensure_flow_exists(txn, config.flow_id).await?;
+        ensure_flow_port_rule_limit(txn, config).await
     }
 }
 

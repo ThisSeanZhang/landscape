@@ -5,17 +5,12 @@ source "$case_dir/../../../lib/lab.sh"
 source "$lab_root/lib/pppoe.sh"
 case_name=pppoe/native-multi
 case_image_target=pppoe
-layout="$lab_root/topologies/pppoe/single-wan"
-base="$layout/landscape_init.toml"
-extra=("$case_dir/native.toml")
+link_args=()
 case_router_args=()
 mode=${1:-}
 case "$mode" in
     --xdp) case_router_args=(--try-xdp) ;;
-    --vlan)
-        base="$case_dir/../vlan/landscape_init.toml"
-        extra+=("$case_dir/vlan.toml")
-        ;;
+    --vlan) link_args=(--vlan) ;;
     "") ;;
     *) exit 2 ;;
 esac
@@ -63,8 +58,31 @@ end_session() {
     docker exec "$wan" sh -ec 'read -r pid < "/run/$1.pid"; kill -TERM "$pid"' sh "$dev"
 }
 
+start_sessions() {
+    # Reuse the first session's carrier and VLAN, but let the API assign a new link ID and chain.
+    start_native_pppoe "${link_args[@]}" | python3 -c '
+import json, sys
+first = json.load(sys.stdin)["data"]
+session = first["session"]
+session["v4"]["model"]["default_router"] = False
+print(json.dumps({"name": "second", "attach_iface_name": first["attach_iface_name"],
+                  "session": session, "vlan": first["vlan"], "nat": first["nat"]}))
+' | router_api services/wan-links --json @- | python3 -c '
+import json, sys
+second = json.load(sys.stdin)["data"]
+print(json.dumps({
+    "flow_id": 7,
+    "enable": True,
+    "remark": "Use the second PPPoE session",
+    "flow_match_rules": [{"mode": {"t": "ip", "ip": "192.0.2.11", "prefix_len": 32}}],
+    "flow_targets": [{"target": {"t": "interface", "link_id": second["id"]}, "weight": 1}]
+}))
+' | router_api flow/rules --json @- >/dev/null
+}
+
 run_case() {
     local first second
+    start_sessions
     check_links
     if [[ "$mode" == --xdp ]]; then
         docker exec "$router" ip -d link show wan0 | grep 'prog/xdp .*name xdp_wan_intro'
@@ -75,4 +93,4 @@ run_case() {
     check_links "$first" "$second" 1
 }
 
-run_lab "$layout/topology.clab.yml" "$base" client "${extra[@]}"
+run_pppoe_lab --wan-mode none

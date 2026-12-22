@@ -93,6 +93,13 @@ impl WanSessionConfig {
         self.v4.enable && !matches!(self.ipv4_model(), WanLinkV4Model::Nothing)
     }
 
+    pub fn active_static_ipv4(&self) -> Option<Ipv4Addr> {
+        match (&self.kind, &self.v4.model) {
+            (WanLinkKind::Ethernet, WanLinkV4Model::Static { ipv4, .. }) if self.v4.enable => *ipv4,
+            _ => None,
+        }
+    }
+
     /// Retain the user's PD preference while a PPP connection is disabled.
     pub fn pd_active(&self) -> bool {
         self.active() && self.pd.enable
@@ -447,6 +454,19 @@ impl ValidatableConfig for WanLinkConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         if self.attach_iface_name.is_empty() {
             return Err(WanLinkConfigError::EmptyAttachIface.into());
+        }
+        if !crate::domain::iface::is_valid_port_name(&self.attach_iface_name) {
+            return Err(WanLinkConfigError::InvalidAttachIface {
+                iface_name: self.attach_iface_name.clone(),
+            }
+            .into());
+        }
+        if let Some(ip) = self.session.active_static_ipv4()
+            && let WanLinkV4Model::Static { default_router_ip: Some(gateway), .. } =
+                self.session.v4.model
+            && ip == gateway
+        {
+            return Err(WanLinkConfigError::GatewayEqualsAddress { ip }.into());
         }
 
         if self.link_chain_id > LINK_CHAIN_ID_MAX {

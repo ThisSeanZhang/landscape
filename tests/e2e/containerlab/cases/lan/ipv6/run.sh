@@ -10,8 +10,39 @@ case_diagnostics() {
     router_api services/lan_devices
 }
 
+configure_ipv6() {
+    router_api dns/redirects --json '{
+        "remark": "IPv6 resolver on the SVI",
+        "enable": true,
+        "match_rules": [{"t": "config", "match_type": "domain", "value": "v6.example.org"}],
+        "result_info": ["2001:db8:10::53"],
+        "apply_flows": [0]
+    }' >/dev/null
+
+    # The CLI assigns a fresh LAN ID for each run.
+    router_api services/lan-networks | python3 -c '
+import json, sys
+networks = json.load(sys.stdin)["data"]
+lan, = [n for n in networks if n["mode"]["t"] == "vlan_filtering" and n["mode"]["vid"] == 10]
+print(json.dumps({
+    "lan_network_id": lan["id"],
+    "enable": True,
+    "config": {
+        "mode": "slaac",
+        "lifetime": 60,
+        "prefix_groups": [{
+            "group_id": "lan10",
+            "parent": {"t": "static", "base_prefix": "2001:db8:10::", "parent_prefix_len": 56},
+            "ra": {"pool_index": 1}
+        }]
+    }
+}))
+' | router_api services/lan_ipv6 --json @- >/dev/null
+}
+
 run_case() {
     local addr
+    configure_ipv6
     addr=$(docker exec "$router" timeout 30 sh -ec '
         until ip -6 -o addr show dev ld_sw.10 scope global | grep -v tentative | grep -q "2001:db8:10:"; do sleep 0.5; done
         ip -6 -o addr show dev ld_sw.10 scope global' | awk '{print $4}' | cut -d/ -f1)
@@ -52,4 +83,4 @@ print(f"PASS SLAAC {hosts}, RA default route and DNS over IPv6 via {sys.argv[1]}
 PY
 }
 
-run_single_wan_lab "$case_dir/slaac.toml"
+run_single_wan_lab

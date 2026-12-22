@@ -14,6 +14,7 @@ impl LanSwitchState {
             self_vlans: Default::default(),
             interfaces: Default::default(),
             ports: Default::default(),
+            unsupported_ifaces: Default::default(),
         }
     }
 
@@ -29,10 +30,20 @@ impl LanSwitchState {
     // An empty VLAN table denotes an ingress hook on the L3 device itself.
     fn add_direct(&mut self, networks: &[LanNetworkConfig], links: &state::Links) -> Result<()> {
         for network in networks {
-            if let LanNetworkMode::Interface { iface_name, .. } = &network.mode
+            if let LanNetworkMode::Interface { iface_name, create_bridge } = &network.mode
                 && let Some(link) = links.get(iface_name)
                 && link.controller.is_none()
             {
+                // A migrated direct link can be a TUN. A bridge can also lose
+                // its MAC temporarily (all zeroes) when its last port leaves.
+                if link.gateway_mac().is_none() {
+                    ensure!(
+                        !create_bridge || link.mac.is_some(),
+                        "missing Ethernet MAC on managed LAN bridge {iface_name}"
+                    );
+                    self.unsupported_ifaces.insert(iface_name.clone());
+                    continue;
+                }
                 self.ports.insert(
                     iface_name.clone(),
                     SwitchPort {
@@ -227,4 +238,43 @@ pub(crate) async fn reconcile_lans(
     update.missing_ifaces.extend(missing);
     update.changed |= changed;
     Ok(update)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incompatible_gateways_do_not_block_healthy_links() -> Result<()> {
+        use netlink_packet_route::link::LinkLayerType;
+        let direct = |name: &str, create_bridge: bool| -> LanNetworkConfig {
+            serde_json::from_value(serde_json::json!({
+                "mode": {"t":"interface", "iface_name":name, "create_bridge":create_bridge}
+            }))
+            .unwrap()
+        };
+        let mut port = state::Link::default();
+        port.mac = Some(MacAddr(2, 0, 0, 0, 0, 1));
+        port.link_type = LinkLayerType::Ether;
+        let links =
+            state::Links::from([("tun0".into(), state::Link::default()), ("eth0".into(), port)]);
+        let networks = [direct("tun0", false), direct("eth0", false)];
+        let mut state = LanSwitchState::without_switch();
+        state.add_direct(&networks, &links)?;
+        assert!(state.unsupported_ifaces.contains("tun0"));
+        assert!(state.gateway(&networks[0]).is_none());
+        assert!(state.gateway(&networks[1]).is_some());
+        assert!(state.add_direct(&[direct("tun0", true)], &links).is_err());
+        let mut empty = state::Link::default();
+        empty.link_type = LinkLayerType::Ether;
+        empty.mac = Some(MacAddr::zero());
+        let bridge = direct("br0", true);
+        state.add_direct(
+            std::slice::from_ref(&bridge),
+            &state::Links::from([("br0".into(), empty)]),
+        )?;
+        assert!(state.unsupported_ifaces.contains("br0"));
+        assert!(state.gateway(&bridge).is_none());
+        Ok(())
+    }
 }

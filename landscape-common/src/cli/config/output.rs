@@ -22,6 +22,19 @@ impl ConfigCliArgs {
         let dir = self.dir.clone().unwrap_or_else(|| crate::cli::web::LAND_HOME_PATH.clone());
         ConfigOutput::File(dir.join(INIT_FILE_NAME))
     }
+
+    /// Emit a snapshot after the caller has completed import preflight.
+    pub fn write_output(&self, config: &InitConfig) -> Result<(), ConfigCliError> {
+        let content = render_init_config(config)?;
+        match self.resolve_output() {
+            ConfigOutput::Stdout => print!("{content}"),
+            ConfigOutput::File(path) => {
+                write_init_config_file(&path, &content, self.force)?;
+                println!("{}", path.display());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Render the init config as pretty TOML.
@@ -67,26 +80,6 @@ pub fn write_init_config_file(
     result
 }
 
-/// Run the `config` subcommand: build, render and output the init config.
-///
-/// Returns the written path, or `None` when printing to stdout.
-pub fn run_config_cli(args: &ConfigCliArgs) -> Result<Option<PathBuf>, ConfigCliError> {
-    let init_config = args.build_init_config()?;
-    let content = render_init_config(&init_config)?;
-
-    match args.resolve_output() {
-        ConfigOutput::Stdout => {
-            print!("{content}");
-            Ok(None)
-        }
-        ConfigOutput::File(path) => {
-            write_init_config_file(&path, &content, args.force)?;
-            println!("{}", path.display());
-            Ok(Some(path))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,7 +88,7 @@ mod tests {
     fn base_args() -> ConfigCliArgs {
         ConfigCliArgs {
             wan_iface: Some("eth0".to_string()),
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             ..Default::default()
         }
     }

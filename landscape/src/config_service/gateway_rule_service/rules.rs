@@ -34,19 +34,27 @@ pub(super) fn validate_gateway_rule(
 /// before it can replace the live routes and their DNS batch.
 pub(super) fn validate_persisted_gateway_rules(
     rules: &[HttpUpstreamRuleConfig],
+) -> Result<(), (usize, GatewayRuleConfigError)> {
+    for (index, rule) in rules.iter().enumerate() {
+        validate_persisted_gateway_rule(rule, rules).map_err(|e| (index, e))?;
+    }
+    Ok(())
+}
+
+fn validate_persisted_gateway_rule(
+    rule: &HttpUpstreamRuleConfig,
+    rules: &[HttpUpstreamRuleConfig],
 ) -> Result<(), GatewayRuleConfigError> {
-    for rule in rules {
-        if let HttpUpstreamMatchRule::LegacyPathPrefix { prefix } = &rule.match_rule {
-            // An explicitly supplied but empty domain list after normalization
-            // must not turn into an unrestricted legacy fallback.
-            if !rule.domains.is_empty() {
-                validate_domains(rule)?;
-            }
-            normalize_prefix(prefix)?;
-            validate_http_upstream(&rule.upstream)?;
-        } else {
-            validate_gateway_rule(rule, rules)?;
+    if let HttpUpstreamMatchRule::LegacyPathPrefix { prefix } = &rule.match_rule {
+        // An explicitly supplied but empty domain list after normalization
+        // must not turn into an unrestricted legacy fallback.
+        if !rule.domains.is_empty() {
+            validate_domains(rule)?;
         }
+        normalize_prefix(prefix)?;
+        validate_http_upstream(&rule.upstream)?;
+    } else {
+        validate_gateway_rule(rule, rules)?;
     }
     Ok(())
 }
@@ -563,7 +571,7 @@ mod tests {
         ));
         assert!(matches!(
             validate_persisted_gateway_rules(&[existing, normalized_duplicate]),
-            Err(GatewayRuleConfigError::HostConflict { .. })
+            Err((0, GatewayRuleConfigError::HostConflict { .. }))
         ));
     }
 
@@ -623,7 +631,7 @@ mod tests {
             rule("empty-domain", &[" . "], HttpUpstreamMatchRule::Host { path_groups: vec![] });
         assert!(matches!(
             validate_persisted_gateway_rules(&[valid.clone(), invalid_host]),
-            Err(GatewayRuleConfigError::DomainsRequired { .. })
+            Err((1, GatewayRuleConfigError::DomainsRequired { .. }))
         ));
         let mut invalid_legacy = rule(
             "invalid-legacy",
@@ -636,7 +644,7 @@ mod tests {
         }];
         assert!(matches!(
             validate_persisted_gateway_rules(&[valid, invalid_legacy]),
-            Err(GatewayRuleConfigError::InvalidHeaderValue { .. })
+            Err((1, GatewayRuleConfigError::InvalidHeaderValue { .. }))
         ));
     }
 }

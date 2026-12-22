@@ -5,16 +5,19 @@ use landscape_common::domain::iface::CreateDevType;
 use landscape_common::domain::static_nat::config4::StaticNatMappingV4Config;
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::link::{
-    RuntimeWanLinkConfig, WanLinkConfig, WanLinkConfigError, WanLinkKind,
+    RuntimeWanLinkConfig, WanLinkConfig, WanLinkConfigError, WanLinkKind, WanSessionConfig,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    QueryFilter, QuerySelect,
 };
 
 use super::entity::{WanLinkConfigActiveModel, WanLinkConfigEntity, WanLinkConfigModel};
 use crate::DBId;
+use crate::dhcp_v4_server::entity as dhcp;
 use crate::iface::entity::NetIfaceConfigEntity;
-use crate::repository::TryFromModel;
+use crate::provider::SnapshotError;
+use crate::repository::{TryFromModel, decode_json};
 use crate::static_nat_mapping_v4::entity::StaticNatMappingV4ConfigEntity;
 use crate::validator::{RepoValidator, reject};
 
@@ -169,8 +172,38 @@ crate::impl_repository!(
     DBId
 );
 
+pub(crate) async fn sessions(txn: &DatabaseTransaction) -> Result<Vec<WanSessionConfig>, DbError> {
+    WanLinkConfigEntity::find()
+        .select_only()
+        .column(super::entity::Column::Session)
+        .into_tuple::<crate::DBJson>()
+        .all(txn)
+        .await
+        .map_err(DbError::database)?
+        .into_iter()
+        .map(|json| decode_json(json, "session"))
+        .collect()
+}
+
 fn check_carrier_pair(a: &WanLinkConfig, b: &WanLinkConfig) -> Result<(), DbError> {
     use WanLinkKind::{Ethernet, Pppd, PppoeNative};
+
+    // Either side can be the newly added link. Snapshot order is arbitrary.
+    for (owner, other) in [(a, b), (b, a)] {
+        if let Pppd { ppp_iface_name, .. } = &owner.session.kind {
+            if ppp_iface_name == &other.attach_iface_name {
+                return Err(reject(WanLinkConfigError::AttachIfaceIsPppDevice {
+                    iface_name: ppp_iface_name.clone(),
+                }));
+            }
+            if matches!(&other.session.kind, Pppd { ppp_iface_name: name, .. } if name == ppp_iface_name)
+            {
+                return Err(reject(WanLinkConfigError::PppIfaceInUse {
+                    ppp_iface_name: ppp_iface_name.clone(),
+                }));
+            }
+        }
+    }
 
     if a.attach_iface_name != b.attach_iface_name {
         return Ok(());
@@ -194,12 +227,14 @@ fn check_carrier_pair(a: &WanLinkConfig, b: &WanLinkConfig) -> Result<(), DbErro
 pub(crate) fn validate_carrier_bindings(
     links: &[WanLinkConfig],
     vlan_ifaces: &HashSet<&str>,
-) -> Result<(), DbError> {
+) -> Result<(), SnapshotError> {
     for (i, link) in links.iter().enumerate() {
+        let at = |e| SnapshotError::item("wan_links", i, e);
         link.validate_vlan_carrier(vlan_ifaces.contains(link.attach_iface_name.as_str()))
-            .map_err(reject)?;
+            .map_err(reject)
+            .map_err(at)?;
         for other in &links[..i] {
-            check_carrier_pair(link, other)?;
+            check_carrier_pair(link, other).map_err(at)?;
         }
     }
     Ok(())
@@ -220,6 +255,25 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         config
             .validate_vlan_carrier(matches!(iface.create_dev_type, CreateDevType::Vlan { .. }))
             .map_err(reject)
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &WanLinkConfig,
+    ) -> Result<(), DbError> {
+        if let Some(ip) = config.session.active_static_ipv4()
+            && dhcp::Entity::find()
+                .filter(dhcp::Column::Enable.eq(true))
+                .filter(dhcp::Column::ServerIpAddr.eq(ip.to_string()))
+                .one(txn)
+                .await
+                .map_err(DbError::database)?
+                .is_some()
+        {
+            return Err(reject(WanLinkConfigError::LanAddressConflict { ip }));
+        }
+        Ok(())
     }
 
     /// Cross-link rules (same-table old rows + the iface table) and
@@ -256,32 +310,13 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
 
         for link in &others {
             check_carrier_pair(config, link)?;
-
-            if let (
-                WanLinkKind::Pppd { ppp_iface_name, .. },
-                WanLinkKind::Pppd { ppp_iface_name: existing, .. },
-            ) = (&config.session.kind, &link.session.kind)
-                && ppp_iface_name == existing
-            {
-                return Err(reject(WanLinkConfigError::PppIfaceInUse {
-                    ppp_iface_name: ppp_iface_name.clone(),
-                }));
-            }
-
-            // The attach iface itself must not be another link's ppp device.
-            if let WanLinkKind::Pppd { ppp_iface_name, .. } = &link.session.kind
-                && *ppp_iface_name == config.attach_iface_name
-            {
-                return Err(reject(WanLinkConfigError::AttachIfaceIsPppDevice {
-                    iface_name: config.attach_iface_name.clone(),
-                }));
-            }
         }
 
         // A new ppp device must not collide with a managed iface row. An
         // unchanged ppp_iface_name is skipped: the row belongs to the link's
         // own ppp device (the store keeps an iface config row for it).
         if let WanLinkKind::Pppd { ppp_iface_name, .. } = &config.session.kind {
+            crate::lan_network::repository::check_iface_release(txn, ppp_iface_name, false).await?;
             let unchanged_name = existing_self.as_ref().is_some_and(|old| {
                 matches!(&old.session.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
             });

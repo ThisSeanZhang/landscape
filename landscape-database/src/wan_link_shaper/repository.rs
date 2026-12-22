@@ -43,10 +43,10 @@ impl RepoValidator<WanLinkShaperConfig> for WanLinkShaperRepository {
     }
 
     /// The shaper references its WAN link by uuid; the link must exist.
-    async fn validate_cross(
+    async fn validate_snapshot(
         &self,
         txn: &DatabaseTransaction,
-        config: &mut WanLinkShaperConfig,
+        config: &WanLinkShaperConfig,
     ) -> Result<(), DbError> {
         let links = net_iface_map(txn).await?;
         if !links.contains_key(&config.link_id) {

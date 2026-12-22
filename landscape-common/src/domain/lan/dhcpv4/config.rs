@@ -480,6 +480,13 @@ impl DHCPv4ServerConfig {
             }
         }
 
+        // The end is exclusive. Without an explicit end the pool runs up to broadcast.
+        if self.ip_range_start < self.server_ip_addr
+            && self.ip_range_end.is_none_or(|end| self.server_ip_addr < end)
+        {
+            return Err(DhcpConfigError::RangeIncludesServerIp { ip: self.server_ip_addr });
+        }
+
         if let Some(lease) = self.address_lease_time
             && lease == 0
         {

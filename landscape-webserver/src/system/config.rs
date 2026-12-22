@@ -1,9 +1,9 @@
 use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
-use landscape::boot::prepare_init_config_import;
+use landscape::boot::{parse_and_validate_init_config, prepare_init_config_import};
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::error::DbError;
-use landscape_common::domain::init::{InitConfig, InitConfigError};
+use landscape_common::domain::init::InitConfigError;
 use landscape_common::{INIT_FILE_NAME, INIT_LOCK_FILE_NAME};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -47,13 +47,6 @@ fn default_upload_only() -> bool {
 
 fn init_config_filename(version: &str) -> String {
     format!("landscape_init_v{version}.toml")
-}
-
-fn parse_and_validate_init_config(content: &str) -> Result<InitConfig, InitConfigError> {
-    let init_config: InitConfig =
-        toml::from_str(content).map_err(|e| InitConfigError::Invalid { reason: e.to_string() })?;
-    landscape::boot::validate_init_config_version(&init_config)?;
-    Ok(init_config)
 }
 
 async fn read_init_config_upload(mut multipart: Multipart) -> Result<Vec<u8>, InitConfigError> {
@@ -220,6 +213,8 @@ mod tests {
         Router,
         body::Body,
         extract::{Multipart, Request},
+        http::StatusCode,
+        response::IntoResponse,
         routing::post,
     };
     use landscape_common::{
@@ -301,16 +296,76 @@ targets = [{{ address = "127.0.0.1", port = 443 }}]
     }
 
     #[tokio::test]
+    async fn invalid_system_or_snapshot_upload_preserves_files_and_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let init = home.path().join(INIT_FILE_NAME);
+        let lock = home.path().join(INIT_LOCK_FILE_NAME);
+        std::fs::write(&init, "previous").unwrap();
+        std::fs::write(&lock, "locked").unwrap();
+        for (section, path) in [
+            ("[config.time]\nenabled = true\nservers = []", "config.time:"),
+            ("[[route_wans]]\niface_name = 'missing'\nenable = true", "route_wans[0]:"),
+            ("[[wan_link]]", "Unknown field: wan_link"),
+            ("[config.time]\nenabeld = false", "Unknown field: config.time.enabeld"),
+        ] {
+            let input = format!("version = '{VERSION}'\n{section}");
+            for upload_only in [true, false] {
+                let error =
+                    import_init_config_content(home.path(), &input, upload_only).await.unwrap_err();
+                let LandscapeApiError::InitConfig(InitConfigError::Invalid { reason }) = error
+                else {
+                    panic!("expected an invalid import, got {error:?}");
+                };
+                assert!(reason.contains(path), "{reason}");
+                assert_eq!(std::fs::read_to_string(&init).unwrap(), "previous");
+                assert_eq!(std::fs::read_to_string(&lock).unwrap(), "locked");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_import_conflict_preserves_http_error_and_rule_location() {
+        let home = tempfile::tempdir().unwrap();
+        let first = gateway_rule_content("first", "host", "");
+        let second = gateway_rule_content("second", "host", "")
+            .replace("second.example.com", "first.example.com");
+        let content = format!("version = '{VERSION}'\n{first}{second}");
+
+        for upload_only in [true, false] {
+            let response = import_init_config_content(home.path(), &content, upload_only)
+                .await
+                .unwrap_err()
+                .into_response();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error_id"], "gateway.host_conflict");
+            assert_eq!(
+                body["args"],
+                serde_json::json!({"domain": "first.example.com", "rule_name": "second"})
+            );
+            assert!(body["message"].as_str().unwrap().starts_with("gateway_rules[0]:"));
+        }
+        assert!(!home.path().join(INIT_FILE_NAME).exists());
+    }
+
+    #[tokio::test]
     async fn invalid_gateway_upload_preserves_existing_files_and_lock() {
         let cases = [
-            ("host", r#"request_headers = [{ name = "bad header", value = "x" }]"#, "bad header"),
+            (
+                "host",
+                r#"request_headers = [{ name = "bad header", value = "x" }]"#,
+                "gateway.invalid_header_name",
+                serde_json::json!({"name": "bad header"}),
+            ),
             (
                 "sni_proxy",
                 r#"request_headers = [{ name = "x-test", value = "x" }]"#,
-                "SNI passthrough",
+                "gateway.sni_proxy_header_unsupported",
+                serde_json::json!({}),
             ),
         ];
-        for (kind, upstream_options, expected_error) in cases {
+        for (kind, upstream_options, expected_id, expected_args) in cases {
             for upload_only in [true, false] {
                 let home = tempfile::tempdir().unwrap();
                 let original_files = [
@@ -322,21 +377,18 @@ targets = [{{ address = "127.0.0.1", port = 443 }}]
                     std::fs::write(home.path().join(name), content).unwrap();
                 }
                 let content = format!(
-                    "version = \"{VERSION}\"\n{}",
+                    "version = \"{VERSION}\"\n{}{}",
+                    gateway_rule_content("valid", "host", ""),
                     gateway_rule_content("invalid", kind, upstream_options),
                 );
 
                 let error = import_init_config_content(home.path(), &content, upload_only)
                     .await
                     .unwrap_err();
-                let reason = match error {
-                    LandscapeApiError::InitConfig(InitConfigError::Invalid { reason }) => reason,
-                    LandscapeApiError::InitConfig(InitConfigError::Gateway(error)) => {
-                        error.to_string()
-                    }
-                    other => panic!("expected invalid import error, got {other:?}"),
-                };
-                assert!(reason.contains(expected_error), "unexpected validation error: {reason}");
+                assert_eq!(error.http_status(), StatusCode::BAD_REQUEST);
+                assert_eq!(error.error_id(), expected_id);
+                assert_eq!(error.error_args(), expected_args);
+                assert!(error.to_public_message().starts_with("gateway_rules[1]:"));
                 for (name, content) in original_files {
                     assert_eq!(std::fs::read(home.path().join(name)).unwrap(), content.as_bytes());
                 }

@@ -12,7 +12,6 @@ router, client, trunk, access, proxy, wan = [
 ]
 guest = (trunk, "v20")
 iot = (trunk, "v30")
-LAN20 = "af920f22-0000-4000-8000-000000000020"
 
 
 def command(*args, body=None, timeout=15):
@@ -29,8 +28,8 @@ def peer(node, *args, detach=False, **options):
     return command(*prefix, node, *args, **options)
 
 
-def api(path, method="GET", body=None, *, error=None):
-    args = ["bash", api_script, router, f"services/{path}", "-X", method]
+def router_api(path, method="GET", body=None, *, error=None):
+    args = ["bash", api_script, router, path, "-X", method]
     if body is not None:
         args.extend(["--json", "@-"])
     args.extend(["--no-fail", "--write-out", "\n%{http_code}"])
@@ -38,6 +37,52 @@ def api(path, method="GET", body=None, *, error=None):
     result = json.loads(response)
     assert (int(status), result.get("error_id")) == (error or (200, None)), (path, status, result)
     return result["data"]
+
+
+def api(path, method="GET", body=None, *, error=None):
+    return router_api(f"services/{path}", method, body, error=error)
+
+
+def configure_lans():
+    lans = {n["mode"]["vid"]: n["id"] for n in api("lan-networks")}
+    assert set(lans) == {10, 20, 30}, lans
+    router_api("interfaces/zone", "POST", {"iface_name": "lan2", "zone": "lan"})
+    api(f"lan-networks/{lans[20]}/members/lan2", "PUT", {"tagged": False})
+    for vid, network_id in lans.items():
+        api("lan_ipv6", "POST", {
+            "lan_network_id": network_id, "enable": True,
+            "config": {"mode": "slaac", "lifetime": 60, "prefix_groups": [{
+                "group_id": f"lan{vid}",
+                "parent": {"t": "static", "base_prefix": f"2001:db8:{vid}::", "parent_prefix_len": 56},
+                "ra": {"pool_index": vid // 10},
+            }]},
+        })
+    return lans[20]
+
+
+def configure_policy():
+    link, = api("wan-links")
+    router_api("flow/rules", "POST", {
+        "flow_id": 7, "enable": True, "remark": "Tagged client to Docker",
+        "flow_match_rules": [{"mode": {"t": "mac", "mac_addr": "02:00:00:00:30:09"}}],
+        "flow_targets": [{"target": {"t": "netns", "container_name": proxy}}],
+    })
+    router_api("flow/rules", "POST", {
+        "flow_id": 8, "enable": True, "remark": "Source IP overrides the MAC rule",
+        "flow_match_rules": [{"mode": {"t": "ip", "ip": "10.0.30.88", "prefix_len": 32}}],
+        "flow_targets": [{"target": {"t": "interface", "link_id": link["id"]}}],
+    })
+    for domain, flow, address in [
+        ("v6.example.org", 0, "2001:db8:10::53"),
+        ("split.example.org", 0, "192.0.2.100"),
+        ("split.example.org", 7, "192.0.2.107"),
+        ("split.example.org", 8, "192.0.2.108"),
+    ]:
+        router_api("dns/redirects", "POST", {
+            "remark": f"{domain} on flow {flow}", "enable": True,
+            "match_rules": [{"t": "config", "match_type": "domain", "value": domain}],
+            "result_info": [address], "apply_flows": [flow],
+        })
 
 
 def wait(description, check, timeout=15):
@@ -269,8 +314,8 @@ s.sendto(b'roam', ('10.0.20.1', 43111))
     print("PASS same host moved from lan2 untagged to lan1 VLAN 20")
 
 
-def change_membership(tagged, untagged):
-    path = f"lan-networks/{LAN20}/members/lan2"
+def change_membership(lan20, tagged, untagged):
+    path = f"lan-networks/{lan20}/members/lan2"
     index = ifindex("ld_sw.20")
     api(path, "DELETE")
     assert not api("lan-networks/ifaces/lan2")
@@ -388,7 +433,7 @@ def duplicate_link_local():
     print("PASS duplicate fe80::9 on VLAN 20/30 and independent neighbour removal")
 
 
-def edit_topology():
+def edit_topology(lan20):
     path = "lan-networks/topology"
     before = api(path)
     ids = []
@@ -427,7 +472,7 @@ def edit_topology():
         assert set(routed()) == ({10, 102} if enabled else {10})
     orphans = {o["iface_name"]: o["id"] for o in api("lan/orphans")}
     route = "lan/orphans/" + orphans["legacy-lan"]
-    api(f"{route}/{LAN20}", "PUT", error=(409, "lan_network.service_exists"))
+    api(f"{route}/{lan20}", "PUT", error=(409, "lan_network.service_exists"))
     assert len(api("lan/orphans")) == 2
     api(f"{route}/{ids[0]}", "PUT")
     assert api("dhcp_v4/" + ids[0])["enable"] and set(routed()) == {10, 102}
@@ -442,10 +487,10 @@ def edit_topology():
     print("PASS per-network saves, stale write, VID release and explicit deletion")
 
 
-def port_limits(tagged):
+def port_limits(lan20, tagged):
     access_path = "lan-networks/ifaces/lan0"
     old = api(access_path)
-    api(f"lan-networks/{LAN20}/members/lan0", "PUT", {"tagged": False},
+    api(f"lan-networks/{lan20}/members/lan0", "PUT", {"tagged": False},
         error=(409, "lan_network.duplicate_untagged"))
     assert old and api(access_path) == old
     fetch(client, tagged, 8081)
@@ -498,13 +543,15 @@ if __name__ == "__main__":
     if sys.argv[4:] == ["--after-restart"]:
         after_restart()
     else:
+        lan20 = configure_lans()
+        configure_policy()
         home, other, tagged, devices, untagged = setup()
         traffic(home, other, tagged, devices, untagged)
         fallback(tagged)
         mobility()
-        change_membership(tagged, untagged)
+        change_membership(lan20, tagged, untagged)
         recreate(tagged)
         policy(home, devices)
         duplicate_link_local()
-        edit_topology()
-        port_limits(tagged)
+        edit_topology(lan20)
+        port_limits(lan20, tagged)

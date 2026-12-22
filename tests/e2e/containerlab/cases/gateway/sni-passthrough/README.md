@@ -1,6 +1,6 @@
 # Gateway 按 SNI 透传 TLS
 
-WAN 客户端以两个域名连接同一个 Gateway 地址 `198.51.100.2:443`。Gateway 持有一张对两个域名都有效的证书。`passthrough.lab.test` 另有一条 SNI 规则，指向 LAN 的 TLS 后端 `192.0.2.10:8443`。后端在容器内生成自己的证书和私钥，WAN 探针只接收两端的公钥证书。[WAN 到 LAN 拓扑](../../../topologies/gateway/wan-to-lan/README.md) · [SNI 规则](rules.toml)
+WAN 客户端以两个域名连接同一个 Gateway 地址 `198.51.100.2:443`。Gateway 持有一张对两个域名都有效的证书。`passthrough.lab.test` 另有一条 SNI 规则，指向 LAN 的 TLS 后端 `192.0.2.10:8443`。后端在容器内生成自己的证书和私钥，WAN 探针只接收两端的公钥证书。[WAN 到 LAN 拓扑](../../../topologies/gateway/wan-to-lan/README.md) · [SNI 规则与探测流程](run.sh)
 
 从仓库根目录运行。
 

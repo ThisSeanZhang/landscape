@@ -41,12 +41,16 @@ impl LanNetworkService {
         }
         if update.state.bridge.index == 0
             && update.state.ports.is_empty()
+            && update.state.unsupported_ifaces.is_empty()
             && update.missing_ifaces.is_empty()
         {
             return Ok(None);
         }
         if !update.missing_ifaces.is_empty() {
             tracing::warn!(ifaces = ?update.missing_ifaces, "waiting for LAN members");
+        }
+        if !update.state.unsupported_ifaces.is_empty() {
+            tracing::warn!(ifaces = ?update.state.unsupported_ifaces, "skipping LAN interfaces without a valid Ethernet MAC");
         }
         Ok(Some(update))
     }

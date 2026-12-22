@@ -10,6 +10,7 @@ use landscape_common::{
 use sea_orm::{ActiveValue::Set, DatabaseTransaction, QueryOrder, QuerySelect, entity::prelude::*};
 
 use super::entity as device;
+use crate::provider::SnapshotError;
 use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
 use crate::validator::{RepoValidator, reject};
 
@@ -82,12 +83,20 @@ impl RepoValidator<DeviceTag> for DeviceTagRepository {
         Ok(())
     }
 
-    async fn validate_cross(
+    async fn normalize(
         &self,
-        txn: &DatabaseTransaction,
+        _txn: &DatabaseTransaction,
         tag: &mut DeviceTag,
     ) -> Result<(), DbError> {
         tag.name = tag.name.trim().to_owned();
+        Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        tag: &DeviceTag,
+    ) -> Result<(), DbError> {
         if Entity::find()
             .filter(Column::NameKey.eq(tag.name_key()))
             .filter(Column::Id.ne(tag.id))
@@ -217,14 +226,19 @@ pub(super) async fn validate_tag_ids(
     Ok(())
 }
 
-pub(crate) fn prepare_import(cfg: &mut InitConfig) -> Result<(), DbError> {
+pub(crate) fn prepare_import(cfg: &mut InitConfig) -> Result<(), SnapshotError> {
     let mut index = TagIndex::default();
-    for tag in &cfg.device_tags {
-        index.add(tag)?;
+    for (i, tag) in cfg.device_tags.iter().enumerate() {
+        index.add(tag).map_err(|e| SnapshotError::item("device_tags", i, e))?;
     }
-    for device in &mut cfg.enrolled_devices {
-        device.icon.validate().map_err(reject)?;
-        cfg.device_tags.extend(index.resolve(device)?);
+    for (i, device) in cfg.enrolled_devices.iter_mut().enumerate() {
+        device
+            .icon
+            .validate()
+            .map_err(|e| SnapshotError::at(format!("enrolled_devices[{i}].icon"), reject(e)))?;
+        cfg.device_tags.extend(
+            index.resolve(device).map_err(|e| SnapshotError::item("enrolled_devices", i, e))?,
+        );
     }
     Ok(())
 }

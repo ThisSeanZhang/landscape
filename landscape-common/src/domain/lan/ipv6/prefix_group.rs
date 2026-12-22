@@ -890,7 +890,7 @@ mod tests {
             ad_interval: 300,
             rdnss_link_local_only: false,
             lifetime: 300,
-            ra_flag: ra_flag_default(),
+            ra_flag: RouterFlags::from(0xc0u8),
             prefix_groups: vec![
                 LanPrefixGroupConfig {
                     group_id: "ra-pd".to_string(),

@@ -17,6 +17,12 @@ case_diagnostics() {
     docker exec "$router" ip -d link show type vlan
 }
 
+bind_external_bridge() {
+    local body
+    printf -v body '{"name":"%s","mode":{"t":"interface","iface_name":"%s","create_bridge":false}}' "$1" "$2"
+    router_api services/lan-networks --json "$body" >/dev/null
+}
+
 expect_error() {
     local path=$1 body=$2 status=$3 id=$4 method=${5:-POST} result
     result=$(router_api "$path" --no-fail -X "$method" --json "$body" -w '\n%{http_code}')
@@ -30,8 +36,12 @@ check_zone_adoption() {
     expect_error interfaces/zone '{"iface_name":"br-free","zone":"undefined"}' 409 iface.unmanaged
     router_api interfaces/all | python3 -c '
 import json, sys
-unmanaged = {row["status"]["iface_name"] for row in json.load(sys.stdin)["data"]["unmanaged"]}
-assert {"br-free", "br-zone"} <= unmanaged, unmanaged
+data = json.load(sys.stdin)["data"]
+unmanaged = {row["status"]["iface_name"] for row in data["unmanaged"]}
+assert {"br-free", "br-zone", "br-ext", "br-boot", "br-cpu"} <= unmanaged, unmanaged
+trunk = next(row for row in data["managed"] if row["config"]["name"] == "trunk0")
+assert trunk["status"] is not None, trunk
+assert trunk["config"]["lifecycle"] == "external" and trunk["config"]["zone_type"] == "undefined", trunk
 '
     local request='{"zone":"lan","lifecycle":"external"}' version
     router_api interfaces/manage/br-zone --json "$request"
@@ -52,6 +62,11 @@ assert config["zone_type"] == "lan" and config["update_at"] == float(sys.argv[1]
 }
 
 run_case() {
+    # Direct LAN bindings must leave the bridges unmanaged until explicit adoption.
+    bind_external_bridge "External" br-ext
+    bind_external_bridge "Boot property" br-boot
+    bind_external_bridge "CPU property" br-cpu
+    bind_external_bridge "Zone property" br-zone
     check_zone_adoption
     expect_error interfaces/vlan '{"parent_iface_name":"wan0","vlan_id":41}' 409 iface.vlan_parent_zone
     expect_error interfaces/vlan '{"parent_iface_name":"lan0","vlan_id":10}' 409 lan_network.vid_in_use
@@ -140,4 +155,4 @@ assert not {"uplink", "office"}.intersection(rows)
     bash "$lab_root/lib/check-forward.sh" "$lan_peer" "$wan"
 }
 
-run_single_wan_lab "$case_dir/trunk.toml"
+run_single_wan_lab --external-iface trunk0

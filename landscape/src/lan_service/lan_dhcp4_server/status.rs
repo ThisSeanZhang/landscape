@@ -264,6 +264,11 @@ impl DhcpV4AssignStatus {
             return Some(ip);
         }
 
+        // Equal pool bounds disable dynamic allocation but keep static bindings active.
+        if self.range_capacity == 0 {
+            return None;
+        }
+
         if let Some(DHCPv4ServerOfferedCache { ip, .. }) = self.offered_ip.get(mac_addr) {
             return Some(*ip);
         }
@@ -273,6 +278,7 @@ impl DhcpV4AssignStatus {
             if self.allocated_host.len() as u32 == self.range_capacity
                 && self.clean_expire_ip().is_empty()
             {
+                tracing::error!("dhcp v4 server is full");
                 break;
             }
             let index = seed % self.range_capacity;

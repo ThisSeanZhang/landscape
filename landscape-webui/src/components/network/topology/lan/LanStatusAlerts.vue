@@ -11,7 +11,10 @@ const { refresh } = useLanEditor();
 <template>
   <section
     v-if="
-      store.failed || ifaceStore.loadState === 'failed' || store.status?.pending
+      store.failed ||
+      ifaceStore.loadState === 'failed' ||
+      store.status?.pending ||
+      store.status?.unsupported_ifaces?.length
     "
     class="lan-status"
   >
@@ -26,6 +29,12 @@ const { refresh } = useLanEditor();
     <n-alert v-if="store.status?.pending" type="warning">{{
       t("lan.pending")
     }}</n-alert>
+    <n-alert
+      v-for="iface in store.status?.unsupported_ifaces"
+      :key="iface"
+      type="warning"
+      >{{ t("lan.unsupported_iface", { iface }) }}</n-alert
+    >
   </section>
 </template>
 <style scoped>

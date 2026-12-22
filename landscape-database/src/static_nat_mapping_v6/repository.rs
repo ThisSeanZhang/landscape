@@ -183,7 +183,7 @@ impl RepoValidator<StaticNatMappingV6Config> for StaticNatMappingV6Repository {
         Ok(())
     }
 
-    async fn validate_cross(
+    async fn normalize(
         &self,
         txn: &DatabaseTransaction,
         config: &mut StaticNatMappingV6Config,
@@ -194,6 +194,14 @@ impl RepoValidator<StaticNatMappingV6Config> for StaticNatMappingV6Repository {
             &mut config.wan_iface_name,
         )
         .await?;
+        Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &StaticNatMappingV6Config,
+    ) -> Result<(), DbError> {
         validate_runtime_target_v6(txn, config).await
     }
 }

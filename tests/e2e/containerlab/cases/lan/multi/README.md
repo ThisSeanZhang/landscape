@@ -1,6 +1,6 @@
 # 多 LAN 转发、邻居变化和分流
 
-在仓库根目录运行 `just e2e-lan-multi`。用例使用[多 LAN 拓扑](../../../topologies/lan/multi/README.md)和[分流配置](policy.toml)，由[探针](probe.py)核对实际报文、内核状态及 BPF 表。
+在仓库根目录运行 `just e2e-lan-multi`。[脚本](run.sh)通过 CLI 生成基础配置，首次启动时一并导入[两条孤儿 DHCP 配置](orphans.toml)。[探针](probe.py)通过 API 配置[多 LAN 拓扑](../../../topologies/lan/multi/README.md)的 SLAAC、分流和 DNS 规则，并核对实际报文、内核状态及 BPF 表。重启后只做验证，不重复下发配置。
 
 | 场景 | 通过条件 |
 | --- | --- |

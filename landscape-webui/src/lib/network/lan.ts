@@ -95,6 +95,14 @@ function validIfaceName(name: string) {
   );
 }
 
+function validGatewayMac(mac: string | undefined) {
+  return (
+    !!mac &&
+    /^[a-f\d][02468ace](:[a-f\d]{2}){5}$/i.test(mac) &&
+    mac !== "00:00:00:00:00:00"
+  );
+}
+
 // A direct binding can use an external bridge, including docker0.
 export function directIfaceOptions(devs: NetDev[], topology: LanTopology) {
   const byIndex = new Map(devs.map((d) => [d.index, d]));
@@ -118,7 +126,7 @@ export function directIfaceOptions(devs: NetDev[], topology: LanTopology) {
       disabled:
         used.has(d.name) ||
         d.zone_type === "wan" ||
-        d.dev_type === "ppp" ||
+        (d.present && (d.dev_type !== "ethernet" || !validGatewayMac(d.mac))) ||
         hasInvalidParent(d) ||
         (d.managed && d.zone_type !== "lan") ||
         d.controller_id !== undefined ||
@@ -169,12 +177,7 @@ export function checkNetwork(
       issues.push({ key: "in_use", args: { iface } });
   }
   const mac = network.mac;
-  if (
-    mac &&
-    (!/^[a-f\d][02468ace](:[a-f\d]{2}){5}$/i.test(mac) ||
-      mac === "00:00:00:00:00:00")
-  )
-    issues.push({ key: "mac", args: { name } });
+  if (mac && !validGatewayMac(mac)) issues.push({ key: "mac", args: { name } });
   return issues;
 }
 

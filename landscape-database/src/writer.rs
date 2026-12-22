@@ -225,8 +225,8 @@ where
     }
 
     /// Validated optimistic-lock write: pure `ValidatableConfig` runs first,
-    /// then `RepoValidator` (`check_zone` + `validate_cross`) and the
-    /// conditional write execute atomically inside one transaction.
+    /// then normalization, change and snapshot checks, and the conditional
+    /// write execute atomically inside one transaction.
     pub(crate) async fn checked_write<V>(
         &self,
         validator: &V,
@@ -328,7 +328,9 @@ where
             _ => {}
         }
         validator.check_zone(txn, &config).await?;
+        validator.normalize(txn, &mut config).await?;
         validator.validate_cross(txn, &mut config).await?;
+        validator.validate_snapshot(txn, &config).await?;
         Self::write_inner(txn, config, old, true).await
     }
 

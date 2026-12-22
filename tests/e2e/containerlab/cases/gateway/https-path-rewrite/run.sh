@@ -7,6 +7,21 @@ case_name=gateway/https-path-rewrite
 
 run_case() {
     local backend=$lan_peer
+    router_api gateway/rules --json '{
+        "name": "orders",
+        "enable": true,
+        "domains": ["app.lab.test"],
+        "upstream": {"targets": [{"address": "192.0.2.10", "port": 8080}]},
+        "match_rule": {
+            "t": "host",
+            "path_groups": [{
+                "prefix": "/api",
+                "rewrite_mode": "strip_prefix",
+                "upstream": {"targets": [{"address": "192.0.2.10", "port": 8080}]}
+            }]
+        }
+    }' >/dev/null
+    start_gateway
     wait_for_gateway_https
     # Only the backend holds the per-run response. Its access log records the raw URL.
     printf '%s\n' "$LANDSCAPE_LAB_NAME" | docker exec -i "$backend" sh -ec 'cat > /tmp/orders'
@@ -24,4 +39,4 @@ run_case() {
     fi
 }
 
-run_gateway_lab "$case_dir/rules.toml"
+run_gateway_lab

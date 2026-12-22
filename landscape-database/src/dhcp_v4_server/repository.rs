@@ -1,6 +1,7 @@
 use landscape_common::database::error::DbError;
 use landscape_common::domain::lan::dhcpv4::DhcpConfigError;
 use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
+use landscape_common::domain::wan::link::WanLinkConfigError;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
 };
@@ -86,10 +87,28 @@ impl RepoValidator<DHCPv4ServiceConfig> for DHCPv4ServerRepository {
         crate::lan_network::repository::require_network(txn, config.lan_network_id).await
     }
 
+    // Snapshot imports check the complete set of LAN addresses from the WAN side.
     async fn validate_cross(
         &self,
         txn: &DatabaseTransaction,
         config: &mut DHCPv4ServiceConfig,
+    ) -> Result<(), DbError> {
+        let ip = config.config.server_ip_addr;
+        if config.enable
+            && crate::wan_link::repository::sessions(txn)
+                .await?
+                .iter()
+                .any(|session| session.active_static_ipv4() == Some(ip))
+        {
+            return Err(reject(WanLinkConfigError::LanAddressConflict { ip }));
+        }
+        Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &DHCPv4ServiceConfig,
     ) -> Result<(), DbError> {
         if let Some(conflict_network_id) = check_ip_range_conflict_in(
             txn,

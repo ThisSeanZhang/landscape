@@ -101,6 +101,10 @@ pub(super) async fn plan(manager: &SchemaManager<'_>) -> Result<Vec<PlannedNetwo
         } else if iface.name == "docker0" {
             docker = Some(iface);
         } else if iface.zone_type == "lan" && !iface.excluded(&reserved) {
+            // The legacy LAN zone allows interfaces without a MAC address.
+            // This backfill only sees stored configuration, so it can create a
+            // LAN network even for a TUN device such as tailscale0. The runtime
+            // checks the live interface before using it as a LAN gateway.
             roots.push(iface);
         }
     }

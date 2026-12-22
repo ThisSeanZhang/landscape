@@ -6,7 +6,7 @@ use landscape_common::domain::lan::network::{
     LanNetworkConfig, LanNetworkMemberConfig, LanNetworkMode,
     error::LanNetworkConfigError as Error, svi_name, validate_iface_modes,
 };
-use landscape_common::domain::wan::link::WanLinkVlanConfig;
+use landscape_common::domain::wan::link::{WanLinkConfigError, WanLinkKind, WanLinkVlanConfig};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect,
 };
@@ -361,6 +361,17 @@ pub(super) async fn validate_ownership(
             bridge_ports.insert(name);
         }
         modes.entry(name).or_default().push(m.tagged);
+    }
+    // A PPP device may have no managed iface row while disconnected.
+    for session in crate::wan_link::repository::sessions(txn).await? {
+        if let WanLinkKind::Pppd { ppp_iface_name, .. } = session.kind
+            && (exclusive.contains(ppp_iface_name.as_str())
+                || modes.contains_key(ppp_iface_name.as_str()))
+        {
+            return Err(reject(WanLinkConfigError::PppIfaceConflictsWithExisting {
+                ppp_iface_name,
+            }));
+        }
     }
     if !bridge_ports.is_empty() {
         crate::iface::repository::check_no_vlan_children(txn, |name| bridge_ports.contains(name))

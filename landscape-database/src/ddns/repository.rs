@@ -51,7 +51,7 @@ impl RepoValidator<DdnsJob> for DdnsJobRepository {
     /// WAN sources reference wan links by uuid (`local_wan.link_id`,
     /// `enrolled_device.wan_pd_link_id`); resolve strictly and refresh the
     /// net-iface name mirrors.
-    async fn validate_cross(
+    async fn normalize(
         &self,
         txn: &DatabaseTransaction,
         config: &mut DdnsJob,

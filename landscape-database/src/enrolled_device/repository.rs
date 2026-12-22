@@ -214,23 +214,49 @@ impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
         Ok(())
     }
 
+    async fn normalize(
+        &self,
+        _txn: &DatabaseTransaction,
+        config: &mut EnrolledDevice,
+    ) -> Result<(), DbError> {
+        if let Some(hostname) = &mut config.hostname {
+            *hostname = hostname.trim().to_owned();
+        }
+        Ok(())
+    }
+
     async fn validate_cross(
         &self,
         txn: &DatabaseTransaction,
         config: &mut EnrolledDevice,
     ) -> Result<(), DbError> {
         super::tag::validate_tag_ids(txn, &mut config.tag_ids).await?;
-        if let Some(ref hostname) = config.hostname {
-            let trimmed = hostname.trim().to_string();
-            config.hostname = Some(trimmed.clone());
-
-            if let Some(existing) = find_by_hostname_in(txn, trimmed.clone()).await?
-                && existing.id != config.id
-            {
-                return Err(reject(EnrolledDeviceConfigError::HostnameConflict {
-                    hostname: trimmed,
-                }));
+        if let Some(ipv6) = &config.ipv6 {
+            let old: Option<EnrolledDevice> = EnrolledDeviceEntity::find_by_id(config.id)
+                .one(txn)
+                .await
+                .map_err(DbError::database)?
+                .map(EnrolledDevice::try_from_model)
+                .transpose()?;
+            if should_validate_static_ipv6_suffix(old.and_then(|device| device.ipv6), *ipv6) {
+                validate_static_ipv6_suffix(*ipv6).map_err(reject)?;
             }
+        }
+        Ok(())
+    }
+
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &EnrolledDevice,
+    ) -> Result<(), DbError> {
+        if let Some(hostname) = &config.hostname
+            && let Some(existing) = find_by_hostname_in(txn, hostname.clone()).await?
+            && existing.id != config.id
+        {
+            return Err(reject(EnrolledDeviceConfigError::HostnameConflict {
+                hostname: hostname.clone(),
+            }));
         }
 
         if let (Some(lan_network_id), Some(ipv4)) = (config.lan_network_id, config.ipv4) {
@@ -259,25 +285,14 @@ impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
             }));
         }
 
-        if let Some(ipv6) = &config.ipv6 {
-            let old: Option<EnrolledDevice> = EnrolledDeviceEntity::find_by_id(config.id)
-                .one(txn)
-                .await
-                .map_err(DbError::database)?
-                .map(EnrolledDevice::try_from_model)
-                .transpose()?;
-            if should_validate_static_ipv6_suffix(old.and_then(|device| device.ipv6), *ipv6) {
-                validate_static_ipv6_suffix(*ipv6).map_err(reject)?;
-            }
-
-            if let Some(existing) = find_by_ipv6_in(txn, *ipv6).await?
-                && existing.id != config.id
-            {
-                return Err(reject(EnrolledDeviceConfigError::Ipv6Conflict {
-                    ipv6: *ipv6,
-                    existing_mac: existing.mac,
-                }));
-            }
+        if let Some(ipv6) = &config.ipv6
+            && let Some(existing) = find_by_ipv6_in(txn, *ipv6).await?
+            && existing.id != config.id
+        {
+            return Err(reject(EnrolledDeviceConfigError::Ipv6Conflict {
+                ipv6: *ipv6,
+                existing_mac: existing.mac,
+            }));
         }
 
         Ok(())

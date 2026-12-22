@@ -1,6 +1,8 @@
 # lan/vlan-parent
 
-运行 `just e2e-lan-vlan-parent`。用例复用[单 WAN 拓扑](../../../topologies/lan/single-wan)，在路由器容器内增加未分区的 `trunk0` 测试口。
+运行 `just e2e-lan-vlan-parent`。用例复用[单 WAN 拓扑](../../../topologies/lan/single-wan)。脚本先在路由器容器内创建 Dummy 接口 `trunk0`，再用 `--external-iface trunk0` 将它登记为未分区的外部接口。它用来测试 VLAN 父接口的状态和分区限制，转发流量仍走 `lan0` 和 `wan0`。
+
+路由器启动后，脚本通过 LAN API 分别绑定 `br-ext`、`br-boot`、`br-cpu` 和 `br-zone`。这四个网桥在显式纳管前应保持未纳管，`br-free` 始终不绑定 LAN。
 
 - 在 WAN 口 `wan0` 创建独立 VLAN，或在 LAN 口 `lan0` 复用 LAN 的 VID 10，均应返回 409。内核和配置中均不应残留子接口。
 - 已加入 LAN 网桥的 `lan0` 可以创建独立的 `lan0.41`，新建和手动重建后子接口均应处于 UP 状态。离开 LAN 前仍须解除原有 LAN 关联。加入自定义网桥的接口不能创建 VLAN。

@@ -8,6 +8,7 @@ export default {
   "dhcp.range_start_out_of_subnet": "地址池起始 IP ({ip}) 不在 /{mask} 子网内",
   "dhcp.range_start_equals_server_ip":
     "地址池起始 IP ({ip}) 不能与服务端 IP 相同",
+  "dhcp.range_includes_server_ip": "DHCP 地址池不能包含服务端 IP ({ip})",
   "dhcp.range_end_out_of_subnet": "地址池结束 IP ({ip}) 不在 /{mask} 子网内",
   "dhcp.invalid_range_order":
     "地址池结束 IP ({end}) 必须大于或等于起始 IP ({start})",

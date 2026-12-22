@@ -7,7 +7,7 @@ use clap::{Args, ValueEnum};
 
 use crate::domain::wan::pppd::PPPoEPlugin;
 
-use super::{DEFAULT_LAN_IP, DEFAULT_PPPD_IFACE, DEFAULT_PPPOE_MTU};
+use super::{DEFAULT_PPPD_IFACE, DEFAULT_PPPOE_MTU};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 pub enum WanMode {
@@ -17,6 +17,11 @@ pub enum WanMode {
     Pppoe,
     Pppd,
     None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LanIpv6Mode {
+    Slaac,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
@@ -50,10 +55,9 @@ impl From<PppdPluginArg> for PPPoEPlugin {
 ///
 /// Interface names are always explicit; no interface probing is performed.
 ///
-/// The topology is driven solely by which interface names are passed:
-/// WAN + LAN network (both given, the default), WAN-only (omit `--lan-iface`),
-/// LAN-only (omit `--wan-iface`) or empty (omit both). Flags belonging to an
-/// absent side are silently ignored.
+/// Pass `--wan-iface` to configure a WAN and `--lan-name` to configure a LAN.
+/// Flags belonging to an absent side are silently ignored. Use
+/// `--external-iface` independently to register unassigned interfaces.
 #[derive(Args, Debug, Clone)]
 pub struct ConfigCliArgs {
     /// Print the generated TOML to stdout instead of writing a file
@@ -77,28 +81,52 @@ pub struct ConfigCliArgs {
     #[arg(long, value_name = "PASS")]
     pub admin_pass: Option<String>,
 
+    /// Register an externally created interface without assigning it to WAN
+    /// or LAN (repeatable). Landscape does not create this device.
+    #[arg(long, value_name = "NAME")]
+    pub external_iface: Vec<String>,
+
     // ── WAN ──────────────────────────────────────────────────────────────
     /// WAN physical interface name (omit to skip the WAN side entirely;
     /// related flags are then ignored)
     #[arg(long, value_name = "NAME")]
     pub wan_iface: Option<String>,
 
-    /// WAN address acquisition mode (`none` registers the interface without
-    /// configuring an address)
+    /// Single WAN VLAN tag (1-4094, unsupported with pppd)
+    #[arg(long, value_name = "VID")]
+    pub wan_vid: Option<u16>,
+
+    /// Priority for --wan-vid (0-7, default: 0)
+    #[arg(long, value_name = "PCP")]
+    pub wan_pcp: Option<u8>,
+
+    /// WAN IPv4 mode (`none` skips IPv4 and still allows --wan-pd)
     #[arg(long, value_enum, default_value_t = WanMode::Dhcp)]
     pub wan_mode: WanMode,
 
-    /// Static WAN address, e.g. 203.0.113.2/24
+    /// WAN IPv4 address for --wan-mode static, e.g. 203.0.113.2/24
     #[arg(long, value_name = "CIDR")]
     pub wan_ip: Option<String>,
 
-    /// Static WAN default gateway
+    /// Default gateway for --wan-mode static
     #[arg(long, value_name = "IP")]
     pub wan_gateway: Option<Ipv4Addr>,
 
-    /// Static WAN IPv6 address
+    /// IPv6 address for --wan-mode static
     #[arg(long, value_name = "ADDR")]
     pub wan_ipv6: Option<Ipv6Addr>,
+
+    /// Enable DHCPv6 prefix delegation on the WAN, independently of IPv4
+    #[arg(long)]
+    pub wan_pd: bool,
+
+    /// Expected prefix length for --wan-pd (56-64, default: 60)
+    #[arg(long, value_name = "LEN")]
+    pub wan_pd_len: Option<u8>,
+
+    /// Unicast MAC for the --wan-pd client ID (default: generated once per configuration)
+    #[arg(long, value_name = "MAC")]
+    pub wan_pd_mac: Option<String>,
 
     /// Do not install a default route for the WAN interface
     #[arg(long)]
@@ -116,7 +144,7 @@ pub struct ConfigCliArgs {
     #[arg(long, value_name = "NAME")]
     pub pppoe_ac_name: Option<String>,
 
-    /// MTU for native --wan-mode pppoe
+    /// MTU for native --wan-mode pppoe (576-1492)
     #[arg(long, value_name = "MTU", default_value_t = DEFAULT_PPPOE_MTU)]
     pub pppoe_mtu: u32,
 
@@ -135,24 +163,37 @@ pub struct ConfigCliArgs {
     pub static_nat: Vec<String>,
 
     // ── LAN ──────────────────────────────────────────────────────────────
-    /// LAN network name (omit to skip the LAN side entirely;
-    /// related flags are then ignored)
-    #[arg(long, value_name = "NAME")]
-    pub lan_iface: Option<String>,
+    /// LAN network name. Also used as the bridge name unless --lan-vid is set.
+    /// Omit to skip the LAN side and ignore related flags.
+    #[arg(long, alias = "lan-iface", value_name = "NAME")]
+    pub lan_name: Option<String>,
 
-    /// LAN gateway address, e.g. 192.168.5.1/24 (ignored without --lan-iface)
-    #[arg(long, value_name = "CIDR", default_value = DEFAULT_LAN_IP)]
-    pub lan_ip: String,
+    /// Use VLAN filtering on the shared LAN bridge (VID 1-4094, PCP 0)
+    /// instead of creating a dedicated bridge
+    #[arg(long, value_name = "VID")]
+    pub lan_vid: Option<u16>,
+
+    /// LAN gateway address managed by DHCPv4 (default: 192.168.5.1/24)
+    #[arg(long, value_name = "CIDR")]
+    pub lan_ip: Option<String>,
 
     /// Untagged LAN member interface (repeatable)
     #[arg(long = "lan-member", value_name = "NAME")]
     pub lan_member: Vec<String>,
 
-    /// Disable the LAN DHCPv4 server
+    /// Tagged LAN member interface (repeatable, requires --lan-vid)
+    #[arg(long, value_name = "NAME")]
+    pub lan_tagged_member: Vec<String>,
+
+    /// Advertise a /64 from --wan-pd on the LAN (requires a /56 to /63 delegation)
+    #[arg(long, value_enum)]
+    pub lan_ipv6: Option<LanIpv6Mode>,
+
+    /// Skip DHCPv4 and its IPv4 address. Conflicts with --lan-ip, --lan-dhcp-range and --lan-dhcp-lease.
     #[arg(long)]
     pub no_lan_dhcp: bool,
 
-    /// DHCPv4 pool range: <start> or <start>-<end>
+    /// DHCPv4 pool: <start> or <start>-<end>. The end is exclusive. Exclude the LAN gateway.
     #[arg(long, value_name = "RANGE")]
     pub lan_dhcp_range: Option<String>,
 
@@ -161,8 +202,9 @@ pub struct ConfigCliArgs {
     pub lan_dhcp_lease: Option<u32>,
 
     // ── Services ─────────────────────────────────────────────────────────
-    /// Services to enable (comma separated): nat, firewall, mss-clamp, route-wan, route-lan
-    /// (mss-clamp is enabled by default only for pppoe/pppd)
+    /// Services to enable (comma separated): nat, firewall, mss-clamp, route-wan, route-lan, time.
+    /// Time synchronization is global and follows the system default when omitted.
+    /// MSS clamping is enabled by default only for pppoe/pppd.
     #[arg(long, value_delimiter = ',', value_name = "LIST")]
     pub enable: Vec<String>,
 
@@ -179,11 +221,17 @@ impl Default for ConfigCliArgs {
             force: false,
             admin_user: None,
             admin_pass: None,
+            external_iface: Vec::new(),
             wan_iface: None,
+            wan_vid: None,
+            wan_pcp: None,
             wan_mode: WanMode::Dhcp,
             wan_ip: None,
             wan_gateway: None,
             wan_ipv6: None,
+            wan_pd: false,
+            wan_pd_len: None,
+            wan_pd_mac: None,
             no_wan_default_route: false,
             pppoe_username: None,
             pppoe_password: None,
@@ -192,9 +240,12 @@ impl Default for ConfigCliArgs {
             pppd_iface: DEFAULT_PPPD_IFACE.to_string(),
             pppd_plugin: PppdPluginArg::RpPppoe,
             static_nat: Vec::new(),
-            lan_iface: None,
-            lan_ip: DEFAULT_LAN_IP.to_string(),
+            lan_name: None,
+            lan_vid: None,
+            lan_ip: None,
             lan_member: Vec::new(),
+            lan_tagged_member: Vec::new(),
+            lan_ipv6: None,
             no_lan_dhcp: false,
             lan_dhcp_range: None,
             lan_dhcp_lease: None,

@@ -54,6 +54,15 @@ check_healthy() {
 
 run_case() {
     local before after expected limit=10
+    configure_redial_dns "PPPd redial" <<'JSON'
+{
+    "remark": "Beyond the IPCP peer route",
+    "mode": {"t": "plaintext"},
+    "ips": ["203.0.113.53"],
+    "port": 8053,
+    "use_experimental_pool": true
+}
+JSON
     docker exec "$lan_peer" ip addr add 192.0.2.10/24 dev eth1
     docker exec "$lan_peer" ip route add default via 192.0.2.1
     before=$(wait_ppp 198.51.100.2)
@@ -104,5 +113,5 @@ run_case() {
     check_healthy "$expected" "$limit"
     echo "PASS: $case_name (reproduce=$reproduce, scenario=$scenario)"
 }
-layout="$lab_root/topologies/pppoe/single-wan"
-run_lab "$layout/topology.clab.yml" "$layout/pppd.toml" client "$case_dir/landscape_init.toml"
+
+run_pppd_lab

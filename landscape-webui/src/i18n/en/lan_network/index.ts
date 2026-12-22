@@ -47,6 +47,8 @@ export default {
   load_failed: "Could not load the topology or interfaces.",
   stale: "This LAN has changed. Discard your edits to reload it.",
   pending: "Configuration saved. Landscape will retry the kernel update.",
+  unsupported_iface:
+    "The LAN on {iface} is unavailable. It requires an Ethernet interface with a valid unicast MAC address. Your settings have been kept.",
   empty: "No LANs yet. Create one to assign interfaces.",
   name: "Network name",
   name_placeholder: "e.g. Office or Guest",

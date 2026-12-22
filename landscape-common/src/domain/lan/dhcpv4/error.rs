@@ -34,6 +34,10 @@ pub enum DhcpConfigError {
     #[api_error(id = "dhcp.range_start_equals_server_ip", status = 422)]
     RangeStartEqualsServerIp { ip: Ipv4Addr },
 
+    #[error("DHCP address pool must exclude server_ip_addr ({ip})")]
+    #[api_error(id = "dhcp.range_includes_server_ip", status = 422)]
+    RangeIncludesServerIp { ip: Ipv4Addr },
+
     #[error("ip_range_end ({ip}) is not in the /{mask} subnet")]
     #[api_error(id = "dhcp.range_end_out_of_subnet", status = 422)]
     RangeEndOutOfSubnet { ip: Ipv4Addr, mask: u8 },

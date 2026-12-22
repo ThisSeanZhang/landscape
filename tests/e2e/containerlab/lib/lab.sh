@@ -76,9 +76,13 @@ start_router() {
     done
 }
 
-run_lab() {
-    local source_topology=$1 init_config=$2 lan_node=$3
-    local build_dir binary version
+generate_init_config() {
+    docker exec "$router" landscape-webserver config --stdout "$@"
+}
+
+run_lab_with_config() {
+    local source_topology=$1 lan_node=$2 render_config=$3
+    local build_dir binary
     cd "$lab_root/../../.."
     work=$(mktemp -d)
     export LANDSCAPE_LAB_NAME="ld-e2e-$(cat /proc/sys/kernel/random/uuid)"
@@ -116,10 +120,8 @@ run_lab() {
     # Use a private bpffs and container-local config/SQLite on each run.
     docker exec "$router" mount -t bpf bpf /sys/fs/bpf
     docker exec "$router" mkdir -p /var/lib/landscape
-    version=$(docker exec "$router" landscape-webserver --version)
-    printf 'version = "%s"\n' "${version##* }" > landscape_init.toml
-    # A case can append its own tables after the topology's base configuration.
-    cat "$init_config" "${@:4}" >> landscape_init.toml
+    # Keep the exact snapshot used by the router available to host-side probes.
+    "$render_config" "${@:4}" > landscape_init.toml
     docker cp landscape_init.toml "$router:/var/lib/landscape/"
     start_router
     run_case

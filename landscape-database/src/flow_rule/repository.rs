@@ -324,7 +324,7 @@ impl RepoValidator<FlowConfig> for FlowConfigRepository {
         Ok(())
     }
 
-    async fn validate_cross(
+    async fn normalize(
         &self,
         txn: &DatabaseTransaction,
         config: &mut FlowConfig,
@@ -346,7 +346,14 @@ impl RepoValidator<FlowConfig> for FlowConfigRepository {
                 }
             }
         }
+        Ok(())
+    }
 
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &FlowConfig,
+    ) -> Result<(), DbError> {
         let modes: Vec<_> = config.flow_match_rules.iter().map(|r| r.mode.clone()).collect();
 
         validate_modes_resolvable(txn, &modes).await?;

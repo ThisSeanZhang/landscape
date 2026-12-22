@@ -29,10 +29,16 @@ struct PreparedGatewayRules {
 
 impl PreparedGatewayRules {
     fn compile(rules: &mut [HttpUpstreamRuleConfig]) -> Result<Self, GatewayRuleConfigError> {
+        Self::compile_indexed(rules).map_err(|(_, error)| error)
+    }
+
+    fn compile_indexed(
+        rules: &mut [HttpUpstreamRuleConfig],
+    ) -> Result<Self, (Option<usize>, GatewayRuleConfigError)> {
         normalize_persisted_gateway_rules(rules);
-        validate_persisted_gateway_rules(rules)?;
+        validate_persisted_gateway_rules(rules).map_err(|(index, e)| (Some(index), e))?;
         Ok(Self {
-            routes: PreparedRoutes::compile(rules)?,
+            routes: PreparedRoutes::compile(rules).map_err(|e| (None, e))?,
             // An execution-disabled build must clear previously advertised domains.
             dns_batch: build_gateway_dynamic_dns_redirect_batch(if cfg!(feature = "gateway") {
                 rules
@@ -48,8 +54,8 @@ impl PreparedGatewayRules {
 /// The caller receives canonical persisted values, including SNI header policy.
 pub fn prepare_gateway_rules_for_import(
     rules: &mut [HttpUpstreamRuleConfig],
-) -> Result<(), GatewayRuleConfigError> {
-    PreparedGatewayRules::compile(rules).map(|_| ())
+) -> Result<(), (Option<usize>, GatewayRuleConfigError)> {
+    PreparedGatewayRules::compile_indexed(rules).map(|_| ())
 }
 
 #[derive(Clone)]

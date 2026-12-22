@@ -782,14 +782,9 @@ pub fn gen_offer(server: &mut DHCPv4Server, frame: &DhcpV4Message) -> Option<Dhc
 
     apply_custom_and_filter(&mut reply, custom_opts, &filter_set);
 
-    let hostname = get_hostname(frame);
-    if let Some(client_addr) = server.offer_ip(&chaddr, hostname) {
-        reply.set_yiaddr(client_addr);
-        Some(reply)
-    } else {
-        tracing::error!("dhcp v4 server is full");
-        None
-    }
+    let client_addr = server.offer_ip(&chaddr, get_hostname(frame))?;
+    reply.set_yiaddr(client_addr);
+    Some(reply)
 }
 
 fn gen_ack(
@@ -1263,6 +1258,33 @@ mod tests {
         )
         .await;
         assert!(!handled);
+    }
+
+    #[test]
+    fn empty_pool_only_serves_clients_with_static_bindings() {
+        let mut config = DHCPv4ServerConfig::default();
+        config.ip_range_end = Some(config.ip_range_start);
+        config.validate().unwrap();
+
+        let bound = [0x02, 0, 0, 0, 0, 1];
+        let ip = Ipv4Addr::new(192, 168, 5, 10);
+        let device = serde_json::from_value(serde_json::json!({
+            "mac": MacAddr::from(bound), "name": "printer", "ipv4": ip
+        }))
+        .unwrap();
+        let mut server = DHCPv4Server::init_with_enrolled(config, None, vec![device]);
+
+        let unbound = message_with_hlen(6, &[0x02, 0, 0, 0, 0, 2]);
+        assert!(gen_offer(&mut server, &unbound).is_none());
+
+        let mut request = message_with_hlen(6, &bound);
+        let offer = gen_offer(&mut server, &request).unwrap();
+        assert_eq!(offer.yiaddr(), ip);
+        request.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Request));
+        request.opts_mut().insert(DhcpV4Option::RequestedIpAddress(ip));
+        let ack = gen_ack(&mut server, &request, 1, None, &NoopMacBindingDataplane).unwrap();
+        assert_eq!(ack.opts().msg_type(), Some(DhcpV4MessageType::Ack));
+        assert_eq!(ack.yiaddr(), ip);
     }
 
     #[test]
