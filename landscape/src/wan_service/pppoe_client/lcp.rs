@@ -94,6 +94,14 @@ pub(crate) async fn run(
     run_lcp(config, &ctx, &mut io, &mut link, tx, status_rx).await
 }
 
+/// Frame I/O channels for an LCP phase: session receive path, link
+/// state, and the raw frame transmit channel.
+struct LcpIo<'a, 'rx> {
+    rx: &'a mut PppoeRx<'rx>,
+    link: &'a mut PppoeLink,
+    tx: &'a mut mpsc::Sender<Vec<u8>>,
+}
+
 pub(crate) async fn run_lcp(
     config: &PPPoEClientConfig,
     ctx: &SessionCtx,
@@ -102,7 +110,8 @@ pub(crate) async fn run_lcp(
     tx: &mut mpsc::Sender<Vec<u8>>,
     status_rx: &ServiceHandle,
 ) -> PppoeResult<LcpPhaseResult> {
-    run_lcp_inner(config, ctx, None, None, rx, link, tx, status_rx).await
+    let io = LcpIo { rx, link, tx };
+    run_lcp_inner(config, ctx, None, None, io, status_rx).await
 }
 
 /// Re-enter the LCP phase within an established PPPoE session after the
@@ -124,7 +133,8 @@ pub(crate) async fn run_lcp_renegotiation(
         session_id: previous.session_id,
         server_mac: previous.server_mac.clone(),
     };
-    run_lcp_inner(config, &ctx, Some(previous), Some(initial_raw), rx, link, tx, status_rx).await
+    let io = LcpIo { rx, link, tx };
+    run_lcp_inner(config, &ctx, Some(previous), Some(initial_raw), io, status_rx).await
 }
 
 async fn run_lcp_inner(
@@ -132,11 +142,10 @@ async fn run_lcp_inner(
     ctx: &SessionCtx,
     previous: Option<&LcpPhaseResult>,
     initial_raw: Option<Vec<u8>>,
-    rx: &mut PppoeRx<'_>,
-    link: &mut PppoeLink,
-    tx: &mut mpsc::Sender<Vec<u8>>,
+    io: LcpIo<'_, '_>,
     status_rx: &ServiceHandle,
 ) -> PppoeResult<LcpPhaseResult> {
+    let LcpIo { rx, link, tx } = io;
     let magic_number = previous.map(|prev| prev.magic_number).unwrap_or_else(|| {
         SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as u32
     });
