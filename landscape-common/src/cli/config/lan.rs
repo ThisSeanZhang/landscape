@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::{
-    ConfigCliArgs, ConfigCliError,
+    ConfigCliArgs, ConfigCliError, DEFAULT_LAN_IP,
     generate::{external_iface, parse_ipv4_cidr},
 };
 
@@ -25,6 +25,9 @@ impl ConfigCliArgs {
         let Some(name) = &self.lan_name else {
             return Ok(());
         };
+        if self.no_lan_dhcp && self.lan_ip.is_some() {
+            return Err(ConfigCliError::LanIpWithoutDhcp);
+        }
         let mode = match self.lan_vid {
             Some(vid @ VLAN_ID_MIN..=VLAN_ID_MAX) => LanNetworkMode::VlanFiltering { vid, pcp: 0 },
             Some(vid) => return Err(ConfigCliError::InvalidLanVid(vid)),
@@ -70,7 +73,8 @@ impl ConfigCliArgs {
         lan_network_id: uuid::Uuid,
         now: f64,
     ) -> Result<DHCPv4ServiceConfig, ConfigCliError> {
-        let (server_ip, network_mask) = parse_ipv4_cidr(&self.lan_ip)?;
+        let (server_ip, network_mask) =
+            parse_ipv4_cidr(self.lan_ip.as_deref().unwrap_or(DEFAULT_LAN_IP))?;
         let (ip_range_start, ip_range_end) = match &self.lan_dhcp_range {
             Some(range) => parse_dhcp_range(range)?,
             None => (default_dhcp_range_start(server_ip, network_mask), None),

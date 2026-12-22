@@ -129,6 +129,10 @@ assert_has "pppoe: model" "$OUT" \
 assert_has "pppoe: mss-clamp on wan" "$OUT" 'clamp_size = 1492'
 assert_not_has "pppoe: no pppd block" "$OUT" 't = "pppd"'
 
+run "pppoe custom mtu" 0 --wan-iface eth0 --wan-mode pppoe \
+  --pppoe-username u --pppoe-password p --pppoe-mtu 1480 --stdout
+assert_has "pppoe: custom mtu preserved" "$OUT" 'requested_mru = 1480'
+
 run "pppd" 0 --wan-iface eth0 --lan-name br_lan --wan-mode pppd \
   --pppoe-username u --pppoe-password p --pppd-iface ppp9 --pppd-plugin pppoe --stdout
 assert_has "pppd: service block" "$OUT" \
@@ -261,6 +265,9 @@ echo "== silent ignore (absent side) =="
 run "lan-only via omitted wan-iface" 0 --lan-name br_lan --stdout
 assert_not_has "lan-only: no wan side" "$OUT" 'zone_type = "wan"' '[[wan_links]]' '[[route_wans]]'
 assert_has "lan-only: route-lan kept" "$OUT" 'enable_routing = true'
+run "lan without dhcp" 0 --lan-name Home --no-lan-dhcp --stdout
+assert_has "lan without dhcp: network kept" "$OUT" '[[lan_networks]]'
+assert_not_has "lan without dhcp: no server" "$OUT" '[[dhcpv4_services]]'
 run "empty config" 0 --stdout
 assert_has "empty: version kept" "$OUT" 'version ='
 assert_not_has "empty: nothing generated" "$OUT" \
@@ -280,6 +287,8 @@ assert_has "none+iface: wan registered" "$OUT" 'name = "eth0"' 'zone_type = "wan
 assert_not_has "none+iface: no address config" "$OUT" 't = "dhcp_client"' 't = "static"' 't = "ipcp"'
 
 echo "== validation errors =="
+run "lan ip without dhcp" 1 --lan-name Home --lan-ip 192.0.2.1/24 --no-lan-dhcp --stdout
+assert_has "lan ip without dhcp error" "$OUT" "--lan-ip" "--no-lan-dhcp"
 run "empty admin-user" 1 --wan-iface eth0 --lan-name br_lan --admin-user ""
 assert_has "empty admin-user msg" "$OUT" "must not be empty"
 run "invalid static-nat" 1 --wan-iface eth0 --static-nat 22
@@ -299,6 +308,9 @@ run "static missing gateway" 1 --wan-iface eth0 --lan-name br_lan --wan-mode sta
 assert_has "static missing gw msg" "$OUT" "--wan-gateway is required"
 run "pppoe missing creds" 1 --wan-iface eth0 --lan-name br_lan --wan-mode pppoe
 assert_has "pppoe creds msg" "$OUT" "--pppoe-username"
+run "pppoe mtu overflow" 1 --wan-iface eth0 --wan-mode pppoe \
+  --pppoe-username u --pppoe-password p --pppoe-mtu 70000 --stdout
+assert_has "pppoe mtu error" "$OUT" "--pppoe-mtu" "576" "1492" "70000"
 run "unknown service" 1 --wan-iface eth0 --lan-name br_lan --enable dns
 assert_has "unknown service msg" "$OUT" "unknown service 'dns'"
 run "conflicting service" 1 --wan-iface eth0 --lan-name br_lan --enable nat --disable nat

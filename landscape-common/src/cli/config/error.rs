@@ -12,6 +12,8 @@ pub enum ConfigCliError {
     MissingWanGateway,
     #[error("--pppoe-username and --pppoe-password are required for --wan-mode {0}")]
     MissingPppoeCredentials(&'static str),
+    #[error("--pppoe-mtu must be between 576 and 1492, got {0}")]
+    InvalidPppoeMtu(u32),
     #[error("invalid CIDR '{0}', expected <ip>/<prefix>")]
     InvalidCidr(String),
     #[error("invalid IP address '{0}'")]
@@ -32,6 +34,10 @@ pub enum ConfigCliError {
     InvalidStaticNatConfig(String),
     #[error("--lan-vid must be between 1 and 4094, got {0}")]
     InvalidLanVid(u16),
+    #[error(
+        "--lan-ip cannot be used with --no-lan-dhcp because DHCPv4 manages the LAN IPv4 address"
+    )]
+    LanIpWithoutDhcp,
     #[error("LAN member interface '{0}' must differ from --wan-iface and the LAN bridge")]
     InvalidLanMember(String),
     #[error("invalid DHCP configuration: {0}")]

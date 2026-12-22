@@ -183,7 +183,7 @@ mod tests {
     fn config_cli_defaults_are_locked() {
         let args = ConfigCliArgs::default();
         assert_eq!(args.wan_mode, WanMode::Dhcp);
-        assert_eq!(args.lan_ip, "192.168.5.1/24");
+        assert_eq!(super::DEFAULT_LAN_IP, "192.168.5.1/24");
         assert_eq!(args.lan_vid, None);
         assert_eq!(args.pppoe_mtu, 1492);
         assert_eq!(args.pppd_iface, "ppp0");

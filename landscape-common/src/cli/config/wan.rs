@@ -130,10 +130,14 @@ impl ConfigCliArgs {
             }
             WanMode::Pppoe => {
                 let (username, password) = self.pppoe_credentials("pppoe")?;
+                let requested_mru = match self.pppoe_mtu {
+                    mtu @ 576..=1492 => mtu as u16,
+                    mtu => return Err(ConfigCliError::InvalidPppoeMtu(mtu)),
+                };
                 link.session.kind = WanLinkKind::PppoeNative {
                     username,
                     password,
-                    requested_mru: u16::try_from(self.pppoe_mtu).unwrap_or(1492),
+                    requested_mru,
                     ac_name: self.pppoe_ac_name.clone(),
                     lcp_echo_interval: None,
                     redial_backoff_base_secs: None,

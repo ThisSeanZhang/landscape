@@ -7,7 +7,7 @@ use clap::{Args, ValueEnum};
 
 use crate::domain::wan::pppd::PPPoEPlugin;
 
-use super::{DEFAULT_LAN_IP, DEFAULT_PPPD_IFACE, DEFAULT_PPPOE_MTU};
+use super::{DEFAULT_PPPD_IFACE, DEFAULT_PPPOE_MTU};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 pub enum WanMode {
@@ -120,7 +120,7 @@ pub struct ConfigCliArgs {
     #[arg(long, value_name = "NAME")]
     pub pppoe_ac_name: Option<String>,
 
-    /// MTU for native --wan-mode pppoe
+    /// MTU for native --wan-mode pppoe (576-1492)
     #[arg(long, value_name = "MTU", default_value_t = DEFAULT_PPPOE_MTU)]
     pub pppoe_mtu: u32,
 
@@ -149,15 +149,15 @@ pub struct ConfigCliArgs {
     #[arg(long, value_name = "VID")]
     pub lan_vid: Option<u16>,
 
-    /// LAN gateway address, e.g. 192.168.5.1/24 (ignored without --lan-name)
-    #[arg(long, value_name = "CIDR", default_value = DEFAULT_LAN_IP)]
-    pub lan_ip: String,
+    /// LAN gateway address managed by DHCPv4 (default: 192.168.5.1/24)
+    #[arg(long, value_name = "CIDR")]
+    pub lan_ip: Option<String>,
 
     /// Untagged LAN member interface (repeatable)
     #[arg(long = "lan-member", value_name = "NAME")]
     pub lan_member: Vec<String>,
 
-    /// Disable the LAN DHCPv4 server
+    /// Skip the LAN DHCPv4 server and its IPv4 address. Conflicts with --lan-ip.
     #[arg(long)]
     pub no_lan_dhcp: bool,
 
@@ -205,7 +205,7 @@ impl Default for ConfigCliArgs {
             static_nat: Vec::new(),
             lan_name: None,
             lan_vid: None,
-            lan_ip: DEFAULT_LAN_IP.to_string(),
+            lan_ip: None,
             lan_member: Vec::new(),
             no_lan_dhcp: false,
             lan_dhcp_range: None,

@@ -24,7 +24,7 @@ async fn generated_single_wan_config_passes_startup_import() {
         lan_name: Some("Home".into()),
         lan_vid: Some(10),
         lan_member: vec!["lan0".into()],
-        lan_ip: "192.0.2.1/24".into(),
+        lan_ip: Some("192.0.2.1/24".into()),
         lan_dhcp_range: Some("192.0.2.100-192.0.2.150".into()),
         lan_dhcp_lease: Some(600),
         ..Default::default()

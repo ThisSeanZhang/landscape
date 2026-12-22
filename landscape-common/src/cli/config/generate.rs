@@ -147,7 +147,7 @@ pub(super) fn parse_ipv4_cidr(raw: &str) -> Result<(Ipv4Addr, u8), ConfigCliErro
 mod tests {
     use super::*;
     use crate::{
-        cli::config::{DEFAULT_PPPD_IFACE, DEFAULT_PPPOE_MTU},
+        cli::config::{DEFAULT_LAN_IP, DEFAULT_PPPD_IFACE, DEFAULT_PPPOE_MTU},
         domain::lan::network::LanNetworkMode,
         domain::static_nat::{config::StaticMapPair, config4::StaticNatV4Target},
         domain::wan::{
@@ -346,7 +346,7 @@ mod tests {
             },
             ConfigCliArgs {
                 wan_iface: Some("eth0".to_string()),
-                lan_ip: "10.0.0.1/24".to_string(),
+                lan_ip: Some("10.0.0.1/24".to_string()),
                 ..Default::default()
             },
         ];
@@ -629,6 +629,31 @@ mod tests {
     }
 
     #[test]
+    fn native_pppoe_validates_mtu_before_narrowing() {
+        let mut args = ConfigCliArgs {
+            wan_mode: WanMode::Pppoe,
+            pppoe_username: Some("user".into()),
+            pppoe_password: Some("pass".into()),
+            ..base_args()
+        };
+        for mtu in [0, 575, 1493, 70_000, u32::MAX] {
+            args.pppoe_mtu = mtu;
+            assert!(matches!(
+                args.build_init_config(),
+                Err(ConfigCliError::InvalidPppoeMtu(value)) if value == mtu
+            ));
+        }
+        for mtu in [576, 1480, 1492] {
+            args.pppoe_mtu = mtu;
+            let init = args.build_init_config().unwrap();
+            assert!(matches!(
+                init.wan_links[0].session.kind,
+                WanLinkKind::PppoeNative { requested_mru, .. } if u32::from(requested_mru) == mtu
+            ));
+        }
+    }
+
+    #[test]
     fn pppd_mode_builds_pppd_link_and_targets_ppp_iface() {
         let mut args = base_args();
         args.wan_mode = WanMode::Pppd;
@@ -837,7 +862,19 @@ mod tests {
         let mut args = base_args();
         args.no_lan_dhcp = true;
         let init = args.build_init_config().unwrap();
+        assert_eq!(init.lan_networks.len(), 1);
         assert!(init.dhcpv4_services.is_empty());
+    }
+
+    #[test]
+    fn explicit_lan_ip_requires_dhcp_even_when_equal_to_default() {
+        let mut args = base_args();
+        args.no_lan_dhcp = true;
+        args.lan_ip = Some(DEFAULT_LAN_IP.into());
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::LanIpWithoutDhcp)));
+
+        args.lan_name = None;
+        assert!(args.build_init_config().unwrap().lan_networks.is_empty());
     }
 
     #[test]
