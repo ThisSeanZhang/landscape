@@ -20,7 +20,7 @@ use h2::client::SendRequest;
 use hickory_proto::op::{DnsRequestOptions, Message, Query};
 use http::header::{ACCEPT, AGE, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{Request, Response, Version};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 use crate::upstream::native::mark::MarkRuntimeProvider;
 use crate::upstream::native::traits::{DnsConn, DnsConnError, DnsConnector, DnsTransport};
@@ -71,15 +71,26 @@ impl DnsConnector for DohConnector {
 
         let mut builder = h2::client::Builder::new();
         builder.enable_push(false);
-        let (send_request, connection) = builder
+        let (send_request, mut connection) = builder
             .handshake(stream)
             .await
             .map_err(|e| DnsConnError::Io(format!("h2 handshake failed: {e}")))?;
+        let ping_pong = connection.ping_pong();
         tokio::spawn(async move {
             if let Err(e) = connection.await {
                 tracing::warn!("DoH h2 connection failed: {e}");
             }
         });
+        // The server's SETTINGS precede its PONG, so the pong marks the point
+        // where its stream limit is known. Dialing does not wait for it.
+        let (settled_tx, settled) = watch::channel(false);
+        if let Some(mut ping_pong) = ping_pong {
+            tokio::spawn(async move {
+                if ping_pong.ping(h2::Ping::opaque()).await.is_ok() {
+                    let _ = settled_tx.send(true);
+                }
+            });
+        }
 
         Ok(Arc::new(DohConn {
             h2: send_request,
@@ -90,6 +101,7 @@ impl DnsConnector for DohConnector {
             ip: self.addr.ip(),
             cap: Arc::new(Semaphore::new(self.max_active_requests.max(1))),
             in_flight: AtomicUsize::new(0),
+            settled,
         }))
     }
 
@@ -134,6 +146,40 @@ struct DohConn {
     /// `SETTINGS_MAX_CONCURRENT_STREAMS` (see [`DohConn::query`]): the
     /// semaphore alone cannot see a peer limit below our own cap.
     in_flight: AtomicUsize,
+    /// Turns true once the server's initial SETTINGS have been applied.
+    settled: watch::Receiver<bool>,
+}
+
+impl DohConn {
+    /// The refusal for the `position`-th concurrent query, if the peer's
+    /// stream limit leaves no room for it.
+    fn over_peer_limit(&self, position: usize) -> Option<DnsConnError> {
+        match self.h2.current_max_send_streams() {
+            // A peer advertising zero concurrent streams is refusing all
+            // service (a broken or hostile deployment): that is a
+            // connectivity-level fault and must surface as the
+            // health-counted `Internal` class, so the pool can flip
+            // offline and probe for recovery. Capacity above zero stays
+            // the capacity class, which never counts against health.
+            0 => Some(DnsConnError::Internal(
+                "upstream advertises SETTINGS_MAX_CONCURRENT_STREAMS=0".into(),
+            )),
+            limit if position > limit => Some(DnsConnError::NoConnections),
+            _ => None,
+        }
+    }
+
+    /// Resolves when the initial SETTINGS turn out to leave no room for a
+    /// query admitted before they arrived. h2 parks such a stream without
+    /// sending it, which would otherwise age into a health-counted Timeout.
+    async fn refused_by_initial_settings(&self, position: usize) -> DnsConnError {
+        if self.settled.clone().wait_for(|settled| *settled).await.is_ok()
+            && let Some(refusal) = self.over_peer_limit(position)
+        {
+            return refusal;
+        }
+        std::future::pending().await
+    }
 }
 
 impl Debug for DohConn {
@@ -165,21 +211,10 @@ impl DnsConn for DohConn {
         // CAS loop (not fetch_add-then-check) so a simultaneous burst is
         // admitted exactly up to the limit instead of self-colliding into
         // a wasted all-refused wave.
-        loop {
+        let position = loop {
             let current = self.in_flight.load(Ordering::Relaxed);
-            if current >= self.h2.current_max_send_streams() {
-                // A peer advertising zero concurrent streams is refusing all
-                // service (a broken or hostile deployment): that is a
-                // connectivity-level fault and must surface as the
-                // health-counted `Internal` class, so the pool can flip
-                // offline and probe for recovery. Capacity above zero stays
-                // the capacity class, which never counts against health.
-                if self.h2.current_max_send_streams() == 0 {
-                    return Err(DnsConnError::Internal(
-                        "upstream advertises SETTINGS_MAX_CONCURRENT_STREAMS=0".into(),
-                    ));
-                }
-                return Err(DnsConnError::NoConnections);
+            if let Some(refusal) = self.over_peer_limit(current + 1) {
+                return Err(refusal);
             }
             match self.in_flight.compare_exchange(
                 current,
@@ -187,11 +222,11 @@ impl DnsConn for DohConn {
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => break,
+                Ok(_) => break current + 1,
                 // Another task admitted itself first — retry with its count.
                 Err(_) => continue,
             }
-        }
+        };
         let _in_flight = InFlightGuard(&self.in_flight);
 
         let mut message = build_message(query, options);
@@ -226,7 +261,11 @@ impl DnsConn for DohConn {
                 h2.send_request(request, false).map_err(map_h2_capacity)?;
             send_stream.send_data(Bytes::from(bytes), true).map_err(map_h2_capacity)?;
 
-            let response = response_future.await.map_err(map_h2_capacity)?;
+            let response = tokio::select! {
+                biased;
+                response = response_future => response.map_err(map_h2_capacity)?,
+                refusal = self.refused_by_initial_settings(position) => return Err(refusal),
+            };
             let age = response.headers().get(AGE).map(parse_age).transpose()?.unwrap_or(0);
             let body = read_body(response).await?;
             let mut message = Message::from_vec(&body)

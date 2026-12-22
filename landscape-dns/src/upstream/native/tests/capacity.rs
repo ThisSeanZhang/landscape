@@ -231,9 +231,9 @@ async fn doq_peer_stream_limit_surfaces_capacity_class() {
 }
 
 /// Same residual over DoH: a server advertising
-/// `SETTINGS_MAX_CONCURRENT_STREAMS` below the client cap parks the excess
-/// caller inside `h2.ready()`; the bounded wait surfaces the capacity
-/// class instead of a Timeout.
+/// `SETTINGS_MAX_CONCURRENT_STREAMS` below the client cap. The second query
+/// may be admitted before those SETTINGS arrive; it must still surface the
+/// capacity class instead of a Timeout.
 #[tokio::test]
 async fn doh_peer_stream_limit_surfaces_capacity_class() {
     let tls = test_tls();
