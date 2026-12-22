@@ -51,7 +51,7 @@ pub const RELEASE_BOUNDARIES: &[ReleaseBoundary] = &[
         terminal_migration: "m20261031_053957_ddns_per_record_limit",
     },
     ReleaseBoundary {
-        version: "0.29.0",
+        version: "0.29.1",
         terminal_migration: "m20261221_000001_enrolled_device_topology",
     },
 ];
