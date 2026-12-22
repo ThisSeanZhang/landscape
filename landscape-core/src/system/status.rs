@@ -24,26 +24,35 @@ pub fn get_sys_running_status() -> Arc<ArcSwap<LandscapeStatus>> {
     let clone_status = status.clone();
     spawn_task(task_label::task::SYS_STATUS_SAMPLER, async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
-        let mut sys = System::new_with_specifics(
-            RefreshKind::nothing()
-                .with_cpu(CpuRefreshKind::everything())
-                .with_memory(MemoryRefreshKind::everything()),
-        );
-        let mut components = Components::new_with_refreshed_list();
+        let refresh = RefreshKind::nothing()
+            .with_cpu(CpuRefreshKind::everything())
+            .with_memory(MemoryRefreshKind::everything());
+        let mut sys = match System::new_with_specifics(refresh) {
+            Ok(sys) => sys,
+            Err(error) => {
+                tracing::error!(%error, "Failed to initialize system status sampling");
+                return;
+            }
+        };
+        let mut components = Components::new()
+            .inspect_err(|error| tracing::warn!(%error, "Temperature sensors unavailable"))
+            .ok();
 
         loop {
             let mut ld_status = LandscapeStatus {
-                uptime: System::uptime(),
-                load_avg: LoadAvg::from(System::load_average()),
+                uptime: System::uptime().unwrap_or_else(|_| status.load().uptime),
+                load_avg: System::load_average()
+                    .map(LoadAvg::from)
+                    .unwrap_or_else(|_| status.load().load_avg.clone()),
                 ..LandscapeStatus::default()
             };
 
             sys.refresh_cpu_all();
 
-            // Refresh temperature sensors
-            // Pass `false` to only update values of existing components, avoiding expensive re-scanning of /sys/class/hwmon.
-            // This ensures negligible performance impact even if called frequently (e.g. 1s).
-            components.refresh(false);
+            // Remove missing sensors so their last readings cannot outlive the device.
+            if let Some(sensors) = &mut components {
+                sensors.refresh(true);
+            }
 
             ld_status.global_cpu_info = sys.global_cpu_usage();
 
@@ -58,9 +67,9 @@ pub fn get_sys_running_status() -> Arc<ArcSwap<LandscapeStatus>> {
             // Prioritize specific labels for global temp
             let mut found_priority = 100;
 
-            for component in &components {
+            for component in components.as_deref().unwrap_or_default() {
                 let label = component.label();
-                if let Some(temp) = component.temperature() {
+                if let Some(temp) = component.temperature().filter(|temp| temp.is_finite()) {
                     // Heuristic for global temp
                     let priority = if label.contains("Package id 0") {
                         1 // Intel Package

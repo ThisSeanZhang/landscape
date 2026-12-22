@@ -45,12 +45,12 @@ impl Default for LandscapeSystemInfo {
 
 impl LandscapeSystemInfo {
     pub fn new() -> LandscapeSystemInfo {
-        let start_at = System::boot_time();
+        let start_at = System::boot_time().unwrap_or_default();
         let cpu_arch = System::cpu_arch();
-        let host_name = System::host_name();
-        let system_name = System::name();
-        let kernel_version = System::kernel_version();
-        let os_version = System::os_version();
+        let host_name = System::host_name().ok();
+        let system_name = System::name().ok();
+        let kernel_version = System::kernel_version().ok();
+        let os_version = System::os_version().ok();
         let landscape_version = VERSION.to_string();
 
         LandscapeSystemInfo {
@@ -87,7 +87,7 @@ pub struct CpuUsage {
 impl From<&sysinfo::Cpu> for CpuUsage {
     fn from(cpu: &sysinfo::Cpu) -> Self {
         CpuUsage {
-            usage: cpu.cpu_usage(),
+            usage: cpu.usage(),
             name: cpu.name().to_string(),
             vendor_id: cpu.vendor_id().to_string(),
             brand: cpu.brand().to_string(),
