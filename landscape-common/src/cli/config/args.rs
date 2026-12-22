@@ -104,15 +104,15 @@ pub struct ConfigCliArgs {
     #[arg(long, value_enum, default_value_t = WanMode::Dhcp)]
     pub wan_mode: WanMode,
 
-    /// Static WAN address, e.g. 203.0.113.2/24
+    /// WAN IPv4 address for --wan-mode static, e.g. 203.0.113.2/24
     #[arg(long, value_name = "CIDR")]
     pub wan_ip: Option<String>,
 
-    /// Static WAN default gateway
+    /// Default gateway for --wan-mode static
     #[arg(long, value_name = "IP")]
     pub wan_gateway: Option<Ipv4Addr>,
 
-    /// Static WAN IPv6 address
+    /// IPv6 address for --wan-mode static
     #[arg(long, value_name = "ADDR")]
     pub wan_ipv6: Option<Ipv6Addr>,
 
@@ -189,11 +189,11 @@ pub struct ConfigCliArgs {
     #[arg(long, value_enum)]
     pub lan_ipv6: Option<LanIpv6Mode>,
 
-    /// Skip the LAN DHCPv4 server and its IPv4 address. Conflicts with --lan-ip.
+    /// Skip DHCPv4 and its IPv4 address. Conflicts with --lan-ip, --lan-dhcp-range and --lan-dhcp-lease.
     #[arg(long)]
     pub no_lan_dhcp: bool,
 
-    /// DHCPv4 pool range: <start> or <start>-<end>
+    /// DHCPv4 pool: <start> or <start>-<end>. The end is exclusive. Exclude the LAN gateway.
     #[arg(long, value_name = "RANGE")]
     pub lan_dhcp_range: Option<String>,
 

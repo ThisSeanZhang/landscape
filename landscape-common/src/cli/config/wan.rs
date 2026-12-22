@@ -34,6 +34,17 @@ impl ConfigCliArgs {
         let Some(wan_iface) = &self.wan_iface else {
             return Ok(());
         };
+        if self.wan_mode != WanMode::Static {
+            if self.wan_ip.is_some() {
+                return Err(ConfigCliError::RequiresStaticWan("wan-ip"));
+            }
+            if self.wan_gateway.is_some() {
+                return Err(ConfigCliError::RequiresStaticWan("wan-gateway"));
+            }
+            if self.wan_ipv6.is_some() {
+                return Err(ConfigCliError::RequiresStaticWan("wan-ipv6"));
+            }
+        }
         let static_nat_pairs = self.parse_static_nat_pairs()?;
         let link = self.build_wan_link(wan_iface, enabled, now)?;
         // For pppd, WAN services bind to the PPP interface, not its carrier.

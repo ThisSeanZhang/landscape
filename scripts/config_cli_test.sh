@@ -304,6 +304,36 @@ assert_has "none+iface: wan registered" "$OUT" 'name = "eth0"' 'zone_type = "wan
 assert_not_has "none+iface: no address config" "$OUT" 't = "dhcp_client"' 't = "static"' 't = "ipcp"'
 
 echo "== validation errors =="
+run "invalid WAN name" 1 --wan-iface lo --stdout
+assert_has "reserved WAN interface" "$OUT" "Invalid or reserved WAN interface" "lo"
+run "static gateway equals WAN address" 1 --wan-iface wan0 --wan-mode static \
+  --wan-ip 192.0.2.1/24 --wan-gateway 192.0.2.1 --stdout
+assert_has "static gateway collision" "$OUT" "must differ from its gateway"
+run "WAN uses LAN address" 1 --wan-iface wan0 --wan-mode static \
+  --wan-ip 192.168.5.1/24 --wan-gateway 192.168.5.2 --lan-name Home --stdout
+assert_has "duplicate WAN and LAN address" "$OUT" "192.168.5.1" "also assigned to a LAN"
+pppd_args=(--wan-iface wan0 --wan-mode pppd --pppoe-username u --pppoe-password p --stdout)
+run "reserved PPP name" 1 "${pppd_args[@]}" --pppd-iface ld_sw
+assert_has "reserved PPP interface" "$OUT" "Invalid or reserved PPPoE interface" "ld_sw"
+run "PPP as LAN bridge" 1 "${pppd_args[@]}" --lan-name ppp0
+assert_has "PPP bridge conflict" "$OUT" "ppp0" "conflicts with an existing interface"
+run "PPP as LAN member" 1 "${pppd_args[@]}" --lan-name Home --lan-member ppp0
+assert_has "PPP member conflict" "$OUT" "ppp0" "conflicts with an existing interface"
+run "PPP as tagged member" 1 "${pppd_args[@]}" --lan-name Home --lan-vid 10 --lan-tagged-member ppp0
+assert_has "PPP tagged member conflict" "$OUT" "ppp0" "conflicts with an existing interface"
+run "PPP as VLAN display name" 0 "${pppd_args[@]}" --lan-name ppp0 --lan-vid 10
+run "pool includes gateway" 1 --lan-name Home --lan-ip 10.0.0.254/24 --lan-dhcp-range 10.0.0.100 --stdout
+assert_has "pool includes gateway message" "$OUT" "must exclude" "10.0.0.254"
+run "default pool below gateway" 0 --lan-name Home --lan-ip 10.0.0.254/24 --stdout
+assert_has "pool ends at gateway" "$OUT" 'ip_range_end = "10.0.0.254"'
+run "static flags without WAN" 0 --lan-name Home --wan-ip 192.0.2.2/24 --wan-gateway 192.0.2.1 --wan-ipv6 2001:db8::2 --stdout
+run "DHCP flags without LAN" 0 --wan-iface wan0 --no-lan-dhcp --lan-dhcp-range 10.0.0.100 --lan-dhcp-lease 3600 --stdout
+run "DHCP WAN with static address" 1 --wan-iface wan0 --wan-ip 192.0.2.2/24 --stdout
+assert_has "static address mode message" "$OUT" "--wan-ip requires --wan-mode static"
+run "disabled DHCP with range" 1 --lan-name Home --no-lan-dhcp --lan-dhcp-range 10.0.0.100 --stdout
+assert_has "disabled DHCP range message" "$OUT" "--lan-dhcp-range" "--no-lan-dhcp"
+run "disabled DHCP with lease" 1 --lan-name Home --no-lan-dhcp --lan-dhcp-lease 3600 --stdout
+assert_has "disabled DHCP lease message" "$OUT" "--lan-dhcp-lease" "--no-lan-dhcp"
 run "PCP without VID" 1 --wan-iface wan0 --wan-pcp 0 --stdout
 assert_has "PCP requires VID" "$OUT" "--wan-pcp" "--wan-vid"
 run "pppd VLAN" 1 --wan-iface wan0 --wan-mode pppd --pppoe-username u --pppoe-password p --wan-vid 41 --stdout

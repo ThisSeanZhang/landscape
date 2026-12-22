@@ -587,6 +587,51 @@ mod tests {
     }
 
     #[test]
+    fn wan_requires_a_valid_port_and_a_distinct_static_gateway() {
+        let mut args = base_args();
+        for name in ["lo", "ld_sw", "ld_sw.10", "eth/0", "1234567890123456"] {
+            args.wan_iface = Some(name.into());
+            assert!(
+                matches!(args.build_init_config(), Err(ConfigCliError::InvalidWanConfig(_))),
+                "{name}"
+            );
+        }
+        args.wan_iface = Some("123456789012345".into());
+        args.build_init_config().unwrap();
+        args.wan_mode = WanMode::Static;
+        args.wan_ip = Some("192.0.2.1/24".into());
+        args.wan_gateway = Some(Ipv4Addr::new(192, 0, 2, 1));
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidWanConfig(_))));
+    }
+
+    #[test]
+    fn static_options_require_static_mode_only_when_wan_is_present() {
+        for mode in [WanMode::Dhcp, WanMode::Pppoe, WanMode::Pppd, WanMode::None] {
+            let mut args = base_args();
+            args.wan_mode = mode;
+            args.wan_ip = Some("192.0.2.2/24".into());
+            args.wan_gateway = Some(Ipv4Addr::new(192, 0, 2, 1));
+            args.wan_ipv6 = Some("2001:db8::2".parse().unwrap());
+            assert!(matches!(
+                args.build_init_config(),
+                Err(ConfigCliError::RequiresStaticWan("wan-ip"))
+            ));
+            args.wan_ip = None;
+            assert!(matches!(
+                args.build_init_config(),
+                Err(ConfigCliError::RequiresStaticWan("wan-gateway"))
+            ));
+            args.wan_gateway = None;
+            assert!(matches!(
+                args.build_init_config(),
+                Err(ConfigCliError::RequiresStaticWan("wan-ipv6"))
+            ));
+            args.wan_iface = None;
+            assert!(args.build_init_config().unwrap().wan_links.is_empty());
+        }
+    }
+
+    #[test]
     fn static_mode_requires_ip_and_gateway() {
         let mut args = base_args();
         args.wan_mode = WanMode::Static;
@@ -1000,6 +1045,64 @@ mod tests {
 
         args.lan_name = None;
         assert!(args.build_init_config().unwrap().lan_networks.is_empty());
+    }
+
+    #[test]
+    fn dhcp_options_require_an_enabled_server_only_when_lan_is_present() {
+        let mut args = base_args();
+        args.no_lan_dhcp = true;
+        args.lan_dhcp_range = Some("192.168.5.100".into());
+        args.lan_dhcp_lease = Some(3600);
+        assert!(matches!(
+            args.build_init_config(),
+            Err(ConfigCliError::DhcpOptionWithoutDhcp("lan-dhcp-range"))
+        ));
+        args.lan_dhcp_range = None;
+        assert!(matches!(
+            args.build_init_config(),
+            Err(ConfigCliError::DhcpOptionWithoutDhcp("lan-dhcp-lease"))
+        ));
+        args.lan_name = None;
+        assert!(args.build_init_config().unwrap().dhcpv4_services.is_empty());
+    }
+
+    #[test]
+    fn generated_pool_excludes_the_server_even_on_small_subnets() {
+        let mut args = base_args();
+        let ip = |last| Ipv4Addr::new(10, 0, 0, last);
+        for (cidr, start, end) in [
+            ("10.0.0.1/24", 100, None),
+            ("10.0.0.100/24", 101, None),
+            ("10.0.0.254/24", 1, Some(254)),
+            ("10.0.0.1/30", 2, None),
+            ("10.0.0.2/30", 1, Some(2)),
+        ] {
+            args.lan_ip = Some(cidr.into());
+            let init = args.build_init_config().unwrap();
+            let pool = &init.dhcpv4_services[0].config;
+            assert_eq!(
+                (pool.ip_range_start, pool.ip_range_end),
+                (ip(start), end.map(ip)),
+                "{cidr}"
+            );
+        }
+        args.lan_ip = Some("255.255.255.255/32".into());
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidDhcpConfig(_))));
+    }
+
+    #[test]
+    fn explicit_pool_may_end_at_the_server_but_must_not_include_it() {
+        let mut args = base_args();
+        args.lan_ip = Some("10.0.0.100/24".into());
+        for range in ["10.0.0.100", "10.0.0.50", "10.0.0.50-10.0.0.101"] {
+            args.lan_dhcp_range = Some(range.into());
+            assert!(
+                matches!(args.build_init_config(), Err(ConfigCliError::InvalidDhcpConfig(_))),
+                "{range}"
+            );
+        }
+        args.lan_dhcp_range = Some("10.0.0.50-10.0.0.100".into());
+        args.build_init_config().unwrap();
     }
 
     #[test]

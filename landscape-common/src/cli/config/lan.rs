@@ -31,8 +31,16 @@ impl ConfigCliArgs {
         let Some(name) = &self.lan_name else {
             return Ok(());
         };
-        if self.no_lan_dhcp && self.lan_ip.is_some() {
-            return Err(ConfigCliError::LanIpWithoutDhcp);
+        if self.no_lan_dhcp {
+            if self.lan_ip.is_some() {
+                return Err(ConfigCliError::LanIpWithoutDhcp);
+            }
+            if self.lan_dhcp_range.is_some() {
+                return Err(ConfigCliError::DhcpOptionWithoutDhcp("lan-dhcp-range"));
+            }
+            if self.lan_dhcp_lease.is_some() {
+                return Err(ConfigCliError::DhcpOptionWithoutDhcp("lan-dhcp-lease"));
+            }
         }
         if !self.lan_tagged_member.is_empty() && self.lan_vid.is_none() {
             return Err(ConfigCliError::MissingLanVid);
@@ -99,7 +107,7 @@ impl ConfigCliArgs {
             parse_ipv4_cidr(self.lan_ip.as_deref().unwrap_or(DEFAULT_LAN_IP))?;
         let (ip_range_start, ip_range_end) = match &self.lan_dhcp_range {
             Some(range) => parse_dhcp_range(range)?,
-            None => (default_dhcp_range_start(server_ip, network_mask), None),
+            None => default_dhcp_range(server_ip, network_mask),
         };
 
         let config = DHCPv4ServerConfig {
@@ -179,14 +187,19 @@ fn parse_dhcp_range(raw: &str) -> Result<(Ipv4Addr, Option<Ipv4Addr>), ConfigCli
     Ok((start, end))
 }
 
-fn default_dhcp_range_start(server_ip: Ipv4Addr, network_mask: u8) -> Ipv4Addr {
+fn default_dhcp_range(server_ip: Ipv4Addr, network_mask: u8) -> (Ipv4Addr, Option<Ipv4Addr>) {
     let mask_bits = if network_mask == 0 { 0 } else { u32::MAX << (32 - network_mask) };
     let network = u32::from(server_ip) & mask_bits;
     let broadcast = network | !mask_bits;
-    let start = network.saturating_add(100);
-    if start >= broadcast {
-        Ipv4Addr::from(network.saturating_add(2))
+    let start = if broadcast - network > 100 { network + 100 } else { network.saturating_add(2) };
+    let gateway = u32::from(server_ip);
+    // Preserve the usual pool when possible. Otherwise use the larger side of the gateway.
+    if gateway < start {
+        return (start.into(), None);
+    }
+    if broadcast - gateway > gateway - network {
+        (gateway.saturating_add(1).into(), None)
     } else {
-        Ipv4Addr::from(start)
+        (network.saturating_add(1).into(), Some(server_ip))
     }
 }

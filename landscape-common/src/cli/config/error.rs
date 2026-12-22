@@ -10,6 +10,8 @@ pub enum ConfigCliError {
     MissingWanIp,
     #[error("--wan-gateway is required for --wan-mode static")]
     MissingWanGateway,
+    #[error("--{0} requires --wan-mode static")]
+    RequiresStaticWan(&'static str),
     #[error("--wan-pcp requires --wan-vid")]
     MissingWanVid,
     #[error("invalid WAN configuration: {0}")]
@@ -56,6 +58,8 @@ pub enum ConfigCliError {
         "--lan-ip cannot be used with --no-lan-dhcp because DHCPv4 manages the LAN IPv4 address"
     )]
     LanIpWithoutDhcp,
+    #[error("--{0} cannot be used with --no-lan-dhcp")]
+    DhcpOptionWithoutDhcp(&'static str),
     #[error("LAN member interface '{0}' must differ from --wan-iface and the LAN bridge")]
     InvalidLanMember(String),
     #[error("invalid DHCP configuration: {0}")]
