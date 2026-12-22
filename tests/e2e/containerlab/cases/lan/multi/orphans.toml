@@ -1,0 +1,15 @@
+[[orphan_lan_services]]
+id = "af920f22-0000-4000-8000-000000000081"
+kind = "dhcp_v4"
+iface_name = "legacy-lan"
+enable = true
+config = '{"server_ip_addr":"10.0.102.1","network_mask":24,"ip_range_start":"10.0.102.100","ip_range_end":"10.0.102.150","address_lease_time":600}'
+update_at = 1.0
+
+[[orphan_lan_services]]
+id = "af920f22-0000-4000-8000-000000000082"
+kind = "dhcp_v4"
+iface_name = "legacy-unused"
+enable = false
+config = '{"server_ip_addr":"10.0.102.1","network_mask":24,"ip_range_start":"10.0.102.100","ip_range_end":"10.0.102.150","address_lease_time":600}'
+update_at = 2.0

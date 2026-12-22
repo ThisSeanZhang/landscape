@@ -80,18 +80,6 @@ generate_init_config() {
     docker exec "$router" landscape-webserver config --stdout "$@"
 }
 
-render_init_toml() {
-    local version
-    version=$(docker exec "$router" landscape-webserver --version)
-    printf 'version = "%s"\n' "${version##* }"
-    cat "$@"
-}
-
-# Keep the file-based entry point for cases that append TOML fragments.
-run_lab() {
-    run_lab_with_config "$1" "$3" render_init_toml "$2" "${@:4}"
-}
-
 run_lab_with_config() {
     local source_topology=$1 lan_node=$2 render_config=$3
     local build_dir binary

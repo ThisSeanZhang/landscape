@@ -1,6 +1,6 @@
 # Flow 双栈主备切换
 
-在仓库根目录执行 `just e2e-wan-flow-failover`。用例使用[双 WAN 拓扑](../../../topologies/wan/dual-wan/README.md)，通过[分流规则](flow.toml)把客户端 MAC 匹配到 Flow 7。列表第一项 wan1 的优先级为 10，第二项 wan0 的优先级为 20。默认流使用 wan1。
+在仓库根目录执行 `just e2e-wan-flow-failover`。用例使用[双 WAN 拓扑](../../../topologies/wan/dual-wan/README.md)。[探针](check.py)通过管理 API 取得两条 WAN 链路的 UUID，创建按客户端 MAC 匹配的 Flow 7。列表第一项 wan1 的优先级为 10，第二项 wan0 的优先级为 20。默认流使用 wan1，避免客户端漏匹配时误判主线正常。
 
 主线每秒探测一次，连续两次失败后切到备线，连续两次成功后回切。备线始终关闭健康检查。主线最初只探测 IPv4 地址 `198.51.100.9`。测试通过 WAN Link API 将 IPv6 地址 `2001:db8:3000::9` 加入同一份目标列表，并检查两组运行状态各自只包含对应地址族的探测目标。
 

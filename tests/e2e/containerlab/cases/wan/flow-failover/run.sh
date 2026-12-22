@@ -50,4 +50,6 @@ run_case() {
     python3 -I "$case_dir/check.py" "$router" "$lan_peer" "$wan" "$backup" "$lab_root/lib/router-api.sh"
 }
 
-run_lab "$layout/topology.clab.yml" "$layout/landscape_init.toml" client "$case_dir/flow.toml"
+source "$lab_root/topologies/lan/single-wan/config.sh"
+run_lab_with_config "$layout/topology.clab.yml" client generate_init_config \
+    "${single_wan_config_args[@]}" --no-wan-default-route --external-iface wan1

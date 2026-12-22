@@ -24,7 +24,7 @@ target/debug/landscape-webserver config --stdout "${single_wan_config_args[@]}"
 
 [VLAN 父接口](../../../cases/lan/vlan-parent/README.md)用例通过 `run_single_wan_lab --external-iface trunk0` 登记额外的未分区接口，启动后再用 API 绑定外部网桥。
 
-[IPv6](../../../cases/lan/ipv6/README.md) 和 [DNS 负缓存](../../../cases/dns/negative-cache/README.md)用例也使用同一入口，启动后通过 API 配置 SLAAC 和 DNS。前者按 VID 10 查询 LAN UUID，后者使用创建上游时返回的 UUID。[多 LAN 拓扑](../multi/README.md)有独立的初始化配置。
+[IPv6](../../../cases/lan/ipv6/README.md) 和 [DNS 负缓存](../../../cases/dns/negative-cache/README.md)用例也使用同一入口，启动后通过 API 配置 SLAAC 和 DNS。前者按 VID 10 查询 LAN UUID，后者使用创建上游时返回的 UUID。[多 LAN 拓扑](../multi/README.md)、[双 WAN 拓扑](../../wan/dual-wan/README.md)和 [Gateway 拓扑](../../gateway/wan-to-lan/README.md)也复用这组 CLI 参数。
 
 入口先通过管理 API 确认 lan0 和 wan0 存在，确认 ld_sw.10 已配置网关地址，再检查两个接口上 Landscape 的 TC ingress 程序。使用此拓扑的可运行用例包括[静态 IPv4 转发](../../../cases/lan/static-forward/README.md)、[DHCPv4 首次获租](../../../cases/lan/dhcp-acquire/README.md)、[DHCPv4 续租](../../../cases/lan/dhcp-renew/README.md)、[SLAAC 与 IPv6 DNS](../../../cases/lan/ipv6/README.md)和[ACME DNS-01 签发](../../../cases/acme/dns-01/README.md)。
 

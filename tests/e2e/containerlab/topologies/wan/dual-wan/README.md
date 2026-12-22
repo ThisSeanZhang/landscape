@@ -6,7 +6,7 @@ client:eth1 ─── lan0 [ Landscape ]
                               wan1 ─── eth1:backup
 ```
 
-[拓扑](topology.clab.yml)包含四个隔离节点。[路由器配置](landscape_init.toml)使用 LAN 10、静态 IPv4 WAN 和两条 DHCPv6-PD 链路。[主备用例](../../../cases/wan/flow-failover/README.md)启动两端的 PD 应答器并配置客户端。
+[拓扑](topology.clab.yml)包含四个隔离节点。[主备用例](../../../cases/wan/flow-failover/README.md)复用[单 WAN 参数](../../lan/single-wan/config.sh)，通过 `--no-wan-default-route` 关闭主线默认路由，通过 `--external-iface wan1` 登记备用接口。路由器启动后，探针将 `wan1` 分配到 WAN 区域，配置备用链路、两端的 DHCPv6-PD、主线健康检查和分流规则。
 
 | 节点 | IPv4 地址 | IPv6 地址或委派前缀 |
 | --- | --- | --- |
