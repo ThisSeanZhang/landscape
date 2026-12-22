@@ -23,13 +23,17 @@ impl ConfigCliArgs {
         let now = get_f64_timestamp();
         let mut init = InitConfig { version: VERSION.to_string(), ..Default::default() };
 
-        self.apply_system_config(&mut init.config)?;
+        self.apply_system_config(&mut init.config, &enabled)?;
         self.apply_wan_config(&mut init, &enabled, now)?;
         self.apply_lan_config(&mut init, &enabled, now)?;
         Ok(init)
     }
 
-    fn apply_system_config(&self, config: &mut LandscapeConfig) -> Result<(), ConfigCliError> {
+    fn apply_system_config(
+        &self,
+        config: &mut LandscapeConfig,
+        enabled: &[&str],
+    ) -> Result<(), ConfigCliError> {
         if let Some(user) = &self.admin_user {
             if user.is_empty() {
                 return Err(ConfigCliError::EmptyAdminCredential("admin-user"));
@@ -41,6 +45,12 @@ impl ConfigCliArgs {
                 return Err(ConfigCliError::EmptyAdminCredential("admin-pass"));
             }
             config.auth.admin_pass = Some(pass.clone());
+        }
+        // An omitted time setting inherits the runtime default.
+        if enabled.contains(&"time") {
+            config.time.enabled = Some(true);
+        } else if self.disable.iter().any(|service| service == "time") {
+            config.time.enabled = Some(false);
         }
         Ok(())
     }
@@ -594,6 +604,21 @@ mod tests {
         args.enable = vec!["nat".to_string()];
         args.disable = vec!["nat".to_string()];
         assert!(matches!(args.build_init_config(), Err(ConfigCliError::ConflictingService(_))));
+    }
+
+    #[test]
+    fn time_sync_is_global_and_only_set_explicitly() {
+        let mut args = ConfigCliArgs::default();
+        assert_eq!(args.build_init_config().unwrap().config.time.enabled, None);
+
+        args.enable.push("time".into());
+        assert_eq!(args.build_init_config().unwrap().config.time.enabled, Some(true));
+
+        args.disable.push("time".into());
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::ConflictingService(_))));
+
+        args.enable.clear();
+        assert_eq!(args.build_init_config().unwrap().config.time.enabled, Some(false));
     }
 
     #[test]

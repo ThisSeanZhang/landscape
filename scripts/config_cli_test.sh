@@ -190,6 +190,13 @@ assert_not_has "disable strips defaults" "$OUT" '[wan_links.nat.tcp_range]' '[[r
 
 run "firewall enable" 0 --wan-iface eth0 --lan-name br_lan --enable firewall --stdout
 assert_has "firewall enable" "$OUT" $'[wan_links.firewall]\nenable = true'
+assert_not_has "time inherits system default" "$OUT" $'[config.time]\nenabled ='
+
+run "time without interfaces" 0 --enable time --stdout
+assert_has "time enabled" "$OUT" $'[config.time]\nenabled = true'
+run "disable firewall and time" 0 --wan-iface wan0 --disable firewall,time --stdout
+assert_has "firewall and time disabled" "$OUT" \
+  $'[wan_links.firewall]\nenable = false' $'[config.time]\nenabled = false'
 
 run "custom dhcp range+lease" 0 --wan-iface eth0 --lan-name br_lan --lan-ip 10.0.0.1/24 \
   --lan-dhcp-range 10.0.0.50-10.0.0.90 --lan-dhcp-lease 7200 --stdout

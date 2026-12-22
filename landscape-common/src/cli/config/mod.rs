@@ -22,7 +22,7 @@ const DEFAULT_PPPOE_MTU: u32 = 1492;
 const DEFAULT_PPPD_IFACE: &str = "ppp0";
 const DEFAULT_MSS_CLAMP_SIZE: u16 = 1492;
 
-const KNOWN_SERVICES: &[&str] = &["nat", "firewall", "mss-clamp", "route-wan", "route-lan"];
+const KNOWN_SERVICES: &[&str] = &["nat", "firewall", "mss-clamp", "route-wan", "route-lan", "time"];
 /// Enabled by default whenever the corresponding side (WAN or LAN) exists.
 const BASE_ENABLED_SERVICES: &[&str] = &["nat", "route-wan", "route-lan"];
 const WAN_SERVICES: &[&str] = &["nat", "firewall", "mss-clamp", "route-wan"];

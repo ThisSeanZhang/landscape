@@ -17,7 +17,7 @@ pub enum ConfigCliError {
     #[error("invalid DHCP range '{0}', expected <start> or <start>-<end>")]
     InvalidDhcpRange(String),
     #[error(
-        "unknown service '{0}', expected one of: nat, firewall, mss-clamp, route-wan, route-lan"
+        "unknown service '{0}', expected one of: {known}", known = super::KNOWN_SERVICES.join(", ")
     )]
     UnknownService(String),
     #[error("service '{0}' appears in both --enable and --disable")]

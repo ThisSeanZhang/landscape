@@ -165,8 +165,9 @@ pub struct ConfigCliArgs {
     pub lan_dhcp_lease: Option<u32>,
 
     // ── Services ─────────────────────────────────────────────────────────
-    /// Services to enable (comma separated): nat, firewall, mss-clamp, route-wan, route-lan
-    /// (mss-clamp is enabled by default only for pppoe/pppd)
+    /// Services to enable (comma separated): nat, firewall, mss-clamp, route-wan, route-lan, time.
+    /// Time synchronization is global and follows the system default when omitted.
+    /// MSS clamping is enabled by default only for pppoe/pppd.
     #[arg(long, value_delimiter = ',', value_name = "LIST")]
     pub enable: Vec<String>,
 
