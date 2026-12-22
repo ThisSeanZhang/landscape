@@ -5,7 +5,6 @@ use axum::extract::Path;
 use axum::{Router, extract::State, routing::get};
 use landscape_ebpf::maps::LandscapeMapPath;
 
-use landscape::sys_service::routerstatus::get_sys_running_status;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::domain::iface::{
     IfaceConfigError, IfaceError, SysIface, get_interface_index_by_name,
@@ -14,6 +13,7 @@ use landscape_common::system::capability::Capability;
 use landscape_common::system::info::{
     LAND_SYS_BASE_INFO, LandscapeStatus, LandscapeSystemInfo, XdpRedirectAbleInfo,
 };
+use landscape_core::system::get_sys_running_status;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 

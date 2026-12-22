@@ -32,7 +32,6 @@ sha2 = { workspace = true }
 # rusty_network_manager = "0.5.1"
 tokio-stream = { workspace = true }
 zbus = { workspace = true }
-sysinfo = { workspace = true }
 uuid = { workspace = true }
 async-trait = { workspace = true }
 arc-swap = { workspace = true }
