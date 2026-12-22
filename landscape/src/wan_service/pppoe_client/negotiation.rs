@@ -126,6 +126,7 @@ pub(crate) async fn run_with_io(
     let mut ipv6cp = Ipv6cpState::new(config.iface_mac);
 
     let mut echo_req_id: u8 = 0;
+    let mut lcp_req_id: u8 = 1;
     let mut echo_failures: u8 = 0;
 
     if auth_is_pap && let Some(payload) = auth.as_ref().unwrap().outgoing_packet() {
@@ -139,9 +140,7 @@ pub(crate) async fn run_with_io(
         .await?;
     }
 
-    send_echo_request(config, lcp, echo_req_id, lcp.magic_number, tx).await?;
-    echo_failures += 1;
-    echo_req_id = echo_req_id.wrapping_add(1);
+    // No LCP Echo-Request before authentication completes (pppd semantics).
 
     let timeout_sleep = sleep(Duration::from_secs(0));
     tokio::pin!(timeout_sleep);
@@ -216,7 +215,27 @@ pub(crate) async fn run_with_io(
                     }
                     timeout_sleep.as_mut().reset(Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT));
                 } else if ppp.is_lcp_config() {
-                    if ppp.is_echo_request() {
+                    if ppp.is_request() {
+                        // Peer restarted LCP mid-negotiation (some BRAS,
+                        // e.g. Huawei, do this after the first CHAP
+                        // Response and expect a second LCP+auth round,
+                        // like pppd handles). Ack their request and
+                        // resend ours so renegotiation can proceed.
+                        super::send_pppoe_session_frame(
+                            &lcp.server_mac,
+                            config.iface_mac,
+                            lcp.session_id,
+                            ppp.get_config_ack(),
+                            tx,
+                        )
+                        .await?;
+                        lcp_req_id = lcp_req_id.wrapping_add(1);
+                        let req = PointToPoint::request_mru(lcp_req_id, lcp.mru, lcp.magic_number);
+                        super::send_pppoe_session_frame(
+                            &lcp.server_mac, config.iface_mac, lcp.session_id, req, tx,
+                        ).await?;
+                        auth_retries = 0;
+                    } else if ppp.is_echo_request() {
                         // One-way liveness evidence only: does not reset the
                         // echo failure count (pppd semantics).
                         send_echo_reply(config, lcp, &ppp, tx).await?;
@@ -290,6 +309,10 @@ pub(crate) async fn run_with_io(
                 }
             }
             _ = &mut echo_sleep => {
+                if !auth_done {
+                    echo_sleep.as_mut().reset(Instant::now() + Duration::from_secs(echo_interval));
+                    continue;
+                }
                 send_echo_request(config, lcp, echo_req_id, lcp.magic_number, tx).await?;
                 echo_failures += 1;
                 if echo_failures > MAX_ECHO_FAILURES {
