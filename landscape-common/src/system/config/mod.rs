@@ -84,15 +84,24 @@ pub struct LandscapeConfig {
 
 impl LandscapeConfig {
     /// A backup must be valid without the repairs used for an existing local config.
-    pub fn validate_for_import(&self) -> Result<(), ConfigUpdateError> {
-        self.metric.connect.validate()?;
-        self.metric.dns.validate()?;
-        self.self_monitor.validate()?;
-        self.dns.cache.validate()?;
-        self.dns.doh.validate()?;
-        self.lan_hostname.validate()?;
-        self.time.validate()?;
-        self.gateway.validate()?;
+    pub fn validate_for_import(&self) -> Result<(), crate::domain::init::InitConfigError> {
+        fn check(
+            path: &str,
+            section: &impl RuntimeConfigSource,
+        ) -> Result<(), crate::domain::init::InitConfigError> {
+            section.validate().map_err(|error| crate::domain::init::InitConfigError::Invalid {
+                reason: format!("config.{path}: {error}"),
+            })
+        }
+
+        check("metric.connect", &self.metric.connect)?;
+        check("metric.dns", &self.metric.dns)?;
+        check("self_monitor", &self.self_monitor)?;
+        check("dns.cache", &self.dns.cache)?;
+        check("dns.doh", &self.dns.doh)?;
+        check("lan_hostname", &self.lan_hostname)?;
+        check("time", &self.time)?;
+        check("gateway", &self.gateway)?;
         Ok(())
     }
 }

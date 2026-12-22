@@ -7,6 +7,7 @@ use landscape_common::domain::iface::{
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::iface::entity::Column;
+use crate::provider::SnapshotError;
 use crate::repository::TryFromModel;
 use crate::validator::reject;
 
@@ -25,25 +26,28 @@ fn check_parent(parent: &NetworkIfaceConfig) -> Result<(), DbError> {
 /// A parent may be unmanaged or offline. Validate the full snapshot independent of row order.
 pub(crate) fn validate_vlan_parents(
     cfg: &landscape_common::domain::init::InitConfig,
-) -> Result<HashSet<&str>, DbError> {
+) -> Result<HashSet<&str>, SnapshotError> {
     let by_name: HashMap<_, _> = cfg.ifaces.iter().map(|i| (i.name.as_str(), i)).collect();
     let mut vlans = HashSet::new();
     let mut tags = HashSet::new();
-    for iface in &cfg.ifaces {
+    for (i, iface) in cfg.ifaces.iter().enumerate() {
         let CreateDevType::Vlan { parent_iface_name, vlan_id } = &iface.create_dev_type else {
             continue;
         };
+        let at = |e| SnapshotError::at(format!("ifaces[{i}].create_dev_type"), e);
         let name = parent_iface_name.as_str();
         if let Some(parent) = by_name.get(name) {
-            check_parent(parent)?;
+            check_parent(parent).map_err(at)?;
         }
         if cfg.wan_links.iter().any(|l| l.attach_iface_name == name)
             || cfg.route_wans.iter().any(|route| route.iface_name == name)
         {
-            return Err(reject(IfaceConfigError::VlanParentZone { name: name.into() }));
+            return Err(at(reject(IfaceConfigError::VlanParentZone { name: name.into() })));
         }
         if !tags.insert((name, vlan_id)) {
-            return Err(reject(IfaceConfigError::VlanAlreadyExists { name: iface.name.clone() }));
+            return Err(at(reject(IfaceConfigError::VlanAlreadyExists {
+                name: iface.name.clone(),
+            })));
         }
         vlans.insert(iface.name.as_str());
     }

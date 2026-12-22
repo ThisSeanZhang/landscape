@@ -125,7 +125,7 @@ fn import_preparation_still_rejects_unsupported_sni_headers_and_bad_legacy_domai
         .push(ProxyRequestHeader { name: "x-header".into(), value: "value".into() });
     assert!(matches!(
         prepare_gateway_rules_for_import(std::slice::from_mut(&mut sni)),
-        Err(GatewayRuleConfigError::SniProxyHeaderUnsupported)
+        Err((Some(0), GatewayRuleConfigError::SniProxyHeaderUnsupported))
     ));
 
     let mut legacy = rule();
@@ -133,7 +133,7 @@ fn import_preparation_still_rejects_unsupported_sni_headers_and_bad_legacy_domai
     legacy.domains = vec![" . ".into()];
     assert!(matches!(
         prepare_gateway_rules_for_import(std::slice::from_mut(&mut legacy)),
-        Err(GatewayRuleConfigError::DomainsRequired { .. })
+        Err((Some(0), GatewayRuleConfigError::DomainsRequired { .. }))
     ));
     legacy.domains.clear();
     prepare_gateway_rules_for_import(std::slice::from_mut(&mut legacy)).unwrap();

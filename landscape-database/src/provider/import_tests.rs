@@ -39,6 +39,8 @@ async fn shaper_content_and_references_are_checked_before_insert() {
     ));
     cfg.wan_link_shapers[0].egress_kbps = 1000;
     cfg.wan_links.clear();
+    let error = Provider::prepare_init_config(cfg.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("wan_link_shapers[0].link_id:"), "{error}");
     assert!(matches!(
         Provider::validate_init_config_can_import(cfg).await,
         Err(DbError::Validation(Error::WanShaper(WanShaperConfigError::UnknownReference { .. })))
@@ -205,9 +207,19 @@ async fn slaac_defaults_and_global_prefix_slots_are_checked_together() {
         Provider::validate_init_config_can_import(cfg.clone()).await,
         Err(DbError::Validation(Error::LanIpv6(LanIPv6ConfigError::PrefixSlotOverlap(_))))
     ));
+    let error = Provider::prepare_init_config(cfg.clone()).await.unwrap_err().to_string();
+    for index in [1, 2] {
+        assert!(error.contains(&format!("lan_ipv6s[{index}].config.prefix_groups[0]")), "{error}");
+    }
     cfg.lan_ipv6s[2].config.prefix_groups[0].ra.as_mut().unwrap().pool_index = 3;
     Provider::validate_init_config_can_import(cfg.clone()).await.unwrap();
-    cfg.lan_ipv6s[0].config.ra_flag.managed_address_config = true;
+    let mut missing = cfg.clone();
+    missing.lan_networks.pop();
+    let error = Provider::prepare_init_config(missing).await.unwrap_err();
+    assert!(error.to_string().contains("lan_ipv6s[2].lan_network_id:"), "{error}");
+    cfg.lan_ipv6s[2].config.ra_flag.managed_address_config = true;
+    let error = Provider::prepare_init_config(cfg.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("lan_ipv6s[2].config.ra_flag:"), "{error}");
     assert!(matches!(
         Provider::validate_init_config_can_import(cfg).await,
         Err(DbError::Validation(Error::LanIpv6(LanIPv6ConfigError::SlaacRequiresMFlagZero)))

@@ -36,7 +36,8 @@ use crate::system::container::{Container, ContainerNetwork};
 /// Boot/import config snapshot.
 ///
 /// Only configs exported by the current version are accepted; no
-/// cross-version compatibility. Unknown sections are ignored on load.
+/// cross-version compatibility. File imports also check for unknown fields
+/// before applying defaults and persisting the normalized snapshot.
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct InitConfig {

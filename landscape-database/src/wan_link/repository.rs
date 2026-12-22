@@ -14,6 +14,7 @@ use sea_orm::{
 use super::entity::{WanLinkConfigActiveModel, WanLinkConfigEntity, WanLinkConfigModel};
 use crate::DBId;
 use crate::iface::entity::NetIfaceConfigEntity;
+use crate::provider::SnapshotError;
 use crate::repository::TryFromModel;
 use crate::static_nat_mapping_v4::entity::StaticNatMappingV4ConfigEntity;
 use crate::validator::{RepoValidator, reject};
@@ -211,12 +212,14 @@ fn check_carrier_pair(a: &WanLinkConfig, b: &WanLinkConfig) -> Result<(), DbErro
 pub(crate) fn validate_carrier_bindings(
     links: &[WanLinkConfig],
     vlan_ifaces: &HashSet<&str>,
-) -> Result<(), DbError> {
+) -> Result<(), SnapshotError> {
     for (i, link) in links.iter().enumerate() {
+        let at = |e| SnapshotError::item("wan_links", i, e);
         link.validate_vlan_carrier(vlan_ifaces.contains(link.attach_iface_name.as_str()))
-            .map_err(reject)?;
+            .map_err(reject)
+            .map_err(at)?;
         for other in &links[..i] {
-            check_carrier_pair(link, other)?;
+            check_carrier_pair(link, other).map_err(at)?;
         }
     }
     Ok(())

@@ -3,7 +3,7 @@ use landscape_common::{
     INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
     cli::web::WebCommArgs,
     database::store::ConfigStore,
-    domain::gateway::{HttpUpstreamRuleConfig, ProxyRequestHeader},
+    domain::gateway::{GatewayRuleConfigError, HttpUpstreamRuleConfig, ProxyRequestHeader},
     domain::iface::{IfaceZoneType, NetworkIfaceConfig},
     domain::init::{InitConfig, InitConfigError},
     system::config::RuntimeConfig,
@@ -88,15 +88,19 @@ async fn assert_invalid_gateway_import_preserves_existing_state(lock_exists: boo
     // other services' persisted configuration and leave gateway rules unusable.
     assert!(!runtime.gateway.enable);
     let result = prepare_startup_init(home.path(), &runtime, Some(import)).await;
-    let reason = match result {
-        Err(StartupError::InitConfig(InitConfigError::Invalid { reason })) => reason,
-        Err(StartupError::InitConfig(InitConfigError::Gateway(error))) => error.to_string(),
+    match result {
+        Err(StartupError::InitConfig(InitConfigError::GatewayRuleAt(error))) => {
+            assert_eq!(error.index, 0);
+            assert!(matches!(
+                error.source,
+                GatewayRuleConfigError::InvalidHeaderName { name } if name == "bad header"
+            ));
+        }
         Err(other) => {
             panic!("invalid gateway import failed with unexpected error: {other:?}")
         }
         Ok(_) => panic!("invalid gateway import must fail during startup preflight"),
-    };
-    assert!(reason.contains("bad header"), "unexpected import error: {reason}");
+    }
 
     assert_eq!(
         serde_json::to_value(provider.iface_store().list().await.unwrap()).unwrap(),

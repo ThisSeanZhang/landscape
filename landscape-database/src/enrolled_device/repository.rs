@@ -285,15 +285,14 @@ impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
             }));
         }
 
-        if let Some(ipv6) = &config.ipv6 {
-            if let Some(existing) = find_by_ipv6_in(txn, *ipv6).await?
-                && existing.id != config.id
-            {
-                return Err(reject(EnrolledDeviceConfigError::Ipv6Conflict {
-                    ipv6: *ipv6,
-                    existing_mac: existing.mac,
-                }));
-            }
+        if let Some(ipv6) = &config.ipv6
+            && let Some(existing) = find_by_ipv6_in(txn, *ipv6).await?
+            && existing.id != config.id
+        {
+            return Err(reject(EnrolledDeviceConfigError::Ipv6Conflict {
+                ipv6: *ipv6,
+                existing_mac: existing.mac,
+            }));
         }
 
         Ok(())
