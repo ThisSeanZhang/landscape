@@ -1,6 +1,6 @@
 # 多 LAN 的 Access 与 Trunk 混合拓扑
 
-[拓扑](topology.clab.yml)复用[单 WAN 初始化配置](../single-wan/landscape_init.toml)。[附加配置](extra.toml)增加两个成员口和 VID 20、30 的 DHCP、SLAAC 与路由服务。三个网关分别位于 `ld_sw.10`、`ld_sw.20` 和 `ld_sw.30`。
+[拓扑](topology.clab.yml)使用独立的[初始化配置](landscape_init.toml)，包含 VID 10、20、30 的 DHCP、SLAAC 与路由服务，以及用于测试重新分配的孤儿配置。三个网关分别位于 `ld_sw.10`、`ld_sw.20` 和 `ld_sw.30`。用例启动前会追加[分流配置](../../../cases/lan/multi/policy.toml)，其中的 WAN 引用依赖固定的链路 UUID。
 
 | 路由器接口 | 对端 | 线上标签 | IPv4 网段或用途 |
 | --- | --- | --- | --- |

@@ -76,5 +76,4 @@ run_case() {
     python3 -I -u "${probe[@]}" --after-restart
 }
 
-run_lab "$layout/topology.clab.yml" "$lab_root/topologies/lan/single-wan/landscape_init.toml" client \
-    "$case_dir/../ipv6/slaac.toml" "$layout/extra.toml" policy.toml
+run_lab "$layout/topology.clab.yml" "$layout/landscape_init.toml" client policy.toml
