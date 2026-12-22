@@ -7,17 +7,17 @@ use landscape_common::domain::flow::mark::SocketMark;
 use socket2::{SockAddr, Socket};
 
 #[derive(Debug, Clone)]
-pub(crate) struct WanSocketBinding {
-    pub(crate) iface_name: String,
-    pub(crate) ifindex: u32,
-    pub(crate) src: IpAddr,
-    pub(crate) chain_id: u16,
+pub struct WanSocketBinding {
+    pub iface_name: String,
+    pub ifindex: u32,
+    pub src: IpAddr,
+    pub chain_id: u16,
 }
 
 impl WanSocketBinding {
     /// Apply to a fresh socket before connecting or sending. Tokio sockets
     /// can be borrowed through `socket2::SockRef`. Discard the socket on error.
-    pub(crate) fn bind(&self, socket: &Socket) -> io::Result<()> {
+    pub fn bind(&self, socket: &Socket) -> io::Result<()> {
         socket.bind_device(Some(self.iface_name.as_bytes()))?;
         socket.bind(&SockAddr::from(self.socket_addr(self.src, 0)))?;
         if let Some(mark) = self.mark() {
@@ -27,7 +27,7 @@ impl WanSocketBinding {
     }
 
     /// Link-local IPv6 addresses need the link's scope on both ends.
-    pub(crate) fn socket_addr(&self, ip: IpAddr, port: u16) -> SocketAddr {
+    pub fn socket_addr(&self, ip: IpAddr, port: u16) -> SocketAddr {
         match ip {
             IpAddr::V6(addr) if addr.is_unicast_link_local() => {
                 SocketAddr::V6(SocketAddrV6::new(addr, port, 0, self.ifindex))

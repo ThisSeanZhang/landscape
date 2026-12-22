@@ -2,6 +2,7 @@ mod config_updates;
 mod firewall;
 mod gateway_arp;
 mod health_check;
+pub mod http_client;
 mod mss;
 mod nat4;
 mod nat6;

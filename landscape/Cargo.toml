@@ -18,6 +18,11 @@ landscape-database = { path = "../landscape-database" }
 landscape-dns = { path = "../landscape-dns" }
 landscape-gateway = { path = "../landscape-gateway", optional = true }
 http = { workspace = true }
+http-body-util = { workspace = true }
+hyper-rustls = { workspace = true }
+hyper-util = { workspace = true }
+tower = { workspace = true, features = ["timeout"] }
+webpki-roots = { workspace = true }
 landscape-metric = { path = "../landscape-metric" }
 landscape-protobuf = { path = "../landscape-protobuf" }
 
@@ -104,6 +109,7 @@ metric-persistent = ["landscape-metric/metric-persistent"]
 mem-track = ["landscape-common/mem-track", "landscape-metric/mem-track"]
 
 [dev-dependencies]
+tokio-rustls = { workspace = true }
 landscape-database = { path = "../landscape-database", features = ["test-support"] }
 axum = { workspace = true }
 sea-orm = { workspace = true }

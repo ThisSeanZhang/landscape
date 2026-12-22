@@ -128,6 +128,9 @@ axum-extra = { version = "0.12.6", features = [
 ] }
 axum-server = "0.8.0"
 headers = "0.4.2"
+http-body-util = "0.1.4"
+hyper-rustls = { version = "0.27.9", default-features = false, features = ["http1", "tls12"] }
+hyper-util = { version = "0.1.20", features = ["client-legacy", "http1", "tokio"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = [
     "fs",
