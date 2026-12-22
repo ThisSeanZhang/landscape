@@ -3,6 +3,7 @@ set -euo pipefail
 case_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$case_dir/../../../lib/lab.sh"
 source "$lab_root/lib/capture.sh"
+source "$lab_root/lib/pppoe.sh"
 case_name=pppoe/vlan
 case_image_target=pppoe
 redial_dir="$case_dir/../redial-udp"
@@ -30,6 +31,7 @@ case_diagnostics() {
 }
 
 run_case() {
+    start_native_pppoe --vlan >/dev/null
     # Verify native eBPF VLAN is used without creating a kernel wan0.41 netdev.
     if docker exec "$router" ip link show wan0.41 >/dev/null 2>&1; then
         echo "FAIL: unexpected kernel VLAN netdev wan0.41 exists on router" >&2
@@ -78,5 +80,4 @@ else:
 PY
 }
 
-layout="$lab_root/topologies/pppoe/single-wan"
-run_lab "$layout/topology.clab.yml" "$case_dir/landscape_init.toml" client
+run_pppoe_lab --wan-mode none

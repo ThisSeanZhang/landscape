@@ -17,6 +17,7 @@ start_origin() {
 }
 
 run_case() {
+    start_gateway
     start_origin A 8081
     start_origin B 8082
     python3 -I "$case_dir/switch.py" "$router" "$wan" "$lan_peer" "$LANDSCAPE_LAB_NAME"

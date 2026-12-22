@@ -21,7 +21,23 @@ prepare_peers() {
         docker exec -i "$router" sh -ec 'cat >> /etc/ssl/certs/ca-certificates.crt'
 }
 
+add_tls_rule() {
+    local name=$1 domain=$2 address=$3
+    router_api gateway/rules --json @- >/dev/null <<EOF
+{
+    "name": "$name",
+    "enable": true,
+    "domains": ["$domain"],
+    "match_rule": {"t": "host"},
+    "upstream": {"targets": [{"address": "[$address%ld_sw.10]", "port": 8443, "tls": true}]}
+}
+EOF
+}
+
 run_case() {
+    add_tls_rule matching-ip match.lab.test fe80::10
+    add_tls_rule mismatched-ip mismatch.lab.test fe80::11
+    start_gateway
     docker exec "$router" ip -6 addr add fe80::1/64 dev ld_sw.10 nodad
     docker exec "$lan_peer" ip -6 addr add fe80::10/64 dev eth1 nodad
     docker exec "$lan_peer" ip -6 addr add fe80::11/64 dev eth1 nodad
@@ -51,4 +67,4 @@ run_case() {
     ' sh "$LANDSCAPE_LAB_NAME"
 }
 
-run_gateway_lab "$case_dir/rules.toml"
+run_gateway_lab

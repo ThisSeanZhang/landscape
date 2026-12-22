@@ -1,10 +1,10 @@
 # 外部 pppd 重拨后的 IPv4 默认路由和 DNS
 
-用 [PPPoE 三节点拓扑](../../../topologies/pppoe/single-wan/topology.clab.yml)、[外部 pppd 配置](../../../topologies/pppoe/single-wan/pppd.toml)和[本用例 DNS 配置](landscape_init.toml)运行仓库里的 Landscape。路由器通过外部 pppd 建立名为 `pppoe` 的内核设备。运行条件见[环境要求](../../../README.md#运行环境)，宿主机需提供 `/dev/ppp`。
+用例使用 [PPPoE 三节点拓扑](../../../topologies/pppoe/single-wan/README.md)。[共用脚本](../../../lib/pppd.sh)通过 CLI 配置外部 pppd，建立名为 `pppoe` 的内核设备。[用例脚本](run.sh)通过 API 配置 UDP DNS 上游。运行条件见[环境要求](../../../README.md#运行环境)，宿主机需提供 `/dev/ppp`。
 
 ## 运行
 
-从仓库根目录运行 `just e2e-pppoe` 可覆盖全部 PPPoE 用例。也可分别运行以下三个场景。测试要求 Landscape 自行恢复，脚本不会补写默认路由。
+从仓库根目录运行 `just e2e-pppoe` 可覆盖以下三个场景，也可分别运行。测试要求 Landscape 自行恢复，脚本不会补写默认路由。
 
 ```bash
 just e2e-pppoe-pppd-default-route

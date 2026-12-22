@@ -10,6 +10,10 @@ wan:eth1 ─── wan0 [ Landscape ] lan0 ─── eth1:backend
 | router | Landscape 配置 wan0 为 198.51.100.2/24。ld_sw.10 使用 192.0.2.1/24 |
 | backend | eth1 使用 192.0.2.10/24，运行用例指定的上游服务 |
 
-两个网段各用一条点对点链路，管理 API 通过路由器容器的回环接口调用。共用的 Landscape 配置开启 Gateway，设置静态 WAN 地址和下一跳，并通过 LAN DHCP 服务登记直连网段。后端静态地址位于 DHCP 地址池之外。各用例自行配置代理规则、证书和后端进程。[拓扑定义](topology.clab.yml) · [Landscape 基础配置](landscape_init.toml)
+[拓扑](topology.clab.yml)使用两条点对点链路。[共用脚本](../../../lib/gateway.sh)在路由器容器内运行 `landscape-webserver config --stdout`，复用[单 WAN 参数](../../lan/single-wan/config.sh)并追加 `--disable nat`。WAN 防火墙和时间同步也保持关闭。LAN DHCP 服务登记直连网段，后端静态地址位于地址池之外。
+
+路由器启动后，脚本通过回环地址调用管理 API。用例先写入初始代理规则，再由 `start_gateway` 读取当前配置和版本哈希，启用 Gateway 并调用 `POST /api/v1/gateway/restart` 启动监听。规则热更新用例在 HTTP 监听就绪后才创建第一条规则，切换上游时不会重启 Gateway。
+
+从仓库根目录运行 `just e2e-gateway` 可验证全部四个用例。
 
 使用此拓扑的用例包括 [HTTPS 路径改写](../../../cases/gateway/https-path-rewrite/README.md)、[SNI 透传](../../../cases/gateway/sni-passthrough/README.md)、[规则热更新](../../../cases/gateway/live-upstream-update/README.md)和 [IPv6 上游证书校验](../../../cases/gateway/ipv6-upstream-tls/README.md)。

@@ -7,6 +7,19 @@ case_name=gateway/sni-passthrough
 
 run_case() {
     local domain=passthrough.lab.test control=gateway.lab.test
+    router_api gateway/rules --json @- >/dev/null <<EOF
+{
+    "name": "backend-tls",
+    "enable": true,
+    "domains": ["$domain"],
+    "match_rule": {"t": "sni_proxy"},
+    "upstream": {
+        "client_ip_headers": "none",
+        "targets": [{"address": "192.0.2.10", "port": 8443}]
+    }
+}
+EOF
+    start_gateway
     wait_for_gateway_https
     docker exec "$lan_peer" sh -ec '
         mkdir -p /srv/origin
@@ -31,4 +44,4 @@ run_case() {
         --get /origin.txt "$LANDSCAPE_LAB_NAME" < "$lab_root/lib/probe-https.py"
 }
 
-run_gateway_lab "$case_dir/rules.toml"
+run_gateway_lab

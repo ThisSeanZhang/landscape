@@ -54,6 +54,34 @@ case_diagnostics() {
     docker exec "$lan_peer" tcpdump -ner /tmp/exchange.pcap | tail -10
 }
 
+configure_ipv6() {
+    router_api services/lan-networks | python3 -c '
+import json, sys
+lan, = json.load(sys.stdin)["data"]
+print(json.dumps({
+    "lan_network_id": lan["id"],
+    "enable": True,
+    "config": {
+        "mode": "slaac",
+        "lifetime": 60,
+        "prefix_groups": [{
+            "group_id": "test6",
+            "parent": {"t": "static", "base_prefix": "2001:db8:1000::", "parent_prefix_len": 56},
+            "ra": {"pool_index": 1}
+        }]
+    }
+}))
+' | router_api services/lan_ipv6 --json @- >/dev/null
+    router_api nat/static_mappings/v6 --json '{
+        "name": "inbound-udp",
+        "remark": "Exercise an inbound packet before the client sends any IPv6 traffic",
+        "enable": true,
+        "l4_protocols": [17],
+        "port_config": {"mode": "ports", "ports": [41003]},
+        "lan_target": {"t": "address", "ipv6": "2001:db8:1000:1::2"}
+    }' >/dev/null
+}
+
 update_link() {
     local id=$1 field=$2 enabled=$3
     router_api "services/wan-links/$id" | python3 -c '
@@ -87,6 +115,9 @@ sys.exit(not ok)
 }
 
 run_case() {
+    configure_ipv6
+    local id
+    id=$(start_native_pppoe --pd | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["id"])')
     docker exec "$router" timeout 60 sh -ec '
         until ip -6 route show | grep -q "default from 2001:db8:1000::/56 via fe80::41 dev wan0"; do sleep 0.5; done
         ip -d link show lan0 | grep "prog/xdp .*name xdp_lan_member"
@@ -101,8 +132,6 @@ run_case() {
     docker exec "$lan_peer" python3 /tmp/probe.py send wan
     docker exec "$lan_peer" python3 /tmp/probe.py check-lan "$(docker exec "$router" cat /sys/class/net/ld_sw.10/address)"
     # Changing the default route or PD must not redial PPP or remove IPCP.
-    local id
-    id=$(router_api services/wan-links | python3 -c 'import json,sys; link, = json.load(sys.stdin)["data"]; print(link["id"])')
     update_link "$id" session.v4.model.default_router false
     docker exec "$router" timeout 10 sh -ec 'while ip -4 route show default dev wan0 | grep -q "^default"; do sleep 0.25; done'
     wait_sections "$id" running running running
@@ -123,5 +152,4 @@ run_case() {
     echo "PASS: PPP session stopped with PD still selected"
 }
 
-layout="$lab_root/topologies/pppoe/single-wan"
-run_lab "$layout/topology.clab.yml" "$layout/landscape_init.toml" client "$case_dir/landscape_init.toml"
+run_pppoe_lab --wan-mode none
