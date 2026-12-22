@@ -62,7 +62,7 @@ impl LandscapeResolver {
                 Err(err) => Err(err),
             },
             #[cfg(feature = "pool-native")]
-            Self::Native(pool) => match pool.lookup_name(name, query_type).await {
+            Self::Native(pool) => match pool.lookup_shared(name, query_type).await {
                 Ok(answer) => Ok(answer),
                 Err(native::UpstreamError::Protocol(code, soa)) => {
                     Ok(DnsAnswer::negative(code, soa))
