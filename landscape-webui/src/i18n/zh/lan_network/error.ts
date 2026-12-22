@@ -10,6 +10,8 @@ export default {
     "网卡 {iface_name} 最多可加入 {max} 个带标签的网络。",
   "lan_network.invalid_id": "请选择有效的 LAN。",
   "lan_network.invalid_iface_name": "网卡名称 {iface_name} 无效。",
+  "lan_network.unsupported_interface":
+    "接口 {iface_name} 无法用于 LAN。请选择具有非零单播 MAC 地址的以太网接口。",
   "lan_network.invalid_mac": "请输入非零的单播 MAC 地址。",
   "lan_network.invalid_member": "网卡 {iface_name} 无法加入此 LAN。",
   "lan_network.invalid_pcp": "PCP {pcp} 超出范围，请输入 0 到 7。",

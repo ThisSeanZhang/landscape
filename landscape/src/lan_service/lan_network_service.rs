@@ -69,7 +69,7 @@ impl LanNetworkService {
     }
 
     async fn check_direct_binding(&self, mode: &LanNetworkMode) -> Result<(), DbError> {
-        use landscape_common::domain::iface::{DeviceKind, DeviceType};
+        use landscape_common::domain::iface::DeviceKind;
         let LanNetworkMode::Interface { iface_name, create_bridge: false } = mode else {
             return Ok(());
         };
@@ -77,9 +77,10 @@ impl LanNetworkService {
         let Some(iface) = crate::get_iface_by_name(iface_name).await else {
             return Ok(());
         };
-        if matches!(iface.dev_type, DeviceType::Ppp) {
+        if lan_switch::lan_gateway_mac(&iface.dev_type, iface.mac).is_none() {
             return Err(DbError::Validation(
-                LanNetworkConfigError::IfaceInUse { iface_name: iface_name.clone() }.into(),
+                LanNetworkConfigError::UnsupportedInterface { iface_name: iface_name.clone() }
+                    .into(),
             ));
         }
         if matches!(iface.dev_kind, DeviceKind::Vlan) {

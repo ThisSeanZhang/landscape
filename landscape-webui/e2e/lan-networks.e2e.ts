@@ -42,6 +42,7 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
               status: {
                 iface_name: "docker0",
                 index: 42,
+                mac: "02:00:00:00:00:42",
                 dev_type: "ethernet",
                 dev_kind: "bridge",
                 dev_status: { t: "down" },
@@ -62,6 +63,7 @@ test("saves one LAN or one interface and blocks occupied VIDs", async ({
             status: {
               name,
               index: i + 2,
+              mac: "02:00:00:00:00:0" + i,
               carrier: true,
               dev_type: "ethernet",
               dev_kind: i === 2 ? "vlan" : "unknow",
@@ -611,6 +613,7 @@ test("docker0 can host LAN IPv6 without handing its bridge or ports to Landscape
     status: {
       iface_name,
       index: 42 + i,
+      mac: "02:00:00:00:00:0" + i,
       dev_type: "ethernet",
       dev_kind: ["bridge", "veth", "unknow"][i],
       controller_id: i === 1 ? 42 : undefined,
@@ -1372,7 +1375,13 @@ test("LAN forwarding follows the actual hook and the selected VID", async ({
       path === "lan-networks/topology"
         ? topology
         : path === "lan-networks/status"
-          ? { pending: false, svis: [], missing_ifaces: [], ifaces }
+          ? {
+              pending: false,
+              svis: [],
+              missing_ifaces: [],
+              unsupported_ifaces: ["tun0"],
+              ifaces,
+            }
           : path.endsWith("/status")
             ? {}
             : [];
@@ -1380,6 +1389,9 @@ test("LAN forwarding follows the actual hook and the selected VID", async ({
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/topology/physical");
+  await expect(page.locator(".lan-status")).toContainText(
+    "The LAN on tun0 is unavailable",
+  );
   const open = (name: string) =>
     page.locator(".lan-row").getByText(name, { exact: true }).click();
   const editor = page.locator(".editor");

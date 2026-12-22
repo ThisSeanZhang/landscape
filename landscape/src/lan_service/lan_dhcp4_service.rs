@@ -30,6 +30,7 @@ use crate::LandscapeSingleIpInfo;
 use crate::get_iface_by_name;
 use crate::lan_service::lan_dhcp4_server::server::{DHCPv4Server, DhcpV4DnrRuntimeContext};
 use crate::lan_service::lan_dhcp4_server::status::{DhcpV4AssignStatus, StaticBindingEntry};
+use crate::netlink::lan_switch::lan_gateway_mac;
 use crate::sys_service::route::IpRouteService;
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 use landscape_common::event::hub::{
@@ -135,11 +136,17 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
 
         if let Some(iface) = get_iface_by_name(&iface_name).await {
             service_status.just_change_status(ServiceStatus::Staring);
+            // The service manager also starts saved services independently of LAN reconciliation.
+            let Some(iface_mac) = lan_gateway_mac(&iface.dev_type, iface.mac) else {
+                tracing::error!(iface_name, "DHCPv4 requires a valid Ethernet MAC");
+                service_status.just_change_status(ServiceStatus::Failed);
+                return service_status;
+            };
             let info = LanRouteInfo {
                 vid: (vid != 0).then_some(vid),
                 ifindex: iface.index,
                 iface_name: iface_name.clone(),
-                mac: iface.mac,
+                mac: Some(iface_mac),
                 iface_ip: std::net::IpAddr::V4(config.config.server_ip_addr),
                 prefix: config.config.network_mask,
                 mode: LanRouteMode::Reachable,
@@ -171,7 +178,6 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
             let server_addr = config.config.server_ip_addr;
             let network_mask = config.config.network_mask;
             let iface_ifindex = iface.index;
-            let iface_mac = iface.mac;
             let dnr_context = Some(DhcpV4DnrRuntimeContext {
                 local_domains: self.api_tls_resolver.advertised_domains_state(),
                 endpoint: self.advertised_doh.clone(),
@@ -192,7 +198,7 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
                     crate::lan_service::lan_dhcp4_server::server::dhcp_v4_server(
                         iface_name,
                         iface_ifindex,
-                        iface_mac,
+                        Some(iface_mac),
                         server_addr,
                         network_mask,
                         dhcp_server,
@@ -205,7 +211,7 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
                 },
             );
 
-            if iface.mac.is_some() {
+            {
                 // start arp scan
                 let scan_iface_name = iface.iface_name.clone();
                 let lan_discovery_sender = self.lan_discovery_sender.clone();
@@ -235,7 +241,7 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
                                         );
                                         continue;
                                     };
-                                    let Some(current_mac) = current.mac else {
+                                    let Some(current_mac) = lan_gateway_mac(&current.dev_type, current.mac) else {
                                         continue;
                                     };
                                     let result = crate::arp::scan::scan_ip_info(

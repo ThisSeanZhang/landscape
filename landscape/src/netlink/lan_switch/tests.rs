@@ -7,6 +7,17 @@ use super::{PortMode::*, *};
 const MAC: MacAddr = MacAddr(2, 0, 0, 0, 1, 1);
 const CUSTOM: MacAddr = MacAddr(2, 0, 0, 0, 2, 2);
 
+#[test]
+fn lan_gateway_requires_ethernet_and_a_nonzero_unicast_mac() {
+    assert_eq!(lan_gateway_mac(&DeviceType::Ethernet, Some(MAC)), Some(MAC));
+    for mac in [None, Some(MacAddr::zero()), Some(MacAddr(1, 0, 0, 0, 0, 1))] {
+        assert_eq!(lan_gateway_mac(&DeviceType::Ethernet, mac), None);
+    }
+    for kind in [DeviceType::Tunnel, DeviceType::Ppp, DeviceType::UnSupport] {
+        assert_eq!(lan_gateway_mac(&kind, Some(MAC)), None);
+    }
+}
+
 fn plan() -> LanSwitchPlan {
     LanSwitchPlan {
         bridge_mac: MAC,

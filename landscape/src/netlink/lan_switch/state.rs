@@ -1,6 +1,6 @@
 //! RTM_GETLINK needs two separate dumps. AF_UNSPEC gives us link identity
 //! and admin state, AF_BRIDGE gives us the bridge and port VLAN tables.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use futures::TryStreamExt;
@@ -9,7 +9,8 @@ use netlink_packet_route::{
     AddressFamily,
     link::{
         AfSpecBridge, BridgeVlanInfoFlags as Flags, InfoBridge, InfoData, InfoKind, InfoVlan,
-        LinkAttribute, LinkExtentMask, LinkFlags, LinkInfo, LinkMessage, VlanProtocol,
+        LinkAttribute, LinkExtentMask, LinkFlags, LinkInfo, LinkLayerType, LinkMessage,
+        VlanProtocol,
     },
 };
 use rtnetlink::Handle;
@@ -39,6 +40,8 @@ pub struct LanSwitchState {
     pub self_vlans: BTreeMap<u16, Flags>,
     pub interfaces: BTreeMap<u16, SwitchLink>,
     pub ports: BTreeMap<String, SwitchPort>,
+    /// Present gateways that cannot currently carry Ethernet LAN traffic.
+    pub unsupported_ifaces: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -48,6 +51,7 @@ pub(super) struct Link {
     pub(super) parent: Option<u32>,
     pub up: bool,
     pub mac: Option<MacAddr>,
+    pub link_type: LinkLayerType,
     pub owned: bool,
     pub managed_bridge: bool,
     pub kind: Option<InfoKind>,
@@ -63,6 +67,7 @@ impl Link {
         let mut remote_link = false;
         let mut link = Self {
             index: msg.header.index,
+            link_type: msg.header.link_layer_type,
             up: msg.header.flags.contains(LinkFlags::Up),
             ..Default::default()
         };
@@ -119,6 +124,11 @@ impl Link {
                 _ => {}
             }
         }
+    }
+
+    pub(super) fn gateway_mac(&self) -> Option<MacAddr> {
+        let dev_type = crate::netlink::convert::convert_link_type(self.link_type);
+        super::lan_gateway_mac(&dev_type, self.mac)
     }
 
     pub(super) fn state(&self) -> Result<SwitchLink> {
@@ -182,6 +192,7 @@ pub(super) async fn read(handle: &Handle, links: &Links) -> Result<Option<LanSwi
         self_vlans: BTreeMap::new(),
         interfaces: BTreeMap::new(),
         ports: BTreeMap::new(),
+        unsupported_ifaces: BTreeSet::new(),
     };
     // Ignore unrelated bridges before expanding potentially large trunk ranges.
     let mut tables: BTreeMap<_, _> = links

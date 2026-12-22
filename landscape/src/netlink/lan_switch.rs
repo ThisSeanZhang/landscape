@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use landscape_common::{
-    domain::iface::{VLAN_ID_MAX, VLAN_ID_MIN},
+    domain::iface::{DeviceType, VLAN_ID_MAX, VLAN_ID_MIN},
     domain::lan::network::validate_iface_modes,
     net::MacAddr,
 };
@@ -31,6 +31,12 @@ pub use landscape_common::domain::lan::network::LAN_BRIDGE_NAME as BRIDGE_NAME;
 const OWNER_GROUP: u32 = u32::from_be_bytes(*b"LDSW");
 
 pub use landscape_common::domain::lan::network::svi_name;
+
+/// LAN ingress matches the Ethernet destination against the gateway MAC.
+/// A LAN zone alone does not require this capability.
+pub(crate) fn lan_gateway_mac(dev_type: &DeviceType, mac: Option<MacAddr>) -> Option<MacAddr> {
+    mac.filter(|m| matches!(dev_type, DeviceType::Ethernet) && m.is_unicast() && !m.is_zero())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortMode {

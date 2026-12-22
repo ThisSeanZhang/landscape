@@ -161,6 +161,63 @@ fn ip(command: &str) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[ignore = "requires CAP_NET_ADMIN, /dev/net/tun and iproute2 in a private network namespace"]
+async fn incompatible_direct_lan_is_isolated_and_recovers_on_replacement() -> Result<()> {
+    use landscape_common::error::LdApiErrorInfo;
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let service = setup().await;
+    let direct = |name: &str, routing: bool| -> CreateLanNetworkConfig {
+        serde_json::from_value(json!({
+            "mode": {"t":"interface","iface_name":name}, "enable_routing":routing
+        }))
+        .unwrap()
+    };
+    ip("link add p0 type dummy");
+    ip("link set p0 up");
+    let good = service.create(direct("p0", true)).await?;
+    ip("tuntap add dev tun0 mode tun");
+    let err = service.create(direct("tun0", false)).await.unwrap_err();
+    assert_eq!(err.error_id(), "lan_network.unsupported_interface");
+    let mut edit = good.clone();
+    edit.mode = direct("tun0", true).mode;
+    assert_eq!(service.update(edit).await.unwrap_err().error_id(), err.error_id());
+    assert_eq!(service.get(good.id).await?, good);
+
+    // Simulate a migrated binding, including the routing-disabled case.
+    let saved = service.networks.insert(direct("tun0", false).into()).await?.new;
+    let boot = service.initialize(MAC).await?.unwrap();
+    assert!(boot.missing_ifaces.is_empty());
+    assert!(boot.state.unsupported_ifaces.contains("tun0"));
+    assert!(boot.state.gateway(&saved).is_none());
+    let index = boot.state.gateway(&good).unwrap().index;
+    assert_eq!(service.get(saved.id).await?, saved);
+    service.delete(saved.id).await?;
+
+    // An offline interface may be configured before its link type is known.
+    ip("tuntap del dev tun0 mode tun");
+    let offline = service.create(direct("tun0", true)).await?;
+    assert!(service.reconcile(MAC).await?.missing_ifaces.contains("tun0"));
+    ip("tuntap add dev tun0 mode tun");
+    let networks = service.list().await?;
+    let live = lan_switch::live_lans(&networks).await?.unwrap();
+    assert!(live.unsupported_ifaces.contains("tun0"));
+    let update = service.reconcile(MAC).await?;
+    assert_eq!(update.state, live);
+    assert!(update.missing_ifaces.is_empty());
+    let members = build_member_configs(&live, &networks)?;
+    assert_eq!(members.keys().copied().collect::<Vec<_>>(), vec![index]);
+
+    // TAP and TUN share a driver. Only TAP carries Ethernet frames.
+    ip("tuntap del dev tun0 mode tun");
+    ip("tuntap add dev tun0 mode tap");
+    let restored = service.reconcile(MAC).await?;
+    assert!(restored.state.unsupported_ifaces.is_empty());
+    assert!(restored.state.gateway(&offline).is_some());
+    assert_eq!(restored.state.gateway(&good).unwrap().index, index);
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 #[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
 async fn direct_lan_checks_external_vlan_parent_on_create_and_update() -> Result<()> {
     assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);

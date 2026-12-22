@@ -157,6 +157,7 @@ struct LanSwitchStatus {
     svis: Vec<LanSviStatus>,
     pending: bool,
     missing_ifaces: Vec<String>,
+    unsupported_ifaces: Vec<String>,
 }
 
 #[utoipa::path(get, path="/lan-networks/status", tag="LAN Network",
@@ -188,6 +189,7 @@ async fn lan_switch_status(State(app): State<LandscapeApp>) -> LandscapeApiResul
         svis,
         pending: state.pending,
         missing_ifaces: state.missing_ifaces.iter().cloned().collect(),
+        unsupported_ifaces: live.into_iter().flat_map(|s| s.unsupported_ifaces).collect(),
     })
 }
 

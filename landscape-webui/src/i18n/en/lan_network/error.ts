@@ -12,6 +12,8 @@ export default {
     "Interface {iface_name} supports at most {max} tagged LANs.",
   "lan_network.invalid_id": "Select a valid LAN.",
   "lan_network.invalid_iface_name": "Invalid LAN interface name {iface_name}.",
+  "lan_network.unsupported_interface":
+    "Interface {iface_name} cannot host a LAN. Choose an Ethernet interface with a non-zero unicast MAC address.",
   "lan_network.invalid_mac": "Enter a non-zero unicast MAC address.",
   "lan_network.invalid_member": "Interface {iface_name} cannot join this LAN.",
   "lan_network.invalid_pcp": "PCP {pcp} must be between 0 and 7.",

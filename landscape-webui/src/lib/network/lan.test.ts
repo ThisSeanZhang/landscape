@@ -16,6 +16,7 @@ import type { LanTopology } from "@landscape-router/types/api/schemas";
 
 const dev = new NetDev({
   name: "eth0",
+  mac: "02:00:00:00:00:01",
   index: 2,
   dev_status: { t: "up" },
   dev_type: "ethernet",
@@ -148,6 +149,17 @@ it("offers external bridges and free adapters before busy LAN devices", () => {
     ["veth0", true],
     ["wan0", true],
   ]);
+});
+
+it("checks Ethernet capability for present direct LAN interfaces only", () => {
+  const disabled = (d: NetDev) =>
+    directIfaceOptions([d], { networks: [], members: [] })[0]?.disabled;
+  expect(disabled(new NetDev({ ...dev, dev_type: "tunnel" }))).toBe(true);
+  for (const mac of [undefined, "00:00:00:00:00:00", "01:00:00:00:00:01"])
+    expect(disabled(new NetDev({ ...dev, mac }))).toBe(true);
+  expect(disabled(new NetDev({ ...dev, present: false, mac: undefined }))).toBe(
+    false,
+  );
 });
 
 it("keeps an unassigned interface out of both LAN selection modes", () => {

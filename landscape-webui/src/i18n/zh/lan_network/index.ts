@@ -41,6 +41,8 @@ export default {
   load_failed: "未能加载拓扑或网卡列表。",
   stale: "当前 LAN 已变更。请放弃本次修改后重新编辑。",
   pending: "配置已保存，内核应用尚未完成，系统将自动重试。",
+  unsupported_iface:
+    "{iface} 上的 LAN 暂不可用。该接口需要支持以太网并具有有效的单播 MAC 地址。配置已保留。",
   empty: "暂无 LAN 网络。创建网络后可选择成员网卡。",
   name: "网络名称",
   name_placeholder: "例如办公网、访客网",
