@@ -7,7 +7,7 @@ use landscape_common::net_proto::ppp::PointToPoint;
 
 use super::super::{DEFAULT_TIMEOUT, MAX_NAK_LOOPS, PppoeError, PppoeResult};
 
-pub(super) const RETRY: Duration = Duration::from_secs(DEFAULT_TIMEOUT);
+pub(crate) const RETRY: Duration = Duration::from_secs(DEFAULT_TIMEOUT);
 
 pub(super) enum Decision<T> {
     Ack(T),
@@ -28,7 +28,12 @@ pub(super) trait Protocol {
         options: &[&[u8]],
         escalate: bool,
     ) -> PppoeResult<Decision<Self::Peer>>;
-    fn nak(local: Self::Local, options: &[&[u8]]) -> Option<Self::Local>;
+    fn nak(
+        local: Self::Local,
+        peer: Option<Self::Peer>,
+        options: &[&[u8]],
+        last_nak: &[u8],
+    ) -> Option<Self::Local>;
     fn reject(local: Self::Local, _options: &[&[u8]]) -> PppoeResult<Self::Local>;
     fn exhausted() -> PppoeError;
     fn timeout() -> PppoeError;
@@ -70,8 +75,11 @@ pub(super) struct ControlFsm<P: Protocol> {
     state: State<P::Peer>,
     deadline: Instant,
     retries: u8,
+    unanswered_peer_rounds: u8,
     sent_naks: u8,
     received_naks: u8,
+    last_nak: Vec<u8>,
+    peer_id: Option<u8>,
 }
 
 impl<P: Protocol> ControlFsm<P> {
@@ -99,8 +107,11 @@ impl<P: Protocol> ControlFsm<P> {
                 state: State::ReqSent,
                 deadline: now + RETRY,
                 retries: P::RETRIES,
+                unanswered_peer_rounds: 0,
                 sent_naks: 0,
                 received_naks: 0,
+                last_nak: Vec::new(),
+                peer_id: None,
             },
             frame,
         )
@@ -132,6 +143,43 @@ impl<P: Protocol> ControlFsm<P> {
         self.local.packet.convert_to_payload()
     }
 
+    // RTA in Ack-Rcvd cancels the local Ack. In Opened it restarts
+    // negotiation (RFC 1661 §4.1). LCP restarts are handled by PppSession.
+    pub(super) fn terminate_ack(&mut self, now: Instant) -> Option<Vec<u8>> {
+        match self.state {
+            State::Opened(_) => return Some(self.restart(now)),
+            State::AckRcvd => self.state = State::ReqSent,
+            _ => {}
+        }
+        None
+    }
+
+    pub(super) fn restart(&mut self, now: Instant) -> Vec<u8> {
+        self.retries = P::RETRIES;
+        self.state = State::ReqSent;
+        self.unanswered_peer_rounds = 0;
+        self.sent_naks = 0;
+        self.received_naks = 0;
+        self.last_nak.clear();
+        self.peer_id = None;
+        self.replace_request(self.local.value, now)
+    }
+
+    pub(super) fn agreed_peer(&self) -> Option<P::Peer> {
+        match self.state {
+            State::AckSent(peer) | State::Opened(peer) => Some(peer),
+            _ => None,
+        }
+    }
+
+    pub(super) fn sent_nak(&self) -> bool {
+        self.sent_naks > 0
+    }
+
+    pub(super) fn peer_id(&self) -> Option<u8> {
+        self.peer_id
+    }
+
     pub(super) fn timeout(&mut self, now: Instant) -> PppoeResult<Option<Vec<u8>>> {
         if self.deadline > now || self.opened().is_some() {
             return Ok(None);
@@ -139,6 +187,12 @@ impl<P: Protocol> ControlFsm<P> {
         self.retries = self.retries.checked_sub(1).ok_or_else(P::timeout)?;
         self.deadline = now + RETRY;
         if matches!(self.state, State::AckRcvd) {
+            // An Ack refreshes the loss budget, but a peer that only sends Acks
+            // must not hold us in half-open negotiation indefinitely.
+            if self.unanswered_peer_rounds >= P::RETRIES {
+                return Err(P::timeout());
+            }
+            self.unanswered_peer_rounds += 1;
             return Ok(Some(self.replace_request(self.local.value, now)));
         }
         Ok(Some(self.local.packet.convert_to_payload()))
@@ -159,6 +213,7 @@ impl<P: Protocol> ControlFsm<P> {
             let response = match decision {
                 Decision::Ignore => return Ok(None),
                 Decision::Ack(peer) => {
+                    self.peer_id = Some(pkt.id);
                     self.sent_naks = 0;
                     self.state = match self.state {
                         State::ReqSent | State::AckSent(_) => State::AckSent(peer),
@@ -168,23 +223,25 @@ impl<P: Protocol> ControlFsm<P> {
                 }
                 Decision::Nak(bytes) => {
                     self.sent_naks = self.sent_naks.saturating_add(1);
-                    pkt.gen_nak(bytes)
+                    let response = pkt.gen_nak(bytes.clone());
+                    self.last_nak = bytes;
+                    response
                 }
                 Decision::Reject(bytes) => pkt.gen_reject(bytes),
             };
-            // While the other NCP is still negotiating, a new unacceptable
-            // request invalidates even an already agreed peer address.
-            match self.state {
-                State::AckSent(_) => self.state = State::ReqSent,
-                State::Opened(_) => {
-                    self.state = State::AckRcvd;
-                    self.deadline = now + RETRY;
-                }
-                _ => {}
+            if matches!(self.state, State::AckSent(_)) {
+                self.state = State::ReqSent;
             }
             return Ok(Some(response));
         }
 
+        if pkt.code == 7 {
+            // A peer that cannot process a fundamental code cannot open this layer.
+            if matches!(pkt.payload.first(), Some(1..=7)) {
+                return Err(P::exhausted());
+            }
+            return Ok(None);
+        }
         if pkt.id != self.last_id() || !matches!(self.state, State::ReqSent | State::AckSent(_)) {
             return Ok(None);
         }
@@ -199,12 +256,16 @@ impl<P: Protocol> ControlFsm<P> {
                 _ => State::AckRcvd,
             };
             self.received_naks = 0;
+            self.retries = P::RETRIES;
             self.deadline = now + RETRY;
             return Ok(None);
         }
         let Some(opts) = options(&pkt.payload).filter(|o| !o.is_empty()) else { return Ok(None) };
         let next = if pkt.is_nak() {
-            let Some(next) = P::nak(pending.value, &opts) else { return Ok(None) };
+            let Some(next) = P::nak(pending.value, self.agreed_peer(), &opts, &self.last_nak)
+            else {
+                return Ok(None);
+            };
             if self.received_naks >= MAX_NAK_LOOPS {
                 return Err(P::exhausted());
             }
@@ -221,6 +282,8 @@ impl<P: Protocol> ControlFsm<P> {
         } else {
             return Ok(None);
         };
+        // A valid response restores the loss budget. Nak loops have their own limit.
+        self.retries = P::RETRIES;
         Ok(Some(self.replace_request(next, now)))
     }
 }

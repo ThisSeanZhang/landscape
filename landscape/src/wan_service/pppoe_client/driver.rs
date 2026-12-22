@@ -1,6 +1,6 @@
 //! The sole async driver for a confirmed PPPoE session.
 use super::link::{PppoeLink, SessionCtx};
-use super::ppp::{Action, NegotiatedLcp, NegotiatedSession, PppSession};
+use super::ppp::{Action, NegotiatedLcp, NegotiatedSession, PppSession, RETRY};
 use super::rx::{PppoeRx, SessionEvent};
 use super::{
     PPPoEClientConfig, PppoeError, PppoeResult, SessionPacket, parse_session_packet, send_padt,
@@ -8,7 +8,7 @@ use super::{
 };
 use landscape_common::net_proto::ppp::PointToPoint;
 use tokio::sync::mpsc;
-use tokio::time::{Duration, Instant, sleep_until, timeout};
+use tokio::time::{Instant, sleep_until, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 pub(super) enum Transition {
@@ -38,7 +38,7 @@ impl Driver<'_, '_> {
         .await
     }
 
-    async fn receive(&mut self) -> PppoeResult<PointToPoint> {
+    async fn receive(&mut self) -> PppoeResult<SessionPacket> {
         loop {
             let raw = match self.rx.next_event(self.link).await {
                 None => return Err(PppoeError::ChannelClosed),
@@ -46,8 +46,7 @@ impl Driver<'_, '_> {
                 Some(SessionEvent::Frame(raw)) => raw,
             };
             match parse_session_packet(&raw, self.ctx.session_id, &self.ctx.server_mac) {
-                Some(SessionPacket::Ppp(p)) => return Ok(p),
-                Some(SessionPacket::Padt) => return Err(PppoeError::PadtReceived),
+                Some(packet) => return Ok(packet),
                 None => continue,
             }
         }
@@ -69,27 +68,53 @@ impl Driver<'_, '_> {
                 biased;
                 _ = stop.cancelled() => return Err(PppoeError::ServiceStopped),
                 _ = sleep_until(session.deadline().into()) => session.timeout(Instant::now().into_std())?,
-                packet = self.receive() => session.input(&packet?,Instant::now().into_std())?,
+                packet = self.receive() => match packet? {
+                    SessionPacket::Ppp(p) => session.input(&p,Instant::now().into_std())?,
+                    SessionPacket::Unsupported(raw) => session.unsupported(&raw),
+                    SessionPacket::Padt => return Err(PppoeError::PadtReceived),
+                },
             }
         }
     }
 
-    pub async fn hangup(&mut self) {
+    // RFC 1661 §§3.7, 4.6, 5.5. A passive close waits one Restart
+    // interval after our Ack. An active close sends at most Max-Terminate requests.
+    pub async fn close(&mut self, reason: &PppoeError) {
+        if matches!(reason, PppoeError::PadtReceived) {
+            return;
+        }
+        let mut passive = matches!(reason, PppoeError::PeerTerminated);
+        const MAX_TERMINATE: u8 = 2;
         let term = PointToPoint::get_termination_request(0);
-        if self.send(term.convert_to_payload()).await.is_ok() {
-            let wait = async {
-                loop {
-                    let p = self.receive().await?;
-                    if p.is_lcp_config() && p.is_termination_ack() && p.id == term.id {
-                        return Ok::<_, PppoeError>(());
-                    }
+        let mut attempts = 0;
+        'closing: loop {
+            if !passive {
+                if attempts == MAX_TERMINATE || self.send(term.convert_to_payload()).await.is_err()
+                {
+                    break;
                 }
-            };
-            if matches!(
-                timeout(Duration::from_secs(2), wait).await,
-                Ok(Err(PppoeError::PadtReceived))
-            ) {
-                return;
+                attempts += 1;
+            }
+            let until = Instant::now() + RETRY;
+            loop {
+                match timeout_at(until, self.receive()).await {
+                    Err(_) if passive => break 'closing,
+                    Err(_) => break,
+                    Ok(Err(PppoeError::PadtReceived)) | Ok(Ok(SessionPacket::Padt)) => return,
+                    Ok(Err(_)) => break 'closing,
+                    Ok(Ok(SessionPacket::Ppp(p))) if p.is_lcp_config() => {
+                        if p.is_termination() {
+                            let _ = self.send(p.get_termination_ack()).await;
+                            if !passive {
+                                passive = true;
+                                break;
+                            }
+                        } else if !passive && p.is_termination_ack() && p.id == term.id {
+                            break 'closing;
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         let _ =

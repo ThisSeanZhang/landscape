@@ -1,5 +1,5 @@
 use super::super::{MAX_LCP_RETRIES, OPT_AUTH, OPT_MAGIC, OPT_MRU, PppoeError, PppoeResult};
-use super::control::{Decision, Protocol};
+use super::control::{Decision, Protocol, options as parse_options};
 use bytes::BufMut;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +80,7 @@ impl Protocol for Lcp {
             match *opt {
                 [OPT_MRU, 4, a, b] if mru.is_none() => {
                     let value = u16::from_be_bytes([a, b]);
-                    if value < 128 {
+                    if !(128..=super::super::DEFAULT_CLIENT_MRU).contains(&value) {
                         if escalate {
                             reject.extend(opt);
                         } else {
@@ -90,15 +90,23 @@ impl Protocol for Lcp {
                     }
                     mru = Some(value);
                 }
+                [OPT_MRU, ..] if !escalate && mru.is_none() => {
+                    nak.put_slice(&[OPT_MRU, 4]);
+                    nak.put_u16(local.mru);
+                }
                 [OPT_MAGIC, 6, a, b, c, d] if magic.is_none() => {
                     let value = u32::from_be_bytes([a, b, c, d]);
                     // A collision can indicate a loop. Suggest a different value
                     // even after Max-Failure (RFC 1661 §§4.6, 6.4).
-                    if value == local.magic && local.magic != 0 {
+                    if value == 0 || value == local.magic {
                         nak.extend([OPT_MAGIC, 6]);
                         nak.put_u32(!local.magic | 1);
                     }
                     magic = Some(value);
+                }
+                [OPT_MAGIC, ..] if magic.is_none() => {
+                    nak.put_slice(&[OPT_MAGIC, 6]);
+                    nak.put_u32(!local.magic | 1);
                 }
                 // PAP uses just the protocol number (RFC 1334 §2.1).
                 // CHAP adds an algorithm byte, with 5 denoting MD5 (RFC 1994 §3).
@@ -110,8 +118,7 @@ impl Protocol for Lcp {
                 [OPT_AUTH, 5, 0xc2, 0x23, 5] if auth.is_none() => {
                     auth = Some(AuthProtocol::ChapMd5)
                 }
-                [OPT_AUTH, 4, 0xc2, 0x23] if self.previous.is_some() => reject.extend(opt),
-                [OPT_AUTH, _, _, _, ..] if auth.is_none() => {
+                [OPT_AUTH, ..] if auth.is_none() => {
                     // Keep the established CHAP policy on a restart. Never
                     // silently switch a CHAP link to cleartext PAP.
                     if escalate {
@@ -129,13 +136,18 @@ impl Protocol for Lcp {
             return Ok(Decision::Nak(nak));
         }
         Ok(Decision::Ack(Peer {
-            mru: mru.unwrap_or(1500),
+            mru: mru.unwrap_or(super::super::DEFAULT_CLIENT_MRU),
             magic: magic.unwrap_or(0),
             auth: auth.ok_or(PppoeError::LcpConfigRejected)?,
         }))
     }
 
-    fn nak(mut local: Local, options: &[&[u8]]) -> Option<Local> {
+    fn nak(
+        mut local: Local,
+        peer: Option<Peer>,
+        options: &[&[u8]],
+        last_nak: &[u8],
+    ) -> Option<Local> {
         let mut last = 0;
         for &opt in options {
             if opt[0] <= last {
@@ -151,7 +163,25 @@ impl Protocol for Lcp {
                     local.mru = local.mru.min(mru);
                 }
                 [OPT_MAGIC, 6, a, b, c, d] if local.magic != 0 => {
-                    local.magic = u32::from_be_bytes([a, b, c, d]).max(1);
+                    // RFC 1661 §6.4. Never adopt the suggestion we just sent.
+                    let proposed = u32::from_be_bytes([a, b, c, d]);
+                    if proposed == 0
+                        || peer.is_some_and(|p| p.magic == proposed)
+                        || parse_options(last_nak)?.contains(&opt)
+                    {
+                        local.magic = loop {
+                            let candidate = rand::random::<u32>();
+                            if candidate != 0
+                                && candidate != proposed
+                                && candidate != local.magic
+                                && peer.is_none_or(|p| p.magic != candidate)
+                            {
+                                break candidate;
+                            }
+                        };
+                    } else {
+                        local.magic = proposed;
+                    }
                 }
                 _ => return None,
             }

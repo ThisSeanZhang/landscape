@@ -327,3 +327,31 @@ fn check_restart(scenario: &str, mode: ScriptedServerMode, withdrawals: u64) {
     client.stop_and_join(wait).unwrap();
     server.wait().unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires root, veth pairs and eBPF; run with --include-ignored"]
+async fn online_ipcp_retry_then_gateway_change() {
+    require_root();
+    let scenario = "ipcp-gateway";
+    let _cleanup = MapSpaceCleanup::new(scenario);
+    let cfg = EnvConfig::default();
+    let env = PPPoETestEnv::up(&cfg).unwrap();
+    let mut server = start_scripted_server(
+        env.server_ns().to_string(),
+        env.server_iface().to_string(),
+        env.server_mac(),
+        ScriptedServerMode::ReconfigureIpcp,
+    );
+    let client = start_client(env.client_ns(), scenario, env.client_info(), &spec_from(&cfg));
+    let wait = Duration::from_secs(15);
+    server.established(wait).unwrap();
+    server.wait_keepalive_echo(wait).unwrap();
+    let session = client.link.snapshot().session;
+    assert_eq!(session.epoch, 1, "only the gateway change should withdraw the WAN state");
+    let iface = session.iface().unwrap();
+    assert_eq!(iface.ipcp.unwrap().local.octets(), [10, 0, 0, 100]);
+    assert_eq!(iface.ipcp.unwrap().peer.octets(), [10, 0, 0, 2]);
+    assert!(iface.v6_linklocal.is_some());
+    client.stop_and_join(wait).unwrap();
+    server.wait().unwrap();
+}

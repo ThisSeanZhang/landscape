@@ -33,9 +33,17 @@ impl Auth {
 
     pub fn outgoing_packet(&self, user: &str, password: &str) -> Option<Vec<u8>> {
         let Self::Pap { pending: Some(id) } = self else { return None };
-        let mut p = PointToPoint::gen_pap(user, password);
+        let mut p = PointToPoint::gen_pap(user, password)?;
         p.id = *id;
         Some(p.convert_to_payload())
+    }
+
+    pub fn retry(&mut self, user: &str, password: &str) -> Option<Vec<u8>> {
+        // RFC 1334 §2.2.1. A delayed Ack for the previous request is stale.
+        if let Self::Pap { pending: Some(id) } = self {
+            *id = id.wrapping_add(1);
+        }
+        self.outgoing_packet(user, password)
     }
 
     pub fn handle_incoming(
@@ -63,6 +71,7 @@ impl Auth {
                 AuthResult::Respond(PointToPoint::gen_chap_response(pkt.id, user, password, value))
             }
             Self::Chap { challenge } if *challenge == Some(pkt.id) && pkt.is_chap_success() => {
+                *challenge = None;
                 AuthResult::Accepted
             }
             Self::Chap { challenge } if *challenge == Some(pkt.id) && pkt.is_chap_failure() => {

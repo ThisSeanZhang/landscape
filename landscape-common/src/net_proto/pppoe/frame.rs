@@ -21,6 +21,9 @@ impl<P> PPPoEFrame<P> {
         P: From<&'a [u8]>,
     {
         let ver_type = data.try_get_u8().ok()?;
+        if ver_type != 0x11 {
+            return None;
+        }
         let code = data.try_get_u8().ok()?;
         let sid = data.try_get_u16().ok()?;
         let length = data.try_get_u16().ok()?;

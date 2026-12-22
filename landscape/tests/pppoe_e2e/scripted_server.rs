@@ -25,6 +25,8 @@ pub(super) enum ScriptedServerMode {
     SuccessThenPadt,
     /// Restart LCP after the first installation, keeping the original SID.
     RestartOnline,
+    /// Repeat the final IPCP request, then replace the gateway without restarting LCP.
+    ReconfigureIpcp,
     /// Send another Configure-Request in place of the first CHAP Success.
     RestartDuringChap,
     /// Rejects PAP via LCP Protocol-Reject (a fatal error for the client).
@@ -195,6 +197,8 @@ fn scripted_server_loop(
     let mut restarted = false;
     let chap = matches!(mode, ScriptedServerMode::RestartDuringChap);
     let mut authenticated = false;
+    let mut rechallenged = false;
+    let mut repeated_ipcp = false;
     // Current session id; bumped when a SuccessThenPadt session is torn
     // down so stale frames of the terminated session are ignored.
     let mut session_id = 0x1234_u16;
@@ -230,7 +234,9 @@ fn scripted_server_loop(
                         host_uniq = Some(id);
                     }
                 }
-                payload.extend(PPPoETag::ServiceName(vec![]).decode_options());
+                PPPoETag::AcName(b"test-ac".to_vec()).write_to(&mut payload);
+                PPPoETag::ServiceName(vec![]).write_to(&mut payload);
+                PPPoETag::RelaySessionId(vec![1, 2, 3, 4]).write_to(&mut payload);
                 if let Some(id) = host_uniq {
                     payload.extend(PPPoETag::HostUniq(id).decode_options());
                 }
@@ -238,8 +244,13 @@ fn scripted_server_loop(
             }
             // PADR → PADS + our LCP config request
             0x19 => {
-                let mut payload = vec![];
-                for tag in PPPoETag::from_bytes(&frame.payload) {
+                let mut payload = PPPoETag::ServiceName(vec![]).decode_options();
+                let tags = PPPoETag::from_bytes(&frame.payload);
+                if !tags.iter().any(|t| matches!(t, PPPoETag::RelaySessionId(v) if v == &[1,2,3,4]))
+                {
+                    return Err("PADR missed relay identifier".into());
+                }
+                for tag in tags {
                     if let PPPoETag::HostUniq(id) = tag {
                         payload.extend(PPPoETag::HostUniq(id).decode_options());
                     }
@@ -288,6 +299,25 @@ fn scripted_server_loop(
                         return Ok(());
                     }
                     if ppp.is_echo_request() {
+                        if chap && notified_established && !rechallenged {
+                            rechallenged = true;
+                            let challenge =
+                                ppp_payload(0xc223, 1, 3, b"\x10abcdefghijklmnoppeer".to_vec());
+                            send_session(fd, source_mac, server_mac, session_id, challenge)?;
+                            continue;
+                        }
+                        if matches!(mode, ScriptedServerMode::ReconfigureIpcp)
+                            && notified_established
+                        {
+                            if !repeated_ipcp {
+                                repeated_ipcp = true;
+                                let retry = ppp_ipcp_request(7, Ipv4Addr::new(10, 0, 0, 1));
+                                send_session(fd, source_mac, server_mac, session_id, retry)?;
+                            }
+                            if !restarted {
+                                continue;
+                            }
+                        }
                         if matches!(mode, ScriptedServerMode::RestartOnline)
                             && notified_established
                             && !restarted
@@ -356,7 +386,7 @@ fn scripted_server_loop(
                             source_mac,
                             server_mac,
                             session_id,
-                            ppp.gen_reply_with_magic(if restarted {
+                            ppp.gen_reply_with_magic(if restarted && !repeated_ipcp {
                                 0xaabb_ccdd
                             } else {
                                 0x1020_3040
@@ -364,7 +394,13 @@ fn scripted_server_loop(
                         )?;
                     }
                 } else if chap && ppp.is_chap() {
-                    let expected = if restarted { 2 } else { 1 };
+                    let expected = if rechallenged {
+                        3
+                    } else if restarted {
+                        2
+                    } else {
+                        1
+                    };
                     if ppp.code != 2 || ppp.id != expected || ppp.payload.first() != Some(&16) {
                         return Err("unexpected CHAP response".into());
                     }
@@ -376,6 +412,9 @@ fn scripted_server_loop(
                         ppp_lcp_request(11, 1400, 0xaabb_ccdd, true)
                     };
                     send_session(fd, source_mac, server_mac, session_id, reply)?;
+                    if rechallenged {
+                        let _ = keepalive2_tx.send(());
+                    }
                 } else if ppp.is_pap_auth() {
                     if matches!(mode, ScriptedServerMode::ProtocolRejectPap) {
                         send_session(
@@ -389,6 +428,15 @@ fn scripted_server_loop(
                     }
                     send_session(fd, source_mac, server_mac, session_id, ppp_pap_ack(ppp.id))?;
                 } else if ppp.is_ipcp() {
+                    if repeated_ipcp && !restarted {
+                        if !ppp.is_ack() || ppp.id != 7 {
+                            return Err("duplicate IPCP request should only trigger an Ack".into());
+                        }
+                        restarted = true;
+                        let changed = ppp_ipcp_request(9, Ipv4Addr::new(10, 0, 0, 2));
+                        send_session(fd, source_mac, server_mac, session_id, changed)?;
+                        continue;
+                    }
                     if ppp.is_request() {
                         if sent_ipcp_nak {
                             send_session(fd, source_mac, server_mac, session_id, ppp.gen_ack())?;

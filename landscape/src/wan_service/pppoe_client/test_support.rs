@@ -120,9 +120,9 @@ pub(super) async fn keepalive_with_io(
     let mut session = PppSession::resume(config, fixture.lcp, true);
     loop {
         match driver.next(&mut session).await {
-            Err(PppoeError::ServiceStopped) => {
-                driver.hangup().await;
-                return Err(PppoeError::ServiceStopped);
+            Err(err @ (PppoeError::ServiceStopped | PppoeError::PeerTerminated)) => {
+                driver.close(&err).await;
+                return Err(err);
             }
             Err(err) => return Err(err),
             Ok(_) => {}

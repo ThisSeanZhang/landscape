@@ -160,6 +160,7 @@ pub(crate) enum SessionPacket {
     /// PADT ends the session immediately (RFC 2516 §5.5).
     Padt,
     Ppp(PointToPoint),
+    Unsupported(Vec<u8>),
 }
 
 /// Parse a raw ethernet frame into a [`SessionPacket`] for the given
@@ -190,16 +191,25 @@ pub(crate) fn parse_session_packet(
         }
         return None;
     }
-    if ethertype != ETH_P_PPOES || frame.sid != session_id {
+    if ethertype != ETH_P_PPOES || frame.code != 0 || frame.sid != session_id {
         return None;
     }
-    PointToPoint::new(frame.payload).map(SessionPacket::Ppp)
+    // Unknown protocols need not carry a PPP control header (RFC 1661 §§2, 5.7).
+    let protocol = (&frame.payload[..]).try_get_u16().ok()?;
+    match protocol {
+        0xc021 | 0x8021 | 0x8057 | 0xc023 | 0xc223 => {
+            PointToPoint::new(frame.payload).map(SessionPacket::Ppp)
+        }
+        0x0021 | 0x0057 => None,
+        _ if protocol & 0x0101 == 1 => Some(SessionPacket::Unsupported(frame.payload.to_vec())),
+        _ => None,
+    }
 }
 
 /// An Echo-Reply carries a four-byte Magic-Number and optional data
-/// (RFC 1661 §5.8). Seeing our negotiated value indicates a loop (§6.4).
-pub(crate) fn echo_reply_is_valid_liveness(ppp: &PointToPoint, own_magic: u32) -> bool {
-    ppp.payload.as_slice().try_get_u32().is_ok_and(|magic| magic != own_magic)
+/// (RFC 1661 §5.8). The peer uses zero if it did not negotiate one (§6.4).
+pub(crate) fn echo_reply_is_valid_liveness(ppp: &PointToPoint, peer_magic: u32) -> bool {
+    ppp.payload.starts_with(&peer_magic.to_be_bytes())
 }
 
 #[cfg(test)]
@@ -254,29 +264,29 @@ mod tests {
         // Peer magic: valid liveness evidence
         assert!(echo_reply_is_valid_liveness(
             &reply(0xFEED_FACE_u32.to_be_bytes().to_vec()),
-            0xDEAD_BEEF
+            0xFEED_FACE
         ));
         // Our own magic: looped link, must not count (RFC 1661 §6.4)
         assert!(!echo_reply_is_valid_liveness(
             &reply(0xDEAD_BEEF_u32.to_be_bytes().to_vec()),
-            0xDEAD_BEEF
+            0xFEED_FACE
         ));
         // Trailing Data beyond the Magic-Number is legal (RFC 1661 §5.8).
-        assert!(echo_reply_is_valid_liveness(&reply(vec![1, 2, 3, 4, 5]), 0xDEAD_BEEF));
+        assert!(echo_reply_is_valid_liveness(&reply(vec![1, 2, 3, 4, 5]), 0x0102_0304));
         // A 16-byte reply with a Magic-Number, RTT marker, seconds and nanoseconds.
         let mut rtt = 0xFEED_FACE_u32.to_be_bytes().to_vec();
         rtt.extend(0x5254_5443_u32.to_be_bytes());
         rtt.extend(1_700_000_000u32.to_be_bytes());
         rtt.extend(123_456u32.to_be_bytes());
-        assert!(echo_reply_is_valid_liveness(&reply(rtt), 0xDEAD_BEEF));
+        assert!(echo_reply_is_valid_liveness(&reply(rtt), 0xFEED_FACE));
         // Our own magic plus trailing data is still looped-link evidence.
         let mut looped = 0xDEAD_BEEF_u32.to_be_bytes().to_vec();
         looped.extend([0, 0, 0, 0]);
-        assert!(!echo_reply_is_valid_liveness(&reply(looped), 0xDEAD_BEEF));
+        assert!(!echo_reply_is_valid_liveness(&reply(looped), 0xFEED_FACE));
         // No Magic-Number at all
-        assert!(!echo_reply_is_valid_liveness(&reply(vec![]), 0xDEAD_BEEF));
+        assert!(!echo_reply_is_valid_liveness(&reply(vec![]), 0xFEED_FACE));
         // Truncated magic
-        assert!(!echo_reply_is_valid_liveness(&reply(vec![1, 2, 3]), 0xDEAD_BEEF));
+        assert!(!echo_reply_is_valid_liveness(&reply(vec![1, 2, 3]), 0xFEED_FACE));
     }
 
     #[test]
@@ -332,5 +342,19 @@ mod tests {
             parse_session_packet(&raw, SID, &SERVER_MAC).is_none(),
             "session data from a foreign source MAC must be ignored"
         );
+    }
+
+    #[test]
+    fn unknown_protocol_does_not_require_a_control_header() {
+        let mut raw =
+            wrap_eth(&SERVER_MAC, ETH_P_PPOES, session_frame(SID, vec![0x80, 0xfd, 0x42]));
+        assert!(
+            matches!(parse_session_packet(&raw,SID,&SERVER_MAC), Some(SessionPacket::Unsupported(bytes)) if bytes == [0x80,0xfd,0x42])
+        );
+        raw[15] = 0x07;
+        assert!(parse_session_packet(&raw, SID, &SERVER_MAC).is_none());
+        raw[15] = 0;
+        raw[14] = 0x21;
+        assert!(parse_session_packet(&raw, SID, &SERVER_MAC).is_none());
     }
 }

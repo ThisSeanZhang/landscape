@@ -12,7 +12,7 @@ use super::PPPoEClientConfig;
 use super::error::PppoeError;
 use super::link::{PppoeLink, SessionCtx};
 use super::ppp::lcp::{AuthProtocol, Local, NegotiatedLcp, Peer};
-use super::runtime::{teardown_half_open_session, teardown_negotiating_session};
+use super::runtime::teardown_half_open_session;
 use super::rx::PppoeRx;
 use super::test_support::Fixture;
 use super::test_support::{keepalive, keepalive_with_io};
@@ -88,7 +88,7 @@ fn echo_reply_packet(magic: u32) -> Vec<u8> {
     PointToPoint {
         protocol: 0xc021,
         code: 10,
-        id: 1,
+        id: 0,
         length: 8,
         payload: magic.to_be_bytes().to_vec(),
     }
@@ -188,6 +188,18 @@ async fn next_ppp_from_client(h: &mut KeepaliveHarness) -> PointToPoint {
     }
 }
 
+async fn stop_keepalive(mut h: KeepaliveHarness) {
+    h.status.just_change_status(ServiceStatus::Stopping);
+    let term = next_ppp_from_client(&mut h).await;
+    assert!(term.is_termination());
+    send_session_frame(&h.to_client, termination_ack_packet(term.id));
+    let result = tokio::time::timeout(Duration::from_secs(5), h.handle)
+        .await
+        .expect("keepalive finished")
+        .unwrap();
+    assert!(matches!(result, Err(PppoeError::ServiceStopped)));
+}
+
 // ── PADT detection ────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -273,12 +285,7 @@ async fn broadcast_padt_with_sid_zero_ignored() {
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_echo_reply(), "session must still be alive");
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let result = tokio::time::timeout(Duration::from_secs(5), h.handle)
-        .await
-        .expect("keepalive finished")
-        .unwrap();
-    assert!(matches!(result, Err(PppoeError::ServiceStopped)));
+    stop_keepalive(h).await;
 }
 
 #[tokio::test]
@@ -298,12 +305,7 @@ async fn padt_for_other_session_ignored() {
     let reply = next_ppp_from_client(&mut h).await;
     assert!(reply.is_echo_reply(), "session must still be alive");
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let result = tokio::time::timeout(Duration::from_secs(5), h.handle)
-        .await
-        .expect("keepalive finished")
-        .unwrap();
-    assert!(matches!(result, Err(PppoeError::ServiceStopped)));
+    stop_keepalive(h).await;
 }
 
 // ── echo liveness validation ──────────────────────────────────────────────
@@ -474,12 +476,7 @@ async fn echo_reply_with_peer_magic_keeps_session() {
     );
     assert_eq!(reply.id, 7, "reply must mirror the request id");
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let result = tokio::time::timeout(Duration::from_secs(5), h.handle)
-        .await
-        .expect("keepalive finished")
-        .unwrap();
-    assert!(matches!(result, Err(PppoeError::ServiceStopped)));
+    stop_keepalive(h).await;
 }
 
 // ── LCP renegotiation while Established ───────────────────────────────────
@@ -502,8 +499,7 @@ async fn lcp_config_request_matching_is_acked() {
     assert!(reply.is_ack(), "matching renegotiation must be acked, code={}", reply.code);
     assert_eq!(reply.id, 3);
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 #[tokio::test]
@@ -559,14 +555,12 @@ async fn lcp_config_request_with_unknown_option_is_rejected() {
         "reject must echo the unrecognized option"
     );
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
-/// We reject a complete option with an invalid length by echoing it
-/// unchanged in Configure-Reject (RFC 1661 §5.4).
+/// Suggest the correct length for a recognizable option (RFC 1661 §6).
 #[tokio::test]
-async fn lcp_config_request_with_malformed_known_option_is_rejected() {
+async fn lcp_config_request_with_malformed_known_option_gets_corrected_nak() {
     ensure_test_env();
     let mut h = spawn_keepalive(test_config(Some(600)), mock_lcp());
 
@@ -578,12 +572,11 @@ async fn lcp_config_request_with_malformed_known_option_is_rejected() {
 
     assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
-    assert!(reply.is_reject(), "malformed option must be rejected, code={}", reply.code);
+    assert!(reply.is_nak());
     assert_eq!(reply.id, 6);
-    assert_eq!(reply.payload, vec![1, 3, 0x05], "reject must echo the malformed option");
+    assert_eq!(reply.payload, [1, 4, 5, 0xd4]);
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 /// Ack the established CHAP option unchanged (RFC 1661 §5.2, RFC 1994 §3).
@@ -605,8 +598,7 @@ async fn chap_renegotiation_matching_is_acked() {
     assert!(reply.is_ack(), "matching CHAP renegotiation must be acked, code={}", reply.code);
     assert_eq!(reply.id, 3);
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 /// Suggest the established algorithm in a five-byte CHAP option
@@ -634,8 +626,7 @@ async fn chap_renegotiation_different_algorithm_is_naked() {
         "nak must suggest the established CHAP auth in 5-byte form"
     );
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 /// We decline a switch to PAP and propose CHAP in the Configure-Nak
@@ -663,14 +654,12 @@ async fn pap_renegotiation_on_chap_session_is_naked_suggesting_chap() {
         "nak must suggest CHAP in its 5-byte form"
     );
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
-/// CHAP requires an algorithm byte (RFC 1994 §3). During renegotiation we
-/// echo the incomplete option in Configure-Reject (RFC 1661 §5.4).
+/// Suggest CHAP with its required algorithm byte (RFC 1994 §3).
 #[tokio::test]
-async fn chap_option_without_algorithm_is_rejected() {
+async fn chap_option_without_algorithm_gets_corrected_nak() {
     ensure_test_env();
     let mut h = spawn_keepalive(test_config(Some(600)), mock_chap_lcp());
 
@@ -684,17 +673,16 @@ async fn chap_option_without_algorithm_is_rejected() {
 
     assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
-    assert!(reply.is_reject(), "CHAP without algorithm must be rejected, code={}", reply.code);
+    assert!(reply.is_nak());
     assert_eq!(reply.id, 6);
-    assert_eq!(reply.payload, vec![3, 4, 0xc2, 0x23], "reject must echo the option");
+    assert_eq!(reply.payload, [3, 5, 0xc2, 0x23, 5]);
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 /// The authentication option needs a two-byte protocol number (RFC 1661 §6.2).
 #[tokio::test]
-async fn auth_option_without_protocol_is_rejected() {
+async fn auth_option_without_protocol_gets_corrected_nak() {
     ensure_test_env();
     let mut h = spawn_keepalive(test_config(Some(600)), mock_lcp());
 
@@ -705,16 +693,11 @@ async fn auth_option_without_protocol_is_rejected() {
 
     assert!(next_ppp_from_client(&mut h).await.is_request());
     let reply = next_ppp_from_client(&mut h).await;
-    assert!(
-        reply.is_reject(),
-        "auth option without protocol must be rejected, code={}",
-        reply.code
-    );
+    assert!(reply.is_nak());
     assert_eq!(reply.id, 7);
-    assert_eq!(reply.payload, vec![3, 2], "reject must echo the option");
+    assert_eq!(reply.payload, [3, 5, 0xc2, 0x23, 5]);
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 /// Accept a fresh peer Magic-Number unless it matches our own (RFC 1661 §6.4).
@@ -736,8 +719,7 @@ async fn renegotiation_with_fresh_peer_magic_is_acked() {
     assert!(reply.is_ack(), "fresh peer magic must be acked, code={}", reply.code);
     assert_eq!(reply.id, 3);
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 /// A matching Magic-Number suggests a possible loop. Propose a different
@@ -765,8 +747,7 @@ async fn renegotiation_with_own_magic_is_naked() {
         "nak must suggest a magic different from our own"
     );
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 /// Keep proposing a different Magic-Number on collision (RFC 1661 §6.4)
@@ -798,8 +779,7 @@ async fn magic_collision_never_escalates_to_reject() {
         assert_eq!(reply.id, i);
     }
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 /// After Max-Failure Naks without an Ack, reject the invalid MRU
@@ -867,8 +847,7 @@ async fn renegotiation_nak_escalates_to_reject() {
     assert!(reply.is_ack(), "matching request after the cap must be Acked, code={}", reply.code);
     assert_eq!(reply.id, 20);
 
-    h.status.just_change_status(ServiceStatus::Stopping);
-    let _ = tokio::time::timeout(Duration::from_secs(5), h.handle).await;
+    stop_keepalive(h).await;
 }
 
 // ── graceful stop sends Terminate + PADT ─────────────────────────────────
@@ -909,7 +888,7 @@ async fn graceful_stop_sends_terminate_then_padt() {
 
 // ── peer LCP termination still works ──────────────────────────────────────
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn peer_termination_request_is_acked() {
     ensure_test_env();
     let mut h = spawn_keepalive(test_config(Some(600)), mock_lcp());
@@ -930,6 +909,10 @@ async fn peer_termination_request_is_acked() {
     let ack = next_ppp_from_client(&mut h).await;
     assert!(ack.is_termination_ack());
     assert_eq!(ack.id, 9);
+    let start = tokio::time::Instant::now();
+    let raw = h.from_client.recv().await.unwrap();
+    assert_eq!(extract_client_frame(&raw).unwrap().0, 0x8863);
+    assert_eq!(start.elapsed(), super::ppp::RETRY);
 
     let result = tokio::time::timeout(Duration::from_secs(5), h.handle)
         .await
@@ -965,25 +948,53 @@ async fn half_open_teardown_sends_padt_only_after_pads_and_not_after_peer_padt()
     assert!(rx.try_recv().is_err());
 }
 
-#[tokio::test]
-async fn fatal_negotiation_teardown_sends_terminate_then_padt() {
+#[tokio::test(start_paused = true)]
+async fn fatal_negotiation_retries_terminate_before_padt() {
     ensure_test_env();
     let config = test_config(None);
     let lcp = mock_lcp();
     let (mut tx, mut rx) = mpsc::channel(8);
+    let (_inbound, mut input) = mpsc::channel(8);
+    let start = tokio::time::Instant::now();
+    super::driver::Driver {
+        config: &config,
+        ctx: &lcp.ctx,
+        tx: &mut tx,
+        rx: &mut PppoeRx::merged(&mut input),
+        link: &mut PppoeLink::for_session(&lcp.ctx),
+        stop: tokio_util::sync::CancellationToken::new(),
+    }
+    .close(&PppoeError::AuthFailed("PAP".into()))
+    .await;
+    assert_eq!(start.elapsed(), super::ppp::RETRY * 2);
+    for _ in 0..2 {
+        let raw = rx.try_recv().unwrap();
+        assert!(extract_client_frame(&raw).unwrap().1.unwrap().is_termination());
+    }
+    assert_eq!(extract_client_frame(&rx.try_recv().unwrap()).unwrap().0, 0x8863);
+    assert!(rx.try_recv().is_err());
+}
 
-    teardown_negotiating_session(&config, &lcp.ctx, &PppoeError::AuthFailed("PAP".into()), &mut tx)
-        .await;
-
-    let term_raw = rx.try_recv().expect("expected LCP Terminate-Request");
-    let (et1, ppp1) = extract_client_frame(&term_raw).unwrap();
-    assert_eq!(et1, 0x8864);
-    assert!(ppp1.unwrap().is_termination());
-
-    let padt_raw = rx.try_recv().expect("expected PADT");
-    let (et2, ppp2) = extract_client_frame(&padt_raw).unwrap();
-    assert_eq!(et2, 0x8863);
-    assert!(ppp2.is_none());
+#[tokio::test(start_paused = true)]
+async fn simultaneous_close_acks_peer_and_stops_immediately_on_padt() {
+    ensure_test_env();
+    let mut h = spawn_keepalive(test_config(Some(600)), mock_lcp());
+    assert!(next_ppp_from_client(&mut h).await.is_echo_request());
+    h.status.just_change_status(ServiceStatus::Stopping);
+    assert!(next_ppp_from_client(&mut h).await.is_termination());
+    let term = PointToPoint::get_termination_request(19);
+    for _ in 0..2 {
+        send_session_frame(&h.to_client, term.convert_to_payload());
+        assert_eq!(
+            next_ppp_from_client(&mut h).await.convert_to_payload(),
+            term.get_termination_ack()
+        );
+    }
+    let start = tokio::time::Instant::now();
+    send_padt(&h.to_client, SID);
+    assert!(matches!(h.handle.await.unwrap(), Err(PppoeError::ServiceStopped)));
+    assert!(start.elapsed() < super::ppp::RETRY);
+    assert!(h.from_client.try_recv().is_err());
 }
 
 // ── redial backoff & carrier recovery wakeup ──────────────────────────────

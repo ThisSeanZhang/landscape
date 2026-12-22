@@ -164,19 +164,22 @@ impl PointToPoint {
         out
     }
 
-    pub fn gen_pap(peer_id: &str, password: &str) -> PointToPoint {
+    /// RFC 1334 §2.2.1 encodes each field length in one octet.
+    pub fn gen_pap(peer_id: &str, password: &str) -> Option<PointToPoint> {
+        let user_len = u8::try_from(peer_id.len()).ok()?;
+        let password_len = u8::try_from(password.len()).ok()?;
         let mut payload = Vec::with_capacity(2 + peer_id.len() + password.len());
-        payload.put_u8(peer_id.len() as u8);
-        payload.extend(peer_id.as_bytes());
-        payload.push(password.len() as u8);
-        payload.extend(password.as_bytes());
-        PointToPoint {
+        payload.put_u8(user_len);
+        payload.put_slice(peer_id.as_bytes());
+        payload.put_u8(password_len);
+        payload.put_slice(password.as_bytes());
+        Some(PointToPoint {
             protocol: 0xc023,
             code: 1,
             id: 1,
             length: payload.len() as u16 + 4,
             payload,
-        }
+        })
     }
 
     pub fn gen_chap_response(id: u8, peer_id: &str, password: &str, challenge: &[u8]) -> Vec<u8> {

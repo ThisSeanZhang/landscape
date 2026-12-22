@@ -16,7 +16,6 @@ use tokio_util::sync::CancellationToken;
 use landscape_common::domain::wan::link::{
     LinkStateHandle, PppoeRuntime, SessionAccess, SessionIface, SessionRuntime, swap_if_changed,
 };
-use landscape_common::net_proto::ppp::PointToPoint;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_common::utils::time::now_ms;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
@@ -26,11 +25,11 @@ use crate::netlink::handle::create_connection_with_messages;
 
 use super::driver::{Driver, Transition};
 use super::error::PppoeError;
-use super::link::{PppoeLink, SessionCtx};
+use super::link::PppoeLink;
 use super::ppp::PppSession;
 use super::rx::PppoeRx;
+use super::send_padt;
 use super::system::SessionHandle;
-use super::{send_padt, send_pppoe_session_frame};
 
 pub(crate) const DEFAULT_REDIAL_BACKOFF_BASE_SECS: u64 = 5;
 pub(crate) const DEFAULT_REDIAL_BACKOFF_MAX_SECS: u64 = 5 * 60;
@@ -386,10 +385,10 @@ pub async fn run(
         // when transitioning into wait_redial_backoff.
         mark_dial_attempt_carrier_baseline(carrier_watcher.receiver_mut());
         let result = link.discover(&config, &mut rx, &mut tx, &status_rx).await;
-        let err = match result {
+        let (err, was_online) = match result {
             Err(err) => {
                 teardown_half_open_session(&config, &link, &err, &mut tx).await;
-                err
+                (err, false)
             }
             Ok(ctx) => {
                 let mut driver = Driver {
@@ -419,9 +418,9 @@ pub async fn run(
                             );
                         }
                         Ok(Transition::Down) => {
-                            // LCP restart: withdraw only the upper layers. Keep the
+                            // On renegotiation withdraw only the upper layers. Keep the
                             // SID, control channels and queued session frames intact.
-                            tracing::info!(iface = %config.iface_name, sid = ctx.session_id, "restarting LCP");
+                            tracing::info!(iface = %config.iface_name, sid = ctx.session_id, "restarting PPP negotiation");
                             swap_if_changed(
                                 &session_runtime,
                                 SessionRuntime::Pppoe(PppoeRuntime::Negotiating),
@@ -484,24 +483,17 @@ pub async fn run(
                         }
                     }
                 };
-                if !ppp.is_open() {
-                    teardown_half_open_session(&config, &link, &err, &mut tx).await;
-                } else if matches!(err, PppoeError::ServiceStopped) {
-                    driver.hangup().await;
-                } else if session_handle.is_some() {
-                    if should_send_padt(&err) {
-                        let _ =
-                            send_padt(&ctx.server_mac, config.iface_mac, ctx.session_id, &mut tx)
-                                .await;
-                    }
+                // No network traffic may flow during LCP termination (RFC 1661 §3.7).
+                let was_online = session_handle.is_some();
+                shutdown_session(&mut session_handle, session.as_ref()).await;
+                if matches!(err, PppoeError::PeerTerminated) || ppp.is_open() {
+                    driver.close(&err).await;
                 } else {
-                    teardown_negotiating_session(&config, &ctx, &err, &mut tx).await;
+                    teardown_half_open_session(&config, &link, &err, &mut tx).await;
                 }
-                err
+                (err, was_online)
             }
         };
-        let was_online = session_handle.is_some();
-        shutdown_session(&mut session_handle, session.as_ref()).await;
         if matches!(err, PppoeError::ServiceStopped) {
             status_rx.just_change_status(ServiceStatus::Stop);
             break;
@@ -519,19 +511,6 @@ pub async fn run(
     swap_if_changed(&session_runtime, SessionRuntime::Stopped);
 }
 
-/// Send LCP Terminate-Request (RFC 1661 §5.5) before PADT. RFC 2516 §5.5
-/// prohibits further PPP traffic once either side sends PADT.
-async fn send_terminate_and_padt(
-    config: &PPPoEClientConfig,
-    ctx: &SessionCtx,
-    tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
-) {
-    let term = PointToPoint::get_termination_request(0).convert_to_payload();
-    let _ =
-        send_pppoe_session_frame(&ctx.server_mac, config.iface_mac, ctx.session_id, term, tx).await;
-    let _ = send_padt(&ctx.server_mac, config.iface_mac, ctx.session_id, tx).await;
-}
-
 /// Free a PPPoE session confirmed by PADS when the LCP phase ends before
 /// reaching `Opened`: LCP itself is not up yet (so no LCP Terminate-Request is
 /// sent), only a best-effort PPPoE PADT when the peer has not already sent one.
@@ -546,28 +525,6 @@ pub(crate) async fn teardown_half_open_session(
     {
         let _ = send_padt(&ctx.server_mac, config.iface_mac, ctx.session_id, tx).await;
     }
-}
-
-/// Tear down an LCP-Opened session when the negotiation phase fails.
-pub(crate) async fn teardown_negotiating_session(
-    config: &PPPoEClientConfig,
-    ctx: &SessionCtx,
-    err: &PppoeError,
-    tx: &mut tokio::sync::mpsc::Sender<Vec<u8>>,
-) {
-    if should_send_terminate(err) {
-        send_terminate_and_padt(config, ctx, tx).await;
-    } else if should_send_padt(err) {
-        // The peer closed LCP itself (Terminate-Ack was already sent by the
-        // negotiation phase); only the PPPoE session still needs freeing.
-        let _ = send_padt(&ctx.server_mac, config.iface_mac, ctx.session_id, tx).await;
-    }
-}
-
-/// A peer Terminate-Request has already been acknowledged (RFC 1661 §5.5).
-/// After PADT, even PPP termination packets are forbidden (RFC 2516 §5.5).
-fn should_send_terminate(e: &PppoeError) -> bool {
-    !matches!(e, PppoeError::PadtReceived | PppoeError::PeerTerminated)
 }
 
 /// PADT signals that the PPPoE session has ended (RFC 2516 §5.5).
@@ -590,22 +547,6 @@ fn redial_immediately_after(e: &PppoeError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn goodbye_terminate_is_not_sent_after_peer_initiated_teardown() {
-        assert!(!should_send_terminate(&PppoeError::PadtReceived));
-        assert!(!should_send_terminate(&PppoeError::PeerTerminated));
-    }
-
-    #[test]
-    fn goodbye_terminate_is_sent_for_other_negotiation_failures() {
-        assert!(should_send_terminate(&PppoeError::ServiceStopped));
-        assert!(should_send_terminate(&PppoeError::LcpTimeout));
-        assert!(should_send_terminate(&PppoeError::EchoFailed(6)));
-        assert!(should_send_terminate(&PppoeError::ChannelClosed));
-        assert!(should_send_terminate(&PppoeError::Ipv6cpRejected));
-        assert!(should_send_terminate(&PppoeError::SendError("x".into())));
-    }
 
     #[test]
     fn goodbye_padt_is_sent_after_lcp_termination_but_not_after_padt() {

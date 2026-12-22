@@ -12,7 +12,7 @@ use super::link::PppoeLink;
 use super::ppp::lcp::AuthProtocol;
 use super::rx::PppoeRx;
 use super::test_support::{discover as run, run_lcp};
-use super::{DEFAULT_TIMEOUT, ETH_P_PPOED, ETH_P_PPOES, MAX_DISCOVERY_RETRIES, MAX_LCP_RETRIES};
+use super::{DEFAULT_TIMEOUT, ETH_P_PPOED, ETH_P_PPOES, MAX_LCP_RETRIES};
 
 fn ensure_test_env() {
     unsafe { std::env::set_var("LANDSCAPE_IGNORE_CLI_ARGS", "1") };
@@ -41,12 +41,12 @@ fn wrap_eth(dst: &[u8], src: &[u8], ethertype: u16, payload: Vec<u8>) -> Vec<u8>
 }
 
 fn build_pado(host_uniq: u32) -> Vec<u8> {
-    let frame = PPPoEFrame::get_offer_with_host_uniq(host_uniq);
-    wrap_eth(&SERVER_MAC, &SERVER_MAC, ETH_P_PPOED, frame.convert_to_payload())
+    build_pado_with_ac_name(host_uniq, "test-ac")
 }
 
 fn build_pado_with_ac_name(host_uniq: u32, ac_name: &str) -> Vec<u8> {
     let mut frame = PPPoEFrame::get_offer_with_host_uniq(host_uniq);
+    PPPoETag::ServiceName(vec![]).write_to(&mut frame.payload);
     frame.payload.extend(PPPoETag::AcName(ac_name.as_bytes().to_vec()).decode_options());
     frame.length = frame.payload.len() as u16;
     wrap_eth(&SERVER_MAC, &SERVER_MAC, ETH_P_PPOED, frame.convert_to_payload())
@@ -61,6 +61,7 @@ fn build_pads(host_uniq: u32, session_id: u16) -> Vec<u8> {
         length: 0,
         payload: vec![],
     };
+    PPPoETag::ServiceName(vec![]).write_to(&mut frame.payload);
     frame.payload.extend(PPPoETag::HostUniq(host_uniq).decode_options());
     frame.length = frame.payload.len() as u16;
     wrap_eth(&SERVER_MAC, &SERVER_MAC, ETH_P_PPOED, frame.convert_to_payload())
@@ -697,17 +698,7 @@ mod integration {
                 async move { run(&config, &mut client_tx, &mut client_rx, &status).await },
             );
 
-        // Each timeout is DEFAULT_TIMEOUT seconds. After (MAX_DISCOVERY_RETRIES + 1)
-        // send attempts without PADO, it should fail with DiscoveryTimeout.
-        // Total advance: (MAX_DISCOVERY_RETRIES + 1) * DEFAULT_TIMEOUT + some margin.
-        let _total_timeout =
-            Duration::from_secs((MAX_DISCOVERY_RETRIES as u64 + 2) * DEFAULT_TIMEOUT);
-
-        // Advance time in chunks to let intermediate timeout fires process
-        for _ in 0..(MAX_DISCOVERY_RETRIES + 2) {
-            tokio::time::advance(Duration::from_secs(DEFAULT_TIMEOUT + 1)).await;
-        }
-
+        // Tokio advances the paused clock through the exponential backoff.
         let result = handle.await.expect("task should not panic");
 
         assert!(matches!(result, Err(super::super::error::PppoeError::DiscoveryTimeout)));
@@ -1187,7 +1178,6 @@ mod integration {
 
     /// PADT ends the session (RFC 2516 §5.5), so LCP negotiation stops
     /// immediately instead of waiting for a timeout.
-    /// LCP retransmission timeouts.
     #[tokio::test]
     async fn test_padt_during_lcp_negotiation() {
         ensure_test_env();
@@ -1479,6 +1469,15 @@ mod integration {
         let host_uniq = extract_host_uniq(&padi).expect("PADI must have HostUniq");
 
         to_client.send(build_pado_with_ac_name(host_uniq, "wrong-ac")).await.unwrap();
+        // A refusal from a different AC must not abort the selected AC's discovery.
+        let mut offer =
+            PPPoEFrame::new(&build_pado_with_ac_name(host_uniq, "wrong-ac")[14..]).unwrap();
+        PPPoETag::GenericError(b"busy".to_vec()).write_to(&mut offer.payload);
+        offer.length = offer.payload.len() as u16;
+        to_client
+            .send(wrap_eth(&SERVER_MAC, &SERVER_MAC, ETH_P_PPOED, offer.convert_to_payload()))
+            .await
+            .unwrap();
 
         let result = tokio::time::timeout(Duration::from_millis(200), from_client.recv()).await;
         assert!(
@@ -1592,4 +1591,44 @@ mod integration {
             .expect("task should not panic");
         assert!(matches!(result, Err(super::super::error::PppoeError::PeerTerminated)));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_preserves_relay_on_retry_and_ignores_reserved_session_ids() {
+    ensure_test_env();
+    let (mut tx, mut outbound) = mpsc::channel(16);
+    let (inbound, mut rx) = mpsc::channel(16);
+    let status = ServiceHandle::new();
+    status.just_change_status(ServiceStatus::Staring);
+    status.just_change_status(ServiceStatus::Running);
+    let task = tokio::spawn(async move {
+        PppoeLink::new()
+            .discover(&test_config(), &mut PppoeRx::merged(&mut rx), &mut tx, &status)
+            .await
+    });
+    let padi = outbound.recv().await.unwrap();
+    let host = extract_host_uniq(&padi).unwrap();
+    let mut offer = PPPoEFrame::new(&build_pado(host)[14..]).unwrap();
+    PPPoETag::RelaySessionId(vec![0, 0xff, 2]).write_to(&mut offer.payload);
+    offer.length = offer.payload.len() as u16;
+    inbound
+        .send(wrap_eth(&SERVER_MAC, &SERVER_MAC, ETH_P_PPOED, offer.convert_to_payload()))
+        .await
+        .unwrap();
+    let padr = outbound.recv().await.unwrap();
+    let frame = PPPoEFrame::parse(&padr[14..]).unwrap();
+    assert!(
+        PPPoETag::from_bytes(frame.payload)
+            .iter()
+            .any(|tag| matches!(tag, PPPoETag::RelaySessionId(v) if v == &[0, 0xff, 2]))
+    );
+    for seconds in [DEFAULT_TIMEOUT, DEFAULT_TIMEOUT * 2] {
+        let before = tokio::time::Instant::now();
+        assert_eq!(outbound.recv().await.unwrap(), padr);
+        assert_eq!(before.elapsed(), Duration::from_secs(seconds));
+    }
+    for sid in [0, 0xffff, 42] {
+        inbound.send(build_pads(host, sid)).await.unwrap();
+    }
+    assert_eq!(task.await.unwrap().unwrap().session_id, 42);
 }

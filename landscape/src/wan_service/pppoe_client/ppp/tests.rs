@@ -204,9 +204,10 @@ fn repeated_restarts_before_online_are_bounded() {
 #[test]
 fn ipcp_reject_does_not_commit_partial_peer_address_and_v6_can_time_out() {
     let now = Instant::now();
-    let (mut net, [ip, _]) = Network::start(config().iface_mac, 1, now);
+    let (mut net, mut requests) = Network::start(1492, 1, now);
+    let ip = requests.remove(0);
     let nak = packet(packet(ip).gen_nak(vec![3, 6, 10, 0, 0, 100]));
-    let adjusted = packet(net.input(&nak, now).unwrap().unwrap());
+    let adjusted = packet(net.input(&nak, now).unwrap().remove(0));
     net.input(&packet(adjusted.gen_ack()), now).unwrap();
     let peer = PointToPoint::get_ipcp_request_only_client_ip(7, Ipv4Addr::new(10, 0, 0, 1));
     // The peer changes an already agreed request while IPv6CP is pending.
@@ -214,7 +215,7 @@ fn ipcp_reject_does_not_commit_partial_peer_address_and_v6_can_time_out() {
     let mut mixed = peer.clone();
     mixed.payload.extend([99, 2]);
     mixed.length += 2;
-    assert_eq!(net.input(&mixed, now).unwrap(), Some(mixed.gen_reject(vec![99, 2])));
+    assert_eq!(net.input(&mixed, now).unwrap().pop(), Some(mixed.gen_reject(vec![99, 2])));
     let retry = net.timeout(now + RETRY).unwrap();
     assert_eq!(retry.len(), 2);
     net.input(&packet(packet(retry[0].clone()).gen_ack()), now + RETRY).unwrap();
@@ -224,7 +225,7 @@ fn ipcp_reject_does_not_commit_partial_peer_address_and_v6_can_time_out() {
             assert!(packet(frame).is_ipv6cp());
         }
     }
-    let result = net.result().unwrap();
+    let result = net.result(false).unwrap();
     assert_eq!(result.client_ip.octets(), [10, 0, 0, 100]);
     assert_eq!(result.server_ip.octets(), [10, 0, 0, 1]);
     assert_eq!(result.ipv6cp_client_id, None);

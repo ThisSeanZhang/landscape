@@ -141,6 +141,7 @@ async fn run(scenario: &str, mtu: u16) {
     ping(env.client_ns(), SERVER, "56");
     ping(env.server_ns(), CLIENT, "56");
     if mtu == 512 {
+        assert!(iface.v6_linklocal.is_none());
         ping(env.server_ns(), CLIENT, "1000");
     } else {
         transfer(&env);
