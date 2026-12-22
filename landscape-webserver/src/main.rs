@@ -169,7 +169,6 @@ async fn run_system(
         bootstrap::build_app(home_path, &config, db_store_provider, time_service).await?;
     let landscape_app_status = bootstrap.app;
     let auth_share = bootstrap.auth;
-    let ebpf_paths = bootstrap.ebpf_paths;
 
     landscape_app_status.managed.gateway_rules.sync_dynamic_dns_redirects().await;
 
@@ -218,13 +217,6 @@ async fn run_system(
     let (gateway_router, _) = openapi::build_gateway_openapi_router().split_for_parts();
     let openapi = openapi::build_full_openapi_spec();
 
-    // /system combines two routers with different state types:
-    // - system_router (LandscapeApp state): /config/...
-    // - sysinfo (shared status snapshot state): /info/...
-    let system_combined = system_router
-        .with_state(landscape_app_status.clone())
-        .merge(system::info::get_sys_info_route(ebpf_paths.clone()));
-
     // /api/v1 — all authenticated HTTP routes (Bearer token)
     let v1_route = Router::new()
         .nest("/interfaces", interfaces_router)
@@ -243,8 +235,8 @@ async fn run_system(
         .nest("/metrics", metrics_router)
         .nest("/self-monitor", self_monitor_router)
         .nest("/gateway", gateway_router)
+        .nest("/system", system_router)
         .with_state(landscape_app_status.clone())
-        .nest("/system", system_combined)
         .route_layer(axum::middleware::from_fn_with_state(auth_share.clone(), auth::auth_handler));
 
     // /api/ws — WebSocket routes (query string token auth)

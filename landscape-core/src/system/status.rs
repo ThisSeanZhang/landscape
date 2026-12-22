@@ -1,11 +1,12 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::system::info::{CpuUsage, LandscapeStatus, LoadAvg, MemUsage};
-
-use std::time::Duration;
 use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 // sysinfo may prefix "Core 0" with the hwmon chip name, e.g. "coretemp Core 0".
 fn parse_core_index(label: &str) -> Option<usize> {
@@ -16,14 +17,59 @@ fn parse_core_index(label: &str) -> Option<usize> {
     }
 }
 
-/// Shared snapshot of the latest [`LandscapeStatus`] sample, refreshed at 1Hz
-/// by the sampler task. Readers load the current value without subscribing.
-pub fn get_sys_running_status() -> Arc<ArcSwap<LandscapeStatus>> {
-    let status = Arc::new(ArcSwap::from_pointee(LandscapeStatus::default()));
+/// Clones share a single sampler and its latest system status snapshot.
+#[derive(Clone)]
+pub struct SystemStatusService {
+    inner: Arc<ServiceInner>,
+}
 
-    let clone_status = status.clone();
-    spawn_task(task_label::task::SYS_STATUS_SAMPLER, async move {
+struct ServiceInner {
+    status: Arc<ArcSwap<LandscapeStatus>>,
+    stop_token: CancellationToken,
+    tracker: TaskTracker,
+}
+
+impl Drop for ServiceInner {
+    fn drop(&mut self) {
+        self.stop_token.cancel();
+    }
+}
+
+impl SystemStatusService {
+    pub fn start() -> Self {
+        let inner = Arc::new(ServiceInner {
+            status: Arc::new(ArcSwap::from_pointee(LandscapeStatus::default())),
+            stop_token: CancellationToken::new(),
+            tracker: TaskTracker::new(),
+        });
+
+        // Keep the service owner out of the task so dropping the last handle cancels it.
+        let sampler = Self::run_sampler(inner.status.clone(), inner.stop_token.clone());
+        spawn_task(task_label::task::SYS_STATUS_SAMPLER, inner.tracker.track_future(sampler));
+        inner.tracker.close();
+        Self { inner }
+    }
+
+    pub fn snapshot(&self) -> Arc<LandscapeStatus> {
+        self.inner.status.load_full()
+    }
+
+    pub fn cpu_count(&self) -> usize {
+        self.inner.status.load().cpus.len()
+    }
+
+    /// Stop sampling and wait for any in-flight sample. The last snapshot remains readable.
+    pub async fn stop(&self) {
+        self.inner.stop_token.cancel();
+        self.inner.tracker.wait().await;
+    }
+
+    async fn run_sampler(status: Arc<ArcSwap<LandscapeStatus>>, stop_token: CancellationToken) {
+        if stop_token.is_cancelled() {
+            return;
+        }
         let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let refresh = RefreshKind::nothing()
             .with_cpu(CpuRefreshKind::everything())
             .with_memory(MemoryRefreshKind::everything());
@@ -39,6 +85,12 @@ pub fn get_sys_running_status() -> Arc<ArcSwap<LandscapeStatus>> {
             .ok();
 
         loop {
+            tokio::select! {
+                biased;
+                _ = stop_token.cancelled() => break,
+                _ = interval.tick() => {}
+            }
+
             let mut ld_status = LandscapeStatus {
                 uptime: System::uptime().unwrap_or_else(|_| status.load().uptime),
                 load_avg: System::load_average()
@@ -129,15 +181,45 @@ pub fn get_sys_running_status() -> Arc<ArcSwap<LandscapeStatus>> {
             };
 
             status.store(Arc::new(ld_status));
-            interval.tick().await;
         }
-    });
-    clone_status
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_core_index;
+    use super::{Arc, Duration, SystemStatusService, parse_core_index};
+
+    #[tokio::test(start_paused = true)]
+    async fn clones_share_one_sampler_and_stop_together() {
+        let service = SystemStatusService::start();
+        let reader = service.clone();
+        let initial = reader.snapshot();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let first = service.snapshot();
+        assert!(!Arc::ptr_eq(&initial, &first));
+        assert!(Arc::ptr_eq(&first, &reader.snapshot()));
+        assert_eq!(reader.cpu_count(), first.cpus.len());
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let latest = reader.snapshot();
+        assert!(!Arc::ptr_eq(&first, &latest));
+        tokio::join!(service.stop(), reader.stop());
+        assert!(service.inner.tracker.is_empty());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(Arc::ptr_eq(&latest, &service.snapshot()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_last_handle_stops_the_sampler() {
+        let service = SystemStatusService::start();
+        let tracker = service.inner.tracker.clone();
+        let reader = service.clone();
+        drop(service);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(tracker.len(), 1);
+        drop(reader);
+        tokio::time::timeout(Duration::from_millis(100), tracker.wait()).await.unwrap();
+    }
 
     #[test]
     fn parses_bare_and_prefixed_core_labels() {

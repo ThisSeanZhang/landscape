@@ -42,6 +42,7 @@ use crate::services::wan_link::get_wan_link_paths;
 use crate::services::wan_shaper::get_wan_shaper_paths;
 use crate::services::wifi::get_wifi_service_paths;
 use crate::system::config::get_sys_config_paths;
+use crate::system::info::get_sys_info_paths;
 
 struct SecurityAddon;
 
@@ -168,9 +169,9 @@ pub fn build_interfaces_openapi_router() -> OpenApiRouter<LandscapeApp> {
     OpenApiRouter::new().merge(get_iface_paths())
 }
 
-/// /system — system info + global config (sysinfo has its own state type, handled separately)
+/// /system — system info and global config
 pub fn build_system_openapi_router() -> OpenApiRouter<LandscapeApp> {
-    OpenApiRouter::new().merge(get_sys_config_paths())
+    OpenApiRouter::new().merge(get_sys_config_paths()).merge(get_sys_info_paths())
 }
 
 /// /self-monitor — router process self-monitoring (memory now, CPU later)
@@ -282,16 +283,10 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
     prefix_paths(&mut auth_openapi, "/api/auth");
     spec.merge(auth_openapi);
 
-    // /api/v1/system — system config (LandscapeApp state)
+    // /api/v1/system
     let (_, mut system_openapi) = build_system_openapi_router().split_for_parts();
     prefix_paths(&mut system_openapi, "/api/v1/system");
     spec.merge(system_openapi);
-
-    // /api/v1/system — sysinfo (special shared status snapshot state)
-    let (_, mut sysinfo_openapi) =
-        crate::system::info::build_sysinfo_openapi_router().split_for_parts();
-    prefix_paths(&mut sysinfo_openapi, "/api/v1/system");
-    spec.merge(sysinfo_openapi);
 
     // /api/v1/self-monitor — process self-monitoring
     let (_, mut self_monitor_openapi) = build_self_monitor_openapi_router().split_for_parts();
@@ -479,6 +474,22 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_info_routes_are_registered_without_starting_services() {
+        let spec = build_full_openapi_spec();
+        for path in [
+            "/api/v1/system/info",
+            "/api/v1/system/info/interval",
+            "/api/v1/system/info/cpu_count",
+            "/api/v1/system/info/net_dev",
+            "/api/v1/system/info/capabilities",
+            "/api/v1/system/info/xdp_redirect_able",
+            "/api/v1/system/info/xdp_redirect_able/{ifname}",
+        ] {
+            assert!(spec.paths.paths[path].get.is_some(), "missing GET {path}");
+        }
+    }
 
     #[test]
     fn config_writes_use_distinct_create_and_update_routes() {

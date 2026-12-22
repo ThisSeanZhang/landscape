@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 use self::system_config::SystemConfigEditor;
 use axum::extract::FromRef;
 use landscape_core::lan_device::LanDeviceDirectory;
+use landscape_core::system::SystemStatusService;
 use landscape_core::time::SyncTimeService;
 use landscape_ebpf::maps::LandscapeMapPath;
 use landscape_ebpf::maps::route::cache::RouteCache;
@@ -64,7 +65,7 @@ pub struct LandscapeApp {
     pub(crate) container_service: LandscapeContainerService,
     pub(crate) ebpf_service: LandscapeEbpfService,
 
-    /// toml 配置驱动的系统级单例服务。
+    /// 系统级单例服务。
     pub(crate) system: SystemServices,
 
     /// ConfigStore 驱动的配置服务。
@@ -74,6 +75,7 @@ pub struct LandscapeApp {
 #[derive(Clone)]
 pub(crate) struct SystemServices {
     settings: SystemConfigEditor,
+    pub status_service: SystemStatusService,
     pub dns_service: LandscapeDnsService,
     /// Metric
     pub metric_service: MetricService,
@@ -88,12 +90,19 @@ impl SystemServices {
     ) -> Self {
         Self {
             settings: SystemConfigEditor::new(config, time_service),
+            status_service: SystemStatusService::start(),
             dns_service,
             metric_service,
         }
     }
     pub(crate) fn time_service(&self) -> &SyncTimeService {
         &self.settings.time
+    }
+}
+
+impl FromRef<LandscapeApp> for SystemStatusService {
+    fn from_ref(app: &LandscapeApp) -> Self {
+        app.system.status_service.clone()
     }
 }
 

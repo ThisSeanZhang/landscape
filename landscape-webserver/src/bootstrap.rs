@@ -49,7 +49,6 @@ use landscape_core::pd_prefix::IAPrefixMap;
 use landscape_core::time::SyncTimeService;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use landscape_ebpf::chain::ip6_dao_event::Ip6DaoEventSource;
-use landscape_ebpf::maps::LandscapeMapPath;
 use landscape_ebpf::runtime::EbpfRuntime;
 use tokio::sync::mpsc;
 
@@ -59,7 +58,6 @@ use crate::{DNS_EVENT_CHANNEL_SIZE, DST_IP_EVENT_CHANNEL_SIZE, StartupError, log
 pub(crate) struct BootstrappedApp {
     pub app: LandscapeApp,
     pub auth: Arc<ArcSwap<AuthRuntimeConfig>>,
-    pub ebpf_paths: Arc<LandscapeMapPath>,
 }
 
 pub(crate) async fn build_app(
@@ -418,7 +416,7 @@ pub(crate) async fn build_app(
     let auth_share = config_service.shared_auth();
     let app = LandscapeApp {
         home_path,
-        ebpf_paths: ebpf_paths.clone(),
+        ebpf_paths,
         route_cache: ebpf_rt.route_cache().clone(),
         route_service,
         lan_device_directory,
@@ -458,5 +456,5 @@ pub(crate) async fn build_app(
     };
 
     app.start_lan_observer(lan_events).await;
-    Ok(BootstrappedApp { app, auth: auth_share, ebpf_paths })
+    Ok(BootstrappedApp { app, auth: auth_share })
 }
