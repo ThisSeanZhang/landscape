@@ -534,3 +534,50 @@ async fn protocol_answer_from_udp_legs_skips_tcp_fallback() {
     assert_eq!(tcp.queries(), 0, "a protocol answer is final: no TCP fallback");
     assert_eq!(tcp.dials(), 0);
 }
+
+#[tokio::test]
+async fn identical_concurrent_lookups_share_one_upstream_query() {
+    let connector = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    connector.push_after(Duration::from_millis(50), Ok(ok_answer()));
+    connector.push_after(Duration::from_millis(50), Ok(ok_answer()));
+    let pool = stream_pool(connector.clone(), 1);
+    let lookup = |name: &str, query_type| {
+        let pool = pool.clone();
+        let name = Name::from_ascii(name).unwrap();
+        async move { pool.lookup_shared(name, query_type).await }
+    };
+
+    // The first caller giving up must not take the others down with it.
+    let abandoned =
+        tokio::time::timeout(Duration::from_millis(10), lookup("example.com.", RecordType::A));
+    let (abandoned, second, third, other_type) = tokio::join!(
+        abandoned,
+        lookup("example.com.", RecordType::A),
+        lookup("EXAMPLE.com.", RecordType::A),
+        lookup("example.com.", RecordType::AAAA),
+    );
+    assert!(abandoned.is_err());
+    assert_eq!(second.unwrap().records.len(), 1);
+    assert_eq!(third.unwrap().records.len(), 1);
+    assert!(other_type.is_ok());
+    assert_eq!(connector.queries(), 2, "one query per record type");
+
+    // Nothing is reused after completion: the next lookup asks again.
+    connector.push(Ok(ok_answer()));
+    lookup("example.com.", RecordType::A).await.unwrap();
+    assert_eq!(connector.queries(), 3);
+}
+
+#[tokio::test]
+async fn abandoned_shared_lookup_is_cancelled_and_forgotten() {
+    let connector = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    connector.push_after(Duration::from_secs(60), Ok(ok_answer()));
+    let pool = stream_pool(connector.clone(), 1);
+    let name = Name::from_ascii("example.com.").unwrap();
+    let lookup = pool.lookup_shared(name.clone(), RecordType::A);
+    assert!(tokio::time::timeout(Duration::from_millis(20), lookup).await.is_err());
+    assert!(pool.in_flight.lock().unwrap().is_empty());
+
+    connector.push(Ok(ok_answer()));
+    assert!(pool.lookup_shared(name, RecordType::A).await.is_ok());
+}
