@@ -222,3 +222,51 @@ test("mobile topology shows the selected device above the panel and opens its IP
   await expect(row).toHaveCount(0);
   await expect(page.locator("tr.expanded")).toContainText("Laptop 29");
 });
+
+test("phone details show sensor readings and missing values without horizontal scrolling", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 670 });
+  await page.route("**/api/v1/system/info/interval", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          temperature_sensors: [
+            {
+              label: "coretemp Core 10",
+              kind: "cpu_core",
+              temperature: null,
+              max: 43,
+            },
+            {
+              label: "coretemp Core 2",
+              kind: "cpu_core",
+              temperature: 37,
+              max: 41,
+              critical: 95,
+            },
+            {
+              label: "nvme Composite VeryLongModelNameForSmallDashboardCards",
+              kind: "nvme",
+              temperature: 53,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto("/");
+  const table = page.getByRole("table", { name: "Temperatures" });
+  await expect(table).toHaveCount(0);
+  await page.getByRole("button", { name: "Show details" }).click();
+  await expect(table).toBeVisible();
+  const rows = table.locator("tbody tr");
+  await expect(rows.nth(0)).toContainText("Core 2");
+  await expect(rows.nth(1).locator(".current")).toHaveText("—");
+  await expect(rows.nth(2)).toContainText("53.0°C");
+  expect(
+    await table.evaluate(
+      (el) => el.scrollWidth <= el.parentElement!.clientWidth,
+    ),
+  ).toBe(true);
+});

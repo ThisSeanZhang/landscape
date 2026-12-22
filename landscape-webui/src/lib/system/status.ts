@@ -6,6 +6,7 @@ export function createLandscapeStatus(
   return {
     global_cpu_info: obj?.global_cpu_info ?? 0,
     global_cpu_temp: obj?.global_cpu_temp,
+    temperature_sensors: obj?.temperature_sensors ?? [],
     cpus: obj?.cpus ?? [],
     mem: obj?.mem ?? {
       total_mem: 0,

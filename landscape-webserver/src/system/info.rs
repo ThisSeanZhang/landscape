@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::domain::iface::{
@@ -85,8 +87,8 @@ async fn basic_sys_info() -> LandscapeApiResult<LandscapeSystemInfo> {
 )]
 async fn interval_fetch_info(
     State(service): State<SystemStatusService>,
-) -> LandscapeApiResult<LandscapeStatus> {
-    LandscapeApiResp::success(service.snapshot().as_ref().clone())
+) -> LandscapeApiResult<Arc<LandscapeStatus>> {
+    LandscapeApiResp::success(service.snapshot())
 }
 
 #[utoipa::path(

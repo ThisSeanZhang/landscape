@@ -129,6 +129,38 @@ impl From<sysinfo::LoadAvg> for LoadAvg {
     }
 }
 
+/// Channel identified from the sensor label. Unrecognized channels remain visible as other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum TemperatureSensorKind {
+    CpuPackage,
+    CpuDie,
+    CpuThermal,
+    CpuControl,
+    CpuCore,
+    Nvme,
+    Other,
+}
+
+/// One temperature channel reported by sysinfo. All readings are in degrees Celsius.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TemperatureSensor {
+    /// OS-provided identifier, which can change after a reboot.
+    pub id: Option<String>,
+    pub label: String,
+    pub kind: TemperatureSensorKind,
+    /// Physical core number if the sensor reports one.
+    pub core_index: Option<usize>,
+    /// Current reading, absent if the sensor cannot be read.
+    pub temperature: Option<f32>,
+    /// Highest temperature reported or observed by sysinfo.
+    pub max: Option<f32>,
+    /// Hardware critical threshold.
+    pub critical: Option<f32>,
+}
+
 /// Landscape Runtime Status
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -138,6 +170,9 @@ pub struct LandscapeStatus {
     /// Global/Package CPU Temperature in Celsius
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub global_cpu_temp: Option<f32>,
+    /// All discovered temperature channels, including non-CPU sensors.
+    #[serde(default)]
+    pub temperature_sensors: Vec<TemperatureSensor>,
     /// Per-CPU Usage Information
     pub cpus: Vec<CpuUsage>,
     /// Memory Usage Information

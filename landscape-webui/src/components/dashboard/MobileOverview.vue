@@ -7,11 +7,14 @@ import { ChevronDownIcon, ChevronUpIcon } from "@/icons";
 
 import CPUUsage from "@/components/sysinfo/CPUUsage.vue";
 import MemUsage from "@/components/sysinfo/MemUsage.vue";
+import Temperatures from "@/components/sysinfo/Temperatures.vue";
+import { useSysInfo } from "@/stores/system/systeminfo";
 import DnsStatusCard from "@/components/dns/DnsStatusCard.vue";
 import SystemInfo from "@/components/sysinfo/SystemInfo.vue";
 
 const { t } = useI18n();
 const theme = useThemeVars();
+const sysinfo = useSysInfo();
 
 const showDetails = ref(false);
 const layout = computed(() => (showDetails.value ? "standard" : "compact"));
@@ -54,6 +57,10 @@ const layout = computed(() => (showDetails.value ? "standard" : "compact"));
       <CPUUsage :layout="layout" />
       <MemUsage :layout="layout" />
       <DnsStatusCard :layout="layout" />
+      <Temperatures
+        v-if="showDetails && sysinfo.router_status.temperature_sensors?.length"
+        class="mobile-temperatures"
+      />
     </div>
 
     <TopologyWidget class="mobile-topology" />
@@ -82,6 +89,11 @@ const layout = computed(() => (showDetails.value ? "standard" : "compact"));
 .overview > * {
   min-height: 280px;
   min-width: 0;
+}
+.overview > .mobile-temperatures {
+  grid-column: 1 / -1;
+  min-height: 0;
+  max-height: 360px;
 }
 @container (max-width: 599px) {
   .overview {

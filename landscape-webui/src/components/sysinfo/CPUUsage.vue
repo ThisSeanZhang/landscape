@@ -162,7 +162,7 @@ const getTempColor = (temp: number) => {
                 </template>
                 {{ cpu.name }} · {{ cpu.usage.toFixed(1) }}% ·
                 {{ cpu.frequency }} MHz
-                <template v-if="cpu.temperature">
+                <template v-if="cpu.temperature != null">
                   · {{ cpu.temperature.toFixed(1) }}°C</template
                 >
               </n-tooltip>

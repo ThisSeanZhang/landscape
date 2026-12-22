@@ -92,8 +92,10 @@ impl DashboardLayout {
             {
                 return Err(invalid("missing traffic interface"));
             }
-            let single =
-                matches!(w.kind.as_str(), "system" | "cpu" | "memory" | "dns" | "topology");
+            let single = matches!(
+                w.kind.as_str(),
+                "system" | "cpu" | "memory" | "temperature" | "dns" | "topology"
+            );
             for other in &self.widgets[..i] {
                 if other.id == w.id || (single && w.kind == other.kind) {
                     return Err(invalid("duplicate widget"));

@@ -3,6 +3,7 @@ export { default as TopologyIcon } from "./navigation/TopologyIcon.vue";
 export { default as FlowIcon } from "./navigation/FlowIcon.vue";
 export { default as DevicesIcon } from "./navigation/DevicesIcon.vue";
 export { default as GaugeIcon } from "./navigation/GaugeIcon.vue";
+export { default as ThermometerIcon } from "./navigation/ThermometerIcon.vue";
 export { default as FirewallIcon } from "./navigation/FirewallIcon.vue";
 export { default as DnsServerIcon } from "./navigation/DnsServerIcon.vue";
 export { default as GeoDatabaseIcon } from "./navigation/GeoDatabaseIcon.vue";

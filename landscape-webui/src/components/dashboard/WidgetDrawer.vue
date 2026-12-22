@@ -7,6 +7,7 @@ import {
   CheckIcon,
   RouterIcon,
   GaugeIcon,
+  ThermometerIcon,
   LayersIcon,
   TopologyIcon,
   DnsServerIcon,
@@ -40,6 +41,7 @@ const emit = defineEmits<{ update: [item: Widget]; added: [id: string] }>();
 const icons: Record<string, Component> = {
   system: RouterIcon,
   cpu: GaugeIcon,
+  temperature: ThermometerIcon,
   memory: LayersIcon,
   topology: TopologyIcon,
   traffic: EthernetIcon,

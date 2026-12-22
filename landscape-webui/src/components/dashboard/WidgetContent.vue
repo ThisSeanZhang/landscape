@@ -5,6 +5,7 @@ import { useThemeVars } from "naive-ui";
 import { useI18n } from "vue-i18n";
 import CPUUsage from "@/components/sysinfo/CPUUsage.vue";
 import MemUsage from "@/components/sysinfo/MemUsage.vue";
+import Temperatures from "@/components/sysinfo/Temperatures.vue";
 import DnsStatusCard from "@/components/dns/DnsStatusCard.vue";
 import SystemInfo from "@/components/sysinfo/SystemInfo.vue";
 import InterfaceTraffic from "./InterfaceTraffic.vue";
@@ -21,6 +22,7 @@ const layout = computed(() => cardLayout(width.value, height.value));
 const cards = new Map<string, Component>([
   ["cpu", CPUUsage],
   ["memory", MemUsage],
+  ["temperature", Temperatures],
   ["dns", DnsStatusCard],
   ["system", SystemInfo],
 ] as const);

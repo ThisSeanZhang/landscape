@@ -462,3 +462,51 @@ test("failed reads allow retry and a conflicting save keeps the draft until canc
   await expect(page.getByText("No widgets on this dashboard")).toBeVisible();
   await expect(page.locator("[data-widget]")).toHaveCount(0);
 });
+
+test("temperature widget is optional and keeps non-CPU readings separate", async ({
+  page,
+}) => {
+  let sensors = [
+    {
+      id: "hwmon1_1",
+      label: "nvme Composite",
+      kind: "nvme",
+      temperature: 72,
+      max: 81,
+      critical: 70,
+    },
+    {
+      id: "hwmon2_1",
+      label: "acpitz temp1",
+      kind: "other",
+      temperature: 0,
+      max: 30,
+      critical: null,
+    },
+  ];
+  await page.route("**/api/v1/system/info/interval", (route) =>
+    route.fulfill({ json: { data: { temperature_sensors: sensors } } }),
+  );
+  await page.goto("/");
+  const card = page.locator('[data-widget="temperature"]');
+  await expect(card).toHaveCount(0);
+  await button(page, "Edit dashboard").click();
+  await button(page, "Remove widget Network topology").click();
+  await button(page, "Add widget").click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Temperatures" })
+    .click();
+  await button(page, "Save").click();
+  await page.reload();
+  await expect(page.locator('[data-widget="cpu"]')).toContainText("N/A");
+  const nvme = card.getByRole("row").filter({ hasText: "nvme Composite" });
+  await expect(nvme).toContainText("72.0°C");
+  await expect(nvme).toContainText("81.0°C");
+  await expect(nvme).toContainText("70.0°C");
+  await expect(nvme).toContainText("Critical temperature reached");
+  await expect(card).toContainText("0.0°C");
+  sensors = [];
+  await page.reload();
+  await expect(card).toContainText("No sensor data");
+});

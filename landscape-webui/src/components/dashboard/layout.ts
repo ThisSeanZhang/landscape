@@ -31,6 +31,12 @@ export const definitions = [
   { type: "system", title: "sysinfo.system", group: "system" },
   { type: "cpu", title: "dashboard.cpu", group: "system" },
   { type: "memory", title: "sysinfo.mem", group: "system" },
+  {
+    type: "temperature",
+    title: "sysinfo.temperatures",
+    group: "system",
+    optional: true,
+  },
   { type: "dns", title: "dashboard.dns", group: "service" },
   { type: "topology", title: "common.topology_divider", group: "network" },
   {
@@ -67,12 +73,12 @@ export function createWidget(
   }
   const small = columns === 4;
   const w = small
-    ? type === "system" || type === "traffic"
+    ? type === "system" || type === "traffic" || type === "temperature"
       ? 4
       : 2
     : columns === 6
       ? 3
-      : type === "traffic"
+      : type === "traffic" || type === "temperature"
         ? Math.ceil(columns / 3)
         : columns / 4;
   return {
@@ -81,7 +87,7 @@ export function createWidget(
     x: 0,
     y: 0,
     w,
-    h: small ? 2 : type === "traffic" ? 3 : 4,
+    h: type === "temperature" ? 4 : small ? 2 : type === "traffic" ? 3 : 4,
   };
 }
 
@@ -104,7 +110,9 @@ export function place(items: Widget[], item: Widget, columns: Columns) {
 
 export function defaults(columns: Columns) {
   const items: Widget[] = [];
-  for (const { type } of definitions.filter((d) => !d.multiple)) {
+  for (const { type } of definitions.filter(
+    (d) => !d.multiple && !d.optional,
+  )) {
     items.push(place(items, createWidget(type, columns, type), columns));
   }
   return items;
