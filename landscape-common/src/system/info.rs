@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use sysinfo::System;
@@ -72,11 +74,14 @@ pub struct CpuUsage {
     /// CPU Usage Percentage
     pub usage: f32,
     /// CPU Name
-    pub name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub name: Arc<str>,
     /// Vendor ID
-    pub vendor_id: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub vendor_id: Arc<str>,
     /// Brand
-    pub brand: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub brand: Arc<str>,
     /// Frequency in MHz
     pub frequency: u64,
     /// Temperature in Celsius (Optional)
@@ -88,9 +93,9 @@ impl From<&sysinfo::Cpu> for CpuUsage {
     fn from(cpu: &sysinfo::Cpu) -> Self {
         CpuUsage {
             usage: cpu.usage(),
-            name: cpu.name().to_string(),
-            vendor_id: cpu.vendor_id().to_string(),
-            brand: cpu.brand().to_string(),
+            name: cpu.name().into(),
+            vendor_id: cpu.vendor_id().into(),
+            brand: cpu.brand().into(),
             frequency: cpu.frequency(),
             temperature: None, // Populated later via Components
         }

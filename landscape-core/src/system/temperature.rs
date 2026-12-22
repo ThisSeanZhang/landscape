@@ -4,6 +4,8 @@ use landscape_common::system::info::{CpuUsage, TemperatureSensor, TemperatureSen
 use sysinfo::Components;
 use tokio::time::Instant;
 
+use super::cpu::CpuTopology;
+
 const RESCAN_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(super) struct TemperatureSampler {
@@ -89,6 +91,7 @@ fn classify(label: &str) -> (Kind, Option<usize>) {
 pub(super) fn apply_cpu_temperatures(
     sensors: &[TemperatureSensor],
     cpus: &mut [CpuUsage],
+    topology: &CpuTopology,
 ) -> Option<f32> {
     let mut best = None;
     let mut sum = 0.0;
@@ -103,9 +106,10 @@ pub(super) fn apply_cpu_temperatures(
             Kind::CpuCore => {
                 sum += temp;
                 count += 1;
-                // Core indices are a heuristic. Do not infer temperatures for sibling threads.
-                if let Some(cpu) = sensor.core_index.and_then(|idx| cpus.get_mut(idx)) {
-                    cpu.temperature.get_or_insert(temp);
+                if let Some(core) = sensor.core_index {
+                    for &index in topology.threads(core) {
+                        cpus[index].temperature.get_or_insert(temp);
+                    }
                 }
                 continue;
             }
@@ -139,6 +143,28 @@ mod tests {
     }
 
     #[test]
+    fn physical_cores_share_readings_only_with_unambiguous_siblings() {
+        let root = tempfile::tempdir().unwrap();
+        for (cpu, package, core) in [(1, 0, 4), (3, 0, 7), (6, 0, 4), (9, 1, 7), (12, 0, 7)] {
+            let path = root.path().join(format!("cpu{cpu}/topology"));
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("physical_package_id"), package.to_string()).unwrap();
+            std::fs::write(path.join("core_id"), core.to_string()).unwrap();
+        }
+        // cpu4 lacks topology and core 7 is present on both packages.
+        let names = ["cpu1", "cpu3", "cpu4", "cpu6", "cpu9", "cpu12"];
+        let topology = CpuTopology::read(root.path(), names.into_iter());
+        let sensors =
+            [reading("coretemp Core 4", Some(40.0)), reading("coretemp Core 7", Some(50.0))];
+        let mut cpus = vec![CpuUsage::default(); names.len()];
+        assert_eq!(apply_cpu_temperatures(&sensors, &mut cpus, &topology), Some(45.0));
+        assert_eq!(
+            cpus.iter().map(|cpu| cpu.temperature).collect::<Vec<_>>(),
+            [Some(40.0), None, None, Some(40.0), None, None]
+        );
+    }
+
+    #[test]
     fn parses_bare_and_prefixed_core_labels() {
         assert_eq!(classify("Core 0"), (Kind::CpuCore, Some(0)));
         assert_eq!(classify("coretemp Core 12"), (Kind::CpuCore, Some(12)));
@@ -157,9 +183,9 @@ mod tests {
             reading("coretemp Package id X", Some(65.0)),
             reading("k10temp Tctl", Some(60.0)),
         ];
-        assert_eq!(apply_cpu_temperatures(&sensors, &mut []), Some(50.0));
+        assert_eq!(apply_cpu_temperatures(&sensors, &mut [], &CpuTopology::default()), Some(50.0));
         sensors.reverse();
-        assert_eq!(apply_cpu_temperatures(&sensors, &mut []), Some(50.0));
+        assert_eq!(apply_cpu_temperatures(&sensors, &mut [], &CpuTopology::default()), Some(50.0));
     }
 
     #[test]
@@ -171,9 +197,11 @@ mod tests {
             reading("coretemp Core 0", Some(37.0)),
             reading("Core 7", Some(39.0)),
         ];
+        let root = tempfile::tempdir().unwrap();
+        let topology = CpuTopology::read(root.path(), ["cpu0", "cpu1"].into_iter());
         let mut cpus = vec![CpuUsage::default(); 2];
-        assert_eq!(apply_cpu_temperatures(&sensors[..3], &mut cpus), None);
-        assert_eq!(apply_cpu_temperatures(&sensors, &mut cpus), Some(38.0));
+        assert_eq!(apply_cpu_temperatures(&sensors[..3], &mut cpus, &topology), None);
+        assert_eq!(apply_cpu_temperatures(&sensors, &mut cpus, &topology), Some(38.0));
         assert_eq!(cpus[0].temperature, Some(37.0));
         assert_eq!(cpus[1].temperature, None);
     }
@@ -187,9 +215,14 @@ mod tests {
             reading("k10temp Tctl", Some(54.0)),
             reading("Core 0", Some(55.0)),
         ];
+        let root = tempfile::tempdir().unwrap();
+        let topology = CpuTopology::read(root.path(), ["cpu0"].into_iter());
         for i in 0..sensors.len() {
             let mut cpus = [CpuUsage::default()];
-            assert_eq!(apply_cpu_temperatures(&sensors, &mut cpus), sensors[i].temperature);
+            assert_eq!(
+                apply_cpu_temperatures(&sensors, &mut cpus, &topology),
+                sensors[i].temperature
+            );
             assert_eq!(cpus[0].temperature, Some(55.0));
             sensors[i].temperature = None;
         }

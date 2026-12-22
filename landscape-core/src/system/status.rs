@@ -3,11 +3,13 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::system::info::{CpuUsage, LandscapeStatus, LoadAvg, MemUsage};
-use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+use landscape_common::memtrack::{subsystem_from_task_label, with_tag};
+use landscape_common::system::info::{LandscapeStatus, LoadAvg, MemUsage};
+use sysinfo::System;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use super::cpu::CpuSampler;
 use super::temperature::{TemperatureSampler, apply_cpu_temperatures};
 
 /// Clones share a single sampler and its latest system status snapshot.
@@ -58,23 +60,10 @@ impl SystemStatusService {
     }
 
     async fn run_sampler(status: Arc<ArcSwap<LandscapeStatus>>, stop_token: CancellationToken) {
-        if stop_token.is_cancelled() {
-            return;
-        }
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let refresh = RefreshKind::nothing()
-            .with_cpu(CpuRefreshKind::everything())
-            .with_memory(MemoryRefreshKind::everything());
-        let mut sys = match System::new_with_specifics(refresh) {
-            Ok(sys) => sys,
-            Err(error) => {
-                tracing::error!(%error, "Failed to initialize system status sampling");
-                return;
-            }
-        };
-        let mut temperatures = TemperatureSampler::new();
-
+        let tag = subsystem_from_task_label(task_label::task::SYS_STATUS_SAMPLER);
+        let mut sampler = None;
         loop {
             tokio::select! {
                 biased;
@@ -82,31 +71,75 @@ impl SystemStatusService {
                 _ = interval.tick() => {}
             }
 
-            let mut ld_status = LandscapeStatus {
-                uptime: System::uptime().unwrap_or_else(|_| status.load().uptime),
-                load_avg: System::load_average()
-                    .map(LoadAvg::from)
-                    .unwrap_or_else(|_| status.load().load_avg.clone()),
-                ..LandscapeStatus::default()
-            };
+            // sysinfo and hwmon use synchronous file I/O. Await each read so samples
+            // never overlap and stop() waits for the in-flight read to finish.
+            let previous = status.load_full();
+            let result = tokio::task::spawn_blocking(move || {
+                with_tag(tag, || {
+                    let mut sampler = match sampler {
+                        Some(sampler) => sampler,
+                        None => Sampler::new()?,
+                    };
+                    let snapshot = sampler.sample(&previous);
+                    Ok::<_, sysinfo::Error>((sampler, snapshot))
+                })
+            })
+            .await;
 
-            sys.refresh_cpu_all();
+            match result {
+                Ok(Ok((state, snapshot))) => {
+                    sampler = Some(state);
+                    status.store(Arc::new(snapshot));
+                }
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "Failed to initialize system status sampling");
+                    break;
+                }
+                Err(error) => {
+                    tracing::error!(%error, "System status sampler failed");
+                    break;
+                }
+            }
+        }
+    }
+}
 
-            ld_status.global_cpu_info = sys.global_cpu_usage();
-            ld_status.cpus = sys.cpus().iter().map(CpuUsage::from).collect();
-            ld_status.temperature_sensors = temperatures.sample();
-            ld_status.global_cpu_temp =
-                apply_cpu_temperatures(&ld_status.temperature_sensors, &mut ld_status.cpus);
+struct Sampler {
+    sys: System,
+    cpu: CpuSampler,
+    temperatures: TemperatureSampler,
+}
 
-            sys.refresh_memory();
-            ld_status.mem = MemUsage {
-                total_mem: sys.total_memory(),
-                used_mem: sys.used_memory(),
-                total_swap: sys.total_swap(),
-                used_swap: sys.used_swap(),
-            };
+impl Sampler {
+    fn new() -> Result<Self, sysinfo::Error> {
+        Ok(Self {
+            sys: System::new()?,
+            cpu: CpuSampler::default(),
+            temperatures: TemperatureSampler::new(),
+        })
+    }
 
-            status.store(Arc::new(ld_status));
+    fn sample(&mut self, previous: &LandscapeStatus) -> LandscapeStatus {
+        let mut cpus = self.cpu.sample(&mut self.sys, &previous.cpus);
+        let temperature_sensors = self.temperatures.sample();
+        let global_cpu_temp =
+            apply_cpu_temperatures(&temperature_sensors, &mut cpus, &self.cpu.topology);
+        self.sys.refresh_memory();
+        LandscapeStatus {
+            uptime: System::uptime().unwrap_or(previous.uptime),
+            load_avg: System::load_average()
+                .map(LoadAvg::from)
+                .unwrap_or_else(|_| previous.load_avg.clone()),
+            global_cpu_info: self.sys.global_cpu_usage(),
+            cpus,
+            temperature_sensors,
+            global_cpu_temp,
+            mem: MemUsage {
+                total_mem: self.sys.total_memory(),
+                used_mem: self.sys.used_memory(),
+                total_swap: self.sys.total_swap(),
+                used_swap: self.sys.used_swap(),
+            },
         }
     }
 }

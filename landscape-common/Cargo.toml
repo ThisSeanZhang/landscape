@@ -17,7 +17,7 @@ http = { workspace = true }
 landscape-macro = { path = "../landscape-macro" }
 
 anyhow = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 clap = { workspace = true }
 serde_json = { workspace = true }
 regex = { workspace = true }
