@@ -2,6 +2,10 @@
 pub enum ConfigCliError {
     #[error("--{0} must not be empty when provided")]
     EmptyAdminCredential(&'static str),
+    #[error("invalid or reserved interface name '{0}' for --external-iface")]
+    InvalidExternalIface(String),
+    #[error("--external-iface '{0}' is already assigned to WAN or LAN")]
+    ConflictingExternalIface(String),
     #[error("--wan-ip is required for --wan-mode static (format: <ip>/<prefix>)")]
     MissingWanIp,
     #[error("--wan-gateway is required for --wan-mode static")]

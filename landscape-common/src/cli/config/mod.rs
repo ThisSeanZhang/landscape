@@ -80,6 +80,7 @@ mod tests {
         assert_eq!(config.wan_mode, WanMode::Dhcp);
         assert!(config.wan_iface.is_none());
         assert!(config.lan_name.is_none());
+        assert!(config.external_iface.is_empty());
         assert_eq!(config.pppd_iface, "ppp0");
     }
 
@@ -116,6 +117,7 @@ mod tests {
             "force",
             "admin-user",
             "admin-pass",
+            "external-iface",
             "wan-iface",
             "wan-mode",
             "wan-ip",

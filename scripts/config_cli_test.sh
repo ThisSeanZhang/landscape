@@ -91,10 +91,16 @@ echo "workdir: $WORK"
 echo "== help =="
 run "help" 0 --help
 assert_has "help lists flags" "$OUT" \
-  "--wan-mode" "--lan-name" "--lan-vid" "--pppoe-username" "--pppd-plugin" "--lan-dhcp-range" "--enable"
+  "--external-iface" "--wan-mode" "--lan-name" "--lan-vid" "--pppoe-username" "--pppd-plugin" "--lan-dhcp-range" "--enable"
 assert_not_has "help hides legacy LAN alias" "$OUT" "--lan-iface"
 
 echo "== generation =="
+run "external interfaces" 0 --external-iface trunk0 --external-iface trunk1 --stdout
+for iface in trunk0 trunk1; do
+  assert_has "external: $iface" "$(iface_config "$iface")" 'lifecycle = "external"' 'zone_type = "undefined"'
+done
+assert_not_has "external: no WAN or LAN" "$OUT" '[[wan_links]]' '[[lan_networks]]'
+
 run "legacy --lan-iface" 0 --lan-iface br_lan --stdout
 assert_has "legacy --lan-iface: bridge" "$OUT" 'name = "br_lan"' \
   $'[lan_networks.mode]\nt = "interface"\niface_name = "br_lan"\ncreate_bridge = true'
@@ -299,6 +305,10 @@ run "conflicting service" 1 --wan-iface eth0 --lan-name br_lan --enable nat --di
 assert_has "conflicting service msg" "$OUT" "both --enable and --disable"
 run "wan service with lan-only mode none" 0 --wan-mode none --lan-name br_lan --enable route-wan --stdout
 assert_not_has "mode none: route-wan stripped" "$OUT" '[[route_wans]]'
+run "external conflicts with member" 1 --lan-name Home --lan-vid 10 --lan-member lan0 --external-iface lan0 --stdout
+assert_has "external conflict msg" "$OUT" "--external-iface 'lan0'" "already assigned"
+run "reserved external interface" 1 --external-iface ld_sw.10 --stdout
+assert_has "reserved external msg" "$OUT" "ld_sw.10" "--external-iface"
 run "member equals wan" 1 --wan-iface eth0 --lan-name br_lan --lan-member eth0
 assert_has "member equals wan msg" "$OUT" "must differ from --wan-iface"
 run "invalid cidr" 1 --wan-iface eth0 --lan-name br_lan --wan-mode static --wan-ip 1.2.3.4 --wan-gateway 1.2.3.1

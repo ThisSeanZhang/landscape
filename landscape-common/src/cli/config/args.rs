@@ -51,8 +51,8 @@ impl From<PppdPluginArg> for PPPoEPlugin {
 /// Interface names are always explicit; no interface probing is performed.
 ///
 /// Pass `--wan-iface` to configure a WAN and `--lan-name` to configure a LAN.
-/// Omit both for an empty topology. Flags belonging to an absent side are
-/// silently ignored.
+/// Flags belonging to an absent side are silently ignored. Use
+/// `--external-iface` independently to register unassigned interfaces.
 #[derive(Args, Debug, Clone)]
 pub struct ConfigCliArgs {
     /// Print the generated TOML to stdout instead of writing a file
@@ -75,6 +75,11 @@ pub struct ConfigCliArgs {
     /// Admin password written to [config.auth] (default: root)
     #[arg(long, value_name = "PASS")]
     pub admin_pass: Option<String>,
+
+    /// Register an externally created interface without assigning it to WAN
+    /// or LAN (repeatable). Landscape does not create this device.
+    #[arg(long, value_name = "NAME")]
+    pub external_iface: Vec<String>,
 
     // ── WAN ──────────────────────────────────────────────────────────────
     /// WAN physical interface name (omit to skip the WAN side entirely;
@@ -184,6 +189,7 @@ impl Default for ConfigCliArgs {
             force: false,
             admin_user: None,
             admin_pass: None,
+            external_iface: Vec::new(),
             wan_iface: None,
             wan_mode: WanMode::Dhcp,
             wan_ip: None,

@@ -1,9 +1,10 @@
-use std::net::Ipv4Addr;
+use std::{collections::HashSet, net::Ipv4Addr};
 
 use crate::{
     VERSION,
     domain::iface::{CreateDevType, IfaceLifecycle, IfaceZoneType, NetworkIfaceConfig, WifiMode},
     domain::init::InitConfig,
+    domain::lan::network::is_valid_member_name,
     system::config::LandscapeConfig,
     utils::time::get_f64_timestamp,
 };
@@ -26,7 +27,29 @@ impl ConfigCliArgs {
         self.apply_system_config(&mut init.config, &enabled)?;
         self.apply_wan_config(&mut init, &enabled, now)?;
         self.apply_lan_config(&mut init, &enabled, now)?;
+        self.apply_external_ifaces(&mut init, now)?;
         Ok(init)
+    }
+
+    fn apply_external_ifaces(&self, init: &mut InitConfig, now: f64) -> Result<(), ConfigCliError> {
+        let mut seen = HashSet::new();
+        for name in &self.external_iface {
+            if !seen.insert(name) {
+                continue;
+            }
+            if !is_valid_member_name(name) {
+                return Err(ConfigCliError::InvalidExternalIface(name.clone()));
+            }
+            // PPP sessions and LAN bridges can own names without a separate iface entry.
+            if init.ifaces.iter().any(|iface| iface.name == *name)
+                || init.wan_links.iter().any(|link| link.section_iface_name() == name)
+                || init.lan_networks.iter().any(|lan| lan.iface_name() == *name)
+            {
+                return Err(ConfigCliError::ConflictingExternalIface(name.clone()));
+            }
+            init.ifaces.push(external_iface(name, IfaceZoneType::Undefined, now));
+        }
+        Ok(())
     }
 
     fn apply_system_config(
@@ -213,6 +236,64 @@ mod tests {
         assert!(init.dhcpv4_services.is_empty());
         assert!(init.static_nat_mappings_v4.is_empty());
         assert_eq!(init.version, VERSION);
+    }
+
+    #[test]
+    fn external_ifaces_are_unassigned_and_deduplicated_without_wan_or_lan() {
+        let args = ConfigCliArgs {
+            external_iface: vec!["trunk0".into(), "eth1".into(), "trunk0".into()],
+            lan_member: vec!["eth1".into()], // Ignored without --lan-name.
+            ..Default::default()
+        };
+        let init = args.build_init_config().unwrap();
+        assert_eq!(init.ifaces.len(), 2);
+        for (iface, name) in init.ifaces.iter().zip(["trunk0", "eth1"]) {
+            assert_eq!(iface.name, name);
+            assert_eq!(iface.zone_type, IfaceZoneType::Undefined);
+            assert_eq!(iface.lifecycle, IfaceLifecycle::External);
+            assert_eq!(iface.create_dev_type, CreateDevType::NoNeedToCreate);
+            assert!(iface.controller_name.is_none());
+        }
+        assert!(init.wan_links.is_empty());
+        assert!(init.lan_networks.is_empty());
+        assert!(init.lan_network_members.is_empty());
+        assert!(init.dhcpv4_services.is_empty());
+        assert!(init.route_wans.is_empty());
+    }
+
+    #[test]
+    fn external_ifaces_reject_invalid_and_reserved_names() {
+        for name in ["", "lo", "ld_sw", "ld_sw.10", "bad name", "a/b", "0123456789abcdef"] {
+            let args = ConfigCliArgs {
+                external_iface: vec![name.into()],
+                ..Default::default()
+            };
+            assert!(matches!(
+                args.build_init_config(),
+                Err(ConfigCliError::InvalidExternalIface(n)) if n == name
+            ));
+        }
+    }
+
+    #[test]
+    fn external_ifaces_cannot_reuse_assigned_devices_but_can_match_a_vlan_display_name() {
+        let mut args = ConfigCliArgs {
+            wan_mode: WanMode::Pppd,
+            pppoe_username: Some("user".into()),
+            pppoe_password: Some("pass".into()),
+            lan_member: vec!["eth1".into()],
+            ..base_args()
+        };
+        for name in ["eth0", "ppp0", "eth1", "br_lan"] {
+            args.external_iface = vec![name.into()];
+            assert!(matches!(
+                args.build_init_config(),
+                Err(ConfigCliError::ConflictingExternalIface(n)) if n == name
+            ));
+        }
+        args.lan_vid = Some(10);
+        args.external_iface = vec!["br_lan".into()];
+        args.build_init_config().unwrap();
     }
 
     #[test]
