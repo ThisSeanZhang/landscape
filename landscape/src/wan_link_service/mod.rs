@@ -8,6 +8,7 @@ mod nat6;
 mod pd;
 pub mod probe;
 mod session;
+pub(crate) mod socket;
 mod v4;
 
 use landscape_common::database::store::WriteMode;

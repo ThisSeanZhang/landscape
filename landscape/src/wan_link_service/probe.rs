@@ -4,11 +4,12 @@
 //! judges while still traversing egress policy/NAT stages.
 
 use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
-use landscape_common::domain::flow::mark::SocketMark;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+
+use super::socket::WanSocketBinding;
 
 /// Local probe failure (missing `CAP_NET_RAW`, socket setup, send error).
 /// A timed-out or unanswered probe is `Ok(None)`, never an error.
@@ -18,12 +19,6 @@ pub enum ProbeError {
     Socket(#[from] std::io::Error),
     #[error("probe task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
-}
-
-/// Encode the `SkipRoute` socket mark for a WAN link's eBPF chain.
-/// Chain `0` means unassigned (e.g. loopback tests) and omits `SO_MARK`.
-pub(crate) fn skip_route_probe_mark(chain_id: u16) -> Option<u32> {
-    (chain_id != 0).then(|| u32::from(SocketMark::skip_route(chain_id)))
 }
 
 /// One health probe exchange, injected into the health-check runner so
@@ -67,12 +62,15 @@ impl WanHealthProbe for IcmpProbe {
         target: Ipv6Addr,
         timeout: Duration,
     ) -> Result<Option<Duration>, ProbeError> {
-        let dev = dev.to_owned();
-        tokio::task::spawn_blocking(move || {
-            icmp_ping_blocking(&dev, ifindex, src.into(), chain_id, target.into(), timeout)
-        })
-        .await
-        .map_err(ProbeError::Task)?
+        let binding = WanSocketBinding {
+            iface_name: dev.to_owned(),
+            ifindex,
+            src: src.into(),
+            chain_id,
+        };
+        tokio::task::spawn_blocking(move || icmp_ping_blocking(binding, target.into(), timeout))
+            .await
+            .map_err(ProbeError::Task)?
     }
 
     async fn ping_v4(
@@ -83,44 +81,30 @@ impl WanHealthProbe for IcmpProbe {
         target: Ipv4Addr,
         timeout: Duration,
     ) -> Result<Option<Duration>, ProbeError> {
-        let dev = dev.to_string();
-        tokio::task::spawn_blocking(move || {
-            icmp_ping_blocking(&dev, 0, src.into(), chain_id, target.into(), timeout)
-        })
-        .await
-        .map_err(ProbeError::Task)?
+        let binding = WanSocketBinding {
+            iface_name: dev.to_owned(),
+            ifindex: 0,
+            src: src.into(),
+            chain_id,
+        };
+        tokio::task::spawn_blocking(move || icmp_ping_blocking(binding, target.into(), timeout))
+            .await
+            .map_err(ProbeError::Task)?
     }
 }
 
 fn icmp_ping_blocking(
-    dev: &str,
-    ifindex: u32,
-    src: IpAddr,
-    chain_id: u16,
+    binding: WanSocketBinding,
     target: IpAddr,
     timeout: Duration,
 ) -> Result<Option<Duration>, ProbeError> {
     let v6 = target.is_ipv6();
-    let address = |ip| match ip {
-        IpAddr::V6(addr) if addr.is_unicast_link_local() => {
-            SocketAddr::V6(SocketAddrV6::new(addr, 0, 0, ifindex))
-        }
-        _ => SocketAddr::from((ip, 0)),
-    };
     let socket = if v6 {
         Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))?
     } else {
         Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4))?
     };
-    socket.bind_device(Some(dev.as_bytes()))?;
-    socket.bind(&SockAddr::from(address(src)))?;
-    if let Some(mark) = skip_route_probe_mark(chain_id) {
-        // Carry the link's chain in the SkipRoute mark so both Linux policy
-        // routing (dedicated per-link table) and TC WAN egress pin this probe
-        // directly to its own WAN chain instead of Flow 0's default WAN, while
-        // still running policy stages (including NAT4 CT tracking).
-        socket.set_mark(mark)?;
-    }
+    binding.bind(&socket)?;
 
     let ident: u16 = rand::random();
     let seq: u16 = rand::random();
@@ -132,7 +116,7 @@ fn icmp_ping_blocking(
     }
 
     let start = Instant::now();
-    let dest = SockAddr::from(address(target));
+    let dest = SockAddr::from(binding.socket_addr(target, 0));
     socket.send_to(&request, &dest)?;
 
     let mut buf = [std::mem::MaybeUninit::<u8>::new(0); 1500];
@@ -243,20 +227,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::domain::flow::mark::MarkType;
 
     fn raw_socket_available() -> bool {
         Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::ICMPV4)).is_ok()
-    }
-
-    #[test]
-    fn skip_route_probe_mark_skips_unassigned_chain_and_matches_socket_mark() {
-        assert_eq!(skip_route_probe_mark(0), None);
-        assert_eq!(
-            skip_route_probe_mark(3),
-            Some(u32::from(SocketMark::new(MarkType::SkipRoute { chain_id: 3 }, 0)))
-        );
-        assert_eq!(skip_route_probe_mark(3), Some(0x0200_0003));
     }
 
     #[test]
