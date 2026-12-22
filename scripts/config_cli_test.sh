@@ -90,10 +90,15 @@ echo "workdir: $WORK"
 echo "== help =="
 run "help" 0 --help
 assert_has "help lists flags" "$OUT" \
-  "--wan-mode" "--lan-iface" "--pppoe-username" "--pppd-plugin" "--lan-dhcp-range" "--enable"
+  "--wan-mode" "--lan-name" "--lan-vid" "--pppoe-username" "--pppd-plugin" "--lan-dhcp-range" "--enable"
+assert_not_has "help hides legacy LAN alias" "$OUT" "--lan-iface"
 
 echo "== generation =="
-run "dhcp" 0 --wan-iface eth0 --lan-iface br_lan --wan-mode dhcp --stdout
+run "legacy --lan-iface" 0 --lan-iface br_lan --stdout
+assert_has "legacy --lan-iface: bridge" "$OUT" 'name = "br_lan"' \
+  $'[lan_networks.mode]\nt = "interface"\niface_name = "br_lan"\ncreate_bridge = true'
+
+run "dhcp" 0 --wan-iface eth0 --lan-name br_lan --wan-mode dhcp --stdout
 assert_has "dhcp: wan iface" "$(iface_config eth0)" 'zone_type = "wan"'
 assert_has "dhcp: lan bridge" "$OUT" '[[lan_networks]]' 'name = "br_lan"' \
   $'[lan_networks.mode]\nt = "interface"\niface_name = "br_lan"\ncreate_bridge = true'
@@ -103,21 +108,21 @@ assert_has "dhcp: dhcp server" "$OUT" '[[dhcpv4_services]]' 'server_ip_addr = "1
 assert_has "dhcp: base services" "$OUT" '[wan_links.nat.tcp_range]' '[[route_wans]]' 'enable_routing = true'
 assert_not_has "dhcp: no mss-clamp" "$OUT" 'clamp_size'
 
-run "static" 0 --wan-iface eth0 --lan-iface br_lan --wan-mode static \
+run "static" 0 --wan-iface eth0 --lan-name br_lan --wan-mode static \
   --wan-ip 203.0.113.2/24 --wan-gateway 203.0.113.1 --wan-ipv6 2001:db8::2 --stdout
 assert_has "static: model" "$OUT" \
   't = "static"' 'ipv4 = "203.0.113.2"' 'ipv4_mask = 24' 'default_router_ip = "203.0.113.1"'
 assert_has "static: ipv6" "$OUT" 'ipv6 = "2001:db8::2"'
 assert_not_has "static: no mss-clamp" "$OUT" 'clamp_size'
 
-run "pppoe" 0 --wan-iface eth0 --lan-iface br_lan --wan-mode pppoe \
+run "pppoe" 0 --wan-iface eth0 --lan-name br_lan --wan-mode pppoe \
   --pppoe-username u --pppoe-password p --pppoe-ac-name ac --stdout
 assert_has "pppoe: model" "$OUT" \
   't = "pppoe_native"' 'username = "u"' 'password = "p"' 'ac_name = "ac"' 'requested_mru = 1492'
 assert_has "pppoe: mss-clamp on wan" "$OUT" 'clamp_size = 1492'
 assert_not_has "pppoe: no pppd block" "$OUT" 't = "pppd"'
 
-run "pppd" 0 --wan-iface eth0 --lan-iface br_lan --wan-mode pppd \
+run "pppd" 0 --wan-iface eth0 --lan-name br_lan --wan-mode pppd \
   --pppoe-username u --pppoe-password p --pppd-iface ppp9 --pppd-plugin pppoe --stdout
 assert_has "pppd: service block" "$OUT" \
   '[[wan_links]]' 't = "pppd"' 'attach_iface_name = "eth0"' 'ppp_iface_name = "ppp9"' 'peer_id = "u"' 'plugin = "pppoe"'
@@ -125,16 +130,16 @@ assert_has "pppd: wan services bound to ppp iface" "$OUT" \
   'clamp_size = 1492' $'[[route_wans]]\niface_name = "ppp9"'
 assert_not_has "pppd: no ipconfigs" "$OUT" 't = "static"' 't = "dhcp_client"'
 
-run "none" 0 --wan-mode none --lan-iface br_lan --stdout
+run "none" 0 --wan-mode none --lan-name br_lan --stdout
 assert_not_has "none: no wan iface/services" "$OUT" \
   'zone_type = "wan"' '[[wan_links]]' '[[route_wans]]'
 assert_has "none: route-lan kept" "$OUT" 'enable_routing = true'
 
 echo "== auth =="
-run "admin creds" 0 --wan-iface eth0 --lan-iface br_lan \
+run "admin creds" 0 --wan-iface eth0 --lan-name br_lan \
   --admin-user admin --admin-pass secret --stdout
 assert_has "auth: written to config" "$OUT" 'admin_user = "admin"' 'admin_pass = "secret"'
-run "admin pass only" 0 --wan-iface eth0 --lan-iface br_lan --admin-pass secret --stdout
+run "admin pass only" 0 --wan-iface eth0 --lan-name br_lan --admin-pass secret --stdout
 assert_has "auth: partial allowed" "$OUT" 'admin_pass = "secret"'
 assert_not_has "auth: user stays unset" "$OUT" 'admin_user'
 
@@ -156,7 +161,7 @@ assert_has "wan-only dhcp: client model" "$OUT" 't = "dhcp_client"' 'name = "eth
 assert_not_has "wan-only dhcp: no lan" "$OUT" \
   '[[lan_networks]]' '[[lan_network_members]]' '[[dhcpv4_services]]' '[[static_nat_mappings_v4]]'
 
-run "lan member" 0 --wan-iface eth0 --lan-iface br_lan --lan-member eth1 --lan-member eth2 --stdout
+run "lan member" 0 --wan-iface eth0 --lan-name br_lan --lan-member eth1 --lan-member eth2 --stdout
 # The LAN ID is generated on each run. Members and DHCP must reference that same ID.
 lan_id=$(sed -n '/^\[\[lan_networks\]\]$/{n;s/^id = "\([^"]\+\)"$/\1/p;}' <<<"$OUT")
 printf -v dhcp_binding '[[dhcpv4_services]]\nlan_network_id = "%s"' "$lan_id"
@@ -169,22 +174,29 @@ for member in eth1 eth2; do
 done
 assert_not_has "lan member: no legacy controller" "$OUT" 'controller_name'
 
-run "dhcp explicit mss" 0 --wan-iface eth0 --lan-iface br_lan --enable mss-clamp --stdout
+run "VLAN filtering" 0 --lan-name Home --lan-vid 10 --lan-member lan0 --stdout
+assert_has "VLAN filtering: network" "$OUT" 'name = "Home"' \
+  $'[lan_networks.mode]\nt = "vlan_filtering"\nvid = 10\npcp = 0'
+assert_not_has "VLAN filtering: no dedicated bridge" "$OUT" 'create_bridge'
+run "invalid LAN VID" 1 --lan-name Home --lan-vid 4095 --stdout
+assert_has "invalid LAN VID message" "$OUT" '--lan-vid' '1 and 4094'
+
+run "dhcp explicit mss" 0 --wan-iface eth0 --lan-name br_lan --enable mss-clamp --stdout
 assert_has "dhcp explicit mss-clamp" "$OUT" 'clamp_size = 1492'
 
-run "disable defaults" 0 --wan-iface eth0 --lan-iface br_lan --disable nat,route-wan,route-lan --stdout
+run "disable defaults" 0 --wan-iface eth0 --lan-name br_lan --disable nat,route-wan,route-lan --stdout
 assert_not_has "disable strips defaults" "$OUT" '[wan_links.nat.tcp_range]' '[[route_wans]]' 'enable_routing = true'
 
-run "firewall enable" 0 --wan-iface eth0 --lan-iface br_lan --enable firewall --stdout
+run "firewall enable" 0 --wan-iface eth0 --lan-name br_lan --enable firewall --stdout
 assert_has "firewall enable" "$OUT" $'[wan_links.firewall]\nenable = true'
 
-run "custom dhcp range+lease" 0 --wan-iface eth0 --lan-iface br_lan --lan-ip 10.0.0.1/24 \
+run "custom dhcp range+lease" 0 --wan-iface eth0 --lan-name br_lan --lan-ip 10.0.0.1/24 \
   --lan-dhcp-range 10.0.0.50-10.0.0.90 --lan-dhcp-lease 7200 --stdout
 assert_has "custom dhcp" "$OUT" \
   'ip_range_start = "10.0.0.50"' 'ip_range_end = "10.0.0.90"' 'address_lease_time = 7200'
 
 echo "== file output =="
-run "write dir" 0 --wan-iface eth0 --lan-iface br_lan --dir "$WORK"
+run "write dir" 0 --wan-iface eth0 --lan-name br_lan --dir "$WORK"
 FILE="$WORK/landscape_init.toml"
 if [[ -f "$FILE" ]]; then ok "file created"; else bad "file created" "missing $FILE"; fi
 
@@ -205,12 +217,12 @@ else
   echo "SKIP  file is valid TOML (python3 tomllib unavailable)"
 fi
 
-run "re-write without force" 1 --wan-iface eth0 --lan-iface br_lan --dir "$WORK"
+run "re-write without force" 1 --wan-iface eth0 --lan-name br_lan --dir "$WORK"
 assert_has "re-write error message" "$OUT" "already exists" "--force"
-run "re-write with force" 0 --wan-iface eth0 --lan-iface br_lan --dir "$WORK" --force
+run "re-write with force" 0 --wan-iface eth0 --lan-name br_lan --dir "$WORK" --force
 
 echo "== silent ignore (absent side) =="
-run "lan-only via omitted wan-iface" 0 --lan-iface br_lan --stdout
+run "lan-only via omitted wan-iface" 0 --lan-name br_lan --stdout
 assert_not_has "lan-only: no wan side" "$OUT" 'zone_type = "wan"' '[[wan_links]]' '[[route_wans]]'
 assert_has "lan-only: route-lan kept" "$OUT" 'enable_routing = true'
 run "empty config" 0 --stdout
@@ -223,16 +235,16 @@ run "wan-only with lan dhcp range" 0 --wan-iface eth0 --lan-dhcp-range 192.168.5
 assert_not_has "wan-only: dhcp flags ignored" "$OUT" '[[dhcpv4_services]]'
 run "lan service with wan-only" 0 --wan-iface eth0 --enable route-lan --stdout
 assert_not_has "wan-only: route-lan stripped" "$OUT" 'enable_routing = true'
-run "static-nat without wan" 0 --lan-iface br_lan --static-nat 22:22 --stdout
+run "static-nat without wan" 0 --lan-name br_lan --static-nat 22:22 --stdout
 assert_not_has "no wan: static-nat ignored" "$OUT" '[[static_nat_mappings_v4]]'
-run "wan service with lan-only" 0 --lan-iface br_lan --enable route-wan --stdout
+run "wan service with lan-only" 0 --lan-name br_lan --enable route-wan --stdout
 assert_not_has "lan-only: route-wan stripped" "$OUT" '[[route_wans]]'
-run "none with wan iface" 0 --wan-iface eth0 --wan-mode none --lan-iface br_lan --stdout
+run "none with wan iface" 0 --wan-iface eth0 --wan-mode none --lan-name br_lan --stdout
 assert_has "none+iface: wan registered" "$OUT" 'name = "eth0"' 'zone_type = "wan"' '[wan_links.nat.tcp_range]' '[[route_wans]]'
 assert_not_has "none+iface: no address config" "$OUT" 't = "dhcp_client"' 't = "static"' 't = "ipcp"'
 
 echo "== validation errors =="
-run "empty admin-user" 1 --wan-iface eth0 --lan-iface br_lan --admin-user ""
+run "empty admin-user" 1 --wan-iface eth0 --lan-name br_lan --admin-user ""
 assert_has "empty admin-user msg" "$OUT" "must not be empty"
 run "invalid static-nat" 1 --wan-iface eth0 --static-nat 22
 assert_has "invalid static-nat msg" "$OUT" "invalid static NAT mapping"
@@ -245,25 +257,25 @@ assert_has "static-nat in nat dynamic range msg" "$OUT" "overlaps with dynamic"
 run "static-nat dynamic range ok without nat service" 0 --wan-iface eth0 --disable nat --static-nat 40000:22 --stdout
 assert_has "no nat: mapping kept" "$OUT" '[[static_nat_mappings_v4]]' 'wan_port = 40000'
 assert_not_has "no nat: service absent" "$OUT" '[wan_links.nat.tcp_range]'
-run "static missing ip" 1 --wan-iface eth0 --lan-iface br_lan --wan-mode static
+run "static missing ip" 1 --wan-iface eth0 --lan-name br_lan --wan-mode static
 assert_has "static missing ip msg" "$OUT" "--wan-ip is required"
-run "static missing gateway" 1 --wan-iface eth0 --lan-iface br_lan --wan-mode static --wan-ip 1.2.3.4/24
+run "static missing gateway" 1 --wan-iface eth0 --lan-name br_lan --wan-mode static --wan-ip 1.2.3.4/24
 assert_has "static missing gw msg" "$OUT" "--wan-gateway is required"
-run "pppoe missing creds" 1 --wan-iface eth0 --lan-iface br_lan --wan-mode pppoe
+run "pppoe missing creds" 1 --wan-iface eth0 --lan-name br_lan --wan-mode pppoe
 assert_has "pppoe creds msg" "$OUT" "--pppoe-username"
-run "unknown service" 1 --wan-iface eth0 --lan-iface br_lan --enable dns
+run "unknown service" 1 --wan-iface eth0 --lan-name br_lan --enable dns
 assert_has "unknown service msg" "$OUT" "unknown service 'dns'"
-run "conflicting service" 1 --wan-iface eth0 --lan-iface br_lan --enable nat --disable nat
+run "conflicting service" 1 --wan-iface eth0 --lan-name br_lan --enable nat --disable nat
 assert_has "conflicting service msg" "$OUT" "both --enable and --disable"
-run "wan service with lan-only mode none" 0 --wan-mode none --lan-iface br_lan --enable route-wan --stdout
+run "wan service with lan-only mode none" 0 --wan-mode none --lan-name br_lan --enable route-wan --stdout
 assert_not_has "mode none: route-wan stripped" "$OUT" '[[route_wans]]'
-run "member equals wan" 1 --wan-iface eth0 --lan-iface br_lan --lan-member eth0
+run "member equals wan" 1 --wan-iface eth0 --lan-name br_lan --lan-member eth0
 assert_has "member equals wan msg" "$OUT" "must differ from --wan-iface"
-run "invalid cidr" 1 --wan-iface eth0 --lan-iface br_lan --wan-mode static --wan-ip 1.2.3.4 --wan-gateway 1.2.3.1
+run "invalid cidr" 1 --wan-iface eth0 --lan-name br_lan --wan-mode static --wan-ip 1.2.3.4 --wan-gateway 1.2.3.1
 assert_has "invalid cidr msg" "$OUT" "invalid CIDR"
-run "invalid dhcp range" 1 --wan-iface eth0 --lan-iface br_lan --lan-dhcp-range 192.168.5.200-192.168.5.10
+run "invalid dhcp range" 1 --wan-iface eth0 --lan-name br_lan --lan-dhcp-range 192.168.5.200-192.168.5.10
 assert_has "invalid dhcp range msg" "$OUT" "invalid DHCP configuration"
-run "bad enum" 2 --wan-iface eth0 --lan-iface br_lan --wan-mode bogus
+run "bad enum" 2 --wan-iface eth0 --lan-name br_lan --wan-mode bogus
 assert_has "bad enum msg" "$OUT" "invalid value"
 
 echo

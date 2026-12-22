@@ -26,7 +26,9 @@ pub enum ConfigCliError {
     InvalidStaticNat(String),
     #[error("invalid static NAT configuration: {0}")]
     InvalidStaticNatConfig(String),
-    #[error("LAN member interface '{0}' must differ from --wan-iface and --lan-iface")]
+    #[error("--lan-vid must be between 1 and 4094, got {0}")]
+    InvalidLanVid(u16),
+    #[error("LAN member interface '{0}' must differ from --wan-iface and the LAN bridge")]
     InvalidLanMember(String),
     #[error("invalid DHCP configuration: {0}")]
     InvalidDhcpConfig(String),

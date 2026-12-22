@@ -95,7 +95,7 @@ mod tests {
     fn base_args() -> ConfigCliArgs {
         ConfigCliArgs {
             wan_iface: Some("eth0".to_string()),
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             ..Default::default()
         }
     }

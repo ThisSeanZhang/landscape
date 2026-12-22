@@ -50,10 +50,9 @@ impl From<PppdPluginArg> for PPPoEPlugin {
 ///
 /// Interface names are always explicit; no interface probing is performed.
 ///
-/// The topology is driven solely by which interface names are passed:
-/// WAN + LAN network (both given, the default), WAN-only (omit `--lan-iface`),
-/// LAN-only (omit `--wan-iface`) or empty (omit both). Flags belonging to an
-/// absent side are silently ignored.
+/// Pass `--wan-iface` to configure a WAN and `--lan-name` to configure a LAN.
+/// Omit both for an empty topology. Flags belonging to an absent side are
+/// silently ignored.
 #[derive(Args, Debug, Clone)]
 pub struct ConfigCliArgs {
     /// Print the generated TOML to stdout instead of writing a file
@@ -135,12 +134,17 @@ pub struct ConfigCliArgs {
     pub static_nat: Vec<String>,
 
     // ── LAN ──────────────────────────────────────────────────────────────
-    /// LAN network name (omit to skip the LAN side entirely;
-    /// related flags are then ignored)
-    #[arg(long, value_name = "NAME")]
-    pub lan_iface: Option<String>,
+    /// LAN network name. Also used as the bridge name unless --lan-vid is set.
+    /// Omit to skip the LAN side and ignore related flags.
+    #[arg(long, alias = "lan-iface", value_name = "NAME")]
+    pub lan_name: Option<String>,
 
-    /// LAN gateway address, e.g. 192.168.5.1/24 (ignored without --lan-iface)
+    /// Use VLAN filtering on the shared LAN bridge (VID 1-4094, PCP 0)
+    /// instead of creating a dedicated bridge
+    #[arg(long, value_name = "VID")]
+    pub lan_vid: Option<u16>,
+
+    /// LAN gateway address, e.g. 192.168.5.1/24 (ignored without --lan-name)
     #[arg(long, value_name = "CIDR", default_value = DEFAULT_LAN_IP)]
     pub lan_ip: String,
 
@@ -192,7 +196,8 @@ impl Default for ConfigCliArgs {
             pppd_iface: DEFAULT_PPPD_IFACE.to_string(),
             pppd_plugin: PppdPluginArg::RpPppoe,
             static_nat: Vec::new(),
-            lan_iface: None,
+            lan_name: None,
+            lan_vid: None,
             lan_ip: DEFAULT_LAN_IP.to_string(),
             lan_member: Vec::new(),
             no_lan_dhcp: false,

@@ -3,11 +3,13 @@ use std::net::Ipv4Addr;
 use crate::{
     VERSION,
     database::validator::ValidatableConfig,
-    domain::iface::{CreateDevType, IfaceZoneType, NetworkIfaceConfig, WifiMode},
+    domain::iface::{
+        CreateDevType, IfaceZoneType, NetworkIfaceConfig, VLAN_ID_MAX, VLAN_ID_MIN, WifiMode,
+    },
     domain::init::InitConfig,
     domain::lan::{
         dhcpv4::config::{DHCPv4ServerConfig, DHCPv4ServiceConfig},
-        network::{LanNetworkConfig, LanNetworkMemberConfig, LanNetworkMode},
+        network::{LanNetworkConfig, LanNetworkMemberConfig, LanNetworkMode, is_switch_iface},
     },
     domain::static_nat::{
         config::StaticMapPair,
@@ -74,27 +76,28 @@ impl ConfigCliArgs {
 
     /// Build the [`InitConfig`] described by these arguments.
     ///
-    /// The topology is driven solely by which interface names are passed:
-    /// `--wan-iface` controls whether the WAN side exists and `--lan-iface`
-    /// the LAN side. Flags belonging to an absent side are silently ignored.
+    /// `--wan-iface` and `--lan-name` independently enable the WAN and LAN.
+    /// Flags belonging to an absent side are silently ignored.
     pub fn build_init_config(&self) -> Result<InitConfig, ConfigCliError> {
-        let lan_iface = self.lan_iface.clone();
+        let lan_name = self.lan_name.clone();
         let wan_iface = self.wan_iface.clone();
 
         let mut members = Vec::new();
-        if lan_iface.is_some() {
+        if let Some(name) = &lan_name {
             for member in &self.lan_member {
                 if members.contains(member) {
                     continue;
                 }
-                if Some(member) == wan_iface.as_ref() || Some(member) == lan_iface.as_ref() {
+                let conflicts_with_lan =
+                    is_switch_iface(member) || (self.lan_vid.is_none() && member == name);
+                if Some(member) == wan_iface.as_ref() || conflicts_with_lan {
                     return Err(ConfigCliError::InvalidLanMember(member.clone()));
                 }
                 members.push(member.clone());
             }
         }
 
-        let enabled = self.resolve_enabled_services(wan_iface.is_some(), lan_iface.is_some())?;
+        let enabled = self.resolve_enabled_services(wan_iface.is_some(), lan_name.is_some())?;
         let static_nat_pairs =
             if wan_iface.is_some() { self.parse_static_nat_pairs()? } else { Vec::new() };
         let now = get_f64_timestamp();
@@ -113,7 +116,7 @@ impl ConfigCliArgs {
                 update_at: now,
             });
         }
-        if lan_iface.is_some() {
+        if lan_name.is_some() {
             for member in &members {
                 ifaces.push(NetworkIfaceConfig {
                     name: member.clone(),
@@ -184,12 +187,19 @@ impl ConfigCliArgs {
             init.static_nat_mappings_v4.push(mapping);
         }
 
-        if let Some(name) = lan_iface {
+        if let Some(name) = lan_name {
+            let mode = match self.lan_vid {
+                Some(vid @ VLAN_ID_MIN..=VLAN_ID_MAX) => {
+                    LanNetworkMode::VlanFiltering { vid, pcp: 0 }
+                }
+                Some(vid) => return Err(ConfigCliError::InvalidLanVid(vid)),
+                None => LanNetworkMode::Interface { iface_name: name.clone(), create_bridge: true },
+            };
             let lan_network_id = gen_database_uuid();
             init.lan_networks.push(LanNetworkConfig {
                 id: lan_network_id,
-                name: name.clone(),
-                mode: LanNetworkMode::Interface { iface_name: name, create_bridge: true },
+                name,
+                mode,
                 enable_routing: enabled.contains(&"route-lan"),
                 mac: None,
                 update_at: now,
@@ -452,7 +462,7 @@ mod tests {
     fn base_args() -> ConfigCliArgs {
         ConfigCliArgs {
             wan_iface: Some("eth0".to_string()),
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             ..Default::default()
         }
     }
@@ -466,6 +476,13 @@ mod tests {
         assert_eq!(init.ifaces[0].name, "eth0");
         assert_eq!(init.ifaces[0].zone_type, IfaceZoneType::Wan);
         assert_eq!(init.lan_networks[0].name, "br_lan");
+        assert_eq!(
+            init.lan_networks[0].mode,
+            LanNetworkMode::Interface {
+                iface_name: "br_lan".to_string(),
+                create_bridge: true
+            }
+        );
 
         assert_eq!(init.wan_links.len(), 1);
         let link = &init.wan_links[0];
@@ -498,7 +515,7 @@ mod tests {
     fn omitted_wan_iface_builds_lan_only() {
         let args = ConfigCliArgs {
             wan_iface: None,
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             ..Default::default()
         };
         let init = args.build_init_config().unwrap();
@@ -511,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn omitted_both_ifaces_builds_empty_config() {
+    fn omitting_wan_and_lan_builds_empty_config() {
         let args = ConfigCliArgs::default();
         let init = args.build_init_config().unwrap();
 
@@ -528,7 +545,7 @@ mod tests {
     fn wan_only_omits_lan_bridge_dhcp_and_route_lan() {
         let args = ConfigCliArgs {
             wan_iface: Some("eth0".to_string()),
-            lan_iface: None,
+            lan_name: None,
             ..Default::default()
         };
         let init = args.build_init_config().unwrap();
@@ -547,6 +564,11 @@ mod tests {
     #[test]
     fn wan_only_ignores_lan_scoped_flags() {
         let cases: Vec<ConfigCliArgs> = vec![
+            ConfigCliArgs {
+                wan_iface: Some("eth0".to_string()),
+                lan_vid: Some(10),
+                ..Default::default()
+            },
             ConfigCliArgs {
                 wan_iface: Some("eth0".to_string()),
                 lan_member: vec!["eth1".to_string()],
@@ -577,7 +599,7 @@ mod tests {
             let init = args.build_init_config().unwrap();
             assert_eq!(init.ifaces.len(), 1, "only the WAN interface is written");
             assert!(init.dhcpv4_services.is_empty());
-            assert!(!init.lan_networks.iter().any(|lan| lan.enable_routing));
+            assert!(init.lan_networks.is_empty());
         }
     }
 
@@ -675,7 +697,7 @@ mod tests {
     #[test]
     fn static_nat_without_wan_iface_is_ignored() {
         let args = ConfigCliArgs {
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             static_nat: vec!["22:22".to_string()],
             ..Default::default()
         };
@@ -728,7 +750,7 @@ mod tests {
         let args = ConfigCliArgs {
             wan_iface: None,
             wan_mode: WanMode::None,
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             ..Default::default()
         };
         let init = args.build_init_config().unwrap();
@@ -743,7 +765,7 @@ mod tests {
     fn lan_only_strips_explicit_wan_service() {
         let args = ConfigCliArgs {
             wan_mode: WanMode::None,
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             enable: vec!["nat".to_string()],
             ..Default::default()
         };
@@ -756,7 +778,7 @@ mod tests {
     fn lan_only_disable_route_lan_is_respected() {
         let args = ConfigCliArgs {
             wan_mode: WanMode::None,
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             disable: vec!["route-lan".to_string()],
             ..Default::default()
         };
@@ -770,7 +792,7 @@ mod tests {
         let args = ConfigCliArgs {
             wan_iface: Some("eth0".to_string()),
             wan_mode: WanMode::None,
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             ..Default::default()
         };
         let init = args.build_init_config().unwrap();
@@ -793,7 +815,7 @@ mod tests {
         let args = ConfigCliArgs {
             wan_iface: None,
             wan_mode: WanMode::Pppd,
-            lan_iface: Some("br_lan".to_string()),
+            lan_name: Some("br_lan".to_string()),
             pppoe_username: Some("user".to_string()),
             pppoe_password: Some("pass".to_string()),
             ..Default::default()
@@ -955,6 +977,55 @@ mod tests {
     }
 
     #[test]
+    fn lan_vid_selects_vlan_filtering_and_preserves_bindings() {
+        let args = ConfigCliArgs {
+            lan_name: Some("Home".to_string()),
+            lan_vid: Some(10),
+            lan_member: vec!["lan0".to_string()],
+            ..base_args()
+        };
+        let init = args.build_init_config().unwrap();
+        let lan = &init.lan_networks[0];
+        assert_eq!(lan.name, "Home");
+        assert_eq!(lan.mode, LanNetworkMode::VlanFiltering { vid: 10, pcp: 0 });
+        assert_eq!(lan.iface_name(), "ld_sw.10");
+        assert!(lan.enable_routing);
+        let member = &init.lan_network_members[0];
+        assert_eq!(member.iface_name, "lan0");
+        assert!(!member.tagged);
+        assert_eq!(member.lan_network_id, lan.id);
+        assert_eq!(init.dhcpv4_services[0].lan_network_id, lan.id);
+    }
+
+    #[test]
+    fn lan_vid_checks_vlan_id_boundaries() {
+        let mut args = base_args();
+        for vid in [1, 4094] {
+            args.lan_vid = Some(vid);
+            assert_eq!(args.build_init_config().unwrap().lan_networks[0].vid(), Some(vid));
+        }
+        for vid in [0, 4095] {
+            args.lan_vid = Some(vid);
+            assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidLanVid(_))));
+        }
+    }
+
+    #[test]
+    fn vlan_members_can_match_the_display_name_but_not_the_switch_or_wan() {
+        let mut args = ConfigCliArgs {
+            lan_name: Some("lan0".to_string()),
+            lan_vid: Some(10),
+            lan_member: vec!["lan0".to_string()],
+            ..base_args()
+        };
+        args.build_init_config().unwrap();
+        for member in ["ld_sw", "ld_sw.10", "eth0"] {
+            args.lan_member = vec![member.to_string()];
+            assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidLanMember(_))));
+        }
+    }
+
+    #[test]
     fn lan_members_join_network_without_legacy_bridge() {
         let mut args = base_args();
         args.lan_member = vec!["eth1".to_string(), "eth2".to_string(), "eth1".to_string()];
@@ -979,12 +1050,15 @@ mod tests {
     }
 
     #[test]
-    fn lan_member_cannot_be_wan_or_lan_iface() {
+    fn lan_member_cannot_be_wan_or_lan_bridge() {
         let mut args = base_args();
         args.lan_member = vec!["eth0".to_string()];
         assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidLanMember(_))));
 
         args.lan_member = vec!["br_lan".to_string()];
+        assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidLanMember(_))));
+
+        args.lan_member = vec!["ld_sw".to_string()];
         assert!(matches!(args.build_init_config(), Err(ConfigCliError::InvalidLanMember(_))));
     }
 
