@@ -14,8 +14,12 @@ domain = "switch.lab.test"
 path = f"/origin.txt?run={run_id}"
 
 
-def rules_api(rule=None):
-    command = ["bash", router_api, router, "gateway/rules"]
+def rules_api(rule=None, *, update_id=None):
+    command = ["bash", router_api, router]
+    if update_id is None:
+        command.append("gateway/rules")
+    else:
+        command.extend([f"gateway/rules/{update_id}", "-X", "PUT"])
     body = ""
     if rule is not None:
         command.extend(["--json", "@-"])
@@ -62,7 +66,7 @@ check_origin("A")
 original_id = rule["id"]
 
 rule["upstream"]["targets"][0]["port"] = 8082
-updated = rules_api(rule)
+updated = rules_api(rule, update_id=original_id)
 if updated["id"] != original_id:
     sys.exit(f"Rule ID changed from {original_id} to {updated['id']}")
 check_origin("B")
