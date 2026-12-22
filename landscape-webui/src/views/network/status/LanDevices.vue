@@ -297,7 +297,7 @@ function quickBind(device: LanDeviceView) {
     <div class="device-toolbar">
       <n-input
         v-model:value="ipSearch"
-        :type="frontEndStore.presentation_mode ? 'password' : 'text'"
+        type="text"
         :placeholder="t('lan_device.search_ip')"
         :input-props="{
           'aria-label': t('lan_device.search_ip'),
