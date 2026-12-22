@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -17,30 +18,86 @@ impl CpuSampler {
     pub(super) fn sample(&mut self, sys: &mut System, previous: &[CpuUsage]) -> Vec<CpuUsage> {
         let root = Path::new(CPU_ROOT);
         let online = fs::read_to_string(root.join("online")).ok();
-        // refresh_cpu_all updates by position and does not enumerate newly online CPUs.
-        if sys.cpus().is_empty()
+        // On Linux sysinfo can read all of /proc/cpuinfo once per logical CPU.
+        // Let it handle usage and metadata, then batch the frequency fallback below.
+        let refresh = if cfg!(target_os = "linux") {
+            CpuRefreshKind::nothing().with_usage()
+        } else {
+            CpuRefreshKind::everything()
+        };
+        // Regular refreshes update by position and do not enumerate newly online CPUs.
+        let mut cpus: Vec<_> = if sys.cpus().is_empty()
             || sys.cpus().len() != previous.len()
             || (online.is_some() && online != self.online)
         {
-            sys.refresh_cpu_list(CpuRefreshKind::everything());
+            sys.refresh_cpu_list(refresh);
             self.online = online;
             self.topology = CpuTopology::read(root, sys.cpus().iter().map(|cpu| cpu.name()));
-            return sys.cpus().iter().map(CpuUsage::from).collect();
-        }
+            sys.cpus().iter().map(CpuUsage::from).collect()
+        } else {
+            sys.refresh_cpu_specifics(refresh);
+            // The previous snapshot owns the immutable strings for this CPU list.
+            sys.cpus()
+                .iter()
+                .zip(previous)
+                .map(|(cpu, cached)| CpuUsage {
+                    usage: cpu.usage(),
+                    frequency: cpu.frequency(),
+                    temperature: None,
+                    ..cached.clone()
+                })
+                .collect()
+        };
 
-        sys.refresh_cpu_all();
-        // The previous snapshot owns the immutable strings for this CPU list.
-        sys.cpus()
-            .iter()
-            .zip(previous)
-            .map(|(cpu, cached)| CpuUsage {
-                usage: cpu.usage(),
-                frequency: cpu.frequency(),
-                temperature: None,
-                ..cached.clone()
-            })
-            .collect()
+        if cfg!(target_os = "linux") {
+            refresh_frequencies(&mut cpus, root, || fs::read_to_string("/proc/cpuinfo"));
+        }
+        cpus
     }
+}
+
+fn refresh_frequencies(
+    cpus: &mut [CpuUsage],
+    root: &Path,
+    read_cpuinfo: impl FnOnce() -> std::io::Result<String>,
+) {
+    // Share even a failed read within this sample, but retry on the next tick.
+    let fallback =
+        LazyCell::new(|| read_cpuinfo().map(|text| parse_cpu_mhz(&text)).unwrap_or_default());
+    for cpu in cpus {
+        let Some(id) = cpu.name.strip_prefix("cpu").and_then(|s| s.parse::<usize>().ok()) else {
+            continue;
+        };
+        let path = root.join(cpu.name.as_ref()).join("cpufreq/scaling_cur_freq");
+        cpu.frequency = fs::read_to_string(path)
+            .ok()
+            .and_then(|khz| khz.trim().parse::<u64>().ok())
+            .map(|khz| khz / 1000)
+            .filter(|mhz| *mhz > 0)
+            .or_else(|| fallback.get(&id).copied())
+            .unwrap_or_default();
+    }
+}
+
+// Only use clock readings. Some platforms report BogoMIPS without a frequency.
+fn parse_cpu_mhz(text: &str) -> HashMap<usize, u64> {
+    let mut frequencies = HashMap::new();
+    let mut processor = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        if key == "processor" {
+            processor = value.parse().ok();
+        } else if (key.eq_ignore_ascii_case("cpu MHz") || key.eq_ignore_ascii_case("clock"))
+            && let Some(id) = processor
+            && let Ok(mhz) = value.trim_end_matches("MHz").trim().parse::<f64>()
+            && mhz.is_finite()
+            && mhz > 0.0
+        {
+            frequencies.insert(id, mhz as u64);
+        }
+    }
+    frequencies
 }
 
 #[derive(Default)]
@@ -123,9 +180,64 @@ mod tests {
             assert!(Arc::ptr_eq(&old.brand, &new.brand));
         }
         assert_eq!(next[0].usage, sys.cpus()[0].usage());
-        assert_eq!(next[0].frequency, sys.cpus()[0].frequency());
+        assert_ne!(next[0].frequency, u64::MAX);
+        if cfg!(target_os = "linux") {
+            // Enabling sysinfo frequency refresh would reintroduce per-CPU fallback reads.
+            assert_eq!(sys.cpus()[0].frequency(), 0);
+        } else {
+            assert_eq!(next[0].frequency, sys.cpus()[0].frequency());
+        }
         assert_eq!(next[0].temperature, None);
         assert_eq!(first[0].temperature, Some(77.0));
+    }
+
+    fn cpu(name: &str) -> CpuUsage {
+        CpuUsage { name: name.into(), ..CpuUsage::default() }
+    }
+
+    #[test]
+    fn sysfs_frequencies_skip_cpuinfo_and_convert_khz_to_mhz() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("cpu7/cpufreq");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("scaling_cur_freq"), "2600850\n").unwrap();
+        let mut cpus = [cpu("cpu7")];
+        refresh_frequencies(&mut cpus, root.path(), || panic!("unexpected fallback"));
+        assert_eq!(cpus[0].frequency, 2600);
+    }
+
+    #[test]
+    fn mixed_frequency_sources_match_sparse_processor_ids() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, value) in [("cpu2", "1800000"), ("cpu9", "unavailable")] {
+            let dir = root.path().join(name).join("cpufreq");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("scaling_cur_freq"), value).unwrap();
+        }
+        let mut cpus = [cpu("cpu2"), cpu("cpu5"), cpu("cpu7"), cpu("cpu9")];
+        refresh_frequencies(&mut cpus, root.path(), || {
+            Ok(concat!(
+                "processor : 9\nclock : 1500MHz\n\n",
+                "processor : 2\ncpu MHz : 900\n\n",
+                "processor : 7\nBogoMIPS : 48.00\n\n",
+                "processor\t: 5\nCPU MHz\t: 2300.875\n",
+            )
+            .into())
+        });
+        assert_eq!(cpus.map(|cpu| cpu.frequency), [1800, 2300, 0, 1500]);
+    }
+
+    #[test]
+    fn failed_frequency_read_clears_values_and_retries_next_sample() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cpus = [cpu("cpu0"), cpu("cpu3")];
+        cpus[0].frequency = 1200;
+        refresh_frequencies(&mut cpus, root.path(), || Err(std::io::ErrorKind::NotFound.into()));
+        assert_eq!(cpus[0].frequency, 0);
+        refresh_frequencies(&mut cpus, root.path(), || {
+            Ok("processor : 0\ncpu MHz : 2000.5\nprocessor : 3\ncpu MHz : NaN\n".into())
+        });
+        assert_eq!(cpus.map(|cpu| cpu.frequency), [2000, 0]);
     }
 
     #[test]
