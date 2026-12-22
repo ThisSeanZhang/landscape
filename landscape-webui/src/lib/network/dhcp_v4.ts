@@ -8,7 +8,14 @@ export function createDhcpV4Config(
   const config = stored?.config;
   const serverIp = config?.server_ip_addr ?? "192.168.5.1";
   const mask = config?.network_mask ?? 24;
-  const [start, end] = get_dhcp_range(`${serverIp}/${mask}`);
+  const cidr = `${serverIp}/${mask}`;
+  const [start, end] = config
+    ? [
+        config.ip_range_start,
+        config.ip_range_end ??
+          IPv4CidrRange.fromCidr(cidr).getLast().toString(),
+      ]
+    : get_dhcp_range(cidr);
   return {
     lan_network_id: stored?.lan_network_id ?? lanNetworkId,
     enable: stored?.enable ?? true,
@@ -18,24 +25,23 @@ export function createDhcpV4Config(
       address_lease_time: config?.address_lease_time ?? null,
       server_ip_addr: serverIp,
       network_mask: mask,
-      ip_range_start: config?.ip_range_start ?? start,
-      ip_range_end: config?.ip_range_end ?? end,
+      ip_range_start: start,
+      ip_range_end: end,
     },
   } satisfies DHCPv4ServiceConfig;
 }
 
 export function get_dhcp_range(cidr: string): [string, string] {
-  let range = IPv4CidrRange.fromCidr(cidr);
-
-  // 起始 IP 的数值（bigint）
-  const firstIpValue = range.getFirst().getValue();
-
-  // 想取第 2 个 IP（从 0 开始偏移）
-  const nth = 2n;
-  const nthIpValue = firstIpValue + nth;
-
-  // 构造 IP 对象
-  const nthIp = IPv4.fromNumber(nthIpValue);
-
-  return [nthIp.toString(), range.getLast().toString()];
+  const range = IPv4CidrRange.fromCidr(cidr);
+  const network = range.getFirst().getValue();
+  const broadcast = range.getLast().getValue();
+  const server = IPv4.fromString(cidr.split("/")[0]).getValue();
+  // Use the larger contiguous pool. Its upper bound is exclusive.
+  if (server - network >= broadcast - server) {
+    return [
+      IPv4.fromNumber(network + 1n).toString(),
+      IPv4.fromNumber(server).toString(),
+    ];
+  }
+  return [IPv4.fromNumber(server + 1n).toString(), range.getLast().toString()];
 }

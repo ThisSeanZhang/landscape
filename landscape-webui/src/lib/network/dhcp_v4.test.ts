@@ -1,5 +1,22 @@
 import { expect, it } from "vitest";
-import { createDhcpV4Config } from "./dhcp_v4";
+import { createDhcpV4Config, get_dhcp_range } from "./dhcp_v4";
+
+it("excludes the server from either end of the suggested pool", () => {
+  expect(get_dhcp_range("10.0.0.254/24")).toEqual(["10.0.0.1", "10.0.0.254"]);
+  expect(get_dhcp_range("10.0.0.2/30")).toEqual(["10.0.0.1", "10.0.0.2"]);
+  expect(get_dhcp_range("10.0.0.1/30")).toEqual(["10.0.0.2", "10.0.0.3"]);
+});
+
+it("preserves an open-ended saved pool above a high server address", () => {
+  const saved = createDhcpV4Config("home");
+  saved.config.server_ip_addr = "10.0.0.200";
+  saved.config.ip_range_start = "10.0.0.210";
+  const form = createDhcpV4Config("home", {
+    ...saved,
+    config: { ...saved.config, ip_range_end: null },
+  });
+  expect(form.config.ip_range_end).toBe("10.0.0.255");
+});
 
 it("fills form defaults using the saved subnet and preserves explicit settings", () => {
   const id = "00000000-0000-4000-8000-000000000001";

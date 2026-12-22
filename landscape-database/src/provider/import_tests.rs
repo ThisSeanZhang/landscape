@@ -165,6 +165,82 @@ async fn active_certificate_can_be_restored_with_its_account() {
 }
 
 #[tokio::test]
+async fn active_static_wan_and_lan_addresses_must_differ_in_both_write_orders() {
+    let id = DBId::new_v4();
+    let mut cfg = snapshot(json!({
+        "ifaces":[{"name":"wan0","zone_type":"wan"}],
+        "wan_links":[{"attach_iface_name":"wan0","session":{"v4":{
+            "enable":true,"model":{"t":"static","ipv4":"192.0.2.1","ipv4_mask":24}
+        }}}],
+        "lan_networks":[{"id":id,"name":"home","mode":{"t":"vlan_filtering","vid":10}}],
+        "dhcpv4_services":[{"lan_network_id":id,"enable":true,"config":{
+            "server_ip_addr":"192.0.2.1","network_mask":24,"ip_range_start":"192.0.2.100"
+        }}]
+    }));
+    let conflict = |err| {
+        matches!(
+            err,
+            DbError::Validation(Error::WanLink(WanLinkConfigError::LanAddressConflict { .. }))
+        )
+    };
+    assert!(conflict(Provider::validate_init_config_can_import(cfg.clone()).await.unwrap_err()));
+
+    let db = Provider::mem_test_db().await;
+    cfg.dhcpv4_services[0].enable = false;
+    db.truncate_and_fit_from(Some(cfg.clone())).await.unwrap();
+    let mut dhcp = db.dhcp_v4_server_store().list().await.unwrap().pop().unwrap();
+    dhcp.enable = true;
+    assert!(conflict(db.dhcp_v4_server_store().update(dhcp.clone()).await.unwrap_err()));
+    dhcp.config.server_ip_addr = "192.0.2.2".parse().unwrap();
+    db.dhcp_v4_server_store().update(dhcp).await.unwrap();
+
+    cfg.dhcpv4_services[0].enable = true;
+    cfg.wan_links[0].session.v4.enable = false;
+    db.truncate_and_fit_from(Some(cfg)).await.unwrap();
+    let mut link = db.wan_link_store().list().await.unwrap().pop().unwrap();
+    link.session.v4.enable = true;
+    assert!(conflict(db.wan_link_store().update(link).await.unwrap_err()));
+}
+
+#[tokio::test]
+async fn ppp_device_cannot_be_owned_by_a_lan_bridge_in_either_write_order() {
+    let mut cfg = wan();
+    cfg.wan_links[0].session.kind = serde_json::from_value(json!({
+        "t":"pppd","ppp_iface_name":"ppp0","peer_id":"test","password":"test"
+    }))
+    .unwrap();
+    cfg.lan_networks.push(
+        serde_json::from_value(json!({
+            "name":"home","mode":{"t":"interface","iface_name":"ppp0","create_bridge":true}
+        }))
+        .unwrap(),
+    );
+    assert!(matches!(
+        Provider::validate_init_config_can_import(cfg.clone()).await,
+        Err(DbError::Validation(Error::WanLink(
+            WanLinkConfigError::PppIfaceConflictsWithExisting { .. }
+        )))
+    ));
+
+    let db = Provider::mem_test_db().await;
+    let lan = cfg.lan_networks.pop().unwrap();
+    db.truncate_and_fit_from(Some(cfg.clone())).await.unwrap();
+    assert!(matches!(
+        db.lan_network_store().insert(lan.clone()).await,
+        Err(DbError::Validation(Error::WanLink(
+            WanLinkConfigError::PppIfaceConflictsWithExisting { .. }
+        )))
+    ));
+    cfg.lan_networks.push(lan);
+    let link = cfg.wan_links.pop().unwrap();
+    db.truncate_and_fit_from(Some(cfg)).await.unwrap();
+    assert!(matches!(
+        db.wan_link_store().insert(link).await,
+        Err(DbError::Validation(Error::LanNetwork(_)))
+    ));
+}
+
+#[tokio::test]
 async fn duplicate_ppp_device_names_are_rejected() {
     let mut cfg = wan();
     let link = &mut cfg.wan_links[0];

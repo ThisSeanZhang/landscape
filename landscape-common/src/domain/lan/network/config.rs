@@ -53,13 +53,7 @@ pub fn svi_name(vid: u16) -> String {
     format!("{LAN_BRIDGE_NAME}.{vid}")
 }
 
-pub fn is_valid_member_name(name: &str) -> bool {
-    !matches!(name, "" | "." | ".." | "lo")
-        && !is_switch_iface(name)
-        && name.len() <= 15
-        && !name.contains(['/', ':', '\0'])
-        && !name.chars().any(char::is_whitespace)
-}
+pub use crate::domain::iface::is_valid_port_name as is_valid_member_name;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]

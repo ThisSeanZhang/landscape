@@ -27,6 +27,18 @@ pub enum WanLinkConfigError {
     #[api_error(id = "wan_link.empty_attach_iface", status = 422)]
     EmptyAttachIface,
 
+    #[error("Invalid or reserved WAN interface name '{iface_name}'")]
+    #[api_error(id = "wan_link.invalid_attach_iface", status = 422)]
+    InvalidAttachIface { iface_name: String },
+
+    #[error("Static WAN IPv4 address {ip} must differ from its gateway")]
+    #[api_error(id = "wan_link.gateway_equals_address", status = 422)]
+    GatewayEqualsAddress { ip: std::net::Ipv4Addr },
+
+    #[error("Static WAN IPv4 address {ip} is also assigned to a LAN")]
+    #[api_error(id = "wan_link.lan_address_conflict", status = 409)]
+    LanAddressConflict { ip: std::net::Ipv4Addr },
+
     #[error("link_chain_id ({chain_id}) must be 0 (unassigned) or between {min} and {max}")]
     #[api_error(id = "wan_link.invalid_chain_id", status = 422)]
     InvalidChainId { chain_id: u16, min: u16, max: u16 },
@@ -36,7 +48,7 @@ pub enum WanLinkConfigError {
     EmptyPppIface,
 
     #[error(
-        "Invalid PPPoE interface name '{iface_name}' (1..={max_len} ASCII letters, digits, '-' or '_', without surrounding whitespace)"
+        "Invalid or reserved PPPoE interface name '{iface_name}' (1..={max_len} ASCII letters, digits, '-' or '_', without surrounding whitespace)"
     )]
     #[api_error(id = "wan_link.invalid_ppp_iface", status = 422)]
     InvalidPppIface { iface_name: String, max_len: usize },

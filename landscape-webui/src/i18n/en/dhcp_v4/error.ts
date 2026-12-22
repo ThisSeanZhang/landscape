@@ -9,6 +9,8 @@ export default {
     "IP range start ({ip}) is not in the /{mask} subnet",
   "dhcp.range_start_equals_server_ip":
     "IP range start ({ip}) must not equal server IP",
+  "dhcp.range_includes_server_ip":
+    "The DHCP pool must exclude the server IP ({ip})",
   "dhcp.range_end_out_of_subnet":
     "IP range end ({ip}) is not in the /{mask} subnet",
   "dhcp.invalid_range_order":

@@ -5,12 +5,15 @@ export default {
     "WAN 链路“{link}”仍在使用，请先解除或修改以下引用：{references}。",
   "wan_link.unknown_reference": "引用的 WAN 链路 '{link_id}' 不存在",
   "wan_link.empty_attach_iface": "挂载网卡名称不能为空",
+  "wan_link.invalid_attach_iface": "WAN 接口名称 '{iface_name}' 无效或已被保留",
+  "wan_link.gateway_equals_address": "WAN 静态 IPv4 地址 {ip} 不能与网关相同",
+  "wan_link.lan_address_conflict": "WAN 静态 IPv4 地址 {ip} 已分配给 LAN",
   "wan_link.attach_iface_missing": "找不到挂载网卡 '{iface_name}'",
   "wan_link.invalid_chain_id":
     "link_chain_id ({chain_id}) 必须为 0（未分配）或介于 {min}～{max} 之间",
   "wan_link.empty_ppp_iface": "PPPoE 接口名称不能为空",
   "wan_link.invalid_ppp_iface":
-    "PPPoE 接口名称 '{iface_name}' 无效（仅允许 1～{max_len} 位 ASCII 字母、数字、'-' 或 '_'，且不能有首尾空格）",
+    "PPPoE 接口名称 '{iface_name}' 无效或已被保留（仅允许 1～{max_len} 位 ASCII 字母、数字、'-' 或 '_'，且不能有首尾空格）",
   "wan_link.ppp_same_as_attach":
     "PPPoE 接口名称 '{iface_name}' 不能与挂载物理网卡相同",
   "wan_link.empty_ppp_field": "PPPoE 字段 '{field}' 不能为空",

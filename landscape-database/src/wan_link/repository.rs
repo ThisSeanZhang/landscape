@@ -5,17 +5,19 @@ use landscape_common::domain::iface::CreateDevType;
 use landscape_common::domain::static_nat::config4::StaticNatMappingV4Config;
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::link::{
-    RuntimeWanLinkConfig, WanLinkConfig, WanLinkConfigError, WanLinkKind,
+    RuntimeWanLinkConfig, WanLinkConfig, WanLinkConfigError, WanLinkKind, WanSessionConfig,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    QueryFilter, QuerySelect,
 };
 
 use super::entity::{WanLinkConfigActiveModel, WanLinkConfigEntity, WanLinkConfigModel};
 use crate::DBId;
+use crate::dhcp_v4_server::entity as dhcp;
 use crate::iface::entity::NetIfaceConfigEntity;
 use crate::provider::SnapshotError;
-use crate::repository::TryFromModel;
+use crate::repository::{TryFromModel, decode_json};
 use crate::static_nat_mapping_v4::entity::StaticNatMappingV4ConfigEntity;
 use crate::validator::{RepoValidator, reject};
 
@@ -170,6 +172,19 @@ crate::impl_repository!(
     DBId
 );
 
+pub(crate) async fn sessions(txn: &DatabaseTransaction) -> Result<Vec<WanSessionConfig>, DbError> {
+    WanLinkConfigEntity::find()
+        .select_only()
+        .column(super::entity::Column::Session)
+        .into_tuple::<crate::DBJson>()
+        .all(txn)
+        .await
+        .map_err(DbError::database)?
+        .into_iter()
+        .map(|json| decode_json(json, "session"))
+        .collect()
+}
+
 fn check_carrier_pair(a: &WanLinkConfig, b: &WanLinkConfig) -> Result<(), DbError> {
     use WanLinkKind::{Ethernet, Pppd, PppoeNative};
 
@@ -242,6 +257,25 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
             .map_err(reject)
     }
 
+    async fn validate_snapshot(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &WanLinkConfig,
+    ) -> Result<(), DbError> {
+        if let Some(ip) = config.session.active_static_ipv4()
+            && dhcp::Entity::find()
+                .filter(dhcp::Column::Enable.eq(true))
+                .filter(dhcp::Column::ServerIpAddr.eq(ip.to_string()))
+                .one(txn)
+                .await
+                .map_err(DbError::database)?
+                .is_some()
+        {
+            return Err(reject(WanLinkConfigError::LanAddressConflict { ip }));
+        }
+        Ok(())
+    }
+
     /// Cross-link rules (same-table old rows + the iface table) and
     /// `link_chain_id` normalization inside the write transaction.
     async fn validate_cross(
@@ -282,6 +316,7 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         // unchanged ppp_iface_name is skipped: the row belongs to the link's
         // own ppp device (the store keeps an iface config row for it).
         if let WanLinkKind::Pppd { ppp_iface_name, .. } = &config.session.kind {
+            crate::lan_network::repository::check_iface_release(txn, ppp_iface_name, false).await?;
             let unchanged_name = existing_self.as_ref().is_some_and(|old| {
                 matches!(&old.session.kind, WanLinkKind::Pppd { ppp_iface_name: n, .. } if n == ppp_iface_name)
             });

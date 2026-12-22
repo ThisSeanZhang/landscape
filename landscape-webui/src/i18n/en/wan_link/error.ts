@@ -7,12 +7,18 @@ export default {
   "wan_link.unknown_reference":
     "Referenced WAN link '{link_id}' does not exist",
   "wan_link.empty_attach_iface": "Attach interface name must not be empty",
+  "wan_link.invalid_attach_iface":
+    "WAN interface name '{iface_name}' is invalid or reserved",
+  "wan_link.gateway_equals_address":
+    "Static WAN IPv4 address {ip} must differ from its gateway",
+  "wan_link.lan_address_conflict":
+    "Static WAN IPv4 address {ip} is already assigned to a LAN",
   "wan_link.attach_iface_missing": "Attach interface '{iface_name}' not found",
   "wan_link.invalid_chain_id":
     "link_chain_id ({chain_id}) must be 0 (unassigned) or between {min} and {max}",
   "wan_link.empty_ppp_iface": "PPPoE interface name must not be empty",
   "wan_link.invalid_ppp_iface":
-    "Invalid PPPoE interface name '{iface_name}' (1..={max_len} ASCII letters, digits, '-' or '_', without surrounding whitespace)",
+    "Invalid or reserved PPPoE interface name '{iface_name}' (1..={max_len} ASCII letters, digits, '-' or '_', without surrounding whitespace)",
   "wan_link.ppp_same_as_attach":
     "PPPoE interface name '{iface_name}' cannot be the same as its attached interface",
   "wan_link.empty_ppp_field": "PPPoE field '{field}' must not be empty",
