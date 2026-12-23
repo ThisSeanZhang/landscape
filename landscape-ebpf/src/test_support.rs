@@ -5,12 +5,16 @@
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Ensure the BPF filesystem is mounted at `/sys/fs/bpf`.
 ///
 /// BPF pinning (LIBBPF_PIN_BY_NAME) requires it; mount it once if missing.
+/// Tests run in parallel, and a second mount would hide the pins made on the first.
 pub(crate) fn ensure_bpffs() {
+    static MOUNT: Mutex<()> = Mutex::new(());
+    let _guard = MOUNT.lock().unwrap_or_else(|err| err.into_inner());
     let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
     let mounted = mounts.lines().any(|l| l.split_whitespace().nth(1) == Some("/sys/fs/bpf"));
     if mounted {
