@@ -3010,7 +3010,7 @@ checksum = "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
 
 [[package]]
 name = "landscape"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3085,7 +3085,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-common"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3126,7 +3126,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-container"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "chrono",
  "flate2",
@@ -3153,7 +3153,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-core"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "ahash 0.8.12",
  "aho-corasick",
@@ -3187,7 +3187,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-database"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "async-trait",
  "landscape-common",
@@ -3204,7 +3204,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-dns"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3249,11 +3249,11 @@ dependencies = [
 
 [[package]]
 name = "landscape-dpi"
-version = "0.29.1"
+version = "0.29.2"
 
 [[package]]
 name = "landscape-ebpf"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-gateway"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3309,7 +3309,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-macro"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3321,7 +3321,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-metric"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -3340,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-protobuf"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "landscape-common",
  "pb-rs",
@@ -3356,7 +3356,7 @@ dependencies = [
 
 [[package]]
 name = "landscape-webserver"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3682,7 +3682,7 @@ dependencies = [
 
 [[package]]
 name = "migration"
-version = "0.29.1"
+version = "0.29.2"
 dependencies = [
  "sea-orm-migration",
  "serde_json",
