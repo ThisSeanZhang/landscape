@@ -39,7 +39,7 @@ async function refresh() {
 <template>
   <n-popover v-if="config" trigger="hover">
     <template #trigger>
-      <n-flex align="center">
+      <n-flex align="center" :size="[8, 4]">
         <ResourceLink resource="flow" :resource-id="flow_id">{{
           config.remark
             ? frontEndStore.MASK_INFO(config.remark)
