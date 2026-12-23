@@ -69,7 +69,6 @@ export const renderGeoSelectLabel = (option: SelectOption) => {
           style: {
             marginRight: "8px",
             fontSize: "12px",
-            maxWidth: "80px", // Limit width of the tag
             flexShrink: 0, // Prevent tag from shrinking too much
           },
         },
@@ -79,6 +78,9 @@ export const renderGeoSelectLabel = (option: SelectOption) => {
               "div",
               {
                 style: {
+                  // On the text: the tag's own content box does not shrink.
+                  maxWidth: "66px",
+                  lineHeight: 1.5,
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
