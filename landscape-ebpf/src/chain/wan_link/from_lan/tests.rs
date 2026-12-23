@@ -70,6 +70,51 @@ fn bind(dp: &WanLinkDataplane, prefix: u8) {
 }
 
 #[test]
+fn wan_pins_follow_a_live_nat_binding_and_expire_on_address_change_or_close() {
+    use crate::maps::route::cache::WAN_CACHE;
+
+    let (_pins, dp) = dataplane();
+    bind(&dp, 24);
+    let nat = dp.attach_nat4(IFINDEX, true, &Default::default(), IP, &[]).unwrap();
+    let cache = dp.backbone().route_cache();
+    let local = Ipv4Addr::new(10, 0, 0, 2);
+    let remote = Ipv4Addr::new(203, 0, 113, 10);
+    let learn = |ifindex| {
+        cache.put_v4_l2(
+            WAN_CACHE,
+            local,
+            remote,
+            8080,
+            60000,
+            6,
+            maps::Route4CacheValue {
+                ifindex,
+                link_chain_id: dp.id(),
+                ..Default::default()
+            },
+        )
+    };
+    let lookup = || cache.lookup_v4_l2(Some(WAN_CACHE), local, remote, 8080, 60000, 6);
+    learn(IFINDEX);
+    bind(&dp, 25);
+    assert_eq!(lookup().unwrap().ifindex, IFINDEX);
+
+    let next = IFINDEX + 1;
+    dp.bind_wan_ipv4(next, IP, Some(GATEWAY), 25, Some(MAC));
+    cache.wait_for_wan_pins();
+    assert_eq!(lookup().unwrap().ifindex, next);
+    dp.bind_wan_ipv4(next, Ipv4Addr::new(192, 0, 2, 11), Some(GATEWAY), 25, Some(MAC));
+    assert!(lookup().is_none());
+
+    learn(next);
+    drop(nat);
+    assert!(lookup().is_none());
+    learn(next);
+    dp.close();
+    assert!(lookup().is_none());
+}
+
+#[test]
 fn from_lan_exits_are_per_chain_and_wired_into_their_roots() {
     let (_pins, first) = dataplane();
     let second =
@@ -401,6 +446,43 @@ fn ppp_binding_selects_the_l3_egress_root_and_survives_unbind() {
     bind(&dp, 24);
     assert!(dp.inner.lock().unwrap().tc.egress_root.as_ref().unwrap().l2_skel().is_some());
     dp.close();
+}
+
+#[test]
+fn wan_pin_follows_header_changes_on_same_ifindex() {
+    use crate::maps::route::cache::WAN_CACHE;
+
+    let (_pins, dp) = dataplane();
+    bind(&dp, 32);
+    let _nat = dp.attach_nat4(IFINDEX, true, &Default::default(), IP, &[]).unwrap();
+    let cache = dp.backbone().route_cache();
+    let local = Ipv4Addr::new(10, 0, 0, 2);
+    let remote = Ipv4Addr::new(203, 0, 113, 10);
+    let lookup = || cache.lookup_v4_l2(Some(WAN_CACHE), local, remote, 8080, 60000, 6);
+    cache.put_v4_l2(
+        WAN_CACHE,
+        local,
+        remote,
+        8080,
+        60000,
+        6,
+        maps::Route4CacheValue {
+            ifindex: IFINDEX,
+            link_chain_id: dp.id(),
+            has_mac: 1,
+            ..Default::default()
+        },
+    );
+    let ethernet = lookup().unwrap();
+    assert_eq!(ethernet.has_mac, 1);
+
+    dp.bind_ppp_ipv4(IFINDEX, IP, GATEWAY, 32);
+    cache.wait_for_wan_pins();
+    assert_eq!(lookup().unwrap(), maps::Route4CacheValue { has_mac: 0, ..ethernet });
+
+    bind(&dp, 32);
+    cache.wait_for_wan_pins();
+    assert_eq!(lookup().unwrap(), ethernet);
 }
 
 #[test]

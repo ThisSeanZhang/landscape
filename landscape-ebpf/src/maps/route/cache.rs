@@ -10,6 +10,9 @@
 //! runtime startup, prefaults the Arena pages, and hands their FDs to every
 //! route BPF program via [`RouteCache::reuse_maps`].
 
+mod wan_pins;
+pub(crate) use wan_pins::PinBinding;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem::{align_of, offset_of, size_of};
@@ -272,6 +275,7 @@ pub struct RouteCache {
     ctrl_ptr: *mut RtCacheCtrlState,
     arena_ptr: *mut u8,
     redirect_sync: RedirectSyncCoordinator,
+    wan_pins: Mutex<wan_pins::Pending>,
     #[cfg(test)]
     write_lock: Mutex<()>,
 }
@@ -356,6 +360,7 @@ impl RouteCache {
             ctrl_ptr,
             arena_ptr,
             redirect_sync: RedirectSyncCoordinator::default(),
+            wan_pins: Mutex::default(),
             #[cfg(test)]
             write_lock: Mutex::new(()),
         })
@@ -780,6 +785,7 @@ impl RemoteIpTargets {
 struct BucketSeqGuard<'a> {
     seq_atom: &'a AtomicU64,
     locked_base: u64,
+    pbits: u8,
 }
 
 impl<'a> BucketSeqGuard<'a> {
@@ -791,7 +797,7 @@ impl<'a> BucketSeqGuard<'a> {
                     .compare_exchange_weak(s, s | 1, Ordering::Acquire, Ordering::Relaxed)
                     .is_ok()
             {
-                return Some(Self { seq_atom, locked_base: s });
+                return Some(Self { seq_atom, locked_base: s, pbits: (s >> 56) as u8 });
             }
             if attempt < 64 {
                 std::hint::spin_loop();
@@ -804,16 +810,20 @@ impl<'a> BucketSeqGuard<'a> {
 
     #[inline]
     fn pbits(&self) -> u8 {
-        (self.locked_base >> 56) as u8
+        self.pbits
+    }
+
+    #[inline]
+    fn clear_pin(&mut self, way: usize) {
+        self.pbits &= !(1u8 << way);
     }
 }
 
 impl Drop for BucketSeqGuard<'_> {
     fn drop(&mut self) {
         let hand = (self.locked_base >> 53) & 7;
-        let pbits = (self.locked_base >> 56) as u8;
         let ver = self.locked_base.wrapping_add(2) & RT_SEQ_VER_MASK;
-        let next_s = ver | (hand << 53) | ((pbits as u64) << 56);
+        let next_s = ver | (hand << 53) | ((self.pbits as u64) << 56);
         let _ = self.seq_atom.compare_exchange(
             self.locked_base | 1,
             next_s,

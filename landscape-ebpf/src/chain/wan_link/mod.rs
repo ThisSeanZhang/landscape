@@ -34,6 +34,7 @@ use libbpf_rs::MapCore;
 
 use crate::bpf_error::LandscapeEbpfError;
 use crate::bpf_error::LdEbpfResult;
+use crate::chain::stage::StageFamily;
 use crate::chain::wan_ctrl::{VlanEncap, VlanKey};
 use crate::route_backbone::RouteBackbone;
 use crate::route_backbone::pinned_map;
@@ -425,11 +426,7 @@ impl WanLinkDataplane {
             mac,
             is_pppoe: matches!(kind, BindKind::NativePppoe),
         };
-        if let Some(old) = inner.v4
-            && (old.ifindex != bind.ifindex || old.addr != bind.addr)
-        {
-            self.unpublish_bind(&old);
-        }
+        self.prepare_bind(StageFamily::V4, inner.v4, bind);
         self.publish_bind(&bind);
         inner.v4 = Some(bind);
         self.sync_wan_binding(&mut inner);
@@ -495,11 +492,7 @@ impl WanLinkDataplane {
             mac,
             is_pppoe,
         };
-        if let Some(old) = inner.v6
-            && (old.ifindex != bind.ifindex || old.addr != bind.addr || old.mask != bind.mask)
-        {
-            self.unpublish_bind(&old);
-        }
+        self.prepare_bind(StageFamily::V6, inner.v6, bind);
         self.publish_bind(&bind);
         inner.v6 = Some(bind);
         self.sync_wan_binding(&mut inner);
@@ -516,6 +509,25 @@ impl WanLinkDataplane {
             tracing::debug!(chain = self.id, "unbind_wan_ipv6 without a recorded binding");
         }
         self.sync_wan_binding(&mut inner);
+    }
+
+    fn prepare_bind(&self, family: StageFamily, old: Option<AddrBind>, new: AddrBind) {
+        if let Some(old) = old {
+            // IPv4 dispatch always uses a host route.
+            if old.ifindex == new.ifindex
+                && old.addr == new.addr
+                && (family == StageFamily::V4 || old.mask == new.mask)
+            {
+                return;
+            }
+            self.unpublish_bind(&old);
+        }
+        self.backbone.route_cache().prepare_wan_binding(
+            family,
+            self.id,
+            new.ifindex,
+            old.is_some_and(|b| b.ifindex == new.ifindex),
+        );
     }
 
     /// Publish the link's WAN address binding to the dispatch trie
@@ -600,6 +612,9 @@ impl WanLinkDataplane {
         }
         if let Ok(map) = pinned_map(&self.backbone.paths().tc_wan_egress_roots_path()) {
             let _ = map.delete(&slot);
+        }
+        for family in StageFamily::ALL {
+            self.backbone.route_cache().forget_wan_family(family, self.id);
         }
         inner.closed = true;
         tracing::info!(chain = self.id, "wan link dataplane torn down");

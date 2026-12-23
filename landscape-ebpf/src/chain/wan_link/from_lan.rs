@@ -7,6 +7,8 @@ use libbpf_rs::{MapCore, MapFlags};
 
 use super::{Inner, WanLinkDataplane};
 use crate::bpf_error::LdEbpfResult;
+use crate::chain::stage::{FromWanStageType, StageFamily};
+use crate::maps::route::cache::PinBinding;
 use crate::route_backbone::pinned_map;
 
 /// The WAN interface and its bound IPv4/IPv6 addresses, prefixes, source MAC
@@ -29,6 +31,22 @@ pub(super) struct WanEgressBinding {
 }
 
 impl WanEgressBinding {
+    fn pin_binding(self, family: StageFamily) -> Option<PinBinding> {
+        let (address, prefix_len) = match family {
+            StageFamily::V4 if self.has_ipv4 => (IpAddr::from(self.wan_ip4.to_ne_bytes()), 32),
+            StageFamily::V6 if self.has_ipv6 => {
+                (IpAddr::from(self.wan_ip6), u128::from_be_bytes(self.wan_mask6).count_ones() as u8)
+            }
+            _ => return None,
+        };
+        Some(PinBinding {
+            ifindex: self.ifindex,
+            address,
+            prefix_len,
+            has_mac: self.has_l2,
+        })
+    }
+
     fn from_link(inner: &Inner) -> Self {
         let mut binding = Self {
             ifindex: inner.ifindex.unwrap_or_default(),
@@ -127,7 +145,18 @@ impl WanLinkDataplane {
         }
         inner.xdp.lan_root = Some(xdp);
         inner.tc.egress_root = Some(tc);
-        inner.published_egress_binding = Some(binding);
+        // Only a successful TC + XDP publication can become a migration target.
+        let previous = inner.published_egress_binding.replace(binding).unwrap_or_default();
+        for family in StageFamily::ALL {
+            self.backbone.route_cache().wan_binding_changed(
+                self.backbone.paths(),
+                family,
+                self.id,
+                previous.pin_binding(family),
+                binding.pin_binding(family),
+                inner.tc.ingress_stages.contains_key(&(FromWanStageType::Nat, family)),
+            );
+        }
         Ok(())
     }
 }

@@ -60,9 +60,12 @@ pub(crate) fn compute_npt_mask(prefix_len: u8) -> u64 {
 
 /// The v6 NAT stage: TC ingress/egress + XDP LAN/WAN with shared
 /// endpoint mapping and conntrack maps.
+///
+/// `xdp` is declared before `tc` so Rust drops XDP first and detaches XDP
+/// ingress before `tc` teardown retires the family's `WAN_PIN` entries.
 pub struct Nat6Handle {
-    pub tc: TcNat6Handle,
     pub xdp: XdpNat6Handle,
+    pub tc: TcNat6Handle,
 }
 
 pub struct TcNat6Handle {

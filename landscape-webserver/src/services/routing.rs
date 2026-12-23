@@ -43,6 +43,7 @@ fn link_health(
 )]
 async fn reset_cache(State(state): State<LandscapeApp>) -> LandscapeApiResult<()> {
     state.route_cache.invalidate_lan();
+    state.route_cache.invalidate_wan();
     LandscapeApiResp::success(())
 }
 

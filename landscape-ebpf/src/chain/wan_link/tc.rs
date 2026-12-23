@@ -286,8 +286,7 @@ impl WanLinkDataplane {
         inner.tc.exit_generation = inner.tc.exit_generation.wrapping_add(1);
     }
 
-    fn relink_tc(&self, dir: TcChainDir) -> LdEbpfResult<()> {
-        let inner = self.inner.lock().unwrap();
+    fn relink_tc(&self, inner: &super::Inner, dir: TcChainDir) -> LdEbpfResult<()> {
         if inner.closed {
             tracing::warn!(chain = self.id, "relink on closed wan link dataplane");
             return Ok(());
@@ -450,9 +449,12 @@ impl TcChainView<'_> {
             return Ok(());
         }
         let mut inner = self.dp.inner.lock().unwrap();
-        inner.tc.ingress_stages.insert((stage, family), prog);
-        drop(inner);
-        self.dp.relink_tc(TcChainDir::WanIngress)
+        let replaced = inner.tc.ingress_stages.insert((stage, family), prog).is_some();
+        let result = self.dp.relink_tc(&inner, TcChainDir::WanIngress);
+        if replaced && !inner.closed && stage == FromWanStageType::Nat {
+            self.dp.backbone.route_cache().forget_wan_family(family, self.dp.id);
+        }
+        result
     }
 
     pub(crate) fn inject_from_lan(
@@ -466,20 +468,21 @@ impl TcChainView<'_> {
         }
         let mut inner = self.dp.inner.lock().unwrap();
         inner.tc.egress_stages.insert((stage, family), prog);
-        drop(inner);
-        self.dp.relink_tc(TcChainDir::WanEgress)
+        self.dp.relink_tc(&inner, TcChainDir::WanEgress)
     }
 
     pub(crate) fn remove_from_wan(&self, stage: FromWanStageType, family: StageFamily) {
         if !self.dp.guard_open() {
             return;
         }
-        let removed = {
-            let mut inner = self.dp.inner.lock().unwrap();
-            inner.tc.ingress_stages.remove(&(stage, family)).is_some()
-        };
-        if removed {
-            let _ = self.dp.relink_tc(TcChainDir::WanIngress);
+        let mut inner = self.dp.inner.lock().unwrap();
+        if inner.tc.ingress_stages.remove(&(stage, family)).is_some() {
+            let _ = self.dp.relink_tc(&inner, TcChainDir::WanIngress);
+            if !inner.closed && stage == FromWanStageType::Nat {
+                // TC owns the conntrack maps shared with XDP. Retire their pins
+                // before another attachment can publish a new map for this family.
+                self.dp.backbone.route_cache().forget_wan_family(family, self.dp.id);
+            }
         }
     }
 
@@ -487,12 +490,9 @@ impl TcChainView<'_> {
         if !self.dp.guard_open() {
             return;
         }
-        let removed = {
-            let mut inner = self.dp.inner.lock().unwrap();
-            inner.tc.egress_stages.remove(&(stage, family)).is_some()
-        };
-        if removed {
-            let _ = self.dp.relink_tc(TcChainDir::WanEgress);
+        let mut inner = self.dp.inner.lock().unwrap();
+        if inner.tc.egress_stages.remove(&(stage, family)).is_some() {
+            let _ = self.dp.relink_tc(&inner, TcChainDir::WanEgress);
         }
     }
 }
