@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use hickory_proto::rr::{
     RData, Record, RecordType,
-    rdata::{A, AAAA},
+    rdata::{
+        A, AAAA, HTTPS,
+        svcb::{SVCB, SvcParamValue},
+    },
 };
 use uuid::Uuid;
 
@@ -251,14 +254,33 @@ impl DNSResolveRuntime {
 
     fn validate_answer(&self, mut answer: DnsAnswer) -> DnsAnswer {
         if self.enable_ip_validation {
-            answer.records.retain(|record| match &record.data {
+            answer.records.retain_mut(|record| match &mut record.data {
                 RData::A(A(ipv4)) => is_global_ipv4(ipv4),
                 RData::AAAA(AAAA(ipv6)) => is_global_ipv6(ipv6),
+                RData::HTTPS(HTTPS(svcb)) | RData::SVCB(svcb) => {
+                    retain_global_hints(svcb);
+                    true
+                }
                 _ => true,
             });
         }
         answer
     }
+}
+
+/// Clients may connect to address hints without an A/AAAA lookup.
+fn retain_global_hints(svcb: &mut SVCB) {
+    svcb.svc_params.retain_mut(|(_, value)| match value {
+        SvcParamValue::Ipv4Hint(hint) => {
+            hint.0.retain(|A(ip)| is_global_ipv4(ip));
+            !hint.0.is_empty()
+        }
+        SvcParamValue::Ipv6Hint(hint) => {
+            hint.0.retain(|AAAA(ip)| is_global_ipv6(ip));
+            !hint.0.is_empty()
+        }
+        _ => true,
+    });
 }
 
 // Copy from unstable feature
@@ -320,6 +342,26 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn address_hints_are_validated_like_addresses() {
+        use hickory_proto::rr::{
+            Name,
+            rdata::svcb::{IpHint, SvcParamKey},
+        };
+        let v4 = |ips: &[[u8; 4]]| {
+            let ips = ips.iter().map(|ip| A(Ipv4Addr::from(*ip))).collect();
+            (SvcParamKey::Ipv4Hint, SvcParamValue::Ipv4Hint(IpHint(ips)))
+        };
+        let v6 = |ip: &str| {
+            let ips = vec![AAAA(ip.parse().unwrap())];
+            (SvcParamKey::Ipv6Hint, SvcParamValue::Ipv6Hint(IpHint(ips)))
+        };
+        let mut svcb =
+            SVCB::new(1, Name::root(), vec![v4(&[[192, 168, 1, 1], [1, 1, 1, 1]]), v6("fd00::1")]);
+        retain_global_hints(&mut svcb);
+        assert_eq!(svcb.svc_params, vec![v4(&[[1, 1, 1, 1]])]);
+    }
 
     #[test]
     fn dynamic_redirect_solution_preserves_source_and_ttl() {
