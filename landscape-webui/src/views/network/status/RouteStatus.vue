@@ -144,14 +144,21 @@ const wan_columns = computed<DataTableColumns<WanRouteEntry>>(() => [
   },
   {
     title: t("route_status.source"),
-    key: "is_docker",
-    width: 110,
-    render: (row) =>
-      row.info.is_docker
-        ? h(NTag, { size: "small", type: "info" }, () =>
-            t("route_status.docker"),
-          )
-        : "-",
+    key: "kind",
+    width: 160,
+    render: (row) => {
+      if (row.info.kind === "third_party_container") {
+        return h(NTag, { size: "small", type: "info" }, () =>
+          t("route_status.third_party_container"),
+        );
+      }
+      if (row.info.kind === "native_container") {
+        return h(NTag, { size: "small", type: "success" }, () =>
+          t("route_status.native_container"),
+        );
+      }
+      return "-";
+    },
   },
 ]);
 

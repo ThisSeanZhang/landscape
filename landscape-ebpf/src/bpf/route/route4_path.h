@@ -413,12 +413,13 @@ static __always_inline int route4_redirect_by_cached_target(struct __sk_buff *sk
     tc_apply_qos_priority(skb, target->qos);
 
     if (current_l3_offset == 0 && target->has_mac) {
-        if (prepend_dummy_mac(skb, target->is_docker) != 0) {
+        if (prepend_dummy_mac(skb, route_target_kind_is_container(target->target_kind)) != 0) {
             return TC_ACT_SHOT;
         }
     }
 
-    return lan_redirect_wan(skb, target->ifindex, target->link_chain_id, target->is_docker,
+    return lan_redirect_wan(skb, target->ifindex, target->link_chain_id,
+                            route_target_kind_is_container(target->target_kind),
                             target->mark_value);
 }
 
@@ -436,7 +437,8 @@ static __always_inline int route4_search_cache_in_lan(struct __sk_buff *skb,
         if (target.ifindex == 0) {
             return TC_ACT_SHOT;
         }
-        if (current_l3_offset == 0 && target.has_mac && prepend_dummy_mac(skb, target.is_docker))
+        if (current_l3_offset == 0 && target.has_mac &&
+            prepend_dummy_mac(skb, route_target_kind_is_container(target.target_kind)))
             return TC_ACT_SHOT;
         tc_apply_qos_priority(skb, target.qos);
         return lan_redirect_wan(skb, target.ifindex, target.link_chain_id, false, 0);
@@ -470,7 +472,7 @@ static __always_inline int route4_set_cache_in_lan_checked(const struct route4_c
     rt4_write_entry_checked(context->saddr, context->daddr, context->sport, context->dport,
                             context->l4_protocol, use_l2, false, flow_mark,
                             valid ? picked->ifindex : 0U, valid ? picked->has_mac : 0U,
-                            valid ? picked->is_docker : 0U, valid ? picked->link_chain_id : 0U,
+                            valid ? picked->target_kind : 0U, valid ? picked->link_chain_id : 0U,
                             valid, qos, epoch.lan_gen, epoch.rule_seq);
     return TC_ACT_OK;
 }

@@ -1,6 +1,7 @@
 //! `rt4`/`rt6_lan_map`, `rt_cache_arena`/`rt_cache_ctrl_map`, `rt4`/`rt6_flow_target_map`
 //! C anchor: real program skels.
 
+use landscape_common::route::RouteTargetKind;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 #[repr(C)]
@@ -88,7 +89,7 @@ pub(crate) struct Route6CacheKey {
 pub(crate) struct Route4CacheValue {
     pub mark_value: u32,
     pub has_mac: u8,
-    pub is_docker: u8,
+    pub target_kind: u8,
     pub xdp_redirect_able: u8,
     pub is_pinned: u8,
     pub ifindex: u32,
@@ -102,7 +103,7 @@ pub(crate) struct Route4CacheValue {
 pub(crate) struct Route6CacheValue {
     pub mark_value: u32,
     pub has_mac: u8,
-    pub is_docker: u8,
+    pub target_kind: u8,
     pub xdp_redirect_able: u8,
     pub is_pinned: u8,
     pub ifindex: u32,
@@ -133,8 +134,46 @@ pub(crate) const RT_CACHE_ARENA_PAGES: u32 = (RT_CACHE_ARENA_BYTES / 4096) as u3
 #[allow(dead_code)]
 pub(crate) const RT_SLOT_FLAG_PINNED: u8 = 0x01;
 pub(crate) const RT_SLOT_FLAG_HAS_MAC: u8 = 0x02;
-pub(crate) const RT_SLOT_FLAG_IS_DOCKER: u8 = 0x04;
+pub(crate) const RT_SLOT_FLAG_TARGET_KIND_LOW: u8 = 0x04;
 pub(crate) const RT_SLOT_FLAG_XDP_REDIRECT: u8 = 0x08;
+pub(crate) const RT_SLOT_FLAG_TARGET_KIND_HIGH: u8 = 0x80;
+
+pub(crate) const ROUTE_TARGET_KIND_WAN_LINK: u8 = 0;
+pub(crate) const ROUTE_TARGET_KIND_THIRD_PARTY_CONTAINER: u8 = 1;
+pub(crate) const ROUTE_TARGET_KIND_NATIVE_CONTAINER: u8 = 2;
+
+pub(crate) const fn target_kind_to_u8(kind: RouteTargetKind) -> u8 {
+    match kind {
+        RouteTargetKind::WanLink => ROUTE_TARGET_KIND_WAN_LINK,
+        RouteTargetKind::ThirdPartyContainer => ROUTE_TARGET_KIND_THIRD_PARTY_CONTAINER,
+        RouteTargetKind::NativeContainer => ROUTE_TARGET_KIND_NATIVE_CONTAINER,
+    }
+}
+
+pub(crate) const fn target_kind_from_u8(kind: u8) -> RouteTargetKind {
+    match kind {
+        ROUTE_TARGET_KIND_THIRD_PARTY_CONTAINER => RouteTargetKind::ThirdPartyContainer,
+        ROUTE_TARGET_KIND_NATIVE_CONTAINER => RouteTargetKind::NativeContainer,
+        _ => RouteTargetKind::WanLink,
+    }
+}
+
+pub(crate) const fn target_kind_from_flags(flags: u8) -> u8 {
+    let low = if (flags & RT_SLOT_FLAG_TARGET_KIND_LOW) != 0 { 1 } else { 0 };
+    let high = if (flags & RT_SLOT_FLAG_TARGET_KIND_HIGH) != 0 { 1 } else { 0 };
+    (high << 1) | low
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_target_kind_flags(flags: &mut u8, kind: u8) {
+    *flags &= !(RT_SLOT_FLAG_TARGET_KIND_LOW | RT_SLOT_FLAG_TARGET_KIND_HIGH);
+    if (kind & 1) != 0 {
+        *flags |= RT_SLOT_FLAG_TARGET_KIND_LOW;
+    }
+    if (kind & 2) != 0 {
+        *flags |= RT_SLOT_FLAG_TARGET_KIND_HIGH;
+    }
+}
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
@@ -205,7 +244,7 @@ pub(crate) const RT_CACHE_CTRL_STATE_BYTES: u32 = std::mem::size_of::<RtCacheCtr
 pub(crate) struct Route4TargetInfo {
     pub ifindex: u32,
     pub has_mac: u8,
-    pub is_docker: u8,
+    pub target_kind: u8,
     pub link_chain_id: u16,
 }
 
@@ -215,7 +254,7 @@ pub(crate) struct Route4TargetInfo {
 pub(crate) struct Route6TargetInfo {
     pub ifindex: u32,
     pub has_mac: u8,
-    pub is_docker: u8,
+    pub target_kind: u8,
     pub link_chain_id: u16,
 }
 
@@ -316,13 +355,50 @@ mod tests {
         assert_size!(Route4TargetInfo, share::route4_target_info);
         assert_field!(Route4TargetInfo, share::route4_target_info, ifindex);
         assert_field!(Route4TargetInfo, share::route4_target_info, has_mac);
-        assert_field!(Route4TargetInfo, share::route4_target_info, is_docker);
+        assert_field!(Route4TargetInfo, share::route4_target_info, target_kind);
         assert_field!(Route4TargetInfo, share::route4_target_info, link_chain_id);
 
         assert_size!(Route6TargetInfo, share::route6_target_info);
         assert_field!(Route6TargetInfo, share::route6_target_info, ifindex);
         assert_field!(Route6TargetInfo, share::route6_target_info, has_mac);
-        assert_field!(Route6TargetInfo, share::route6_target_info, is_docker);
+        assert_field!(Route6TargetInfo, share::route6_target_info, target_kind);
         assert_field!(Route6TargetInfo, share::route6_target_info, link_chain_id);
+    }
+
+    #[test]
+    fn target_kind_flags_round_trip_all_kinds() {
+        for kind in [
+            RouteTargetKind::WanLink,
+            RouteTargetKind::ThirdPartyContainer,
+            RouteTargetKind::NativeContainer,
+        ] {
+            assert_eq!(target_kind_from_u8(target_kind_to_u8(kind)), kind);
+        }
+        assert_eq!(target_kind_from_u8(3), RouteTargetKind::WanLink);
+
+        let preserved =
+            RT_SLOT_FLAG_PINNED | RT_SLOT_FLAG_HAS_MAC | RT_SLOT_FLAG_XDP_REDIRECT | (5u8 << 4);
+        for raw in [
+            ROUTE_TARGET_KIND_WAN_LINK,
+            ROUTE_TARGET_KIND_THIRD_PARTY_CONTAINER,
+            ROUTE_TARGET_KIND_NATIVE_CONTAINER,
+        ] {
+            let mut flags = preserved | RT_SLOT_FLAG_TARGET_KIND_HIGH;
+            set_target_kind_flags(&mut flags, raw);
+            assert_eq!(target_kind_from_flags(flags), raw);
+            assert_eq!(flags & preserved, preserved);
+            assert_eq!(
+                flags & (RT_SLOT_FLAG_TARGET_KIND_LOW | RT_SLOT_FLAG_TARGET_KIND_HIGH),
+                rt_slot_target_kind_flags_for_test(raw)
+            );
+        }
+    }
+
+    fn rt_slot_target_kind_flags_for_test(kind: u8) -> u8 {
+        match kind {
+            ROUTE_TARGET_KIND_THIRD_PARTY_CONTAINER => RT_SLOT_FLAG_TARGET_KIND_LOW,
+            ROUTE_TARGET_KIND_NATIVE_CONTAINER => RT_SLOT_FLAG_TARGET_KIND_HIGH,
+            _ => 0,
+        }
     }
 }

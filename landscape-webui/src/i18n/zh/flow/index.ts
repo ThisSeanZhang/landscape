@@ -143,6 +143,8 @@ export default {
     balance_mode_five_tuple: "逐连接均衡",
     egress_targets: "出口选路",
     egress_no_target: "无可用出口（将被丢弃）",
+    target_third_party_container: "第三方容器",
+    target_native_container: "原生容器",
     egress_five_tuple_hint:
       "逐连接均衡将按权重分配；填写上方可选协议与端口可模拟精确出口。",
     cache_layer_l1: "目标地址缓存",

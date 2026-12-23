@@ -149,6 +149,8 @@ export default {
     balance_mode_five_tuple: "Per-Connection",
     egress_targets: "Egress Selection",
     egress_no_target: "No active target (will drop)",
+    target_third_party_container: "Third-party Container",
+    target_native_container: "Native Container",
     egress_five_tuple_hint:
       "Per-Connection mode distributes by weight; specify optional protocol and ports above to simulate the exact exit.",
     cache_layer_l1: "Destination Cache",

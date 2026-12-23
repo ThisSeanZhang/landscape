@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use landscape_common::domain::flow::mark::{FlowMark, FlowMarkAction, MarkType, SocketMark};
 use landscape_common::net::MacAddr;
+use landscape_common::route::RouteTargetKind;
 use libbpf_rs::{MapCore, MapFlags, MapHandle};
 
 use crate::maps::{
@@ -590,7 +591,11 @@ pub(crate) fn put_rt4_cache_full<M: RouteCacheMaps>(
         mark_value,
         ifindex,
         has_mac: has_mac as u8,
-        is_docker: is_docker as u8,
+        target_kind: crate::maps::route::types::target_kind_to_u8(if is_docker {
+            RouteTargetKind::ThirdPartyContainer
+        } else {
+            RouteTargetKind::WanLink
+        }),
         ..Default::default()
     };
     put_rt4_cache_entry(maps, cache_index, local, remote, value);
@@ -661,7 +666,11 @@ pub(crate) fn put_rt6_cache_full<M: RouteCacheMaps>(
         mark_value,
         ifindex,
         has_mac: has_mac as u8,
-        is_docker: is_docker as u8,
+        target_kind: crate::maps::route::types::target_kind_to_u8(if is_docker {
+            RouteTargetKind::ThirdPartyContainer
+        } else {
+            RouteTargetKind::WanLink
+        }),
         ..Default::default()
     };
     put_rt6_cache_entry(maps, cache_index, local, remote, value);

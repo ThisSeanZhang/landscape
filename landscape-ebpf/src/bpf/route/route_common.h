@@ -17,6 +17,16 @@
  * `ROUTE_MAX_TARGETS` and the `MAX_FLOW_TARGETS` config bound. */
 #define ROUTE_MAX_TARGETS 16
 
+/* `route*_target_info.target_kind`: how a WAN route target is realized.
+ * Values must stay in sync with `RouteTargetKind` in landscape-common. */
+#define ROUTE_TARGET_KIND_WAN_LINK 0U
+#define ROUTE_TARGET_KIND_THIRD_PARTY_CONTAINER 1U
+#define ROUTE_TARGET_KIND_NATIVE_CONTAINER 2U
+
+static __always_inline bool route_target_kind_is_container(u8 kind) {
+    return kind != ROUTE_TARGET_KIND_WAN_LINK;
+}
+
 /* `route*_target_bank.header` bit 0 (`type`): FlowBalanceMode. */
 #define ROUTE_TARGET_TYPE_DST_IP 0ULL
 #define ROUTE_TARGET_TYPE_FIVE_TUPLE 1ULL

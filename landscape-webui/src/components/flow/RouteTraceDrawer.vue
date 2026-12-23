@@ -24,6 +24,7 @@ import type {
   FlowVerdictResult,
   LanRouteMatchKind,
   RouteCacheLayer,
+  RouteTargetKind,
   SingleVerdictResult,
 } from "@landscape-router/types/api/schemas";
 
@@ -34,6 +35,14 @@ const show = defineModel<boolean>("show", { required: true });
 const enrolledDeviceStore = useEnrolledDeviceStore();
 const frontEndStore = useFrontEndStore();
 const { t } = useI18n();
+
+function formatTargetLabelI18n(
+  ifindex: number,
+  ifaceName?: string | null,
+  kind?: RouteTargetKind,
+): string {
+  return formatTargetLabel(ifindex, ifaceName, kind, (key) => t(key));
+}
 
 // Step 1 state
 const selectMode = ref(true);
@@ -737,7 +746,7 @@ function actionTagType(
                   </n-tag>
                   <n-text depth="2" style="font-size: 12px">
                     {{
-                      formatTargetLabel(
+                      formatTargetLabelI18n(
                         v.lan_route.ifindex,
                         v.lan_route.iface_name,
                       )
@@ -832,10 +841,10 @@ function actionTagType(
                         size="small"
                       >
                         {{
-                          formatTargetLabel(
+                          formatTargetLabelI18n(
                             cand.ifindex,
                             cand.iface_name,
-                            cand.is_docker,
+                            cand.kind,
                           )
                         }}
                         <span v-if="v.egress.balance_mode.t !== 'failover'">
@@ -899,10 +908,10 @@ function actionTagType(
                     </n-tag>
                     <n-text style="font-size: 12px">
                       {{
-                        formatTargetLabel(
+                        formatTargetLabelI18n(
                           entry.ifindex,
                           entry.iface_name,
-                          entry.is_docker,
+                          entry.kind,
                         )
                       }}
                     </n-text>
