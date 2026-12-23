@@ -27,6 +27,7 @@ pub struct SwitchLink {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitchPort {
     pub is_vlan_device: bool,
+    pub managed_bridge: bool,
     pub link: SwitchLink,
     /// Only PVID and egress-untagged flags. Keep both bits so drift is visible.
     pub vlans: BTreeMap<u16, Flags>,
@@ -220,6 +221,7 @@ pub(super) async fn read(handle: &Handle, links: &Links) -> Result<Option<LanSwi
                 name.clone(),
                 SwitchPort {
                     is_vlan_device: link.kind == Some(InfoKind::Vlan),
+                    managed_bridge: false,
                     link: link.state()?,
                     vlans: tables.remove(&link.index).unwrap_or_default(),
                 },

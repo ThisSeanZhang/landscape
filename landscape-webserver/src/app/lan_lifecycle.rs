@@ -57,10 +57,7 @@ impl Applied {
                 let keep = networks.iter().find(|n| n.id == id).is_some_and(|network| {
                     name == &network.iface_name()
                         && current.and_then(|s| s.gateway(network)) == Some(link)
-                        && network
-                            .mac
-                            .or_else(|| network.vid().map(|_| mac))
-                            .is_none_or(|m| m == link.mac)
+                        && current.is_some_and(|s| s.gateway_mac_matches(network, mac))
                 });
                 (!keep).then(|| (id, name.clone()))
             })

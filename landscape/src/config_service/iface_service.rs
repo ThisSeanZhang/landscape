@@ -141,7 +141,7 @@ impl IfaceManagerService {
             .map_err(|_| IfaceServiceError::DeleteBridgeFailed { name: name.into() })?;
         match live {
             Some(dev) if matches!(dev.dev_kind, DeviceKind::Bridge) => {
-                crate::netlink::lan_switch::check_bridge_ports(name, &Default::default()).await?;
+                crate::netlink::lan_switch::check_bridge_ports(name, None).await?;
                 Ok(Some(dev.index))
             }
             Some(_) => Err(IfaceConfigError::NotABridge { name: name.into() }.into()),

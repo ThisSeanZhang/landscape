@@ -352,13 +352,19 @@ async fn upgrade_keeps_original_bridges_and_direct_nics() -> Result<()> {
     }
     assert!(service.networks.pending_legacy_bridges().await?.is_empty());
 
-    // A later unmarked bridge with the same name cannot inherit the upgrade grant.
+    // Neither the migrated bridge nor an external replacement becomes ours.
+    assert!(!service.reconcile(MAC).await?.state.ports["br_lan"].managed_bridge);
     ip("link del br_lan");
     ip("link add br_lan type bridge");
     ip("link set foreign master br_lan");
     let replacement = crate::get_iface_by_name("br_lan").await.unwrap().index;
     let restarted = LanNetworkService::new(&db);
-    assert!(restarted.initialize(MAC).await.is_err());
+    let update = restarted.initialize(MAC).await?.unwrap();
+    assert_eq!(update.state.gateway(&lan).unwrap().index, replacement);
+    assert!(!update.state.ports["br_lan"].managed_bridge);
+    assert_eq!(crate::get_iface_by_name("p0").await.unwrap().controller_id, Some(replacement));
+    restarted.delete(lan.id).await?;
+    restarted.reconcile(MAC).await?;
     assert_eq!(crate::get_iface_by_name("p0").await.unwrap().controller_id, None);
     assert_eq!(crate::get_iface_by_name("foreign").await.unwrap().controller_id, Some(replacement));
     Ok(())
@@ -401,7 +407,7 @@ async fn member_configs_use_live_svis_and_only_enabled_routes() -> Result<()> {
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
-async fn upgrade_retries_member_removal_before_first_bridge_adoption() -> Result<()> {
+async fn upgrade_removes_only_configured_members_on_reused_bridge() -> Result<()> {
     assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("upgrade.sqlite");
@@ -416,10 +422,10 @@ async fn upgrade_retries_member_removal_before_first_bridge_adoption() -> Result
     }
     let index = crate::get_iface_by_name("br_lan").await.unwrap().index;
     service.remove_member(lan.id, "p0".into()).await?;
-    // A normal apply cannot adopt an unmarked bridge. It must preserve the request.
-    assert!(service.reconcile(MAC).await.is_err());
-    assert_eq!(service.networks.pending_detaches().await?.len(), 1);
-    assert_eq!(crate::get_iface_by_name("p0").await.unwrap().controller_id, Some(index));
+    // Reconciliation can apply an explicit removal without claiming the bridge.
+    assert!(!service.reconcile(MAC).await?.state.ports["br_lan"].managed_bridge);
+    assert!(service.networks.pending_detaches().await?.is_empty());
+    assert_eq!(crate::get_iface_by_name("p0").await.unwrap().controller_id, None);
     service.initialize(MAC).await?;
     assert!(service.networks.pending_detaches().await?.is_empty());
     assert_eq!(crate::get_iface_by_name("p0").await.unwrap().controller_id, None);
@@ -597,6 +603,63 @@ async fn external_bridge_and_its_ports_survive_lan_removal() -> Result<()> {
 fn managed_bridge(name: &str) -> CreateLanNetworkConfig {
     serde_json::from_value(json!({"mode":{"t":"interface","iface_name":name,"create_bridge":true}}))
         .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
+async fn existing_bridge_keeps_its_group_mac_and_foreign_members() -> Result<()> {
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let service = setup().await;
+    ip("link add br-shared address 02:00:00:00:00:42 type bridge");
+    ip("link set br-shared group 77");
+    ip("link add outside type dummy");
+    ip("link set outside master br-shared");
+    ip("link add p0 type dummy");
+    let original = crate::get_iface_by_name("br-shared").await.unwrap();
+    let mut config = managed_bridge("br-shared");
+    config.mac = Some(MAC);
+    let lan = service.create(config).await?;
+    service.save_member(lan.id, "p0".into(), false, None).await?;
+    let update = service.initialize(MAC).await?.unwrap();
+    let link = update.state.gateway(&lan).unwrap();
+    assert_eq!(link.index, original.index);
+    assert_eq!(Some(link.mac), original.mac);
+    assert!(link.up);
+    assert!(update.state.gateway_mac_matches(&lan, MAC));
+    assert!(!service.reconcile(MAC).await?.changed);
+    assert_eq!(crate::get_iface_by_name("p0").await.unwrap().controller_id, Some(original.index));
+    service.delete(lan.id).await?;
+    service.reconcile(MAC).await?;
+    assert_eq!(crate::get_iface_by_name("p0").await.unwrap().controller_id, None);
+    assert_eq!(
+        crate::get_iface_by_name("outside").await.unwrap().controller_id,
+        Some(original.index)
+    );
+    ip("link del outside");
+    service.reconcile(MAC).await?;
+    let output =
+        std::process::Command::new("ip").args(["-o", "link", "show", "group", "77"]).output()?;
+    assert!(String::from_utf8(output.stdout)?.contains("br-shared"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
+async fn bridge_ownership_is_checked_again_after_creation() -> Result<()> {
+    assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
+    let service = setup().await;
+    ip("link add notbridge type dummy");
+    assert!(service.create(managed_bridge("notbridge")).await.is_err());
+    let lan = service.create(managed_bridge("office")).await?;
+    let state = service.reconcile(MAC).await?.state;
+    assert!(state.ports["office"].managed_bridge);
+    let index = state.gateway(&lan).unwrap().index;
+    ip("link set office group 0");
+    assert!(!service.reconcile(MAC).await?.state.ports["office"].managed_bridge);
+    service.delete(lan.id).await?;
+    service.reconcile(MAC).await?;
+    assert_eq!(crate::get_iface_by_name("office").await.unwrap().index, index);
+    Ok(())
 }
 
 #[tokio::test(flavor = "current_thread")]

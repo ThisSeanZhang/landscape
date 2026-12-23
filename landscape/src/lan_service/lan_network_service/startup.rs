@@ -34,9 +34,9 @@ impl LanNetworkService {
         let topology = self.topology().await?;
         let plan = build_plan(&topology, mac)?;
         crate::init_devs(self.ifaces.list().await?).await;
-        let legacy = self.networks.pending_legacy_bridges().await?;
-        let update = self.apply_plan(&plan, &topology, &legacy).await?;
-        if !legacy.is_empty() {
+        let update = self.apply_plan(&plan, &topology).await?;
+        // Retire old adoption grants for compatibility with previous releases.
+        if !self.networks.pending_legacy_bridges().await?.is_empty() {
             self.networks.finish_legacy_adoption().await?;
         }
         if update.state.bridge.index == 0

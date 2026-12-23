@@ -68,15 +68,23 @@ impl LanNetworkService {
             .ok_or_else(|| DbError::Validation(LanNetworkConfigError::UnknownNetwork { id }.into()))
     }
 
-    async fn check_direct_binding(&self, mode: &LanNetworkMode) -> Result<(), DbError> {
+    async fn check_binding(&self, mode: &LanNetworkMode) -> Result<(), DbError> {
         use landscape_common::domain::iface::DeviceKind;
-        let LanNetworkMode::Interface { iface_name, create_bridge: false } = mode else {
+        let LanNetworkMode::Interface { iface_name, create_bridge } = mode else {
             return Ok(());
         };
         // Offline interfaces may be configured before they appear.
         let Some(iface) = crate::get_iface_by_name(iface_name).await else {
             return Ok(());
         };
+        if *create_bridge {
+            if !matches!(iface.dev_kind, DeviceKind::Bridge) || iface.controller_id.is_some() {
+                return Err(DbError::Validation(
+                    LanNetworkConfigError::IfaceInUse { iface_name: iface_name.clone() }.into(),
+                ));
+            }
+            return Ok(());
+        }
         if lan_switch::lan_gateway_mac(&iface.dev_type, iface.mac).is_none() {
             return Err(DbError::Validation(
                 LanNetworkConfigError::UnsupportedInterface { iface_name: iface_name.clone() }
@@ -99,14 +107,7 @@ impl LanNetworkService {
         config: CreateLanNetworkConfig,
     ) -> Result<LanNetworkConfig, DbError> {
         let _guard = self.topology_lock.lock().await;
-        if let LanNetworkMode::Interface { iface_name, create_bridge: true } = &config.mode
-            && crate::get_iface_by_name(iface_name).await.is_some()
-        {
-            return Err(DbError::Validation(
-                LanNetworkConfigError::IfaceInUse { iface_name: iface_name.clone() }.into(),
-            ));
-        }
-        self.check_direct_binding(&config.mode).await?;
+        self.check_binding(&config.mode).await?;
         Ok(self.networks.insert(config.into()).await?.new)
     }
 
@@ -124,12 +125,12 @@ impl LanNetworkService {
             return Ok(());
         }
         let members = self.members(old.id).await?.into_iter().map(|m| m.iface_name).collect();
-        lan_switch::check_bridge_ports(iface_name, &members).await
+        lan_switch::check_bridge_ports(iface_name, Some(&members)).await
     }
 
     pub async fn update(&self, config: LanNetworkConfig) -> Result<LanNetworkConfig, DbError> {
         let _guard = self.topology_lock.lock().await;
-        self.check_direct_binding(&config.mode).await?;
+        self.check_binding(&config.mode).await?;
         self.check_retiring_bridge(&self.get(config.id).await?, Some(&config.mode)).await?;
         self.networks.update_network(config).await
     }
@@ -211,7 +212,7 @@ impl LanNetworkService {
         let topology = self.topology().await?;
         let plan = build_plan(&topology, bridge_mac)?;
         members.prepare_switch(rt, current, &plan)?;
-        let update = self.apply_plan(&plan, &topology, &HashMap::new()).await?;
+        let update = self.apply_plan(&plan, &topology).await?;
         rt.set_vmac_topology(update.state.vmac_topology())?;
         Ok(update)
     }
@@ -220,18 +221,16 @@ impl LanNetworkService {
         let _guard = self.topology_lock.lock().await;
         let topology = self.topology().await?;
         let plan = build_plan(&topology, bridge_mac)?;
-        self.apply_plan(&plan, &topology, &HashMap::new()).await
+        self.apply_plan(&plan, &topology).await
     }
 
     async fn apply_plan(
         &self,
         plan: &LanSwitchPlan,
         topology: &LanTopology,
-        legacy: &HashMap<Uuid, String>,
     ) -> Result<SwitchUpdate> {
         self.restore_missing_vlans(topology).await?;
         let mut detached = false;
-        let mut deferred = Vec::new();
         for (bridge, port, source_id) in self.networks.pending_detaches().await? {
             let current = topology.networks.iter().find(|n| {
                 matches!(&n.mode, LanNetworkMode::Interface { iface_name, .. } if *iface_name == bridge)
@@ -244,25 +243,16 @@ impl LanNetworkService {
                 .iter()
                 .any(|m| Some(m.lan_network_id) == owner && m.iface_name == port);
             if !wanted {
-                // The old bridge might not have a link group yet. Use the pre-import
-                // UUID and name, and never extend that authority to a replacement.
-                let legacy_match = legacy.get(&source_id) == Some(&bridge)
-                    && (current.is_none() || owner == Some(source_id))
-                    && self.ifaces.find_by_id(bridge.clone()).await?.is_none();
-                if lan_switch::detach_member(&bridge, &port, legacy_match).await? {
-                    detached = true;
-                } else if owner.is_some() {
-                    // If adoption fails, retain unconfirmed work for the next startup.
-                    deferred.push((bridge, port));
-                    continue;
-                }
+                // A committed membership authorizes releasing that port, even
+                // on a reused bridge. Do not extend it to a new binding.
+                let same_binding = owner == Some(source_id)
+                    || (current.is_none()
+                        && self.ifaces.find_by_id(bridge.clone()).await?.is_none());
+                detached |= lan_switch::detach_member(&bridge, &port, same_binding).await?;
             }
             self.networks.finish_detach(bridge, port).await?;
         }
-        let mut update = lan_switch::reconcile_lans(plan, topology, legacy).await?;
-        for (bridge, port) in deferred {
-            self.networks.finish_detach(bridge, port).await?;
-        }
+        let mut update = lan_switch::reconcile_lans(plan, topology).await?;
         update.changed |= detached;
         Ok(update)
     }

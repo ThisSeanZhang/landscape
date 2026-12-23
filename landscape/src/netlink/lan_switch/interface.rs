@@ -27,6 +27,19 @@ impl LanSwitchState {
         }
     }
 
+    /// A reused bridge follows its live MAC. Comparing it to a configured
+    /// override would restart DHCP and IPv6 on every reconciliation.
+    pub fn gateway_mac_matches(&self, network: &LanNetworkConfig, default_mac: MacAddr) -> bool {
+        let Some(link) = self.gateway(network) else { return false };
+        match &network.mode {
+            LanNetworkMode::Interface { iface_name, .. } => {
+                !self.ports[iface_name].managed_bridge
+                    || network.mac.is_none_or(|mac| mac == link.mac)
+            }
+            LanNetworkMode::VlanFiltering { .. } => network.mac.unwrap_or(default_mac) == link.mac,
+        }
+    }
+
     // An empty VLAN table denotes an ingress hook on the L3 device itself.
     fn add_direct(&mut self, networks: &[LanNetworkConfig], links: &state::Links) -> Result<()> {
         for network in networks {
@@ -48,6 +61,7 @@ impl LanSwitchState {
                     iface_name.clone(),
                     SwitchPort {
                         is_vlan_device: link.kind == Some(InfoKind::Vlan),
+                        managed_bridge: link.managed_bridge,
                         link: link.state()?,
                         vlans: Default::default(),
                     },
@@ -69,8 +83,8 @@ pub async fn live_lans(networks: &[LanNetworkConfig]) -> Result<Option<LanSwitch
 }
 
 /// Traditional bridges can have foreign ports. Only apply a committed removal
-/// while the port is still attached to the expected managed bridge.
-pub(crate) async fn detach_member(bridge: &str, port: &str, legacy_match: bool) -> Result<bool> {
+/// while the port is still attached to the expected bridge.
+pub(crate) async fn detach_member(bridge: &str, port: &str, allow_external: bool) -> Result<bool> {
     let handle = create_handle()?;
     let links = state::links(&handle).await?;
     let (Some(master), Some(link)) = (links.get(bridge), links.get(port)) else {
@@ -79,7 +93,7 @@ pub(crate) async fn detach_member(bridge: &str, port: &str, legacy_match: bool) 
     if master.kind != Some(InfoKind::Bridge) || link.controller != Some(master.index) {
         return Ok(false);
     }
-    if !master.managed_bridge && !legacy_match {
+    if !master.managed_bridge && !allow_external {
         return Ok(false);
     }
     ensure!(
@@ -99,17 +113,23 @@ fn ports_on(links: &state::Links, index: u32) -> impl Iterator<Item = &String> {
     links.iter().filter(move |(_, link)| link.controller == Some(index)).map(|(name, _)| name)
 }
 
-/// Failed dumps must not be interpreted as an empty bridge.
+/// LAN removal only deletes bridges carrying our group. Standalone interface
+/// deletion instead checks its own lifecycle and must always check all ports.
 pub(crate) async fn check_bridge_ports(
     name: &str,
-    managed: &BTreeSet<String>,
+    lan_members: Option<&BTreeSet<String>>,
 ) -> Result<(), landscape_common::database::error::DbError> {
     use landscape_common::{database::error::DbError, domain::iface::IfaceConfigError};
     let handle = create_handle()?;
     let links = state::links(&handle).await.map_err(|err| DbError::Internal(err.to_string()))?;
     if let Some(bridge) = links.get(name) {
-        let external: Vec<_> =
-            ports_on(&links, bridge.index).filter(|p| !managed.contains(*p)).cloned().collect();
+        if lan_members.is_some() && !bridge.managed_bridge {
+            return Ok(());
+        }
+        let external: Vec<_> = ports_on(&links, bridge.index)
+            .filter(|p| !lan_members.is_some_and(|ports| ports.contains(*p)))
+            .cloned()
+            .collect();
         if !external.is_empty() {
             return Err(DbError::Validation(
                 IfaceConfigError::ExternalBridgeMembers {
@@ -123,10 +143,15 @@ pub(crate) async fn check_bridge_ports(
     Ok(())
 }
 
+impl state::Link {
+    fn usable_lan_bridge(&self) -> bool {
+        self.kind == Some(InfoKind::Bridge) && !self.owned && self.controller.is_none()
+    }
+}
+
 pub(crate) async fn reconcile_lans(
     plan: &LanSwitchPlan,
     topology: &LanTopology,
-    legacy: &std::collections::HashMap<uuid::Uuid, String>,
 ) -> Result<SwitchUpdate> {
     let handle = create_handle()?;
     let links = state::links(&handle).await?;
@@ -143,11 +168,8 @@ pub(crate) async fn reconcile_lans(
             }
             if let Some(old) = links.get(iface_name) {
                 ensure!(
-                    old.kind == Some(InfoKind::Bridge)
-                        && !old.owned
-                        && old.controller.is_none()
-                        && (old.managed_bridge || legacy.get(&network.id) == Some(iface_name)),
-                    "unmanaged interface at LAN bridge {iface_name}"
+                    old.usable_lan_bridge(),
+                    "incompatible interface at LAN bridge {iface_name}"
                 );
             }
             bridges.insert(iface_name, network.mac);
@@ -157,8 +179,7 @@ pub(crate) async fn reconcile_lans(
         }
     }
     for (name, link) in &links {
-        if link.managed_bridge && link.kind == Some(InfoKind::Bridge) && !bridges.contains_key(name)
-        {
+        if link.managed_bridge && link.usable_lan_bridge() && !bridges.contains_key(name) {
             if external.contains(name) {
                 handle
                     .link()
@@ -174,7 +195,7 @@ pub(crate) async fn reconcile_lans(
                     continue;
                 }
                 if !latest.get(name).is_some_and(|b| {
-                    b.index == link.index && b.managed_bridge && b.kind == Some(InfoKind::Bridge)
+                    b.index == link.index && b.managed_bridge && b.usable_lan_bridge()
                 }) {
                     continue;
                 }
@@ -184,18 +205,46 @@ pub(crate) async fn reconcile_lans(
         }
     }
     for (&name, &mac) in &bridges {
-        let mut bridge = LinkBridge::new(name).link_group(BRIDGE_GROUP).up();
+        // Only creation confers ownership, even during a legacy upgrade.
+        // An existing external bridge keeps its group and hardware address.
+        let mut bridge = LinkBridge::new(name).up();
         if let Some(mac) = mac {
             bridge = bridge.address(mac.octets().to_vec());
         }
         if let Some(old) = links.get(name) {
-            if !old.managed_bridge || !old.up || mac.is_some() && mac != old.mac {
+            if old.managed_bridge && mac.is_some() && mac != old.mac {
                 handle.link().change(bridge.index(old.index).build()).execute().await?;
+                changed = true;
+            } else if !old.up {
+                handle
+                    .link()
+                    .change(LinkUnspec::new_with_index(old.index).up().build())
+                    .execute()
+                    .await?;
                 changed = true;
             }
         } else {
-            handle.link().add(bridge.build()).execute().await?;
-            changed = true;
+            let result = handle.link().add(bridge.link_group(BRIDGE_GROUP).build()).execute().await;
+            // Another manager can win the race between the link dump and RTM_NEWLINK.
+            match result {
+                Ok(()) => changed = true,
+                Err(rtnetlink::Error::NetlinkError(e)) if e.raw_code() == -libc::EEXIST => {
+                    let current = state::links(&handle).await?;
+                    let existing = current
+                        .get(name)
+                        .filter(|link| link.usable_lan_bridge())
+                        .with_context(|| format!("incompatible interface at LAN bridge {name}"))?;
+                    if !existing.up {
+                        handle
+                            .link()
+                            .change(LinkUnspec::new_with_index(existing.index).up().build())
+                            .execute()
+                            .await?;
+                        changed = true;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
     }
     // Release obsolete ld_sw memberships before installing traditional ones.
@@ -214,7 +263,11 @@ pub(crate) async fn reconcile_lans(
             missing.insert(name.clone());
             continue;
         };
-        let index = links.get(master).context("LAN bridge disappeared")?.index;
+        let index = links
+            .get(master)
+            .filter(|l| l.usable_lan_bridge())
+            .context("LAN bridge disappeared or changed type")?
+            .index;
         ensure!(
             port.controller.is_none() || port.controller == Some(index),
             "{name} belongs to another controller"
