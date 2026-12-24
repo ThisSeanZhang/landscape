@@ -18,7 +18,7 @@ use landscape::boot::{
 };
 use landscape_common::{
     VERSION,
-    cli::web::{DbAction, LAND_ARGS, LAND_HOME_PATH, LandscapeAction},
+    cli::web::{DbAction, LAND_ARGS, LAND_HOME_PATH, LandscapeAction, WebCommArgs},
     cli::{ConfigCliArgs, ConfigCliError},
     concurrency::{runtime_thread_name_fn, spawn_task, task_label, thread_name},
     database::error::DbError,
@@ -26,7 +26,8 @@ use landscape_common::{
     system::config::RuntimeConfig,
 };
 use landscape_common::{
-    domain::init::InitConfig, domain::lan::dhcpv4::config::DHCPv4ServiceConfig,
+    domain::iface::SysIface, domain::init::InitConfig,
+    domain::lan::dhcpv4::config::DHCPv4ServiceConfig,
 };
 use landscape_core::cert::build_tls_server_config_with_shared_resolver;
 use landscape_core::time::SyncTimeService;
@@ -103,10 +104,58 @@ pub enum StartupError {
     Config(String),
 }
 
+struct StartupFiles {
+    lock_exists: bool,
+    init_exists: bool,
+    db_exists: bool,
+    init_config: Option<InitConfig>,
+}
+
+impl StartupFiles {
+    fn load(home_path: &Path, args: WebCommArgs) -> Result<(RuntimeConfig, Self), StartupError> {
+        // RuntimeConfig creates the default SQLite file, so check for a fresh install first.
+        let files = Self {
+            lock_exists: home_path.join(landscape_common::INIT_LOCK_FILE_NAME).exists(),
+            init_exists: home_path.join(landscape_common::INIT_FILE_NAME).exists(),
+            db_exists: home_path.join(landscape_common::LANDSCAPE_DB_SQLITE_NAME).exists(),
+            init_config: if args.action.is_none() { boot_check(home_path)? } else { None },
+        };
+        let config = RuntimeConfig::new_with_file_config(
+            args,
+            files
+                .init_config
+                .as_ref()
+                .filter(|_| files.init_exists)
+                .map(|init| init.config.clone()),
+        );
+        Ok((config, files))
+    }
+
+    fn should_auto_init(&self) -> bool {
+        let mut reasons = vec![];
+        if self.lock_exists {
+            reasons.push(format!("lock file ({}) exists", landscape_common::INIT_LOCK_FILE_NAME));
+        }
+        if self.init_exists {
+            reasons.push(format!("init toml ({}) exists", landscape_common::INIT_FILE_NAME));
+        }
+        if self.db_exists {
+            reasons
+                .push(format!("database ({}) exists", landscape_common::LANDSCAPE_DB_SQLITE_NAME));
+        }
+        if !reasons.is_empty() {
+            tracing::info!("Auto init skipped: {}.", reasons.join(", "));
+            return false;
+        }
+        true
+    }
+}
+
 async fn prepare_startup_init(
     home_path: &Path,
     config: &RuntimeConfig,
     init_config_to_import: Option<InitConfig>,
+    auto_init: AutoInitOutcome,
 ) -> Result<LandscapeDBServiceProvider, StartupError> {
     let startup_start = Instant::now();
 
@@ -118,6 +167,14 @@ async fn prepare_startup_init(
             value
         }};
     }
+
+    let (needs_lock, init_config_to_import) = match auto_init {
+        AutoInitOutcome::Skipped => (init_config_to_import.is_some(), init_config_to_import),
+        AutoInitOutcome::Applied(provider) => return Ok(provider),
+        // Finish the fresh boot without importing an empty snapshot into a custom DB.
+        // A missing lock would reset any configuration saved before the next boot.
+        AutoInitOutcome::NoEligibleInterfaces => (true, None),
+    };
 
     // Validate the same candidate as upload preflight, before opening the live
     // database or replacing any configuration files and initialization lock.
@@ -132,9 +189,6 @@ async fn prepare_startup_init(
         .as_ref()
         .filter(|init_config| !init_config.version.is_empty())
         .map(|init_config| init_config.config.clone());
-
-    let crypto_provider = rustls::crypto::ring::default_provider();
-    crypto_provider.install_default().unwrap();
 
     let db_store_provider = startup_phase!(
         "db_store_provider.new",
@@ -153,7 +207,14 @@ async fn prepare_startup_init(
                 })
                 .await?
         });
-        startup_phase!("write_init_lock", write_init_lock(home_path)?);
+    }
+
+    if needs_lock {
+        startup_phase!("write_init_lock", {
+            // An external database and terminal logging can leave the config directory absent.
+            std::fs::create_dir_all(home_path).map_err(landscape::boot::BootError::Io)?;
+            write_init_lock(home_path)?
+        });
     }
 
     Ok(db_store_provider)
@@ -382,17 +443,7 @@ async fn async_main() -> Result<(), StartupError> {
     }
 
     let home_path = LAND_HOME_PATH.clone();
-    let lock_exists = home_path.join(landscape_common::INIT_LOCK_FILE_NAME).exists();
-    let init_exists = home_path.join(landscape_common::INIT_FILE_NAME).exists();
-    let db_exists = home_path.join(landscape_common::LANDSCAPE_DB_SQLITE_NAME).exists();
-    let init_config_to_import = if args.action.is_none() { boot_check(&home_path)? } else { None };
-    let config = RuntimeConfig::new_with_file_config(
-        args.clone(),
-        init_config_to_import
-            .as_ref()
-            .filter(|_| init_exists)
-            .map(|init_config| init_config.config.clone()),
-    );
+    let (config, files) = StartupFiles::load(&home_path, args.clone())?;
 
     if let Err(e) = init_logger(config.log.clone()) {
         panic!("init log error: {e:?}");
@@ -400,33 +451,11 @@ async fn async_main() -> Result<(), StartupError> {
 
     let time_service = SyncTimeService::start(config.time.clone());
 
-    let mut init_config_to_import = init_config_to_import;
-    if config.auto {
-        if lock_exists || init_exists || db_exists {
-            let mut reasons = vec![];
-            if lock_exists {
-                reasons
-                    .push(format!("lock file ({}) exists", landscape_common::INIT_LOCK_FILE_NAME));
-            }
-            if init_exists {
-                reasons.push(format!("init toml ({}) exists", landscape_common::INIT_FILE_NAME));
-            }
-            if db_exists {
-                reasons.push(format!(
-                    "database ({}) exists",
-                    landscape_common::LANDSCAPE_DB_SQLITE_NAME
-                ));
-            }
-            tracing::info!("Auto init skipped: {}.", reasons.join(", "));
-        } else {
-            do_auto_init(&home_path, &config).await?;
-            init_config_to_import = None;
-        }
-    }
-
+    let auto_init = do_auto_init(&home_path, &config, &files, landscape::get_all_devices()).await?;
     banner(&config);
 
     if let Some(action) = &args.action {
+        drop(auto_init);
         match action {
             LandscapeAction::Db { action, rollback, times } => match action {
                 Some(DbAction::Rollback) => {
@@ -457,15 +486,31 @@ async fn async_main() -> Result<(), StartupError> {
             LandscapeAction::Config(_) | LandscapeAction::Geo(_) => Ok(()),
         }
     } else {
+        rustls::crypto::ring::default_provider().install_default().unwrap();
         let db_store_provider =
-            prepare_startup_init(&home_path, &config, init_config_to_import).await?;
+            prepare_startup_init(&home_path, &config, files.init_config, auto_init).await?;
         run_system(home_path, config, db_store_provider, time_service).await
     }
 }
 
-async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(), StartupError> {
+enum AutoInitOutcome {
+    Skipped,
+    Applied(LandscapeDBServiceProvider),
+    NoEligibleInterfaces,
+}
+
+async fn do_auto_init(
+    home_path: &Path,
+    config: &RuntimeConfig,
+    files: &StartupFiles,
+    devices: impl Future<Output = Vec<SysIface>>,
+) -> Result<AutoInitOutcome, StartupError> {
+    if !config.auto || !files.should_auto_init() {
+        return Ok(AutoInitOutcome::Skipped);
+    }
+
     let mut interface_map = HashMap::new();
-    let devs = landscape::get_all_devices().await;
+    let devs = devices.await;
     tracing::info!("Discovered {} total interfaces.", devs.len());
     for dev in devs {
         interface_map.insert(dev.iface_name.clone(), dev);
@@ -473,8 +518,8 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
 
     let default_configs = landscape::gen_default_config(&interface_map);
     if default_configs.is_empty() {
-        tracing::warn!("Auto init: no physical interfaces found.");
-        return Ok(());
+        tracing::warn!("Auto init: no eligible physical interfaces found.");
+        return Ok(AutoInitOutcome::NoEligibleInterfaces);
     }
 
     let db_store_provider = LandscapeDBServiceProvider::new(&config.store).await?;
@@ -518,7 +563,7 @@ async fn do_auto_init(home_path: &PathBuf, config: &RuntimeConfig) -> Result<(),
     write_init_lock(home_path)?;
 
     tracing::info!("Auto init: LAN network and DHCP configuration saved to database.");
-    Ok(())
+    Ok(AutoInitOutcome::Applied(db_store_provider))
 }
 
 async fn shutdown_signal() {
