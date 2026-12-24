@@ -4,6 +4,7 @@ import {
   getContainer,
   getContainerLogs,
   getContainerNetwork,
+  inspectContainer,
   listContainerNetworks,
   listContainers,
   restartContainer,
@@ -27,6 +28,7 @@ import type {
   ContainerImagePullReq,
   ContainerImageSummary,
   ContainerImageTask,
+  ContainerInspect,
   ContainerLogsResp,
   ContainerNetwork,
   ContainerRuntimeState,
@@ -84,6 +86,10 @@ export async function get_container_logs(
     id,
     tail_bytes !== undefined ? { tail_bytes } : undefined,
   );
+}
+
+export async function inspect_container(id: string): Promise<ContainerInspect> {
+  return inspectContainer(id);
 }
 
 export async function list_container_networks(): Promise<ContainerNetwork[]> {

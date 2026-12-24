@@ -12,9 +12,12 @@ import {
 } from "@/api/container/native";
 import ContainerEditModal from "@/components/container/ContainerEditModal.vue";
 import ContainerImagePanel from "@/components/container/ContainerImagePanel.vue";
+import ContainerInspectDrawer from "@/components/container/ContainerInspectDrawer.vue";
 import ContainerLogsModal from "@/components/container/ContainerLogsModal.vue";
 import ContainerNetworkEditModal from "@/components/container/ContainerNetworkEditModal.vue";
+import ContainerShellModal from "@/components/container/ContainerShellModal.vue";
 import useContainerImgTask from "@/stores/container/container_img_task";
+import { useContainerShellStore } from "@/stores/container/container_shell";
 import type {
   Container,
   ContainerDetail,
@@ -24,12 +27,15 @@ import type {
 } from "@landscape-router/types/api/schemas";
 import {
   AddIcon,
+  CloseIcon,
   EditIcon,
+  InfoIcon,
   LogsIcon,
   PlayIcon,
   RefreshIcon,
   RestartIcon,
   StopIcon,
+  TerminalIcon,
   TrashIcon,
 } from "@/icons";
 import { useTimeoutPoll } from "@vueuse/core";
@@ -49,6 +55,23 @@ import { useI18n } from "vue-i18n";
 const { t } = useI18n();
 const message = useMessage();
 const imgTaskStore = useContainerImgTask();
+const shellStore = useContainerShellStore();
+
+const showInspectDrawer = ref(false);
+const inspectContainerId = ref<string | null>(null);
+const inspectContainerName = ref("");
+
+function openInspect(detail: ContainerDetail) {
+  if (!detail.container.id) return;
+  inspectContainerId.value = detail.container.id;
+  inspectContainerName.value = detail.container.config.name;
+  showInspectDrawer.value = true;
+}
+
+function openShell(detail: ContainerDetail) {
+  if (!detail.container.id) return;
+  shellStore.openShell(detail.container.id, detail.container.config.name);
+}
 
 const activeTab = ref<"containers" | "networks" | "images">("containers");
 
@@ -260,6 +283,7 @@ async function handleStart(detail: ContainerDetail) {
 
 async function handleStop(detail: ContainerDetail) {
   await runContainerAction(detail.container.id, async (id) => {
+    shellStore.closeSession(id);
     await stop_container(id);
     message.success(t("container.container.stop_success"));
   });
@@ -267,6 +291,7 @@ async function handleStop(detail: ContainerDetail) {
 
 async function handleRestart(detail: ContainerDetail) {
   await runContainerAction(detail.container.id, async (id) => {
+    shellStore.closeSession(id);
     await restart_container(id);
     message.success(t("container.container.restart_success"));
   });
@@ -275,6 +300,7 @@ async function handleRestart(detail: ContainerDetail) {
 async function handleDeleteContainer(detail: ContainerDetail) {
   const force = isContainerActive(detail.runtime.status);
   await runContainerAction(detail.container.id, async (id) => {
+    shellStore.closeSession(id);
     await delete_container(id, force);
     message.success(t("container.container.delete_success"));
   });
@@ -416,6 +442,94 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
   <div class="page-stack">
     <n-flex vertical :size="12">
       <n-tabs :value="activeTab" @update:value="switchTab" type="line" animated>
+        <template #suffix>
+          <n-popover
+            trigger="click"
+            placement="bottom-end"
+            style="width: 320px"
+          >
+            <template #trigger>
+              <n-badge
+                :value="shellStore.keptCount"
+                :show="shellStore.keptCount > 0"
+                :type="shellStore.unreadCount > 0 ? 'warning' : 'success'"
+              >
+                <n-button size="small" quaternary circle>
+                  <template #icon>
+                    <n-icon :component="TerminalIcon" />
+                  </template>
+                </n-button>
+              </n-badge>
+            </template>
+            <n-flex vertical :size="8">
+              <n-flex align="center" justify="space-between">
+                <n-text strong style="font-size: 13px">
+                  {{ t("container.shell.kept_title") }}
+                </n-text>
+                <n-button
+                  v-if="shellStore.keptCount > 0"
+                  size="tiny"
+                  text
+                  type="error"
+                  @click="shellStore.closeAllSessions()"
+                >
+                  {{ t("container.shell.close_all") }}
+                </n-button>
+              </n-flex>
+              <n-text
+                v-if="shellStore.sessionList.length === 0"
+                depth="3"
+                style="font-size: 12px"
+              >
+                {{ t("container.shell.kept_empty") }}
+              </n-text>
+              <n-flex
+                v-for="session in shellStore.sessionList"
+                :key="session.containerId"
+                align="center"
+                justify="space-between"
+                class="kept-shell-row"
+              >
+                <n-button
+                  text
+                  size="small"
+                  style="flex: 1; justify-content: flex-start"
+                  @click="
+                    shellStore.openShell(
+                      session.containerId,
+                      session.containerName,
+                    )
+                  "
+                >
+                  <n-flex align="center" :size="6">
+                    <n-tag
+                      size="tiny"
+                      :bordered="false"
+                      :type="session.connected ? 'success' : 'default'"
+                    >
+                      {{ session.shell }}
+                    </n-tag>
+                    <n-ellipsis style="max-width: 150px">
+                      {{ session.containerName }}
+                    </n-ellipsis>
+                  </n-flex>
+                </n-button>
+                <n-button
+                  size="tiny"
+                  quaternary
+                  circle
+                  type="error"
+                  @click="shellStore.closeSession(session.containerId)"
+                >
+                  <template #icon>
+                    <n-icon :component="CloseIcon" />
+                  </template>
+                </n-button>
+              </n-flex>
+            </n-flex>
+          </n-popover>
+        </template>
+
         <!-- Containers Tab -->
         <n-tab-pane
           name="containers"
@@ -592,6 +706,33 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
 
                         <n-flex :size="6">
                           <n-button
+                            v-if="detail.runtime.status === 'running'"
+                            size="tiny"
+                            :type="
+                              detail.container.id &&
+                              shellStore.sessions[detail.container.id]
+                                ? 'primary'
+                                : 'default'
+                            "
+                            secondary
+                            @click="openShell(detail)"
+                          >
+                            <template #icon>
+                              <n-icon :component="TerminalIcon" />
+                            </template>
+                            {{ t("container.actions.shell") }}
+                          </n-button>
+                          <n-button
+                            size="tiny"
+                            secondary
+                            @click="openInspect(detail)"
+                          >
+                            <template #icon>
+                              <n-icon :component="InfoIcon" />
+                            </template>
+                            {{ t("container.actions.inspect") }}
+                          </n-button>
+                          <n-button
                             size="tiny"
                             secondary
                             @click="openLogs(detail)"
@@ -725,5 +866,13 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
       :network="editingNetwork"
       @saved="refreshNetworks()"
     />
+
+    <ContainerInspectDrawer
+      v-model:show="showInspectDrawer"
+      :container-id="inspectContainerId"
+      :container-name="inspectContainerName"
+    />
+
+    <ContainerShellModal />
   </div>
 </template>
