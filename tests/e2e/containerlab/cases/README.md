@@ -7,6 +7,7 @@
 | 用例目录 | 测什么 |
 | --- | --- |
 | [lan/static-forward](lan/static-forward/README.md) | 使用静态 IPv4 的 LAN 客户端经 TC 和 NAT 访问 WAN |
+| [container/flow-egress](container/flow-egress/README.md) | 内网客户端通过 Flow 目标将流量交给原生容器 Tproxy 边缘并完成 TCP 回显 |
 | [lan/vlan-parent](lan/vlan-parent/README.md) | 验证独立 VLAN 的父接口区域限制和拒绝操作后的转发 |
 | [lan/single-arm](lan/single-arm/README.md) | 在同一 LAN 父口承载无标签 LAN、带标签 LAN 和独立 WAN VLAN，重启后验证恢复和 NAT 回程 |
 | [lan/dhcp-acquire](lan/dhcp-acquire/README.md) | LAN 客户端首次获租，应用网关和 DNS 配置，随后访问 WAN |

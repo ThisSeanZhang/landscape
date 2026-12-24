@@ -3,6 +3,7 @@
 //! DNS/TCP reuseport dispatch.
 mod dns_tcp_reuseport;
 mod mark_layout;
+mod native_flow_edge;
 mod time;
 mod tproxy;
 mod wan_trie_probe;

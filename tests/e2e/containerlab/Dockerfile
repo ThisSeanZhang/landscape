@@ -76,3 +76,6 @@ COPY landscape-webserver /usr/local/bin/
 
 FROM runtime AS lab
 COPY landscape-webserver /usr/local/bin/
+
+FROM lab AS container-flow
+COPY redirect_demo_server /usr/local/bin/
