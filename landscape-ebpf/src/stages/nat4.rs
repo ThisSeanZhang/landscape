@@ -103,7 +103,7 @@ fn seed_runtime_queues(skel: &TcNat4V4Skel<'_>, config: &NatConfig, reserved: &H
 fn seed_static_nat4(
     skel: &TcNat4V4Skel<'_>,
     configs: &[RuntimeStaticNatMappingV4Config],
-) -> HashSet<(u8, u16)> {
+) -> LdEbpfResult<HashSet<(u8, u16)>> {
     let mut reserved = HashSet::new();
 
     for config in configs {
@@ -125,10 +125,14 @@ fn seed_static_nat4(
                     trigger_port: 0,
                     pad: 0,
                 };
-                skel.maps
-                    .napt_from_lan
-                    .update(as_bytes(&lan_key), as_bytes(&lan_value), libbpf_rs::MapFlags::ANY)
-                    .expect("seed static napt_from_lan");
+                bpf_ctx!(
+                    skel.maps.napt_from_lan.update(
+                        as_bytes(&lan_key),
+                        as_bytes(&lan_value),
+                        libbpf_rs::MapFlags::ANY,
+                    ),
+                    "seed static napt_from_lan"
+                )?;
 
                 let base = match proto {
                     6 => NAPT_FROM_WAN_TCP_BASE,
@@ -148,21 +152,21 @@ fn seed_static_nat4(
                     pad1: 0,
                     state_ref: NAPT_WAN_STATE_ACTIVE << NAPT_WAN_STATE_SHIFT,
                 };
-                skel.maps
-                    .napt_from_wan
-                    .update(
+                bpf_ctx!(
+                    skel.maps.napt_from_wan.update(
                         &wan_index.to_ne_bytes(),
                         as_bytes(&wan_value),
                         libbpf_rs::MapFlags::ANY,
-                    )
-                    .expect("seed static napt_from_wan");
+                    ),
+                    "seed static napt_from_wan"
+                )?;
 
                 reserved.insert((proto, pair.wan_port));
             }
         }
     }
 
-    reserved
+    Ok(reserved)
 }
 
 pub fn attach_nat4(
@@ -204,7 +208,7 @@ pub fn attach_nat4(
     pin_and_reuse_map(&mut open.maps.frag4_cache_wan, &paths.frag4_cache_wan)?;
 
     let tc_skel = bpf_ctx!(open.load(), "load tc_nat4_v4 skeleton")?;
-    let reserved = seed_static_nat4(&tc_skel, static_configs);
+    let reserved = seed_static_nat4(&tc_skel, static_configs)?;
     seed_runtime_queues(&tc_skel, config, &reserved);
 
     // ── XDP nat4: reuse the TC-owned nat_v4 maps ──
@@ -322,4 +326,29 @@ pub fn attach_nat4(
         _tc_backing: backing,
         _xdp_backing: xdp_backing,
     })
+}
+
+#[cfg(all(test, feature = "test-nat"))]
+#[test]
+fn static_nat4_seed_propagates_map_write_errors() {
+    use landscape_common::domain::static_nat::config::StaticMapPair;
+    use libbpf_rs::MapHandle;
+    use libbpf_rs::skel::{OpenSkel, SkelBuilder};
+
+    let configs = [RuntimeStaticNatMappingV4Config {
+        lan_ipv4: Ipv4Addr::LOCALHOST,
+        l4_protocols: vec![6],
+        mapping_pair_ports: vec![StaticMapPair { wan_port: 8443, lan_port: 443 }],
+    }];
+    for lan in [true, false] {
+        let root = crate::test_support::isolated_pin_root("static-nat4-seed");
+        let mut builder = TcNat4V4SkelBuilder::default();
+        builder.object_builder_mut().pin_root_path(&root).unwrap();
+        let mut obj = std::mem::MaybeUninit::uninit();
+        let skel = builder.open(&mut obj).unwrap().load().unwrap();
+        assert!(seed_static_nat4(&skel, &configs).unwrap().contains(&(6, 8443)));
+        let map = if lan { &skel.maps.napt_from_lan } else { &skel.maps.napt_from_wan };
+        MapHandle::try_from(map).unwrap().freeze().unwrap();
+        assert!(seed_static_nat4(&skel, &configs).is_err());
+    }
 }
