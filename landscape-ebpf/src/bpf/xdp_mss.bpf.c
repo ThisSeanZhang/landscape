@@ -21,79 +21,80 @@ const volatile u16 mtu_size = 1492;
 
 const volatile u32 current_l3_offset = sizeof(struct ethhdr);
 
-static __always_inline void mss_clamp_tcp_opts(void *data, void *data_end, u16 l4_offset,
-                                               u16 ip_hdr_bytes, u8 tcp_doff) {
-    struct tcphdr *tcph = data + l4_offset;
+#define TCP_OPT_EOL 0
+#define TCP_OPT_NOP 1
+#define TCP_OPT_MSS 2
+
+static __always_inline void mss_clamp_tcp_opts(void *data, void *data_end, u32 l4_off, u8 tcp_doff,
+                                               u16 fixed_ip_len) {
+    struct tcphdr *tcph = data + l4_off;
     if ((void *)(tcph + 1) > data_end) return;
-    u8 tcp_bytes = tcp_doff * 4;
-    if (tcp_bytes <= 20) return;
-    if ((void *)tcph + tcp_bytes > data_end) return;
 
-    u8 opts_len = tcp_bytes - 20;
-    u16 max_mss = mtu_size - ip_hdr_bytes - 20;
+    // RFC 6691 §2 only deducts the fixed IP and TCP headers from the MTU.
+    u16 mtu = mtu_size;
+    if (mtu <= fixed_ip_len + TCP_HDR_MIN_LEN) return;
+    u16 max_mss = mtu - fixed_ip_len - TCP_HDR_MIN_LEN;
+    u32 tcp_len = tcp_doff * 4U;
+    // Keep pos full-width so the verifier retains its bounds across loop iterations.
+    u64 pos = TCP_HDR_MIN_LEN;
 
-    u8 pos = 0;
-    u8 *opt = (u8 *)tcph + 20;
+#pragma clang loop unroll(disable)
+    for (int i = 0; i < 40; i++) {
+        if (pos + 4 > tcp_len) return;
 
-#pragma unroll
-    for (int i = 0; i < 10; i++) {
-        if (pos + 4 > opts_len) break;
-        if ((void *)(opt + 4) > data_end) break;
-
+        u8 *opt = (u8 *)tcph + pos;
+        if ((void *)(opt + 4) > data_end) return;
         u8 kind = opt[0];
-        if (kind == 0) break;
-
-        if (kind == 1) {
-            opt++;
+        if (kind == TCP_OPT_EOL) return;
+        if (kind == TCP_OPT_NOP) {
             pos++;
-        } else {
-            u8 olen = opt[1];
-            if (olen < 2 || olen > 4) break;
-
-            if (kind == 2 && olen == 4) {
-                __be16 old_mss = *(__be16 *)(opt + 2);
-                if (bpf_ntohs(old_mss) > max_mss) {
-                    __be16 new_mss = bpf_htons(max_mss);
-                    *(__be16 *)(opt + 2) = new_mss;
-                    __be32 old_mss32 = (__be32)old_mss;
-                    __be32 new_mss32 = (__be32)new_mss;
-                    __wsum d = bpf_csum_diff(&old_mss32, 4, &new_mss32, 4, 0);
-                    tcph->check = xdp_csum_apply(tcph->check, d);
-                }
-                break;
-            }
-            opt += olen;
-            pos += olen;
+            continue;
         }
+
+        u8 olen = opt[1];
+        if (olen < 2 || pos + olen > tcp_len) return;
+        if (kind != TCP_OPT_MSS) {
+            pos += olen;
+            continue;
+        }
+        if (olen != 4) return;
+
+        __be16 old_mss;
+        __builtin_memcpy(&old_mss, opt + 2, sizeof(old_mss));
+        if (bpf_ntohs(old_mss) <= max_mss) return;
+
+        __be16 new_mss = bpf_htons(max_mss);
+        // The MSS value is at TCP offset pos + 2, with the same parity as pos.
+        __be32 from = old_mss;
+        __be32 to = new_mss;
+        if (pos & 1) {
+            from = __builtin_bswap16(old_mss);
+            to = __builtin_bswap16(new_mss);
+        }
+        __s64 delta = bpf_csum_diff(&from, sizeof(from), &to, sizeof(to), 0);
+        if (delta < 0) return;
+        __builtin_memcpy(opt + 2, &new_mss, sizeof(new_mss));
+        tcph->check = xdp_csum_apply(tcph->check, delta);
+        return;
     }
 }
 
-static __always_inline int mss_clamp_v4(struct xdp_md *ctx) {
+static __always_inline void mss_clamp_v4(struct xdp_md *ctx) {
     void *data = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
     struct xdp_mss4_view view = {};
 
-    if (!xdp_mss4_read(data, data_end, current_l3_offset, &view)) return XDP_PASS;
-
-    u32 ip_hdr_bytes = view.l4_off - current_l3_offset;
-    if (ip_hdr_bytes + 20U >= mtu_size) return XDP_PASS;
-
-    mss_clamp_tcp_opts(data, data_end, view.l4_off, (u16)ip_hdr_bytes, view.doff);
-    return XDP_PASS;
+    if (!xdp_mss4_read(data, data_end, current_l3_offset, &view)) return;
+    mss_clamp_tcp_opts(data, data_end, view.l4_off, view.doff, IPV4_HDR_MIN_LEN);
 }
 
-static __always_inline int mss_clamp_v6(struct xdp_md *ctx) {
+static __always_inline void mss_clamp_v6(struct xdp_md *ctx) {
     void *data = (void *)(long)ctx->data;
     void *data_end = (void *)(long)ctx->data_end;
     struct xdp_mss6_view view = {};
 
-    if (!xdp_mss6_read(data, data_end, current_l3_offset, &view)) return XDP_PASS;
-
-    u32 ip_hdr_bytes = view.l4_off - current_l3_offset;
-    if (ip_hdr_bytes + 20U >= mtu_size) return XDP_PASS;
-
-    mss_clamp_tcp_opts(data, data_end, view.l4_off, (u16)ip_hdr_bytes, view.doff);
-    return XDP_PASS;
+    if (!xdp_mss6_read(data, data_end, current_l3_offset, &view)) return;
+    mss_clamp_tcp_opts(data, data_end, view.l4_off, view.doff, IPV6_HDR_LEN);
 }
 
 SEC("xdp")

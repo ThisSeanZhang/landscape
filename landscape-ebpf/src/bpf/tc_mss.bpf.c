@@ -20,94 +20,86 @@ const volatile u32 current_l3_offset = 14;
 #define TCP_OPT_EOL 0
 #define TCP_OPT_NOP 1
 #define TCP_OPT_MSS 2
-#define TCP_HDR_LEN 20
 
-static __always_inline void do_mss_clamp(struct __sk_buff *skb, u32 offset, u8 tcp_doff,
-                                         u16 mss_value) {
-    u8 tcp_size = tcp_doff * 4;
-    if (tcp_size <= TCP_HDR_LEN) {
-        return;
-    }
-    u8 options_len = tcp_size - TCP_HDR_LEN;
-    u8 option_pos = 0;
+static __always_inline int do_mss_clamp(struct __sk_buff *skb, u32 l4_off, u8 tcp_doff,
+                                        u16 fixed_ip_len) {
+    // RFC 6691 §2 only deducts the fixed IP and TCP headers from the MTU.
+    u16 mtu = mtu_size;
+    if (mtu <= fixed_ip_len + TCP_HDR_MIN_LEN) return TC_ACT_OK;
+    u16 max_mss = mtu - fixed_ip_len - TCP_HDR_MIN_LEN;
+    u32 tcp_len = tcp_doff * 4U;
+    // Keep pos full-width so the verifier retains its bounds across loop iterations.
+    u64 pos = TCP_HDR_MIN_LEN;
 
+#pragma clang loop unroll(disable)
     for (int i = 0; i < 40; i++) {
-        if (option_pos >= options_len) {
-            return;
-        }
+        // No MSS can fit in fewer than four remaining bytes.
+        if (pos + 4 > tcp_len) break;
 
-        u8 remaining = options_len - option_pos;
-        u32 option_offset = offset + TCP_HDR_LEN + option_pos;
-        u8 kind_val;
-        if (bpf_skb_load_bytes(skb, option_offset, &kind_val, sizeof(kind_val))) return;
-
-        if (kind_val == TCP_OPT_EOL) {
-            return;
-        }
-
-        if (kind_val == TCP_OPT_NOP) {
-            option_pos += 1;
+        u32 option_offset = l4_off + pos;
+        u8 kind;
+        if (bpf_skb_load_bytes(skb, option_offset, &kind, sizeof(kind))) break;
+        if (kind == TCP_OPT_EOL) break;
+        if (kind == TCP_OPT_NOP) {
+            pos++;
             continue;
         }
 
-        if (remaining < 2) {
-            return;
+        u8 olen;
+        if (bpf_skb_load_bytes(skb, option_offset + 1, &olen, sizeof(olen))) break;
+        if (olen < 2 || pos + olen > tcp_len) break;
+        if (kind != TCP_OPT_MSS) {
+            pos += olen;
+            continue;
         }
-        u8 opt_len_val;
-        if (bpf_skb_load_bytes(skb, option_offset + 1, &opt_len_val, sizeof(opt_len_val))) return;
-        if (opt_len_val < 2 || opt_len_val > remaining) return;
+        if (olen != 4) break;
 
-        if (kind_val == TCP_OPT_MSS) {
-            if (opt_len_val != 4) {
-                return;
-            }
-            __be16 mss_val;
-            if (bpf_skb_load_bytes(skb, option_offset + 2, &mss_val, sizeof(mss_val))) {
-                return;
-            }
-            if (bpf_ntohs(mss_val) > mss_value) {
-                __be16 target_mss = bpf_htons(mss_value);
-                if (bpf_l4_csum_replace(skb, offset + offsetof(struct tcphdr, check), mss_val,
-                                        target_mss, 2 | 0)) {
-                    ld_from_wan_log("modify checksum error");
-                    return;
-                }
-                if (bpf_skb_store_bytes(skb, option_offset + 2, &target_mss, sizeof(target_mss),
-                                        0)) {
-                    ld_from_wan_log("modify mss error");
-                    return;
-                }
-            }
-            return;
+        u32 mss_off = option_offset + 2;
+        __be16 old_mss;
+        if (bpf_skb_load_bytes(skb, mss_off, &old_mss, sizeof(old_mss))) break;
+        if (bpf_ntohs(old_mss) <= max_mss) break;
+
+        __be16 new_mss = bpf_htons(max_mss);
+        // An odd MSS spans two checksum words. Swap just the delta operands (RFC 1071).
+        __be16 from = old_mss;
+        __be16 to = new_mss;
+        if ((mss_off - l4_off) & 1) {
+            from = __builtin_bswap16(old_mss);
+            to = __builtin_bswap16(new_mss);
         }
 
-        option_pos += opt_len_val;
+        // Make the entire option writable before updating the earlier checksum field.
+        if (bpf_skb_store_bytes(skb, mss_off, &new_mss, sizeof(new_mss), 0)) {
+            ld_from_wan_log("modify mss error");
+            break;
+        }
+        if (bpf_l4_csum_replace(skb, l4_off + offsetof(struct tcphdr, check), from, to,
+                                sizeof(__be16))) {
+            ld_from_wan_log("modify checksum error");
+            // Never forward a partially modified packet if restoring the MSS also fails.
+            if (bpf_skb_store_bytes(skb, mss_off, &old_mss, sizeof(old_mss), 0)) return TC_ACT_SHOT;
+        }
+        break;
     }
+
+    return TC_ACT_OK;
 }
 
-static __always_inline void clamp_tcp_v4(struct __sk_buff *skb, u32 current_l3_offset, u16 mtu) {
+static __always_inline int clamp_tcp_v4(struct __sk_buff *skb) {
     struct tc_mss4_view view;
-
-    if (!tc_mss4_read(skb, current_l3_offset, &view)) return;
-
-    u32 ip_hdr_len = view.l4_off - current_l3_offset;
-    if (ip_hdr_len + TCP_HDR_LEN >= mtu) return;
-    do_mss_clamp(skb, view.l4_off, view.doff, mtu - ip_hdr_len - TCP_HDR_LEN);
+    if (!tc_mss4_read(skb, current_l3_offset, &view)) return TC_ACT_OK;
+    return do_mss_clamp(skb, view.l4_off, view.doff, IPV4_HDR_MIN_LEN);
 }
 
-static __always_inline void clamp_tcp_v6(struct __sk_buff *skb, u32 current_l3_offset, u16 mtu) {
+static __always_inline int clamp_tcp_v6(struct __sk_buff *skb) {
     struct tc_mss6_view view;
-
-    if (!tc_mss6_read(skb, current_l3_offset, &view)) return;
-
-    u32 ip_hdr_len = view.l4_off - current_l3_offset;
-    if (ip_hdr_len + TCP_HDR_LEN >= mtu) return;
-    do_mss_clamp(skb, view.l4_off, view.doff, mtu - ip_hdr_len - TCP_HDR_LEN);
+    if (!tc_mss6_read(skb, current_l3_offset, &view)) return TC_ACT_OK;
+    return do_mss_clamp(skb, view.l4_off, view.doff, IPV6_HDR_LEN);
 }
 
 SEC("tc/ingress")
 int tc_mss_wan_ingress_v4(struct __sk_buff *skb) {
-    clamp_tcp_v4(skb, current_l3_offset, mtu_size);
+    if (clamp_tcp_v4(skb) == TC_ACT_SHOT) return TC_ACT_SHOT;
 
     TC_FROM_WAN_CHAIN_NEXT(skb, TC_SLOT_V4);
     TC_FROM_WAN_CHAIN_EXIT(skb);
@@ -116,7 +108,7 @@ int tc_mss_wan_ingress_v4(struct __sk_buff *skb) {
 
 SEC("tc/ingress")
 int tc_mss_wan_ingress_v6(struct __sk_buff *skb) {
-    clamp_tcp_v6(skb, current_l3_offset, mtu_size);
+    if (clamp_tcp_v6(skb) == TC_ACT_SHOT) return TC_ACT_SHOT;
 
     TC_FROM_WAN_CHAIN_NEXT(skb, TC_SLOT_V6);
     TC_FROM_WAN_CHAIN_EXIT(skb);
@@ -125,7 +117,7 @@ int tc_mss_wan_ingress_v6(struct __sk_buff *skb) {
 
 SEC("tc/egress")
 int tc_mss_wan_egress_v4(struct __sk_buff *skb) {
-    clamp_tcp_v4(skb, current_l3_offset, mtu_size);
+    if (clamp_tcp_v4(skb) == TC_ACT_SHOT) return TC_ACT_SHOT;
 
     TC_FROM_LAN_CHAIN_NEXT(skb, TC_SLOT_V4);
     TC_FROM_LAN_CHAIN_EXIT(skb);
@@ -134,7 +126,7 @@ int tc_mss_wan_egress_v4(struct __sk_buff *skb) {
 
 SEC("tc/egress")
 int tc_mss_wan_egress_v6(struct __sk_buff *skb) {
-    clamp_tcp_v6(skb, current_l3_offset, mtu_size);
+    if (clamp_tcp_v6(skb) == TC_ACT_SHOT) return TC_ACT_SHOT;
 
     TC_FROM_LAN_CHAIN_NEXT(skb, TC_SLOT_V6);
     TC_FROM_LAN_CHAIN_EXIT(skb);
