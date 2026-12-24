@@ -8,12 +8,14 @@ use uuid::Uuid;
 use crate::net::MacAddr;
 
 /// Identity of a registered WAN route target: a managed WAN link (by
-/// permanent uuid) or a container network namespace (by name).
+/// permanent uuid), a Docker container network namespace (by name), or a
+/// native container (by permanent uuid).
 #[derive(Eq, Hash, PartialEq, Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum RouteOwner {
     Link(Uuid),
     Netns(String),
+    NativeContainer(Uuid),
 }
 
 /// How a WAN route target is realized.

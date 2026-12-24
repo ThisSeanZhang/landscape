@@ -55,6 +55,7 @@ fn owner_sort_key(owner: &RouteOwner) -> OwnerSortKey<'_> {
     match owner {
         RouteOwner::Link(id) => (0, *id.as_bytes(), ""),
         RouteOwner::Netns(name) => (1, [0; 16], name.as_str()),
+        RouteOwner::NativeContainer(id) => (2, *id.as_bytes(), ""),
     }
 }
 
@@ -556,7 +557,7 @@ impl IpRouteService {
         }
         let health_event = match owner {
             RouteOwner::Link(id) => self.clear_link_health_inner(*id, family).await,
-            RouteOwner::Netns(_) => None,
+            RouteOwner::Netns(_) | RouteOwner::NativeContainer(_) => None,
         };
         if removed.as_ref().is_some_and(|entry| affects_default_router(owner, entry))
             || health_event.is_some()

@@ -19,6 +19,7 @@ export function flow_config_default(): FlowConfig {
 export enum FlowTargetTypes {
   INTERFACE = "interface",
   NETNS = "netns",
+  NATIVE_CONTAINER = "native_container",
 }
 
 export function flow_target_options(): { label: string; value: string }[] {
@@ -31,6 +32,10 @@ export function flow_target_options(): { label: string; value: string }[] {
     {
       label: t("flow.target_rule.type_netns"),
       value: FlowTargetTypes.NETNS,
+    },
+    {
+      label: t("flow.target_rule.type_native_container"),
+      value: FlowTargetTypes.NATIVE_CONTAINER,
     },
   ];
 }

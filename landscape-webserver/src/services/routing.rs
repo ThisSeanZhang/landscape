@@ -31,7 +31,7 @@ fn link_health(
 ) -> Option<WanLinkHealthState> {
     match owner {
         RouteOwner::Link(link_id) => healths.get(link_id).map(|info| info.state),
-        RouteOwner::Netns(_) => None,
+        RouteOwner::Netns(_) | RouteOwner::NativeContainer(_) => None,
     }
 }
 

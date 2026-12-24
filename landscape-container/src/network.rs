@@ -55,6 +55,7 @@ pub enum NetworkAttachment {
 pub struct AttachedNetwork {
     pub netns_path: PathBuf,
     pub host_veth: String,
+    pub host_ifindex: u32,
     pub dns_server: Option<String>,
 }
 
@@ -424,7 +425,7 @@ pub async fn attach_container_network(
             .map_err(|e| ContainerError::Runtime(format!("rtnetlink connection failed: {e}")))?;
         let conn_task = tokio::spawn(conn);
 
-        let host_setup: ContainerResult<Option<String>> = async {
+        let host_setup: ContainerResult<(u32, Option<String>)> = async {
             // 2. Create veth pair on host.
             handle
                 .link()
@@ -506,12 +507,12 @@ pub async fn attach_container_network(
                     ))
                 })?;
 
-            Ok(dns_server)
+            Ok((host_idx, dns_server))
         }
         .await;
 
         conn_task.abort();
-        let dns_server = host_setup?;
+        let (host_ifindex, dns_server) = host_setup?;
 
         // 4. Configure `lo`, `eth0` (rename, MAC, IPv4, UP), and routes inside
         // the container netns on a dedicated short-lived OS thread.
@@ -524,7 +525,7 @@ pub async fn attach_container_network(
         .await
         .map_err(|_| ContainerError::Runtime("netns config thread panicked".to_string()))??;
 
-        Ok(AttachedNetwork { netns_path, host_veth, dns_server })
+        Ok(AttachedNetwork { netns_path, host_veth, host_ifindex, dns_server })
     }
     .await;
 

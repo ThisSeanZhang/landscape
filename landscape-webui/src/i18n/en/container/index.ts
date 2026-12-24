@@ -66,6 +66,33 @@ export default {
     env_section: "Environment Variables",
     resources_section: "Resource Limits",
     security_section: "Security",
+    flow_edge_section: "Flow Egress",
+    flow_edge_enable: "Use as Flow Egress",
+    flow_edge_mode: "Edge Mode",
+    flow_edge_mode_tproxy: "TPROXY",
+    flow_edge_mode_route: "Route",
+    flow_edge_mode_multiple_tproxy: "Multiple TPROXY (per flow)",
+    flow_edge_server_addr: "Listen IPv4 Address",
+    flow_edge_server_addr_placeholder: "0.0.0.0 listens on all addresses",
+    flow_edge_server_addr_v6: "Listen IPv6 Address",
+    flow_edge_server_addr_v6_placeholder: ":: listens on all addresses",
+    flow_edge_server_port: "Listen Port",
+    flow_edge_icmp_passthrough: "ICMP Passthrough",
+    flow_edge_icmp_mark: "ICMP Mark Value",
+    flow_edge_hint:
+      "Requires Veth or Bridge network mode. Changes take effect on container start or restart.",
+    flow_edge_route_cap_hint:
+      "Route mode automatically enables IP forwarding inside the container. If the custom network handler needs a TUN device or custom routing/NAT, grant NET_ADMIN under Security -> Extra Capabilities as needed.",
+    flow_edge_missing_net_admin:
+      "NET_ADMIN capability is not granted. TPROXY mode typically requires NET_ADMIN for a custom network handler to enable IP_TRANSPARENT listening; you may still save if not needed.",
+    flow_edge_add_net_admin: "Add NET_ADMIN",
+    validation_flow_edge_network:
+      "Flow egress requires Veth or Bridge network mode",
+    validation_flow_edge_port: "Flow egress listen port must be greater than 0",
+    validation_flow_edge_server_addr:
+      "Flow egress listen IPv4 address is invalid",
+    validation_flow_edge_server_addr_v6:
+      "Flow egress listen IPv6 address is invalid",
     network_mode: "Network Mode",
     bridge_network: "Bridge Network",
     bridge_network_placeholder: "Select a configured bridge network",

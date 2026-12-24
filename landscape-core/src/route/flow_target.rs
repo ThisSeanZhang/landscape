@@ -28,6 +28,7 @@ fn route_owner_of(target: &FlowTarget) -> RouteOwner {
     match target {
         FlowTarget::Interface { link_id, .. } => RouteOwner::Link(*link_id),
         FlowTarget::Netns { container_name } => RouteOwner::Netns(container_name.clone()),
+        FlowTarget::NativeContainer { container_id } => RouteOwner::NativeContainer(*container_id),
     }
 }
 

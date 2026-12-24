@@ -5,7 +5,7 @@
 //! per-container supervisor tasks for `RestartPolicy` enforcement.
 
 use landscape_common::database::store::WriteMode;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant};
@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
+use landscape_common::route::{RouteOwner, RouteTargetInfo, WanRouteTarget};
 use landscape_common::system::container::{
-    Container, ContainerDetail, ContainerImageSummary, ContainerNetwork, ContainerNetworkMode,
-    ContainerRunStatus, ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy,
-    error::ContainerApiError,
+    Container, ContainerDetail, ContainerFlowEdgeMode, ContainerImageSummary, ContainerNetwork,
+    ContainerNetworkMode, ContainerRunStatus, ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME,
+    RestartPolicy, error::ContainerApiError,
 };
 use landscape_container::bundle::BundleOptions;
 use landscape_container::image::ImageStore;
@@ -26,6 +27,7 @@ use landscape_container::runtime::{
 };
 use landscape_database::container::repository::ContainerRepository;
 use landscape_database::container_network::repository::ContainerNetworkRepository;
+use landscape_ebpf::native_flow_edge::{NativeFlowEdgeHandle, attach_native_flow_edge};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
@@ -33,6 +35,7 @@ pub mod image;
 
 pub use landscape_container::runtime::try_exec_helper_from_env;
 
+use crate::sys_service::route::IpRouteService;
 use image::ContainerImagePullManager;
 
 const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -47,6 +50,11 @@ struct SupervisorHandle {
     task: tokio::task::JoinHandle<()>,
 }
 
+struct NativeFlowEdgeRegistration {
+    owner: RouteOwner,
+    handle: NativeFlowEdgeHandle,
+}
+
 #[derive(Clone)]
 pub struct LandscapeContainerService {
     image_store: ImageStore,
@@ -55,6 +63,9 @@ pub struct LandscapeContainerService {
     container_store: ContainerRepository,
     /// Desired-state container bridge networks.
     network_store: ContainerNetworkRepository,
+    route_service: IpRouteService,
+    /// Host-injected Flow edge registrations keyed by container ID.
+    flow_edges: Arc<Mutex<HashMap<Uuid, NativeFlowEdgeRegistration>>>,
     pub pull_manager: ContainerImagePullManager,
     /// Per-container serialization for API/lifecycle operations.
     op_locks: Arc<StdMutex<HashMap<Uuid, Weak<Mutex<()>>>>>,
@@ -72,6 +83,7 @@ impl LandscapeContainerService {
         home_path: PathBuf,
         container_store: ContainerRepository,
         network_store: ContainerNetworkRepository,
+        route_service: IpRouteService,
     ) -> Result<Self, landscape_container::ContainerError> {
         let container_root = home_path.join(LANDSCAPE_CONTAINER_DIR_NAME);
         let runtime = ContainerRuntime::new(&container_root)?;
@@ -81,6 +93,8 @@ impl LandscapeContainerService {
             runtime,
             container_store,
             network_store,
+            route_service,
+            flow_edges: Arc::new(Mutex::new(HashMap::new())),
             pull_manager: ContainerImagePullManager::new(),
             op_locks: Arc::new(StdMutex::new(HashMap::new())),
             supervisors: Arc::new(Mutex::new(HashMap::new())),
@@ -106,6 +120,49 @@ impl LandscapeContainerService {
         let lock = Arc::new(Mutex::new(()));
         locks.insert(id, Arc::downgrade(&lock));
         lock
+    }
+
+    async fn cleanup_native_flow_edge(&self, id: Uuid) {
+        let registration = self.flow_edges.lock().await.remove(&id);
+        let Some(registration) = registration else {
+            return;
+        };
+        let owner = registration.owner;
+        self.route_service.remove_ipv4_wan_route(&owner).await;
+        self.route_service.remove_ipv6_wan_route(&owner).await;
+        if let Err(error) = registration.handle.detach().await {
+            tracing::warn!("failed to detach native flow edge for container {id}: {error}");
+        }
+    }
+
+    async fn cleanup_all_native_flow_edges(&self) {
+        let registrations: Vec<(Uuid, NativeFlowEdgeRegistration)> =
+            self.flow_edges.lock().await.drain().collect();
+        for (id, registration) in registrations {
+            let owner = registration.owner;
+            self.route_service.remove_ipv4_wan_route(&owner).await;
+            self.route_service.remove_ipv6_wan_route(&owner).await;
+            if let Err(error) = registration.handle.detach().await {
+                tracing::warn!("failed to detach native flow edge for container {id}: {error}");
+            }
+        }
+    }
+
+    async fn register_native_flow_edge(
+        &self,
+        id: Uuid,
+        host_ifindex: u32,
+        host_veth: &str,
+        handle: NativeFlowEdgeHandle,
+    ) {
+        let route_owner = RouteOwner::NativeContainer(id);
+        let (ipv4, ipv6) = RouteTargetInfo::new_native_container(host_ifindex, host_veth);
+        self.route_service.insert_ipv4_wan_route(&route_owner, WanRouteTarget::netns(ipv4)).await;
+        self.route_service.insert_ipv6_wan_route(&route_owner, WanRouteTarget::netns(ipv6)).await;
+        self.flow_edges
+            .lock()
+            .await
+            .insert(id, NativeFlowEdgeRegistration { owner: route_owner, handle });
     }
 
     /// Spawn the one-shot boot startup task:
@@ -222,6 +279,8 @@ impl LandscapeContainerService {
         });
         futures::future::join_all(tasks).await;
 
+        self.cleanup_all_native_flow_edges().await;
+
         // Safety net for any container not currently owned by a supervisor;
         // sweep container-owned netns/veths while skipping any container that
         // failed to stop so a stuck container does not lose its network.
@@ -320,6 +379,7 @@ impl LandscapeContainerService {
             })?;
         }
 
+        self.cleanup_native_flow_edge(id).await;
         self.runtime.remove(&id.to_string(), force).await.map_err(|error| {
             tracing::error!("failed to remove container runtime {id}: {error}");
             ContainerApiError::RemoveFailed
@@ -398,6 +458,8 @@ impl LandscapeContainerService {
             })?
             .ok_or(ContainerApiError::ImageNotFound)?;
 
+        self.cleanup_native_flow_edge(container.id).await;
+
         let bridge_cfg = match container.network_mode {
             ContainerNetworkMode::Bridge => {
                 let net_id = container.network_id.ok_or(ContainerApiError::NetworkIdRequired)?;
@@ -430,6 +492,11 @@ impl LandscapeContainerService {
             ContainerApiError::InvalidConfig
         })?;
 
+        let flow_edge_config = container.config.flow_edge.clone().filter(|config| config.enable);
+        if flow_edge_config.is_some() && container.network_mode == ContainerNetworkMode::None {
+            return Err(ContainerApiError::InvalidConfig);
+        }
+
         let id_str = container.id.to_string();
         let attached =
             network::attach_container_network(&id_str, &attachment).await.map_err(|error| {
@@ -437,15 +504,66 @@ impl LandscapeContainerService {
                 ContainerApiError::NetworkFailed
             })?;
 
+        let native_edge = match (&flow_edge_config, &attached) {
+            (Some(config), Some(network_info)) => {
+                match attach_native_flow_edge(network_info.netns_path.clone(), config.clone()).await
+                {
+                    Ok(handle) => Some(handle),
+                    Err(error) => {
+                        tracing::error!(
+                            "failed to attach native flow edge for container {}: {error}",
+                            container.id
+                        );
+                        let _ = network::detach_container_network(&id_str).await;
+                        return Err(ContainerApiError::StartFailed);
+                    }
+                }
+            }
+            (Some(_), None) => {
+                let _ = network::detach_container_network(&id_str).await;
+                return Err(ContainerApiError::InvalidConfig);
+            }
+            (None, _) => None,
+        };
+
+        let mut sysctls = BTreeMap::new();
+        if let Some(ref flow_edge) = flow_edge_config {
+            match flow_edge.mode {
+                ContainerFlowEdgeMode::Tproxy | ContainerFlowEdgeMode::MultipleTproxy => {
+                    sysctls.insert("net.ipv4.conf.lo.accept_local".to_string(), "1".to_string());
+                }
+                ContainerFlowEdgeMode::Route => {
+                    sysctls.insert("net.ipv4.ip_forward".to_string(), "1".to_string());
+                    if std::path::Path::new("/proc/sys/net/ipv6/conf/all/forwarding").exists() {
+                        sysctls.insert("net.ipv6.conf.all.forwarding".to_string(), "1".to_string());
+                    }
+                }
+            }
+        }
         let options = BundleOptions {
             netns_path: attached.as_ref().map(|a| a.netns_path.clone()),
             dns_server: attached.as_ref().and_then(|a| a.dns_server.clone()),
+            sysctls,
             ..Default::default()
         };
 
         match self.runtime.start(&id_str, &image, &container.config, &options).await {
-            Ok(started) => Ok(started),
+            Ok(started) => {
+                if let (Some(handle), Some(network_info)) = (native_edge, attached.as_ref()) {
+                    self.register_native_flow_edge(
+                        container.id,
+                        network_info.host_ifindex,
+                        &network_info.host_veth,
+                        handle,
+                    )
+                    .await;
+                }
+                Ok(started)
+            }
             Err(error) => {
+                if let Some(handle) = native_edge {
+                    let _ = handle.detach().await;
+                }
                 let _ = network::detach_container_network(&id_str).await;
                 tracing::error!("failed to start container {}: {error}", container.id);
                 Err(ContainerApiError::StartFailed)
@@ -476,6 +594,7 @@ impl LandscapeContainerService {
 
             loop {
                 if *stop_rx.borrow() || *shutdown_rx.borrow() {
+                    service.cleanup_native_flow_edge(id).await;
                     match service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
                         Ok(()) => {
                             let _ = network::detach_container_network(&id.to_string()).await;
@@ -494,6 +613,7 @@ impl LandscapeContainerService {
                         tokio::select! {
                             _ = stop_rx.changed() => {
                                 if *stop_rx.borrow() {
+                                    service.cleanup_native_flow_edge(id).await;
                                     match service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
                                         Ok(()) => {
                                             let _ = network::detach_container_network(&id.to_string()).await;
@@ -508,6 +628,7 @@ impl LandscapeContainerService {
                             }
                             _ = shutdown_rx.changed() => {
                                 if *shutdown_rx.borrow() {
+                                    service.cleanup_native_flow_edge(id).await;
                                     match service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
                                         Ok(()) => {
                                             let _ = network::detach_container_network(&id.to_string()).await;
@@ -527,6 +648,7 @@ impl LandscapeContainerService {
                                         None => continue,
                                     },
                                     Err(_) => {
+                                        service.cleanup_native_flow_edge(id).await;
                                         let _ = network::detach_container_network(&id.to_string()).await;
                                         break;
                                     }
@@ -538,7 +660,8 @@ impl LandscapeContainerService {
                     1
                 };
                 current_exit_rx = None;
-                // Tear down the container's netns/veth now that it has exited.
+                // Tear down the flow edge and container netns/veth now that it has exited.
+                service.cleanup_native_flow_edge(id).await;
                 let _ = network::detach_container_network(&id.to_string()).await;
 
                 if *stop_rx.borrow() || *shutdown_rx.borrow() {
@@ -638,6 +761,7 @@ impl LandscapeContainerService {
                 let _ = task.await;
             }
         }
+        self.cleanup_native_flow_edge(id).await;
         let stop_res =
             self.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await.map_err(|error| {
                 tracing::error!("failed to stop container {id}: {error}");

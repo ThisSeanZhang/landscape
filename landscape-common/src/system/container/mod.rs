@@ -9,11 +9,13 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 pub mod error;
+pub mod flow_edge;
 pub mod image;
 pub mod network;
 pub mod store;
 
 pub use error::ContainerApiError;
+pub use flow_edge::{ContainerFlowEdgeConfig, ContainerFlowEdgeMode};
 pub use image::{
     ContainerImageEvent, ContainerImagePullReq, ContainerImageSummary, ContainerImageTask,
     ContainerImageTaskItem,
@@ -168,6 +170,10 @@ pub struct ContainerConfig {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub log_max_bytes: Option<u64>,
+    /// Optional host-injected Flow egress TC configuration.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub flow_edge: Option<ContainerFlowEdgeConfig>,
 }
 
 /// Live lifecycle status of a managed native container.

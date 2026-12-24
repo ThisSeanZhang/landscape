@@ -909,6 +909,36 @@ fn collect_refresh_netns_target_resolves_by_container_name() {
 }
 
 #[test]
+fn collect_refresh_distinguishes_docker_and_native_container_targets() {
+    let native_id = named_uuid("native-edge");
+    let mut wan_infos = WanRoutesByOwner::new();
+    wan_infos.insert(
+        RouteOwner::Netns("edge".to_string()),
+        ipv4_wan_route("docker-edge", Ipv4Addr::new(10, 0, 0, 1)),
+    );
+    wan_infos.insert(
+        RouteOwner::NativeContainer(native_id),
+        ipv4_wan_route("native-edge", Ipv4Addr::new(10, 0, 0, 2)),
+    );
+
+    let native_target =
+        WeightedFlowTarget::new(FlowTarget::NativeContainer { container_id: native_id }, 1);
+    let configs = vec![
+        flow_config(10, true, vec![netns_target("edge", 1)]),
+        flow_config(11, true, vec![native_target]),
+    ];
+
+    let result = collect_v4_targets(&configs, &wan_infos, &LinkHealths::new());
+    let docker_targets = result.get(&10).expect("flow_id 10 should be present");
+    let native_targets = result.get(&11).expect("flow_id 11 should be present");
+
+    assert_eq!(docker_targets.len(), 1);
+    assert_eq!(native_targets.len(), 1);
+    assert_eq!(docker_targets[0].ifindex, ifindex_for("docker-edge"));
+    assert_eq!(native_targets[0].ifindex, ifindex_for("native-edge"));
+}
+
+#[test]
 fn collect_refresh_multiple_flows_independent() {
     let mut wan_infos = WanRoutesByOwner::new();
     wan_infos.insert(link_owner("wan0"), ipv4_wan_route("wan0", Ipv4Addr::new(198, 51, 100, 1)));

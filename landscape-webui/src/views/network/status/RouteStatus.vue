@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import { useListFocus, useRouteFocus } from "@/composables/useRouteFocus";
 import type {
+  ContainerDetail,
   LanRouteMode,
   RouteOwner,
   RouteStatusView,
@@ -8,6 +9,7 @@ import type {
   Ipv6LanRouteEntry,
   WanRouteEntry,
 } from "@landscape-router/types/api/schemas";
+import { list_containers } from "@/api/container/native";
 import { get_route_status } from "@/api/network/route/status";
 import { link_label } from "@/lib/network/wan/wan_link";
 import { useWanLinkStore } from "@/stores/network/wan_link";
@@ -19,6 +21,7 @@ const { t } = useI18n();
 const wanLinkStore = useWanLinkStore();
 
 const loading = ref(false);
+const nativeContainers = ref<ContainerDetail[]>([]);
 const status = ref<RouteStatusView>({
   ipv4_wan: [],
   ipv6_wan: [],
@@ -51,7 +54,13 @@ function routeList<K extends keyof RouteStatusView>(
   );
 }
 function wanId(row: WanRouteEntry) {
-  return "Link" in row.owner ? row.owner.Link : "netns:" + row.owner.Netns;
+  if ("Link" in row.owner) {
+    return row.owner.Link;
+  }
+  if ("NativeContainer" in row.owner) {
+    return "native:" + row.owner.NativeContainer;
+  }
+  return "netns:" + row.owner.Netns;
 }
 const wan4 = routeList("ipv4_wan", "wan4", wanId);
 const wan6 = routeList("ipv6_wan", "wan6", wanId);
@@ -64,6 +73,15 @@ const lan6 = routeList(
 function owner_label(owner: RouteOwner): string {
   if ("Link" in owner) {
     return link_label(wanLinkStore.links, owner.Link) || owner.Link;
+  }
+  if ("NativeContainer" in owner) {
+    const found = nativeContainers.value.find(
+      (c) => c.container.id === owner.NativeContainer,
+    );
+    return (
+      found?.container.config.name ??
+      `native:${owner.NativeContainer.slice(0, 8)}`
+    );
   }
   return `netns:${owner.Netns}`;
 }
@@ -213,6 +231,12 @@ async function refresh() {
     loading.value = true;
     await wanLinkStore.UPDATE_INFO();
     status.value = await get_route_status();
+    const hasNative = [...status.value.ipv4_wan, ...status.value.ipv6_wan].some(
+      (entry) => "NativeContainer" in entry.owner,
+    );
+    if (hasNative) {
+      nativeContainers.value = await list_containers().catch(() => []);
+    }
   } finally {
     loading.value = false;
   }

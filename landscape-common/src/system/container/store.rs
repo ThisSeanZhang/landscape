@@ -108,6 +108,7 @@ use std::net::Ipv4Addr;
 use crate::database::ServiceConfigError;
 use crate::database::validator::ValidatableConfig;
 use crate::system::container::ContainerApiError;
+use crate::system::container::flow_edge::ContainerFlowEdgeMode;
 use crate::system::container::network::{CONTAINER_BRIDGE_MAX_SUFFIX_LEN, CONTAINER_BRIDGE_PREFIX};
 
 fn is_valid_container_bridge_name(name: &str) -> bool {
@@ -227,6 +228,16 @@ impl ValidatableConfig for Container {
         {
             return Err(ContainerApiError::InvalidConfig.into());
         }
+        if let Some(flow_edge) = &self.config.flow_edge
+            && flow_edge.enable
+        {
+            if self.network_mode == ContainerNetworkMode::None {
+                return Err(ContainerApiError::InvalidConfig.into());
+            }
+            if flow_edge.mode == ContainerFlowEdgeMode::Tproxy && flow_edge.server_port == 0 {
+                return Err(ContainerApiError::InvalidConfig.into());
+            }
+        }
         let parsed_ipv4 = match &self.ipv4 {
             Some(ip) => match ip.parse::<Ipv4Addr>() {
                 Ok(addr) if is_valid_unicast_ipv4(addr) => Some(addr),
@@ -275,5 +286,82 @@ impl ValidatableConfig for Container {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::container::{
+        Container, ContainerConfig, ContainerFlowEdgeConfig, ContainerFlowEdgeMode,
+    };
+
+    fn container(
+        network_mode: ContainerNetworkMode,
+        flow_edge: Option<ContainerFlowEdgeConfig>,
+    ) -> Container {
+        Container {
+            id: uuid::Uuid::new_v4(),
+            enable: true,
+            config: ContainerConfig {
+                name: "edge".to_string(),
+                image: "docker.io/library/busybox:latest".to_string(),
+                flow_edge,
+                ..Default::default()
+            },
+            network_mode,
+            network_id: None,
+            ipv4: None,
+            host_ipv4: None,
+            mac: None,
+            remark: String::new(),
+            update_at: 0.0,
+        }
+    }
+
+    #[test]
+    fn legacy_config_without_flow_edge_deserializes() {
+        let config: ContainerConfig =
+            serde_json::from_value(serde_json::json!({"name": "c", "image": "img"})).unwrap();
+        assert!(config.flow_edge.is_none());
+    }
+
+    #[test]
+    fn flow_edge_config_defaults() {
+        let config: ContainerFlowEdgeConfig =
+            serde_json::from_value(serde_json::json!({"enable": true})).unwrap();
+        assert_eq!(config.mode, ContainerFlowEdgeMode::Tproxy);
+        assert_eq!(config.server_addr, Ipv4Addr::UNSPECIFIED);
+        assert_eq!(config.server_addr_v6, std::net::Ipv6Addr::UNSPECIFIED);
+        assert_eq!(config.server_port, 12345);
+        assert!(!config.enable_icmp_passthrough);
+        assert_eq!(config.icmp_mark_value, 2);
+    }
+
+    #[test]
+    fn flow_edge_requires_network_and_port() {
+        let enabled = ContainerFlowEdgeConfig { enable: true, ..Default::default() };
+        assert!(container(ContainerNetworkMode::None, Some(enabled.clone())).validate().is_err());
+        assert!(container(ContainerNetworkMode::Veth, Some(enabled.clone())).validate().is_ok());
+
+        let zero_port =
+            ContainerFlowEdgeConfig { enable: true, server_port: 0, ..Default::default() };
+        assert!(container(ContainerNetworkMode::Veth, Some(zero_port)).validate().is_err());
+
+        let multiple_tproxy = ContainerFlowEdgeConfig {
+            enable: true,
+            mode: ContainerFlowEdgeMode::MultipleTproxy,
+            server_port: 0,
+            ..Default::default()
+        };
+        assert!(container(ContainerNetworkMode::Veth, Some(multiple_tproxy)).validate().is_ok());
+
+        let route_mode = ContainerFlowEdgeConfig {
+            enable: true,
+            mode: ContainerFlowEdgeMode::Route,
+            server_port: 0,
+            ..Default::default()
+        };
+        assert!(container(ContainerNetworkMode::Veth, Some(route_mode)).validate().is_ok());
     }
 }

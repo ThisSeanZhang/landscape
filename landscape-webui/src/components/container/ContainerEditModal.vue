@@ -6,8 +6,10 @@ import {
 } from "@/api/container/native";
 import useContainerImgTask from "@/stores/container/container_img_task";
 import CapabilityPicker from "@/components/container/CapabilityPicker.vue";
+import { normalizeCapability } from "@/lib/container/capabilities";
 import type {
   Container,
+  ContainerFlowEdgeMode,
   ContainerImageSummary,
   ContainerNetwork,
   ContainerNetworkMode,
@@ -15,6 +17,7 @@ import type {
   RestartPolicy,
 } from "@landscape-router/types/api/schemas";
 import { AddIcon, TrashIcon } from "@/icons";
+import { isIPv4, isIPv6 } from "is-ip";
 import { NTag, useMessage, type SelectOption } from "naive-ui";
 import { computed, h, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -85,6 +88,15 @@ const runAs = ref("");
 const capAdd = ref<string[]>([]);
 const capDrop = ref<string[]>([]);
 
+// Flow egress
+const flowEdgeEnable = ref(false);
+const flowEdgeMode = ref<ContainerFlowEdgeMode>("tproxy");
+const flowEdgeServerAddr = ref("0.0.0.0");
+const flowEdgeServerAddrV6 = ref("::");
+const flowEdgeServerPort = ref(12345);
+const flowEdgeIcmpPassthrough = ref(false);
+const flowEdgeIcmpMark = ref(2);
+
 const isEdit = computed(() => Boolean(props.container?.id));
 
 const restartOptions = computed(() => [
@@ -111,6 +123,21 @@ const networkModeOptions = computed(() => [
   {
     label: t("container.network_mode.bridge"),
     value: "bridge" as ContainerNetworkMode,
+  },
+]);
+
+const flowEdgeModeOptions = computed(() => [
+  {
+    label: t("container.container.flow_edge_mode_tproxy"),
+    value: "tproxy" as ContainerFlowEdgeMode,
+  },
+  {
+    label: t("container.container.flow_edge_mode_route"),
+    value: "route" as ContainerFlowEdgeMode,
+  },
+  {
+    label: t("container.container.flow_edge_mode_multiple_tproxy"),
+    value: "multiple_tproxy" as ContainerFlowEdgeMode,
   },
 ]);
 
@@ -323,6 +350,15 @@ function resetForm(c?: Container | null) {
     runAs.value = sec?.run_as ?? "";
     capAdd.value = [...(sec?.cap_add ?? [])];
     capDrop.value = [...(sec?.cap_drop ?? [])];
+
+    const fe = cfg.flow_edge;
+    flowEdgeEnable.value = fe?.enable ?? false;
+    flowEdgeMode.value = fe?.mode ?? "tproxy";
+    flowEdgeServerAddr.value = fe?.server_addr ?? "0.0.0.0";
+    flowEdgeServerAddrV6.value = fe?.server_addr_v6 ?? "::";
+    flowEdgeServerPort.value = fe?.server_port ?? 12345;
+    flowEdgeIcmpPassthrough.value = fe?.enable_icmp_passthrough ?? false;
+    flowEdgeIcmpMark.value = fe?.icmp_mark_value ?? 2;
   } else {
     id.value = undefined;
     enable.value = true;
@@ -354,6 +390,14 @@ function resetForm(c?: Container | null) {
     runAs.value = "";
     capAdd.value = [];
     capDrop.value = [];
+
+    flowEdgeEnable.value = false;
+    flowEdgeMode.value = "tproxy";
+    flowEdgeServerAddr.value = "0.0.0.0";
+    flowEdgeServerAddrV6.value = "::";
+    flowEdgeServerPort.value = 12345;
+    flowEdgeIcmpPassthrough.value = false;
+    flowEdgeIcmpMark.value = 2;
   }
 }
 
@@ -366,6 +410,44 @@ watch(
   },
   { immediate: true },
 );
+
+watch(networkMode, (mode) => {
+  if (mode === "none") {
+    flowEdgeEnable.value = false;
+  }
+});
+
+const hasNetAdminCap = computed(() =>
+  capAdd.value.some((c) => normalizeCapability(c) === "NET_ADMIN"),
+);
+
+const flowEdgeMissingNetAdmin = computed(
+  () =>
+    flowEdgeEnable.value &&
+    flowEdgeMode.value !== "route" &&
+    !hasNetAdminCap.value,
+);
+
+function ensureNetAdminCap() {
+  if (!hasNetAdminCap.value) {
+    capAdd.value = [...capAdd.value, "NET_ADMIN"];
+  }
+  capDrop.value = capDrop.value.filter(
+    (c) => normalizeCapability(c) !== "NET_ADMIN",
+  );
+}
+
+function handleFlowEdgeEnableChange(enabled: boolean) {
+  if (enabled && flowEdgeMode.value !== "route") {
+    ensureNetAdminCap();
+  }
+}
+
+function handleFlowEdgeModeChange(mode: ContainerFlowEdgeMode) {
+  if (flowEdgeEnable.value && mode !== "route") {
+    ensureNetAdminCap();
+  }
+}
 
 function addEnvRow() {
   envRows.value.push({ key: "", value: "" });
@@ -404,6 +486,35 @@ async function handleSave() {
   }
   if (networkMode.value === "bridge" && !networkId.value) {
     message.warning(t("container.container.validation_network_required"));
+    return;
+  }
+  if (flowEdgeEnable.value && networkMode.value === "none") {
+    message.warning(t("container.container.validation_flow_edge_network"));
+    return;
+  }
+  const flowEdgeIsRoute = flowEdgeMode.value === "route";
+  const flowEdgeAddrV4 = flowEdgeIsRoute
+    ? "0.0.0.0"
+    : flowEdgeServerAddr.value.trim() || "0.0.0.0";
+  const flowEdgeAddrV6 = flowEdgeIsRoute
+    ? "::"
+    : flowEdgeServerAddrV6.value.trim() || "::";
+  if (
+    flowEdgeEnable.value &&
+    flowEdgeMode.value === "tproxy" &&
+    (!flowEdgeServerPort.value || flowEdgeServerPort.value <= 0)
+  ) {
+    message.warning(t("container.container.validation_flow_edge_port"));
+    return;
+  }
+  if (flowEdgeEnable.value && !flowEdgeIsRoute && !isIPv4(flowEdgeAddrV4)) {
+    message.warning(t("container.container.validation_flow_edge_server_addr"));
+    return;
+  }
+  if (flowEdgeEnable.value && !flowEdgeIsRoute && !isIPv6(flowEdgeAddrV6)) {
+    message.warning(
+      t("container.container.validation_flow_edge_server_addr_v6"),
+    );
     return;
   }
 
@@ -477,6 +588,17 @@ async function handleSave() {
         cap_add: capAdd.value,
         cap_drop: capDrop.value,
       },
+      flow_edge: flowEdgeEnable.value
+        ? {
+            enable: true,
+            mode: flowEdgeMode.value,
+            server_addr: flowEdgeAddrV4,
+            server_addr_v6: flowEdgeAddrV6,
+            server_port: Math.round(flowEdgeServerPort.value ?? 12345),
+            enable_icmp_passthrough: flowEdgeIcmpPassthrough.value,
+            icmp_mark_value: Math.round(flowEdgeIcmpMark.value ?? 2),
+          }
+        : undefined,
     },
   };
 
@@ -646,6 +768,122 @@ async function handleSave() {
                 v-model:value="mac"
                 :placeholder="t('container.container.mac_placeholder')"
               />
+            </n-form-item-gi>
+          </template>
+        </n-grid>
+
+        <!-- Flow Egress -->
+        <div class="section-header">
+          <span class="section-title">
+            {{ t("container.container.flow_edge_section") }}
+          </span>
+        </div>
+        <n-grid :cols="24" :x-gap="12">
+          <n-form-item-gi
+            :span="6"
+            :label="t('container.container.flow_edge_enable')"
+          >
+            <n-switch
+              v-model:value="flowEdgeEnable"
+              :disabled="networkMode === 'none'"
+              @update:value="handleFlowEdgeEnableChange"
+            />
+          </n-form-item-gi>
+          <template v-if="flowEdgeEnable">
+            <n-form-item-gi
+              :span="6"
+              :label="t('container.container.flow_edge_mode')"
+            >
+              <n-select
+                v-model:value="flowEdgeMode"
+                :options="flowEdgeModeOptions"
+                @update:value="handleFlowEdgeModeChange"
+              />
+            </n-form-item-gi>
+            <template v-if="flowEdgeMode !== 'route'">
+              <n-form-item-gi
+                :span="6"
+                :label="t('container.container.flow_edge_server_port')"
+              >
+                <n-input-number
+                  v-model:value="flowEdgeServerPort"
+                  :min="1"
+                  :max="65535"
+                  :disabled="flowEdgeMode === 'multiple_tproxy'"
+                  style="width: 100%"
+                />
+              </n-form-item-gi>
+              <n-form-item-gi
+                :span="6"
+                :label="t('container.container.flow_edge_icmp_passthrough')"
+              >
+                <n-switch v-model:value="flowEdgeIcmpPassthrough" />
+              </n-form-item-gi>
+              <n-form-item-gi
+                :span="8"
+                :label="t('container.container.flow_edge_server_addr')"
+              >
+                <n-input
+                  v-model:value="flowEdgeServerAddr"
+                  :placeholder="
+                    t('container.container.flow_edge_server_addr_placeholder')
+                  "
+                />
+              </n-form-item-gi>
+              <n-form-item-gi
+                :span="8"
+                :label="t('container.container.flow_edge_server_addr_v6')"
+              >
+                <n-input
+                  v-model:value="flowEdgeServerAddrV6"
+                  :placeholder="
+                    t(
+                      'container.container.flow_edge_server_addr_v6_placeholder',
+                    )
+                  "
+                />
+              </n-form-item-gi>
+              <n-form-item-gi
+                :span="8"
+                :label="t('container.container.flow_edge_icmp_mark')"
+              >
+                <n-input-number
+                  v-model:value="flowEdgeIcmpMark"
+                  :min="0"
+                  :max="4294967295"
+                  style="width: 100%"
+                />
+              </n-form-item-gi>
+            </template>
+            <n-form-item-gi :span="24" :show-feedback="false">
+              <n-flex vertical :size="6" style="width: 100%">
+                <span class="flow-edge-hint">
+                  {{ t("container.container.flow_edge_hint") }}
+                </span>
+                <span v-if="flowEdgeMode === 'route'" class="flow-edge-hint">
+                  {{ t("container.container.flow_edge_route_cap_hint") }}
+                </span>
+                <n-alert
+                  v-if="flowEdgeMissingNetAdmin"
+                  type="warning"
+                  :bordered="false"
+                  class="flow-edge-cap-alert"
+                >
+                  <n-flex align="center" justify="space-between" :size="8">
+                    <span>
+                      {{ t("container.container.flow_edge_missing_net_admin") }}
+                    </span>
+                    <n-button
+                      size="tiny"
+                      type="warning"
+                      secondary
+                      @click="ensureNetAdminCap"
+                    >
+                      {{ t("container.container.flow_edge_add_net_admin") }}
+                    </n-button>
+                  </n-flex>
+                </n-alert>
+              </n-flex>
             </n-form-item-gi>
           </template>
         </n-grid>
@@ -994,10 +1232,15 @@ async function handleSave() {
   opacity: 0.6;
 }
 
-.cap-hint {
+.cap-hint,
+.flow-edge-hint {
   font-size: 12px;
   line-height: 1.5;
   opacity: 0.6;
+}
+
+.flow-edge-cap-alert {
+  font-size: 12px;
 }
 
 .switch-item {
