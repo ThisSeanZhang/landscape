@@ -256,6 +256,16 @@ export const useContainerShellStore = defineStore("container_shell", () => {
       }
     });
 
+    term.onBinary((data) => {
+      if (rt.ws && rt.ws.readyState === WebSocket.OPEN) {
+        const bytes = new Array<number>(data.length);
+        for (let i = 0; i < data.length; i++) {
+          bytes[i] = data.charCodeAt(i) & 0xff;
+        }
+        rt.ws.send(JSON.stringify({ t: "data", data: bytes }));
+      }
+    });
+
     term.onResize(({ cols, rows }) => {
       rt.master.resize(cols, rows);
       if (rt.ws && rt.ws.readyState === WebSocket.OPEN) {

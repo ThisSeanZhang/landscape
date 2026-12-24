@@ -32,7 +32,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     os::{
-        fd::OwnedFd,
+        fd::{AsRawFd as _, OwnedFd},
         unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     },
     path::{Path, PathBuf},
@@ -858,9 +858,14 @@ fn chrono_now_rfc3339() -> String {
 // ============================================================================
 
 static SHIM_STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+static EXEC_WINCH_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn handle_shim_stop_signal(_sig: libc::c_int) {
     SHIM_STOP_REQUESTED.store(true, Ordering::Release);
+}
+
+extern "C" fn handle_exec_winch(_sig: libc::c_int) {
+    EXEC_WINCH_REQUESTED.store(true, Ordering::Release);
 }
 
 fn install_shim_signal_handlers() {
@@ -987,16 +992,29 @@ fn exec_tenant(args: &[OsString]) -> ContainerResult<i32> {
     if rc != 0 {
         return Err(ContainerError::Io(std::io::Error::last_os_error()));
     }
-    install_shim_signal_handlers();
-    let hup_action = SigAction::new(
+
+    // Only stop on SIGTERM/SIGHUP (WebSocket/outer PTY close); never catch
+    // SIGINT here because Ctrl+C must be forwarded raw to the container's PTY.
+    let stop_action = SigAction::new(
         SigHandler::Handler(handle_shim_stop_signal),
         SaFlags::empty(),
         SigSet::empty(),
     );
-    // SAFETY: `handle_shim_stop_signal` only performs an async-signal-safe store.
+    let winch_action =
+        SigAction::new(SigHandler::Handler(handle_exec_winch), SaFlags::empty(), SigSet::empty());
+    // SAFETY: both handlers only perform an async-signal-safe AtomicBool store;
+    // ignoring SIGPIPE ensures a closed outer stdout yields EPIPE instead of
+    // terminating the helper before it can signal the container process.
     unsafe {
-        let _ = sigaction(NixSignal::SIGHUP, &hup_action);
+        let _ = sigaction(NixSignal::SIGTERM, &stop_action);
+        let _ = sigaction(NixSignal::SIGHUP, &stop_action);
+        let _ = sigaction(NixSignal::SIGWINCH, &winch_action);
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
+
+    // Put the outer PTY slave (fd 0) into raw mode so control keys (Ctrl+C,
+    // Ctrl+Z, Ctrl+\, Tab, arrows) pass straight through to the container PTY.
+    set_fd_raw_mode(libc::STDIN_FILENO);
 
     let mut env = HashMap::new();
     env.insert(
@@ -1004,20 +1022,46 @@ fn exec_tenant(args: &[OsString]) -> ContainerResult<i32> {
         std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string()),
     );
 
-    let (pid, _foreground_pty) = ContainerBuilder::new(id, SyscallType::Linux)
+    let (pid, foreground_pty) = ContainerBuilder::new(id, SyscallType::Linux)
         .with_root_path(&root)
         .map_err(|e| ContainerError::Runtime(format!("libcontainer root path error: {e}")))?
         .as_tenant()
         .with_container_args(vec![shell])
         .with_env(env)
-        .with_tty(false)
+        .with_tty(true)
         .with_detach(false)
         .build()
         .map_err(|e| ContainerError::Runtime(format!("libcontainer exec failed: {e}")))?;
 
+    let inner_pty = foreground_pty.ok_or_else(|| {
+        let _ = kill(pid, NixSignal::SIGKILL);
+        let _ = waitpid(pid, None);
+        ContainerError::Runtime("libcontainer exec did not return a foreground PTY".to_string())
+    })?;
+    let inner_fd = inner_pty.as_raw_fd();
+
+    // libcontainer clears ONLCR on foreground PTYs assuming the host tty handles
+    // OPOST; since our outer tty is raw, re-enable ONLCR so `\n` renders as `\r\n`.
+    enable_pty_onlcr(inner_fd);
+    sync_pty_winsize(libc::STDIN_FILENO, inner_fd);
+
+    let mut fds = [
+        libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd { fd: inner_fd, events: libc::POLLIN, revents: 0 },
+    ];
+    let mut buf = [0u8; 4096];
     let mut stop_sent_at: Option<Instant> = None;
+
     loop {
-        if SHIM_STOP_REQUESTED.load(Ordering::Relaxed) {
+        if EXEC_WINCH_REQUESTED.swap(false, Ordering::Acquire) {
+            sync_pty_winsize(libc::STDIN_FILENO, inner_fd);
+        }
+
+        if SHIM_STOP_REQUESTED.load(Ordering::Acquire) {
             if let Some(sent_at) = stop_sent_at {
                 if sent_at.elapsed() >= Duration::from_secs(2) {
                     let _ = kill(pid, NixSignal::SIGKILL);
@@ -1028,16 +1072,134 @@ fn exec_tenant(args: &[OsString]) -> ContainerResult<i32> {
             }
         }
 
-        match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
-            Ok(WaitStatus::StillAlive) => {
-                std::thread::sleep(Duration::from_millis(25));
+        fds[0].revents = 0;
+        fds[1].revents = 0;
+        // SAFETY: fds points to a valid 2-element pollfd array.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 25) };
+        if ready > 0 {
+            if (fds[0].revents & libc::POLLIN) != 0 {
+                // SAFETY: buf is a valid writable byte slice.
+                let n =
+                    unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len()) };
+                if n > 0 {
+                    if !write_all_raw(inner_fd, &buf[..n as usize]) {
+                        fds[0].fd = -1;
+                    }
+                } else if n == 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+                {
+                    SHIM_STOP_REQUESTED.store(true, Ordering::Release);
+                    fds[0].fd = -1;
+                }
+            } else if (fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+                SHIM_STOP_REQUESTED.store(true, Ordering::Release);
+                fds[0].fd = -1;
             }
-            Ok(WaitStatus::Exited(_, code)) => return Ok(code),
-            Ok(WaitStatus::Signaled(_, sig, _)) => return Ok(128 + sig as i32),
+
+            if (fds[1].revents & libc::POLLIN) != 0 {
+                // SAFETY: buf is a valid writable byte slice.
+                let n = unsafe { libc::read(inner_fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if n > 0 {
+                    if !write_all_raw(libc::STDOUT_FILENO, &buf[..n as usize]) {
+                        SHIM_STOP_REQUESTED.store(true, Ordering::Release);
+                        fds[1].fd = -1;
+                    }
+                } else if n == 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+                {
+                    fds[1].fd = -1;
+                }
+            } else if (fds[1].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+                fds[1].fd = -1;
+            }
+        }
+
+        match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::StillAlive) => {}
+            Ok(WaitStatus::Exited(_, code)) => {
+                drain_pty_to_stdout(inner_fd);
+                return Ok(code);
+            }
+            Ok(WaitStatus::Signaled(_, sig, _)) => {
+                drain_pty_to_stdout(inner_fd);
+                return Ok(128 + sig as i32);
+            }
             Ok(_) => {}
             Err(Errno::EINTR) => {}
-            Err(Errno::ECHILD) => return Ok(0),
+            Err(Errno::ECHILD) => {
+                drain_pty_to_stdout(inner_fd);
+                return Ok(0);
+            }
             Err(e) => return Err(ContainerError::Io(std::io::Error::from(e))),
+        }
+    }
+}
+
+fn set_fd_raw_mode(fd: libc::c_int) {
+    // SAFETY: termios is POD and initialized by tcgetattr before modification.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut t) == 0 {
+            libc::cfmakeraw(&mut t);
+            let _ = libc::tcsetattr(fd, libc::TCSANOW, &t);
+        }
+    }
+}
+
+fn enable_pty_onlcr(fd: libc::c_int) {
+    // SAFETY: termios is POD and initialized by tcgetattr before modification.
+    unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut t) == 0 {
+            t.c_oflag |= libc::OPOST | libc::ONLCR;
+            let _ = libc::tcsetattr(fd, libc::TCSANOW, &t);
+        }
+    }
+}
+
+fn sync_pty_winsize(src_fd: libc::c_int, dst_fd: libc::c_int) {
+    // SAFETY: winsize is POD; TIOCGWINSZ reads from src_fd and TIOCSWINSZ applies to dst_fd.
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(src_fd, libc::TIOCGWINSZ, &mut ws) == 0 && (ws.ws_row > 0 || ws.ws_col > 0) {
+            let _ = libc::ioctl(dst_fd, libc::TIOCSWINSZ, &ws);
+        }
+    }
+}
+
+fn write_all_raw(fd: libc::c_int, mut data: &[u8]) -> bool {
+    while !data.is_empty() {
+        // SAFETY: data points to a valid readable byte slice.
+        let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+        if n > 0 {
+            data = &data[n as usize..];
+        } else if n < 0 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            if err == Some(libc::EINTR) {
+                continue;
+            }
+            return false;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn drain_pty_to_stdout(inner_fd: libc::c_int) {
+    let mut pfd = libc::pollfd { fd: inner_fd, events: libc::POLLIN, revents: 0 };
+    let mut buf = [0u8; 4096];
+    for _ in 0..32 {
+        pfd.revents = 0;
+        // SAFETY: pfd is a valid single pollfd.
+        let ready = unsafe { libc::poll(&mut pfd, 1, 10) };
+        if ready <= 0 || (pfd.revents & libc::POLLIN) == 0 {
+            break;
+        }
+        // SAFETY: buf is a valid writable byte slice.
+        let n = unsafe { libc::read(inner_fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 || !write_all_raw(libc::STDOUT_FILENO, &buf[..n as usize]) {
+            break;
         }
     }
 }
@@ -1353,5 +1515,63 @@ mod tests {
         assert!(!bundle_dir.exists());
         assert!(!log_dir.exists());
         assert_eq!(runtime.logs("app1", None).await, "");
+    }
+
+    #[test]
+    fn exec_pty_helpers_configure_raw_mode_onlcr_and_winsize() {
+        use super::{enable_pty_onlcr, set_fd_raw_mode, sync_pty_winsize};
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+
+        let open_pair = || -> (OwnedFd, OwnedFd) {
+            unsafe {
+                let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+                assert!(m >= 0);
+                let master = OwnedFd::from_raw_fd(m);
+                assert_eq!(libc::grantpt(master.as_raw_fd()), 0);
+                assert_eq!(libc::unlockpt(master.as_raw_fd()), 0);
+                let mut name = [0 as libc::c_char; 128];
+                assert_eq!(libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()), 0);
+                let s = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+                assert!(s >= 0);
+                (master, OwnedFd::from_raw_fd(s))
+            }
+        };
+
+        let (outer_m, outer_s) = open_pair();
+        let (inner_m, _inner_s) = open_pair();
+
+        // 1. Raw mode clears ISIG / ICANON / ECHO so Ctrl+C (0x03) passes through untouched.
+        set_fd_raw_mode(outer_s.as_raw_fd());
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(outer_s.as_raw_fd(), &mut t), 0);
+            assert_eq!(t.c_lflag & (libc::ISIG | libc::ICANON | libc::ECHO), 0);
+        }
+
+        // 2. enable_pty_onlcr restores OPOST | ONLCR even after raw mode cleared it.
+        set_fd_raw_mode(inner_m.as_raw_fd());
+        enable_pty_onlcr(inner_m.as_raw_fd());
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(inner_m.as_raw_fd(), &mut t), 0);
+            assert_eq!(t.c_oflag & (libc::OPOST | libc::ONLCR), libc::OPOST | libc::ONLCR);
+        }
+
+        // 3. sync_pty_winsize propagates rows/cols from outer PTY to inner PTY.
+        unsafe {
+            let ws = libc::winsize {
+                ws_row: 42,
+                ws_col: 132,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            assert_eq!(libc::ioctl(outer_m.as_raw_fd(), libc::TIOCSWINSZ, &ws), 0);
+        }
+        sync_pty_winsize(outer_s.as_raw_fd(), inner_m.as_raw_fd());
+        unsafe {
+            let mut got: libc::winsize = std::mem::zeroed();
+            assert_eq!(libc::ioctl(inner_m.as_raw_fd(), libc::TIOCGWINSZ, &mut got), 0);
+            assert_eq!((got.ws_row, got.ws_col), (42, 132));
+        }
     }
 }

@@ -225,9 +225,40 @@ mod sys_service {
             }
         }
         delayed_subscription().await;
+        ctrl_c_and_sigpipe().await;
         service_disconnect("streaming", "while :; do printf '\\nREADY %s\\n' \"$$\"; done\n").await;
         // Block in the shell builtin so no later prompt or output can reveal a disconnect.
         service_disconnect("idle", "printf '\\nREADY %s\\n' \"$$\"; read -r unused\n").await;
+    }
+
+    async fn ctrl_c_and_sigpipe() {
+        let baseline = resources();
+        let (session, mut channel, process) = idle_shell(End::Exit).await;
+
+        // Start a foreground sleep, interrupt it with Ctrl+C (0x03), and verify
+        // the shell stays alive and executes the next command.
+        send(&channel, "sh -c 'printf \"\\nSLEEPING\\n\"; exec sleep 30'\n").await;
+        assert_eq!(read_marker(&mut channel, "SLEEPING").await, "");
+        send(&channel, "\x03").await;
+        // Wait briefly so the TTY line discipline processes VINTR and flushes
+        // before sending the next command.
+        sleep(Duration::from_millis(100)).await;
+        send(&channel, "printf '\\nALIVE\\n'\n").await;
+        assert_eq!(read_marker(&mut channel, "ALIVE").await, "");
+
+        // Verify SIGPIPE was reset to SIG_DFL so a broken pipeline terminates promptly.
+        send(&channel, "yes | head -n 1 >/dev/null; printf '\\nPIPE_OK\\n'\n").await;
+        assert_eq!(read_marker(&mut channel, "PIPE_OK").await, "");
+
+        send(&channel, "exit\n").await;
+        timeout(DEADLINE, async {
+            while let PtyOutMessage::Data { .. } = channel.out_events.recv().await.unwrap() {}
+            channel.input_events.closed().await;
+            wait_for_cleanup(&process, baseline).await;
+        })
+        .await
+        .expect("ctrl_c_and_sigpipe shell did not exit cleanly");
+        drop(session);
     }
 
     async fn delayed_subscription() {

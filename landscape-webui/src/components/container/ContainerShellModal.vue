@@ -124,6 +124,7 @@ function handleDisconnect() {
     preset="card"
     style="width: 880px; max-width: 96vw"
     :bordered="false"
+    :close-on-esc="false"
     :title="
       t('container.shell.title', {
         name: activeSession?.containerName ?? '',

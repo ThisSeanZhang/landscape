@@ -174,6 +174,7 @@ pub(super) fn spawn_on_pty(cmd: &PtyCommand, slave: &OwnedFd) -> io::Result<Chil
                 libc::SIGQUIT,
                 libc::SIGTERM,
                 libc::SIGALRM,
+                libc::SIGPIPE,
             ] {
                 libc::signal(sig, libc::SIG_DFL);
             }
