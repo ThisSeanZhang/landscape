@@ -39,7 +39,7 @@ pub mod image;
 pub use landscape_container::runtime::try_exec_helper_from_env;
 
 use crate::sys_service::route::IpRouteService;
-use crate::sys_service::web_pty::LandscapePtySession;
+use crate::sys_service::web_pty::{LandscapePtySession, PtyCommand};
 use image::ContainerImagePullManager;
 
 const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1044,7 +1044,7 @@ impl LandscapeContainerService {
                 ContainerApiError::StartFailed
             })?;
 
-        let mut cmd = portable_pty::CommandBuilder::new(helper_exe);
+        let mut cmd = PtyCommand::new(helper_exe);
         cmd.args(helper_args);
         cmd.env("TERM", "xterm-256color");
 

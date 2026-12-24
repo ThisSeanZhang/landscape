@@ -88,9 +88,6 @@ tracing-appender = { workspace = true }
 
 sysctl = { workspace = true }
 
-portable-pty = { workspace = true }
-# pseudoterminal = { version = "0.2.1", features = ["non-blocking"] }
-
 etherparse = { workspace = true }
 [dependencies.pnet]
 workspace = true
