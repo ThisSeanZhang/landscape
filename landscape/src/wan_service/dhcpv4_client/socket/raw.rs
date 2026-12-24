@@ -7,18 +7,18 @@ use std::net::Ipv4Addr;
 use std::os::fd::FromRawFd;
 use std::sync::Arc;
 use tokio::io::unix::AsyncFd;
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 
 use super::frame::build_raw_frame;
 
 const DHCP4_CTRL_RX_CAP: usize = 256;
 
-/// Initial-phase DHCPv4 transport: TX via a TX-only `AF_PACKET` socket
+/// Broadcast DHCPv4 transport: TX via a TX-only `AF_PACKET` socket
 /// (`sll_protocol = 0`, zero RX/clone overhead) and RX via the global
 /// [`WanCtrlHub`] ringbuf demultiplexer.
 pub(crate) struct RawPacketSocket {
     tx: AsyncFd<Socket>,
-    rx: mpsc::Receiver<CtrlFrame>,
+    pub(super) rx: Mutex<mpsc::Receiver<CtrlFrame>>,
     _sub_guard: CtrlSubGuard,
     ifindex: u32,
     vlan_encap: VlanEncap,
@@ -54,7 +54,7 @@ impl RawPacketSocket {
 
         Ok(Self {
             tx: AsyncFd::new(socket)?,
-            rx,
+            rx: Mutex::new(rx),
             _sub_guard: sub_guard,
             ifindex,
             vlan_encap,
@@ -71,7 +71,7 @@ impl RawPacketSocket {
     ) -> io::Result<()> {
         let plain = build_raw_frame(
             self.mac,
-            Ipv4Addr::UNSPECIFIED,
+            msg.ciaddr(),
             dest_ip,
             self.client_port,
             self.server_port,
@@ -96,13 +96,6 @@ impl RawPacketSocket {
                 }
                 Err(_would_block) => continue,
             }
-        }
-    }
-
-    pub(crate) async fn recv_frame(&mut self) -> io::Result<Vec<u8>> {
-        match self.rx.recv().await {
-            Some(frame) => Ok(frame.data.to_vec()),
-            None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "wan_ctrl_hub channel closed")),
         }
     }
 }
