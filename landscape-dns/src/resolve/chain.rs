@@ -2,13 +2,7 @@ use std::{future::Future, time::Duration};
 
 use hickory_proto::{
     op::ResponseCode,
-    rr::{
-        RData, Record, RecordType,
-        rdata::{
-            HTTPS,
-            svcb::{SVCB, SvcParamKey},
-        },
-    },
+    rr::{RData, Record, RecordType, rdata::svcb::SvcParamKey},
 };
 use landscape_common::{
     domain::dns::error::{DnsResult, DnsServiceError},
@@ -22,9 +16,9 @@ use crate::{
     resolve::{
         RuntimeSnapshot,
         answer::{DnsAnswer, DnsQueryAnswer},
-        cache::CacheHandle,
+        cache::{CacheHandle, CacheHit},
         local::{LocalAnswer, LocalResolver},
-        redirect::RedirectAnswer,
+        redirect::RedirectMatch,
         rule::DNSResolveRuntime,
     },
 };
@@ -67,9 +61,9 @@ impl<'a> ResolveChain<'a> {
         &self,
         domain: &ParsedDomain,
         query_type: RecordType,
-    ) -> Option<RedirectAnswer> {
-        self.runtime.redirect_engine.lookup(
-            domain,
+    ) -> Option<RedirectMatch<'_>> {
+        self.runtime.redirect_engine.select(
+            domain.name(),
             query_type,
             self.local_resolver.local_answer_provider(),
         )
@@ -116,9 +110,8 @@ impl<'a> ResolveChain<'a> {
     /// The live query path: redirect → local classification → cache/upstream.
     pub async fn resolve(&self, domain: &ParsedDomain, query_type: RecordType) -> DnsQueryAnswer {
         // (1) Redirect (global check first)
-        if let Some(answer) = self.stage_redirect(domain, query_type) {
-            let response_code = answer.response_code();
-            return DnsQueryAnswer::local(answer.records, answer.outcome, response_code);
+        if let Some(redirect) = self.stage_redirect(domain, query_type) {
+            return redirect.answer(domain, query_type);
         }
 
         // (2) Local classification (blocked TLDs, localhost, local zone,
@@ -140,16 +133,27 @@ impl<'a> ResolveChain<'a> {
         domain: &ParsedDomain,
         query_type: RecordType,
     ) -> DnsQueryAnswer {
-        if let Some((mut dns, filter)) = self.runtime.cache.lookup(domain, query_type).await {
-            let filtered = is_type_filtered(query_type, &filter);
-            let outcome = if dns.response_code == ResponseCode::NXDomain {
+        if let Some(hit) = self.runtime.cache.lookup(domain, query_type).await {
+            let cached = &hit.item.answer;
+            let filtered = is_type_filtered(query_type, &hit.item.filter);
+            let outcome = if cached.response_code == ResponseCode::NXDomain {
                 DnsOutcome::NxDomain
             } else if filtered {
                 DnsOutcome::Filter
             } else {
                 DnsOutcome::Hit
             };
-            dns.records = if filtered { vec![] } else { filter_result(dns.records, &filter) };
+            let mut soa = cached.soa.clone();
+            if let Some(record) = &mut soa {
+                record.ttl = hit.ttl;
+            }
+            let dns = DnsAnswer {
+                records: cached_records(&hit, filtered, &hit.item.filter),
+                response_code: cached.response_code,
+                truncated: cached.truncated,
+                is_negative: cached.is_negative,
+                soa,
+            };
             return DnsQueryAnswer { dns, outcome, authoritative: false };
         }
 
@@ -197,7 +201,11 @@ impl<'a> ResolveChain<'a> {
         let mut result = CheckChainDnsResult::default();
 
         // (1) Redirect
-        if let Some(answer) = self.stage_redirect(domain, query_type) {
+        if let Some(answer) = self.runtime.redirect_engine.lookup(
+            domain,
+            query_type,
+            self.local_resolver.local_answer_provider(),
+        ) {
             result.redirect_id = answer.redirect_id;
             result.dynamic_redirect_source = answer.dynamic_redirect_source;
             result.records = Some(crate::to_common_records(answer.records));
@@ -341,13 +349,19 @@ impl<'a> ResolveChain<'a> {
         query_type: RecordType,
         apply_filter: bool,
     ) {
-        if let Some((answer, filter)) = cache.lookup(domain, query_type).await {
-            result.query_filtered |= is_type_filtered(query_type, &filter);
+        if let Some(hit) = cache.lookup(domain, query_type).await {
+            let filter = &hit.item.filter;
+            let filtered = is_type_filtered(query_type, filter);
+            result.query_filtered |= filtered;
             if result.rule_filter.is_none() {
                 result.rule_filter = Some(filter.clone());
             }
-            result.cache_records =
-                Some(report_records(answer.records, query_type, apply_filter.then_some(&filter)));
+            let records = if apply_filter {
+                cached_records(&hit, filtered, filter)
+            } else {
+                cached_records(&hit, false, &FilterResult::Unfilter)
+            };
+            result.cache_records = Some(crate::to_common_records(records));
         }
     }
 
@@ -385,50 +399,31 @@ fn report_records(
     crate::to_common_records(records)
 }
 
-fn filter_result(un_filter_records: Vec<Record>, filter: &FilterResult) -> Vec<Record> {
-    if matches!(filter, FilterResult::Unfilter) {
-        return un_filter_records;
+fn cached_records(hit: &CacheHit, filtered: bool, filter: &FilterResult) -> Vec<Record> {
+    if filtered {
+        return Vec::new();
     }
-    un_filter_records
-        .into_iter()
-        .filter(|r| match (r.record_type(), filter) {
-            (RecordType::A, FilterResult::OnlyIPv4) => true,
-            (RecordType::A, FilterResult::OnlyIPv6) => false,
-            (RecordType::AAAA, FilterResult::OnlyIPv4) => false,
-            (RecordType::AAAA, FilterResult::OnlyIPv6) => true,
-            _ => true,
-        })
-        .map(|mut r| {
-            // For HTTPS records, strip ipv4hint/ipv6hint SvcParams
-            // that contradict the IP-version filter, so clients won't
-            // use a hint to bypass the filter.
-            if r.record_type() == RecordType::HTTPS
-                && let RData::HTTPS(https) = r.data.clone()
-            {
-                let key_to_remove = match filter {
-                    FilterResult::OnlyIPv4 => Some(SvcParamKey::Ipv6Hint),
-                    FilterResult::OnlyIPv6 => Some(SvcParamKey::Ipv4Hint),
-                    FilterResult::Unfilter => None,
-                };
-                if let Some(remove_key) = key_to_remove {
-                    let filtered_params: Vec<_> = https
-                        .0
-                        .svc_params
-                        .iter()
-                        .filter(|(k, _)| *k != remove_key)
-                        .cloned()
-                        .collect();
-                    let new_svcb = SVCB::new(
-                        https.0.svc_priority,
-                        https.0.target_name.clone(),
-                        filtered_params,
-                    );
-                    r.data = RData::HTTPS(HTTPS(new_svcb));
-                }
-            }
-            r
-        })
-        .collect()
+    let mut records = filter_result(hit.item.answer.records.clone(), filter);
+    for record in &mut records {
+        record.ttl = hit.ttl;
+    }
+    records
+}
+
+fn filter_result(mut records: Vec<Record>, filter: &FilterResult) -> Vec<Record> {
+    let remove_hint = match filter {
+        FilterResult::Unfilter => return records,
+        FilterResult::OnlyIPv4 => SvcParamKey::Ipv6Hint,
+        FilterResult::OnlyIPv6 => SvcParamKey::Ipv4Hint,
+    };
+    records.retain_mut(|record| {
+        // A disallowed address family may also be advertised by HTTPS.
+        if let RData::HTTPS(https) = &mut record.data {
+            https.0.svc_params.retain(|(key, _)| *key != remove_hint);
+        }
+        !is_type_filtered(record.record_type(), filter)
+    });
+    records
 }
 
 fn is_type_filtered(query_type: RecordType, filter: &FilterResult) -> bool {
@@ -480,6 +475,39 @@ mod tests {
 
         let filtered_none = filter_result(records.clone(), &FilterResult::Unfilter);
         assert_eq!(filtered_none.len(), 2);
+    }
+
+    #[test]
+    fn https_filter_keeps_other_parameters_and_the_original_answer() {
+        use hickory_proto::rr::{
+            Name,
+            rdata::{
+                HTTPS,
+                svcb::{IpHint, SVCB, SvcParamValue},
+            },
+        };
+        use std::net::Ipv6Addr;
+
+        let params = vec![
+            (SvcParamKey::Port, SvcParamValue::Port(8443)),
+            (SvcParamKey::Ipv4Hint, SvcParamValue::Ipv4Hint(IpHint(vec![A(Ipv4Addr::LOCALHOST)]))),
+            (
+                SvcParamKey::Ipv6Hint,
+                SvcParamValue::Ipv6Hint(IpHint(vec![AAAA(Ipv6Addr::LOCALHOST)])),
+            ),
+        ];
+        let record = Record::from_rdata(
+            Name::root(),
+            60,
+            RData::HTTPS(HTTPS(SVCB::new(1, Name::root(), params.clone()))),
+        );
+        for (filter, retained) in [(FilterResult::OnlyIPv4, 1), (FilterResult::OnlyIPv6, 2)] {
+            let records = filter_result(vec![record.clone()], &filter);
+            let RData::HTTPS(https) = &records[0].data else { panic!("expected HTTPS") };
+            assert_eq!(https.0.svc_params, [params[0].clone(), params[retained].clone()]);
+        }
+        let RData::HTTPS(https) = record.data else { panic!("expected HTTPS") };
+        assert_eq!(https.0.svc_params, params);
     }
 
     #[test]

@@ -1,16 +1,26 @@
 use std::sync::Arc;
 
-use landscape_common::domain::dns::rule::DomainConfig;
+use landscape_common::domain::dns::{
+    domain::normalize_domain_string,
+    rule::{DomainConfig, DomainMatchType},
+};
 
 use crate::domain::ParsedDomain;
 
 pub use landscape_core::geo_cache::DomainMatcher;
 
 #[derive(Debug)]
+pub(super) struct Literal {
+    pub name: Arc<str>,
+    pub subdomains: bool,
+}
+
+#[derive(Debug)]
 pub struct RuntimeRuleMatcher {
-    manual: Option<DomainMatcher>,
-    positive_geo: Vec<Arc<DomainMatcher>>,
-    negative_geo: Vec<Arc<DomainMatcher>>,
+    pub(super) literals: Box<[Literal]>,
+    patterns: Option<Box<DomainMatcher>>,
+    positive_geo: Box<[Arc<DomainMatcher>]>,
+    negative_geo: Box<[Arc<DomainMatcher>]>,
     match_all: bool,
 }
 
@@ -21,17 +31,52 @@ impl RuntimeRuleMatcher {
         negative_geo: Vec<Arc<DomainMatcher>>,
         match_all: bool,
     ) -> Self {
+        // A Full/Domain-only rule needs no regex/keyword automata. Keep its
+        // normalized strings shareable with the engine-wide literal index.
+        let mut literals = Vec::new();
+        let mut patterns = Vec::new();
+        for config in manual {
+            match config.match_type {
+                DomainMatchType::Full | DomainMatchType::Domain => {
+                    let subdomains = config.match_type == DomainMatchType::Domain;
+                    let name = normalize_domain_string(config.value);
+                    if subdomains && !name.is_ascii() {
+                        tracing::warn!(%name, "skipped non-ascii domain rule");
+                        continue;
+                    }
+                    literals.push(Literal { name: name.into(), subdomains });
+                }
+                DomainMatchType::Plain | DomainMatchType::Regex => patterns.push(config),
+            }
+        }
         Self {
-            manual: (!manual.is_empty()).then(|| DomainMatcher::new(manual)),
-            positive_geo,
-            negative_geo,
+            literals: literals.into_boxed_slice(),
+            patterns: (!patterns.is_empty()).then(|| Box::new(DomainMatcher::new(patterns))),
+            positive_geo: positive_geo.into_boxed_slice(),
+            negative_geo: negative_geo.into_boxed_slice(),
             match_all,
         }
     }
 
-    /// Per-query hot path: no re-normalization, matching against the
-    /// precomputed forms of [`crate::domain::ParsedDomain`].
-    ///
+    /// Single-rule API. Engines match all literal sources in one index.
+    pub fn is_match(&self, domain: &ParsedDomain) -> bool {
+        let name = domain.name();
+        self.literals.iter().any(|literal| {
+            name == &*literal.name
+                || (literal.subdomains
+                    && name
+                        .strip_suffix(&*literal.name)
+                        .is_some_and(|prefix| prefix.ends_with('.')))
+        }) || self.matches_other_sources(name)
+    }
+
+    pub(super) fn has_other_sources(&self) -> bool {
+        self.match_all
+            || self.patterns.is_some()
+            || !self.positive_geo.is_empty()
+            || !self.negative_geo.is_empty()
+    }
+
     /// Intended semantics for inverse (negative) geo keys: an inverse key is
     /// no longer expanded at compile time into "the union of domains from all
     /// same-name keys except the excluded one". Instead it matches at runtime
@@ -44,18 +89,12 @@ impl RuntimeRuleMatcher {
     /// everything" behavior below only exists when this struct is constructed
     /// directly (e.g. in tests) and must not be reintroduced through the
     /// builder.
-    pub fn is_match(&self, domain: &ParsedDomain) -> bool {
-        if self.match_all {
-            return true;
-        }
-
-        self.manual.as_ref().is_some_and(|matcher| matcher.is_match_normalized(domain.name()))
-            || self.positive_geo.iter().any(|matcher| matcher.is_match_normalized(domain.name()))
+    pub(super) fn matches_other_sources(&self, name: &str) -> bool {
+        self.match_all
+            || self.patterns.as_ref().is_some_and(|matcher| matcher.is_match_normalized(name))
+            || self.positive_geo.iter().any(|matcher| matcher.is_match_normalized(name))
             || (!self.negative_geo.is_empty()
-                && !self
-                    .negative_geo
-                    .iter()
-                    .any(|matcher| matcher.is_match_normalized(domain.name())))
+                && !self.negative_geo.iter().any(|matcher| matcher.is_match_normalized(name)))
     }
 }
 
