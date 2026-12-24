@@ -12,10 +12,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::batch::Batch;
-use super::flow::{
-    FlowCache, IfaceRealtimeCache, cleanup_flow_cache, finalize_all_flows, process_connect_metric,
-    second_ring_capacity, second_window_ms,
-};
+use super::flow::{FlowCache, second_ring_capacity, second_window_ms};
 use crate::runtime::WriteQueueStats;
 
 /// 聚合 worker 投递批次给对应 writer 的类型化通道。
@@ -90,7 +87,7 @@ fn flush_connect_batch(writer_tx: &ConnectBatchTx, stats: &WriteQueueStats, pend
         return;
     }
     // 常规攒批路径用 try_send:队列满时批次被直接丢弃,避免写线程阻塞影响
-    // 聚合实时性。shutdown 收尾路径(尤其 finalize_all_flows 结果)不经过这里,
+    // 聚合实时性。shutdown 收尾路径(尤其 finalize_all 结果)不经过这里,
     // 由 flush_connect_batch_on_shutdown 用 send().await(5s 超时)兜底。
     if writer_tx.try_send(std::mem::take(pending)).is_err() {
         stats.dropped();
@@ -112,14 +109,17 @@ async fn flush_connect_batch_on_shutdown(
     }
 }
 
+// Bound the time readers wait for a write lock. recv_many returns immediately
+// with whatever is available, even for a single report.
+const INGEST_BATCH: usize = 16;
+
 /// Connect 聚合 worker:逐条聚合(flow cache 状态机)→ 攒批 → 投递 connect writer 队列。
-pub(crate) async fn run_connect_worker(
+pub(super) async fn run_connect_worker(
     mut connect_rx: mpsc::Receiver<ConnectMetric>,
     writer_tx: Option<ConnectBatchTx>,
     queue_stats: WriteQueueStats,
     config: ConnectMetricRuntimeConfig,
-    flow_cache: FlowCache,
-    iface_realtime: IfaceRealtimeCache,
+    flow_cache: Arc<FlowCache>,
     shutdown: CancellationToken,
 ) {
     let cleanup_interval_duration = Duration::from_secs(config.store.cleanup_interval_secs.max(1));
@@ -137,16 +137,7 @@ pub(crate) async fn run_connect_worker(
     flush_interval.tick().await;
 
     let mut pending = Batch::default();
-    let ingest = |metric, pending: &mut Batch| {
-        process_connect_metric(
-            &flow_cache,
-            &iface_realtime,
-            metric,
-            second_window,
-            second_ring_cap,
-            writer_tx.as_ref().map(|_| pending),
-        )
-    };
+    let mut reports = Vec::with_capacity(INGEST_BATCH);
 
     let writer_closed = async {
         match &writer_tx {
@@ -163,9 +154,7 @@ pub(crate) async fn run_connect_worker(
             _ = &mut writer_closed => break,
             _ = cleanup_interval.tick() => {
                 let now_ms = now_ms();
-                let flow_stats = cleanup_flow_cache(
-                    &flow_cache,
-                    &iface_realtime,
+                let flow_stats = flow_cache.write().cleanup(
                     now_ms,
                     second_window,
                     writer_tx.as_ref().map(|_| &mut pending),
@@ -185,11 +174,19 @@ pub(crate) async fn run_connect_worker(
             _ = flush_interval.tick(), if writer_tx.is_some() => {
                 if let Some(tx) = &writer_tx { flush_connect_batch(tx, &queue_stats, &mut pending); }
             }
-            msg_opt = connect_rx.recv() => {
-                let Some(metric) = msg_opt else { break };
-                ingest(metric, &mut pending);
-                if let Some(tx) = &writer_tx && pending.op_count() >= write_batch_size {
-                    flush_connect_batch(tx, &queue_stats, &mut pending);
+            received = connect_rx.recv_many(&mut reports, INGEST_BATCH) => {
+                if received == 0 { break; }
+                let mut table = flow_cache.write();
+                for metric in reports.drain(..) {
+                    table.process(
+                        metric,
+                        second_window,
+                        second_ring_cap,
+                        writer_tx.as_ref().map(|_| &mut pending),
+                    );
+                    if let Some(tx) = &writer_tx && pending.op_count() >= write_batch_size {
+                        flush_connect_batch(tx, &queue_stats, &mut pending);
+                    }
                 }
             }
         }
@@ -198,7 +195,12 @@ pub(crate) async fn run_connect_worker(
     connect_rx.close();
     // Drain accepted events without waiting for producers that still hold send permits.
     while let Ok(metric) = connect_rx.try_recv() {
-        ingest(metric, &mut pending);
+        flow_cache.write().process(
+            metric,
+            second_window,
+            second_ring_cap,
+            writer_tx.as_ref().map(|_| &mut pending),
+        );
         if let Some(tx) = &writer_tx
             && pending.op_count() >= write_batch_size
         {
@@ -209,16 +211,15 @@ pub(crate) async fn run_connect_worker(
     let Some(tx) = &writer_tx else { return };
     flush_connect_batch_on_shutdown(tx, &queue_stats, &mut pending).await;
 
-    pending = finalize_all_flows(&flow_cache, &iface_realtime);
+    pending = flow_cache.write().finalize_all();
     flush_connect_batch_on_shutdown(tx, &queue_stats, &mut pending).await;
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Mutex, RwLock};
 
     use landscape_common::system::config::{ConnectMetricConfig, RuntimeConfigSource};
     use landscape_common::system::metric::connect::ConnectStatusType;
@@ -233,10 +234,6 @@ mod tests {
         config.store.cleanup_interval_secs = 3600;
         config.store.write_flush_interval_secs = 3600;
         config
-    }
-
-    fn test_caches() -> (FlowCache, IfaceRealtimeCache) {
-        (Arc::new(RwLock::new(HashMap::new())), Arc::new(RwLock::new(HashMap::new())))
     }
 
     fn connect_metric(cpu_id: u32, report_time: u64, ingress_bytes: u64) -> ConnectMetric {
@@ -376,14 +373,12 @@ mod tests {
     async fn writer_exit_closes_connect_ingress() {
         let (tx, rx) = mpsc::channel(8);
         let (writer, reader) = mpsc::channel(1);
-        let (flows, ifaces) = test_caches();
         let worker = tokio::spawn(run_connect_worker(
             rx,
             Some(writer),
             WriteQueueStats::default(),
             test_config(),
-            flows,
-            ifaces,
+            Arc::default(),
             CancellationToken::new(),
         ));
         drop(reader);
@@ -455,14 +450,12 @@ mod tests {
     async fn connect_worker_flushes_batches_at_size_threshold() {
         let (connect_tx, connect_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (writer_tx, mut writer_rx) = mpsc::channel::<Batch>(16);
-        let (flow, iface_realtime) = test_caches();
         let worker = tokio::spawn(run_connect_worker(
             connect_rx,
             Some(writer_tx),
             WriteQueueStats::default(),
             test_config(),
-            flow.clone(),
-            iface_realtime,
+            Arc::default(),
             CancellationToken::new(),
         ));
 
@@ -491,14 +484,12 @@ mod tests {
         let shutdown = CancellationToken::new();
         shutdown.cancel();
         let stats = WriteQueueStats::default();
-        let (flows, ifaces) = test_caches();
         let worker = tokio::spawn(run_connect_worker(
             connect_rx,
             Some(writer_tx),
             stats.clone(),
             test_config(),
-            flows,
-            ifaces,
+            Arc::default(),
             shutdown,
         ));
 
@@ -517,7 +508,7 @@ mod tests {
     async fn connect_worker_shutdown_flushes_pending_and_exits() {
         let (connect_tx, connect_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (writer_tx, mut writer_rx) = mpsc::channel::<Batch>(16);
-        let (flow, iface_realtime) = test_caches();
+        let flow = Arc::new(FlowCache::default());
         let shutdown = CancellationToken::new();
 
         let mut config = test_config();
@@ -528,17 +519,17 @@ mod tests {
             WriteQueueStats::default(),
             config,
             flow.clone(),
-            iface_realtime,
             shutdown.clone(),
         ));
 
-        connect_tx.send(closed_metric(1, 60_000, 100)).await.unwrap();
+        let report = closed_metric(1, 60_000, 100);
+        let key = report.key();
+        connect_tx.send(report).await.unwrap();
 
         // 等待 worker 消费消息并写入 flow cache,确保 metric 进入 pending 后才触发 shutdown。
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let flow_len = flow.read().expect("metric flow cache poisoned").len();
-            if flow_len == 1 {
+            if !flow.second_points_by_key(&key, 0).is_empty() {
                 break;
             }
             assert!(tokio::time::Instant::now() < deadline, "timed out waiting for ingest");

@@ -1,6 +1,5 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::error::DbError;
@@ -17,15 +16,14 @@ use crate::runtime::{CHANNEL_CAPACITY, Workers};
 
 pub(crate) mod batch;
 pub(crate) mod flow;
+mod history;
+mod realtime;
 #[cfg(feature = "metric-persistent")]
 pub(crate) mod store;
 pub(crate) mod worker;
 
 use batch::Batch;
-use flow::{
-    FlowCache, IfaceRealtimeCache, collect_connect_infos, collect_realtime_iface_stats,
-    collect_realtime_ip_stats, second_points_by_key, second_window_ms,
-};
+use flow::{FlowCache, second_window_ms};
 #[cfg(feature = "metric-persistent")]
 use store::ConnectStore;
 use worker::ConnectMetricSink;
@@ -34,8 +32,7 @@ pub struct ConnectMetricEngine {
     sink: Option<Arc<dyn ConnectMetricSink>>,
     connect_tx: Option<mpsc::Sender<ConnectMetric>>,
     workers: Workers,
-    flow_cache: FlowCache,
-    iface_realtime: IfaceRealtimeCache,
+    flow_cache: Arc<FlowCache>,
     second_window_ms: u64,
 }
 
@@ -45,8 +42,7 @@ impl ConnectMetricEngine {
             sink: None,
             connect_tx: None,
             workers: Workers::default(),
-            flow_cache: Arc::new(RwLock::new(HashMap::new())),
-            iface_realtime: Arc::new(RwLock::new(HashMap::new())),
+            flow_cache: Arc::default(),
             second_window_ms: 0,
         }
     }
@@ -94,7 +90,6 @@ impl ConnectMetricEngine {
                 stats,
                 config,
                 self.flow_cache.clone(),
-                self.iface_realtime.clone(),
                 self.workers.stop.clone(),
             ),
         );
@@ -119,15 +114,15 @@ impl ConnectMetricEngine {
     }
 
     pub async fn connect_infos(&self) -> Vec<ConnectRealtimeStatus> {
-        collect_connect_infos(&self.flow_cache, now_ms())
+        self.flow_cache.connect_infos(now_ms())
     }
 
     pub async fn get_realtime_ip_stats(&self, is_src: bool) -> Vec<IpRealtimeStat> {
-        collect_realtime_ip_stats(&self.flow_cache, now_ms(), is_src)
+        self.flow_cache.ip_stats(now_ms(), is_src)
     }
 
     pub async fn get_realtime_iface_stats(&self) -> Vec<IfaceRealtimeStat> {
-        collect_realtime_iface_stats(&self.iface_realtime, now_ms())
+        self.flow_cache.iface_stats(now_ms())
     }
 
     pub async fn query_metric_by_key(
@@ -137,7 +132,7 @@ impl ConnectMetricEngine {
     ) -> Result<Vec<ConnectMetricPoint>, DbError> {
         if resolution == MetricResolution::Second {
             let cutoff = now_ms().saturating_sub(self.second_window_ms);
-            return Ok(second_points_by_key(&self.flow_cache, &key, cutoff));
+            return Ok(self.flow_cache.second_points_by_key(&key, cutoff));
         }
         match &self.sink {
             Some(sink) => sink.query_metric_by_key(key, resolution).await,
