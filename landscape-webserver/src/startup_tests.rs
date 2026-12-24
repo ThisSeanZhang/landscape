@@ -1,6 +1,9 @@
+use std::path::Path;
+
 use landscape_common::database::store::InternalConfigStore;
 use landscape_common::{
-    INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, VERSION,
+    INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, LANDSCAPE_DB_SQLITE_NAME,
+    LANDSCAPE_DEFAULT_LAN_NAME, VERSION,
     cli::{
         ConfigCliArgs,
         config::{LanIpv6Mode, WanMode},
@@ -8,7 +11,7 @@ use landscape_common::{
     },
     database::store::ConfigStore,
     domain::gateway::{GatewayRuleConfigError, HttpUpstreamRuleConfig, ProxyRequestHeader},
-    domain::iface::{IfaceZoneType, NetworkIfaceConfig},
+    domain::iface::{DeviceKind, DeviceType, IfaceZoneType, NetworkIfaceConfig, SysIface},
     domain::init::{InitConfig, InitConfigError},
     domain::lan::ipv6::{IPv6ServiceMode, PrefixParentSource},
     domain::wan::link::WanLinkVlanConfig,
@@ -16,7 +19,198 @@ use landscape_common::{
 };
 use landscape_database::provider::LandscapeDBServiceProvider;
 
-use super::{StartupError, prepare_startup_init, run_config_cli};
+use super::{
+    AutoInitOutcome, StartupError, StartupFiles, do_auto_init, prepare_startup_init, run_config_cli,
+};
+
+fn physical_iface(name: &str) -> SysIface {
+    SysIface {
+        iface_name: name.into(),
+        index: 2,
+        mac: None,
+        perm_mac: None,
+        dev_type: DeviceType::Ethernet,
+        dev_kind: DeviceKind::UnKnow,
+        dev_status: Default::default(),
+        controller_id: None,
+        carrier: true,
+        netns_id: None,
+        peer_link_id: None,
+        vlan_id: None,
+        is_wireless: false,
+    }
+}
+
+async fn no_discovery() -> Vec<SysIface> {
+    panic!("unexpected interface discovery")
+}
+
+async fn auto_boot(
+    home: &Path,
+    devices: impl Future<Output = Vec<SysIface>>,
+) -> Result<LandscapeDBServiceProvider, StartupError> {
+    auto_boot_with_args(home, WebCommArgs::default(), devices).await
+}
+
+async fn auto_boot_with_args(
+    home: &Path,
+    args: WebCommArgs,
+    devices: impl Future<Output = Vec<SysIface>>,
+) -> Result<LandscapeDBServiceProvider, StartupError> {
+    let (config, files) = StartupFiles::load(
+        home,
+        WebCommArgs { config_dir: Some(home.into()), auto: true, ..args },
+    )?;
+    let auto_init = do_auto_init(home, &config, &files, devices).await?;
+    prepare_startup_init(home, &config, files.init_config, auto_init).await
+}
+
+async fn save_sentinel(provider: &LandscapeDBServiceProvider) -> serde_json::Value {
+    let store = provider.iface_store();
+    store
+        .insert(NetworkIfaceConfig::crate_bridge("br-saved".into(), Some(IfaceZoneType::Lan)))
+        .await
+        .unwrap();
+    let saved = store.list().await.unwrap();
+    assert_eq!(saved.len(), 1);
+    serde_json::to_value(saved).unwrap()
+}
+
+#[tokio::test]
+async fn auto_without_interfaces_preserves_saved_config_on_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let first = auto_boot(home.path(), async { vec![] }).await.unwrap();
+    assert!(home.path().join(LANDSCAPE_DB_SQLITE_NAME).is_file());
+    assert!(home.path().join(INIT_LOCK_FILE_NAME).is_file());
+    assert!(!home.path().join(LAND_CONFIG).exists());
+    let saved = save_sentinel(&first).await;
+    drop(first);
+
+    let second = auto_boot(home.path(), no_discovery()).await.unwrap();
+    assert_eq!(serde_json::to_value(second.iface_store().list().await.unwrap()).unwrap(), saved);
+}
+
+#[tokio::test]
+async fn auto_without_interfaces_does_not_replace_a_custom_database() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("custom.sqlite");
+    let existing = LandscapeDBServiceProvider::file_test_db(&path).await;
+    let saved = save_sentinel(&existing).await;
+    drop(existing);
+    std::fs::write(
+        home.path().join(LAND_CONFIG),
+        format!("[store]\ndatabase_path = 'sqlite://{}?mode=rwc'\n", path.display()),
+    )
+    .unwrap();
+
+    let db = auto_boot(home.path(), async { vec![] }).await.unwrap();
+    assert!(home.path().join(INIT_LOCK_FILE_NAME).is_file());
+    assert_eq!(serde_json::to_value(db.iface_store().list().await.unwrap()).unwrap(), saved);
+}
+
+#[tokio::test]
+async fn auto_without_interfaces_creates_missing_home_for_external_db() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("missing/home");
+    let path = root.path().join("external.sqlite");
+    let existing = LandscapeDBServiceProvider::file_test_db(&path).await;
+    let saved = save_sentinel(&existing).await;
+    drop(existing);
+    let args = WebCommArgs {
+        database_path: Some(format!("sqlite://{}?mode=rwc", path.display())),
+        log_output_in_terminal: Some(true),
+        ..Default::default()
+    };
+
+    assert!(!home.exists());
+    let first = auto_boot_with_args(&home, args.clone(), async { vec![] }).await.unwrap();
+    assert!(home.is_dir());
+    assert!(home.join(INIT_LOCK_FILE_NAME).is_file());
+    assert!(!home.join(LANDSCAPE_DB_SQLITE_NAME).exists());
+    assert_eq!(serde_json::to_value(first.iface_store().list().await.unwrap()).unwrap(), saved);
+    let added = first
+        .iface_store()
+        .insert(NetworkIfaceConfig::crate_bridge("br-new".into(), Some(IfaceZoneType::Lan)))
+        .await
+        .unwrap()
+        .new;
+    drop(first);
+
+    let second = auto_boot_with_args(&home, args, no_discovery()).await.unwrap();
+    let rows =
+        second.iface_store().find_ids(vec!["br-saved".into(), added.name.clone()]).await.unwrap();
+    assert_eq!(serde_json::to_value(rows).unwrap(), serde_json::json!([saved[0], added]));
+}
+
+#[tokio::test]
+async fn deleting_auto_init_lock_still_resets_saved_config() {
+    let home = tempfile::tempdir().unwrap();
+    let mut member = physical_iface("eth0");
+    member.controller_id = Some(3);
+    let first = auto_boot(home.path(), async { vec![member] }).await.unwrap();
+    save_sentinel(&first).await;
+    drop(first);
+
+    let lock = home.path().join(INIT_LOCK_FILE_NAME);
+    std::fs::remove_file(&lock).unwrap();
+    let second = auto_boot(home.path(), no_discovery()).await.unwrap();
+    assert!(second.iface_store().list().await.unwrap().is_empty());
+    assert!(lock.is_file());
+}
+
+#[tokio::test]
+async fn auto_with_eligible_interface_saves_lan_and_dhcp() {
+    let home = tempfile::tempdir().unwrap();
+    let db = auto_boot(home.path(), async { vec![physical_iface("eth0")] }).await.unwrap();
+    assert!(home.path().join(INIT_LOCK_FILE_NAME).is_file());
+    let ifaces = db.iface_store().list().await.unwrap();
+    let networks = db.lan_network_store().list().await.unwrap();
+    let members = db.lan_network_member_store().list().await.unwrap();
+    let dhcp = db.dhcp_v4_server_store().list().await.unwrap();
+    assert_eq!(ifaces.len(), 1);
+    assert_eq!(ifaces[0].name, "eth0");
+    assert_eq!(ifaces[0].zone_type, IfaceZoneType::Lan);
+    assert!(ifaces[0].enable_in_boot);
+    assert_eq!(networks.len(), 1);
+    assert_eq!(networks[0].name, LANDSCAPE_DEFAULT_LAN_NAME);
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].iface_name, "eth0");
+    assert_eq!(members[0].lan_network_id, networks[0].id);
+    assert_eq!(dhcp.len(), 1);
+    assert_eq!(dhcp[0].lan_network_id, networks[0].id);
+}
+
+#[tokio::test]
+async fn auto_failure_does_not_mark_initialization_complete() {
+    let home = tempfile::tempdir().unwrap();
+    // The requested bridge cannot also be one of its physical members.
+    let result =
+        auto_boot(home.path(), async { vec![physical_iface(LANDSCAPE_DEFAULT_LAN_NAME)] }).await;
+    assert!(matches!(result, Err(StartupError::Database(_))));
+    assert!(!home.path().join(INIT_LOCK_FILE_NAME).exists());
+}
+
+#[tokio::test]
+async fn auto_honors_explicit_init_file_only_until_locked() {
+    let home = tempfile::tempdir().unwrap();
+    let init_file = home.path().join(INIT_FILE_NAME);
+    std::fs::write(&init_file, format!("version = '{VERSION}'\n[[ifaces]]\nname = 'from-file'\n"))
+        .unwrap();
+    let db = auto_boot(home.path(), no_discovery()).await.unwrap();
+    let ifaces = db.iface_store().list().await.unwrap();
+    assert_eq!(ifaces.len(), 1);
+    assert_eq!(ifaces[0].name, "from-file");
+    assert!(home.path().join(LAND_CONFIG).is_file());
+    let lock = home.path().join(INIT_LOCK_FILE_NAME);
+    assert!(lock.is_file());
+    drop(db);
+
+    std::fs::write(&lock, "existing lock").unwrap();
+    std::fs::write(init_file, "version = [").unwrap();
+    let restarted = auto_boot(home.path(), no_discovery()).await.unwrap();
+    assert_eq!(restarted.iface_store().list().await.unwrap()[0].name, "from-file");
+    assert_eq!(std::fs::read_to_string(lock).unwrap(), "existing lock");
+}
 
 #[tokio::test]
 async fn generated_single_wan_config_passes_startup_import() {
@@ -163,7 +357,8 @@ async fn assert_invalid_gateway_import_preserves_existing_state(lock_exists: boo
     // A disabled gateway must not allow an invalid imported rule to replace
     // other services' persisted configuration and leave gateway rules unusable.
     assert!(!runtime.gateway.enable);
-    let result = prepare_startup_init(home.path(), &runtime, Some(import)).await;
+    let result =
+        prepare_startup_init(home.path(), &runtime, Some(import), AutoInitOutcome::Skipped).await;
     match result {
         Err(StartupError::InitConfig(InitConfigError::GatewayRuleAt(error))) => {
             assert_eq!(error.index, 0);
