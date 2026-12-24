@@ -9,30 +9,38 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::{Instant, sleep_until};
 
 use super::fsm::{DhcpV4Fsm, FsmAction, FsmEvent, LeaseParams};
 use super::socket::AdaptiveDhcpV4Socket;
 use super::system::{self, AppliedAddr};
 use super::{DhcpV4ClientServiceRuntimeConfig, DhcpV4ClientServices};
 
+const SOCKET_RETRY: Duration = Duration::from_secs(1);
+
 #[async_trait::async_trait]
 pub(crate) trait DhcpV4Io: Send {
-    async fn update_mode(&mut self, is_initial: bool) -> io::Result<()>;
+    fn update_lease(&mut self, ip: Option<Ipv4Addr>) -> io::Result<()>;
+    fn udp_bound(&self) -> bool;
     async fn send(&self, msg: &DhcpV4Message, dest_ip: Ipv4Addr) -> io::Result<()>;
-    async fn recv(&mut self) -> io::Result<DhcpV4Message>;
+    async fn recv(&self) -> io::Result<DhcpV4Message>;
 }
 
 #[async_trait::async_trait]
 impl DhcpV4Io for AdaptiveDhcpV4Socket {
-    async fn update_mode(&mut self, is_initial: bool) -> io::Result<()> {
-        AdaptiveDhcpV4Socket::update_mode(self, is_initial).await
+    fn update_lease(&mut self, ip: Option<Ipv4Addr>) -> io::Result<()> {
+        AdaptiveDhcpV4Socket::update_lease(self, ip)
+    }
+
+    fn udp_bound(&self) -> bool {
+        AdaptiveDhcpV4Socket::udp_bound(self)
     }
 
     async fn send(&self, msg: &DhcpV4Message, dest_ip: Ipv4Addr) -> io::Result<()> {
         AdaptiveDhcpV4Socket::send(self, msg, dest_ip).await
     }
 
-    async fn recv(&mut self) -> io::Result<DhcpV4Message> {
+    async fn recv(&self) -> io::Result<DhcpV4Message> {
         AdaptiveDhcpV4Socket::recv(self).await
     }
 }
@@ -107,46 +115,100 @@ pub(crate) async fn run_with<IO, OPS>(
 
     swap_if_changed(&runtime, fsm.runtime_status().into());
 
-    let mut timer = Box::pin(tokio::time::sleep(Duration::ZERO));
+    let mut deadline = Instant::now();
+    let mut packet: Option<(DhcpV4Message, Ipv4Addr)> = None;
+    let mut waiting_for_udp = false;
     let stop_token = service_status.stop_token();
 
     service_status.just_change_status(ServiceStatus::Running);
     tracing::info!("DHCP V4 Client Running");
 
     'driver: loop {
-        if let Err(e) = io.update_mode(fsm.is_initial_phase()).await {
-            tracing::error!("Failed to update adaptive socket mode: {:?}", e);
-        }
+        let retry_socket = match io.update_lease(fsm.leased_ip()) {
+            Ok(()) => false,
+            Err(e) => {
+                // A failed bind must not disable the other receive path or
+                // postpone the lease timer while waiting to retry.
+                tracing::error!("Failed to update DHCP socket: {e}");
+                true
+            }
+        };
 
-        let (event, from_recv) = tokio::select! {
-            _ = &mut timer => (FsmEvent::TimerFired, false),
+        // The next Renew timer is at or before T2. Within the last 50 ms
+        // the timer wins, even if the UDP bind keeps failing.
+        let retry_delay = if waiting_for_udp {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            (remaining / 2).clamp(Duration::from_millis(50), SOCKET_RETRY)
+        } else {
+            SOCKET_RETRY
+        };
+        let send = async {
+            let Some((msg, dest)) = &packet else { return std::future::pending().await };
+            (*dest, io.send(msg, *dest).await)
+        };
+        let event = tokio::select! {
+            biased;
+            () = stop_token.cancelled() => break,
+            _ = sleep_until(deadline) => FsmEvent::TimerFired,
+            _ = tokio::time::sleep(retry_delay), if retry_socket => continue,
+            (dest, result) = send, if !waiting_for_udp || io.udp_bound() => {
+                match result {
+                    Ok(()) => fsm.on_sent(),
+                    Err(e) => {
+                        tracing::error!("Error sending DHCP packet: {e}");
+                        // A raw subscription error can outlast the UDP bind
+                        // failure. Retry unicast Renew as soon as UDP is ready.
+                        if !dest.is_broadcast() && !io.udp_bound() {
+                            waiting_for_udp = true;
+                            continue;
+                        }
+                    }
+                }
+                packet = None;
+                waiting_for_udp = false;
+                continue;
+            }
             res = io.recv() => match res {
-                Ok(msg) => (FsmEvent::Recv(msg), true),
+                Ok(msg) => FsmEvent::Recv(msg),
                 Err(e) => {
                     tracing::error!("Error receiving packet: {:?}", e);
                     continue;
                 }
             },
-            () = stop_token.cancelled() => break,
         };
 
-        for action in fsm.on_event(event) {
+        // Unrelated packets leave the pending send intact. A valid reply or
+        // timer supersedes it, including a transition to Rebind or expiry.
+        let actions = fsm.on_event(event);
+        if actions.is_empty() {
+            continue;
+        }
+        packet = None;
+        waiting_for_udp = false;
+        let mut actions = actions.into_iter();
+        while let Some(action) = actions.next() {
             match action {
-                FsmAction::Send { msg, dest } => {
-                    if let Err(e) = io.send(&msg, dest).await {
-                        tracing::error!("Error sending DHCP packet: {:?}", e);
-                    }
-                }
-                FsmAction::ScheduleTimer(wait) => {
-                    timer.as_mut().set(tokio::time::sleep(wait));
-                }
+                FsmAction::Send { msg, dest } => packet = Some((msg, dest)),
+                FsmAction::ScheduleTimer(at) => deadline = at,
                 FsmAction::BindLease(params) => {
+                    let applied = Instant::now() < params.expiry && ops.apply_lease(&params).await;
+                    if Instant::now() >= params.expiry {
+                        // Replace the stale T1 timer with normal expiry cleanup and rediscovery.
+                        actions = fsm.on_event(FsmEvent::TimerFired).into_iter();
+                        continue;
+                    }
                     // Never publish an address to NAT or probes if the kernel rejected it.
-                    if !ops.apply_lease(&params).await {
+                    if !applied {
                         break 'driver;
+                    }
+                    if let Some(session) = session.as_ref() {
+                        session.set_v4_lease(Some(WanV4Lease::new(config.ifindex, params.yiaddr)));
                     }
                 }
                 FsmAction::ReleaseLease => {
+                    if let Err(e) = io.update_lease(None) {
+                        tracing::error!("Failed to reset DHCP socket: {e}");
+                    }
                     ops.release().await;
                     if let Some(session) = session.as_ref() {
                         session.set_v4_lease(None);
@@ -156,12 +218,9 @@ pub(crate) async fn run_with<IO, OPS>(
         }
 
         swap_if_changed(&runtime, fsm.runtime_status().into());
-
-        if from_recv && let Some(session) = session.as_ref() {
-            session.set_v4_lease(fsm.leased_ip().map(|ip| WanV4Lease::new(config.ifindex, ip)));
-        }
     }
 
+    drop(io);
     tracing::info!("DHCPv4 Client Stop: {:#?}", service_status);
 
     if let Some(session) = session.as_ref() {
