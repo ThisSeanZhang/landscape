@@ -5,6 +5,10 @@ export default {
   docker_hint: "创建 LAN 后，网桥和成员网卡仍由 Docker 管理。",
   container_bridge_hint:
     "创建 LAN 后，网桥与 IPv4 网关仍由原生容器网络管理，可在此开启 LANv6（PD / ULA）等服务。",
+  source_container: "容器网络",
+  container_bridge: "容器网桥",
+  container_managed_hint:
+    "此 LAN 由原生容器网络自动创建和管理，其网桥、IPv4 网关与生命周期请在「原生容器」页面调整；此处支持配置 LAN IPv6（PD / ULA）等服务。",
   remove: "移除 LAN",
   unsaved: "未保存更改",
   discard: "放弃更改",

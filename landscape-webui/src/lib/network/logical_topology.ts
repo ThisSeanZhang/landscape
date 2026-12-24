@@ -16,7 +16,7 @@ import {
 import {
   type IfaceRealtimeStat,
   type IpRealtimeStat,
-  type LanNetworkMode,
+  type LanNetworkConfig,
   type LanTopology,
   type LanSviStatus,
   type RouteStatusView,
@@ -73,7 +73,12 @@ export interface LogicalLanNetworkData {
   kind: "lan_network";
   networkId: string;
   mode:
-    "vlan" | "bridge" | "direct_iface" | "existing_bridge" | "docker_bridge";
+    | "vlan"
+    | "bridge"
+    | "direct_iface"
+    | "existing_bridge"
+    | "docker_bridge"
+    | "container_bridge";
   ifaceName?: string;
   vid?: number;
   title: string;
@@ -242,9 +247,11 @@ function computeDeviceSpeed(
 
 // A LAN can bind an existing bridge without managing it or its ports.
 function logicalLanMode(
-  mode: LanNetworkMode,
+  network: LanNetworkConfig,
   dev?: NetDev,
 ): LogicalLanNetworkData["mode"] {
+  if (network.source === "container") return "container_bridge";
+  const { mode } = network;
   if (mode.t === "vlan_filtering") return "vlan";
   if (mode.create_bridge) return "bridge";
   if (isDockerBridge(mode.iface_name)) return "docker_bridge";
@@ -493,7 +500,7 @@ export function buildLogicalTopology(input: LogicalGraphInput): {
         kind: "lan_network",
         title,
         networkId: network.id,
-        mode: logicalLanMode(network.mode, dev),
+        mode: logicalLanMode(network, dev),
         ifaceName:
           network.mode.t === "interface" ? network.mode.iface_name : undefined,
         vid,

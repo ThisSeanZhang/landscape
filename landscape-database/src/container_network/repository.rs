@@ -8,6 +8,8 @@ use super::entity::{
 };
 use crate::DBId;
 use crate::container::entity::{Column as ContainerColumn, ContainerEntity};
+use crate::iface::entity as iface;
+use crate::lan_network::{entity as lan_network, member as lan_member};
 use crate::validator::reject;
 
 #[derive(Clone)]
@@ -68,6 +70,29 @@ impl crate::validator::RepoValidator<ContainerNetwork> for ContainerNetworkRepos
                 config.bridge_name.clone(),
             )));
         }
+
+        let iface_taken = iface::Entity::find_by_id(&config.bridge_name)
+            .one(txn)
+            .await
+            .map_err(DbError::database)?
+            .is_some();
+        if iface_taken {
+            return Err(reject(ContainerApiError::BridgeNameAlreadyExists(
+                config.bridge_name.clone(),
+            )));
+        }
+
+        let lan_member_taken = lan_member::Entity::find()
+            .filter(lan_member::Column::IfaceName.eq(&config.bridge_name))
+            .one(txn)
+            .await
+            .map_err(DbError::database)?
+            .is_some();
+        if lan_member_taken {
+            return Err(reject(ContainerApiError::BridgeNameAlreadyExists(
+                config.bridge_name.clone(),
+            )));
+        }
         Ok(())
     }
 
@@ -76,14 +101,31 @@ impl crate::validator::RepoValidator<ContainerNetwork> for ContainerNetworkRepos
         txn: &DatabaseTransaction,
         config: &mut ContainerNetwork,
     ) -> Result<(), DbError> {
-        // If this network is already referenced by containers, allow editing
-        // metadata (`name`/`remark`) but reject disabling it or changing its
-        // bridge/subnet fields.
-        if let Some(existing) = ContainerNetworkEntity::find_by_id(config.id)
+        let existing = ContainerNetworkEntity::find_by_id(config.id)
+            .one(txn)
+            .await
+            .map_err(DbError::database)?;
+
+        if let Some(lan) = lan_network::Entity::find()
+            .filter(lan_network::Column::IfaceName.eq(&config.bridge_name))
             .one(txn)
             .await
             .map_err(DbError::database)?
         {
+            let keeping_own_direct_lan =
+                existing.as_ref().is_some_and(|old| old.bridge_name == config.bridge_name)
+                    && !lan.create_bridge;
+            if !keeping_own_direct_lan {
+                return Err(reject(ContainerApiError::BridgeNameAlreadyExists(
+                    config.bridge_name.clone(),
+                )));
+            }
+        }
+
+        // If this network is already referenced by containers, allow editing
+        // metadata (`name`/`remark`) but reject disabling it or changing its
+        // bridge/subnet fields.
+        if let Some(existing) = existing {
             let core_changed = (existing.enable && !config.enable)
                 || existing.bridge_name != config.bridge_name
                 || existing.gateway != config.gateway
@@ -290,5 +332,99 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].prefix, 24);
         assert_eq!(rows[0].bridge_config().bridge_name, "br-ld0");
+    }
+
+    #[tokio::test]
+    async fn bridge_name_conflict_with_iface_and_lan_network() {
+        use landscape_common::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
+        use landscape_common::domain::lan::network::{
+            LanNetworkConfig, LanNetworkMode, LanNetworkSource,
+        };
+
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let container_nets = provider.container_network_store();
+        let lan_nets = provider.lan_network_store();
+
+        // 1. Conflict with an existing net_iface_configs entry.
+        let mut iface = NetworkIfaceConfig::crate_default_br_lan();
+        iface.name = "br-ldiface".to_string();
+        iface.zone_type = IfaceZoneType::Lan;
+        provider.iface_store().upsert_unchecked(iface).await.unwrap();
+
+        let mut net_iface_conflict = network();
+        net_iface_conflict.name = "conflict-iface".to_string();
+        net_iface_conflict.bridge_name = "br-ldiface".to_string();
+        assert!(matches!(
+            container_nets.insert(net_iface_conflict).await.unwrap_err(),
+            DbError::Validation(_)
+        ));
+
+        // 2. Conflict with an existing LanNetwork (both create_bridge=true and false) on insert.
+        let existing_lan = LanNetworkConfig {
+            id: sea_orm::prelude::Uuid::new_v4(),
+            name: "existing-lan".to_string(),
+            mode: LanNetworkMode::Interface {
+                iface_name: "br-ldexist".to_string(),
+                create_bridge: false,
+            },
+            enable_routing: true,
+            mac: None,
+            source: LanNetworkSource::Manual,
+            update_at: 0.0,
+        };
+        lan_nets.insert(existing_lan).await.unwrap();
+
+        let mut net_lan_conflict = network();
+        net_lan_conflict.name = "conflict-lan".to_string();
+        net_lan_conflict.bridge_name = "br-ldexist".to_string();
+        assert!(matches!(
+            container_nets.insert(net_lan_conflict).await.unwrap_err(),
+            DbError::Validation(_)
+        ));
+
+        // 3. Updating an existing ContainerNetwork that keeps its own linked
+        // direct LanNetwork (create_bridge=false) succeeds, while creating a
+        // LanNetwork with create_bridge=true on the same bridge is rejected.
+        let saved = container_nets.insert(network()).await.unwrap().new;
+        let bad_lan = LanNetworkConfig {
+            id: sea_orm::prelude::Uuid::new_v4(),
+            name: "bad-lan".to_string(),
+            mode: LanNetworkMode::Interface {
+                iface_name: saved.bridge_name.clone(),
+                create_bridge: true,
+            },
+            enable_routing: true,
+            mac: None,
+            source: LanNetworkSource::Manual,
+            update_at: 0.0,
+        };
+        assert!(matches!(lan_nets.insert(bad_lan).await.unwrap_err(), DbError::Validation(_)));
+
+        let linked_lan = LanNetworkConfig {
+            id: sea_orm::prelude::Uuid::new_v4(),
+            name: saved.name.clone(),
+            mode: LanNetworkMode::Interface {
+                iface_name: saved.bridge_name.clone(),
+                create_bridge: false,
+            },
+            enable_routing: true,
+            mac: None,
+            source: LanNetworkSource::Container,
+            update_at: 0.0,
+        };
+        let saved_lan = lan_nets.insert(linked_lan).await.unwrap().new;
+
+        // DHCPv4 service is rejected on container-managed LAN networks.
+        let mut dhcp =
+            landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig::new(saved_lan.id);
+        dhcp.enable = true;
+        assert!(matches!(
+            provider.dhcp_v4_server_store().insert(dhcp).await.unwrap_err(),
+            DbError::Validation(_)
+        ));
+
+        let mut updated = saved;
+        updated.remark = "still valid with own linked lan".to_string();
+        container_nets.update(updated).await.unwrap();
     }
 }

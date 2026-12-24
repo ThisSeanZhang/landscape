@@ -543,6 +543,7 @@ async fn do_auto_init(
             },
             enable_routing: true,
             mac: None,
+            source: Default::default(),
             update_at: now,
         })
         .await?;

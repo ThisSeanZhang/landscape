@@ -12,6 +12,7 @@ pub enum LanNetworks {
     Vid,
     Pcp,
     Mac,
+    Source,
     UpdateAt,
 }
 

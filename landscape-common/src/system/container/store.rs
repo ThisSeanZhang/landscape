@@ -174,7 +174,9 @@ impl ValidatableConfig for ContainerNetwork {
         if self.name.trim().is_empty() {
             return Err(ContainerApiError::InvalidConfig.into());
         }
-        if !is_valid_container_bridge_name(&self.bridge_name) {
+        if !is_valid_container_bridge_name(&self.bridge_name)
+            || !crate::domain::lan::network::is_valid_member_name(&self.bridge_name)
+        {
             return Err(ContainerApiError::InvalidConfig.into());
         }
         let Ok(gateway) = self.gateway.parse::<Ipv4Addr>() else {

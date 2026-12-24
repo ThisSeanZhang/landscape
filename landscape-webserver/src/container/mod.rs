@@ -243,8 +243,9 @@ async fn create_container_network(
     State(state): State<LandscapeApp>,
     JsonBody(network): JsonBody<ContainerNetwork>,
 ) -> LandscapeApiResult<ContainerNetwork> {
-    let saved = state.container_service.write_network(WriteMode::Insert, network).await?;
-    LandscapeApiResp::success(saved)
+    let change = state.container_service.write_network(WriteMode::Insert, network).await?;
+    state.sync_container_network_lan(change.old.as_ref(), Some(&change.new)).await;
+    LandscapeApiResp::success(change.new)
 }
 
 #[utoipa::path(
@@ -261,8 +262,9 @@ async fn update_container_network(
     JsonBody(mut network): JsonBody<ContainerNetwork>,
 ) -> LandscapeApiResult<ContainerNetwork> {
     network.id = id;
-    let saved = state.container_service.write_network(WriteMode::Update, network).await?;
-    LandscapeApiResp::success(saved)
+    let change = state.container_service.write_network(WriteMode::Update, network).await?;
+    state.sync_container_network_lan(change.old.as_ref(), Some(&change.new)).await;
+    LandscapeApiResp::success(change.new)
 }
 
 #[utoipa::path(
@@ -292,7 +294,8 @@ async fn delete_container_network(
     State(state): State<LandscapeApp>,
     Path(id): Path<Uuid>,
 ) -> LandscapeApiResult<()> {
-    state.container_service.delete_network(id).await?;
+    let deleted = state.container_service.delete_network(id).await?;
+    state.sync_container_network_lan(Some(&deleted), None).await;
     LandscapeApiResp::success(())
 }
 

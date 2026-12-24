@@ -6,6 +6,7 @@ import { useElementSize, createReusableTemplate } from "@vueuse/core";
 import { useRouteFocus } from "@/composables/useRouteFocus";
 import { provideLanEditor } from "../lan/useLanEditor";
 import LanDetailPanel from "../lan/LanDetailPanel.vue";
+import ContainerLanDetailPanel from "../lan/ContainerLanDetailPanel.vue";
 import LanMemberActions from "../lan/LanMemberActions.vue";
 import LanMemberTag from "../lan/LanMemberTag.vue";
 import IfaceStatus from "../lan/IfaceStatus.vue";
@@ -1236,6 +1237,12 @@ const shellStyle = computed(() => ({
                           >{{ t("lan.bridge") }}</n-tag
                         >
                         <n-tag
+                          v-else-if="row.lan?.source === 'container'"
+                          type="info"
+                          size="tiny"
+                          >{{ t("lan.source_container") }}</n-tag
+                        >
+                        <n-tag
                           v-else-if="row.bridge && !row.bridge.dev.managed"
                           size="tiny"
                           >{{ t("topology.physical.external_bridge") }}</n-tag
@@ -1634,8 +1641,15 @@ const shellStyle = computed(() => ({
       </n-scrollbar>
     </div>
     <DefineDetail>
+      <ContainerLanDetailPanel
+        v-if="active && active.source === 'container'"
+        :key="active.id"
+        :bridge="activeNetwork?.bridge"
+        :missing="activeNetwork?.missing"
+        @select="selectDev"
+      />
       <LanDetailPanel
-        v-if="active"
+        v-else-if="active"
         :key="active.id"
         :bridge="activeNetwork?.bridge"
         :external="externalPorts"

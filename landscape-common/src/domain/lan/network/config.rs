@@ -71,6 +71,15 @@ pub enum LanNetworkMode {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LanNetworkSource {
+    #[default]
+    Manual,
+    Container,
+}
+
 /// Stable LAN identity. Membership and each LAN service are stored separately.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, LdCreate, LdUpdate)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -86,6 +95,9 @@ pub struct LanNetworkConfig {
     pub enable_routing: bool,
     #[serde(default)]
     pub mac: Option<MacAddr>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub source: LanNetworkSource,
     #[serde(default = "get_f64_timestamp")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,

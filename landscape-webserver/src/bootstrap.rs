@@ -411,9 +411,6 @@ pub(crate) async fn build_app(
     )
     .map_err(|e| StartupError::Config(format!("failed to initialize container service: {e}")))?;
 
-    #[cfg(feature = "container")]
-    container_service.start_reconciler();
-
     let auth_share = config_service.shared_auth();
     let app = LandscapeApp {
         home_path,
@@ -457,5 +454,10 @@ pub(crate) async fn build_app(
     };
 
     app.start_lan_observer(lan_events).await;
+    #[cfg(feature = "container")]
+    {
+        app.reconcile_container_networks_on_boot().await;
+        app.container_service.start_reconciler();
+    }
     Ok(BootstrappedApp { app, auth: auth_share })
 }

@@ -359,7 +359,9 @@ function hasSpeed(speed?: {
                 ifaceIcon({
                   vlan: data.mode === 'vlan',
                   bridge:
-                    data.mode === 'bridge' || data.mode === 'existing_bridge',
+                    data.mode === 'bridge' ||
+                    data.mode === 'existing_bridge' ||
+                    data.mode === 'container_bridge',
                   docker: data.mode === 'docker_bridge',
                 })
               "

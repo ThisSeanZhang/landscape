@@ -6,6 +6,10 @@ export default {
     "Enable LAN services on this bridge while Docker manages the bridge and its ports.",
   container_bridge_hint:
     "Enable LAN services (such as LANv6 for PD / ULA) while native container networking continues managing the bridge and its IPv4 gateway.",
+  source_container: "Container",
+  container_bridge: "Container bridge",
+  container_managed_hint:
+    "Managed automatically by native container networking. Manage its bridge, IPv4 gateway, and lifecycle in Container Networks; you can configure LAN IPv6 and other LAN services below.",
   remove: "Remove LAN",
   unsaved: "Unsaved changes",
   discard: "Discard",

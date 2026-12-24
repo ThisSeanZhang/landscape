@@ -4,9 +4,9 @@
 //! runtime, the in-flight image pull task manager, and event-driven
 //! per-container supervisor tasks for `RestartPolicy` enforcement.
 
-use landscape_common::database::store::WriteMode;
+use landscape_common::database::store::{Change, WriteMode};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant};
@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::route::{RouteOwner, RouteTargetInfo, WanRouteTarget};
+use landscape_common::domain::iface::DeviceKind;
+use landscape_common::route::{
+    LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, WanRouteTarget,
+};
 use landscape_common::system::container::{
     Container, ContainerDetail, ContainerFlowEdgeMode, ContainerImageSummary, ContainerInspect,
     ContainerInspectNetwork, ContainerInspectResources, ContainerNetwork, ContainerNetworkMode,
@@ -201,13 +204,15 @@ impl LandscapeContainerService {
                     if *shutdown_rx.borrow() {
                         return;
                     }
-                    if net.enable
-                        && let Err(error) = network::ensure_bridge(&net.bridge_config()).await
-                    {
-                        tracing::warn!(
-                            "boot failed to materialize container bridge '{}': {error}",
-                            net.bridge_name
-                        );
+                    if net.enable {
+                        if let Err(error) = network::ensure_bridge(&net.bridge_config()).await {
+                            tracing::warn!(
+                                "boot failed to materialize container bridge '{}': {error}",
+                                net.bridge_name
+                            );
+                        } else {
+                            service.sync_network_lan_route(&net).await;
+                        }
                     }
                 }
             }
@@ -1076,29 +1081,116 @@ impl LandscapeContainerService {
             .ok_or(ContainerApiError::NetworkNotFound(id))
     }
 
+    fn container_network_route_key(id: Uuid) -> String {
+        format!("container-net-{id}")
+    }
+
+    async fn sync_network_lan_route(&self, net: &ContainerNetwork) {
+        let route_key = Self::container_network_route_key(net.id);
+        if !net.enable {
+            self.route_service.remove_ipv4_lan_route(&route_key).await;
+            return;
+        }
+        let Ok(gateway) = net.gateway.parse::<Ipv4Addr>() else {
+            tracing::warn!(
+                "container network '{}' has invalid gateway '{}', skipping LAN route registration",
+                net.name,
+                net.gateway
+            );
+            return;
+        };
+        let Some(iface) = crate::get_iface_by_name(&net.bridge_name).await else {
+            tracing::warn!(
+                "container bridge '{}' not found when registering LAN route",
+                net.bridge_name
+            );
+            return;
+        };
+        let info = LanRouteInfo {
+            vid: None,
+            ifindex: iface.index,
+            iface_name: net.bridge_name.clone(),
+            mac: crate::netlink::lan_switch::lan_gateway_mac(&iface.dev_type, iface.mac),
+            iface_ip: IpAddr::V4(gateway),
+            prefix: net.prefix,
+            mode: LanRouteMode::Reachable,
+        };
+        self.route_service.insert_ipv4_lan_route(&route_key, info).await;
+    }
+
+    async fn remove_network_lan_route(&self, id: Uuid) {
+        self.route_service.remove_ipv4_lan_route(&Self::container_network_route_key(id)).await;
+    }
+
+    /// Materialize all enabled container bridges and register their IPv4 LAN routes.
+    /// Safe to call idempotently before LAN topology reconciliation on boot.
+    pub async fn materialize_enabled_networks(&self) -> Vec<ContainerNetwork> {
+        let Ok(networks) = self.network_store.list().await else {
+            return Vec::new();
+        };
+        let mut enabled = Vec::new();
+        for net in networks {
+            if !net.enable {
+                continue;
+            }
+            if let Err(error) = network::ensure_bridge(&net.bridge_config()).await {
+                tracing::warn!(
+                    "failed to materialize container bridge '{}': {error}",
+                    net.bridge_name
+                );
+            } else {
+                self.sync_network_lan_route(&net).await;
+                enabled.push(net);
+            }
+        }
+        enabled
+    }
+
     pub async fn write_network(
         &self,
         mode: WriteMode,
         network: ContainerNetwork,
-    ) -> Result<ContainerNetwork, DbError> {
+    ) -> Result<Change<ContainerNetwork>, DbError> {
+        // Guard against colliding with an existing host kernel interface
+        // (e.g. physical NIC, docker0, tp-br, or a non-bridge device).
+        let is_new_bridge_name = match mode {
+            WriteMode::Insert => true,
+            WriteMode::Update => self
+                .network_store
+                .find_by_id(network.id)
+                .await?
+                .is_none_or(|old| old.bridge_name != network.bridge_name),
+        };
+        if let Some(existing_iface) = crate::get_iface_by_name(&network.bridge_name).await
+            && (is_new_bridge_name || !matches!(existing_iface.dev_kind, DeviceKind::Bridge))
+        {
+            return Err(DbError::Validation(
+                ContainerApiError::BridgeNameAlreadyExists(network.bridge_name).into(),
+            ));
+        }
+
         let change = self.network_store.write(network, mode).await?;
-        let saved = change.new;
+        let saved = change.new.clone();
 
         // `ensure_bridge` declaratively converges the bridge's IPv4 address
         // (handling both gateway and prefix changes). Create/converge the new
         // bridge before deleting a replaced old bridge.
         let mut new_bridge_ready = true;
-        if saved.enable
-            && let Err(error) = network::ensure_bridge(&saved.bridge_config()).await
-        {
-            new_bridge_ready = false;
-            tracing::warn!(
-                "failed to materialize container bridge '{}': {error}",
-                saved.bridge_name
-            );
+        if saved.enable {
+            if let Err(error) = network::ensure_bridge(&saved.bridge_config()).await {
+                new_bridge_ready = false;
+                tracing::warn!(
+                    "failed to materialize container bridge '{}': {error}",
+                    saved.bridge_name
+                );
+            } else {
+                self.sync_network_lan_route(&saved).await;
+            }
+        } else {
+            self.remove_network_lan_route(saved.id).await;
         }
 
-        if let Some(old) = change.old {
+        if let Some(old) = &change.old {
             let should_delete_old =
                 !saved.enable || (old.bridge_name != saved.bridge_name && new_bridge_ready);
             if should_delete_old && let Err(error) = network::delete_bridge(&old.bridge_name).await
@@ -1109,18 +1201,19 @@ impl LandscapeContainerService {
                 );
             }
         }
-        Ok(saved)
+        Ok(change)
     }
 
-    pub async fn delete_network(&self, id: Uuid) -> Result<(), DbError> {
+    pub async fn delete_network(&self, id: Uuid) -> Result<ContainerNetwork, DbError> {
         let deleted = self.network_store.delete_and_get(id).await?;
         let Some(deleted) = deleted else {
             return Err(DbError::Validation(ContainerApiError::NetworkNotFound(id).into()));
         };
+        self.remove_network_lan_route(deleted.id).await;
         if let Err(error) = network::delete_bridge(&deleted.bridge_name).await {
             tracing::warn!("failed to remove container bridge '{}': {error}", deleted.bridge_name);
         }
-        Ok(())
+        Ok(deleted)
     }
 
     // -------------------------------------------------------------------------

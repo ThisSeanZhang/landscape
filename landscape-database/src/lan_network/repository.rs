@@ -248,6 +248,23 @@ pub(crate) async fn require_network(txn: &DatabaseTransaction, id: DBId) -> Resu
     Ok(())
 }
 
+pub(crate) async fn require_manual_network(
+    txn: &DatabaseTransaction,
+    id: DBId,
+) -> Result<(), DbError> {
+    if id.is_nil() {
+        return Err(reject(Error::UnknownNetwork { id }));
+    }
+    let Some(row) = network::Entity::find_by_id(id).one(txn).await.map_err(DbError::database)?
+    else {
+        return Err(reject(Error::UnknownNetwork { id }));
+    };
+    if row.source == "container" {
+        return Err(reject(Error::ManagedByContainer { id }));
+    }
+    Ok(())
+}
+
 pub(super) async fn check_member(
     txn: &DatabaseTransaction,
     config: &LanNetworkMemberConfig,
@@ -313,11 +330,22 @@ async fn check_interface(
     txn: &DatabaseTransaction,
     network: &LanNetworkConfig,
 ) -> Result<(), DbError> {
-    if let LanNetworkMode::Interface { iface_name, create_bridge } = &network.mode
-        && let Some(row) =
+    if let LanNetworkMode::Interface { iface_name, create_bridge } = &network.mode {
+        if *create_bridge
+            && crate::container_network::entity::ContainerNetworkEntity::find()
+                .filter(crate::container_network::entity::Column::BridgeName.eq(iface_name))
+                .one(txn)
+                .await
+                .map_err(DbError::database)?
+                .is_some()
+        {
+            return Err(reject(Error::IfaceInUse { iface_name: iface_name.clone() }));
+        }
+        if let Some(row) =
             iface::Entity::find_by_id(iface_name).one(txn).await.map_err(DbError::database)?
-    {
-        check_direct_iface(&NetworkIfaceConfig::try_from_model(row)?, *create_bridge)?;
+        {
+            check_direct_iface(&NetworkIfaceConfig::try_from_model(row)?, *create_bridge)?;
+        }
     }
     Ok(())
 }
