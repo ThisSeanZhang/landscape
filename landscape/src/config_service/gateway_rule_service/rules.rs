@@ -1,8 +1,9 @@
-use http::{HeaderValue, header::HeaderName};
+use http::{HeaderName, HeaderValue};
 use landscape_common::domain::dns::redirect::{
-    DEFAULT_BLOCK_METADATA_QUERIES, DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS, DnsRedirectAnswerMode,
-    DynamicDnsMatch, DynamicDnsRedirectBatch, DynamicDnsRedirectRecord, DynamicDnsRedirectScope,
+    self, DnsRedirectAnswerMode, DynamicDnsMatch, DynamicDnsRedirectBatch,
+    DynamicDnsRedirectRecord, DynamicDnsRedirectScope,
 };
+use landscape_common::domain::gateway::routes::{self, GatewayDomainPattern};
 use landscape_common::domain::gateway::{
     ClientIpHeaderPolicy, GatewayRuleConfigError, HttpPathGroup, HttpUpstreamConfig,
     HttpUpstreamMatchRule, HttpUpstreamRuleConfig,
@@ -26,8 +27,13 @@ pub(super) fn validate_gateway_rule(
     config: &HttpUpstreamRuleConfig,
     existing_rules: &[HttpUpstreamRuleConfig],
 ) -> Result<(), GatewayRuleConfigError> {
-    validate_rule_shape(config)?;
-    check_domain_conflicts(&config.domains, config, existing_rules)
+    if matches!(config.match_rule, HttpUpstreamMatchRule::LegacyPathPrefix { .. }) {
+        return Err(GatewayRuleConfigError::LegacyPathPrefixUnsupported);
+    }
+    if !config.domains.iter().any(|domain| GatewayDomainPattern::parse(domain).is_some()) {
+        return Err(GatewayRuleConfigError::DomainsRequired { rule_name: config.name.clone() });
+    }
+    validate_rule(config, existing_rules)
 }
 
 /// Existing legacy rules remain loadable, but every candidate must be valid
@@ -36,54 +42,31 @@ pub(super) fn validate_persisted_gateway_rules(
     rules: &[HttpUpstreamRuleConfig],
 ) -> Result<(), (usize, GatewayRuleConfigError)> {
     for (index, rule) in rules.iter().enumerate() {
-        validate_persisted_gateway_rule(rule, rules).map_err(|e| (index, e))?;
+        routes::validate_persisted_domains(rule)
+            .and_then(|()| validate_rule(rule, rules))
+            .map_err(|e| (index, e))?;
     }
     Ok(())
 }
 
-fn validate_persisted_gateway_rule(
-    rule: &HttpUpstreamRuleConfig,
+fn validate_rule(
+    config: &HttpUpstreamRuleConfig,
     rules: &[HttpUpstreamRuleConfig],
 ) -> Result<(), GatewayRuleConfigError> {
-    if let HttpUpstreamMatchRule::LegacyPathPrefix { prefix } = &rule.match_rule {
-        // An explicitly supplied but empty domain list after normalization
-        // must not turn into an unrestricted legacy fallback.
-        if !rule.domains.is_empty() {
-            validate_domains(rule)?;
-        }
-        normalize_prefix(prefix)?;
-        validate_http_upstream(&rule.upstream)?;
-    } else {
-        validate_gateway_rule(rule, rules)?;
-    }
-    Ok(())
-}
-
-fn validate_rule_shape(config: &HttpUpstreamRuleConfig) -> Result<(), GatewayRuleConfigError> {
     match &config.match_rule {
         HttpUpstreamMatchRule::Host { path_groups } => {
-            validate_domains(config)?;
             validate_http_upstream(&config.upstream)?;
             validate_path_groups(&config.name, path_groups)?;
         }
         HttpUpstreamMatchRule::SniProxy => {
-            validate_domains(config)?;
             validate_sni_upstream(&config.upstream)?;
         }
-        HttpUpstreamMatchRule::LegacyPathPrefix { .. } => {
-            return Err(GatewayRuleConfigError::LegacyPathPrefixUnsupported);
+        HttpUpstreamMatchRule::LegacyPathPrefix { prefix } => {
+            normalize_prefix(prefix)?;
+            return validate_http_upstream(&config.upstream);
         }
     }
-
-    Ok(())
-}
-
-fn validate_domains(config: &HttpUpstreamRuleConfig) -> Result<(), GatewayRuleConfigError> {
-    if config.domains.iter().any(|domain| normalize_gateway_domain(domain).is_some()) {
-        Ok(())
-    } else {
-        Err(GatewayRuleConfigError::DomainsRequired { rule_name: config.name.clone() })
-    }
+    check_domain_conflicts(config, rules)
 }
 
 fn validate_http_upstream(upstream: &HttpUpstreamConfig) -> Result<(), GatewayRuleConfigError> {
@@ -133,108 +116,65 @@ fn validate_path_groups(
 }
 
 fn check_domain_conflicts(
-    new_domains: &[String],
     config: &HttpUpstreamRuleConfig,
     existing_rules: &[HttpUpstreamRuleConfig],
 ) -> Result<(), GatewayRuleConfigError> {
-    if new_domains.is_empty() {
-        return Ok(());
-    }
+    use GatewayDomainPattern::{Exact, Wildcard};
 
     for existing in existing_rules {
-        if existing.id == config.id {
+        if existing.id == config.id
+            || matches!(existing.match_rule, HttpUpstreamMatchRule::LegacyPathPrefix { .. })
+        {
             continue;
         }
 
-        if !matches!(
-            existing.match_rule,
-            HttpUpstreamMatchRule::Host { .. } | HttpUpstreamMatchRule::SniProxy
-        ) {
-            continue;
-        }
-
-        for new_domain in new_domains {
-            let Some(new_lower) = normalize_gateway_domain(new_domain) else {
+        for new_domain in &config.domains {
+            let Some(new) = GatewayDomainPattern::parse(new_domain) else {
                 continue;
             };
-            let new_is_wildcard = new_lower.starts_with("*.");
-
             for existing_domain in &existing.domains {
-                let Some(existing_lower) = normalize_gateway_domain(existing_domain) else {
+                let Some(other) = GatewayDomainPattern::parse(existing_domain) else {
                     continue;
                 };
-                let existing_is_wildcard = existing_lower.starts_with("*.");
-
-                if new_lower == existing_lower {
-                    return Err(GatewayRuleConfigError::HostConflict {
+                let error = match (&new, &other) {
+                    _ if new == other => GatewayRuleConfigError::HostConflict {
                         domain: new_domain.clone(),
                         rule_name: existing.name.clone(),
-                    });
-                }
-
-                if new_is_wildcard
-                    && !existing_is_wildcard
-                    && wildcard_matches(&new_lower, &existing_lower)
-                {
-                    return Err(GatewayRuleConfigError::WildcardCoversDomain {
-                        wildcard: new_domain.clone(),
-                        domain: existing_domain.clone(),
-                        rule_name: existing.name.clone(),
-                    });
-                }
-
-                if existing_is_wildcard
-                    && !new_is_wildcard
-                    && wildcard_matches(&existing_lower, &new_lower)
-                {
-                    return Err(GatewayRuleConfigError::WildcardCoversDomain {
-                        wildcard: existing_domain.clone(),
-                        domain: new_domain.clone(),
-                        rule_name: existing.name.clone(),
-                    });
-                }
-
-                if new_is_wildcard
-                    && existing_is_wildcard
-                    && wildcard_patterns_overlap(&new_lower, &existing_lower)
-                {
-                    return Err(GatewayRuleConfigError::DomainPatternOverlap {
-                        domain: new_domain.clone(),
-                        other_domain: existing_domain.clone(),
-                        rule_name: existing.name.clone(),
-                    });
-                }
+                    },
+                    (Wildcard(suffix), Exact(host)) if is_subdomain(host, suffix) => {
+                        GatewayRuleConfigError::WildcardCoversDomain {
+                            wildcard: new_domain.clone(),
+                            domain: existing_domain.clone(),
+                            rule_name: existing.name.clone(),
+                        }
+                    }
+                    (Exact(host), Wildcard(suffix)) if is_subdomain(host, suffix) => {
+                        GatewayRuleConfigError::WildcardCoversDomain {
+                            wildcard: existing_domain.clone(),
+                            domain: new_domain.clone(),
+                            rule_name: existing.name.clone(),
+                        }
+                    }
+                    (Wildcard(left), Wildcard(right))
+                        if is_subdomain(left, right) || is_subdomain(right, left) =>
+                    {
+                        GatewayRuleConfigError::DomainPatternOverlap {
+                            domain: new_domain.clone(),
+                            other_domain: existing_domain.clone(),
+                            rule_name: existing.name.clone(),
+                        }
+                    }
+                    _ => continue,
+                };
+                return Err(error);
             }
         }
     }
-
     Ok(())
 }
 
-fn wildcard_matches(pattern: &str, host: &str) -> bool {
-    pattern
-        .strip_prefix("*.")
-        .map(|suffix| {
-            let suffix_lower = suffix.to_ascii_lowercase();
-            let host_lower = host.to_ascii_lowercase();
-            host_lower.ends_with(&suffix_lower)
-                && host_lower.len() > suffix_lower.len()
-                && host_lower.as_bytes()[host_lower.len() - suffix_lower.len() - 1] == b'.'
-        })
-        .unwrap_or(false)
-}
-
-fn wildcard_patterns_overlap(left: &str, right: &str) -> bool {
-    let Some(left_suffix) = left.strip_prefix("*.").map(|s| s.to_ascii_lowercase()) else {
-        return false;
-    };
-    let Some(right_suffix) = right.strip_prefix("*.").map(|s| s.to_ascii_lowercase()) else {
-        return false;
-    };
-
-    left_suffix == right_suffix
-        || left_suffix.ends_with(&format!(".{right_suffix}"))
-        || right_suffix.ends_with(&format!(".{left_suffix}"))
+fn is_subdomain(host: &str, suffix: &str) -> bool {
+    host.strip_suffix(suffix).is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with('.'))
 }
 
 fn normalize_prefix(prefix: &str) -> Result<String, GatewayRuleConfigError> {
@@ -243,12 +183,8 @@ fn normalize_prefix(prefix: &str) -> Result<String, GatewayRuleConfigError> {
         return Err(GatewayRuleConfigError::InvalidPathPrefix { prefix: prefix.to_string() });
     }
 
-    if trimmed == "/" {
-        return Ok("/".to_string());
-    }
-
     let normalized = trimmed.trim_end_matches('/');
-    if normalized.is_empty() { Ok("/".to_string()) } else { Ok(normalized.to_string()) }
+    Ok(if normalized.is_empty() { "/" } else { normalized }.to_owned())
 }
 
 pub(super) fn build_gateway_dynamic_dns_redirect_batch(
@@ -258,7 +194,7 @@ pub(super) fn build_gateway_dynamic_dns_redirect_batch(
         .iter()
         .filter(|rule| rule.enable)
         .flat_map(|rule| rule.domains.iter())
-        .filter_map(|domain| normalize_gateway_domain(domain))
+        .filter_map(|domain| GatewayDomainPattern::parse(domain))
         .collect::<Vec<_>>();
     domains.sort();
     domains.dedup();
@@ -269,26 +205,18 @@ pub(super) fn build_gateway_dynamic_dns_redirect_batch(
         records: domains
             .into_iter()
             .map(|domain| DynamicDnsRedirectRecord {
-                match_rule: gateway_domain_to_dynamic_match(&domain),
+                match_rule: match domain {
+                    GatewayDomainPattern::Wildcard(suffix) => {
+                        DynamicDnsMatch::Domain(suffix.into_owned())
+                    }
+                    GatewayDomainPattern::Exact(host) => DynamicDnsMatch::Full(host.into_owned()),
+                },
                 answer_mode: DnsRedirectAnswerMode::AllLocalIps,
                 result_info: vec![],
-                ttl_secs: DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS,
-                block_metadata_queries: DEFAULT_BLOCK_METADATA_QUERIES,
+                ttl_secs: redirect::DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS,
+                block_metadata_queries: redirect::DEFAULT_BLOCK_METADATA_QUERIES,
             })
             .collect(),
-    }
-}
-
-fn normalize_gateway_domain(domain: &str) -> Option<String> {
-    let normalized = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    if normalized.is_empty() { None } else { Some(normalized) }
-}
-
-fn gateway_domain_to_dynamic_match(domain: &str) -> DynamicDnsMatch {
-    if let Some(suffix) = domain.strip_prefix("*.") {
-        DynamicDnsMatch::Domain(suffix.to_string())
-    } else {
-        DynamicDnsMatch::Full(domain.to_string())
     }
 }
 
@@ -348,8 +276,7 @@ mod tests {
         );
         let new_rule = rule("sni-rule", &["api.example.com"], HttpUpstreamMatchRule::SniProxy);
 
-        let err = check_domain_conflicts(&["api.example.com".to_string()], &new_rule, &[existing])
-            .unwrap_err();
+        let err = check_domain_conflicts(&new_rule, &[existing]).unwrap_err();
 
         assert!(matches!(err, GatewayRuleConfigError::HostConflict { .. }));
     }
@@ -363,8 +290,7 @@ mod tests {
         );
         let new_rule = rule("sni-specific", &["api.example.com"], HttpUpstreamMatchRule::SniProxy);
 
-        let err = check_domain_conflicts(&["api.example.com".to_string()], &new_rule, &[existing])
-            .unwrap_err();
+        let err = check_domain_conflicts(&new_rule, &[existing]).unwrap_err();
 
         assert!(matches!(err, GatewayRuleConfigError::WildcardCoversDomain { .. }));
     }
@@ -378,8 +304,7 @@ mod tests {
         );
         let new_rule = rule("sni-rule", &["static.example.com"], HttpUpstreamMatchRule::SniProxy);
 
-        let result =
-            check_domain_conflicts(&["static.example.com".to_string()], &new_rule, &[existing]);
+        let result = check_domain_conflicts(&new_rule, &[existing]);
         assert!(result.is_ok());
     }
 
@@ -393,9 +318,7 @@ mod tests {
         let new_rule =
             rule("nested-wildcard", &["*.api.example.com"], HttpUpstreamMatchRule::SniProxy);
 
-        let err =
-            check_domain_conflicts(&["*.api.example.com".to_string()], &new_rule, &[existing])
-                .unwrap_err();
+        let err = check_domain_conflicts(&new_rule, &[existing]).unwrap_err();
 
         assert!(matches!(err, GatewayRuleConfigError::DomainPatternOverlap { .. }));
     }
@@ -438,27 +361,27 @@ mod tests {
     }
 
     #[test]
-    fn validate_rule_shape_rejects_missing_domains() {
+    fn validate_gateway_rule_rejects_missing_domains() {
         let rule =
             rule("host-without-domain", &[], HttpUpstreamMatchRule::Host { path_groups: vec![] });
 
-        let err = validate_rule_shape(&rule).unwrap_err();
+        let err = validate_gateway_rule(&rule, &[]).unwrap_err();
         assert!(matches!(err, GatewayRuleConfigError::DomainsRequired { .. }));
     }
 
     #[test]
-    fn validate_rule_shape_rejects_sni_proxy_headers() {
+    fn validate_gateway_rule_rejects_sni_proxy_headers() {
         let mut rule =
             rule("sni-with-headers", &["api.example.com"], HttpUpstreamMatchRule::SniProxy);
         rule.upstream.request_headers =
             vec![ProxyRequestHeader { name: "X-Test".to_string(), value: "1".to_string() }];
 
-        let err = validate_rule_shape(&rule).unwrap_err();
+        let err = validate_gateway_rule(&rule, &[]).unwrap_err();
         assert!(matches!(err, GatewayRuleConfigError::SniProxyHeaderUnsupported));
     }
 
     #[test]
-    fn validate_rule_shape_rejects_invalid_header_name() {
+    fn validate_gateway_rule_rejects_invalid_header_name() {
         let mut rule = rule(
             "host-with-invalid-header",
             &["api.example.com"],
@@ -470,19 +393,19 @@ mod tests {
         }];
         rule.upstream.client_ip_headers = ClientIpHeaderPolicy::None;
 
-        let err = validate_rule_shape(&rule).unwrap_err();
+        let err = validate_gateway_rule(&rule, &[]).unwrap_err();
         assert!(matches!(err, GatewayRuleConfigError::InvalidHeaderName { .. }));
     }
 
     #[test]
-    fn validate_rule_shape_rejects_legacy_path_prefix_updates() {
+    fn validate_gateway_rule_rejects_legacy_path_prefix_updates() {
         let rule = rule(
             "legacy-path",
             &["api.example.com"],
             HttpUpstreamMatchRule::LegacyPathPrefix { prefix: "/api".to_string() },
         );
 
-        let err = validate_rule_shape(&rule).unwrap_err();
+        let err = validate_gateway_rule(&rule, &[]).unwrap_err();
         assert!(matches!(err, GatewayRuleConfigError::LegacyPathPrefixUnsupported));
     }
 
@@ -520,7 +443,7 @@ mod tests {
         assert!(batch.records.iter().all(|record| {
             record.answer_mode == DnsRedirectAnswerMode::AllLocalIps
                 && record.result_info.is_empty()
-                && record.ttl_secs == DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS
+                && record.ttl_secs == redirect::DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS
         }));
         assert!(batch
             .records
@@ -532,25 +455,28 @@ mod tests {
     }
 
     #[test]
-    fn gateway_domain_to_dynamic_match_maps_wildcard_to_domain_match() {
-        assert_eq!(
-            gateway_domain_to_dynamic_match("*.example.com"),
-            DynamicDnsMatch::Domain("example.com".to_string())
-        );
-        assert_eq!(
-            gateway_domain_to_dynamic_match("api.example.com"),
-            DynamicDnsMatch::Full("api.example.com".to_string())
-        );
-    }
+    fn missing_wildcard_suffix_is_ignored_for_conflicts_and_dynamic_dns() {
+        let host = HttpUpstreamMatchRule::Host { path_groups: vec![] };
+        let mixed = rule("mixed", &["example.com", "*."], host.clone());
+        let persisted = rule("old", &["*."], host.clone());
+        let other = rule("other", &["other.example.com", " *... "], host.clone());
+        let duplicate = rule("duplicate", &[" EXAMPLE.COM. "], host);
+        let rules = [mixed, persisted];
 
-    #[test]
-    fn normalize_gateway_domain_skips_empty_values() {
-        assert_eq!(normalize_gateway_domain(""), None);
-        assert_eq!(normalize_gateway_domain("  "), None);
-        assert_eq!(
-            normalize_gateway_domain("Api.Example.Com."),
-            Some("api.example.com".to_string())
-        );
+        validate_persisted_gateway_rules(&rules).unwrap();
+        validate_gateway_rule(&other, &rules).unwrap();
+        assert!(matches!(
+            validate_gateway_rule(&duplicate, &rules),
+            Err(GatewayRuleConfigError::HostConflict { .. })
+        ));
+        assert!(matches!(
+            validate_gateway_rule(&rules[1], &[]),
+            Err(GatewayRuleConfigError::DomainsRequired { .. })
+        ));
+        let batch = build_gateway_dynamic_dns_redirect_batch(&rules);
+        assert_eq!(batch.records.len(), 1);
+        assert_eq!(batch.records[0].match_rule, DynamicDnsMatch::Full("example.com".into()));
+        assert!(build_gateway_dynamic_dns_redirect_batch(&rules[1..]).records.is_empty());
     }
 
     #[test]

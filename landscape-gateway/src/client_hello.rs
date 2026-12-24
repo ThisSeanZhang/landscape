@@ -20,7 +20,7 @@ pub(crate) async fn read_client_hello<R: AsyncRead + Unpin>(
     reader: &mut R,
 ) -> io::Result<(Vec<u8>, Option<String>)> {
     let mut wire = Vec::new();
-    let mut handshake = Vec::new();
+    let mut fragments = Vec::new();
     loop {
         if wire.len() + 5 > MAX_CLIENT_HELLO_BYTES {
             return Err(io::Error::new(
@@ -43,11 +43,18 @@ pub(crate) async fn read_client_hello<R: AsyncRead + Unpin>(
                 "ClientHello exceeds 64 KiB inspection limit",
             ));
         }
+        let first_record = wire.is_empty();
+        wire.reserve(header.len() + length);
         wire.extend_from_slice(&header);
         let start = wire.len();
         wire.resize(start + length, 0);
         reader.read_exact(&mut wire[start..]).await?;
-        handshake.extend_from_slice(&wire[start..]);
+        let handshake = if first_record {
+            &wire[start..]
+        } else {
+            fragments.extend_from_slice(&wire[start..]);
+            fragments.as_slice()
+        };
         if handshake[0] != 1 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -68,6 +75,10 @@ pub(crate) async fn read_client_hello<R: AsyncRead + Unpin>(
                 let sni = crate::sni_proxy::parse_sni_from_handshake(&handshake[..length + 4]);
                 return Ok((wire, sni));
             }
+        }
+        // Only fragmented hellos need a contiguous copy without record headers.
+        if first_record {
+            fragments.extend_from_slice(&wire[start..]);
         }
     }
 }

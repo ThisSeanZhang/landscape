@@ -1,7 +1,7 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use landscape_common::concurrency::{spawn_task, task_label};
-use landscape_common::domain::gateway::{HttpUpstreamTarget, LoadBalanceMethod};
+use landscape_common::domain::gateway::HttpUpstreamTarget;
 use tokio::io::{self, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
@@ -9,11 +9,11 @@ use tokio_util::sync::CancellationToken;
 use crate::SharedGatewayRoutes;
 use crate::health::GatewayHealth;
 use crate::routes::{CompiledGatewayRoutes, CompiledSniRoute};
-use std::sync::Arc;
+use crate::upstream::LoadBalancer;
 
 pub struct SniProxyRouter {
     routes: SharedGatewayRoutes,
-    round_robin_counter: AtomicUsize,
+    balancer: LoadBalancer,
     health: GatewayHealth,
 }
 
@@ -23,11 +23,7 @@ impl SniProxyRouter {
     }
 
     pub(crate) fn with_health(routes: SharedGatewayRoutes, health: GatewayHealth) -> Self {
-        Self {
-            routes,
-            round_robin_counter: AtomicUsize::new(0),
-            health,
-        }
+        Self { routes, balancer: LoadBalancer::default(), health }
     }
 
     pub fn has_sni_proxy_rules(&self) -> bool {
@@ -48,7 +44,7 @@ impl SniProxyRouter {
         sni: &str,
     ) -> io::Result<Option<MatchedSniTarget>> {
         let Some(route) = routes.match_sni_route(sni) else { return Ok(None) };
-        MatchedSniTarget::new(&route, &self.health, &self.round_robin_counter, sni)
+        MatchedSniTarget::new(&route, &self.health, &self.balancer, sni)
             .map(Some)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no eligible SNI upstream"))
     }
@@ -65,15 +61,10 @@ impl MatchedSniTarget {
     fn new(
         rule: &CompiledSniRoute,
         health: &GatewayHealth,
-        counter: &AtomicUsize,
+        balancer: &LoadBalancer,
         sni: &str,
     ) -> Option<Self> {
-        let seed = match rule.upstream.load_balance {
-            LoadBalanceMethod::RoundRobin if rule.upstream.targets.len() > 1 => {
-                counter.fetch_add(1, Ordering::Relaxed) as u64
-            }
-            _ => fnv1a_hash(sni),
-        };
+        let seed = balancer.seed(&rule.upstream, sni);
         let target = health.select(&rule.upstream, seed)?.clone();
 
         Some(Self {
@@ -264,27 +255,17 @@ fn parse_sni_extension(data: &[u8]) -> Option<String> {
         let name_type = data[pos];
         let name_len = u16::from_be_bytes([data[pos + 1], data[pos + 2]]) as usize;
         pos += 3;
-        if name_type == 0x00 && pos + name_len <= end {
-            return String::from_utf8(data[pos..pos + name_len].to_vec())
-                .ok()
-                .map(|name| name.to_ascii_lowercase());
+        if name_len == 0 || pos + name_len > end {
+            return None;
+        }
+        if name_type == 0x00 {
+            let name = str::from_utf8(&data[pos..pos + name_len]).ok()?;
+            return Some(name.to_ascii_lowercase());
         }
         pos += name_len;
     }
 
     None
-}
-
-fn fnv1a_hash(input: &str) -> u64 {
-    const FNV_OFFSET: u64 = 0xcbf29ce484222325;
-    const FNV_PRIME: u64 = 0x100000001b3;
-
-    let mut hash = FNV_OFFSET;
-    for b in input.bytes() {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    hash
 }
 
 #[cfg(test)]
@@ -294,7 +275,7 @@ mod tests {
 
     use landscape_common::domain::gateway::{
         ClientIpHeaderPolicy, HttpUpstreamConfig, HttpUpstreamMatchRule, HttpUpstreamRuleConfig,
-        ProxyHeaderConflictMode,
+        LoadBalanceMethod, ProxyHeaderConflictMode,
     };
 
     fn target(address: &str, port: u16, weight: u32) -> HttpUpstreamTarget {
@@ -545,6 +526,85 @@ mod tests {
         let mut hello = build_client_hello_with_sni("app.example.com");
         hello.truncate(hello.len() - 3);
         assert_eq!(parse_sni_from_client_hello(&hello), None);
+    }
+
+    #[test]
+    fn parse_sni_rejects_empty_or_non_utf8_host_names() {
+        let empty = build_client_hello_with_sni("");
+        assert_eq!(parse_sni_from_client_hello(&empty), None);
+        let mut invalid = build_client_hello_with_sni("a");
+        *invalid.last_mut().unwrap() = 0xff;
+        assert_eq!(parse_sni_from_client_hello(&invalid), None);
+    }
+
+    #[tokio::test]
+    async fn inspection_keeps_extra_record_bytes_and_handles_split_handshake_headers() {
+        let hello = build_client_hello_with_sni("Mixed.Example");
+        let mut payload = hello[5..].to_vec();
+        payload.extend_from_slice(&[0, 0, 0, 0]);
+        for split in [1, 2, 3, 4, payload.len()] {
+            let mut wire = Vec::new();
+            for part in [&payload[..split], &payload[split..]] {
+                if !part.is_empty() {
+                    wire.extend_from_slice(&hello[..3]);
+                    wire.extend_from_slice(&(part.len() as u16).to_be_bytes());
+                    wire.extend_from_slice(part);
+                }
+            }
+            let expected_len = wire.len();
+            wire.extend_from_slice(b"next");
+            let mut reader = wire.as_slice();
+            let (prefix, sni) = crate::client_hello::read_client_hello(&mut reader).await.unwrap();
+            assert_eq!(prefix, wire[..expected_len]);
+            assert_eq!(sni.as_deref(), Some("mixed.example"));
+            assert_eq!(reader, b"next");
+        }
+    }
+
+    #[test]
+    fn long_mixed_case_names_keep_exact_and_wildcard_precedence() {
+        let label = "A".repeat(8192);
+        let name = format!("{label}.svc.example");
+        let compiled = CompiledGatewayRoutes::compile(&[
+            sni_rule("first", &["*.example"], vec![]),
+            sni_rule("second", &["*.svc.example"], vec![]),
+            sni_rule("exact", &[&name], vec![]),
+            sni_rule("duplicate", &[&name.to_ascii_lowercase()], vec![]),
+        ])
+        .unwrap();
+        let query = format!("  {}... ", name.to_ascii_lowercase());
+        assert_eq!(compiled.match_sni_route(&query).unwrap().rule_name, "exact");
+        let deep = format!("{}svc.EXAMPLE", "X.".repeat(8192));
+        assert_eq!(compiled.match_sni_route(&deep).unwrap().rule_name, "first");
+        assert!(compiled.match_sni_route(&label).is_none());
+    }
+
+    #[test]
+    fn random_sni_traffic_spreads_without_perturbing_other_methods() {
+        let mut rules = Vec::new();
+        for (host, method) in [
+            ("random.example", LoadBalanceMethod::Random),
+            ("consistent.example", LoadBalanceMethod::Consistent),
+            ("rr.example", LoadBalanceMethod::RoundRobin),
+        ] {
+            let mut rule = sni_rule(
+                host,
+                &[host],
+                vec![target("10.0.0.1", 443, 1), target("10.0.0.2", 8443, 1)],
+            );
+            rule.upstream.load_balance = method;
+            rules.push(rule);
+        }
+        let router = SniProxyRouter::new(shared_routes(rules));
+        let port = |host| router.match_target(host).unwrap().target.port;
+        let consistent = port("consistent.example");
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..128 {
+            seen.insert(port("random.example"));
+            assert_eq!(port("consistent.example"), consistent);
+            assert_eq!(port("rr.example"), [443, 8443][i % 2]);
+        }
+        assert_eq!(seen.len(), 2);
     }
 
     #[test]
