@@ -4,6 +4,8 @@ export default {
   add: "Add LAN",
   docker_hint:
     "Enable LAN services on this bridge while Docker manages the bridge and its ports.",
+  container_bridge_hint:
+    "Enable LAN services (such as LANv6 for PD / ULA) while native container networking continues managing the bridge and its IPv4 gateway.",
   remove: "Remove LAN",
   unsaved: "Unsaved changes",
   discard: "Discard",
@@ -100,7 +102,7 @@ export default {
     already_exists:
       "Adapter {iface} already exists. Select “Use existing interface” to link it.",
     container_bridge:
-      "This name is reserved for container networks. Choose a different bridge name.",
+      "Native container networking manages br-ld* bridges. Select “Use existing interface”.",
     docker_bridge: "Docker manages docker0. Select “Use existing interface”.",
     iface: "Enter a valid interface name.",
     unavailable:

@@ -527,6 +527,18 @@ impl LandscapeContainerService {
         };
 
         let mut sysctls = BTreeMap::new();
+        let ipv6_available =
+            std::path::Path::new("/proc/sys/net/ipv6/conf/all/disable_ipv6").exists();
+        if attached.is_some() && ipv6_available {
+            if container.config.enable_ipv6 {
+                sysctls.insert("net.ipv6.conf.eth0.disable_ipv6".to_string(), "0".to_string());
+                sysctls.insert("net.ipv6.conf.eth0.accept_ra".to_string(), "2".to_string());
+                sysctls.insert("net.ipv6.conf.eth0.autoconf".to_string(), "1".to_string());
+            } else {
+                sysctls.insert("net.ipv6.conf.eth0.accept_ra".to_string(), "0".to_string());
+                sysctls.insert("net.ipv6.conf.eth0.autoconf".to_string(), "0".to_string());
+            }
+        }
         if let Some(ref flow_edge) = flow_edge_config {
             match flow_edge.mode {
                 ContainerFlowEdgeMode::Tproxy | ContainerFlowEdgeMode::MultipleTproxy => {
@@ -534,7 +546,9 @@ impl LandscapeContainerService {
                 }
                 ContainerFlowEdgeMode::Route => {
                     sysctls.insert("net.ipv4.ip_forward".to_string(), "1".to_string());
-                    if std::path::Path::new("/proc/sys/net/ipv6/conf/all/forwarding").exists() {
+                    if ipv6_available
+                        && std::path::Path::new("/proc/sys/net/ipv6/conf/all/forwarding").exists()
+                    {
                         sysctls.insert("net.ipv6.conf.all.forwarding".to_string(), "1".to_string());
                     }
                 }

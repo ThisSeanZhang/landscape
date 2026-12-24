@@ -243,6 +243,7 @@ export default {
   },
   physical: {
     docker_managed: "由 Docker 管理",
+    container_managed: "由原生容器网络管理",
     external_bridge: "外部网桥",
     search_placeholder: "搜索接口、MAC、LAN 或 VID...",
     hide_down: "隐藏未连接",

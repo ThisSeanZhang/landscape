@@ -174,6 +174,11 @@ pub struct ContainerConfig {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub flow_edge: Option<ContainerFlowEdgeConfig>,
+    /// Enable IPv6 RA/SLAAC support on the container's `eth0` interface
+    /// (`accept_ra = 2`, `autoconf = 1`) so it can receive PD/ULA addresses
+    /// from a host LANv6 service attached to the container bridge.
+    #[serde(default)]
+    pub enable_ipv6: bool,
 }
 
 /// Live lifecycle status of a managed native container.

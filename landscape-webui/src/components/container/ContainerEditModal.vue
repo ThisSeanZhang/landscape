@@ -63,6 +63,7 @@ const networkId = ref<string | null>(null);
 const ipv4 = ref("");
 const hostIpv4 = ref("");
 const mac = ref("");
+const enableIpv6 = ref(false);
 
 // ContainerConfig fields
 const name = ref("");
@@ -359,6 +360,7 @@ function resetForm(c?: Container | null) {
     flowEdgeServerPort.value = fe?.server_port ?? 12345;
     flowEdgeIcmpPassthrough.value = fe?.enable_icmp_passthrough ?? false;
     flowEdgeIcmpMark.value = fe?.icmp_mark_value ?? 2;
+    enableIpv6.value = cfg.enable_ipv6 ?? false;
   } else {
     id.value = undefined;
     enable.value = true;
@@ -398,6 +400,7 @@ function resetForm(c?: Container | null) {
     flowEdgeServerPort.value = 12345;
     flowEdgeIcmpPassthrough.value = false;
     flowEdgeIcmpMark.value = 2;
+    enableIpv6.value = false;
   }
 }
 
@@ -414,6 +417,7 @@ watch(
 watch(networkMode, (mode) => {
   if (mode === "none") {
     flowEdgeEnable.value = false;
+    enableIpv6.value = false;
   }
 });
 
@@ -599,6 +603,7 @@ async function handleSave() {
             icmp_mark_value: Math.round(flowEdgeIcmpMark.value ?? 2),
           }
         : undefined,
+      enable_ipv6: networkMode.value !== "none" ? enableIpv6.value : false,
     },
   };
 
@@ -768,6 +773,18 @@ async function handleSave() {
                 v-model:value="mac"
                 :placeholder="t('container.container.mac_placeholder')"
               />
+            </n-form-item-gi>
+            <n-form-item-gi
+              :span="24"
+              :label="t('container.container.enable_ipv6')"
+              :show-feedback="false"
+            >
+              <n-flex align="center" :size="10">
+                <n-switch v-model:value="enableIpv6" />
+                <span class="flow-edge-hint">
+                  {{ t("container.container.enable_ipv6_hint") }}
+                </span>
+              </n-flex>
             </n-form-item-gi>
           </template>
         </n-grid>

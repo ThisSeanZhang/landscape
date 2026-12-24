@@ -102,6 +102,9 @@ export default {
     host_ipv4_placeholder: "e.g. 10.199.0.1",
     mac: "MAC Address",
     mac_placeholder: "Optional, e.g. 02:42:ac:11:00:02",
+    enable_ipv6: "Enable IPv6 Support",
+    enable_ipv6_hint:
+      "Allows container eth0 to accept RA/SLAAC (including in Route mode). For PD/ULA, link the br-ld* bridge in LAN Networks (“Use existing interface”) and enable LANv6.",
     entrypoint: "Entrypoint",
     entrypoint_placeholder:
       "One argument per line; leave empty for image default",
@@ -162,6 +165,8 @@ export default {
     enable: "Enabled",
     remark: "Remark",
     remark_placeholder: "Optional description",
+    ipv6_lan_hint:
+      "To provide IPv6 (PD / ULA) to containers on this bridge, add this bridge in LAN Networks using “Use existing interface”, enable LANv6, and enable IPv6 support on the container.",
     delete_confirm: 'Delete container network "{name}" ({bridge})?',
     save_success: "Container network saved",
     delete_success: "Container network deleted",

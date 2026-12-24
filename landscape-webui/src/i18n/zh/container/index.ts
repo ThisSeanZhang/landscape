@@ -98,6 +98,9 @@ export default {
     host_ipv4_placeholder: "例如 10.199.0.1",
     mac: "MAC 地址",
     mac_placeholder: "可选，例如 02:42:ac:11:00:02",
+    enable_ipv6: "启用 IPv6 支持",
+    enable_ipv6_hint:
+      "允许容器网卡接收 RA/SLAAC（含 Route 模式）。如需 PD/ULA，请在 LAN 网络中以「使用已有网卡」关联对应 br-ld* 网桥并开启 LANv6 服务。",
     entrypoint: "Entrypoint",
     entrypoint_placeholder: "每行一个参数，留空使用镜像默认",
     args: "启动参数 (Args)",
@@ -156,6 +159,8 @@ export default {
     enable: "启用",
     remark: "备注",
     remark_placeholder: "可选描述信息",
+    ipv6_lan_hint:
+      "如需为该网桥下的容器提供 IPv6（PD / ULA），请在 LAN 网络中以「使用已有网卡」关联此网桥并开启 LANv6 服务，同时在容器网络配置中启用 IPv6 支持。",
     delete_confirm: "确定要删除容器网络「{name}」({bridge}) 吗？",
     save_success: "容器网络已保存",
     delete_success: "容器网络已删除",

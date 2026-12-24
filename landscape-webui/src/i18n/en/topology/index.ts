@@ -259,6 +259,7 @@ export default {
   },
   physical: {
     docker_managed: "Managed by Docker",
+    container_managed: "Managed by native containers",
     external_bridge: "External bridge",
     search_placeholder: "Search interface, MAC, LAN or VID...",
     hide_down: "Hide down",
