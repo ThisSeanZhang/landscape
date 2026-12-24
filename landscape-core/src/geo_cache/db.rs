@@ -1,12 +1,14 @@
 use std::{path::Path, time::Duration};
 
-use landscape_common::{LANDSCAPE_GEO_CACHE_DIR, database::error::DbError};
+use landscape_common::{
+    LANDSCAPE_GEO_CACHE_DIR, database::error::DbError, utils::time::get_f64_timestamp,
+};
 use sqlx::{
-    Row,
+    Sqlite, SqliteConnection, SqlitePool, Transaction,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 
-use super::db_err;
+use super::{CacheWriteOutcome, db_err};
 
 /// Bump when the DDL below changes. A version mismatch drops and rebuilds the
 /// database; the cache is derivable from raw or snapshot sources, no migration needed.
@@ -91,7 +93,7 @@ impl GeoCacheDatabase {
     }
 
     async fn mem(schema_version: i64, ddl: &[&str]) -> sqlx::SqlitePool {
-        // every in-memory connection is its own database → one connection
+        // Reaping the only connection also drops the entire database.
         let options = SqliteConnectOptions::new()
             .in_memory(true)
             .foreign_keys(true)
@@ -99,6 +101,9 @@ impl GeoCacheDatabase {
             .with_regexp();
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
+            .max_lifetime(None)
+            .idle_timeout(None)
+            .test_before_acquire(false)
             .connect_with(options)
             .await
             .expect("in-memory geo cache db connect failed");
@@ -173,14 +178,10 @@ impl GeoCacheDatabase {
         schema_version: i64,
         ddl: &[&str],
     ) -> Result<(), DbError> {
-        let current: i64 = sqlx::query("PRAGMA user_version")
-            .fetch_one(pool)
-            .await
-            .map_err(db_err)?
-            .try_get("user_version")
-            .map_err(db_err)?;
-
-        let mut tx = pool.begin().await.map_err(db_err)?;
+        // Serialize the version check with rebuilds by other openers.
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+        let current: i64 =
+            sqlx::query_scalar("PRAGMA user_version").fetch_one(&mut *tx).await.map_err(db_err)?;
 
         if current != schema_version {
             // children first: entries cannot drop while rules reference them
@@ -207,11 +208,127 @@ impl GeoCacheDatabase {
     }
 }
 
+pub(super) async fn entry_header(
+    conn: &mut SqliteConnection,
+    name: &str,
+    geo_key: &str,
+) -> Result<Option<(i64, String)>, DbError> {
+    sqlx::query_as("SELECT id, content_hash FROM geo_cache_entries WHERE name = ? AND geo_key = ?")
+        .bind(name)
+        .bind(geo_key)
+        .fetch_optional(conn)
+        .await
+        .map_err(db_err)
+}
+
+pub(super) enum CacheTable {
+    Site,
+    Ip,
+}
+
+/// The same per-entry transaction backs direct uploads and streams.
+/// A skipped write releases its connection immediately. Dropping a pending
+/// replacement (including an interrupted stream) rolls it back.
+pub(super) enum EntryWrite {
+    Unchanged,
+    Pending {
+        tx: Transaction<'static, Sqlite>,
+        entry_id: i64,
+        next_seq: i64,
+        outcome: CacheWriteOutcome,
+    },
+}
+
+impl EntryWrite {
+    pub(super) async fn begin(
+        pool: &SqlitePool,
+        table: CacheTable,
+        name: &str,
+        geo_key: &str,
+        content_hash: &str,
+    ) -> Result<Self, DbError> {
+        // Reserve the writer before reading the old hash. Upgrading a
+        // deferred read after a competing WAL commit can fail immediately.
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+        let (entry_id, outcome) = match entry_header(&mut tx, name, geo_key).await? {
+            Some((_, old)) if old == content_hash => {
+                tx.commit().await.map_err(db_err)?;
+                return Ok(Self::Unchanged);
+            }
+            Some((id, _)) => {
+                sqlx::query(
+                    "UPDATE geo_cache_entries SET content_hash = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(content_hash)
+                .bind(get_f64_timestamp())
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                let delete = match table {
+                    CacheTable::Site => "DELETE FROM geo_site_rules WHERE entry_id = ?",
+                    CacheTable::Ip => "DELETE FROM geo_ip_cidrs WHERE entry_id = ?",
+                };
+                sqlx::query(delete).bind(id).execute(&mut *tx).await.map_err(db_err)?;
+                (id, CacheWriteOutcome::Updated)
+            }
+            None => {
+                let id = sqlx::query_scalar(
+                    "INSERT INTO geo_cache_entries (name, geo_key, content_hash, updated_at)
+                     VALUES (?, ?, ?, ?) RETURNING id",
+                )
+                .bind(name)
+                .bind(geo_key)
+                .bind(content_hash)
+                .bind(get_f64_timestamp())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                (id, CacheWriteOutcome::Inserted)
+            }
+        };
+        Ok(Self::Pending { tx, entry_id, next_seq: 0, outcome })
+    }
+
+    pub(super) fn chunk(
+        &mut self,
+        len: usize,
+    ) -> Result<Option<(&mut SqliteConnection, i64, i64)>, DbError> {
+        let Self::Pending { tx, entry_id, next_seq, .. } = self else {
+            return Ok(None);
+        };
+        let base = *next_seq;
+        *next_seq = base
+            .checked_add(len as i64)
+            .ok_or_else(|| DbError::Internal("geo cache sequence overflow".to_string()))?;
+        Ok(Some((tx, *entry_id, base)))
+    }
+
+    pub(super) async fn finish(self) -> Result<CacheWriteOutcome, DbError> {
+        match self {
+            Self::Unchanged => Ok(CacheWriteOutcome::Unchanged),
+            Self::Pending { tx, outcome, .. } => {
+                tx.commit().await.map_err(db_err)?;
+                Ok(outcome)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
 
     use super::GeoCacheDatabase;
+
+    #[tokio::test]
+    async fn in_memory_pools_never_reap_the_only_connection() {
+        for pool in [GeoCacheDatabase::site_mem().await, GeoCacheDatabase::ip_mem().await] {
+            assert_eq!(pool.options().get_max_connections(), 1);
+            assert_eq!(pool.options().get_max_lifetime(), None);
+            assert_eq!(pool.options().get_idle_timeout(), None);
+        }
+    }
 
     #[tokio::test]
     async fn reopening_with_same_schema_version_keeps_data() {

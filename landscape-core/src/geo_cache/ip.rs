@@ -8,11 +8,11 @@ use landscape_common::{
     database::error::DbError,
     domain::flow::ip_mark::IpConfig,
     domain::geo::{GeoFileCacheKey, GeoIpConfig, QueryGeoKey},
-    utils::time::get_f64_timestamp,
 };
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool, Transaction};
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool};
 use tokio::sync::mpsc;
 
+use super::db::{CacheTable, EntryWrite};
 use super::{CacheWriteOutcome, db_err};
 
 /// 500 rows x 5 bound columns = 2500 parameters, below SQLite's 32766 limit.
@@ -112,6 +112,23 @@ fn prefix_probes(ip: IpAddr) -> Vec<(i32, i32, Vec<u8>)> {
     }
 }
 
+fn invalid_network() -> DbError {
+    DbError::Internal("invalid network blob in geo ip cache".to_string())
+}
+
+/// Roll back only the current entry on an error or a cancelled future.
+/// Callers append several independent entries and continue after errors.
+struct PendingCidrs<'a, T> {
+    output: &'a mut Vec<T>,
+    keep: usize,
+}
+
+impl<T> Drop for PendingCidrs<'_, T> {
+    fn drop(&mut self) {
+        self.output.truncate(self.keep);
+    }
+}
+
 /// Parsed geoip CIDR cache, one `(name, geo_key)` per entry.
 #[derive(Clone)]
 pub struct IpCacheRepository {
@@ -132,54 +149,12 @@ impl IpCacheRepository {
         content_hash: &str,
         cidrs: Vec<IpCidrRow>,
     ) -> Result<CacheWriteOutcome, DbError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-
-        let existing: Option<(i64, String)> = sqlx::query_as(
-            "SELECT id, content_hash FROM geo_cache_entries WHERE name = ? AND geo_key = ?",
-        )
-        .bind(name)
-        .bind(geo_key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?;
-
-        let Some((entry_id, old_hash)) = existing else {
-            let entry_id: i64 = sqlx::query_scalar(
-                "INSERT INTO geo_cache_entries (name, geo_key, content_hash, updated_at) \
-                 VALUES (?, ?, ?, ?) RETURNING id",
-            )
-            .bind(name)
-            .bind(geo_key)
-            .bind(content_hash)
-            .bind(get_f64_timestamp())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_err)?;
-            insert_cidrs(&mut tx, entry_id, &cidrs).await?;
-            tx.commit().await.map_err(db_err)?;
-            return Ok(CacheWriteOutcome::Inserted);
-        };
-
-        if old_hash == content_hash {
-            tx.commit().await.map_err(db_err)?;
-            return Ok(CacheWriteOutcome::Unchanged);
+        let mut write =
+            EntryWrite::begin(&self.pool, CacheTable::Ip, name, geo_key, content_hash).await?;
+        if let Some((tx, id, base)) = write.chunk(cidrs.len())? {
+            insert_cidr_chunk(tx, id, base, &cidrs).await?;
         }
-
-        sqlx::query("UPDATE geo_cache_entries SET content_hash = ?, updated_at = ? WHERE id = ?")
-            .bind(content_hash)
-            .bind(get_f64_timestamp())
-            .bind(entry_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        sqlx::query("DELETE FROM geo_ip_cidrs WHERE entry_id = ?")
-            .bind(entry_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        insert_cidrs(&mut tx, entry_id, &cidrs).await?;
-        tx.commit().await.map_err(db_err)?;
-        Ok(CacheWriteOutcome::Updated)
+        write.finish().await
     }
 
     /// Stream a sequence of per-key replacements. Each `Begin`/`Cidrs`/`End`
@@ -190,7 +165,7 @@ impl IpCacheRepository {
         mut rx: mpsc::Receiver<IpCacheStreamEvent>,
     ) -> Result<HashMap<String, CacheWriteOutcome>, DbError> {
         let mut outcomes = HashMap::new();
-        let mut current: Option<StreamWrite> = None;
+        let mut current: Option<(String, EntryWrite)> = None;
 
         while let Some(event) = rx.recv().await {
             match event {
@@ -200,32 +175,29 @@ impl IpCacheRepository {
                             "geo ip cache stream received Begin before End".to_string(),
                         ));
                     }
-                    current = Some(
-                        begin_stream_entry(self, name, key.to_ascii_uppercase(), content_hash)
-                            .await?,
-                    );
+                    let key = key.to_ascii_uppercase();
+                    let write =
+                        EntryWrite::begin(&self.pool, CacheTable::Ip, name, &key, &content_hash)
+                            .await?;
+                    current = Some((key, write));
                 }
                 IpCacheStreamEvent::Cidrs(cidrs) => {
-                    let Some(current) = current.as_mut() else {
+                    let Some((_, write)) = current.as_mut() else {
                         return Err(DbError::Internal(
                             "geo ip cache stream received Cidrs before Begin".to_string(),
                         ));
                     };
-                    if let Some((tx, entry_id, next_seq)) = current.write_state_mut() {
-                        insert_cidr_chunk(tx, entry_id, *next_seq, &cidrs).await?;
-                        *next_seq = next_seq.checked_add(cidrs.len() as i64).ok_or_else(|| {
-                            DbError::Internal("geo ip cache sequence overflow".to_string())
-                        })?;
+                    if let Some((tx, id, base)) = write.chunk(cidrs.len())? {
+                        insert_cidr_chunk(tx, id, base, &cidrs).await?;
                     }
                 }
                 IpCacheStreamEvent::End => {
-                    let Some(current) = current.take() else {
+                    let Some((key, write)) = current.take() else {
                         return Err(DbError::Internal(
                             "geo ip cache stream received End before Begin".to_string(),
                         ));
                     };
-                    let (key, outcome) = current.finish().await?;
-                    outcomes.insert(key, outcome);
+                    outcomes.insert(key, write.finish().await?);
                 }
             }
         }
@@ -253,49 +225,31 @@ impl IpCacheRepository {
     /// Every `(name, geo_key)` whose CIDR list contains `ip`, matching prefix
     /// included; all probes batched into one round trip.
     pub async fn lookup_ip(&self, ip: IpAddr) -> Result<Vec<IpCidrHit>, DbError> {
-        let probes = prefix_probes(ip);
-
         let mut builder: QueryBuilder<Sqlite> = QueryBuilder::new(
             "SELECT e.name, e.geo_key, c.prefix_len, c.network \
              FROM geo_ip_cidrs AS c JOIN geo_cache_entries AS e ON e.id = c.entry_id \
-             WHERE (c.family, c.prefix_len, c.network) IN (",
+             WHERE (c.family, c.prefix_len, c.network) IN",
         );
-        {
-            // push_values would emit a VALUES keyword, invalid inside an IN list
-            let mut first = true;
-            for (family, prefix_len, network) in probes.iter() {
-                if !first {
-                    builder.push(", ");
-                }
-                first = false;
-                builder
-                    .push("(")
-                    .push_bind(*family)
-                    .push(", ")
-                    .push_bind(*prefix_len)
-                    .push(", ")
-                    .push_bind(network.as_slice())
-                    .push(")");
-            }
-            builder.push(")");
+        // Transfer the byte vectors to SQLx so the SQLite worker need not
+        // copy each one again when making the arguments owned.
+        builder.push_tuples(prefix_probes(ip), |mut row, (family, prefix_len, network)| {
+            row.push_bind(family).push_bind(prefix_len).push_bind(network);
+        });
+        let mut rows = builder.push(" ORDER BY e.name, e.geo_key, c.seq").build().fetch(&self.pool);
+        let mut hits = Vec::new();
+        while let Some(row) = rows.try_next().await.map_err(db_err)? {
+            let network =
+                network_from_bytes(row.try_get(3).map_err(db_err)?).ok_or_else(invalid_network)?;
+            hits.push(IpCidrHit {
+                key: GeoFileCacheKey {
+                    name: row.try_get(0).map_err(db_err)?,
+                    key: row.try_get(1).map_err(db_err)?,
+                },
+                network,
+                prefix_len: row.try_get::<i32, _>(2).map_err(db_err)? as u8,
+            });
         }
-        let rows: Vec<(String, String, i32, Vec<u8>)> = builder
-            .push(" ORDER BY e.name, e.geo_key, c.seq")
-            .build_query_as()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(db_err)?;
-
-        rows.into_iter()
-            .map(|(name, key, prefix_len, network)| {
-                Some(IpCidrHit {
-                    key: GeoFileCacheKey { name, key },
-                    network: network_from_bytes(&network)?,
-                    prefix_len: prefix_len as u8,
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| DbError::Internal("invalid network blob in geo ip cache".to_string()))
+        Ok(hits)
     }
 
     /// Full CIDR list of one entry.
@@ -329,6 +283,7 @@ impl IpCacheRepository {
     where
         F: FnMut(IpConfig) -> T,
     {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
         let header: Option<(i64, i64)> = sqlx::query_as(
             "SELECT e.id, \
                     (SELECT COUNT(*) FROM geo_ip_cidrs AS c WHERE c.entry_id = e.id) \
@@ -336,7 +291,7 @@ impl IpCacheRepository {
         )
         .bind(name)
         .bind(geo_key)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
         let Some((entry_id, count)) = header else {
@@ -345,18 +300,46 @@ impl IpCacheRepository {
         let count = usize::try_from(count)
             .map_err(|_| DbError::Internal("geo ip entry is too large".to_string()))?;
         output.reserve(count);
+        let mut pending = PendingCidrs { keep: output.len(), output };
 
-        let mut rows = sqlx::query_as::<_, (i32, Vec<u8>)>(
-            "SELECT prefix_len, network FROM geo_ip_cidrs WHERE entry_id = ? ORDER BY seq",
-        )
-        .bind(entry_id)
-        .fetch(&self.pool);
-        while let Some((prefix_len, network)) = rows.try_next().await.map_err(db_err)? {
-            let ip = network_from_bytes(&network).ok_or_else(|| {
-                DbError::Internal("invalid network blob in geo ip cache".to_string())
-            })?;
-            output.push(map(IpConfig { ip, prefix: prefix_len as u32 }));
+        // Amortize SQLx row allocation and cross-thread traffic over a page.
+        // Hex keeps arbitrary BLOB bytes lossless in JSON and allows decoding
+        // directly into an integer without allocating a Vec for each network.
+        const PAGE: i64 = 2048;
+        let mut start = i64::MIN;
+        let mut remaining = count;
+        while remaining != 0 {
+            let row = sqlx::query(
+                "SELECT max(seq), json_group_array(json_array(prefix_len, hex(network)))
+                 FROM (SELECT seq, prefix_len, network FROM geo_ip_cidrs
+                       WHERE entry_id = ? AND seq >= ? ORDER BY seq LIMIT ?)",
+            )
+            .bind(entry_id)
+            .bind(start)
+            .bind(PAGE)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            let last: i64 = row.try_get(0).map_err(db_err)?;
+            let page: Vec<(i32, &str)> = serde_json::from_str(row.try_get(1).map_err(db_err)?)
+                .map_err(|err| DbError::Internal(format!("invalid geo ip batch: {err}")))?;
+            remaining -= page.len();
+            for (prefix_len, hex) in page {
+                let ip = match hex.len() {
+                    8 => IpAddr::V4(Ipv4Addr::from(
+                        u32::from_str_radix(hex, 16).map_err(|_| invalid_network())?,
+                    )),
+                    32 => IpAddr::V6(Ipv6Addr::from(
+                        u128::from_str_radix(hex, 16).map_err(|_| invalid_network())?,
+                    )),
+                    _ => return Err(invalid_network()),
+                };
+                pending.output.push(map(IpConfig { ip, prefix: prefix_len as u32 }));
+            }
+            start = last.saturating_add(1);
         }
+        tx.commit().await.map_err(db_err)?;
+        pending.keep = pending.output.len();
         Ok(true)
     }
 
@@ -404,131 +387,16 @@ impl IpCacheRepository {
     }
 }
 
-struct StreamWrite {
-    key: String,
-    inserted: bool,
-    state: StreamWriteState,
-}
-
-enum StreamWriteState {
-    Unchanged,
-    Writing { tx: Transaction<'static, Sqlite>, entry_id: i64, next_seq: i64 },
-}
-
-impl StreamWrite {
-    fn write_state_mut(&mut self) -> Option<(&mut SqliteConnection, i64, &mut i64)> {
-        match &mut self.state {
-            StreamWriteState::Unchanged => None,
-            StreamWriteState::Writing { tx, entry_id, next_seq } => {
-                Some((&mut **tx, *entry_id, next_seq))
-            }
-        }
-    }
-
-    async fn finish(self) -> Result<(String, CacheWriteOutcome), DbError> {
-        match self.state {
-            StreamWriteState::Unchanged => Ok((self.key, CacheWriteOutcome::Unchanged)),
-            StreamWriteState::Writing { tx, .. } => {
-                tx.commit().await.map_err(db_err)?;
-                let outcome = if self.inserted {
-                    CacheWriteOutcome::Inserted
-                } else {
-                    CacheWriteOutcome::Updated
-                };
-                Ok((self.key, outcome))
-            }
-        }
-    }
-}
-
-async fn begin_stream_entry(
-    repo: &IpCacheRepository,
-    name: &str,
-    key: String,
-    content_hash: String,
-) -> Result<StreamWrite, DbError> {
-    let mut tx = repo.pool.begin().await.map_err(db_err)?;
-    let existing: Option<(i64, String)> = sqlx::query_as(
-        "SELECT id, content_hash FROM geo_cache_entries WHERE name = ? AND geo_key = ?",
-    )
-    .bind(name)
-    .bind(&key)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db_err)?;
-
-    let Some((entry_id, old_hash)) = existing else {
-        sqlx::query(
-            "INSERT INTO geo_cache_entries (name, geo_key, content_hash, updated_at) \
-             VALUES (?, ?, ?, ?)",
-        )
-        .bind(name)
-        .bind(&key)
-        .bind(&content_hash)
-        .bind(get_f64_timestamp())
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        let entry_id: i64 =
-            sqlx::query_scalar("SELECT id FROM geo_cache_entries WHERE name = ? AND geo_key = ?")
-                .bind(name)
-                .bind(&key)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        return Ok(StreamWrite {
-            key,
-            inserted: true,
-            state: StreamWriteState::Writing { tx, entry_id, next_seq: 0 },
-        });
-    };
-
-    if old_hash == content_hash {
-        return Ok(StreamWrite {
-            key,
-            inserted: false,
-            state: StreamWriteState::Unchanged,
-        });
-    }
-
-    sqlx::query("UPDATE geo_cache_entries SET content_hash = ?, updated_at = ? WHERE id = ?")
-        .bind(&content_hash)
-        .bind(get_f64_timestamp())
-        .bind(entry_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    sqlx::query("DELETE FROM geo_ip_cidrs WHERE entry_id = ?")
-        .bind(entry_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    Ok(StreamWrite {
-        key,
-        inserted: false,
-        state: StreamWriteState::Writing { tx, entry_id, next_seq: 0 },
-    })
-}
-
-async fn insert_cidrs(
-    tx: &mut SqliteConnection,
-    entry_id: i64,
-    cidrs: &[IpCidrRow],
-) -> Result<(), DbError> {
-    insert_cidr_chunk(tx, entry_id, 0, cidrs).await
-}
-
 async fn insert_cidr_chunk(
     tx: &mut SqliteConnection,
     entry_id: i64,
     seq_base: i64,
     cidrs: &[IpCidrRow],
 ) -> Result<(), DbError> {
+    let mut builder: QueryBuilder<Sqlite> =
+        QueryBuilder::new("INSERT INTO geo_ip_cidrs (entry_id, seq, family, prefix_len, network) ");
     for (chunk_index, chunk) in cidrs.chunks(INSERT_BATCH).enumerate() {
         let base = seq_base + (chunk_index * INSERT_BATCH) as i64;
-        let mut builder: QueryBuilder<Sqlite> = QueryBuilder::new(
-            "INSERT INTO geo_ip_cidrs (entry_id, seq, family, prefix_len, network) ",
-        );
         builder.push_values(chunk.iter().enumerate(), |mut row, (offset, cidr)| {
             row.push_bind(entry_id)
                 .push_bind(base + offset as i64)
@@ -536,7 +404,13 @@ async fn insert_cidr_chunk(
                 .push_bind(cidr.prefix_len as i32)
                 .push_bind(&cidr.network[..cidr.network_len()]);
         });
-        builder.build().execute(&mut *tx).await.map_err(db_err)?;
+        builder
+            .build()
+            .persistent(chunk.len() == INSERT_BATCH)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        builder.reset();
     }
     Ok(())
 }
@@ -693,6 +567,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn corrupt_second_page_rolls_back_only_the_current_entry() {
+        let pool = GeoCacheDatabase::ip_mem().await;
+        let repo = IpCacheRepository::new(pool.clone());
+        let mut rows = vec![cidr("255.255.255.255", 32); 2048];
+        rows.push(cidr("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 128));
+        repo.replace_by_name("geoip", "TEST", "hash", rows).await.unwrap();
+        let mut output = vec![ip("127.0.0.1")];
+        repo.extend_cidrs("geoip", "TEST", &mut output, |c| c.ip).await.unwrap();
+        assert_eq!(output.len(), 2050);
+        assert_eq!(output[2048], ip("255.255.255.255"));
+        assert_eq!(output[2049], ip("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"));
+        sqlx::query("UPDATE geo_ip_cidrs SET network = x'00' WHERE seq = 2048")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(repo.extend_cidrs("geoip", "TEST", &mut output, |c| c.ip).await.is_err());
+        assert_eq!(output.len(), 2050);
+        assert_eq!(output[0], ip("127.0.0.1"));
+    }
+
+    #[tokio::test]
     async fn replace_stream_commits_batched_cidrs_and_skips_unchanged() {
         let repo = repo().await;
         let (tx, rx) = mpsc::channel(8);
@@ -774,18 +669,10 @@ mod mem_probe {
     use crate::geo_cache::GeoCacheDatabase;
 
     fn memory_report(stage: &str) {
-        let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
-        let mut fields = statm.split_whitespace();
-        let _virtual_pages: u64 = fields.next().unwrap().parse().unwrap();
-        let rss_pages: u64 = fields.next().unwrap().parse().unwrap();
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
-        let mall = unsafe { libc::mallinfo2() };
-        eprintln!(
-            "{stage}: rss={} KiB malloc_in_use={} KiB malloc_free_held={} KiB",
-            rss_pages * page_size / 1024,
-            mall.uordblks as u64 / 1024,
-            mall.fordblks as u64 / 1024,
-        );
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        for line in status.lines().filter(|s| s.starts_with("VmRSS:") || s.starts_with("VmHWM:")) {
+            eprintln!("{stage}: {line}");
+        }
     }
 
     /// Reproduce the transient RSS/high-water spike caused by loading one
@@ -827,7 +714,6 @@ mod mem_probe {
         });
         repo.replace_stream("geoip", rx).await.unwrap();
         producer.await.unwrap();
-        unsafe { libc::malloc_trim(0) };
         memory_report("before load_entry");
 
         let entry = repo.load_entry("geoip", "CN").await.unwrap().unwrap();
@@ -835,8 +721,7 @@ mod mem_probe {
         memory_report("after load_entry");
         assert_eq!(entry.values[0], IpConfig { ip: "0.0.0.0".parse().unwrap(), prefix: 32 });
         drop(entry);
-        unsafe { libc::malloc_trim(0) };
-        memory_report("after load_entry drop+trim");
+        memory_report("after load_entry drop");
 
         let mut marks = Vec::new();
         repo.extend_cidrs("geoip", "CN", &mut marks, |cidr| IpMarkInfo {
@@ -852,7 +737,6 @@ mod mem_probe {
         memory_report("after streamed runtime conversion");
         assert_eq!(marks.len(), total);
         drop(marks);
-        unsafe { libc::malloc_trim(0) };
-        memory_report("after conversion drop+trim");
+        memory_report("after conversion drop");
     }
 }
