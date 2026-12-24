@@ -5,7 +5,7 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::store::WriteMode;
 use landscape_common::system::container::{
     Container, ContainerDetail, ContainerImagePullReq, ContainerImageSummary, ContainerImageTask,
-    ContainerLogsResp, ContainerNetwork, ContainerRuntimeState,
+    ContainerInspect, ContainerLogsResp, ContainerNetwork, ContainerRuntimeState,
 };
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -24,6 +24,7 @@ pub fn get_container_paths() -> OpenApiRouter<LandscapeApp> {
         .routes(routes!(stop_container))
         .routes(routes!(restart_container))
         .routes(routes!(get_container_logs))
+        .routes(routes!(inspect_container))
         // Container networks
         .routes(routes!(list_container_networks, create_container_network))
         .routes(routes!(get_container_network, update_container_network, delete_container_network))
@@ -197,6 +198,21 @@ async fn get_container_logs(
 ) -> LandscapeApiResult<ContainerLogsResp> {
     let logs = state.container_service.container_logs(id, query.tail_bytes).await?;
     LandscapeApiResp::success(ContainerLogsResp { logs })
+}
+
+#[utoipa::path(
+    get,
+    path = "/containers/{id}/inspect",
+    tag = "Container",
+    operation_id = "inspect_container",
+    params(("id" = Uuid, Path, description = "Container ID")),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerInspect>))
+)]
+async fn inspect_container(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<ContainerInspect> {
+    LandscapeApiResp::success(state.container_service.inspect_container(id).await?)
 }
 
 // ============================================================================

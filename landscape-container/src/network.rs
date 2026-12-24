@@ -59,6 +59,16 @@ pub struct AttachedNetwork {
     pub dns_server: Option<String>,
 }
 
+/// Live interface & route snapshot read from inside a container's network namespace.
+#[derive(Debug, Clone, Default)]
+pub struct LiveNetnsInfo {
+    pub mac: Option<String>,
+    pub ipv4_addrs: Vec<String>,
+    pub ipv6_addrs: Vec<String>,
+    pub ipv4_gateway: Option<String>,
+    pub ipv6_gateway: Option<String>,
+}
+
 /// Parse a `aa:bb:cc:dd:ee:ff` MAC string into 6 bytes.
 pub fn parse_mac(mac: &str) -> ContainerResult<[u8; 6]> {
     let parts: Vec<&str> = mac.trim().split(':').collect();
@@ -579,6 +589,135 @@ pub async fn detach_container_network(container_id: &str) -> ContainerResult<()>
             .map_err(|_| ContainerError::Runtime("netns cleanup task panicked".to_string()))?;
 
     veth_result.and(netns_result)
+}
+
+/// Read live `eth0` addresses, MAC, and default gateways from inside
+/// `container_id`'s network namespace. Returns `None` if the netns does not
+/// exist or cannot be inspected.
+pub async fn inspect_container_network(container_id: &str) -> Option<LiveNetnsInfo> {
+    validate_container_id(container_id).ok()?;
+    let ns_path = netns_path_for(container_id);
+    if !ns_path.exists() {
+        return None;
+    }
+
+    tokio::task::spawn_blocking(move || inspect_container_netns(&ns_path)).await.ok().flatten()
+}
+
+fn inspect_container_netns(netns_path: &Path) -> Option<LiveNetnsInfo> {
+    let ns_path = netns_path.to_path_buf();
+    let handle = std::thread::Builder::new()
+        .name("ld-netns-inspect".to_string())
+        .spawn(move || -> Option<LiveNetnsInfo> {
+            let ns_file = File::open(&ns_path).ok()?;
+            setns(&ns_file, CloneFlags::CLONE_NEWNET).ok()?;
+
+            let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().ok()?;
+            rt.block_on(async move {
+                let (conn, handle, _) = rtnetlink::new_connection().ok()?;
+                let conn_task = tokio::spawn(conn);
+
+                let res = async {
+                    let mut info = LiveNetnsInfo::default();
+                    let mut eth_idx = None;
+
+                    let mut links =
+                        handle.link().get().match_name(CONTAINER_IFNAME.to_string()).execute();
+                    if let Ok(Some(msg)) = links.try_next().await {
+                        eth_idx = Some(msg.header.index);
+                        for attr in &msg.attributes {
+                            if let netlink_packet_route::link::LinkAttribute::Address(bytes) = attr
+                                && bytes.len() == 6
+                            {
+                                info.mac = Some(format!(
+                                    "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
+                                ));
+                            }
+                        }
+                    }
+
+                    if let Some(idx) = eth_idx {
+                        let mut addrs = handle.address().get().set_link_index_filter(idx).execute();
+                        while let Ok(Some(msg)) = addrs.try_next().await {
+                            let ip = msg.attributes.iter().find_map(|attr| match attr {
+                                netlink_packet_route::address::AddressAttribute::Local(ip)
+                                | netlink_packet_route::address::AddressAttribute::Address(ip) => {
+                                    Some(*ip)
+                                }
+                                _ => None,
+                            });
+                            if let Some(ip) = ip {
+                                let cidr = format!("{ip}/{}", msg.header.prefix_len);
+                                match ip {
+                                    IpAddr::V4(_) => {
+                                        if !info.ipv4_addrs.contains(&cidr) {
+                                            info.ipv4_addrs.push(cidr);
+                                        }
+                                    }
+                                    IpAddr::V6(_) => {
+                                        if !info.ipv6_addrs.contains(&cidr) {
+                                            info.ipv6_addrs.push(cidr);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let mut routes_v4 = handle
+                        .route()
+                        .get(RouteMessageBuilder::<Ipv4Addr>::new().build())
+                        .execute();
+                    while let Ok(Some(msg)) = routes_v4.try_next().await {
+                        if msg.header.destination_prefix_length == 0 {
+                            for attr in &msg.attributes {
+                                if let netlink_packet_route::route::RouteAttribute::Gateway(
+                                    netlink_packet_route::route::RouteAddress::Inet(gw),
+                                ) = attr
+                                {
+                                    info.ipv4_gateway = Some(gw.to_string());
+                                    break;
+                                }
+                            }
+                            if info.ipv4_gateway.is_some() {
+                                break;
+                            }
+                        }
+                    }
+
+                    let mut routes_v6 = handle
+                        .route()
+                        .get(RouteMessageBuilder::<std::net::Ipv6Addr>::new().build())
+                        .execute();
+                    while let Ok(Some(msg)) = routes_v6.try_next().await {
+                        if msg.header.destination_prefix_length == 0 {
+                            for attr in &msg.attributes {
+                                if let netlink_packet_route::route::RouteAttribute::Gateway(
+                                    netlink_packet_route::route::RouteAddress::Inet6(gw),
+                                ) = attr
+                                {
+                                    info.ipv6_gateway = Some(gw.to_string());
+                                    break;
+                                }
+                            }
+                            if info.ipv6_gateway.is_some() {
+                                break;
+                            }
+                        }
+                    }
+
+                    Some(info)
+                }
+                .await;
+
+                conn_task.abort();
+                res
+            })
+        })
+        .ok()?;
+
+    handle.join().ok().flatten()
 }
 
 /// Helper to build a [`NetworkAttachment`] from persisted container/network fields.

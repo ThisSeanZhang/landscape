@@ -221,3 +221,73 @@ pub struct ContainerDetail {
 pub struct ContainerLogsResp {
     pub logs: String,
 }
+
+/// Live network state inspected from inside the container's network namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContainerInspectNetwork {
+    /// Host-side veth interface name (e.g. `ldv-a1b2c3d4`).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub host_veth: Option<String>,
+    /// Managed container bridge name when `network_mode == Bridge`.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub bridge_name: Option<String>,
+    /// Managed container network display name when `network_mode == Bridge`.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub network_name: Option<String>,
+    /// Live MAC address of `eth0` inside the container netns.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub mac: Option<String>,
+    /// Live IPv4 addresses (CIDR notation, e.g. `10.199.0.10/24`) on `eth0`.
+    #[serde(default)]
+    pub ipv4_addrs: Vec<String>,
+    /// Live IPv6 addresses (CIDR notation, e.g. `fd00::1/64`) on `eth0`.
+    #[serde(default)]
+    pub ipv6_addrs: Vec<String>,
+    /// Default IPv4 gateway inside the container netns, if any.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub ipv4_gateway: Option<String>,
+    /// Default IPv6 gateway inside the container netns, if any.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub ipv6_gateway: Option<String>,
+}
+
+/// Live cgroup v2 resource usage snapshot of a running container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContainerInspectResources {
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub memory_current_bytes: Option<u64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub memory_limit_bytes: Option<u64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub pids_current: Option<u64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub pids_limit: Option<u64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub cpu_usage_usec: Option<u64>,
+}
+
+/// Detailed live inspection snapshot of a managed native container.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ContainerInspect {
+    pub container: Container,
+    pub runtime: ContainerRuntimeState,
+    pub network: ContainerInspectNetwork,
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub resources: Option<ContainerInspectResources>,
+    pub flow_edge_active: bool,
+}

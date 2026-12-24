@@ -111,6 +111,16 @@ pub struct ContainerStateInfo {
     pub created: Option<String>,
 }
 
+/// Live cgroup v2 resource usage snapshot read from `/sys/fs/cgroup`.
+#[derive(Debug, Clone, Default)]
+pub struct ContainerCgroupStats {
+    pub memory_current_bytes: Option<u64>,
+    pub memory_limit_bytes: Option<u64>,
+    pub pids_current: Option<u64>,
+    pub pids_limit: Option<u64>,
+    pub cpu_usage_usec: Option<u64>,
+}
+
 /// Returned by [`ContainerRuntime::start`]: live state plus a watch channel
 /// that fires `Some(exit_code)` as soon as the container (and its shim cleanup)
 /// exits.
@@ -307,6 +317,43 @@ impl ContainerRuntime {
 
     pub fn state_dir(&self) -> PathBuf {
         self.root.join("state")
+    }
+
+    /// Build the executable path and argument vector for spawning an interactive
+    /// exec session inside a running container via the single-threaded helper.
+    pub fn exec_helper_command(
+        &self,
+        container_id: &str,
+        shell: &str,
+    ) -> ContainerResult<(PathBuf, Vec<String>)> {
+        validate_container_id(container_id)?;
+        let shell = shell.trim();
+        if shell.is_empty() {
+            return Err(ContainerError::Runtime(
+                "exec shell command must not be empty".to_string(),
+            ));
+        }
+        let args = vec![
+            HELPER_ARG.to_string(),
+            "exec".to_string(),
+            "--root".to_string(),
+            self.state_dir().to_string_lossy().into_owned(),
+            "--id".to_string(),
+            container_id.to_string(),
+            "--shell".to_string(),
+            shell.to_string(),
+        ];
+        Ok((self.helper_exe.clone(), args))
+    }
+
+    /// Read live cgroup v2 resource statistics for a running container.
+    pub async fn inspect_cgroup_stats(&self, container_id: &str) -> Option<ContainerCgroupStats> {
+        let state = self.state(container_id).await.ok().flatten()?;
+        if state.status != ContainerStatus::Running {
+            return None;
+        }
+        let pid = state.pid?;
+        tokio::task::spawn_blocking(move || read_cgroup_v2_stats(pid)).await.ok().flatten()
     }
 
     pub fn logs_dir(&self) -> PathBuf {
@@ -843,11 +890,154 @@ pub fn try_exec_helper_from_env() -> Option<i32> {
         return None;
     }
     let rest: Vec<OsString> = args.collect();
-    match exec_shim(&rest) {
+    let res = match rest.first().and_then(|s| s.to_str()) {
+        Some("shim") => exec_shim(&rest),
+        Some("exec") => exec_tenant(&rest),
+        Some(other) => Err(ContainerError::Unsupported(format!(
+            "unsupported runtime helper subcommand: {other}"
+        ))),
+        None => Err(ContainerError::Runtime("missing runtime helper subcommand".to_string())),
+    };
+    match res {
         Ok(exit_code) => Some(exit_code),
         Err(error) => {
             eprintln!("{error}");
             Some(1)
+        }
+    }
+}
+
+fn read_cgroup_v2_stats(pid: i32) -> Option<ContainerCgroupStats> {
+    let cgroup_file = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let rel_path = cgroup_file.lines().find_map(|line| line.strip_prefix("0::")).map(str::trim)?;
+    let cg_dir = PathBuf::from("/sys/fs/cgroup").join(rel_path.trim_start_matches('/'));
+    if !cg_dir.is_dir() {
+        return None;
+    }
+
+    let read_u64 = |name: &str| -> Option<u64> {
+        let raw = std::fs::read_to_string(cg_dir.join(name)).ok()?;
+        let trimmed = raw.trim();
+        if trimmed == "max" {
+            return None;
+        }
+        trimmed.parse::<u64>().ok()
+    };
+
+    let cpu_usage_usec = std::fs::read_to_string(cg_dir.join("cpu.stat")).ok().and_then(|raw| {
+        raw.lines().find_map(|line| {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some("usage_usec") {
+                parts.next()?.parse::<u64>().ok()
+            } else {
+                None
+            }
+        })
+    });
+
+    Some(ContainerCgroupStats {
+        memory_current_bytes: read_u64("memory.current"),
+        memory_limit_bytes: read_u64("memory.max"),
+        pids_current: read_u64("pids.current"),
+        pids_limit: read_u64("pids.max"),
+        cpu_usage_usec,
+    })
+}
+
+fn exec_tenant(args: &[OsString]) -> ContainerResult<i32> {
+    let mut root: Option<PathBuf> = None;
+    let mut id: Option<String> = None;
+    let mut shell: Option<String> = None;
+
+    let mut idx = 1;
+    while idx < args.len() {
+        match args[idx].to_str() {
+            Some("--root") => {
+                idx += 1;
+                root = args.get(idx).map(PathBuf::from);
+            }
+            Some("--id") => {
+                idx += 1;
+                id = args.get(idx).and_then(|s| s.to_str()).map(str::to_string);
+            }
+            Some("--shell") => {
+                idx += 1;
+                shell = args.get(idx).and_then(|s| s.to_str()).map(str::to_string);
+            }
+            other => {
+                return Err(ContainerError::Runtime(format!(
+                    "unknown runtime exec flag: {other:?}"
+                )));
+            }
+        }
+        idx += 1;
+    }
+
+    let root =
+        root.ok_or_else(|| ContainerError::Runtime("missing --root argument".to_string()))?;
+    let id = id.ok_or_else(|| ContainerError::Runtime("missing --id argument".to_string()))?;
+    let shell =
+        shell.ok_or_else(|| ContainerError::Runtime("missing --shell argument".to_string()))?;
+    validate_container_id(&id)?;
+
+    // Reparent the tenant process to this helper so we can waitpid directly
+    // and forward termination signals when the WebSocket/PTY closes.
+    // SAFETY: `PR_SET_CHILD_SUBREAPER` with arg2=1 is a standard Linux prctl.
+    let rc = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
+    if rc != 0 {
+        return Err(ContainerError::Io(std::io::Error::last_os_error()));
+    }
+    install_shim_signal_handlers();
+    let hup_action = SigAction::new(
+        SigHandler::Handler(handle_shim_stop_signal),
+        SaFlags::empty(),
+        SigSet::empty(),
+    );
+    // SAFETY: `handle_shim_stop_signal` only performs an async-signal-safe store.
+    unsafe {
+        let _ = sigaction(NixSignal::SIGHUP, &hup_action);
+    }
+
+    let mut env = HashMap::new();
+    env.insert(
+        "TERM".to_string(),
+        std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_string()),
+    );
+
+    let (pid, _foreground_pty) = ContainerBuilder::new(id, SyscallType::Linux)
+        .with_root_path(&root)
+        .map_err(|e| ContainerError::Runtime(format!("libcontainer root path error: {e}")))?
+        .as_tenant()
+        .with_container_args(vec![shell])
+        .with_env(env)
+        .with_tty(false)
+        .with_detach(false)
+        .build()
+        .map_err(|e| ContainerError::Runtime(format!("libcontainer exec failed: {e}")))?;
+
+    let mut stop_sent_at: Option<Instant> = None;
+    loop {
+        if SHIM_STOP_REQUESTED.load(Ordering::Relaxed) {
+            if let Some(sent_at) = stop_sent_at {
+                if sent_at.elapsed() >= Duration::from_secs(2) {
+                    let _ = kill(pid, NixSignal::SIGKILL);
+                }
+            } else {
+                let _ = kill(pid, NixSignal::SIGTERM);
+                stop_sent_at = Some(Instant::now());
+            }
+        }
+
+        match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::StillAlive) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(WaitStatus::Exited(_, code)) => return Ok(code),
+            Ok(WaitStatus::Signaled(_, sig, _)) => return Ok(128 + sig as i32),
+            Ok(_) => {}
+            Err(Errno::EINTR) => {}
+            Err(Errno::ECHILD) => return Ok(0),
+            Err(e) => return Err(ContainerError::Io(std::io::Error::from(e))),
         }
     }
 }

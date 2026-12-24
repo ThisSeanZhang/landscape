@@ -15,10 +15,12 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::route::{RouteOwner, RouteTargetInfo, WanRouteTarget};
 use landscape_common::system::container::{
-    Container, ContainerDetail, ContainerFlowEdgeMode, ContainerImageSummary, ContainerNetwork,
-    ContainerNetworkMode, ContainerRunStatus, ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME,
-    RestartPolicy, error::ContainerApiError,
+    Container, ContainerDetail, ContainerFlowEdgeMode, ContainerImageSummary, ContainerInspect,
+    ContainerInspectNetwork, ContainerInspectResources, ContainerNetwork, ContainerNetworkMode,
+    ContainerRunStatus, ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy,
+    error::ContainerApiError,
 };
+use landscape_common::system::pty::{LandscapePtySize, SessionChannel};
 use landscape_container::bundle::BundleOptions;
 use landscape_container::image::ImageStore;
 use landscape_container::network;
@@ -36,6 +38,7 @@ pub mod image;
 pub use landscape_container::runtime::try_exec_helper_from_env;
 
 use crate::sys_service::route::IpRouteService;
+use crate::sys_service::web_pty::LandscapePtySession;
 use image::ContainerImagePullManager;
 
 const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -861,6 +864,102 @@ impl LandscapeContainerService {
 
         let limit = tail_bytes.unwrap_or(DEFAULT_HTTP_LOG_TAIL_BYTES).min(MAX_HTTP_LOG_TAIL_BYTES);
         Ok(self.runtime.logs(&id.to_string(), Some(limit)).await)
+    }
+
+    pub async fn inspect_container(&self, id: Uuid) -> Result<ContainerInspect, ContainerApiError> {
+        let detail = self.get_container(id).await?;
+        let id_str = id.to_string();
+
+        let (bridge_name, network_name) =
+            match (detail.container.network_mode, detail.container.network_id) {
+                (ContainerNetworkMode::Bridge, Some(net_id)) => {
+                    match self.network_store.find_by_id(net_id).await {
+                        Ok(Some(net)) => (Some(net.bridge_name), Some(net.name)),
+                        _ => (None, None),
+                    }
+                }
+                _ => (None, None),
+            };
+
+        let is_running = detail.runtime.status == ContainerRunStatus::Running;
+        let live_net = if detail.container.network_mode != ContainerNetworkMode::None && is_running
+        {
+            network::inspect_container_network(&id_str).await
+        } else {
+            None
+        };
+
+        let host_veth = if detail.container.network_mode != ContainerNetworkMode::None && is_running
+        {
+            Some(network::host_veth_name_for(&id_str))
+        } else {
+            None
+        };
+
+        let network = ContainerInspectNetwork {
+            host_veth,
+            bridge_name,
+            network_name,
+            mac: live_net.as_ref().and_then(|n| n.mac.clone()),
+            ipv4_addrs: live_net.as_ref().map(|n| n.ipv4_addrs.clone()).unwrap_or_default(),
+            ipv6_addrs: live_net.as_ref().map(|n| n.ipv6_addrs.clone()).unwrap_or_default(),
+            ipv4_gateway: live_net.as_ref().and_then(|n| n.ipv4_gateway.clone()),
+            ipv6_gateway: live_net.as_ref().and_then(|n| n.ipv6_gateway.clone()),
+        };
+
+        let resources = if is_running {
+            self.runtime.inspect_cgroup_stats(&id_str).await.map(|s| ContainerInspectResources {
+                memory_current_bytes: s.memory_current_bytes,
+                memory_limit_bytes: s.memory_limit_bytes,
+                pids_current: s.pids_current,
+                pids_limit: s.pids_limit,
+                cpu_usage_usec: s.cpu_usage_usec,
+            })
+        } else {
+            None
+        };
+
+        let flow_edge_active = self.flow_edges.lock().await.contains_key(&id);
+
+        Ok(ContainerInspect {
+            container: detail.container,
+            runtime: detail.runtime,
+            network,
+            resources,
+            flow_edge_active,
+        })
+    }
+
+    pub async fn exec_container(
+        &self,
+        id: Uuid,
+        shell: String,
+        size: LandscapePtySize,
+    ) -> Result<(LandscapePtySession, SessionChannel), ContainerApiError> {
+        let detail = self.get_container(id).await?;
+        if detail.runtime.status != ContainerRunStatus::Running {
+            return Err(ContainerApiError::InvalidConfig);
+        }
+
+        let shell = {
+            let trimmed = shell.trim();
+            if trimmed.is_empty() { "/bin/sh".to_string() } else { trimmed.to_string() }
+        };
+
+        let (helper_exe, helper_args) =
+            self.runtime.exec_helper_command(&id.to_string(), &shell).map_err(|error| {
+                tracing::error!("failed to build exec helper command for container {id}: {error}");
+                ContainerApiError::StartFailed
+            })?;
+
+        let mut cmd = portable_pty::CommandBuilder::new(helper_exe);
+        cmd.args(helper_args);
+        cmd.env("TERM", "xterm-256color");
+
+        LandscapePtySession::new_with_command_channel(cmd, size).map_err(|error| {
+            tracing::error!("failed to open exec PTY for container {id}: {error}");
+            ContainerApiError::StartFailed
+        })
     }
 
     // -------------------------------------------------------------------------

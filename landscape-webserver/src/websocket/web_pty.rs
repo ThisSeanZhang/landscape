@@ -2,7 +2,10 @@ use std::time::Duration;
 
 use axum::{
     Router,
-    extract::{Query, WebSocketUpgrade, ws::Message},
+    extract::{
+        Query, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
     response::IntoResponse,
     routing::get,
 };
@@ -51,12 +54,20 @@ async fn create_pty(
         }
     };
     ws.on_upgrade(move |socket| async move {
-        let (outgoing, incoming) = socket.split();
-        spawn_task(
-            task_label::task::WS_PTY_SESSION,
-            handle_socket(outgoing, incoming, session, channel, WRITE_TIMEOUT),
-        );
+        spawn_pty_socket(socket, session, channel);
     })
+}
+
+pub(crate) fn spawn_pty_socket(
+    socket: WebSocket,
+    session: LandscapePtySession,
+    channel: SessionChannel,
+) {
+    let (outgoing, incoming) = socket.split();
+    spawn_task(
+        task_label::task::WS_PTY_SESSION,
+        handle_socket(outgoing, incoming, session, channel, WRITE_TIMEOUT),
+    );
 }
 
 async fn handle_socket(

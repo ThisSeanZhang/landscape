@@ -1,6 +1,8 @@
 use landscape_common::{
     concurrency::{spawn_thread_with_key, thread_name},
-    system::pty::{LandscapePtyConfig, PtyError, PtyInMessage, PtyOutMessage, SessionChannel},
+    system::pty::{
+        LandscapePtyConfig, LandscapePtySize, PtyError, PtyInMessage, PtyOutMessage, SessionChannel,
+    },
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
 use std::{
@@ -229,26 +231,19 @@ impl LandscapePtySession {
         Self::spawn(config, true)
     }
 
+    /// Spawn a custom command inside a PTY and return the session alongside a
+    /// pre-subscribed channel (so initial output is buffered before WS upgrade).
+    pub fn new_with_command_channel(
+        cmd: CommandBuilder,
+        size: LandscapePtySize,
+    ) -> Result<(Self, SessionChannel), PtyError> {
+        Self::spawn_commands(vec![cmd], size, true)
+    }
+
     fn spawn(
         config: LandscapePtyConfig,
         stop_on_output_closed: bool,
     ) -> Result<(Self, SessionChannel), PtyError> {
-        let runtime = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
-        let session_key = Uuid::new_v4().simple().to_string();
-        let (out_tx, out_rx) = broadcast::channel(1024);
-        let (input_tx, input_rx) = mpsc::channel(100);
-        let cancel = CancellationToken::new();
-
-        // 创建 PTY 系统
-        let pty_system = NativePtySystem::default();
-        let pair = pty_system.openpty(PtySize {
-            rows: config.size.rows,
-            cols: config.size.cols,
-            pixel_width: config.size.pixel_width,
-            pixel_height: config.size.pixel_height,
-        })?;
-
-        // 设置命令
         let shell = config.shell.clone();
         let candidates = if shell == "bash" {
             vec![
@@ -265,6 +260,44 @@ impl LandscapePtySession {
         } else {
             vec![shell.as_str()]
         };
+
+        let path = std::env::var("PATH").ok();
+        let commands = candidates
+            .into_iter()
+            .map(|candidate| {
+                let mut cmd = CommandBuilder::new(candidate);
+                cmd.env("TERM", "xterm-256color");
+                cmd.env("LANG", "en_US.UTF-8");
+                cmd.env("LC_ALL", "en_US.UTF-8");
+                if let Some(ref path) = path {
+                    cmd.env("PATH", path);
+                }
+                cmd
+            })
+            .collect();
+
+        Self::spawn_commands(commands, config.size, stop_on_output_closed)
+    }
+
+    fn spawn_commands(
+        commands: Vec<CommandBuilder>,
+        size: LandscapePtySize,
+        stop_on_output_closed: bool,
+    ) -> Result<(Self, SessionChannel), PtyError> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
+        let session_key = Uuid::new_v4().simple().to_string();
+        let (out_tx, out_rx) = broadcast::channel(1024);
+        let (input_tx, input_rx) = mpsc::channel(100);
+        let cancel = CancellationToken::new();
+
+        // 创建 PTY 系统
+        let pty_system = NativePtySystem::default();
+        let pair = pty_system.openpty(PtySize {
+            rows: size.rows,
+            cols: size.cols,
+            pixel_width: size.pixel_width,
+            pixel_height: size.pixel_height,
+        })?;
 
         let pty = async_master(&*pair.master)?;
         // Start the monitor first. If thread creation fails, there is no child
@@ -289,16 +322,12 @@ impl LandscapePtySession {
         let mut spawn_err = None;
         let mut child = None;
 
-        for &candidate in &candidates {
-            let mut cmd = CommandBuilder::new(candidate);
-            cmd.env("TERM", "xterm-256color");
-            cmd.env("LANG", "en_US.UTF-8");
-            cmd.env("LC_ALL", "en_US.UTF-8");
-
-            if let Ok(path) = std::env::var("PATH") {
-                cmd.env("PATH", path);
-            }
-
+        for cmd in commands {
+            let program = cmd
+                .get_argv()
+                .first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
             match pair.slave.spawn_command(cmd) {
                 Ok(process) => {
                     child = Some(PtyChild(process));
@@ -307,7 +336,7 @@ impl LandscapePtySession {
                 Err(e) => {
                     spawn_err = Some(PtyError::SpawnCommand(format!(
                         "Unable to spawn {} because: {}",
-                        candidate, e
+                        program, e
                     )));
                 }
             }
