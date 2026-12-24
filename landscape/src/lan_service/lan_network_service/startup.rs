@@ -72,18 +72,17 @@ impl LanNetworkService {
                     tracing::warn!("cannot restore VLAN '{}': {err}", port.name);
                     continue;
                 }
-                ensure!(
-                    crate::netlink::link::create_vlan_with_state(
-                        &port.name,
-                        parent.index,
-                        *vlan_id,
-                        port.enable_in_boot
-                    )
-                    .await
-                        || crate::get_iface_by_name(&port.name).await.is_some(),
-                    "could not restore {}",
-                    port.name
-                );
+                if let Err(err) = crate::netlink::link::create_vlan_with_state(
+                    &port.name,
+                    parent.index,
+                    *vlan_id,
+                    port.enable_in_boot,
+                )
+                .await
+                    && crate::get_iface_by_name(&port.name).await.is_none()
+                {
+                    return Err(err).with_context(|| format!("could not restore {}", port.name));
+                }
             }
         }
         Ok(())

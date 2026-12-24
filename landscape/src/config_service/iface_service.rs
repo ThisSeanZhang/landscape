@@ -334,7 +334,7 @@ impl IfaceManagerService {
 
         let saved = self.insert(vlan_info).await?;
 
-        if !create_vlan_with_state(
+        if let Err(err) = create_vlan_with_state(
             &saved.name,
             parent.index,
             vlan_config.vlan_id,
@@ -345,7 +345,7 @@ impl IfaceManagerService {
             if get_iface_by_name(&saved.name).await.is_none() {
                 self.store_service.iface_ops().rollback_vlan_create(&saved).await?;
             }
-            return Err(IfaceServiceError::CreateVlanFailed { name: saved.name }.into());
+            return Err(IfaceServiceError::from(err).into());
         }
         Ok(())
     }
@@ -386,7 +386,7 @@ impl IfaceManagerService {
                     parent.index,
                     *vlan_id,
                 )?;
-                if !create_vlan_with_state(
+                if let Err(err) = create_vlan_with_state(
                     &config.name,
                     parent.index,
                     *vlan_id,
@@ -394,7 +394,7 @@ impl IfaceManagerService {
                 )
                 .await
                 {
-                    return Err(IfaceServiceError::CreateVlanFailed { name: config.name }.into());
+                    return Err(IfaceServiceError::from(err).into());
                 }
             }
         }

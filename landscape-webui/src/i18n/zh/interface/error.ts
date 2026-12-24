@@ -31,7 +31,17 @@ export default {
   "iface.invalid_cpu_balance_mask": "无效的 {field} CPU 掩码 '{value}'",
   "iface.create_bridge_failed": "创建网桥 '{name}' 失败",
   "iface.delete_bridge_failed": "删除网桥 '{name}' 失败",
-  "iface.create_vlan_failed": "创建 VLAN 网卡 '{name}' 失败",
+  "iface.vlan.create_vlan_kernel_unsupported":
+    "创建 VLAN 网卡 '{name}' 失败：当前内核未启用 VLAN 支持（缺少 8021q 模块或 CONFIG_VLAN_8021Q），请在宿主机执行 modprobe 8021q 或更换内核。",
+  "iface.vlan.create_vlan_permission_denied":
+    "创建 VLAN 网卡 '{name}' 失败：权限不足（{detail}），请确认以 root 权限运行。",
+  "iface.vlan.create_vlan_already_exists":
+    "创建 VLAN 网卡 '{name}' 失败：同名网卡已存在。",
+  "iface.vlan.create_vlan_parent_not_found":
+    "创建 VLAN 网卡 '{name}' 失败：父接口不存在。",
+  "iface.vlan.create_vlan_parent_down":
+    "创建 VLAN 网卡 '{name}' 失败：父接口处于 down 状态。",
+  "iface.vlan.create_vlan_failed": "创建 VLAN 网卡 '{name}' 失败：{detail}",
   "iface.delete_vlan_failed": "删除 VLAN 网卡 '{name}' 失败",
   "iface.set_controller_failed": "更新网卡 '{iface_name}' 的主控网桥失败",
   "iface.change_status_failed": "切换网卡 '{iface_name}' 启停状态失败",

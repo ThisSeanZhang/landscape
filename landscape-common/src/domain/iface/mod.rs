@@ -10,7 +10,7 @@ pub mod wifi;
 pub mod zone;
 
 pub use config::*;
-pub use error::{IfaceConfigError, IfaceError, IfaceServiceError};
+pub use error::{IfaceConfigError, IfaceError, IfaceServiceError, VlanCreateError};
 pub use zone::{ServiceKind, ZoneAwareConfig, ZoneRequirement};
 
 /// 当前系统网卡硬件状态结构体
