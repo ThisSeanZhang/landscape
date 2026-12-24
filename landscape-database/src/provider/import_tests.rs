@@ -119,6 +119,55 @@ async fn nat_checks_forward_device_reference_and_dynamic_port_range() {
 }
 
 #[tokio::test]
+async fn snapshot_does_not_rescan_mappings_flows_or_wan_links_per_row() {
+    use std::sync::{Arc, Mutex};
+
+    let mut db = Provider::mem_test_db().await;
+    let scans = Arc::new(Mutex::new(Vec::new()));
+    let observed = scans.clone();
+    db.database.set_metric_callback(move |info| {
+        let sql = &info.statement.sql;
+        if sql.starts_with("SELECT ") && (!sql.contains(" WHERE ") || sql.contains(" IN (")) {
+            observed.lock().unwrap().push(sql.clone());
+        }
+    });
+    let mut cfg = wan();
+    cfg.wan_links[0].nat.enable = true;
+    let device_id = DBId::new_v4();
+    cfg.enrolled_devices.push(
+        serde_json::from_value(json!({
+            "id":device_id,"name":"nas","mac":"02:00:00:00:00:01","ipv4":"192.0.2.1"
+        }))
+        .unwrap(),
+    );
+    for i in 1..=8 {
+        cfg.flow_rules.push(
+            serde_json::from_value(json!({
+                "enable":true, "flow_id":i, "remark":"", "flow_targets":[],
+                "flow_match_rules":[{"mode":{"t":"ip","ip":format!("192.0.2.{i}"),"prefix_len":32}}]
+            }))
+            .unwrap(),
+        );
+        cfg.static_nat_mappings_v4.push(serde_json::from_value(json!({
+            "enable":true,"remark":"test","mapping_pair_ports":[{"wan_port":8000+i,"lan_port":80}],
+            "lan_target":{"t":"device","device_id":device_id},"l4_protocols":[6],
+            "wan_link_id":cfg.wan_links[0].id
+        })).unwrap());
+    }
+    db.truncate_and_fit_from(Some(cfg)).await.unwrap();
+    let queries = scans.lock().unwrap();
+    let count = |table: &str| {
+        let from = format!(" FROM \"{table}\"");
+        queries.iter().filter(|sql| sql.contains(&from)).count()
+    };
+    assert_eq!(count("static_nat_mapping_v4_configs"), 0);
+    assert_eq!(count("flow_configs"), 0);
+    assert_eq!(count("enrolled_devices"), 1);
+    // Chain ID allocation, dynamic ranges and LAN topology each scan once.
+    assert_eq!(count("wan_links"), 3);
+}
+
+#[tokio::test]
 async fn ddns_references_are_checked_without_network_access() {
     let mut cfg = wan();
     let profile = DBId::new_v4();

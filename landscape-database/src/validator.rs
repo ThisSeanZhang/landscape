@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use landscape_common::database::ServiceConfigError;
 use landscape_common::database::error::DbError;
 use landscape_common::domain::iface::zone::{ZoneAwareConfig, ZoneRequirement};
@@ -12,6 +15,28 @@ use crate::wan_link::entity::WanLinkConfigEntity;
 /// Wraps a domain config error into [`DbError::Validation`].
 pub(crate) fn reject(err: impl Into<ServiceConfigError>) -> DbError {
     DbError::Validation(err.into())
+}
+
+/// The first two distinct rows owning a key in snapshot order. This suffices
+/// to find the first *other* row even when the first row is the candidate.
+pub(crate) struct SnapshotOwners<K>(HashMap<K, (usize, Option<usize>)>);
+
+impl<K: Eq + Hash> SnapshotOwners<K> {
+    pub(crate) fn new() -> Self {
+        Self(HashMap::new())
+    }
+
+    pub(crate) fn insert(&mut self, key: K, row: usize) {
+        let (first, second) = self.0.entry(key).or_insert((row, None));
+        if *first != row && second.is_none() {
+            *second = Some(row);
+        }
+    }
+
+    pub(crate) fn other(&self, key: &K, row: usize) -> Option<usize> {
+        let &(first, second) = self.0.get(key)?;
+        if first == row { second } else { Some(first) }
+    }
 }
 
 /// Repository-internal transactional validation and pre-delete hooks.
@@ -34,7 +59,11 @@ pub(crate) trait RepoValidator<D: Send + Sync>: Send + Sync {
 
     /// Canonicalize before insertion. During restore only earlier tables (notably
     /// WAN links) are available here. Check other references in validate_snapshot.
-    async fn normalize(&self, _txn: &DatabaseTransaction, _config: &mut D) -> Result<(), DbError> {
+    async fn normalize(
+        &self,
+        _links: &crate::wan_link::repository::WanLinkNames<'_>,
+        _config: &mut D,
+    ) -> Result<(), DbError> {
         Ok(())
     }
 
@@ -45,6 +74,20 @@ pub(crate) trait RepoValidator<D: Send + Sync>: Send + Sync {
         _txn: &DatabaseTransaction,
         _config: &D,
     ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// During restore, `configs` contains the entire normalized table in input
+    /// order. Overrides must preserve zone checks and the first failing index.
+    async fn validate_snapshot_batch(
+        &self,
+        txn: &DatabaseTransaction,
+        configs: &[D],
+    ) -> Result<(), (usize, DbError)> {
+        for (i, config) in configs.iter().enumerate() {
+            self.check_zone(txn, config).await.map_err(|e| (i, e))?;
+            self.validate_snapshot(txn, config).await.map_err(|e| (i, e))?;
+        }
         Ok(())
     }
 

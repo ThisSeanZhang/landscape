@@ -53,19 +53,20 @@ async fn load_devices_for_configs<C: ConnectionTrait>(
 ) -> Result<HashMap<DBId, EnrolledDevice>, DbError> {
     let mut device_ids = HashSet::new();
     for config in configs {
-        if let Some(StaticNatV6Target::Device { device_ids: ids }) = config.lan_target.as_ref() {
+        if config.enable
+            && !config.l4_protocols.is_empty()
+            && let Some(StaticNatV6Target::Device { device_ids: ids }) = config.lan_target.as_ref()
+        {
             device_ids.extend(ids);
         }
     }
     find_devices_by_ids(db, device_ids).await
 }
 
-async fn validate_runtime_target_v6<C: ConnectionTrait>(
-    db: &C,
+fn validate_runtime_target_v6(
+    devices: &HashMap<DBId, EnrolledDevice>,
     config: &StaticNatMappingV6Config,
 ) -> Result<(), DbError> {
-    let devices = load_devices_for_configs(db, std::slice::from_ref(config)).await?;
-
     if let Some(StaticNatV6Target::Device { device_ids }) = config.lan_target.as_ref()
         && config.enable
         && !config.l4_protocols.is_empty()
@@ -185,15 +186,10 @@ impl RepoValidator<StaticNatMappingV6Config> for StaticNatMappingV6Repository {
 
     async fn normalize(
         &self,
-        txn: &DatabaseTransaction,
+        links: &crate::wan_link::repository::WanLinkNames<'_>,
         config: &mut StaticNatMappingV6Config,
     ) -> Result<(), DbError> {
-        crate::wan_link::repository::resolve_wan_link_binding(
-            txn,
-            &mut config.wan_link_id,
-            &mut config.wan_iface_name,
-        )
-        .await?;
+        config.wan_iface_name = links.binding(config.wan_link_id).await?;
         Ok(())
     }
 
@@ -202,7 +198,19 @@ impl RepoValidator<StaticNatMappingV6Config> for StaticNatMappingV6Repository {
         txn: &DatabaseTransaction,
         config: &StaticNatMappingV6Config,
     ) -> Result<(), DbError> {
-        validate_runtime_target_v6(txn, config).await
+        self.validate_snapshot_batch(txn, std::slice::from_ref(config)).await.map_err(|(_, e)| e)
+    }
+
+    async fn validate_snapshot_batch(
+        &self,
+        txn: &DatabaseTransaction,
+        configs: &[StaticNatMappingV6Config],
+    ) -> Result<(), (usize, DbError)> {
+        let devices = load_devices_for_configs(txn, configs).await.map_err(|e| (0, e))?;
+        for (i, config) in configs.iter().enumerate() {
+            validate_runtime_target_v6(&devices, config).map_err(|e| (i, e))?;
+        }
+        Ok(())
     }
 }
 
@@ -225,6 +233,31 @@ mod tests {
             l4_protocols: vec![17],
             update_at: 0.0,
         }
+    }
+
+    #[tokio::test]
+    async fn snapshot_reports_first_missing_device_of_first_active_mapping() {
+        use crate::provider::LandscapeDBServiceProvider;
+        use landscape_common::database::ServiceConfigError;
+        use landscape_common::domain::init::InitConfig;
+
+        let missing = Uuid::new_v4();
+        let mut disabled = config(StaticNatV6Target::Device { device_ids: vec![Uuid::new_v4()] });
+        disabled.enable = false;
+        let cfg = InitConfig {
+            static_nat_mappings_v6: vec![
+                disabled,
+                config(StaticNatV6Target::Device { device_ids: vec![missing, Uuid::new_v4()] }),
+                config(StaticNatV6Target::Device { device_ids: vec![Uuid::new_v4()] }),
+            ],
+            ..Default::default()
+        };
+        assert!(matches!(
+            LandscapeDBServiceProvider::validate_init_config_can_import(cfg).await,
+            Err(DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::DeviceNotFound(id)
+            ))) if id == missing
+        ));
     }
 
     fn addr(prefix: &str, suffix: u64) -> Ipv6Addr {

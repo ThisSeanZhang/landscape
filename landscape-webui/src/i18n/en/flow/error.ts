@@ -1,6 +1,7 @@
 export default {
   "flow_rule.not_found": "Flow rule not found (ID: {0})",
   "flow_rule.flow_id_not_found": "Flow {0} does not exist",
+  "flow_rule.duplicate_flow_id": "Flow ID {0} is already in use",
   "flow_rule.duplicate_entry": "Duplicate entry match rule: {0}",
   "flow_rule.conflict_entry":
     "Entry rule '{rule}' conflicts with flow '{flow_remark}' (ID: {flow_id})",

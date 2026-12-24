@@ -1,6 +1,7 @@
 export default {
   "flow_rule.not_found": "找不到流规则 (ID: {0})",
   "flow_rule.flow_id_not_found": "流 {0} 不存在",
+  "flow_rule.duplicate_flow_id": "流 ID {0} 已被占用",
   "flow_rule.duplicate_entry": "入口匹配规则存在重复项: {0}",
   "flow_rule.conflict_entry":
     "入口规则 '{rule}' 与流 '{flow_remark}' (ID: {flow_id}) 冲突",
