@@ -13,6 +13,10 @@ use tokio::sync::mpsc;
 use crate::runtime::{CHANNEL_CAPACITY, Workers};
 
 pub(crate) mod bucket;
+mod dashboard;
+mod interner;
+mod latency;
+mod ranking;
 #[cfg(feature = "metric-persistent")]
 pub(crate) mod store;
 pub(crate) mod window;
@@ -125,7 +129,7 @@ impl DnsMetricEngine {
         let Some((start, end)) = normalized_dns_range(&params, now_ms()) else {
             return Default::default();
         };
-        self.dns_window.range_parts(start, end, params.flow_id).into_lightweight_response()
+        self.dns_window.lightweight_summary_range(start, end, params.flow_id)
     }
 
     /// Dashboard history uses minute buckets, falling back to raw rows for a sub-minute range.
@@ -187,7 +191,7 @@ mod tests {
         window.ingest(&window_metric(now_ms - 1_000), now_ms);
 
         let (start, end) = normalized_dns_range(&DnsSummaryQueryParams::default(), now_ms).unwrap();
-        let summary = window.range_parts(start, end, None).into_lightweight_response();
+        let summary = window.lightweight_summary_range(start, end, None);
         assert_eq!(summary.total_queries, 1, "default (0,0) range completed and hit window");
         assert_eq!(summary.avg_duration_ms, 12.0);
     }
@@ -208,7 +212,7 @@ mod tests {
             now_ms,
         )
         .unwrap();
-        let summary = window.range_parts(start, end, None).into_lightweight_response();
+        let summary = window.lightweight_summary_range(start, end, None);
         assert_eq!(summary.total_queries, 1, "end_time=0 completed to now and hit window");
     }
 
@@ -219,13 +223,13 @@ mod tests {
         window.ingest(&window_metric(now_ms - 60_000), now_ms);
 
         let (start, end) = normalized_dns_range(&DnsSummaryQueryParams::default(), now_ms).unwrap();
-        let parts = window.range_parts(start, end, None);
-        assert_eq!(parts.counts.total_queries, 1, "window-only data served");
+        let parts = window.lightweight_summary_range(start, end, None);
+        assert_eq!(parts.total_queries, 1, "window-only data served");
 
         // 窗口不落库、查询不合并桶:跨越窗口下界的区间,更早部分在纯内存下不存在。
         let wide_start = minute_start(now_ms - 2 * DNS_RECENT_WINDOW_SECS * 1000);
-        let parts = window.range_parts(wide_start, end, None);
-        assert_eq!(parts.counts.total_queries, 1, "older part absent from memory-only window");
+        let parts = window.lightweight_summary_range(wide_start, end, None);
+        assert_eq!(parts.total_queries, 1, "older part absent from memory-only window");
     }
 
     #[tokio::test]
@@ -241,10 +245,10 @@ mod tests {
         window.ingest(&other, now_ms);
 
         let (start, end) = normalized_dns_range(&DnsSummaryQueryParams::default(), now_ms).unwrap();
-        let flow_one = window.range_parts(start, end, Some(1));
-        assert_eq!(flow_one.counts.total_queries, 1);
-        let all = window.range_parts(start, end, None);
-        assert_eq!(all.counts.total_queries, 2);
+        let flow_one = window.lightweight_summary_range(start, end, Some(1));
+        assert_eq!(flow_one.total_queries, 1);
+        let all = window.lightweight_summary_range(start, end, None);
+        assert_eq!(all.total_queries, 2);
     }
 
     #[tokio::test]
@@ -271,5 +275,27 @@ mod tests {
             now_ms,
         );
         assert!(inverted.is_none(), "inverted cross-minute range must fall back to raw rows");
+    }
+
+    #[tokio::test]
+    async fn normalized_range_handles_u64_max_end_time_without_overflow() {
+        let window = DnsRecentWindow::new();
+        let now_ms = 100_000_000_000u64;
+        window.ingest(&window_metric(now_ms - 1_000), now_ms);
+
+        for end_time in [u64::MAX, u64::MAX - 1, u64::MAX - 30_000] {
+            let (start, end) = normalized_dns_range(
+                &DnsSummaryQueryParams {
+                    start_time: now_ms - 60_000,
+                    end_time,
+                    flow_id: None,
+                },
+                now_ms,
+            )
+            .expect("near-u64::MAX end_time must saturate instead of wrapping");
+            assert_eq!(end, u64::MAX);
+            let summary = window.lightweight_summary_range(start, end, None);
+            assert_eq!(summary.total_queries, 1);
+        }
     }
 }
