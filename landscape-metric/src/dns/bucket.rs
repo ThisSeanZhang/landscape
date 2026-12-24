@@ -1,18 +1,45 @@
 use std::collections::HashMap;
 
 use hdrhistogram::Histogram;
-use landscape_common::system::metric::dns::{DnsLightweightSummaryResponse, DnsMetric, DnsOutcome};
+use landscape_common::system::metric::dns::{
+    DnsLightweightSummaryResponse, DnsMetric, DnsOutcome, DnsStatEntry, DnsSummaryResponse,
+};
 
 use crate::runtime::{MS_PER_MINUTE, clean_ip_string};
 
 pub(crate) const MINUTE_MS: u64 = MS_PER_MINUTE;
 
+#[inline]
 pub(crate) fn minute_start(report_time: u64) -> u64 {
     report_time / MINUTE_MS * MINUTE_MS
 }
 
+#[inline]
 pub(crate) fn minute_end(report_time: u64) -> u64 {
-    report_time.div_ceil(MINUTE_MS) * MINUTE_MS
+    report_time.div_ceil(MINUTE_MS).saturating_mul(MINUTE_MS)
+}
+
+#[inline]
+pub(crate) fn to_usize(value: u64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DnsQueryKind {
+    A,
+    Aaaa,
+    Other,
+}
+
+impl DnsQueryKind {
+    #[inline]
+    pub(crate) fn from_str(query_type: &str) -> Self {
+        match query_type {
+            "A" => Self::A,
+            "AAAA" => Self::Aaaa,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// 单分钟桶的计数聚合,与 sqlite `query_dns_lightweight_summary` 的 COUNT 语义一致。
@@ -34,9 +61,15 @@ pub(crate) struct DnsCounters {
 }
 
 impl DnsCounters {
+    #[inline]
     pub(crate) fn record(&mut self, metric: &DnsMetric) {
+        self.record_raw(metric.status, DnsQueryKind::from_str(metric.query_type.as_str()));
+    }
+
+    #[inline]
+    pub(crate) fn record_raw(&mut self, status: DnsOutcome, query_kind: DnsQueryKind) {
         self.total_queries += 1;
-        match metric.status {
+        match status {
             DnsOutcome::Hit => self.cache_hit_count += 1,
             DnsOutcome::Block => self.block_count += 1,
             DnsOutcome::Filter => self.filter_count += 1,
@@ -46,32 +79,28 @@ impl DnsCounters {
         }
 
         let effective =
-            !matches!(metric.status, DnsOutcome::Block | DnsOutcome::Filter | DnsOutcome::Error);
+            !matches!(status, DnsOutcome::Block | DnsOutcome::Filter | DnsOutcome::Error);
         if effective {
             self.total_effective_queries += 1;
-            match metric.query_type.as_str() {
-                "A" => {
+            let is_hit = status == DnsOutcome::Hit;
+            match query_kind {
+                DnsQueryKind::A => {
                     self.total_v4 += 1;
-                    if metric.status == DnsOutcome::Hit {
-                        self.hit_count_v4 += 1;
-                    }
+                    self.hit_count_v4 += u64::from(is_hit);
                 }
-                "AAAA" => {
+                DnsQueryKind::Aaaa => {
                     self.total_v6 += 1;
-                    if metric.status == DnsOutcome::Hit {
-                        self.hit_count_v6 += 1;
-                    }
+                    self.hit_count_v6 += u64::from(is_hit);
                 }
-                _ => {
+                DnsQueryKind::Other => {
                     self.total_other += 1;
-                    if metric.status == DnsOutcome::Hit {
-                        self.hit_count_other += 1;
-                    }
+                    self.hit_count_other += u64::from(is_hit);
                 }
             }
         }
     }
 
+    #[inline]
     pub(crate) fn merge(&mut self, other: &DnsCounters) {
         self.total_queries += other.total_queries;
         self.total_effective_queries += other.total_effective_queries;
@@ -107,6 +136,7 @@ where
         Self { cap: cap.max(1), entries: HashMap::new() }
     }
 
+    #[cfg(test)]
     pub(crate) fn record(&mut self, key: V, value: u64) {
         let entry = self.entries.entry(key).or_insert(0);
         *entry = entry.saturating_add(value);
@@ -114,11 +144,25 @@ where
 
     /// 按计数降序返回 top-k(计数相同按 key 升序,保证确定性)。
     pub(crate) fn top(&self) -> Vec<(V, u64)> {
-        let mut items: Vec<_> =
-            self.entries.iter().map(|(key, count)| (key.clone(), *count)).collect();
-        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        items.truncate(self.cap);
-        items
+        let mut refs: Vec<(&V, u64)> = self.entries.iter().map(|(k, &c)| (k, c)).collect();
+        let cmp = |a: &(&V, u64), b: &(&V, u64)| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0));
+        if refs.len() > self.cap {
+            refs.select_nth_unstable_by(self.cap, cmp);
+            refs.truncate(self.cap);
+        }
+        refs.sort_unstable_by(cmp);
+        refs.into_iter().map(|(k, c)| (k.clone(), c)).collect()
+    }
+}
+
+impl CountTopK<String> {
+    #[inline]
+    pub(crate) fn record_str(&mut self, key: &str, value: u64) {
+        if let Some(count) = self.entries.get_mut(key) {
+            *count = count.saturating_add(value);
+        } else {
+            self.entries.insert(key.to_owned(), value);
+        }
     }
 }
 
@@ -137,6 +181,7 @@ where
         Self { cap: cap.max(1), entries: HashMap::new() }
     }
 
+    #[cfg(test)]
     pub(crate) fn record(&mut self, key: V, duration_ms: u64) {
         let entry = self.entries.entry(key).or_insert((0, 0));
         entry.0 = entry.0.saturating_add(1);
@@ -145,20 +190,37 @@ where
 
     /// 按平均耗时降序返回 top-k(返回 (key, count, sum_duration_ms))。
     pub(crate) fn top(&self) -> Vec<(V, u64, u64)> {
-        let mut items: Vec<_> =
-            self.entries.iter().map(|(key, stat)| (key.clone(), stat.0, stat.1)).collect();
-        items.sort_by(|a, b| {
+        let mut refs: Vec<(&V, u64, u64)> =
+            self.entries.iter().map(|(k, &(c, s))| (k, c, s)).collect();
+        let cmp = |a: &(&V, u64, u64), b: &(&V, u64, u64)| {
             avg_duration((b.1, b.2))
                 .partial_cmp(&avg_duration((a.1, a.2)))
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        items.truncate(self.cap);
-        items
+                .then_with(|| a.0.cmp(b.0))
+        };
+        if refs.len() > self.cap {
+            refs.select_nth_unstable_by(self.cap, cmp);
+            refs.truncate(self.cap);
+        }
+        refs.sort_unstable_by(cmp);
+        refs.into_iter().map(|(k, c, s)| (k.clone(), c, s)).collect()
     }
 }
 
-fn avg_duration((count, sum): (u64, u64)) -> f64 {
+impl SlowTopK<String> {
+    #[inline]
+    pub(crate) fn record_str(&mut self, key: &str, duration_ms: u64) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.0 = entry.0.saturating_add(1);
+            entry.1 = entry.1.saturating_add(duration_ms);
+        } else {
+            self.entries.insert(key.to_owned(), (1, duration_ms));
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn avg_duration((count, sum): (u64, u64)) -> f64 {
     if count == 0 { 0.0 } else { sum as f64 / count as f64 }
 }
 
@@ -215,21 +277,22 @@ impl BatchAggregate {
         }
     }
 
-    /// 与 `DnsMinuteBucket::ingest` 完全一致的计数语义(状态分类/有效查询/延迟排除)。
+    /// 与内存窗口一致的计数语义(状态分类/有效查询/延迟排除)。
     fn ingest(&mut self, metric: &DnsMetric) {
         self.counts.record(metric);
         self.last_report_time = self.last_report_time.max(metric.report_time);
 
-        self.top_domains.record(metric.domain.clone(), 1);
-        self.top_clients.record(clean_ip_string(&metric.src_ip), 1);
+        self.top_domains.record_str(&metric.domain, 1);
+        let ip_str = clean_ip_string(&metric.src_ip);
+        self.top_clients.record_str(&ip_str, 1);
         if metric.status == DnsOutcome::Block {
-            self.top_blocked.record(metric.domain.clone(), 1);
+            self.top_blocked.record_str(&metric.domain, 1);
         }
 
         // 仅 Normal/NxDomain 计入延迟与慢域名。
         if matches!(metric.status, DnsOutcome::Normal | DnsOutcome::NxDomain) {
-            self.slowest.record(metric.domain.clone(), metric.duration_ms as u64);
-            let _ = self.latency.record(metric.duration_ms.max(1) as u64);
+            self.slowest.record_str(&metric.domain, u64::from(metric.duration_ms));
+            let _ = self.latency.record(u64::from(metric.duration_ms.max(1)));
         }
     }
 
@@ -294,10 +357,24 @@ impl Default for DnsSummaryParts {
     }
 }
 
+fn merge_count_map(target: &mut HashMap<String, u64>, source: &HashMap<String, u64>) {
+    for (key, &count) in source {
+        if let Some(existing) = target.get_mut(key.as_str()) {
+            *existing = existing.saturating_add(count);
+        } else {
+            target.insert(key.clone(), count);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn merge_top_pairs(map: &mut HashMap<String, u64>, pairs: &[(String, u64)]) {
     for (key, count) in pairs {
-        *map.entry(key.clone()).or_insert(0) += count;
+        if let Some(existing) = map.get_mut(key.as_str()) {
+            *existing = existing.saturating_add(*count);
+        } else {
+            map.insert(key.clone(), *count);
+        }
     }
 }
 
@@ -307,30 +384,31 @@ pub(crate) fn merge_slow_pairs(
     pairs: &[(String, u64, u64)],
 ) {
     for (key, count, sum) in pairs {
-        let entry = map.entry(key.clone()).or_insert((0, 0));
-        entry.0 += count;
-        entry.1 += sum;
+        if let Some(entry) = map.get_mut(key.as_str()) {
+            entry.0 = entry.0.saturating_add(*count);
+            entry.1 = entry.1.saturating_add(*sum);
+        } else {
+            map.insert(key.clone(), (*count, *sum));
+        }
     }
 }
 
 impl DnsSummaryParts {
     /// Merge counts, latency samples and ranking contributions across minute buckets.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn merge(&mut self, other: &DnsSummaryParts) {
         self.counts.merge(&other.counts);
         let _ = self.latency.add(&other.latency);
-        for (key, count) in &other.top_domains {
-            *self.top_domains.entry(key.clone()).or_insert(0) += count;
-        }
-        for (key, count) in &other.top_clients {
-            *self.top_clients.entry(key.clone()).or_insert(0) += count;
-        }
-        for (key, count) in &other.top_blocked {
-            *self.top_blocked.entry(key.clone()).or_insert(0) += count;
-        }
-        for (key, stat) in &other.slowest {
-            let entry = self.slowest.entry(key.clone()).or_insert((0, 0));
-            entry.0 += stat.0;
-            entry.1 += stat.1;
+        merge_count_map(&mut self.top_domains, &other.top_domains);
+        merge_count_map(&mut self.top_clients, &other.top_clients);
+        merge_count_map(&mut self.top_blocked, &other.top_blocked);
+        for (key, &(count, sum)) in &other.slowest {
+            if let Some(entry) = self.slowest.get_mut(key.as_str()) {
+                entry.0 = entry.0.saturating_add(count);
+                entry.1 = entry.1.saturating_add(sum);
+            } else {
+                self.slowest.insert(key.clone(), (count, sum));
+            }
         }
     }
 
@@ -353,68 +431,43 @@ impl DnsSummaryParts {
     }
 
     /// 组装首页内存窗口的轻量摘要(计数 + 延迟分位数)。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn into_lightweight_response(self) -> DnsLightweightSummaryResponse {
-        let record_count = self.latency.len();
-        DnsLightweightSummaryResponse {
-            total_queries: self.counts.total_queries as usize,
-            total_effective_queries: self.counts.total_effective_queries as usize,
-            cache_hit_count: self.counts.cache_hit_count as usize,
-            hit_count_v4: self.counts.hit_count_v4 as usize,
-            hit_count_v6: self.counts.hit_count_v6 as usize,
-            hit_count_other: self.counts.hit_count_other as usize,
-            total_v4: self.counts.total_v4 as usize,
-            total_v6: self.counts.total_v6 as usize,
-            total_other: self.counts.total_other as usize,
-            block_count: self.counts.block_count as usize,
-            filter_count: self.counts.filter_count as usize,
-            nxdomain_count: self.counts.nxdomain_count as usize,
-            error_count: self.counts.error_count as usize,
-            avg_duration_ms: if record_count == 0 { 0.0 } else { self.latency.mean() },
-            p50_duration_ms: quantile_or_zero(&self.latency, 0.50),
-            p95_duration_ms: quantile_or_zero(&self.latency, 0.95),
-            p99_duration_ms: quantile_or_zero(&self.latency, 0.99),
-            max_duration_ms: if record_count == 0 { 0.0 } else { self.latency.max() as f64 },
-        }
+        build_lightweight_response(&self.counts, &self.latency)
     }
 
     /// 组装完整摘要(计数 + 延迟分位数 + top 列表)。
-    pub(crate) fn into_summary_response(
-        self,
-    ) -> landscape_common::system::metric::dns::DnsSummaryResponse {
+    pub(crate) fn into_summary_response(self) -> DnsSummaryResponse {
         let record_count = self.latency.len();
         let entry = |items: Vec<(String, u64)>| {
             items
                 .into_iter()
-                .map(|(name, count)| landscape_common::system::metric::dns::DnsStatEntry {
-                    name,
-                    count: count as usize,
-                    value: None,
-                })
+                .map(|(name, count)| DnsStatEntry { name, count: to_usize(count), value: None })
                 .collect()
         };
         let slowest_entries = self
             .ranked_slowest(10)
             .into_iter()
-            .map(|(name, count, sum)| landscape_common::system::metric::dns::DnsStatEntry {
+            .map(|(name, count, sum)| DnsStatEntry {
                 name,
-                count: count as usize,
+                count: to_usize(count),
                 value: Some(sum as f64 / count as f64),
             })
             .collect();
-        landscape_common::system::metric::dns::DnsSummaryResponse {
-            total_queries: self.counts.total_queries as usize,
-            total_effective_queries: self.counts.total_effective_queries as usize,
-            cache_hit_count: self.counts.cache_hit_count as usize,
-            hit_count_v4: self.counts.hit_count_v4 as usize,
-            hit_count_v6: self.counts.hit_count_v6 as usize,
-            hit_count_other: self.counts.hit_count_other as usize,
-            total_v4: self.counts.total_v4 as usize,
-            total_v6: self.counts.total_v6 as usize,
-            total_other: self.counts.total_other as usize,
-            block_count: self.counts.block_count as usize,
-            filter_count: self.counts.filter_count as usize,
-            nxdomain_count: self.counts.nxdomain_count as usize,
-            error_count: self.counts.error_count as usize,
+        DnsSummaryResponse {
+            total_queries: to_usize(self.counts.total_queries),
+            total_effective_queries: to_usize(self.counts.total_effective_queries),
+            cache_hit_count: to_usize(self.counts.cache_hit_count),
+            hit_count_v4: to_usize(self.counts.hit_count_v4),
+            hit_count_v6: to_usize(self.counts.hit_count_v6),
+            hit_count_other: to_usize(self.counts.hit_count_other),
+            total_v4: to_usize(self.counts.total_v4),
+            total_v6: to_usize(self.counts.total_v6),
+            total_other: to_usize(self.counts.total_other),
+            block_count: to_usize(self.counts.block_count),
+            filter_count: to_usize(self.counts.filter_count),
+            nxdomain_count: to_usize(self.counts.nxdomain_count),
+            error_count: to_usize(self.counts.error_count),
             avg_duration_ms: if record_count == 0 { 0.0 } else { self.latency.mean() },
             p50_duration_ms: quantile_or_zero(&self.latency, 0.50),
             p95_duration_ms: quantile_or_zero(&self.latency, 0.95),
@@ -433,32 +486,74 @@ impl DnsSummaryParts {
         map: &HashMap<String, u64>,
         limit: usize,
     ) -> Vec<(String, u64)> {
-        let mut items: Vec<_> = map.iter().map(|(k, v)| (k.clone(), *v)).collect();
-        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        items.truncate(limit);
-        items
+        if limit == 0 || map.is_empty() {
+            return Vec::new();
+        }
+        let mut refs: Vec<(&str, u64)> = map.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+        let cmp = |a: &(&str, u64), b: &(&str, u64)| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0));
+        if refs.len() > limit {
+            refs.select_nth_unstable_by(limit, cmp);
+            refs.truncate(limit);
+        }
+        refs.sort_unstable_by(cmp);
+        refs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
     }
 
     /// 按加权平均耗时降序返回 top-n 慢域名,总数 > 2 才入选(与 sqlite HAVING c > 2 一致)。
     pub(crate) fn ranked_slowest(&self, limit: usize) -> Vec<(String, u64, u64)> {
-        let mut items: Vec<_> = self
+        if limit == 0 || self.slowest.is_empty() {
+            return Vec::new();
+        }
+        let mut refs: Vec<(&str, u64, u64)> = self
             .slowest
             .iter()
             .filter(|(_, (count, _))| *count > 2)
-            .map(|(k, (count, sum))| (k.clone(), *count, *sum))
+            .map(|(k, &(count, sum))| (k.as_str(), count, sum))
             .collect();
-        items.sort_by(|a, b| {
+        let cmp = |a: &(&str, u64, u64), b: &(&str, u64, u64)| {
             avg_duration((b.1, b.2))
                 .partial_cmp(&avg_duration((a.1, a.2)))
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        items.truncate(limit);
-        items
+                .then_with(|| a.0.cmp(b.0))
+        };
+        if refs.len() > limit {
+            refs.select_nth_unstable_by(limit, cmp);
+            refs.truncate(limit);
+        }
+        refs.sort_unstable_by(cmp);
+        refs.into_iter().map(|(k, c, s)| (k.to_owned(), c, s)).collect()
     }
 }
 
-fn quantile_or_zero(latency: &Histogram<u64>, quantile: f64) -> f64 {
+pub(crate) fn build_lightweight_response(
+    counts: &DnsCounters,
+    latency: &Histogram<u64>,
+) -> DnsLightweightSummaryResponse {
+    let record_count = latency.len();
+    DnsLightweightSummaryResponse {
+        total_queries: to_usize(counts.total_queries),
+        total_effective_queries: to_usize(counts.total_effective_queries),
+        cache_hit_count: to_usize(counts.cache_hit_count),
+        hit_count_v4: to_usize(counts.hit_count_v4),
+        hit_count_v6: to_usize(counts.hit_count_v6),
+        hit_count_other: to_usize(counts.hit_count_other),
+        total_v4: to_usize(counts.total_v4),
+        total_v6: to_usize(counts.total_v6),
+        total_other: to_usize(counts.total_other),
+        block_count: to_usize(counts.block_count),
+        filter_count: to_usize(counts.filter_count),
+        nxdomain_count: to_usize(counts.nxdomain_count),
+        error_count: to_usize(counts.error_count),
+        avg_duration_ms: if record_count == 0 { 0.0 } else { latency.mean() },
+        p50_duration_ms: quantile_or_zero(latency, 0.50),
+        p95_duration_ms: quantile_or_zero(latency, 0.95),
+        p99_duration_ms: quantile_or_zero(latency, 0.99),
+        max_duration_ms: if record_count == 0 { 0.0 } else { latency.max() as f64 },
+    }
+}
+
+#[inline]
+pub(crate) fn quantile_or_zero(latency: &Histogram<u64>, quantile: f64) -> f64 {
     if latency.is_empty() { 0.0 } else { latency.value_at_quantile(quantile) as f64 }
 }
 
@@ -486,6 +581,15 @@ mod tests {
             src_ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, flow_id as u8)),
             answers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn minute_end_saturates_near_u64_max() {
+        assert_eq!(minute_end(0), 0);
+        assert_eq!(minute_end(1), MINUTE_MS);
+        assert_eq!(minute_end(MINUTE_MS), MINUTE_MS);
+        assert_eq!(minute_end(u64::MAX), u64::MAX);
+        assert_eq!(minute_end(u64::MAX - 10), u64::MAX);
     }
 
     #[test]
