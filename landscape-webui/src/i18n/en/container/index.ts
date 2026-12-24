@@ -100,6 +100,7 @@ export default {
     bridge_network_placeholder: "Select a configured bridge network",
     ipv4: "Container IPv4",
     ipv4_placeholder: "e.g. 10.199.0.10",
+    ipv4_bridge_placeholder: "Leave blank to auto-assign, e.g. 10.199.0.2",
     host_ipv4: "Host-side IPv4",
     host_ipv4_placeholder: "e.g. 10.199.0.1",
     mac: "MAC Address",

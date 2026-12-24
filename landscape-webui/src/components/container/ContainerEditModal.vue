@@ -755,7 +755,11 @@ async function handleSave() {
             <n-form-item-gi :span="8" :label="t('container.container.ipv4')">
               <n-input
                 v-model:value="ipv4"
-                :placeholder="t('container.container.ipv4_placeholder')"
+                :placeholder="
+                  networkMode === 'bridge'
+                    ? t('container.container.ipv4_bridge_placeholder')
+                    : t('container.container.ipv4_placeholder')
+                "
               />
             </n-form-item-gi>
             <n-form-item-gi

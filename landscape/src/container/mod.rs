@@ -6,6 +6,7 @@
 
 use landscape_common::database::store::WriteMode;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant};
@@ -72,6 +73,8 @@ pub struct LandscapeContainerService {
     pub pull_manager: ContainerImagePullManager,
     /// Per-container serialization for API/lifecycle operations.
     op_locks: Arc<StdMutex<HashMap<Uuid, Weak<Mutex<()>>>>>,
+    /// Serializes automatic IPv4 allocation on container bridges.
+    ip_alloc_lock: Arc<Mutex<()>>,
     /// Active event-driven supervisors keyed by container ID.
     supervisors: Arc<Mutex<HashMap<Uuid, SupervisorHandle>>>,
     /// One-shot boot startup task handle so `shutdown()` can await/abort it.
@@ -100,6 +103,7 @@ impl LandscapeContainerService {
             flow_edges: Arc::new(Mutex::new(HashMap::new())),
             pull_manager: ContainerImagePullManager::new(),
             op_locks: Arc::new(StdMutex::new(HashMap::new())),
+            ip_alloc_lock: Arc::new(Mutex::new(())),
             supervisors: Arc::new(Mutex::new(HashMap::new())),
             boot_handle: Arc::new(Mutex::new(None)),
             shutdown_tx: Arc::new(shutdown_tx),
@@ -341,15 +345,82 @@ impl LandscapeContainerService {
         Ok(ContainerDetail { container, runtime })
     }
 
+    async fn allocate_bridge_ipv4_for_container(
+        &self,
+        container_id: Uuid,
+        network_id: Uuid,
+    ) -> Result<String, ContainerApiError> {
+        let net = self
+            .network_store
+            .find_by_id(network_id)
+            .await
+            .map_err(|error| {
+                tracing::error!("failed to load container network {network_id}: {error}");
+                ContainerApiError::NetworkFailed
+            })?
+            .ok_or(ContainerApiError::NetworkNotFound(network_id))?;
+
+        let gateway: Ipv4Addr =
+            net.gateway.parse().map_err(|_| ContainerApiError::InvalidConfig)?;
+
+        let containers = self.container_store.list().await.map_err(|error| {
+            tracing::error!("failed to list containers for IP allocation: {error}");
+            ContainerApiError::ListFailed
+        })?;
+
+        let occupied: HashSet<Ipv4Addr> = containers
+            .into_iter()
+            .filter(|c| {
+                c.id != container_id
+                    && c.network_mode == ContainerNetworkMode::Bridge
+                    && c.network_id == Some(network_id)
+            })
+            .filter_map(|c| c.ipv4.as_deref().and_then(|s| s.trim().parse::<Ipv4Addr>().ok()))
+            .collect();
+
+        network::allocate_bridge_ipv4(gateway, net.prefix, &occupied)
+            .map(|ip| ip.to_string())
+            .ok_or_else(|| {
+                tracing::warn!(
+                    "no available IPv4 address left in container bridge '{}' ({}/{})",
+                    net.bridge_name,
+                    net.gateway,
+                    net.prefix
+                );
+                ContainerApiError::InvalidConfig
+            })
+    }
+
     pub async fn write_container(
         &self,
         mode: WriteMode,
-        container: Container,
+        mut container: Container,
     ) -> Result<Container, DbError> {
         let op_lock = self.container_op_lock(container.id);
         let _guard = op_lock.lock().await;
 
+        if container.ipv4.as_deref().is_some_and(|s| s.trim().is_empty()) {
+            container.ipv4 = None;
+        }
+
+        let _alloc_guard = if container.network_mode == ContainerNetworkMode::Bridge
+            && container.ipv4.is_none()
+            && let Some(network_id) = container.network_id
+        {
+            let guard = self.ip_alloc_lock.lock().await;
+            let allocated = self
+                .allocate_bridge_ipv4_for_container(container.id, network_id)
+                .await
+                .map_err(|e| DbError::Validation(e.into()))?;
+            container.ipv4 = Some(allocated);
+            Some(guard)
+        } else {
+            None
+        };
+
         let saved = self.container_store.write(container, mode).await?.new;
+        drop(_alloc_guard);
+
         if !saved.enable
             && let Err(error) = self.stop_supervisor_and_runtime(saved.id).await
         {
@@ -440,7 +511,7 @@ impl LandscapeContainerService {
             self.stop_supervisor_and_runtime(id).await.ok();
         }
 
-        let started = self.launch_once(&container).await?;
+        let started = self.launch_once(&mut container).await?;
         let runtime_state = to_runtime_state(&started.state);
 
         if !container.enable {
@@ -456,7 +527,7 @@ impl LandscapeContainerService {
 
     async fn launch_once(
         &self,
-        container: &Container,
+        container: &mut Container,
     ) -> Result<StartedContainer, ContainerApiError> {
         let image = self
             .image_store
@@ -474,7 +545,7 @@ impl LandscapeContainerService {
 
         self.cleanup_native_flow_edge(container.id).await;
 
-        let bridge_cfg = match container.network_mode {
+        let (bridge_cfg, effective_ipv4) = match container.network_mode {
             ContainerNetworkMode::Bridge => {
                 let net_id = container.network_id.ok_or(ContainerApiError::NetworkIdRequired)?;
                 let net = self
@@ -489,15 +560,36 @@ impl LandscapeContainerService {
                 if !net.enable {
                     return Err(ContainerApiError::InvalidConfig);
                 }
-                Some(net.bridge_config())
+                let ipv4 = match container.ipv4.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
+                    Some(ip) => Some(ip.to_string()),
+                    None => {
+                        let _alloc_guard = self.ip_alloc_lock.lock().await;
+                        let allocated =
+                            self.allocate_bridge_ipv4_for_container(container.id, net_id).await?;
+                        container.ipv4 = Some(allocated.clone());
+                        if let Err(error) =
+                            self.container_store.write(container.clone(), WriteMode::Update).await
+                        {
+                            tracing::warn!(
+                                "failed to persist auto-allocated IPv4 {allocated} for container {}: {error}",
+                                container.id
+                            );
+                        }
+                        Some(allocated)
+                    }
+                };
+                (Some(net.bridge_config()), ipv4)
             }
-            ContainerNetworkMode::None | ContainerNetworkMode::Veth => None,
+            ContainerNetworkMode::None | ContainerNetworkMode::Veth => {
+                (None, container.ipv4.clone())
+            }
         };
 
         let attachment = network::build_attachment(
             container.network_mode,
             bridge_cfg,
-            container.ipv4.as_deref(),
+            effective_ipv4.as_deref(),
             container.host_ipv4.as_deref(),
             container.mac.as_deref(),
         )
@@ -748,12 +840,12 @@ impl LandscapeContainerService {
                     break;
                 }
 
-                let latest = match service.container_store.find_by_id(id).await {
+                let mut latest = match service.container_store.find_by_id(id).await {
                     Ok(Some(c)) if c.enable => c,
                     _ => break,
                 };
 
-                match service.launch_once(&latest).await {
+                match service.launch_once(&mut latest).await {
                     Ok(restarted) => {
                         current_exit_rx = Some(restarted.exit_rx);
                         started_at = Some(Instant::now());

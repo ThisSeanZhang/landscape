@@ -96,6 +96,7 @@ export default {
     bridge_network_placeholder: "选择已配置的桥接网络",
     ipv4: "容器 IPv4",
     ipv4_placeholder: "例如 10.199.0.10",
+    ipv4_bridge_placeholder: "留空自动从网桥分配，例如 10.199.0.2",
     host_ipv4: "宿主机端 IPv4",
     host_ipv4_placeholder: "例如 10.199.0.1",
     mac: "MAC 地址",

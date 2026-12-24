@@ -959,6 +959,38 @@ fn is_valid_unicast_ipv4(ip: Ipv4Addr) -> bool {
     !ip.is_unspecified() && !ip.is_broadcast() && !ip.is_multicast() && !ip.is_loopback()
 }
 
+/// Pick the lowest unused valid unicast host IPv4 address within the bridge
+/// subnet (`gateway`/`prefix`), excluding `gateway` itself and any IP in
+/// `occupied`.
+pub fn allocate_bridge_ipv4(
+    gateway: Ipv4Addr,
+    prefix: u8,
+    occupied: &std::collections::HashSet<Ipv4Addr>,
+) -> Option<Ipv4Addr> {
+    if prefix == 0 || prefix >= 32 {
+        return None;
+    }
+    let mask = !0u32 << (32 - prefix);
+    let net_u32 = u32::from(gateway) & mask;
+    let bcast_u32 = net_u32 | !mask;
+    let (start, end) = if prefix == 31 {
+        (net_u32, bcast_u32)
+    } else {
+        (net_u32.checked_add(1)?, bcast_u32.checked_sub(1)?)
+    };
+
+    for addr_u32 in start..=end {
+        let candidate = Ipv4Addr::from(addr_u32);
+        if candidate != gateway
+            && is_valid_unicast_ipv4(candidate)
+            && !occupied.contains(&candidate)
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn ipv4_is_valid_host_in_subnet(ip: Ipv4Addr, network_addr: Ipv4Addr, prefix: u8) -> bool {
     if prefix == 0 || prefix > 32 {
         return false;
@@ -1016,6 +1048,33 @@ mod tests {
         assert!(peer.starts_with("ldp-"));
         assert!(ns.starts_with(NETNS_RUN_DIR));
         assert_eq!(host, host_veth_name_for(id));
+    }
+
+    #[test]
+    fn allocates_lowest_unused_bridge_ipv4() {
+        use std::collections::HashSet;
+
+        let gw: Ipv4Addr = "10.199.0.1".parse().unwrap();
+        let empty = HashSet::new();
+        assert_eq!(allocate_bridge_ipv4(gw, 24, &empty), Some("10.199.0.2".parse().unwrap()));
+
+        let occupied: HashSet<Ipv4Addr> =
+            ["10.199.0.2".parse().unwrap(), "10.199.0.3".parse().unwrap()].into_iter().collect();
+        assert_eq!(allocate_bridge_ipv4(gw, 24, &occupied), Some("10.199.0.4".parse().unwrap()));
+
+        // /30 has 2 host addresses (.1 gateway, .2 usable)
+        assert_eq!(allocate_bridge_ipv4(gw, 30, &empty), Some("10.199.0.2".parse().unwrap()));
+        let full_30: HashSet<Ipv4Addr> = ["10.199.0.2".parse().unwrap()].into_iter().collect();
+        assert_eq!(allocate_bridge_ipv4(gw, 30, &full_30), None);
+
+        // /31 point-to-point picks the peer address
+        assert_eq!(
+            allocate_bridge_ipv4("10.199.0.0".parse().unwrap(), 31, &empty),
+            Some("10.199.0.1".parse().unwrap())
+        );
+
+        // /32 has no other host address
+        assert_eq!(allocate_bridge_ipv4(gw, 32, &empty), None);
     }
 
     #[test]
