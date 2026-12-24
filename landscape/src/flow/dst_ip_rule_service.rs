@@ -1,9 +1,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use landscape_common::{
     concurrency::{spawn_task, task_label},
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
+    database::error::DbError,
     database::store::Change,
     domain::flow::{
         QOS_UNSET, WanIPRuleSource,
@@ -16,15 +18,53 @@ use landscape_common::{
 use landscape_database::{
     dst_ip_rule::repository::DstIpRuleRepository, provider::LandscapeDBServiceProvider,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex, Notify, broadcast};
 use uuid::Uuid;
 
-use crate::geo::ip_service::GeoIpService;
+use crate::config_service::{observe_geo_changes, request_on_failure};
+use crate::geo::ip_service::{GeoIpReader, GeoIpService};
+
+/// The Flow controller cascade-deletes destination rules without going through
+/// their controller. Serialize that clear with destination reads and writes.
+#[derive(Default)]
+pub struct DstIpPublication {
+    published_flows: Mutex<HashSet<u32>>,
+    resync: Notify,
+}
+
+impl DstIpPublication {
+    pub(super) async fn clear_flow(&self, id: u32, dataplane: &dyn FlowRuleDataplane) {
+        let mut published = match self.published_flows.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                // Cancel a slow observer read. A concurrent controller read is
+                // bounded by refresh_now and must finish before this clear.
+                self.resync.notify_one();
+                self.published_flows.lock().await
+            }
+        };
+        published.remove(&id);
+        dataplane.set_dst_ip_marks(id, vec![]);
+        dataplane.set_dst_port_marks(id, vec![]);
+        dataplane.invalidate_lan_cache();
+    }
+}
+
+/// A later GeoIP read can fail or be cancelled after earlier flows were
+/// published. Keep a single invalidation per batch, including on early drop.
+struct InvalidateLanCache<'a>(&'a dyn FlowRuleDataplane);
+
+impl Drop for InvalidateLanCache<'_> {
+    fn drop(&mut self) {
+        self.0.invalidate_lan_cache();
+    }
+}
 
 #[derive(Clone)]
 pub struct DstIpRuleService {
     store: DstIpRuleRepository,
-    geo_ip_service: GeoIpService,
+    publication: Arc<DstIpPublication>,
+    geo_ip: GeoIpReader,
     dataplane: Arc<dyn FlowRuleDataplane>,
 }
 
@@ -32,88 +72,97 @@ impl DstIpRuleService {
     pub async fn new(
         store: LandscapeDBServiceProvider,
         geo_ip_service: GeoIpService,
-        mut receiver: broadcast::Receiver<DstIpEvent>,
+        receiver: broadcast::Receiver<DstIpEvent>,
         dataplane: Arc<dyn FlowRuleDataplane>,
+        publication: Arc<DstIpPublication>,
     ) -> Self {
         let store = store.dst_ip_rule_store();
-        let dst_ip_rule_service = Self { store, geo_ip_service, dataplane };
-        dst_ip_rule_service.apply_loaded_configs().await;
-
-        let dst_ip_rule_service_clone = dst_ip_rule_service.clone();
-        spawn_task(task_label::task::FLOW_DST_IP_OBSERVER, async move {
-            while let Ok(event) = receiver.recv().await {
-                match event {
-                    DstIpEvent::GeoIpUpdated { changed_keys } => {
-                        tracing::info!(
-                            "refresh dst ip rules for {} changed geo key(s)",
-                            changed_keys.len()
-                        );
-                        let configs = match dst_ip_rule_service_clone.list().await {
-                            Ok(configs) => configs,
-                            Err(error) => {
-                                tracing::error!(
-                                    "failed to load dst ip rules for geo update: {error:?}"
-                                );
-                                continue;
-                            }
-                        };
-                        let affected_flows = affected_flow_ids(&configs, &changed_keys);
-                        if affected_flows.is_empty() {
-                            continue;
-                        }
-                        let affected_configs = configs
-                            .into_iter()
-                            .filter(|rule| affected_flows.contains(&rule.flow_id))
-                            .collect();
-                        dst_ip_rule_service_clone.apply_configs(affected_configs).await;
-                    }
-                }
-            }
-        });
-
-        dst_ip_rule_service
-    }
-
-    async fn apply_loaded_configs(&self) {
-        let configs = match self.list().await {
-            Ok(configs) => configs,
-            Err(error) => {
-                tracing::error!("failed to load dst ip rules: {error:?}");
-                Vec::new()
-            }
+        let service = Self {
+            store,
+            geo_ip: geo_ip_service.reader(),
+            dataplane,
+            publication,
         };
-        self.apply_configs(configs).await;
-    }
+        let observer = task_label::task::FLOW_DST_IP_OBSERVER;
+        service.refresh_now(service.apply_loaded_configs(None)).await;
 
-    async fn refresh_flow(&self, flow_id: u32) {
-        let rules = match self.list_flow_configs(flow_id).await {
-            Ok(rules) => rules,
-            Err(error) => {
-                tracing::error!("failed to load dst ip rules for flow {flow_id}: {error:?}");
-                return;
-            }
-        };
-        update_flow_dst_ip_map(self.geo_ip_service.clone(), self.dataplane.clone(), flow_id, rules)
+        let this = service.clone();
+        spawn_task(observer, async move {
+            observe_geo_changes(receiver, observer, &this.publication.resync, |keys| {
+                this.apply_loaded_configs(keys)
+            })
             .await;
-        self.dataplane.invalidate_lan_cache();
+        });
+        service
     }
 
-    async fn apply_configs(&self, configs: Vec<WanIpRuleConfig>) {
-        let mut flow_ids = HashSet::new();
+    // Bound synchronous reads during bootstrap and config edits. The observer
+    // reloads current rules on any failure, including a timeout.
+    async fn refresh_now(&self, refresh: impl Future<Output = Result<(), DbError>>) {
+        let result = tokio::time::timeout(Duration::from_secs(5), refresh)
+            .await
+            .unwrap_or_else(|error| Err(DbError::database(error)));
+        request_on_failure(
+            task_label::task::FLOW_DST_IP_OBSERVER,
+            &self.publication.resync,
+            result,
+        );
+    }
+
+    async fn apply_loaded_configs(
+        &self,
+        keys: Option<HashSet<GeoFileCacheKey>>,
+    ) -> Result<(), DbError> {
+        let mut published = self.publication.published_flows.lock().await;
+        let configs = self.list().await?;
         let mut rule_map: HashMap<u32, Vec<WanIpRuleConfig>> = HashMap::new();
-
-        for r in configs.into_iter() {
-            flow_ids.insert(r.flow_id);
-            rule_map.entry(r.flow_id).or_default().push(r);
+        let affected = keys.as_ref().map(|keys| affected_flow_ids(&configs, keys));
+        if affected.is_none() {
+            // Include the last rule of a deleted flow if its notification failed.
+            for &id in published.iter() {
+                rule_map.entry(id).or_default();
+            }
         }
-
-        for flow_id in flow_ids {
-            let rules = rule_map.remove(&flow_id).unwrap_or_default();
-            let geo_ip_service = self.geo_ip_service.clone();
-            update_flow_dst_ip_map(geo_ip_service, self.dataplane.clone(), flow_id, rules).await;
+        for rule in configs {
+            if affected.as_ref().is_none_or(|ids| ids.contains(&rule.flow_id)) {
+                rule_map.entry(rule.flow_id).or_default().push(rule);
+            }
         }
-        // TODO: 应当只清理当前 Flow 的缓存
-        self.dataplane.invalidate_lan_cache();
+        self.publish_flows(&mut published, rule_map).await
+    }
+
+    async fn refresh_flows(&self, ids: BTreeSet<u32>) -> Result<(), DbError> {
+        let mut published = self.publication.published_flows.lock().await;
+        let mut rule_map = HashMap::new();
+        for id in ids {
+            rule_map.insert(id, self.list_flow_configs(id).await?);
+        }
+        self.publish_flows(&mut published, rule_map).await
+    }
+
+    async fn publish_flows(
+        &self,
+        published: &mut HashSet<u32>,
+        rule_map: impl IntoIterator<Item = (u32, Vec<WanIpRuleConfig>)>,
+    ) -> Result<(), DbError> {
+        let mut invalidate = None;
+        for (id, mut rules) in rule_map {
+            let deleted = rules.is_empty();
+            rules.retain(|rule| rule.enable);
+            rules.sort_by_key(|rule| rule.index);
+            tracing::info!("[flow_id: {id}] update dst ip rules: {rules:?}");
+            let ports = extract_port_marks(&rules);
+            let ips = self.geo_ip.convert_config_to_runtime_rule(rules).await?;
+            invalidate.get_or_insert_with(|| InvalidateLanCache(self.dataplane.as_ref()));
+            self.dataplane.set_dst_ip_marks(id, ips);
+            self.dataplane.set_dst_port_marks(id, ports);
+            if deleted {
+                published.remove(&id);
+            } else {
+                published.insert(id);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -143,30 +192,11 @@ impl ConfigStoreController for DstIpRuleService {
                 affected_flows.insert(old.flow_id);
             }
         }
-        if affected_flows.is_empty() {
-            return;
-        }
-        for flow_id in affected_flows {
-            let rules = match self.list_flow_configs(flow_id).await {
-                Ok(rules) => rules,
-                Err(error) => {
-                    tracing::error!("failed to load dst ip rules for flow {flow_id}: {error:?}");
-                    continue;
-                }
-            };
-            update_flow_dst_ip_map(
-                self.geo_ip_service.clone(),
-                self.dataplane.clone(),
-                flow_id,
-                rules,
-            )
-            .await;
-        }
-        self.dataplane.invalidate_lan_cache();
+        self.refresh_now(self.refresh_flows(affected_flows)).await;
     }
 
     async fn notify_deleted(&self, old: Self::Config) {
-        self.refresh_flow(old.flow_id).await;
+        self.refresh_now(self.refresh_flows(BTreeSet::from([old.flow_id]))).await;
     }
 }
 
@@ -220,35 +250,77 @@ fn extract_port_marks(enabled_rules: &[WanIpRuleConfig]) -> Vec<PortMarkInfo> {
     ports
 }
 
-async fn update_flow_dst_ip_map(
-    geo_ip_service: GeoIpService,
-    dataplane: Arc<dyn FlowRuleDataplane>,
-    flow_id: u32,
-    rules: Vec<WanIpRuleConfig>,
-) {
-    let mut rules: Vec<WanIpRuleConfig> = rules.into_iter().filter(|r| r.enable).collect();
-    rules.sort_by_key(|a| a.index);
-    tracing::info!("[flow_id: {flow_id}] update dst ip rules: {rules:?}");
-    let port_marks = extract_port_marks(&rules);
-    let result = geo_ip_service.convert_config_to_runtime_rule(rules).await;
-    dataplane.set_dst_ip_marks(flow_id, result);
-    dataplane.set_dst_port_marks(flow_id, port_marks);
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Arc, Mutex as StdMutex};
 
     use landscape_common::{
+        database::{controller::ConfigStoreController, store::InternalConfigStore},
         domain::flow::{
-            IpConfig, L4ProtoMatch, PortRuleConfig, WanIPRuleSource,
+            IpConfig, L4ProtoMatch, PortRuleConfig, RuntimeFlowConfig, WanIPRuleSource,
+            dataplane::FlowRuleDataplane,
+            ip_mark::{IpMarkInfo, PortMarkInfo},
             mark::{FlowMark, FlowMarkAction},
         },
         domain::geo::{GeoConfigKey, GeoFileCacheKey},
+        event::dns::DstIpEvent,
+    };
+    use landscape_database::{
+        dst_ip_rule::repository::DstIpRuleRepository, provider::LandscapeDBServiceProvider,
+    };
+    use tokio::{
+        sync::{broadcast, mpsc},
+        time::{Duration, timeout},
     };
     use uuid::Uuid;
 
-    use super::{WanIpRuleConfig, affected_flow_ids, extract_port_marks};
+    use super::{DstIpRuleService, WanIpRuleConfig, affected_flow_ids, extract_port_marks};
+    use crate::config_service::observe_geo_changes;
+    use crate::geo::ip_service::{GeoIpReader, GeoIpService};
+
+    #[derive(Default)]
+    struct RecordingDataplane {
+        ip_marks: StdMutex<HashMap<u32, Vec<IpMarkInfo>>>,
+        port_marks: StdMutex<HashMap<u32, Vec<PortMarkInfo>>>,
+        invalidations: StdMutex<usize>,
+    }
+
+    impl FlowRuleDataplane for RecordingDataplane {
+        fn sync_flow_matches(&self, _configs: &[RuntimeFlowConfig]) {}
+
+        fn set_dst_ip_marks(&self, flow_id: u32, ips: Vec<IpMarkInfo>) {
+            self.ip_marks.lock().unwrap().insert(flow_id, ips);
+        }
+
+        fn set_dst_port_marks(&self, flow_id: u32, ports: Vec<PortMarkInfo>) {
+            self.port_marks.lock().unwrap().insert(flow_id, ports);
+        }
+
+        fn invalidate_lan_cache(&self) {
+            *self.invalidations.lock().unwrap() += 1;
+        }
+    }
+
+    async fn test_service() -> (
+        LandscapeDBServiceProvider,
+        sea_orm::sqlx::SqlitePool,
+        DstIpRuleService,
+        Arc<RecordingDataplane>,
+    ) {
+        use landscape_core::geo_cache::{GeoCacheDatabase, IpCacheRepository};
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let pool = GeoCacheDatabase::ip_mem().await;
+        let dp = Arc::new(RecordingDataplane::default());
+        let service = DstIpRuleService {
+            store: db.dst_ip_rule_store(),
+            publication: Arc::default(),
+            geo_ip: GeoIpReader { cache: IpCacheRepository::new(pool.clone()) },
+            dataplane: dp.clone(),
+        };
+        (db, pool, service, dp)
+    }
 
     fn geo_key(key: &str) -> GeoConfigKey {
         GeoConfigKey {
@@ -273,6 +345,174 @@ mod tests {
             override_dns: false,
             update_at: 0.0,
         }
+    }
+
+    #[tokio::test]
+    async fn geo_retry_reloads_rules_after_a_flow_cascade_delete() {
+        use crate::flow::rule_service::FlowRuleService;
+        use landscape_common::{domain::flow::config::FlowConfig, event::hub::EventHub};
+        use landscape_core::geo_cache::IpCidrRow;
+        use sea_orm::sqlx::Executor;
+
+        let (db, pool, service, dp) = test_service().await;
+        let flow = db
+            .flow_rule_store()
+            .insert_unchecked(FlowConfig {
+                id: Uuid::new_v4(),
+                enable: true,
+                flow_id: 7,
+                flow_match_rules: vec![],
+                flow_targets: vec![],
+                balance_mode: Default::default(),
+                name: "victim".into(),
+                remark: String::new(),
+                update_at: 0.0,
+            })
+            .await
+            .unwrap()
+            .new;
+        let events = EventHub::new().spawn();
+        let controller = FlowRuleService::new(
+            db.clone(),
+            mpsc::channel(1).0,
+            landscape_core::route::test_used_ip_route(),
+            events.subscribe_device(),
+            events.subscribe_wan_changes(),
+            dp.clone(),
+            service.publication.clone(),
+        )
+        .await;
+        let geo = WanIPRuleSource::GeoKey(geo_key("CN"));
+        let port = WanIPRuleSource::Port(PortRuleConfig {
+            protocol: L4ProtoMatch::Tcp,
+            start_port: 80,
+            end_port: 80,
+        });
+        db.dst_ip_rule_store()
+            .insert_unchecked(rule(7, true, vec![geo.clone(), port]))
+            .await
+            .unwrap();
+        service
+            .geo_ip
+            .cache
+            .replace_by_name(
+                "geoip",
+                "CN",
+                "v1",
+                vec![IpCidrRow::from_ip("192.0.2.0".parse().unwrap(), 24)],
+            )
+            .await
+            .unwrap();
+        service.apply_loaded_configs(None).await.unwrap();
+        assert_eq!(dp.ip_marks.lock().unwrap()[&7].len(), 1);
+        assert_eq!(dp.port_marks.lock().unwrap()[&7].len(), 1);
+
+        pool.execute("ALTER TABLE geo_ip_cidrs RENAME TO unavailable").await.unwrap();
+        let (tx, rx) = broadcast::channel(1);
+        let (report, mut attempts) = mpsc::unbounded_channel();
+        let observer = service.clone();
+        service.publication.resync.notify_one();
+        let task = tokio::spawn(async move {
+            observe_geo_changes(rx, "test", &observer.publication.resync, |keys| async {
+                let result = observer.apply_loaded_configs(keys).await;
+                report.send(result.is_ok()).unwrap();
+                result
+            })
+            .await;
+        });
+        let limit = Duration::from_secs(5);
+        assert_eq!(timeout(limit, attempts.recv()).await.unwrap(), Some(false));
+        // Only the default flow should resolve this key when the cache returns.
+        db.dst_ip_rule_store().insert_unchecked(rule(0, true, vec![geo])).await.unwrap();
+        controller.delete(flow.id).await.unwrap().unwrap();
+        assert!(service.publication.published_flows.lock().await.is_empty());
+        pool.execute("ALTER TABLE unavailable RENAME TO geo_ip_cidrs").await.unwrap();
+        timeout(limit, async { while !attempts.recv().await.unwrap() {} }).await.unwrap();
+        drop(tx);
+        timeout(limit, task).await.unwrap().unwrap();
+        assert_eq!(*service.publication.published_flows.lock().await, HashSet::from([0]));
+        assert_eq!(dp.ip_marks.lock().unwrap()[&0].len(), 1);
+        assert!(dp.ip_marks.lock().unwrap()[&7].is_empty());
+        assert!(dp.port_marks.lock().unwrap()[&7].is_empty());
+        assert_eq!(*dp.invalidations.lock().unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn cancelled_second_flow_invalidates_the_first_flows_writes() {
+        let (_db, pool, service, dp) = test_service().await;
+        // Exhaust the single-connection cache so the second read cannot complete.
+        let _busy = pool.acquire().await.unwrap();
+        let first = rule(
+            1,
+            true,
+            vec![WanIPRuleSource::Config(IpConfig {
+                ip: "192.0.2.1".parse().unwrap(),
+                prefix: 32,
+            })],
+        );
+        let second = rule(2, true, vec![WanIPRuleSource::GeoKey(geo_key("CN"))]);
+        let mut published = HashSet::new();
+        let mut refresh =
+            Box::pin(service.publish_flows(&mut published, [(1, vec![first]), (2, vec![second])]));
+        assert!(futures::poll!(&mut refresh).is_pending());
+        assert_eq!(dp.ip_marks.lock().unwrap()[&1].len(), 1);
+        drop(refresh);
+        assert_eq!(published, HashSet::from([1]));
+        assert_eq!(*dp.invalidations.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn dst_ip_observer_reloads_all_flows_after_lag() {
+        use crate::config_service::observer_test_support::retry_lagged_read;
+
+        struct Marks(mpsc::UnboundedSender<u32>);
+        impl FlowRuleDataplane for Marks {
+            fn sync_flow_matches(&self, _: &[RuntimeFlowConfig]) {}
+            fn set_dst_ip_marks(&self, id: u32, _: Vec<IpMarkInfo>) {
+                self.0.send(id).unwrap();
+            }
+            fn invalidate_lan_cache(&self) {}
+        }
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        db.dst_ip_rule_store()
+            .insert_unchecked(rule(0, true, vec![WanIPRuleSource::GeoKey(geo_key("CN"))]))
+            .await
+            .unwrap();
+        let geo = GeoIpService::new_for_test(db.clone()).await;
+        let (tx, rx) = broadcast::channel(64);
+        for _ in 0..129 {
+            tx.send(DstIpEvent::GeoIpUpdated { changed_keys: HashSet::new() }).unwrap();
+        }
+        let (calls, mut synced) = mpsc::unbounded_channel();
+        let store = db.dst_ip_rule_store();
+        let mut service = DstIpRuleService::new(
+            db,
+            geo,
+            broadcast::channel(1).1,
+            Arc::new(Marks(calls)),
+            Arc::default(),
+        )
+        .await;
+        assert_eq!(synced.try_recv().unwrap(), 0);
+        let task = retry_lagged_read(&store, "dst_ip_rule_configs", |conn| async move {
+            service.store = DstIpRuleRepository::new(conn);
+            observe_geo_changes(rx, "dst ip", &service.publication.resync, |keys| {
+                service.apply_loaded_configs(keys)
+            })
+            .await;
+        })
+        .await;
+        assert_eq!(timeout(Duration::from_secs(5), synced.recv()).await.unwrap(), Some(0));
+        tx.send(DstIpEvent::GeoIpUpdated {
+            changed_keys: HashSet::from([GeoFileCacheKey {
+                name: "geoip".into(),
+                key: "CN".into(),
+            }]),
+        })
+        .unwrap();
+        assert_eq!(timeout(Duration::from_secs(5), synced.recv()).await.unwrap(), Some(0));
+        drop(tx);
+        timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
     }
 
     #[test]
@@ -360,50 +600,11 @@ mod tests {
 
     #[tokio::test]
     async fn batch_upsert_cidr_preserves_existing_port_rules_on_same_flow() {
-        use std::sync::{Arc, Mutex};
-
-        use landscape_common::{
-            database::controller::ConfigStoreController,
-            domain::flow::{
-                RuntimeFlowConfig,
-                dataplane::FlowRuleDataplane,
-                ip_mark::{IpMarkInfo, PortMarkInfo},
-            },
-        };
-        use landscape_database::provider::LandscapeDBServiceProvider;
-        use tokio::sync::broadcast;
-
-        use super::DstIpRuleService;
-        use crate::geo::ip_service::GeoIpService;
-
-        #[derive(Default)]
-        struct RecordingDataplane {
-            ip_marks: Mutex<std::collections::HashMap<u32, Vec<IpMarkInfo>>>,
-            port_marks: Mutex<std::collections::HashMap<u32, Vec<PortMarkInfo>>>,
-            invalidations: Mutex<usize>,
-        }
-
-        impl FlowRuleDataplane for RecordingDataplane {
-            fn sync_flow_matches(&self, _configs: &[RuntimeFlowConfig]) {}
-
-            fn set_dst_ip_marks(&self, flow_id: u32, ips: Vec<IpMarkInfo>) {
-                self.ip_marks.lock().unwrap().insert(flow_id, ips);
-            }
-
-            fn set_dst_port_marks(&self, flow_id: u32, ports: Vec<PortMarkInfo>) {
-                self.port_marks.lock().unwrap().insert(flow_id, ports);
-            }
-
-            fn invalidate_lan_cache(&self) {
-                *self.invalidations.lock().unwrap() += 1;
-            }
-        }
-
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let geo_ip = GeoIpService::new_for_test(db.clone()).await;
         let (_tx, rx) = broadcast::channel(8);
         let dp = Arc::new(RecordingDataplane::default());
-        let svc = DstIpRuleService::new(db, geo_ip, rx, dp.clone()).await;
+        let svc = DstIpRuleService::new(db, geo_ip, rx, dp.clone(), Arc::default()).await;
 
         let mut port_rule = rule(
             0,

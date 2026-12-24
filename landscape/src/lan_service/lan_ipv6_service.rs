@@ -1,6 +1,8 @@
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
-use landscape_common::database::store::ConfigStore as LandscapeDBStore;
+use landscape_common::database::error::DbError;
+use landscape_common::database::store::ConfigStore;
+use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane;
 use landscape_common::domain::lan::ipv6::{IPv6ServiceMode, LanIPv6ServiceConfigV2};
 use landscape_common::event::hub::{
@@ -17,12 +19,17 @@ use landscape_database::enrolled_device::repository::EnrolledDeviceRepository;
 use landscape_database::lan_ipv6_v2::repository::LanIPv6V2ServiceRepository;
 use landscape_database::lan_network::repository::LanNetworkRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{Mutex, Notify, broadcast::error::RecvError, mpsc, watch};
 use uuid::Uuid;
 
 use super::lan_ipv6_server::{Ipv6LanReplyParams, Ipv6ServerStatus, server::start_ipv6_lan_server};
+use crate::config_service::{
+    enrolled_device_service::{load_lan_bindings, observe_device_changes},
+    init_lan_services,
+};
 use crate::get_iface_by_name;
 use crate::netlink::lan_switch::lan_gateway_mac;
 use crate::sys_service::route::IpRouteService;
@@ -49,6 +56,7 @@ pub struct LanIPv6Service {
     enrolled_device_store: EnrolledDeviceRepository,
     ipv6_assign_sender: IPv6AssignEventSender,
     status_map: Arc<DashMap<Uuid, ActiveLanBindings>>,
+    binding_resync: Arc<Notify>,
     per_iface_txs: Arc<DashMap<String, watch::Sender<()>>>,
     mac_link_map_cache: Arc<MacLinkMapCache>,
     mac_binding: Arc<dyn MacBindingDataplane>,
@@ -78,6 +86,7 @@ impl LanIPv6Service {
             enrolled_device_store,
             ipv6_assign_sender,
             status_map: Arc::new(DashMap::new()),
+            binding_resync: Arc::default(),
             per_iface_txs: Arc::new(DashMap::new()),
             mac_link_map_cache,
             mac_binding,
@@ -199,11 +208,13 @@ impl ServiceStarterTrait for LanIPv6Service {
 
             let na_config = config.config.dhcpv6.as_ref().and_then(|d| d.ia_na.clone());
             let pd_config = config.config.dhcpv6.as_ref().and_then(|d| d.ia_pd.clone());
-            let devices = self
-                .enrolled_device_store
-                .find_ipv6_bindings(config.lan_network_id)
-                .await
-                .unwrap_or_default();
+            let devices =
+                self.enrolled_device_store.find_ipv6_bindings(config.lan_network_id).await;
+            let retry_bindings = devices.is_err();
+            let devices = devices.unwrap_or_else(|error| {
+                tracing::error!(%error, "failed to read initial LAN IPv6 bindings, scheduling resync");
+                Vec::new()
+            });
 
             let device_id_map = Arc::new(DashMap::new());
             for d in &devices {
@@ -279,6 +290,10 @@ impl ServiceStarterTrait for LanIPv6Service {
                     status: status.clone(),
                 },
             );
+
+            if retry_bindings {
+                self.binding_resync.notify_one();
+            }
 
             // ── Spawn server ──
             let svc_status = service_status.clone();
@@ -407,21 +422,18 @@ impl LanIPv6ManagerService {
     #[allow(clippy::too_many_arguments)]
     pub async fn new(
         store_service: LandscapeDBServiceProvider,
-        mut device_reader: EnrolledDeviceEventReader,
-        mut prefix_update_tx: IAPrefixEventReader,
+        device_reader: EnrolledDeviceEventReader,
+        prefix_update_tx: IAPrefixEventReader,
         route_service: IpRouteService,
         prefix_map: IAPrefixMap,
         ipv6_assign_sender: IPv6AssignEventSender,
         mac_binding: Arc<dyn MacBindingDataplane>,
         dao_event_source: Option<Arc<Ip6DaoEventSource>>,
         dao_filter: Arc<dyn Ip6DaoFilterDataplane>,
-    ) -> Self {
+    ) -> Result<Self, DbError> {
         let store = store_service.lan_ipv6_v2_service_store();
         let enrolled_device_store = store_service.enrolled_device_store();
         let prefix_map_for_starter = prefix_map.clone();
-
-        let mac_link_map_cache = Arc::new(MacLinkMapCache::new());
-        start_periodic_scan(&mac_link_map_cache, 60);
 
         // Attach the DAD observer filter only when the ringbuf consumer is
         // running: without a consumer the filter burns per-packet parsing for
@@ -434,10 +446,37 @@ impl LanIPv6ManagerService {
             store_service.lan_network_store(),
             enrolled_device_store,
             ipv6_assign_sender,
-            mac_link_map_cache.clone(),
+            Arc::new(MacLinkMapCache::new()),
             mac_binding,
             dao_filter,
         );
+
+        let service = init_lan_services(
+            task_label::task::LAN_IPV6_SERVICE_OBSERVER,
+            server_starter.clone(),
+            || store.list(),
+        )
+        .await?;
+        Ok(Self::start_observers(
+            store,
+            service,
+            server_starter,
+            device_reader,
+            prefix_update_tx,
+            dao_event_source,
+        ))
+    }
+
+    fn start_observers(
+        store: LanIPv6V2ServiceRepository,
+        service: ServiceManager<LanIPv6Service>,
+        server_starter: LanIPv6Service,
+        device_reader: EnrolledDeviceEventReader,
+        prefix_update_tx: IAPrefixEventReader,
+        dao_event_source: Option<Arc<Ip6DaoEventSource>>,
+    ) -> Self {
+        let mac_link_map_cache = server_starter.mac_link_map_cache.clone();
+        start_periodic_scan(&mac_link_map_cache, 60);
 
         // ── Global DAD NS learning consumer ──
         // One process-wide ringbuf consumer, dispatching events by ifindex to
@@ -451,59 +490,18 @@ impl LanIPv6ManagerService {
                 supervise_dad_dispatcher(source, dao_event_senders),
             );
         }
-        let service =
-            ServiceManager::init(store.list().await.unwrap(), server_starter.clone()).await;
-
-        let status_map = server_starter.status_map.clone();
-        let per_iface_txs = server_starter.per_iface_txs.clone();
-        let ipv6_assign_sender = server_starter.ipv6_assign_sender.clone();
-        spawn_task(task_label::task::LAN_IPV6_SERVICE_OBSERVER, async move {
-            loop {
-                tokio::select! {
-                    msg = prefix_update_tx.recv() => {
-                        if matches!(
-                            msg,
-                            Ok(IAPrefixEvent::Updated { .. } | IAPrefixEvent::Expired { .. })
-                        ) {
-                            // Notify all LAN services that prefix map changed.
-                            // Each server will recompute subnets and apply diff.
-                            for entry in per_iface_txs.iter() {
-                                let _ = entry.value().send(());
-                            }
-                        }
-                    },
-                    msg = device_reader.recv() => {
-                        let event = match msg {
-                            Ok(e) => e,
-                            Err(_) => break,
-                        };
-                        let (old, new) = match &event {
-                            EnrolledDeviceEvent::Updated { old: Some(old), new } if old.same_ipv6_binding(new) => continue,
-                            EnrolledDeviceEvent::Updated { old, new } => (old.as_ref(), Some(new)),
-                            EnrolledDeviceEvent::Deleted { old } => (Some(old), None),
-                        };
-                        // On moves, clear only the old network and install only on the new one.
-                        for (device, add) in [(old, false), (new, true)] {
-                            let Some(d) = device else { continue };
-                            let Some(id) = d.lan_network_id else { continue };
-                            let Some(active) = status_map.get(&id).map(|e| e.value().clone()) else { continue };
-                            if add {
-                                active.devices.insert(d.mac, d.id);
-                            } else {
-                                active.devices.remove(&d.mac);
-                            }
-                            let mut s = active.status.lock().await;
-                            let r = s.update_device_binding(d.mac, if add { d.ipv6 } else { None });
-                            s.trigger_reconfigure_for_changes(&r);
-                            let _ = ipv6_assign_sender.try_send(IPv6AssignEvent::Flush(IPv6AssignInfo {
-                                iface_name: active.iface_name, mac: d.mac,
-                                ips: s.all_assigned_addrs_for_mac(&d.mac), device_id: add.then_some(d.id),
-                            }));
-                        }
-                    }
-                }
-            }
-        });
+        spawn_task(
+            task_label::task::LAN_IPV6_SERVICE_OBSERVER,
+            observe_lan_changes(
+                device_reader,
+                prefix_update_tx,
+                server_starter.status_map,
+                server_starter.per_iface_txs,
+                server_starter.ipv6_assign_sender.downgrade(),
+                server_starter.enrolled_device_store,
+                server_starter.binding_resync,
+            ),
+        );
 
         Self {
             service,
@@ -514,9 +512,440 @@ impl LanIPv6ManagerService {
     }
 }
 
+async fn observe_lan_changes(
+    device_reader: EnrolledDeviceEventReader,
+    mut prefix_reader: IAPrefixEventReader,
+    status_map: Arc<DashMap<Uuid, ActiveLanBindings>>,
+    per_iface_txs: Arc<DashMap<String, watch::Sender<()>>>,
+    ipv6_assign_sender: mpsc::WeakSender<IPv6AssignEvent>,
+    store: EnrolledDeviceRepository,
+    signal: Arc<Notify>,
+) {
+    // Prefix delivery stays live during a database outage or a blocked binding flush.
+    let prefixes = async {
+        loop {
+            match prefix_reader.recv().await {
+                Ok(IAPrefixEvent::Updated { .. } | IAPrefixEvent::Expired { .. }) => {}
+                Err(RecvError::Lagged(missed)) => {
+                    tracing::warn!(missed, "missed prefix updates, notifying all LAN IPv6 servers");
+                }
+                Err(RecvError::Closed) => break,
+            }
+            for entry in per_iface_txs.iter() {
+                let _ = entry.value().send(());
+            }
+        }
+    };
+    let status_map = &*status_map;
+    let ipv6_assign_sender = &ipv6_assign_sender;
+    let bindings = observe_device_changes(
+        device_reader,
+        task_label::task::LAN_IPV6_SERVICE_OBSERVER,
+        &signal,
+        |event| {
+            Some(async move {
+                let (old, new) = match event {
+                    EnrolledDeviceEvent::Updated { old: Some(old), new }
+                        if old.same_ipv6_binding(&new) =>
+                    {
+                        return;
+                    }
+                    EnrolledDeviceEvent::Updated { old, new } => (old, Some(new)),
+                    EnrolledDeviceEvent::Deleted { old } => (Some(old), None),
+                };
+                for (device, add) in [(old, false), (new, true)] {
+                    let Some(d) = device else { continue };
+                    let Some(id) = d.lan_network_id else { continue };
+                    let Some(active) = status_map.get(&id).map(|e| e.value().clone()) else {
+                        continue;
+                    };
+                    {
+                        let mut status = active.status.lock().await;
+                        active.apply_binding(&mut status, d.mac, add.then_some(&d));
+                    }
+                    active.flush(id, d.mac, status_map, ipv6_assign_sender).await;
+                }
+            })
+        },
+        || resync_bindings(status_map, &store, ipv6_assign_sender),
+    );
+    tokio::join!(prefixes, bindings);
+}
+
+async fn resync_bindings(
+    status_map: &DashMap<Uuid, ActiveLanBindings>,
+    store: &EnrolledDeviceRepository,
+    sender: &mpsc::WeakSender<IPv6AssignEvent>,
+) -> Result<(), DbError> {
+    let servers: Vec<_> = status_map.iter().map(|e| (*e.key(), e.value().clone())).collect();
+    let mut devices = load_lan_bindings(store).await?;
+    let owners: HashMap<_, _> = devices
+        .iter()
+        .flat_map(|(&id, clients)| clients.iter().map(move |d| (d.mac, id)))
+        .collect();
+    let mut additions = HashMap::new();
+    let mut deletions = Vec::new();
+    for (id, active) in &servers {
+        if status_map.get(id).is_some_and(|s| Arc::ptr_eq(&s.status, &active.status)) {
+            for (mac, added) in active.resync(devices.remove(id).unwrap_or_default()).await {
+                if added {
+                    additions.insert(mac, (*id, active));
+                } else {
+                    deletions.push((*id, active, mac));
+                }
+            }
+        }
+    }
+    // A Flush replaces the entire MAC entry. Even an unchanged owner may
+    // already have published its addresses during a restart before recovery.
+    for (id, active, mac) in deletions {
+        if active.flush(id, mac, status_map, sender).await
+            && let Some(&owner) = owners.get(&mac)
+        {
+            additions.remove(&mac);
+            ActiveLanBindings::flush_owner(owner, mac, status_map, sender).await;
+        }
+    }
+    for (mac, (id, active)) in additions {
+        active.flush(id, mac, status_map, sender).await;
+    }
+    Ok(())
+}
+
+impl ActiveLanBindings {
+    // Only a flush needs a strong sender. Keeping one while waiting for hub
+    // events or retrying a failed read would prevent both readers from closing.
+    async fn reserve_flush(
+        sender: &mpsc::WeakSender<IPv6AssignEvent>,
+    ) -> Option<mpsc::OwnedPermit<IPv6AssignEvent>> {
+        sender.upgrade()?.reserve_owned().await.ok()
+    }
+
+    async fn flush(
+        &self,
+        id: Uuid,
+        mac: MacAddr,
+        status_map: &DashMap<Uuid, ActiveLanBindings>,
+        sender: &mpsc::WeakSender<IPv6AssignEvent>,
+    ) -> bool {
+        let Some(permit) = Self::reserve_flush(sender).await else { return false };
+        let status = self.status.lock().await;
+        let Some(current) = status_map.get(&id) else { return false };
+        if !Arc::ptr_eq(&current.status, &self.status) {
+            return false;
+        }
+        // Keep both guards through the synchronous enqueue. Neither a newer
+        // lease/prefix nor a replacement server can overtake this snapshot.
+        permit.send(current.flush_event(mac, &status));
+        true
+    }
+
+    async fn flush_owner(
+        id: Uuid,
+        mac: MacAddr,
+        status_map: &DashMap<Uuid, ActiveLanBindings>,
+        sender: &mpsc::WeakSender<IPv6AssignEvent>,
+    ) {
+        let Some(permit) = Self::reserve_flush(sender).await else { return };
+        // The owner can restart while either the queue or its status is busy.
+        loop {
+            let Some(status) = status_map.get(&id).map(|s| s.status.clone()) else { return };
+            let snapshot = status.lock().await;
+            let Some(current) = status_map.get(&id) else { return };
+            if !Arc::ptr_eq(&current.status, &status) {
+                continue;
+            }
+            if current.devices.contains_key(&mac) {
+                permit.send(current.flush_event(mac, &snapshot));
+            }
+            return;
+        }
+    }
+
+    fn flush_event(&self, mac: MacAddr, status: &Ipv6ServerStatus) -> IPv6AssignEvent {
+        IPv6AssignEvent::Flush(IPv6AssignInfo {
+            iface_name: self.iface_name.clone(),
+            mac,
+            ips: status.all_assigned_addrs_for_mac(&mac),
+            device_id: self.devices.get(&mac).map(|id| *id),
+        })
+    }
+
+    fn apply_binding(
+        &self,
+        status: &mut Ipv6ServerStatus,
+        mac: MacAddr,
+        device: Option<&EnrolledDevice>,
+    ) {
+        if let Some(d) = device {
+            self.devices.insert(mac, d.id);
+        } else {
+            self.devices.remove(&mac);
+        }
+        let changes = status.update_device_binding(mac, device.and_then(|d| d.ipv6));
+        status.trigger_reconfigure_for_changes(&changes);
+    }
+
+    async fn resync(&self, devices: Vec<EnrolledDevice>) -> Vec<(MacAddr, bool)> {
+        let mut pending: HashMap<_, _> = devices.into_iter().map(|d| (d.mac, d)).collect();
+        let mut status = self.status.lock().await;
+        let existing: Vec<_> = self.devices.iter().map(|e| (*e.key(), *e.value())).collect();
+        let mut events = Vec::new();
+        // Release changed suffixes before reassigning them (including swaps).
+        // Unchanged clients keep their leases and need no Reconfigure or Flush.
+        for (mac, id) in existing {
+            if let Some(d) = pending.get(&mac)
+                && d.id == id
+                && status.matches_static_binding(&mac, d.ipv6)
+            {
+                pending.remove(&mac);
+                continue;
+            }
+            self.apply_binding(&mut status, mac, None);
+            if !pending.contains_key(&mac) {
+                events.push((mac, false));
+            }
+        }
+        for (mac, device) in pending {
+            self.apply_binding(&mut status, mac, Some(&device));
+            events.push((mac, true));
+        }
+        events
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::config_service::observer_test_support::*;
+    use landscape_common::database::store::InternalConfigStore;
+    use tokio::{sync::broadcast, time::timeout};
+
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    fn server(name: &str, devices: Vec<EnrolledDevice>) -> ActiveLanBindings {
+        ActiveLanBindings {
+            iface_name: name.into(),
+            devices: Arc::new(devices.iter().map(|d| (d.mac, d.id)).collect()),
+            status: Arc::new(Mutex::new(Ipv6ServerStatus::new(
+                None,
+                None,
+                devices,
+                mpsc::unbounded_channel().0,
+            ))),
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_restores_an_already_published_unchanged_owner_after_cross_lan_delete() {
+        use landscape_common::event::hub::Ipv6AssignAddress;
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let a = network(&db, 1).await;
+        let b = network(&db, 2).await;
+        let old = device(10, Some(a));
+        let moved = EnrolledDevice { lan_network_id: Some(b), ..old.clone() };
+        let store = db.enrolled_device_store();
+        store.insert_unchecked(moved.clone()).await.unwrap();
+        let restarted = server("b", vec![moved.clone()]);
+        let v2 = "fd00:2::1234".parse().unwrap();
+        restarted.status.lock().await.record_slaac_addr(moved.mac, v2);
+        let servers = DashMap::from_iter([(a, server("a", vec![old])), (b, restarted.clone())]);
+        let (tx, mut rx) = mpsc::channel(3);
+        let sender = tx.downgrade();
+        assert!(restarted.flush(b, moved.mac, &servers, &sender).await);
+        timeout(LIMIT, resync_bindings(&servers, &store, &sender)).await.unwrap().unwrap();
+
+        for (iface, device_id) in [("b", Some(moved.id)), ("a", None), ("b", Some(moved.id))] {
+            let IPv6AssignEvent::Flush(info) = rx.try_recv().unwrap() else { panic!() };
+            assert_eq!(info.mac, moved.mac);
+            assert_eq!(info.iface_name, iface);
+            assert_eq!(info.device_id, device_id);
+            if iface == "b" {
+                assert_eq!(info.ips, [Ipv6AssignAddress::slaac(v2)]);
+            } else {
+                assert!(info.ips.is_empty());
+            }
+        }
+        assert!(rx.is_empty());
+    }
+
+    #[tokio::test]
+    async fn delayed_recovery_flush_reads_current_addresses_and_skips_replaced_servers() {
+        use landscape_common::event::hub::Ipv6AssignAddress;
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let lan = network(&db, 1).await;
+        let client = device(10, Some(lan));
+        let store = db.enrolled_device_store();
+        store.insert_unchecked(client.clone()).await.unwrap();
+        let active = server("lan", vec![]);
+        let servers = DashMap::from_iter([(lan, active.clone())]);
+        let (tx, mut rx) = mpsc::channel(1);
+        let sender = tx.downgrade();
+        let newer = "fd00::feed".parse().unwrap();
+        let update = IPv6AssignEvent::Allocated(IPv6AssignInfo {
+            iface_name: "lan".into(),
+            mac: client.mac,
+            ips: vec![Ipv6AssignAddress::slaac(newer)],
+            device_id: Some(client.id),
+        });
+        // Delay the recovery publication until a newer address is in the server.
+        tx.try_send(update.clone()).unwrap();
+        let mut recovery = std::pin::pin!(resync_bindings(&servers, &store, &sender));
+        tokio::select! {
+            _ = &mut recovery => panic!("the queue is full"),
+            _ = timeout(LIMIT, async {
+                while !active.devices.contains_key(&client.mac) {
+                    tokio::task::yield_now().await;
+                }
+            }) => assert!(active.devices.contains_key(&client.mac)),
+        }
+        active.status.lock().await.record_slaac_addr(client.mac, newer);
+        rx.recv().await.unwrap();
+        timeout(LIMIT, recovery).await.unwrap().unwrap();
+        let IPv6AssignEvent::Flush(info) = rx.try_recv().unwrap() else { panic!() };
+        assert_eq!(info.ips, [Ipv6AssignAddress::slaac(newer)]);
+
+        tx.try_send(update).unwrap();
+        let mut old_flush = std::pin::pin!(active.flush(lan, client.mac, &servers, &sender));
+        assert!(futures::poll!(&mut old_flush).is_pending());
+        servers.insert(lan, server("replacement", vec![]));
+        rx.recv().await.unwrap();
+        old_flush.await;
+        assert!(rx.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ipv6_observer_recovers_both_channels_and_keeps_prefixes_after_device_close() {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let store = db.enrolled_device_store();
+        let first = network(&db, 1).await;
+        let second = network(&db, 2).await;
+        let client = device(10, Some(first));
+        let mut dynamic = device(12, Some(second));
+        dynamic.ipv6 = None;
+        store.insert_unchecked(client.clone()).await.unwrap();
+        store.insert_unchecked(dynamic.clone()).await.unwrap();
+        let stale = device(11, Some(first));
+        let a = server("a", vec![stale.clone()]);
+        let mut moved = client.clone();
+        moved.lan_network_id = Some(second);
+        let b = server("b", vec![moved]);
+        let servers = Arc::new(DashMap::from_iter([(first, a.clone()), (second, b.clone())]));
+        let (a_tx, mut a_rx) = watch::channel(());
+        let (b_tx, mut b_rx) = watch::channel(());
+        let ifaces = Arc::new(DashMap::from_iter([("a".into(), a_tx), ("b".into(), b_tx)]));
+        let (prefix_tx, prefix_rx) = broadcast::channel(64);
+        for _ in 0..129 {
+            prefix_tx.send(IAPrefixEvent::Updated { link_id: first }).unwrap();
+        }
+        let (flush_tx, mut flush_rx) = mpsc::channel(8);
+        let (tx, rx) = burst(129);
+        let task = retry_lagged_read(&store, "enrolled_devices", |conn| {
+            observe_lan_changes(
+                rx,
+                IAPrefixEventReader::new(prefix_rx),
+                servers,
+                ifaces,
+                flush_tx.downgrade(),
+                EnrolledDeviceRepository::new(conn),
+                Arc::default(),
+            )
+        })
+        .await;
+        let mut flushed = HashMap::new();
+        for _ in 0..4 {
+            let Some(IPv6AssignEvent::Flush(info)) = timeout(LIMIT, flush_rx.recv()).await.unwrap()
+            else {
+                panic!("expected a binding flush");
+            };
+            if info.mac == client.mac && info.device_id.is_some() {
+                assert_eq!(flushed.get(&client.mac), Some(&None), "old LAN must flush first");
+            }
+            flushed.insert(info.mac, info.device_id);
+        }
+        assert!(!b.devices.contains_key(&client.mac));
+        assert_eq!(flushed[&stale.mac], None);
+        assert_eq!(flushed[&client.mac], Some(client.id));
+        assert_eq!(flushed[&dynamic.mac], Some(dynamic.id));
+        assert!(!a.devices.contains_key(&stale.mac));
+        assert!(a.status.lock().await.is_suffix_na_owned(10));
+        assert!(!a.status.lock().await.is_suffix_na_owned(11));
+        assert_eq!(*b.devices.get(&dynamic.mac).unwrap(), dynamic.id);
+        drop(tx);
+        timeout(LIMIT, a_rx.changed()).await.unwrap().unwrap();
+        timeout(LIMIT, b_rx.changed()).await.unwrap().unwrap();
+        prefix_tx.send(IAPrefixEvent::Expired { link_id: first }).unwrap();
+        drop(prefix_tx);
+        timeout(LIMIT, task).await.unwrap().unwrap();
+        a_rx.changed().await.unwrap();
+        b_rx.changed().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipv6_observer_exits_on_hub_shutdown_while_retrying_failed_reads() {
+        use landscape_common::event::hub::EventHub;
+        use landscape_database::repository::Repository;
+        use sea_orm::ConnectionTrait;
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let mut conn = db.enrolled_device_store().db().clone();
+        conn.execute_unprepared("DROP TABLE enrolled_devices").await.unwrap();
+        let (tx, mut reads) = mpsc::unbounded_channel();
+        conn.set_metric_callback(move |info| {
+            let _ = tx.send(info.failed);
+        });
+
+        let hub = EventHub::new();
+        let sender = hub.ipv6_sender();
+        let events = hub.spawn();
+        let signal = Arc::new(Notify::new());
+        signal.notify_one();
+        let task = tokio::spawn(observe_lan_changes(
+            events.subscribe_device(),
+            events.subscribe_ipv6_prefix(),
+            Arc::default(),
+            Arc::default(),
+            sender.downgrade(),
+            EnrolledDeviceRepository::new(conn),
+            signal,
+        ));
+
+        // Wait for both the initial failure and a timer-driven retry.
+        for _ in 0..2 {
+            assert_eq!(timeout(LIMIT, reads.recv()).await.unwrap(), Some(true));
+        }
+        drop(events);
+        drop(sender);
+        timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipv6_observer_keeps_device_changes_after_prefix_close() {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let id = Uuid::new_v4();
+        let client = device(10, Some(id));
+        let active = server("lan", vec![]);
+        let (tx, rx) = burst(0);
+        let (flush_tx, mut flush_rx) = mpsc::channel(2);
+        let task = tokio::spawn(observe_lan_changes(
+            rx,
+            IAPrefixEventReader::new(broadcast::channel(1).1),
+            Arc::new(DashMap::from_iter([(id, active.clone())])),
+            Arc::new(DashMap::new()),
+            flush_tx.downgrade(),
+            db.enrolled_device_store(),
+            Arc::default(),
+        ));
+        tokio::task::yield_now().await;
+        tx.send(EnrolledDeviceEvent::Updated { old: None, new: client.clone() }).unwrap();
+        timeout(LIMIT, flush_rx.recv()).await.unwrap().unwrap();
+        assert_eq!(*active.devices.get(&client.mac).unwrap(), client.id);
+        drop(tx);
+        timeout(LIMIT, task).await.unwrap().unwrap();
+    }
 
     fn sample_event(ifindex: u32, ip: u8) -> Ip6DaoEvent {
         Ip6DaoEvent { ifindex, ip: [ip; 16], mac: [1; 6], __pad: [0; 6] }

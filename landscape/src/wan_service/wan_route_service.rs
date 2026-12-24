@@ -17,6 +17,7 @@ use landscape_common::{
 };
 use landscape_database::provider::LandscapeDBServiceProvider;
 use landscape_database::route_wan::repository::RouteWanServiceRepository;
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::get_iface_by_name;
 
@@ -164,21 +165,83 @@ impl RouteWanServiceManagerService {
 
         let service_clone = service.clone();
         spawn_task(task_label::task::ROUTE_WAN_OBSERVER, async move {
-            while let Ok(msg) = dev_observer.recv().await {
-                let IfaceObserverAction::Up(iface_name) = msg else {
-                    continue;
+            loop {
+                let iface_name = match dev_observer.recv().await {
+                    Ok(IfaceObserverAction::Up(name)) => name,
+                    Ok(IfaceObserverAction::Down(_)) => continue,
+                    Err(RecvError::Lagged(missed)) => {
+                        // Replaying every config would detach healthy XDP/TC routes.
+                        tracing::warn!(missed, "WAN route observer missed interface events");
+                        continue;
+                    }
+                    Err(RecvError::Closed) => break,
                 };
-                tracing::info!("restart {iface_name} Route Wan service");
-                let Some(service_config) = store.find_by_id(iface_name.clone()).await.unwrap()
-                else {
-                    continue;
-                };
-
-                let _ = service_clone.update_service(service_config).await;
+                match store.find_by_id(iface_name.clone()).await {
+                    Ok(Some(config)) => {
+                        tracing::info!("restart {iface_name} Route Wan service");
+                        let _ = service_clone.update_service(config).await;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::error!(iface_name, %error, "failed to load WAN route config");
+                    }
+                }
             }
         });
 
         let store = store_service.route_wan_service_store();
         Ok(Self { service, store })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use landscape_common::domain::wan::route::dataplane::NoopWanRouteDataplane;
+    use landscape_common::event::hub::EventHub;
+    use landscape_database::repository::Repository;
+    use sea_orm::ConnectionTrait;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn route_observer_survives_lag_and_a_failed_config_read() {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let hub = EventHub::new();
+        let tx = hub.iface_sender();
+        let events = hub.spawn();
+        let reader = events.subscribe_iface();
+        let mut dispatched = events.subscribe_iface();
+        // The second subscriber confirms delivery before the observer is started.
+        for _ in 0..129 {
+            tx.send(IfaceObserverAction::Down("unused".into())).await.unwrap();
+            dispatched.recv().await.unwrap();
+        }
+        let manager =
+            RouteWanServiceManagerService::new(db, reader, Arc::new(NoopWanRouteDataplane))
+                .await
+                .unwrap();
+        // A malformed row fails decoding. A disabled service avoids touching host interfaces.
+        manager
+            .store
+            .db()
+            .execute_unprepared(
+                "INSERT INTO route_wan_service_configs (iface_name,enable,update_at)
+             VALUES ('broken',0,'invalid'),('valid',0,1)",
+            )
+            .await
+            .unwrap();
+        assert!(manager.store.find_by_id("broken".into()).await.is_err());
+        tx.send(IfaceObserverAction::Up("broken".into())).await.unwrap();
+        tx.send(IfaceObserverAction::Up("valid".into())).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while manager.service.get_all_status().await.get("valid")
+                != Some(&ServiceStatus::Disabled)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        manager.service.stop_service("valid".into()).await;
     }
 }

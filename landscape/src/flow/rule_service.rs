@@ -3,6 +3,7 @@ use std::sync::Arc;
 use landscape_common::{
     concurrency::{spawn_task, task_label},
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
+    database::error::DbError,
     database::store::{Change, ConfigStore},
     domain::flow::{config::FlowConfig, dataplane::FlowRuleDataplane},
     domain::wan::link::WanLinkHealthState,
@@ -12,17 +13,24 @@ use landscape_common::{
 use landscape_database::{
     flow_rule::repository::FlowConfigRepository, provider::LandscapeDBServiceProvider,
 };
-use tokio::sync::{broadcast::error::RecvError, mpsc};
+use tokio::sync::{Mutex, Notify, broadcast::error::RecvError, mpsc};
 use uuid::Uuid;
 
+use super::dst_ip_rule_service::DstIpPublication;
+use crate::config_service::{
+    PendingResync, enrolled_device_service::observe_device_batches, request_on_failure,
+};
 use crate::sys_service::route::IpRouteService;
 
 #[derive(Clone)]
 pub struct FlowRuleService {
     store: FlowConfigRepository,
     dns_events_tx: mpsc::Sender<DnsEvent>,
-    route_service: IpRouteService,
+    route_service: Arc<IpRouteService>,
     dataplane: Arc<dyn FlowRuleDataplane>,
+    match_refresh: Arc<Mutex<()>>,
+    resync: Arc<Notify>,
+    dst_ip: Arc<DstIpPublication>,
 }
 
 impl FlowRuleService {
@@ -33,67 +41,116 @@ impl FlowRuleService {
         device_reader: EnrolledDeviceEventReader,
         mut wan_changes: WanChangeEventReader,
         dataplane: Arc<dyn FlowRuleDataplane>,
+        dst_ip: Arc<DstIpPublication>,
     ) -> Self {
         let store = store_provider.flow_rule_store();
-        let result = Self { store, dns_events_tx, route_service, dataplane };
+        let result = Self {
+            store,
+            dns_events_tx,
+            route_service: Arc::new(route_service),
+            dataplane,
+            match_refresh: Arc::default(),
+            dst_ip,
+            resync: Arc::default(),
+        };
         // Readers are subscribed before the initial sync. Changes during the
         // sync trigger a redundant, idempotent refresh.
         result.refresh_flow_matches().await;
-        result.sync_all_flow_wan_targets().await;
+        let mut pending = PendingResync::default();
+        pending.record(
+            task_label::task::FLOW_WAN_ROUTE_OBSERVER,
+            Self::sync_all_flow_wan_targets(&result.store, &result.route_service).await,
+        );
 
-        let this = result.clone();
-        spawn_task(task_label::task::FLOW_RULE_OBSERVER, async move {
-            let mut rx = device_reader;
-            while rx.recv().await.is_ok() {
-                this.refresh_flow_matches().await;
-            }
-        });
+        spawn_task(task_label::task::FLOW_RULE_OBSERVER, result.observe_devices(device_reader));
 
-        let this = result.clone();
+        // IpRouteService owns the WAN broadcast senders. An observer waiting
+        // for closure must not itself keep those senders alive.
+        let routes = Arc::downgrade(&result.route_service);
+        let store = result.store.clone();
         spawn_task(task_label::task::FLOW_WAN_ROUTE_OBSERVER, async move {
             loop {
-                match wan_changes.recv().await {
-                    Ok(WanChangeEvent::Route(_)) => {}
-                    Ok(WanChangeEvent::Health(event)) => {
-                        // Only transitions into or out of Unhealthy affect target eligibility.
-                        if event.from != WanLinkHealthState::Unhealthy
-                            && event.to != WanLinkHealthState::Unhealthy
-                        {
-                            continue;
+                tokio::select! {
+                    biased;
+                    _ = pending.retry(), if pending.is_pending() => {}
+                    event = wan_changes.recv() => match event {
+                        Err(RecvError::Closed) => break,
+                        _ if pending.is_pending() => continue,
+                        Ok(WanChangeEvent::Route(_)) => {}
+                        Ok(WanChangeEvent::Health(event)) => {
+                            // Only transitions into or out of Unhealthy affect target eligibility.
+                            if event.from != WanLinkHealthState::Unhealthy
+                                && event.to != WanLinkHealthState::Unhealthy
+                            {
+                                continue;
+                            }
+                        }
+                        Err(RecvError::Lagged(missed)) => {
+                            tracing::warn!(missed, "flow observer missed WAN changes, resyncing");
                         }
                     }
-                    Err(RecvError::Lagged(missed)) => {
-                        tracing::warn!(missed, "flow observer missed WAN changes, resyncing");
-                    }
-                    Err(RecvError::Closed) => break,
                 }
-                this.sync_all_flow_wan_targets().await;
+                let Some(routes) = routes.upgrade() else { break };
+                pending.record(
+                    task_label::task::FLOW_WAN_ROUTE_OBSERVER,
+                    Self::sync_all_flow_wan_targets(&store, &routes).await,
+                );
             }
         });
 
         result
     }
 
-    pub async fn refresh_flow_matches(&self) {
-        let runtime_configs = match self.store.list_runtime_configs().await {
-            Ok(runtime_configs) => runtime_configs,
-            Err(error) => {
-                tracing::error!("failed to load flow runtime configs: {error:?}");
-                return;
-            }
-        };
+    fn observe_devices(
+        &self,
+        reader: EnrolledDeviceEventReader,
+    ) -> impl Future<Output = ()> + use<> {
+        let store = self.store.clone();
+        let dataplane = self.dataplane.clone();
+        let match_refresh = self.match_refresh.clone();
+        let resync = self.resync.clone();
+        async move {
+            observe_device_batches(reader, task_label::task::FLOW_RULE_OBSERVER, &resync, || {
+                Self::try_refresh_flow_matches(&store, dataplane.as_ref(), &match_refresh)
+            })
+            .await;
+        }
+    }
 
-        self.dataplane.sync_flow_matches(&runtime_configs);
+    pub async fn refresh_flow_matches(&self) {
+        request_on_failure(
+            task_label::task::FLOW_RULE_OBSERVER,
+            &self.resync,
+            Self::try_refresh_flow_matches(
+                &self.store,
+                self.dataplane.as_ref(),
+                &self.match_refresh,
+            )
+            .await,
+        );
+    }
+
+    async fn try_refresh_flow_matches(
+        store: &FlowConfigRepository,
+        dataplane: &dyn FlowRuleDataplane,
+        match_refresh: &Mutex<()>,
+    ) -> Result<(), DbError> {
+        // A retry resolving devices must not publish an old snapshot after a controller deletion.
+        let _guard = match_refresh.lock().await;
+        let runtime_configs = store.list_runtime_configs().await?;
+        dataplane.sync_flow_matches(&runtime_configs);
+        Ok(())
     }
 
     /// Recompute every flow's WAN target selectors from the current store
     /// contents against the route service's WAN state.
-    async fn sync_all_flow_wan_targets(&self) {
-        let configs = self.store.list().await.unwrap_or_else(|error| {
-            tracing::error!("failed to load flow configs for wan target sync: {error:?}");
-            Vec::new()
-        });
-        self.route_service.sync_flow_wan_targets(&configs).await;
+    async fn sync_all_flow_wan_targets(
+        store: &FlowConfigRepository,
+        routes: &IpRouteService,
+    ) -> Result<(), DbError> {
+        let configs = store.list().await?;
+        routes.sync_flow_wan_targets(&configs).await;
+        Ok(())
     }
 }
 
@@ -121,12 +178,10 @@ impl ConfigStoreController for FlowRuleService {
 
     async fn notify_deleted(&self, old: Self::Config) {
         let flow_id = old.flow_id;
+        self.dst_ip.clear_flow(flow_id, self.dataplane.as_ref()).await;
         self.refresh_flow_matches().await;
         self.route_service.clear_flow_wan_targets(flow_id).await;
         let _ = self.dns_events_tx.send(DnsEvent::RulesChanged { flow_id: Some(flow_id) }).await;
-        self.dataplane.set_dst_ip_marks(flow_id, vec![]);
-        self.dataplane.set_dst_port_marks(flow_id, vec![]);
-        self.dataplane.invalidate_lan_cache();
     }
 }
 
@@ -141,7 +196,9 @@ mod tests {
     use landscape_common::database::FlowId;
     use landscape_common::domain::flow::config::{FlowBalanceMode, FlowConfig};
     use landscape_common::domain::flow::dataplane::NoopFlowRuleDataplane;
-    use landscape_common::domain::flow::{FlowTarget, WeightedFlowTarget};
+    use landscape_common::domain::flow::{
+        FlowTarget, RuntimeFlowConfig, WeightedFlowTarget, ip_mark::IpMarkInfo,
+    };
     use landscape_common::domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState};
     use landscape_common::route::dataplane::RouteTableDataplane;
     use landscape_common::route::{
@@ -285,6 +342,7 @@ mod tests {
             events.subscribe_device(),
             events.subscribe_wan_changes(),
             Arc::new(NoopFlowRuleDataplane),
+            Arc::default(),
         )
         .await;
 
@@ -497,5 +555,231 @@ mod tests {
         .await;
         assert_eq!(dataplane.target_ifaces_v4(5), only_wan1_ecmp);
         assert_eq!(dataplane.target_ifaces_v6(5), dual);
+    }
+
+    #[tokio::test]
+    async fn pending_observers_do_not_keep_their_wan_senders_alive() {
+        use landscape_database::repository::Repository;
+        use sea_orm::ConnectionTrait;
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        db.flow_rule_store().db().execute_unprepared("DROP TABLE flow_configs").await.unwrap();
+        let (routes, events) = landscape_core::route::test_ip_route_with_events();
+        let mut changes = events.subscribe_wan_changes();
+        let service = FlowRuleService::new(
+            db,
+            mpsc::channel(1).0,
+            routes,
+            events.subscribe_device(),
+            events.subscribe_wan_changes(),
+            Arc::new(NoopFlowRuleDataplane),
+            Arc::default(),
+        )
+        .await;
+        drop(service);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), changes.recv()).await.unwrap(),
+            Err(RecvError::Closed),
+        );
+    }
+
+    fn recording_service(
+        store: FlowConfigRepository,
+    ) -> (FlowRuleService, mpsc::UnboundedReceiver<Vec<RuntimeFlowConfig>>) {
+        struct Matches(mpsc::UnboundedSender<Vec<RuntimeFlowConfig>>);
+
+        impl FlowRuleDataplane for Matches {
+            fn sync_flow_matches(&self, configs: &[RuntimeFlowConfig]) {
+                self.0.send(configs.to_vec()).unwrap();
+            }
+            fn set_dst_ip_marks(&self, _: u32, _: Vec<IpMarkInfo>) {}
+            fn invalidate_lan_cache(&self) {}
+        }
+
+        let (matches, calls) = mpsc::unbounded_channel();
+        let service = FlowRuleService {
+            store,
+            dns_events_tx: mpsc::channel(1).0,
+            route_service: Arc::new(landscape_core::route::test_used_ip_route()),
+            dataplane: Arc::new(Matches(matches)),
+            match_refresh: Arc::default(),
+            resync: Arc::default(),
+            dst_ip: Arc::default(),
+        };
+        (service, calls)
+    }
+
+    #[tokio::test]
+    async fn failed_controller_refresh_retries_writes_and_deletes_without_device_events() {
+        use crate::config_service::observer_test_support::{burst, retry_lagged_read};
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let store = db.flow_rule_store();
+        let change = store
+            .insert_unchecked(FlowConfig {
+                id: Uuid::new_v4(),
+                enable: true,
+                flow_id: 7,
+                flow_match_rules: vec![],
+                flow_targets: vec![],
+                balance_mode: FlowBalanceMode::default(),
+                name: "test".into(),
+                remark: String::new(),
+                update_at: 0.0,
+            })
+            .await
+            .unwrap();
+        let (service, mut calls) = recording_service(store.clone());
+        for deleted in [false, true] {
+            if deleted {
+                store.delete_and_get(change.new.id).await.unwrap().unwrap();
+            }
+            let (tx, rx) = burst(0);
+            let controller = service.clone();
+            let change = change.clone();
+            let task = retry_lagged_read(&store, "flow_configs", |conn| async move {
+                // The controller's post-commit read and the observer's first read
+                // both fail. Only the observer uses the metered connection.
+                let mut observer = controller.clone();
+                observer.store = FlowConfigRepository::new(conn);
+                if deleted {
+                    controller.notify_deleted(change.new).await;
+                } else {
+                    controller.notify_changed(vec![change]).await;
+                }
+                observer.observe_devices(rx).await;
+            })
+            .await;
+            let synced =
+                tokio::time::timeout(Duration::from_secs(5), calls.recv()).await.unwrap().unwrap();
+            assert_eq!(synced.len(), usize::from(!deleted));
+            if !deleted {
+                assert_eq!(synced[0].flow_id, 7);
+            }
+            drop(tx);
+            task.await.unwrap();
+        }
+    }
+
+    fn device_flow(device_id: Uuid) -> FlowConfig {
+        use landscape_common::domain::flow::{FlowEntryMatchMode, FlowEntryRule};
+
+        FlowConfig {
+            id: Uuid::new_v4(),
+            enable: true,
+            flow_id: 2,
+            flow_match_rules: vec![FlowEntryRule {
+                mode: FlowEntryMatchMode::Device { device_id },
+                qos: None,
+            }],
+            flow_targets: vec![],
+            balance_mode: FlowBalanceMode::default(),
+            name: "test".into(),
+            remark: String::new(),
+            update_at: 0.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn paused_device_retry_cannot_republish_a_deleted_flow() {
+        use crate::config_service::observer_test_support::*;
+        use landscape_database::repository::Repository;
+        use std::sync::atomic::Ordering;
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let store = db.flow_rule_store();
+        let client = device(10, Some(network(&db, 1).await));
+        db.enrolled_device_store().insert_unchecked(client.clone()).await.unwrap();
+        let flow = store.insert_unchecked(device_flow(client.id)).await.unwrap().new;
+        let (conn, reads) = count_queries(&store);
+        let (service, mut calls) = recording_service(FlowConfigRepository::new(conn));
+        let (tx, rx) = burst(0);
+        service.resync.notify_one();
+        let mut retry = std::pin::pin!(service.observe_devices(rx));
+        let mut delete = std::pin::pin!(store.delete_and_get(flow.id));
+
+        // Queue the flow SELECT and then the deletion on SQLite's only connection.
+        // The retry's second SELECT (device resolution) must wait for the delete.
+        let busy = store.db().get_sqlite_connection_pool().acquire().await.unwrap();
+        assert!(futures::poll!(&mut retry).is_pending());
+        assert!(futures::poll!(&mut delete).is_pending());
+        drop(busy);
+        let old = tokio::select! {
+            result = &mut delete => result.unwrap().unwrap(),
+            _ = &mut retry => panic!("observer stopped before device resolution"),
+        };
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert!(service.match_refresh.try_lock().is_err());
+
+        let mut controller = service.notify_deleted(old);
+        assert!(futures::poll!(&mut controller).is_pending());
+        drop(tx);
+        retry.await;
+        // The waiting controller now owns the next refresh, even before it is polled again.
+        assert!(service.match_refresh.try_lock().is_err());
+        controller.await;
+        assert_eq!(calls.try_recv().unwrap()[0].flow_id, flow.flow_id);
+        assert!(calls.try_recv().unwrap().is_empty());
+        assert!(calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn flow_observer_recovers_from_lag_and_coalesces_bursts() {
+        use crate::config_service::observer_test_support::*;
+        use landscape_common::domain::flow::ResolvedFlowEntryMatchMode;
+        use landscape_common::event::hub::EnrolledDeviceEvent;
+        use std::{sync::atomic::Ordering, time::Instant};
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let client = device(10, Some(network(&db, 1).await));
+        db.flow_rule_store().insert_unchecked(device_flow(client.id)).await.unwrap();
+        let (conn, queries) = count_queries(&db.flow_rule_store());
+        let (service, mut calls) = recording_service(FlowConfigRepository::new(conn));
+        for before in [true, false] {
+            let (tx, mut rx) = burst(64);
+            drop(tx);
+            let start = Instant::now();
+            if before {
+                for _ in 0..64 {
+                    rx.recv().await.unwrap();
+                    service.refresh_flow_matches().await;
+                }
+            } else {
+                service.observe_devices(rx).await;
+            }
+            let reads = queries.swap(0, Ordering::Relaxed);
+            let syncs = calls.len();
+            report(
+                if before { "Flow 64 before" } else { "Flow 64 after" },
+                start.elapsed(),
+                reads,
+                syncs,
+            );
+            assert_eq!((reads, syncs), if before { (128, 64) } else { (2, 1) });
+            for _ in 0..syncs {
+                assert!(calls.try_recv().unwrap()[0].flow_match_rules.is_empty());
+            }
+        }
+
+        let devices = db.enrolled_device_store();
+        devices.insert_unchecked(client.clone()).await.unwrap();
+        let (tx, rx) = burst(129);
+        let task = retry_lagged_read(&db.flow_rule_store(), "flow_configs", |conn| async move {
+            let mut service = service;
+            service.store = FlowConfigRepository::new(conn);
+            service.observe_devices(rx).await;
+        })
+        .await;
+        let synced =
+            tokio::time::timeout(Duration::from_secs(5), calls.recv()).await.unwrap().unwrap();
+        assert_eq!(
+            synced[0].flow_match_rules[0].mode,
+            ResolvedFlowEntryMatchMode::Mac { mac_addr: client.mac }
+        );
+
+        devices.delete_and_get(client.id).await.unwrap();
+        tx.send(EnrolledDeviceEvent::Deleted { old: client }).unwrap();
+        drop(tx);
+        task.await.unwrap();
+        assert!(calls.try_recv().unwrap()[0].flow_match_rules.is_empty());
     }
 }

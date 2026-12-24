@@ -1,5 +1,6 @@
 use landscape::sys_service::web_pty::LandscapePtySession;
 use landscape_common::system::pty::{LandscapePtyConfig, LandscapePtySize, PtyInMessage};
+use tokio::sync::broadcast::error::RecvError;
 
 #[tokio::main]
 async fn main() {
@@ -8,12 +9,14 @@ async fn main() {
 
     let mut out = session.out_events.subscribe();
     tokio::spawn(async move {
-        while let Ok(data) = out.recv().await {
-            match data {
-                landscape_common::system::pty::PtyOutMessage::Data { data } => {
+        loop {
+            match out.recv().await {
+                Err(RecvError::Closed) => break,
+                Err(RecvError::Lagged(missed)) => eprintln!("missed {missed} PTY messages"),
+                Ok(landscape_common::system::pty::PtyOutMessage::Data { data }) => {
                     println!("{:?}", String::from_utf8_lossy(&data))
                 }
-                landscape_common::system::pty::PtyOutMessage::Exit { msg } => {
+                Ok(landscape_common::system::pty::PtyOutMessage::Exit { msg }) => {
                     println!("{:?}", msg)
                 }
             };
