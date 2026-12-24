@@ -17,7 +17,8 @@ use landscape_common::{
 
 use super::{
     CacheWriteOutcome, DomainMatcher, GeoCacheDatabase, SiteCacheRepository, SiteCacheStreamEvent,
-    SiteMatcherRegistry, SiteRuleRow, site::suffix_candidates,
+    SiteMatcherRegistry, SiteRuleRow,
+    site::{MatcherBatch, suffix_candidates},
 };
 
 // ---------------------------------------------------------------------------
@@ -294,6 +295,17 @@ fn domain_rule(match_type: DomainMatchType, value: &str) -> DomainConfig {
 }
 
 #[test]
+fn manual_matcher_reports_ineffective_rules_as_empty() {
+    use DomainMatchType::{Domain, Full, Plain, Regex};
+
+    assert!(DomainMatcher::new(vec![]).is_empty());
+    for (kind, value) in [(Domain, "例子.com"), (Full, "."), (Plain, ""), (Regex, ""), (Regex, "[")]
+    {
+        assert!(DomainMatcher::new(vec![domain_rule(kind, value)]).is_empty());
+    }
+}
+
+#[test]
 fn domain_matcher() {
     let configs = vec![DomainConfig {
         match_type: DomainMatchType::Domain,
@@ -390,6 +402,26 @@ fn matcher_semantics_ground_truth() {
             expected,
             "rule {value:?} ({match_type:?}) vs query {query:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn empty_plain_and_regex_patterns_agree_in_sql_and_domain_matcher() {
+    use DomainMatchType::{Plain, Regex};
+
+    let repo = repo().await;
+    let query = "www.example.org";
+    for (index, (kind, pattern, expected)) in
+        [(Plain, "", false), (Regex, "", false), (Plain, "example", true), (Regex, r"^www\.", true)]
+            .into_iter()
+            .enumerate()
+    {
+        let matcher = DomainMatcher::new(vec![domain_rule(kind.clone(), pattern)]);
+        let row = rule(pattern, kind.clone(), &[]);
+        repo.replace_by_name("geosite", "TEST", &index.to_string(), vec![row]).await.unwrap();
+        let hits = repo.lookup_rules_by_domain(query).await.unwrap();
+        assert_eq!(matcher.is_match_normalized(query), expected, "matcher {kind:?} {pattern:?}");
+        assert_eq!(!hits.is_empty(), expected, "SQL {kind:?} {pattern:?}");
     }
 }
 
@@ -618,7 +650,7 @@ async fn reconcile_rebuilds_all_attribute_variants() {
 
     write_entry(&repo, "TEST", "hash-2", vec![geo_value("renamed.example", &[])]).await;
     let drift = registry.reconcile().await;
-    // both definite outcomes (fresh swap + absent removal) report the key
+    // Both definite outcomes (fresh swap and empty filter) report the key.
     assert_eq!(drift, changed_test_key());
 
     let rebuilt = registry.get_or_build(&geo_key(None)).await.unwrap();
@@ -626,28 +658,211 @@ async fn reconcile_rebuilds_all_attribute_variants() {
     assert!(rebuilt.is_match_normalized(&norm("renamed.example")));
     assert!(!rebuilt.is_match_normalized(&norm("all.example")));
 
-    // the tagged variant became empty after the rewrite: removed instead of
-    // kept stale, and not re-materialized until requested again
+    // The old Arc remains usable, but new lookups see the empty filter.
     assert!(registry.get_or_build(&geo_key(Some("tagged"))).await.is_none());
     assert!(tagged.is_match_normalized(&norm("tagged.example")));
-    assert_eq!(registry.materialized_len().await, 1);
+    assert_eq!(registry.materialized_len().await, 2);
+    assert!(registry.reconcile().await.is_empty());
 }
 
 #[tokio::test]
-async fn missing_and_empty_keys_yield_none_without_caching() {
+async fn empty_keys_track_the_hash_and_missing_sources_stay_retryable() {
     let repo = repo().await;
     write_entry(&repo, "EMPTY", "hash-1", vec![]).await;
     let registry = SiteMatcherRegistry::new(repo.clone());
 
     assert!(registry.get_or_build(&keyed("MISSING", None)).await.is_none());
     assert!(registry.get_or_build(&keyed("EMPTY", None)).await.is_none());
-    // neither missing nor empty keys are cached, so a later update that
-    // populates the key is picked up by the next build
-    assert_eq!(registry.materialized_len().await, 0);
+    assert_eq!(registry.materialized_len().await, 1);
+    assert!(registry.reconcile().await.is_empty());
+
+    write_entry(&repo, "EMPTY", "hash-2", vec![geo_value("filled.example", &[])]).await;
+    assert_eq!(registry.reconcile().await, HashSet::from([source_key("EMPTY")]));
+    let filled = registry.get_or_build(&keyed("EMPTY", None)).await.unwrap();
+    assert!(filled.is_match_normalized("filled.example"));
 
     write_entry(&repo, "MISSING", "hash-1", vec![geo_value("late.example", &[])]).await;
     let late = registry.get_or_build(&keyed("MISSING", None)).await.unwrap();
     assert!(late.is_match_normalized(&norm("late.example")));
+}
+
+#[tokio::test]
+async fn empty_entry_recovers_before_zero_grace_gc_after_failed_notification() {
+    let pool = GeoCacheDatabase::site_mem().await;
+    let repo = SiteCacheRepository::new(pool.clone());
+    write_entry(&repo, "TEST", "v1", vec![]).await;
+    let registry = SiteMatcherRegistry::with_gc_grace(repo.clone(), Duration::ZERO);
+    let key = geo_key(None);
+    assert!(registry.get_or_build(&key).await.is_none());
+
+    write_entry(&repo, "TEST", "v2", vec![geo_value("filled.example", &[])]).await;
+    // The new hash is readable but its rows temporarily cannot be decoded.
+    sqlx::query("UPDATE geo_site_rules SET match_type = 99").execute(&pool).await.unwrap();
+    assert!(registry.reconcile_sources(&changed_test_key()).await.is_empty());
+    assert!(registry.reconcile().await.is_empty());
+    assert_eq!(registry.materialized_len().await, 1);
+
+    // Repair the rows without another hash change or notification.
+    sqlx::query("UPDATE geo_site_rules SET match_type = 3").execute(&pool).await.unwrap();
+    assert_eq!(registry.reconcile().await, changed_test_key());
+    assert_eq!(registry.materialized_len().await, 1);
+    let recovered = registry.get_or_build(&key).await.unwrap();
+    assert!(recovered.is_match_normalized("filled.example"));
+    assert!(registry.reconcile().await.is_empty());
+}
+
+#[tokio::test]
+async fn empty_lookup_recovers_after_failed_hash_probe() {
+    let pool = GeoCacheDatabase::site_mem().await;
+    let repo = SiteCacheRepository::new(pool.clone());
+    write_entry(&repo, "TEST", "v1", vec![geo_value("untagged.example", &[])]).await;
+    let registry = SiteMatcherRegistry::with_gc_grace(repo.clone(), Duration::ZERO);
+    let key = geo_key(Some("tag"));
+    assert!(registry.get_or_build(&key).await.is_none());
+
+    write_entry(&repo, "TEST", "v2", vec![geo_value("tagged.example", &["tag"])]).await;
+    sqlx::query("ALTER TABLE geo_cache_entries RENAME TO offline").execute(&pool).await.unwrap();
+    assert!(registry.reconcile_sources(&changed_test_key()).await.is_empty());
+    assert!(registry.reconcile().await.is_empty());
+    assert_eq!(registry.materialized_len().await, 1);
+    sqlx::query("ALTER TABLE offline RENAME TO geo_cache_entries").execute(&pool).await.unwrap();
+
+    let recovered = registry.get_or_build(&key).await.unwrap();
+    assert!(recovered.is_match_normalized("tagged.example"));
+    // A lookup must not consume the notification for other dependent engines.
+    assert_eq!(registry.reconcile().await, changed_test_key());
+    assert!(registry.reconcile().await.is_empty());
+    assert!(Arc::ptr_eq(&recovered, &registry.get_or_build(&key).await.unwrap()));
+}
+
+#[tokio::test]
+async fn ineffective_geo_filters_are_empty_and_mixed_rules_keep_valid_matches() {
+    use DomainMatchType::{Domain, Full, Plain, Regex};
+
+    let repo = repo().await;
+    let rows = vec![
+        rule("(invalid", Regex, &["invalid"]),
+        rule("例子.example", Domain, &["unicode"]),
+        rule("", Regex, &["empty"]),
+        rule(".", Plain, &["empty"]),
+        rule("", Full, &["empty"]),
+        rule(".", Domain, &["empty"]),
+        rule("valid.example", Domain, &[]),
+        rule(r"^node[0-9]+\.example$", Regex, &[]),
+    ];
+    repo.replace_by_name("geosite", "TEST", "v1", rows).await.unwrap();
+    let registry = SiteMatcherRegistry::new(repo);
+    for attr in ["invalid", "unicode", "empty"] {
+        assert!(registry.get_or_build(&geo_key(Some(attr))).await.is_none(), "{attr}");
+    }
+    let mixed = registry.get_or_build(&geo_key(None)).await.unwrap();
+    assert!(mixed.is_match_normalized("sub.valid.example"));
+    assert!(mixed.is_match_normalized("node42.example"));
+    assert!(!mixed.is_match_normalized("unrelated.example"));
+}
+
+fn rows_with_oversized_regex_set(regex_attributes: &[&str]) -> Vec<SiteRuleRow> {
+    use DomainMatchType::{Full, Regex};
+
+    // Each Unicode class fits separately, but their combined automaton
+    // exceeds the regex crate's default 10 MiB limit.
+    let rows = vec![
+        rule(r"^a\w{150}$", Regex, regex_attributes),
+        rule(r"^b\w{150}$", Regex, regex_attributes),
+        rule("new.example", Full, &["tag"]),
+    ];
+    assert!(rows.iter().all(|row| row.pattern_valid));
+    rows
+}
+
+#[tokio::test]
+async fn combined_regex_failure_preserves_matcher_and_retries_same_hash() {
+    let pool = GeoCacheDatabase::site_mem().await;
+    let repo = SiteCacheRepository::new(pool.clone());
+    write_entry(&repo, "TEST", "v1", vec![geo_value("old.example", &["tag"])]).await;
+    let registry = SiteMatcherRegistry::new(repo.clone());
+    let key = geo_key(Some("tag"));
+    let old = registry.get_or_build(&key).await.unwrap();
+
+    let rows = rows_with_oversized_regex_set(&["tag"]);
+    repo.replace_by_name("geosite", "TEST", "v2", rows).await.unwrap();
+    let (_, batches) = repo
+        .load_matcher_batches(&source_key("TEST"), std::slice::from_ref(&key.attribute_key))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(MatcherBatch::compile(&batches, Some("tag")).is_err());
+    // A cold miss must not cache the partial matcher or a negative result.
+    assert!(registry.get_or_build(&geo_key(None)).await.is_none());
+    assert_eq!(registry.materialized_len().await, 1);
+    assert!(registry.reconcile_sources(&changed_test_key()).await.is_empty());
+    let kept = registry.get_or_build(&key).await.unwrap();
+    assert!(Arc::ptr_eq(&old, &kept));
+    assert!(kept.is_match_normalized("old.example"));
+    assert!(!kept.is_match_normalized("new.example"));
+
+    // Repair the payload in place, deliberately keeping v2. Recording v2
+    // on failure would suppress this retry.
+    sqlx::query("UPDATE geo_site_rules SET domain = '^fixed[.]example$' WHERE match_type = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(registry.reconcile().await, changed_test_key());
+    let updated = registry.get_or_build(&key).await.unwrap();
+    assert!(updated.is_match_normalized("new.example"));
+    assert!(updated.is_match_normalized("fixed.example"));
+    assert!(!updated.is_match_normalized("old.example"));
+    assert!(
+        registry.get_or_build(&geo_key(None)).await.unwrap().is_match_normalized("fixed.example")
+    );
+    assert!(registry.reconcile().await.is_empty());
+}
+
+#[tokio::test]
+async fn reconcile_evicts_expired_orphan_before_refreshing_active_variant() {
+    let repo = repo().await;
+    write_entry(&repo, "TEST", "v1", vec![geo_value("old.example", &["tag"])]).await;
+    let registry = SiteMatcherRegistry::with_gc_grace(repo.clone(), Duration::ZERO);
+    let key = geo_key(Some("tag"));
+    let held = registry.get_or_build(&key).await.unwrap();
+    drop(registry.get_or_build(&geo_key(None)).await.unwrap());
+
+    // Only the unfiltered variant includes the oversized regex set. A scoped
+    // refresh still attempts both variants and cannot publish a partial batch.
+    let rows = rows_with_oversized_regex_set(&[]);
+    repo.replace_by_name("geosite", "TEST", "v2", rows).await.unwrap();
+    assert!(registry.reconcile_sources(&changed_test_key()).await.is_empty());
+    assert_eq!(registry.materialized_len().await, 2);
+    assert!(Arc::ptr_eq(&held, &registry.get_or_build(&key).await.unwrap()));
+
+    assert_eq!(registry.reconcile().await, changed_test_key());
+    assert_eq!(registry.materialized_len().await, 1);
+    let refreshed = registry.get_or_build(&key).await.unwrap();
+    assert!(!Arc::ptr_eq(&held, &refreshed));
+    assert!(refreshed.is_match_normalized("new.example"));
+    assert!(!refreshed.is_match_normalized("old.example"));
+    assert!(registry.reconcile().await.is_empty());
+}
+
+#[tokio::test]
+async fn reconcile_reports_pending_change_when_all_drifted_variants_are_evicted() {
+    let repo = repo().await;
+    write_entry(&repo, "TEST", "v1", vec![]).await;
+    let registry = SiteMatcherRegistry::with_gc_grace(repo.clone(), Duration::ZERO);
+    let key = geo_key(None);
+    assert!(registry.get_or_build(&key).await.is_none());
+
+    write_entry(&repo, "TEST", "v2", vec![geo_value("filled.example", &[])]).await;
+    drop(registry.get_or_build(&key).await.unwrap());
+    write_entry(&repo, "TEST", "v3", vec![geo_value("new.example", &[])]).await;
+    assert_eq!(registry.reconcile().await, changed_test_key());
+    registry.assert_empty().await;
+
+    // Without a pending lookup recovery, the same eviction is silent.
+    drop(registry.get_or_build(&key).await.unwrap());
+    write_entry(&repo, "TEST", "v4", vec![geo_value("latest.example", &[])]).await;
+    assert!(registry.reconcile().await.is_empty());
+    registry.assert_empty().await;
 }
 
 #[tokio::test]
@@ -692,6 +907,8 @@ async fn reconcile_silently_gcs_unreferenced_matchers() {
 
     // drop the only consumer reference: the registry's Arc is the last one
     drop(registry.get_or_build(&geo_key(None)).await.unwrap());
+    assert!(registry.get_or_build(&geo_key(Some("absent"))).await.is_none());
+    assert_eq!(registry.materialized_len().await, 2);
 
     // unreferenced entries are collected without a change event — no
     // engine depends on them
@@ -869,4 +1086,217 @@ async fn geo_picker_attributes_are_distinct_and_scoped_to_the_entry() {
         .await
         .unwrap();
     assert_eq!(attrs, ["aaa", "bbb"]);
+}
+
+#[test]
+fn compact_names_preserve_full_and_domain_semantics_across_lengths_and_duplicates() {
+    use DomainMatchType::{Domain, Full};
+    let mut rules = Vec::new();
+    for len in [1, 63, 64, 65, 126, 127, 128, 253, 300] {
+        let value = "x".repeat(len);
+        rules.push(domain_rule(Full, &value));
+        rules.push(domain_rule(Domain, &format!("{}..", value.to_uppercase())));
+        rules.push(domain_rule(Full, &value));
+        rules.push(domain_rule(Full, &"f".repeat(len)));
+    }
+    rules.extend(vec![domain_rule(Full, "duplicate"); 100]);
+    rules.push(domain_rule(Full, "例子.org"));
+    rules.push(domain_rule(Domain, "例子.net"));
+    rules.push(domain_rule(Domain, "."));
+    let matcher = DomainMatcher::new(rules);
+    assert!(matcher.is_match_normalized(""));
+    assert!(matcher.is_match_normalized("例子.org"));
+    assert!(!matcher.is_match_normalized("例子.net"));
+    assert!(matcher.is_match_normalized("duplicate"));
+    assert!(!matcher.is_match_normalized("sub.duplicate"));
+    for len in [1, 63, 64, 65, 126, 127, 128, 253, 300] {
+        let value = "x".repeat(len);
+        let full = "f".repeat(len);
+        assert!(matcher.is_match_normalized(&value));
+        assert!(matcher.is_match_normalized(&format!("例子.{value}")));
+        assert!(!matcher.is_match_normalized(&format!("z{value}")));
+        assert!(matcher.is_match_normalized(&full));
+        assert!(!matcher.is_match_normalized(&format!("sub.{full}")));
+    }
+}
+
+#[test]
+fn compact_names_agree_with_exact_and_label_suffix_reference() {
+    use DomainMatchType::{Domain, Full};
+    let mut rules = Vec::new();
+    let mut exact = HashSet::new();
+    let mut suffix = HashSet::new();
+    for i in 0..4096 {
+        let name = format!("n{i}.{}.test", i % 37);
+        let kind = if i % 3 == 0 { Full } else { Domain };
+        if kind == Domain {
+            suffix.insert(name.clone());
+        }
+        exact.insert(name.clone());
+        rules.push(domain_rule(kind, &name));
+    }
+    let matcher = DomainMatcher::new(rules);
+    for i in 0..5000 {
+        for prefix in ["", "sub.", "a..b.", "bad"] {
+            let query = format!("{prefix}n{i}.{}.test", i % 37);
+            let expected = exact.contains(&query)
+                || query.match_indices('.').any(|(pos, _)| suffix.contains(&query[pos + 1..]));
+            assert_eq!(matcher.is_match_normalized(&query), expected, "{query}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn plain_sql_is_literal_even_for_nuls_and_long_patterns() {
+    use DomainMatchType::Plain;
+    let repo = repo().await;
+    let literal = "a%_\\b";
+    let rules = vec![
+        rule("abc\0def", Plain, &[]),
+        rule(literal, Plain, &[]),
+        rule(&"x".repeat(60_000), Plain, &[]),
+    ];
+    repo.replace_by_name("geosite", "TEST", "hash", rules).await.unwrap();
+    assert!(repo.lookup_rules_by_domain("abc").await.unwrap().is_empty());
+    let hits = repo.lookup_rules_by_domain("a%_\\b.example").await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].domain, literal);
+    assert_eq!(repo.lookup_rules_by_domain("abc\0def").await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn malformed_attribute_sets_are_empty_in_picker_loader_and_matcher() {
+    let repo = repo().await;
+    let mut rows = Vec::new();
+    for raw in [r#"["ghost", 1]"#, r#""ghost""#, r#"{"key":"ghost"}"#, "not json"] {
+        rows.push(SiteRuleRow::from_prepared(
+            DomainMatchType::Full,
+            "bad.example".into(),
+            Some(raw.into()),
+            true,
+        ));
+    }
+    rows.push(rule("good.example", DomainMatchType::Domain, &["Tag", "a\"b"]));
+    repo.replace_by_name("geosite", "TEST", "h", rows).await.unwrap();
+    let entry = repo.load_entry("geosite", "TEST").await.unwrap().unwrap();
+    assert!(entry.values[..4].iter().all(|rule| rule.attributes.is_empty()));
+    assert_eq!(repo.list_attributes(&source_key("TEST")).await.unwrap(), ["Tag", "a\"b"]);
+    let registry = SiteMatcherRegistry::new(repo);
+    for attr in ["ghost", "tag"] {
+        assert!(registry.get_or_build(&geo_key(Some(attr))).await.is_none());
+    }
+    let valid = registry.get_or_build(&geo_key(Some("a\"b"))).await.unwrap();
+    assert!(valid.is_match_normalized("good.example"));
+    assert!(!valid.is_match_normalized("bad.example"));
+}
+
+#[tokio::test]
+async fn paged_site_load_keeps_order_escapes_and_filtered_variants() {
+    use DomainMatchType::{Domain, Full, Plain, Regex};
+    let repo = repo().await;
+    let mut rows = vec![rule("same.example", Full, &["tag"]); 2048];
+    rows.push(rule("same.example", Domain, &[]));
+    rows.push(rule("a\"b\0c", Plain, &["tag"]));
+    rows.push(rule("(", Regex, &["tag"]));
+    rows.push(rule(r"^ok\d+\.org$", Regex, &["tag"]));
+    repo.replace_by_name("geosite", "TEST", "v1", rows).await.unwrap();
+    let (loaded, hash) = repo.load_entry_with_hash("geosite", "TEST").await.unwrap().unwrap();
+    assert_eq!(hash, "v1");
+    assert_eq!(loaded.values.len(), 2052);
+    assert_eq!(loaded.values[2047].match_type, Full);
+    assert_eq!(loaded.values[2048].match_type, Domain);
+    assert_eq!(loaded.values[2049].value, "a\"b\0c");
+    let registry = SiteMatcherRegistry::new(repo);
+    let all = registry.get_or_build(&geo_key(None)).await.unwrap();
+    let tagged = registry.get_or_build(&geo_key(Some("tag"))).await.unwrap();
+    assert!(all.is_match_normalized("sub.same.example"));
+    assert!(!tagged.is_match_normalized("sub.same.example"));
+    assert!(tagged.is_match_normalized("same.example"));
+    assert!(tagged.is_match_normalized("prefix-a\"b\0c"));
+    assert!(tagged.is_match_normalized("ok12.org"));
+    assert!(!tagged.is_match_normalized("miss.org"));
+}
+
+#[tokio::test]
+async fn concurrent_cold_builds_and_reconciles_publish_once_and_do_not_resurrect_deletions() {
+    let repo = repo().await;
+    write_entry(&repo, "TEST", "v1", vec![geo_value("a.org", &[])]).await;
+    let registry = SiteMatcherRegistry::new(repo.clone());
+    let key = geo_key(None);
+    let inverse = GeoConfigKey { inverse: true, ..key.clone() };
+    let (a, b) = tokio::join!(registry.get_or_build(&key), registry.get_or_build(&inverse));
+    let held = a.unwrap();
+    assert!(Arc::ptr_eq(&held, &b.unwrap()));
+    let targets = changed_test_key();
+    repo.delete_by_name("geosite", "TEST").await.unwrap();
+    let (full, scoped) = tokio::join!(registry.reconcile(), registry.reconcile_sources(&targets));
+    assert_eq!(full.len() + scoped.len(), 1);
+    assert_eq!(registry.materialized_len().await, 0);
+    assert!(registry.get_or_build(&key).await.is_none());
+    assert!(held.is_match_normalized("a.org"));
+}
+
+#[tokio::test]
+async fn corrupt_match_type_keeps_previous_variants_until_repaired() {
+    let pool = GeoCacheDatabase::site_mem().await;
+    let repo = SiteCacheRepository::new(pool.clone());
+    write_entry(&repo, "TEST", "v1", vec![geo_value("old.org", &["tag"])]).await;
+    let registry = SiteMatcherRegistry::new(repo.clone());
+    let key = geo_key(Some("tag"));
+    let held = registry.get_or_build(&key).await.unwrap();
+    write_entry(&repo, "TEST", "v2", vec![geo_value("invalid.org", &[])]).await;
+    sqlx::query("UPDATE geo_site_rules SET match_type = 99").execute(&pool).await.unwrap();
+    assert!(repo.load_entry("geosite", "TEST").await.is_err());
+    assert!(registry.reconcile().await.is_empty());
+    assert!(Arc::ptr_eq(&held, &registry.get_or_build(&key).await.unwrap()));
+    write_entry(&repo, "TEST", "v3", vec![geo_value("new.org", &["tag"])]).await;
+    assert_eq!(registry.reconcile().await, changed_test_key());
+    assert!(registry.get_or_build(&key).await.unwrap().is_match_normalized("new.org"));
+}
+
+#[tokio::test]
+async fn notification_waits_for_an_in_flight_cold_read_before_removing_it() {
+    let pool = GeoCacheDatabase::site_mem().await;
+    let repo = SiteCacheRepository::new(pool.clone());
+    write_entry(&repo, "TEST", "v1", vec![geo_value("a.org", &[])]).await;
+    let registry = SiteMatcherRegistry::new(repo.clone());
+    let key = geo_key(None);
+    let targets = changed_test_key();
+
+    // The one-connection pool queues the read, then the delete. An event
+    // arriving before the cold build publishes must still examine its key.
+    let hold = pool.acquire().await.unwrap();
+    let mut cold = std::pin::pin!(registry.get_or_build(&key));
+    let mut delete = std::pin::pin!(repo.delete_by_name("geosite", "TEST"));
+    let mut notify = std::pin::pin!(registry.reconcile_sources(&targets));
+    assert!(futures_util::poll!(&mut cold).is_pending());
+    assert!(futures_util::poll!(&mut delete).is_pending());
+    assert!(futures_util::poll!(&mut notify).is_pending());
+    drop(hold);
+    let (held, deleted, changed) = tokio::join!(cold, delete, notify);
+    assert!(held.unwrap().is_match_normalized("a.org"));
+    assert!(deleted.unwrap());
+    assert_eq!(changed, targets);
+    assert_eq!(registry.materialized_len().await, 0);
+}
+
+#[tokio::test]
+async fn concurrent_wal_replacements_keep_hash_and_pages_in_one_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = GeoCacheDatabase::open_site(dir.path()).await.unwrap();
+    let repo = SiteCacheRepository::new(pool);
+    let replace = async |hash: &str| {
+        let rows = vec![rule(hash, DomainMatchType::Domain, &[]); 2050];
+        repo.replace_by_name("geosite", "TEST", hash, rows).await.unwrap();
+    };
+    replace("old").await;
+    let read = async {
+        for _ in 0..4 {
+            let (entry, hash) =
+                repo.load_entry_with_hash("geosite", "TEST").await.unwrap().unwrap();
+            assert_eq!(entry.values.len(), 2050);
+            assert!(entry.values.iter().all(|row| row.value == hash));
+        }
+    };
+    tokio::join!(read, replace("first"), replace("second"));
 }

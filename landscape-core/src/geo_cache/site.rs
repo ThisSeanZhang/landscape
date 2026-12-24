@@ -1,5 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use futures_util::TryStreamExt;
 use landscape_common::{
     database::error::DbError,
     domain::dns::rule::DomainMatchType,
@@ -7,12 +9,13 @@ use landscape_common::{
         GeoDomainConfig, GeoFileCacheKey, GeoSiteFileConfig, QueryGeoKey,
         site_attributes_from_json, site_attributes_to_json, site_pattern_is_valid,
     },
-    utils::time::get_f64_timestamp,
 };
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool, Transaction};
+use serde::Deserialize;
+use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection, SqlitePool};
 use tokio::sync::mpsc;
 
-use super::{CacheWriteOutcome, db_err};
+use super::db::{CacheTable, EntryWrite, entry_header};
+use super::{CacheWriteOutcome, DomainMatcher, db_err, matcher::MatcherBuilder};
 
 /// 500 rows x 6 bound columns = 3000 parameters, below SQLite's 32766 limit.
 const INSERT_BATCH: usize = 500;
@@ -75,28 +78,69 @@ fn match_type_to_i32(match_type: DomainMatchType) -> i32 {
     match_type as i32
 }
 
-fn match_type_from_i32(value: i32) -> Option<DomainMatchType> {
+fn decode_match_type(value: i32) -> Result<DomainMatchType, DbError> {
     match value {
-        0 => Some(DomainMatchType::Plain),
-        1 => Some(DomainMatchType::Regex),
-        2 => Some(DomainMatchType::Domain),
-        3 => Some(DomainMatchType::Full),
-        _ => None,
+        0 => Ok(DomainMatchType::Plain),
+        1 => Ok(DomainMatchType::Regex),
+        2 => Ok(DomainMatchType::Domain),
+        3 => Ok(DomainMatchType::Full),
+        _ => Err(DbError::Internal("invalid match_type in geo site cache".to_string())),
     }
 }
 
 /// `"www.a.b.c"` → `["www.a.b.c", "a.b.c", "b.c", "c"]`.
-pub(super) fn suffix_candidates(domain: &str) -> Vec<String> {
-    let mut candidates = Vec::new();
-    let mut rest = domain;
-    loop {
-        candidates.push(rest.to_string());
-        match rest.find('.') {
-            Some(position) => rest = &rest[position + 1..],
-            None => break,
-        }
+pub(super) fn suffix_candidates(domain: &str) -> Vec<&str> {
+    std::iter::once(domain)
+        .chain(domain.match_indices('.').map(|(i, _)| &domain[i + 1..]))
+        .collect()
+}
+
+/// SQLx otherwise copies each value and sends each row across the worker
+/// channel separately. A page groups rules by type and attribute set, with
+/// a JSON string array for lossless framing (including quotes and NULs).
+const RULE_PAGE: i64 = 2048;
+
+pub(super) struct MatcherBatch {
+    kind: DomainMatchType,
+    attributes: HashSet<String>,
+    count: usize,
+    domains: String,
+}
+
+impl MatcherBatch {
+    fn matches(&self, attribute: Option<&str>) -> bool {
+        attribute.is_none_or(|attr| self.attributes.contains(attr))
     }
-    candidates
+
+    pub(super) fn compile(
+        batches: &[Self],
+        attribute: Option<&str>,
+    ) -> Result<Option<DomainMatcher>, DbError> {
+        #[derive(Deserialize)]
+        struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
+
+        let mut selected = batches.iter().filter(|batch| batch.matches(attribute)).peekable();
+        if selected.peek().is_none() {
+            return Ok(None);
+        }
+        let mut count = 0;
+        let mut bytes = 0;
+        for batch in selected.clone() {
+            if matches!(batch.kind, DomainMatchType::Domain | DomainMatchType::Full) {
+                count += batch.count;
+                bytes += batch.domains.len();
+            }
+        }
+        let mut builder = MatcherBuilder::new(count, bytes);
+        for batch in selected {
+            let values: Vec<Text<'_>> = serde_json::from_str(&batch.domains)
+                .map_err(|err| DbError::Internal(format!("invalid geo site batch: {err}")))?;
+            for Text(value) in values {
+                builder.push(&batch.kind, value);
+            }
+        }
+        builder.finish().map_err(DbError::Internal)
+    }
 }
 
 /// Parsed geosite rules cache, one `(name, geo_key)` per entry.
@@ -119,55 +163,12 @@ impl SiteCacheRepository {
         content_hash: &str,
         rules: Vec<SiteRuleRow>,
     ) -> Result<CacheWriteOutcome, DbError> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-
-        let existing: Option<(i64, String)> = sqlx::query_as(
-            "SELECT id, content_hash FROM geo_cache_entries WHERE name = ? AND geo_key = ?",
-        )
-        .bind(name)
-        .bind(geo_key)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?;
-
-        let Some((entry_id, old_hash)) = existing else {
-            let entry_id: i64 = sqlx::query_scalar(
-                "INSERT INTO geo_cache_entries (name, geo_key, content_hash, updated_at) \
-                 VALUES (?, ?, ?, ?) RETURNING id",
-            )
-            .bind(name)
-            .bind(geo_key)
-            .bind(content_hash)
-            .bind(get_f64_timestamp())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_err)?;
-            insert_rules(&mut tx, entry_id, &rules).await?;
-            tx.commit().await.map_err(db_err)?;
-            return Ok(CacheWriteOutcome::Inserted);
-        };
-
-        if old_hash == content_hash {
-            tx.commit().await.map_err(db_err)?;
-            return Ok(CacheWriteOutcome::Unchanged);
+        let mut write =
+            EntryWrite::begin(&self.pool, CacheTable::Site, name, geo_key, content_hash).await?;
+        if let Some((tx, id, base)) = write.chunk(rules.len())? {
+            insert_rule_chunk(tx, id, base, rules).await?;
         }
-
-        sqlx::query("UPDATE geo_cache_entries SET content_hash = ?, updated_at = ? WHERE id = ?")
-            .bind(content_hash)
-            .bind(get_f64_timestamp())
-            .bind(entry_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        // PK prefix range delete: rules are clustered by (entry_id, seq)
-        sqlx::query("DELETE FROM geo_site_rules WHERE entry_id = ?")
-            .bind(entry_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        insert_rules(&mut tx, entry_id, &rules).await?;
-        tx.commit().await.map_err(db_err)?;
-        Ok(CacheWriteOutcome::Updated)
+        write.finish().await
     }
 
     /// Stream a sequence of per-key replacements. Each `Begin`/`Rules`/`End`
@@ -178,7 +179,7 @@ impl SiteCacheRepository {
         mut rx: mpsc::Receiver<SiteCacheStreamEvent>,
     ) -> Result<HashMap<String, CacheWriteOutcome>, DbError> {
         let mut outcomes = HashMap::new();
-        let mut current: Option<StreamWrite> = None;
+        let mut current: Option<(String, EntryWrite)> = None;
 
         while let Some(event) = rx.recv().await {
             match event {
@@ -188,32 +189,29 @@ impl SiteCacheRepository {
                             "geo site cache stream received Begin before End".to_string(),
                         ));
                     }
-                    current = Some(
-                        begin_stream_entry(self, name, key.to_ascii_uppercase(), content_hash)
-                            .await?,
-                    );
+                    let key = key.to_ascii_uppercase();
+                    let write =
+                        EntryWrite::begin(&self.pool, CacheTable::Site, name, &key, &content_hash)
+                            .await?;
+                    current = Some((key, write));
                 }
                 SiteCacheStreamEvent::Rules(rules) => {
-                    let Some(current) = current.as_mut() else {
+                    let Some((_, write)) = current.as_mut() else {
                         return Err(DbError::Internal(
                             "geo site cache stream received Rules before Begin".to_string(),
                         ));
                     };
-                    if let Some((tx, entry_id, next_seq)) = current.write_state_mut() {
-                        insert_rule_chunk(tx, entry_id, *next_seq, &rules).await?;
-                        *next_seq = next_seq.checked_add(rules.len() as i64).ok_or_else(|| {
-                            DbError::Internal("geo site cache rule sequence overflow".to_string())
-                        })?;
+                    if let Some((tx, id, base)) = write.chunk(rules.len())? {
+                        insert_rule_chunk(tx, id, base, rules).await?;
                     }
                 }
                 SiteCacheStreamEvent::End => {
-                    let Some(current) = current.take() else {
+                    let Some((key, write)) = current.take() else {
                         return Err(DbError::Internal(
                             "geo site cache stream received End before Begin".to_string(),
                         ));
                     };
-                    let (key, outcome) = current.finish().await?;
-                    outcomes.insert(key, outcome);
+                    outcomes.insert(key, write.finish().await?);
                 }
             }
         }
@@ -239,19 +237,14 @@ impl SiteCacheRepository {
     }
 
     /// Semantic match for one normalized lowercase domain across all
-    /// entries: Domain (self or dot-suffix), Full (exact), Plain (substring,
-    /// LIKE-escaped), Regex (SQL REGEXP from the sqlx `regexp` feature,
-    /// sharing the Rust `regex` engine used by the DNS matcher). Invalid
-    /// Regex rows carry `pattern_valid = 0` and never match.
+    /// entries: Domain (self or dot-suffix), Full (exact), Plain (literal
+    /// substring), Regex (SQL REGEXP from the sqlx `regexp` feature,
+    /// sharing the Rust `regex` engine used by the DNS matcher). Empty Plain
+    /// and Regex patterns and invalid Regex rows never match.
     pub async fn lookup_rules_by_domain(
         &self,
         normalized: &str,
     ) -> Result<Vec<SiteRuleHit>, DbError> {
-        let candidates = suffix_candidates(normalized);
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
-
         let mut builder: QueryBuilder<Sqlite> = QueryBuilder::new(
             "SELECT e.name, e.geo_key, r.match_type, r.domain, r.attributes \
              FROM geo_site_rules AS r JOIN geo_cache_entries AS e ON e.id = r.entry_id \
@@ -259,19 +252,19 @@ impl SiteCacheRepository {
         );
         {
             let mut separated = builder.separated(", ");
-            for candidate in &candidates {
-                separated.push_bind(candidate.as_str());
+            for candidate in suffix_candidates(normalized) {
+                separated.push_bind(candidate);
             }
         }
-        // Plain: subject is the bound query, the pattern escapes the rule
-        // column in SQL (`\`, `%`, `_` must be literal under LIKE).
         builder.push(")) OR (r.match_type = 3 AND r.domain = ");
         builder.push_bind(normalized);
-        builder.push(") OR (r.match_type = 0 AND ");
+        // Keep SQLite LIKE's ASCII case folding, but match literal bytes,
+        // including NULs, without constructing or escaping a pattern per row.
+        builder.push(") OR (r.match_type = 0 AND r.domain <> '' AND instr(lower(");
         builder.push_bind(normalized);
         builder.push(
-            " LIKE '%' || replace(replace(replace(r.domain, '\\', '\\\\'), '%', '\\%'), '_', '\\_') \
-             || '%' ESCAPE '\\') OR (r.match_type = 1 AND CASE WHEN r.pattern_valid THEN ",
+            "), lower(r.domain)) > 0) OR (r.match_type = 1 AND \
+             CASE WHEN r.pattern_valid AND r.domain <> '' THEN ",
         );
         // CASE WHEN guarantees pattern_valid is checked before REGEXP:
         // SQLite does not promise AND-term evaluation order, and one
@@ -279,20 +272,20 @@ impl SiteCacheRepository {
         builder.push_bind(normalized);
         builder.push(" REGEXP r.domain ELSE 0 END) ORDER BY e.name, e.geo_key, r.seq");
 
-        let rows: Vec<(String, String, i32, String, Option<String>)> =
-            builder.build_query_as().fetch_all(&self.pool).await.map_err(db_err)?;
-
-        rows.into_iter()
-            .map(|(name, key, match_type, domain, attributes)| {
-                Some(SiteRuleHit {
-                    key: GeoFileCacheKey { name, key },
-                    match_type: match_type_from_i32(match_type)?,
-                    domain,
-                    attributes: site_attributes_from_json(attributes.as_deref()),
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| DbError::Internal("invalid match_type in geo site cache".to_string()))
+        let mut rows = builder.build().fetch(&self.pool);
+        let mut hits = Vec::new();
+        while let Some(row) = rows.try_next().await.map_err(db_err)? {
+            hits.push(SiteRuleHit {
+                key: GeoFileCacheKey {
+                    name: row.try_get(0).map_err(db_err)?,
+                    key: row.try_get(1).map_err(db_err)?,
+                },
+                match_type: decode_match_type(row.try_get(2).map_err(db_err)?)?,
+                domain: row.try_get(3).map_err(db_err)?,
+                attributes: site_attributes_from_json(row.try_get(4).map_err(db_err)?),
+            });
+        }
+        Ok(hits)
     }
 
     /// `content_hash` of one entry, `None` if missing; single-row probe for
@@ -302,15 +295,73 @@ impl SiteCacheRepository {
         name: &str,
         geo_key: &str,
     ) -> Result<Option<String>, DbError> {
-        let header: Option<(i64, String)> = sqlx::query_as(
-            "SELECT id, content_hash FROM geo_cache_entries WHERE name = ? AND geo_key = ?",
+        sqlx::query_scalar(
+            "SELECT content_hash FROM geo_cache_entries WHERE name = ? AND geo_key = ?",
         )
         .bind(name)
         .bind(geo_key)
         .fetch_optional(&self.pool)
         .await
-        .map_err(db_err)?;
-        Ok(header.map(|(_, content_hash)| content_hash))
+        .map_err(db_err)
+    }
+
+    /// Keep the header and all pages on one SQLite snapshot. In particular,
+    /// a concurrent replace must never label new rows with an old hash.
+    pub(super) async fn load_matcher_batches(
+        &self,
+        source: &GeoFileCacheKey,
+        filters: &[Option<String>],
+    ) -> Result<Option<(String, Vec<MatcherBatch>)>, DbError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let Some((entry_id, hash)) = entry_header(&mut tx, &source.name, &source.key).await? else {
+            return Ok(None);
+        };
+
+        let need_attributes = filters.iter().any(Option::is_some);
+        let include_all = filters.iter().any(Option::is_none);
+        let mut batches = Vec::new();
+        let mut start = i64::MIN;
+        loop {
+            // Limit before GROUP BY so SQLite only needs a page of scratch
+            // space. The PK supports seeking straight to the next page.
+            let mut rows = sqlx::query(
+                "SELECT max(seq), count(*), match_type, attrs, json_group_array(domain)
+                 FROM (SELECT seq, match_type, domain, CASE WHEN ? THEN attributes END AS attrs
+                       FROM geo_site_rules WHERE entry_id = ? AND seq >= ?
+                       AND (? OR attributes IS NOT NULL OR match_type NOT BETWEEN 0 AND 3)
+                       ORDER BY seq LIMIT ?)
+                 GROUP BY match_type, attrs",
+            )
+            .bind(need_attributes)
+            .bind(entry_id)
+            .bind(start)
+            .bind(include_all)
+            .bind(RULE_PAGE)
+            .fetch(&mut *tx);
+            let mut read = 0;
+            let mut last = start;
+            while let Some(row) = rows.try_next().await.map_err(db_err)? {
+                last = last.max(row.try_get::<i64, _>(0).map_err(db_err)?);
+                let count: i64 = row.try_get(1).map_err(db_err)?;
+                read += count;
+                let kind = decode_match_type(row.try_get(2).map_err(db_err)?)?;
+                let attributes = site_attributes_from_json(row.try_get(3).map_err(db_err)?);
+                if include_all || filters.iter().flatten().any(|attr| attributes.contains(attr)) {
+                    batches.push(MatcherBatch {
+                        kind,
+                        attributes,
+                        count: count as usize,
+                        domains: row.try_get(4).map_err(db_err)?,
+                    });
+                }
+            }
+            if read < RULE_PAGE || last == i64::MAX {
+                break;
+            }
+            start = last + 1;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some((hash, batches)))
     }
 
     /// [`Self::load_entry`] plus the entry's current `content_hash`.
@@ -319,38 +370,47 @@ impl SiteCacheRepository {
         name: &str,
         geo_key: &str,
     ) -> Result<Option<(GeoDomainConfig, String)>, DbError> {
-        let header: Option<(i64, String)> = sqlx::query_as(
-            "SELECT id, content_hash FROM geo_cache_entries WHERE name = ? AND geo_key = ?",
-        )
-        .bind(name)
-        .bind(geo_key)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_err)?;
-        let Some((entry_id, content_hash)) = header else {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let Some((entry_id, content_hash)) = entry_header(&mut tx, name, geo_key).await? else {
             return Ok(None);
         };
-
-        let rows: Vec<(i32, String, Option<String>)> = sqlx::query_as(
-            "SELECT match_type, domain, attributes FROM geo_site_rules \
-             WHERE entry_id = ? ORDER BY seq",
-        )
-        .bind(entry_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_err)?;
-
-        let values = rows
-            .into_iter()
-            .map(|(match_type, value, attributes)| {
-                Some(GeoSiteFileConfig {
-                    match_type: match_type_from_i32(match_type)?,
+        // Public callers need every rule in sequence order, including
+        // duplicates. Decode one page at a time into the final output.
+        let mut values = Vec::new();
+        let mut start = i64::MIN;
+        loop {
+            let row = sqlx::query(
+                "SELECT max(seq), json_group_array(json_array(match_type, domain, attributes))
+                 FROM (SELECT seq, match_type, domain, attributes FROM geo_site_rules
+                       WHERE entry_id = ? AND seq >= ? ORDER BY seq LIMIT ?)",
+            )
+            .bind(entry_id)
+            .bind(start)
+            .bind(RULE_PAGE)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            let Some(last) = row.try_get::<Option<i64>, _>(0).map_err(db_err)? else {
+                break;
+            };
+            let rules: Vec<(i32, String, Option<String>)> =
+                serde_json::from_str(row.try_get(1).map_err(db_err)?)
+                    .map_err(|err| DbError::Internal(format!("invalid geo site batch: {err}")))?;
+            let count = rules.len();
+            values.reserve(count);
+            for (kind, value, attributes) in rules {
+                values.push(GeoSiteFileConfig {
+                    match_type: decode_match_type(kind)?,
                     value,
                     attributes: site_attributes_from_json(attributes.as_deref()),
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| DbError::Internal("invalid match_type in geo site cache".to_string()))?;
+                });
+            }
+            if count < RULE_PAGE as usize || last == i64::MAX {
+                break;
+            }
+            start = last + 1;
+        }
+        tx.commit().await.map_err(db_err)?;
 
         Ok(Some((
             GeoDomainConfig {
@@ -373,18 +433,21 @@ impl SiteCacheRepository {
     }
 
     pub async fn list_attributes(&self, key: &GeoFileCacheKey) -> Result<Vec<String>, DbError> {
-        sqlx::query_scalar(
-            "SELECT DISTINCT attr.value FROM geo_cache_entries AS e
+        // Decode each distinct set with the same all-or-nothing rules as
+        // the loader. json_each alone also accepts scalars and mixed arrays.
+        let mut rows = sqlx::query(
+            "SELECT DISTINCT r.attributes FROM geo_cache_entries AS e
              JOIN geo_site_rules AS r ON r.entry_id = e.id
-             JOIN json_each(CASE WHEN json_valid(r.attributes) THEN r.attributes END) AS attr
-             WHERE e.name = ? AND e.geo_key = ? AND attr.type = 'text'
-             ORDER BY attr.value",
+             WHERE e.name = ? AND e.geo_key = ? AND r.attributes IS NOT NULL",
         )
         .bind(&key.name)
         .bind(key.key.to_ascii_uppercase())
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_err)
+        .fetch(&self.pool);
+        let mut attrs = BTreeSet::new();
+        while let Some(row) = rows.try_next().await.map_err(db_err)? {
+            attrs.extend(site_attributes_from_json(row.try_get(0).map_err(db_err)?));
+        }
+        Ok(attrs.into_iter().collect())
     }
 
     pub async fn keys_for_name(&self, name: &str) -> Result<Vec<GeoFileCacheKey>, DbError> {
@@ -432,140 +495,31 @@ impl SiteCacheRepository {
     }
 }
 
-struct StreamWrite {
-    key: String,
-    inserted: bool,
-    state: StreamWriteState,
-}
-
-enum StreamWriteState {
-    Unchanged,
-    Writing { tx: Transaction<'static, Sqlite>, entry_id: i64, next_seq: i64 },
-}
-
-impl StreamWrite {
-    fn write_state_mut(&mut self) -> Option<(&mut SqliteConnection, i64, &mut i64)> {
-        match &mut self.state {
-            StreamWriteState::Unchanged => None,
-            StreamWriteState::Writing { tx, entry_id, next_seq } => {
-                Some((&mut **tx, *entry_id, next_seq))
-            }
-        }
-    }
-
-    async fn finish(self) -> Result<(String, CacheWriteOutcome), DbError> {
-        match self.state {
-            StreamWriteState::Unchanged => Ok((self.key, CacheWriteOutcome::Unchanged)),
-            StreamWriteState::Writing { tx, .. } => {
-                tx.commit().await.map_err(db_err)?;
-                let outcome = if self.inserted {
-                    CacheWriteOutcome::Inserted
-                } else {
-                    CacheWriteOutcome::Updated
-                };
-                Ok((self.key, outcome))
-            }
-        }
-    }
-}
-
-async fn begin_stream_entry(
-    repo: &SiteCacheRepository,
-    name: &str,
-    key: String,
-    content_hash: String,
-) -> Result<StreamWrite, DbError> {
-    let mut tx = repo.pool.begin().await.map_err(db_err)?;
-    let existing: Option<(i64, String)> = sqlx::query_as(
-        "SELECT id, content_hash FROM geo_cache_entries WHERE name = ? AND geo_key = ?",
-    )
-    .bind(name)
-    .bind(&key)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db_err)?;
-
-    let Some((entry_id, old_hash)) = existing else {
-        sqlx::query(
-            "INSERT INTO geo_cache_entries (name, geo_key, content_hash, updated_at) \
-             VALUES (?, ?, ?, ?)",
-        )
-        .bind(name)
-        .bind(&key)
-        .bind(&content_hash)
-        .bind(get_f64_timestamp())
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        let entry_id: i64 =
-            sqlx::query_scalar("SELECT id FROM geo_cache_entries WHERE name = ? AND geo_key = ?")
-                .bind(name)
-                .bind(&key)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db_err)?;
-        return Ok(StreamWrite {
-            key,
-            inserted: true,
-            state: StreamWriteState::Writing { tx, entry_id, next_seq: 0 },
-        });
-    };
-
-    if old_hash == content_hash {
-        return Ok(StreamWrite {
-            key,
-            inserted: false,
-            state: StreamWriteState::Unchanged,
-        });
-    }
-
-    sqlx::query("UPDATE geo_cache_entries SET content_hash = ?, updated_at = ? WHERE id = ?")
-        .bind(&content_hash)
-        .bind(get_f64_timestamp())
-        .bind(entry_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    sqlx::query("DELETE FROM geo_site_rules WHERE entry_id = ?")
-        .bind(entry_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    Ok(StreamWrite {
-        key,
-        inserted: false,
-        state: StreamWriteState::Writing { tx, entry_id, next_seq: 0 },
-    })
-}
-
-async fn insert_rules(
-    tx: &mut SqliteConnection,
-    entry_id: i64,
-    rules: &[SiteRuleRow],
-) -> Result<(), DbError> {
-    insert_rule_chunk(tx, entry_id, 0, rules).await
-}
-
 async fn insert_rule_chunk(
     tx: &mut SqliteConnection,
     entry_id: i64,
     seq_base: i64,
-    rules: &[SiteRuleRow],
+    rules: Vec<SiteRuleRow>,
 ) -> Result<(), DbError> {
-    for (chunk_index, chunk) in rules.chunks(INSERT_BATCH).enumerate() {
-        let base = seq_base + (chunk_index * INSERT_BATCH) as i64;
-        let mut builder: QueryBuilder<Sqlite> = QueryBuilder::new(
-            "INSERT INTO geo_site_rules (entry_id, seq, match_type, domain, attributes, pattern_valid) ",
-        );
-        builder.push_values(chunk.iter().enumerate(), |mut row, (offset, rule)| {
+    // Move the strings into SQLx; borrowed arguments would be copied when
+    // the command is handed to the SQLite worker.
+    let mut rules = rules.into_iter().enumerate();
+    let mut builder: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "INSERT INTO geo_site_rules (entry_id, seq, match_type, domain, attributes, pattern_valid) ",
+    );
+    while rules.len() != 0 {
+        let full_batch = rules.len() >= INSERT_BATCH;
+        builder.push_values(rules.by_ref().take(INSERT_BATCH), |mut row, (offset, rule)| {
             row.push_bind(entry_id)
-                .push_bind(base + offset as i64)
-                .push_bind(match_type_to_i32(rule.match_type.clone()))
-                .push_bind(rule.domain.as_str())
-                .push_bind(rule.attributes_json.as_deref())
+                .push_bind(seq_base + offset as i64)
+                .push_bind(match_type_to_i32(rule.match_type))
+                .push_bind(rule.domain)
+                .push_bind(rule.attributes_json)
                 .push_bind(rule.pattern_valid);
         });
-        builder.build().execute(&mut *tx).await.map_err(db_err)?;
+        // Don't fill the statement cache with different tail batch sizes.
+        builder.build().persistent(full_batch).execute(&mut *tx).await.map_err(db_err)?;
+        builder.reset();
     }
     Ok(())
 }
