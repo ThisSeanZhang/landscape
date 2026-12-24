@@ -540,7 +540,6 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                             size="tiny"
                             type="success"
                             secondary
-                            :disabled="detail.container.enable === false"
                             :loading="
                               detail.container.id
                                 ? Boolean(actionBusy[detail.container.id])

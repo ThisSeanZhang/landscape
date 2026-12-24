@@ -411,7 +411,7 @@ impl LandscapeContainerService {
             return Err(ContainerApiError::RuntimeUnavailable);
         }
 
-        let container = self
+        let mut container = self
             .container_store
             .find_by_id(id)
             .await
@@ -421,12 +421,16 @@ impl LandscapeContainerService {
             })?
             .ok_or(ContainerApiError::NotFound)?;
 
-        if !container.enable {
-            return Err(ContainerApiError::InvalidConfig);
-        }
-
         if self.supervisors.lock().await.contains_key(&id) {
             if let Some(info) = self.runtime.state(&id.to_string()).await.ok().flatten() {
+                if !container.enable {
+                    container.enable = true;
+                    if let Err(error) =
+                        self.container_store.write(container, WriteMode::Update).await
+                    {
+                        tracing::warn!("failed to persist enable=true for container {id}: {error}");
+                    }
+                }
                 return Ok(to_runtime_state(&info));
             }
             // Stale supervisor entry without a live process; clean it up.
@@ -435,6 +439,13 @@ impl LandscapeContainerService {
 
         let started = self.launch_once(&container).await?;
         let runtime_state = to_runtime_state(&started.state);
+
+        if !container.enable {
+            container.enable = true;
+            if let Err(error) = self.container_store.write(container, WriteMode::Update).await {
+                tracing::warn!("failed to persist enable=true for container {id}: {error}");
+            }
+        }
 
         self.spawn_supervisor(id, started).await;
         Ok(runtime_state)
@@ -790,11 +801,15 @@ impl LandscapeContainerService {
     pub async fn stop_container(&self, id: Uuid) -> Result<(), ContainerApiError> {
         let op_lock = self.container_op_lock(id);
         let _guard = op_lock.lock().await;
-        self.stop_container_locked(id).await
+        self.stop_container_locked(id, true).await
     }
 
-    async fn stop_container_locked(&self, id: Uuid) -> Result<(), ContainerApiError> {
-        let exists = self
+    async fn stop_container_locked(
+        &self,
+        id: Uuid,
+        persist_disabled: bool,
+    ) -> Result<(), ContainerApiError> {
+        let mut container = self
             .container_store
             .find_by_id(id)
             .await
@@ -802,12 +817,18 @@ impl LandscapeContainerService {
                 tracing::error!("failed to look up container {id} before stop: {error}");
                 ContainerApiError::StopFailed
             })?
-            .is_some();
-        if !exists {
-            return Err(ContainerApiError::NotFound);
+            .ok_or(ContainerApiError::NotFound)?;
+
+        self.stop_supervisor_and_runtime(id).await?;
+
+        if persist_disabled && container.enable {
+            container.enable = false;
+            if let Err(error) = self.container_store.write(container, WriteMode::Update).await {
+                tracing::warn!("failed to persist enable=false for container {id}: {error}");
+            }
         }
 
-        self.stop_supervisor_and_runtime(id).await
+        Ok(())
     }
 
     pub async fn restart_container(
@@ -816,7 +837,7 @@ impl LandscapeContainerService {
     ) -> Result<ContainerRuntimeState, ContainerApiError> {
         let op_lock = self.container_op_lock(id);
         let _guard = op_lock.lock().await;
-        self.stop_container_locked(id).await?;
+        self.stop_container_locked(id, false).await?;
         self.start_container_locked(id).await
     }
 
