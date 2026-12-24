@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 
 use hickory_proto::rr::{Record, RecordType};
 use uuid::Uuid;
@@ -7,7 +7,10 @@ use landscape_common::system::metric::dns::DnsOutcome;
 
 use crate::domain::ParsedDomain;
 use crate::resolve::{
-    answer::response_code_for, local::LocalDnsAnswerProvider, rule::DNSRedirectRuntime,
+    answer::{DnsQueryAnswer, response_code_for},
+    index::RuleIndex,
+    local::LocalDnsAnswerProvider,
+    rule::DNSRedirectRuntime,
 };
 
 /// Outcome of a matched redirect rule. `redirect_id` and
@@ -41,14 +44,35 @@ fn is_pass_through_query_type(query_type: RecordType) -> bool {
     )
 }
 
+/// Selection is separate from building records: snapshot migration only
+/// needs to know whether a redirect claims the key. Keep the exact address
+/// snapshot used to make that decision for live answers.
+pub(crate) struct RedirectMatch<'a> {
+    rule: &'a DNSRedirectRuntime,
+    local_addrs: Option<Arc<Vec<IpAddr>>>,
+}
+
+impl RedirectMatch<'_> {
+    pub fn answer(self, domain: &ParsedDomain, query_type: RecordType) -> DnsQueryAnswer {
+        let records = match self.local_addrs {
+            Some(addrs) => self.rule.lookup_with_addrs(domain, query_type, &addrs),
+            None => self.rule.lookup(domain, query_type),
+        };
+        let outcome = if self.rule.is_block() { DnsOutcome::Block } else { DnsOutcome::Local };
+        DnsQueryAnswer::local(records, outcome, response_code_for(outcome))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct RedirectEngine {
     rules: Vec<DNSRedirectRuntime>,
+    index: RuleIndex,
 }
 
 impl RedirectEngine {
     pub fn new(rules: Vec<DNSRedirectRuntime>) -> Self {
-        Self { rules }
+        let index = RuleIndex::new(rules.iter().map(|rule| &rule.matcher));
+        Self { rules, index }
     }
 
     pub fn lookup(
@@ -57,48 +81,47 @@ impl RedirectEngine {
         query_type: RecordType,
         local_answer_provider: Option<&Arc<dyn LocalDnsAnswerProvider>>,
     ) -> Option<RedirectAnswer> {
-        for rule in &self.rules {
-            if !rule.is_match(domain) {
-                continue;
-            }
+        let selected = self.select(domain.name(), query_type, local_answer_provider)?;
+        let rule = selected.rule;
+        let answer = selected.answer(domain, query_type);
+        Some(RedirectAnswer {
+            records: answer.dns.records,
+            outcome: answer.outcome,
+            redirect_id: rule.redirect_id,
+            dynamic_redirect_source: rule.dynamic_redirect_source.clone(),
+        })
+    }
 
-            let uses_provider = rule.uses_local_answer_provider();
-            let records = if uses_provider {
-                let Some(provider) = local_answer_provider else {
-                    continue;
-                };
+    pub(crate) fn select(
+        &self,
+        name: &str,
+        query_type: RecordType,
+        local_answer_provider: Option<&Arc<dyn LocalDnsAnswerProvider>>,
+    ) -> Option<RedirectMatch<'_>> {
+        let mut start = 0;
+        while let Some(position) =
+            self.index.find(name, start, |i| self.rules[i].matcher.matches_other_sources(name))
+        {
+            let rule = &self.rules[position];
+            if rule.uses_local_answer_provider() {
+                start = position + 1;
+                let Some(provider) = local_answer_provider else { continue };
                 let addrs = provider.load_local_answer_addrs(query_type);
-                rule.lookup_with_addrs(domain, query_type, &addrs)
-            } else {
-                rule.lookup(domain, query_type)
-            };
-
-            if uses_provider && records.is_empty() {
-                continue;
+                if !addrs.iter().any(|ip| DNSRedirectRuntime::answers_type(ip, query_type)) {
+                    continue;
+                }
+                return Some(RedirectMatch { rule, local_addrs: Some(addrs) });
             }
 
-            // Metadata queries (NS/SOA/TXT/MX/CAA) on rules that opt out of
-            // intercepting them carry no redirect answer; pass them through
-            // so upstream answers reach the client. Block rules and rules
-            // with `block_metadata_queries` keep intercepting everything.
-            // The first matching rule decides: once a rule passes the query
-            // through, no later (broader) rule is consulted.
-            if !uses_provider
-                && !rule.is_block()
+            // Opted-out metadata queries stop here. Unlike a provider with
+            // no usable addresses, they must not reach a later redirect.
+            if !rule.is_block()
                 && !rule.blocks_metadata_queries()
-                && records.is_empty()
                 && is_pass_through_query_type(query_type)
             {
                 return None;
             }
-
-            let outcome = if rule.is_block() { DnsOutcome::Block } else { DnsOutcome::Local };
-            return Some(RedirectAnswer {
-                records,
-                outcome,
-                redirect_id: rule.redirect_id,
-                dynamic_redirect_source: rule.dynamic_redirect_source.clone(),
-            });
+            return Some(RedirectMatch { rule, local_addrs: None });
         }
         None
     }

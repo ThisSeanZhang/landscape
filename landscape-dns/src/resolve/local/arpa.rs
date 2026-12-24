@@ -1,7 +1,4 @@
-use std::{
-    net::{IpAddr, Ipv4Addr},
-    str::FromStr,
-};
+use std::net::{IpAddr, Ipv4Addr};
 
 use hickory_proto::rr::{Name, RData, Record, RecordType, rdata::PTR};
 use landscape_common::system::metric::dns::DnsOutcome;
@@ -73,14 +70,14 @@ impl LocalResolver {
             }
             // (3) in-addr.arpa. / ip6.arpa. → PTR
             "in-addr" | "ip6" => {
-                // `parse_arpa_name` requires an FQDN, so parse `domain.raw()` (with trailing dot).
-                let Ok(dns_name) = Name::from_str(domain.raw()) else {
-                    return Some(LocalAnswer::Answered {
-                        records: vec![],
-                        outcome: DnsOutcome::NxDomain,
-                    });
+                // Ordinary reverse names are already fully qualified. Keep
+                // the text parser's handling of escaped, non-address labels.
+                let net = if domain.raw().contains('\\') {
+                    domain.raw().parse::<Name>().and_then(|name| name.parse_arpa_name())
+                } else {
+                    domain.as_dns_name().parse_arpa_name()
                 };
-                let Ok(net) = dns_name.parse_arpa_name() else {
+                let Ok(net) = net else {
                     return Some(LocalAnswer::Answered {
                         records: vec![],
                         outcome: DnsOutcome::NxDomain,
@@ -139,7 +136,8 @@ impl LocalResolver {
             });
         }
 
-        if !self.is_enabled() {
+        let config = self.hostname_config.load();
+        if !config.enable {
             return None;
         }
 
@@ -147,12 +145,12 @@ impl LocalResolver {
             IpAddr::V4(ip) => self.directory.entry_by_ipv4(ip),
             IpAddr::V6(ip) => self.directory.entry_by_ipv6(ip),
         };
-        let hostname = entry.and_then(|entry| entry.hostname.clone());
+        let hostname = entry.as_ref().and_then(|entry| entry.hostname.as_deref());
         let Some(hostname) = hostname else {
             return Some(LocalAnswer::Answered { records: vec![], outcome: DnsOutcome::NxDomain });
         };
 
-        let suffix = self.hostname_config.load().lan_suffix.clone();
+        let suffix = &config.lan_suffix;
         let fqdn = if suffix.is_empty() {
             format!("{hostname}.")
         } else {

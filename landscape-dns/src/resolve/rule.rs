@@ -40,7 +40,7 @@ pub struct DNSRedirectRuntime {
     pub redirect_id: Option<Uuid>,
     pub dynamic_redirect_source: Option<String>,
     pub answer_mode: DnsRedirectAnswerMode,
-    matcher: RuntimeRuleMatcher,
+    pub(super) matcher: RuntimeRuleMatcher,
     result_info: Vec<IpAddr>,
     ttl_secs: u32,
     block_metadata_queries: bool,
@@ -86,21 +86,23 @@ impl DNSRedirectRuntime {
         query_type: RecordType,
         addrs: &[IpAddr],
     ) -> Vec<Record> {
-        let owner = domain.as_dns_name().clone();
-        let mut result = vec![];
-        for ip in addrs {
-            let rdata_ip = match (ip, &query_type) {
-                (IpAddr::V4(ip), RecordType::A) => Some(RData::A(A(*ip))),
-                (IpAddr::V6(ip), RecordType::AAAA) => Some(RData::AAAA(AAAA(*ip))),
-                _ => None,
+        let matching = addrs.iter().filter(|ip| Self::answers_type(ip, query_type));
+        let mut records = Vec::with_capacity(matching.clone().count());
+        for ip in matching {
+            let data = match ip {
+                IpAddr::V4(ip) => RData::A(A(*ip)),
+                IpAddr::V6(ip) => RData::AAAA(AAAA(*ip)),
             };
-
-            if let Some(rdata) = rdata_ip {
-                result.push(Record::from_rdata(owner.clone(), self.ttl_secs, rdata));
-            }
+            records.push(Record::from_rdata(domain.as_dns_name().clone(), self.ttl_secs, data));
         }
+        records
+    }
 
-        result
+    pub(super) fn answers_type(ip: &IpAddr, query_type: RecordType) -> bool {
+        matches!(
+            (ip, query_type),
+            (IpAddr::V4(_), RecordType::A) | (IpAddr::V6(_), RecordType::AAAA)
+        )
     }
 
     pub fn is_block(&self) -> bool {
@@ -130,7 +132,7 @@ pub struct ResolveRuleParams {
 
 #[derive(Debug)]
 pub struct DNSResolveRuntime {
-    matcher: RuntimeRuleMatcher,
+    pub(super) matcher: RuntimeRuleMatcher,
     rule_id: Uuid,
     order: u32,
     filter: FilterResult,

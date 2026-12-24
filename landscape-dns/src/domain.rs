@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use hickory_proto::rr::Name;
 use landscape_common::domain::dns::error::DnsConfigError;
@@ -10,12 +10,61 @@ pub(crate) use landscape_common::domain::dns::domain::normalize_domain_text;
 /// redirect engine, resolve engine, cache), so no stage re-normalizes or
 /// re-copies the name.
 pub struct ParsedDomain {
-    /// FQDN with trailing dot, lowercase ASCII/Punycode.
-    raw: Arc<str>,
-    /// Normalized name: lowercase ASCII/Punycode, no trailing dot.
-    name: String,
-    labels: Vec<String>,
     dns_name: Name,
+    text: DomainText,
+}
+
+// Most queries only borrow the spelling. Allocate an Arc lazily for cache
+// writes and enabled metrics, and share it if a query needs both.
+const INLINE_LEN: usize = 64;
+
+enum DomainText {
+    Inline { bytes: [u8; INLINE_LEN], len: u8, shared: OnceLock<Arc<str>> },
+    Shared(Arc<str>),
+}
+
+impl DomainText {
+    fn from_name(name: &Name) -> Self {
+        if name.len() <= INLINE_LEN && !name.is_root() {
+            let mut bytes = [0; INLINE_LEN];
+            let mut len = 0;
+            for label in name {
+                // Restrict the fast path to labels Hickory writes verbatim.
+                // Let it handle wildcards, escapes and arbitrary wire bytes.
+                if label.first() == Some(&b'-') {
+                    return Self::escaped(name);
+                }
+                for &byte in label {
+                    if !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_') {
+                        return Self::escaped(name);
+                    }
+                    bytes[len] = byte.to_ascii_lowercase();
+                    len += 1;
+                }
+                bytes[len] = b'.';
+                len += 1;
+            }
+            return Self::Inline { bytes, len: len as u8, shared: OnceLock::new() };
+        }
+        Self::escaped(name)
+    }
+
+    fn escaped(name: &Name) -> Self {
+        let mut raw = name.to_ascii();
+        raw.truncate(raw.trim_end_matches('.').len());
+        raw.make_ascii_lowercase();
+        raw.push('.');
+        Self::Shared(Arc::from(raw))
+    }
+
+    fn raw(&self) -> &str {
+        match self {
+            Self::Inline { bytes, len, .. } => {
+                str::from_utf8(&bytes[..usize::from(*len)]).expect("ASCII labels")
+            }
+            Self::Shared(raw) => raw,
+        }
+    }
 }
 
 impl ParsedDomain {
@@ -26,6 +75,10 @@ impl ParsedDomain {
     }
 
     pub fn from_wire_name(name: Name) -> Self {
+        Self::from_question(&name)
+    }
+
+    pub(crate) fn from_question(name: &Name) -> Self {
         Self::canonicalize(name.to_lowercase())
     }
 
@@ -35,10 +88,8 @@ impl ParsedDomain {
     fn canonicalize(mut dns_name: Name) -> Self {
         // Wire names include the root label. Hickory also compares it when matching questions.
         dns_name.set_fqdn(true);
-        let name = dns_name.to_ascii().trim_end_matches('.').to_ascii_lowercase();
-        let labels: Vec<String> = name.split('.').map(String::from).collect();
-        let raw = Arc::from(format!("{}.", name).as_str());
-        Self { raw, name, labels, dns_name }
+        let text = DomainText::from_name(&dns_name);
+        Self { dns_name, text }
     }
 
     pub fn as_dns_name(&self) -> &Name {
@@ -46,38 +97,35 @@ impl ParsedDomain {
     }
 
     pub fn raw(&self) -> &str {
-        &self.raw
+        self.text.raw()
     }
 
-    /// The raw FQDN as the cache key domain: cloning is a refcount bump, no
-    /// heap allocation.
     pub fn raw_arc(&self) -> &Arc<str> {
-        &self.raw
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn tld(&self) -> &str {
-        self.labels.last().map(|s| s.as_str()).unwrap_or(&self.name)
-    }
-
-    pub fn arpa_sld(&self) -> Option<&str> {
-        if self.labels.len() >= 2 && self.labels.last().map(|s| s.as_str()) == Some("arpa") {
-            Some(&self.labels[self.labels.len() - 2])
-        } else {
-            None
+        match &self.text {
+            DomainText::Inline { shared, .. } => shared.get_or_init(|| Arc::from(self.raw())),
+            DomainText::Shared(raw) => raw,
         }
     }
 
+    pub fn name(&self) -> &str {
+        let raw = self.raw();
+        &raw[..raw.len() - 1]
+    }
+
+    pub fn tld(&self) -> &str {
+        self.name().rsplit('.').next().unwrap_or_default()
+    }
+
+    pub fn arpa_sld(&self) -> Option<&str> {
+        self.arpa_prefix()?.rsplit('.').next()
+    }
+
     pub fn arpa_prefix(&self) -> Option<&str> {
-        self.name.strip_suffix(".arpa")
+        self.name().strip_suffix(".arpa")
     }
 
     pub fn hostname_for_tld(&self, tld: &str) -> Option<&str> {
-        let suffix = format!(".{}", tld);
-        self.name.strip_suffix(&suffix).filter(|h| !h.is_empty())
+        self.name().strip_suffix(tld)?.strip_suffix('.').filter(|h| !h.is_empty())
     }
 }
 
@@ -158,5 +206,41 @@ mod tests {
             assert_eq!(wire.raw(), text.raw());
             assert_eq!(wire.name(), text.name());
         }
+    }
+
+    #[test]
+    fn wire_spelling_matches_hickory_including_escaped_and_long_labels() {
+        for label in [
+            b"Host-1_A".as_slice(),
+            b"*",
+            b"-start",
+            b"b.c",
+            b"trailing.",
+            b"back\\slash",
+            b"a\x00\xff",
+            &[b'A'; 63],
+        ] {
+            let name = Name::from_labels([label, b"Example"]).unwrap();
+            let expected = name.to_ascii().trim_end_matches('.').to_ascii_lowercase();
+            let domain = ParsedDomain::from_question(&name);
+            assert_eq!(domain.name(), expected);
+            assert_eq!(domain.raw(), format!("{expected}."));
+            assert_eq!(&**domain.raw_arc(), domain.raw());
+            assert!(domain.as_dns_name().eq_case(&name.to_lowercase()));
+        }
+    }
+
+    #[test]
+    fn borrowed_label_views_handle_root_apex_and_multilabel_suffixes() {
+        let root = ParsedDomain::from_wire_name(Name::root());
+        assert_eq!((root.raw(), root.name(), root.tld()), (".", "", ""));
+        assert_eq!(root.arpa_sld(), None);
+        let domain = ParsedDomain::new("Printer.Home.ARPA").unwrap();
+        assert_eq!(domain.tld(), "arpa");
+        assert_eq!(domain.arpa_sld(), Some("home"));
+        assert_eq!(domain.hostname_for_tld("home.arpa"), Some("printer"));
+        assert_eq!(domain.hostname_for_tld("ome.arpa"), None);
+        assert_eq!(domain.hostname_for_tld("printer.home.arpa"), None);
+        assert_eq!(ParsedDomain::new("arpa.").unwrap().arpa_sld(), None);
     }
 }

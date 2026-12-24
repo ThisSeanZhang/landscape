@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 
 use hickory_proto::{
+    ProtoError,
     op::{Edns, Header, Message, MessageType, Metadata, OpCode, Query, ResponseCode},
     rr::{DNSClass, Name, Record, RecordType},
     serialize::binary::{BinDecodable, BinDecoder, BinEncodable, BinEncoder},
@@ -54,52 +55,84 @@ pub(crate) fn decode(buffer: &[u8], src: SocketAddr, protocol: Protocol) -> Deco
         return DecodeOutcome::Ignore;
     }
 
-    let message = match Message::from_vec(buffer) {
-        Ok(message) => message,
-        Err(e) => {
-            tracing::debug!("failed to parse DNS message from {src}: {e}");
-            return malformed_outcome(buffer);
+    let mut decoder = BinDecoder::new(buffer);
+    let header = match Header::read(&mut decoder) {
+        Ok(header) => header,
+        Err(error) => {
+            tracing::debug!("failed to parse DNS header from {src}: {error}");
+            return DecodeOutcome::Malformed;
         }
     };
-
-    if message.message_type == MessageType::Response {
+    if header.message_type == MessageType::Response {
         return DecodeOutcome::Ignore;
     }
+    decode_query(&mut decoder, &header, src, protocol).unwrap_or_else(|error| {
+        tracing::debug!("failed to parse DNS message from {src}: {error}");
+        malformed_outcome(header.metadata)
+    })
+}
 
-    if let Some(code) = validate(&message) {
-        let max_size = request_max_size(&message);
-        return DecodeOutcome::Reply { message: error_response(&message, code), max_size };
+fn decode_query(
+    decoder: &mut BinDecoder<'_>,
+    header: &Header,
+    src: SocketAddr,
+    protocol: Protocol,
+) -> Result<DecodeOutcome, ProtoError> {
+    // Decode the common single question on the stack. Keep Hickory's parser
+    // for every section, including sections we discard: malformed records
+    // must still yield FORMERR before we apply query policy.
+    let metadata = header.metadata;
+    if header.counts.queries != 1 {
+        // read_queries bounds the initial reservation even for an implausible
+        // QDCOUNT. Echo the questions only if the whole message is valid.
+        let queries = Message::read_queries(decoder, header.counts.queries.into())?;
+        let edns = read_sections(decoder, header)?;
+        return Ok(error_response(metadata, queries, edns.as_ref(), ResponseCode::FormErr));
+    }
+    let query = Query::read(decoder)?;
+    let edns = read_sections(decoder, header)?;
+    if let Some(code) = validate(metadata.op_code, &query) {
+        return Ok(error_response(metadata, vec![query], edns.as_ref(), code));
     }
 
-    let edns_max_size = request_max_size(&message);
-    let edns = message.edns.clone();
-    let query = message.queries.into_iter().next().expect("validated single query");
     let Query { name, query_type, .. } = query;
-    let domain = ParsedDomain::from_wire_name(name.to_lowercase());
-
-    DecodeOutcome::Request(DnsRequest {
-        id: message.metadata.id,
-        op_code: message.metadata.op_code,
-        recursion_desired: message.metadata.recursion_desired,
-        checking_disabled: message.metadata.checking_disabled,
-        edns_max_size,
+    Ok(DecodeOutcome::Request(DnsRequest {
+        id: metadata.id,
+        op_code: metadata.op_code,
+        recursion_desired: metadata.recursion_desired,
+        checking_disabled: metadata.checking_disabled,
+        edns_max_size: request_max_size(edns.as_ref()),
         edns,
-        domain,
+        domain: ParsedDomain::from_question(&name),
         name,
         query_type,
         src,
         protocol,
-    })
+    }))
 }
 
-fn validate(message: &Message) -> Option<ResponseCode> {
-    if message.queries.len() != 1 {
-        return Some(ResponseCode::FormErr);
+fn read_sections(
+    decoder: &mut BinDecoder<'_>,
+    header: &Header,
+) -> Result<Option<Edns>, hickory_proto::serialize::binary::DecodeError> {
+    let counts = header.counts;
+    for count in [counts.answers, counts.authorities] {
+        if count != 0 {
+            Message::read_records(decoder, count.into(), false, header.op_code)?;
+        }
     }
-    if message.op_code != OpCode::Query {
+    if counts.additionals == 0 {
+        return Ok(None);
+    }
+    let (_, edns, _) =
+        Message::read_records(decoder, counts.additionals.into(), true, header.op_code)?;
+    Ok(edns)
+}
+
+fn validate(op_code: OpCode, query: &Query) -> Option<ResponseCode> {
+    if op_code != OpCode::Query {
         return Some(ResponseCode::NotImp);
     }
-    let query = &message.queries[0];
     if query.query_class != DNSClass::IN {
         return Some(ResponseCode::Refused);
     }
@@ -111,8 +144,8 @@ fn validate(message: &Message) -> Option<ResponseCode> {
     }
 }
 
-fn request_max_size(message: &Message) -> u16 {
-    match message.edns.as_ref() {
+fn request_max_size(edns: Option<&Edns>) -> u16 {
+    match edns {
         Some(edns) => edns.max_payload().clamp(DEFAULT_PAYLOAD, MAX_EDNS_PAYLOAD),
         None => DEFAULT_PAYLOAD,
     }
@@ -128,7 +161,7 @@ pub(crate) fn build_response(
     response.metadata.checking_disabled = req.checking_disabled;
     response.metadata.recursion_available = true;
     response.metadata.response_code = code;
-    response.add_query(Query::query(req.name.clone(), req.query_type));
+    response.queries = vec![Query::query(req.name.clone(), req.query_type)];
     response.answers = records;
     if let Some(req_edns) = &req.edns {
         echo_request_edns(&mut response, req_edns);
@@ -136,17 +169,25 @@ pub(crate) fn build_response(
     response
 }
 
-fn error_response(message: &Message, code: ResponseCode) -> Message {
-    let mut response = Message::response(message.id, message.op_code);
-    response.metadata.recursion_desired = message.recursion_desired;
-    response.metadata.checking_disabled = message.checking_disabled;
+fn error_response(
+    metadata: Metadata,
+    queries: Vec<Query>,
+    edns: Option<&Edns>,
+    code: ResponseCode,
+) -> DecodeOutcome {
+    let mut response = Message::response(metadata.id, metadata.op_code);
+    response.metadata.recursion_desired = metadata.recursion_desired;
+    response.metadata.checking_disabled = metadata.checking_disabled;
     response.metadata.recursion_available = true;
     response.metadata.response_code = code;
-    response.queries = message.queries.clone();
-    if let Some(req_edns) = &message.edns {
+    response.queries = queries;
+    if let Some(req_edns) = edns {
         echo_request_edns(&mut response, req_edns);
     }
-    response
+    DecodeOutcome::Reply {
+        message: response,
+        max_size: request_max_size(edns),
+    }
 }
 
 fn echo_request_edns(response: &mut Message, req_edns: &Edns) {
@@ -156,14 +197,8 @@ fn echo_request_edns(response: &mut Message, req_edns: &Edns) {
     response.set_edns(edns);
 }
 
-fn malformed_outcome(buffer: &[u8]) -> DecodeOutcome {
-    let Ok(header) = Header::read(&mut BinDecoder::new(buffer)) else {
-        return DecodeOutcome::Malformed;
-    };
-    if header.metadata.message_type == MessageType::Response {
-        return DecodeOutcome::Ignore;
-    }
-    let mut metadata = Metadata::response_from_request(&header.metadata);
+fn malformed_outcome(request: Metadata) -> DecodeOutcome {
+    let mut metadata = Metadata::response_from_request(&request);
     metadata.response_code = ResponseCode::FormErr;
     let mut message = Message::new(metadata.id, MessageType::Response, metadata.op_code);
     message.metadata = metadata;
@@ -351,6 +386,61 @@ mod tests {
 
         assert_eq!(message.id, 0x1234);
         assert_eq!(message.response_code, ResponseCode::FormErr);
+    }
+
+    #[test]
+    fn validates_all_sections_before_deciding_query_policy() {
+        let mut query = query_message();
+        query.queries[0].query_type = RecordType::ANY;
+        let record =
+            Record::from_rdata(query.queries[0].name.clone(), 60, RData::A(A(Ipv4Addr::LOCALHOST)));
+        query.add_answer(record.clone());
+        query.add_authority(record.clone());
+        query.add_additional(record);
+        let packet = encoded(&query);
+        let DecodeOutcome::Reply { message, .. } = decode(&packet, test_src(), Protocol::Udp)
+        else {
+            panic!("expected a refusal");
+        };
+        assert_eq!(message.response_code, ResponseCode::Refused);
+        assert_eq!(message.queries, query.queries);
+
+        for end in 12..packet.len() {
+            let DecodeOutcome::Reply { message, .. } =
+                decode(&packet[..end], test_src(), Protocol::Udp)
+            else {
+                panic!("expected FORMERR at {end}");
+            };
+            assert_eq!(message.response_code, ResponseCode::FormErr);
+            assert!(message.queries.is_empty());
+        }
+    }
+
+    #[test]
+    fn invalid_question_count_echoes_only_well_formed_questions_and_edns() {
+        let mut query = query_message();
+        query.add_query(query.queries[0].clone());
+        let mut edns = Edns::new();
+        edns.set_max_payload(1232);
+        query.set_edns(edns);
+        let mut packet = encoded(&query);
+        let DecodeOutcome::Reply { message, max_size } = decode(&packet, test_src(), Protocol::Udp)
+        else {
+            panic!("expected FORMERR");
+        };
+        assert_eq!(message.response_code, ResponseCode::FormErr);
+        assert_eq!(message.queries, query.queries);
+        assert_eq!(max_size, 1232);
+        assert!(message.edns.is_some());
+
+        packet[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+        let DecodeOutcome::Reply { message, max_size } = decode(&packet, test_src(), Protocol::Udp)
+        else {
+            panic!("expected FORMERR");
+        };
+        assert_eq!(message.response_code, ResponseCode::FormErr);
+        assert!(message.queries.is_empty());
+        assert_eq!(max_size, DEFAULT_PAYLOAD);
     }
 
     #[test]

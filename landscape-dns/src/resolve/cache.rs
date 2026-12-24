@@ -6,7 +6,7 @@ use std::{
 
 use arc_swap::ArcSwap;
 use hickory_proto::rr::{RData, RecordType, rdata::svcb::SvcParamValue};
-use moka::{Expiry, future::Cache};
+use moka::{Equivalent, Expiry, future::Cache};
 use uuid::Uuid;
 
 use landscape_common::{
@@ -41,14 +41,10 @@ impl CacheDNSItem {
         self.remaining_ttl() > 0
     }
 
-    pub(crate) fn get_update_rules(&self) -> HashSet<FlowMarkInfo> {
-        self.get_update_rules_with_mark(&self.mark)
-    }
-
-    fn get_update_rules_with_mark(&self, info: &DnsRuntimeMarkInfo) -> HashSet<FlowMarkInfo> {
-        let mut result = HashSet::new();
+    fn extend_marks(&self, result: &mut HashSet<FlowMarkInfo>) {
+        let info = &self.mark;
         if !info.mark.should_insert_dns_mark() {
-            return result;
+            return;
         }
         for rdata in self.answer.records.iter() {
             match &rdata.data {
@@ -101,12 +97,29 @@ impl CacheDNSItem {
                 _ => {}
             }
         }
-        result
     }
 }
 
 type CacheKey = (Arc<str>, RecordType);
 pub(crate) type DNSCache = Cache<CacheKey, Arc<CacheDNSItem>>;
+
+// Hash fields in the same order as CacheKey. Arc<str> and &str both
+// delegate Hash to str. Reads and invalidations never need to own a name.
+#[derive(Hash)]
+struct BorrowedKey<'a>(&'a str, RecordType);
+
+impl Equivalent<CacheKey> for BorrowedKey<'_> {
+    fn equivalent(&self, key: &CacheKey) -> bool {
+        self.1 == key.1 && self.0 == &*key.0
+    }
+}
+
+/// Keep the stored answer immutable until the caller knows which records
+/// it actually needs (live filtering and the unfiltered checks differ).
+pub(crate) struct CacheHit {
+    pub item: Arc<CacheDNSItem>,
+    pub ttl: u32,
+}
 
 /// A cache rebuild reinserts the entry with its original timestamp.
 struct CacheExpiry {
@@ -219,7 +232,7 @@ impl CacheHandle {
         let mut update_dns_mark_list = HashSet::new();
         for (_key, value) in self.cache.iter() {
             if value.is_live() {
-                update_dns_mark_list.extend(value.get_update_rules());
+                value.extend_marks(&mut update_dns_mark_list);
             }
         }
         update_dns_mark_list
@@ -237,47 +250,25 @@ impl CacheHandle {
         }
     }
 
-    /// Returns valid (TTL-decremented) records for a live entry, or `None`
-    /// when the entry is missing or expired.
-    pub async fn lookup(
-        &self,
-        domain: &ParsedDomain,
-        query_type: RecordType,
-    ) -> Option<(DnsAnswer, FilterResult)> {
-        let key = (domain.raw_arc().clone(), query_type);
-        let item = self.cache.get(&key).await?;
+    pub async fn lookup(&self, domain: &ParsedDomain, query_type: RecordType) -> Option<CacheHit> {
+        let item = self.cache.get(&BorrowedKey(domain.raw(), query_type)).await?;
         let ttl = item.remaining_ttl();
-        if ttl == 0 {
-            // Moka will evict it. An unconditional removal here could erase a concurrent refresh.
-            return None;
-        }
-        let mut answer = item.answer.clone();
-        for record in &mut answer.records {
-            record.ttl = ttl;
-        }
-        if let Some(soa) = &mut answer.soa {
-            soa.ttl = ttl;
-        }
-        Some((answer, item.filter.clone()))
+        // Moka evicts expired entries. Removing one here could erase a concurrent refresh.
+        (ttl > 0).then_some(CacheHit { item, ttl })
     }
 
     pub async fn invalidate(&self, domain: &ParsedDomain, query_type: RecordType) {
-        self.cache.invalidate(&(domain.raw_arc().clone(), query_type)).await;
+        self.cache.invalidate(&BorrowedKey(domain.raw(), query_type)).await;
     }
 
-    /// Invalidates the entry only when it exists; returns whether it did.
+    /// Report whether this call removed an entry. A separate presence check
+    /// would let two concurrent invalidations both report the same removal.
     pub async fn invalidate_if_present(
         &self,
         domain: &ParsedDomain,
         query_type: RecordType,
     ) -> bool {
-        let key = (domain.raw_arc().clone(), query_type);
-        if self.cache.get(&key).await.is_none() {
-            return false;
-        }
-
-        self.cache.invalidate(&key).await;
-        true
+        self.cache.remove(&BorrowedKey(domain.raw(), query_type)).await.is_some()
     }
 
     pub async fn insert(&self, entry: CacheEntry) {
@@ -313,7 +304,8 @@ impl CacheHandle {
             matched_rule_id,
             matched_rule_order,
         };
-        let update_dns_mark_list = cache_item.get_update_rules();
+        let mut update_dns_mark_list = HashSet::new();
+        cache_item.extend_marks(&mut update_dns_mark_list);
 
         self.cache.insert((domain_key, query_type), Arc::new(cache_item)).await;
 
