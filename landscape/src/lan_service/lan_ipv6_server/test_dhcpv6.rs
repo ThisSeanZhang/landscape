@@ -147,6 +147,27 @@ fn request_reply_carries_rkap_key() {
 }
 
 #[test]
+fn renew_republishes_an_expired_confirmed_lease_before_gc() {
+    let mut status = make_status();
+    let allocated = run(&mut status, &request(false)).allocated_ips;
+    assert_eq!(allocated.len(), 1);
+    let mut renew = request(false);
+    renew.set_msg_type(MessageType::Renew);
+    assert!(run(&mut status, &renew).allocated_ips.is_empty());
+
+    // A Flush or a recovery can drop this address before the next GC.
+    status.boot_time -= std::time::Duration::from_secs(u64::from(status.valid_lifetime) + 1);
+    assert!(status.has_na_offer(&client_duid()));
+    assert!(!status.is_na_in_offer_state(&client_duid()));
+    assert!(status.all_assigned_addrs_for_mac(&CLIENT_MAC).is_empty());
+    status.visit_assignments(|_, _| panic!("expired lease was published"));
+
+    assert_eq!(run(&mut status, &renew).allocated_ips, allocated);
+    assert_eq!(status.all_assigned_addrs_for_mac(&CLIENT_MAC)[0].ip, allocated[0].1);
+    assert!(run(&mut status, &renew).allocated_ips.is_empty());
+}
+
+#[test]
 fn request_without_reconf_accept_omits_auth() {
     let mut status = make_status();
     let result = run(&mut status, &request(false));

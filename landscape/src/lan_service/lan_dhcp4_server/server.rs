@@ -314,12 +314,11 @@ async fn handle_dhcp_message(
                 let mac = chaddr;
                 if let Some(DhcpV4Option::RequestedIpAddress(ip)) = has_option(&dhcp, 50) {
                     let (device_id, hostname) = {
-                        let s = dhcp_server.status.lock().unwrap();
+                        let mut s = dhcp_server.status.lock().unwrap();
                         let id = s.static_bindings.get(&mac).and_then(|b| b.device_id);
-                        let h = s.offered_ip.get(&mac).and_then(|o| o.hostname.clone());
+                        let h = s.add_decline_ip(&mac, ip);
                         (id, h)
                     };
-                    dhcp_server.add_decline_ip(ip);
                     ipv4_assign_sender
                         .try_send(IPv4AssignEvent::Expired(IPv4AssignInfo {
                             iface_name: iface_name.to_string(),
@@ -576,10 +575,6 @@ impl DHCPv4Server {
             lan_suffix: lan_suffix.to_string(),
         }));
         Self::new(config, None, Some(lan_domain_state), status, "test".to_string())
-    }
-
-    pub fn add_decline_ip(&self, ip: Ipv4Addr) {
-        self.status.lock().unwrap().add_decline_ip(ip);
     }
 
     pub fn resolve_options_for_mac(&self, mac: &MacAddr) -> (Vec<(u8, Vec<u8>)>, HashSet<u8>) {

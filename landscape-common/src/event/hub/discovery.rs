@@ -22,6 +22,8 @@ pub struct LanDiscoveryEvent {
     pub mac: Option<MacAddr>,
     pub ip: IpAddr,
     pub source: LanDiscoverySource,
+    /// Epoch milliseconds at observation, or at scan start for a batch of replies.
+    pub observed_at: f64,
 }
 
 // ── Sender ────────────────────────────────────────────────────

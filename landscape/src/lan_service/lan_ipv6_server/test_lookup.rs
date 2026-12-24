@@ -55,6 +55,44 @@ fn make_full_status() -> Ipv6ServerStatus {
 }
 
 #[test]
+fn directory_and_flush_skip_solicit_until_the_lease_is_confirmed() {
+    let mut status = make_full_status();
+    let mac = MacAddr::from([2; 6]);
+    let duid = b"solicit";
+    let offered = status.offer_na(duid, mac, None).unwrap();
+    assert_eq!(offered.len(), 1);
+    assert!(status.is_na_in_offer_state(duid));
+    status.visit_assignments(|_, _| panic!("unconfirmed offer was published"));
+    assert!(status.all_assigned_addrs_for_mac(&mac).is_empty());
+
+    assert!(status.confirm_na(duid));
+    assert!(!status.is_na_in_offer_state(duid));
+    let mut assignments = Vec::new();
+    status.visit_assignments(|mac, addr| assignments.push((mac, addr)));
+    let expected = Ipv6AssignAddress::dhcpv6(offered[0]);
+    assert_eq!(assignments, [(mac, expected)]);
+    assert_eq!(status.all_assigned_addrs_for_mac(&mac), [expected]);
+}
+
+#[test]
+fn directory_assignments_match_flushes_for_unleased_static_dhcp_and_slaac() {
+    let mut status = make_full_status();
+    let bound = MacAddr::from([2; 6]);
+    let dynamic = MacAddr::from([3; 6]);
+    status.bind_mac_suffix(bound, 0x500);
+    status.offer_na(b"dynamic", dynamic, None);
+    assert!(status.confirm_na(b"dynamic"));
+    status.record_slaac_addr(dynamic, "fd00:0:0:1::1234".parse().unwrap());
+    let mut grouped = HashMap::new();
+    status.visit_assignments(|mac, addr| grouped.entry(mac).or_insert_with(Vec::new).push(addr));
+    assert_eq!(grouped[&bound].len(), 1);
+    assert_eq!(grouped[&dynamic].len(), 2);
+    for mac in [bound, dynamic] {
+        assert_eq!(grouped[&mac], status.all_assigned_addrs_for_mac(&mac));
+    }
+}
+
+#[test]
 fn all_addresses_includes_na_leases() {
     let mut status = make_full_status();
     let duid = b"lookup-na-01";

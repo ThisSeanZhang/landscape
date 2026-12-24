@@ -1,9 +1,10 @@
-use std::{collections::HashMap, net::Ipv4Addr, time::Instant};
+use std::{collections::HashMap, net::Ipv4Addr, sync::Arc, time::Instant};
 
 use cidr::Ipv4Inet;
 use landscape_common::{
     domain::device::EnrolledDevice,
     domain::lan::dhcpv4::config::{CustomDhcpOption, DHCPv4ServerConfig},
+    domain::lan::dhcpv4::status::ArpScanInfoItem,
     net::MacAddr,
     utils::time::get_f64_timestamp,
 };
@@ -17,6 +18,8 @@ pub struct DHCPv4ServerOfferedCache {
     pub ip: Ipv4Addr,
     pub relative_offer_time: u64,
     pub valid_time: u32,
+    // An offer or static reservation alone isn't a client lease.
+    pub(in crate::lan_service) acked_lease_secs: Option<u32>,
     pub is_static: bool,
     pub prev_ip: Option<Ipv4Addr>,
 }
@@ -63,6 +66,8 @@ impl StaticBindingEntry {
 
 #[derive(Debug)]
 pub struct DhcpV4AssignStatus {
+    pub(in crate::lan_service) iface_name: String,
+    pub(in crate::lan_service) last_scan: Option<(f64, Arc<Vec<ArpScanInfoItem>>)>,
     pub ip_range_start: Ipv4Inet,
     pub range_capacity: u32,
     pub boot_time: f64,
@@ -87,6 +92,8 @@ impl DhcpV4AssignStatus {
         let range_capacity = u32::from(ip_addr_end) - u32::from(config.ip_range_start);
 
         let mut status = DhcpV4AssignStatus {
+            iface_name: String::new(),
+            last_scan: None,
             ip_range_start,
             range_capacity,
             boot_time: get_f64_timestamp(),
@@ -131,6 +138,7 @@ impl DhcpV4AssignStatus {
                         ip: ipv4,
                         relative_offer_time: 0,
                         valid_time: 86400,
+                        acked_lease_secs: None,
                         is_static: true,
                         prev_ip: None,
                     },
@@ -192,6 +200,7 @@ impl DhcpV4AssignStatus {
                 ip,
                 relative_offer_time: self.relative_boot_time.elapsed().as_secs(),
                 valid_time: 86400,
+                acked_lease_secs: None,
                 is_static: true,
                 prev_ip: None,
             },
@@ -256,6 +265,7 @@ impl DhcpV4AssignStatus {
                     ip,
                     relative_offer_time: self.relative_boot_time.elapsed().as_secs(),
                     valid_time: OFFER_VALID_TIME,
+                    acked_lease_secs: None,
                     is_static: true,
                     prev_ip: None,
                 },
@@ -294,6 +304,7 @@ impl DhcpV4AssignStatus {
                         ip: address,
                         relative_offer_time: self.relative_boot_time.elapsed().as_secs(),
                         valid_time: OFFER_VALID_TIME,
+                        acked_lease_secs: None,
                         is_static: false,
                         prev_ip: None,
                     },
@@ -319,6 +330,7 @@ impl DhcpV4AssignStatus {
         if let Some(offered_cache) = self.offered_ip.get_mut(mac_addr) {
             if offered_cache.ip == ip_addr {
                 offered_cache.hostname = hostname;
+                offered_cache.acked_lease_secs = Some(address_lease_time);
                 if !offered_cache.is_static {
                     offered_cache.valid_time = address_lease_time;
                 }
@@ -348,6 +360,7 @@ impl DhcpV4AssignStatus {
                 ip: ip_addr,
                 is_static: false,
                 valid_time: address_lease_time,
+                acked_lease_secs: Some(address_lease_time),
                 relative_offer_time: self.relative_boot_time.elapsed().as_secs(),
                 prev_ip: None,
             };
@@ -426,8 +439,13 @@ impl DhcpV4AssignStatus {
         false
     }
 
-    pub fn add_decline_ip(&mut self, ip: Ipv4Addr) {
+    /// Withdraw only the reporting client's matching ACK. A delayed DECLINE
+    /// must not revoke a later lease or another client's address.
+    pub fn add_decline_ip(&mut self, mac: &MacAddr, ip: Ipv4Addr) -> Option<String> {
         self.allocated_host.entry(ip).or_insert(IpAllocSource::Declined);
+        let lease = self.offered_ip.get_mut(mac).filter(|lease| lease.ip == ip)?;
+        lease.acked_lease_secs = None;
+        lease.hostname.clone()
     }
 
     pub fn is_ip_in_range(&self, ip: Ipv4Addr) -> bool {

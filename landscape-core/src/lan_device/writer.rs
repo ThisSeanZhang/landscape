@@ -1,15 +1,17 @@
-//! Event folding: the single-writer side of the directory.
-//!
-//! Everything in this module mutates the live tables and must only be called
-//! from the projection task (and, for the `apply_*` functions, from tests).
+//! One event is one write transaction. Queue the observable changes in fold
+//! order, then notify consumers with the lock released. In particular, an
+//! address event must carry the device id already bound by that assignment.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
-use dashmap::DashMap;
+use ahash::{AHashMap, AHashSet};
+use idna::AsciiDenyList;
+use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::event::hub::{
-    EnrolledDeviceEvent, IPv4AssignEvent, IPv6AssignEvent, LanDeviceChange, LanDeviceEvent,
-    LanDiscoveryEvent, LanDiscoverySource,
+    EnrolledDeviceEvent, IPv4AssignEvent, IPv6AssignEvent, IPv6AssignInfo, LanDeviceChange,
+    LanDeviceEvent, LanDeviceEventSender, LanDiscoveryEvent, LanDiscoverySource,
 };
 use landscape_common::net::MacAddr;
 use landscape_common::utils::time::get_f64_timestamp;
@@ -18,181 +20,286 @@ use uuid::Uuid;
 use super::entry::{
     AddressSourceV4, AddressSourceV6, DhcpLeaseTimes, LanDeviceEntry, ipv6_interface_id,
 };
-use super::{ANONYMOUS_TTL_MS, DEVICE_ID_REANCHOR_IDLE_MS, LanDeviceDirectory};
+use super::live::Live;
+use super::snapshot::compact;
+use super::{
+    ANONYMOUS_TTL_MS, DEVICE_ID_REANCHOR_IDLE_MS, DirectoryResync, LaggedSources,
+    LanDeviceDirectory,
+};
 
 impl LanDeviceDirectory {
-    /// Single commit point for entry mutations. Diffs the observable fields
-    /// (addresses / identity) around the mutation and emits `lan_device`
-    /// change events for material changes; `last_active`-only refreshes
-    /// stay silent.
-    pub(super) fn update_entry(&self, id: &Uuid, f: impl FnOnce(&mut LanDeviceEntry)) -> bool {
-        let Some(mut slot) = self.entries.get_mut(id) else { return false };
-        let before = slot.value().as_ref().clone();
-        let mut next = before.clone();
-        f(&mut next);
-        let pending = self.change_events(&before, &next);
-        *slot = Arc::new(next);
-        drop(slot);
-        self.emit_pending(pending);
-        true
-    }
-
-    /// Collects the change events for the fields that actually moved (both
-    /// when an entry changed in both dimensions) without sending, so the
-    /// table write can finish first.
-    fn change_events(
-        &self,
-        before: &LanDeviceEntry,
-        after: &LanDeviceEntry,
-    ) -> Vec<LanDeviceEvent> {
-        if self.event_sender.is_none() {
-            return Vec::new();
-        }
-        let addresses_changed = before.ipv4 != after.ipv4 || before.ipv6_addrs != after.ipv6_addrs;
-        let identity_changed = before.mac != after.mac
-            || before.device_id != after.device_id
-            || before.display_name != after.display_name
-            || before.hostname != after.hostname;
-        let mut events = Vec::new();
-        if addresses_changed {
-            events.push(LanDeviceEvent {
-                entry_id: after.entry_id,
-                mac: after.mac,
-                device_id: after.device_id,
-                change: LanDeviceChange::Addresses,
-            });
-        }
-        if identity_changed {
-            events.push(LanDeviceEvent {
-                entry_id: after.entry_id,
-                mac: after.mac,
-                device_id: after.device_id,
-                change: LanDeviceChange::Identity,
-            });
-        }
-        events
-    }
-
-    fn emit_pending(&self, events: Vec<LanDeviceEvent>) {
-        let Some(sender) = &self.event_sender else { return };
-        for event in events {
-            if let Err(error) = sender.try_send(event) {
-                tracing::warn!("lan_device: change event outlet full or closed: {error:?}");
+    fn fold<T>(&self, apply: impl FnOnce(&mut Live) -> T) -> T {
+        let mut live = self.write();
+        let result = apply(&mut live);
+        if !live.events.is_empty() {
+            let mut events = std::mem::take(&mut live.events);
+            drop(live);
+            send_events(&mut events, self.event_sender.as_ref());
+            // Reuse the small batch across assignments, but don't keep a
+            // whole subnet's worth of GC notifications resident.
+            if events.capacity() <= 64 {
+                self.write().events = events;
             }
         }
+        result
     }
 
-    fn emit(&self, entry: &LanDeviceEntry, change: LanDeviceChange) {
-        let Some(sender) = &self.event_sender else { return };
-        let event = LanDeviceEvent {
-            entry_id: entry.entry_id,
-            mac: entry.mac,
-            device_id: entry.device_id,
-            change,
-        };
-        if let Err(error) = sender.try_send(event) {
-            tracing::warn!("lan_device: change event outlet full or closed: {error:?}");
-        }
+    pub(super) fn apply_device_event(&self, event: EnrolledDeviceEvent) {
+        self.fold(|live| live.apply_device_event(event));
     }
 
-    /// Emits `Removed` for an entry that left the directory (anonymous GC).
-    fn emit_removed(&self, entry_id: Uuid, mac: Option<MacAddr>, device_id: Option<Uuid>) {
-        let Some(sender) = &self.event_sender else { return };
-        let event = LanDeviceEvent {
-            entry_id,
-            mac,
-            device_id,
-            change: LanDeviceChange::Removed,
-        };
-        if let Err(error) = sender.try_send(event) {
-            tracing::warn!("lan_device: change event outlet full or closed: {error:?}");
-        }
+    pub(super) fn apply_ipv4_event(&self, event: IPv4AssignEvent) {
+        self.fold(|live| live.apply_ipv4_event(event, get_f64_timestamp()));
     }
 
-    fn resolve_or_create_by_mac(&self, mac: MacAddr) -> Uuid {
-        if let Some(id) = self.by_mac.get(&mac).map(|r| *r.value()) {
-            return id;
-        }
-        let id = Uuid::new_v4();
-        let entry = LanDeviceEntry::new(id, Some(mac), get_f64_timestamp());
-        self.entries.insert(id, Arc::new(entry.clone()));
-        self.by_mac.insert(mac, id);
-        // A freshly materialized entry is observable: announce its identity.
-        self.emit(&entry, LanDeviceChange::Identity);
-        id
+    pub(super) fn apply_ipv6_event(&self, event: IPv6AssignEvent) {
+        self.fold(|live| live.apply_ipv6_event(event));
     }
 
-    /// Claims `ip` for entry `id` under evidence-strength arbitration: when
-    /// the address belongs to a different entry, a weaker claim is rejected
-    /// (`false`), equal or stronger claims move the address over. Self-claims
-    /// always succeed. A missing owner source (stale index) counts as weakest.
-    fn claim_ipv4(&self, id: Uuid, ip: Ipv4Addr, source: AddressSourceV4) -> bool {
-        let owner = self.by_ipv4.get(&ip).map(|r| *r.value()).filter(|owner| *owner != id);
-        if let Some(owner) = owner {
-            let owner_rank =
-                self.entries.get(&owner).and_then(|e| e.ipv4_source).map_or(u8::MAX, |s| s.rank());
-            if source.rank() > owner_rank {
-                return false;
-            }
-            self.update_entry(&owner, |e| {
-                if e.ipv4 == Some(ip) {
-                    e.ipv4 = None;
-                    e.ipv4_source = None;
+    pub(super) fn apply_discovery_event(&self, event: LanDiscoveryEvent) {
+        self.fold(|live| live.apply_discovery_event(event, get_f64_timestamp()));
+    }
+
+    pub(super) fn restore(&self, sources: LaggedSources, mut state: DirectoryResync) {
+        // Prepare lookup tables outside the write lock. A MAC seen on more
+        // than one LAN should end up with its most recent lease/observation.
+        let devices: AHashMap<_, _> = state
+            .devices
+            .into_iter()
+            .filter(|d| d.lan_network_id.is_some())
+            .map(|d| (d.id, d))
+            .collect();
+        state.ipv4.sort_by(|a, b| a.0.total_cmp(&b.0));
+        state.discovery.sort_by(|a, b| a.observed_at.total_cmp(&b.observed_at));
+        let now = get_f64_timestamp();
+        let leases: AHashSet<_> = state.ipv4.iter().map(|(_, info)| info.mac).collect();
+        let mut ipv6: AHashMap<_, _> = state
+            .ipv6
+            .into_iter()
+            .map(|mut info| {
+                // A static suffix can also have an active DHCPv6 lease.
+                info.ips.sort_by_key(|addr| addr.ip);
+                info.ips.dedup_by_key(|addr| addr.ip);
+                (info.mac, info)
+            })
+            .collect();
+        self.fold(|live| {
+            if sources.devices {
+                // Remove missing and relocated bindings first, including both
+                // sides of a MAC swap. Keep the observed entries in place.
+                let withdrawn: Vec<_> = live
+                    .entries()
+                    .filter_map(|e| {
+                        (devices.get(&e.device_id?).map(|d| d.mac) != e.mac).then_some(e.entry_id)
+                    })
+                    .collect();
+                for id in withdrawn {
+                    live.strip_enrollment(id);
                 }
-            });
-        }
-        self.by_ipv4.insert(ip, id);
-        true
-    }
-
-    fn release_ipv4(&self, id: &Uuid, ip: Ipv4Addr) {
-        self.by_ipv4.remove_if(&ip, |_, owner| *owner == *id);
-        self.update_entry(id, |e| {
-            if e.ipv4 == Some(ip) {
-                e.ipv4 = None;
-                e.ipv4_source = None;
+                for device in devices.into_values() {
+                    live.enroll(None, device);
+                }
+            }
+            if sources.ipv4 {
+                let expired: Vec<_> = live
+                    .entries()
+                    .filter(|e| {
+                        (e.ipv4_source == Some(AddressSourceV4::Lease) || e.dhcp_lease.is_some())
+                            && !e.mac.is_some_and(|mac| leases.contains(&mac))
+                    })
+                    .map(|e| e.entry_id)
+                    .collect();
+                for id in expired {
+                    let entry = live.entry(id);
+                    if entry.ipv4_source == Some(AddressSourceV4::Lease)
+                        && let Some(ip) = entry.ipv4
+                    {
+                        live.withdraw_ipv4(ip, now);
+                        live.release_ipv4(id);
+                    }
+                    if !live.entry(id).hostname_from_enroll {
+                        live.clear_hostname(id);
+                    }
+                    live.edit(id).dhcp_lease = None;
+                }
+                for (at, info) in state.ipv4 {
+                    // The MAC may have a new lease after a missed expiry.
+                    // An absent name in a full snapshot withdraws the old one.
+                    if info.hostname.is_none()
+                        && let Some(entry) = live.by_mac(&info.mac)
+                        && !entry.hostname_from_enroll
+                    {
+                        live.clear_hostname(entry.entry_id);
+                    }
+                    live.apply_ipv4_event(IPv4AssignEvent::Allocated(info), at);
+                }
+            }
+            if sources.ipv6 {
+                // Missing MACs represent lost empty Flushes. Revoke stale
+                // owners before arbitration. Avoid flooding the event outlet
+                // with clear/re-add pairs for unchanged enrolled devices.
+                let cleared: Vec<_> = live
+                    .entries()
+                    .filter_map(|e| {
+                        let mac = e.mac?;
+                        if e.device_id.is_some()
+                            && let Some(info) = ipv6.get(&mac)
+                            && info.ips.len() == e.ipv6_addrs.len()
+                            && info.ips.iter().all(|addr| {
+                                let source = AddressSourceV6::from_event(
+                                    addr.source,
+                                    e.enrolled_ipv6_suffix,
+                                    addr.ip,
+                                );
+                                e.ipv6_addrs.get(&addr.ip) == Some(&source)
+                            })
+                        {
+                            ipv6.remove(&mac);
+                            return None;
+                        }
+                        (!e.ipv6_addrs.is_empty()).then_some(e.entry_id)
+                    })
+                    .collect();
+                for id in cleared {
+                    live.edit(id).ipv6_addrs = Default::default();
+                    live.emit(id, LanDeviceChange::Addresses);
+                }
+                for info in ipv6.into_values() {
+                    live.assign_ipv6(info, true);
+                }
+            }
+            if sources.discovery {
+                // A scan is positive evidence only: silence isn't an expiry.
+                for event in state.discovery {
+                    live.apply_discovery_event(event, now);
+                }
             }
         });
     }
 
-    /// Claims `ip` for entry `id` under evidence-strength arbitration; see
-    /// [`Self::claim_ipv4`]. The owner's rank is per-address (an entry may
-    /// hold addresses of different strengths).
-    fn claim_ipv6(&self, id: Uuid, ip: Ipv6Addr, source: AddressSourceV6) -> bool {
-        let owner = self.by_ipv6.get(&ip).map(|r| *r.value()).filter(|owner| *owner != id);
-        if let Some(owner) = owner {
-            let owner_rank = self
-                .entries
-                .get(&owner)
-                .and_then(|e| e.ipv6_addrs.get(&ip).copied())
-                .map_or(u8::MAX, |s| s.rank());
-            if source.rank() > owner_rank {
+    pub(super) fn sweep_expired(&self, now: f64) -> bool {
+        self.fold(|live| live.sweep_expired(now))
+    }
+
+    pub(super) fn rebuild_snapshot(&self) {
+        self.write().publish();
+        self.watch_tx.send_replace(());
+    }
+}
+
+pub(super) fn send_events(events: &mut Vec<LanDeviceEvent>, sender: Option<&LanDeviceEventSender>) {
+    for event in events.drain(..) {
+        if let Some(sender) = sender
+            && let Err(error) = sender.try_send(event)
+        {
+            tracing::warn!("lan_device: change event outlet full or closed: {error:?}");
+        }
+    }
+}
+
+fn notification(entry: &LanDeviceEntry, change: LanDeviceChange) -> LanDeviceEvent {
+    LanDeviceEvent {
+        entry_id: entry.entry_id,
+        mac: entry.mac,
+        device_id: entry.device_id,
+        change,
+    }
+}
+
+fn punycode(name: String) -> Option<String> {
+    idna::domain_to_ascii_from_cow(Cow::Owned(name.into_bytes()), AsciiDenyList::EMPTY)
+        .ok()
+        .map(Cow::into_owned)
+}
+
+impl Live {
+    fn withdraw_ipv4(&mut self, ip: Ipv4Addr, at: f64) {
+        let last = self.withdrawn_ipv4.entry(ip).or_default();
+        *last = last.max(at);
+    }
+
+    fn emit(&mut self, id: Uuid, change: LanDeviceChange) {
+        self.events.push(notification(self.entry(id), change));
+    }
+
+    fn create(&mut self, mac: Option<MacAddr>, now: f64) -> Uuid {
+        let id = Uuid::new_v4();
+        self.changed.insert(id, Some(Arc::new(LanDeviceEntry::new(id, mac, now))));
+        if let Some(mac) = mac {
+            self.claims.mac.insert(mac, id);
+        }
+        self.emit(id, LanDeviceChange::Identity);
+        id
+    }
+
+    fn resolve_mac(&mut self, mac: MacAddr, now: f64) -> Uuid {
+        match self.by_mac(&mac) {
+            Some(entry) => entry.entry_id,
+            None => self.create(Some(mac), now),
+        }
+    }
+
+    /// Arbitrate before changing the claimant. Enrollment commits the new
+    /// address together with identity, after any hostname notifications.
+    fn claim_ipv4(&mut self, id: Uuid, ip: Ipv4Addr, source: AddressSourceV4) -> bool {
+        if let Some(owner) = self.by_ipv4(&ip) {
+            if owner.entry_id == id {
+                return true;
+            }
+            if owner.ipv4_source.is_some_and(|s| s.rank() < source.rank()) {
                 return false;
             }
-            self.update_entry(&owner, |e| {
-                e.ipv6_addrs.remove(&ip);
-            });
+            self.release_ipv4(owner.entry_id);
         }
-        self.by_ipv6.insert(ip, id);
+        self.claims.ipv4.insert(ip, id);
         true
     }
 
-    /// Runtime identity claims are subordinate to enrollment: a conflicting
-    /// claim only migrates the anchor when the current holder is provably
-    /// dead (idle past [`super::DEVICE_ID_REANCHOR_IDLE_SECS`]); two live claimants
-    /// is a pathological state the operator must resolve via the DB.
-    fn set_device_id(&self, id: &Uuid, device_id: Uuid) {
-        let owner = self.by_device_id.get(&device_id).map(|r| *r.value());
-        if owner.is_none_or(|previous| previous == *id) {
-            self.by_device_id.insert(device_id, *id);
-            self.update_entry(id, |e| e.device_id = Some(device_id));
+    fn release_ipv4(&mut self, id: Uuid) {
+        let entry = self.edit(id);
+        entry.ipv4 = None;
+        entry.ipv4_source = None;
+        self.emit(id, LanDeviceChange::Addresses);
+    }
+
+    fn claim_ipv6(&mut self, id: Uuid, ip: Ipv6Addr, source: AddressSourceV6) {
+        if let Some(owner) = self.by_ipv6(&ip) {
+            let old = owner.ipv6_addrs[&ip];
+            if owner.entry_id != id {
+                if old.rank() < source.rank() {
+                    return;
+                }
+                self.release_ipv6(owner.entry_id, ip);
+            } else if old == source {
+                return;
+            }
+        }
+        self.claims.ipv6.insert(ip, id);
+        self.edit(id).ipv6_addrs.insert(ip, source);
+        self.emit(id, LanDeviceChange::Addresses);
+    }
+
+    fn release_ipv6(&mut self, id: Uuid, ip: Ipv6Addr) {
+        let addrs = &mut self.edit(id).ipv6_addrs;
+        addrs.remove(&ip);
+        compact(addrs);
+        self.emit(id, LanDeviceChange::Addresses);
+    }
+
+    /// Runtime claims can migrate an identity only after its current owner
+    /// has gone idle. Explicit enrollment below bypasses this gate.
+    fn set_device_id(&mut self, id: Uuid, device_id: Uuid, now: f64) {
+        let Some(owner) = self.by_device_id(&device_id) else {
+            self.claims.device_id.insert(device_id, id);
+            self.edit(id).device_id = Some(device_id);
+            self.emit(id, LanDeviceChange::Identity);
+            return;
+        };
+        let previous = owner.entry_id;
+        if previous == id {
             return;
         }
-        let previous = owner.expect("checked above");
-        // A missing entry behind the index is a stale anchor: treat it as
-        // fully idle so the claim recovers the device_id.
-        let idle_ms =
-            get_f64_timestamp() - self.entries.get(&previous).map_or(0.0, |e| e.last_active);
+        let idle_ms = now - owner.last_active;
         if idle_ms < DEVICE_ID_REANCHOR_IDLE_MS {
             tracing::warn!(
                 "lan_device: device_id {device_id} already anchored by active entry {previous} \
@@ -206,520 +313,406 @@ impl LanDeviceDirectory {
              (idle {:.0}s) to entry {id}",
             idle_ms / 1000.0
         );
-        self.transfer_device_id(&previous, id, device_id);
+        self.transfer_device_id(previous, id, device_id);
     }
 
-    /// Moves an enrolled identity — `device_id` plus its companions
-    /// (display_name, enrolled ipv6 suffix, enrolled hostname) — from one
-    /// entry to another. The source degrades to anonymous and is eventually
-    /// GC'd. Addresses are never moved: the destination keeps its own
-    /// observations, and evidence arbitration reclaims stragglers.
-    fn transfer_device_id(&self, from: &Uuid, to: &Uuid, device_id: Uuid) {
-        let (display_name, enrolled_ipv6_suffix, enrolled_hostname) = self
-            .entries
-            .get(from)
-            .map(|e| {
-                (
-                    e.display_name.clone(),
-                    e.enrolled_ipv6_suffix,
-                    e.hostname_from_enroll.then(|| e.hostname.clone()).flatten(),
-                )
-            })
-            .unwrap_or((None, None, None));
+    /// Identity and its enrolled companions move together. Observations stay
+    /// on their original entries and the stripped shell becomes GC-eligible.
+    fn transfer_device_id(&mut self, from: Uuid, to: Uuid, device_id: Uuid) {
+        self.release_static_addresses(from);
+        let old = self.edit(from);
+        old.device_id = None;
+        let name = old.display_name.take();
+        let suffix = old.enrolled_ipv6_suffix.take();
+        let enrolled = old.hostname_from_enroll;
+        self.emit(from, LanDeviceChange::Identity);
+        let hostname = if enrolled { self.clear_hostname(from) } else { None };
 
-        self.by_device_id.insert(device_id, *to);
-        self.update_entry(from, |e| {
-            e.device_id = None;
-            e.display_name = None;
-            e.enrolled_ipv6_suffix = None;
-        });
-        if enrolled_hostname.is_some() {
-            self.claim_hostname(from, None, false);
-        }
-        self.update_entry(to, |e| {
-            e.device_id = Some(device_id);
-            e.display_name = display_name;
-            e.enrolled_ipv6_suffix = enrolled_ipv6_suffix;
-        });
-        if let Some(hostname) = enrolled_hostname {
-            self.claim_hostname(to, Some(hostname), true);
+        self.claims.device_id.insert(device_id, to);
+        let new = self.edit(to);
+        new.device_id = Some(device_id);
+        new.display_name = name;
+        new.enrolled_ipv6_suffix = suffix;
+        self.emit(to, LanDeviceChange::Identity);
+        if hostname.is_some() {
+            self.claim_hostname(to, hostname, true);
         }
     }
 
-    /// Hostname (re)claim with enrolled-priority adjudication at write time.
-    fn claim_hostname(&self, id: &Uuid, hostname: Option<String>, from_enroll: bool) {
-        let Some(current) = self.entries.get(id).map(|e| e.value().clone()) else { return };
+    fn clear_hostname(&mut self, id: Uuid) -> Option<String> {
+        self.entry(id).hostname.as_ref()?;
+        let entry = self.edit(id);
+        entry.hostname_from_enroll = false;
+        let old = entry.hostname.take();
+        self.emit(id, LanDeviceChange::Identity);
+        old
+    }
 
-        let Some(punycode) = hostname else {
-            if let Some(old) = &current.hostname {
-                self.by_hostname.remove_if(old, |_, owner| *owner == *id);
-            }
-            self.update_entry(id, |e| {
-                e.hostname = None;
-                e.hostname_from_enroll = false;
-            });
+    fn claim_hostname(&mut self, id: Uuid, hostname: Option<String>, from_enroll: bool) {
+        let Some(name) = hostname else {
+            self.clear_hostname(id);
             return;
         };
-
-        // Who held the target key before this claim?
-        let previous_owner = self.by_hostname.get(&punycode).map(|r| *r.value());
-
-        // A DHCP observation must not downgrade the entry's own enrolled
-        // hostname (parity with the old hostname registry).
-        if previous_owner == Some(*id) && current.hostname_from_enroll && !from_enroll {
+        let current = self.entry(id);
+        if current.hostname_from_enroll && !from_enroll {
             return;
         }
-
-        if let Some(old) = &current.hostname {
-            self.by_hostname.remove_if(old, |_, owner| *owner == *id);
+        if current.hostname.as_ref() == Some(&name) {
+            if current.hostname_from_enroll != from_enroll {
+                self.edit(id).hostname_from_enroll = from_enroll;
+            }
+            return;
         }
-
-        if let Some(owner) = previous_owner
-            && owner != *id
-        {
-            let owner_enrolled =
-                self.entries.get(&owner).map(|e| e.hostname_from_enroll).unwrap_or(false);
-            if owner_enrolled && !from_enroll {
-                // An enrolled hostname wins over a DHCP-learned one.
-                self.update_entry(id, |e| {
-                    e.hostname = None;
-                    e.hostname_from_enroll = false;
-                });
+        if let Some(owner) = self.by_hostname(&name) {
+            if owner.hostname_from_enroll && !from_enroll {
+                self.clear_hostname(id);
                 return;
             }
-            self.update_entry(&owner, |e| {
-                e.hostname = None;
-                e.hostname_from_enroll = false;
-            });
+            self.clear_hostname(owner.entry_id);
         }
-
-        self.by_hostname.insert(punycode.clone(), *id);
-        self.update_entry(id, |e| {
-            e.hostname = Some(punycode);
-            e.hostname_from_enroll = from_enroll;
-        });
+        self.claims.hostname.insert(name.clone(), id);
+        let entry = self.edit(id);
+        entry.hostname = Some(name);
+        entry.hostname_from_enroll = from_enroll;
+        self.emit(id, LanDeviceChange::Identity);
     }
 
-    pub(super) fn apply_device_event(&self, event: EnrolledDeviceEvent) {
+    pub(super) fn apply_device_event(&mut self, event: EnrolledDeviceEvent) {
         match event {
-            EnrolledDeviceEvent::Updated { old, new } if new.lan_network_id.is_none() => {
-                if let Some(old) = old.filter(|device| device.lan_network_id.is_some()) {
-                    self.apply_device_event(EnrolledDeviceEvent::Deleted { old });
-                }
+            EnrolledDeviceEvent::Updated { old, new } if new.lan_network_id.is_some() => {
+                self.enroll(old.as_ref(), new);
             }
-            EnrolledDeviceEvent::Deleted { old } if old.lan_network_id.is_none() => {}
-            EnrolledDeviceEvent::Updated { old, new } => {
-                // The user's explicit binding is the highest authority: when
-                // the device_id holder and the new MAC's entry disagree (the
-                // DHCP stream bound the identity to a stale shell before this
-                // event arrived, or the MAC moved), move the identity onto
-                // the MAC's entry immediately — no idle gate.
-                let mac_owner = self.by_mac.get(&new.mac).map(|r| *r.value());
-                let holder = self.by_device_id.get(&new.id).map(|r| *r.value());
-                let id = match (holder, mac_owner) {
-                    (Some(holder), Some(mac_entry)) if holder != mac_entry => {
-                        let mac_enrolled_elsewhere = self
-                            .entries
-                            .get(&mac_entry)
-                            .is_some_and(|e| e.device_id.is_some_and(|other| other != new.id));
-                        if mac_enrolled_elsewhere {
-                            // Pathological DB state (one MAC, two enrolled
-                            // devices): keep the current holder; the operator
-                            // must resolve the contradiction.
-                            tracing::warn!(
-                                "lan_device: mac {} is already enrolled as another device; \
-                                 keeping device {} on entry {holder}",
-                                new.mac,
-                                new.id
-                            );
-                            holder
-                        } else {
-                            tracing::warn!(
-                                "lan_device: enrollment of device {} re-anchored identity from \
-                                 stale entry {holder} to entry {mac_entry} (mac {})",
-                                new.id,
-                                new.mac
-                            );
-                            self.transfer_device_id(&holder, &mac_entry, new.id);
-                            mac_entry
-                        }
-                    }
-                    (Some(holder), _) => holder,
-                    (None, Some(mac_entry)) => mac_entry,
-                    (None, None) => old
-                        .as_ref()
-                        .and_then(|o| self.by_mac.get(&o.mac).map(|r| *r.value()))
-                        .unwrap_or_else(|| {
-                            let id = self.resolve_or_create_by_mac(new.mac);
-                            // Enrollment is configuration, not device
-                            // activity: a never-observed device carries no
-                            // liveness claim (`0.0` = never observed).
-                            self.update_entry(&id, |e| e.last_active = 0.0);
-                            id
-                        }),
-                };
-
-                if let Some(old) = &old
-                    && old.mac != new.mac
-                {
-                    self.by_mac.remove_if(&old.mac, |_, owner| *owner == id);
-                }
-                self.by_mac.insert(new.mac, id);
-                self.by_device_id.insert(new.id, id);
-
-                match new.ipv4 {
-                    Some(ip) => {
-                        self.claim_ipv4(id, ip, AddressSourceV4::Static);
-                    }
-                    None => {
-                        if let Some((ip, AddressSourceV4::Static)) =
-                            current_ipv4(&self.entries, &id)
-                        {
-                            self.release_ipv4(&id, ip);
-                        }
-                    }
-                }
-
-                let hostname_punycode =
-                    new.hostname.as_ref().and_then(|h| idna::domain_to_ascii(h).ok());
-                self.claim_hostname(&id, hostname_punycode, new.hostname.is_some());
-
-                let suffix = new.ipv6.map(ipv6_interface_id);
-                self.update_entry(&id, |e| {
-                    e.mac = Some(new.mac);
-                    e.device_id = Some(new.id);
-                    e.display_name = Some(new.name.clone());
-                    e.enrolled_ipv6_suffix = suffix;
-                    match new.ipv4 {
-                        Some(ip) => {
-                            e.ipv4 = Some(ip);
-                            e.ipv4_source = Some(AddressSourceV4::Static);
-                        }
-                        None => {
-                            if e.ipv4_source == Some(AddressSourceV4::Static) {
-                                e.ipv4 = None;
-                                e.ipv4_source = None;
-                            }
-                        }
-                    }
-                    // The observed interface comes from lease/discovery events.
-                });
+            EnrolledDeviceEvent::Updated { old: Some(old), .. }
+            | EnrolledDeviceEvent::Deleted { old }
+                if old.lan_network_id.is_some() =>
+            {
+                self.unenroll(old);
             }
-            EnrolledDeviceEvent::Deleted { old } => {
-                let Some(id) = self
-                    .by_device_id
-                    .get(&old.id)
-                    .map(|r| *r.value())
-                    .or_else(|| self.by_mac.get(&old.mac).map(|r| *r.value()))
-                else {
-                    return;
-                };
-                self.by_device_id.remove_if(&old.id, |_, owner| *owner == id);
-
-                // Release enrolled-only data; observed leases/SLAAC stay so
-                // the (now anonymous) device remains visible on the LAN.
-                self.claim_hostname(&id, None, false);
-                if let Some((ip, AddressSourceV4::Static)) = current_ipv4(&self.entries, &id) {
-                    self.release_ipv4(&id, ip);
-                }
-                let static_v6: Vec<Ipv6Addr> = self
-                    .entries
-                    .get(&id)
-                    .map(|e| {
-                        e.ipv6_addrs
-                            .iter()
-                            .filter(|(_, s)| **s == AddressSourceV6::Static)
-                            .map(|(ip, _)| *ip)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for ip in static_v6 {
-                    self.by_ipv6.remove_if(&ip, |_, owner| *owner == id);
-                    self.update_entry(&id, |e| {
-                        e.ipv6_addrs.remove(&ip);
-                    });
-                }
-                self.update_entry(&id, |e| {
-                    e.device_id = None;
-                    e.display_name = None;
-                    e.enrolled_ipv6_suffix = None;
-                });
-            }
+            _ => {}
         }
     }
 
-    pub(super) fn apply_ipv4_event(&self, event: IPv4AssignEvent) {
+    fn enroll(&mut self, old: Option<&EnrolledDevice>, new: EnrolledDevice) {
+        let mac_owner = self.by_mac(&new.mac).map(|e| e.entry_id);
+        let holder = self.by_device_id(&new.id).map(|e| e.entry_id);
+        let mut mac = new.mac;
+        let id = match (holder, mac_owner) {
+            (Some(holder), Some(target)) if holder != target => {
+                if self.entry(target).device_id.is_some() {
+                    // A contradictory update must not steal another binding's
+                    // MAC or orphan the current holder's reverse key.
+                    tracing::warn!(
+                        "lan_device: mac {} is already enrolled as another device; \
+                         keeping device {} on entry {holder}",
+                        new.mac,
+                        new.id
+                    );
+                    mac = self.entry(holder).mac.expect("enrolled entry has a MAC");
+                    holder
+                } else {
+                    self.transfer_device_id(holder, target, new.id);
+                    target
+                }
+            }
+            (Some(holder), _) => holder,
+            (None, Some(target)) => target,
+            (None, None) => old
+                .and_then(|o| self.by_mac(&o.mac))
+                .filter(|entry| entry.device_id.is_none())
+                .map(|e| e.entry_id)
+                // Configuration is not device activity.
+                .unwrap_or_else(|| self.create(Some(new.mac), 0.0)),
+        };
+
+        if let Some(ip) = new.ipv4 {
+            self.claim_ipv4(id, ip, AddressSourceV4::Static);
+        } else if self.entry(id).ipv4_source == Some(AddressSourceV4::Static) {
+            self.release_ipv4(id);
+        }
+        if new.hostname.is_some() || self.entry(id).hostname_from_enroll {
+            self.claim_hostname(id, new.hostname.and_then(punycode), true);
+        }
+
+        let current = self.entry(id);
+        let mac_changed = current.mac != Some(mac);
+        let id_changed = current.device_id != Some(new.id);
+        let identity_changed =
+            mac_changed || id_changed || current.display_name.as_ref() != Some(&new.name);
+        let address_changed = new.ipv4.is_some() && current.ipv4 != new.ipv4;
+        let suffix = new.ipv6.map(ipv6_interface_id);
+        if !identity_changed
+            && !address_changed
+            && current.enrolled_ipv6_suffix == suffix
+            && (new.ipv4.is_none() || current.ipv4_source == Some(AddressSourceV4::Static))
+        {
+            return; // Replaying unchanged configuration needs no private copy.
+        }
+        if mac_changed {
+            self.claims.mac.insert(mac, id);
+        }
+        if id_changed {
+            self.claims.device_id.insert(new.id, id);
+        }
+        let entry = self.edit(id);
+        entry.mac = Some(mac);
+        entry.device_id = Some(new.id);
+        entry.display_name = Some(new.name);
+        entry.enrolled_ipv6_suffix = suffix;
+        if let Some(ip) = new.ipv4 {
+            entry.ipv4 = Some(ip);
+            entry.ipv4_source = Some(AddressSourceV4::Static);
+        }
+        if address_changed {
+            self.emit(id, LanDeviceChange::Addresses);
+        }
+        if identity_changed {
+            self.emit(id, LanDeviceChange::Identity);
+        }
+    }
+
+    fn unenroll(&mut self, old: EnrolledDevice) {
+        let Some(entry) = self.by_device_id(&old.id).or_else(|| self.by_mac(&old.mac)) else {
+            return;
+        };
+        if entry.device_id.is_some_and(|id| id != old.id) {
+            return; // delayed deletion for a MAC that has since been rebound
+        }
+        self.strip_enrollment(entry.entry_id);
+    }
+
+    fn strip_enrollment(&mut self, id: Uuid) {
+        if self.entry(id).hostname_from_enroll {
+            self.clear_hostname(id);
+        }
+        self.release_static_addresses(id);
+        let entry = self.edit(id);
+        let identity_changed = entry.device_id.is_some() || entry.display_name.is_some();
+        entry.device_id = None;
+        entry.display_name = None;
+        entry.enrolled_ipv6_suffix = None;
+        if identity_changed {
+            self.emit(id, LanDeviceChange::Identity);
+        }
+    }
+
+    fn release_static_addresses(&mut self, id: Uuid) {
+        if self.entry(id).ipv4_source == Some(AddressSourceV4::Static) {
+            self.release_ipv4(id);
+        }
+        // Preserve one Addresses notification per removed static address.
+        let entry = self.edit(id);
+        let before = entry.ipv6_addrs.len();
+        entry.ipv6_addrs.retain(|_, source| *source != AddressSourceV6::Static);
+        let removed = before - entry.ipv6_addrs.len();
+        compact(&mut entry.ipv6_addrs);
+        for _ in 0..removed {
+            self.emit(id, LanDeviceChange::Addresses);
+        }
+    }
+
+    fn apply_ipv4_event(&mut self, event: IPv4AssignEvent, now: f64) {
         match event {
             IPv4AssignEvent::Allocated(info) => {
-                let id = self.resolve_or_create_by_mac(info.mac);
-                // Bind the enrolled identity before committing addresses, so
-                // the `Addresses` change event already carries the device_id
-                // (parity with the IPv6 path; DDNS filters on it).
+                let id = self.resolve_mac(info.mac, now);
                 if let Some(device_id) = info.device_id {
-                    self.set_device_id(&id, device_id);
+                    self.set_device_id(id, device_id, now);
                 }
-                // An enrolled static IPv4 wins over DHCP observations for the
-                // same device (parity with the old hostname registry).
-                let current = current_ipv4(&self.entries, &id);
-                let static_conflict = current
-                    .is_some_and(|(ip, source)| source == AddressSourceV4::Static && ip != info.ip);
-                if !static_conflict {
-                    let claimed = self.claim_ipv4(id, info.ip, AddressSourceV4::Lease);
-                    let keep_static = current.is_some_and(|(ip, source)| {
-                        source == AddressSourceV4::Static && ip == info.ip
-                    });
-                    let now = get_f64_timestamp();
-                    self.update_entry(&id, |e| {
-                        e.mac = Some(info.mac);
-                        if claimed && !keep_static {
-                            e.ipv4 = Some(info.ip);
-                            e.ipv4_source = Some(AddressSourceV4::Lease);
-                        }
-                        e.iface_name = Some(info.iface_name.clone());
-                        e.last_active = now;
-                        if let Some(secs) = info.lease_time_secs {
-                            e.dhcp_lease = Some(DhcpLeaseTimes {
-                                ip: info.ip,
-                                last_request: now,
-                                expires: now + f64::from(secs) * 1000.0,
-                            });
-                        }
-                    });
-                } else {
-                    // The server still granted a lease: record its clock even
-                    // though the enrolled static IPv4 keeps address ownership.
-                    let now = get_f64_timestamp();
-                    self.update_entry(&id, |e| {
-                        e.last_active = now;
-                        if let Some(secs) = info.lease_time_secs {
-                            e.dhcp_lease = Some(DhcpLeaseTimes {
-                                ip: info.ip,
-                                last_request: now,
-                                expires: now + f64::from(secs) * 1000.0,
-                            });
-                        }
-                    });
-                }
-                if let Some(hostname) =
-                    info.hostname.as_ref().and_then(|h| idna::domain_to_ascii(h).ok())
+                let current = self.entry(id);
+                let keep_static = current.ipv4_source == Some(AddressSourceV4::Static);
+                let same_ip = current.ipv4 == Some(info.ip);
+                let previous = current.ipv4;
+                let claimed = !keep_static
+                    && (same_ip || self.claim_ipv4(id, info.ip, AddressSourceV4::Lease));
+
+                if claimed
+                    && !same_ip
+                    && let Some(ip) = previous
                 {
-                    self.claim_hostname(&id, Some(hostname), false);
+                    self.withdraw_ipv4(ip, now);
+                }
+                let entry = self.edit(id);
+                if claimed {
+                    entry.ipv4 = Some(info.ip);
+                    entry.ipv4_source = Some(AddressSourceV4::Lease);
+                }
+                if claimed || same_ip {
+                    entry.last_ipv4_observation = entry.last_ipv4_observation.max(now);
+                }
+                if !keep_static || same_ip {
+                    entry.iface_name = Some(info.iface_name);
+                }
+                // Even a rejected claim records the server's lease clock.
+                entry.last_active = entry.last_active.max(now);
+                if let Some(secs) = info.lease_time_secs {
+                    entry.dhcp_lease = Some(DhcpLeaseTimes {
+                        ip: info.ip,
+                        last_request: now,
+                        expires: now + f64::from(secs) * 1000.0,
+                    });
+                }
+                if claimed && !same_ip {
+                    self.emit(id, LanDeviceChange::Addresses);
+                }
+                if let Some(name) = info.hostname.and_then(punycode) {
+                    self.claim_hostname(id, Some(name), false);
                 }
             }
             IPv4AssignEvent::Expired(info) => {
-                let Some(id) = self.by_mac.get(&info.mac).map(|r| *r.value()) else { return };
-                self.release_ipv4(&id, info.ip);
-                if let Some(hostname) =
-                    info.hostname.as_ref().and_then(|h| idna::domain_to_ascii(h).ok())
+                self.withdraw_ipv4(info.ip, now);
+                let Some(entry) = self.by_mac(&info.mac) else { return };
+                let id = entry.entry_id;
+                let stale = entry.ipv4_source == Some(AddressSourceV4::Lease)
+                    && entry.ipv4 != Some(info.ip);
+                let clear_name = !stale
+                    && !entry.hostname_from_enroll
+                    && info
+                        .hostname
+                        .and_then(punycode)
+                        .is_some_and(|h| entry.hostname.as_ref() == Some(&h));
+                let clear_clock = entry.dhcp_lease.is_some_and(|lease| lease.ip == info.ip);
+                if entry.ipv4 == Some(info.ip) && entry.ipv4_source != Some(AddressSourceV4::Static)
                 {
-                    let owned = self
-                        .entries
-                        .get(&id)
-                        .map(|e| e.hostname.as_deref() == Some(hostname.as_str()))
-                        .unwrap_or(false);
-                    if owned {
-                        self.claim_hostname(&id, None, false);
-                    }
+                    self.release_ipv4(id);
                 }
-                self.update_entry(&id, |e| {
-                    // Clear only the matching lease's clock: an `Expired` for
-                    // an old address must not wipe a newer lease's timing.
-                    // Expiry is server-side bookkeeping — the device's last
-                    // contact stays in `dhcp_lease.last_request`.
-                    if e.dhcp_lease.as_ref().is_some_and(|l| l.ip == info.ip) {
-                        e.dhcp_lease = None;
-                    }
-                });
+                if clear_name {
+                    self.clear_hostname(id);
+                }
+                if clear_clock {
+                    self.edit(id).dhcp_lease = None;
+                }
             }
         }
     }
 
-    pub(super) fn apply_ipv6_event(&self, event: IPv6AssignEvent) {
+    fn apply_ipv6_event(&mut self, event: IPv6AssignEvent) {
         match event {
-            IPv6AssignEvent::Allocated(info) => {
-                let id = self.resolve_or_create_by_mac(info.mac);
-                if let Some(device_id) = info.device_id {
-                    self.set_device_id(&id, device_id);
-                }
-                let suffix = self.entries.get(&id).and_then(|e| e.enrolled_ipv6_suffix);
-                for addr in &info.ips {
-                    let source = AddressSourceV6::from_event(addr.source, suffix, addr.ip);
-                    if self.claim_ipv6(id, addr.ip, source) {
-                        self.update_entry(&id, |e| {
-                            e.ipv6_addrs.insert(addr.ip, source);
-                        });
-                    }
-                }
-                self.update_entry(&id, |e| {
-                    e.mac = Some(info.mac);
-                    e.iface_name = Some(info.iface_name.clone());
-                    e.last_active = get_f64_timestamp();
-                });
-            }
+            IPv6AssignEvent::Allocated(info) => self.assign_ipv6(info, false),
+            IPv6AssignEvent::Flush(info) => self.assign_ipv6(info, true),
             IPv6AssignEvent::Expired(info) => {
-                let Some(id) = self.by_mac.get(&info.mac).map(|r| *r.value()) else { return };
-                for addr in &info.ips {
-                    self.by_ipv6.remove_if(&addr.ip, |_, owner| *owner == id);
-                    self.update_entry(&id, |e| {
-                        e.ipv6_addrs.remove(&addr.ip);
-                    });
-                }
-            }
-            IPv6AssignEvent::Flush(info) => {
-                let id = self.resolve_or_create_by_mac(info.mac);
-                if let Some(device_id) = info.device_id {
-                    self.set_device_id(&id, device_id);
-                }
-                let suffix = self.entries.get(&id).and_then(|e| e.enrolled_ipv6_suffix);
-                let previous: Vec<Ipv6Addr> = self
-                    .entries
-                    .get(&id)
-                    .map(|e| e.ipv6_addrs.keys().copied().collect())
-                    .unwrap_or_default();
-                for ip in previous {
-                    self.by_ipv6.remove_if(&ip, |_, owner| *owner == id);
-                }
-                self.update_entry(&id, |e| e.ipv6_addrs.clear());
-                for addr in &info.ips {
-                    let source = AddressSourceV6::from_event(addr.source, suffix, addr.ip);
-                    if self.claim_ipv6(id, addr.ip, source) {
-                        self.update_entry(&id, |e| {
-                            e.ipv6_addrs.insert(addr.ip, source);
-                        });
+                let Some(entry) = self.by_mac(&info.mac) else { return };
+                let id = entry.entry_id;
+                for addr in info.ips {
+                    if self.entry(id).ipv6_addrs.contains_key(&addr.ip) {
+                        self.release_ipv6(id, addr.ip);
                     }
                 }
-                self.update_entry(&id, |e| {
-                    e.mac = Some(info.mac);
-                    e.iface_name = Some(info.iface_name.clone());
-                });
             }
         }
     }
 
-    pub(super) fn apply_discovery_event(&self, event: LanDiscoveryEvent) {
+    fn assign_ipv6(&mut self, info: IPv6AssignInfo, flush: bool) {
         let now = get_f64_timestamp();
+        let id = self.resolve_mac(info.mac, if flush { 0.0 } else { now });
+        if let Some(device_id) = info.device_id {
+            self.set_device_id(id, device_id, now);
+        }
+        if flush && !self.entry(id).ipv6_addrs.is_empty() {
+            self.edit(id).ipv6_addrs.clear();
+            self.emit(id, LanDeviceChange::Addresses);
+        }
+        let suffix = self.entry(id).enrolled_ipv6_suffix;
+        for addr in info.ips {
+            let source = AddressSourceV6::from_event(addr.source, suffix, addr.ip);
+            self.claim_ipv6(id, addr.ip, source);
+        }
+        let entry = self.edit(id);
+        entry.iface_name = Some(info.iface_name);
+        if flush {
+            compact(&mut entry.ipv6_addrs);
+            // Empty flushes withdraw addresses without extending retention.
+            if !entry.ipv6_addrs.is_empty() {
+                entry.last_nonempty_flush = now;
+            }
+        } else {
+            entry.last_active = now;
+        }
+    }
 
-        // Entity resolution: MAC first (strong anchor), then the IP anchor.
-        // A MAC-less observation attaches to whoever owns the IP, otherwise
-        // an anonymous IP-anchored entry is created.
+    fn apply_discovery_event(&mut self, event: LanDiscoveryEvent, now: f64) {
+        // A live batch can be just as stale as a cached one. Reject it before
+        // creating an entry or refreshing liveness, including ties on release.
+        let at = event.observed_at;
+        if let IpAddr::V4(ip) = event.ip
+            && (now - at > ANONYMOUS_TTL_MS
+                || self.withdrawn_ipv4.get(&ip).is_some_and(|&t| at <= t)
+                || self.by_ipv4(&ip).is_some_and(|owner| {
+                    owner.mac != event.mac && owner.last_ipv4_observation > at
+                }))
+        {
+            return;
+        }
         let id = match event.mac {
-            Some(mac) => self.resolve_or_create_by_mac(mac),
+            Some(mac) => self.resolve_mac(mac, at),
             None => {
-                let anchored = match event.ip {
-                    IpAddr::V4(ip) => self.by_ipv4.get(&ip).map(|r| *r.value()),
-                    IpAddr::V6(ip) => self.by_ipv6.get(&ip).map(|r| *r.value()),
+                let owner = match event.ip {
+                    IpAddr::V4(ip) => self.by_ipv4(&ip),
+                    IpAddr::V6(ip) => self.by_ipv6(&ip),
                 };
-                match anchored {
-                    Some(id) => id,
-                    None => {
-                        let id = Uuid::new_v4();
-                        let entry = LanDeviceEntry::new(id, None, now);
-                        self.entries.insert(id, Arc::new(entry.clone()));
-                        self.emit(&entry, LanDeviceChange::Identity);
-                        id
-                    }
-                }
+                owner.map(|e| e.entry_id).unwrap_or_else(|| self.create(None, at))
             }
         };
-
         match event.ip {
-            IpAddr::V4(ip) => {
-                // ARP is the weakest evidence: it fills in a missing IPv4 or
-                // refreshes activity, but never displaces another entry's
-                // lease/static address (rank arbitration in `claim_ipv4`).
-                if current_ipv4(&self.entries, &id).is_none()
-                    && self.claim_ipv4(id, ip, AddressSourceV4::Arp)
-                {
-                    self.update_entry(&id, |e| {
-                        e.ipv4 = Some(ip);
-                        e.ipv4_source = Some(AddressSourceV4::Arp);
-                    });
+            IpAddr::V4(ip)
+                if self.entry(id).ipv4.is_none() && at >= self.entry(id).last_ipv4_observation =>
+            {
+                if self.claim_ipv4(id, ip, AddressSourceV4::Arp) {
+                    let entry = self.edit(id);
+                    entry.ipv4 = Some(ip);
+                    entry.ipv4_source = Some(AddressSourceV4::Arp);
+                    self.emit(id, LanDeviceChange::Addresses);
                 }
             }
-            IpAddr::V6(ip) => {
-                let known =
-                    self.entries.get(&id).map(|e| e.ipv6_addrs.contains_key(&ip)).unwrap_or(false);
-                if !known && self.claim_ipv6(id, ip, AddressSourceV6::Slaac) {
-                    self.update_entry(&id, |e| {
-                        e.ipv6_addrs.insert(ip, AddressSourceV6::Slaac);
-                    });
-                }
+            IpAddr::V6(ip) if !self.entry(id).ipv6_addrs.contains_key(&ip) => {
+                self.claim_ipv6(id, ip, AddressSourceV6::Slaac);
             }
+            _ => {}
         }
 
-        if let Some(mac) = event.mac {
-            self.update_entry(&id, |e| e.mac = Some(mac));
+        // The common scan hit needs only one private edit. Liveness and
+        // interface changes are silent, and ND never marks ARP presence.
+        let entry = self.edit(id);
+        if let IpAddr::V4(ip) = event.ip
+            && entry.ipv4 == Some(ip)
+        {
+            entry.last_ipv4_observation = entry.last_ipv4_observation.max(at);
         }
-        self.update_entry(&id, |e| {
-            e.iface_name = Some(event.iface_name.clone());
-            e.last_active = now;
-            // Strictly ARP semantics: the liveness trail only counts
-            // answered scans; ND observations do not mark presence.
-            if event.source == LanDiscoverySource::Arp {
-                e.arp_presence.mark_seen(now);
-                e.arp_last_seen = Some(now);
-            }
-        });
+        if at >= entry.last_active {
+            entry.iface_name = Some(event.iface_name);
+            entry.last_active = at;
+        }
+        if event.source == LanDiscoverySource::Arp && entry.arp_last_seen.is_none_or(|t| t <= at) {
+            entry.arp_presence.mark_seen(at);
+            entry.arp_last_seen = Some(at);
+        }
     }
 
-    /// Drops anonymous entries idle beyond [`super::ANONYMOUS_TTL_SECS`]. Returns
-    /// whether anything was removed.
-    pub(super) fn sweep_expired(&self, now: f64) -> bool {
-        let mut removed: Vec<(Uuid, Option<MacAddr>, Option<Uuid>)> = Vec::new();
-        self.entries.retain(|id, entry| {
-            let keep = entry.device_id.is_some() || now - entry.last_active <= ANONYMOUS_TTL_MS;
-            if !keep {
-                removed.push((*id, entry.mac, entry.device_id));
-            }
-            keep
-        });
-        if removed.is_empty() {
-            return false;
-        }
-        let removed_ids: Vec<Uuid> = removed.iter().map(|(id, _, _)| *id).collect();
-        for (id, mac, device_id) in &removed {
-            self.emit_removed(*id, *mac, *device_id);
-        }
-        self.by_mac.retain(|_, owner| !removed_ids.contains(owner));
-        self.by_ipv4.retain(|_, owner| !removed_ids.contains(owner));
-        self.by_ipv6.retain(|_, owner| !removed_ids.contains(owner));
-        self.by_device_id.retain(|_, owner| !removed_ids.contains(owner));
-        self.by_hostname.retain(|_, owner| !removed_ids.contains(owner));
-        true
-    }
-
-    pub(super) fn rebuild_snapshot(&self) {
-        let mut snapshot = super::DirectorySnapshot {
-            built_at: get_f64_timestamp(),
-            ..Default::default()
+    fn sweep_expired(&mut self, now: f64) -> bool {
+        // Recovery rejects scans older than this same window.
+        self.withdrawn_ipv4.retain(|_, at| now - *at <= ANONYMOUS_TTL_MS);
+        compact(&mut self.withdrawn_ipv4);
+        let expired = |entry: &LanDeviceEntry| {
+            entry.device_id.is_none()
+                && now - entry.last_active.max(entry.last_nonempty_flush) > ANONYMOUS_TTL_MS
         };
-        for entry in self.entries.iter() {
-            let entry = entry.value().clone();
-            snapshot.entries.insert(entry.entry_id, entry.clone());
-            if let Some(mac) = entry.mac {
-                snapshot.by_mac.insert(mac, entry.clone());
-            }
-            if let Some(ip) = entry.ipv4 {
-                snapshot.by_ipv4.insert(ip, entry.clone());
-            }
-            for ip in entry.ipv6_addrs.keys() {
-                snapshot.by_ipv6.insert(*ip, entry.clone());
-            }
-            if let Some(device_id) = entry.device_id {
-                snapshot.by_device_id.insert(device_id, entry.clone());
-            }
-            if let Some(hostname) = &entry.hostname {
-                snapshot.by_hostname.insert(hostname.clone(), entry.clone());
+        // Visit each current version once. The tombstone hides all reverse
+        // keys immediately, including any still present in the published cut.
+        let mut removed = false;
+        for slot in self.changed.values_mut() {
+            if let Some(entry) = slot
+                && expired(entry)
+            {
+                self.events.push(notification(entry, LanDeviceChange::Removed));
+                *slot = None;
+                removed = true;
             }
         }
-        self.snapshot.store(Arc::new(snapshot));
-        self.watch_tx.send_replace(());
+        for (id, entry) in &self.published.entries {
+            if expired(entry) && !self.changed.contains_key(id) {
+                self.events.push(notification(entry, LanDeviceChange::Removed));
+                self.changed.insert(*id, None);
+                removed = true;
+            }
+        }
+        removed
     }
-}
-
-fn current_ipv4(
-    entries: &DashMap<Uuid, Arc<LanDeviceEntry>>,
-    id: &Uuid,
-) -> Option<(Ipv4Addr, AddressSourceV4)> {
-    entries.get(id).and_then(|e| e.ipv4.zip(e.ipv4_source))
 }
