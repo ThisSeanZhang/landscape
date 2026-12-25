@@ -1,0 +1,126 @@
+//! Hostname patterns with `*`. They become regexes, so a list may only hold as
+//! many as the matcher can compile. Beyond that it loses all of its patterns
+//! rather than the whole key.
+
+use std::collections::{BTreeSet, HashSet};
+
+use landscape_common::domain::geo::GEO_SITE_EXCEPTION_ATTRIBUTE;
+use regex::RegexSet;
+
+use super::{DomainMatchType, GeoSiteFileConfig, MAX_DOMAIN_LEN, is_valid_dns_domain};
+
+/// Typical patterns need about 1 KiB each and the matcher allows 10 MiB in
+/// total. Counting first avoids the memory needed to try far larger sets.
+const MAX_WILDCARDS: usize = 10_000;
+
+#[derive(Debug, Default)]
+pub(super) struct WildcardSet(BTreeSet<Wildcard>);
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Wildcard {
+    pattern: String,
+    /// Anchored at the start of the hostname, which excludes subdomains.
+    full: bool,
+}
+
+impl WildcardSet {
+    pub(super) fn insert(&mut self, full: bool, pattern: &str) {
+        // One more than allowed is enough to tell that the set is too large.
+        if self.0.len() <= MAX_WILDCARDS {
+            self.0.insert(Wildcard { pattern: pattern.to_string(), full });
+        }
+    }
+
+    pub(super) fn contains(&self, full: bool, pattern: &str) -> bool {
+        !self.0.is_empty() && self.0.contains(&Wildcard { pattern: pattern.to_string(), full })
+    }
+
+    pub(super) fn remove_all(&mut self, excluded: &WildcardSet) {
+        self.0.retain(|wildcard| !excluded.0.contains(wildcard));
+    }
+
+    /// The patterns to import: all of them, or none if they do not compile.
+    pub(super) fn into_compilable(self) -> Vec<Wildcard> {
+        let count = self.0.len();
+        if count <= MAX_WILDCARDS {
+            match RegexSet::new(self.0.iter().map(Wildcard::to_regex)) {
+                Ok(_) => return self.0.into_iter().collect(),
+                Err(error) => {
+                    tracing::warn!(count, %error, "skipped AdGuard wildcard rules");
+                }
+            }
+        } else {
+            tracing::warn!(limit = MAX_WILDCARDS, "skipped AdGuard wildcard rules: too many");
+        }
+        Vec::new()
+    }
+}
+
+/// `*` stands for any characters, dots included. A pattern without a `||` or
+/// `|` anchor may describe a file name, so it has to end in a whole domain.
+pub(super) fn is_valid_wildcard(pattern: &str, anchored_to_hostname: bool) -> bool {
+    if !pattern.contains('*')
+        || pattern.len() > MAX_DOMAIN_LEN
+        || pattern.starts_with('.')
+        || pattern.contains("..")
+        // Neither match-all patterns nor addresses.
+        || !pattern.bytes().any(|b| b.is_ascii_lowercase())
+        || !pattern.bytes().all(|b| {
+            matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'*')
+        })
+    {
+        return false;
+    }
+    if anchored_to_hostname {
+        !pattern.ends_with(['.', '-'])
+    } else {
+        is_valid_dns_domain(suffix(pattern).trim_start_matches(['.', '-']))
+    }
+}
+
+/// What every matched name ends with.
+fn suffix(pattern: &str) -> &str {
+    pattern.rsplit('*').next().unwrap_or_default()
+}
+
+/// The closest domain that holds every matched name, or a string without dots.
+pub(super) fn parent_domain(pattern: &str) -> &str {
+    suffix(pattern).split_once('.').map_or("", |(_, parent)| parent)
+}
+
+impl Wildcard {
+    /// Whether `domain` or a name below it can match. `*` spans labels, so
+    /// only the fixed suffix matters.
+    pub(super) fn reaches(&self, domain: &[u8]) -> bool {
+        let suffix = suffix(&self.pattern).as_bytes();
+        domain.ends_with(suffix) || suffix.strip_prefix(b".") == Some(domain)
+    }
+
+    fn to_regex(&self) -> String {
+        let (start, pattern) = if self.full {
+            ("^", self.pattern.as_str())
+        } else {
+            match self.pattern.strip_prefix('*') {
+                Some(rest) => ("", rest),
+                None => ("(^|\\.)", self.pattern.as_str()),
+            }
+        };
+        let body = pattern.replace('.', "\\.").replace('*', "[a-z0-9_.-]*");
+        format!("{start}{body}$")
+    }
+
+    pub(super) fn to_config(&self) -> GeoSiteFileConfig {
+        GeoSiteFileConfig {
+            match_type: DomainMatchType::Regex,
+            value: self.to_regex(),
+            attributes: HashSet::new(),
+        }
+    }
+
+    pub(super) fn to_exception_config(&self) -> GeoSiteFileConfig {
+        GeoSiteFileConfig {
+            attributes: HashSet::from([GEO_SITE_EXCEPTION_ATTRIBUTE.to_string()]),
+            ..self.to_config()
+        }
+    }
+}

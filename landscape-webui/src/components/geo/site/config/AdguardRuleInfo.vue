@@ -23,6 +23,7 @@ const supportedRules = computed<RuleRow[]>(() => [
     reason: desc("supported_3"),
   },
   { rule: "domain.com / domain.com$important", reason: desc("supported_4") },
+  { rule: "||ads*.domain^ / *.domain.com", reason: desc("supported_6") },
   { rule: "@@||domain^", reason: desc("supported_5") },
 ]);
 
@@ -34,7 +35,7 @@ const skippedRules = computed<RuleRow[]>(() => [
   },
   { rule: "||domain.com/path^ / |https://domain|", reason: desc("skipped_3") },
   { rule: "## / #@# / #?#", reason: desc("skipped_4") },
-  { rule: "/pattern/ / ads*.domain.com", reason: desc("skipped_5") },
+  { rule: "/pattern/", reason: desc("skipped_5") },
   { rule: "! / #", reason: desc("skipped_6") },
 ]);
 </script>

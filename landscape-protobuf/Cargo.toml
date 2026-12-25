@@ -14,10 +14,12 @@ workspace = true
 landscape-common = { path = "../landscape-common" }
 
 quick-protobuf = { workspace = true }
+regex = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ['fs', 'net'] }
+tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
