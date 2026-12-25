@@ -44,6 +44,7 @@ pub fn get_container_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/containers",
     tag = "Container",
+    summary = "List native containers",
     operation_id = "list_containers",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerDetail>>))
 )]
@@ -57,6 +58,7 @@ async fn list_containers(
     post,
     path = "/containers",
     tag = "Container",
+    summary = "Create a native container",
     request_body = Container,
     responses((status = 200, description = "Success", body = CommonApiResp<Container>))
 )]
@@ -73,6 +75,7 @@ async fn create_container(
     path = "/containers/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "Container",
+    summary = "Update a native container",
     request_body = Container,
     responses((status = 200, description = "Success", body = CommonApiResp<Container>))
 )]
@@ -90,6 +93,7 @@ async fn update_container(
     get,
     path = "/containers/{id}",
     tag = "Container",
+    summary = "Get a native container",
     operation_id = "get_container",
     params(("id" = Uuid, Path, description = "Container ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerDetail>))
@@ -111,6 +115,7 @@ struct DeleteContainerQuery {
     delete,
     path = "/containers/{id}",
     tag = "Container",
+    summary = "Delete a native container",
     operation_id = "delete_container",
     params(
         ("id" = Uuid, Path, description = "Container ID"),
@@ -131,6 +136,7 @@ async fn delete_container(
     post,
     path = "/containers/{id}/start",
     tag = "Container",
+    summary = "Start a native container",
     operation_id = "start_native_container",
     params(("id" = Uuid, Path, description = "Container ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerRuntimeState>))
@@ -147,6 +153,7 @@ async fn start_container(
     post,
     path = "/containers/{id}/stop",
     tag = "Container",
+    summary = "Stop a native container",
     operation_id = "stop_native_container",
     params(("id" = Uuid, Path, description = "Container ID")),
     responses((status = 200, description = "Success"))
@@ -163,6 +170,7 @@ async fn stop_container(
     post,
     path = "/containers/{id}/restart",
     tag = "Container",
+    summary = "Restart a native container",
     operation_id = "restart_container",
     params(("id" = Uuid, Path, description = "Container ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerRuntimeState>))
@@ -184,6 +192,7 @@ struct ContainerLogsQuery {
     get,
     path = "/containers/{id}/logs",
     tag = "Container",
+    summary = "Read native container logs",
     operation_id = "get_container_logs",
     params(
         ("id" = Uuid, Path, description = "Container ID"),
@@ -204,6 +213,7 @@ async fn get_container_logs(
     get,
     path = "/containers/{id}/inspect",
     tag = "Container",
+    summary = "Inspect a native container at runtime",
     operation_id = "inspect_container",
     params(("id" = Uuid, Path, description = "Container ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerInspect>))
@@ -223,6 +233,7 @@ async fn inspect_container(
     get,
     path = "/networks",
     tag = "Container",
+    summary = "List native container networks",
     operation_id = "list_container_networks",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerNetwork>>))
 )]
@@ -236,6 +247,7 @@ async fn list_container_networks(
     post,
     path = "/networks",
     tag = "Container",
+    summary = "Create a native container network",
     request_body = ContainerNetwork,
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerNetwork>))
 )]
@@ -253,6 +265,7 @@ async fn create_container_network(
     path = "/networks/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "Container",
+    summary = "Update a native container network",
     request_body = ContainerNetwork,
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerNetwork>))
 )]
@@ -271,6 +284,7 @@ async fn update_container_network(
     get,
     path = "/networks/{id}",
     tag = "Container",
+    summary = "Get a native container network",
     operation_id = "get_container_network",
     params(("id" = Uuid, Path, description = "Container network ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerNetwork>))
@@ -286,6 +300,7 @@ async fn get_container_network(
     delete,
     path = "/networks/{id}",
     tag = "Container",
+    summary = "Delete a native container network",
     operation_id = "delete_container_network",
     params(("id" = Uuid, Path, description = "Container network ID")),
     responses((status = 200, description = "Success"))
@@ -307,6 +322,7 @@ async fn delete_container_network(
     get,
     path = "/images",
     tag = "Container Images",
+    summary = "List local container images",
     operation_id = "list_container_images",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerImageSummary>>))
 )]
@@ -320,6 +336,7 @@ async fn get_container_images(
     post,
     path = "/images/pull",
     tag = "Container Images",
+    summary = "Pull a container image",
     operation_id = "pull_container_image",
     request_body = ContainerImagePullReq,
     responses((status = 200, description = "Success", body = CommonApiResp<Uuid>))
@@ -343,6 +360,7 @@ struct GcImagesQuery {
     post,
     path = "/images/gc",
     tag = "Container Images",
+    summary = "Clean up unused container image data",
     operation_id = "gc_container_images",
     params(("all" = Option<bool>, Query, description = "Also remove images not referenced by any container")),
     responses((status = 200, description = "Success", body = CommonApiResp<u64>))
@@ -359,6 +377,7 @@ async fn gc_container_images(
     delete,
     path = "/images/{id}",
     tag = "Container Images",
+    summary = "Remove a local container image",
     operation_id = "remove_container_image",
     params(("id" = String, Path, description = "Image manifest ID or reference")),
     responses((status = 200, description = "Success"))
@@ -375,6 +394,7 @@ async fn delete_container_image(
     get,
     path = "/images/tasks",
     tag = "Container Images",
+    summary = "List container image tasks",
     operation_id = "list_container_image_tasks",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerImageTask>>))
 )]

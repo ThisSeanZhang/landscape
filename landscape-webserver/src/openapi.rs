@@ -1,3 +1,4 @@
+use axum::{Router, body::Bytes, http::header, response::Redirect, routing::get};
 use utoipa::openapi::PathItem;
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
@@ -361,7 +362,7 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
     prefix_paths(&mut gateway_openapi, "/api/v1/gateway");
     spec.merge(gateway_openapi);
 
-    // Add x-tagGroups for Scalar UI sidebar grouping
+    // Group related tags for documentation viewers.
     let tag_groups = serde_json::json!([
         {
             "name": "Auth",
@@ -471,9 +472,84 @@ pub fn build_full_openapi_spec() -> utoipa::openapi::OpenApi {
     spec
 }
 
+/// Serve the same feature-dependent schema to the Web UI and external clients.
+/// Serialize once so each request only needs a cheap Bytes clone.
+pub fn documentation_router() -> anyhow::Result<Router> {
+    let spec = build_full_openapi_spec();
+    let json = Bytes::from(spec.to_json()?);
+    let yaml = Bytes::from(yaml_serde::to_string(&spec)?);
+
+    let json_headers = [
+        (header::CONTENT_TYPE, "application/json"),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"openapi.json\""),
+    ];
+    let yaml_headers = [
+        (header::CONTENT_TYPE, "application/yaml"),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"openapi.yaml\""),
+    ];
+
+    Ok(Router::new()
+        .route("/docs", get(Redirect::temporary("/docs/")))
+        .route("/openapi.json", get((json_headers, json)))
+        .route("/openapi.yaml", get((yaml_headers, yaml))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    #[test]
+    fn every_documented_operation_has_a_summary() {
+        let spec = serde_json::to_value(build_full_openapi_spec()).unwrap();
+        for (path, item) in spec["paths"].as_object().unwrap() {
+            for (method, op) in item.as_object().unwrap() {
+                if op.get("responses").is_some() {
+                    assert!(
+                        op["summary"].as_str().is_some_and(|s| !s.trim().is_empty()),
+                        "missing OpenAPI summary for {method} {path}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn downloadable_documents_match_the_runtime_schema() {
+        let app = Router::new().nest("/api", documentation_router().unwrap());
+        let expected = serde_json::to_value(build_full_openapi_spec()).unwrap();
+        for format in ["json", "yaml"] {
+            let filename = format!("openapi.{format}");
+            let request = Request::get(format!("/api/{filename}")).body(Body::empty()).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], format!("application/{format}"));
+            assert_eq!(
+                response.headers()[header::CONTENT_DISPOSITION],
+                format!("attachment; filename=\"{filename}\"")
+            );
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let actual: serde_json::Value = if format == "json" {
+                serde_json::from_slice(&bytes).unwrap()
+            } else {
+                yaml_serde::from_slice(&bytes).unwrap()
+            };
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_docs_url_redirects_to_the_web_ui() {
+        let app = Router::new().nest("/api", documentation_router().unwrap());
+        let request = Request::get("/api/docs").body(Body::empty()).unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(response.headers()[header::LOCATION], "/docs/");
+    }
 
     #[test]
     fn system_info_routes_are_registered_without_starting_services() {

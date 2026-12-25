@@ -44,6 +44,7 @@ pub fn get_geo_site_config_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/sites/tasks",
     tag = "Geo Sites",
+    summary = "List active GeoSite refresh tasks",
     responses((status = 200, description = "In-flight geo site refresh task progress", body = CommonApiResp<Vec<GeoTaskProgress>>))
 )]
 async fn get_geo_site_tasks(
@@ -56,6 +57,7 @@ async fn get_geo_site_tasks(
     post,
     path = "/sites/{id}/cancel",
     tag = "Geo Sites",
+    summary = "Cancel a GeoSite refresh task",
     params(("id" = Uuid, Path, description = "Geo site source config ID")),
     responses(
         (status = 200, description = "Cancel requested; false when no in-flight task", body = CommonApiResp<bool>)
@@ -72,6 +74,7 @@ async fn cancel_geo_site_task(
     get,
     path = "/sites/cache/lookup",
     tag = "Geo Sites",
+    summary = "Find GeoSite groups matching a domain",
     params(("domain" = String, Query, description = "Domain to reverse lookup")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<Vec<GeoSiteLookupResult>>),
@@ -89,6 +92,7 @@ async fn lookup_geo_site_domain(
     get,
     path = "/sites/cache/detail",
     tag = "Geo Sites",
+    summary = "Get a cached GeoSite group",
     params(
         ("name" = String, Query, description = "Geo file name"),
         ("key" = String, Query, description = "Geo cache key")
@@ -114,6 +118,7 @@ async fn get_geo_site_cache_detail(
     get,
     path = "/sites/cache/attributes",
     tag = "Geo Sites",
+    summary = "List GeoSite attributes",
     params(
         ("name" = String, Query, description = "Geo file name"),
         ("key" = String, Query, description = "Geo cache key")
@@ -131,6 +136,7 @@ async fn get_geo_site_attributes(
     get,
     path = "/sites/cache/search",
     tag = "Geo Sites",
+    summary = "Search cached GeoSite groups",
     params(
         ("name" = Option<String>, Query, description = "Filter by name"),
         ("key" = Option<String>, Query, description = "Filter by key"),
@@ -150,6 +156,7 @@ async fn search_geo_site_cache(
     get,
     path = "/sites/cache",
     tag = "Geo Sites",
+    summary = "List cached GeoSite group keys",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<GeoFileCacheKey>>))
 )]
 async fn get_geo_site_cache(
@@ -163,6 +170,7 @@ async fn get_geo_site_cache(
     post,
     path = "/sites/cache",
     tag = "Geo Sites",
+    summary = "Refresh the GeoSite cache",
     responses((status = 200, description = "Success"))
 )]
 async fn refresh_geo_site_cache(State(state): State<LandscapeApp>) -> LandscapeApiResult<()> {
@@ -174,6 +182,7 @@ async fn refresh_geo_site_cache(State(state): State<LandscapeApp>) -> LandscapeA
     get,
     path = "/sites",
     tag = "Geo Sites",
+    summary = "List GeoSite sources",
     params(
         ("name" = Option<String>, Query, description = "Filter by name")
     ),
@@ -191,6 +200,7 @@ async fn get_geo_sites(
     get,
     path = "/sites/{id}",
     tag = "Geo Sites",
+    summary = "Get a GeoSite source",
     params(("id" = Uuid, Path, description = "Geo site rule ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<GeoSiteSourceConfig>),
@@ -208,6 +218,7 @@ async fn get_geo_rule(
     post,
     path = "/sites",
     tag = "Geo Sites",
+    summary = "Add a GeoSite source",
     request_body = GeoSiteSourceConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<GeoSiteSourceConfig>))
 )]
@@ -224,6 +235,7 @@ async fn add_geo_site(
     path = "/sites/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "Geo Sites",
+    summary = "Update a GeoSite source",
     request_body = GeoSiteSourceConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<GeoSiteSourceConfig>))
 )]
@@ -241,6 +253,7 @@ async fn update_geo_site(
     post,
     path = "/sites/batch",
     tag = "Geo Sites",
+    summary = "Add GeoSite sources in bulk",
     request_body = Vec<GeoSiteSourceConfig>,
     responses((status = 200, description = "Success"))
 )]
@@ -256,6 +269,7 @@ async fn add_many_geo_sites(
     delete,
     path = "/sites/{id}",
     tag = "Geo Sites",
+    summary = "Delete a GeoSite source",
     params(("id" = Uuid, Path, description = "Geo site rule ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]
@@ -271,6 +285,7 @@ async fn del_geo_site(
     get,
     path = "/sites/{id}/dat",
     tag = "Geo Sites",
+    summary = "Download the original GeoSite data file",
     params(("id" = Uuid, Path, description = "Geo site rule ID")),
     responses(
         (status = 200, description = "Raw source file bytes (fetch stage output)", content_type = "application/octet-stream"),
@@ -294,6 +309,7 @@ async fn download_geo_site_dat(
     get,
     path = "/sites/{id}/snapshot",
     tag = "Geo Sites",
+    summary = "Download a GeoSite snapshot",
     params(("id" = Uuid, Path, description = "Geo site source config ID")),
     responses(
         (status = 200, description = "Transformed geo site snapshot", content_type = "application/octet-stream"),
@@ -325,6 +341,7 @@ async fn download_geo_site_snapshot(
     post,
     path = "/sites/{name}/update_by_upload",
     tag = "Geo Sites",
+    summary = "Upload data for a GeoSite source",
     operation_id = "update_geo_site_by_upload",
     params(("name" = String, Path, description = "Geo site config name")),
     request_body(content = inline(UploadFileForm), content_type = "multipart/form-data"),
@@ -358,6 +375,7 @@ async fn update_by_upload(
     post,
     path = "/sites/{name}/refresh",
     tag = "Geo Sites",
+    summary = "Refresh a GeoSite source by name",
     params(("name" = String, Path, description = "Geo site config name")),
     responses(
         (status = 200, description = "Refresh triggered; poll /sites/tasks for progress"),

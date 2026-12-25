@@ -111,7 +111,8 @@ You can check more options with `./landscape-webserver --help`.
 
 - `http://landscape.local:6300` automatically redirects to HTTPS
 - `https://landscape.local:6443` opens the Web UI
-- `https://landscape.local:6443/api/docs` opens the REST API docs
+- `https://landscape.local:6443/docs/` opens the REST API docs. The previous `/api/docs` URL redirects here.
+- Download the running server's OpenAPI document as [JSON](https://landscape.local:6443/api/openapi.json) or [YAML](https://landscape.local:6443/api/openapi.yaml) for use in your own viewer or client generator.
 
 ## Run as a systemd Service
 

@@ -42,6 +42,7 @@ pub fn get_docker_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/service",
     tag = "Docker",
+    summary = "Get Docker event listener status",
     operation_id = "get_docker_status",
     responses((status = 200, description = "Success", body = CommonApiResp<ServiceStatus>))
 )]
@@ -53,6 +54,7 @@ async fn get_docker_status(State(state): State<LandscapeApp>) -> LandscapeApiRes
     post,
     path = "/service",
     tag = "Docker",
+    summary = "Start listening for Docker events",
     operation_id = "start_docker_status",
     responses((status = 200, description = "Success", body = CommonApiResp<ServiceStatus>))
 )]
@@ -67,6 +69,7 @@ async fn start_docker_status(
     delete,
     path = "/service",
     tag = "Docker",
+    summary = "Stop listening for Docker events",
     operation_id = "stop_docker_status",
     responses((status = 200, description = "Success", body = CommonApiResp<ServiceStatus>))
 )]
@@ -80,6 +83,7 @@ async fn stop_docker_status(
     get,
     path = "/containers",
     tag = "Docker",
+    summary = "List Docker containers",
     operation_id = "get_all_containers",
     responses((status = 200, description = "Success", body = inline(CommonApiResp<serde_json::Value>)))
 )]
@@ -98,6 +102,7 @@ async fn get_all_containers(
     post,
     path = "/containers/run/{container_name}",
     tag = "Docker",
+    summary = "Create and start a Docker container",
     operation_id = "run_container",
     params(("container_name" = String, Path, description = "Container name")),
     request_body = serde_json::Value,
@@ -135,6 +140,7 @@ async fn run_container(
     post,
     path = "/containers/run_cmd",
     tag = "Docker",
+    summary = "Run a container from a Docker command",
     operation_id = "run_cmd_container",
     request_body = DockerCmd,
     responses((status = 200, description = "Success"))
@@ -153,6 +159,7 @@ async fn run_cmd_container(
     post,
     path = "/containers/start/{container_name}",
     tag = "Docker",
+    summary = "Start a Docker container",
     operation_id = "start_container",
     params(("container_name" = String, Path, description = "Container name")),
     responses((status = 200, description = "Success"))
@@ -174,6 +181,7 @@ async fn start_container(
     post,
     path = "/containers/stop/{container_name}",
     tag = "Docker",
+    summary = "Stop a Docker container",
     operation_id = "stop_container",
     params(("container_name" = String, Path, description = "Container name")),
     responses((status = 200, description = "Success"))
@@ -195,6 +203,7 @@ async fn stop_container(
     post,
     path = "/containers/remove/{container_name}",
     tag = "Docker",
+    summary = "Remove a Docker container",
     operation_id = "remove_container",
     params(("container_name" = String, Path, description = "Container name")),
     responses((status = 200, description = "Success"))

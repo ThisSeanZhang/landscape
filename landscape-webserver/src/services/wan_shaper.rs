@@ -23,6 +23,7 @@ pub fn get_wan_shaper_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/wan-link-shapers",
     tag = "WAN Shaper",
+    summary = "List WAN traffic shapers",
     operation_id = "list_wan_shapers",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<WanLinkShaperConfig>>))
 )]
@@ -36,6 +37,7 @@ async fn list_wan_shapers(
     get,
     path = "/wan-link-shapers/{id}",
     tag = "WAN Shaper",
+    summary = "Get a WAN traffic shaper",
     operation_id = "get_wan_shaper",
     params(("id" = Uuid, Path, description = "WAN link shaper config ID")),
     responses(
@@ -54,6 +56,7 @@ async fn get_wan_shaper(
     post,
     path = "/wan-link-shapers",
     tag = "WAN Shaper",
+    summary = "Create a WAN traffic shaper",
     operation_id = "create_wan_shaper",
     request_body = CreateWanLinkShaperConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<WanLinkShaperConfig>))
@@ -72,6 +75,7 @@ async fn create_wan_shaper(
     put,
     path = "/wan-link-shapers/{id}",
     tag = "WAN Shaper",
+    summary = "Update a WAN traffic shaper",
     operation_id = "update_wan_shaper",
     params(("id" = Uuid, Path, description = "WAN link shaper config ID")),
     request_body = UpdateWanLinkShaperConfig,
@@ -95,6 +99,7 @@ async fn update_wan_shaper(
     delete,
     path = "/wan-link-shapers/{id}",
     tag = "WAN Shaper",
+    summary = "Delete a WAN traffic shaper",
     operation_id = "delete_wan_shaper",
     params(("id" = Uuid, Path, description = "WAN link shaper config ID")),
     responses(

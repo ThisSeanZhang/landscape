@@ -23,6 +23,7 @@ pub fn get_cert_account_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/accounts",
     tag = "Certificate Accounts",
+    summary = "List ACME accounts",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<CertAccountConfig>>))
 )]
 async fn list_cert_accounts(
@@ -36,6 +37,7 @@ async fn list_cert_accounts(
     post,
     path = "/accounts",
     tag = "Certificate Accounts",
+    summary = "Create an ACME account",
     request_body = CertAccountConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<CertAccountConfig>))
 )]
@@ -52,6 +54,7 @@ async fn create_cert_account(
     path = "/accounts/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "Certificate Accounts",
+    summary = "Update an ACME account",
     request_body = CertAccountConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<CertAccountConfig>))
 )]
@@ -69,6 +72,7 @@ async fn update_cert_account(
     get,
     path = "/accounts/{id}",
     tag = "Certificate Accounts",
+    summary = "Get an ACME account",
     params(("id" = Uuid, Path, description = "Certificate account ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertAccountConfig>),
@@ -86,6 +90,7 @@ async fn get_cert_account(
     delete,
     path = "/accounts/{id}",
     tag = "Certificate Accounts",
+    summary = "Delete an ACME account",
     params(("id" = Uuid, Path, description = "Certificate account ID")),
     responses(
         (status = 200, description = "Deleted or already absent"),
@@ -104,6 +109,7 @@ async fn delete_cert_account(
     post,
     path = "/accounts/{id}/register",
     tag = "Certificate Accounts",
+    summary = "Register an account with the ACME server",
     params(("id" = Uuid, Path, description = "Certificate account ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertAccountConfig>),
@@ -125,6 +131,7 @@ async fn register_cert_account(
     post,
     path = "/accounts/{id}/verify",
     tag = "Certificate Accounts",
+    summary = "Verify an ACME account",
     params(("id" = Uuid, Path, description = "Certificate account ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertAccountConfig>),
@@ -145,6 +152,7 @@ async fn verify_cert_account(
     post,
     path = "/accounts/{id}/deactivate",
     tag = "Certificate Accounts",
+    summary = "Deactivate an ACME account",
     params(("id" = Uuid, Path, description = "Certificate account ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertAccountConfig>),

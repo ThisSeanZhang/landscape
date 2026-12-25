@@ -32,6 +32,7 @@ struct OrphanLanServiceInfo {
 }
 
 #[utoipa::path(get, path="/lan/networks", tag="Route LAN",
+    summary = "List available LAN networks for service assignment",
     responses((status=200, description="Success", body=CommonApiResp<Vec<LanNetworkChoice>>)))]
 async fn list_lan_network_choices(
     State(app): State<LandscapeApp>,
@@ -51,6 +52,7 @@ async fn list_lan_network_choices(
 }
 
 #[utoipa::path(get, path="/lan/orphans", tag="Route LAN",
+    summary = "List services without a LAN assignment",
     responses((status=200, description="Success", body=CommonApiResp<Vec<OrphanLanServiceInfo>>)))]
 async fn list_orphan_lan_services(
     State(app): State<LandscapeApp>,
@@ -70,6 +72,7 @@ async fn list_orphan_lan_services(
 }
 
 #[utoipa::path(put, path="/lan/orphans/{id}/{lan_network_id}", tag="Route LAN",
+    summary = "Assign an orphaned service to a LAN",
     params(("id" = uuid::Uuid, Path), ("lan_network_id" = uuid::Uuid, Path)),
     responses((status=200, description="Assigned")))]
 async fn assign_orphan_lan_service(
@@ -101,6 +104,7 @@ async fn assign_orphan_lan_service(
 }
 
 #[utoipa::path(delete, path="/lan/orphans/{id}", tag="Route LAN",
+    summary = "Delete an unassigned LAN service",
     params(("id" = uuid::Uuid, Path)), responses((status=200, description="Deleted")))]
 async fn delete_orphan_lan_service(
     State(app): State<LandscapeApp>,

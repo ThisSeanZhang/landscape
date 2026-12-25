@@ -34,7 +34,6 @@ use landscape_core::time::SyncTimeService;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use tokio::runtime::Builder as RuntimeBuilder;
 use tower_http::{compression::CompressionLayer, services::ServeDir, trace::TraceLayer};
-use utoipa_scalar::{Scalar, Servable};
 
 mod api;
 mod app;
@@ -100,6 +99,8 @@ pub enum StartupError {
     Cert(String),
     #[error("previous metric service is still stopping: {0}")]
     MetricStop(#[from] tokio::time::error::Elapsed),
+    #[error("failed to serialize OpenAPI documents: {0}")]
+    OpenApi(anyhow::Error),
     #[error("config: {0}")]
     Config(String),
 }
@@ -276,7 +277,6 @@ async fn run_system(
     let (metrics_router, _) = openapi::build_metrics_openapi_router().split_for_parts();
     let (self_monitor_router, _) = openapi::build_self_monitor_openapi_router().split_for_parts();
     let (gateway_router, _) = openapi::build_gateway_openapi_router().split_for_parts();
-    let openapi = openapi::build_full_openapi_spec();
 
     // /api/v1 — all authenticated HTTP routes (Bearer token)
     let v1_route = Router::new()
@@ -319,46 +319,7 @@ async fn run_system(
         .nest("/v1", v1_route)
         .nest("/ws", ws_route)
         .nest("/auth", auth::get_auth_route(auth_share))
-        .merge(Scalar::with_url("/docs", openapi).custom_html(
-            r#"<!doctype html>
-<html>
-<head>
-    <title>Landscape API Docs</title>
-    <meta charset="utf-8"/>
-    <meta name="viewport" content="width=device-width, initial-scale=1"/>
-    <link rel="stylesheet" href="/scalar/style.css"/>
-    <style>
-        .home-btn {
-            position: fixed;
-            top: 12px;
-            right: 24px;
-            z-index: 9999;
-            padding: 6px 16px;
-            background: #3451b2;
-            color: #fff;
-            border: none;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 14px;
-            text-decoration: none;
-            line-height: 1.5;
-        }
-        .home-btn:hover {
-            background: #2c3e8f;
-        }
-    </style>
-</head>
-<body>
-<a class="home-btn" href="/">Home</a>
-<script
-        id="api-reference"
-        type="application/json">
-    $spec
-</script>
-<script src="/scalar/standalone.js"></script>
-</body>
-</html>"#,
-        ));
+        .merge(openapi::documentation_router().map_err(StartupError::OpenApi)?);
     let app = Router::new()
         .nest("/api", api_route)
         // .nest("/sock", sockets_route)

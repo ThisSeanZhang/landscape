@@ -65,7 +65,7 @@ rand = { workspace = true }
 
 utoipa = { workspace = true }
 utoipa-axum = { workspace = true }
-utoipa-scalar = { workspace = true }
+yaml_serde = { workspace = true }
 
 # logs
 tracing = { workspace = true }

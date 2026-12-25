@@ -22,6 +22,7 @@ pub fn get_iface_pdclient_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/ipv6pd/prefix-status",
     tag = "IPv6 PD",
+    summary = "List IPv6 prefix delegation statuses",
     operation_id = "get_all_ipv6pd_prefix_status",
     responses((status = 200, description = "Success", body = CommonApiResp<HashMap<String, IPV6PDPrefixStatus>>))
 )]
@@ -35,6 +36,7 @@ async fn get_all_prefix_status(
     get,
     path = "/ipv6pd/infos",
     tag = "IPv6 PD",
+    summary = "Get delegated IPv6 prefixes by interface",
     responses((status = 200, description = "Success", body = CommonApiResp<HashMap<String, Option<LDIAPrefix>>>))
 )]
 async fn get_current_ip_prefix_info(

@@ -251,6 +251,7 @@ pub fn get_auth_route(auth: Arc<ArcSwap<AuthRuntimeConfig>>) -> Router {
     post,
     path = "/login",
     tag = "Auth",
+    summary = "Sign in and obtain a bearer token",
     security(()),
     request_body = LoginInfo,
     responses(

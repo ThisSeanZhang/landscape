@@ -123,7 +123,7 @@ test("settings tabs keep drafts and scope the directory to the visible cards", a
   await items.last().click();
   await expect(page.locator("#backup-config")).toBeInViewport();
   await expect(general).toBeInViewport();
-  await expect(page.locator('aside a[href="/api/docs"]')).toBeInViewport();
+  await expect(page.locator('aside a[href="/docs/"]')).toBeInViewport();
   expect(await header.boundingBox()).toEqual(headerBox);
   await page.getByTitle("WebShell").click();
   await expect(page.locator(".terminal-dock.at-right")).toBeInViewport();

@@ -15,6 +15,7 @@ use crate::error::LandscapeApiResult;
     get,
     path = "/time/sync_status",
     tag = "System Config",
+    summary = "Get clock synchronization status",
     operation_id = "get_time_sync_status",
     responses((status = 200, description = "Success", body = CommonApiResp<TimeSyncStatus>))
 )]
@@ -28,6 +29,7 @@ pub async fn get_time_sync_status(
     post,
     path = "/time/sync_now",
     tag = "System Config",
+    summary = "Synchronize the system clock now",
     operation_id = "sync_time_now",
     responses((status = 200, description = "Success"))
 )]
@@ -40,6 +42,7 @@ pub async fn sync_time_now(State(state): State<LandscapeApp>) -> LandscapeApiRes
     get,
     path = "/config/edit/time",
     tag = "System Config",
+    summary = "Get editable time settings",
     operation_id = "get_time_config",
     responses((status = 200, description = "Success", body = CommonApiResp<GetTimeConfigResponse>))
 )]
@@ -54,6 +57,7 @@ pub async fn get_time_config(
     get,
     path = "/config/time",
     tag = "System Config",
+    summary = "Get active time settings",
     operation_id = "get_time_config_fast",
     responses((status = 200, description = "Success", body = CommonApiResp<LandscapeTimeConfig>))
 )]
@@ -68,6 +72,7 @@ pub async fn get_time_config_fast(
     post,
     path = "/config/edit/time",
     tag = "System Config",
+    summary = "Update time settings",
     operation_id = "update_time_config",
     request_body = UpdateTimeConfigRequest,
     responses(

@@ -14,6 +14,7 @@ use crate::error::LandscapeApiResult;
     get,
     path = "/config/edit/dns/cache",
     tag = "System Config",
+    summary = "Get editable DNS cache settings",
     operation_id = "get_dns_cache_config",
     responses((status = 200, description = "Success", body = CommonApiResp<GetDnsCacheConfigResponse>))
 )]
@@ -28,6 +29,7 @@ pub async fn get_dns_cache_config(
     post,
     path = "/config/edit/dns/cache",
     tag = "System Config",
+    summary = "Update DNS cache settings",
     operation_id = "update_dns_cache_config",
     request_body = UpdateDnsCacheConfigRequest,
     responses((status = 200, description = "Success"))
@@ -44,6 +46,7 @@ pub async fn update_dns_cache_config(
     get,
     path = "/config/edit/dns/doh",
     tag = "System Config",
+    summary = "Get editable DNS over HTTPS settings",
     operation_id = "get_doh_config",
     responses((status = 200, description = "Success", body = CommonApiResp<GetDohConfigResponse>))
 )]
@@ -58,6 +61,7 @@ pub async fn get_doh_config(
     post,
     path = "/config/edit/dns/doh",
     tag = "System Config",
+    summary = "Update DNS over HTTPS settings",
     operation_id = "update_doh_config",
     request_body = UpdateDohConfigRequest,
     responses((status = 200, description = "Success"))

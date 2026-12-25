@@ -137,7 +137,7 @@ tower-http = { version = "0.7.1", features = [
 ] }
 utoipa = { version = "6.0.0", features = ["uuid", "openapi_extensions"] }
 utoipa-axum = "0.3.0"
-utoipa-scalar = { version = "0.4.0", features = ["axum"] }
+yaml_serde = "0.10.4"
 jsonwebtoken = { version = "11.1.0", features = ["rust_crypto"] }
 
 # ============================================================================

@@ -111,7 +111,8 @@ Landscape 不需要預先建立任何設定檔就能直接啟動。如果你想�
 
 - `http://landscape.local:6300` 會自動重新導向到 HTTPS
 - `https://landscape.local:6443` 會開啟 Web UI
-- `https://landscape.local:6443/api/docs` 會開啟 REST API 說明頁面
+- `https://landscape.local:6443/docs/` 開啟 REST API 說明頁面，舊網址 `/api/docs` 會重新導向至此。
+- 下載目前服務的 OpenAPI 文件（[JSON](https://landscape.local:6443/api/openapi.json) 或 [YAML](https://landscape.local:6443/api/openapi.yaml)），可用來自訂文件呈現方式或產生用戶端。
 
 ## 以 systemd 服務執行
 

@@ -42,6 +42,7 @@ pub fn get_iface_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/all",
     tag = "Interfaces",
+    summary = "List managed and unmanaged interfaces",
     operation_id = "get_ifaces",
     responses((status = 200, description = "Success", body = CommonApiResp<IfacesInfo>))
 )]
@@ -54,6 +55,7 @@ async fn get_ifaces(State(state): State<LandscapeApp>) -> LandscapeApiResult<Ifa
     get,
     path = "/wan_configs",
     tag = "Interfaces",
+    summary = "List WAN interface configurations",
     operation_id = "get_wan_ifaces",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<NetworkIfaceConfig>>))
 )]
@@ -68,6 +70,7 @@ async fn get_wan_ifaces(
     get,
     path = "/wan_candidates",
     tag = "Interfaces",
+    summary = "List candidate WAN interface names",
     operation_id = "get_wan_candidates",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<String>>))
 )]
@@ -108,6 +111,7 @@ async fn get_wan_candidates(State(state): State<LandscapeApp>) -> LandscapeApiRe
     post,
     path = "/manage/{iface_name}",
     tag = "Interfaces",
+    summary = "Start managing an interface",
     operation_id = "manage_iface",
     request_body = ManageIface,
     params(("iface_name" = String, Path, description = "Interface name")),
@@ -130,6 +134,7 @@ async fn manage_ifaces(
     delete,
     path = "/manage/{iface_name}",
     tag = "Interfaces",
+    summary = "Stop managing an interface",
     operation_id = "unmanage_iface",
     params(("iface_name" = String, Path, description = "Interface name")),
     responses((status = 200, description = "Released without deleting the system device"))
@@ -146,6 +151,7 @@ async fn unmanage_iface(
     post,
     path = "/{iface_name}/create_dev",
     tag = "Interfaces",
+    summary = "Create a network device",
     operation_id = "create_dev",
     params(("iface_name" = String, Path, description = "Interface name")),
     responses((status = 200, description = "Success"))
@@ -162,6 +168,7 @@ async fn create_dev(
     delete,
     path = "/{iface_name}",
     tag = "Interfaces",
+    summary = "Delete an offline interface configuration",
     operation_id = "delete_iface",
     params(("iface_name" = String, Path, description = "Interface name")),
     responses((status = 200, description = "Success"))
@@ -179,6 +186,7 @@ async fn delete_iface(
     delete,
     path = "/bridge/{bridge_name}",
     tag = "Interfaces",
+    summary = "Delete a network bridge",
     operation_id = "delete_bridge",
     params(("bridge_name" = String, Path, description = "Bridge name")),
     responses((status = 200, description = "Success"))
@@ -198,6 +206,7 @@ async fn delete_bridge(
     post,
     path = "/vlan",
     tag = "Interfaces",
+    summary = "Create a VLAN interface",
     operation_id = "create_vlan",
     request_body = VlanCreate,
     responses((status = 200, description = "Success"))
@@ -214,6 +223,7 @@ async fn create_vlan(
     delete,
     path = "/vlan/{vlan_name}",
     tag = "Interfaces",
+    summary = "Delete a VLAN interface",
     operation_id = "delete_vlan",
     params(("vlan_name" = String, Path, description = "VLAN interface name")),
     responses((status = 200, description = "Success"))
@@ -233,6 +243,7 @@ async fn delete_vlan(
     post,
     path = "/controller",
     tag = "Interfaces",
+    summary = "Set the controller for an interface",
     operation_id = "set_controller",
     request_body = AddController,
     responses((status = 200, description = "Success"))
@@ -250,6 +261,7 @@ async fn set_controller(
     post,
     path = "/zone",
     tag = "Interfaces",
+    summary = "Change the network zone of an interface",
     operation_id = "change_zone",
     request_body = ChangeZone,
     responses((status = 200, description = "Success"))
@@ -282,6 +294,7 @@ async fn ensure_wan_link_local(name: &str) {
     post,
     path = "/{iface_name}/status/{status}",
     tag = "Interfaces",
+    summary = "Bring an interface up or down",
     operation_id = "change_dev_status",
     params(
         ("iface_name" = String, Path, description = "Interface name"),
@@ -301,6 +314,7 @@ async fn change_dev_status(
     post,
     path = "/{iface_name}/boot/{status}",
     tag = "Interfaces",
+    summary = "Set whether an interface starts at boot",
     operation_id = "change_dev_boot_status",
     params(
         ("iface_name" = String, Path, description = "Interface name"),
@@ -320,6 +334,7 @@ async fn change_dev_boot_status(
     post,
     path = "/{iface_name}/wifi_mode/{mode}",
     tag = "Interfaces",
+    summary = "Change the wireless interface mode",
     operation_id = "change_wifi_mode",
     params(
         ("iface_name" = String, Path, description = "Interface name"),
@@ -339,6 +354,7 @@ async fn change_wifi_mode(
     get,
     path = "/{iface_name}/cpu_balance",
     tag = "Interfaces",
+    summary = "Get CPU steering settings for an interface",
     operation_id = "get_cpu_balance",
     params(("iface_name" = String, Path, description = "Interface name")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<IfaceCpuSoftBalance>>))
@@ -355,6 +371,7 @@ async fn get_cpu_balance(
     post,
     path = "/{iface_name}/cpu_balance",
     tag = "Interfaces",
+    summary = "Configure CPU steering for an interface",
     operation_id = "set_cpu_balance",
     params(("iface_name" = String, Path, description = "Interface name")),
     request_body = Option<IfaceCpuSoftBalance>,

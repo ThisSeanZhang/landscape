@@ -33,6 +33,7 @@ async fn get_lan_topology(State(app): State<LandscapeApp>) -> LandscapeApiResult
 }
 
 #[utoipa::path(get, path="/lan-networks", tag="LAN Network",
+    summary = "List LAN networks",
     responses((status=200, description="Configured LANs", body=CommonApiResp<Vec<LanNetworkConfig>>)))]
 async fn list_lan_networks(
     State(app): State<LandscapeApp>,
@@ -41,6 +42,7 @@ async fn list_lan_networks(
 }
 
 #[utoipa::path(post, path="/lan-networks", tag="LAN Network",
+    summary = "Create a LAN network",
     request_body=CreateLanNetworkConfig,
     responses((status=200, description="Created LAN", body=CommonApiResp<LanNetworkConfig>)))]
 async fn create_lan_network(
@@ -54,6 +56,7 @@ async fn create_lan_network(
 }
 
 #[utoipa::path(get, path="/lan-networks/{id}", tag="LAN Network",
+    summary = "Get a LAN network",
     params(("id" = Uuid, Path)),
     responses((status=200, description="Configured LAN", body=CommonApiResp<LanNetworkConfig>)))]
 async fn get_lan_network(
@@ -64,6 +67,7 @@ async fn get_lan_network(
 }
 
 #[utoipa::path(put, path="/lan-networks/{id}", tag="LAN Network",
+    summary = "Update a LAN network",
     params(("id" = Uuid, Path)), request_body=UpdateLanNetworkConfig,
     responses((status=200, description="Updated LAN", body=CommonApiResp<LanNetworkConfig>)))]
 async fn update_lan_network(
@@ -95,6 +99,7 @@ async fn delete_lan_network(
 }
 
 #[utoipa::path(get, path="/lan-networks/{id}/members", tag="LAN Network",
+    summary = "List interfaces belonging to a LAN",
     params(("id" = Uuid, Path)),
     responses((status=200, description="LAN members", body=CommonApiResp<Vec<LanNetworkMemberConfig>>)))]
 async fn list_lan_network_members(
@@ -112,6 +117,7 @@ struct SaveLanNetworkMember {
 }
 
 #[utoipa::path(put, path="/lan-networks/{id}/members/{iface_name}", tag="LAN Network",
+    summary = "Add or update a LAN member interface",
     params(("id" = Uuid, Path), ("iface_name" = String, Path)), request_body=SaveLanNetworkMember,
     responses((status=200, description="Saved member", body=CommonApiResp<LanNetworkMemberConfig>),
               (status=409, description="Conflicting membership or stale version")))]
@@ -131,6 +137,7 @@ async fn save_lan_network_member(
 }
 
 #[utoipa::path(delete, path="/lan-networks/{id}/members/{iface_name}", tag="LAN Network",
+    summary = "Remove an interface from a LAN",
     params(("id" = Uuid, Path), ("iface_name" = String, Path)),
     responses((status=200, description="Removed member")))]
 async fn remove_lan_network_member(
@@ -161,6 +168,7 @@ struct LanSwitchStatus {
 }
 
 #[utoipa::path(get, path="/lan-networks/status", tag="LAN Network",
+    summary = "Get LAN switch reconciliation status",
     responses((status=200, description="Switch reconciliation status", body=CommonApiResp<LanSwitchStatus>)))]
 async fn lan_switch_status(State(app): State<LandscapeApp>) -> LandscapeApiResult<LanSwitchStatus> {
     let state = app.managed.lan_lifecycle.state.lock().await;
@@ -202,6 +210,7 @@ struct ReplaceLanIfaceMemberships {
 }
 
 #[utoipa::path(get, path="/lan-networks/ifaces/{iface_name}", tag="LAN Network",
+    summary = "List LAN memberships for an interface",
     params(("iface_name" = String, Path)),
     responses((status=200, description="Interface memberships", body=CommonApiResp<Vec<LanNetworkMemberConfig>>)))]
 async fn get_lan_iface_memberships(
@@ -212,6 +221,7 @@ async fn get_lan_iface_memberships(
 }
 
 #[utoipa::path(put, path="/lan-networks/ifaces/{iface_name}", tag="LAN Network",
+    summary = "Replace all LAN memberships for an interface",
     params(("iface_name" = String, Path)), request_body=ReplaceLanIfaceMemberships,
     responses((status=200, description="Saved interface memberships", body=CommonApiResp<Vec<LanNetworkMemberConfig>>)))]
 async fn replace_lan_iface_memberships(

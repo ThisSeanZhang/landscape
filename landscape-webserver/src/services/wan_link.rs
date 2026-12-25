@@ -31,6 +31,7 @@ pub fn get_wan_link_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/wan-links",
     tag = "WAN Link",
+    summary = "List WAN links",
     operation_id = "list_wan_links",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<WanLinkConfig>>))
 )]
@@ -44,6 +45,7 @@ async fn list_wan_links(
     get,
     path = "/wan-links/status",
     tag = "WAN Link",
+    summary = "List WAN link statuses",
     operation_id = "get_all_wan_link_status",
     responses((status = 200, description = "Success", body = CommonApiResp<HashMap<String, WanLinkStatus>>))
 )]
@@ -57,6 +59,7 @@ async fn get_all_wan_link_status(
     get,
     path = "/wan-links/{id}/runtime-status",
     tag = "WAN Link",
+    summary = "Get runtime details for a WAN link",
     operation_id = "get_wan_link_runtime_status",
     params(("id" = Uuid, Path, description = "WAN link ID")),
     responses(
@@ -79,6 +82,7 @@ async fn get_wan_link_runtime_status(
     get,
     path = "/wan-links/{id}",
     tag = "WAN Link",
+    summary = "Get a WAN link",
     operation_id = "get_wan_link",
     params(("id" = Uuid, Path, description = "WAN link ID")),
     responses(
@@ -97,6 +101,7 @@ async fn get_wan_link(
     post,
     path = "/wan-links",
     tag = "WAN Link",
+    summary = "Create a WAN link",
     operation_id = "create_wan_link",
     request_body = CreateWanLinkConfig,
     responses(
@@ -118,6 +123,7 @@ async fn create_wan_link(
     put,
     path = "/wan-links/{id}",
     tag = "WAN Link",
+    summary = "Update a WAN link",
     operation_id = "update_wan_link",
     params(("id" = Uuid, Path, description = "WAN link ID")),
     request_body = UpdateWanLinkConfig,
@@ -144,6 +150,7 @@ async fn update_wan_link(
     delete,
     path = "/wan-links/{id}",
     tag = "WAN Link",
+    summary = "Delete a WAN link",
     operation_id = "delete_wan_link",
     params(("id" = Uuid, Path, description = "WAN link ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<ServiceStatus>>))

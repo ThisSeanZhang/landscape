@@ -78,6 +78,7 @@ struct CallerIdentityResponse {
     get,
     path = "/client/caller",
     tag = "Client",
+    summary = "Identify the calling device by its IP address",
     operation_id = "get_client_caller",
     responses((status = 200, description = "Success", body = CommonApiResp<CallerIdentityResponse>))
 )]

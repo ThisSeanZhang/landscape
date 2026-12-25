@@ -31,6 +31,7 @@ pub fn get_static_nat_mapping_v4_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/static_mappings/v4",
     tag = "Static NAT Mappings",
+    summary = "List static IPv4 NAT mappings",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<StaticNatMappingV4ConfigView>>))
 )]
 async fn get_static_nat_mappings_v4(
@@ -51,6 +52,7 @@ async fn get_static_nat_mappings_v4(
     get,
     path = "/static_mappings/v4/{id}",
     tag = "Static NAT Mappings",
+    summary = "Get a static IPv4 NAT mapping",
     params(("id" = Uuid, Path, description = "Static NAT mapping v4 ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<StaticNatMappingV4ConfigView>),
@@ -70,6 +72,7 @@ async fn get_static_nat_mapping_v4(
     post,
     path = "/static_mappings/v4",
     tag = "Static NAT Mappings",
+    summary = "Create a static IPv4 NAT mapping",
     request_body = CreateStaticNatMappingV4Config,
     responses((status = 200, description = "Success", body = CommonApiResp<StaticNatMappingV4ConfigView>))
 )]
@@ -86,6 +89,7 @@ async fn add_static_nat_mapping_v4(
     put,
     path = "/static_mappings/v4/{id}",
     tag = "Static NAT Mappings",
+    summary = "Update a static IPv4 NAT mapping",
     params(("id" = Uuid, Path, description = "Static NAT mapping v4 ID")),
     request_body = UpdateStaticNatMappingV4Config,
     responses(
@@ -109,6 +113,7 @@ async fn update_static_nat_mapping_v4(
     post,
     path = "/static_mappings/v4/batch",
     tag = "Static NAT Mappings",
+    summary = "Create static IPv4 NAT mappings in bulk",
     request_body = Vec<CreateStaticNatMappingV4Config>,
     responses((status = 200, description = "Success"))
 )]
@@ -125,6 +130,7 @@ async fn add_many_static_nat_mappings_v4(
     delete,
     path = "/static_mappings/v4/{id}",
     tag = "Static NAT Mappings",
+    summary = "Delete a static IPv4 NAT mapping",
     params(("id" = Uuid, Path, description = "Static NAT mapping v4 ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]
@@ -146,6 +152,7 @@ struct CheckConflictQuery {
     get,
     path = "/static_mappings/v4/check-conflict",
     tag = "Static NAT Mappings",
+    summary = "Check for conflicting IPv4 NAT mappings",
     params(
         ("wan_port" = u16, Query, description = "WAN port to check for dynamic range conflict"),
         ("protocols" = String, Query, description = "Comma-separated protocol numbers (6=TCP, 17=UDP)")

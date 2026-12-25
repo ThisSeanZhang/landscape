@@ -29,6 +29,7 @@ pub fn get_iface_ipconfig_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/ip/runtime-addresses/{iface_name}",
     tag = "IP Config",
+    summary = "List current IP addresses on an interface",
     operation_id = "get_runtime_ip_addresses",
     params(("iface_name" = String, Path, description = "Interface name")),
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<RuntimeIpAddress>>))

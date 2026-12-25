@@ -89,7 +89,7 @@ just pnpm --filter landscape-webui dev
 
 If the UI build fails with missing `@landscape-router/types/...` modules, regenerate `openapi.json` and `landscape-types`.
 
-`just web` builds the app bundle itself. Release-style static packaging, including the Scalar assets served by the backend, is handled by `./build.sh -t <arch>`.
+`just web` builds both the management UI and the standalone API docs. The docs at `/docs/` load `/api/openapi.json` by default. Open `/docs/?format=yaml` to use `/api/openapi.yaml` instead. Both downloads are public and reflect the features compiled into the running backend.
 
 ## Full build
 
@@ -99,7 +99,7 @@ Use this for local verification builds:
 ./build.sh -t x86_64
 ```
 
-`build.sh` installs frontend dependencies, regenerates API bindings only when the generated files or lock file are missing, builds the web UI, stages the Scalar static assets under `output/static`, and then builds the backend binary. It uses the `fast` Cargo profile by default (no size optimizations, fastest compile). For release-style artifacts, use:
+`build.sh` installs frontend dependencies, regenerates API bindings only when the generated files or lock file are missing, builds the web UI, copies the frontend build to `output/static`, and then builds the backend binary. It uses the `fast` Cargo profile by default (no size optimizations, fastest compile). For release-style artifacts, use:
 
 ```bash
 ./build.sh -t x86_64 --release

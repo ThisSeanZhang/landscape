@@ -40,6 +40,7 @@ pub fn get_metric_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/connections/iface_stats",
     tag = "Metric",
+    summary = "Get traffic statistics by interface",
     operation_id = "get_iface_stats",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<IfaceRealtimeStat>>))
 )]
@@ -54,6 +55,7 @@ async fn get_iface_stats(
     get,
     path = "/status",
     tag = "Metric",
+    summary = "Get metrics service status",
     operation_id = "get_metric_status",
     responses((status = 200, description = "Success", body = CommonApiResp<ServiceStatus>))
 )]
@@ -66,6 +68,7 @@ async fn get_metric_status(State(state): State<LandscapeApp>) -> LandscapeApiRes
     get,
     path = "/connections",
     tag = "Metric",
+    summary = "List live connections",
     operation_id = "get_connects_info",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ConnectRealtimeStatus>>))
 )]
@@ -80,6 +83,7 @@ async fn get_connects_info(
     post,
     path = "/connections/chart",
     tag = "Metric",
+    summary = "Get chart data for a connection",
     operation_id = "get_connect_metric_info",
     request_body = MetricChartRequest,
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ConnectMetricPoint>>))
@@ -97,6 +101,7 @@ async fn get_connect_metric_info(
     get,
     path = "/connections/history",
     tag = "Metric",
+    summary = "Search connection history",
     operation_id = "get_connect_history",
     params(ConnectHistoryQueryParams),
     responses((status = 200, description = "Success", body = CommonApiResp<ConnectHistoryResponse>))
@@ -113,6 +118,7 @@ async fn get_connect_history(
     get,
     path = "/connections/global_stats",
     tag = "Metric",
+    summary = "Get aggregate connection statistics",
     operation_id = "get_connect_global_stats",
     params(GetConnectGlobalStatsParams),
     responses((status = 200, description = "Success", body = CommonApiResp<ConnectGlobalStats>))
@@ -130,6 +136,7 @@ async fn get_connect_global_stats(
     get,
     path = "/connections/src_ip_stats",
     tag = "Metric",
+    summary = "Get live traffic by source IP",
     operation_id = "get_src_ip_stats",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<IpRealtimeStat>>))
 )]
@@ -144,6 +151,7 @@ async fn get_src_ip_stats(
     get,
     path = "/connections/dst_ip_stats",
     tag = "Metric",
+    summary = "Get live traffic by destination IP",
     operation_id = "get_dst_ip_stats",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<IpRealtimeStat>>))
 )]
@@ -158,6 +166,7 @@ async fn get_dst_ip_stats(
     get,
     path = "/connections/history/src_ip_stats",
     tag = "Metric",
+    summary = "Get historical traffic by source IP",
     operation_id = "get_history_src_ip_stats",
     params(ConnectHistoryQueryParams),
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<IpHistoryStat>>))
@@ -174,6 +183,7 @@ async fn get_history_src_ip_stats(
     get,
     path = "/connections/history/dst_ip_stats",
     tag = "Metric",
+    summary = "Get historical traffic by destination IP",
     operation_id = "get_history_dst_ip_stats",
     params(ConnectHistoryQueryParams),
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<IpHistoryStat>>))
@@ -190,6 +200,7 @@ async fn get_history_dst_ip_stats(
     get,
     path = "/dns/history",
     tag = "Metric",
+    summary = "Search DNS query history",
     operation_id = "get_dns_history",
     params(DnsHistoryQueryParams),
     responses((status = 200, description = "Success", body = CommonApiResp<DnsHistoryResponse>))
@@ -206,6 +217,7 @@ async fn get_dns_history(
     get,
     path = "/dns/summary",
     tag = "Metric",
+    summary = "Get DNS query statistics",
     operation_id = "get_dns_summary",
     params(DnsSummaryQueryParams),
     responses((status = 200, description = "Success", body = CommonApiResp<DnsSummaryResponse>))
@@ -222,6 +234,7 @@ async fn get_dns_summary(
     get,
     path = "/dns/summary/lightweight",
     tag = "Metric",
+    summary = "Get a lightweight DNS summary",
     operation_id = "get_dns_lightweight_summary",
     params(DnsSummaryQueryParams),
     responses((status = 200, description = "Success", body = CommonApiResp<DnsLightweightSummaryResponse>))
@@ -236,6 +249,7 @@ async fn get_dns_lightweight_summary(
 
 #[utoipa::path(
     get, path = "/dns/live", tag = "Metric", operation_id = "get_dns_live_dashboard",
+    summary = "Get live DNS dashboard metrics",
     params(DnsLiveQuery),
     responses((status = 200, description = "Recent in-memory DNS metrics", body = CommonApiResp<DnsLiveDashboard>))
 )]

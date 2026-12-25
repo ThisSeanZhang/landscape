@@ -9,6 +9,7 @@ use crate::error::LandscapeApiResult;
     post,
     path = "/config/edit/auth",
     tag = "System Config",
+    summary = "Change the administrator password",
     operation_id = "change_password",
     request_body = ChangePasswordRequest,
     responses(

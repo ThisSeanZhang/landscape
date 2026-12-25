@@ -22,6 +22,7 @@ pub fn get_dns_rule_config_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/rules",
     tag = "DNS Rules",
+    summary = "List DNS rules",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<DNSRuleConfig>>))
 )]
 async fn get_dns_rules(
@@ -35,6 +36,7 @@ async fn get_dns_rules(
     get,
     path = "/rules/flow/{flow_id}",
     tag = "DNS Rules",
+    summary = "List DNS rules for a flow in priority order",
     params(("flow_id" = u32, Path, description = "Flow ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<DNSRuleConfig>>))
 )]
@@ -51,6 +53,7 @@ async fn get_flow_dns_rules(
     get,
     path = "/rules/{id}",
     tag = "DNS Rules",
+    summary = "Get a DNS rule",
     params(("id" = Uuid, Path, description = "DNS rule ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>),
@@ -68,6 +71,7 @@ async fn get_dns_rule(
     post,
     path = "/rules/batch",
     tag = "DNS Rules",
+    summary = "Create DNS rules in bulk",
     request_body = Vec<DNSRuleConfig>,
     responses((status = 200, description = "Success"))
 )]
@@ -83,6 +87,7 @@ async fn add_many_dns_rules(
     post,
     path = "/rules",
     tag = "DNS Rules",
+    summary = "Create a DNS rule",
     request_body = DNSRuleConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>))
 )]
@@ -99,6 +104,7 @@ async fn add_dns_rules(
     path = "/rules/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "DNS Rules",
+    summary = "Update a DNS rule",
     request_body = DNSRuleConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>))
 )]
@@ -116,6 +122,7 @@ async fn update_dns_rule(
     delete,
     path = "/rules/{id}",
     tag = "DNS Rules",
+    summary = "Delete a DNS rule",
     params(("id" = Uuid, Path, description = "DNS rule ID")),
     responses(
         (status = 200, description = "Success"),

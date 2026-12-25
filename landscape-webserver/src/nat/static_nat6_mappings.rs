@@ -28,6 +28,7 @@ pub fn get_static_nat_mapping_v6_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/static_mappings/v6",
     tag = "Static NAT Mappings",
+    summary = "List static IPv6 NAT mappings",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<StaticNatMappingV6ConfigView>>))
 )]
 async fn get_static_nat_mappings_v6(
@@ -48,6 +49,7 @@ async fn get_static_nat_mappings_v6(
     get,
     path = "/static_mappings/v6/{id}",
     tag = "Static NAT Mappings",
+    summary = "Get a static IPv6 NAT mapping",
     params(("id" = Uuid, Path, description = "Static NAT mapping v6 ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<StaticNatMappingV6ConfigView>),
@@ -67,6 +69,7 @@ async fn get_static_nat_mapping_v6(
     post,
     path = "/static_mappings/v6",
     tag = "Static NAT Mappings",
+    summary = "Create a static IPv6 NAT mapping",
     request_body = CreateStaticNatMappingV6Config,
     responses((status = 200, description = "Success", body = CommonApiResp<StaticNatMappingV6ConfigView>))
 )]
@@ -83,6 +86,7 @@ async fn add_static_nat_mapping_v6(
     put,
     path = "/static_mappings/v6/{id}",
     tag = "Static NAT Mappings",
+    summary = "Update a static IPv6 NAT mapping",
     params(("id" = Uuid, Path, description = "Static NAT mapping v6 ID")),
     request_body = UpdateStaticNatMappingV6Config,
     responses(
@@ -106,6 +110,7 @@ async fn update_static_nat_mapping_v6(
     post,
     path = "/static_mappings/v6/batch",
     tag = "Static NAT Mappings",
+    summary = "Create static IPv6 NAT mappings in bulk",
     request_body = Vec<CreateStaticNatMappingV6Config>,
     responses((status = 200, description = "Success"))
 )]
@@ -122,6 +127,7 @@ async fn add_many_static_nat_mappings_v6(
     delete,
     path = "/static_mappings/v6/{id}",
     tag = "Static NAT Mappings",
+    summary = "Delete a static IPv6 NAT mapping",
     params(("id" = Uuid, Path, description = "Static NAT mapping v6 ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]

@@ -14,6 +14,7 @@ use crate::error::LandscapeApiResult;
     get,
     path = "/config/edit/lan_hostname",
     tag = "System Config",
+    summary = "Get editable LAN hostname settings",
     operation_id = "get_lan_hostname_config",
     responses((status = 200, description = "Success", body = CommonApiResp<GetLanHostnameConfigResponse>))
 )]
@@ -28,6 +29,7 @@ pub async fn get_lan_hostname_config(
     get,
     path = "/config/lan_hostname",
     tag = "System Config",
+    summary = "Get active LAN hostname settings",
     operation_id = "get_lan_hostname_config_fast",
     responses((status = 200, description = "Success", body = CommonApiResp<LandscapeLanHostnameConfig>))
 )]
@@ -42,6 +44,7 @@ pub async fn get_lan_hostname_config_fast(
     post,
     path = "/config/edit/lan_hostname",
     tag = "System Config",
+    summary = "Update LAN hostname settings",
     operation_id = "update_lan_hostname_config",
     request_body = UpdateLanHostnameConfigRequest,
     responses((status = 200, description = "Success"))
