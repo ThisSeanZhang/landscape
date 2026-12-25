@@ -17,6 +17,9 @@ pub struct UdpEthFrame {
 
 impl UdpEthFrame {
     pub fn new(data: &[u8]) -> Option<UdpEthFrame> {
+        if data.len() < 8 {
+            return None;
+        }
         let source_port = ((data[0] as u16) << 8) | (data[1] as u16);
         let denst_port = ((data[2] as u16) << 8) | (data[3] as u16);
         let length = ((data[4] as u16) << 8) | (data[5] as u16);
@@ -64,13 +67,8 @@ impl UdpEthFrame {
     pub fn update_checksum(&mut self, checksum: u16) {
         if self.checksum == 0 {
             self.checksum = checksum;
-        } else {
-            if self.checksum != checksum {
-                println!(
-                    "Are you double-checking the checksum?: old: {:?} new: {:?}",
-                    self.checksum, checksum
-                );
-            }
+        } else if self.checksum != checksum {
+            tracing::trace!(old = self.checksum, new = checksum, "UDP checksum mismatch");
         }
     }
 

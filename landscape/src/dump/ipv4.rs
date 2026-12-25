@@ -42,13 +42,12 @@ pub struct Ipv4EthFrame {
 
 impl Ipv4EthFrame {
     pub fn new(data: &[u8]) -> Option<Ipv4EthFrame> {
-        // println!("{data:?}");
         if data.len() < 20 {
             return None;
         }
         let (version, head_len) = split_u8_by_index(data[0], 4);
         let real_head_length = head_len * 4;
-        if data.len() < real_head_length as usize {
+        if head_len < 5 || data.len() < real_head_length as usize {
             return None;
         }
         let (dscp, ecn) = split_u8_by_index(data[1], 2);
@@ -120,7 +119,6 @@ impl Ipv4EthFrame {
             header.extend(opts);
         }
 
-        println!("self ip check: {header:?}");
         // Ensure header length is even by padding with a zero byte if necessary
         if !header.len().is_multiple_of(2) {
             header.push(0);
@@ -132,13 +130,8 @@ impl Ipv4EthFrame {
         if self.checksum == 0 {
             self.protocol.caculate_checksum(&self.source_addr, &self.denst_addr);
             self.checksum = checksum;
-        } else {
-            if self.checksum != checksum {
-                println!(
-                    "Are you double-checking the checksum?: old: {:?} new: {:?}",
-                    self.checksum, checksum
-                );
-            }
+        } else if self.checksum != checksum {
+            tracing::trace!(old = self.checksum, new = checksum, "IPv4 checksum mismatch");
         }
     }
 
@@ -205,7 +198,6 @@ impl EthIpType {
 
                 checksum_vec.extend(udp.get_check_sum_part());
 
-                println!("print pseudo_header: {checksum_vec:?}");
                 let check = checksum(&checksum_vec);
                 udp.checksum = check;
                 check
