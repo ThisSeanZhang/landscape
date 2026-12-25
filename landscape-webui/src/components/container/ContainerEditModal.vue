@@ -15,6 +15,7 @@ import type {
   ContainerNetworkMode,
   MountSpec,
   RestartPolicy,
+  TmpfsMountSpec,
 } from "@landscape-router/types/api/schemas";
 import { AddIcon, TrashIcon } from "@/icons";
 import { isIPv4, isIPv6 } from "is-ip";
@@ -33,6 +34,14 @@ interface MountRow {
   source: string;
   target: string;
   readonly: boolean;
+  create_source: boolean;
+}
+
+interface TmpfsRow {
+  target: string;
+  size_mb: number | null;
+  mode: string;
+  noexec: boolean;
 }
 
 const props = defineProps<{
@@ -71,8 +80,13 @@ const image = ref("");
 const restart = ref<RestartPolicy>("no");
 const entrypointText = ref("");
 const argsText = ref("");
+const hostname = ref("");
+const workingDir = ref("");
+const shmSizeMb = ref<number | null>(null);
+const syncTimezone = ref(false);
 const envRows = ref<EnvRow[]>([]);
 const mountRows = ref<MountRow[]>([]);
+const tmpfsRows = ref<TmpfsRow[]>([]);
 
 // Resources
 const memoryLimitMb = ref<number | null>(null);
@@ -316,6 +330,13 @@ function resetForm(c?: Container | null) {
     restart.value = cfg.restart ?? "no";
     entrypointText.value = cfg.entrypoint ? cfg.entrypoint.join("\n") : "";
     argsText.value = cfg.args ? cfg.args.join("\n") : "";
+    hostname.value = cfg.hostname ?? "";
+    workingDir.value = cfg.working_dir ?? "";
+    shmSizeMb.value =
+      cfg.shm_size_bytes != null
+        ? Math.max(1, Math.round(cfg.shm_size_bytes / MIB))
+        : null;
+    syncTimezone.value = Boolean(cfg.sync_timezone);
 
     envRows.value = Object.entries(cfg.env ?? {}).map(([key, value]) => ({
       key,
@@ -325,6 +346,16 @@ function resetForm(c?: Container | null) {
       source: m.source,
       target: m.target,
       readonly: Boolean(m.readonly),
+      create_source: Boolean(m.create_source),
+    }));
+    tmpfsRows.value = (cfg.tmpfs ?? []).map((tm) => ({
+      target: tm.target,
+      size_mb:
+        tm.size_bytes != null
+          ? Math.max(1, Math.round(tm.size_bytes / MIB))
+          : null,
+      mode: tm.mode ?? "",
+      noexec: Boolean(tm.noexec),
     }));
 
     const res = cfg.resources;
@@ -378,8 +409,13 @@ function resetForm(c?: Container | null) {
     restart.value = "no";
     entrypointText.value = "";
     argsText.value = "";
+    hostname.value = "";
+    workingDir.value = "";
+    shmSizeMb.value = null;
+    syncTimezone.value = false;
     envRows.value = [];
     mountRows.value = [];
+    tmpfsRows.value = [];
 
     memoryLimitMb.value = null;
     memorySwapMb.value = null;
@@ -463,11 +499,24 @@ function removeEnvRow(idx: number) {
 }
 
 function addMountRow() {
-  mountRows.value.push({ source: "", target: "", readonly: false });
+  mountRows.value.push({
+    source: "",
+    target: "",
+    readonly: false,
+    create_source: false,
+  });
 }
 
 function removeMountRow(idx: number) {
   mountRows.value.splice(idx, 1);
+}
+
+function addTmpfsRow() {
+  tmpfsRows.value.push({ target: "", size_mb: null, mode: "", noexec: false });
+}
+
+function removeTmpfsRow(idx: number) {
+  tmpfsRows.value.splice(idx, 1);
 }
 
 function parseLines(text: string): string[] {
@@ -535,6 +584,19 @@ async function handleSave() {
       source: m.source.trim(),
       target: m.target.trim(),
       readonly: m.readonly,
+      create_source: m.create_source,
+    }));
+
+  const tmpfs: TmpfsMountSpec[] = tmpfsRows.value
+    .filter((tm) => tm.target.trim())
+    .map((tm) => ({
+      target: tm.target.trim(),
+      size_bytes:
+        tm.size_mb !== null && tm.size_mb > 0
+          ? Math.round(tm.size_mb * MIB)
+          : undefined,
+      mode: tm.mode.trim() || undefined,
+      noexec: tm.noexec,
     }));
 
   const epLines = parseLines(entrypointText.value);
@@ -565,8 +627,16 @@ async function handleSave() {
       restart: restart.value,
       entrypoint: epLines.length > 0 ? epLines : null,
       args: argLines,
+      hostname: hostname.value.trim() || undefined,
+      working_dir: workingDir.value.trim() || undefined,
+      shm_size_bytes:
+        shmSizeMb.value !== null && shmSizeMb.value > 0
+          ? Math.round(shmSizeMb.value * MIB)
+          : undefined,
+      sync_timezone: syncTimezone.value,
       env,
       mounts,
+      tmpfs,
       log_max_bytes:
         logMaxMb.value !== null ? Math.round(logMaxMb.value * MIB) : undefined,
       resources: {
@@ -917,6 +987,18 @@ async function handleSave() {
           </span>
         </div>
         <n-grid :cols="2" :x-gap="12">
+          <n-form-item-gi :label="t('container.container.hostname')">
+            <n-input
+              v-model:value="hostname"
+              :placeholder="t('container.container.hostname_placeholder')"
+            />
+          </n-form-item-gi>
+          <n-form-item-gi :label="t('container.container.working_dir')">
+            <n-input
+              v-model:value="workingDir"
+              :placeholder="t('container.container.working_dir_placeholder')"
+            />
+          </n-form-item-gi>
           <n-form-item-gi :label="t('container.container.entrypoint')">
             <n-input
               v-model:value="entrypointText"
@@ -932,6 +1014,19 @@ async function handleSave() {
               :autosize="{ minRows: 2, maxRows: 5 }"
               :placeholder="t('container.container.args_placeholder')"
             />
+          </n-form-item-gi>
+          <n-form-item-gi :label="t('container.container.shm_size_mb')">
+            <n-input-number
+              v-model:value="shmSizeMb"
+              :min="1"
+              :max="16384"
+              clearable
+              placeholder="64"
+              style="width: 100%"
+            />
+          </n-form-item-gi>
+          <n-form-item-gi :label="t('container.container.sync_timezone')">
+            <n-switch v-model:value="syncTimezone" />
           </n-form-item-gi>
         </n-grid>
 
@@ -1009,11 +1104,73 @@ async function handleSave() {
             <n-checkbox v-model:checked="row.readonly">
               {{ t("container.container.mount_readonly") }}
             </n-checkbox>
+            <n-checkbox v-model:checked="row.create_source">
+              {{ t("container.container.mount_create_source") }}
+            </n-checkbox>
             <n-button
               size="small"
               quaternary
               type="error"
               @click="removeMountRow(idx)"
+            >
+              <template #icon><n-icon :component="TrashIcon" /></template>
+            </n-button>
+          </div>
+        </div>
+
+        <!-- Tmpfs Mounts -->
+        <div class="section-header">
+          <span class="section-title">
+            {{ t("container.container.tmpfs_section") }}
+            <span v-if="tmpfsRows.length" class="section-count">
+              {{ tmpfsRows.length }}
+            </span>
+          </span>
+          <n-button
+            size="tiny"
+            quaternary
+            type="primary"
+            @click="addTmpfsRow"
+          >
+            <template #icon><n-icon :component="AddIcon" /></template>
+            {{ t("container.container.add_tmpfs") }}
+          </n-button>
+        </div>
+        <div class="row-list">
+          <div
+            v-if="tmpfsRows.length === 0"
+            class="row-empty"
+            @click="addTmpfsRow"
+          >
+            {{ t("container.container.tmpfs_empty") }}
+          </div>
+          <div v-for="(row, idx) in tmpfsRows" :key="idx" class="tmpfs-row">
+            <n-input
+              v-model:value="row.target"
+              size="small"
+              :placeholder="t('container.container.tmpfs_target')"
+            />
+            <n-input-number
+              v-model:value="row.size_mb"
+              size="small"
+              :min="1"
+              :max="16384"
+              clearable
+              :placeholder="t('container.container.tmpfs_size_mb')"
+            />
+            <n-input
+              v-model:value="row.mode"
+              size="small"
+              :placeholder="t('container.container.tmpfs_mode')"
+            />
+            <n-checkbox v-model:checked="row.noexec">
+              {{ t("container.container.tmpfs_noexec") }}
+            </n-checkbox>
+            <n-button
+              size="small"
+              quaternary
+              type="error"
+              @click="removeTmpfsRow(idx)"
             >
               <template #icon><n-icon :component="TrashIcon" /></template>
             </n-button>
@@ -1232,7 +1389,14 @@ async function handleSave() {
 
 .mount-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto 28px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto 28px;
+  gap: 8px;
+  align-items: center;
+}
+
+.tmpfs-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) 110px 100px auto 28px;
   gap: 8px;
   align-items: center;
 }

@@ -7,6 +7,7 @@ import {
   inspectContainer,
   listContainerNetworks,
   listContainers,
+  resetContainerRootfs,
   restartContainer,
   startNativeContainer,
   stopNativeContainer,
@@ -84,6 +85,13 @@ export async function restart_container(
   id: string,
 ): Promise<ContainerRuntimeState> {
   return restartContainer(id);
+}
+
+export async function reset_container_rootfs(
+  id: string,
+  restart = false,
+): Promise<ContainerRuntimeState> {
+  return resetContainerRootfs(id, { restart });
 }
 
 export async function get_container_logs(

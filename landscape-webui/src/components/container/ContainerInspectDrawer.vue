@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { inspect_container } from "@/api/container/native";
-import { RefreshIcon } from "@/icons";
+import {
+  inspect_container,
+  reset_container_rootfs,
+} from "@/api/container/native";
+import { CleanIcon, RefreshIcon } from "@/icons";
+import { shortDigest } from "@/lib/container/image";
 import type { ContainerInspect } from "@landscape-router/types/api/schemas";
+import { useMessage } from "naive-ui";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -10,10 +15,16 @@ const props = defineProps<{
   containerName?: string;
 }>();
 
+const emit = defineEmits<{
+  (e: "updated"): void;
+}>();
+
 const show = defineModel<boolean>("show", { required: true });
 
 const { t } = useI18n();
+const message = useMessage();
 const loading = ref(false);
+const resetting = ref(false);
 const data = ref<ContainerInspect | null>(null);
 
 async function loadInspect() {
@@ -68,10 +79,25 @@ function statusTagType(status?: string) {
     case "creating":
     case "created":
       return "info";
+    case "restarting":
     case "paused":
       return "warning";
     default:
       return "default";
+  }
+}
+
+async function handleResetRootfs() {
+  if (!props.containerId) return;
+  resetting.value = true;
+  try {
+    const wasRunning = data.value?.runtime.status === "running";
+    await reset_container_rootfs(props.containerId, wasRunning);
+    message.success(t("container.container.reset_rootfs_success"));
+    emit("updated");
+    await loadInspect();
+  } finally {
+    resetting.value = false;
   }
 }
 
@@ -92,15 +118,35 @@ const envEntries = computed(() =>
               })
             }}
           </span>
-          <n-button
-            size="tiny"
-            quaternary
-            :loading="loading"
-            @click="loadInspect"
-          >
-            <template #icon><n-icon :component="RefreshIcon" /></template>
-            {{ t("container.actions.refresh") }}
-          </n-button>
+          <n-flex :size="6" align="center">
+            <n-popconfirm @positive-click="handleResetRootfs">
+              <template #trigger>
+                <n-button
+                  size="tiny"
+                  type="warning"
+                  secondary
+                  :loading="resetting"
+                >
+                  <template #icon><n-icon :component="CleanIcon" /></template>
+                  {{ t("container.actions.reset_rootfs") }}
+                </n-button>
+              </template>
+              {{
+                t("container.container.reset_rootfs_confirm", {
+                  name: data?.container.config.name ?? containerName ?? "",
+                })
+              }}
+            </n-popconfirm>
+            <n-button
+              size="tiny"
+              quaternary
+              :loading="loading"
+              @click="loadInspect"
+            >
+              <template #icon><n-icon :component="RefreshIcon" /></template>
+              {{ t("container.actions.refresh") }}
+            </n-button>
+          </n-flex>
         </n-flex>
       </template>
 
@@ -125,6 +171,14 @@ const envEntries = computed(() =>
                     :type="statusTagType(data.runtime.status)"
                   >
                     {{ t(`container.status.${data.runtime.status}`) }}
+                  </n-tag>
+                  <n-tag
+                    v-if="data.runtime.needs_restart"
+                    size="small"
+                    :bordered="false"
+                    type="warning"
+                  >
+                    {{ t("container.container.needs_restart") }}
                   </n-tag>
                   <n-tag
                     v-if="data.container.enable === false"
@@ -159,6 +213,44 @@ const envEntries = computed(() =>
               </n-descriptions-item>
               <n-descriptions-item :label="t('container.inspect.created')">
                 {{ data.runtime.created ?? "-" }}
+              </n-descriptions-item>
+              <n-descriptions-item :label="t('container.inspect.upper_size')">
+                {{ formatBytes(data.upper_size_bytes) }}
+              </n-descriptions-item>
+              <n-descriptions-item
+                :label="t('container.inspect.restart_count')"
+              >
+                {{ data.runtime.restart_count ?? 0 }}
+              </n-descriptions-item>
+              <n-descriptions-item
+                v-if="data.runtime.last_exit_code !== undefined"
+                :label="t('container.inspect.last_exit_code')"
+              >
+                <n-text code>{{ data.runtime.last_exit_code }}</n-text>
+              </n-descriptions-item>
+              <n-descriptions-item
+                v-if="data.runtime.next_restart_at"
+                :label="t('container.inspect.next_restart_at')"
+              >
+                {{ data.runtime.next_restart_at }}
+              </n-descriptions-item>
+              <n-descriptions-item
+                v-if="data.runtime.running_image_digest"
+                :label="t('container.inspect.running_image_digest')"
+                :span="2"
+              >
+                <n-text code>{{
+                  shortDigest(data.runtime.running_image_digest)
+                }}</n-text>
+              </n-descriptions-item>
+              <n-descriptions-item
+                v-if="data.runtime.last_error"
+                :label="t('container.inspect.last_error')"
+                :span="2"
+              >
+                <n-text type="error" style="font-size: 12px">
+                  {{ data.runtime.last_error }}
+                </n-text>
               </n-descriptions-item>
             </n-descriptions>
           </div>
@@ -407,6 +499,36 @@ const envEntries = computed(() =>
                 </n-flex>
                 <span v-else>-</span>
               </n-descriptions-item>
+              <n-descriptions-item :label="t('container.container.hostname')">
+                <n-text code>{{
+                  data.container.config.hostname || data.container.config.name
+                }}</n-text>
+              </n-descriptions-item>
+              <n-descriptions-item
+                :label="t('container.container.working_dir')"
+              >
+                <n-text code>{{
+                  data.container.config.working_dir || "-"
+                }}</n-text>
+              </n-descriptions-item>
+              <n-descriptions-item
+                :label="t('container.container.shm_size_mb')"
+              >
+                {{
+                  data.container.config.shm_size_bytes
+                    ? formatBytes(data.container.config.shm_size_bytes)
+                    : "64 MiB"
+                }}
+              </n-descriptions-item>
+              <n-descriptions-item
+                :label="t('container.container.sync_timezone')"
+              >
+                {{
+                  data.container.config.sync_timezone
+                    ? t("common.enabled")
+                    : t("common.disabled")
+                }}
+              </n-descriptions-item>
               <n-descriptions-item
                 :label="t('container.container.mounts_section')"
                 :span="2"
@@ -422,10 +544,29 @@ const envEntries = computed(() =>
                     code
                   >
                     {{ m.source }} -> {{ m.target
-                    }}{{ m.readonly ? " (ro)" : "" }}
+                    }}{{ m.readonly ? " (ro)" : ""
+                    }}{{ m.create_source ? " [auto-create]" : "" }}
                   </n-text>
                 </n-flex>
                 <span v-else>-</span>
+              </n-descriptions-item>
+              <n-descriptions-item
+                v-if="data.container.config.tmpfs?.length"
+                :label="t('container.container.tmpfs_section')"
+                :span="2"
+              >
+                <n-flex vertical :size="4">
+                  <n-text
+                    v-for="(tm, idx) in data.container.config.tmpfs"
+                    :key="idx"
+                    code
+                  >
+                    {{ tm.target
+                    }}{{ tm.size_bytes ? ` (${formatBytes(tm.size_bytes)})` : ""
+                    }}{{ tm.mode ? ` mode=${tm.mode}` : ""
+                    }}{{ tm.noexec ? " noexec" : "" }}
+                  </n-text>
+                </n-flex>
               </n-descriptions-item>
               <n-descriptions-item
                 :label="t('container.container.env_section')"

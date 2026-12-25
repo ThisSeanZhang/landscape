@@ -19,7 +19,7 @@ use landscape_common::route::{
     LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, WanRouteTarget,
 };
 use landscape_common::system::container::{
-    Container, ContainerDetail, ContainerFlowEdgeMode, ContainerImageContainerRef,
+    Container, ContainerConfig, ContainerDetail, ContainerFlowEdgeMode, ContainerImageContainerRef,
     ContainerImagePullReq, ContainerImageSummary, ContainerInspect, ContainerInspectNetwork,
     ContainerInspectResources, ContainerNetwork, ContainerNetworkMode, ContainerRegistry,
     ContainerRunStatus, ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy,
@@ -64,6 +64,51 @@ struct NativeFlowEdgeRegistration {
     handle: NativeFlowEdgeHandle,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContainerLaunchSnapshot {
+    config: ContainerConfig,
+    network_mode: ContainerNetworkMode,
+    network_id: Option<Uuid>,
+    ipv4: Option<String>,
+    host_ipv4: Option<String>,
+    mac: Option<String>,
+    image_digest: String,
+}
+
+impl ContainerLaunchSnapshot {
+    fn from_container(container: &Container, image_digest: String) -> Self {
+        Self {
+            config: container.config.clone(),
+            network_mode: container.network_mode,
+            network_id: container.network_id,
+            ipv4: container.ipv4.clone(),
+            host_ipv4: container.host_ipv4.clone(),
+            mac: container.mac.clone(),
+            image_digest,
+        }
+    }
+
+    fn differs_from(&self, container: &Container, current_image_digest: Option<&str>) -> bool {
+        self.config != container.config
+            || self.network_mode != container.network_mode
+            || self.network_id != container.network_id
+            || self.ipv4 != container.ipv4
+            || self.host_ipv4 != container.host_ipv4
+            || self.mac != container.mac
+            || current_image_digest != Some(self.image_digest.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct ContainerLifecycleInfo {
+    restarting: bool,
+    next_restart_at: Option<String>,
+    restart_count: u32,
+    last_exit_code: Option<i32>,
+    last_error: Option<String>,
+    launched: Option<ContainerLaunchSnapshot>,
+}
+
 #[derive(Clone)]
 pub struct LandscapeContainerService {
     image_store: ImageStore,
@@ -84,6 +129,8 @@ pub struct LandscapeContainerService {
     ip_alloc_lock: Arc<Mutex<()>>,
     /// Active event-driven supervisors keyed by container ID.
     supervisors: Arc<Mutex<HashMap<Uuid, SupervisorHandle>>>,
+    /// In-memory lifecycle observability and drift snapshots keyed by container ID.
+    lifecycle: Arc<StdMutex<HashMap<Uuid, ContainerLifecycleInfo>>>,
     /// One-shot boot startup task handle so `shutdown()` can await/abort it.
     boot_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Global shutdown signal so boot startup and supervisors exit immediately
@@ -114,6 +161,7 @@ impl LandscapeContainerService {
             op_locks: Arc::new(StdMutex::new(HashMap::new())),
             ip_alloc_lock: Arc::new(Mutex::new(())),
             supervisors: Arc::new(Mutex::new(HashMap::new())),
+            lifecycle: Arc::new(StdMutex::new(HashMap::new())),
             boot_handle: Arc::new(Mutex::new(None)),
             shutdown_tx: Arc::new(shutdown_tx),
         })
@@ -307,6 +355,52 @@ impl LandscapeContainerService {
         failed_ids.len()
     }
 
+    fn update_lifecycle(&self, id: Uuid, f: impl FnOnce(&mut ContainerLifecycleInfo)) {
+        let mut map = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        f(map.entry(id).or_default());
+    }
+
+    fn get_lifecycle(&self, id: Uuid) -> ContainerLifecycleInfo {
+        self.lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn remove_lifecycle(&self, id: Uuid) {
+        self.lifecycle.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+
+    fn build_runtime_state(
+        &self,
+        container: &Container,
+        live: Option<&ContainerStateInfo>,
+    ) -> ContainerRuntimeState {
+        let info = self.get_lifecycle(container.id);
+        let mut state = live.map(to_runtime_state).unwrap_or_default();
+        if live.is_none() && info.restarting {
+            state.status = ContainerRunStatus::Restarting;
+        }
+        state.restart_count = info.restart_count;
+        state.last_exit_code = info.last_exit_code;
+        state.last_error = info.last_error;
+        state.next_restart_at = if state.status == ContainerRunStatus::Restarting {
+            info.next_restart_at
+        } else {
+            None
+        };
+        if live.is_some()
+            && let Some(snapshot) = info.launched.as_ref()
+        {
+            let current_digest = self.image_store.digest_for_reference(&container.config.image);
+            state.needs_restart = snapshot.differs_from(container, current_digest.as_deref());
+            state.running_image_digest = Some(snapshot.image_digest.clone());
+        }
+        state
+    }
+
     // -------------------------------------------------------------------------
     // Container CRUD & Lifecycle
     // -------------------------------------------------------------------------
@@ -323,10 +417,8 @@ impl LandscapeContainerService {
         Ok(containers
             .into_iter()
             .map(|container| {
-                let runtime = state_map
-                    .get(&container.id.to_string())
-                    .map(to_runtime_state)
-                    .unwrap_or_default();
+                let live = state_map.get(&container.id.to_string());
+                let runtime = self.build_runtime_state(&container, live);
                 ContainerDetail { container, runtime }
             })
             .collect())
@@ -343,15 +435,8 @@ impl LandscapeContainerService {
             })?
             .ok_or(ContainerApiError::NotFound)?;
 
-        let runtime = self
-            .runtime
-            .state(&id.to_string())
-            .await
-            .ok()
-            .flatten()
-            .as_ref()
-            .map(to_runtime_state)
-            .unwrap_or_default();
+        let live = self.runtime.state(&id.to_string()).await.ok().flatten();
+        let runtime = self.build_runtime_state(&container, live.as_ref());
 
         Ok(ContainerDetail { container, runtime })
     }
@@ -475,6 +560,7 @@ impl LandscapeContainerService {
             tracing::error!("failed to delete container {id} from db: {error}");
             ContainerApiError::RemoveFailed
         })?;
+        self.remove_lifecycle(id);
 
         Ok(())
     }
@@ -511,27 +597,37 @@ impl LandscapeContainerService {
                 if !container.enable {
                     container.enable = true;
                     if let Err(error) =
-                        self.container_store.write(container, WriteMode::Update).await
+                        self.container_store.write(container.clone(), WriteMode::Update).await
                     {
                         tracing::warn!("failed to persist enable=true for container {id}: {error}");
                     }
                 }
-                return Ok(to_runtime_state(&info));
+                return Ok(self.build_runtime_state(&container, Some(&info)));
             }
             // Stale supervisor entry without a live process; clean it up.
             self.stop_supervisor_and_runtime(id).await.ok();
         }
 
+        // Manual start resets previous restart count and error state.
+        self.update_lifecycle(id, |lc| {
+            lc.restart_count = 0;
+            lc.restarting = false;
+            lc.next_restart_at = None;
+            lc.last_error = None;
+        });
+
         let started = self.launch_once(&mut container).await?;
-        let runtime_state = to_runtime_state(&started.state);
 
         if !container.enable {
             container.enable = true;
-            if let Err(error) = self.container_store.write(container, WriteMode::Update).await {
+            if let Err(error) =
+                self.container_store.write(container.clone(), WriteMode::Update).await
+            {
                 tracing::warn!("failed to persist enable=true for container {id}: {error}");
             }
         }
 
+        let runtime_state = self.build_runtime_state(&container, Some(&started.state));
         self.spawn_supervisor(id, started).await;
         Ok(runtime_state)
     }
@@ -540,19 +636,27 @@ impl LandscapeContainerService {
         &self,
         container: &mut Container,
     ) -> Result<StartedContainer, ContainerApiError> {
-        let image = self
-            .image_store
-            .load_local(&container.config.image)
-            .await
-            .map_err(|error| {
+        let image = match self.image_store.load_local(&container.config.image).await {
+            Ok(Some(img)) => img,
+            Ok(None) => {
+                self.update_lifecycle(container.id, |lc| {
+                    lc.last_error =
+                        Some(format!("image '{}' is not pulled locally", container.config.image));
+                });
+                return Err(ContainerApiError::ImageNotFound);
+            }
+            Err(error) => {
                 tracing::error!(
                     "failed to load local image '{}' for container {}: {error}",
                     container.config.image,
                     container.id
                 );
-                ContainerApiError::StartFailed
-            })?
-            .ok_or(ContainerApiError::ImageNotFound)?;
+                self.update_lifecycle(container.id, |lc| {
+                    lc.last_error = Some(format!("failed to load image: {error}"));
+                });
+                return Err(ContainerApiError::StartFailed);
+            }
+        };
 
         self.cleanup_native_flow_edge(container.id).await;
 
@@ -618,6 +722,9 @@ impl LandscapeContainerService {
         let attached =
             network::attach_container_network(&id_str, &attachment).await.map_err(|error| {
                 tracing::error!("failed to attach network for container {}: {error}", container.id);
+                self.update_lifecycle(container.id, |lc| {
+                    lc.last_error = Some(format!("network attach failed: {error}"));
+                });
                 ContainerApiError::NetworkFailed
             })?;
 
@@ -689,6 +796,14 @@ impl LandscapeContainerService {
                     )
                     .await;
                 }
+                let snapshot =
+                    ContainerLaunchSnapshot::from_container(container, image.manifest_digest);
+                self.update_lifecycle(container.id, |lc| {
+                    lc.restarting = false;
+                    lc.next_restart_at = None;
+                    lc.last_error = None;
+                    lc.launched = Some(snapshot);
+                });
                 Ok(started)
             }
             Err(error) => {
@@ -697,6 +812,10 @@ impl LandscapeContainerService {
                 }
                 let _ = network::detach_container_network(&id_str).await;
                 tracing::error!("failed to start container {}: {error}", container.id);
+                self.update_lifecycle(container.id, |lc| {
+                    lc.launched = None;
+                    lc.last_error = Some(error.to_string());
+                });
                 Err(ContainerApiError::StartFailed)
             }
         }
@@ -791,6 +910,10 @@ impl LandscapeContainerService {
                     1
                 };
                 current_exit_rx = None;
+                service.update_lifecycle(id, |lc| {
+                    lc.last_exit_code = Some(exit_code);
+                    lc.launched = None;
+                });
                 // Tear down the flow edge and container netns/veth now that it has exited.
                 service.cleanup_native_flow_edge(id).await;
                 let _ = network::detach_container_network(&id.to_string()).await;
@@ -827,6 +950,14 @@ impl LandscapeContainerService {
                     .saturating_mul(1u64 << failures.min(4))
                     .min(MAX_RESTART_BACKOFF_SECS);
                 failures = failures.saturating_add(1);
+
+                let next_at = (chrono::Utc::now() + chrono::Duration::seconds(delay_secs as i64))
+                    .to_rfc3339();
+                service.update_lifecycle(id, |lc| {
+                    lc.restarting = true;
+                    lc.restart_count = lc.restart_count.saturating_add(1);
+                    lc.next_restart_at = Some(next_at);
+                });
 
                 tracing::info!(
                     "container '{}' ({id}) exited with code {exit_code}; restarting in {delay_secs}s",
@@ -870,6 +1001,12 @@ impl LandscapeContainerService {
                 }
             }
 
+            service.update_lifecycle(id, |lc| {
+                lc.restarting = false;
+                lc.next_restart_at = None;
+                lc.launched = None;
+            });
+
             let mut map = service.supervisors.lock().await;
             if map.get(&id).is_some_and(|entry| entry.stop_tx.same_channel(&stop_tx_check)) {
                 map.remove(&id);
@@ -900,6 +1037,11 @@ impl LandscapeContainerService {
             });
         if stop_res.is_ok() {
             let _ = network::detach_container_network(&id.to_string()).await;
+            self.update_lifecycle(id, |lc| {
+                lc.restarting = false;
+                lc.next_restart_at = None;
+                lc.launched = None;
+            });
         }
         stop_res
     }
@@ -945,6 +1087,48 @@ impl LandscapeContainerService {
         let _guard = op_lock.lock().await;
         self.stop_container_locked(id, false).await?;
         self.start_container_locked(id).await
+    }
+
+    /// Stop the container (if active), wipe its persistent writable overlay
+    /// (`upper/` and `work/`), and optionally start it again. Persisted config,
+    /// bind mounts, and logs are preserved.
+    pub async fn reset_container_rootfs(
+        &self,
+        id: Uuid,
+        restart: bool,
+    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+        let op_lock = self.container_op_lock(id);
+        let _guard = op_lock.lock().await;
+
+        let container = self
+            .container_store
+            .find_by_id(id)
+            .await
+            .map_err(|error| {
+                tracing::error!("failed to look up container {id} before reset-rootfs: {error}");
+                ContainerApiError::StopFailed
+            })?
+            .ok_or(ContainerApiError::NotFound)?;
+
+        self.stop_supervisor_and_runtime(id).await?;
+        self.runtime.reset_rootfs(&id.to_string()).await.map_err(|error| {
+            tracing::error!("failed to reset writable rootfs for container {id}: {error}");
+            ContainerApiError::RemoveFailed
+        })?;
+        self.update_lifecycle(id, |lc| {
+            lc.restart_count = 0;
+            lc.last_exit_code = None;
+            lc.last_error = None;
+            lc.restarting = false;
+            lc.next_restart_at = None;
+            lc.launched = None;
+        });
+
+        if restart {
+            self.start_container_locked(id).await
+        } else {
+            Ok(self.build_runtime_state(&container, None))
+        }
     }
 
     pub async fn container_logs(
@@ -1023,6 +1207,7 @@ impl LandscapeContainerService {
         };
 
         let flow_edge_active = self.flow_edges.lock().await.contains_key(&id);
+        let upper_size_bytes = self.runtime.upper_size_bytes(&id_str).await;
 
         Ok(ContainerInspect {
             container: detail.container,
@@ -1030,6 +1215,7 @@ impl LandscapeContainerService {
             network,
             resources,
             flow_edge_active,
+            upper_size_bytes,
         })
     }
 
@@ -1471,5 +1657,48 @@ fn to_runtime_state(info: &ContainerStateInfo) -> ContainerRuntimeState {
         status,
         pid: info.pid,
         created: info.created.clone(),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContainerLaunchSnapshot;
+    use landscape_common::system::container::{Container, ContainerConfig};
+
+    #[test]
+    fn launch_snapshot_ignores_remark_but_detects_config_and_image_digest_drift() {
+        let mut container = Container {
+            id: uuid::Uuid::new_v4(),
+            enable: true,
+            config: ContainerConfig {
+                name: "demo".to_string(),
+                image: "alpine:latest".to_string(),
+                ..Default::default()
+            },
+            network_mode: landscape_common::system::container::ContainerNetworkMode::None,
+            network_id: None,
+            ipv4: None,
+            host_ipv4: None,
+            mac: None,
+            remark: "old".to_string(),
+            update_at: 0.0,
+        };
+        let digest_v1 = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let digest_v2 = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        let snap = ContainerLaunchSnapshot::from_container(&container, digest_v1.to_string());
+
+        assert!(!snap.differs_from(&container, Some(digest_v1)));
+
+        // Non-runtime metadata change must not trigger needs_restart.
+        container.remark = "updated remark".to_string();
+        assert!(!snap.differs_from(&container, Some(digest_v1)));
+
+        // Image tag updated to a newer digest triggers needs_restart.
+        assert!(snap.differs_from(&container, Some(digest_v2)));
+
+        // Runtime config change triggers needs_restart.
+        container.config.env.insert("FOO".to_string(), "bar".to_string());
+        assert!(snap.differs_from(&container, Some(digest_v1)));
     }
 }

@@ -32,6 +32,7 @@ pub fn get_container_paths() -> OpenApiRouter<LandscapeApp> {
         .routes(routes!(start_container))
         .routes(routes!(stop_container))
         .routes(routes!(restart_container))
+        .routes(routes!(reset_container_rootfs))
         .routes(routes!(get_container_logs))
         .routes(routes!(inspect_container))
         // Container networks
@@ -198,6 +199,32 @@ async fn restart_container(
     Path(id): Path<Uuid>,
 ) -> LandscapeApiResult<ContainerRuntimeState> {
     let runtime = state.container_service.restart_container(id).await?;
+    LandscapeApiResp::success(runtime)
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ResetRootfsQuery {
+    #[serde(default)]
+    restart: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/containers/{id}/reset-rootfs",
+    tag = "Container",
+    operation_id = "reset_container_rootfs",
+    params(
+        ("id" = Uuid, Path, description = "Container ID"),
+        ("restart" = Option<bool>, Query, description = "Start the container again after wiping its writable layer")
+    ),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerRuntimeState>))
+)]
+async fn reset_container_rootfs(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ResetRootfsQuery>,
+) -> LandscapeApiResult<ContainerRuntimeState> {
+    let runtime = state.container_service.reset_container_rootfs(id, query.restart).await?;
     LandscapeApiResp::success(runtime)
 }
 

@@ -64,7 +64,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     bundle::{
-        self, BundleOptions, remove_container_dir, teardown_runtime_dir, validate_container_id,
+        self, BundleOptions, dir_disk_usage_bytes, remove_container_dir, reset_writable_layer,
+        teardown_runtime_dir, validate_container_id,
     },
     error::{ContainerError, ContainerResult},
     image::PulledImage,
@@ -681,6 +682,41 @@ impl ContainerRuntime {
         })
         .await
         .map_err(|_| ContainerError::Runtime("container stop cleanup panicked".to_string()))?
+    }
+
+    /// Return the on-disk bundle directory for `container_id` after validating
+    /// the identifier.
+    pub fn bundle_dir(&self, container_id: &str) -> ContainerResult<PathBuf> {
+        validate_container_id(container_id)?;
+        Ok(self.bundles_dir().join(container_id))
+    }
+
+    /// Delete the container's persistent writable overlay (`upper/` and `work/`),
+    /// preserving its logs and configuration. Refuses if the container is running.
+    pub async fn reset_rootfs(&self, container_id: &str) -> ContainerResult<()> {
+        validate_container_id(container_id)?;
+        let lock = self.container_lock(container_id);
+        let _guard = lock.lock().await;
+
+        let is_running =
+            self.running.lock().unwrap_or_else(|e| e.into_inner()).contains_key(container_id);
+        if is_running {
+            return Err(ContainerError::Runtime(format!(
+                "container '{container_id}' is still running; stop it before resetting rootfs"
+            )));
+        }
+
+        let bundle_dir = self.bundles_dir().join(container_id);
+        tokio::task::spawn_blocking(move || reset_writable_layer(&bundle_dir))
+            .await
+            .map_err(|_| ContainerError::Runtime("reset_rootfs task panicked".to_string()))?
+    }
+
+    /// Compute total regular-file bytes in the container's writable `upper/`
+    /// directory. Returns `None` if `upper/` does not exist.
+    pub async fn upper_size_bytes(&self, container_id: &str) -> Option<u64> {
+        let upper = self.bundle_dir(container_id).ok()?.join("upper");
+        tokio::task::spawn_blocking(move || dir_disk_usage_bytes(&upper)).await.ok().flatten()
     }
 
     /// Permanently remove a container, its persistent `upper/` writable layer,
@@ -1573,5 +1609,28 @@ mod tests {
             assert_eq!(libc::ioctl(inner_m.as_raw_fd(), libc::TIOCGWINSZ, &mut got), 0);
             assert_eq!((got.ws_row, got.ws_col), (42, 132));
         }
+    }
+
+    #[tokio::test]
+    async fn reset_rootfs_clears_upper_and_keeps_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = super::ContainerRuntime::new(root.path()).unwrap();
+        let id = "reset-test";
+        let bundle = rt.bundle_dir(id).unwrap();
+        let upper = bundle.join("upper");
+        let work = bundle.join("work");
+        let log_dir = rt.container_log_dir(id);
+        std::fs::create_dir_all(&upper).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(upper.join("state.bin"), b"1234567890").unwrap();
+        std::fs::write(log_dir.join(super::ACTIVE_LOG_FILE), b"keep-me\n").unwrap();
+
+        assert_eq!(rt.upper_size_bytes(id).await, Some(10));
+        rt.reset_rootfs(id).await.unwrap();
+        assert_eq!(rt.upper_size_bytes(id).await, None);
+        assert!(!upper.exists());
+        assert!(!work.exists());
+        assert_eq!(rt.logs(id, None).await, "keep-me\n");
     }
 }

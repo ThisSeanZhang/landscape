@@ -652,6 +652,7 @@ mod tests {
     fn container_image_paths_are_registered() {
         let spec = build_full_openapi_spec();
         for path in [
+            "/api/v1/container/containers/{id}/reset-rootfs",
             "/api/v1/container/images",
             "/api/v1/container/images/pull",
             "/api/v1/container/images/gc",

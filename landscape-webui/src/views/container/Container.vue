@@ -243,6 +243,7 @@ function statusTagType(
   switch (status) {
     case "running":
       return "success";
+    case "restarting":
     case "paused":
       return "warning";
     case "creating":
@@ -256,6 +257,7 @@ function statusTagType(
 function isContainerActive(status: ContainerRunStatus): boolean {
   return (
     status === "running" ||
+    status === "restarting" ||
     status === "paused" ||
     status === "creating" ||
     status === "created"
@@ -849,6 +851,18 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                         >
                           {{ t(`container.status.${detail.runtime.status}`) }}
                         </n-tag>
+                        <n-tooltip v-if="detail.runtime.needs_restart">
+                          <template #trigger>
+                            <n-tag
+                              size="small"
+                              :bordered="false"
+                              type="warning"
+                            >
+                              {{ t("container.container.needs_restart") }}
+                            </n-tag>
+                          </template>
+                          {{ t("container.container.needs_restart_hint") }}
+                        </n-tooltip>
                         <n-tag
                           v-if="detail.container.enable === false"
                           size="small"
@@ -899,6 +913,38 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                         <n-text code>{{ detail.runtime.pid }}</n-text>
                       </n-descriptions-item>
                       <n-descriptions-item
+                        v-if="
+                          detail.runtime.status === 'restarting' ||
+                          (detail.runtime.status === 'stopped' &&
+                            detail.runtime.last_exit_code !== undefined &&
+                            detail.runtime.last_exit_code !== 0)
+                        "
+                        :label="t('container.inspect.last_exit_code')"
+                      >
+                        <n-text type="warning" style="font-size: 12px">
+                          {{
+                            detail.runtime.status === "restarting"
+                              ? t("container.container.restarting_hint", {
+                                  count: detail.runtime.restart_count ?? 1,
+                                  code: detail.runtime.last_exit_code ?? "?",
+                                })
+                              : t("container.container.last_exit_code", {
+                                  code: detail.runtime.last_exit_code,
+                                })
+                          }}
+                        </n-text>
+                      </n-descriptions-item>
+                      <n-descriptions-item
+                        v-if="detail.runtime.last_error"
+                        :label="t('container.inspect.last_error')"
+                      >
+                        <n-ellipsis style="max-width: 240px">
+                          <n-text type="error" style="font-size: 12px">
+                            {{ detail.runtime.last_error }}
+                          </n-text>
+                        </n-ellipsis>
+                      </n-descriptions-item>
+                      <n-descriptions-item
                         v-if="detail.container.remark"
                         :label="t('container.container.remark')"
                       >
@@ -931,6 +977,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                           <n-button
                             v-if="
                               detail.runtime.status === 'running' ||
+                              detail.runtime.status === 'restarting' ||
                               detail.runtime.status === 'paused'
                             "
                             size="tiny"
@@ -1182,6 +1229,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
       v-model:show="showInspectDrawer"
       :container-id="inspectContainerId"
       :container-name="inspectContainerName"
+      @updated="refreshContainers(true)"
     />
 
     <ContainerShellModal />

@@ -51,6 +51,27 @@ pub struct MountSpec {
     pub target: String,
     #[serde(default)]
     pub readonly: bool,
+    /// Create the host source directory automatically if it does not exist.
+    #[serde(default)]
+    pub create_source: bool,
+}
+
+/// An in-memory tmpfs mount inside the container (useful with `readonly_rootfs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TmpfsMountSpec {
+    pub target: String,
+    /// Optional size limit in bytes (e.g. `67108864` for 64 MiB).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub size_bytes: Option<u64>,
+    /// Optional octal permission mode (e.g. `"1777"` or `"0755"`).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub mode: Option<String>,
+    /// Mount with `noexec`.
+    #[serde(default)]
+    pub noexec: bool,
 }
 
 fn default_true() -> bool {
@@ -161,6 +182,24 @@ pub struct ContainerConfig {
     pub env: HashMap<String, String>,
     #[serde(default)]
     pub mounts: Vec<MountSpec>,
+    /// Optional custom tmpfs mounts (e.g. `/tmp`, `/run`).
+    #[serde(default)]
+    pub tmpfs: Vec<TmpfsMountSpec>,
+    /// Custom container hostname (defaults to container `name`).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub hostname: Option<String>,
+    /// Custom working directory inside the container (must be absolute; defaults to image `WorkingDir` or `/`).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub working_dir: Option<String>,
+    /// Custom `/dev/shm` size in bytes (defaults to 64 MiB).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub shm_size_bytes: Option<u64>,
+    /// Bind-mount host `/etc/localtime` read-only into the container when present.
+    #[serde(default)]
+    pub sync_timezone: bool,
     #[serde(default)]
     pub labels: HashMap<String, String>,
     #[serde(default)]
@@ -196,6 +235,7 @@ pub enum ContainerRunStatus {
     Creating,
     Created,
     Running,
+    Restarting,
     Paused,
 }
 
@@ -210,6 +250,29 @@ pub struct ContainerRuntimeState {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub created: Option<String>,
+    /// Number of automatic supervisor restarts since the last manual start.
+    #[serde(default)]
+    pub restart_count: u32,
+    /// Exit code from the most recent process exit, if observed.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub last_exit_code: Option<i32>,
+    /// Most recent start/restart failure message, if any.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub last_error: Option<String>,
+    /// RFC 3339 timestamp of the next scheduled supervisor restart while `status == restarting`.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub next_restart_at: Option<String>,
+    /// True when the running container's configuration or image digest differs
+    /// from the current persisted configuration / local image tag.
+    #[serde(default)]
+    pub needs_restart: bool,
+    /// Manifest digest of the image currently running in this container.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub running_image_digest: Option<String>,
 }
 
 /// Combined persisted configuration + live runtime state of a managed container.
@@ -295,4 +358,8 @@ pub struct ContainerInspect {
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub resources: Option<ContainerInspectResources>,
     pub flow_edge_active: bool,
+    /// Disk usage of the container's persistent writable overlay (`upper/`) in bytes.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    pub upper_size_bytes: Option<u64>,
 }
