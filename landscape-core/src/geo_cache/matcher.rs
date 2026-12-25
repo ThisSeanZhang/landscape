@@ -166,6 +166,8 @@ pub struct DomainMatcher {
     names: NameIndex,
     keyword_ac: Option<AhoCorasick>,
     regex_set: Option<RegexSet>,
+    /// Names matched here are never matched by the rules above.
+    exceptions: Option<Box<DomainMatcher>>,
 }
 
 /// Both manual rules and borrowed SQLite batches feed this builder. Only
@@ -249,6 +251,7 @@ impl MatcherBuilder {
             regex_set: parts
                 .regex_set
                 .map_err(|error| format!("failed to build regex set: {error}"))?,
+            exceptions: None,
         };
         // An empty exclusion set would turn an inverse GeoKey into a wildcard.
         Ok((!matcher.is_empty()).then_some(matcher))
@@ -282,7 +285,13 @@ impl DomainMatcher {
                 tracing::error!(%error, "failed to build manual DNS regex set");
                 None
             }),
+            exceptions: None,
         }
+    }
+
+    pub(super) fn with_exceptions(mut self, exceptions: Option<DomainMatcher>) -> Self {
+        self.exceptions = exceptions.map(Box::new);
+        self
     }
 
     /// True when no effective rules survived normalization and compilation.
@@ -295,9 +304,10 @@ impl DomainMatcher {
     /// Only borrow suffixes at label boundaries. No reversed names or
     /// per-query collections are needed.
     pub fn is_match_normalized(&self, normalized: &str) -> bool {
-        self.names.is_match(normalized)
+        (self.names.is_match(normalized)
             || self.keyword_ac.as_ref().is_some_and(|ac| ac.is_match(normalized))
-            || self.regex_set.as_ref().is_some_and(|set| set.is_match(normalized))
+            || self.regex_set.as_ref().is_some_and(|set| set.is_match(normalized)))
+            && !self.exceptions.as_ref().is_some_and(|rules| rules.is_match_normalized(normalized))
     }
 }
 

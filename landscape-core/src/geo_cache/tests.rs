@@ -776,6 +776,57 @@ fn rows_with_oversized_regex_set(regex_attributes: &[&str]) -> Vec<SiteRuleRow> 
 }
 
 #[tokio::test]
+async fn exceptions_apply_to_every_attribute_filter_of_their_key() {
+    use DomainMatchType::{Domain, Full};
+
+    let repo = repo().await;
+    let rows = vec![
+        rule("ads.example", Domain, &["ads"]),
+        rule("other.example", Domain, &["other"]),
+        rule("good.ads.example", Domain, &["@@"]),
+        rule("one.ads.example", Full, &["@@"]),
+    ];
+    repo.replace_by_name("geosite", "TEST", "v1", rows).await.unwrap();
+    let registry = SiteMatcherRegistry::new(repo.clone());
+
+    for attribute in [None, Some("ads")] {
+        let matcher = registry.get_or_build(&geo_key(attribute)).await.unwrap();
+        for (domain, matched) in [
+            ("ads.example", true),
+            ("bad.ads.example", true),
+            ("good.ads.example", false),
+            ("a.good.ads.example", false),
+            ("one.ads.example", false),
+            ("a.one.ads.example", true),
+        ] {
+            assert_eq!(matcher.is_match_normalized(domain), matched, "{attribute:?} {domain}");
+        }
+    }
+
+    // Exceptions alone select nothing, so an inverse reference stays inactive.
+    let only = vec![rule("good.ads.example", Domain, &["@@"])];
+    repo.replace_by_name("geosite", "TEST", "v2", only).await.unwrap();
+    assert_eq!(registry.reconcile().await, changed_test_key());
+    for attribute in [None, Some("ads"), Some("@@")] {
+        assert!(registry.get_or_build(&geo_key(attribute)).await.is_none(), "{attribute:?}");
+    }
+}
+
+#[tokio::test]
+async fn exceptions_that_fail_to_compile_keep_the_previous_matcher() {
+    let repo = repo().await;
+    write_entry(&repo, "TEST", "v1", vec![geo_value("old.example", &[])]).await;
+    let registry = SiteMatcherRegistry::new(repo.clone());
+    let old = registry.get_or_build(&geo_key(None)).await.unwrap();
+
+    let rows = rows_with_oversized_regex_set(&["@@"]);
+    repo.replace_by_name("geosite", "TEST", "v2", rows).await.unwrap();
+    assert!(registry.reconcile().await.is_empty());
+    let kept = registry.get_or_build(&geo_key(None)).await.unwrap();
+    assert!(Arc::ptr_eq(&old, &kept));
+}
+
+#[tokio::test]
 async fn combined_regex_failure_preserves_matcher_and_retries_same_hash() {
     let pool = GeoCacheDatabase::site_mem().await;
     let repo = SiteCacheRepository::new(pool.clone());
@@ -1077,9 +1128,8 @@ async fn geo_picker_search_filters_and_ranks_before_limiting() {
 async fn geo_picker_attributes_are_distinct_and_scoped_to_the_entry() {
     let repo = repo().await;
     let row = |attrs: &[&str]| rule("aaa.example", DomainMatchType::Domain, attrs);
-    repo.replace_by_name("xxx", "AAA", "h1", vec![row(&["aaa", "bbb"]), row(&["bbb"]), row(&[])])
-        .await
-        .unwrap();
+    let rows = vec![row(&["aaa", "bbb"]), row(&["bbb"]), row(&[]), row(&["@@"])];
+    repo.replace_by_name("xxx", "AAA", "h1", rows).await.unwrap();
     repo.replace_by_name("yyy", "AAA", "h2", vec![row(&["zzz"])]).await.unwrap();
     let attrs = repo
         .list_attributes(&GeoFileCacheKey { name: "xxx".into(), key: "aaa".into() })
