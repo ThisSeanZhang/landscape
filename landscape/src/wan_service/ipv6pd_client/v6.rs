@@ -769,14 +769,17 @@ fn lease_projection(iapd: &v6::IAPD, wan_addr: Option<Ipv6Addr>) -> Option<PdLea
 fn pd_runtime_projection(status: &IpV6PdState, wan_addr: Option<Ipv6Addr>) -> PdRuntime {
     match status {
         IpV6PdState::Solicit { .. } | IpV6PdState::Confirm => PdRuntime::Soliciting,
-        IpV6PdState::Request { .. } => PdRuntime::Requesting,
+        IpV6PdState::Request { origin: RequestOrigin::Advertise, .. } => PdRuntime::Requesting,
         IpV6PdState::Bound { iapd, .. } => {
             lease_projection(iapd, wan_addr).map_or(PdRuntime::Soliciting, PdRuntime::Bound)
         }
-        IpV6PdState::Renew { iapd, .. } | IpV6PdState::WaitToRebind { iapd, .. } => {
+        IpV6PdState::Renew { iapd, .. }
+        | IpV6PdState::WaitToRebind { iapd, .. }
+        | IpV6PdState::Request { iapd, origin: RequestOrigin::Renew(_), .. } => {
             lease_projection(iapd, wan_addr).map_or(PdRuntime::Soliciting, PdRuntime::Renewing)
         }
-        IpV6PdState::Rebind { iapd, .. } => {
+        IpV6PdState::Rebind { iapd, .. }
+        | IpV6PdState::Request { iapd, origin: RequestOrigin::Rebind(_), .. } => {
             lease_projection(iapd, wan_addr).map_or(PdRuntime::Soliciting, PdRuntime::Rebinding)
         }
         IpV6PdState::Release { .. } | IpV6PdState::Decline | IpV6PdState::Stop => {
@@ -836,7 +839,20 @@ fn lease_remaining(status: &IpV6PdState, now: Instant) -> Option<LeaseRemaining>
     } else {
         ((base / 2).max(1), ((u64::from(base) * 4 / 5) as u32).max(1))
     };
-    let t2 = if iapd.t2 == 0 { default_t2.max(iapd.t1) } else { iapd.t2 }.min(valid);
+    let t2 = if iapd.t2 == 0 {
+        if iapd.t1 < default_t2 {
+            default_t2
+        } else if iapd.t1 < base {
+            iapd.t1.saturating_add(((base - iapd.t1) / 2).max(1))
+        } else if iapd.t1 < valid {
+            iapd.t1.saturating_add(((valid - iapd.t1) / 2).max(1))
+        } else {
+            valid
+        }
+    } else {
+        iapd.t2
+    }
+    .min(valid);
     let t1 = if iapd.t1 == 0 { default_t1 } else { iapd.t1 }.min(t2);
     let elapsed = now.saturating_duration_since(*bound_time);
     let remaining = |seconds| match seconds {
@@ -1180,27 +1196,80 @@ fn apply_pd_message(
     msg: &Message,
     msg_addr: SocketAddr,
 ) -> Option<PdUpdate> {
-    if !status.can_handle_message(&msg.msg_type())
-        || msg.xid_num() != status.get_xid()
-        || !status.check_service_id(msg)
-        || status_code(msg.opts())? != v6::Status::Success
-    {
+    if !status.can_handle_message(&msg.msg_type()) {
+        tracing::debug!(
+            state = state_label(status),
+            message_type = ?msg.msg_type(),
+            from = %msg_addr,
+            "Ignoring DHCPv6 PD message not valid for current state"
+        );
         return None;
     }
-    let [DhcpOption::ClientId(client_id)] = msg.opts().get_all(OptionCode::ClientId)? else {
+    if msg.xid_num() != status.get_xid() {
+        tracing::debug!(
+            state = state_label(status),
+            expected_xid = status.get_xid(),
+            received_xid = msg.xid_num(),
+            from = %msg_addr,
+            "Ignoring DHCPv6 PD message with unmatched xid"
+        );
         return None;
-    };
-    let [DhcpOption::ServerId(service_id)] = msg.opts().get_all(OptionCode::ServerId)? else {
+    }
+    let Some([DhcpOption::ClientId(client_id)]) = msg.opts().get_all(OptionCode::ClientId) else {
+        tracing::debug!(
+            state = state_label(status),
+            from = %msg_addr,
+            "Ignoring DHCPv6 PD message without a single ClientId"
+        );
         return None;
     };
     if my_client_id != client_id {
+        tracing::debug!(
+            state = state_label(status),
+            from = %msg_addr,
+            "Ignoring DHCPv6 PD message for another client"
+        );
         return None;
+    }
+    let Some([DhcpOption::ServerId(service_id)]) = msg.opts().get_all(OptionCode::ServerId) else {
+        tracing::warn!(
+            state = state_label(status),
+            from = %msg_addr,
+            "Ignoring DHCPv6 PD message without a single ServerId"
+        );
+        return None;
+    };
+    if !status.check_service_id(msg) {
+        tracing::warn!(
+            state = state_label(status),
+            from = %msg_addr,
+            server_id = ?service_id,
+            "Ignoring DHCPv6 PD message with empty or unexpected ServerId"
+        );
+        return None;
+    }
+    match status_code(msg.opts()) {
+        Some(v6::Status::Success) => {}
+        other => {
+            tracing::warn!(
+                state = state_label(status),
+                from = %msg_addr,
+                status_code = ?other,
+                "Ignoring DHCPv6 PD message with non-success top-level StatusCode"
+            );
+            return None;
+        }
     }
     // The socket and timer can become ready in the same select! iteration.
     // A late Reply cannot extend an exchange whose deadline has passed.
     let now = Instant::now();
     let remaining = lease_remaining(status, now);
     if remaining.is_some_and(|lease| lease.exchange_remaining(status).is_zero()) {
+        tracing::debug!(
+            state = state_label(status),
+            from = %msg_addr,
+            "Ignoring late DHCPv6 PD message after exchange deadline"
+        );
         return None;
     }
     let expected_id = match status {
@@ -1213,7 +1282,7 @@ fn apply_pd_message(
     };
     // Discard reversed timers. During Solicit, skip offers without a usable
     // prefix and leave the retransmission timer running (RFC 9915 §18.2.9).
-    let iapd = msg.opts().iter().find_map(|opt| match opt {
+    let Some(iapd) = msg.opts().iter().find_map(|opt| match opt {
         DhcpOption::IAPD(pd)
             if (pd.t2 == 0 || pd.t1 <= pd.t2)
                 && expected_id.map_or_else(|| active_prefix(pd).is_some(), |id| id == pd.id) =>
@@ -1221,31 +1290,69 @@ fn apply_pd_message(
             Some(pd)
         }
         _ => None,
-    })?;
+    }) else {
+        tracing::warn!(
+            state = state_label(status),
+            from = %msg_addr,
+            ?expected_id,
+            "Ignoring DHCPv6 PD message without a matching valid IA_PD"
+        );
+        return None;
+    };
     let server_unicast = extract_server_unicast(msg);
-    let request = match (status_code(&iapd.opts)?, &*status) {
-        (v6::Status::Success, IpV6PdState::Solicit { .. }) => {
+    let ia_status = status_code(&iapd.opts);
+    let request = match (ia_status, &*status) {
+        (Some(v6::Status::Success), IpV6PdState::Solicit { .. }) => {
             Some((iapd, RequestOrigin::Advertise))
         }
-        (v6::Status::Success, _) => None,
+        (Some(v6::Status::Success), _) => None,
         (
-            v6::Status::NoPrefixAvail,
+            Some(v6::Status::NoPrefixAvail),
             IpV6PdState::Request { origin: RequestOrigin::Advertise, .. },
         ) => {
+            tracing::warn!(
+                state = state_label(status),
+                from = %msg_addr,
+                ia_id = iapd.id,
+                "DHCPv6 PD Request rejected with NoPrefixAvail; backing off to Solicit"
+            );
             *status = IpV6PdState::init_status();
             return Some(PdUpdate::Retry);
         }
         // NoBinding can arrive with an empty IA_PD. Request our existing
         // prefix from the responding server, including after a Rebind.
         (
-            v6::Status::NoBinding,
+            Some(v6::Status::NoBinding),
             IpV6PdState::Renew { iapd, bound_time, .. }
             | IpV6PdState::WaitToRebind { iapd, bound_time, .. },
-        ) => Some((iapd, RequestOrigin::Renew(*bound_time))),
-        (v6::Status::NoBinding, IpV6PdState::Rebind { iapd, bound_time, .. }) => {
+        ) => {
+            tracing::warn!(
+                state = state_label(status),
+                from = %msg_addr,
+                ia_id = iapd.id,
+                "DHCPv6 PD server returned NoBinding during Renew; sending recovery Request"
+            );
+            Some((iapd, RequestOrigin::Renew(*bound_time)))
+        }
+        (Some(v6::Status::NoBinding), IpV6PdState::Rebind { iapd, bound_time, .. }) => {
+            tracing::warn!(
+                state = state_label(status),
+                from = %msg_addr,
+                ia_id = iapd.id,
+                "DHCPv6 PD server returned NoBinding during Rebind; sending recovery Request"
+            );
             Some((iapd, RequestOrigin::Rebind(*bound_time)))
         }
-        _ => return None,
+        _ => {
+            tracing::warn!(
+                state = state_label(status),
+                from = %msg_addr,
+                ia_id = iapd.id,
+                status_code = ?ia_status,
+                "Ignoring DHCPv6 PD IA_PD with error StatusCode"
+            );
+            return None;
+        }
     };
     if let Some((iapd, origin)) = request {
         *status = IpV6PdState::Request {
@@ -1263,9 +1370,33 @@ fn apply_pd_message(
     let retirement = remaining.and_then(|lease| plan_prefix_retirement(status, iapd, lease.valid));
     let Some(prefix) = active_prefix(iapd) else {
         let update = match retirement {
-            Some(PrefixRetirement::Remove) => PdUpdate::Expired,
-            Some(PrefixRetirement::Deprecate(_)) => return None,
-            None => PdUpdate::Retry,
+            Some(PrefixRetirement::Remove) => {
+                tracing::warn!(
+                    state = state_label(status),
+                    from = %msg_addr,
+                    ia_id = iapd.id,
+                    "DHCPv6 PD server withdrew active prefix (valid_lifetime=0)"
+                );
+                PdUpdate::Expired
+            }
+            Some(PrefixRetirement::Deprecate(_)) => {
+                tracing::warn!(
+                    state = state_label(status),
+                    from = %msg_addr,
+                    ia_id = iapd.id,
+                    "Ignoring DHCPv6 PD Reply without active prefix or matching withdrawal"
+                );
+                return None;
+            }
+            None => {
+                tracing::warn!(
+                    state = state_label(status),
+                    from = %msg_addr,
+                    ia_id = iapd.id,
+                    "DHCPv6 PD Request Reply contained no usable prefix; backing off to Solicit"
+                );
+                PdUpdate::Retry
+            }
         };
         *status = IpV6PdState::init_status();
         return Some(update);
@@ -1695,7 +1826,9 @@ mod tests {
             (0, 95, 100, 200, 50, 95),
             (75, 0, 100, 200, 75, 80),
             (0, 40, 100, 200, 40, 40),
-            (90, 0, 100, 200, 90, 90),
+            (80, 0, 100, 200, 80, 90),
+            (90, 0, 100, 200, 90, 95),
+            (100, 0, 100, 200, 100, 150),
             (300, 400, 100, 200, 200, 200),
             (0, 0, 1, 1, 1, 1),
             (0, 0, 0, 30, 15, 24),
@@ -2331,6 +2464,46 @@ mod tests {
             origin: RequestOrigin::Advertise,
         };
         assert!(matches!(pd_runtime_projection(&request, None), PdRuntime::Requesting));
+
+        let renew_recovery = IpV6PdState::Request {
+            xid: 1,
+            service_id: Vec::new(),
+            iapd: iapd(4, 8, 30),
+            service_sock: "[::1]:547".parse().unwrap(),
+            server_unicast: None,
+            send_times: 0,
+            origin: RequestOrigin::Renew(Instant::now()),
+        };
+        assert_eq!(
+            pd_runtime_projection(&renew_recovery, Some(wan_ip)),
+            PdRuntime::Renewing(PdLease {
+                prefix_ip: "2001:db8:1200::".parse().unwrap(),
+                prefix_len: 56,
+                valid_secs: 30,
+                preferred_secs: 30,
+                wan_ip: Some(wan_ip),
+            })
+        );
+
+        let rebind_recovery = IpV6PdState::Request {
+            xid: 1,
+            service_id: Vec::new(),
+            iapd: iapd(4, 8, 30),
+            service_sock: "[::1]:547".parse().unwrap(),
+            server_unicast: None,
+            send_times: 0,
+            origin: RequestOrigin::Rebind(Instant::now()),
+        };
+        assert_eq!(
+            pd_runtime_projection(&rebind_recovery, Some(wan_ip)),
+            PdRuntime::Rebinding(PdLease {
+                prefix_ip: "2001:db8:1200::".parse().unwrap(),
+                prefix_len: 56,
+                valid_secs: 30,
+                preferred_secs: 30,
+                wan_ip: Some(wan_ip),
+            })
+        );
 
         let bound = IpV6PdState::Bound {
             xid: 1,
