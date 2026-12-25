@@ -5,12 +5,23 @@ use std::{
 };
 
 use landscape_common::domain::dns::rule::DomainMatchType;
-use landscape_common::domain::geo::{GeoError, GeoServiceError, GeoSiteFileConfig};
+use landscape_common::domain::geo::{
+    GEO_SITE_EXCEPTION_ATTRIBUTE, GeoError, GeoServiceError, GeoSiteFileConfig,
+};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AdguardRule {
     pub match_type: DomainMatchType,
     pub value: String,
+}
+
+/// Rules that cancel blocking rules anywhere in the same list.
+#[derive(Debug, Default)]
+pub struct AdguardNegativeRules {
+    /// `@@` rules.
+    exceptions: Vec<AdguardRule>,
+    /// Blocking rules turned off by `$badfilter`.
+    disabled: HashSet<AdguardRule>,
 }
 
 fn adguard_modifier_name(modifier: &str) -> Option<String> {
@@ -45,7 +56,7 @@ fn modifiers_are_dns_safe(modifiers: &str) -> bool {
         return false;
     };
 
-    names.iter().all(|name| matches!(name.as_str(), "important" | "reason" | "noop"))
+    names.iter().all(|name| matches!(name.as_str(), "important" | "reason" | "noop" | "badfilter"))
 }
 
 fn extract_adguard_modifiers(line: &str) -> Option<&str> {
@@ -82,8 +93,10 @@ fn parse_hosts_line_domains(line: &str) -> Vec<&str> {
 /// Extract domain from `||domain^...` rules.
 /// Returns (domain, optional_modifiers_string).
 fn parse_adguard_domain_rule(line: &str) -> Option<(&str, Option<&str>)> {
-    let line = line.strip_prefix("||")?;
+    parse_domain_and_modifiers(line.strip_prefix("||")?)
+}
 
+fn parse_domain_and_modifiers(line: &str) -> Option<(&str, Option<&str>)> {
     let domain_end = line.find(['^', '$']).unwrap_or(line.len());
     let domain = &line[..domain_end];
 
@@ -93,6 +106,8 @@ fn parse_adguard_domain_rule(line: &str) -> Option<(&str, Option<&str>)> {
 
     let modifiers = if domain_end < line.len() && line.as_bytes()[domain_end] == b'^' {
         let after_caret = &line[domain_end + 1..];
+        // A hostname always ends at `^`, so an end anchor adds nothing.
+        let after_caret = after_caret.strip_prefix('|').unwrap_or(after_caret);
         if after_caret.is_empty() { None } else { Some(after_caret.strip_prefix('$')?) }
     } else if domain_end < line.len() && line.as_bytes()[domain_end] == b'$' {
         Some(&line[domain_end + 1..])
@@ -105,23 +120,6 @@ fn parse_adguard_domain_rule(line: &str) -> Option<(&str, Option<&str>)> {
     }
 
     Some((domain, modifiers))
-}
-
-/// Extract domain from `|https://domain|` rules (exact/full match).
-fn parse_adguard_full_rule(line: &str) -> Option<&str> {
-    let line = line.strip_prefix('|')?;
-    let line = line.strip_prefix("https://").or_else(|| line.strip_prefix("http://"))?;
-    let domain = line.strip_suffix('|')?;
-
-    if domain.contains('/') || domain.contains('?') || domain.contains('#') || domain.contains(':')
-    {
-        return None;
-    }
-
-    if is_valid_dns_domain(domain) {
-        return Some(domain);
-    }
-    None
 }
 
 fn parse_bare_domain_rule(line: &str) -> Option<(&str, Option<&str>)> {
@@ -138,62 +136,21 @@ fn parse_bare_domain_rule(line: &str) -> Option<(&str, Option<&str>)> {
     if is_bare_domain(domain) { Some((domain, modifiers)) } else { None }
 }
 
-fn extract_leading_dns_domain(line: &str) -> Option<&str> {
-    let domain_end = line
-        .find(|c: char| {
-            c.is_ascii_whitespace()
-                || matches!(c, '/' | '?' | '#' | ':' | '@' | '$' | '^' | '|' | '*')
-        })
-        .unwrap_or(line.len());
-    let domain = &line[..domain_end];
-
-    if is_valid_dns_domain(domain) { Some(domain) } else { None }
-}
-
-fn extract_http_rule_host(line: &str) -> Option<&str> {
-    let line = line.strip_prefix('|').unwrap_or(line);
-    let line = line.strip_prefix("https://").or_else(|| line.strip_prefix("http://"))?;
-    let host_end = line
-        .find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '?' | '#' | ':' | '|' | '$'))
-        .unwrap_or(line.len());
-    let host = &line[..host_end];
-
-    if is_valid_dns_domain(host) { Some(host) } else { None }
-}
-
-/// Extract an approximate domain from negative rules (`@@` / `$badfilter`).
-/// Negative rules are used only to remove overlapping positive candidates.
-fn parse_adguard_negative_overlap_rule(line: &str) -> Option<AdguardRule> {
-    if let Some(line) = line.strip_prefix("||") {
-        let domain_end = line
-            .find(|c: char| {
-                c.is_ascii_whitespace() || matches!(c, '^' | '$' | '/' | '?' | '#' | ':')
-            })
-            .unwrap_or(line.len());
-        let domain = &line[..domain_end];
-        if is_valid_dns_domain(domain) {
-            return Some(AdguardRule {
-                match_type: DomainMatchType::Domain,
-                value: domain.to_ascii_lowercase(),
-            });
-        }
-    }
-
-    if let Some(domain) = parse_adguard_full_rule(line).or_else(|| extract_http_rule_host(line)) {
-        return Some(AdguardRule {
-            match_type: DomainMatchType::Full,
-            value: domain.to_ascii_lowercase(),
-        });
-    }
-
-    if let Some(domain) = extract_leading_dns_domain(line) {
-        return Some(AdguardRule {
-            match_type: DomainMatchType::Domain,
-            value: domain.to_ascii_lowercase(),
-        });
-    }
-
-    None
+/// Parse a negative rule that covers whole hostnames. Rules narrowed by a path
+/// or by a request-context modifier have no DNS equivalent and yield `None`.
+fn parse_adguard_hostname_rule(line: &str) -> Option<AdguardRule> {
+    let (match_type, line) = if let Some(rest) = line.strip_prefix("||") {
+        (DomainMatchType::Domain, rest)
+    } else if let Some(rest) = line.strip_prefix('|') {
+        // A single `|` anchors the start of the hostname, excluding subdomains.
+        (DomainMatchType::Full, rest)
+    } else {
+        (DomainMatchType::Domain, line)
+    };
+    let (domain, modifiers) = parse_domain_and_modifiers(line)?;
+    modifiers
+        .is_none_or(modifiers_are_dns_safe)
+        .then(|| AdguardRule { match_type, value: domain.to_ascii_lowercase() })
 }
 
 fn is_valid_dns_domain(line: &str) -> bool {
@@ -214,10 +171,9 @@ fn is_valid_dns_domain(line: &str) -> bool {
             return false;
         }
 
-        let bytes = label.as_bytes();
-        bytes[0].is_ascii_alphanumeric()
-            && bytes[bytes.len() - 1].is_ascii_alphanumeric()
-            && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     })
 }
 
@@ -233,25 +189,19 @@ fn is_bare_domain(line: &str) -> bool {
     is_valid_dns_domain(line)
 }
 
-fn domain_is_equal_or_subdomain(domain: &str, base: &str) -> bool {
-    domain == base || domain.strip_suffix(base).map(|prefix| prefix.ends_with('.')).unwrap_or(false)
+/// `name`, then what follows each of its dots.
+fn label_suffixes(name: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(name).chain(name.match_indices('.').map(|(dot, _)| &name[dot + 1..]))
 }
 
-fn adguard_rules_overlap(candidate: &AdguardRule, negative: &AdguardRule) -> bool {
-    match (&candidate.match_type, &negative.match_type) {
-        (DomainMatchType::Full, DomainMatchType::Full) => candidate.value == negative.value,
-        (DomainMatchType::Full, DomainMatchType::Domain) => {
-            domain_is_equal_or_subdomain(&candidate.value, &negative.value)
-        }
-        (DomainMatchType::Domain, DomainMatchType::Full) => {
-            domain_is_equal_or_subdomain(&negative.value, &candidate.value)
-        }
-        (DomainMatchType::Domain, DomainMatchType::Domain) => {
-            domain_is_equal_or_subdomain(&candidate.value, &negative.value)
-                || domain_is_equal_or_subdomain(&negative.value, &candidate.value)
-        }
-        _ => false,
-    }
+/// Whether `rules` has a `Domain` rule for `name` or one of its parents.
+fn domain_rule_covers(rules: &HashSet<AdguardRule>, name: &str) -> bool {
+    label_suffixes(name).any(|suffix| {
+        rules.contains(&AdguardRule {
+            match_type: DomainMatchType::Domain,
+            value: suffix.to_string(),
+        })
+    })
 }
 
 /// Parse AdGuard Home format rules into GeoSiteFileConfig domain list.
@@ -262,7 +212,9 @@ fn adguard_rules_overlap(candidate: &AdguardRule, negative: &AdguardRule) -> boo
 /// - resource/request-context/rewrite modifiers -> skipped
 /// - `0.0.0.0 domain` / `127.0.0.1 domain` / `:: domain` / `::1 domain` -> Full exact match
 /// - Bare domain lines (e.g. "example.com") -> Domain match
-/// - `@@...` and `$badfilter` rules -> remove overlapping positive candidates
+/// - `@@...` -> removes the rules it fully covers; an exception for part of a
+///   kept rule is emitted with [`GEO_SITE_EXCEPTION_ATTRIBUTE`]
+/// - `$badfilter` -> removes the rule it repeats
 /// - Rules with paths -> skipped
 /// - Cosmetic/regex rules -> skipped
 /// - Comments (`!`/`#`) and rules shorter than 4 chars -> skipped
@@ -278,19 +230,20 @@ pub fn parse_adguard_rules_with(
     stream_adguard_rules(Cursor::new(contents), negative_rules, should_stop).collect()
 }
 
-/// First pass for AdGuard input: collect only rules that can remove positive
+/// First pass for AdGuard input: collect only rules that can cancel positive
 /// candidates (`@@` exceptions and `$badfilter` rules). This pass keeps at
 /// most the negative-rule set in memory, not the full candidate list.
 pub fn parse_adguard_negative_rules<R, F>(
     mut reader: R,
     should_stop: F,
-) -> Result<Vec<AdguardRule>, GeoError>
+) -> Result<AdguardNegativeRules, GeoError>
 where
     R: BufRead,
     F: Fn() -> bool,
 {
     let mut line_bytes = Vec::new();
-    let mut negative_rules = Vec::new();
+    let mut negative_rules = AdguardNegativeRules::default();
+    let mut disabled_exceptions = HashSet::new();
     loop {
         if should_stop() {
             return Err(GeoError::Service(GeoServiceError::TaskCancelled));
@@ -309,20 +262,43 @@ where
         let Some(line) = preprocess_adguard_line(&line) else {
             continue;
         };
-        if let Some(rule) = parse_adguard_negative_rule_line(line) {
-            negative_rules.push(rule);
+        let (exception, pattern) = match line.strip_prefix("@@") {
+            Some(pattern) => (true, pattern),
+            None => (false, line),
+        };
+        let badfilter = line_contains_badfilter(pattern);
+        if !exception && !badfilter {
+            continue;
+        }
+        let Some(rule) = parse_adguard_hostname_rule(pattern) else {
+            continue;
+        };
+        match (exception, badfilter) {
+            (true, true) => {
+                disabled_exceptions.insert(rule);
+            }
+            (true, false) => negative_rules.exceptions.push(rule),
+            (false, _) => {
+                negative_rules.disabled.insert(rule);
+            }
         }
     }
+    negative_rules.exceptions.retain(|rule| !disabled_exceptions.contains(rule));
     Ok(negative_rules)
 }
 
 /// Second pass for AdGuard input. Positive rules are parsed and emitted one at
-/// a time while applying the negative-rule overlap filter and deduplication.
-/// Only the seen set and a single hosts line's candidates are retained.
+/// a time while applying the negative rules and deduplication, followed by the
+/// exceptions for part of an emitted rule. Only the seen set and a single hosts
+/// line's candidates are retained.
 pub struct AdguardRuleStream<R, F> {
     reader: R,
-    negative_rules: Vec<AdguardRule>,
-    seen: HashSet<(DomainMatchType, String)>,
+    negative_rules: AdguardNegativeRules,
+    exception_set: HashSet<AdguardRule>,
+    /// Exceptions narrowing an emitted rule, yielded last.
+    partial_exceptions: VecDeque<AdguardRule>,
+    /// The emitted rules.
+    seen: HashSet<AdguardRule>,
     pending: VecDeque<AdguardRule>,
     should_stop: F,
     line_bytes: Vec<u8>,
@@ -331,7 +307,7 @@ pub struct AdguardRuleStream<R, F> {
 
 pub fn stream_adguard_rules<R, F>(
     reader: R,
-    negative_rules: Vec<AdguardRule>,
+    negative_rules: AdguardNegativeRules,
     should_stop: F,
 ) -> AdguardRuleStream<R, F>
 where
@@ -340,12 +316,31 @@ where
 {
     AdguardRuleStream {
         reader,
+        exception_set: negative_rules.exceptions.iter().cloned().collect(),
         negative_rules,
+        partial_exceptions: VecDeque::new(),
         seen: HashSet::new(),
         pending: VecDeque::new(),
         should_stop,
         line_bytes: Vec::new(),
         finished: false,
+    }
+}
+
+impl<R, F> AdguardRuleStream<R, F> {
+    /// Whether an exception matches every name that `rule` matches.
+    fn is_fully_excepted(&self, rule: &AdguardRule) -> bool {
+        self.exception_set.contains(rule) || domain_rule_covers(&self.exception_set, &rule.value)
+    }
+
+    fn take_partial_exceptions(&mut self) -> VecDeque<AdguardRule> {
+        // Walk the list, not the set: the content hash needs a stable order.
+        std::mem::take(&mut self.negative_rules.exceptions)
+            .into_iter()
+            .filter(|rule| {
+                self.exception_set.remove(rule) && domain_rule_covers(&self.seen, &rule.value)
+            })
+            .collect()
     }
 }
 
@@ -364,14 +359,10 @@ where
             }
 
             while let Some(candidate) = self.pending.pop_front() {
-                if self
-                    .negative_rules
-                    .iter()
-                    .any(|negative| adguard_rules_overlap(&candidate, negative))
+                if self.negative_rules.disabled.contains(&candidate)
+                    || self.is_fully_excepted(&candidate)
+                    || !self.seen.insert(candidate.clone())
                 {
-                    continue;
-                }
-                if !self.seen.insert((candidate.match_type.clone(), candidate.value.clone())) {
                     continue;
                 }
                 return Some(Ok(GeoSiteFileConfig {
@@ -382,7 +373,12 @@ where
             }
 
             if self.finished {
-                return None;
+                let rule = self.partial_exceptions.pop_front()?;
+                return Some(Ok(GeoSiteFileConfig {
+                    match_type: rule.match_type,
+                    value: rule.value,
+                    attributes: HashSet::from([GEO_SITE_EXCEPTION_ATTRIBUTE.to_string()]),
+                }));
             }
 
             self.line_bytes.clear();
@@ -397,7 +393,8 @@ where
             };
             if read == 0 {
                 self.finished = true;
-                return None;
+                self.partial_exceptions = self.take_partial_exceptions();
+                continue;
             }
             trim_line_ending(&mut self.line_bytes);
             let line = String::from_utf8_lossy(&self.line_bytes);
@@ -427,16 +424,6 @@ fn preprocess_adguard_line(line: &str) -> Option<&str> {
     Some(line)
 }
 
-fn parse_adguard_negative_rule_line(line: &str) -> Option<AdguardRule> {
-    if let Some(exception_rule) = line.strip_prefix("@@") {
-        return parse_adguard_negative_overlap_rule(exception_rule);
-    }
-    if line_contains_badfilter(line) {
-        return parse_adguard_negative_overlap_rule(line);
-    }
-    None
-}
-
 fn parse_adguard_candidate_line(line: &str) -> Vec<AdguardRule> {
     if line.starts_with("@@") || line_contains_badfilter(line) {
         return Vec::new();
@@ -459,42 +446,26 @@ fn parse_adguard_candidate_line(line: &str) -> Vec<AdguardRule> {
             .collect();
     }
 
-    if let Some((domain, modifiers)) = parse_adguard_domain_rule(line) {
-        if let Some(mods) = modifiers
-            && (modifiers_contain_badfilter(mods) || !modifiers_are_dns_safe(mods))
-        {
-            return Vec::new();
-        }
-        return vec![AdguardRule {
-            match_type: DomainMatchType::Domain,
-            value: domain.to_ascii_lowercase(),
-        }];
-    }
-
-    // Exact URL rules only match a specific URL, not every path on the host.
-    // DNS domain rules cannot preserve that safely.
-    if parse_adguard_full_rule(line).is_some() {
+    // Rules for one exact URL (`|https://host|`) fit neither form: a DNS rule
+    // would block every path on the host.
+    let Some((domain, modifiers)) =
+        parse_adguard_domain_rule(line).or_else(|| parse_bare_domain_rule(line))
+    else {
+        return Vec::new();
+    };
+    if !modifiers.is_none_or(modifiers_are_dns_safe) {
         return Vec::new();
     }
-
-    if let Some((domain, modifiers)) = parse_bare_domain_rule(line) {
-        if let Some(mods) = modifiers
-            && (modifiers_contain_badfilter(mods) || !modifiers_are_dns_safe(mods))
-        {
-            return Vec::new();
-        }
-        return vec![AdguardRule {
-            match_type: DomainMatchType::Domain,
-            value: domain.to_ascii_lowercase(),
-        }];
-    }
-
-    Vec::new()
+    vec![AdguardRule {
+        match_type: DomainMatchType::Domain,
+        value: domain.to_ascii_lowercase(),
+    }]
 }
 
 #[cfg(test)]
 mod tests {
     use landscape_common::domain::dns::rule::DomainMatchType;
+    use landscape_common::domain::geo::{GEO_SITE_EXCEPTION_ATTRIBUTE, GeoSiteFileConfig};
 
     use super::parse_adguard_rules;
 
@@ -536,6 +507,77 @@ a
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].value, "ads.example.com");
         assert_eq!(result[1].value, "tracker.com");
+    }
+
+    fn parse(input: &str) -> (Vec<String>, Vec<String>) {
+        let (exceptions, blocks): (Vec<_>, Vec<_>) = parse_adguard_rules(input.as_bytes())
+            .into_iter()
+            .partition(|rule| rule.attributes.contains(GEO_SITE_EXCEPTION_ATTRIBUTE));
+        let names = |rules: Vec<GeoSiteFileConfig>| {
+            rules.into_iter().map(|rule| format!("{:?}:{}", rule.match_type, rule.value)).collect()
+        };
+        (names(blocks), names(exceptions))
+    }
+
+    #[test]
+    fn exceptions_only_unblock_the_names_they_cover() {
+        for (input, blocks, exceptions) in [
+            // Part of a blocked domain.
+            ("||ads.com^\n@@||good.ads.com^", vec!["Domain:ads.com"], vec!["Domain:good.ads.com"]),
+            (
+                "@@|ads.com^|\n||ads.com^\n0.0.0.0 ads.com",
+                vec!["Domain:ads.com"],
+                vec!["Full:ads.com"],
+            ),
+            // The whole rule, with or without an end anchor.
+            ("||a.ads.com^\n0.0.0.0 b.ads.com\n@@||ads.com^|", vec![], vec![]),
+            ("||ads.com^$important\n@@||ads.com^$important", vec![], vec![]),
+            ("||ads.com^|\n@@other.com", vec!["Domain:ads.com"], vec![]),
+            // Exceptions that depend on more than the name.
+            (
+                "||ads.com^\n@@||ads.com/player.js\n@@||ads.com^$domain=site.com\n@@||ads.com^$document",
+                vec!["Domain:ads.com"],
+                vec![],
+            ),
+        ] {
+            let (actual_blocks, actual_exceptions) = parse(input);
+            assert_eq!(actual_blocks, blocks, "{input}");
+            assert_eq!(actual_exceptions, exceptions, "{input}");
+        }
+    }
+
+    #[test]
+    fn underscores_are_kept_in_every_rule_form() {
+        let (blocks, exceptions) = parse(
+            "||dl_dir.example.com^\n||_sips._tcp.example.com^\nbare_1.example.com\n\
+             0.0.0.0 host_1.example.com\n@@||ok_1.dl_dir.example.com^",
+        );
+        assert_eq!(
+            blocks,
+            [
+                "Domain:dl_dir.example.com",
+                "Domain:_sips._tcp.example.com",
+                "Domain:bare_1.example.com",
+                "Full:host_1.example.com"
+            ]
+        );
+        assert_eq!(exceptions, ["Domain:ok_1.dl_dir.example.com"]);
+    }
+
+    #[test]
+    fn exception_only_lists_yield_nothing() {
+        assert_eq!(parse("@@||a.com^\n@@|b.com^|"), (vec![], vec![]));
+    }
+
+    #[test]
+    fn badfilter_only_disables_the_rule_it_repeats() {
+        let (blocks, exceptions) = parse(
+            "||ads.com^\n||x.ads.com^\n||x.ads.com^$badfilter\n\
+             @@||good.ads.com^\n@@||y.ads.com^\n@@||good.ads.com^$badfilter\n\
+             ||ads.com^$third-party,badfilter",
+        );
+        assert_eq!(blocks, ["Domain:ads.com"]);
+        assert_eq!(exceptions, ["Domain:y.ads.com"]);
     }
 
     #[test]
@@ -740,7 +782,6 @@ user@domain.com
 example..com
 -example.com
 example-.com
-exa_mple.com
 *.example.com
 example.com.
 example.com|$important
@@ -756,7 +797,6 @@ sub.valid-example.com
         assert!(!domains.contains(&"example..com"));
         assert!(!domains.contains(&"-example.com"));
         assert!(!domains.contains(&"example-.com"));
-        assert!(!domains.contains(&"exa_mple.com"));
         assert!(!domains.contains(&"*.example.com"));
         assert!(!domains.contains(&"example.com."));
         assert!(!domains.contains(&"example.com|$important"));
@@ -793,7 +833,7 @@ sub.valid-example.com
     }
 
     #[test]
-    fn parse_adguard_applies_exceptions_conservatively() {
+    fn parse_adguard_ignores_exceptions_for_paths_and_requests() {
         let input = b"||example.com^
 @@||ads.example.com^
 ||safe.com^
@@ -805,11 +845,16 @@ sub.valid-example.com
         let result = parse_adguard_rules(input);
         let domains: Vec<&str> = result.iter().map(|d| d.value.as_str()).collect();
 
-        assert_eq!(domains, vec!["safe.com"]);
+        // The exception for `ads.example.com` comes last, marked as such.
+        assert_eq!(
+            domains,
+            vec!["example.com", "safe.com", "exact.example.com", "parent.test", "ads.example.com"]
+        );
+        assert!(result[4].attributes.contains(GEO_SITE_EXCEPTION_ATTRIBUTE));
     }
 
     #[test]
-    fn parse_adguard_badfilter_removes_overlapping_candidates() {
+    fn parse_adguard_badfilter_needs_the_same_modifiers() {
         let input = b"||bad.example.com^
 ||bad.example.com^$badfilter
 ||also-bad.example.com^
@@ -819,7 +864,7 @@ sub.valid-example.com
         let result = parse_adguard_rules(input);
         let domains: Vec<&str> = result.iter().map(|d| d.value.as_str()).collect();
 
-        assert_eq!(domains, vec!["ok.example.com"]);
+        assert_eq!(domains, vec!["also-bad.example.com", "ok.example.com"]);
     }
 
     #[test]

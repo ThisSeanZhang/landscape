@@ -6,8 +6,8 @@ use landscape_common::{
     database::error::DbError,
     domain::dns::rule::DomainMatchType,
     domain::geo::{
-        GeoDomainConfig, GeoFileCacheKey, GeoSiteFileConfig, QueryGeoKey,
-        site_attributes_from_json, site_attributes_to_json, site_pattern_is_valid,
+        GEO_SITE_EXCEPTION_ATTRIBUTE, GeoDomainConfig, GeoFileCacheKey, GeoSiteFileConfig,
+        QueryGeoKey, site_attributes_from_json, site_attributes_to_json, site_pattern_is_valid,
     },
 };
 use serde::Deserialize;
@@ -108,18 +108,34 @@ pub(super) struct MatcherBatch {
 }
 
 impl MatcherBatch {
+    fn is_exception(&self) -> bool {
+        self.attributes.contains(GEO_SITE_EXCEPTION_ATTRIBUTE)
+    }
+
     fn matches(&self, attribute: Option<&str>) -> bool {
-        attribute.is_none_or(|attr| self.attributes.contains(attr))
+        !self.is_exception() && attribute.is_none_or(|attr| self.attributes.contains(attr))
     }
 
     pub(super) fn compile(
         batches: &[Self],
         attribute: Option<&str>,
     ) -> Result<Option<DomainMatcher>, DbError> {
+        let rules = batches.iter().filter(|batch| batch.matches(attribute));
+        let Some(matcher) = Self::compile_selected(rules)? else {
+            return Ok(None);
+        };
+        // Exceptions apply to the whole key, whatever the attribute filter.
+        let exceptions = Self::compile_selected(batches.iter().filter(|b| b.is_exception()))?;
+        Ok(Some(matcher.with_exceptions(exceptions)))
+    }
+
+    fn compile_selected<'b>(
+        selected: impl Iterator<Item = &'b Self> + Clone,
+    ) -> Result<Option<DomainMatcher>, DbError> {
         #[derive(Deserialize)]
         struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
 
-        let mut selected = batches.iter().filter(|batch| batch.matches(attribute)).peekable();
+        let mut selected = selected.peekable();
         if selected.peek().is_none() {
             return Ok(None);
         }
@@ -319,20 +335,24 @@ impl SiteCacheRepository {
 
         let need_attributes = filters.iter().any(Option::is_some);
         let include_all = filters.iter().any(Option::is_none);
+        let exception = format!("\"{GEO_SITE_EXCEPTION_ATTRIBUTE}\"");
         let mut batches = Vec::new();
         let mut start = i64::MIN;
         loop {
             // Limit before GROUP BY so SQLite only needs a page of scratch
             // space. The PK supports seeking straight to the next page.
+            // Exceptions keep their attributes even when no filter needs them.
             let mut rows = sqlx::query(
                 "SELECT max(seq), count(*), match_type, attrs, json_group_array(domain)
-                 FROM (SELECT seq, match_type, domain, CASE WHEN ? THEN attributes END AS attrs
+                 FROM (SELECT seq, match_type, domain,
+                              CASE WHEN ? OR instr(attributes, ?) THEN attributes END AS attrs
                        FROM geo_site_rules WHERE entry_id = ? AND seq >= ?
                        AND (? OR attributes IS NOT NULL OR match_type NOT BETWEEN 0 AND 3)
                        ORDER BY seq LIMIT ?)
                  GROUP BY match_type, attrs",
             )
             .bind(need_attributes)
+            .bind(&exception)
             .bind(entry_id)
             .bind(start)
             .bind(include_all)
@@ -346,7 +366,10 @@ impl SiteCacheRepository {
                 read += count;
                 let kind = decode_match_type(row.try_get(2).map_err(db_err)?)?;
                 let attributes = site_attributes_from_json(row.try_get(3).map_err(db_err)?);
-                if include_all || filters.iter().flatten().any(|attr| attributes.contains(attr)) {
+                if include_all
+                    || attributes.contains(GEO_SITE_EXCEPTION_ATTRIBUTE)
+                    || filters.iter().flatten().any(|attr| attributes.contains(attr))
+                {
                     batches.push(MatcherBatch {
                         kind,
                         attributes,
@@ -447,6 +470,8 @@ impl SiteCacheRepository {
         while let Some(row) = rows.try_next().await.map_err(db_err)? {
             attrs.extend(site_attributes_from_json(row.try_get(0).map_err(db_err)?));
         }
+        // A marker, not something to filter by.
+        attrs.remove(GEO_SITE_EXCEPTION_ATTRIBUTE);
         Ok(attrs.into_iter().collect())
     }
 
