@@ -18,6 +18,7 @@ use crate::{
     cert_account::repository::CertAccountRepository,
     container::repository::ContainerRepository,
     container_network::repository::ContainerNetworkRepository,
+    container_registry::repository::ContainerRegistryRepository,
     ddns::repository::DdnsJobRepository,
     dhcp_v4_server::repository::DHCPv4ServerRepository,
     dns_provider_profile::repository::DnsProviderProfileRepository,
@@ -430,6 +431,7 @@ define_store!(
     dns_provider_profile_store: (DnsProviderProfileRepository, dns_provider_profiles),
     ddns_job_store: (DdnsJobRepository, ddns_jobs),
     container_network_store: (ContainerNetworkRepository, container_networks),
+    container_registry_store: (ContainerRegistryRepository, container_registries),
     container_store: (ContainerRepository, containers),
 );
 

@@ -16,6 +16,9 @@ pub enum ContainerError {
 
     #[error("user not found: {0}")]
     UserNotFound(String),
+
+    #[error("operation cancelled")]
+    Cancelled,
 }
 
 pub type ContainerResult<T> = Result<T, ContainerError>;

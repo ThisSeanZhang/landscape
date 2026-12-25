@@ -31,7 +31,7 @@ use crate::domain::wan::link::WanLinkConfig;
 use crate::domain::wan::route::RouteWanServiceConfig;
 use crate::domain::wan::shaper::WanLinkShaperConfig;
 use crate::system::config::LandscapeConfig;
-use crate::system::container::{Container, ContainerNetwork};
+use crate::system::container::{Container, ContainerNetwork, ContainerRegistry};
 
 /// Boot/import config snapshot.
 ///
@@ -105,6 +105,8 @@ pub struct InitConfig {
     pub dns_provider_profiles: Vec<DnsProviderProfile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub container_networks: Vec<ContainerNetwork>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub container_registries: Vec<ContainerRegistry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub containers: Vec<Container>,
 }

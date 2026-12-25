@@ -134,7 +134,12 @@ impl Modify for SecurityAddon {
         // WebSocket types (no endpoint, registered for ORVAL codegen)
         landscape_common::system::docker::image::ImgPullEvent,
         // Native container image API/websocket types
+        landscape_common::system::container::ContainerImageContainerRef,
         landscape_common::system::container::ContainerImageSummary,
+        landscape_common::system::container::ContainerRegistryAuth,
+        landscape_common::system::container::ContainerRegistry,
+        landscape_common::system::container::ContainerRegistryKind,
+        landscape_common::system::container::ContainerRegistryRoute,
         landscape_common::system::container::ContainerImagePullReq,
         landscape_common::system::container::ContainerImageTask,
         landscape_common::system::container::ContainerImageTaskItem,
@@ -598,6 +603,8 @@ mod tests {
             "container/containers",
             #[cfg(feature = "container")]
             "container/networks",
+            #[cfg(feature = "container")]
+            "container/registries",
         ] {
             let key = match collection {
                 "services/dhcp_v4" | "services/lan_ipv6" => "lan_network_id",
@@ -650,6 +657,10 @@ mod tests {
             "/api/v1/container/images/gc",
             "/api/v1/container/images/{id}",
             "/api/v1/container/images/tasks",
+            "/api/v1/container/images/tasks/{id}/cancel",
+            "/api/v1/container/images/import",
+            "/api/v1/container/registries",
+            "/api/v1/container/registries/{id}",
         ] {
             assert!(spec.paths.paths.contains_key(path), "missing OpenAPI path {path}");
         }

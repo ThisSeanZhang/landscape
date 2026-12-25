@@ -10,6 +10,12 @@ export default {
   "container.list_failed": "获取容器列表失败",
   "container.image_pull_failed": "拉取镜像失败",
   "container.too_many_tasks": "并发拉取镜像任务过多，请稍后重试",
+  "container.image_task_not_found": "未找到该镜像拉取任务",
+  "container.image_import_failed":
+    "导入镜像归档失败，请确认文件为有效的 OCI 或 docker save 归档",
+  "container.registry_not_found": "未找到该容器镜像源",
+  "container.registry_name_already_exists": "容器镜像源名称已存在",
+  "container.registry_failed": "容器镜像源操作失败",
   "container.image_not_found": "镜像不存在",
   "container.image_in_use": "镜像仍被容器使用",
   "container.image_list_failed": "获取镜像列表失败",

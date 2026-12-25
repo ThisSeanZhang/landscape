@@ -53,6 +53,14 @@ pub enum ContainerApiError {
     #[api_error(id = "container.too_many_tasks", status = 429)]
     TooManyTasks,
 
+    #[error("image pull task not found")]
+    #[api_error(id = "container.image_task_not_found", status = 404)]
+    ImageTaskNotFound,
+
+    #[error("import image failed")]
+    #[api_error(id = "container.image_import_failed", status = 400)]
+    ImportImageFailed,
+
     #[error("image not found")]
     #[api_error(id = "container.image_not_found", status = 404)]
     ImageNotFound,
@@ -104,4 +112,16 @@ pub enum ContainerApiError {
     #[error("container bridge '{0}' is already in use")]
     #[api_error(id = "container.bridge_name_already_exists", status = 409)]
     BridgeNameAlreadyExists(String),
+
+    #[error("container registry '{0}' not found")]
+    #[api_error(id = "container.registry_not_found", status = 404)]
+    RegistryNotFound(ConfigId),
+
+    #[error("container registry name '{0}' already exists")]
+    #[api_error(id = "container.registry_name_already_exists", status = 409)]
+    RegistryNameAlreadyExists(String),
+
+    #[error("container registry operation failed")]
+    #[api_error(id = "container.registry_failed", status = 500)]
+    RegistryFailed,
 }

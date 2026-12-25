@@ -19,8 +19,9 @@ use landscape_common::route::{
     LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, WanRouteTarget,
 };
 use landscape_common::system::container::{
-    Container, ContainerDetail, ContainerFlowEdgeMode, ContainerImageSummary, ContainerInspect,
-    ContainerInspectNetwork, ContainerInspectResources, ContainerNetwork, ContainerNetworkMode,
+    Container, ContainerDetail, ContainerFlowEdgeMode, ContainerImageContainerRef,
+    ContainerImagePullReq, ContainerImageSummary, ContainerInspect, ContainerInspectNetwork,
+    ContainerInspectResources, ContainerNetwork, ContainerNetworkMode, ContainerRegistry,
     ContainerRunStatus, ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy,
     error::ContainerApiError,
 };
@@ -33,6 +34,7 @@ use landscape_container::runtime::{
 };
 use landscape_database::container::repository::ContainerRepository;
 use landscape_database::container_network::repository::ContainerNetworkRepository;
+use landscape_database::container_registry::repository::ContainerRegistryRepository;
 use landscape_ebpf::native_flow_edge::{NativeFlowEdgeHandle, attach_native_flow_edge};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
@@ -70,6 +72,8 @@ pub struct LandscapeContainerService {
     container_store: ContainerRepository,
     /// Desired-state container bridge networks.
     network_store: ContainerNetworkRepository,
+    /// Persisted container image registries and mirrors.
+    registry_store: ContainerRegistryRepository,
     route_service: IpRouteService,
     /// Host-injected Flow edge registrations keyed by container ID.
     flow_edges: Arc<Mutex<HashMap<Uuid, NativeFlowEdgeRegistration>>>,
@@ -92,6 +96,7 @@ impl LandscapeContainerService {
         home_path: PathBuf,
         container_store: ContainerRepository,
         network_store: ContainerNetworkRepository,
+        registry_store: ContainerRegistryRepository,
         route_service: IpRouteService,
     ) -> Result<Self, landscape_container::ContainerError> {
         let container_root = home_path.join(LANDSCAPE_CONTAINER_DIR_NAME);
@@ -102,6 +107,7 @@ impl LandscapeContainerService {
             runtime,
             container_store,
             network_store,
+            registry_store,
             route_service,
             flow_edges: Arc::new(Mutex::new(HashMap::new())),
             pull_manager: ContainerImagePullManager::new(),
@@ -1217,18 +1223,132 @@ impl LandscapeContainerService {
     }
 
     // -------------------------------------------------------------------------
+    // Container Registries
+    // -------------------------------------------------------------------------
+
+    pub async fn list_registries(&self) -> Result<Vec<ContainerRegistry>, DbError> {
+        let mut list = self.registry_store.list().await?;
+        list.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(list.into_iter().map(ContainerRegistry::into_public).collect())
+    }
+
+    pub async fn get_registry(&self, id: Uuid) -> Result<ContainerRegistry, DbError> {
+        let Some(registry) = self.registry_store.find_by_id(id).await? else {
+            return Err(DbError::Validation(ContainerApiError::RegistryNotFound(id).into()));
+        };
+        Ok(registry.into_public())
+    }
+
+    pub async fn write_registry(
+        &self,
+        mode: WriteMode,
+        registry: ContainerRegistry,
+    ) -> Result<ContainerRegistry, DbError> {
+        let change = self.registry_store.write(registry, mode).await?;
+        Ok(change.new.into_public())
+    }
+
+    pub async fn delete_registry(&self, id: Uuid) -> Result<(), DbError> {
+        let deleted = self.registry_store.delete_and_get(id).await?;
+        if deleted.is_none() {
+            return Err(DbError::Validation(ContainerApiError::RegistryNotFound(id).into()));
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
     // Container Images
     // -------------------------------------------------------------------------
 
+    pub async fn pull_image(&self, req: ContainerImagePullReq) -> Result<Uuid, ContainerApiError> {
+        let registries = self.registry_store.list().await.map_err(|error| {
+            tracing::error!("failed to load container registries before pull: {error}");
+            ContainerApiError::RegistryFailed
+        })?;
+        self.pull_manager.pull_img(req, self.image_store.clone(), registries).await
+    }
+
     pub async fn list_images(&self) -> Result<Vec<ContainerImageSummary>, ContainerApiError> {
+        let containers = self.container_store.list().await.map_err(|error| {
+            tracing::error!("failed to list container configs while listing images: {error}");
+            ContainerApiError::ListImagesFailed
+        })?;
+
         let store = self.image_store.clone();
-        tokio::task::spawn_blocking(move || store.list())
-            .await
-            .map_err(|_| ContainerApiError::ListImagesFailed)?
-            .map_err(|error| {
-                tracing::error!("failed to list container images: {error}");
-                ContainerApiError::ListImagesFailed
+        tokio::task::spawn_blocking(move || {
+            let mut images = store.list()?;
+            let mut usage: HashMap<String, Vec<ContainerImageContainerRef>> = HashMap::new();
+            for container in containers {
+                if let Some(digest) = store.digest_for_reference(&container.config.image) {
+                    usage.entry(digest).or_default().push(ContainerImageContainerRef {
+                        id: container.id,
+                        name: container.config.name,
+                    });
+                }
+            }
+            for image in &mut images {
+                if let Some(mut refs) = usage.remove(&image.id) {
+                    refs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+                    image.used_by = refs;
+                }
+            }
+            images.sort_by(|a, b| {
+                let a_ref = a.references.first().map(String::as_str).unwrap_or("");
+                let b_ref = b.references.first().map(String::as_str).unwrap_or("");
+                a_ref.cmp(b_ref).then_with(|| a.id.cmp(&b.id))
+            });
+            Ok::<Vec<ContainerImageSummary>, landscape_container::ContainerError>(images)
+        })
+        .await
+        .map_err(|_| ContainerApiError::ListImagesFailed)?
+        .map_err(|error| {
+            tracing::error!("failed to list container images: {error}");
+            ContainerApiError::ListImagesFailed
+        })
+    }
+
+    /// Import one or more images from a local OCI Image Layout or Docker
+    /// `docker save` tar archive.
+    pub async fn import_image_tar(
+        &self,
+        archive_path: &std::path::Path,
+    ) -> Result<Vec<ContainerImageSummary>, ContainerApiError> {
+        let mut imported = self.image_store.import_tar(archive_path).await.map_err(|error| {
+            tracing::error!("failed to import container image archive: {error}");
+            ContainerApiError::ImportImageFailed
+        })?;
+
+        if let Ok(containers) = self.container_store.list().await {
+            let store = self.image_store.clone();
+            let usage = tokio::task::spawn_blocking(move || {
+                let mut map: HashMap<String, Vec<ContainerImageContainerRef>> = HashMap::new();
+                for container in containers {
+                    if let Some(digest) = store.digest_for_reference(&container.config.image) {
+                        map.entry(digest).or_default().push(ContainerImageContainerRef {
+                            id: container.id,
+                            name: container.config.name,
+                        });
+                    }
+                }
+                map
             })
+            .await
+            .unwrap_or_default();
+
+            for image in &mut imported {
+                if let Some(mut refs) = usage.get(&image.id).cloned() {
+                    refs.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+                    image.used_by = refs;
+                }
+            }
+        }
+
+        Ok(imported)
     }
 
     /// Remove an image by tag/reference **or** manifest ID.

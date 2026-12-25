@@ -21,6 +21,7 @@ futures = { workspace = true }
 tracing = { workspace = true }
 
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync", "macros", "fs", "io-util", "process"] }
+tokio-util = { workspace = true }
 nix = { workspace = true, features = ["fs", "mount", "user", "process", "signal", "sched"] }
 libc = { workspace = true }
 rtnetlink = { workspace = true }

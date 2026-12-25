@@ -6,6 +6,7 @@ pub(crate) mod writer;
 
 pub mod container;
 pub mod container_network;
+pub mod container_registry;
 mod dashboard;
 pub mod ddns;
 pub mod dhcp_v4_server;

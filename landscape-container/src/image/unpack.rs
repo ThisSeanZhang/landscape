@@ -7,6 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use super::{Compression, OVERLAY_OPAQUE, OVERLAY_WHITEOUT};
 use crate::error::{ContainerError, ContainerResult};
@@ -17,24 +18,39 @@ const MAX_UNCOMPRESSED_LAYER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_LAYER_ENTRIES: usize = 200_000;
 
 /// Reader wrapper that hashes every decompressed byte with SHA-256 and aborts
-/// if the uncompressed stream exceeds `limit` bytes (decompression-bomb guard).
+/// if the uncompressed stream exceeds `limit` bytes (decompression-bomb guard)
+/// or if `cancel` is triggered.
 struct HashingLimitedReader<R> {
     inner: R,
     hasher: Sha256,
     read_bytes: u64,
     limit: u64,
+    cancel: Option<CancellationToken>,
 }
 
 impl<R: Read> HashingLimitedReader<R> {
-    fn new(inner: R, limit: u64) -> Self {
-        Self { inner, hasher: Sha256::new(), read_bytes: 0, limit }
+    fn new(inner: R, limit: u64, cancel: Option<CancellationToken>) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+            read_bytes: 0,
+            limit,
+            cancel,
+        }
     }
 
     fn finish_and_verify(mut self, expected_diff_id: Option<&str>) -> ContainerResult<()> {
         // Drain any remaining tar trailing zero blocks so the digest covers
         // the complete uncompressed stream.
         let mut buf = [0u8; 8192];
-        while self.read(&mut buf)? > 0 {}
+        loop {
+            if self.cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                return Err(ContainerError::Cancelled);
+            }
+            if self.read(&mut buf)? == 0 {
+                break;
+            }
+        }
 
         if let Some(expected) = expected_diff_id {
             let Some(expected_hex) = expected.strip_prefix("sha256:") else {
@@ -60,6 +76,12 @@ impl<R: Read> HashingLimitedReader<R> {
 
 impl<R: Read> Read for HashingLimitedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "layer unpack cancelled",
+            ));
+        }
         let n = self.inner.read(buf)?;
         if n > 0 {
             self.read_bytes = self.read_bytes.saturating_add(n as u64);
@@ -75,12 +97,26 @@ impl<R: Read> Read for HashingLimitedReader<R> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn unpack_layer(
     blob: &Path,
     compression: Compression,
     dest: &Path,
     expected_diff_id: Option<&str>,
 ) -> ContainerResult<()> {
+    unpack_layer_cancellable(blob, compression, dest, expected_diff_id, None)
+}
+
+pub(super) fn unpack_layer_cancellable(
+    blob: &Path,
+    compression: Compression,
+    dest: &Path,
+    expected_diff_id: Option<&str>,
+    cancel: Option<CancellationToken>,
+) -> ContainerResult<()> {
+    if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        return Err(ContainerError::Cancelled);
+    }
     std::fs::create_dir_all(dest)?;
 
     let file = BufReader::new(std::fs::File::open(blob)?);
@@ -89,7 +125,7 @@ pub(super) fn unpack_layer(
         Compression::Gzip => Box::new(flate2::read::MultiGzDecoder::new(file)),
         Compression::Zstd => Box::new(zstd::stream::read::Decoder::new(file)?),
     };
-    let reader = HashingLimitedReader::new(reader, MAX_UNCOMPRESSED_LAYER_BYTES);
+    let reader = HashingLimitedReader::new(reader, MAX_UNCOMPRESSED_LAYER_BYTES, cancel.clone());
 
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(true);
@@ -104,7 +140,17 @@ pub(super) fn unpack_layer(
     archive.set_unpack_xattrs(false);
 
     let mut entry_count: usize = 0;
-    for entry in archive.entries()? {
+    let entries = archive.entries().map_err(|err| {
+        if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            ContainerError::Cancelled
+        } else {
+            ContainerError::Io(err)
+        }
+    })?;
+    for entry in entries {
+        if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            return Err(ContainerError::Cancelled);
+        }
         entry_count += 1;
         if entry_count > MAX_LAYER_ENTRIES {
             return Err(ContainerError::Unsupported(format!(
@@ -112,7 +158,13 @@ pub(super) fn unpack_layer(
             )));
         }
 
-        let mut entry = entry?;
+        let mut entry = entry.map_err(|err| {
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                ContainerError::Cancelled
+            } else {
+                ContainerError::Io(err)
+            }
+        })?;
         let raw_rel = entry.path()?.into_owned();
         let rel = strip_leading_slashes(&raw_rel);
         let file_name_bytes = rel.file_name().map(OsStr::as_bytes).unwrap_or_default();
@@ -162,7 +214,13 @@ pub(super) fn unpack_layer(
         }
 
         let xattrs = allowed_pax_xattrs(&mut entry)?;
-        let unpacked = entry.unpack_in(dest)?;
+        let unpacked = entry.unpack_in(dest).map_err(|err| {
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                ContainerError::Cancelled
+            } else {
+                ContainerError::Io(err)
+            }
+        })?;
         if !unpacked {
             return Err(ContainerError::Unsupported(format!(
                 "refusing unsafe archive entry: {}",

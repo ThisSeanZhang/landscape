@@ -1,21 +1,30 @@
 //! Native container, container network, and container image HTTP API.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::store::WriteMode;
 use landscape_common::system::container::{
-    Container, ContainerDetail, ContainerImagePullReq, ContainerImageSummary, ContainerImageTask,
-    ContainerInspect, ContainerLogsResp, ContainerNetwork, ContainerRuntimeState,
+    Container, ContainerApiError, ContainerDetail, ContainerImagePullReq, ContainerImageSummary,
+    ContainerImageTask, ContainerInspect, ContainerLogsResp, ContainerNetwork, ContainerRegistry,
+    ContainerRuntimeState,
 };
+use tokio::io::AsyncWriteExt;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::LandscapeApp;
-use crate::api::{JsonBody, LandscapeApiResp};
+use crate::api::{JsonBody, LandscapeApiResp, UploadFileForm};
 use crate::error::LandscapeApiResult;
 
+/// Maximum uploaded container image tar archive size (512 MiB).
+const UPLOAD_CONTAINER_IMAGE_SIZE_LIMIT: usize = 512 * 1024 * 1024;
+
 pub fn get_container_paths() -> OpenApiRouter<LandscapeApp> {
+    let import_router = OpenApiRouter::new()
+        .routes(routes!(import_container_image))
+        .layer(DefaultBodyLimit::max(UPLOAD_CONTAINER_IMAGE_SIZE_LIMIT));
+
     OpenApiRouter::new()
         // Containers
         .routes(routes!(list_containers, create_container))
@@ -28,12 +37,21 @@ pub fn get_container_paths() -> OpenApiRouter<LandscapeApp> {
         // Container networks
         .routes(routes!(list_container_networks, create_container_network))
         .routes(routes!(get_container_network, update_container_network, delete_container_network))
+        // Container registries
+        .routes(routes!(list_container_registries, create_container_registry))
+        .routes(routes!(
+            get_container_registry,
+            update_container_registry,
+            delete_container_registry
+        ))
         // Container images
         .routes(routes!(get_container_images))
         .routes(routes!(pull_container_image))
         .routes(routes!(gc_container_images))
         .routes(routes!(delete_container_image))
         .routes(routes!(get_container_image_tasks))
+        .routes(routes!(cancel_container_image_task))
+        .merge(import_router)
 }
 
 // ============================================================================
@@ -315,6 +333,89 @@ async fn delete_container_network(
 }
 
 // ============================================================================
+// Container Registries
+// ============================================================================
+
+#[utoipa::path(
+    get,
+    path = "/registries",
+    tag = "Container Images",
+    operation_id = "list_container_registries",
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerRegistry>>))
+)]
+async fn list_container_registries(
+    State(state): State<LandscapeApp>,
+) -> LandscapeApiResult<Vec<ContainerRegistry>> {
+    LandscapeApiResp::success(state.container_service.list_registries().await?)
+}
+
+#[utoipa::path(
+    post,
+    path = "/registries",
+    tag = "Container Images",
+    operation_id = "create_container_registry",
+    request_body = ContainerRegistry,
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerRegistry>))
+)]
+async fn create_container_registry(
+    State(state): State<LandscapeApp>,
+    JsonBody(registry): JsonBody<ContainerRegistry>,
+) -> LandscapeApiResult<ContainerRegistry> {
+    let saved = state.container_service.write_registry(WriteMode::Insert, registry).await?;
+    LandscapeApiResp::success(saved)
+}
+
+#[utoipa::path(
+    get,
+    path = "/registries/{id}",
+    tag = "Container Images",
+    operation_id = "get_container_registry",
+    params(("id" = Uuid, Path, description = "Container registry ID")),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerRegistry>))
+)]
+async fn get_container_registry(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<ContainerRegistry> {
+    LandscapeApiResp::success(state.container_service.get_registry(id).await?)
+}
+
+#[utoipa::path(
+    put,
+    path = "/registries/{id}",
+    tag = "Container Images",
+    operation_id = "update_container_registry",
+    params(("id" = Uuid, Path, description = "Container registry ID")),
+    request_body = ContainerRegistry,
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerRegistry>))
+)]
+async fn update_container_registry(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+    JsonBody(mut registry): JsonBody<ContainerRegistry>,
+) -> LandscapeApiResult<ContainerRegistry> {
+    registry.id = id;
+    let saved = state.container_service.write_registry(WriteMode::Update, registry).await?;
+    LandscapeApiResp::success(saved)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/registries/{id}",
+    tag = "Container Images",
+    operation_id = "delete_container_registry",
+    params(("id" = Uuid, Path, description = "Container registry ID")),
+    responses((status = 200, description = "Success"))
+)]
+async fn delete_container_registry(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<()> {
+    state.container_service.delete_registry(id).await?;
+    LandscapeApiResp::success(())
+}
+
+// ============================================================================
 // Container Images
 // ============================================================================
 
@@ -345,8 +446,7 @@ async fn pull_container_image(
     State(state): State<LandscapeApp>,
     JsonBody(pull): JsonBody<ContainerImagePullReq>,
 ) -> LandscapeApiResult<Uuid> {
-    let store = state.container_service.image_store().clone();
-    let task_id = state.container_service.pull_manager.pull_img(pull, store).await?;
+    let task_id = state.container_service.pull_image(pull).await?;
     LandscapeApiResp::success(task_id)
 }
 
@@ -402,4 +502,86 @@ async fn get_container_image_tasks(
     State(state): State<LandscapeApp>,
 ) -> LandscapeApiResult<Vec<ContainerImageTask>> {
     LandscapeApiResp::success(state.container_service.pull_manager.get_info().await)
+}
+
+#[utoipa::path(
+    post,
+    path = "/images/tasks/{id}/cancel",
+    tag = "Container Images",
+    operation_id = "cancel_container_image_task",
+    params(("id" = Uuid, Path, description = "Image pull task ID")),
+    responses((status = 200, description = "Success"))
+)]
+async fn cancel_container_image_task(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+) -> LandscapeApiResult<()> {
+    state.container_service.pull_manager.cancel_task(id).await?;
+    LandscapeApiResp::success(())
+}
+
+struct TempUploadGuard(std::path::PathBuf);
+
+impl Drop for TempUploadGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/images/import",
+    tag = "Container Images",
+    operation_id = "import_container_image",
+    request_body(content = UploadFileForm, content_type = "multipart/form-data"),
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerImageSummary>>))
+)]
+async fn import_container_image(
+    State(state): State<LandscapeApp>,
+    mut multipart: Multipart,
+) -> LandscapeApiResult<Vec<ContainerImageSummary>> {
+    let tmp_dir = state.container_service.image_store().root().join("tmp");
+    tokio::fs::create_dir_all(&tmp_dir).await.map_err(|error| {
+        tracing::error!("failed to create image import tmp dir: {error}");
+        ContainerApiError::ImportImageFailed
+    })?;
+
+    let tmp_path = tmp_dir.join(format!("upload-{}.tar", Uuid::new_v4()));
+    let _guard = TempUploadGuard(tmp_path.clone());
+
+    let mut found_file = false;
+    while let Some(mut field) = multipart.next_field().await.map_err(|error| {
+        tracing::warn!("failed to read container image multipart upload: {error}");
+        ContainerApiError::ImportImageFailed
+    })? {
+        if field.name() != Some("file") {
+            continue;
+        }
+        found_file = true;
+        let mut out = tokio::fs::File::create(&tmp_path).await.map_err(|error| {
+            tracing::error!("failed to create temp upload file: {error}");
+            ContainerApiError::ImportImageFailed
+        })?;
+        while let Some(chunk) = field.chunk().await.map_err(|error| {
+            tracing::warn!("failed to read uploaded image chunk: {error}");
+            ContainerApiError::ImportImageFailed
+        })? {
+            out.write_all(&chunk).await.map_err(|error| {
+                tracing::error!("failed to write uploaded image chunk: {error}");
+                ContainerApiError::ImportImageFailed
+            })?;
+        }
+        out.flush().await.map_err(|error| {
+            tracing::error!("failed to flush uploaded image file: {error}");
+            ContainerApiError::ImportImageFailed
+        })?;
+        break;
+    }
+
+    if !found_file {
+        return Err(ContainerApiError::ImportImageFailed.into());
+    }
+
+    let imported = state.container_service.import_image_tar(&tmp_path).await?;
+    LandscapeApiResp::success(imported)
 }

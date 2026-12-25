@@ -11,6 +11,13 @@ export default {
   "container.image_pull_failed": "Failed to pull image",
   "container.too_many_tasks":
     "Too many concurrent image pulls, please try again later",
+  "container.image_task_not_found": "Image pull task not found",
+  "container.image_import_failed":
+    "Failed to import image archive; verify it is a valid OCI or docker-save tar",
+  "container.registry_not_found": "Container registry source not found",
+  "container.registry_name_already_exists":
+    "Container registry name already exists",
+  "container.registry_failed": "Container registry operation failed",
   "container.image_not_found": "Image not found",
   "container.image_in_use": "Image is still used by containers",
   "container.image_list_failed": "Failed to list images",

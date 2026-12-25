@@ -236,6 +236,7 @@ const imagePulling = computed(
     submittingPull.value ||
     (imagePullTask.value !== undefined &&
       !imagePullTask.value.complete &&
+      !imagePullTask.value.cancelled &&
       !imagePullTask.value.error),
 );
 

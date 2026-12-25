@@ -24,17 +24,22 @@ export const useContainerImgTask = defineStore("container-img-task", () => {
         id: data.task_id,
         image_name: data.image_name,
         complete: false,
+        cancelled: false,
         layers: {},
       };
       tasks.value = [task, ...tasks.value];
     }
 
-    if (data.id) {
+    if (data.id && !data.complete) {
       task.layers[data.id] = {
         id: data.id,
         current: data.current,
         total: data.total,
       };
+    }
+
+    if (data.cancelled) {
+      task.cancelled = true;
     }
 
     if (data.error) {
@@ -43,6 +48,9 @@ export const useContainerImgTask = defineStore("container-img-task", () => {
 
     if (data.complete) {
       task.complete = true;
+      if (data.id && !data.error && !data.cancelled) {
+        task.digest = data.id;
+      }
       onTaskCompleteCb?.(data.task_id);
     }
   }

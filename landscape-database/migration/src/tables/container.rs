@@ -28,3 +28,21 @@ pub enum Containers {
     Remark,
     UpdateAt,
 }
+
+#[derive(Iden)]
+pub enum ContainerRegistries {
+    Table,
+    Id,
+    Name,
+    Kind,
+    Endpoint,
+    UpstreamHost,
+    Enable,
+    Priority,
+    AcceptInvalidCerts,
+    Route,
+    AuthUsername,
+    AuthPassword,
+    Remark,
+    UpdateAt,
+}

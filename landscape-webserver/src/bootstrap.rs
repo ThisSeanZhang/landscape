@@ -407,6 +407,7 @@ pub(crate) async fn build_app(
         home_path.clone(),
         db_store_provider.container_store(),
         db_store_provider.container_network_store(),
+        db_store_provider.container_registry_store(),
         route_service.clone(),
     )
     .map_err(|e| StartupError::Config(format!("failed to initialize container service: {e}")))?;

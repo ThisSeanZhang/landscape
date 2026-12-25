@@ -316,6 +316,7 @@ impl LandscapeConfigService {
             ddns_jobs: self.store.ddns_job_store().list().await?,
             dns_provider_profiles: self.store.dns_provider_profile_store().list().await?,
             container_networks: self.store.container_network_store().list().await?,
+            container_registries: self.store.container_registry_store().list().await?,
             containers: self.store.container_store().list().await?,
         })
     }

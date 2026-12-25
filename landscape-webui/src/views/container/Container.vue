@@ -3,8 +3,10 @@ import { useRouteFocus, useListFocus } from "@/composables/useRouteFocus";
 import {
   delete_container,
   delete_container_network,
+  delete_container_registry,
   list_container_images,
   list_container_networks,
+  list_container_registries,
   list_containers,
   restart_container,
   start_container,
@@ -15,6 +17,7 @@ import ContainerImagePanel from "@/components/container/ContainerImagePanel.vue"
 import ContainerInspectDrawer from "@/components/container/ContainerInspectDrawer.vue";
 import ContainerLogsModal from "@/components/container/ContainerLogsModal.vue";
 import ContainerNetworkEditModal from "@/components/container/ContainerNetworkEditModal.vue";
+import ContainerRegistryEditModal from "@/components/container/ContainerRegistryEditModal.vue";
 import ContainerShellModal from "@/components/container/ContainerShellModal.vue";
 import useContainerImgTask from "@/stores/container/container_img_task";
 import { useContainerShellStore } from "@/stores/container/container_shell";
@@ -23,6 +26,7 @@ import type {
   ContainerDetail,
   ContainerImageSummary,
   ContainerNetwork,
+  ContainerRegistry,
   ContainerRunStatus,
 } from "@landscape-router/types/api/schemas";
 import {
@@ -73,13 +77,16 @@ function openShell(detail: ContainerDetail) {
   shellStore.openShell(detail.container.id, detail.container.config.name);
 }
 
-const activeTab = ref<"containers" | "networks" | "images">("containers");
+const activeTab = ref<"containers" | "networks" | "images" | "registries">(
+  "containers",
+);
 
 const containers = ref<ContainerDetail[]>([]);
 const networks = ref<ContainerNetwork[]>([]);
 const images = ref<ContainerImageSummary[]>([]);
+const registries = ref<ContainerRegistry[]>([]);
 
-const keys = ["id", "network", "image"];
+const keys = ["id", "network", "image", "registry"];
 const focus = useRouteFocus(keys);
 const containerFocus = useListFocus(
   containers,
@@ -109,6 +116,17 @@ const imageFocus = useListFocus(images, (row) => row.id, "image", {
     activeTab.value = "images";
   },
 });
+const registryFocus = useListFocus(
+  registries,
+  (row) => row.id || row.name,
+  "registry",
+  {
+    focus,
+    reveal: () => {
+      activeTab.value = "registries";
+    },
+  },
+);
 function switchTab(tab: typeof activeTab.value) {
   activeTab.value = tab;
   focus.clear();
@@ -116,6 +134,7 @@ function switchTab(tab: typeof activeTab.value) {
 const loadingContainers = ref(false);
 const loadingNetworks = ref(false);
 const loadingImages = ref(false);
+const loadingRegistries = ref(false);
 const actionBusy = reactive<Record<string, boolean>>({});
 
 // Modals
@@ -128,6 +147,9 @@ const logsContainerName = ref<string | undefined>(undefined);
 
 const showNetworkModal = ref(false);
 const editingNetwork = ref<ContainerNetwork | null>(null);
+
+const showRegistryModal = ref(false);
+const editingRegistry = ref<ContainerRegistry | null>(null);
 
 const networkMap = computed(() => {
   const map = new Map<string, ContainerNetwork>();
@@ -164,8 +186,22 @@ async function refreshImages() {
   }
 }
 
+async function refreshRegistries() {
+  loadingRegistries.value = true;
+  try {
+    registries.value = await list_container_registries();
+  } finally {
+    loadingRegistries.value = false;
+  }
+}
+
 async function refreshAll() {
-  await Promise.all([refreshContainers(), refreshNetworks(), refreshImages()]);
+  await Promise.all([
+    refreshContainers(),
+    refreshNetworks(),
+    refreshImages(),
+    refreshRegistries(),
+  ]);
 }
 
 const poll = useTimeoutPoll(
@@ -328,6 +364,232 @@ async function handleDeleteNetwork(net: ContainerNetwork) {
     actionBusy[id] = false;
   }
 }
+
+function openCreateRegistry() {
+  editingRegistry.value = null;
+  showRegistryModal.value = true;
+}
+
+function openEditRegistry(reg: ContainerRegistry) {
+  editingRegistry.value = reg;
+  showRegistryModal.value = true;
+}
+
+async function handleDeleteRegistry(reg: ContainerRegistry) {
+  if (!reg.id) return;
+  const id = reg.id;
+  actionBusy[id] = true;
+  try {
+    await delete_container_registry(id);
+    message.success(t("container.registry.delete_success"));
+    await refreshRegistries();
+  } finally {
+    actionBusy[id] = false;
+  }
+}
+
+const registryColumns = computed<DataTableColumns<ContainerRegistry>>(() => [
+  {
+    title: t("container.registry.name"),
+    key: "name",
+    minWidth: 160,
+    render(row) {
+      const tags: ReturnType<typeof h>[] = [];
+      if (row.has_password || row.auth_username) {
+        tags.push(
+          h(
+            NTag,
+            { size: "tiny", bordered: false, type: "info" },
+            { default: () => t("container.registry.auth_saved_tag") },
+          ),
+        );
+      }
+      if (row.accept_invalid_certs) {
+        tags.push(
+          h(
+            NTag,
+            { size: "tiny", bordered: false, type: "warning" },
+            { default: () => t("container.registry.insecure_tls_tag") },
+          ),
+        );
+      }
+      return h(
+        NFlex,
+        { align: "center", size: 6, wrap: true },
+        {
+          default: () => [
+            h(NText, { strong: true }, { default: () => row.name }),
+            ...tags,
+          ],
+        },
+      );
+    },
+  },
+  {
+    title: t("container.registry.kind"),
+    key: "kind",
+    width: 120,
+    render(row) {
+      const isRegistry = row.kind === "registry";
+      return h(
+        NTag,
+        {
+          size: "small",
+          bordered: false,
+          type: isRegistry ? "info" : "success",
+        },
+        {
+          default: () =>
+            isRegistry
+              ? t("container.registry.kind_registry")
+              : t("container.registry.kind_mirror"),
+        },
+      );
+    },
+  },
+  {
+    title: t("container.registry.endpoint"),
+    key: "endpoint",
+    minWidth: 220,
+    render(row) {
+      return h(
+        NFlex,
+        { vertical: true, size: 2 },
+        {
+          default: () => [
+            h(NText, { code: true }, { default: () => row.endpoint }),
+            row.kind === "mirror" && row.upstream_host
+              ? h(
+                  NText,
+                  { depth: 3, style: "font-size: 12px" },
+                  { default: () => `<- ${row.upstream_host}` },
+                )
+              : null,
+          ],
+        },
+      );
+    },
+  },
+  {
+    title: t("container.registry.route"),
+    key: "route",
+    width: 190,
+    render(row) {
+      const route = row.route ?? { mode: "direct" as const };
+      if (route.mode === "flow") {
+        return h(
+          NTag,
+          { size: "small", bordered: false, type: "primary" },
+          { default: () => `Flow ${route.flow_id}` },
+        );
+      }
+      if (route.mode === "proxy") {
+        return h(
+          NFlex,
+          { align: "center", size: 6, wrap: false },
+          {
+            default: () => [
+              h(
+                NTag,
+                { size: "small", bordered: false, type: "warning" },
+                { default: () => t("container.registry.route_proxy") },
+              ),
+              h(
+                NText,
+                { code: true, depth: 3, style: "font-size: 12px" },
+                { default: () => route.url },
+              ),
+            ],
+          },
+        );
+      }
+      return h(
+        NTag,
+        { size: "small", bordered: false, type: "default" },
+        { default: () => t("container.registry.route_direct") },
+      );
+    },
+  },
+  {
+    title: t("container.registry.priority"),
+    key: "priority",
+    width: 90,
+  },
+  {
+    title: t("container.registry.enable"),
+    key: "enable",
+    width: 95,
+    render(row) {
+      const enabled = row.enable !== false;
+      return h(
+        NTag,
+        {
+          size: "small",
+          bordered: false,
+          type: enabled ? "success" : "default",
+        },
+        {
+          default: () => (enabled ? t("common.enabled") : t("common.disabled")),
+        },
+      );
+    },
+  },
+  {
+    title: t("common.actions"),
+    key: "actions",
+    width: 170,
+    align: "right",
+    render(row) {
+      return h(
+        NFlex,
+        { justify: "end", size: 6 },
+        {
+          default: () => [
+            h(
+              NButton,
+              {
+                size: "small",
+                secondary: true,
+                onClick: () => openEditRegistry(row),
+              },
+              {
+                icon: () => h(NIcon, null, { default: () => h(EditIcon) }),
+                default: () => t("common.edit"),
+              },
+            ),
+            h(
+              NPopconfirm,
+              {
+                onPositiveClick: () => handleDeleteRegistry(row),
+              },
+              {
+                trigger: () =>
+                  h(
+                    NButton,
+                    {
+                      size: "small",
+                      type: "error",
+                      secondary: true,
+                      loading: row.id ? Boolean(actionBusy[row.id]) : false,
+                    },
+                    {
+                      icon: () =>
+                        h(NIcon, null, { default: () => h(TrashIcon) }),
+                      default: () => t("container.actions.delete"),
+                    },
+                  ),
+                default: () =>
+                  t("container.registry.delete_confirm", {
+                    name: row.name,
+                  }),
+              },
+            ),
+          ],
+        },
+      );
+    },
+  },
+]);
 
 const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
   {
@@ -838,10 +1100,53 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
         >
           <ContainerImagePanel
             :images="images"
+            :registries="registries"
             :row-props="imageFocus.props"
             :loading="loadingImages"
             @refresh="refreshImages"
           />
+        </n-tab-pane>
+
+        <!-- Registries Tab -->
+        <n-tab-pane
+          name="registries"
+          :tab="`${t('container.tabs.registries')} (${registries.length})`"
+        >
+          <n-flex vertical :size="12">
+            <n-flex justify="space-between" align="center">
+              <n-button
+                type="primary"
+                size="small"
+                @click="openCreateRegistry"
+              >
+                <template #icon><n-icon :component="AddIcon" /></template>
+                {{ t("container.actions.create_registry") }}
+              </n-button>
+              <n-button
+                size="small"
+                secondary
+                :loading="loadingRegistries"
+                @click="refreshRegistries"
+              >
+                <template #icon><n-icon :component="RefreshIcon" /></template>
+                {{ t("container.actions.refresh") }}
+              </n-button>
+            </n-flex>
+
+            <n-data-table
+              :columns="registryColumns"
+              :data="registries"
+              :row-props="registryFocus.props"
+              :loading="loadingRegistries"
+              :bordered="false"
+              :scroll-x="950"
+              :row-key="(row: ContainerRegistry) => row.id || row.name"
+            >
+              <template #empty>
+                <n-empty :description="t('container.registry.empty')" />
+              </template>
+            </n-data-table>
+          </n-flex>
         </n-tab-pane>
       </n-tabs>
     </n-flex>
@@ -865,6 +1170,12 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
       v-model:show="showNetworkModal"
       :network="editingNetwork"
       @saved="refreshNetworks()"
+    />
+
+    <ContainerRegistryEditModal
+      v-model:show="showRegistryModal"
+      :registry="editingRegistry"
+      @saved="refreshRegistries()"
     />
 
     <ContainerInspectDrawer

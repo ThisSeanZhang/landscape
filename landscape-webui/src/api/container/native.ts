@@ -16,11 +16,18 @@ import {
   updateContainerNetwork,
 } from "@landscape-router/types/api/container/container";
 import {
+  cancelContainerImageTask,
+  createContainerRegistry,
+  deleteContainerRegistry,
   gcContainerImages,
+  getContainerRegistry,
+  importContainerImage,
   listContainerImageTasks,
   listContainerImages,
+  listContainerRegistries,
   pullContainerImage,
   removeContainerImage,
+  updateContainerRegistry,
 } from "@landscape-router/types/api/container-images/container-images";
 import type {
   Container,
@@ -31,6 +38,7 @@ import type {
   ContainerInspect,
   ContainerLogsResp,
   ContainerNetwork,
+  ContainerRegistry,
   ContainerRuntimeState,
 } from "@landscape-router/types/api/schemas";
 
@@ -143,4 +151,43 @@ export async function list_container_image_tasks(): Promise<
   ContainerImageTask[]
 > {
   return listContainerImageTasks();
+}
+
+export async function cancel_container_image_task(id: string): Promise<void> {
+  await cancelContainerImageTask(id);
+}
+
+export async function import_container_image(
+  file: File,
+): Promise<ContainerImageSummary[]> {
+  return importContainerImage({ file });
+}
+
+export async function list_container_registries(): Promise<
+  ContainerRegistry[]
+> {
+  return listContainerRegistries();
+}
+
+export async function get_container_registry(
+  id: string,
+): Promise<ContainerRegistry> {
+  return getContainerRegistry(id);
+}
+
+export async function create_container_registry(
+  registry: ContainerRegistry,
+): Promise<ContainerRegistry> {
+  return createContainerRegistry(registry);
+}
+
+export async function update_container_registry(
+  id: string,
+  registry: ContainerRegistry,
+): Promise<ContainerRegistry> {
+  return updateContainerRegistry(id, registry);
+}
+
+export async function delete_container_registry(id: string): Promise<void> {
+  await deleteContainerRegistry(id);
 }

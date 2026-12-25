@@ -12,15 +12,20 @@ pub mod error;
 pub mod flow_edge;
 pub mod image;
 pub mod network;
+pub mod registry;
 pub mod store;
 
 pub use error::ContainerApiError;
 pub use flow_edge::{ContainerFlowEdgeConfig, ContainerFlowEdgeMode};
 pub use image::{
-    ContainerImageEvent, ContainerImagePullReq, ContainerImageSummary, ContainerImageTask,
-    ContainerImageTaskItem,
+    ContainerImageContainerRef, ContainerImageEvent, ContainerImagePullReq, ContainerImageSummary,
+    ContainerImageTask, ContainerImageTaskItem, ContainerRegistryAuth,
 };
 pub use network::{ContainerNetworkConfig, ContainerNetworkMode};
+pub use registry::{
+    ContainerRegistry, ContainerRegistryKind, ContainerRegistryRoute, parse_registry_endpoint,
+    validate_proxy_url, validate_registry_host,
+};
 pub use store::{Container, ContainerNetwork};
 
 /// Directory (under the Landscape home path) holding the native container
