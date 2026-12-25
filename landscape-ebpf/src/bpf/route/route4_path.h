@@ -162,6 +162,14 @@ static __always_inline int tc_route4_lan_redirect_check_in_lan(struct __sk_buff 
         return TC_ACT_UNSPEC;
     }
 
+    // docker_lan encodes an unmanaged bridge with a present, zero MAC.
+    // br_netfilter may already have DNATed a published port before bridge TC.
+    // Keep forwarding in the stack so POSTROUTING can confirm conntrack.
+    if (lan_info->route_type == ROUTE_TYPE_LAN && !lan_info->vid && lan_info->has_mac &&
+        is_zero_mac(lan_info->mac_addr)) {
+        return TC_ACT_UNSPEC;
+    }
+
     // Cross-LAN forwarding rewrites the Ethernet header or resolves a neighbour.
     if (lan_prepare_redirect(skb) != TC_ACT_OK) return TC_ACT_SHOT;
     if (current_l3_offset == 0 && lan_info->has_mac) {

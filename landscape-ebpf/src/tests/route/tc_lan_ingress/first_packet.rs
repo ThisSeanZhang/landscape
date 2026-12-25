@@ -607,6 +607,33 @@ fn lan_ingress_lan_map_own_addr_hands_to_stack() {
 }
 
 #[test]
+fn lan_ingress_docker_subnet_keeps_post_dnat_packet_in_stack() {
+    load_skel!("tc-lan-docker-dnat", skel);
+    create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
+    let gateway = Ipv4Addr::new(172, 20, 0, 1);
+    let container = Ipv4Addr::new(172, 20, 0, 3);
+    insert_route4_lan_entry(
+        &skel.maps.rt4_lan_map,
+        16,
+        gateway,
+        gateway,
+        LAN_ROUTE_TYPE,
+        TARGET_IFINDEX,
+        true,
+        [0; 6],
+    );
+
+    let pkt = simple_ipv4_tcp(client_addr(), container);
+    let (ret, out, mark, forwarded) = run_lan_ingress(&skel, &pkt, &mut lan_ctx());
+
+    assert_eq!(ret, RET_UNSPEC);
+    assert_eq!(out, pkt);
+    assert_eq!(mark, 0);
+    assert_eq!(forwarded, 0);
+    assert!(lookup_rt4_cache_value(&skel.maps, LAN_CACHE, client_addr(), container).is_none());
+}
+
+#[test]
 fn lan_ingress_lan_map_other_iface_without_mac_redirects_before_verdict() {
     load_skel!("tc-lan-flow-lan-nomac", skel);
     create_route4_cache_inner_map(&skel.maps, LAN_CACHE);
