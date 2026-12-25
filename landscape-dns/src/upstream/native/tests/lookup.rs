@@ -576,8 +576,122 @@ async fn abandoned_shared_lookup_is_cancelled_and_forgotten() {
     let name = Name::from_ascii("example.com.").unwrap();
     let lookup = pool.lookup_shared(name.clone(), RecordType::A);
     assert!(tokio::time::timeout(Duration::from_millis(20), lookup).await.is_err());
-    assert!(pool.in_flight.lock().unwrap().is_empty());
+    assert!(pool.in_flight.lock().unwrap().entries.is_empty());
 
     connector.push(Ok(ok_answer()));
     assert!(pool.lookup_shared(name, RecordType::A).await.is_ok());
+}
+
+#[tokio::test]
+async fn shared_lookup_shares_negative_and_timeout_errors() {
+    let connector = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    connector.push_after(
+        Duration::from_millis(40),
+        Err(DnsConnError::Protocol(ResponseCode::NXDomain, None)),
+    );
+    let pool = stream_pool(connector.clone(), 1);
+    let name = Name::from_ascii("missing.example.com.").unwrap();
+
+    let (first, second) = tokio::join!(
+        pool.lookup_shared(name.clone(), RecordType::A),
+        pool.lookup_shared(name.clone(), RecordType::A),
+    );
+    assert!(matches!(first, Err(UpstreamError::Protocol(ResponseCode::NXDomain, None))));
+    assert!(matches!(second, Err(UpstreamError::Protocol(ResponseCode::NXDomain, None))));
+    assert_eq!(connector.queries(), 1);
+
+    // Timeout errors are also shared by overlapping callers, and not cached afterwards.
+    connector.push_after(Duration::from_millis(40), Err(DnsConnError::Timeout));
+    let (first, second) = tokio::join!(
+        pool.lookup_shared(name.clone(), RecordType::A),
+        pool.lookup_shared(name.clone(), RecordType::A),
+    );
+    assert!(matches!(first, Err(UpstreamError::Timeout)));
+    assert!(matches!(second, Err(UpstreamError::Timeout)));
+    assert_eq!(connector.queries(), 2);
+    assert!(pool.in_flight.lock().unwrap().entries.is_empty());
+}
+
+#[tokio::test]
+async fn stale_in_flight_guard_drop_does_not_remove_newer_entry() {
+    let connector = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    connector.push_after(Duration::from_millis(60), Ok(ok_answer()));
+    let pool = stream_pool(connector.clone(), 1);
+    let name = Name::from_ascii("race.example.com.").unwrap();
+
+    // Simulate a cancelled older lookup whose `WeakShared` already expired and was
+    // replaced by a new lookup before the older `InFlightGuard::drop` runs.
+    let stale_guard = InFlightGuard {
+        pool: pool.clone(),
+        key: (name.clone(), RecordType::A),
+        id: u64::MAX,
+    };
+
+    let first = tokio::spawn({
+        let pool = pool.clone();
+        let name = name.clone();
+        async move { pool.lookup_shared(name, RecordType::A).await }
+    });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !pool.in_flight.lock().unwrap().entries.contains_key(&(name.clone(), RecordType::A)) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first lookup did not register in_flight entry");
+
+    drop(stale_guard);
+    assert!(
+        pool.in_flight.lock().unwrap().entries.contains_key(&(name.clone(), RecordType::A)),
+        "stale guard drop must not clobber the newer in-flight entry"
+    );
+
+    let second = pool.lookup_shared(name, RecordType::A).await;
+    assert!(first.await.unwrap().is_ok());
+    assert!(second.is_ok());
+    assert_eq!(connector.queries(), 1, "second caller should still coalesce with first");
+    assert!(pool.in_flight.lock().unwrap().entries.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_shared_lookups_and_cancellations_stay_consistent() {
+    let connector = MockConnector::new([10, 0, 0, 1], DnsTransport::Stream);
+    for _ in 0..64 {
+        connector.push_after(Duration::from_millis(8), Ok(ok_answer()));
+    }
+    let pool = stream_pool(connector.clone(), 1);
+    let name = Name::from_ascii("stress.example.com.").unwrap();
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..64usize {
+        let pool = pool.clone();
+        let name = name.clone();
+        tasks.spawn(async move {
+            if i % 3 == 0 {
+                let _ = tokio::time::timeout(
+                    Duration::from_millis((i % 5 + 1) as u64),
+                    pool.lookup_shared(name, RecordType::A),
+                )
+                .await;
+                false
+            } else {
+                pool.lookup_shared(name, RecordType::A).await.unwrap();
+                true
+            }
+        });
+    }
+
+    let mut completed = 0u32;
+    while let Some(res) = tasks.join_next().await {
+        if res.unwrap() {
+            completed += 1;
+        }
+    }
+    assert!(completed > 0);
+    assert!(
+        connector.queries() < completed,
+        "expected coalescing across concurrent tasks: queries={}, completed={completed}",
+        connector.queries()
+    );
+    assert!(pool.in_flight.lock().unwrap().entries.is_empty());
 }
