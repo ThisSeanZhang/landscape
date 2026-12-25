@@ -19,6 +19,10 @@ bindings *args:
 build *args:
     cargo build --workspace "$@"
 
+# Prepare and verify the Linux/eBPF test environment (mounts bpffs if needed)
+test-env *args:
+    ./scripts/setup_test_env.sh "$@"
+
 # Run the Rust workspace tests
 test *args:
     cargo test --workspace "$@"

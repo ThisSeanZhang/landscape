@@ -692,7 +692,7 @@ mod tests {
     // skeleton-free map creation: create / compatible-reuse / recreate
     // ---------------------------------------------------------------------
 
-    use crate::test_support::{ensure_bpffs, isolated_pin_root};
+    use crate::test_support::isolated_pin_root;
 
     const TEST_HASH_SPEC: MapCreateSpec = MapCreateSpec {
         map_type: MapType::Hash,
@@ -714,11 +714,13 @@ mod tests {
     /// Create a map under an isolated pin root; skip when the environment
     /// cannot create BPF maps (no CAP_BPF etc.).
     fn run_or_skip<T>(name: &str, f: impl FnOnce(&Path) -> T) -> Option<T> {
-        ensure_bpffs();
-        let root = isolated_pin_root(name);
-        // Probe privilege once by creating a throwaway map handle.
+        // Probe privilege once by creating a throwaway map handle before
+        // touching bpffs so unprivileged runs skip cleanly.
         match MapHandle::create(MapType::Hash, None::<&str>, 4, 4, 1, &probe_opts()) {
-            Ok(_) => Some(f(&root)),
+            Ok(_) => {
+                let root = isolated_pin_root(name);
+                Some(f(&root))
+            }
             Err(e) => {
                 eprintln!("skipping `{name}`: cannot create BPF maps: {e:?}");
                 None

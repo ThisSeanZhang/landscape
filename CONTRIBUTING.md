@@ -53,11 +53,12 @@ This runs all three formatters (Rust, C/eBPF, Frontend). You can also format onl
 ./fmt.sh --frontend  # prettier
 ```
 
-Then run the full PR checklist:
+Then prepare the test environment (mounts `bpffs` and verifies kernel/BTF/Clang prerequisites) and run the full PR checklist:
 
 ```bash
+./scripts/setup_test_env.sh                      # or: just test-env
 cargo test --workspace
-cargo test -p landscape-ebpf --features bpf-test   # eBPF integration tests (requires root)
+cargo test -p landscape-ebpf --features bpf-test # eBPF integration tests (requires root)
 pnpm --filter landscape-webui run format:check
 pnpm --filter landscape-webui build
 ```

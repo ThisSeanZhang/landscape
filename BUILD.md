@@ -56,6 +56,15 @@ Run `just bindings` again whenever backend OpenAPI routes or schemas change. `bu
 
 ### Backend
 
+Before running tests in a fresh host or container environment, prepare and verify the Linux/eBPF test environment once (checks kernel version, BTF, Clang 19+, privileges, and mounts `bpffs` at `/sys/fs/bpf`):
+
+```bash
+just test-env             # or: ./scripts/setup_test_env.sh
+just test-env --check     # read-only verification without mounting
+```
+
+Tests do not mount `/sys/fs/bpf` automatically at runtime; both `just test` (several `landscape-ebpf` unit tests pin maps) and `just test-bpf` expect `bpffs` to already be mounted.
+
 ```bash
 just build
 just test        # unit tests

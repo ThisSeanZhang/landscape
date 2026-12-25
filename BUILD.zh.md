@@ -56,6 +56,15 @@ just init
 
 ### 后端
 
+在新的主机或容器环境中运行测试前，请先执行一次测试环境准备脚本（检查内核版本、BTF、Clang 19+、权限，并在未挂载时将 `bpffs` 挂载到 `/sys/fs/bpf`）：
+
+```bash
+just test-env             # 或：./scripts/setup_test_env.sh
+just test-env --check     # 仅做只读检查，不执行挂载
+```
+
+测试代码不会在运行期自动挂载 `/sys/fs/bpf`；`just test`（部分 `landscape-ebpf` 单元测试会 pin map）与 `just test-bpf` 都要求提前挂载好 `bpffs`。
+
 ```bash
 just build
 just test        # 单元测试

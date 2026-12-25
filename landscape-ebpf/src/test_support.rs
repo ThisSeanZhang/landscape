@@ -4,31 +4,35 @@
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Ensure the BPF filesystem is mounted at `/sys/fs/bpf`.
-///
-/// BPF pinning (LIBBPF_PIN_BY_NAME) requires it; mount it once if missing.
-/// Tests run in parallel, and a second mount would hide the pins made on the first.
-pub(crate) fn ensure_bpffs() {
-    static MOUNT: Mutex<()> = Mutex::new(());
-    let _guard = MOUNT.lock().unwrap_or_else(|err| err.into_inner());
+const BPFFS_MOUNT_POINT: &str = "/sys/fs/bpf";
+
+fn is_bpffs_mounted() -> bool {
     let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    let mounted = mounts.lines().any(|l| l.split_whitespace().nth(1) == Some("/sys/fs/bpf"));
-    if mounted {
-        return;
-    }
-    let _ = std::fs::create_dir_all("/sys/fs/bpf");
-    let out = Command::new("mount")
-        .args(["-t", "bpf", "bpf", "/sys/fs/bpf"])
-        .output()
-        .expect("mount bpf fs");
+    mounts.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        let _src = fields.next();
+        let target = fields.next();
+        let fstype = fields.next();
+        target == Some(BPFFS_MOUNT_POINT) && fstype == Some("bpf")
+    })
+}
+
+/// Assert that the BPF filesystem is mounted at `/sys/fs/bpf`.
+///
+/// Tests intentionally do not mount bpffs at runtime: mounting from concurrent
+/// test threads or processes can shadow already-pinned maps. Prepare the test
+/// environment beforehand via `./scripts/setup_test_env.sh` (or `just test-env`).
+pub(crate) fn assert_bpffs_mounted() {
+    static MOUNTED: OnceLock<bool> = OnceLock::new();
+    let mounted = *MOUNTED.get_or_init(is_bpffs_mounted);
     assert!(
-        out.status.success(),
-        "mount bpf fs on /sys/fs/bpf failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        mounted,
+        "{BPFFS_MOUNT_POINT} is not mounted as bpffs. \
+         Prepare the test environment first with `./scripts/setup_test_env.sh` \
+         (or `just test-env`), or run `sudo mount -t bpf bpf {BPFFS_MOUNT_POINT}`."
     );
 }
 
@@ -44,10 +48,10 @@ pub(crate) struct PinRootGuard(PathBuf);
 
 impl PinRootGuard {
     pub(crate) fn new(prefix: &str) -> Self {
-        ensure_bpffs();
+        assert_bpffs_mounted();
         let unique = TEST_PIN_ROOT_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = PathBuf::from(format!(
-            "/sys/fs/bpf/landscape-test/{prefix}-{}-{unique}",
+            "{BPFFS_MOUNT_POINT}/landscape-test/{prefix}-{}-{unique}",
             std::process::id()
         ));
         std::fs::create_dir_all(&path).expect("create isolated bpf pin root");
