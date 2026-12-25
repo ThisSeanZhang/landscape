@@ -451,18 +451,27 @@ pub(crate) struct UpstreamPool {
 
 type InFlightKey = (Name, RecordType);
 type LookupFuture = BoxFuture<'static, Result<DnsAnswer, UpstreamError>>;
-type InFlightLookups = std::collections::HashMap<InFlightKey, WeakShared<LookupFuture>>;
+
+#[derive(Debug, Default)]
+struct InFlightLookups {
+    next_id: u64,
+    entries: std::collections::HashMap<InFlightKey, (u64, WeakShared<LookupFuture>)>,
+}
 
 /// Owned by a shared lookup: removes its entry on completion, cancellation
-/// or panic.
+/// or panic, without clobbering a newer entry that replaced a cancelled one.
 struct InFlightGuard {
     pool: Arc<UpstreamPool>,
     key: InFlightKey,
+    id: u64,
 }
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        self.pool.in_flight.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        let mut in_flight = self.pool.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        if in_flight.entries.get(&self.key).is_some_and(|(id, _)| *id == self.id) {
+            in_flight.entries.remove(&self.key);
+        }
     }
 }
 
@@ -648,10 +657,12 @@ impl UpstreamPool {
         let key = (name, query_type);
         let lookup = {
             let mut in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-            match in_flight.get(&key).and_then(WeakShared::upgrade) {
+            match in_flight.entries.get(&key).and_then(|(_, weak)| weak.upgrade()) {
                 Some(lookup) => lookup,
                 None => {
-                    let guard = InFlightGuard { pool: self.clone(), key: key.clone() };
+                    let id = in_flight.next_id;
+                    in_flight.next_id = in_flight.next_id.wrapping_add(1);
+                    let guard = InFlightGuard { pool: self.clone(), key: key.clone(), id };
                     let lookup = async move {
                         let (name, query_type) = guard.key.clone();
                         guard.pool.lookup_name(name, query_type).await
@@ -659,7 +670,7 @@ impl UpstreamPool {
                     .boxed()
                     .shared();
                     if let Some(weak) = lookup.downgrade() {
-                        in_flight.insert(key, weak);
+                        in_flight.entries.insert(key, (id, weak));
                     }
                     lookup
                 }

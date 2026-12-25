@@ -239,3 +239,81 @@ async fn plaintext_lookup_over_ipv6() {
     assert_eq!(records.len(), 1);
     assert!(matches!(&records[0].data, RData::A(A(ip)) if *ip == Ipv4Addr::new(1, 2, 3, 4)));
 }
+
+#[tokio::test]
+async fn resolve_pool_coalesces_within_same_mark_and_isolates_across_marks() {
+    if !mark_supported_or_fail() {
+        return;
+    }
+    let server = ScriptedDnsServer::spawn(IpAddr::V4(Ipv4Addr::LOCALHOST)).await;
+    let upstream = DnsUpstreamConfig {
+        remark: "coalesce-flow-isolation".into(),
+        mode: DnsUpstreamMode::Plaintext,
+        ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        port: Some(server.port()),
+        use_experimental_pool: Some(true),
+        ..Default::default()
+    };
+
+    let resolve_pool = crate::upstream::pool::ResolvePool::default();
+    let mark_a_1 = resolve_pool.get_or_create(1, 0x8001, &upstream).unwrap();
+    let mark_a_2 = resolve_pool.get_or_create(2, 0x8001, &upstream).unwrap();
+    let mark_b = resolve_pool.get_or_create(3, 0x8002, &upstream).unwrap();
+
+    let domain = crate::domain::ParsedDomain::new("www.example.com.").unwrap();
+
+    // Two resolvers sharing (dns_mark=0x8001, upstream_id) coalesce into 1 upstream query.
+    let release_same = Arc::new(tokio::sync::Notify::new());
+    server.push_udp(ScriptedAction::AnswerOn(release_same.clone()));
+    let r1 = mark_a_1.current();
+    let r2 = mark_a_2.current();
+    let (res1, res2, ()) =
+        tokio::join!(r1.lookup(&domain, RecordType::A), r2.lookup(&domain, RecordType::A), async {
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while server.queries() < 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("upstream never received shared query");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            release_same.notify_one();
+        });
+    assert_eq!(res1.unwrap().records.len(), 1);
+    assert_eq!(res2.unwrap().records.len(), 1);
+    assert_eq!(server.queries(), 1, "same (dns_mark, upstream_id) must coalesce");
+
+    // Different dns_mark (different flow) uses a separate UpstreamPool and does not share in-flight queries.
+    let release_a = Arc::new(tokio::sync::Notify::new());
+    let release_b = Arc::new(tokio::sync::Notify::new());
+    server.push_udp(ScriptedAction::AnswerOn(release_a.clone()));
+    server.push_udp(ScriptedAction::AnswerOn(release_b.clone()));
+    let ra = mark_a_1.current();
+    let rb = mark_b.current();
+    let (res_a, res_b, ()) =
+        tokio::join!(ra.lookup(&domain, RecordType::A), rb.lookup(&domain, RecordType::A), async {
+            // `ScriptedDnsServer` handles UDP packets sequentially: release the first
+            // query once both lookups are active, then observe the second mark's own
+            // upstream query arrive immediately afterwards.
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while server.queries() < 2 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("first mark never reached upstream");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            release_a.notify_one();
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while server.queries() < 3 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("second mark should send its own isolated upstream query");
+            release_b.notify_one();
+        });
+    assert_eq!(res_a.unwrap().records.len(), 1);
+    assert_eq!(res_b.unwrap().records.len(), 1);
+    assert_eq!(server.queries(), 3, "distinct dns_marks must remain isolated");
+}

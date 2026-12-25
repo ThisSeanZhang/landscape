@@ -20,6 +20,8 @@
 //! - `LANDSCAPE_BENCH_UPSTREAM_WORKERS`
 //! - `LANDSCAPE_BENCH_MARK`
 //! - `LANDSCAPE_BENCH_NAME`
+//! - `LANDSCAPE_BENCH_SHARED` (1/true to benchmark `lookup_shared`)
+//! - `LANDSCAPE_BENCH_UNIQUE_NAMES` (1/true to use unique query names per request)
 
 use std::env;
 use std::time::Duration;
@@ -55,6 +57,12 @@ fn main() {
     }
     if let Ok(value) = env::var("LANDSCAPE_BENCH_NAME") {
         options.query_name = value;
+    }
+    if let Ok(value) = env::var("LANDSCAPE_BENCH_SHARED") {
+        options.shared_lookup = matches!(value.as_str(), "1" | "true" | "TRUE" | "yes");
+    }
+    if let Ok(value) = env::var("LANDSCAPE_BENCH_UNIQUE_NAMES") {
+        options.unique_names = matches!(value.as_str(), "1" | "true" | "TRUE" | "yes");
     }
 
     if let Ok(value) = env::var("LANDSCAPE_BENCH_SCENARIO") {
