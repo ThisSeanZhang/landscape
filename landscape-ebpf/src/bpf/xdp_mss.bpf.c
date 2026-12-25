@@ -35,12 +35,15 @@ static __always_inline void mss_clamp_tcp_opts(void *data, void *data_end, u32 l
     if (mtu <= fixed_ip_len + TCP_HDR_MIN_LEN) return;
     u16 max_mss = mtu - fixed_ip_len - TCP_HDR_MIN_LEN;
     u32 tcp_len = tcp_doff * 4U;
+    if (tcp_len < TCP_HDR_MIN_LEN + 4) return;
+    // Precompute max_pos so 6.12's verifier bounds pos without a -4 delta.
+    u32 max_pos = tcp_len - 4;
     // Keep pos full-width so the verifier retains its bounds across loop iterations.
     u64 pos = TCP_HDR_MIN_LEN;
 
 #pragma clang loop unroll(disable)
     for (int i = 0; i < 40; i++) {
-        if (pos + 4 > tcp_len) return;
+        if (pos > max_pos) return;
 
         u8 *opt = (u8 *)tcph + pos;
         if ((void *)(opt + 4) > data_end) return;

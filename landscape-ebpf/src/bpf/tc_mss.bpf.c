@@ -28,13 +28,16 @@ static __always_inline int do_mss_clamp(struct __sk_buff *skb, u32 l4_off, u8 tc
     if (mtu <= fixed_ip_len + TCP_HDR_MIN_LEN) return TC_ACT_OK;
     u16 max_mss = mtu - fixed_ip_len - TCP_HDR_MIN_LEN;
     u32 tcp_len = tcp_doff * 4U;
+    if (tcp_len < TCP_HDR_MIN_LEN + 4) return TC_ACT_OK;
+    // Precompute max_pos so 6.12's verifier bounds pos without a -4 delta.
+    u32 max_pos = tcp_len - 4;
     // Keep pos full-width so the verifier retains its bounds across loop iterations.
     u64 pos = TCP_HDR_MIN_LEN;
 
 #pragma clang loop unroll(disable)
     for (int i = 0; i < 40; i++) {
         // No MSS can fit in fewer than four remaining bytes.
-        if (pos + 4 > tcp_len) break;
+        if (pos > max_pos) break;
 
         u32 option_offset = l4_off + pos;
         u8 kind;
