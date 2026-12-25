@@ -12,12 +12,6 @@ use set::RuleSet;
 
 const MAX_DOMAIN_LEN: usize = 253;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AdguardRule {
-    pub match_type: DomainMatchType,
-    pub value: String,
-}
-
 /// Rules that cancel blocking rules anywhere in the same list.
 #[derive(Debug, Default)]
 pub struct AdguardNegativeRules {
