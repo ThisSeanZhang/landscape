@@ -1,14 +1,17 @@
 //! Native container, container network, and container image HTTP API.
 
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::{HeaderValue, header};
+use axum::response::Response;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::store::WriteMode;
 use landscape_common::system::container::{
-    Container, ContainerApiError, ContainerDetail, ContainerImagePullReq, ContainerImageSummary,
-    ContainerImageTask, ContainerInspect, ContainerLogsResp, ContainerNetwork, ContainerRegistry,
-    ContainerRuntimeState,
+    Container, ContainerApiError, ContainerDetail, ContainerFileListResp, ContainerFilePreviewResp,
+    ContainerImagePullReq, ContainerImageSummary, ContainerImageTask, ContainerInspect,
+    ContainerLogsResp, ContainerNetwork, ContainerRegistry, ContainerRuntimeState,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -35,6 +38,9 @@ pub fn get_container_paths() -> OpenApiRouter<LandscapeApp> {
         .routes(routes!(reset_container_rootfs))
         .routes(routes!(get_container_logs))
         .routes(routes!(inspect_container))
+        .routes(routes!(list_container_files))
+        .routes(routes!(preview_container_file))
+        .routes(routes!(download_container_file))
         // Container networks
         .routes(routes!(list_container_networks, create_container_network))
         .routes(routes!(get_container_network, update_container_network, delete_container_network))
@@ -268,6 +274,116 @@ async fn inspect_container(
     Path(id): Path<Uuid>,
 ) -> LandscapeApiResult<ContainerInspect> {
     LandscapeApiResp::success(state.container_service.inspect_container(id).await?)
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ContainerFilesQuery {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    changes_only: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/containers/{id}/files",
+    tag = "Container",
+    operation_id = "list_container_files",
+    params(
+        ("id" = Uuid, Path, description = "Container ID"),
+        ("path" = Option<String>, Query, description = "Container directory path (defaults to '/')"),
+        ("changes_only" = Option<bool>, Query, description = "Show only entries modified/deleted in the container writable layer")
+    ),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerFileListResp>))
+)]
+async fn list_container_files(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ContainerFilesQuery>,
+) -> LandscapeApiResult<ContainerFileListResp> {
+    let path = if query.path.is_empty() { "/" } else { query.path.as_str() };
+    let resp = state.container_service.list_container_files(id, path, query.changes_only).await?;
+    LandscapeApiResp::success(resp)
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ContainerFilePathQuery {
+    path: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/containers/{id}/files/preview",
+    tag = "Container",
+    operation_id = "preview_container_file",
+    params(
+        ("id" = Uuid, Path, description = "Container ID"),
+        ("path" = String, Query, description = "Container file path to preview")
+    ),
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerFilePreviewResp>))
+)]
+async fn preview_container_file(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ContainerFilePathQuery>,
+) -> LandscapeApiResult<ContainerFilePreviewResp> {
+    let resp = state.container_service.preview_container_file(id, &query.path).await?;
+    LandscapeApiResp::success(resp)
+}
+
+#[utoipa::path(
+    get,
+    path = "/containers/{id}/files/download",
+    tag = "Container",
+    operation_id = "download_container_file",
+    params(
+        ("id" = Uuid, Path, description = "Container ID"),
+        ("path" = String, Query, description = "Container file path to download")
+    ),
+    responses((status = 200, description = "File content", content_type = "application/octet-stream"))
+)]
+async fn download_container_file(
+    State(state): State<LandscapeApp>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<ContainerFilePathQuery>,
+) -> Result<Response, crate::error::LandscapeApiError> {
+    let opened = state.container_service.open_container_file(id, &query.path).await?;
+    let safe_name: String = opened
+        .name
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '\r' | '\n' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+
+    let file = tokio::fs::File::from_std(opened.file);
+    let stream = futures::stream::try_unfold(file, |mut file| async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        match file.read(&mut buf).await {
+            Ok(0) => Ok(None),
+            Ok(n) => {
+                buf.truncate(n);
+                Ok(Some((axum::body::Bytes::from(buf), file)))
+            }
+            Err(err) => Err(err),
+        }
+    });
+
+    let mut resp = Response::new(Body::from_stream(stream));
+    let headers = resp.headers_mut();
+    if let Ok(val) = HeaderValue::from_str(&opened.mime) {
+        headers.insert(header::CONTENT_TYPE, val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&opened.size.to_string()) {
+        headers.insert(header::CONTENT_LENGTH, val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")) {
+        headers.insert(header::CONTENT_DISPOSITION, val);
+    }
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    Ok(resp)
 }
 
 // ============================================================================

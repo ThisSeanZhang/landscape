@@ -653,6 +653,9 @@ mod tests {
         let spec = build_full_openapi_spec();
         for path in [
             "/api/v1/container/containers/{id}/reset-rootfs",
+            "/api/v1/container/containers/{id}/files",
+            "/api/v1/container/containers/{id}/files/preview",
+            "/api/v1/container/containers/{id}/files/download",
             "/api/v1/container/images",
             "/api/v1/container/images/pull",
             "/api/v1/container/images/gc",

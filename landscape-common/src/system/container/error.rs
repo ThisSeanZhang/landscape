@@ -113,6 +113,14 @@ pub enum ContainerApiError {
     #[api_error(id = "container.bridge_name_already_exists", status = 409)]
     BridgeNameAlreadyExists(String),
 
+    #[error("container file or directory not found")]
+    #[api_error(id = "container.file_not_found", status = 404)]
+    FileNotFound,
+
+    #[error("cannot access container file")]
+    #[api_error(id = "container.file_access_failed", status = 400)]
+    FileAccessFailed,
+
     #[error("container registry '{0}' not found")]
     #[api_error(id = "container.registry_not_found", status = 404)]
     RegistryNotFound(ConfigId),

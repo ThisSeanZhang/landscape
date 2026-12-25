@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 pub mod error;
+pub mod files;
 pub mod flow_edge;
 pub mod image;
 pub mod network;
@@ -16,6 +17,10 @@ pub mod registry;
 pub mod store;
 
 pub use error::ContainerApiError;
+pub use files::{
+    ContainerFileEntry, ContainerFileKind, ContainerFileListResp, ContainerFileOrigin,
+    ContainerFilePreviewKind, ContainerFilePreviewResp,
+};
 pub use flow_edge::{ContainerFlowEdgeConfig, ContainerFlowEdgeMode};
 pub use image::{
     ContainerImageContainerRef, ContainerImageEvent, ContainerImagePullReq, ContainerImageSummary,

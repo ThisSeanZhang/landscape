@@ -13,6 +13,7 @@ import {
   stop_container,
 } from "@/api/container/native";
 import ContainerEditModal from "@/components/container/ContainerEditModal.vue";
+import ContainerFilesModal from "@/components/container/ContainerFilesModal.vue";
 import ContainerImagePanel from "@/components/container/ContainerImagePanel.vue";
 import ContainerInspectDrawer from "@/components/container/ContainerInspectDrawer.vue";
 import ContainerLogsModal from "@/components/container/ContainerLogsModal.vue";
@@ -31,6 +32,7 @@ import type {
 } from "@landscape-router/types/api/schemas";
 import {
   AddIcon,
+  ArchiveIcon,
   CloseIcon,
   EditIcon,
   InfoIcon,
@@ -144,6 +146,10 @@ const editingContainer = ref<Container | null>(null);
 const showLogsModal = ref(false);
 const logsContainerId = ref<string | undefined>(undefined);
 const logsContainerName = ref<string | undefined>(undefined);
+
+const showFilesModal = ref(false);
+const filesContainerId = ref<string | undefined>(undefined);
+const filesContainerName = ref<string | undefined>(undefined);
 
 const showNetworkModal = ref(false);
 const editingNetwork = ref<ContainerNetwork | null>(null);
@@ -296,6 +302,12 @@ function openLogs(detail: ContainerDetail) {
   logsContainerId.value = detail.container.id;
   logsContainerName.value = detail.container.config.name;
   showLogsModal.value = true;
+}
+
+function openFiles(detail: ContainerDetail) {
+  filesContainerId.value = detail.container.id;
+  filesContainerName.value = detail.container.config.name;
+  showFilesModal.value = true;
 }
 
 async function runContainerAction(
@@ -1044,6 +1056,16 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                           <n-button
                             size="tiny"
                             secondary
+                            @click="openFiles(detail)"
+                          >
+                            <template #icon>
+                              <n-icon :component="ArchiveIcon" />
+                            </template>
+                            {{ t("container.actions.files") }}
+                          </n-button>
+                          <n-button
+                            size="tiny"
+                            secondary
                             @click="openLogs(detail)"
                           >
                             <template #icon>
@@ -1211,6 +1233,12 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
       v-model:show="showLogsModal"
       :container-id="logsContainerId"
       :container-name="logsContainerName"
+    />
+
+    <ContainerFilesModal
+      v-model:show="showFilesModal"
+      :container-id="filesContainerId"
+      :container-name="filesContainerName"
     />
 
     <ContainerNetworkEditModal

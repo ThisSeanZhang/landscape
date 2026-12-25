@@ -5,8 +5,10 @@ import {
   getContainerLogs,
   getContainerNetwork,
   inspectContainer,
+  listContainerFiles,
   listContainerNetworks,
   listContainers,
+  previewContainerFile,
   resetContainerRootfs,
   restartContainer,
   startNativeContainer,
@@ -16,6 +18,7 @@ import {
   createContainerNetwork,
   updateContainerNetwork,
 } from "@landscape-router/types/api/container/container";
+import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
 import {
   cancelContainerImageTask,
   createContainerRegistry,
@@ -33,6 +36,8 @@ import {
 import type {
   Container,
   ContainerDetail,
+  ContainerFileListResp,
+  ContainerFilePreviewResp,
   ContainerImagePullReq,
   ContainerImageSummary,
   ContainerImageTask,
@@ -106,6 +111,48 @@ export async function get_container_logs(
 
 export async function inspect_container(id: string): Promise<ContainerInspect> {
   return inspectContainer(id);
+}
+
+export async function list_container_files(
+  id: string,
+  path = "/",
+  changes_only = false,
+): Promise<ContainerFileListResp> {
+  return listContainerFiles(id, { path, changes_only });
+}
+
+export async function preview_container_file(
+  id: string,
+  path: string,
+): Promise<ContainerFilePreviewResp> {
+  return previewContainerFile(id, { path });
+}
+
+export async function download_container_file(
+  id: string,
+  path: string,
+  filename: string,
+): Promise<void> {
+  const token = localStorage.getItem(LANDSCAPE_TOKEN_KEY) ?? "";
+  const url = `/api/v1/container/containers/${encodeURIComponent(id)}/files/download?path=${encodeURIComponent(path)}`;
+  const resp = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) {
+    throw new Error(`Download failed (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = objectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export async function list_container_networks(): Promise<ContainerNetwork[]> {

@@ -19,14 +19,15 @@ use landscape_common::route::{
     LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, WanRouteTarget,
 };
 use landscape_common::system::container::{
-    Container, ContainerConfig, ContainerDetail, ContainerFlowEdgeMode, ContainerImageContainerRef,
-    ContainerImagePullReq, ContainerImageSummary, ContainerInspect, ContainerInspectNetwork,
-    ContainerInspectResources, ContainerNetwork, ContainerNetworkMode, ContainerRegistry,
-    ContainerRunStatus, ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy,
-    error::ContainerApiError,
+    Container, ContainerConfig, ContainerDetail, ContainerFileListResp, ContainerFilePreviewResp,
+    ContainerFlowEdgeMode, ContainerImageContainerRef, ContainerImagePullReq,
+    ContainerImageSummary, ContainerInspect, ContainerInspectNetwork, ContainerInspectResources,
+    ContainerNetwork, ContainerNetworkMode, ContainerRegistry, ContainerRunStatus,
+    ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy, error::ContainerApiError,
 };
 use landscape_common::system::pty::{LandscapePtySize, SessionChannel};
 use landscape_container::bundle::BundleOptions;
+use landscape_container::files::{ContainerFsView, ContainerMountPoint, OpenedContainerFile};
 use landscape_container::image::ImageStore;
 use landscape_container::network;
 use landscape_container::runtime::{
@@ -1252,6 +1253,100 @@ impl LandscapeContainerService {
     }
 
     // -------------------------------------------------------------------------
+    // Container Filesystem Explorer (Read-Only)
+    // -------------------------------------------------------------------------
+
+    async fn build_container_fs_view(
+        &self,
+        id: Uuid,
+    ) -> Result<ContainerFsView, ContainerApiError> {
+        let container = self
+            .container_store
+            .find_by_id(id)
+            .await
+            .map_err(|error| {
+                tracing::error!("failed to look up container {id} for file access: {error}");
+                ContainerApiError::ListFailed
+            })?
+            .ok_or(ContainerApiError::NotFound)?;
+
+        let image_layers = match self.image_store.load_local(&container.config.image).await {
+            Ok(Some(img)) => img.layers,
+            _ => Vec::new(),
+        };
+
+        let upper_dir = self
+            .runtime
+            .bundle_dir(&id.to_string())
+            .map_err(|_| ContainerApiError::FileAccessFailed)?
+            .join("upper");
+
+        let mut mounts: Vec<ContainerMountPoint> = Vec::new();
+        let mut has_localtime = false;
+        for m in &container.config.mounts {
+            let src = PathBuf::from(m.source.trim());
+            let dst = PathBuf::from(m.target.trim());
+            if src.is_absolute() && dst.is_absolute() {
+                if dst == std::path::Path::new("/etc/localtime") {
+                    has_localtime = true;
+                }
+                mounts.push(ContainerMountPoint { source: src, target: dst });
+            }
+        }
+        if container.config.sync_timezone
+            && !has_localtime
+            && std::path::Path::new("/etc/localtime").exists()
+        {
+            mounts.push(ContainerMountPoint {
+                source: PathBuf::from("/etc/localtime"),
+                target: PathBuf::from("/etc/localtime"),
+            });
+        }
+
+        Ok(ContainerFsView { upper_dir, image_layers, mounts })
+    }
+
+    pub async fn list_container_files(
+        &self,
+        id: Uuid,
+        path: &str,
+        changes_only: bool,
+    ) -> Result<ContainerFileListResp, ContainerApiError> {
+        let view = self.build_container_fs_view(id).await?;
+        let path_owned = path.to_string();
+        tokio::task::spawn_blocking(move || view.list_dir(&path_owned, changes_only))
+            .await
+            .map_err(|_| ContainerApiError::FileAccessFailed)?
+            .map_err(map_file_error)
+    }
+
+    pub async fn preview_container_file(
+        &self,
+        id: Uuid,
+        path: &str,
+    ) -> Result<ContainerFilePreviewResp, ContainerApiError> {
+        let view = self.build_container_fs_view(id).await?;
+        let path_owned = path.to_string();
+        tokio::task::spawn_blocking(move || view.preview_file(&path_owned))
+            .await
+            .map_err(|_| ContainerApiError::FileAccessFailed)?
+            .map_err(map_file_error)
+    }
+
+    pub async fn open_container_file(
+        &self,
+        id: Uuid,
+        path: &str,
+    ) -> Result<OpenedContainerFile, ContainerApiError> {
+        let view = self.build_container_fs_view(id).await?;
+        let path_owned = path.to_string();
+        tokio::task::spawn_blocking(move || view.open_file(&path_owned))
+            .await
+            .map_err(|_| ContainerApiError::FileAccessFailed)?
+            .map_err(map_file_error)
+    }
+
+    // -------------------------------------------------------------------------
     // Container Network CRUD
     // -------------------------------------------------------------------------
 
@@ -1642,6 +1737,20 @@ impl LandscapeContainerService {
         })
         .await
         .map_err(|_| ContainerApiError::ListFailed)
+    }
+}
+
+fn map_file_error(error: landscape_container::ContainerError) -> ContainerApiError {
+    match &error {
+        landscape_container::ContainerError::Io(io_err)
+            if io_err.kind() == std::io::ErrorKind::NotFound =>
+        {
+            ContainerApiError::FileNotFound
+        }
+        _ => {
+            tracing::debug!("container file access error: {error}");
+            ContainerApiError::FileAccessFailed
+        }
     }
 }
 

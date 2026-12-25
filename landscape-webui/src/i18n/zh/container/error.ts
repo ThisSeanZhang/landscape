@@ -29,4 +29,6 @@ export default {
   "container.name_already_exists": "容器名称已存在",
   "container.network_name_already_exists": "容器网络名称已存在",
   "container.bridge_name_already_exists": "容器网桥名称已被占用",
+  "container.file_not_found": "容器内的文件或目录不存在",
+  "container.file_access_failed": "无法读取该容器文件或目录",
 };

@@ -37,6 +37,7 @@ tar = { workspace = true }
 flate2 = { workspace = true }
 zstd = { workspace = true }
 xattr = { workspace = true }
+base64 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

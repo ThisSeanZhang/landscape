@@ -34,4 +34,6 @@ export default {
     "Container network name already exists",
   "container.bridge_name_already_exists":
     "Container bridge name is already in use",
+  "container.file_not_found": "Container file or directory not found",
+  "container.file_access_failed": "Cannot read container file or directory",
 };
