@@ -218,7 +218,7 @@ impl ContainerImagePullManager {
                     (None, true, None)
                 }
                 Err(error) => {
-                    tracing::error!("container image pull failed for {reference}: {error}");
+                    tracing::error!(%task_id, %error, "container image pull failed");
                     let public_msg = match error {
                         ContainerError::Unsupported(_) => {
                             ContainerApiError::PlatformUnsupported.to_string()

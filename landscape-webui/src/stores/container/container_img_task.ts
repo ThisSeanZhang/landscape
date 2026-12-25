@@ -5,12 +5,16 @@ import type {
   ContainerImageTask,
 } from "@landscape-router/types/api/schemas";
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { ref, shallowRef } from "vue";
+import { taskState } from "@/lib/container/image";
 
 export const useContainerImgTask = defineStore("container-img-task", () => {
-  const socket = ref<WebSocket | undefined>(undefined);
+  const socket = shallowRef<WebSocket | undefined>(undefined);
   const tasks = ref<ContainerImageTask[]>([]);
   const page_active = ref(false);
+  let reconnect: ReturnType<typeof setTimeout> | undefined;
+  let delay = 500;
+  let pending: Map<string, Set<string>> | undefined;
   let onTaskCompleteCb: ((taskId: string) => void) | undefined;
 
   function SET_ON_TASK_COMPLETE(cb?: (taskId: string) => void) {
@@ -19,6 +23,12 @@ export const useContainerImgTask = defineStore("container-img-task", () => {
 
   function applyEvent(data: ContainerImageEvent) {
     let task = tasks.value.find((item) => item.id === data.task_id);
+    if (task && taskState(task) !== "running") return;
+    if (pending) {
+      const updates = pending.get(data.task_id) ?? new Set<string>();
+      updates.add(data.id);
+      pending.set(data.task_id, updates);
+    }
     if (!task) {
       task = {
         id: data.task_id,
@@ -27,7 +37,8 @@ export const useContainerImgTask = defineStore("container-img-task", () => {
         cancelled: false,
         layers: {},
       };
-      tasks.value = [task, ...tasks.value];
+      tasks.value.unshift(task);
+      task = tasks.value[0];
     }
 
     if (data.id && !data.complete) {
@@ -56,7 +67,7 @@ export const useContainerImgTask = defineStore("container-img-task", () => {
   }
 
   function CONNECT() {
-    if (!page_active.value) return;
+    if (!page_active.value || reconnect !== undefined) return;
     if (
       socket.value &&
       (socket.value.readyState === WebSocket.OPEN ||
@@ -72,7 +83,15 @@ export const useContainerImgTask = defineStore("container-img-task", () => {
     );
     socket.value = ws;
 
+    ws.addEventListener("open", () => {
+      if (socket.value !== ws) return;
+      delay = 500;
+      void INIT().catch((e) =>
+        console.error("Failed to sync container image tasks", e),
+      );
+    });
     ws.addEventListener("message", (event) => {
+      if (socket.value !== ws) return;
       try {
         const data = JSON.parse(event.data) as ContainerImageEvent;
         applyEvent(data);
@@ -82,21 +101,72 @@ export const useContainerImgTask = defineStore("container-img-task", () => {
     });
 
     ws.addEventListener("close", () => {
-      if (socket.value === ws) {
-        socket.value = undefined;
-      }
+      if (socket.value !== ws) return;
+      socket.value = undefined;
+      if (!page_active.value) return;
+      reconnect = setTimeout(() => {
+        reconnect = undefined;
+        CONNECT();
+      }, delay);
+      delay = Math.min(delay * 2, 30000);
     });
   }
 
   async function INIT() {
-    tasks.value = await list_container_image_tasks();
+    CONNECT();
+    // Only the most recent request may publish. Preserve events received
+    // during that request, including tasks missing from the response.
+    const changed = new Map<string, Set<string>>();
+    pending = changed;
+    try {
+      const snapshot = await list_container_image_tasks();
+      if (pending !== changed) return;
+      const local = new Map(tasks.value.map((t) => [t.id, t]));
+      let newlyCompletedTaskId: string | undefined;
+      const merged = snapshot.map((row) => {
+        const current = local.get(row.id);
+        local.delete(row.id);
+        if (!current) {
+          if (
+            taskState(row) === "complete" &&
+            newlyCompletedTaskId === undefined
+          ) {
+            newlyCompletedTaskId = row.id;
+          }
+          return row;
+        }
+        if (taskState(current) !== "running") return current;
+        if (taskState(row) !== "running") {
+          newlyCompletedTaskId = row.id;
+        }
+        const updates = changed.get(row.id);
+        if (!updates) return row;
+        const layers = { ...row.layers };
+        for (const id of updates) {
+          if (current.layers[id]) layers[id] = current.layers[id];
+        }
+        return { ...row, layers };
+      });
+      tasks.value = [
+        ...Array.from(local.values()).filter((t) => changed.has(t.id)),
+        ...merged,
+      ];
+      if (newlyCompletedTaskId !== undefined) {
+        onTaskCompleteCb?.(newlyCompletedTaskId);
+      }
+    } finally {
+      if (pending === changed) pending = undefined;
+    }
   }
 
   function DISCONNECT() {
-    if (socket.value) {
-      socket.value.close();
-      socket.value = undefined;
-    }
+    pending = undefined;
+    clearTimeout(reconnect);
+    reconnect = undefined;
+    delay = 500;
+    const ws = socket.value;
+    socket.value = undefined;
+    ws?.close();
   }
 
   function SET_ACTIVE(active: boolean) {

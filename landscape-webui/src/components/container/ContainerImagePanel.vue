@@ -43,6 +43,7 @@ import {
   type DropdownOption,
   type UploadFileInfo,
 } from "naive-ui";
+import { usePullCredentials } from "@/lib/container/actions";
 import { computed, h, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -66,8 +67,6 @@ const showPullModal = ref(false);
 const pullSource = ref<string>("auto");
 const pullImageName = ref("");
 const pullTag = ref("");
-const pullUsername = ref("");
-const pullPassword = ref("");
 const pulling = ref(false);
 
 // Import tar modal state
@@ -87,6 +86,14 @@ const selectedRegistry = computed<ContainerRegistry | null>(() => {
   }
   return props.registries.find((r) => r.id === pullSource.value) ?? null;
 });
+
+const { pullUsername, pullPassword } = usePullCredentials([
+  showPullModal,
+  pullSource,
+  pullImageName,
+  () => selectedRegistry.value?.endpoint,
+  () => selectedRegistry.value?.upstream_host,
+]);
 
 const pullSourceOptions = computed(() => {
   const base = [
@@ -169,7 +176,10 @@ async function handlePull() {
   }
 }
 
-async function handleUpdateImage(img: ContainerImageSummary, reference: string) {
+async function handleUpdateImage(
+  img: ContainerImageSummary,
+  reference: string,
+) {
   updatingId.value = img.id;
   try {
     await pull_container_image({
@@ -369,19 +379,15 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
       if (!formatted) {
         return h(NText, { depth: 3 }, { default: () => "-" });
       }
-      return h(
-        NTooltip,
-        null,
-        {
-          trigger: () =>
-            h(
-              NText,
-              { depth: 2, style: "font-size: 12px" },
-              { default: () => formatted },
-            ),
-          default: () => row.created,
-        },
-      );
+      return h(NTooltip, null, {
+        trigger: () =>
+          h(
+            NText,
+            { depth: 2, style: "font-size: 12px" },
+            { default: () => formatted },
+          ),
+        default: () => row.created,
+      });
     },
   },
   {
@@ -418,19 +424,15 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
     key: "id",
     width: 175,
     render(row) {
-      return h(
-        NTooltip,
-        null,
-        {
-          trigger: () =>
-            h(
-              NText,
-              { code: true, depth: 3, style: "font-size: 12px" },
-              { default: () => shortDigest(row.id) },
-            ),
-          default: () => row.id,
-        },
-      );
+      return h(NTooltip, null, {
+        trigger: () =>
+          h(
+            NText,
+            { code: true, depth: 3, style: "font-size: 12px" },
+            { default: () => shortDigest(row.id) },
+          ),
+        default: () => row.id,
+      });
     },
   },
   {
@@ -485,8 +487,7 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
                   loading: updatingId.value === row.id,
                 },
                 {
-                  icon: () =>
-                    h(NIcon, null, { default: () => h(RefreshIcon) }),
+                  icon: () => h(NIcon, null, { default: () => h(RefreshIcon) }),
                   default: () => t("container.actions.update_image"),
                 },
               ),
@@ -496,31 +497,26 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
 
       const deleteControl =
         inUseCount > 0
-          ? h(
-              NTooltip,
-              null,
-              {
-                trigger: () =>
-                  h(
-                    NButton,
-                    {
-                      size: "small",
-                      type: "error",
-                      secondary: true,
-                      disabled: true,
-                    },
-                    {
-                      icon: () =>
-                        h(NIcon, null, { default: () => h(TrashIcon) }),
-                      default: () => t("container.actions.delete"),
-                    },
-                  ),
-                default: () =>
-                  t("container.image.in_use_delete_disabled", {
-                    count: inUseCount,
-                  }),
-              },
-            )
+          ? h(NTooltip, null, {
+              trigger: () =>
+                h(
+                  NButton,
+                  {
+                    size: "small",
+                    type: "error",
+                    secondary: true,
+                    disabled: true,
+                  },
+                  {
+                    icon: () => h(NIcon, null, { default: () => h(TrashIcon) }),
+                    default: () => t("container.actions.delete"),
+                  },
+                ),
+              default: () =>
+                t("container.image.in_use_delete_disabled", {
+                  count: inUseCount,
+                }),
+            })
           : h(
               NPopconfirm,
               {

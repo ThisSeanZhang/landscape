@@ -72,8 +72,8 @@ pub use config::{Compression, ImageConfig, PulledImage};
 pub use reference::{normalise_reference, validate_image_reference};
 
 use flow_proxy::FlowProxyHandle;
+use oci_client::errors::OciDistributionError;
 use reference::{hash_reference, parse_content_digest};
-use unpack::unpack_layer_cancellable;
 
 const READY_MARKER: &str = ".ready";
 const DIFF_DIR: &str = "diff";
@@ -84,6 +84,8 @@ const OVERLAY_OPAQUE: &str = "trusted.overlay.opaque";
 
 /// Maximum compressed blob size accepted for a single image layer (2 GiB).
 const MAX_LAYER_BLOB_BYTES: i64 = 2 * 1024 * 1024 * 1024;
+const MAX_IMAGE_LAYERS: usize = 256;
+const MAX_CONFIG_BYTES: i64 = 16 * 1024 * 1024;
 const REGISTRY_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const REGISTRY_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -132,8 +134,12 @@ impl Drop for TempPathGuard {
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn unique_tmp_id() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{seq}", std::process::id())
+    let rand = RandomState::new().build_hasher().finish();
+    format!("{}-{seq}-{rand:016x}", std::process::id())
 }
 
 /// Extract the originating PID from a temp entry named `<key>.<pid>-<seq>.<ext>`.
@@ -346,9 +352,15 @@ fn rewrite_reference_for_endpoint(
     } else {
         format!("{host}/{repo}:latest")
     };
-    rewritten
+    let parsed = rewritten
         .parse::<Reference>()
         .map_err(|e| ContainerError::Runtime(format!("invalid rewritten image reference: {e}")))?;
+    if canonical_registry_host(parsed.registry()) != canonical_registry_host(host) {
+        return Err(ContainerError::Runtime(format!(
+            "rewritten reference '{rewritten}' resolved to unexpected registry '{}'",
+            parsed.registry()
+        )));
+    }
     Ok(rewritten)
 }
 
@@ -385,9 +397,15 @@ fn qualify_reference_for_registry(
         qualified.push_str(":latest");
     }
 
-    qualified
+    let parsed = qualified
         .parse::<Reference>()
         .map_err(|e| ContainerError::Runtime(format!("invalid image reference: {e}")))?;
+    if canonical_registry_host(parsed.registry()) != canonical_registry_host(host) {
+        return Err(ContainerError::Runtime(format!(
+            "qualified reference '{qualified}' resolved to unexpected registry '{}'",
+            parsed.registry()
+        )));
+    }
     Ok(qualified)
 }
 
@@ -430,7 +448,28 @@ pub fn resolve_pull_plan(
         let auth = registry_credentials(reg, auth_override.as_ref());
         return match reg.kind {
             ContainerRegistryKind::Mirror => {
-                let canonical = normalise_reference(raw);
+                let upstream = reg
+                    .upstream_host
+                    .as_deref()
+                    .and_then(landscape_common::system::container::registry::validate_registry_host)
+                    .ok_or_else(|| {
+                        ContainerError::Runtime("missing or invalid mirror upstream".into())
+                    })?;
+                let upstream = canonical_registry_host(&upstream);
+                let input = raw.strip_prefix("docker://").unwrap_or(raw).trim();
+                let repo = if let Some((first, rest)) = input.split_once('/')
+                    && (first.contains(['.', ':']) || first == "localhost")
+                {
+                    if canonical_registry_host(first) != upstream {
+                        return Err(ContainerError::Runtime(
+                            "image registry differs from mirror upstream".into(),
+                        ));
+                    }
+                    rest
+                } else {
+                    input
+                };
+                let canonical = normalise_reference(&format!("{upstream}/{repo}"));
                 let original: Reference = canonical.parse().map_err(|e| {
                     ContainerError::Runtime(format!("invalid image reference: {e}"))
                 })?;
@@ -563,10 +602,128 @@ async fn cancellable<T, F: std::future::Future<Output = T>>(
     }
 }
 
+// Never display client errors directly. They can contain signed redirect URLs,
+// proxy credentials, or arbitrary response bodies.
+fn registry_error(operation: &str, reference: &Reference, error: &OciDistributionError) -> String {
+    use OciDistributionError as E;
+    let category = match error {
+        E::ServerError { code, .. } => format!("HTTP {code}"),
+        E::RegistryError { envelope, .. } => envelope
+            .errors
+            .first()
+            .map(|e| match &e.code {
+                oci_client::errors::OciErrorCode::Other(_) => "unknown OCI error".into(),
+                code => format!("OCI {code:?}"),
+            })
+            .unwrap_or_else(|| "registry error".into()),
+        E::RequestError(e) if e.is_timeout() => "timeout".into(),
+        E::RequestError(e) => e
+            .status()
+            .map(|s| format!("HTTP {}", s.as_u16()))
+            .unwrap_or_else(|| "transport error".into()),
+        E::DigestError(_) => "digest verification failed".into(),
+        E::UnauthorizedError { .. }
+        | E::AuthenticationFailure(_)
+        | E::RegistryTokenDecodeError(_) => "authentication failed".into(),
+        E::ImageManifestNotFoundError(_) => "manifest not found".into(),
+        E::IoError(_) => "I/O error".into(),
+        _ => "invalid OCI request or response".into(),
+    };
+    format!("{operation} failed for {}: {category}", reference.registry())
+}
+
+fn stream_error(operation: &str, reference: &Reference, error: std::io::Error) -> ContainerError {
+    if error.get_ref().is_some_and(|e| e.is::<oci_client::errors::DigestError>()) {
+        ContainerError::Runtime(format!(
+            "{operation} failed for {}: digest verification failed",
+            reference.registry()
+        ))
+    } else {
+        ContainerError::LayerTransport(format!(
+            "{operation} failed for {}: stream interrupted",
+            reference.registry()
+        ))
+    }
+}
+
+fn validate_layers(layers: &[OciDescriptor]) -> ContainerResult<()> {
+    if layers.len() > MAX_IMAGE_LAYERS {
+        return Err(ContainerError::Unsupported("too many image layers".into()));
+    }
+    for layer in layers {
+        if parse_content_digest(&layer.digest).is_none()
+            || !(0..=MAX_LAYER_BLOB_BYTES).contains(&layer.size)
+        {
+            return Err(ContainerError::Unsupported("invalid layer digest or size".into()));
+        }
+        use oci_client::manifest::*;
+        if !matches!(
+            layer.media_type.as_str(),
+            IMAGE_LAYER_MEDIA_TYPE
+                | IMAGE_LAYER_GZIP_MEDIA_TYPE
+                | IMAGE_DOCKER_LAYER_TAR_MEDIA_TYPE
+                | IMAGE_DOCKER_LAYER_GZIP_MEDIA_TYPE
+                | IMAGE_LAYER_NONDISTRIBUTABLE_MEDIA_TYPE
+                | IMAGE_LAYER_NONDISTRIBUTABLE_GZIP_MEDIA_TYPE
+                | "application/vnd.oci.image.layer.v1.tar+zstd"
+                | "application/vnd.oci.image.layer.nondistributable.v1.tar+zstd"
+                | "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip"
+                | "application/vnd.docker.image.rootfs.diff.tar.zstd"
+        ) {
+            return Err(ContainerError::Unsupported("unsupported layer media type".into()));
+        }
+    }
+    Ok(())
+}
+
+async fn download_config(
+    client: &Client,
+    reference: &Reference,
+    descriptor: &OciDescriptor,
+    cancel: Option<&CancellationToken>,
+) -> ContainerResult<String> {
+    if !(0..=MAX_CONFIG_BYTES).contains(&descriptor.size)
+        || parse_content_digest(&descriptor.digest).is_none()
+    {
+        return Err(ContainerError::Unsupported("invalid image config size or digest".into()));
+    }
+    let stream = cancellable(cancel, client.pull_blob_stream(reference, descriptor)).await?;
+    let mut response = stream.map_err(|e| {
+        let message = registry_error("pull config", reference, &e);
+        if matches!(e, OciDistributionError::DigestError(_)) {
+            ContainerError::Runtime(message)
+        } else {
+            ContainerError::LayerTransport(message)
+        }
+    })?;
+    let mut bytes = Vec::with_capacity(descriptor.size as usize);
+    while let Some(chunk) = cancellable(cancel, response.stream.try_next())
+        .await?
+        .map_err(|e| stream_error("pull config", reference, e))?
+    {
+        if chunk.len() > descriptor.size as usize - bytes.len() {
+            return Err(ContainerError::Runtime("config exceeds declared size".into()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() != descriptor.size as usize {
+        return Err(ContainerError::Runtime("config size mismatch".into()));
+    }
+    String::from_utf8(bytes).map_err(|_| ContainerError::Runtime("invalid config encoding".into()))
+}
+
+#[derive(PartialEq, Eq, Debug)]
+enum LayerState {
+    Missing,
+    Legacy,
+    Verified,
+}
+
 /// Content-addressed per-layer image store.
 #[derive(Clone)]
 pub struct ImageStore {
     root: PathBuf,
+    ref_writes: Arc<std::sync::Mutex<()>>,
     /// In-process per-layer locks so concurrent pulls do not unpack the same
     /// layer twice.
     layer_locks: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -584,6 +741,7 @@ impl ImageStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            ref_writes: Arc::default(),
             layer_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             maintenance: Arc::new(tokio::sync::RwLock::new(())),
             xattr_verified: Arc::new(AtomicBool::new(false)),
@@ -616,14 +774,18 @@ impl ImageStore {
         let config = ClientConfig {
             protocol,
             accept_invalid_certificates: target.accept_invalid_certs,
-            http_proxy: proxy_url.clone(),
+            // oci-client 0.18 has no public reqwest client injection. Installing
+            // any explicit proxy disables reqwest auto_sys_proxy. For Direct,
+            // bypass it for all domains and both IP families (matched separately).
+            no_proxy: proxy_url.is_none().then(|| "*,0.0.0.0/0,::/0".into()),
+            http_proxy: Some(proxy_url.clone().unwrap_or_else(|| "http://127.0.0.1:0".into())),
             https_proxy: proxy_url,
             connect_timeout: Some(REGISTRY_CONNECT_TIMEOUT),
             read_timeout: Some(REGISTRY_READ_TIMEOUT),
             ..Default::default()
         };
         let client = Client::try_from(config).map_err(|e| {
-            ContainerError::Runtime(format!("failed to initialize OCI registry client: {e}"))
+            ContainerError::Runtime(registry_error("initialize client", target_ref, &e))
         })?;
         Ok((client, flow_proxy))
     }
@@ -728,12 +890,44 @@ impl ImageStore {
             && self.layer_diff_dir(layer_digest).is_dir()
     }
 
+    fn layer_state(&self, digest: &str, expected: &str) -> ContainerResult<LayerState> {
+        if !self.layer_ready(digest) {
+            return Ok(LayerState::Missing);
+        }
+        let stored = std::fs::read_to_string(self.layer_dir(digest).join(READY_MARKER))?;
+        if stored.is_empty() {
+            return Ok(LayerState::Legacy);
+        }
+        if !stored.eq_ignore_ascii_case(expected) {
+            return Err(ContainerError::Runtime(format!(
+                "cached layer {digest} has mismatched diff_id"
+            )));
+        }
+        Ok(LayerState::Verified)
+    }
+
     fn read_layers(&self, manifest: &OciImageManifest) -> Vec<PathBuf> {
         manifest.layers.iter().map(|layer| self.layer_diff_dir(&layer.digest)).collect()
     }
 
-    fn all_layers_ready(&self, manifest: &OciImageManifest) -> bool {
-        manifest.layers.iter().all(|layer| self.layer_ready(&layer.digest))
+    fn all_layers_ready(
+        &self,
+        manifest: &OciImageManifest,
+        config: &ImageConfig,
+    ) -> ContainerResult<bool> {
+        // Offline images may predate pull limits or use import-only media types.
+        if manifest.layers.iter().any(|layer| parse_content_digest(&layer.digest).is_none()) {
+            return Err(ContainerError::Unsupported("invalid cached layer digest".into()));
+        }
+        if manifest.layers.len() != config.diff_ids.len() {
+            return Ok(false);
+        }
+        for (layer, id) in manifest.layers.iter().zip(&config.diff_ids) {
+            if self.layer_state(&layer.digest, id)? == LayerState::Missing {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn read_manifest(&self, image_dir: &Path) -> ContainerResult<OciImageManifest> {
@@ -753,7 +947,7 @@ impl ImageStore {
 
         let manifest = self.read_manifest(&image_dir)?;
         let config = ImageConfig::parse(&std::fs::read_to_string(image_dir.join(CONFIG_FILE))?)?;
-        if !self.all_layers_ready(&manifest) {
+        if !self.all_layers_ready(&manifest, &config)? {
             return Ok(None);
         }
         let layers = self.read_layers(&manifest);
@@ -775,12 +969,30 @@ impl ImageStore {
         &self,
         reference_or_digest: &str,
     ) -> ContainerResult<Option<PulledImage>> {
+        self.load_local_with(reference_or_digest, |_| {}).await
+    }
+
+    /// Like [`Self::load_local`], invoking `on_loaded(&manifest_digest)` while
+    /// the maintenance read lock is still held so callers can register an
+    /// in-use pin before any concurrent `remove`/`gc` can proceed.
+    pub async fn load_local_with<F>(
+        &self,
+        reference_or_digest: &str,
+        on_loaded: F,
+    ) -> ContainerResult<Option<PulledImage>>
+    where
+        F: FnOnce(&str),
+    {
         let _guard = self.maintenance.read().await;
         let store = self.clone();
         let ref_owned = reference_or_digest.to_string();
-        tokio::task::spawn_blocking(move || store.load_local_sync(&ref_owned))
+        let loaded = tokio::task::spawn_blocking(move || store.load_local_sync(&ref_owned))
             .await
-            .map_err(|_| ContainerError::Runtime("load_local task panicked".to_string()))?
+            .map_err(|_| ContainerError::Runtime("load_local task panicked".to_string()))??;
+        if let Some(ref img) = loaded {
+            on_loaded(&img.manifest_digest);
+        }
+        Ok(loaded)
     }
 
     fn load_local_sync(&self, reference_or_digest: &str) -> ContainerResult<Option<PulledImage>> {
@@ -793,7 +1005,7 @@ impl ImageStore {
         }
         let manifest = self.read_manifest(&image_dir)?;
         let config = ImageConfig::parse(&std::fs::read_to_string(image_dir.join(CONFIG_FILE))?)?;
-        if !self.all_layers_ready(&manifest) {
+        if !self.all_layers_ready(&manifest, &config)? {
             return Ok(None);
         }
         let layers = self.read_layers(&manifest);
@@ -875,140 +1087,131 @@ impl ImageStore {
             options.targets
         };
 
-        let (manifest, manifest_digest, config_json, active_reference, client, _flow_proxy) = {
-            let mut last_err: Option<ContainerError> = None;
-            let mut resolved = None;
-            for target in &targets {
-                if cancel.is_some_and(CancellationToken::is_cancelled) {
-                    return Err(ContainerError::Cancelled);
+        let mut last_err = None;
+        let mut pinned_digest = None;
+        let mut budget = unpack::UnpackBudget::archive();
+        'candidate: for target in &targets {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ContainerError::Cancelled);
+            }
+            let target_ref: Reference = match target.reference.parse() {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Some(ContainerError::Runtime(format!(
+                        "invalid pull target reference '{}': {e}",
+                        target.reference
+                    )));
+                    continue;
                 }
-                let target_ref: Reference = match target.reference.parse() {
-                    Ok(r) => r,
-                    Err(e) => {
-                        last_err = Some(ContainerError::Runtime(format!(
-                            "invalid pull target reference '{}': {e}",
-                            target.reference
-                        )));
+            };
+            let (client, flow_proxy) = match Self::build_target_client(target, &target_ref).await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    last_err = Some(err);
+                    continue;
+                }
+            };
+            let auth = match &target.auth {
+                Some((user, pass)) => RegistryAuth::Basic(user.clone(), pass.clone()),
+                None => RegistryAuth::Anonymous,
+            };
+
+            let attempt =
+                cancellable(cancel, client.pull_image_manifest(&target_ref, &auth)).await?;
+
+            let (manifest, manifest_digest) = match attempt {
+                Ok(response) => response,
+                Err(err) => {
+                    let message = registry_error("pull manifest", &target_ref, &err);
+                    if matches!(err, OciDistributionError::DigestError(_)) {
+                        return Err(ContainerError::Runtime(message));
+                    }
+                    last_err = Some(ContainerError::Runtime(message));
+                    continue;
+                }
+            };
+            if pinned_digest.as_ref().is_some_and(|digest| digest != &manifest_digest) {
+                return Err(ContainerError::Runtime(
+                    "manifest digest changed during layer fallback".into(),
+                ));
+            }
+            let _flow_proxy = flow_proxy;
+            // OCI image spec / Docker schema2 only. No legacy schema1 support.
+            if manifest.schema_version != 2 {
+                return Err(ContainerError::Unsupported(format!(
+                    "unsupported image manifest schemaVersion {} (only v2 is supported)",
+                    manifest.schema_version
+                )));
+            }
+
+            validate_layers(&manifest.layers)?;
+            let config_json =
+                match download_config(&client, &target_ref, &manifest.config, cancel).await {
+                    Err(e @ ContainerError::LayerTransport(_)) => {
+                        last_err = Some(e);
                         continue;
                     }
+                    result => result?,
                 };
-                let (client, flow_proxy) =
-                    match Self::build_target_client(target, &target_ref).await {
-                        Ok(pair) => pair,
-                        Err(err) => {
-                            last_err = Some(err);
-                            continue;
-                        }
-                    };
-                let auth = match &target.auth {
-                    Some((user, pass)) => RegistryAuth::Basic(user.clone(), pass.clone()),
-                    None => RegistryAuth::Anonymous,
-                };
+            let config = ImageConfig::parse(&config_json)?;
+            if !config.os.is_empty() && !config.os.eq_ignore_ascii_case("linux") {
+                return Err(ContainerError::Unsupported(format!(
+                    "unsupported image OS '{}' (only linux is supported)",
+                    config.os
+                )));
+            }
 
-                let attempt =
-                    cancellable(cancel, client.pull_manifest_and_config(&target_ref, &auth))
-                        .await?;
+            if config.diff_ids.len() != manifest.layers.len() {
+                return Err(ContainerError::Runtime(format!(
+                    "manifest has {} layers but image config has {} diff_ids",
+                    manifest.layers.len(),
+                    config.diff_ids.len()
+                )));
+            }
 
-                match attempt {
-                    Ok((manifest, manifest_digest, config_json)) => {
-                        resolved = Some((
-                            manifest,
-                            manifest_digest,
-                            config_json,
-                            target_ref,
-                            client,
-                            flow_proxy,
-                        ));
-                        break;
+            self.ensure_store_dirs()?;
+
+            // Even an already published manifest may reference legacy layers.
+            for (layer, diff_id) in manifest.layers.iter().zip(config.diff_ids.iter()) {
+                match self
+                    .ensure_layer(
+                        (&client, &target_ref),
+                        layer,
+                        diff_id,
+                        cancel,
+                        &mut budget,
+                        &mut on_progress,
+                    )
+                    .await
+                {
+                    Err(error @ ContainerError::LayerTransport(_)) if target.is_mirror => {
+                        tracing::warn!(mirror=%target_ref,"retrying layer fetch with next source: {error}");
+                        last_err = Some(error);
+                        pinned_digest = Some(manifest_digest);
+                        continue 'candidate;
                     }
-                    Err(err) => {
-                        if target.is_mirror {
-                            tracing::warn!(
-                                mirror = %target_ref,
-                                target = %reference_str,
-                                "registry mirror pull failed, trying next candidate: {err}"
-                            );
-                        }
-                        last_err =
-                            Some(ContainerError::Runtime(format!("pull manifest failed: {err}")));
-                    }
+                    result => result?,
                 }
             }
-            match resolved {
-                Some(res) => res,
-                None => {
-                    return Err(last_err.unwrap_or_else(|| {
-                        ContainerError::Runtime("pull manifest failed".to_string())
-                    }));
-                }
+
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ContainerError::Cancelled);
             }
-        };
 
-        // OCI image spec / Docker schema2 only. No legacy schema1 support.
-        if manifest.schema_version != 2 {
-            return Err(ContainerError::Unsupported(format!(
-                "unsupported image manifest schemaVersion {} (only v2 is supported)",
-                manifest.schema_version
-            )));
-        }
-
-        let config = ImageConfig::parse(&config_json)?;
-        if !config.os.is_empty() && !config.os.eq_ignore_ascii_case("linux") {
-            return Err(ContainerError::Unsupported(format!(
-                "unsupported image OS '{}' (only linux is supported)",
-                config.os
-            )));
-        }
-
-        if config.diff_ids.len() != manifest.layers.len() {
-            return Err(ContainerError::Runtime(format!(
-                "manifest has {} layers but image config has {} diff_ids",
-                manifest.layers.len(),
-                config.diff_ids.len()
-            )));
-        }
-
-        self.ensure_store_dirs()?;
-
-        let image_dir = self.image_dir(&manifest_digest);
-
-        // Fast path: digest already present locally and all referenced layers are ready.
-        if image_dir.join(READY_MARKER).exists() {
-            let existing = self.read_manifest(&image_dir)?;
-            if self.all_layers_ready(&existing) {
-                for layer in &existing.layers {
-                    on_progress(&layer.digest, Some(layer.size), Some(layer.size));
-                }
-                let layers = self.read_layers(&existing);
-                self.write_ref(&reference_str, &manifest_digest)?;
-                return Ok(PulledImage {
-                    reference: reference_str,
-                    manifest_digest,
-                    config,
-                    layers,
-                });
+            let layers = self.read_layers(&manifest);
+            if !self.image_dir(&manifest_digest).join(READY_MARKER).is_file() {
+                self.publish_image_metadata(&manifest_digest, &manifest, &config_json)?;
             }
+            self.write_ref(&reference_str, &manifest_digest)?;
+
+            return Ok(PulledImage {
+                reference: reference_str,
+                manifest_digest,
+                config,
+                layers,
+            });
         }
-
-        for (layer, diff_id) in manifest.layers.iter().zip(config.diff_ids.iter()) {
-            self.ensure_layer(&client, &active_reference, layer, diff_id, cancel, &mut on_progress)
-                .await?;
-        }
-
-        if cancel.is_some_and(CancellationToken::is_cancelled) {
-            return Err(ContainerError::Cancelled);
-        }
-
-        let layers = self.read_layers(&manifest);
-        self.publish_image_metadata(&manifest_digest, &manifest, &config_json)?;
-        self.write_ref(&reference_str, &manifest_digest)?;
-
-        Ok(PulledImage {
-            reference: reference_str,
-            manifest_digest,
-            config,
-            layers,
-        })
+        Err(last_err.unwrap_or_else(|| ContainerError::Runtime("no registry candidates".into())))
     }
 
     /// Import one or more images from a local OCI Image Layout or Docker
@@ -1054,62 +1257,121 @@ impl ImageStore {
         }
     }
 
-    pub(super) async fn import_layer_blob(
+    async fn import_layer_blob(
         &self,
         layer_digest: &str,
         blob_path: &Path,
         compression: Compression,
         expected_diff_id: &str,
+        budget: &mut unpack::UnpackBudget,
     ) -> ContainerResult<()> {
-        if self.layer_ready(layer_digest) {
-            return Ok(());
-        }
-
         let key = Self::digest_key(layer_digest);
         let lock = self.layer_lock(&key).await;
-        let result = {
-            let _guard = lock.lock().await;
-            if self.layer_ready(layer_digest) {
-                Ok(())
-            } else {
-                let tmp_id = unique_tmp_id();
-                let final_dir = self.layer_dir(layer_digest);
-                let tmp_layer = self.layers_dir().join(format!("{key}.{tmp_id}.tmp"));
-                let tmp_diff = tmp_layer.join(DIFF_DIR);
-
-                let mut layer_guard = TempPathGuard::dir(tmp_layer.clone());
-                let _ = std::fs::remove_dir_all(&tmp_layer);
-
-                let blob = blob_path.to_path_buf();
-                let dest = tmp_diff.clone();
-                let diff_id = expected_diff_id.to_string();
-                tokio::task::spawn_blocking(move || {
-                    unpack_layer_cancellable(&blob, compression, &dest, Some(&diff_id), None)
-                })
-                .await
-                .map_err(|_| ContainerError::Runtime("layer unpack task panicked".to_string()))??;
-
-                std::fs::write(tmp_layer.join(READY_MARKER), b"")?;
-                match std::fs::rename(&tmp_layer, &final_dir) {
-                    Ok(()) => {
-                        layer_guard.disarm();
-                        Ok(())
-                    }
-                    Err(error) => {
-                        if self.layer_ready(layer_digest) {
-                            Ok(())
-                        } else {
-                            Err(error.into())
-                        }
-                    }
-                }
-            }
-        };
+        let guard = lock.lock().await;
+        let result = self
+            .publish_layer(layer_digest, blob_path, compression, expected_diff_id, None, budget)
+            .await;
+        drop(guard);
         self.release_layer_lock(&key, lock).await;
         result
     }
 
-    pub(super) fn write_ref(&self, reference: &str, manifest_digest: &str) -> ContainerResult<()> {
+    // Caller holds the digest lock. Legacy layers may be mounted, so only
+    // replace their marker after verifying the incoming uncompressed stream.
+    async fn publish_layer(
+        &self,
+        digest: &str,
+        blob: &Path,
+        compression: Compression,
+        expected: &str,
+        cancel: Option<&CancellationToken>,
+        budget: &mut unpack::UnpackBudget,
+    ) -> ContainerResult<()> {
+        let state = self.layer_state(digest, expected)?;
+        if state == LayerState::Verified {
+            return Ok(());
+        }
+        let final_dir = self.layer_dir(digest);
+        let tmp_layer =
+            self.layers_dir().join(format!("{}.{}.tmp", Self::digest_key(digest), unique_tmp_id()));
+        let mut guard = TempPathGuard::dir(tmp_layer.clone());
+        let dest = tmp_layer.join(DIFF_DIR);
+        let blob = blob.to_path_buf();
+        let diff_id = expected.to_owned();
+        let cancel = cancel.cloned();
+        let mut remaining = *budget;
+        let legacy = state == LayerState::Legacy;
+        *budget = tokio::task::spawn_blocking(move || {
+            if legacy {
+                unpack::verify_legacy_blob(&blob, compression, &diff_id, cancel, &mut remaining)?;
+            } else {
+                unpack::unpack_with_budget(
+                    &blob,
+                    compression,
+                    &dest,
+                    Some(&diff_id),
+                    cancel,
+                    &mut remaining,
+                )?;
+            }
+            Ok::<_, ContainerError>(remaining)
+        })
+        .await
+        .map_err(|_| ContainerError::Runtime("layer unpack task panicked".into()))??;
+        if legacy {
+            write_atomic(&final_dir.join(READY_MARKER), expected.as_bytes())?;
+        } else {
+            std::fs::write(tmp_layer.join(READY_MARKER), expected)?;
+            match std::fs::rename(&tmp_layer, &final_dir) {
+                Ok(()) => guard.disarm(),
+                Err(error) => {
+                    if self.layer_state(digest, expected)? != LayerState::Verified {
+                        return Err(error.into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_refs(&self, updates: Vec<(String, String)>) -> ContainerResult<()> {
+        // Keep concurrent pull writers out of the rollback window.
+        let _guard = self.ref_writes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut undo: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+        for (reference, digest) in updates {
+            let path = self.ref_index_path(&reference);
+            let result = (|| {
+                let prior = match std::fs::read(&path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(e.into()),
+                };
+                self.write_ref_locked(&reference, &digest)?;
+                undo.push((path, prior));
+                Ok(())
+            })();
+            if let Err(error) = result {
+                for (path, prior) in undo.into_iter().rev() {
+                    let restored = match prior {
+                        Some(bytes) => write_atomic(&path, &bytes),
+                        None => std::fs::remove_file(path),
+                    };
+                    if let Err(err) = restored {
+                        tracing::warn!("failed to roll back imported image tag: {err}");
+                    }
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_ref(&self, reference: &str, manifest_digest: &str) -> ContainerResult<()> {
+        let _guard = self.ref_writes.lock().unwrap_or_else(|e| e.into_inner());
+        self.write_ref_locked(reference, manifest_digest)
+    }
+
+    fn write_ref_locked(&self, reference: &str, manifest_digest: &str) -> ContainerResult<()> {
         let index = self.ref_index_path(reference);
         let entry = RefEntry {
             reference: reference.to_string(),
@@ -1121,11 +1383,11 @@ impl ImageStore {
 
     async fn ensure_layer<F>(
         &self,
-        client: &Client,
-        reference: &Reference,
+        (client, reference): (&Client, &Reference),
         layer: &OciDescriptor,
         expected_diff_id: &str,
         cancel: Option<&CancellationToken>,
+        budget: &mut unpack::UnpackBudget,
         on_progress: &mut F,
     ) -> ContainerResult<()>
     where
@@ -1136,75 +1398,37 @@ impl ImageStore {
         }
 
         let layer_id = layer.digest.as_str();
-        if self.layer_ready(&layer.digest) {
+        if self.layer_state(&layer.digest, expected_diff_id)? == LayerState::Verified {
             on_progress(layer_id, Some(layer.size), Some(layer.size));
             return Ok(());
         }
 
         let key = Self::digest_key(&layer.digest);
         let lock = self.layer_lock(&key).await;
-        let result = {
+        let result: ContainerResult<()> = async {
             let _guard = cancellable(cancel, lock.lock()).await?;
 
             // Another task may have finished this layer while we waited.
-            if self.layer_ready(&layer.digest) {
+            if self.layer_state(&layer.digest, expected_diff_id)? == LayerState::Verified {
                 on_progress(layer_id, Some(layer.size), Some(layer.size));
-                Ok(())
-            } else {
-                // Unique per attempt so concurrent processes never write into the same
-                // temporary blob/directory. The final directory is published with a
-                // single atomic `rename`.
-                let tmp_id = unique_tmp_id();
-                let final_dir = self.layer_dir(&layer.digest);
-                let tmp_blob = self.tmp_dir().join(format!("{key}.{tmp_id}.blob"));
-                let tmp_layer = self.layers_dir().join(format!("{key}.{tmp_id}.tmp"));
-                let tmp_diff = tmp_layer.join(DIFF_DIR);
-
-                let _blob_guard = TempPathGuard::file(tmp_blob.clone());
-                let mut layer_guard = TempPathGuard::dir(tmp_layer.clone());
-
-                let _ = std::fs::remove_file(&tmp_blob);
-                let _ = std::fs::remove_dir_all(&tmp_layer);
-
-                let compression = Compression::from_media_type(&layer.media_type)?;
-                self.download_layer(client, reference, layer, &tmp_blob, cancel, on_progress)
-                    .await?;
-
-                let blob = tmp_blob.clone();
-                let dest = tmp_diff.clone();
-                let diff_id = expected_diff_id.to_string();
-                let unpack_cancel = cancel.cloned();
-                tokio::task::spawn_blocking(move || {
-                    unpack_layer_cancellable(
-                        &blob,
-                        compression,
-                        &dest,
-                        Some(&diff_id),
-                        unpack_cancel,
-                    )
-                })
-                .await
-                .map_err(|_| ContainerError::Runtime("layer unpack task panicked".to_string()))??;
-
-                std::fs::write(tmp_layer.join(READY_MARKER), b"")?;
-                match std::fs::rename(&tmp_layer, &final_dir) {
-                    Ok(()) => {
-                        layer_guard.disarm();
-                        Ok(())
-                    }
-                    // Another process may have published the same layer while we
-                    // were extracting. If the published copy is ready, ours can be
-                    // discarded; otherwise this is a genuine failure.
-                    Err(error) => {
-                        if self.layer_ready(&layer.digest) {
-                            Ok(())
-                        } else {
-                            Err(error.into())
-                        }
-                    }
-                }
+                return Ok(());
             }
-        };
+
+            let tmp_blob = self.tmp_dir().join(format!("{key}.{}.blob", unique_tmp_id()));
+            let _blob_guard = TempPathGuard::file(tmp_blob.clone());
+            let compression = Compression::from_media_type(&layer.media_type)?;
+            self.download_layer(client, reference, layer, &tmp_blob, cancel, on_progress).await?;
+            self.publish_layer(
+                &layer.digest,
+                &tmp_blob,
+                compression,
+                expected_diff_id,
+                cancel,
+                budget,
+            )
+            .await
+        }
+        .await;
         self.release_layer_lock(&key, lock).await;
         result
     }
@@ -1230,9 +1454,26 @@ impl ImageStore {
 
         let layer_id = layer.digest.as_str();
         let descriptor_total = Some(layer.size);
-        let mut sized = cancellable(cancel, client.pull_blob_stream(reference, layer))
-            .await?
-            .map_err(|e| ContainerError::Runtime(format!("pull layer failed: {e}")))?;
+        let mut sized =
+            cancellable(cancel, client.pull_blob_stream(reference, layer)).await?.map_err(|e| {
+                use oci_client::errors::{OciDistributionError as Error, OciErrorCode};
+                let retry = match &e {
+                    Error::ServerError { code, .. } => matches!(code, 408 | 429 | 500..=599),
+                    Error::RequestError(err) => {
+                        err.is_timeout() || err.is_connect() || err.is_request() || err.is_body()
+                    }
+                    Error::RegistryError { envelope, .. } => {
+                        envelope.errors.iter().any(|err| err.code == OciErrorCode::Toomanyrequests)
+                    }
+                    _ => false,
+                };
+                let message = registry_error("pull layer", reference, &e);
+                if retry {
+                    ContainerError::LayerTransport(message)
+                } else {
+                    ContainerError::Runtime(message)
+                }
+            })?;
         let total = sized.content_length.map(|v| v as i64).or(descriptor_total);
 
         let mut file = tokio::fs::File::create(dest).await?;
@@ -1240,7 +1481,7 @@ impl ImageStore {
         on_progress(layer_id, Some(0), total);
         while let Some(chunk) = cancellable(cancel, sized.stream.try_next())
             .await?
-            .map_err(|e| ContainerError::Runtime(format!("pull layer failed: {e}")))?
+            .map_err(|e| stream_error("pull layer", reference, e))?
         {
             current = current.saturating_add(chunk.len() as i64);
             if current > layer.size {
@@ -1398,16 +1639,19 @@ impl ImageStore {
         })?;
         let manifest_digest = digest.as_ref().to_string();
 
-        let _guard = self.maintenance.write().await;
+        let guard = self.maintenance.clone().write_owned().await;
         if !allow(&manifest_digest).await? {
             return Ok(());
         }
 
         let store = self.clone();
-        tokio::task::spawn_blocking(move || store.remove_sync(&manifest_digest))
-            .await
-            .map_err(|_| E::from(ContainerError::Runtime("image remove task panicked".into())))?
-            .map_err(E::from)
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            store.remove_sync(&manifest_digest)
+        })
+        .await
+        .map_err(|_| E::from(ContainerError::Runtime("image remove task panicked".into())))?
+        .map_err(E::from)
     }
 
     fn remove_sync(&self, manifest_digest: &str) -> ContainerResult<()> {
@@ -1625,14 +1869,17 @@ impl ImageStore {
         Fut: std::future::Future<Output = Result<HashSet<String>, E>>,
         E: From<ContainerError>,
     {
-        let _guard = self.maintenance.write().await;
+        let guard = self.maintenance.clone().write_owned().await;
         let keep = resolve_keep().await?;
 
         let store = self.clone();
-        tokio::task::spawn_blocking(move || store.gc_sync(&keep, all_unused))
-            .await
-            .map_err(|_| E::from(ContainerError::Runtime("image gc task panicked".into())))?
-            .map_err(E::from)
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            store.gc_sync(&keep, all_unused)
+        })
+        .await
+        .map_err(|_| E::from(ContainerError::Runtime("image gc task panicked".into())))?
+        .map_err(E::from)
     }
 
     fn gc_sync(&self, keep: &HashSet<String>, all_unused: bool) -> ContainerResult<usize> {
@@ -1797,6 +2044,121 @@ mod tests {
 
     fn create_ref(store: &ImageStore, reference: &str, digest: &str) {
         store.write_ref(&normalise_reference(reference), digest).unwrap();
+    }
+
+    #[test]
+    fn registry_errors_omit_redirects_credentials_and_bodies() {
+        use super::OciDistributionError as E;
+        let reference = "registry.example.com/app:latest".parse().unwrap();
+        let url = "https://user:secret@example.com/blob?signature=private#fragment".to_owned();
+        let err = E::ServerError {
+            code: 503,
+            url: url.clone(),
+            message: "raw body".into(),
+        };
+        assert_eq!(
+            super::registry_error("pull layer", &reference, &err),
+            "pull layer failed for registry.example.com: HTTP 503"
+        );
+        let custom = E::RegistryError {
+            url: url.clone(),
+            envelope: serde_json::from_value(serde_json::json!({
+                "errors": [{"code":"raw body"}]
+            }))
+            .unwrap(),
+        };
+        assert!(!super::registry_error("pull config", &reference, &custom).contains("raw body"));
+        let err = E::RegistryError {
+            url,
+            envelope: serde_json::from_value(
+                serde_json::json!({"errors":[{"code":"DENIED","message":"raw body"}]}),
+            )
+            .unwrap(),
+        };
+        assert_eq!(
+            super::registry_error("pull config", &reference, &err),
+            "pull config failed for registry.example.com: OCI Denied"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_descriptors_before_cache_lookup() {
+        let mut layer = super::OciDescriptor {
+            digest: DIGEST_A.into(),
+            media_type: "application/vnd.oci.image.layer.v1.tar".into(),
+            size: 1,
+            ..Default::default()
+        };
+        assert!(super::validate_layers(&vec![layer.clone(); super::MAX_IMAGE_LAYERS]).is_ok());
+        assert!(super::validate_layers(&vec![layer.clone(); super::MAX_IMAGE_LAYERS + 1]).is_err());
+        layer.digest = DIGEST_A.replace(':', "-");
+        assert!(super::validate_layers(&[layer.clone()]).is_err());
+        layer.digest = DIGEST_A.into();
+        layer.size = -1;
+        assert!(super::validate_layers(&[layer.clone()]).is_err());
+        layer.size = 0;
+        layer.media_type = "text/plain".into();
+        assert!(super::validate_layers(&[layer]).is_err());
+    }
+
+    #[test]
+    fn cancelled_maintenance_keeps_exclusive_lock_during_blocking_work() {
+        let rt =
+            tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).build().unwrap();
+        rt.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let store = ImageStore::new(root.path());
+            for gc in [true, false] {
+                let (release, wait) = std::sync::mpsc::channel();
+                let blocker = tokio::task::spawn_blocking(move || wait.recv());
+                let maintenance = async {
+                    if gc {
+                        store.gc(&HashSet::new(), false).await.map(|_| ())
+                    } else {
+                        store.remove(DIGEST_A).await
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    result = maintenance => panic!("unexpected completion {result:?}"),
+                    _ = std::future::ready(()) => {}
+                }
+                assert!(store.maintenance.try_read().is_err());
+                release.send(()).unwrap();
+                blocker.await.unwrap().unwrap();
+                let _guard = store.maintenance.read().await;
+            }
+        });
+    }
+
+    #[test]
+    fn failed_ref_commit_restores_previous_tags() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ImageStore::new(root.path());
+        store.write_ref("first", DIGEST_A).unwrap();
+        std::fs::create_dir(store.ref_index_path("broken")).unwrap();
+        assert!(
+            store
+                .commit_refs(vec![
+                    ("first".into(), DIGEST_B.into()),
+                    ("new".into(), DIGEST_B.into()),
+                    ("broken".into(), DIGEST_B.into())
+                ])
+                .is_err()
+        );
+        assert_eq!(store.read_ref("first").unwrap().digest, DIGEST_A);
+        assert!(store.read_ref("new").is_none());
+    }
+
+    #[test]
+    fn cached_layer_requires_matching_diff_id() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ImageStore::new(root.path());
+        create_layer(&store, "layer");
+        assert_eq!(store.layer_state("layer", "expected").unwrap(), super::LayerState::Legacy);
+        std::fs::write(store.layer_dir("layer").join(super::READY_MARKER), "expected").unwrap();
+        assert_eq!(store.layer_state("layer", "expected").unwrap(), super::LayerState::Verified);
+        assert!(store.layer_state("layer", "other").is_err());
     }
 
     fn create_layer(store: &ImageStore, digest: &str) {
@@ -2067,6 +2429,15 @@ mod tests {
             Some(("upstream-user".to_string(), "upstream-pass".to_string()))
         );
 
+        let mut mirror = mirror_high.clone();
+        mirror.upstream_host = Some("registry.example.com".into());
+        let plan = super::resolve_pull_plan("team/app", &[], Some(&mirror), false, None).unwrap();
+        assert_eq!(plan.canonical_reference, "registry.example.com/team/app:latest");
+        assert!(
+            super::resolve_pull_plan("wrong.example.com/team/app", &[], Some(&mirror), false, None)
+                .is_err()
+        );
+
         // Selecting a standalone registry qualifies short names without inserting `library/`.
         let selected_plan =
             super::resolve_pull_plan("team/app:1.0", &registries, Some(&private_reg), false, None)
@@ -2249,6 +2620,10 @@ mod tests {
                         let _ = sock.write_all(&body).await;
                     } else if let Some((_, digest)) = path.split_once("/blobs/") {
                         let body = { state.lock().unwrap().blobs.get(digest).cloned() };
+                        if body.as_deref() == Some(b"unavailable") {
+                            let _=sock.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                            return;
+                        }
                         if let Some(body) = body {
                             hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             let header = format!(
@@ -2277,6 +2652,52 @@ mod tests {
         });
 
         (addr, state, blob_hits, handle)
+    }
+
+    #[tokio::test]
+    async fn remote_config_and_layers_respect_stream_and_image_budgets() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ImageStore::new(root.path());
+        store.ensure_store_dirs().unwrap();
+        let mock = build_mock_image(&[("a", b"one"), ("b", b"two")]);
+        let manifest: super::OciImageManifest =
+            serde_json::from_slice(&mock.manifest_bytes).unwrap();
+        let (addr, _, hits, server) = spawn_mock_registry(mock, None).await;
+        let name = format!("{addr}/app:latest");
+        let reference = name.parse().unwrap();
+        let target = super::PullTarget { use_http: true, ..super::PullTarget::direct(name) };
+        let (client, _) = ImageStore::build_target_client(&target, &reference).await.unwrap();
+        let mut descriptor = manifest.config.clone();
+        for size in [-1, super::MAX_CONFIG_BYTES + 1] {
+            descriptor.size = size;
+            assert!(super::download_config(&client, &reference, &descriptor, None).await.is_err());
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        descriptor.size = 1;
+        let err = super::download_config(&client, &reference, &descriptor, None).await.unwrap_err();
+        assert!(err.to_string().contains("exceeds declared size"), "{err}");
+        let json =
+            super::download_config(&client, &reference, &manifest.config, None).await.unwrap();
+        let config = super::ImageConfig::parse(&json).unwrap();
+        let mut budget = super::unpack::UnpackBudget::one_entry();
+        for (index, layer) in manifest.layers.iter().enumerate() {
+            let result = store
+                .ensure_layer(
+                    (&client, &reference),
+                    layer,
+                    &config.diff_ids[index],
+                    None,
+                    &mut budget,
+                    &mut |_, _, _| {},
+                )
+                .await;
+            if index == 0 {
+                result.unwrap();
+            } else {
+                assert!(result.unwrap_err().to_string().contains("entry"));
+            }
+        }
+        server.abort();
     }
 
     #[tokio::test]
@@ -2311,6 +2732,16 @@ mod tests {
             store.pull_with_options(&image_ref, opts.clone(), |_, _, _| {}).await.unwrap();
         assert_eq!(pulled2.manifest_digest, v1_digest);
         assert_eq!(blob_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Simulate an upgrade with the old zero-byte marker and a mounted diff.
+        let marker = pulled2.layers[0].parent().unwrap().join(super::READY_MARKER);
+        std::fs::write(&marker, b"").unwrap();
+        let sentinel = pulled2.layers[0].join("keep");
+        std::fs::write(&sentinel, b"").unwrap();
+        assert!(store.load_cached(&image_ref).unwrap().is_some());
+        store.pull_with_options(&image_ref, opts.clone(), |_, _, _| {}).await.unwrap();
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), pulled2.config.diff_ids[0]);
+        assert!(sentinel.exists());
 
         // 3. Upstream updates `:latest` with same base layer + new v2 layer.
         let v2 = build_mock_image(&[("base.txt", b"shared-base"), ("v2.txt", b"version-2")]);
@@ -2382,6 +2813,51 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn direct_ignores_environment_and_retries_layer_transport() {
+        if std::env::var_os("LANDSCAPE_PROXY_CHILD").is_none() {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            for key in
+                ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
+            {
+                cmd.env(key, "http://127.0.0.1:1");
+            }
+            assert!(
+                cmd.env_remove("NO_PROXY")
+                    .env_remove("no_proxy")
+                    .env("LANDSCAPE_PROXY_CHILD", "1")
+                    .arg("direct_ignores_environment_and_retries_layer_transport")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let store = ImageStore::new(root.path());
+        store.xattr_verified.store(true, std::sync::atomic::Ordering::Release);
+        let image = || build_mock_image(&[("hello", b"world")]);
+        let mut broken = image();
+        let layer = broken.blobs.values_mut().find(|v| v.starts_with(&[31, 139])).unwrap();
+        *layer = b"unavailable".to_vec();
+        let (mirror, _, hits, _) = spawn_mock_registry(broken, None).await;
+        let (upstream, _, _, _) = spawn_mock_registry(image(), None).await;
+        let target = |addr, is_mirror| super::PullTarget {
+            use_http: true,
+            is_mirror,
+            ..super::PullTarget::direct(format!("{addr}/team/app:latest"))
+        };
+        let options = super::PullOptions {
+            targets: vec![target(mirror, true), target(upstream, false)],
+            ..Default::default()
+        };
+        store
+            .pull_with_options("registry.example.com/team/app", options, |_, _, _| {})
+            .await
+            .unwrap();
+        assert!(hits.load(std::sync::atomic::Ordering::Relaxed) > 0);
     }
 
     #[tokio::test]
@@ -2465,6 +2941,68 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn failed_multi_image_import_preserves_tags_and_verifies_legacy_layers() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ImageStore::new(root.path());
+        let (layer, diff) = build_single_file_tar("file", b"content");
+        create_layer(&store, &diff);
+        let sentinel = store.layer_diff_dir(&diff).join("keep");
+        std::fs::write(&sentinel, b"").unwrap();
+        let marker = store.layer_dir(&diff).join(super::READY_MARKER);
+        let tag = "registry.example.com/app:latest";
+        store.write_ref(tag, DIGEST_A).unwrap();
+        let path = root.path().join("archive.tar");
+        let config = |id: &str| {
+            serde_json::to_vec(
+                &serde_json::json!({"os":"linux","rootfs":{"type":"layers","diff_ids":[id]}}),
+            )
+            .unwrap()
+        };
+        let good = config(&diff);
+        let bad = config(DIGEST_B);
+        let manifest = serde_json::to_vec(&serde_json::json!([
+            {"Config":"good.json","RepoTags":[tag],"Layers":["layer.tar"]},
+            {"Config":"bad.json","RepoTags":["registry.example.com/other:latest"],"Layers":["layer.tar"]}
+        ])).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, bytes) in [
+            ("good.json", good),
+            ("bad.json", bad),
+            ("layer.tar", layer),
+            ("manifest.json", manifest),
+        ] {
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(bytes.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_cksum();
+            tar.append_data(&mut hdr, name, &bytes[..]).unwrap();
+        }
+        std::fs::write(&path, tar.into_inner().unwrap()).unwrap();
+        let err = store.import_tar(&path).await.unwrap_err();
+        assert!(err.to_string().contains("diff_id"), "{err}");
+        assert_eq!(store.read_ref(tag).unwrap().digest, DIGEST_A);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), diff);
+        assert!(sentinel.exists());
+        std::fs::write(&marker, b"").unwrap();
+        let blob = root.path().join("layer.tar");
+        std::fs::write(&blob, build_single_file_tar("file", b"content").0).unwrap();
+        assert!(
+            store
+                .import_layer_blob(
+                    &diff,
+                    &blob,
+                    super::Compression::None,
+                    DIGEST_B,
+                    &mut super::unpack::UnpackBudget::archive()
+                )
+                .await
+                .is_err()
+        );
+        assert!(std::fs::read(marker).unwrap().is_empty());
+        assert!(sentinel.exists());
     }
 
     #[tokio::test]

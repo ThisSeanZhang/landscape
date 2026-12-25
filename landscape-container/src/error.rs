@@ -17,6 +17,9 @@ pub enum ContainerError {
     #[error("user not found: {0}")]
     UserNotFound(String),
 
+    #[error("transient registry layer fetch error: {0}")]
+    LayerTransport(String),
+
     #[error("operation cancelled")]
     Cancelled,
 }

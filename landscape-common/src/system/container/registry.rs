@@ -63,7 +63,7 @@ pub struct ContainerRegistry {
     /// Endpoint host or URL (e.g. `https://mirror.example.com` or `http://192.168.1.10:5000`).
     pub endpoint: String,
     /// Upstream registry host accelerated when `kind == mirror` (e.g. `docker.io`, `ghcr.io`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub upstream_host: Option<String>,
     #[serde(default = "default_true")]
@@ -78,12 +78,11 @@ pub struct ContainerRegistry {
     #[serde(default)]
     pub route: ContainerRegistryRoute,
     /// Optional saved registry username.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub auth_username: Option<String>,
     /// Optional saved registry password. Omitted/redacted in read responses;
-    /// leaving it empty on update preserves the existing saved password unless
-    /// `clear_password` is true.
+    /// retained only for the same origin and username unless explicitly cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub auth_password: Option<String>,
@@ -92,8 +91,8 @@ pub struct ContainerRegistry {
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub has_password: bool,
     /// Write-only flag: when true on update, clears any saved password.
-    #[serde(default, skip_serializing)]
-    #[cfg_attr(feature = "openapi", schema(required = false))]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "openapi", schema(required = false, write_only))]
     pub clear_password: bool,
     #[serde(default)]
     pub remark: String,
@@ -104,6 +103,12 @@ pub struct ContainerRegistry {
 
 impl fmt::Debug for ContainerRegistry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_route = match &self.route {
+            ContainerRegistryRoute::Proxy { url } => {
+                ContainerRegistryRoute::Proxy { url: redact_proxy_url(url) }
+            }
+            other => other.clone(),
+        };
         f.debug_struct("ContainerRegistry")
             .field("id", &self.id)
             .field("name", &self.name)
@@ -113,7 +118,7 @@ impl fmt::Debug for ContainerRegistry {
             .field("enable", &self.enable)
             .field("priority", &self.priority)
             .field("accept_invalid_certs", &self.accept_invalid_certs)
-            .field("route", &self.route)
+            .field("route", &redacted_route)
             .field("auth_username", &self.auth_username)
             .field("auth_password", &self.auth_password.as_ref().map(|_| "******"))
             .field("has_password", &self.has_password)
@@ -128,12 +133,16 @@ impl ContainerRegistry {
         parse_registry_endpoint(&self.endpoint)
     }
 
-    /// Return a copy safe for API responses (password stripped, `has_password` set).
+    /// Return a copy safe for API responses (password stripped, `has_password` set,
+    /// and any legacy proxy userinfo redacted).
     pub fn into_public(mut self) -> Self {
         let has_pw = self.auth_password.as_deref().is_some_and(|s| !s.is_empty());
         self.has_password = has_pw || self.has_password;
         self.auth_password = None;
         self.clear_password = false;
+        if let ContainerRegistryRoute::Proxy { ref mut url } = self.route {
+            *url = redact_proxy_url(url);
+        }
         self
     }
 
@@ -158,6 +167,10 @@ impl ContainerRegistry {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        if self.clear_password {
+            self.auth_password = None;
+            self.has_password = false;
+        }
         self.remark = self.remark.trim().to_string();
     }
 }
@@ -174,16 +187,46 @@ impl LandscapeDBStore<Uuid> for ContainerRegistry {
     }
 }
 
-pub fn validate_registry_host(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().any(char::is_whitespace)
-        || trimmed.contains("://")
-        || trimmed.contains('/')
+fn authority(host: &str) -> Option<http::uri::Authority> {
+    let parsed = host.parse::<http::uri::Authority>().ok()?;
+    let name = parsed.host();
+    if name.is_empty()
+        || host.contains('@')
+        || (name.len() != host.len() && parsed.port_u16().is_none_or(|port| port == 0))
     {
         return None;
     }
-    Some(trimmed.to_ascii_lowercase())
+    if name.starts_with('[') {
+        name.strip_prefix('[')?.strip_suffix(']')?.parse::<std::net::Ipv6Addr>().ok()?;
+    } else if name.len() > 253
+        || name.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(parsed)
+}
+
+pub fn validate_registry_host(raw: &str) -> Option<String> {
+    let host = raw.trim();
+    // OCI image references cannot express bracketed IPv6 registries.
+    if host.starts_with('[') {
+        return None;
+    }
+    authority(host)?;
+    (host.contains(['.', ':']) || host.eq_ignore_ascii_case("localhost"))
+        .then(|| host.to_ascii_lowercase())
+}
+
+pub fn credential_scope(endpoint: &str) -> Option<(bool, String, u16)> {
+    let (http, host, _) = parse_registry_endpoint(endpoint)?;
+    let parsed = authority(&host)?;
+    Some((http, parsed.host().to_owned(), parsed.port_u16().unwrap_or(if http { 80 } else { 443 })))
 }
 
 pub fn parse_registry_endpoint(raw: &str) -> Option<(bool, String, String)> {
@@ -201,13 +244,31 @@ pub fn parse_registry_endpoint(raw: &str) -> Option<(bool, String, String)> {
         (false, trimmed)
     };
     let (host, prefix) = match rest.split_once('/') {
-        Some((h, p)) => (h, p.trim_matches('/')),
+        Some((h, p)) => (h, p),
         None => (rest, ""),
     };
-    if host.is_empty() {
+    static PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[a-z0-9]+(?:(?:[._/]|__|-+)[a-z0-9]+)*$").unwrap()
+    });
+    validate_registry_host(host)?;
+    if !prefix.is_empty() && (prefix.len() > 255 || !PREFIX.is_match(prefix)) {
         return None;
     }
     Some((use_http, host.to_ascii_lowercase(), prefix.to_string()))
+}
+
+pub fn redact_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return trimmed.to_string();
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    if let Some((_, host_part)) = authority.rsplit_once('@') {
+        format!("{scheme}://******@{host_part}{tail}")
+    } else {
+        trimmed.to_string()
+    }
 }
 
 pub fn validate_proxy_url(raw: &str) -> Option<String> {
@@ -215,14 +276,10 @@ pub fn validate_proxy_url(raw: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return None;
     }
-    let rest = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .or_else(|| trimmed.strip_prefix("socks5://"))
-        .or_else(|| trimmed.strip_prefix("socks5h://"))?;
-    if rest.is_empty() || rest.starts_with('/') {
-        return None;
-    }
+    // `oci-client`/`reqwest` is built without the `socks` feature, so only
+    // `http://` and `https://` proxies are supported.
+    let rest = trimmed.strip_prefix("http://").or_else(|| trimmed.strip_prefix("https://"))?;
+    authority(rest.strip_suffix('/').unwrap_or(rest))?;
     Some(trimmed.to_string())
 }
 
@@ -261,6 +318,15 @@ impl ValidatableConfig for ContainerRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipv6_authorities_are_only_supported_for_proxies() {
+        assert!(parse_registry_endpoint("https://[::1]:5000").is_none());
+        let mut mirror = sample_mirror();
+        mirror.upstream_host = Some("[::1]".into());
+        assert!(mirror.validate().is_err());
+        assert!(validate_proxy_url("http://[::1]:5000").is_some());
+    }
 
     fn sample_mirror() -> ContainerRegistry {
         ContainerRegistry {
@@ -301,6 +367,21 @@ mod tests {
 
     #[test]
     fn rejects_invalid_mirror_route_and_endpoints() {
+        for bad in [
+            ":5000",
+            "example.com:",
+            "example.com:65536",
+            "example.com:x",
+            "example.com?foo",
+            "example.com#frag",
+            "user@example.com",
+            "example.com/../x",
+            "example.com/Bad",
+            "example.com/a//b",
+        ] {
+            assert!(parse_registry_endpoint(bad).is_none(), "{bad}");
+            assert!(validate_proxy_url(&format!("http://{bad}")).is_none(), "{bad}");
+        }
         let mut bad = sample_mirror();
         bad.upstream_host = None;
         assert!(bad.validate().is_err());
@@ -320,5 +401,33 @@ mod tests {
         let mut bad = sample_mirror();
         bad.route = ContainerRegistryRoute::Proxy { url: "not-a-proxy".to_string() };
         assert!(bad.validate().is_err());
+
+        // Unsupported SOCKS scheme is rejected cleanly.
+        let mut bad_socks = sample_mirror();
+        bad_socks.route = ContainerRegistryRoute::Proxy { url: "socks5h://127.0.0.1:1080".into() };
+        assert!(bad_socks.validate().is_err());
+
+        // Single-label endpoints without `.` or `:` are ambiguous under OCI parsing.
+        let mut bad = sample_mirror();
+        bad.endpoint = "https://registry".to_string();
+        assert!(bad.validate().is_err());
+
+        // Single-label with explicit port or localhost is unambiguous and allowed.
+        let mut ok_local = sample_mirror();
+        ok_local.endpoint = "http://registry:5000".to_string();
+        assert!(ok_local.validate().is_ok());
+
+        // Proxy URLs with embedded userinfo are rejected and redacted in public/Debug views.
+        let mut bad_proxy = sample_mirror();
+        bad_proxy.route = ContainerRegistryRoute::Proxy {
+            url: "http://alice:topsecret@127.0.0.1:7890".into(),
+        };
+        assert!(bad_proxy.validate().is_err());
+        assert!(!format!("{bad_proxy:?}").contains("topsecret"));
+        let pub_view = bad_proxy.into_public();
+        assert!(matches!(
+            pub_view.route,
+            ContainerRegistryRoute::Proxy { ref url } if url == "http://******@127.0.0.1:7890"
+        ));
     }
 }

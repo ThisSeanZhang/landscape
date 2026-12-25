@@ -124,8 +124,13 @@ export async function list_container_files(
 export async function preview_container_file(
   id: string,
   path: string,
+  silent = false,
 ): Promise<ContainerFilePreviewResp> {
-  return previewContainerFile(id, { path });
+  return previewContainerFile(
+    id,
+    { path },
+    silent ? { silent: true } : undefined,
+  );
 }
 
 export async function download_container_file(
@@ -215,7 +220,9 @@ export async function cancel_container_image_task(id: string): Promise<void> {
 export async function import_container_image(
   file: File,
 ): Promise<ContainerImageSummary[]> {
-  return importContainerImage({ file });
+  // Large offline image archives (up to 512 MiB) need far more than the
+  // default 30s axios timeout for upload + extraction + layer verification.
+  return importContainerImage({ file }, { timeout: 10 * 60 * 1000 });
 }
 
 export async function list_container_registries(): Promise<

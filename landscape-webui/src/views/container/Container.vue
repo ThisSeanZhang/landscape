@@ -226,14 +226,13 @@ onMounted(async () => {
   imgTaskStore.SET_ON_TASK_COMPLETE(() => {
     void refreshImages();
   });
-  await refreshAll();
-  try {
-    await imgTaskStore.INIT();
-    imgTaskStore.CONNECT();
-  } catch (e) {
-    console.error("Failed to init container image tasks", e);
-  }
   poll.resume();
+  await Promise.all([
+    refreshAll(),
+    imgTaskStore
+      .INIT()
+      .catch((e) => console.error("Failed to load image tasks", e)),
+  ]);
 });
 
 onBeforeUnmount(() => {
@@ -347,12 +346,17 @@ async function handleRestart(detail: ContainerDetail) {
   });
 }
 
+async function handleContainerMutated(silent = false) {
+  await Promise.all([refreshContainers(silent), refreshImages()]);
+}
+
 async function handleDeleteContainer(detail: ContainerDetail) {
   const force = isContainerActive(detail.runtime.status);
   await runContainerAction(detail.container.id, async (id) => {
     shellStore.closeSession(id);
     await delete_container(id, force);
     message.success(t("container.container.delete_success"));
+    void refreshImages();
   });
 }
 
@@ -928,7 +932,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                         v-if="
                           detail.runtime.status === 'restarting' ||
                           (detail.runtime.status === 'stopped' &&
-                            detail.runtime.last_exit_code !== undefined &&
+                            detail.runtime.last_exit_code != null &&
                             detail.runtime.last_exit_code !== 0)
                         "
                         :label="t('container.inspect.last_exit_code')"
@@ -1183,11 +1187,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
         >
           <n-flex vertical :size="12">
             <n-flex justify="space-between" align="center">
-              <n-button
-                type="primary"
-                size="small"
-                @click="openCreateRegistry"
-              >
+              <n-button type="primary" size="small" @click="openCreateRegistry">
                 <template #icon><n-icon :component="AddIcon" /></template>
                 {{ t("container.actions.create_registry") }}
               </n-button>
@@ -1226,7 +1226,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
       :networks="networks"
       :images="images"
       :row-props="imageFocus.props"
-      @saved="refreshContainers()"
+      @saved="handleContainerMutated()"
     />
 
     <ContainerLogsModal
@@ -1257,7 +1257,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
       v-model:show="showInspectDrawer"
       :container-id="inspectContainerId"
       :container-name="inspectContainerName"
-      @updated="refreshContainers(true)"
+      @updated="handleContainerMutated(true)"
     />
 
     <ContainerShellModal />

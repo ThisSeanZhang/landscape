@@ -331,6 +331,28 @@ async fn preview_container_file(
     LandscapeApiResp::success(resp)
 }
 
+fn build_attachment_content_disposition(raw_name: &str) -> String {
+    let ascii_fallback: String = raw_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let fallback = if ascii_fallback.trim_matches('_').is_empty() {
+        "download".to_string()
+    } else {
+        ascii_fallback
+    };
+
+    let mut encoded = String::with_capacity(raw_name.len());
+    for &b in raw_name.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(b as char);
+        } else {
+            let _ = std::fmt::Write::write_fmt(&mut encoded, format_args!("%{b:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+}
+
 #[utoipa::path(
     get,
     path = "/containers/{id}/files/download",
@@ -348,18 +370,10 @@ async fn download_container_file(
     Query(query): Query<ContainerFilePathQuery>,
 ) -> Result<Response, crate::error::LandscapeApiError> {
     let opened = state.container_service.open_container_file(id, &query.path).await?;
-    let safe_name: String = opened
-        .name
-        .chars()
-        .map(|c| match c {
-            '"' | '\\' | '\r' | '\n' => '_',
-            c if c.is_control() => '_',
-            c => c,
-        })
-        .collect();
+    let disposition = build_attachment_content_disposition(&opened.name);
 
-    let file = tokio::fs::File::from_std(opened.file);
-    let stream = futures::stream::try_unfold(file, |mut file| async move {
+    let limited = tokio::fs::File::from_std(opened.file).take(opened.size);
+    let stream = futures::stream::try_unfold(limited, |mut file| async move {
         let mut buf = vec![0u8; 64 * 1024];
         match file.read(&mut buf).await {
             Ok(0) => Ok(None),
@@ -373,16 +387,17 @@ async fn download_container_file(
 
     let mut resp = Response::new(Body::from_stream(stream));
     let headers = resp.headers_mut();
-    if let Ok(val) = HeaderValue::from_str(&opened.mime) {
-        headers.insert(header::CONTENT_TYPE, val);
-    }
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
     if let Ok(val) = HeaderValue::from_str(&opened.size.to_string()) {
         headers.insert(header::CONTENT_LENGTH, val);
     }
-    if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")) {
-        headers.insert(header::CONTENT_DISPOSITION, val);
-    }
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition)
+            .unwrap_or_else(|_| HeaderValue::from_static("attachment; filename=\"download\"")),
+    );
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     Ok(resp)
 }
 
@@ -683,13 +698,17 @@ async fn import_container_image(
     State(state): State<LandscapeApp>,
     mut multipart: Multipart,
 ) -> LandscapeApiResult<Vec<ContainerImageSummary>> {
-    let tmp_dir = state.container_service.image_store().root().join("tmp");
-    tokio::fs::create_dir_all(&tmp_dir).await.map_err(|error| {
-        tracing::error!("failed to create image import tmp dir: {error}");
+    // Admit uploads before allocating any disk space, including time queued for extraction.
+    static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _permit = UPLOADS.acquire().await.expect("static upload semaphore stays open");
+    // Stream uploads outside `tmp/` so concurrent image GC cannot delete an active upload.
+    let upload_dir = state.container_service.image_store().root().join("uploads");
+    tokio::fs::create_dir_all(&upload_dir).await.map_err(|error| {
+        tracing::error!("failed to create image import upload dir: {error}");
         ContainerApiError::ImportImageFailed
     })?;
 
-    let tmp_path = tmp_dir.join(format!("upload-{}.tar", Uuid::new_v4()));
+    let tmp_path = upload_dir.join(format!("upload-{}.tar", Uuid::new_v4()));
     let _guard = TempUploadGuard(tmp_path.clone());
 
     let mut found_file = false;
@@ -727,4 +746,23 @@ async fn import_container_image(
 
     let imported = state.container_service.import_image_tar(&tmp_path).await?;
     LandscapeApiResp::success(imported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_attachment_content_disposition;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn content_disposition_always_produces_valid_ascii_header_with_rfc5987() {
+        for name in ["app.conf", "测试.html", "图标 \"a\\b\r\n.svg", "中文"] {
+            let value = build_attachment_content_disposition(name);
+            assert!(
+                HeaderValue::from_str(&value).is_ok(),
+                "invalid HeaderValue for {name:?}: {value}"
+            );
+            assert!(value.starts_with("attachment; filename=\""));
+            assert!(value.contains("filename*=UTF-8''"));
+        }
+    }
 }

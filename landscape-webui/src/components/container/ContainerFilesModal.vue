@@ -10,12 +10,7 @@ import {
   splitContainerPath,
 } from "@/lib/container/files";
 import { formatSize } from "@/lib/util";
-import {
-  ArrowLeftIcon,
-  CopyIcon,
-  DownloadIcon,
-  RefreshIcon,
-} from "@/icons";
+import { ArrowLeftIcon, CopyIcon, DownloadIcon, RefreshIcon } from "@/icons";
 import type {
   ContainerFileEntry,
   ContainerFileOrigin,
@@ -46,35 +41,55 @@ const preview = ref<ContainerFilePreviewResp | null>(null);
 const loadingPreview = ref(false);
 const downloading = ref(false);
 
+let listRequestGen = 0;
+let previewRequestGen = 0;
+
 const breadcrumbs = computed(() => splitContainerPath(currentPath.value));
 
 async function loadDir(path = currentPath.value) {
-  if (!props.containerId) return;
+  const containerId = props.containerId;
+  if (!containerId) return;
+  const reqGen = ++listRequestGen;
   loadingList.value = true;
   try {
     const resp = await list_container_files(
-      props.containerId,
+      containerId,
       path,
       changesOnly.value,
     );
+    if (reqGen !== listRequestGen || props.containerId !== containerId) {
+      return;
+    }
     currentPath.value = resp.path;
     entries.value = resp.entries ?? [];
     listTruncated.value = Boolean(resp.truncated);
   } finally {
-    loadingList.value = false;
+    if (reqGen === listRequestGen) {
+      loadingList.value = false;
+    }
   }
 }
 
 async function loadPreview(path: string) {
-  if (!props.containerId) return;
+  const containerId = props.containerId;
+  if (!containerId) return;
+  const reqGen = ++previewRequestGen;
   selectedPath.value = path;
   loadingPreview.value = true;
   try {
-    preview.value = await preview_container_file(props.containerId, path);
+    const resp = await preview_container_file(containerId, path);
+    if (reqGen !== previewRequestGen || props.containerId !== containerId) {
+      return;
+    }
+    preview.value = resp;
   } catch {
-    preview.value = null;
+    if (reqGen === previewRequestGen && props.containerId === containerId) {
+      preview.value = null;
+    }
   } finally {
-    loadingPreview.value = false;
+    if (reqGen === previewRequestGen) {
+      loadingPreview.value = false;
+    }
   }
 }
 
@@ -86,20 +101,40 @@ async function handleEntryClick(entry: ContainerFileEntry) {
   }
   if (entry.kind === "symlink") {
     // Symlinks may resolve to either a directory or a regular file inside the
-    // container root; attempt directory listing first when preview fails.
-    if (!props.containerId) return;
+    // container root; probe file preview silently first, then fall back to directory listing.
+    const containerId = props.containerId;
+    if (!containerId) return;
+    const listGen = listRequestGen;
+    const reqGen = ++previewRequestGen;
     selectedPath.value = entry.path;
     loadingPreview.value = true;
     try {
-      preview.value = await preview_container_file(
-        props.containerId,
-        entry.path,
-      );
+      const resp = await preview_container_file(containerId, entry.path, true);
+      if (
+        reqGen !== previewRequestGen ||
+        listGen !== listRequestGen ||
+        props.containerId !== containerId
+      ) {
+        return;
+      }
+      preview.value = resp;
       return;
     } catch {
+      if (
+        reqGen !== previewRequestGen ||
+        listGen !== listRequestGen ||
+        props.containerId !== containerId
+      ) {
+        return;
+      }
       preview.value = null;
     } finally {
-      loadingPreview.value = false;
+      if (reqGen === previewRequestGen) {
+        loadingPreview.value = false;
+      }
+    }
+    if (listGen !== listRequestGen || props.containerId !== containerId) {
+      return;
     }
     try {
       await loadDir(entry.path);
@@ -126,6 +161,12 @@ async function handleDownload() {
       props.containerId,
       preview.value.path,
       preview.value.name,
+    );
+  } catch (err) {
+    message.error(
+      err instanceof Error
+        ? err.message
+        : t("errors.container.file_access_failed"),
     );
   } finally {
     downloading.value = false;
@@ -164,11 +205,23 @@ function originLabel(origin: ContainerFileOrigin): string {
 watch(
   [show, () => props.containerId],
   ([visible, id]) => {
+    // Invalidate any in-flight list/preview responses whenever modal hides or
+    // switches to another container.
+    listRequestGen += 1;
+    previewRequestGen += 1;
+    loadingList.value = false;
+    loadingPreview.value = false;
     if (visible && id) {
       currentPath.value = "/";
+      entries.value = [];
+      listTruncated.value = false;
       selectedPath.value = null;
       preview.value = null;
-      void loadDir("/");
+      if (changesOnly.value) {
+        changesOnly.value = false;
+      } else {
+        void loadDir("/");
+      }
     }
   },
   { immediate: true },
@@ -266,7 +319,12 @@ watch(changesOnly, () => {
                 }"
                 @click="handleEntryClick(entry)"
               >
-                <n-flex align="center" :size="6" :wrap="false" style="min-width: 0; flex: 1">
+                <n-flex
+                  align="center"
+                  :size="6"
+                  :wrap="false"
+                  style="min-width: 0; flex: 1"
+                >
                   <n-tag
                     size="tiny"
                     :bordered="false"
@@ -307,7 +365,12 @@ watch(changesOnly, () => {
                   </n-ellipsis>
                 </n-flex>
 
-                <n-flex align="center" :size="6" :wrap="false" style="flex-shrink: 0">
+                <n-flex
+                  align="center"
+                  :size="6"
+                  :wrap="false"
+                  style="flex-shrink: 0"
+                >
                   <n-tag
                     v-if="entry.origin !== 'image'"
                     size="tiny"
@@ -401,12 +464,10 @@ watch(changesOnly, () => {
               <pre
                 v-if="preview.preview_kind === 'text'"
                 class="preview-code"
-              >{{ preview.text }}</pre>
+                >{{ preview.text }}</pre>
 
               <div
-                v-else-if="
-                  preview.preview_kind === 'image' && preview.base64
-                "
+                v-else-if="preview.preview_kind === 'image' && preview.base64"
                 class="preview-image-wrap"
               >
                 <img

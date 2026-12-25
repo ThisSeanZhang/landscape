@@ -353,14 +353,15 @@ export default {
     route_flow_placeholder: "Select a Flow (1-255)",
     route_flow_hint:
       "Sets SO_MARK on outbound pull sockets so traffic follows the selected Landscape Flow.",
-    route_flow_empty: "No custom Flow rules found; you can type a Flow ID (1-255).",
+    route_flow_empty:
+      "No custom Flow rules found; you can type a Flow ID (1-255).",
     route_proxy_url: "Proxy URL",
-    route_proxy_placeholder:
-      "e.g. http://127.0.0.1:7890 or socks5h://127.0.0.1:1080",
+    route_proxy_placeholder: "e.g. http://127.0.0.1:7890",
     auth_section: "Saved Authentication (Optional)",
     username: "Username",
     password: "Password",
-    password_saved_placeholder: "Saved (leave empty to keep unchanged)",
+    password_saved_placeholder:
+      "Re-enter if scheme, host, port or username changes. Otherwise leave blank to keep.",
     clear_password: "Clear saved password",
     auth_saved_tag: "Auth",
     insecure_tls_tag: "Skip TLS",
@@ -375,7 +376,7 @@ export default {
     validation_upstream_required: "Mirror type requires an upstream host",
     validation_flow_required: "Flow ID must be between 1 and 255",
     validation_proxy_required:
-      "Proxy URL must start with http://, https://, socks5://, or socks5h://",
+      "Proxy URL must start with http:// or https:// without embedded credentials",
   },
   cap: {
     group: {

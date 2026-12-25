@@ -278,8 +278,7 @@ export default {
     pull_source_hint_auto:
       "按优先级尝试匹配的启用加速源，再匹配独立仓库设置或直连上游。",
     pull_source_hint_direct: "直接连接上游仓库，不使用已配置的加速源或代理。",
-    pull_source_hint_mirror:
-      "经该加速源拉取，本地仍按原始上游镜像名保存标签。",
+    pull_source_hint_mirror: "经该加速源拉取，本地仍按原始上游镜像名保存标签。",
     pull_source_hint_registry:
       "简短镜像名（如 team/app）会自动补全为 {endpoint} 下的完整地址。",
     image_name: "镜像名称",
@@ -344,12 +343,12 @@ export default {
       "拉取连接的出站 socket 将自动打上对应 Flow 的 SO_MARK，直接走路由器分流。",
     route_flow_empty: "暂无自定义 Flow 规则，可直接输入 Flow ID (1-255)。",
     route_proxy_url: "代理地址",
-    route_proxy_placeholder:
-      "例如 http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080",
+    route_proxy_placeholder: "例如 http://127.0.0.1:7890",
     auth_section: "保存的仓库认证（可选）",
     username: "用户名",
     password: "密码",
-    password_saved_placeholder: "已保存（留空则保持不变）",
+    password_saved_placeholder:
+      "协议、主机、端口或用户名更改后需重新输入，否则留空保留密码。",
     clear_password: "清除已保存的密码",
     auth_saved_tag: "已配认证",
     insecure_tls_tag: "跳过 TLS",
@@ -364,7 +363,7 @@ export default {
     validation_upstream_required: "镜像加速源需要填写上游仓库域名",
     validation_flow_required: "Flow ID 需在 1 到 255 之间",
     validation_proxy_required:
-      "代理地址需以 http://、https://、socks5:// 或 socks5h:// 开头",
+      "代理地址需以 http:// 或 https:// 开头且不能内嵌账号密码",
   },
   cap: {
     group: {

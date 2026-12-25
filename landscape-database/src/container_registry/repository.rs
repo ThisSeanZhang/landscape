@@ -39,6 +39,15 @@ impl crate::validator::RepoValidator<ContainerRegistry> for ContainerRegistryRep
         Ok(())
     }
 
+    async fn normalize(
+        &self,
+        _txn: &DatabaseTransaction,
+        config: &mut ContainerRegistry,
+    ) -> Result<(), DbError> {
+        config.normalize();
+        Ok(())
+    }
+
     async fn validate_snapshot(
         &self,
         txn: &DatabaseTransaction,
@@ -62,8 +71,6 @@ impl crate::validator::RepoValidator<ContainerRegistry> for ContainerRegistryRep
         txn: &DatabaseTransaction,
         config: &mut ContainerRegistry,
     ) -> Result<(), DbError> {
-        config.normalize();
-
         let existing = ContainerRegistryEntity::find_by_id(config.id)
             .one(txn)
             .await
@@ -72,7 +79,14 @@ impl crate::validator::RepoValidator<ContainerRegistry> for ContainerRegistryRep
         if config.clear_password {
             config.auth_password = None;
         } else if config.auth_password.as_deref().is_none_or(str::is_empty) {
-            config.auth_password = existing.and_then(|old| old.auth_password);
+            use landscape_common::system::container::registry::credential_scope;
+            config.auth_password = existing
+                .filter(|old| {
+                    old.auth_username == config.auth_username
+                        && credential_scope(&old.endpoint)
+                            .is_some_and(|scope| Some(scope) == credential_scope(&config.endpoint))
+                })
+                .and_then(|old| old.auth_password);
         }
         config.has_password = config.auth_password.as_deref().is_some_and(|s| !s.is_empty());
         Ok(())
@@ -105,6 +119,39 @@ mod tests {
             clear_password: false,
             remark: String::new(),
             update_at: 0.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_rejects_invalid_registry_destinations() {
+        let mut bad = sample("invalid");
+        bad.endpoint = "registry.example.com:99999".into();
+        let config = landscape_common::domain::init::InitConfig {
+            container_registries: vec![bad],
+            ..Default::default()
+        };
+        assert!(LandscapeDBServiceProvider::validate_init_config_can_import(config).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn password_is_scoped_to_origin_and_user() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let repo = provider.container_registry_store();
+        for (i, (endpoint, user, keep)) in [
+            ("MIRROR.example.com:443/path", "bot", true),
+            ("http://mirror.example.com", "bot", false),
+            ("other.example.com", "bot", false),
+            ("mirror.example.com:5000", "bot", false),
+            ("mirror.example.com", "other", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut edit =
+                repo.insert(sample(&format!("Mirror {i}"))).await.unwrap().new.into_public();
+            edit.endpoint = endpoint.into();
+            edit.auth_username = Some(user.into());
+            assert_eq!(repo.update(edit).await.unwrap().new.auth_password.is_some(), keep);
         }
     }
 

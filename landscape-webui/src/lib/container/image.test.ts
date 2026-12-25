@@ -23,7 +23,11 @@ describe("container image helpers", () => {
 
   it("formats platform and short digests cleanly", () => {
     expect(
-      formatImagePlatform({ id: "sha256:1", os: "linux", architecture: "arm64" }),
+      formatImagePlatform({
+        id: "sha256:1",
+        os: "linux",
+        architecture: "arm64",
+      }),
     ).toBe("linux/arm64");
     expect(formatImagePlatform({ id: "sha256:1" })).toBeNull();
     expect(

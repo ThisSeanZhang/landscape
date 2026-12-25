@@ -204,6 +204,47 @@ impl ValidatableConfig for Container {
                 return Err(ContainerApiError::InvalidConfig.into());
             }
         }
+        if let Some(hostname) =
+            self.config.hostname.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            let valid = hostname.len() <= 64
+                && hostname
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+                && !hostname.starts_with('-')
+                && !hostname.starts_with('.')
+                && !hostname.ends_with('-')
+                && !hostname.ends_with('.');
+            if !valid {
+                return Err(ContainerApiError::InvalidConfig.into());
+            }
+        }
+        if let Some(wd) =
+            self.config.working_dir.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && normalize_absolute_path(wd, "working_dir").is_err()
+        {
+            return Err(ContainerApiError::InvalidConfig.into());
+        }
+        if let Some(shm) = self.config.shm_size_bytes
+            && !(MIN_TMPFS_BYTES..=MAX_TMPFS_BYTES).contains(&shm)
+        {
+            return Err(ContainerApiError::InvalidConfig.into());
+        }
+        validate_mounts(&self.config).map_err(|_| ContainerApiError::InvalidConfig)?;
+        for tmpfs in &self.config.tmpfs {
+            if let Some(size) = tmpfs.size_bytes
+                && !(MIN_TMPFS_BYTES..=MAX_TMPFS_BYTES).contains(&size)
+            {
+                return Err(ContainerApiError::InvalidConfig.into());
+            }
+            if let Some(mode) = tmpfs.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let valid_mode = (3..=4).contains(&mode.len())
+                    && mode.bytes().all(|b| (b'0'..=b'7').contains(&b));
+                if !valid_mode {
+                    return Err(ContainerApiError::InvalidConfig.into());
+                }
+            }
+        }
         let res = &self.config.resources;
         if let Some(mem) = res.memory_limit_bytes
             && mem == 0
@@ -291,6 +332,48 @@ impl ValidatableConfig for Container {
     }
 }
 
+const MIN_TMPFS_BYTES: u64 = 4096;
+const MAX_TMPFS_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+use std::path::{Component, Path, PathBuf};
+
+pub fn normalize_absolute_path(raw: &str, kind: &str) -> Result<PathBuf, String> {
+    let path = Path::new(raw);
+    if raw.contains('\0')
+        || !path.is_absolute()
+        || path.components().any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+    {
+        return Err(format!("invalid bind mount {kind}: {raw:?}"));
+    }
+    Ok(path.components().collect())
+}
+
+pub fn validate_mount_target(target: &str) -> Result<PathBuf, String> {
+    let path = normalize_absolute_path(target, "target")?;
+    if matches!(
+        path.to_str(),
+        Some("/" | "/proc" | "/sys" | "/dev" | "/dev/pts" | "/dev/shm" | "/sys/fs/cgroup")
+    ) {
+        return Err(format!("refusing mount shadowing protected path: {target:?}"));
+    }
+    Ok(path)
+}
+
+pub fn validate_mounts(config: &super::ContainerConfig) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for mount in &config.mounts {
+        normalize_absolute_path(&mount.source, "source")?;
+    }
+    for target in
+        config.mounts.iter().map(|m| &m.target).chain(config.tmpfs.iter().map(|m| &m.target))
+    {
+        if !seen.insert(validate_mount_target(target)?) {
+            return Err(format!("duplicate mount destination: {target:?}"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +448,85 @@ mod tests {
             ..Default::default()
         };
         assert!(container(ContainerNetworkMode::Veth, Some(route_mode)).validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_and_duplicate_mounts() {
+        use crate::system::container::{MountSpec, TmpfsMountSpec};
+        let mut item = container(ContainerNetworkMode::None, None);
+        item.config.mounts.push(MountSpec {
+            source: "/data".into(),
+            target: "/app/./data".into(),
+            readonly: false,
+            create_source: false,
+        });
+        assert!(item.validate().is_ok());
+        for source in ["relative", "/a/../b", "/a\0"] {
+            item.config.mounts[0].source = source.into();
+            assert!(item.validate().is_err());
+        }
+        item.config.mounts[0].source = "/data".into();
+        item.config.mounts[0].target = "//dev/./shm".into();
+        assert!(item.validate().is_err());
+        item.config.mounts[0].target = "/app/./data".into();
+        item.config.tmpfs.push(TmpfsMountSpec {
+            target: "/app//data/".into(),
+            size_bytes: None,
+            mode: None,
+            noexec: false,
+        });
+        assert!(item.validate().is_err());
+        item.config.mounts.clear();
+        item.config.tmpfs.push(item.config.tmpfs[0].clone());
+        assert!(item.validate().is_err());
+    }
+
+    #[test]
+    fn validates_runtime_hostname_working_dir_shm_and_tmpfs() {
+        use crate::system::container::TmpfsMountSpec;
+
+        let base = || container(ContainerNetworkMode::None, None);
+
+        let mut bad_host = base();
+        bad_host.config.hostname = Some("bad host!".to_string());
+        assert!(bad_host.validate().is_err());
+
+        let mut bad_wd = base();
+        bad_wd.config.working_dir = Some("relative/dir".to_string());
+        assert!(bad_wd.validate().is_err());
+
+        let mut bad_shm = base();
+        bad_shm.config.shm_size_bytes = Some(1024);
+        assert!(bad_shm.validate().is_err());
+
+        let mut bad_tmpfs_target = base();
+        bad_tmpfs_target.config.tmpfs.push(TmpfsMountSpec {
+            target: "/proc".to_string(),
+            size_bytes: None,
+            mode: None,
+            noexec: false,
+        });
+        assert!(bad_tmpfs_target.validate().is_err());
+
+        let mut bad_tmpfs_mode = base();
+        bad_tmpfs_mode.config.tmpfs.push(TmpfsMountSpec {
+            target: "/tmp".to_string(),
+            size_bytes: Some(16 * 1024 * 1024),
+            mode: Some("9999".to_string()),
+            noexec: true,
+        });
+        assert!(bad_tmpfs_mode.validate().is_err());
+
+        let mut good = base();
+        good.config.hostname = Some("router-edge.local".to_string());
+        good.config.working_dir = Some("/app".to_string());
+        good.config.shm_size_bytes = Some(64 * 1024 * 1024);
+        good.config.tmpfs.push(TmpfsMountSpec {
+            target: "/tmp".to_string(),
+            size_bytes: Some(32 * 1024 * 1024),
+            mode: Some("1777".to_string()),
+            noexec: true,
+        });
+        assert!(good.validate().is_ok());
     }
 }

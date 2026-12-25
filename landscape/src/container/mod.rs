@@ -27,7 +27,9 @@ use landscape_common::system::container::{
 };
 use landscape_common::system::pty::{LandscapePtySize, SessionChannel};
 use landscape_container::bundle::BundleOptions;
-use landscape_container::files::{ContainerFsView, ContainerMountPoint, OpenedContainerFile};
+use landscape_container::files::{
+    ContainerFsView, ContainerMountPoint, MountRootPolicy, OpenedContainerFile,
+};
 use landscape_container::image::ImageStore;
 use landscape_container::network;
 use landscape_container::runtime::{
@@ -74,10 +76,17 @@ struct ContainerLaunchSnapshot {
     host_ipv4: Option<String>,
     mac: Option<String>,
     image_digest: String,
+    /// Host `(st_dev, st_ino)` for each bind-mount target captured at launch
+    /// so read-only file browsing detects swapped mount roots.
+    mount_identities: HashMap<PathBuf, (u64, u64)>,
 }
 
 impl ContainerLaunchSnapshot {
-    fn from_container(container: &Container, image_digest: String) -> Self {
+    fn from_container(
+        container: &Container,
+        image_digest: String,
+        mount_identities: HashMap<PathBuf, (u64, u64)>,
+    ) -> Self {
         Self {
             config: container.config.clone(),
             network_mode: container.network_mode,
@@ -86,6 +95,7 @@ impl ContainerLaunchSnapshot {
             host_ipv4: container.host_ipv4.clone(),
             mac: container.mac.clone(),
             image_digest,
+            mount_identities,
         }
     }
 
@@ -107,7 +117,56 @@ struct ContainerLifecycleInfo {
     restart_count: u32,
     last_exit_code: Option<i32>,
     last_error: Option<String>,
+    /// Image digest pinned while `launch_once` is in progress so concurrent
+    /// image GC/delete cannot reclaim layers between image load and launch.
+    launching_image_digest: Option<String>,
     launched: Option<ContainerLaunchSnapshot>,
+}
+
+impl ContainerLifecycleInfo {
+    fn finish_supervisor(&mut self, teardown_confirmed: bool) {
+        self.restarting = false;
+        self.next_restart_at = None;
+        if teardown_confirmed {
+            self.launched = None;
+        }
+    }
+}
+
+struct LaunchingDigestGuard {
+    lifecycle: Arc<StdMutex<HashMap<Uuid, ContainerLifecycleInfo>>>,
+    id: Uuid,
+    armed: bool,
+}
+
+impl LaunchingDigestGuard {
+    fn arm(
+        lifecycle: Arc<StdMutex<HashMap<Uuid, ContainerLifecycleInfo>>>,
+        id: Uuid,
+        digest: String,
+    ) -> Self {
+        {
+            let mut guard = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+            guard.entry(id).or_default().launching_image_digest = Some(digest);
+        }
+        Self { lifecycle, id, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for LaunchingDigestGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut guard = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(info) = guard.get_mut(&self.id) {
+            info.launching_image_digest = None;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -139,6 +198,23 @@ pub struct LandscapeContainerService {
     shutdown_tx: Arc<watch::Sender<bool>>,
 }
 
+// Called once before the service can accept multipart uploads.
+fn cleanup_abandoned_uploads(root: &std::path::Path) {
+    if let Ok(entries) = std::fs::read_dir(root.join("uploads")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .and_then(|s| s.strip_prefix("upload-")?.strip_suffix(".tar"))
+                .is_some_and(|id| Uuid::parse_str(id).is_ok())
+                && let Err(err) = std::fs::remove_file(entry.path())
+            {
+                tracing::warn!("failed to remove abandoned image upload: {err}");
+            }
+        }
+    }
+}
+
 impl LandscapeContainerService {
     pub fn new(
         home_path: PathBuf,
@@ -149,6 +225,7 @@ impl LandscapeContainerService {
     ) -> Result<Self, landscape_container::ContainerError> {
         let container_root = home_path.join(LANDSCAPE_CONTAINER_DIR_NAME);
         let runtime = ContainerRuntime::new(&container_root)?;
+        cleanup_abandoned_uploads(&container_root);
         let (shutdown_tx, _) = watch::channel(false);
         Ok(Self {
             image_store: ImageStore::new(container_root),
@@ -570,9 +647,26 @@ impl LandscapeContainerService {
         &self,
         id: Uuid,
     ) -> Result<ContainerRuntimeState, ContainerApiError> {
-        let op_lock = self.container_op_lock(id);
-        let _guard = op_lock.lock().await;
-        self.start_container_locked(id).await
+        self.run_start_transaction(id, false).await
+    }
+
+    // A dropped API request must not leave a live process without its supervisor.
+    async fn run_start_transaction(
+        &self,
+        id: Uuid,
+        restart: bool,
+    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+        let service = self.clone();
+        tokio::spawn(async move {
+            let op_lock = service.container_op_lock(id);
+            let _guard = op_lock.lock().await;
+            if restart {
+                service.stop_container_locked(id, false).await?;
+            }
+            service.start_container_locked(id).await
+        })
+        .await
+        .map_err(|_| ContainerApiError::StartFailed)?
     }
 
     async fn start_container_locked(
@@ -637,7 +731,23 @@ impl LandscapeContainerService {
         &self,
         container: &mut Container,
     ) -> Result<StartedContainer, ContainerApiError> {
-        let image = match self.image_store.load_local(&container.config.image).await {
+        let mut launching_guard: Option<LaunchingDigestGuard> = None;
+        let lifecycle_for_pin = self.lifecycle.clone();
+        let container_id = container.id;
+        let image = match self
+            .image_store
+            .load_local_with(&container.config.image, |digest| {
+                // Arm the launching pin while `ImageStore::maintenance.read()`
+                // is still held so concurrent GC/delete cannot slip in between
+                // image resolution and pinning.
+                launching_guard = Some(LaunchingDigestGuard::arm(
+                    lifecycle_for_pin,
+                    container_id,
+                    digest.to_string(),
+                ));
+            })
+            .await
+        {
             Ok(Some(img)) => img,
             Ok(None) => {
                 self.update_lifecycle(container.id, |lc| {
@@ -788,6 +898,21 @@ impl LandscapeContainerService {
 
         match self.runtime.start(&id_str, &image, &container.config, &options).await {
             Ok(started) => {
+                let snapshot = ContainerLaunchSnapshot::from_container(
+                    container,
+                    image.manifest_digest,
+                    started.mount_identities.clone(),
+                );
+                self.update_lifecycle(container.id, |lc| {
+                    lc.restarting = false;
+                    lc.next_restart_at = None;
+                    lc.last_error = None;
+                    lc.launching_image_digest = None;
+                    lc.launched = Some(snapshot);
+                });
+                if let Some(ref mut guard) = launching_guard {
+                    guard.disarm();
+                }
                 if let (Some(handle), Some(network_info)) = (native_edge, attached.as_ref()) {
                     self.register_native_flow_edge(
                         container.id,
@@ -797,14 +922,6 @@ impl LandscapeContainerService {
                     )
                     .await;
                 }
-                let snapshot =
-                    ContainerLaunchSnapshot::from_container(container, image.manifest_digest);
-                self.update_lifecycle(container.id, |lc| {
-                    lc.restarting = false;
-                    lc.next_restart_at = None;
-                    lc.last_error = None;
-                    lc.launched = Some(snapshot);
-                });
                 Ok(started)
             }
             Err(error) => {
@@ -813,10 +930,16 @@ impl LandscapeContainerService {
                 }
                 let _ = network::detach_container_network(&id_str).await;
                 tracing::error!("failed to start container {}: {error}", container.id);
+                // Do NOT clear `lc.launched` here: if an earlier stop failed to
+                // confirm teardown, retaining `lc.launched` keeps the previously
+                // mounted image layers protected from GC until teardown succeeds.
                 self.update_lifecycle(container.id, |lc| {
-                    lc.launched = None;
+                    lc.launching_image_digest = None;
                     lc.last_error = Some(error.to_string());
                 });
+                if let Some(ref mut guard) = launching_guard {
+                    guard.disarm();
+                }
                 Err(ContainerApiError::StartFailed)
             }
         }
@@ -842,12 +965,14 @@ impl LandscapeContainerService {
             let mut current_exit_rx: Option<watch::Receiver<Option<i32>>> = Some(initial.exit_rx);
             let mut started_at: Option<Instant> = Some(Instant::now());
             let mut failures: u32 = 0;
+            let mut teardown_confirmed = false;
 
             loop {
                 if *stop_rx.borrow() || *shutdown_rx.borrow() {
                     service.cleanup_native_flow_edge(id).await;
                     match service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
                         Ok(()) => {
+                            teardown_confirmed = true;
                             let _ = network::detach_container_network(&id.to_string()).await;
                         }
                         Err(error) => {
@@ -857,9 +982,9 @@ impl LandscapeContainerService {
                     break;
                 }
 
-                let exit_code = if let Some(ref mut exit_rx) = current_exit_rx {
+                let observed_exit = if let Some(ref mut exit_rx) = current_exit_rx {
                     if let Some(code) = *exit_rx.borrow() {
-                        code
+                        Some(code)
                     } else {
                         tokio::select! {
                             _ = stop_rx.changed() => {
@@ -867,6 +992,7 @@ impl LandscapeContainerService {
                                     service.cleanup_native_flow_edge(id).await;
                                     match service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
                                         Ok(()) => {
+                                            teardown_confirmed = true;
                                             let _ = network::detach_container_network(&id.to_string()).await;
                                         }
                                         Err(error) => {
@@ -882,6 +1008,7 @@ impl LandscapeContainerService {
                                     service.cleanup_native_flow_edge(id).await;
                                     match service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await {
                                         Ok(()) => {
+                                            teardown_confirmed = true;
                                             let _ = network::detach_container_network(&id.to_string()).await;
                                         }
                                         Err(error) => {
@@ -895,24 +1022,32 @@ impl LandscapeContainerService {
                             res = exit_rx.changed() => {
                                 match res {
                                     Ok(()) => match *exit_rx.borrow() {
-                                        Some(code) => code,
+                                        Some(code) => Some(code),
                                         None => continue,
                                     },
-                                    Err(_) => {
-                                        service.cleanup_native_flow_edge(id).await;
-                                        let _ = network::detach_container_network(&id.to_string()).await;
-                                        break;
-                                    }
+                                    Err(_) => None,
                                 }
                             }
                         }
                     }
                 } else {
-                    1
+                    None
                 };
-                current_exit_rx = None;
+                if current_exit_rx.take().is_some() {
+                    // A watcher notification alone also covers shim crashes and wait errors.
+                    if let Err(error) =
+                        service.runtime.stop(&id.to_string(), DEFAULT_STOP_TIMEOUT).await
+                    {
+                        tracing::error!("unconfirmed teardown for {id}: {error}");
+                        service.update_lifecycle(id, |lc| lc.last_error = Some(error.to_string()));
+                        break;
+                    }
+                }
+                teardown_confirmed = true;
                 service.update_lifecycle(id, |lc| {
-                    lc.last_exit_code = Some(exit_code);
+                    if let Some(code) = observed_exit {
+                        lc.last_exit_code = Some(code);
+                    }
                     lc.launched = None;
                 });
                 // Tear down the flow edge and container netns/veth now that it has exited.
@@ -929,16 +1064,12 @@ impl LandscapeContainerService {
                     _ => break,
                 };
 
-                let should_restart = match container.config.restart {
-                    RestartPolicy::No => false,
-                    RestartPolicy::OnFailure => exit_code != 0,
-                    RestartPolicy::Always => true,
-                };
-
+                let should_restart = restart_allowed(&container.config.restart, observed_exit);
                 if !should_restart {
                     tracing::info!(
-                        "container '{}' ({id}) exited with code {exit_code}; not restarting ({:?})",
+                        "container '{}' ({id}) exited with code {:?}; not restarting ({:?})",
                         container.config.name,
+                        observed_exit,
                         container.config.restart
                     );
                     break;
@@ -956,13 +1087,14 @@ impl LandscapeContainerService {
                     .to_rfc3339();
                 service.update_lifecycle(id, |lc| {
                     lc.restarting = true;
-                    lc.restart_count = lc.restart_count.saturating_add(1);
+
                     lc.next_restart_at = Some(next_at);
                 });
 
                 tracing::info!(
-                    "container '{}' ({id}) exited with code {exit_code}; restarting in {delay_secs}s",
-                    container.config.name
+                    "container '{}' ({id}) exited with code {:?}; restarting in {delay_secs}s",
+                    container.config.name,
+                    observed_exit
                 );
 
                 tokio::select! {
@@ -988,8 +1120,18 @@ impl LandscapeContainerService {
                     _ => break,
                 };
 
+                if *stop_rx.borrow()
+                    || *shutdown_rx.borrow()
+                    || !restart_allowed(&latest.config.restart, observed_exit)
+                {
+                    break;
+                }
+                service.update_lifecycle(id, |lc| {
+                    lc.restart_count = lc.restart_count.saturating_add(1)
+                });
                 match service.launch_once(&mut latest).await {
                     Ok(restarted) => {
+                        teardown_confirmed = false;
                         current_exit_rx = Some(restarted.exit_rx);
                         started_at = Some(Instant::now());
                     }
@@ -1002,11 +1144,7 @@ impl LandscapeContainerService {
                 }
             }
 
-            service.update_lifecycle(id, |lc| {
-                lc.restarting = false;
-                lc.next_restart_at = None;
-                lc.launched = None;
-            });
+            service.update_lifecycle(id, |lc| lc.finish_supervisor(teardown_confirmed));
 
             let mut map = service.supervisors.lock().await;
             if map.get(&id).is_some_and(|entry| entry.stop_tx.same_channel(&stop_tx_check)) {
@@ -1084,16 +1222,24 @@ impl LandscapeContainerService {
         &self,
         id: Uuid,
     ) -> Result<ContainerRuntimeState, ContainerApiError> {
-        let op_lock = self.container_op_lock(id);
-        let _guard = op_lock.lock().await;
-        self.stop_container_locked(id, false).await?;
-        self.start_container_locked(id).await
+        self.run_start_transaction(id, true).await
     }
 
     /// Stop the container (if active), wipe its persistent writable overlay
     /// (`upper/` and `work/`), and optionally start it again. Persisted config,
     /// bind mounts, and logs are preserved.
     pub async fn reset_container_rootfs(
+        &self,
+        id: Uuid,
+        restart: bool,
+    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+        let service = self.clone();
+        tokio::spawn(async move { service.reset_rootfs_transaction(id, restart).await })
+            .await
+            .map_err(|_| ContainerApiError::RemoveFailed)?
+    }
+
+    async fn reset_rootfs_transaction(
         &self,
         id: Uuid,
         restart: bool,
@@ -1128,6 +1274,7 @@ impl LandscapeContainerService {
         if restart {
             self.start_container_locked(id).await
         } else {
+            // A stopped container can still be enabled for the next boot.
             Ok(self.build_runtime_state(&container, None))
         }
     }
@@ -1270,7 +1417,28 @@ impl LandscapeContainerService {
             })?
             .ok_or(ContainerApiError::NotFound)?;
 
-        let image_layers = match self.image_store.load_local(&container.config.image).await {
+        // Prefer the running container's launched snapshot (image digest, mounts,
+        // timezone, and captured mount-root identities) so pending unapplied edits
+        // or mutable tag updates do not expose mismatched files or host mounts.
+        let launched = self.get_lifecycle(id).launched;
+        let is_running = launched.is_some();
+        let (image_ref, effective_mounts, tmpfs, sync_timezone, mount_identities) = match launched {
+            Some(snap) => (
+                snap.image_digest,
+                snap.config.mounts,
+                snap.config.tmpfs,
+                snap.config.sync_timezone,
+                snap.mount_identities,
+            ),
+            None => (
+                container.config.image.clone(),
+                container.config.mounts.clone(),
+                container.config.tmpfs.clone(),
+                container.config.sync_timezone,
+                HashMap::new(),
+            ),
+        };
+        let image_layers = match self.image_store.load_local(&image_ref).await {
             Ok(Some(img)) => img.layers,
             _ => Vec::new(),
         };
@@ -1283,23 +1451,49 @@ impl LandscapeContainerService {
 
         let mut mounts: Vec<ContainerMountPoint> = Vec::new();
         let mut has_localtime = false;
-        for m in &container.config.mounts {
-            let src = PathBuf::from(m.source.trim());
-            let dst = PathBuf::from(m.target.trim());
-            if src.is_absolute() && dst.is_absolute() {
-                if dst == std::path::Path::new("/etc/localtime") {
-                    has_localtime = true;
-                }
-                mounts.push(ContainerMountPoint { source: src, target: dst });
+        for m in &effective_mounts {
+            let (src, dst) = landscape_container::bundle::validate_bind_mount(&m.source, &m.target)
+                .map_err(|_| ContainerApiError::FileAccessFailed)?;
+            if dst == std::path::Path::new("/etc/localtime") {
+                has_localtime = true;
             }
+            let policy = if is_running {
+                match mount_identities.get(&dst).copied() {
+                    Some((dev, ino)) => MountRootPolicy::Pinned { dev, ino },
+                    None => MountRootPolicy::UnverifiedFailClosed,
+                }
+            } else {
+                MountRootPolicy::StoppedNoFollow
+            };
+            mounts.push(ContainerMountPoint { source: src, target: dst, policy });
         }
-        if container.config.sync_timezone
-            && !has_localtime
-            && std::path::Path::new("/etc/localtime").exists()
-        {
+        for m in tmpfs {
+            let target = landscape_container::bundle::validate_mount_target(&m.target)
+                .map_err(|_| ContainerApiError::FileAccessFailed)?;
             mounts.push(ContainerMountPoint {
-                source: PathBuf::from("/etc/localtime"),
-                target: PathBuf::from("/etc/localtime"),
+                source: PathBuf::new(),
+                target,
+                policy: MountRootPolicy::UnverifiedFailClosed,
+            });
+        }
+        if sync_timezone && !has_localtime && std::path::Path::new("/etc/localtime").exists() {
+            let dst = PathBuf::from("/etc/localtime");
+            let policy = if is_running {
+                match mount_identities.get(&dst).copied() {
+                    Some((dev, ino)) => MountRootPolicy::Pinned { dev, ino },
+                    None => MountRootPolicy::UnverifiedFailClosed,
+                }
+            } else {
+                MountRootPolicy::StoppedSystemTimezone
+            };
+            mounts.push(ContainerMountPoint {
+                source: if is_running {
+                    dst.canonicalize().map_err(|_| ContainerApiError::FileAccessFailed)?
+                } else {
+                    dst.clone()
+                },
+                target: dst,
+                policy,
             });
         }
 
@@ -1554,22 +1748,53 @@ impl LandscapeContainerService {
         self.pull_manager.pull_img(req, self.image_store.clone(), registries).await
     }
 
+    /// Collect all image digests currently mounted by running containers or
+    /// pinned by an in-progress launch, keyed by container ID.
+    fn active_image_digests(&self) -> HashMap<Uuid, Vec<String>> {
+        let guard = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: HashMap<Uuid, Vec<String>> = HashMap::new();
+        for (&id, info) in guard.iter() {
+            let mut digests = Vec::new();
+            if let Some(ref snap) = info.launched {
+                digests.push(snap.image_digest.clone());
+            }
+            if let Some(ref launching) = info.launching_image_digest
+                && !digests.contains(launching)
+            {
+                digests.push(launching.clone());
+            }
+            if !digests.is_empty() {
+                out.insert(id, digests);
+            }
+        }
+        out
+    }
+
     pub async fn list_images(&self) -> Result<Vec<ContainerImageSummary>, ContainerApiError> {
         let containers = self.container_store.list().await.map_err(|error| {
             tracing::error!("failed to list container configs while listing images: {error}");
             ContainerApiError::ListImagesFailed
         })?;
+        let active_digests = self.active_image_digests();
 
         let store = self.image_store.clone();
         tokio::task::spawn_blocking(move || {
             let mut images = store.list()?;
             let mut usage: HashMap<String, Vec<ContainerImageContainerRef>> = HashMap::new();
+            let mut push_ref = |digest: String, id: Uuid, name: &str| {
+                let entry = usage.entry(digest).or_default();
+                if !entry.iter().any(|r| r.id == id) {
+                    entry.push(ContainerImageContainerRef { id, name: name.to_string() });
+                }
+            };
             for container in containers {
                 if let Some(digest) = store.digest_for_reference(&container.config.image) {
-                    usage.entry(digest).or_default().push(ContainerImageContainerRef {
-                        id: container.id,
-                        name: container.config.name,
-                    });
+                    push_ref(digest, container.id, &container.config.name);
+                }
+                if let Some(active) = active_digests.get(&container.id) {
+                    for digest in active {
+                        push_ref(digest.clone(), container.id, &container.config.name);
+                    }
                 }
             }
             for image in &mut images {
@@ -1605,15 +1830,24 @@ impl LandscapeContainerService {
         })?;
 
         if let Ok(containers) = self.container_store.list().await {
+            let active_digests = self.active_image_digests();
             let store = self.image_store.clone();
             let usage = tokio::task::spawn_blocking(move || {
                 let mut map: HashMap<String, Vec<ContainerImageContainerRef>> = HashMap::new();
+                let mut push_ref = |digest: String, id: Uuid, name: &str| {
+                    let entry = map.entry(digest).or_default();
+                    if !entry.iter().any(|r| r.id == id) {
+                        entry.push(ContainerImageContainerRef { id, name: name.to_string() });
+                    }
+                };
                 for container in containers {
                     if let Some(digest) = store.digest_for_reference(&container.config.image) {
-                        map.entry(digest).or_default().push(ContainerImageContainerRef {
-                            id: container.id,
-                            name: container.config.name,
-                        });
+                        push_ref(digest, container.id, &container.config.name);
+                    }
+                    if let Some(active) = active_digests.get(&container.id) {
+                        for digest in active {
+                            push_ref(digest.clone(), container.id, &container.config.name);
+                        }
                     }
                 }
                 map
@@ -1694,6 +1928,7 @@ impl LandscapeContainerService {
                     tracing::error!("failed to list container configs before image gc: {error}");
                     GcErr::Api(ContainerApiError::ListFailed)
                 })?;
+                let active_digests = this.active_image_digests();
 
                 let store = this.image_store.clone();
                 let keep = tokio::task::spawn_blocking(move || {
@@ -1702,6 +1937,9 @@ impl LandscapeContainerService {
                         if let Some(digest) = store.digest_for_reference(&container.config.image) {
                             keep.insert(digest);
                         }
+                    }
+                    for digests in active_digests.into_values() {
+                        keep.extend(digests);
                     }
                     keep
                 })
@@ -1722,6 +1960,14 @@ impl LandscapeContainerService {
     }
 
     async fn image_is_referenced(&self, manifest_digest: &str) -> Result<bool, ContainerApiError> {
+        if self
+            .active_image_digests()
+            .values()
+            .any(|digests| digests.iter().any(|d| d == manifest_digest))
+        {
+            return Ok(true);
+        }
+
         let containers = self.container_store.list().await.map_err(|error| {
             tracing::error!("failed to list container configs before image delete: {error}");
             ContainerApiError::ListFailed
@@ -1737,6 +1983,14 @@ impl LandscapeContainerService {
         })
         .await
         .map_err(|_| ContainerApiError::ListFailed)
+    }
+}
+
+fn restart_allowed(policy: &RestartPolicy, exit: Option<i32>) -> bool {
+    match policy {
+        RestartPolicy::No => false,
+        RestartPolicy::Always => true,
+        RestartPolicy::OnFailure => exit != Some(0),
     }
 }
 
@@ -1775,6 +2029,84 @@ mod tests {
     use super::ContainerLaunchSnapshot;
     use landscape_common::system::container::{Container, ContainerConfig};
 
+    async fn service_with_enabled_container()
+    -> (tempfile::TempDir, super::LandscapeContainerService, uuid::Uuid) {
+        use super::*;
+        use landscape_common::route::dataplane::NoopRouteTableDataplane;
+        let home = tempfile::tempdir().unwrap();
+        let uploads = home.path().join(LANDSCAPE_CONTAINER_DIR_NAME).join("uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        let stale = uploads.join(format!("upload-{}.tar", Uuid::new_v4()));
+        std::fs::write(&stale, b"partial").unwrap();
+        let db = landscape_database::provider::LandscapeDBServiceProvider::mem_test_db().await;
+        let service = LandscapeContainerService::new(
+            home.path().into(),
+            db.container_store(),
+            db.container_network_store(),
+            db.container_registry_store(),
+            IpRouteService::new(Arc::new(NoopRouteTableDataplane)),
+        )
+        .unwrap();
+        assert!(!stale.exists());
+        let item: Container = serde_json::from_value(serde_json::json!({
+            "enable": true,
+            "config": {"name": "demo", "image": "registry.example.com/app:latest"}
+        }))
+        .unwrap();
+        let id = item.id;
+        service.container_store.write(item, WriteMode::Insert).await.unwrap();
+        (home, service, id)
+    }
+
+    #[tokio::test]
+    async fn disconnected_start_and_restart_still_run_after_lock_release() {
+        let (_home, service, id) = service_with_enabled_container().await;
+        for restart in [false, true] {
+            service.update_lifecycle(id, |lc| lc.last_error = None);
+            let lock = service.container_op_lock(id);
+            let guard = lock.lock().await;
+            // Drop the API future while its transaction is waiting to start.
+            tokio::select! {
+                biased;
+                result = service.run_start_transaction(id, restart) => panic!("unexpected completion {result:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            drop(guard);
+            // The missing image gives us an observable outcome without starting a shim.
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while service.get_lifecycle(id).last_error.is_none() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(service.get_lifecycle(id).last_error.unwrap().contains("not pulled locally"));
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_without_restart_preserves_enabled_startup_policy() {
+        use landscape_common::database::store::ConfigStore;
+        let (_home, service, id) = service_with_enabled_container().await;
+        service.update_lifecycle(id, |lc| {
+            lc.restarting = true;
+            lc.next_restart_at = Some("pending".into());
+        });
+        service.reset_container_rootfs(id, false).await.unwrap();
+        assert!(service.container_store.find_by_id(id).await.unwrap().unwrap().enable);
+        let lifecycle = service.lifecycle.lock().unwrap();
+        assert!(!lifecycle[&id].restarting);
+        assert!(lifecycle[&id].next_restart_at.is_none());
+    }
+
+    #[test]
+    fn restart_rechecks_policy_after_backoff() {
+        use super::{RestartPolicy, restart_allowed};
+        assert!(restart_allowed(&RestartPolicy::Always, Some(0)));
+        assert!(!restart_allowed(&RestartPolicy::OnFailure, Some(0)));
+        assert!(!restart_allowed(&RestartPolicy::No, Some(1)));
+    }
+
     #[test]
     fn launch_snapshot_ignores_remark_but_detects_config_and_image_digest_drift() {
         let mut container = Container {
@@ -1795,8 +2127,18 @@ mod tests {
         };
         let digest_v1 = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
         let digest_v2 = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
-        let snap = ContainerLaunchSnapshot::from_container(&container, digest_v1.to_string());
+        let snap = ContainerLaunchSnapshot::from_container(
+            &container,
+            digest_v1.to_string(),
+            std::collections::HashMap::new(),
+        );
 
+        let mut lifecycle =
+            super::ContainerLifecycleInfo { launched: Some(snap.clone()), ..Default::default() };
+        lifecycle.finish_supervisor(false);
+        assert_eq!(lifecycle.launched.as_ref(), Some(&snap));
+        lifecycle.finish_supervisor(true);
+        assert!(lifecycle.launched.is_none());
         assert!(!snap.differs_from(&container, Some(digest_v1)));
 
         // Non-runtime metadata change must not trigger needs_restart.

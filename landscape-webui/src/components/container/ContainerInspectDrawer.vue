@@ -5,9 +5,9 @@ import {
 } from "@/api/container/native";
 import { CleanIcon, RefreshIcon } from "@/icons";
 import { shortDigest } from "@/lib/container/image";
-import type { ContainerInspect } from "@landscape-router/types/api/schemas";
+import { useInspection } from "@/lib/container/actions";
 import { useMessage } from "naive-ui";
-import { computed, ref, watch } from "vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 const props = defineProps<{
@@ -23,32 +23,16 @@ const show = defineModel<boolean>("show", { required: true });
 
 const { t } = useI18n();
 const message = useMessage();
-const loading = ref(false);
-const resetting = ref(false);
-const data = ref<ContainerInspect | null>(null);
-
-async function loadInspect() {
-  if (!props.containerId) {
-    data.value = null;
-    return;
-  }
-  loading.value = true;
-  try {
-    data.value = await inspect_container(props.containerId);
-  } finally {
-    loading.value = false;
-  }
-}
-
-watch(
-  [show, () => props.containerId],
-  ([visible, id]) => {
-    if (visible && id) {
-      loadInspect();
-    }
-  },
-  { immediate: true },
-);
+const {
+  data,
+  loading,
+  resetting,
+  generation,
+  confirmation,
+  canReset,
+  loadInspect,
+  confirmReset,
+} = useInspection(show, () => props.containerId, inspect_container);
 
 function formatBytes(bytes?: number | null): string {
   if (bytes === undefined || bytes === null) return "-";
@@ -88,16 +72,18 @@ function statusTagType(status?: string) {
 }
 
 async function handleResetRootfs() {
-  if (!props.containerId) return;
+  const target = confirmation.value;
+  if (!target || !canReset.value || target.id !== props.containerId) return;
   resetting.value = true;
   try {
-    const wasRunning = data.value?.runtime.status === "running";
-    await reset_container_rootfs(props.containerId, wasRunning);
+    await reset_container_rootfs(target.id, target.restart);
     message.success(t("container.container.reset_rootfs_success"));
-    emit("updated");
-    await loadInspect();
   } finally {
     resetting.value = false;
+    emit("updated");
+    if (target.id === props.containerId) {
+      await loadInspect().catch(() => {});
+    }
   }
 }
 
@@ -119,12 +105,17 @@ const envEntries = computed(() =>
             }}
           </span>
           <n-flex :size="6" align="center">
-            <n-popconfirm @positive-click="handleResetRootfs">
+            <n-popconfirm
+              :key="generation"
+              @update:show="confirmReset"
+              @positive-click="handleResetRootfs"
+            >
               <template #trigger>
                 <n-button
                   size="tiny"
                   type="warning"
                   secondary
+                  :disabled="!canReset"
                   :loading="resetting"
                 >
                   <template #icon><n-icon :component="CleanIcon" /></template>
@@ -133,7 +124,7 @@ const envEntries = computed(() =>
               </template>
               {{
                 t("container.container.reset_rootfs_confirm", {
-                  name: data?.container.config.name ?? containerName ?? "",
+                  name: confirmation?.name ?? "",
                 })
               }}
             </n-popconfirm>
@@ -223,7 +214,7 @@ const envEntries = computed(() =>
                 {{ data.runtime.restart_count ?? 0 }}
               </n-descriptions-item>
               <n-descriptions-item
-                v-if="data.runtime.last_exit_code !== undefined"
+                v-if="data.runtime.last_exit_code != null"
                 :label="t('container.inspect.last_exit_code')"
               >
                 <n-text code>{{ data.runtime.last_exit_code }}</n-text>
@@ -562,7 +553,8 @@ const envEntries = computed(() =>
                     code
                   >
                     {{ tm.target
-                    }}{{ tm.size_bytes ? ` (${formatBytes(tm.size_bytes)})` : ""
+                    }}{{
+                      tm.size_bytes ? ` (${formatBytes(tm.size_bytes)})` : ""
                     }}{{ tm.mode ? ` mode=${tm.mode}` : ""
                     }}{{ tm.noexec ? " noexec" : "" }}
                   </n-text>

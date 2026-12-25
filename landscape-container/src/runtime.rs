@@ -127,6 +127,7 @@ pub struct ContainerCgroupStats {
 /// exits.
 #[derive(Debug, Clone)]
 pub struct StartedContainer {
+    pub mount_identities: std::collections::HashMap<PathBuf, (u64, u64)>,
     pub state: ContainerStateInfo,
     pub exit_rx: watch::Receiver<Option<i32>>,
 }
@@ -418,7 +419,7 @@ impl ContainerRuntime {
         let config_owned = config.clone();
         let options_owned = options.clone();
 
-        let bundle_dir = tokio::task::spawn_blocking(move || -> ContainerResult<PathBuf> {
+        let bundle = tokio::task::spawn_blocking(move || -> ContainerResult<bundle::Bundle> {
             this.ensure_dirs()?;
             cleanup_stale_state_dir(&this.state_dir().join(&id))?;
             let bundle = bundle::build_bundle(
@@ -428,11 +429,17 @@ impl ContainerRuntime {
                 &config_owned,
                 &options_owned,
             )?;
-            Ok(bundle.dir)
+            Ok(bundle)
         })
         .await
         .map_err(|_| ContainerError::Runtime("container bundle task panicked".to_string()))??;
 
+        let bundle_dir = bundle.dir;
+        let mut mount_identities = std::collections::HashMap::new();
+        for (target, fd) in &bundle.sources {
+            let stat = nix::sys::stat::fstat(fd).map_err(std::io::Error::from)?;
+            mount_identities.insert(target.clone(), (stat.st_dev, stat.st_ino));
+        }
         let log_file_max_bytes: u64 = match config.log_max_bytes {
             Some(0) => 0,
             Some(n) => n.min(MAX_LOG_FILE_BYTES),
@@ -612,7 +619,8 @@ impl ContainerRuntime {
             let _ = exit_tx.send(Some(exit_code));
         });
 
-        Ok(StartedContainer { state, exit_rx })
+        drop(bundle.sources);
+        Ok(StartedContainer { state, exit_rx, mount_identities })
     }
 
     /// Gracefully stop a running container by signalling its shim (`SIGTERM`),
@@ -675,7 +683,7 @@ impl ContainerRuntime {
         let bundle_dir = self.bundles_dir().join(container_id);
         tokio::task::spawn_blocking(move || -> ContainerResult<()> {
             cleanup_stale_state_dir(&state_path)?;
-            if bundle_dir.exists() {
+            if bundle_dir.try_exists()? {
                 teardown_runtime_dir(&bundle_dir)?;
             }
             Ok(())
@@ -696,7 +704,7 @@ impl ContainerRuntime {
     pub async fn reset_rootfs(&self, container_id: &str) -> ContainerResult<()> {
         validate_container_id(container_id)?;
         let lock = self.container_lock(container_id);
-        let _guard = lock.lock().await;
+        let guard = lock.lock_owned().await;
 
         let is_running =
             self.running.lock().unwrap_or_else(|e| e.into_inner()).contains_key(container_id);
@@ -707,9 +715,12 @@ impl ContainerRuntime {
         }
 
         let bundle_dir = self.bundles_dir().join(container_id);
-        tokio::task::spawn_blocking(move || reset_writable_layer(&bundle_dir))
-            .await
-            .map_err(|_| ContainerError::Runtime("reset_rootfs task panicked".to_string()))?
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            reset_writable_layer(&bundle_dir)
+        })
+        .await
+        .map_err(|_| ContainerError::Runtime("reset_rootfs task panicked".to_string()))?
     }
 
     /// Compute total regular-file bytes in the container's writable `upper/`
@@ -849,10 +860,10 @@ impl ContainerRuntime {
 /// Clean up a stale `libcontainer` state directory (used for crash recovery or
 /// fallback after a shim `SIGKILL`).
 fn cleanup_stale_state_dir(state_path: &Path) -> ContainerResult<()> {
-    if !state_path.exists() {
+    if !state_path.try_exists()? {
         return Ok(());
     }
-    if !state_path.join("state.json").exists() {
+    if !state_path.join("state.json").try_exists()? {
         std::fs::remove_dir_all(state_path)?;
         return Ok(());
     }
@@ -1452,9 +1463,9 @@ fn exec_shim(args: &[OsString]) -> ContainerResult<i32> {
     }
 
     // Clean up OCI state/cgroup and unmount `rootfs/` (preserving `upper/`).
-    let _ = container.delete(true);
-    let _ = teardown_runtime_dir(&bundle);
-
+    let deleted = container.delete(true);
+    teardown_runtime_dir(&bundle)?;
+    deleted.map_err(|e| ContainerError::Runtime(format!("shim OCI teardown failed: {e}")))?;
     Ok(exit_code)
 }
 
@@ -1609,6 +1620,33 @@ mod tests {
             assert_eq!(libc::ioctl(inner_m.as_raw_fd(), libc::TIOCGWINSZ, &mut got), 0);
             assert_eq!((got.ws_row, got.ws_col), (42, 132));
         }
+    }
+
+    #[test]
+    fn cancelled_reset_keeps_lock_until_blocking_cleanup_finishes() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let runtime = ContainerRuntime::with_helper_exe(root.path(), "/bin/true".into());
+            let lock = runtime.container_lock("app");
+            let (release, wait) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || wait.recv());
+            // Poll the reset through lock acquisition and queue the blocking
+            // cleanup behind the blocker. Dropping the future simulates disconnect.
+            tokio::select! {
+                biased;
+                result = runtime.reset_rootfs("app") => panic!("unexpected early completion {result:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            assert!(lock.try_lock().is_err());
+            release.send(()).unwrap();
+            blocker.await.unwrap().unwrap();
+            let _guard = lock.lock().await;
+        });
     }
 
     #[tokio::test]

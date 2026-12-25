@@ -5,6 +5,7 @@ import {
   update_container,
 } from "@/api/container/native";
 import useContainerImgTask from "@/stores/container/container_img_task";
+import { mountSizeMiB, mountSizeBytes } from "@/lib/container/actions";
 import CapabilityPicker from "@/components/container/CapabilityPicker.vue";
 import { normalizeCapability } from "@/lib/container/capabilities";
 import type {
@@ -40,6 +41,7 @@ interface MountRow {
 interface TmpfsRow {
   target: string;
   size_mb: number | null;
+  originalBytes?: number;
   mode: string;
   noexec: boolean;
 }
@@ -82,6 +84,7 @@ const entrypointText = ref("");
 const argsText = ref("");
 const hostname = ref("");
 const workingDir = ref("");
+let originalShmBytes: number | undefined;
 const shmSizeMb = ref<number | null>(null);
 const syncTimezone = ref(false);
 const envRows = ref<EnvRow[]>([]);
@@ -332,10 +335,8 @@ function resetForm(c?: Container | null) {
     argsText.value = cfg.args ? cfg.args.join("\n") : "";
     hostname.value = cfg.hostname ?? "";
     workingDir.value = cfg.working_dir ?? "";
-    shmSizeMb.value =
-      cfg.shm_size_bytes != null
-        ? Math.max(1, Math.round(cfg.shm_size_bytes / MIB))
-        : null;
+    originalShmBytes = cfg.shm_size_bytes;
+    shmSizeMb.value = mountSizeMiB(originalShmBytes);
     syncTimezone.value = Boolean(cfg.sync_timezone);
 
     envRows.value = Object.entries(cfg.env ?? {}).map(([key, value]) => ({
@@ -350,10 +351,8 @@ function resetForm(c?: Container | null) {
     }));
     tmpfsRows.value = (cfg.tmpfs ?? []).map((tm) => ({
       target: tm.target,
-      size_mb:
-        tm.size_bytes != null
-          ? Math.max(1, Math.round(tm.size_bytes / MIB))
-          : null,
+      originalBytes: tm.size_bytes,
+      size_mb: mountSizeMiB(tm.size_bytes),
       mode: tm.mode ?? "",
       noexec: Boolean(tm.noexec),
     }));
@@ -411,6 +410,7 @@ function resetForm(c?: Container | null) {
     argsText.value = "";
     hostname.value = "";
     workingDir.value = "";
+    originalShmBytes = undefined;
     shmSizeMb.value = null;
     syncTimezone.value = false;
     envRows.value = [];
@@ -591,10 +591,7 @@ async function handleSave() {
     .filter((tm) => tm.target.trim())
     .map((tm) => ({
       target: tm.target.trim(),
-      size_bytes:
-        tm.size_mb !== null && tm.size_mb > 0
-          ? Math.round(tm.size_mb * MIB)
-          : undefined,
+      size_bytes: mountSizeBytes(tm.size_mb, tm.originalBytes),
       mode: tm.mode.trim() || undefined,
       noexec: tm.noexec,
     }));
@@ -629,10 +626,7 @@ async function handleSave() {
       args: argLines,
       hostname: hostname.value.trim() || undefined,
       working_dir: workingDir.value.trim() || undefined,
-      shm_size_bytes:
-        shmSizeMb.value !== null && shmSizeMb.value > 0
-          ? Math.round(shmSizeMb.value * MIB)
-          : undefined,
+      shm_size_bytes: mountSizeBytes(shmSizeMb.value, originalShmBytes),
       sync_timezone: syncTimezone.value,
       env,
       mounts,
@@ -1126,12 +1120,7 @@ async function handleSave() {
               {{ tmpfsRows.length }}
             </span>
           </span>
-          <n-button
-            size="tiny"
-            quaternary
-            type="primary"
-            @click="addTmpfsRow"
-          >
+          <n-button size="tiny" quaternary type="primary" @click="addTmpfsRow">
             <template #icon><n-icon :component="AddIcon" /></template>
             {{ t("container.container.add_tmpfs") }}
           </n-button>

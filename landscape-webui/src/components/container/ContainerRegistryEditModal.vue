@@ -37,7 +37,7 @@ const kind = ref<ContainerRegistryKind>("mirror");
 const endpoint = ref("");
 const upstreamHost = ref("docker.io");
 const enable = ref(true);
-const priority = ref<number>(100);
+const priority = ref<number | null>(100);
 const acceptInvalidCerts = ref(false);
 const routeMode = ref<"direct" | "flow" | "proxy">("direct");
 const routeFlowId = ref<number | null>(1);
@@ -175,15 +175,9 @@ async function handleSave() {
     route = { mode: "flow", flow_id: fid };
   } else if (routeMode.value === "proxy") {
     const url = routeProxyUrl.value.trim();
-    if (
-      !url ||
-      !(
-        url.startsWith("http://") ||
-        url.startsWith("https://") ||
-        url.startsWith("socks5://") ||
-        url.startsWith("socks5h://")
-      )
-    ) {
+    const schemeRest = url.replace(/^https?:\/\//, "");
+    const authority = schemeRest.split(/[/?#]/)[0] ?? "";
+    if (!url || schemeRest === url || !authority || authority.includes("@")) {
       message.warning(t("container.registry.validation_proxy_required"));
       return;
     }
@@ -202,7 +196,7 @@ async function handleSave() {
       endpoint: trimmedEndpoint,
       ...(kind.value === "mirror" ? { upstream_host: trimmedUpstream } : {}),
       enable: enable.value,
-      priority: priority.value,
+      priority: priority.value ?? 100,
       accept_invalid_certs: acceptInvalidCerts.value,
       route,
       ...(username ? { auth_username: username } : {}),
@@ -383,13 +377,11 @@ async function handleSave() {
                 show-password-on="click"
                 autocomplete="new-password"
                 :disabled="clearPassword"
-                :placeholder="
-                  hasSavedPassword
-                    ? t('container.registry.password_saved_placeholder')
-                    : ''
-                "
               />
             </n-form-item>
+            <n-text v-if="hasSavedPassword" depth="3">{{
+              t("container.registry.password_saved_placeholder")
+            }}</n-text>
             <n-checkbox
               v-if="isEdit && hasSavedPassword"
               v-model:checked="clearPassword"

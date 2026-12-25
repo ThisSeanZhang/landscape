@@ -41,11 +41,11 @@ pub struct ContainerFileEntry {
     /// Unix file permission bits (lower 12 bits, e.g. `0o755`).
     pub mode: u32,
     /// Last modification time (RFC 3339), if available.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub modified_at: Option<String>,
     /// Raw symlink target when `kind == Symlink`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub symlink_target: Option<String>,
 }
@@ -86,11 +86,11 @@ pub struct ContainerFilePreviewResp {
     #[serde(default)]
     pub truncated: bool,
     /// UTF-8 text body when `preview_kind == Text`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub text: Option<String>,
     /// Base64-encoded bytes when `preview_kind == Image`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub base64: Option<String>,
 }

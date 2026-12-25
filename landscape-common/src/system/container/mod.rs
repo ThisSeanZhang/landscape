@@ -67,11 +67,11 @@ pub struct MountSpec {
 pub struct TmpfsMountSpec {
     pub target: String,
     /// Optional size limit in bytes (e.g. `67108864` for 64 MiB).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub size_bytes: Option<u64>,
     /// Optional octal permission mode (e.g. `"1777"` or `"0755"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub mode: Option<String>,
     /// Mount with `noexec`.
@@ -95,23 +95,22 @@ fn default_pids_limit() -> Option<i64> {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ContainerResources {
     /// Hard memory limit in bytes (`memory.max`). `None` leaves memory uncapped.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub memory_limit_bytes: Option<u64>,
 
     /// Total memory + swap limit in bytes. Must be `>= memory_limit_bytes` when both are set.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub memory_swap_bytes: Option<u64>,
 
     /// CPU quota in millicores (1000 = 1 full CPU core, mapped to `cpu.max`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub cpu_quota_millicores: Option<u32>,
 
     /// Maximum number of processes/threads (`pids.max`). Defaults to 512.
     #[serde(default = "default_pids_limit")]
-    #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub pids_limit: Option<i64>,
 }
 
@@ -191,15 +190,15 @@ pub struct ContainerConfig {
     #[serde(default)]
     pub tmpfs: Vec<TmpfsMountSpec>,
     /// Custom container hostname (defaults to container `name`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub hostname: Option<String>,
     /// Custom working directory inside the container (must be absolute; defaults to image `WorkingDir` or `/`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub working_dir: Option<String>,
     /// Custom `/dev/shm` size in bytes (defaults to 64 MiB).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub shm_size_bytes: Option<u64>,
     /// Bind-mount host `/etc/localtime` read-only into the container when present.
@@ -216,11 +215,11 @@ pub struct ContainerConfig {
     /// Max bytes per rotated log file (up to 3 files kept on disk). `None` uses
     /// the 5 MiB default; `Some(0)` disables capture (redirect stdout/stderr to
     /// `/dev/null`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub log_max_bytes: Option<u64>,
     /// Optional host-injected Flow egress TC configuration.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub flow_edge: Option<ContainerFlowEdgeConfig>,
     /// Enable IPv6 RA/SLAAC support on the container's `eth0` interface
@@ -249,25 +248,25 @@ pub enum ContainerRunStatus {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ContainerRuntimeState {
     pub status: ContainerRunStatus,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub pid: Option<i32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub created: Option<String>,
     /// Number of automatic supervisor restarts since the last manual start.
     #[serde(default)]
     pub restart_count: u32,
     /// Exit code from the most recent process exit, if observed.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub last_exit_code: Option<i32>,
     /// Most recent start/restart failure message, if any.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub last_error: Option<String>,
     /// RFC 3339 timestamp of the next scheduled supervisor restart while `status == restarting`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub next_restart_at: Option<String>,
     /// True when the running container's configuration or image digest differs
@@ -275,9 +274,18 @@ pub struct ContainerRuntimeState {
     #[serde(default)]
     pub needs_restart: bool,
     /// Manifest digest of the image currently running in this container.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub running_image_digest: Option<String>,
+}
+
+#[cfg(test)]
+#[test]
+fn container_runtime_omits_absent_response_fields() {
+    let value = serde_json::to_value(ContainerRuntimeState::default()).unwrap();
+    assert!(value.get("last_exit_code").is_none());
+    assert!(value.get("next_restart_at").is_none());
+    assert!(value.get("pid").is_none());
 }
 
 /// Combined persisted configuration + live runtime state of a managed container.
@@ -300,19 +308,19 @@ pub struct ContainerLogsResp {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ContainerInspectNetwork {
     /// Host-side veth interface name (e.g. `ldv-a1b2c3d4`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub host_veth: Option<String>,
     /// Managed container bridge name when `network_mode == Bridge`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub bridge_name: Option<String>,
     /// Managed container network display name when `network_mode == Bridge`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub network_name: Option<String>,
     /// Live MAC address of `eth0` inside the container netns.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub mac: Option<String>,
     /// Live IPv4 addresses (CIDR notation, e.g. `10.199.0.10/24`) on `eth0`.
@@ -322,11 +330,11 @@ pub struct ContainerInspectNetwork {
     #[serde(default)]
     pub ipv6_addrs: Vec<String>,
     /// Default IPv4 gateway inside the container netns, if any.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub ipv4_gateway: Option<String>,
     /// Default IPv6 gateway inside the container netns, if any.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub ipv6_gateway: Option<String>,
 }
@@ -335,19 +343,19 @@ pub struct ContainerInspectNetwork {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ContainerInspectResources {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub memory_current_bytes: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub memory_limit_bytes: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub pids_current: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub pids_limit: Option<u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub cpu_usage_usec: Option<u64>,
 }
@@ -359,12 +367,12 @@ pub struct ContainerInspect {
     pub container: Container,
     pub runtime: ContainerRuntimeState,
     pub network: ContainerInspectNetwork,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub resources: Option<ContainerInspectResources>,
     pub flow_edge_active: bool,
     /// Disk usage of the container's persistent writable overlay (`upper/`) in bytes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub upper_size_bytes: Option<u64>,
 }

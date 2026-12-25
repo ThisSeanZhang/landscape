@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use super::import::TarExtensionLimitReader;
 use super::{Compression, OVERLAY_OPAQUE, OVERLAY_WHITEOUT};
 use crate::error::{ContainerError, ContainerResult};
 
@@ -39,7 +40,7 @@ impl<R: Read> HashingLimitedReader<R> {
         }
     }
 
-    fn finish_and_verify(mut self, expected_diff_id: Option<&str>) -> ContainerResult<()> {
+    fn finish_and_verify(mut self, expected_diff_id: Option<&str>) -> ContainerResult<u64> {
         // Drain any remaining tar trailing zero blocks so the digest covers
         // the complete uncompressed stream.
         let mut buf = [0u8; 8192];
@@ -47,7 +48,14 @@ impl<R: Read> HashingLimitedReader<R> {
             if self.cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(ContainerError::Cancelled);
             }
-            if self.read(&mut buf)? == 0 {
+            let n = self.read(&mut buf).map_err(|err| {
+                if self.cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                    ContainerError::Cancelled
+                } else {
+                    ContainerError::Io(err)
+                }
+            })?;
+            if n == 0 {
                 break;
             }
         }
@@ -70,17 +78,16 @@ impl<R: Read> HashingLimitedReader<R> {
                 )));
             }
         }
-        Ok(())
+        Ok(self.read_bytes)
     }
 }
 
 impl<R: Read> Read for HashingLimitedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "layer unpack cancelled",
-            ));
+            // Must NOT use `ErrorKind::Interrupted`: `std::io::copy` (used by
+            // `tar::Entry::unpack_in`) retries `Interrupted` in a tight loop.
+            return Err(std::io::Error::other("layer unpack cancelled"));
         }
         let n = self.inner.read(buf)?;
         if n > 0 {
@@ -107,6 +114,23 @@ pub(super) fn unpack_layer(
     unpack_layer_cancellable(blob, compression, dest, expected_diff_id, None)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct UnpackBudget {
+    bytes: u64,
+    entries: usize,
+}
+impl UnpackBudget {
+    #[cfg(test)]
+    pub(super) fn one_entry() -> Self {
+        Self { entries: 1, ..Self::archive() }
+    }
+
+    pub(super) fn archive() -> Self {
+        Self { bytes: 8 * 1024 * 1024 * 1024, entries: 400_000 }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn unpack_layer_cancellable(
     blob: &Path,
     compression: Compression,
@@ -114,18 +138,58 @@ pub(super) fn unpack_layer_cancellable(
     expected_diff_id: Option<&str>,
     cancel: Option<CancellationToken>,
 ) -> ContainerResult<()> {
-    if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
-        return Err(ContainerError::Cancelled);
-    }
-    std::fs::create_dir_all(dest)?;
+    unpack_with_budget(
+        blob,
+        compression,
+        dest,
+        expected_diff_id,
+        cancel,
+        &mut UnpackBudget::archive(),
+    )
+}
 
+fn layer_reader(
+    blob: &Path,
+    compression: Compression,
+    cancel: Option<CancellationToken>,
+    budget: &UnpackBudget,
+) -> ContainerResult<HashingLimitedReader<Box<dyn Read>>> {
     let file = BufReader::new(std::fs::File::open(blob)?);
     let reader: Box<dyn Read> = match compression {
         Compression::None => Box::new(file),
         Compression::Gzip => Box::new(flate2::read::MultiGzDecoder::new(file)),
         Compression::Zstd => Box::new(zstd::stream::read::Decoder::new(file)?),
     };
-    let reader = HashingLimitedReader::new(reader, MAX_UNCOMPRESSED_LAYER_BYTES, cancel.clone());
+    Ok(HashingLimitedReader::new(reader, MAX_UNCOMPRESSED_LAYER_BYTES.min(budget.bytes), cancel))
+}
+
+pub(super) fn verify_legacy_blob(
+    blob: &Path,
+    compression: Compression,
+    expected: &str,
+    cancel: Option<CancellationToken>,
+    budget: &mut UnpackBudget,
+) -> ContainerResult<()> {
+    budget.bytes -=
+        layer_reader(blob, compression, cancel, budget)?.finish_and_verify(Some(expected))?;
+    Ok(())
+}
+
+pub(super) fn unpack_with_budget(
+    blob: &Path,
+    compression: Compression,
+    dest: &Path,
+    expected_diff_id: Option<&str>,
+    cancel: Option<CancellationToken>,
+    budget: &mut UnpackBudget,
+) -> ContainerResult<()> {
+    if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        return Err(ContainerError::Cancelled);
+    }
+    std::fs::create_dir_all(dest)?;
+
+    let reader = layer_reader(blob, compression, cancel.clone(), budget)?;
+    let reader = TarExtensionLimitReader::new(reader);
 
     let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(true);
@@ -151,6 +215,9 @@ pub(super) fn unpack_layer_cancellable(
         if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
             return Err(ContainerError::Cancelled);
         }
+        budget.entries = budget.entries.checked_sub(1).ok_or_else(|| {
+            ContainerError::Unsupported("aggregate archive entry limit exceeded".into())
+        })?;
         entry_count += 1;
         if entry_count > MAX_LAYER_ENTRIES {
             return Err(ContainerError::Unsupported(format!(
@@ -213,7 +280,13 @@ pub(super) fn unpack_layer_cancellable(
             let _ = std::fs::remove_file(&target);
         }
 
-        let xattrs = allowed_pax_xattrs(&mut entry)?;
+        let xattrs = allowed_pax_xattrs(&mut entry).map_err(|err| {
+            if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+                ContainerError::Cancelled
+            } else {
+                err
+            }
+        })?;
         let unpacked = entry.unpack_in(dest).map_err(|err| {
             if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 ContainerError::Cancelled
@@ -243,7 +316,7 @@ pub(super) fn unpack_layer_cancellable(
         }
     }
 
-    archive.into_inner().finish_and_verify(expected_diff_id)?;
+    budget.bytes -= archive.into_inner().into_inner().finish_and_verify(expected_diff_id)?;
     Ok(())
 }
 
@@ -470,6 +543,31 @@ mod tests {
     }
 
     #[test]
+    fn unpack_limits_span_layers() {
+        let root = tempfile::tempdir().unwrap();
+        let blob = root.path().join("layer");
+        let bytes = build_tar(&[("file", Some(b"a"))]);
+        std::fs::write(&blob, &bytes).unwrap();
+        for mut budget in [
+            super::UnpackBudget { bytes: bytes.len() as u64, entries: 2 },
+            super::UnpackBudget { bytes: u64::MAX, entries: 1 },
+        ] {
+            let mut extract = |name: &str| {
+                super::unpack_with_budget(
+                    &blob,
+                    Compression::None,
+                    &root.path().join(name),
+                    None,
+                    None,
+                    &mut budget,
+                )
+            };
+            extract("a").unwrap();
+            assert!(extract("b").is_err());
+        }
+    }
+
+    #[test]
     fn unpacks_regular_files() {
         let root = test_root("unpack");
         std::fs::create_dir_all(&root).unwrap();
@@ -659,6 +757,82 @@ mod tests {
         assert!(victim.is_file(), "host file must not be deleted through a symlinked directory");
         assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unpack_cancellation_mid_large_regular_file_does_not_spin() {
+        // A reader that cancels the token after yielding the first 16 KiB chunk
+        // of a multi-MiB regular file, proving `std::io::copy` inside `tar`
+        // terminates immediately rather than spinning on `Interrupted`.
+        struct CancelAfterFirstChunk<R> {
+            inner: R,
+            cancel: tokio_util::sync::CancellationToken,
+            bytes_read: usize,
+        }
+        impl<R: std::io::Read> std::io::Read for CancelAfterFirstChunk<R> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.bytes_read += n;
+                if self.bytes_read >= 16 * 1024 {
+                    self.cancel.cancel();
+                }
+                Ok(n)
+            }
+        }
+
+        let payload = vec![b'A'; 4 * 1024 * 1024];
+        let tar_bytes = build_tar(&[("big.bin", Some(&payload))]);
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let inner = CancelAfterFirstChunk {
+            inner: std::io::Cursor::new(tar_bytes.clone()),
+            cancel: cancel.clone(),
+            bytes_read: 0,
+        };
+        let mut limited = super::HashingLimitedReader::new(
+            inner,
+            super::MAX_UNCOMPRESSED_LAYER_BYTES,
+            Some(cancel.clone()),
+        );
+        let copy_err = std::io::copy(&mut limited, &mut std::io::sink())
+            .expect_err("copy must abort immediately when cancelled");
+        assert_ne!(copy_err.kind(), std::io::ErrorKind::Interrupted);
+        assert!(cancel.is_cancelled());
+
+        // Also verify full `unpack_layer_cancellable` aborts promptly on a
+        // large regular file when cancelled mid-extraction.
+        let root = test_root("cancel-large-file");
+        std::fs::create_dir_all(&root).unwrap();
+        let blob = root.join("large.tar");
+        std::fs::write(&blob, &tar_bytes).unwrap();
+        let dest = root.join("dest");
+
+        let token = tokio_util::sync::CancellationToken::new();
+        let token_trigger = token.clone();
+        let handle = std::thread::spawn(move || {
+            super::unpack_layer_cancellable(&blob, Compression::None, &dest, None, Some(token))
+        });
+        token_trigger.cancel();
+        let res = handle.join().unwrap();
+        assert!(matches!(res, Err(ContainerError::Cancelled) | Ok(())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unpack_rejects_oversized_tar_extension_header_in_layer() {
+        let root = test_root("oversized-layer-ext");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut hdr = [0u8; 512];
+        hdr[156] = b'L';
+        hdr[124..136].copy_from_slice(format!("{:011o}\0", 16 * 1024 * 1024).as_bytes());
+        let blob = root.join("bad-layer.tar");
+        std::fs::write(&blob, hdr).unwrap();
+        let dest = root.join("dest");
+
+        let err = unpack_layer(&blob, Compression::None, &dest, None)
+            .expect_err("oversized inner layer tar extension must be rejected");
+        assert!(err.to_string().contains("tar extension header exceeds"), "unexpected: {err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

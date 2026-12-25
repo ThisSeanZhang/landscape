@@ -30,15 +30,15 @@ pub struct ContainerImageSummary {
     #[serde(default)]
     pub layer_count: u32,
     /// Target CPU architecture (e.g. `amd64`, `arm64`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub architecture: Option<String>,
     /// Target operating system (e.g. `linux`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub os: Option<String>,
     /// Image creation timestamp from the OCI config (RFC 3339), if present.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub created: Option<String>,
     /// Containers currently referencing this image.
@@ -95,11 +95,11 @@ pub struct ContainerImageTask {
     #[serde(default)]
     pub cancelled: bool,
     /// Manifest digest, populated once the manifest has been resolved.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub digest: Option<String>,
     /// Populated when the pull finished with an error.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub error: Option<String>,
     pub layers: HashMap<String, ContainerImageTaskItem>,
@@ -110,8 +110,10 @@ pub struct ContainerImageTask {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ContainerImageTaskItem {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub current: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub total: Option<i64>,
 }
@@ -123,8 +125,10 @@ pub struct ContainerImageEvent {
     pub task_id: Uuid,
     pub image_name: String,
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub current: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub total: Option<i64>,
     /// True on the terminal event for this task.
@@ -134,7 +138,7 @@ pub struct ContainerImageEvent {
     #[serde(default)]
     pub cancelled: bool,
     /// Populated on the terminal event when the pull failed.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub error: Option<String>,
 }

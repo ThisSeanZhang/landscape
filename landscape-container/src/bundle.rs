@@ -98,6 +98,8 @@ pub struct BundleOptions {
 pub struct Bundle {
     pub dir: PathBuf,
     pub rootfs: PathBuf,
+    // The shim opens these descriptors via procfs before signalling readiness.
+    pub(crate) sources: std::collections::HashMap<PathBuf, std::os::fd::OwnedFd>,
 }
 
 impl Bundle {
@@ -121,7 +123,7 @@ impl Bundle {
 /// ignored; any other error aborts cleanup so we never recurse into a still-
 /// mounted filesystem.
 fn unmount_rootfs(rootfs: &Path) -> ContainerResult<()> {
-    if !rootfs.exists() {
+    if !rootfs.try_exists()? {
         return Ok(());
     }
     match nix::mount::umount2(rootfs, nix::mount::MntFlags::MNT_DETACH) {
@@ -185,39 +187,85 @@ pub fn reset_writable_layer(dir: &Path) -> ContainerResult<()> {
     Ok(())
 }
 
-/// Compute total regular-file byte size under `path` without following
-/// symlinks. Returns `None` if `path` does not exist.
+/// Compute total regular-file byte size under `path` using descriptor-relative
+/// depth-first traversal (`openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+/// RESOLVE_NO_MAGICLINKS)`), bounding simultaneously open descriptors to
+/// `O(MAX_DEPTH)` (`MAX_DEPTH = 64` directory fds plus active `read_dir`
+/// streams) regardless of tree width.
+/// Returns `None` if `path` does not exist or is not a real directory.
 pub fn dir_disk_usage_bytes(path: &Path) -> Option<u64> {
-    if !path.exists() {
-        return None;
-    }
+    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+    use nix::sys::stat::{Mode, SFlag, fstat};
+    use std::os::fd::{AsRawFd as _, OwnedFd};
+
     const MAX_ENTRIES: usize = 200_000;
-    let mut stack = vec![path.to_path_buf()];
-    let mut total: u64 = 0;
-    let mut visited: usize = 0;
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+    const MAX_DEPTH: usize = 64;
+
+    fn walk(
+        dir_fd: &OwnedFd,
+        depth: usize,
+        opath_how: OpenHow,
+        dir_how: OpenHow,
+        total: &mut u64,
+        visited: &mut usize,
+    ) {
+        let proc_dir = PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()));
+        let Ok(entries) = std::fs::read_dir(&proc_dir) else {
+            return;
         };
         for entry in entries.flatten() {
-            visited += 1;
-            if visited > MAX_ENTRIES {
-                return Some(total);
+            *visited += 1;
+            if *visited > MAX_ENTRIES {
+                return;
             }
-            let entry_path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
+            let raw_name = entry.file_name();
+            let Ok(child_fd) = openat2(dir_fd, raw_name.as_os_str(), opath_how) else {
                 continue;
             };
-            if meta.file_type().is_symlink() {
+            let Ok(stat) = fstat(&child_fd) else {
                 continue;
-            }
-            if meta.is_dir() {
-                stack.push(entry_path);
-            } else if meta.is_file() {
-                total = total.saturating_add(meta.len());
+            };
+            drop(child_fd);
+            let fmt = stat.st_mode & SFlag::S_IFMT.bits();
+            if fmt == SFlag::S_IFDIR.bits() {
+                if depth < MAX_DEPTH
+                    && let Ok(sub_fd) = openat2(dir_fd, raw_name.as_os_str(), dir_how)
+                {
+                    walk(&sub_fd, depth + 1, opath_how, dir_how, total, visited);
+                }
+            } else if fmt == SFlag::S_IFREG.bits() {
+                *total = total.saturating_add(u64::try_from(stat.st_size).unwrap_or(0));
             }
         }
     }
+
+    let root_fd = open(
+        path,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+
+    let opath_how = OpenHow::new()
+        .flags(OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+        .mode(Mode::empty())
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+    let dir_how = OpenHow::new()
+        .flags(OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+        .mode(Mode::empty())
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+
+    let mut total: u64 = 0;
+    let mut visited: usize = 0;
+    walk(&root_fd, 0, opath_how, dir_how, &mut total, &mut visited);
     Some(total)
 }
 
@@ -261,6 +309,8 @@ pub fn build_bundle(
     options: &BundleOptions,
 ) -> ContainerResult<Bundle> {
     validate_container_id(container_id)?;
+    landscape_common::system::container::store::validate_mounts(config)
+        .map_err(ContainerError::Runtime)?;
     let dir = bundles_root.join(container_id);
     if dir.exists() {
         teardown_runtime_dir(&dir)?;
@@ -269,30 +319,46 @@ pub fn build_bundle(
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
 
     let result = (|| {
-        // Materialize host bind-mount source directories when opted in, after
-        // validating paths so traversal / protected targets are still rejected.
-        for mount in &config.mounts {
-            let (source, _) = validate_bind_mount(&mount.source, &mount.target)?;
-            if mount.create_source && !source.exists() {
-                std::fs::create_dir_all(&source)?;
+        use std::os::fd::AsRawFd;
+        let mut sources = std::collections::HashMap::new();
+        let mut pinned = config.clone();
+        for mount in &mut pinned.mounts {
+            let (source, target) = validate_bind_mount(&mount.source, &mount.target)?;
+            let fd = open_bind_source(&source, mount.create_source, nix::fcntl::OFlag::O_PATH)?;
+            mount.source = format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd());
+            if sources.insert(target, fd).is_some() {
+                return Err(ContainerError::Runtime("duplicate mount destination".into()));
             }
         }
 
+        // Only the implicit timezone source may follow the system symlink.
+        let timezone = Path::new("/etc/localtime");
+        if pinned.sync_timezone && !sources.contains_key(timezone) && timezone.try_exists()? {
+            let fd = open_bind_source(&timezone.canonicalize()?, false, nix::fcntl::OFlag::O_PATH)?;
+            pinned.mounts.push(landscape_common::system::container::MountSpec {
+                source: format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd()),
+                target: "/etc/localtime".into(),
+                readonly: true,
+                create_source: false,
+            });
+            sources.insert(timezone.to_owned(), fd);
+        }
+        pinned.sync_timezone = false;
         let rootfs = materialize_rootfs(&image.layers, &dir, config.security.no_new_privileges)?;
 
         // The image's `User` is resolved against the mounted rootfs, so the
         // spec must be built after the overlay is in place.
         let run_as = resolve_identity(image, config, options, &rootfs)?;
         let hostname = resolve_hostname(config, options)?;
-        let spec = build_spec_for(container_id, image, config, options, &run_as, &hostname)?;
+        let spec = build_spec_for(container_id, image, &pinned, options, &run_as, &hostname)?;
         write_container_files(&rootfs, &hostname, options.dns_server.as_deref())?;
         let spec_json = serde_json::to_vec_pretty(&spec)?;
         write_file_atomic(&dir.join("config.json"), &spec_json)?;
-        Ok::<PathBuf, ContainerError>(rootfs)
+        Ok::<_, ContainerError>((rootfs, sources))
     })();
 
     match result {
-        Ok(rootfs) => Ok(Bundle { dir, rootfs }),
+        Ok((rootfs, sources)) => Ok(Bundle { dir, rootfs, sources }),
         Err(error) => {
             let _ = teardown_runtime_dir(&dir);
             Err(error)
@@ -592,7 +658,7 @@ fn build_spec_for(
     ];
 
     // Custom tmpfs mounts (e.g. /tmp, /run when readonly_rootfs is enabled).
-    let mut tmpfs_mounts: Vec<(PathBuf, Vec<String>)> = Vec::with_capacity(config.tmpfs.len());
+    let user_start = mounts.len();
     for tmpfs in &config.tmpfs {
         let target = validate_mount_target(&tmpfs.target)?;
         let mut opts = vec!["nosuid".to_string(), "nodev".to_string()];
@@ -607,10 +673,6 @@ fn build_spec_for(
             validate_octal_mode(mode)?;
             opts.push(format!("mode={mode}"));
         }
-        tmpfs_mounts.push((target, opts));
-    }
-    tmpfs_mounts.sort_by_key(|(target, _)| target.components().count());
-    for (target, opts) in tmpfs_mounts {
         mounts.push(
             MountBuilder::default()
                 .destination(target)
@@ -622,8 +684,6 @@ fn build_spec_for(
         );
     }
 
-    // Validate, normalize, and sort bind mounts by target depth so parent
-    // mounts always precede child mounts.
     let mut user_mounts: Vec<(PathBuf, PathBuf, bool)> = Vec::with_capacity(config.mounts.len());
     let mut has_localtime_mount = false;
     for mount in &config.mounts {
@@ -636,7 +696,6 @@ fn build_spec_for(
     if config.sync_timezone && !has_localtime_mount && Path::new("/etc/localtime").exists() {
         user_mounts.push((PathBuf::from("/etc/localtime"), PathBuf::from("/etc/localtime"), true));
     }
-    user_mounts.sort_by_key(|(_, target, _)| target.components().count());
 
     for (source, target, readonly) in user_mounts {
         let mut opts = vec![
@@ -656,6 +715,16 @@ fn build_spec_for(
                 .map_err(oci_err)?,
         );
     }
+    let mut destinations = std::collections::HashSet::new();
+    for m in &mounts[user_start..] {
+        if !destinations.insert(m.destination()) {
+            return Err(ContainerError::Runtime(format!(
+                "duplicate mount destination: {:?}",
+                m.destination()
+            )));
+        }
+    }
+    mounts[user_start..].sort_by_key(|m| m.destination().components().count());
     if let Some(unix_link) = &options.unix_link {
         let source_str = unix_link.source.to_str().ok_or_else(|| {
             ContainerError::Runtime("non-UTF-8 unix_link source path".to_string())
@@ -787,27 +856,9 @@ fn build_spec_for(
     spec.build().map_err(oci_err)
 }
 
-/// Normalize an absolute path by collapsing repeated `/` and `.` segments
-/// while rejecting relative paths, NUL bytes, and `..` traversal.
 fn normalize_absolute_path(raw: &str, kind: &str) -> ContainerResult<PathBuf> {
-    if raw.is_empty() || raw.contains('\0') {
-        return Err(ContainerError::Runtime(format!("invalid bind mount {kind}: {raw:?}")));
-    }
-    let path = Path::new(raw);
-    if !path.is_absolute() {
-        return Err(ContainerError::Runtime(format!("invalid bind mount {kind}: {raw:?}")));
-    }
-    let mut normalized = PathBuf::from("/");
-    for component in path.components() {
-        match component {
-            Component::RootDir | Component::CurDir => {}
-            Component::Normal(part) => normalized.push(part),
-            Component::ParentDir | Component::Prefix(_) => {
-                return Err(ContainerError::Runtime(format!("invalid bind mount {kind}: {raw:?}")));
-            }
-        }
-    }
-    Ok(normalized)
+    landscape_common::system::container::store::normalize_absolute_path(raw, kind)
+        .map_err(ContainerError::Runtime)
 }
 
 const MIN_TMPFS_BYTES: u64 = 4096;
@@ -845,22 +896,62 @@ fn resolve_working_dir(image: &PulledImage, config: &ContainerConfig) -> Contain
     }
 }
 
-fn validate_mount_target(target: &str) -> ContainerResult<PathBuf> {
-    let norm_dst = normalize_absolute_path(target, "target")?;
-
-    let protected = matches!(
-        norm_dst.to_str(),
-        Some("/" | "/proc" | "/sys" | "/dev" | "/dev/pts" | "/dev/shm" | "/sys/fs/cgroup")
-    );
-    if protected {
-        return Err(ContainerError::Runtime(format!(
-            "refusing mount shadowing protected path: {target:?}"
-        )));
-    }
-    Ok(norm_dst)
+pub fn validate_mount_target(target: &str) -> ContainerResult<PathBuf> {
+    landscape_common::system::container::store::validate_mount_target(target)
+        .map_err(ContainerError::Runtime)
 }
 
-fn validate_bind_mount(source: &str, target: &str) -> ContainerResult<(PathBuf, PathBuf)> {
+pub(crate) fn open_bind_source(
+    path: &Path,
+    create: bool,
+    flags: nix::fcntl::OFlag,
+) -> ContainerResult<std::os::fd::OwnedFd> {
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+    use nix::sys::stat::Mode;
+    let io = |e: Errno| ContainerError::Io(e.into());
+    let dir_flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    let mut parent = open("/", dir_flags, Mode::empty()).map_err(io)?;
+    let mut components = path
+        .strip_prefix("/")
+        .map_err(|_| ContainerError::Runtime("relative mount source".into()))?
+        .components()
+        .peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(ContainerError::Runtime("invalid mount source".into()));
+        };
+        let how = OpenHow::new()
+            .flags(if components.peek().is_some() { dir_flags } else { flags | OFlag::O_CLOEXEC })
+            .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS | ResolveFlag::RESOLVE_NO_MAGICLINKS);
+        parent = match openat2(&parent, name, how) {
+            Err(Errno::ENOENT) if create => {
+                match nix::sys::stat::mkdirat(&parent, name, Mode::from_bits_truncate(0o755)) {
+                    Ok(()) | Err(Errno::EEXIST) => {}
+                    Err(e) => return Err(io(e)),
+                }
+                openat2(&parent, name, how).map_err(io)?
+            }
+            Err(Errno::ELOOP) => {
+                let hint = std::fs::canonicalize(path)
+                    .ok()
+                    .map(|canon| format!("; use canonical host path '{}'", canon.display()))
+                    .unwrap_or_default();
+                return Err(ContainerError::Unsupported(format!(
+                    "mount source '{}' contains a symbolic link{hint}",
+                    path.display()
+                )));
+            }
+            res => res.map_err(io)?,
+        };
+    }
+    if path == Path::new("/") {
+        return open("/", flags | OFlag::O_CLOEXEC, Mode::empty()).map_err(io);
+    }
+    Ok(parent)
+}
+
+pub fn validate_bind_mount(source: &str, target: &str) -> ContainerResult<(PathBuf, PathBuf)> {
     let norm_src = normalize_absolute_path(source, "source")?;
     let norm_dst = validate_mount_target(target)?;
     Ok((norm_src, norm_dst))
@@ -1472,6 +1563,47 @@ mod tests {
             ..Default::default()
         };
         assert!(build_spec(&image, &config, &BundleOptions::default(), identity()).is_err());
+    }
+
+    #[test]
+    fn mixed_mounts_are_ordered_and_unique() {
+        for (bind, tmpfs) in
+            [("/data", "/data/cache"), ("/data/sub", "/data"), ("/data/./", "/data")]
+        {
+            let config = ContainerConfig {
+                name: "app".into(),
+                image: "app".into(),
+                args: vec!["true".into()],
+                mounts: vec![MountSpec {
+                    source: "/host".into(),
+                    target: bind.into(),
+                    readonly: false,
+                    create_source: false,
+                }],
+                tmpfs: vec![landscape_common::system::container::TmpfsMountSpec {
+                    target: tmpfs.into(),
+                    size_bytes: None,
+                    mode: None,
+                    noexec: false,
+                }],
+                ..Default::default()
+            };
+            let spec = build_spec(&fake_image(), &config, &BundleOptions::default(), identity());
+            if bind.ends_with('/') {
+                assert!(spec.is_err());
+                continue;
+            }
+            let spec = spec.unwrap();
+            let paths: Vec<_> = spec
+                .mounts()
+                .as_ref()
+                .unwrap()
+                .iter()
+                .filter(|m| m.destination().starts_with("/data"))
+                .collect();
+            assert_eq!(paths.len(), 2);
+            assert_eq!(paths[0].destination(), &PathBuf::from("/data"));
+        }
     }
 
     #[test]

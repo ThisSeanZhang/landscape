@@ -17,13 +17,12 @@
 //!   FIFO/device blocking.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{CStr, OsStr, OsString};
 use std::fs::File;
 use std::io::Read as _;
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -33,15 +32,20 @@ use landscape_common::system::container::{
 };
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
-use nix::sys::stat::{Mode, SFlag, fstat};
+use nix::sys::stat::{FileStat, Mode, SFlag, fstat};
 
 use crate::error::{ContainerError, ContainerResult};
 
+const OVERLAY_WHITEOUT_C: &CStr = c"trusted.overlay.whiteout";
+const OVERLAY_OPAQUE_C: &CStr = c"trusted.overlay.opaque";
+#[cfg(test)]
 const OVERLAY_WHITEOUT: &str = "trusted.overlay.whiteout";
+#[cfg(test)]
 const OVERLAY_OPAQUE: &str = "trusted.overlay.opaque";
 
 /// Maximum entries returned in a single directory listing.
 const MAX_LIST_ENTRIES: usize = 2_000;
+const MAX_SCAN: usize = MAX_LIST_ENTRIES * 4;
 /// Maximum symlink hops resolved inside the container virtual root.
 const MAX_SYMLINK_DEPTH: usize = 16;
 /// Maximum bytes read for inline text preview (256 KiB).
@@ -51,11 +55,27 @@ pub const MAX_IMAGE_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 /// Maximum file size permitted for HTTP download (64 MiB).
 pub const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
+/// How a bind-mount root is verified before browsing its contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MountRootPolicy {
+    /// Running container: mount root must match the `(st_dev, st_ino)` captured
+    /// when the container started.
+    Pinned { dev: u64, ino: u64 },
+    /// Running container whose host mount identity could not be captured:
+    /// fail closed rather than allowing unverified access.
+    UnverifiedFailClosed,
+    /// Stopped container user bind mount: refuse symlinks on the mount root.
+    StoppedNoFollow,
+    /// Stopped container implicit `sync_timezone` (`/etc/localtime`) mount.
+    StoppedSystemTimezone,
+}
+
 /// A validated host-to-container bind mount.
 #[derive(Debug, Clone)]
 pub struct ContainerMountPoint {
     pub source: PathBuf,
     pub target: PathBuf,
+    pub policy: MountRootPolicy,
 }
 
 /// Stacked read-only view of a container's filesystem.
@@ -113,59 +133,140 @@ fn relative_from_root(abs_container_path: &Path) -> PathBuf {
     abs_container_path.strip_prefix("/").unwrap_or(abs_container_path).to_path_buf()
 }
 
-fn is_whiteout(path: &Path, meta: &std::fs::Metadata) -> bool {
+fn fgetxattr_small(fd: &OwnedFd, name: &CStr) -> Option<Vec<u8>> {
+    let mut buf = [0u8; 64];
+    // SAFETY: `fd` is an open file descriptor and `name` is a valid NUL-terminated C string.
+    let rc = unsafe {
+        libc::fgetxattr(
+            fd.as_raw_fd(),
+            name.as_ptr(),
+            buf.as_mut_ptr().cast::<libc::c_void>(),
+            buf.len(),
+        )
+    };
+    if rc >= 0 { Some(buf[..rc as usize].to_vec()) } else { None }
+}
+
+fn readlink_opath_fd(path_fd: &OwnedFd) -> std::io::Result<PathBuf> {
+    let mut buf = vec![0u8; 4096];
+    let empty = c"";
+    // SAFETY: On Linux (>= 2.6.39), `readlinkat(o_path_fd, "", ...)` reads the
+    // exact symlink pinned by `path_fd` without any path-based TOCTOU race.
+    let rc = unsafe {
+        libc::readlinkat(
+            path_fd.as_raw_fd(),
+            empty.as_ptr(),
+            buf.as_mut_ptr().cast::<libc::c_char>(),
+            buf.len(),
+        )
+    };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    buf.truncate(rc as usize);
+    Ok(PathBuf::from(OsString::from_vec(buf)))
+}
+
+fn open_beneath_opath(dir_fd: &OwnedFd, rel: &OsStr) -> Result<OwnedFd, Errno> {
+    let how = OpenHow::new()
+        .flags(OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+        .mode(Mode::empty())
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+    openat2(dir_fd, rel, how)
+}
+
+fn open_beneath_dir(dir_fd: &OwnedFd, rel: &OsStr) -> Result<OwnedFd, Errno> {
+    let how = OpenHow::new()
+        .flags(OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+        .mode(Mode::empty())
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+    openat2(dir_fd, rel, how)
+}
+
+fn open_beneath_reg_ro(dir_fd: &OwnedFd, rel: &OsStr) -> Result<OwnedFd, Errno> {
+    let how = OpenHow::new()
+        .flags(OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+        .mode(Mode::empty())
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+    openat2(dir_fd, rel, how)
+}
+
+fn stat_is_dir(stat: &FileStat) -> bool {
+    stat.st_mode & SFlag::S_IFMT.bits() == SFlag::S_IFDIR.bits()
+}
+
+fn stat_is_reg(stat: &FileStat) -> bool {
+    stat.st_mode & SFlag::S_IFMT.bits() == SFlag::S_IFREG.bits()
+}
+
+fn stat_is_symlink(stat: &FileStat) -> bool {
+    stat.st_mode & SFlag::S_IFMT.bits() == SFlag::S_IFLNK.bits()
+}
+
+fn stat_is_char_whiteout(stat: &FileStat) -> bool {
+    stat.st_mode & SFlag::S_IFMT.bits() == SFlag::S_IFCHR.bits() && stat.st_rdev == 0
+}
+
+fn is_whiteout_entry(dir_fd: &OwnedFd, name: &OsStr, stat: &FileStat) -> bool {
     // Kernel overlayfs represents whiteouts in `upper/` as 0:0 char devices.
-    if meta.file_type().is_char_device() && meta.rdev() == 0 {
+    if stat_is_char_whiteout(stat) {
         return true;
     }
     // Lower image layers encode whiteouts as zero-byte regular files with
-    // `trusted.overlay.whiteout`.
-    if meta.is_file()
-        && meta.len() == 0
-        && xattr::get(path, OsStr::new(OVERLAY_WHITEOUT)).ok().flatten().is_some()
+    // `trusted.overlay.whiteout`. Open pinned via `openat2` and use `fgetxattr`.
+    if stat_is_reg(stat)
+        && stat.st_size == 0
+        && let Ok(reg_fd) = open_beneath_reg_ro(dir_fd, name)
+        && fgetxattr_small(&reg_fd, OVERLAY_WHITEOUT_C).is_some()
     {
         return true;
     }
     false
 }
 
-fn is_opaque_dir(path: &Path) -> bool {
-    xattr::get(path, OsStr::new(OVERLAY_OPAQUE))
-        .ok()
-        .flatten()
-        .is_some_and(|val| val.as_slice() == b"y".as_slice())
+fn is_opaque_dir_fd(dir_fd: &OwnedFd) -> bool {
+    fgetxattr_small(dir_fd, OVERLAY_OPAQUE_C).is_some_and(|val| val.as_slice() == b"y".as_slice())
 }
 
-fn format_mtime(meta: &std::fs::Metadata) -> Option<String> {
-    let mtime = meta.modified().ok()?;
-    let dur = mtime.duration_since(UNIX_EPOCH).ok()?;
-    let dt = DateTime::<Utc>::from_timestamp(dur.as_secs() as i64, dur.subsec_nanos())?;
+fn format_mtime_stat(stat: &FileStat) -> Option<String> {
+    let dt = DateTime::<Utc>::from_timestamp(stat.st_mtime, stat.st_mtime_nsec as u32)?;
     Some(dt.to_rfc3339())
 }
 
-fn meta_to_kind(meta: &std::fs::Metadata) -> ContainerFileKind {
-    let ft = meta.file_type();
-    if ft.is_dir() {
+fn stat_to_kind(stat: &FileStat) -> ContainerFileKind {
+    if stat_is_dir(stat) {
         ContainerFileKind::Directory
-    } else if ft.is_file() {
+    } else if stat_is_reg(stat) {
         ContainerFileKind::File
-    } else if ft.is_symlink() {
+    } else if stat_is_symlink(stat) {
         ContainerFileKind::Symlink
     } else {
         ContainerFileKind::Other
     }
 }
 
-fn make_entry(
+fn make_entry_from_stat(
     name: String,
     container_path: &Path,
-    host_path: &Path,
-    meta: &std::fs::Metadata,
+    path_fd: &OwnedFd,
+    stat: &FileStat,
     origin: ContainerFileOrigin,
 ) -> ContainerFileEntry {
-    let kind = meta_to_kind(meta);
+    let kind = stat_to_kind(stat);
     let symlink_target = if kind == ContainerFileKind::Symlink {
-        std::fs::read_link(host_path).ok().map(|p| p.to_string_lossy().into_owned())
+        readlink_opath_fd(path_fd).ok().map(|p| p.to_string_lossy().into_owned())
     } else {
         None
     };
@@ -174,10 +275,36 @@ fn make_entry(
         path: path_to_display(container_path),
         kind,
         origin,
-        size: if kind == ContainerFileKind::File { meta.len() } else { 0 },
-        mode: meta.permissions().mode() & 0o7777,
-        modified_at: format_mtime(meta),
+        size: if kind == ContainerFileKind::File {
+            u64::try_from(stat.st_size).unwrap_or(0)
+        } else {
+            0
+        },
+        mode: stat.st_mode & 0o7777,
+        modified_at: format_mtime_stat(stat),
         symlink_target,
+    }
+}
+
+fn make_mount_root_entry_from_stat(
+    name: String,
+    container_path: &Path,
+    stat: &FileStat,
+) -> ContainerFileEntry {
+    let kind = stat_to_kind(stat);
+    ContainerFileEntry {
+        name,
+        path: path_to_display(container_path),
+        kind,
+        origin: ContainerFileOrigin::Mount,
+        size: if kind == ContainerFileKind::File {
+            u64::try_from(stat.st_size).unwrap_or(0)
+        } else {
+            0
+        },
+        mode: stat.st_mode & 0o7777,
+        modified_at: format_mtime_stat(stat),
+        symlink_target: None,
     }
 }
 
@@ -193,6 +320,45 @@ fn io_errno(error: Errno) -> ContainerError {
 fn open_dir_fd(path: &Path) -> ContainerResult<OwnedFd> {
     open(path, OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC, Mode::empty())
         .map_err(io_errno)
+}
+
+fn open_mount_root(mount: &ContainerMountPoint, as_dir: bool) -> ContainerResult<OwnedFd> {
+    let base_flags = if as_dir {
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC
+    } else {
+        OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC
+    };
+    verified_mount_fd(mount, base_flags)
+}
+fn verified_mount_fd(mount: &ContainerMountPoint, base_flags: OFlag) -> ContainerResult<OwnedFd> {
+    match mount.policy {
+        MountRootPolicy::UnverifiedFailClosed => Err(ContainerError::Unsupported(
+            "host mount source identity could not be verified".to_string(),
+        )),
+        MountRootPolicy::Pinned { dev, ino } => {
+            let fd = crate::bundle::open_bind_source(&mount.source, false, base_flags)?;
+            let stat = fstat(&fd).map_err(io_errno)?;
+            if stat.st_dev != dev || stat.st_ino != ino {
+                return Err(ContainerError::Unsupported(
+                    "host mount source identity changed since container launch".to_string(),
+                ));
+            }
+            Ok(fd)
+        }
+        MountRootPolicy::StoppedNoFollow => {
+            crate::bundle::open_bind_source(&mount.source, false, base_flags)
+        }
+        MountRootPolicy::StoppedSystemTimezone => {
+            open(&mount.source, base_flags, Mode::empty()).map_err(io_errno)
+        }
+    }
+}
+
+/// Stat a bind-mount root while strictly enforcing [`MountRootPolicy`] (never
+/// leaking host metadata for unverified, identity-mismatched, or symlink-swapped
+/// mount roots).
+fn stat_mount_root(mount: &ContainerMountPoint) -> Option<FileStat> {
+    fstat(verified_mount_fd(mount, OFlag::O_PATH).ok()?).ok()
 }
 
 /// Safely open a regular file relative to `layer_root` without following any
@@ -212,16 +378,18 @@ fn open_layer_regular_file(layer_root: &Path, rel: &Path) -> ContainerResult<(Fi
 }
 
 /// Safely open a regular file inside a bind-mounted host directory, confining
-/// symlink resolution strictly inside `mount_root`.
-fn open_mount_regular_file(mount_root: &Path, rel: &Path) -> ContainerResult<(File, u64)> {
+/// symlink resolution strictly inside `mount.source` and verifying mount-root
+/// policy.
+fn open_mount_regular_file(
+    mount: &ContainerMountPoint,
+    rel: &Path,
+) -> ContainerResult<(File, u64)> {
     if rel.as_os_str().is_empty() {
-        // Single-file bind mount (`mount_root` itself is the file).
-        let fd =
-            open(mount_root, OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC, Mode::empty())
-                .map_err(io_errno)?;
+        // Single-file bind mount (`mount.source` itself is the file).
+        let fd = open_mount_root(mount, false)?;
         return verify_regular_fd(fd);
     }
-    let root_fd = open_dir_fd(mount_root)?;
+    let root_fd = open_mount_root(mount, true)?;
     let how = OpenHow::new()
         .flags(OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC)
         .mode(Mode::empty())
@@ -242,35 +410,36 @@ fn verify_regular_fd(fd: OwnedFd) -> ContainerResult<(File, u64)> {
 }
 
 enum LayerProbe {
-    Found {
-        host_path: PathBuf,
-        meta: std::fs::Metadata,
+    FoundDir {
+        dir_fd: OwnedFd,
         opaque: bool,
     },
+    FoundSymlink {
+        target: PathBuf,
+    },
+    FoundNonDir {
+        is_regular: bool,
+    },
     Whiteout,
-    /// A parent directory in this layer is opaque and does not contain the rest of the path.
+    /// A parent directory in this layer is opaque (or an intermediate component
+    /// is a non-directory shadowing lower layers) and hides lower layers.
     OpaqueMissing,
     Missing,
 }
 
-/// Probe `rel` inside a single layer without ever following symlinks.
+/// Probe `rel` inside a single layer strictly through `openat2(RESOLVE_BENEATH |
+/// RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)` file descriptors so a running
+/// container cannot race-swap an `upper/` directory with a host symlink.
 fn probe_layer_nofollow(layer_root: &Path, rel: &Path) -> LayerProbe {
-    if !layer_root.is_dir() {
+    let Ok(mut cur_dir_fd) = open_dir_fd(layer_root) else {
         return LayerProbe::Missing;
-    }
+    };
     if rel.as_os_str().is_empty() {
-        return match std::fs::symlink_metadata(layer_root) {
-            Ok(meta) if meta.is_dir() => LayerProbe::Found {
-                host_path: layer_root.to_path_buf(),
-                meta,
-                opaque: is_opaque_dir(layer_root),
-            },
-            _ => LayerProbe::Missing,
-        };
+        let opaque = is_opaque_dir_fd(&cur_dir_fd);
+        return LayerProbe::FoundDir { dir_fd: cur_dir_fd, opaque };
     }
 
-    let mut current = layer_root.to_path_buf();
-    let mut saw_opaque_ancestor = false;
+    let mut saw_opaque_ancestor = is_opaque_dir_fd(&cur_dir_fd);
     let components: Vec<&OsStr> = rel
         .components()
         .filter_map(|c| match c {
@@ -281,32 +450,56 @@ fn probe_layer_nofollow(layer_root: &Path, rel: &Path) -> LayerProbe {
 
     for (idx, part) in components.iter().enumerate() {
         let is_last = idx + 1 == components.len();
-        current.push(part);
-        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+        let Ok(path_fd) = open_beneath_opath(&cur_dir_fd, part) else {
             return if saw_opaque_ancestor {
                 LayerProbe::OpaqueMissing
             } else {
                 LayerProbe::Missing
             };
         };
-        if is_whiteout(&current, &meta) {
-            return LayerProbe::Whiteout;
-        }
-        if is_last {
-            let opaque = meta.is_dir() && is_opaque_dir(&current);
-            return LayerProbe::Found { host_path: current, meta, opaque };
-        }
-        if !meta.is_dir() {
-            // Intermediate component is a file or symlink (never traverse host symlink).
+        let Ok(stat) = fstat(&path_fd) else {
             return if saw_opaque_ancestor {
                 LayerProbe::OpaqueMissing
             } else {
                 LayerProbe::Missing
             };
+        };
+        if is_whiteout_entry(&cur_dir_fd, part, &stat) {
+            return LayerProbe::Whiteout;
         }
-        if is_opaque_dir(&current) {
-            saw_opaque_ancestor = true;
+        if stat_is_dir(&stat) {
+            let Ok(next_dir_fd) = open_beneath_dir(&cur_dir_fd, part) else {
+                return if saw_opaque_ancestor {
+                    LayerProbe::OpaqueMissing
+                } else {
+                    LayerProbe::Missing
+                };
+            };
+            let opaque = is_opaque_dir_fd(&next_dir_fd);
+            if is_last {
+                return LayerProbe::FoundDir {
+                    dir_fd: next_dir_fd,
+                    opaque: saw_opaque_ancestor || opaque,
+                };
+            }
+            if opaque {
+                saw_opaque_ancestor = true;
+            }
+            cur_dir_fd = next_dir_fd;
+            continue;
         }
+        if is_last {
+            if stat_is_symlink(&stat) {
+                return match readlink_opath_fd(&path_fd) {
+                    Ok(target) => LayerProbe::FoundSymlink { target },
+                    Err(_) => LayerProbe::Missing,
+                };
+            }
+            return LayerProbe::FoundNonDir { is_regular: stat_is_reg(&stat) };
+        }
+        // Intermediate component exists in this layer as a non-directory (file,
+        // symlink, fifo, etc.), which shadows any lower-layer directory at this path.
+        return LayerProbe::OpaqueMissing;
     }
 
     LayerProbe::Missing
@@ -382,27 +575,21 @@ impl ContainerFsView {
                 let rel = relative_from_root(&prefix);
                 for (layer_root, _) in self.layers_top_down() {
                     match probe_layer_nofollow(layer_root, &rel) {
-                        LayerProbe::Found { host_path, meta, opaque } => {
-                            if meta.file_type().is_symlink() {
-                                let link = std::fs::read_link(&host_path)?;
-                                let base = prefix.parent().unwrap_or_else(|| Path::new("/"));
-                                let mut combined =
-                                    if link.is_absolute() { link } else { base.join(&link) };
-                                for rem in &comps[idx + 1..] {
-                                    combined.push(rem);
-                                }
-                                target = normalize_container_path(&combined.to_string_lossy())?;
-                                hops += 1;
-                                continue 'restart;
+                        LayerProbe::FoundSymlink { target: link } => {
+                            let base = prefix.parent().unwrap_or_else(|| Path::new("/"));
+                            let mut combined =
+                                if link.is_absolute() { link } else { base.join(&link) };
+                            for rem in &comps[idx + 1..] {
+                                combined.push(rem);
                             }
-                            if !meta.is_dir() || opaque {
-                                break;
-                            }
-                            // Real directory in this layer: keep checking isn't needed for symlink
-                            // resolution because this prefix is definitely a directory.
-                            break;
+                            target = normalize_container_path(&combined.to_string_lossy())?;
+                            hops += 1;
+                            continue 'restart;
                         }
-                        LayerProbe::Whiteout | LayerProbe::OpaqueMissing => break,
+                        LayerProbe::FoundDir { .. }
+                        | LayerProbe::FoundNonDir { .. }
+                        | LayerProbe::Whiteout
+                        | LayerProbe::OpaqueMissing => break,
                         LayerProbe::Missing => continue,
                     }
                 }
@@ -428,72 +615,107 @@ impl ContainerFsView {
             return self.list_upper_changes(&dir_path, &rel);
         }
 
+        let mut seen: HashMap<String, ContainerFileEntry> = HashMap::new();
+        let mut scanned = 0;
         if let Some((mount, mount_rel)) = self.matching_mount(&dir_path) {
-            return self.list_mount_dir(&dir_path, &mount.source, &mount_rel);
+            let listing = match self.list_mount_dir(&dir_path, mount, &mount_rel) {
+                Ok(listing) => listing,
+                Err(ContainerError::Io(e))
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        && !mount_rel.as_os_str().is_empty() =>
+                {
+                    return self.finish_listing(&dir_path, seen, false, false);
+                }
+                Err(err) => return Err(err),
+            };
+            for entry in listing.entries {
+                seen.insert(entry.name.clone(), entry);
+            }
+            return self.finish_listing(&dir_path, seen, true, listing.truncated);
         }
 
-        let mut seen: HashMap<String, ContainerFileEntry> = HashMap::new();
         let mut hidden: HashSet<String> = HashSet::new();
         let mut dir_exists = dir_path == Path::new("/");
         let mut truncated = false;
 
-        for (layer_root, origin) in self.layers_top_down() {
+        'layers: for (layer_root, origin) in self.layers_top_down() {
             match probe_layer_nofollow(layer_root, &rel) {
-                LayerProbe::Found { host_path, meta, opaque } => {
-                    if !meta.is_dir() {
-                        if !dir_exists {
-                            return Err(ContainerError::Runtime(format!(
-                                "'{}' is not a directory",
-                                dir_path.display()
-                            )));
-                        }
-                        break;
-                    }
+                LayerProbe::FoundDir { dir_fd, opaque } => {
                     dir_exists = true;
-                    if let Ok(entries) = std::fs::read_dir(&host_path) {
-                        for item in entries.flatten() {
-                            let name = item.file_name().to_string_lossy().into_owned();
+                    let proc_dir = PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()));
+                    if let Ok(entries) = std::fs::read_dir(&proc_dir) {
+                        for item in entries {
+                            scanned += 1;
+                            if scanned > MAX_SCAN || seen.len() >= MAX_LIST_ENTRIES {
+                                truncated = true;
+                                break 'layers;
+                            }
+                            let Ok(item) = item else { continue };
+                            let raw_name = item.file_name();
+                            let name = raw_name.to_string_lossy().into_owned();
                             if seen.contains_key(&name) || hidden.contains(&name) {
                                 continue;
                             }
-                            let child_host = item.path();
-                            let Ok(child_meta) = std::fs::symlink_metadata(&child_host) else {
+                            let Ok(child_fd) = open_beneath_opath(&dir_fd, &raw_name) else {
                                 continue;
                             };
-                            if is_whiteout(&child_host, &child_meta) {
-                                hidden.insert(name);
+                            let Ok(child_stat) = fstat(&child_fd) else {
                                 continue;
-                            }
-                            if seen.len() >= MAX_LIST_ENTRIES {
-                                truncated = true;
+                            };
+                            if is_whiteout_entry(&dir_fd, &raw_name, &child_stat) {
+                                hidden.insert(name);
                                 continue;
                             }
                             let child_container = dir_path.join(&name);
                             seen.insert(
                                 name.clone(),
-                                make_entry(
+                                make_entry_from_stat(
                                     name,
                                     &child_container,
-                                    &child_host,
-                                    &child_meta,
+                                    &child_fd,
+                                    &child_stat,
                                     origin,
                                 ),
                             );
                         }
                     }
+                    drop(dir_fd);
                     if opaque {
                         break;
                     }
+                }
+                LayerProbe::FoundNonDir { .. } | LayerProbe::FoundSymlink { .. } => {
+                    if !dir_exists {
+                        return Err(ContainerError::Runtime(format!(
+                            "'{}' is not a directory",
+                            dir_path.display()
+                        )));
+                    }
+                    break;
                 }
                 LayerProbe::Whiteout | LayerProbe::OpaqueMissing => break,
                 LayerProbe::Missing => continue,
             }
         }
 
+        self.finish_listing(&dir_path, seen, dir_exists, truncated)
+    }
+
+    fn finish_listing(
+        &self,
+        dir_path: &Path,
+        mut seen: HashMap<String, ContainerFileEntry>,
+        mut dir_exists: bool,
+        mut truncated: bool,
+    ) -> ContainerResult<ContainerFileListResp> {
         // Surface bind mounts whose direct parent is `dir_path` (or whose ancestors
         // include `dir_path` so intermediate synthetic mount parent directories exist).
-        for m in &self.mounts {
-            if let Ok(rem) = m.target.strip_prefix(&dir_path) {
+        for (idx, m) in self.mounts.iter().enumerate() {
+            if idx >= MAX_SCAN {
+                truncated = true;
+                break;
+            }
+            if let Ok(rem) = m.target.strip_prefix(dir_path) {
                 let mut comps = rem.components();
                 let Some(Component::Normal(first)) = comps.next() else {
                     continue;
@@ -501,30 +723,32 @@ impl ContainerFsView {
                 dir_exists = true;
                 let name = first.to_string_lossy().into_owned();
                 let child_path = dir_path.join(&name);
+                if seen.len() >= MAX_LIST_ENTRIES && !seen.contains_key(&name) {
+                    truncated = true;
+                    continue;
+                }
                 if comps.next().is_none() {
-                    // Direct child is the mount point itself.
-                    if let Ok(meta) = std::fs::metadata(&m.source) {
+                    // Direct child is the mount point itself; inspect metadata
+                    // strictly under `m.policy` without bypassing verification.
+                    if let Some(stat) = stat_mount_root(m) {
                         seen.insert(
                             name.clone(),
-                            make_entry(
-                                name,
-                                &child_path,
-                                &m.source,
-                                &meta,
-                                ContainerFileOrigin::Mount,
-                            ),
+                            make_mount_root_entry_from_stat(name, &child_path, &stat),
                         );
                     } else {
-                        seen.entry(name.clone()).or_insert_with(|| ContainerFileEntry {
-                            name,
-                            path: path_to_display(&child_path),
-                            kind: ContainerFileKind::Directory,
-                            origin: ContainerFileOrigin::Mount,
-                            size: 0,
-                            mode: 0o755,
-                            modified_at: None,
-                            symlink_target: None,
-                        });
+                        seen.insert(
+                            name.clone(),
+                            ContainerFileEntry {
+                                name,
+                                path: path_to_display(&child_path),
+                                kind: ContainerFileKind::Directory,
+                                origin: ContainerFileOrigin::Mount,
+                                size: 0,
+                                mode: 0o755,
+                                modified_at: None,
+                                symlink_target: None,
+                            },
+                        );
                     }
                 } else {
                     seen.entry(name.clone()).or_insert_with(|| ContainerFileEntry {
@@ -550,8 +774,9 @@ impl ContainerFsView {
 
         let mut entries: Vec<ContainerFileEntry> = seen.into_values().collect();
         sort_entries(&mut entries);
+        truncated |= entries.len() >= MAX_LIST_ENTRIES;
         Ok(ContainerFileListResp {
-            path: path_to_display(&dir_path),
+            path: path_to_display(dir_path),
             truncated,
             entries,
         })
@@ -564,45 +789,59 @@ impl ContainerFsView {
     ) -> ContainerResult<ContainerFileListResp> {
         let mut entries = Vec::new();
         let mut truncated = false;
-        if let LayerProbe::Found { host_path, meta, .. } =
-            probe_layer_nofollow(&self.upper_dir, rel)
-            && meta.is_dir()
-            && let Ok(read_dir) = std::fs::read_dir(&host_path)
+        if self.matching_mount(dir_path).is_none()
+            && let LayerProbe::FoundDir { dir_fd, .. } = probe_layer_nofollow(&self.upper_dir, rel)
         {
-            for item in read_dir.flatten() {
-                if entries.len() >= MAX_LIST_ENTRIES {
-                    truncated = true;
-                    break;
-                }
-                let name = item.file_name().to_string_lossy().into_owned();
-                let child_host = item.path();
-                let Ok(child_meta) = std::fs::symlink_metadata(&child_host) else {
-                    continue;
-                };
-                let child_container = dir_path.join(&name);
-                if is_whiteout(&child_host, &child_meta) {
-                    entries.push(ContainerFileEntry {
-                        name,
-                        path: path_to_display(&child_container),
-                        kind: ContainerFileKind::Other,
-                        origin: ContainerFileOrigin::Whiteout,
-                        size: 0,
-                        mode: 0,
-                        modified_at: format_mtime(&child_meta),
-                        symlink_target: None,
-                    });
-                } else {
-                    entries.push(make_entry(
-                        name,
-                        &child_container,
-                        &child_host,
-                        &child_meta,
-                        ContainerFileOrigin::Upper,
-                    ));
+            let proc_dir = PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()));
+            if let Ok(read_dir) = std::fs::read_dir(&proc_dir) {
+                for (idx, item) in read_dir.enumerate() {
+                    if idx >= MAX_SCAN {
+                        truncated = true;
+                        break;
+                    }
+                    let Ok(item) = item else { continue };
+                    if entries.len() >= MAX_LIST_ENTRIES {
+                        truncated = true;
+                        break;
+                    }
+                    let raw_name = item.file_name();
+                    let name = raw_name.to_string_lossy().into_owned();
+                    let Ok(child_fd) = open_beneath_opath(&dir_fd, &raw_name) else {
+                        continue;
+                    };
+                    let Ok(child_stat) = fstat(&child_fd) else {
+                        continue;
+                    };
+                    let child_container = dir_path.join(&name);
+                    if self.matching_mount(&child_container).is_some() {
+                        continue;
+                    }
+                    if is_whiteout_entry(&dir_fd, &raw_name, &child_stat) {
+                        entries.push(ContainerFileEntry {
+                            name,
+                            path: path_to_display(&child_container),
+                            kind: ContainerFileKind::Other,
+                            origin: ContainerFileOrigin::Whiteout,
+                            size: 0,
+                            mode: 0,
+                            modified_at: format_mtime_stat(&child_stat),
+                            symlink_target: None,
+                        });
+                    } else {
+                        entries.push(make_entry_from_stat(
+                            name,
+                            &child_container,
+                            &child_fd,
+                            &child_stat,
+                            ContainerFileOrigin::Upper,
+                        ));
+                    }
                 }
             }
+            drop(dir_fd);
         }
         sort_entries(&mut entries);
+        truncated |= entries.len() >= MAX_LIST_ENTRIES;
         Ok(ContainerFileListResp {
             path: path_to_display(dir_path),
             truncated,
@@ -613,10 +852,10 @@ impl ContainerFsView {
     fn list_mount_dir(
         &self,
         dir_path: &Path,
-        mount_root: &Path,
+        mount: &ContainerMountPoint,
         mount_rel: &Path,
     ) -> ContainerResult<ContainerFileListResp> {
-        let root_fd = open_dir_fd(mount_root)?;
+        let root_fd = open_mount_root(mount, true)?;
         let dir_fd = if mount_rel.as_os_str().is_empty() {
             root_fd
         } else {
@@ -626,33 +865,39 @@ impl ContainerFsView {
                 .resolve(ResolveFlag::RESOLVE_IN_ROOT | ResolveFlag::RESOLVE_NO_MAGICLINKS);
             openat2(&root_fd, mount_rel, how).map_err(io_errno)?
         };
-        // Resolve the opened directory safely via /proc/self/fd/<fd> for listing.
-        use std::os::fd::AsRawFd as _;
         let proc_dir = PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()));
         let mut entries = Vec::new();
         let mut truncated = false;
-        for item in std::fs::read_dir(&proc_dir)? {
+        for (idx, item) in std::fs::read_dir(&proc_dir)?.enumerate() {
+            if idx >= MAX_SCAN {
+                truncated = true;
+                break;
+            }
             let Ok(item) = item else { continue };
             if entries.len() >= MAX_LIST_ENTRIES {
                 truncated = true;
                 break;
             }
-            let name = item.file_name().to_string_lossy().into_owned();
-            let child_host = item.path();
-            let Ok(meta) = std::fs::symlink_metadata(&child_host) else {
+            let raw_name = item.file_name();
+            let name = raw_name.to_string_lossy().into_owned();
+            let Ok(child_fd) = open_beneath_opath(&dir_fd, &raw_name) else {
+                continue;
+            };
+            let Ok(child_stat) = fstat(&child_fd) else {
                 continue;
             };
             let child_container = dir_path.join(&name);
-            entries.push(make_entry(
+            entries.push(make_entry_from_stat(
                 name,
                 &child_container,
-                &child_host,
-                &meta,
+                &child_fd,
+                &child_stat,
                 ContainerFileOrigin::Mount,
             ));
         }
         drop(dir_fd);
         sort_entries(&mut entries);
+        truncated |= entries.len() >= MAX_LIST_ENTRIES;
         Ok(ContainerFileListResp {
             path: path_to_display(dir_path),
             truncated,
@@ -779,7 +1024,7 @@ impl ContainerFsView {
     ) -> ContainerResult<(PathBuf, File, u64, ContainerFileOrigin)> {
         let file_path = self.resolve_virtual_path(raw_path, true)?;
         if let Some((mount, mount_rel)) = self.matching_mount(&file_path) {
-            let (file, size) = open_mount_regular_file(&mount.source, &mount_rel)?;
+            let (file, size) = open_mount_regular_file(mount, &mount_rel)?;
             return Ok((file_path, file, size, ContainerFileOrigin::Mount));
         }
 
@@ -790,15 +1035,17 @@ impl ContainerFsView {
 
         for (layer_root, origin) in self.layers_top_down() {
             match probe_layer_nofollow(layer_root, &rel) {
-                LayerProbe::Found { meta, .. } => {
-                    if !meta.is_file() {
-                        return Err(ContainerError::Unsupported(format!(
-                            "'{}' is not a regular file",
-                            file_path.display()
-                        )));
-                    }
+                LayerProbe::FoundNonDir { is_regular: true } => {
                     let (file, size) = open_layer_regular_file(layer_root, &rel)?;
                     return Ok((file_path, file, size, origin));
+                }
+                LayerProbe::FoundDir { .. }
+                | LayerProbe::FoundSymlink { .. }
+                | LayerProbe::FoundNonDir { is_regular: false } => {
+                    return Err(ContainerError::Unsupported(format!(
+                        "'{}' is not a regular file",
+                        file_path.display()
+                    )));
                 }
                 LayerProbe::Whiteout | LayerProbe::OpaqueMissing => break,
                 LayerProbe::Missing => continue,
@@ -862,7 +1109,7 @@ mod tests {
     };
 
     use super::{
-        ContainerFsView, ContainerMountPoint, OVERLAY_OPAQUE, OVERLAY_WHITEOUT,
+        ContainerFsView, ContainerMountPoint, MountRootPolicy, OVERLAY_OPAQUE, OVERLAY_WHITEOUT,
         normalize_container_path,
     };
 
@@ -965,7 +1212,11 @@ mod tests {
         let view = ContainerFsView {
             upper_dir: root.path().join("upper"),
             image_layers: vec![layer],
-            mounts: vec![ContainerMountPoint { source: mount_src, target: PathBuf::from("/data") }],
+            mounts: vec![ContainerMountPoint {
+                source: mount_src,
+                target: PathBuf::from("/data"),
+                policy: MountRootPolicy::StoppedNoFollow,
+            }],
         };
 
         let good = view.preview_file("/good-link").unwrap();
@@ -1012,5 +1263,142 @@ mod tests {
         assert_eq!(img.preview_kind, ContainerFilePreviewKind::Image);
         assert_eq!(img.mime, "image/png");
         assert!(img.base64.is_some());
+    }
+
+    #[test]
+    fn upper_file_shadows_lower_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let lower = root.path().join("lower");
+        let upper = root.path().join("upper");
+        fs::create_dir_all(lower.join("app/sub")).unwrap();
+        fs::write(lower.join("app/sub/secret.txt"), "lower-only").unwrap();
+        fs::create_dir_all(&upper).unwrap();
+        // Upper layer replaces `/app` directory with a regular file.
+        fs::write(upper.join("app"), "now-a-file").unwrap();
+
+        let view = ContainerFsView {
+            upper_dir: upper,
+            image_layers: vec![lower],
+            mounts: vec![],
+        };
+
+        assert_eq!(view.preview_file("/app").unwrap().text.as_deref(), Some("now-a-file"));
+        assert!(view.list_dir("/app/sub", false).is_err());
+        assert!(view.preview_file("/app/sub/secret.txt").is_err());
+    }
+
+    #[test]
+    fn nested_dir_under_opaque_upper_hides_lower_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let lower = root.path().join("lower");
+        let upper = root.path().join("upper");
+        fs::create_dir_all(lower.join("cfg/sub")).unwrap();
+        fs::write(lower.join("cfg/sub/old.txt"), "stale-lower").unwrap();
+        fs::create_dir_all(upper.join("cfg/sub")).unwrap();
+        fs::write(upper.join("cfg/sub/new.txt"), "fresh-upper").unwrap();
+        // Only parent `/cfg` is opaque; `/cfg/sub` itself has no opaque xattr.
+        if xattr::set(upper.join("cfg"), OVERLAY_OPAQUE, b"y").is_err() {
+            return;
+        }
+
+        let view = ContainerFsView {
+            upper_dir: upper,
+            image_layers: vec![lower],
+            mounts: vec![],
+        };
+
+        let listed = view.list_dir("/cfg/sub", false).unwrap();
+        let names: Vec<&str> = listed.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["new.txt"]);
+    }
+
+    #[test]
+    fn bind_sources_reject_swapped_ancestors_and_mask_nested_mounts() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("parent/data");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("cache"), "secret").unwrap();
+        let view = ContainerFsView {
+            upper_dir: root.path().join("parent"),
+            image_layers: vec![],
+            mounts: vec![
+                ContainerMountPoint {
+                    source: src.clone(),
+                    target: "/data".into(),
+                    policy: MountRootPolicy::StoppedNoFollow,
+                },
+                ContainerMountPoint {
+                    source: PathBuf::new(),
+                    target: "/data/cache".into(),
+                    policy: MountRootPolicy::UnverifiedFailClosed,
+                },
+            ],
+        };
+        assert!(view.list_dir("/", true).unwrap().entries.is_empty());
+        assert!(view.open_file("/data/cache").is_err());
+        assert_eq!(
+            view.list_dir("/data", false).unwrap().entries[0].kind,
+            super::ContainerFileKind::Directory
+        );
+        fs::rename(root.path().join("parent"), root.path().join("other")).unwrap();
+        std::os::unix::fs::symlink("other", root.path().join("parent")).unwrap();
+        assert!(view.list_dir("/data", false).is_err());
+        assert!(
+            crate::bundle::open_bind_source(&src.join("new"), true, nix::fcntl::OFlag::O_PATH)
+                .is_err()
+        );
+        assert!(!src.join("new").exists());
+    }
+
+    #[test]
+    fn synthetic_entries_are_bounded() {
+        let view = ContainerFsView {
+            upper_dir: PathBuf::new(),
+            image_layers: vec![],
+            mounts: (0..=super::MAX_LIST_ENTRIES)
+                .map(|i| ContainerMountPoint {
+                    source: PathBuf::new(),
+                    target: format!("/m{i}").into(),
+                    policy: MountRootPolicy::UnverifiedFailClosed,
+                })
+                .collect(),
+        };
+        let listing = view.list_dir("/", false).unwrap();
+        assert!(listing.truncated);
+        assert_eq!(listing.entries.len(), super::MAX_LIST_ENTRIES);
+    }
+
+    #[test]
+    fn mount_root_identity_mismatch_is_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let mount_src = root.path().join("mnt");
+        fs::create_dir_all(&mount_src).unwrap();
+        fs::write(mount_src.join("a.txt"), "hello").unwrap();
+
+        let view = ContainerFsView {
+            upper_dir: root.path().join("upper"),
+            image_layers: vec![],
+            mounts: vec![ContainerMountPoint {
+                source: mount_src.clone(),
+                target: PathBuf::from("/data"),
+                policy: MountRootPolicy::Pinned { dev: u64::MAX, ino: u64::MAX },
+            }],
+        };
+
+        assert!(view.list_dir("/data", false).is_err());
+        assert!(view.preview_file("/data/a.txt").is_err());
+
+        // Missing identity on a running container fails closed.
+        let unverified = ContainerFsView {
+            upper_dir: root.path().join("upper"),
+            image_layers: vec![],
+            mounts: vec![ContainerMountPoint {
+                source: mount_src,
+                target: PathBuf::from("/data"),
+                policy: MountRootPolicy::UnverifiedFailClosed,
+            }],
+        };
+        assert!(unverified.list_dir("/data", false).is_err());
+        assert!(unverified.preview_file("/data/a.txt").is_err());
     }
 }

@@ -55,9 +55,10 @@ async fn listen_task_event(
     State(state): State<LandscapeApp>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| {
-        handle_socket(socket, state.container_service.pull_manager.get_event_sock())
-    })
+    // Subscribe before acknowledging the upgrade so an immediate HTTP
+    // snapshot cannot race registration of this receiver.
+    let events = state.container_service.pull_manager.get_event_sock();
+    ws.on_upgrade(move |socket| handle_socket(socket, events))
 }
 
 async fn handle_socket(
