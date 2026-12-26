@@ -242,10 +242,12 @@ where
     S: AsyncRead + Unpin,
 {
     let mut len_bytes = [0u8; 2];
-    match stream.read_exact(&mut len_bytes).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
+    let n = stream.read(&mut len_bytes).await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n < len_bytes.len() {
+        stream.read_exact(&mut len_bytes[n..]).await?;
     }
 
     let len = usize::from(u16::from_be_bytes(len_bytes));
@@ -270,8 +272,11 @@ where
         ));
     }
 
-    stream.write_all(&(payload.len() as u16).to_be_bytes()).await?;
-    stream.write_all(payload).await?;
+    // Offer both slices in one vectored write so a tiny prefix doesn't
+    // leave the payload waiting for a delayed ACK.
+    let prefix = (payload.len() as u16).to_be_bytes();
+    let mut frame = bytes::Buf::chain(prefix.as_slice(), payload);
+    stream.write_all_buf(&mut frame).await?;
     stream.flush().await
 }
 
@@ -887,6 +892,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_frame_accepts_a_split_length_prefix() {
+        let mut input = b"\x00".as_slice().chain(b"\x03abc".as_slice());
+        assert_eq!(read_frame(&mut input).await.unwrap().unwrap(), b"abc");
+    }
+
+    #[tokio::test]
+    async fn read_frame_rejects_a_truncated_length_prefix() {
+        let mut input = &[0x01][..];
+        let err = read_frame(&mut input).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
     async fn read_frame_rejects_zero_length_and_truncated_payloads() {
         let (mut client, mut server) = duplex(64);
         client.write_all(&[0x00, 0x00]).await.unwrap();
@@ -903,6 +921,68 @@ mod tests {
         let mut buffer = Vec::new();
         write_frame(&mut buffer, b"abc").await.unwrap();
         assert_eq!(buffer, vec![0x00, 0x03, b'a', b'b', b'c']);
+    }
+
+    #[tokio::test]
+    async fn write_frame_offers_prefix_and_payload_in_one_vectored_write() {
+        struct RecordingWriter {
+            calls: usize,
+        }
+
+        impl AsyncWrite for RecordingWriter {
+            fn is_write_vectored(&self) -> bool {
+                true
+            }
+
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                panic!("expected a vectored write")
+            }
+
+            fn poll_write_vectored(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                bufs: &[io::IoSlice<'_>],
+            ) -> Poll<io::Result<usize>> {
+                self.calls += 1;
+                assert_eq!(bufs.len(), 2);
+                assert_eq!(&bufs[0][..], &[0, 3]);
+                assert_eq!(&bufs[1][..], b"abc");
+                Poll::Ready(Ok(bufs.iter().map(|buf| buf.len()).sum()))
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let mut writer = RecordingWriter { calls: 0 };
+        write_frame(&mut writer, b"abc").await.unwrap();
+        assert_eq!(writer.calls, 1);
+    }
+
+    #[tokio::test]
+    async fn write_frame_resumes_short_writes_in_the_prefix_and_payload() {
+        for capacity in [1, 3] {
+            let (mut reader, server) = duplex(capacity);
+            let (_, mut writer) = tokio::io::split(server);
+            assert!(writer.is_write_vectored());
+            let mut bytes = Vec::new();
+            let (write, read) = tokio::join!(
+                async move { write_frame(&mut writer, b"abcdef").await },
+                reader.read_to_end(&mut bytes)
+            );
+            write.unwrap();
+            read.unwrap();
+            assert_eq!(bytes, b"\x00\x06abcdef");
+        }
     }
 
     #[tokio::test]
