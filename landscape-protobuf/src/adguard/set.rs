@@ -14,7 +14,10 @@ use std::{
 
 use landscape_common::domain::geo::GEO_SITE_EXCEPTION_ATTRIBUTE;
 
-use super::{DomainMatchType, GeoError, GeoSiteFileConfig, check_cancelled};
+use super::{
+    AdguardNegativeRules, DomainMatchType, GeoError, GeoSiteFileConfig, check_cancelled,
+    wildcard::Wildcard,
+};
 
 const PAGE_SIZE: usize = 32 * 1024;
 const EMPTY: usize = usize::MAX;
@@ -185,15 +188,13 @@ impl RuleSet {
         self.pages.iter().flat_map(|page| page_keys(page).map(|(_, key)| key))
     }
 
-    /// Return a new set retaining entries not present in `excluded`, in insertion order.
-    pub(super) fn without(&self, excluded: &RuleSet) -> RuleSet {
-        let mut filtered = RuleSet::default();
-        for key in self.iter() {
+    /// Insert the entries of `other` not present in `excluded`, in insertion order.
+    pub(super) fn extend_without(&mut self, other: &RuleSet, excluded: &RuleSet) {
+        for key in other.iter() {
             if !excluded.contains(key.full, key.domain) {
-                filtered.insert(key.full, key.domain);
+                self.insert(key.full, key.domain);
             }
         }
-        filtered
     }
 
     /// The insertion log doubles as the queue for multi-domain hosts lines.
@@ -213,15 +214,19 @@ impl RuleSet {
     /// before releasing each page into the output `Vec`.
     pub(super) fn into_rules_with_exceptions(
         self,
-        exceptions: &RuleSet,
+        wildcards: &[Wildcard],
+        negative_rules: &AdguardNegativeRules,
         should_stop: &dyn Fn() -> bool,
     ) -> Result<Vec<GeoSiteFileConfig>, GeoError> {
+        let exceptions = &negative_rules.exceptions;
         let mut partial_offsets = Vec::new();
-        if !exceptions.is_empty() && self.has_domain {
+        if !exceptions.is_empty() && (self.has_domain || !wildcards.is_empty()) {
             for (page_index, page) in exceptions.pages.iter().enumerate() {
                 for (pos, key) in page_keys(page) {
                     check_cancelled(should_stop)?;
-                    if self.covers_domain(key.domain) {
+                    if self.covers_domain(key.domain)
+                        || wildcards.iter().any(|wildcard| wildcard.reaches(key.domain))
+                    {
                         partial_offsets.push(page_index * PAGE_SIZE + pos);
                     }
                 }
@@ -229,15 +234,21 @@ impl RuleSet {
         }
 
         drop(self.slots);
-        let mut rules = Vec::with_capacity(self.len + partial_offsets.len());
+        let mut rules = Vec::with_capacity(self.len + wildcards.len() + partial_offsets.len());
         for page in self.pages {
             check_cancelled(should_stop)?;
             rules.extend(page_keys(&page).map(|(_, key)| key.into_config()));
         }
+        rules.extend(wildcards.iter().map(Wildcard::to_config));
+        let has_rules = !rules.is_empty();
         for offset in partial_offsets {
             check_cancelled(should_stop)?;
             let page = &exceptions.pages[offset / PAGE_SIZE];
             rules.push(Key::read(&page[offset % PAGE_SIZE..]).into_exception_config());
+        }
+        if has_rules {
+            let exceptions = &negative_rules.wildcard_exceptions.rules;
+            rules.extend(exceptions.iter().map(Wildcard::to_exception_config));
         }
         Ok(rules)
     }

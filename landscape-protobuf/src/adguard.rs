@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     io::{BufRead, Cursor},
     net::Ipv4Addr,
 };
@@ -7,8 +8,10 @@ use landscape_common::domain::dns::rule::DomainMatchType;
 use landscape_common::domain::geo::{GeoError, GeoServiceError, GeoSiteFileConfig};
 
 mod set;
+mod wildcard;
 
 use set::RuleSet;
+use wildcard::{Wildcard, WildcardExceptions, WildcardSet, is_valid_wildcard, parent_domain};
 
 const MAX_DOMAIN_LEN: usize = 253;
 
@@ -17,8 +20,11 @@ const MAX_DOMAIN_LEN: usize = 253;
 pub struct AdguardNegativeRules {
     /// Active `@@` rules, deduplicated in first-seen order.
     exceptions: RuleSet,
-    /// Blocking rules turned off by `$badfilter`.
-    disabled: RuleSet,
+    wildcard_exceptions: WildcardExceptions,
+    /// Blocking rules turned off by `$badfilter`, which only applies to rules
+    /// that agree on `$important`. The second set holds those that have it.
+    disabled: [RuleSet; 2],
+    disabled_wildcards: [WildcardSet; 2],
 }
 
 fn modifier_name(modifier: &str) -> Option<&str> {
@@ -53,6 +59,10 @@ fn modifiers_are_dns_safe(modifiers: &str, allow_badfilter: bool) -> bool {
     })
 }
 
+fn is_important(modifiers: Option<&str>) -> bool {
+    modifiers.is_some_and(|m| m.split(',').any(|part| modifier_name(part) == Some("important")))
+}
+
 fn hosts_domains(line: &str) -> Option<&str> {
     if !line.starts_with(['0', '1', ':']) {
         return None;
@@ -64,24 +74,30 @@ fn hosts_domains(line: &str) -> Option<&str> {
     Some(rest.split_once('#').map_or(rest, |(before, _)| before))
 }
 
-fn parse_domain_and_modifiers(line: &str) -> Option<(&str, Option<&str>)> {
-    let domain_end = line.find(['^', '$']).unwrap_or(line.len());
-    let domain = &line[..domain_end];
+/// `anchored` tells whether the rule started with `||` or `|`. A final `|`
+/// without `^` only counts for exceptions, where it cannot block too much.
+fn parse_domain_and_modifiers(
+    line: &str,
+    anchored: bool,
+    exception: bool,
+) -> Option<(&str, Option<&str>)> {
+    let domain_end = line.find(['^', '$', '|']).unwrap_or(line.len());
+    let (domain, rest) = line.split_at(domain_end);
+    let after_end = match rest.strip_prefix('^') {
+        // A hostname always ends at `^`, so an end anchor adds nothing.
+        Some(rest) => Some(rest.strip_prefix('|').unwrap_or(rest)),
+        None if exception => rest.strip_prefix('|'),
+        None => None,
+    };
 
-    if !is_valid_dns_domain(domain) {
+    // Without an end or a final `*`, the text after a `*` may belong to a path.
+    let covers_hostname = anchored && (after_end.is_some() || domain.ends_with('*'));
+    if !is_valid_dns_domain(domain) && !is_valid_wildcard(domain, covers_hostname) {
         return None;
     }
 
-    let modifiers = if domain_end < line.len() && line.as_bytes()[domain_end] == b'^' {
-        let after_caret = &line[domain_end + 1..];
-        // A hostname always ends at `^`, so an end anchor adds nothing.
-        let after_caret = after_caret.strip_prefix('|').unwrap_or(after_caret);
-        if after_caret.is_empty() { None } else { Some(after_caret.strip_prefix('$')?) }
-    } else if domain_end < line.len() && line.as_bytes()[domain_end] == b'$' {
-        Some(&line[domain_end + 1..])
-    } else {
-        None
-    };
+    let rest = after_end.unwrap_or(rest);
+    let modifiers = if rest.is_empty() { None } else { Some(rest.strip_prefix('$')?) };
 
     if modifiers == Some("") {
         return None;
@@ -101,23 +117,38 @@ fn parse_bare_domain_rule(line: &str) -> Option<(&str, Option<&str>)> {
         None => (line, None),
     };
 
-    is_valid_dns_domain(domain).then_some((domain, modifiers))
+    (is_valid_dns_domain(domain) || is_valid_wildcard(domain, false)).then_some((domain, modifiers))
+}
+
+struct HostnameRule<'a> {
+    full: bool,
+    pattern: Cow<'a, str>,
+    important: bool,
 }
 
 /// Parse a negative rule that covers whole hostnames. Rules narrowed by a path
 /// or by a request-context modifier have no DNS equivalent and yield `None`.
 /// Input lines are already ASCII-lowercased.
-fn parse_adguard_hostname_rule(line: &str) -> Option<(bool, &str)> {
-    let (full, line) = if let Some(rest) = line.strip_prefix("||") {
-        (false, rest)
+fn parse_adguard_hostname_rule(line: &str, exception: bool) -> Option<HostnameRule<'_>> {
+    let (full, anchored, line) = if let Some(rest) = line.strip_prefix("||") {
+        (false, true, rest)
     } else if let Some(rest) = line.strip_prefix('|') {
         // A single `|` anchors the start of the hostname, excluding subdomains.
-        (true, rest)
+        (true, true, rest)
     } else {
-        (false, line)
+        (false, false, line)
     };
-    let (domain, modifiers) = parse_domain_and_modifiers(line)?;
-    modifiers.is_none_or(|m| modifiers_are_dns_safe(m, true)).then_some((full, domain))
+    let (domain, modifiers) = parse_domain_and_modifiers(line, anchored, exception)?;
+    if !modifiers.is_none_or(|m| modifiers_are_dns_safe(m, true)) {
+        return None;
+    }
+    let pattern = if exception && !anchored && domain.contains('*') && !domain.starts_with('*') {
+        // Without an anchor the match may start inside a label.
+        format!("*{domain}").into()
+    } else {
+        domain.into()
+    };
+    Some(HostnameRule { full, pattern, important: is_important(modifiers) })
 }
 
 fn is_valid_dns_domain(domain: &str) -> bool {
@@ -172,12 +203,14 @@ fn read_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> Result<bool, GeoE
 /// Conversion rules:
 /// - `||domain^` -> Domain match (subdomain-aware)
 /// - `||domain^$important` -> Domain match
+/// - `|domain^` -> Full exact match
 /// - resource/request-context/rewrite modifiers -> skipped
 /// - `0.0.0.0 domain` / `127.0.0.1 domain` / `:: domain` / `::1 domain` -> Full exact match
 /// - Bare domain lines (e.g. "example.com") -> Domain match
+/// - `*` in any of these except hosts lines -> Regex match
 /// - `@@...` -> removes the rules it fully covers; an exception for part of a
 ///   kept rule is emitted with [`landscape_common::domain::geo::GEO_SITE_EXCEPTION_ATTRIBUTE`]
-/// - `$badfilter` -> removes the rule it repeats
+/// - `$badfilter` -> removes the rule it repeats, `$important` included
 /// - Rules with paths -> skipped
 /// - Cosmetic/regex rules -> skipped
 /// - Comments (`!`/`#`) and rules shorter than 4 chars -> skipped
@@ -190,7 +223,7 @@ pub fn parse_adguard_rules_with(
     should_stop: &dyn Fn() -> bool,
 ) -> Result<Vec<GeoSiteFileConfig>, GeoError> {
     let negative_rules = parse_adguard_negative_rules(Cursor::new(contents), should_stop)?;
-    let (seen, exceptions) = {
+    let (seen, wildcards, negative_rules) = {
         let mut stream = stream_adguard_rules(Cursor::new(contents), negative_rules, should_stop);
         loop {
             check_cancelled(should_stop)?;
@@ -198,9 +231,9 @@ pub fn parse_adguard_rules_with(
                 break;
             }
         }
-        (stream.seen, stream.negative_rules.exceptions)
+        (stream.seen, stream.wildcards.into_compilable_or_skip(), stream.negative_rules)
     };
-    seen.into_rules_with_exceptions(&exceptions, should_stop)
+    seen.into_rules_with_exceptions(&wildcards, &negative_rules, should_stop)
 }
 
 /// First pass for AdGuard input: collect only rules that can cancel positive
@@ -215,9 +248,13 @@ where
     F: Fn() -> bool,
 {
     let mut line_bytes = Vec::new();
-    let mut raw_exceptions = RuleSet::default();
-    let mut disabled_exceptions = RuleSet::default();
-    let mut disabled = RuleSet::default();
+    // Without and with `$important`.
+    let mut raw_exceptions = <[RuleSet; 2]>::default();
+    let mut disabled_exceptions = <[RuleSet; 2]>::default();
+    let mut disabled = <[RuleSet; 2]>::default();
+    let mut raw_wildcard_exceptions = <[WildcardSet; 2]>::default();
+    let mut disabled_wildcard_exceptions = <[WildcardSet; 2]>::default();
+    let mut disabled_wildcards = <[WildcardSet; 2]>::default();
     loop {
         check_cancelled(&should_stop)?;
         if !read_line(&mut reader, &mut line_bytes)? {
@@ -241,32 +278,64 @@ where
         if !exception && !badfilter {
             continue;
         }
-        let Some((full, domain)) = parse_adguard_hostname_rule(pattern) else {
+        let Some(rule) = parse_adguard_hostname_rule(pattern, exception) else {
             continue;
         };
-        match (exception, badfilter) {
-            (true, true) => disabled_exceptions.insert(full, domain.as_bytes()),
-            (true, false) => raw_exceptions.insert(full, domain.as_bytes()),
-            (false, _) => disabled.insert(full, domain.as_bytes()),
+        let important = usize::from(rule.important);
+        if rule.pattern.contains('*') {
+            let wildcards = match (exception, badfilter) {
+                (true, true) => &mut disabled_wildcard_exceptions,
+                (true, false) => &mut raw_wildcard_exceptions,
+                (false, _) => &mut disabled_wildcards,
+            };
+            wildcards[important].insert(rule.full, &rule.pattern);
+            continue;
         }
+        let rules = match (exception, badfilter) {
+            (true, true) => &mut disabled_exceptions,
+            (true, false) => &mut raw_exceptions,
+            (false, _) => &mut disabled,
+        };
+        rules[important].insert(rule.full, rule.pattern.as_bytes());
     }
-    let exceptions = if disabled_exceptions.is_empty() {
-        raw_exceptions
-    } else {
-        raw_exceptions.without(&disabled_exceptions)
-    };
-    Ok(AdguardNegativeRules { exceptions, disabled })
+    let mut exceptions = RuleSet::default();
+    for (raw, disabled) in raw_exceptions.iter().zip(&disabled_exceptions) {
+        exceptions.extend_without(raw, disabled);
+    }
+    let mut wildcard_exceptions = WildcardSet::default();
+    for (mut raw, disabled) in
+        raw_wildcard_exceptions.into_iter().zip(&disabled_wildcard_exceptions)
+    {
+        raw.remove_all(disabled);
+        wildcard_exceptions.append(raw);
+    }
+    let wildcard_exceptions = WildcardExceptions::new(wildcard_exceptions).map_err(|reason| {
+        GeoError::Service(GeoServiceError::raw_dat_read_failed(format_args!(
+            "adguard exceptions rejected: {reason}"
+        )))
+    })?;
+    Ok(AdguardNegativeRules {
+        exceptions,
+        wildcard_exceptions,
+        disabled,
+        disabled_wildcards,
+    })
 }
 
 /// Second pass for AdGuard input. Positive rules are parsed and emitted one at
 /// a time while applying the negative rules and deduplication, followed by the
-/// exceptions for part of an emitted rule.
+/// wildcard rules and the exceptions for part of an emitted rule.
 pub struct AdguardRuleStream<R, F> {
     reader: R,
     negative_rules: AdguardNegativeRules,
     seen: RuleSet,
     seen_offset: usize,
     exception_offset: usize,
+    /// Collected until the end of the input, then moved to `compiled_wildcards`.
+    wildcards: WildcardSet,
+    compiled_wildcards: Vec<Wildcard>,
+    wildcard_offset: usize,
+    wildcard_exception_offset: usize,
     should_stop: F,
     line_bytes: Vec<u8>,
     eof: bool,
@@ -288,6 +357,10 @@ where
         seen: RuleSet::default(),
         seen_offset: 0,
         exception_offset: 0,
+        wildcards: WildcardSet::default(),
+        compiled_wildcards: Vec::new(),
+        wildcard_offset: 0,
+        wildcard_exception_offset: 0,
         should_stop,
         line_bytes: Vec::new(),
         eof: false,
@@ -306,12 +379,14 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
         let line = String::from_utf8_lossy(&self.line_bytes);
         let negative_rules = &self.negative_rules;
         let seen = &mut self.seen;
-        let mut consider = |full: bool, domain: &str| {
+        let mut consider = |full: bool, domain: &str, important: bool| {
             let bytes = domain.as_bytes();
             let fully_excepted = !negative_rules.exceptions.is_empty()
                 && ((full && negative_rules.exceptions.contains(true, bytes))
-                    || negative_rules.exceptions.covers_domain(bytes));
-            if !negative_rules.disabled.contains(full, bytes) && !fully_excepted {
+                    || negative_rules.exceptions.covers_domain(bytes))
+                || negative_rules.wildcard_exceptions.cover(full, domain);
+            let disabled = &negative_rules.disabled[usize::from(important)];
+            if !disabled.contains(full, bytes) && !fully_excepted {
                 seen.insert(full, bytes);
             }
         };
@@ -320,11 +395,22 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
                 for domain in domains.split_ascii_whitespace() {
                     check_cancelled(&self.should_stop)?;
                     if is_valid_dns_domain(domain) {
-                        consider(true, domain);
+                        consider(true, domain, false);
                     }
                 }
             }
-            Some(Candidates::Domain(domain)) => consider(false, domain),
+            Some(Candidates::Domain { full, pattern, important }) if pattern.contains('*') => {
+                if !negative_rules.disabled_wildcards[usize::from(important)]
+                    .contains(full, pattern)
+                    && !negative_rules.exceptions.covers_domain(parent_domain(pattern).as_bytes())
+                    && !negative_rules.wildcard_exceptions.cover(full, pattern)
+                {
+                    self.wildcards.insert(full, pattern);
+                }
+            }
+            Some(Candidates::Domain { full, pattern, important }) => {
+                consider(full, pattern, important)
+            }
             None => {}
         }
         Ok(true)
@@ -333,11 +419,19 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
     fn next_partial_exception(&mut self) -> Result<Option<GeoSiteFileConfig>, GeoError> {
         while let Some(key) = self.negative_rules.exceptions.next_key(&mut self.exception_offset) {
             check_cancelled(&self.should_stop)?;
-            if self.seen.covers_domain(key.domain) {
+            if self.seen.covers_domain(key.domain)
+                || self.compiled_wildcards.iter().any(|wildcard| wildcard.reaches(key.domain))
+            {
                 return Ok(Some(key.into_exception_config()));
             }
         }
-        Ok(None)
+        if self.seen.is_empty() && self.compiled_wildcards.is_empty() {
+            return Ok(None);
+        }
+        let exception =
+            self.negative_rules.wildcard_exceptions.rules.get(self.wildcard_exception_offset);
+        self.wildcard_exception_offset += 1;
+        Ok(exception.map(Wildcard::to_exception_config))
     }
 
     fn next_rule(&mut self) -> Result<Option<GeoSiteFileConfig>, GeoError> {
@@ -347,11 +441,17 @@ impl<R: BufRead, F: Fn() -> bool> AdguardRuleStream<R, F> {
                 return Ok(Some(key.into_config()));
             }
             if self.eof {
+                if let Some(wildcard) = self.compiled_wildcards.get(self.wildcard_offset) {
+                    self.wildcard_offset += 1;
+                    return Ok(Some(wildcard.to_config()));
+                }
                 return self.next_partial_exception();
             }
             if !self.read_candidates()? {
                 self.eof = true;
-                self.negative_rules.disabled = RuleSet::default();
+                self.negative_rules.disabled = Default::default();
+                self.compiled_wildcards =
+                    std::mem::take(&mut self.wildcards).into_compilable_or_skip();
             }
         }
     }
@@ -379,7 +479,7 @@ fn preprocess_adguard_line(line: &str) -> Option<&str> {
 }
 
 enum Candidates<'a> {
-    Domain(&'a str),
+    Domain { full: bool, pattern: &'a str, important: bool },
     Hosts(&'a str),
 }
 
@@ -396,10 +496,16 @@ fn parse_candidates(line: &str) -> Option<Candidates<'_>> {
 
     // Rules for one exact URL (`|https://host|`) fit neither form: a DNS rule
     // would block every path on the host.
-    let (domain, modifiers) = if let Some(rest) = line.strip_prefix("||") {
-        parse_domain_and_modifiers(rest)?
+    let (full, (pattern, modifiers)) = if let Some(rest) = line.strip_prefix("||") {
+        (false, parse_domain_and_modifiers(rest, true, false)?)
+    } else if let Some(rest) = line.strip_prefix('|') {
+        // Without `^` this is a prefix, not a whole hostname.
+        if !rest.contains('^') {
+            return None;
+        }
+        (true, parse_domain_and_modifiers(rest, true, false)?)
     } else {
-        parse_bare_domain_rule(line)?
+        (false, parse_bare_domain_rule(line)?)
     };
     if let Some(modifiers) = modifiers
         && (!modifiers_are_dns_safe(modifiers, false)
@@ -407,7 +513,7 @@ fn parse_candidates(line: &str) -> Option<Candidates<'_>> {
     {
         return None;
     }
-    Some(Candidates::Domain(domain))
+    Some(Candidates::Domain { full, pattern, important: is_important(modifiers) })
 }
 
 #[cfg(test)]
@@ -518,8 +624,8 @@ mod tests {
                       seven.test$third-party,~bAdFiLtEr\n\
                       seven.test\n";
         let negatives = parse_adguard_negative_rules(Cursor::new(input), || false).unwrap();
-        assert_eq!(negatives.disabled.len(), 1);
-        assert!(negatives.disabled.contains(false, b"four.test"));
+        assert_eq!(negatives.disabled[0].len(), 1);
+        assert!(negatives.disabled[0].contains(false, b"four.test"));
         let actual: Vec<_> =
             parse_adguard_rules(input).into_iter().map(|rule| rule.value).collect();
         assert_eq!(actual, ["one.test", "five.test", "six.test", "seven.test"]);
@@ -909,7 +1015,6 @@ user@domain.com
 example..com
 -example.com
 example-.com
-*.example.com
 example.com.
 example.com|$important
 valid-example.com
@@ -924,15 +1029,13 @@ sub.valid-example.com
         assert!(!domains.contains(&"example..com"));
         assert!(!domains.contains(&"-example.com"));
         assert!(!domains.contains(&"example-.com"));
-        assert!(!domains.contains(&"*.example.com"));
         assert!(!domains.contains(&"example.com."));
         assert!(!domains.contains(&"example.com|$important"));
     }
 
     #[test]
     fn parse_adguard_rejects_invalid_domain_rule_syntax() {
-        let input = b"||*.example.com^
-||example..com^
+        let input = b"||example..com^
 ||-example.com^
 ||example-.com^
 ||example.com^foo
@@ -946,17 +1049,171 @@ sub.valid-example.com
     }
 
     #[test]
-    fn parse_adguard_skips_wildcard_domain_rules() {
-        let input = b"||*serror*.wo.com.cn^
-||*.example.com^
-*serror*.wo.com.cn
-*.example.com
-||valid.wo.com.cn^
-";
-        let result = parse_adguard_rules(input);
-        let domains: Vec<&str> = result.iter().map(|d| d.value.as_str()).collect();
+    fn wildcards_become_regexes_only_when_they_describe_hostnames() {
+        let (blocks, exceptions) = parse(
+            "||valid.wo.com.cn^\n||*serror*.wo.com.cn^\n||Ads*.example.com^$important\n\
+             ||ads*.example.com^|\n||matomo.*.vn^\n||api*.cn^\n||tracker*\n||cdn*.example.com\n\
+             *.bare.example.com\nlog*-x.bare.example.com\n\
+             ! File names, paths, addresses, match-all and request rules.\n\
+             *.zip\nbanner*\n||cdn*.js\n||example.com*banner\n||example.com/ads*^\n||*^\n||*.*^\n\
+             ||192.168.*^\n||ads.*.^\n||a..b*^\n||img*.example.com^$image\n0.0.0.0 h*.example.com",
+        );
+        assert_eq!(
+            blocks,
+            [
+                r"Domain:valid.wo.com.cn",
+                r"Regex:\.bare\.example\.com$",
+                r"Regex:serror[a-z0-9_.-]*\.wo\.com\.cn$",
+                r"Regex:(^|\.)ads[a-z0-9_.-]*\.example\.com$",
+                r"Regex:(^|\.)api[a-z0-9_.-]*\.cn$",
+                r"Regex:(^|\.)cdn[a-z0-9_.-]*\.example\.com$",
+                r"Regex:(^|\.)log[a-z0-9_.-]*-x\.bare\.example\.com$",
+                r"Regex:(^|\.)matomo\.[a-z0-9_.-]*\.vn$",
+                r"Regex:(^|\.)tracker[a-z0-9_.-]*$",
+            ]
+        );
+        assert!(exceptions.is_empty());
+    }
 
-        assert_eq!(domains, vec!["valid.wo.com.cn"]);
+    #[test]
+    fn wildcards_and_exceptions_apply_to_each_other() {
+        for (input, blocks, exceptions) in [
+            // A wildcard exception for part of a plain rule.
+            (
+                "||ads.com^\n@@||static-v*.ads.com^|",
+                vec!["Domain:ads.com"],
+                vec![r"Regex:(^|\.)static-v[a-z0-9_.-]*\.ads\.com$"],
+            ),
+            (
+                "||ads.com^\n@@|cdn*.ads.com^",
+                vec!["Domain:ads.com"],
+                vec![r"Regex:^cdn[a-z0-9_.-]*\.ads\.com$"],
+            ),
+            // Plain exceptions within reach of a wildcard, and one out of reach.
+            (
+                "||ads*.x.com^\n@@||ads1.x.com^\n@@||good.ads2.x.com^\n@@||ads.y.com^\n@@|x.com^",
+                vec![r"Regex:(^|\.)ads[a-z0-9_.-]*\.x\.com$"],
+                vec!["Domain:ads1.x.com", "Domain:good.ads2.x.com", "Full:x.com"],
+            ),
+            (
+                "||matomo.*^\n@@||matomo.org^",
+                vec![r"Regex:(^|\.)matomo\.[a-z0-9_.-]*$"],
+                vec!["Domain:matomo.org"],
+            ),
+            // `*x.com` also matches `myx.com`, which the exception leaves blocked.
+            (
+                "||a*x.com^\n@@||x.com^",
+                vec![r"Regex:(^|\.)a[a-z0-9_.-]*x\.com$"],
+                vec!["Domain:x.com"],
+            ),
+            // The whole wildcard.
+            ("||ads*.x.com^\n@@||x.com^", vec![], vec![]),
+            ("||ads*.x.com^\n||ads*.x.com^$badfilter", vec![], vec![]),
+            ("||x.com^\n@@||a*.x.com^\n@@||a*.x.com^$badfilter", vec!["Domain:x.com"], vec![]),
+            // A wildcard exception for whole rules, plain or not.
+            ("||ads*.x.com^\n@@||ads*.x.com^", vec![], vec![]),
+            ("||ads1*.x.com^\n|ads2.x.com^\n||a.ads3.x.com^\n@@||ads*.x.com^", vec![], vec![]),
+            // Anchored, it leaves the subdomains blocked unless it starts with `*`.
+            (
+                "|ads*.x.com^\n||ads*.x.com^\n||ads1.x.com^\n0.0.0.0 ads1.x.com\n@@|ads*.x.com^",
+                vec!["Domain:ads1.x.com", r"Regex:(^|\.)ads[a-z0-9_.-]*\.x\.com$"],
+                vec![r"Regex:^ads[a-z0-9_.-]*\.x\.com$"],
+            ),
+            ("||ads*.x.com^\n||ads1.x.com^\n@@|*.x.com^", vec![], vec![]),
+            // A narrower exception does not cover the rule.
+            (
+                "||ads*.x.com^\n@@||ads-*.x.com^",
+                vec![r"Regex:(^|\.)ads[a-z0-9_.-]*\.x\.com$"],
+                vec![r"Regex:(^|\.)ads-[a-z0-9_.-]*\.x\.com$"],
+            ),
+            // Without `||` it also applies inside a label.
+            (
+                "||x.com^\n@@ads*.x.com^",
+                vec!["Domain:x.com"],
+                vec![r"Regex:ads[a-z0-9_.-]*\.x\.com$"],
+            ),
+            // An end anchor without `^`.
+            (
+                "||x.com^\n@@||ok*.x.com|\n@@||ok.x.com|$important\n@@||path.x.com|/a",
+                vec!["Domain:x.com"],
+                vec!["Domain:ok.x.com", r"Regex:(^|\.)ok[a-z0-9_.-]*\.x\.com$"],
+            ),
+            // Nothing to except from.
+            ("@@||ads*.x.com^", vec![], vec![]),
+        ] {
+            let (actual_blocks, actual_exceptions) = parse(input);
+            assert_eq!(actual_blocks, blocks, "{input}");
+            assert_eq!(actual_exceptions, exceptions, "{input}");
+        }
+    }
+
+    #[test]
+    fn single_anchor_blocks_only_the_exact_hostname() {
+        let (blocks, exceptions) = parse(
+            "|a.example.com^|\n|b.example.com^$important\n|c.blue.*.com^|\n\
+             |off.example.com^\n|off.example.com^$badfilter\n\
+             |piwik.\n|d.example.com\n|e.example.com|\n|f*.example.com\n\
+             |https://g.example.com^\n|h.example.com/ads^\n|i.example.com^$image",
+        );
+        assert_eq!(
+            blocks,
+            [r"Full:a.example.com", r"Full:b.example.com", r"Regex:^c\.blue\.[a-z0-9_.-]*\.com$",]
+        );
+        assert!(exceptions.is_empty());
+    }
+
+    #[test]
+    fn badfilter_only_disables_rules_with_the_same_importance() {
+        for (rule, block, exception) in [
+            ("ads*.x.com^", r"Regex:(^|\.)ads[a-z0-9_.-]*\.x\.com$", "||x.com^"),
+            ("ads.x.com^", "Domain:ads.x.com", "||x.com^"),
+        ] {
+            for (modifiers, badfilter, disabled) in [
+                ("", "$badfilter", true),
+                ("$important", "$badfilter", false),
+                ("", "$important,badfilter", false),
+                ("$important", "$badfilter,important", true),
+            ] {
+                let input = format!("||{rule}{modifiers}\n||{rule}{badfilter}");
+                assert_eq!(parse(&input).0.is_empty(), disabled, "{input}");
+
+                let input = format!("{exception}\n@@||{rule}{modifiers}\n@@||{rule}{badfilter}");
+                let expected = if disabled { vec![] } else { vec![block] };
+                assert_eq!(parse(&input).1, expected, "{input}");
+            }
+        }
+    }
+
+    #[test]
+    fn too_many_wildcards_leave_the_plain_rules() {
+        use std::fmt::Write;
+
+        // Over the count limit, and within it but too large to compile.
+        for (count, filler) in [(10_001, "*"), (5_000, "*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*")] {
+            let mut input = String::from("||plain.example.com^\n@@||ok.plain.example.com^\n");
+            for i in 0..count {
+                writeln!(input, "||ads{i}{filler}.example.org^").unwrap();
+            }
+            let (blocks, exceptions) = parse(&input);
+            assert_eq!(blocks, ["Domain:plain.example.com"]);
+            assert_eq!(exceptions, ["Domain:ok.plain.example.com"]);
+        }
+    }
+
+    #[test]
+    fn too_many_wildcard_exceptions_fail_the_import() {
+        use std::fmt::Write;
+
+        for (count, filler) in [(10_001, "*"), (5_000, "*a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*")] {
+            let mut input = String::from("||example.org^\n");
+            for i in 0..count {
+                writeln!(input, "@@||ads{i}{filler}.example.org^").unwrap();
+            }
+            assert!(matches!(
+                parse_adguard_negative_rules(Cursor::new(&input), || false),
+                Err(GeoError::Service(GeoServiceError::RawDatReadFailed))
+            ));
+        }
     }
 
     #[test]
@@ -1041,6 +1298,9 @@ full.example.com
 @@||sub.ads.example.com^
 bare.example.com
 bare.example.com
+||w*.example.net^
+@@||www.example.net^
+@@||s*.ads.example.com^
 ! comment
 ";
         let expected = parse_adguard_rules(input);
