@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { useThemeVars } from "naive-ui";
-import { ref, watch } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 import { useRoute } from "vue-router";
+import { useI18n } from "vue-i18n";
+import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
+import { sessionRevision } from "@/lib/system/session";
+import { useAuthSessionStore } from "@/stores/app/auth_session";
 import { useMobileLayout } from "@/composables/useMobileLayout";
 import { usePtyStore } from "@/stores/app/pty";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
@@ -11,6 +15,8 @@ import LandscapeSiderBar from "./LandscapeSiderBar.vue";
 import AppHeader from "./header/AppHeader.vue";
 
 const theme = useThemeVars();
+const { t } = useI18n();
+const auth = useAuthSessionStore();
 const mobile = useMobileLayout();
 const menuOpen = ref(false);
 const route = useRoute();
@@ -19,6 +25,16 @@ const capabilityStore = useCapabilityStore();
 const enrolledDeviceStore = useEnrolledDeviceStore();
 
 void capabilityStore.LOAD();
+void auth.load();
+watch(
+  sessionRevision,
+  () => {
+    if (localStorage.getItem(LANDSCAPE_TOKEN_KEY)) void auth.load();
+    else auth.reset();
+  },
+  { flush: "sync" },
+);
+onBeforeUnmount(auth.reset);
 
 watch(mobile, () => {
   menuOpen.value = false;
@@ -43,6 +59,25 @@ watch(
         :menu-open="menuOpen"
         @open-menu="menuOpen = true"
       />
+      <div
+        v-if="auth.session?.mode === 'temporary'"
+        class="auth-notice"
+        role="status"
+      >
+        <span>{{
+          t(
+            auth.session.targets.length
+              ? "config.temporary_notice"
+              : "config.no_local_admin",
+          )
+        }}</span>
+        <router-link
+          v-if="auth.session.targets.length && route.path !== '/config'"
+          to="/config?section=password"
+        >
+          {{ t("config.reset_local_password") }}
+        </router-link>
+      </div>
       <div
         class="workspace"
         :class="{ 'dock-bottom': ptyStore.dockPosition === 'bottom' }"
@@ -77,6 +112,23 @@ watch(
   flex-direction: column;
   flex: 1;
   min-width: 0;
+}
+.auth-notice {
+  display: flex;
+  align-items: center;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+  padding: 6px var(--page-gutter-inline);
+  background: color-mix(in srgb, v-bind("theme.warningColor") 14%, transparent);
+  border-bottom: 1px solid
+    color-mix(in srgb, v-bind("theme.warningColor") 40%, transparent);
+  color: v-bind("theme.textColor1");
+  font-size: 13px;
+}
+.auth-notice a {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
 }
 .workspace {
   display: flex;

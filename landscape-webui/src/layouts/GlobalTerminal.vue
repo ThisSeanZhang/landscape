@@ -122,7 +122,7 @@ function toggleDockPosition() {
 
 function reconnect() {
   ptyStore.disconnect();
-  setTimeout(() => ptyStore.connect(), 100);
+  ptyStore.connect();
 }
 
 // --- Terminal Management ---

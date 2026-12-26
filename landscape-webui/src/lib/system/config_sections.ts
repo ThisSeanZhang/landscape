@@ -259,6 +259,7 @@ export const AUTH_REDIRECT_ERROR_IDS: ReadonlySet<string> = new Set([
   "auth.invalid_format",
   "auth.invalid_token",
   "auth.unauthorized",
+  "auth.user_disabled",
 ]);
 
 export function isAuthRedirectError(error: unknown): boolean {

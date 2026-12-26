@@ -2,6 +2,13 @@ import type { AxiosInstance } from "axios";
 import router from "@/router";
 import i18n from "@/i18n";
 import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
+import { clearAuthSession } from "@/lib/system/session";
+
+// In-flight responses from a previous login must not replace or clear the new token.
+function belongsToCurrentSession(authorization: unknown) {
+  const token = localStorage.getItem(LANDSCAPE_TOKEN_KEY);
+  return token ? authorization === `Bearer ${token}` : !authorization;
+}
 
 function formatApiErrorTemplate(
   template: string,
@@ -35,7 +42,10 @@ export function applyInterceptors(instance: AxiosInstance): AxiosInstance {
   instance.interceptors.response.use(
     (response) => {
       const newToken = response.headers["x-refresh-token"];
-      if (newToken) {
+      if (
+        newToken &&
+        belongsToCurrentSession(response.config.headers.Authorization)
+      ) {
         localStorage.setItem(LANDSCAPE_TOKEN_KEY, newToken);
       }
       return response.data;
@@ -51,7 +61,10 @@ export function applyInterceptors(instance: AxiosInstance): AxiosInstance {
             : null;
         const { error_id, message, args } = payload ?? {};
         if (code === 401) {
-          localStorage.removeItem(LANDSCAPE_TOKEN_KEY);
+          if (!belongsToCurrentSession(error.config?.headers?.Authorization)) {
+            return Promise.reject(payload ?? error);
+          }
+          clearAuthSession();
 
           const currentPath = router.currentRoute.value.fullPath;
           router.push({
