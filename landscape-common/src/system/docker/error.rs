@@ -35,6 +35,10 @@ pub enum DockerError {
     #[api_error(id = "docker.list_images_failed", status = 500)]
     ListImagesError,
 
+    #[error("Docker image pull queue is full, try again later")]
+    #[api_error(id = "docker.pull_queue_full", status = 429)]
+    PullQueueFull,
+
     #[error("List networks error")]
     #[api_error(id = "docker.list_networks_failed", status = 500)]
     ListNetworksError,
