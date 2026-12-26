@@ -4,7 +4,7 @@ use landscape_common::database::store::ConfigStore;
 use landscape_common::{
     LANDSCAPE_HOSTAPD_TMP_DIR,
     cli::web::LAND_HOME_PATH,
-    concurrency::{short_thread_name, spawn_named_thread, task_label, thread_name},
+    concurrency::task_label,
     domain::lan::wifi::WifiServiceConfig,
     service::{
         ServiceHandle, ServiceStatus,
@@ -17,10 +17,12 @@ use landscape_database::{
 };
 use std::{
     fs::OpenOptions,
-    io::Write,
-    process::{Command, Stdio},
+    io::{self, Write},
+    process::{ExitStatus, Stdio},
+    time::Duration,
 };
-use tokio::sync::oneshot;
+use tokio::process::{Child, Command};
+use tokio_util::sync::CancellationToken;
 
 use crate::get_iface_by_name;
 
@@ -67,23 +69,11 @@ pub async fn create_wifi_service(
 ) {
     service_status.just_change_status(ServiceStatus::Staring);
 
-    let (tx, mut rx) = oneshot::channel::<()>();
-    let (other_tx, other_rx) = oneshot::channel::<()>();
-
-    service_status.just_change_status(ServiceStatus::Running);
-    let stop_token = service_status.stop_token();
-    let spawn_status = service_status.clone();
-    spawn_status.spawn_task_with_resource(
-        task_label::task::WIFI_STOP,
-        iface_name.clone(),
-        async move {
-            tracing::info!("Waiting for external stop signal");
-            stop_token.cancelled().await;
-            tracing::info!("Received external stop signal");
-            let _ = tx.send(());
-            tracing::info!("Sent internal stop signal");
-        },
-    );
+    let stop = service_status.stop_token();
+    if stop.is_cancelled() {
+        service_status.just_change_status(ServiceStatus::Stop);
+        return;
+    }
 
     let Ok(config_path) = write_config(&iface_name, &config) else {
         tracing::error!("hostapd 配置写入失败");
@@ -91,62 +81,45 @@ pub async fn create_wifi_service(
         return;
     };
 
-    tracing::info!("hostapd config written successfully");
-    spawn_named_thread(short_thread_name(thread_name::prefix::WIFI, &iface_name), move || {
-        tracing::info!("Starting hostapd");
-        let mut child = match Command::new("hostapd")
-            .arg("-i")
-            .arg(&iface_name)
-            .arg(&config_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(e) => {
-                tracing::error!("启动 hostapd 失败: {}", e);
-                return;
+    let result =
+        match spawn_hostapd(Command::new("hostapd").arg("-i").arg(&iface_name).arg(&config_path)) {
+            Ok(mut child) => {
+                service_status.just_change_status(ServiceStatus::Running);
+                wait_for_hostapd(&mut child, &stop).await
             }
+            Err(error) => Err(error),
         };
-        let mut check_error_times = 0;
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    tracing::warn!("hostapd 退出， 状态码： {:?}", status);
-                    break;
-                }
-                Ok(None) => {
-                    check_error_times = 0;
-                }
-                Err(e) => {
-                    tracing::error!("hostapd error: {e:?}");
-                    if check_error_times > 3 {
-                        break;
-                    }
-                    check_error_times += 1;
-                }
+    delete_config(&iface_name);
+    match result {
+        Ok(status) => {
+            if !stop.is_cancelled() {
+                tracing::warn!(%iface_name, %status, "hostapd exited");
             }
-
-            match rx.try_recv() {
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-                Ok(_) | Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                    tracing::error!("rx, 通知错误");
-                    break;
-                }
-            }
+            service_status.just_change_status(ServiceStatus::Stop);
         }
-        let _ = child.kill();
-        tracing::info!("Sent worker thread exit signal");
-        let _ = other_tx.send(());
-        delete_config(&iface_name);
-    })
-    .expect("failed to spawn wifi worker thread");
+        Err(error) => {
+            tracing::error!(%iface_name, %error, "failed to start or reap hostapd");
+            service_status.just_change_status(ServiceStatus::Failed);
+        }
+    }
+}
 
-    let _ = other_rx.await;
-    tracing::info!("Worker thread exited");
+fn spawn_hostapd(command: &mut Command) -> io::Result<Child> {
+    command.stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn()
+}
 
-    service_status.just_change_status(ServiceStatus::Stop);
+async fn wait_for_hostapd(child: &mut Child, stop: &CancellationToken) -> io::Result<ExitStatus> {
+    tokio::select! {
+        status = child.wait() => status,
+        _ = stop.cancelled() => {
+            // The child can exit between cancellation and the signal. Reap it
+            // even if signalling fails, but don't hang service shutdown.
+            if let Err(error) = child.start_kill() {
+                tracing::warn!(%error, "failed to signal hostapd");
+            }
+            tokio::time::timeout(Duration::from_secs(5), child.wait()).await?
+        }
+    }
 }
 
 fn write_config(iface_name: &str, config: &str) -> Result<String, ()> {
@@ -247,5 +220,48 @@ impl WifiServiceManagerService {
 
         let store = store_service.wifi_service_store();
         Ok(Self { service, store })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn hostapd_does_not_leave_unread_output_pipes() {
+        let mut child =
+            spawn_hostapd(Command::new("sh").args([
+                "-c",
+                "head -c 4194304 /dev/zero && head -c 4194304 /dev/zero >&2 && exit 7",
+            ]))
+            .unwrap();
+        assert!(child.stdout.is_none() && child.stderr.is_none());
+        let status = timeout(
+            Duration::from_secs(5),
+            wait_for_hostapd(&mut child, &CancellationToken::new()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert!(child.id().is_none());
+    }
+
+    #[tokio::test]
+    async fn hostapd_stop_reaps_before_returning() {
+        let mut child = spawn_hostapd(Command::new("sleep").arg("30")).unwrap();
+        let pid = child.id().unwrap();
+        let stop = CancellationToken::new();
+        let (result, ()) = tokio::join!(
+            timeout(Duration::from_secs(2), wait_for_hostapd(&mut child, &stop)),
+            async {
+                tokio::task::yield_now().await;
+                stop.cancel();
+            }
+        );
+        assert!(!result.unwrap().unwrap().success());
+        assert!(child.id().is_none());
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
 }
