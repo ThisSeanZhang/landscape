@@ -47,6 +47,10 @@ pub enum GeoConfigError {
     #[api_error(id = "geo_ip.not_found", status = 404)]
     IpNotFound(ConfigId),
 
+    #[error("GeoIP keys do not support inverse=true or a non-null attribute_key")]
+    #[api_error(id = "geo_ip.unsupported_key_options", status = 400)]
+    IpUnsupportedKeyOptions,
+
     #[error("Geo IP cache key '{0}' not found")]
     #[api_error(id = "geo_ip.cache_not_found", status = 404)]
     IpCacheNotFound(String),

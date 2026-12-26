@@ -145,6 +145,15 @@ pub struct GeoConfigKey {
 }
 
 impl GeoConfigKey {
+    // Check IP consumers at write time only. GeoSite uses both options, and
+    // old GeoIP rows must still deserialize so they can be fixed or deleted.
+    pub(crate) fn validate_geo_ip(&self) -> Result<(), super::GeoConfigError> {
+        if self.inverse || self.attribute_key.is_some() {
+            return Err(super::GeoConfigError::IpUnsupportedKeyOptions);
+        }
+        Ok(())
+    }
+
     pub fn get_file_cache_key(&self) -> GeoFileCacheKey {
         GeoFileCacheKey { name: self.name.clone(), key: self.key.clone() }
     }
@@ -222,3 +231,52 @@ pub struct GeoIpLookupResult {
 crate::impl_trivial_validatable!(GeoIpSourceConfig);
 
 crate::impl_trivial_validatable!(GeoSiteSourceConfig);
+
+#[cfg(test)]
+mod tests {
+    use crate::database::validator::ValidatableConfig;
+    use crate::domain::init::InitConfig;
+    use crate::error::LdApiErrorInfo;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn geoip_rejects_geosite_options_only_on_ip_rules() {
+        for (options, valid) in [
+            (json!({}), true),
+            (json!({"inverse": false, "attribute_key": null}), true),
+            (json!({"inverse": true}), false),
+            (json!({"attribute_key": ""}), false),
+            (json!({"attribute_key": "ads"}), false),
+            (json!({"inverse": true, "attribute_key": "ads"}), false),
+        ] {
+            let mut key = json!({"t": "geo_key", "name": "test", "key": "CN"});
+            key.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+            let source = json!([{"t": "geo_key", "name": "test", "key": "US"}, key]);
+            let cfg: InitConfig = serde_json::from_value(json!({
+                "firewall_blacklists": [{"enable": true, "remark": "", "source": source}],
+                "dst_ip_mark": [{"enable": false, "index": 1, "remark": "", "source": source}],
+                "dns_rules": [{
+                    "name": "test", "index": 1, "enable": true,
+                    "upstream_id": Uuid::nil(), "source": source
+                }],
+                "dns_redirects": [{
+                    "enable": true, "remark": "", "match_rules": source,
+                    "result_info": [], "apply_flows": []
+                }]
+            }))
+            .unwrap();
+            for result in [cfg.firewall_blacklists[0].validate(), cfg.dst_ip_mark[0].validate()] {
+                if valid {
+                    result.unwrap();
+                } else {
+                    let err = result.unwrap_err();
+                    assert_eq!(err.error_id(), "geo_ip.unsupported_key_options");
+                    assert_eq!(err.http_status_code(), 400);
+                }
+            }
+            cfg.dns_rules[0].validate().unwrap();
+            cfg.dns_redirects[0].validate().unwrap();
+        }
+    }
+}
