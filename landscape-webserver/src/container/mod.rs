@@ -218,6 +218,7 @@ struct ResetRootfsQuery {
     post,
     path = "/containers/{id}/reset-rootfs",
     tag = "Container",
+    summary = "Reset a native container's writable layer",
     operation_id = "reset_container_rootfs",
     params(
         ("id" = Uuid, Path, description = "Container ID"),
@@ -288,6 +289,7 @@ struct ContainerFilesQuery {
     get,
     path = "/containers/{id}/files",
     tag = "Container",
+    summary = "List files in a native container directory",
     operation_id = "list_container_files",
     params(
         ("id" = Uuid, Path, description = "Container ID"),
@@ -315,6 +317,7 @@ struct ContainerFilePathQuery {
     get,
     path = "/containers/{id}/files/preview",
     tag = "Container",
+    summary = "Preview a file in a native container",
     operation_id = "preview_container_file",
     params(
         ("id" = Uuid, Path, description = "Container ID"),
@@ -357,6 +360,7 @@ fn build_attachment_content_disposition(raw_name: &str) -> String {
     get,
     path = "/containers/{id}/files/download",
     tag = "Container",
+    summary = "Download a file from a native container",
     operation_id = "download_container_file",
     params(
         ("id" = Uuid, Path, description = "Container ID"),
@@ -498,6 +502,7 @@ async fn delete_container_network(
     get,
     path = "/registries",
     tag = "Container Images",
+    summary = "List container registry configurations",
     operation_id = "list_container_registries",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerRegistry>>))
 )]
@@ -511,6 +516,7 @@ async fn list_container_registries(
     post,
     path = "/registries",
     tag = "Container Images",
+    summary = "Create a container registry configuration",
     operation_id = "create_container_registry",
     request_body = ContainerRegistry,
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerRegistry>))
@@ -527,6 +533,7 @@ async fn create_container_registry(
     get,
     path = "/registries/{id}",
     tag = "Container Images",
+    summary = "Get a container registry configuration",
     operation_id = "get_container_registry",
     params(("id" = Uuid, Path, description = "Container registry ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<ContainerRegistry>))
@@ -542,6 +549,7 @@ async fn get_container_registry(
     put,
     path = "/registries/{id}",
     tag = "Container Images",
+    summary = "Update a container registry configuration",
     operation_id = "update_container_registry",
     params(("id" = Uuid, Path, description = "Container registry ID")),
     request_body = ContainerRegistry,
@@ -561,6 +569,7 @@ async fn update_container_registry(
     delete,
     path = "/registries/{id}",
     tag = "Container Images",
+    summary = "Delete a container registry configuration",
     operation_id = "delete_container_registry",
     params(("id" = Uuid, Path, description = "Container registry ID")),
     responses((status = 200, description = "Success"))
@@ -666,6 +675,7 @@ async fn get_container_image_tasks(
     post,
     path = "/images/tasks/{id}/cancel",
     tag = "Container Images",
+    summary = "Cancel a container image pull",
     operation_id = "cancel_container_image_task",
     params(("id" = Uuid, Path, description = "Image pull task ID")),
     responses((status = 200, description = "Success"))
@@ -690,6 +700,7 @@ impl Drop for TempUploadGuard {
     post,
     path = "/images/import",
     tag = "Container Images",
+    summary = "Import container images from a tar archive",
     operation_id = "import_container_image",
     request_body(content = UploadFileForm, content_type = "multipart/form-data"),
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ContainerImageSummary>>))
