@@ -6,6 +6,10 @@ export default {
   auth_temporary_short: "临时凭据",
   session_load_failed: "无法确认当前登录方式，请重试后再修改密码。",
   retry_session: "重新检查登录方式",
+  password_change_required:
+    "进入管理界面前，请修改当前密码。修改后请使用新密码重新登录。",
+  temporary_recovery:
+    "如果从旧版升级时首次启动使用了 --pass 或 LANDSCAPE_ADMIN_PASS，系统已将当时生效的账号和密码保存为本地凭据。此后更换临时密码不会改写本地密码。忘记本地密码时，可再次指定临时密码启动，在这里重置。",
   temporary_notice:
     "当前使用临时凭据登录，可重置本地管理员密码。移除启动参数 --pass 或环境变量 LANDSCAPE_ADMIN_PASS 并重启 Landscape 后，才能使用本地密码登录。",
   no_local_admin:

@@ -101,7 +101,11 @@ mkdir -p /root/.landscape-router
 ./landscape-webserver
 ```
 
-默认配置目录为 `/root/.landscape-router`，HTTPS 端口为 `6443`。首次启动时，如未配置凭据，Landscape 会为 `root` 生成随机密码。请以 root 身份运行 `./landscape-webserver auth info` 查看密码，登录后及时修改。
+默认配置目录为 `/root/.landscape-router`，HTTPS 端口为 `6443`。全新安装时，如未配置凭据，Landscape 会为 `root` 生成随机密码。请以 root 身份运行 `./landscape-webserver auth info` 查看密码，首次登录时按提示修改。
+
+**从旧版升级时**，Landscape 会将当次生效的用户名和密码哈希保存为本地账号，包括启动参数或环境变量指定的凭据。之前使用 `root/root` 的用户仍可用它登录，进入管理界面前必须改密。请在可信网络中完成首次登录。
+
+使用 `--pass` 或 `LANDSCAPE_ADMIN_PASS` 启动时，WebUI 会提示当前使用临时凭据。迁移完成后，再次指定临时密码不会覆盖本地密码。忘记本地密码时，可用新的临时密码启动，登录 WebUI 重置本地密码，然后移除临时参数或环境变量并重启。
 
 如需通过 WebUI 创建首个管理员，请在首次启动前将 `landscape.toml` 中 `[auth]` 下的 `allow_web_init` 设为 `true`，并在可信网络中完成初始化。
 

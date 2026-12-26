@@ -4,6 +4,7 @@ use landscape_common::{
     database::{error::DbError, validator::ValidatableConfig},
     domain::init::{InitConfig, InitConfigError},
     domain::wan::link::{PortalProfile, WanLinkConfig},
+    system::auth::{AuthBootstrapState, UserAccount},
     system::config::StoreRuntimeConfig,
     system::store::{sqlite_file_path_from_url, sqlite_has_mode, tighten_sqlite_file_permissions},
 };
@@ -283,7 +284,45 @@ impl LandscapeDBServiceProvider {
 
     pub async fn new(config: &StoreRuntimeConfig) -> Result<Self, DbError> {
         let database = connect_securely(config, ConnectionPurpose::Startup).await?;
+        Self::migrate(database).await
+    }
 
+    /// Only called on a normal boot of an initialized installation. Check the
+    /// selected database's history before applying migrations: a missing mount
+    /// or an empty file must never inherit the old default login.
+    pub async fn open_existing_installation(
+        config: &StoreRuntimeConfig,
+        legacy_admin: impl Future<Output = Result<Option<(UserAccount, AuthBootstrapState)>, DbError>>,
+    ) -> Result<Self, DbError> {
+        let database = connect_securely(config, ConnectionPurpose::Startup).await?;
+        let applied =
+            crate::rollback::applied_migration_names(&database).await.map_err(DbError::database)?;
+        if applied.is_empty()
+            || applied.iter().any(|name| name == crate::rollback::AUTH_USERS_MIGRATION_NAME)
+        {
+            return Self::migrate(database).await;
+        }
+
+        // Prepare the hash before taking a write lock. Commit the account and
+        // migration history together so a restart cannot lose the upgrade signal.
+        let Some((user, state)) = legacy_admin.await? else {
+            return Self::migrate(database).await;
+        };
+        let source = state.source;
+        let txn = database.begin().await.map_err(DbError::database)?;
+        migration::runner::up_transactional::<Migrator, _>(&txn, None)
+            .await
+            .map_err(DbError::database)?;
+        if !Self::insert_initial_admin_in_tx(&txn, user, state).await? {
+            txn.rollback().await.map_err(DbError::database)?;
+            return Err(DbError::Conflict);
+        }
+        txn.commit().await.map_err(DbError::database)?;
+        tracing::info!(?source, "Migrated the existing administrator into SQLite");
+        Ok(Self { database })
+    }
+
+    async fn migrate(database: DatabaseConnection) -> Result<Self, DbError> {
         // Migration failures are persistent (bad/half-applied schema), not
         // transient: no retry, fail fast with a clean error.
         if let Err(err) = migration::runner::up_transactional::<Migrator, _>(&database, None).await

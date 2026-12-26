@@ -44,7 +44,7 @@ pub struct UserAccount {
     pub is_super_admin: bool,
     #[serde(default)]
     pub is_disabled: bool,
-    /// Step 1 persists and resets this flag. Forced rotation is reserved for a later step.
+    /// Local password logins are restricted until the administrator changes this password.
     #[serde(default)]
     pub must_change_password: bool,
     #[serde(default = "default_token_version")]
@@ -145,6 +145,7 @@ fn default_now_ms() -> i64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthBootstrapSource {
+    LegacyDefault,
     Toml,
     Generated,
     WebInit,

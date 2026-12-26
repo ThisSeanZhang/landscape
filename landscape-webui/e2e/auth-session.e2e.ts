@@ -68,6 +68,8 @@ test("temporary credentials reset one local administrator without ending the ses
   await expect(card).toContainText("recovery");
   await expect(card).toContainText("alice");
   await expect(card).toContainText("Temporary password");
+  await expect(card).toContainText("first start after upgrading");
+  await expect(card).toContainText("restart with a new temporary password");
   const payload = await fillPassword(page);
   const request = page.waitForRequest(resetUrl);
   await card.getByRole("button", { name: "Reset local password" }).click();
@@ -110,6 +112,7 @@ test("a rejected temporary token leads back to local sign-in after restart", asy
   await expect(header.getByText("临时凭据")).toBeInViewport();
   await expect(card).toContainText("recovery");
   await expect(page.locator(".auth-notice")).toContainText("--pass");
+  await expect(card).toContainText("此后更换临时密码不会改写本地密码");
 
   restarted = true;
   await page.reload();

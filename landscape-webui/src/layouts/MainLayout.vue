@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { useThemeVars } from "naive-ui";
-import { onBeforeUnmount, ref, watch } from "vue";
+import { ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { useI18n } from "vue-i18n";
-import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
-import { sessionRevision } from "@/lib/system/session";
 import { useAuthSessionStore } from "@/stores/app/auth_session";
 import { useMobileLayout } from "@/composables/useMobileLayout";
 import { usePtyStore } from "@/stores/app/pty";
@@ -25,16 +23,7 @@ const capabilityStore = useCapabilityStore();
 const enrolledDeviceStore = useEnrolledDeviceStore();
 
 void capabilityStore.LOAD();
-void auth.load();
-watch(
-  sessionRevision,
-  () => {
-    if (localStorage.getItem(LANDSCAPE_TOKEN_KEY)) void auth.load();
-    else auth.reset();
-  },
-  { flush: "sync" },
-);
-onBeforeUnmount(auth.reset);
+if (!auth.session) void auth.load();
 
 watch(mobile, () => {
   menuOpen.value = false;

@@ -7,6 +7,10 @@ export default {
   session_load_failed:
     "Could not verify the sign-in method. Retry before changing a password.",
   retry_session: "Retry sign-in check",
+  password_change_required:
+    "Change your password before opening the console. Then sign in again with the new password.",
+  temporary_recovery:
+    "If you used --pass or LANDSCAPE_ADMIN_PASS on the first start after upgrading from a legacy version, Landscape saved the username and password in effect then as local credentials. Later temporary passwords do not change the local password. If you forget it, restart with a new temporary password and reset it here.",
   temporary_notice:
     "Signed in with temporary credentials. You can reset a local password now. To use it, remove --pass or LANDSCAPE_ADMIN_PASS and restart Landscape.",
   no_local_admin:

@@ -10,6 +10,8 @@ import { clearAuthSession } from "@/lib/system/session";
 import { useAuthSessionStore } from "@/stores/app/auth_session";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 
+defineProps<{ standalone?: boolean }>();
+
 const { t } = useI18n();
 const message = useMessage();
 const router = useRouter();
@@ -49,6 +51,11 @@ watch(
   },
   { flush: "sync" },
 );
+
+function logout() {
+  clearAuthSession();
+  void router.replace("/login");
+}
 
 async function handleSubmit() {
   const session = auth.session;
@@ -105,8 +112,7 @@ async function handleSubmit() {
       if (auth.session !== session) return;
       message.success(t("config.password_change_success"));
       form.value = emptyForm();
-      clearAuthSession();
-      void router.push("/login");
+      logout();
     }
   } catch (error: any) {
     if (auth.session !== session) return;
@@ -140,6 +146,13 @@ async function handleSubmit() {
       }}</n-button>
     </n-flex>
     <template v-else>
+      <n-alert
+        v-if="auth.session.must_change_password"
+        type="warning"
+        class="account"
+      >
+        {{ t("config.password_change_required") }}
+      </n-alert>
       <n-flex align="center" class="account">
         <n-text depth="3">{{ t("config.auth_method") }}</n-text>
         <n-tag size="small" :type="temporary ? 'warning' : 'success'">
@@ -152,7 +165,14 @@ async function handleSubmit() {
         <n-button text @click="auth.load()">{{ t("common.refresh") }}</n-button>
       </n-alert>
       <template v-else>
-        <n-form label-placement="left" label-width="160" :disabled="loading">
+        <n-text v-if="temporary" depth="3" class="recovery-help">
+          {{ t("config.temporary_recovery") }}
+        </n-text>
+        <n-form
+          :label-placement="standalone ? 'top' : 'left'"
+          :label-width="standalone ? undefined : 160"
+          :disabled="loading"
+        >
           <n-form-item v-if="temporary" :label="t('config.local_admin')">
             <bdi v-if="targets.length === 1">{{
               frontEnd.MASK_INFO(targets[0].username)
@@ -208,7 +228,8 @@ async function handleSubmit() {
           </n-form-item>
         </n-form>
         <n-button
-          type="warning"
+          :type="standalone ? 'primary' : 'warning'"
+          :block="standalone"
           :loading="loading"
           :disabled="selectionHidden || (temporary && !target)"
           @click="handleSubmit"
@@ -223,12 +244,22 @@ async function handleSubmit() {
         </n-button>
       </template>
     </template>
+    <n-button v-if="standalone" text block class="logout" @click="logout">
+      {{ t("common.logout") }}
+    </n-button>
   </n-card>
 </template>
 
 <style scoped>
-.account {
+.account,
+.recovery-help {
   margin-bottom: 16px;
+}
+.recovery-help {
+  display: block;
+}
+.logout {
+  margin-top: 16px;
 }
 bdi {
   overflow-wrap: anywhere;

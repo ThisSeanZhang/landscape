@@ -101,7 +101,11 @@ Run as `root`:
 ./landscape-webserver
 ```
 
-The default configuration directory is `/root/.landscape-router` and HTTPS listens on port `6443`. On first start without configured credentials, Landscape generates a random password for `root`. Run `./landscape-webserver auth info` as root to view it, then change it after signing in.
+The default configuration directory is `/root/.landscape-router` and HTTPS listens on port `6443`. On a fresh install without configured credentials, Landscape generates a random password for `root`. Run `./landscape-webserver auth info` as root to view it and change it at first sign-in.
+
+**When upgrading from a version without local accounts**, Landscape saves the active username and password hash as a local account, including credentials supplied by startup flags or environment variables. If you previously used `root/root`, sign in with those credentials on a trusted network. You must change the password before entering the console.
+
+When you start Landscape with `--pass` or `LANDSCAPE_ADMIN_PASS`, the WebUI identifies your login as temporary. After migration, setting a temporary password leaves the local password unchanged. If you forget your local password, restart with a new temporary password, sign in to the WebUI and reset the local password. Remove the temporary flags or environment variables and restart to use the local account.
 
 To create the first administrator in the WebUI, set `allow_web_init = true` under `[auth]` in `landscape.toml` before starting on a trusted network.
 

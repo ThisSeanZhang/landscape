@@ -1,4 +1,5 @@
 export default {
+  "auth.password_change_required": "请先修改密码再继续。",
   "auth.password_managed_externally": "管理员密码由启动参数或环境变量管理",
   "auth.missing_header": "缺少认证头",
   "auth.invalid_format": "认证头格式无效",

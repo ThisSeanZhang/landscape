@@ -36,6 +36,9 @@ export async function get_auth_session(): Promise<AuthSessionInfo> {
   if (
     (data?.mode !== "local" && data?.mode !== "temporary") ||
     !data.username ||
+    (data.must_change_password !== undefined &&
+      typeof data.must_change_password !== "boolean") ||
+    (data.must_change_password && data.mode !== "local") ||
     !Array.isArray(data.targets) ||
     data.targets.some((target) => !target?.id || !target.username)
   ) {

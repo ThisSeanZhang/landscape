@@ -58,7 +58,7 @@ pub const RELEASE_BOUNDARIES: &[ReleaseBoundary] = &[
     },
 ];
 
-const AUTH_USERS_MIGRATION_NAME: &str = "m20261226_000002_auth_users_and_settings";
+pub(crate) const AUTH_USERS_MIGRATION_NAME: &str = "m20261226_000002_auth_users_and_settings";
 
 pub async fn interactive_rollback(config: &StoreRuntimeConfig) -> Result<(), DbError> {
     let database = connect_securely(config, ConnectionPurpose::Maintenance).await?;

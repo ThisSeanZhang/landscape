@@ -1,4 +1,5 @@
 export default {
+  "auth.password_change_required": "Change your password to continue.",
   "auth.password_managed_externally":
     "Administrator password is managed by the startup arguments or environment.",
   "auth.missing_header": "Missing Authorization header",

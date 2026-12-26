@@ -25,6 +25,7 @@ pub struct AuthResetTarget {
 pub struct AuthSessionInfo {
     pub mode: AuthMode,
     pub username: String,
+    pub must_change_password: bool,
     pub targets: Vec<AuthResetTarget>,
 }
 

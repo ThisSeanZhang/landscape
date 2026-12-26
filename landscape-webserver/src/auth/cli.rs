@@ -5,11 +5,11 @@ use std::path::Path;
 use clap::{CommandFactory, parser::ValueSource};
 use landscape::sys_service::auth_service::{
     AuthCliError, CredentialFileLock, cli_reset_password, initial_admin_password_path,
-    read_initial_admin_password_record,
+    read_auth_config, read_initial_admin_password_record,
 };
 use landscape_common::cli::auth::{AuthAction, AuthArgs};
 use landscape_common::cli::web::WebCommArgs;
-use landscape_common::system::config::{StoreRuntimeConfig, config_toml_diagnostic};
+use landscape_common::system::config::StoreRuntimeConfig;
 use landscape_common::system::store::sqlite_file_path_from_url;
 use landscape_common::{LAND_CONFIG, LANDSCAPE_DB_SQLITE_NAME};
 use landscape_database::provider::{AuthInspection, LandscapeDBServiceProvider};
@@ -32,30 +32,6 @@ where
         .any(|id| matches.value_source(id) == Some(ValueSource::CommandLine))
 }
 
-fn read_auth_config(home_path: &Path) -> Result<toml::Table, AuthCliError> {
-    let path = home_path.join(LAND_CONFIG);
-    // Treat a dangling configuration symlink as a read error.
-    match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(toml::Table::new()),
-        Err(e) => return Err(e.into()),
-        Ok(_) => {}
-    }
-    if !path.metadata()?.is_file() {
-        return Err(AuthCliError::InvalidUsage(format!(
-            "Expected a configuration file at {}",
-            path.display()
-        )));
-    }
-    let raw = std::fs::read_to_string(&path)?;
-    toml::from_str(&raw).map_err(|e| {
-        AuthCliError::InvalidUsage(format!(
-            "{} in {}. Correct the file or specify --db_url.",
-            config_toml_diagnostic(&raw, e.span()),
-            path.display()
-        ))
-    })
-}
-
 /// Resolve the same DB as the daemon without creating it. The daemon's startup
 /// parser can repair a bad store block by selecting the default DB, which is
 /// unsafe for credential inspection and mutation.
@@ -66,7 +42,7 @@ fn auth_store(
     let config = match read_auth_config(home_path) {
         Ok(config) => config,
         Err(_) if args.database_path.is_some() => toml::Table::new(),
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
     let allow_web_init = args
         .allow_web_init
@@ -241,12 +217,13 @@ async fn run_info(home_path: &Path, args: &WebCommArgs) -> Result<(), AuthCliErr
         let role = if user.is_super_admin { "super_admin" } else { "user" };
         let status = if user.is_disabled { "disabled" } else { "active" };
         println!(
-            "  - username: {} | nickname: {} | role: {} | status: {} | token_version: {}",
+            "  - username: {} | nickname: {} | role: {} | status: {} | token_version: {} | must_change_password: {}",
             user.username,
             user.display_nickname(),
             role,
             status,
-            user.token_version
+            user.token_version,
+            user.must_change_password
         );
     }
 
@@ -267,9 +244,7 @@ async fn run_info(home_path: &Path, args: &WebCommArgs) -> Result<(), AuthCliErr
             "Change this local password after signing in. If the server uses --pass or LANDSCAPE_ADMIN_PASS, sign in with the temporary password instead."
         );
     } else if !users.is_empty() {
-        println!(
-            "No initial password file found (password was manually configured or already changed)."
-        );
+        println!("No initial password file found. Sign in with your existing local password.");
         println!("If you forgot the password, run `landscape auth reset-password`.");
     }
 

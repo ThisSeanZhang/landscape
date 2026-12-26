@@ -20,6 +20,8 @@ pub struct LoginResult {
     pub success: bool,
     pub token: String,
     pub nickname: String,
+    /// The session can only inspect its identity and change its password.
+    pub must_change_password: bool,
 }
 
 pub use api::{

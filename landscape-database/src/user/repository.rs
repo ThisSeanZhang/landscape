@@ -157,6 +157,42 @@ impl UserRepository {
 }
 
 impl LandscapeDBServiceProvider {
+    /// The caller must roll back on false so an existing bootstrap record is preserved.
+    pub(crate) async fn insert_initial_admin_in_tx(
+        txn: &DatabaseTransaction,
+        user: UserAccount,
+        bootstrap_state: AuthBootstrapState,
+    ) -> Result<bool, DbError> {
+        ValidatableConfig::validate(&user)?;
+        let bootstrap_json = serde_json::to_value(&bootstrap_state).map_err(DbError::database)?;
+        let now = now_ms() as i64;
+
+        // Acquire SQLite write lock before reading `users` count.
+        SystemSettingEntity::insert(SystemSettingActiveModel {
+            key: Set(AUTH_BOOTSTRAP_SETTING_KEY.to_string()),
+            value: Set(bootstrap_json),
+            version: Set(1),
+            updated_at: Set(now),
+        })
+        .on_conflict(
+            OnConflict::column(SystemSettingColumn::Key)
+                .update_columns([SystemSettingColumn::Value, SystemSettingColumn::UpdatedAt])
+                .to_owned(),
+        )
+        .exec_without_returning(txn)
+        .await
+        .map_err(DbError::database)?;
+
+        let existing = UserEntity::find().count(txn).await.map_err(DbError::database)?;
+        if existing > 0 {
+            return Ok(false);
+        }
+
+        let active: UserActiveModel = user.into();
+        active.insert(txn).await.map_err(DbError::database)?;
+        Ok(true)
+    }
+
     /// Atomically initialize the very first administrator account and persist
     /// `auth.bootstrap` inside a single SQLite write transaction.
     ///
@@ -176,39 +212,15 @@ impl LandscapeDBServiceProvider {
     where
         F: FnOnce() -> Result<(), DbError>,
     {
-        ValidatableConfig::validate(&user)?;
-        let bootstrap_json = serde_json::to_value(&bootstrap_state).map_err(DbError::database)?;
-        let now = now_ms() as i64;
-
         let txn = self.database.begin().await.map_err(DbError::database)?;
-        let result = async {
-            // Acquire SQLite write lock before reading `users` count.
-            SystemSettingEntity::insert(SystemSettingActiveModel {
-                key: Set(AUTH_BOOTSTRAP_SETTING_KEY.to_string()),
-                value: Set(bootstrap_json.clone()),
-                version: Set(1),
-                updated_at: Set(now),
-            })
-            .on_conflict(
-                OnConflict::column(SystemSettingColumn::Key)
-                    .update_columns([SystemSettingColumn::Value, SystemSettingColumn::UpdatedAt])
-                    .to_owned(),
-            )
-            .exec_without_returning(&txn)
-            .await
-            .map_err(DbError::database)?;
-
-            let existing = UserEntity::find().count(&txn).await.map_err(DbError::database)?;
-            if existing > 0 {
-                return Ok(false);
-            }
-
-            let active: UserActiveModel = user.into();
-            active.insert(&txn).await.map_err(DbError::database)?;
-            before_commit()?;
-            Ok::<bool, DbError>(true)
-        }
-        .await;
+        let result = Self::insert_initial_admin_in_tx(&txn, user, bootstrap_state).await.and_then(
+            |inserted| {
+                if inserted {
+                    before_commit()?;
+                }
+                Ok(inserted)
+            },
+        );
 
         match result {
             Ok(true) => {

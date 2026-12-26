@@ -87,6 +87,63 @@ async fn request(
 }
 
 #[tokio::test]
+async fn password_rotation_limits_local_login_until_password_is_changed() {
+    use crate::auth::auth_handler_from_query;
+    use axum::routing::get;
+    use landscape::sys_service::auth_service::read_initial_admin_password;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let runtime = RuntimeConfig::new(WebCommArgs {
+        config_dir: Some(home.into()),
+        ..Default::default()
+    });
+    let store = LandscapeDBServiceProvider::mem_test_db().await;
+    let auth = AuthService::bootstrap(home.into(), runtime.auth, store).await.unwrap();
+    let initial = read_initial_admin_password(home).unwrap().unwrap();
+    let login = auth.login("root", &initial).await.unwrap();
+    assert!(login.must_change_password);
+    let token = Some(login.token.as_str());
+
+    // Exercise the same nesting order as the server, including the outer
+    // prefixes added after the auth middleware.
+    let (system, _) = super::paths().with_state(auth.clone()).split_for_parts();
+    let v1 = Router::new()
+        .nest("/system", system)
+        .route("/admin", get(|| async { axum::Json(json!({})) }))
+        .route_layer(axum::middleware::from_fn_with_state(auth.clone(), auth_handler));
+    let ws = Router::new()
+        .route("/pty", get(|| async { axum::Json(json!({})) }))
+        .route_layer(axum::middleware::from_fn_with_state(auth.clone(), auth_handler_from_query));
+    let app = Router::new().nest("/api", Router::new().nest("/v1", v1).nest("/ws", ws));
+    let session = request(&app, 4, SESSION, token, None, StatusCode::OK).await;
+    assert_eq!(session["data"]["must_change_password"], true);
+    let ws_path = format!("/api/ws/pty?token={}", login.token);
+    for (path, body) in
+        [("/api/v1/admin", None), (ws_path.as_str(), None), (RESET, Some(json!({})))]
+    {
+        let denied = request(&app, 4, path, token, body, StatusCode::FORBIDDEN).await;
+        assert_eq!(denied["error_id"], "auth.password_change_required");
+    }
+
+    // Local automation does not log in with the initial password.
+    auth.output_sys_token().await;
+    let system_token =
+        std::fs::read_to_string(home.join(landscape_common::LANDSCAPE_SYS_TOKEN_FILE_ANME))
+            .unwrap();
+    request(&app, 4, "/api/v1/admin", Some(&system_token), None, StatusCode::OK).await;
+
+    let change = json!({
+        "current_password": initial, "new_password": LOCAL_PASSWORD, "confirm_password": LOCAL_PASSWORD
+    });
+    request(&app, 4, "/api/v1/system/config/edit/auth", token, Some(change), StatusCode::OK).await;
+    request(&app, 4, SESSION, token, None, StatusCode::UNAUTHORIZED).await;
+    let login = auth.login("root", LOCAL_PASSWORD).await.unwrap();
+    assert!(!login.must_change_password);
+    request(&app, 4, "/api/v1/admin", Some(&login.token), None, StatusCode::OK).await;
+}
+
+#[tokio::test]
 async fn only_administrators_can_read_the_session_and_local_logins_cannot_reset() {
     let dir = tempfile::tempdir().unwrap();
     let (app, auth, id) = app(&dir, false).await;
@@ -100,7 +157,12 @@ async fn only_administrators_can_read_the_session_and_local_logins_cannot_reset(
     let login = auth.login("owner", LOCAL_PASSWORD).await.unwrap();
     let token = Some(login.token.as_str());
     let session = request(&app, 1, SESSION, token, None, StatusCode::OK).await;
-    assert_eq!(session["data"], json!({"mode":"local", "username":"owner", "targets":[]}));
+    assert_eq!(
+        session["data"],
+        json!({
+            "mode":"local", "username":"owner", "must_change_password":false, "targets":[]
+        })
+    );
     let denied =
         request(&app, 1, RESET, token, Some(reset(id, LOCAL_PASSWORD)), StatusCode::FORBIDDEN)
             .await;
@@ -117,7 +179,8 @@ async fn temporary_login_can_reset_the_listed_administrator_and_keep_its_session
     assert_eq!(
         session["data"],
         json!({
-            "mode":"temporary", "username":"recovery", "targets":[{"id":id, "username":"owner"}]
+            "mode":"temporary", "username":"recovery", "must_change_password":false,
+            "targets":[{"id":id, "username":"owner"}]
         })
     );
     let stale = request(

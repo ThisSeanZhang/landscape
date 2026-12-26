@@ -21,11 +21,11 @@ use landscape_common::system::auth::{
     InitAdminRequest, JWT_SIGNING_KEY_PURPOSE, LoginResult, PasswordChangeError,
     ResetLocalPasswordRequest, UserAccount,
 };
-use landscape_common::system::config::ConfigUpdateError;
+use landscape_common::system::config::{ConfigUpdateError, config_toml_diagnostic};
 use landscape_common::utils::time::get_f64_timestamp;
 use landscape_common::{
     DEFAULT_ADMIN_NICKNAME, DEFAULT_ADMIN_USERNAME, LANDSCAPE_INITIAL_ADMIN_PASSWORD_FILE_NAME,
-    LANDSCAPE_SYS_TOKEN_FILE_ANME,
+    LANDSCAPE_SYS_TOKEN_FILE_ANME, LEGACY_ADMIN_PASSWORD,
 };
 use landscape_database::provider::LandscapeDBServiceProvider;
 use landscape_database::user::repository::CliResetTxOutcome;
@@ -62,6 +62,7 @@ pub struct AuthContext {
     pub token_version: i64,
     pub exp: usize,
     pub startup_override: bool,
+    pub must_change_password: bool,
     signing_key_id: Uuid,
 }
 
@@ -506,6 +507,32 @@ fn write_sys_token_file(
     write_secret_file(&token_path, &token, 0o400)
 }
 
+/// Read the raw settings for operations that must distinguish absent credentials
+/// from configuration errors the regular startup loader can recover from.
+pub fn read_auth_config(home_path: &Path) -> Result<toml::Table, DbError> {
+    let path = home_path.join(landscape_common::LAND_CONFIG);
+    // Treat a dangling configuration symlink as a read error.
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(toml::Table::new()),
+        Err(e) => return Err(e.into()),
+        Ok(_) => {}
+    }
+    if !path.metadata()?.is_file() {
+        return Err(DbError::Internal(format!(
+            "Expected a configuration file at {}",
+            path.display()
+        )));
+    }
+    let raw = std::fs::read_to_string(&path)?;
+    toml::from_str(&raw).map_err(|e| {
+        DbError::Internal(format!(
+            "{} in {}. Correct the file before continuing.",
+            config_toml_diagnostic(&raw, e.span()),
+            path.display()
+        ))
+    })
+}
+
 fn preferred_initial_username(runtime_auth: &AuthRuntimeConfig) -> String {
     if runtime_auth.admin_user_overridden && !runtime_auth.admin_pass_overridden {
         if validate_username(&runtime_auth.admin_user).is_ok() {
@@ -558,14 +585,7 @@ impl AuthSnapshot {
 }
 
 impl AuthService {
-    /// Provision permanent users independently of the optional per-boot login.
-    /// Reject invalid overrides before provisioning. Only normal boots load
-    /// persistent signing keys or advertise WebUI setup.
-    pub async fn bootstrap(
-        home_path: PathBuf,
-        runtime_auth: AuthRuntimeConfig,
-        store: LandscapeDBServiceProvider,
-    ) -> Result<Self, DbError> {
+    fn validate_startup_override(runtime_auth: &AuthRuntimeConfig) -> Result<(), DbError> {
         if runtime_auth.admin_pass_overridden {
             if runtime_auth.admin_pass.is_empty() {
                 return Err(DbError::Internal(
@@ -586,6 +606,66 @@ impl AuthService {
                 )));
             }
         }
+
+        Ok(())
+    }
+
+    /// Resolve precisely the login active on the first upgrade. Subsequent
+    /// startup overrides are only used for temporary access and recovery.
+    pub async fn legacy_admin(
+        home_path: &Path,
+        runtime_auth: &AuthRuntimeConfig,
+    ) -> Result<Option<(UserAccount, AuthBootstrapState)>, DbError> {
+        Self::validate_startup_override(runtime_auth)?;
+        let source = if runtime_auth.admin_pass_overridden {
+            AuthBootstrapSource::StartupOverride
+        } else if runtime_auth.admin_pass.is_empty() {
+            // An explicitly empty password cannot be used to confirm rotation.
+            return Ok(None);
+        } else if runtime_auth.file_admin_pass.is_some() {
+            AuthBootstrapSource::Toml
+        } else if runtime_auth.allow_web_init {
+            return Ok(None);
+        } else {
+            // The normal loader tolerates unreadable or malformed settings.
+            // Never silently turn that fallback into a persisted public password.
+            let document = read_auth_config(home_path)?;
+            if document
+                .get("auth")
+                .is_some_and(|auth| !auth.is_table() || auth.get("admin_pass").is_some())
+            {
+                return Err(DbError::Internal(
+                    "Check [auth].admin_pass before migrating the administrator".into(),
+                ));
+            }
+            AuthBootstrapSource::LegacyDefault
+        };
+        let username = if runtime_auth.admin_user_overridden && runtime_auth.admin_pass_overridden {
+            runtime_auth.admin_user.clone()
+        } else {
+            preferred_initial_username(runtime_auth)
+        };
+        let hash = hash_legacy_password_blocking(runtime_auth.admin_pass.clone())
+            .await
+            .map_err(|e| DbError::Internal(e.to_string()))?;
+        let user = UserAccount::new_super_admin(
+            username,
+            DEFAULT_ADMIN_NICKNAME.to_string(),
+            hash,
+            runtime_auth.admin_pass == LEGACY_ADMIN_PASSWORD,
+        );
+        Ok(Some((user, AuthBootstrapState::new(source))))
+    }
+
+    /// Provision permanent users independently of the optional per-boot login.
+    /// Reject invalid overrides before provisioning. Only normal boots load
+    /// persistent signing keys or advertise WebUI setup.
+    pub async fn bootstrap(
+        home_path: PathBuf,
+        runtime_auth: AuthRuntimeConfig,
+        store: LandscapeDBServiceProvider,
+    ) -> Result<Self, DbError> {
+        Self::validate_startup_override(&runtime_auth)?;
 
         let password_dir = database_password_dir(&home_path, &store).await?;
         let need_web_init =
@@ -675,6 +755,7 @@ impl AuthService {
             // Atomic one-time read-only migration from landscape.toml [auth].
             // landscape.toml is never modified so rolling back to 0.29.2 still works.
             let username = preferred_initial_username(runtime_auth);
+            let must_change_password = file_pass == LEGACY_ADMIN_PASSWORD;
             let hash = hash_legacy_password_blocking(file_pass)
                 .await
                 .map_err(|e| DbError::Internal(e.to_string()))?;
@@ -682,7 +763,7 @@ impl AuthService {
                 username.clone(),
                 DEFAULT_ADMIN_NICKNAME.to_string(),
                 hash,
-                false,
+                must_change_password,
             );
             let _cred_lock = CredentialFileLock::acquire(home_path).await?;
             let inserted = store
@@ -901,6 +982,7 @@ impl AuthService {
                     success: true,
                     token,
                     nickname: ov.nickname.clone(),
+                    must_change_password: false,
                 });
             }
             return Err(AuthError::InvalidUsernameOrPassword);
@@ -965,6 +1047,7 @@ impl AuthService {
             success: true,
             token,
             nickname: current_user.display_nickname().to_string(),
+            must_change_password: current_user.must_change_password,
         })
     }
 
@@ -1040,7 +1123,12 @@ impl AuthService {
             DEFAULT_EXPIRE_TIME,
             false,
         )?;
-        Ok(LoginResult { success: true, token, nickname })
+        Ok(LoginResult {
+            success: true,
+            token,
+            nickname,
+            must_change_password: false,
+        })
     }
 
     /// Verify a bearer/query JWT token against the cached (TTL-synced) snapshot.
@@ -1086,6 +1174,7 @@ impl AuthService {
                     is_super_admin: true,
                     token_version: 0,
                     startup_override: true,
+                    must_change_password: false,
                     exp: claims.exp,
                     signing_key_id: ov.signing_key.id,
                 },
@@ -1144,6 +1233,7 @@ impl AuthService {
 
         let refreshed = if !snapshot_stale
             && !claims.sys
+            && !user.must_change_password
             && claims.exp.saturating_sub(now) < DEFAULT_EXPIRE_TIME / 2
         {
             create_jwt(
@@ -1166,6 +1256,8 @@ impl AuthService {
             token_version: user.token_version,
             exp: claims.exp,
             startup_override: false,
+            // Machine-local tokens are provisioned independently of password login.
+            must_change_password: !claims.sys && user.must_change_password,
             signing_key_id,
         };
 
@@ -1239,7 +1331,12 @@ impl AuthService {
         } else {
             (AuthMode::Local, Vec::new())
         };
-        Ok(AuthSessionInfo { mode, username: ctx.username.clone(), targets })
+        Ok(AuthSessionInfo {
+            mode,
+            username: ctx.username.clone(),
+            must_change_password: ctx.must_change_password,
+            targets,
+        })
     }
 
     /// Recover a local administrator using the current per-boot credential.
@@ -2058,6 +2155,12 @@ mod tests {
         use sea_orm::ConnectionTrait;
 
         let dir = tempfile::tempdir().unwrap();
+        // This test needs an unrestricted session eligible for renewal.
+        std::fs::write(
+            dir.path().join(landscape_common::LAND_CONFIG),
+            "[auth]\nadmin_pass = 'AlreadyChanged1'\n",
+        )
+        .unwrap();
         let runtime = runtime_for_dir(dir.path(), WebCommArgs::default());
         let store = LandscapeDBServiceProvider::mem_test_db().await;
         let auth = AuthService::bootstrap(dir.path().to_path_buf(), runtime.auth, store.clone())

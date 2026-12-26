@@ -99,7 +99,7 @@ pub struct WebCommArgs {
     #[clap(long = "user", env = "LANDSCAPE_ADMIN_USER")]
     pub admin_user: Option<String>,
 
-    /// Override database logins for this run only. Stored credentials remain unchanged.
+    /// Temporary login for this run. On first upgrade from file-based auth the active login is also migrated.
     #[clap(long = "pass", env = "LANDSCAPE_ADMIN_PASS", hide_env_values = true)]
     pub admin_pass: Option<String>,
 

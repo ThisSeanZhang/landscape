@@ -101,7 +101,11 @@ mkdir -p /root/.landscape-router
 ./landscape-webserver
 ```
 
-預設設定目錄為 `/root/.landscape-router`，HTTPS 連接埠為 `6443`。首次啟動時，若未設定帳號密碼，Landscape 會為 `root` 產生隨機密碼。請以 root 身分執行 `./landscape-webserver auth info` 查看密碼，登入後立即變更。
+預設設定目錄為 `/root/.landscape-router`，HTTPS 連接埠為 `6443`。全新安裝時，若未設定帳號密碼，Landscape 會為 `root` 產生隨機密碼。請以 root 身分執行 `./landscape-webserver auth info` 查看密碼，首次登入時依提示變更。
+
+**從舊版升級時**，Landscape 會將當次生效的使用者名稱和密碼雜湊值儲存為本機帳號，包括啟動參數或環境變數指定的憑證。先前使用 `root/root` 的使用者仍可用它登入，進入管理介面前必須變更密碼。請在可信任的網路中完成首次登入。
+
+使用 `--pass` 或 `LANDSCAPE_ADMIN_PASS` 啟動時，WebUI 會提示目前使用臨時憑證。遷移完成後，再次指定臨時密碼不會覆寫本機密碼。忘記本機密碼時，可用新的臨時密碼啟動，登入 WebUI 重設本機密碼，再移除臨時參數或環境變數並重新啟動。
 
 若要透過 WebUI 建立第一個管理員，請在首次啟動前將 `landscape.toml` 的 `[auth]` 區段中的 `allow_web_init` 設為 `true`，並在可信任的網路中完成初始化。
 

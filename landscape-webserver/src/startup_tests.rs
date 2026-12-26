@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use landscape::sys_service::auth_service::{AuthService, read_initial_admin_password};
 use landscape_common::database::store::InternalConfigStore;
 use landscape_common::{
     INIT_FILE_NAME, INIT_LOCK_FILE_NAME, LAND_CONFIG, LANDSCAPE_DB_SQLITE_NAME,
@@ -422,6 +423,168 @@ async fn invalid_gateway_startup_import_preserves_database_and_existing_lock() {
     assert_invalid_gateway_import_preserves_existing_state(true).await;
 }
 
+async fn legacy_auth_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let config = RuntimeConfig::new(WebCommArgs {
+        config_dir: Some(home.path().into()),
+        ..Default::default()
+    });
+    let db = LandscapeDBServiceProvider::new(&config.store).await.unwrap();
+    save_sentinel(&db).await;
+    // Recreate the dev schema immediately before the users/settings migration.
+    landscape_database::provider::db_action(&config.store, &true, &1).await.unwrap();
+    landscape::boot::write_init_lock(home.path()).unwrap();
+    home
+}
+
+async fn boot_auth(home: &Path, args: WebCommArgs) -> AuthService {
+    let args = WebCommArgs { config_dir: Some(home.into()), ..args };
+    let (config, files) = StartupFiles::load(home, args).unwrap();
+    let outcome = do_auto_init(home, &config, &files, no_discovery()).await.unwrap();
+    let db = prepare_startup_init(home, &config, files.init_config, outcome).await.unwrap();
+    AuthService::bootstrap(home.into(), config.auth, db).await.unwrap()
+}
+
+#[tokio::test]
+async fn upgrade_preserves_default_login_until_password_change() {
+    use landscape_common::system::auth::ChangePasswordRequest;
+
+    let home = legacy_auth_home().await;
+    let auth = boot_auth(home.path(), WebCommArgs { auto: true, ..Default::default() }).await;
+    assert_eq!(auth.store().iface_store().list().await.unwrap()[0].name, "br-saved");
+    assert!(read_initial_admin_password(home.path()).unwrap().is_none());
+    let login = auth.login("root", "root").await.unwrap();
+    assert!(login.must_change_password);
+    let (ctx, _) = auth.verify_token(&login.token).await.unwrap();
+    auth.change_password(
+        ctx.user_id,
+        ChangePasswordRequest {
+            current_password: "root".into(),
+            new_password: "UpdatedPass1".into(),
+            confirm_password: "UpdatedPass1".into(),
+        },
+    )
+    .await
+    .unwrap();
+    drop(auth);
+
+    let auth = boot_auth(home.path(), WebCommArgs::default()).await;
+    assert!(!auth.login("root", "UpdatedPass1").await.unwrap().must_change_password);
+    assert!(auth.login("root", "root").await.is_err());
+}
+
+#[tokio::test]
+async fn upgrade_persists_startup_credentials_only_once() {
+    let home = legacy_auth_home().await;
+    std::fs::write(
+        home.path().join(LAND_CONFIG),
+        "[auth]\nadmin_user = 'fromFile'\nadmin_pass = 'OldPassword1'\n",
+    )
+    .unwrap();
+    for (name, pass) in [("ops", "example"), ("rescue", "TemporaryPass1")] {
+        let args = WebCommArgs {
+            admin_user: Some(name.into()),
+            admin_pass: Some(pass.into()),
+            ..Default::default()
+        };
+        let auth = boot_auth(home.path(), args).await;
+        let login = auth.login(name, pass).await.unwrap();
+        assert!(auth.verify_token(&login.token).await.unwrap().0.startup_override);
+        let users = auth.store().user_store().list().await.unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].username, "ops");
+        assert!(read_initial_admin_password(home.path()).unwrap().is_none());
+    }
+
+    let auth = boot_auth(home.path(), WebCommArgs::default()).await;
+    let login = auth.login("ops", "example").await.unwrap();
+    assert!(!login.must_change_password);
+    assert!(!auth.verify_token(&login.token).await.unwrap().0.startup_override);
+    assert!(auth.login("fromFile", "OldPassword1").await.is_err());
+}
+
+#[tokio::test]
+async fn a_new_temporary_password_can_recover_the_migrated_account() {
+    use landscape_common::system::auth::ResetLocalPasswordRequest;
+    let home = legacy_auth_home().await;
+    std::fs::write(home.path().join(LAND_CONFIG), "[auth]\nadmin_user = 'ops'\n").unwrap();
+    // The first upgrade takes the username from TOML and the password from the override.
+    let with_pass = |password: &str| WebCommArgs {
+        admin_pass: Some(password.into()),
+        ..Default::default()
+    };
+    let auth = boot_auth(home.path(), with_pass("example")).await;
+    assert!(auth.login("ops", "example").await.is_ok());
+    drop(auth);
+
+    let auth = boot_auth(home.path(), with_pass("RecoveryPass1")).await;
+    let login = auth.login("ops", "RecoveryPass1").await.unwrap();
+    let (ctx, _) = auth.verify_token(&login.token).await.unwrap();
+    let targets = auth.session_info(&ctx).await.unwrap().targets;
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].username, "ops");
+    auth.reset_local_password(
+        &ctx,
+        ResetLocalPasswordRequest {
+            user_id: targets[0].id,
+            current_password: "RecoveryPass1".into(),
+            new_password: "NewLocalPass1".into(),
+            confirm_password: "NewLocalPass1".into(),
+        },
+    )
+    .await
+    .unwrap();
+    drop(auth);
+
+    let auth = boot_auth(home.path(), WebCommArgs::default()).await;
+    assert!(!auth.login("ops", "NewLocalPass1").await.unwrap().must_change_password);
+    assert!(auth.login("ops", "RecoveryPass1").await.is_err());
+    assert!(auth.login("ops", "example").await.is_err());
+    assert!(auth.verify_token(&login.token).await.is_err());
+}
+
+#[tokio::test]
+async fn invalid_legacy_credentials_do_not_consume_the_upgrade() {
+    let home = legacy_auth_home().await;
+    let path = home.path().join(LAND_CONFIG);
+    for (toml, admin_pass) in
+        [("[auth]\nadmin_pass = 1234", None), ("[auth", None), ("", Some(String::new()))]
+    {
+        std::fs::write(&path, toml).unwrap();
+        let args = WebCommArgs {
+            config_dir: Some(home.path().into()),
+            admin_pass,
+            ..Default::default()
+        };
+        let (config, files) = StartupFiles::load(home.path(), args).unwrap();
+        let result =
+            prepare_startup_init(home.path(), &config, files.init_config, AutoInitOutcome::Skipped)
+                .await;
+        assert!(result.is_err());
+    }
+    std::fs::write(path, "[auth]\nadmin_user = 'ops'\nadmin_pass = 'root'\n").unwrap();
+    let auth = boot_auth(home.path(), WebCommArgs::default()).await;
+    assert!(auth.login("ops", "root").await.unwrap().must_change_password);
+    assert!(auth.login("root", "root").await.is_err());
+}
+
+#[tokio::test]
+async fn missing_or_empty_database_never_inherits_legacy_default_password() {
+    for (lock, empty_db) in [(false, false), (false, true), (true, false), (true, true)] {
+        let home = tempfile::tempdir().unwrap();
+        if lock {
+            landscape::boot::write_init_lock(home.path()).unwrap();
+        }
+        if empty_db {
+            std::fs::File::create(home.path().join(LANDSCAPE_DB_SQLITE_NAME)).unwrap();
+        }
+        let auth = boot_auth(home.path(), WebCommArgs::default()).await;
+        let password = read_initial_admin_password(home.path()).unwrap().unwrap();
+        assert_ne!(password, "root");
+        assert!(auth.login("root", &password).await.unwrap().success);
+    }
+}
+
 #[tokio::test]
 async fn preboot_auth_info_does_not_create_db_or_break_auto_init() {
     use landscape_common::cli::auth::{AuthAction, AuthArgs};
@@ -467,8 +630,6 @@ async fn provision_ops(home: &Path) {
 }
 
 async fn assert_ops_boot(home: &Path, auto: bool) {
-    use landscape::sys_service::auth_service::AuthService;
-
     let args = WebCommArgs {
         config_dir: Some(home.into()),
         auto,

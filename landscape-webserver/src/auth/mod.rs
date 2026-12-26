@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest, MatchedPath, Request, State};
+use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
 use landscape::sys_service::auth_service::{AuthContext, AuthService};
@@ -244,6 +245,17 @@ pub async fn auth_handler(
     if !ctx.is_super_admin {
         return Err(AuthError::UnauthorizedUser.into());
     }
+    // Match the registered route after nesting, not a user-supplied path prefix.
+    if ctx.must_change_password {
+        let path = req.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
+        if !matches!(
+            (req.method(), path),
+            (&Method::GET, Some("/api/v1/system/config/auth/session"))
+                | (&Method::POST, Some("/api/v1/system/config/edit/auth"))
+        ) {
+            return Err(AuthError::PasswordChangeRequired.into());
+        }
+    }
     req.extensions_mut().insert(ctx);
 
     let mut response = next.run(req).await;
@@ -316,6 +328,9 @@ pub async fn auth_handler_from_query(
     let (ctx, _) = auth.verify_token(token).await?;
     if !ctx.is_super_admin {
         return Err(AuthError::UnauthorizedUser.into());
+    }
+    if ctx.must_change_password {
+        return Err(AuthError::PasswordChangeRequired.into());
     }
     req.extensions_mut().insert(WsAuthSession::new(auth, ctx));
     Ok(next.run(req).await)
@@ -783,6 +798,7 @@ mod tests {
         .unwrap();
         assert_eq!(body["data"]["success"], true);
         assert_eq!(body["data"]["nickname"], landscape_common::DEFAULT_ADMIN_NICKNAME);
+        assert_eq!(body["data"]["must_change_password"], true);
         assert!(auth.verify_token(body["data"]["token"].as_str().unwrap()).await.is_ok());
     }
 
@@ -866,7 +882,7 @@ mod tests {
         let login = auth.login("root", &initial).await.unwrap();
 
         let app = Router::new()
-            .route("/config/edit/auth", post(update_auth_config))
+            .route("/api/v1/system/config/edit/auth", post(update_auth_config))
             .with_state(auth.clone())
             .route_layer(axum::middleware::from_fn_with_state(auth.clone(), auth_handler));
 
@@ -875,7 +891,7 @@ mod tests {
             .oneshot(
                 HttpRequest::builder()
                     .method("POST")
-                    .uri("/config/edit/auth")
+                    .uri("/api/v1/system/config/edit/auth")
                     .header("authorization", format!("Bearer {}", login.token))
                     .header("content-type", "application/json")
                     .body(Body::from(
@@ -898,7 +914,7 @@ mod tests {
             .oneshot(
                 HttpRequest::builder()
                     .method("POST")
-                    .uri("/config/edit/auth")
+                    .uri("/api/v1/system/config/edit/auth")
                     .header("authorization", format!("Bearer {}", login.token))
                     .header("content-type", "application/json")
                     .body(Body::from(

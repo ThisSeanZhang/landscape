@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { isAxiosError } from "axios";
 import { do_init_admin, do_login, get_auth_status } from "@/api/system/auth";
 import type {
@@ -10,6 +10,8 @@ import type {
 import { useRouter } from "vue-router";
 import { useMessage } from "naive-ui";
 
+import PasswordConfigCard from "@/components/config/PasswordConfigCard.vue";
+import { useAuthSessionStore } from "@/stores/app/auth_session";
 import CopyRight from "@/components/common/CopyRight.vue";
 import { passwordError, validUsername } from "@/lib/system/credentials";
 import { clearAuthSession, saveLoginToken } from "@/lib/system/session";
@@ -28,6 +30,7 @@ const authView = ref<"loading" | "error" | "init" | "login">("loading");
 const submitting = ref(false);
 
 const router = useRouter();
+const auth = useAuthSessionStore();
 const frontEndStore = useFrontEndStore();
 const message = useMessage();
 
@@ -47,19 +50,44 @@ async function checkStatus() {
   }
 }
 
-onMounted(checkStatus);
+onMounted(() => {
+  if (auth.session?.must_change_password || auth.checking) {
+    authView.value = "login";
+    return;
+  }
+  void checkStatus();
+});
+
+function openConsole() {
+  const redirect = (history.state?.redirect as string) || "/";
+  void router.push(redirect === "/login" ? "/" : redirect);
+}
+
+watch(
+  () => auth.checking,
+  (checking, wasChecking) => {
+    if (
+      wasChecking &&
+      !checking &&
+      auth.session &&
+      !auth.session.must_change_password
+    ) {
+      openConsole();
+    }
+  },
+);
 
 function finishAuth(result: LoginResult) {
-  if (result.success) {
-    saveLoginToken(result.token);
+  if (!result.success) return;
+  saveLoginToken(result.token);
+  login_info.value.password = "";
+  if (result.must_change_password) {
+    auth.requirePasswordChange(login_info.value.username);
+    return;
   }
   const displayName = result.nickname || "Administrator";
   frontEndStore.INSERT_USERNAME(displayName);
-  let redirect = (history.state?.redirect as string) || "/";
-  if (redirect === "/login") {
-    redirect = "/";
-  }
-  void router.push(redirect);
+  openConsole();
   message.success(t("config.welcome", { username: displayName }));
 }
 
@@ -142,7 +170,12 @@ async function initAdminAccount() {
   >
     <n-layout-header class="login-header">Landscape</n-layout-header>
     <main class="login-content">
-      <n-spin v-if="authView === 'loading'" class="login-spin" />
+      <PasswordConfigCard
+        v-if="auth.session?.must_change_password || auth.checking"
+        style="max-width: 460px"
+        standalone
+      />
+      <n-spin v-else-if="authView === 'loading'" class="login-spin" />
       <n-card v-else-if="authView === 'error'" style="max-width: 400px">
         <p role="alert">{{ t("config.auth_status_failed") }}</p>
         <n-button type="primary" block @click="checkStatus">

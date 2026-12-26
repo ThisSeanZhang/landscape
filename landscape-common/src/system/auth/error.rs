@@ -19,6 +19,10 @@ pub enum AuthError {
     #[api_error(id = "auth.unauthorized", status = 401)]
     UnauthorizedUser,
 
+    #[error("Change your password before continuing")]
+    #[api_error(id = "auth.password_change_required", status = 403)]
+    PasswordChangeRequired,
+
     #[error("Invalid username or password")]
     #[api_error(id = "auth.invalid_credentials", status = 401)]
     InvalidUsernameOrPassword,

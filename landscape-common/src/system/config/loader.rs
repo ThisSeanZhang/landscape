@@ -97,7 +97,7 @@ impl RuntimeConfig {
             admin_pass: read_value(
                 &args.admin_pass,
                 &config.auth.admin_pass,
-                crate::DEFAULT_ADMIN_USERNAME.to_string(),
+                crate::LEGACY_ADMIN_PASSWORD.to_string(),
             ),
             admin_user_overridden: args.admin_user.is_some(),
             admin_pass_overridden: args.admin_pass.is_some(),

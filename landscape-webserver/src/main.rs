@@ -16,7 +16,8 @@ use landscape::boot::{
     boot_check, log::init_logger, prepare_init_config_import, write_config_toml, write_init_lock,
 };
 use landscape::sys_service::auth_service::{
-    CredentialFileLock, StartupLock, database_password_dir, remove_initial_admin_password,
+    AuthService, CredentialFileLock, StartupLock, database_password_dir,
+    remove_initial_admin_password,
 };
 use landscape_common::{
     VERSION,
@@ -193,10 +194,19 @@ async fn prepare_startup_init(
         .filter(|init_config| !init_config.version.is_empty())
         .map(|init_config| init_config.config.clone());
 
-    let db_store_provider = startup_phase!(
-        "db_store_provider.new",
-        LandscapeDBServiceProvider::new(&config.store).await?
-    );
+    // A normal restart has an existing initialization lock. A fresh install
+    // or an explicit initialization must keep its own provisioning policy.
+    let db_store_provider = startup_phase!("db_store_provider.new", {
+        if needs_lock {
+            LandscapeDBServiceProvider::new(&config.store).await?
+        } else {
+            LandscapeDBServiceProvider::open_existing_installation(
+                &config.store,
+                AuthService::legacy_admin(home_path, &config.auth),
+            )
+            .await?
+        }
+    });
 
     if let Some(init_config) = init_config_to_import {
         // Hold CredentialFileLock across snapshot replacement and initial_admin_password
