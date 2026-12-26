@@ -48,6 +48,37 @@ test("narrow screens keep settings and topology inside the page", async ({
   }
 });
 
+test("both topology views open Portal profiles without a separate sidebar entry", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/services/portal-profiles", (route) =>
+    route.fulfill({ json: { data: [] } }),
+  );
+  for (const [path, width] of [
+    ["/topology/logical", 1280],
+    ["/topology/physical", 320],
+  ] as const) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.goto(path);
+    const manage = page.getByRole("button", { name: "Portal profiles" });
+    await expect(manage).toBeInViewport({ ratio: 1 });
+    await manage.click();
+    await expect(page).toHaveURL("/network/portal-profiles");
+    await expect(
+      page.getByRole("button", { name: "Import JSON" }),
+    ).toBeVisible();
+    if (width === 1280) {
+      const menu = page.locator("#sidebar-menu");
+      await expect(menu.getByText("Portal profiles")).toHaveCount(0);
+      await expect(menu.locator(".n-menu-item-content--selected")).toHaveText(
+        "Network Topology",
+      );
+    }
+    await page.goBack();
+    await expect(page).toHaveURL(path);
+  }
+});
+
 test("physical interface scrollbar stays outside the list", async ({
   page,
 }) => {

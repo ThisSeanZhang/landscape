@@ -1,6 +1,10 @@
 import { expect, test } from "./fixtures";
 
 import type { Page } from "@playwright/test";
+import type {
+  PortalProfile,
+  WanLinkPortalConfig,
+} from "@landscape-router/types/api/schemas";
 
 async function mockNic(
   page: Page,
@@ -1216,6 +1220,135 @@ test("WAN route creates once, then edits by interface and keeps a deleted draft 
   ).toBeVisible();
   await expect(toggle).not.toBeChecked();
   expect(writes).toEqual(["POST", "PUT"]);
+});
+
+test("campus Portal keeps the carrier selection and credentials on each WAN", async ({
+  page,
+}) => {
+  await mockNic(page);
+  const link = {
+    id: "primary",
+    name: "Primary",
+    attach_iface_name: "eth0",
+    session: { kind: { t: "ethernet" } },
+    update_at: 1,
+  };
+  const schoolName = "南昌交通学院（NCJTI-Student）";
+  const manual: PortalProfile = {
+    name: schoolName,
+    id: crypto.randomUUID(),
+    update_at: 1,
+    config: { t: "srun4000", url: "https://portal.example.org", ac_id: "1" },
+  };
+  const profiles: PortalProfile[] = [manual];
+  const writes: WanLinkPortalConfig[] = [];
+  await page.route("**/api/v1/services/portal-profiles", (route) => {
+    if (route.request().method() === "POST") {
+      const profile = {
+        ...route.request().postDataJSON(),
+        id: "campus",
+        update_at: 1,
+      };
+      profiles.push(profile);
+      return route.fulfill({ json: { data: profile } });
+    }
+    return route.fulfill({ json: { data: profiles } });
+  });
+  await page.route("**/api/v1/services/wan-links", (route) =>
+    route.fulfill({ json: { data: [link] } }),
+  );
+  await page.route("**/api/v1/services/wan-links/primary", (route) => {
+    const { portal } = route.request().postDataJSON();
+    writes.push(portal);
+    Object.assign(link, {
+      portal: {
+        ...portal,
+        credentials: {
+          username: portal.credentials.username,
+          has_password: true,
+        },
+      },
+      update_at: link.update_at + 1,
+    });
+    return route.fulfill({ json: { data: link } });
+  });
+
+  await page.goto("/topology/physical?link=primary");
+  const open = page.getByRole("button", { name: /Portal authentication/ });
+  const dialog = page.getByRole("dialog");
+  const update = dialog.getByRole("button", { name: "Update", exact: true });
+  await open.click();
+  const selector = dialog.locator(".n-select").first();
+  const choices = page
+    .locator(".n-base-select-option")
+    .getByText(schoolName, { exact: true });
+  await selector.click();
+  await expect(choices).toHaveCount(2);
+  await choices.first().click();
+  await expect(dialog).toContainText("https://portal.example.org");
+  await selector.click();
+  await choices.last().click();
+  await expect(dialog).toContainText(`${schoolName} (2)`);
+  await expect(dialog).not.toContainText("https://portal.example.org");
+  const carrier = dialog
+    .locator(".n-form-item")
+    .filter({ hasText: "Carrier (account suffix)" })
+    .locator(".n-select");
+  await carrier.click();
+  await page.getByText("China Unicom (unicom)", { exact: true }).click();
+  await dialog.getByRole("switch").click();
+  const username = crypto.randomUUID();
+  const password = crypto.randomUUID();
+  await dialog.getByLabel("Username").fill(username);
+  await dialog.getByLabel("Password", { exact: true }).fill(password);
+  await update.click();
+  await page
+    .locator(".n-dialog")
+    .getByRole("button", { name: "Update" })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect(profiles[1]).toMatchObject({
+    name: `${schoolName} (2)`,
+    config: { params: { isp: "cmcc" } },
+  });
+  expect(JSON.stringify(profiles)).not.toContain(username);
+  expect(JSON.stringify(profiles)).not.toContain(password);
+  expect(writes[0]).toMatchObject({
+    profile_id: "campus",
+    credentials: { username, password },
+  });
+  expect(writes[0].params).toEqual({ isp: "unicom" });
+
+  await open.click();
+  await expect(carrier).toHaveText("China Unicom (unicom)");
+  await expect(dialog.getByText("Parameter: isp")).toHaveCount(0);
+  await carrier.click();
+  await page.keyboard.type("@custom");
+  await page.keyboard.press("Enter");
+  await update.click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes[1].params).toEqual({ isp: "custom" });
+  expect(writes[1].credentials?.password).toBeUndefined();
+
+  // Older links may rely on the carrier stored in the shared profile.
+  Object.assign(link, { portal: { profile_id: "campus", params: {} } });
+  Object.assign(profiles[1].config, { params: { isp: "telecom" } });
+  await open.click();
+  await expect(carrier).toHaveText("China Telecom (telecom)");
+  await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = dialog.filter({ hasText: "Use template" });
+  await editor.getByText("Use template", { exact: true }).click();
+  await expect(editor.getByText(/Choose the carrier/)).toBeVisible();
+  await expect(editor.getByText("Carrier (account suffix)")).toHaveCount(0);
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  await update.click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes[2].params).toEqual({ isp: "telecom" });
+  expect(profiles).toHaveLength(2);
+  expect(profiles[0]).toMatchObject({
+    name: schoolName,
+    config: { t: "srun4000" },
+  });
 });
 
 test("renaming a WAN link preserves the raw settings and rejects stale edits", async ({

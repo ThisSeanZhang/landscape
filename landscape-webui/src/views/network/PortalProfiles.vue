@@ -188,6 +188,7 @@ function download(profile: PortalProfile) {
     <PortalProfileEditor
       v-model:show="open"
       :profile="editing"
+      :profiles="items"
       @saved="refresh"
     />
   </div>

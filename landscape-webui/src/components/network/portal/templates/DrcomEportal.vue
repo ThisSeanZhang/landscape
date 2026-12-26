@@ -15,6 +15,7 @@ export interface DrcomFormState {
   callback: string;
   loginMethod: string;
   jsVersion: string;
+  queryV?: "${random:4}" | "${timestamp}";
   wlanAcIp: string;
   wlanAcName: string;
 }
@@ -40,6 +41,7 @@ export function buildDrcomConfig(
   form: DrcomFormState,
 ): Extract<PortalProfileConfig, { t: "http" }> {
   const url = form.loginUrl.trim();
+  const v = form.queryV ?? "${random:4}";
   const trimmedIsp = form.isp.trim();
   const hasIsp = trimmedIsp.length > 0;
   const params: Record<string, string> = hasIsp ? { isp: trimmedIsp } : {};
@@ -63,7 +65,7 @@ export function buildDrcomConfig(
     wlan_ac_ip: form.wlanAcIp,
     wlan_ac_name: form.wlanAcName,
     jsVersion: form.jsVersion.trim() || "3.3.3",
-    v: "${timestamp}",
+    v,
   };
   if (macVal !== undefined) loginQuery.wlan_user_mac = macVal;
 
@@ -82,7 +84,7 @@ export function buildDrcomConfig(
     wlan_ac_ip: form.wlanAcIp,
     wlan_ac_name: form.wlanAcName,
     jsVersion: form.jsVersion.trim() || "3.3.3",
-    v: "${timestamp}",
+    v,
   };
   if (macVal !== undefined) logoutQuery.wlan_user_mac = macVal;
 
@@ -92,7 +94,7 @@ export function buildDrcomConfig(
           request: {
             method: "GET" as const,
             url: form.chkstatusUrl.trim(),
-            query: { callback: "dr1002", v: "${timestamp}" },
+            query: { callback: "dr1002", v },
           },
           online: { t: "json_eq" as const, path: "/result", value: 1 },
           login_required: { t: "json_eq" as const, path: "/result", value: 0 },
@@ -142,6 +144,8 @@ export function extractDrcomForm(
   const step = cfg.login[0];
   if (!step?.request || !cfg.probe?.request) return null;
   const q = step.request.query ?? {};
+  // Preserve the previous default when editing an existing profile.
+  if (q.v !== "${random:4}" && q.v !== "${timestamp}") return null;
   const ua = q.user_account ?? "";
   const idx = ua.indexOf("${username}");
   if (idx === -1) return null;
@@ -185,6 +189,7 @@ export function extractDrcomForm(
     callback: q.callback ?? "",
     loginMethod: q.login_method ?? "",
     jsVersion: q.jsVersion ?? "",
+    queryV: q.v,
     wlanAcIp: q.wlan_ac_ip ?? "",
     wlanAcName: q.wlan_ac_name ?? "",
   };
@@ -234,11 +239,15 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
-export function createDrcomDefault(): Extract<
-  PortalProfileConfig,
-  { t: "http" }
-> {
-  return buildDrcomConfig(DEFAULT_FORM);
+export function sameDrcomConfig(
+  a: PortalProfileConfig,
+  b: PortalProfileConfig,
+) {
+  return JSON.stringify(canonicalize(a)) === JSON.stringify(canonicalize(b));
+}
+
+export function createDrcomDefault(overrides: Partial<DrcomFormState> = {}) {
+  return buildDrcomConfig({ ...DEFAULT_FORM, ...overrides });
 }
 
 export const meta: PortalTemplateMeta = {
@@ -249,11 +258,7 @@ export const meta: PortalTemplateMeta = {
   createDefault: createDrcomDefault,
   matches: (cfg) => {
     const form = extractDrcomForm(cfg);
-    if (!form) return false;
-    return (
-      JSON.stringify(canonicalize(cfg)) ===
-      JSON.stringify(canonicalize(buildDrcomConfig(form)))
-    );
+    return form !== null && sameDrcomConfig(cfg, buildDrcomConfig(form));
   },
 };
 </script>
@@ -322,6 +327,7 @@ function emitConfig() {
     callback: callback.value,
     loginMethod: loginMethod.value,
     jsVersion: jsVersion.value,
+    queryV: initial.queryV,
     wlanAcIp: wlanAcIp.value,
     wlanAcName: wlanAcName.value,
   });

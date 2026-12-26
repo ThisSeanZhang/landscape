@@ -11,7 +11,6 @@ import {
   GaugeIcon,
   GeoDatabaseIcon,
   MetricsIcon,
-  LockIcon,
   OverviewIcon,
   SettingsIcon,
   TopologyIcon,
@@ -36,10 +35,6 @@ export const navigation: NavigationItem[] = [
   {
     name: "routes.flow",
     icon: FlowIcon,
-  },
-  {
-    name: "routes.portal-profiles",
-    icon: LockIcon,
   },
   {
     name: "routes.mac-binding",

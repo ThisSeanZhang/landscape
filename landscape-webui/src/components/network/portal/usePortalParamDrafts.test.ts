@@ -6,7 +6,7 @@ it("does not leak reloaded profile params into the previous selection on conflic
   const scope = effectScope();
   const selection = ref<string | null>(null);
   const { params, hydrateSelection } = scope.run(() =>
-    usePortalParamDrafts(selection, "template:"),
+    usePortalParamDrafts(selection),
   )!;
 
   // User A opens WAN bound to profile P with param ac_id=1.
@@ -27,11 +27,18 @@ it("does not leak reloaded profile params into the previous selection on conflic
   selection.value = "profile-q";
   expect(params.value).toEqual({ ac_id: "9" });
 
-  // Switching to an inline template clears visible params without dropping Q's draft.
-  selection.value = "template:srun4000";
+  // A campus preset can hold WAN parameters before it has a saved profile ID.
+  selection.value = "template:ncjti-student";
   expect(params.value).toEqual({});
+  params.value.isp = "unicom";
   selection.value = "profile-q";
   expect(params.value).toEqual({ ac_id: "9" });
+  selection.value = "template:ncjti-student";
+  expect(params.value).toEqual({ isp: "unicom" });
+
+  hydrateSelection(null);
+  selection.value = "template:ncjti-student";
+  expect(params.value).toEqual({});
 
   scope.stop();
 });

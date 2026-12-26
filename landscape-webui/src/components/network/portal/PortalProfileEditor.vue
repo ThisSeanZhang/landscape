@@ -4,7 +4,11 @@ import { useI18n } from "vue-i18n";
 import { useDialog, useMessage } from "naive-ui";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import { useWanLinkStore } from "@/stores/network/wan_link";
-import { examples, parseConfig } from "@/lib/network/wan/portal_profile";
+import {
+  availableProfileName,
+  examples,
+  parseConfig,
+} from "@/lib/network/wan/portal_profile";
 import {
   findMatchingTemplate,
   findTemplateById,
@@ -21,7 +25,10 @@ import type {
 } from "@landscape-router/types/api/schemas";
 
 const show = defineModel<boolean>("show", { required: true });
-const props = defineProps<{ profile?: PortalProfile }>();
+const props = defineProps<{
+  profile?: PortalProfile;
+  profiles: PortalProfile[];
+}>();
 const emit = defineEmits<{ saved: [PortalProfile] }>();
 const { t } = useI18n();
 const message = useMessage();
@@ -61,7 +68,9 @@ function selectTemplate(id: string | null) {
   if (!id) return;
   const entry = findTemplateById(id);
   if (!entry) return;
-  if (!name.value.trim()) name.value = entry.meta.name;
+  if (!name.value.trim()) {
+    name.value = availableProfileName(entry.meta.name, props.profiles);
+  }
   if (!remark.value.trim() && entry.meta.description) {
     remark.value = entry.meta.description;
   }
@@ -273,9 +282,12 @@ async function save() {
         >
           {{ activeTemplate.meta.description }}
         </n-text>
+        <n-text v-if="activeTemplate?.meta.editor === 'wan'" depth="3">
+          {{ t("network.portal.wan_params_hint") }}
+        </n-text>
         <component
+          v-else-if="activeTemplate"
           :is="activeTemplate.component"
-          v-if="activeTemplate"
           :key="activeTemplate.meta.id"
           v-model:config="templateConfig"
         />

@@ -48,6 +48,8 @@ export default {
     password_required: "This profile requires a password",
     dns: "Custom DNS (IPv4)",
     param: "Parameter",
+    wan_params_hint:
+      "Choose the carrier and enter credentials in Portal authentication on each WAN link.",
     dns_hint:
       "Press Enter to add an address. Leave empty for WAN or system DNS.",
     steps: "Request configuration (JSON)",
@@ -87,6 +89,8 @@ export default {
     invalid_file: "Select a profile JSON file containing a name and workflow.",
     group_saved: "Saved profiles",
     group_templates: "Built-in / campus templates",
+    new_profile_name:
+      "Saving will create “{name}”. To reuse an existing profile, select it under Saved profiles.",
     mode_json: "Edit JSON",
     mode_template: "Use template",
     template_select: "Template",
@@ -100,6 +104,12 @@ export default {
       drcom_chkstatus_url: "chkstatus URL",
       drcom_isp: "Default ISP suffix (optional)",
       drcom_isp_hint: "e.g. cmcc / unicom / telecom (leave empty if unused)",
+      isp_suffix: "Carrier (account suffix)",
+      china_mobile: "China Mobile (cmcc)",
+      china_unicom: "China Unicom (unicom)",
+      china_telecom: "China Telecom (telecom)",
+      ncjti_hint:
+        "Enter just your student ID as the username. The prefix and suffix are added automatically. If your carrier uses a different suffix, type it and press Enter.",
       drcom_account_prefix: "Account prefix",
       drcom_mac_mode: "wlan_user_mac field",
       drcom_mac_zeros: "All zeros (000000000000)",

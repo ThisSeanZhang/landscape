@@ -10,7 +10,7 @@ use encoding_rs::{Encoding, GB18030};
 use http::{Request, Response, header};
 use landscape_common::domain::wan::link::{
     PortalExtract, PortalHttpMethod, PortalHttpRequest, PortalHttpStep, PortalRequestBody,
-    PortalResponseMatch,
+    PortalResponseMatch, portal_random_range,
 };
 use serde_json::Value;
 use url::form_urlencoded;
@@ -83,6 +83,8 @@ impl Variables {
                     .unwrap_or_default()
                     .as_secs();
                 budget.append(&mut result, &secs.to_string())?;
+            } else if let Some(range) = portal_random_range(key) {
+                budget.append(&mut result, &rand::random_range(range).to_string())?;
             } else {
                 budget.append(&mut result, self.values.get(key).ok_or(Failure::InvalidConfig)?)?;
             }

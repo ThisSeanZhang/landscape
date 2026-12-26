@@ -161,6 +161,26 @@ fn validates_body_regex_and_builtin_profile_configs() {
 }
 
 #[test]
+fn renders_random_decimal_fields_alongside_legacy_timestamps() {
+    let vars = Variables::default();
+    let mut request: PortalHttpRequest = serde_json::from_value(json!({
+        "url": "https://portal.test/", "method": "GET",
+        "query": {"v": "${random:4}"},
+        "headers": {"x-id": "${random:1}-${random:19}-${timestamp}"}
+    }))
+    .unwrap();
+    let sent = vars.build(&request).unwrap();
+    let v = sent.uri().query().unwrap().strip_prefix("v=").unwrap();
+    assert_eq!(v.len(), 4);
+    assert!((1000..=9999).contains(&v.parse::<u16>().unwrap()));
+    let id = sent.headers()["x-id"].to_str().unwrap();
+    assert!(regex::Regex::new(r"^[1-9]-[1-9][0-9]{18}-[0-9]+$").unwrap().is_match(id));
+
+    request.query.insert("v".into(), "${random:0}".into());
+    assert_eq!(vars.build(&request).unwrap_err(), Failure::InvalidConfig);
+}
+
+#[test]
 fn renders_json_without_interpreting_remote_values_and_rejects_missing_variables() {
     let mut vars = Variables::default();
     vars.set("var", "a\"\n${password}".into());
@@ -610,7 +630,7 @@ async fn drcom_eportal_gbk_jsonp_cross_port_cookie_params_and_plain_mac() {
                 "request": {
                     "method": "GET",
                     "url": format!("http://{status_addr}/drcom/chkstatus"),
-                    "query": {"callback": "dr1002", "v": "${timestamp}"}
+                    "query": {"callback": "dr1002", "v": "${random:4}"}
                 },
                 "online": {"t": "json_eq", "path": "/result", "value": 1},
                 "login_required": {"t": "json_eq", "path": "/result", "value": 0}
@@ -624,6 +644,7 @@ async fn drcom_eportal_gbk_jsonp_cross_port_cookie_params_and_plain_mac() {
                         "c": "Portal",
                         "a": "login",
                         "callback": "dr1004",
+                        "v": "${random:4}",
                         "user_account": ",0,${username}@${param.isp}",
                         "user_password": "${password}",
                         "wlan_user_ip": "${wan.ipv4}",
@@ -669,6 +690,7 @@ async fn drcom_eportal_gbk_jsonp_cross_port_cookie_params_and_plain_mac() {
 
     assert_eq!(*login_cookie.lock().unwrap(), "drcom_sid=xyz");
     let q = login_query.lock().unwrap().clone();
+    assert!((1000..=9999).contains(&q["v"].parse::<u16>().unwrap()));
     assert_eq!(q.get("user_account").map(String::as_str), Some(",0,1910000000@cmcc"));
     assert_eq!(q.get("wlan_user_mac").map(String::as_str), Some("aabbccddeeff"));
     assert_eq!(q.get("wlan_user_ip").map(String::as_str), Some("127.0.0.1"));

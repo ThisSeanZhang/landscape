@@ -36,6 +36,7 @@ export const networkRoutes: RouteRecordRaw[] = [
     path: "/network/portal-profiles",
     name: "routes.portal-profiles",
     component: PortalProfiles,
+    meta: { activeMenu: "routes.topology" },
   },
   {
     path: "/mac-binding",

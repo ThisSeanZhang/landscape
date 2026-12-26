@@ -11,6 +11,7 @@ import {
   update_wan_link,
 } from "@/api/network/services/wan_link";
 import {
+  availableProfileName,
   examples,
   parseConfig,
   profileDestinations,
@@ -19,6 +20,7 @@ import {
   profileRequiresUsername,
 } from "@/lib/network/wan/portal_profile";
 import {
+  findMatchingTemplate,
   findTemplateById,
   portalTemplates,
   type PortalTemplateEntry,
@@ -61,10 +63,7 @@ const dns = ref<string[]>([]);
 const profiles = ref<PortalProfile[]>([]);
 // Either a saved profile UUID or `template:<id>` for a registered Vue template component.
 const selection = ref<string | null>(null);
-const { params, hydrateSelection } = usePortalParamDrafts(
-  selection,
-  TEMPLATE_PREFIX,
-);
+const { params, hydrateSelection } = usePortalParamDrafts(selection);
 const templateDraftConfig = ref<PortalProfileConfig>(examples.http);
 const interval = ref<number | null>(60);
 const retry = ref<number | null>(15);
@@ -142,12 +141,18 @@ watch(selectedTemplate, (entry) => {
   }
 });
 
-const selectedConfig = computed<PortalProfileConfig | undefined>(() =>
-  selectedSaved.value
-    ? selectedSaved.value.config
-    : selectedTemplate.value
-      ? templateDraftConfig.value
-      : undefined,
+const inlineProfile = computed<PortalProfile | undefined>(() => {
+  const meta = selectedTemplate.value?.meta;
+  if (!meta) return;
+  return {
+    name: availableProfileName(meta.name, profiles.value),
+    remark: meta.description ?? null,
+    config: templateDraftConfig.value,
+  };
+});
+
+const selectedConfig = computed(
+  () => selectedSaved.value?.config ?? inlineProfile.value?.config,
 );
 
 const destinations = computed(() =>
@@ -160,9 +165,15 @@ const paramDefaults = computed(() =>
 
 const paramKeys = computed(() => Object.keys(paramDefaults.value));
 
+const wanParamTemplate = computed(() => {
+  const entry =
+    selectedTemplate.value ??
+    (selectedSaved.value && findMatchingTemplate(selectedSaved.value.config));
+  return entry?.meta.editor === "wan" ? entry : undefined;
+});
+
 const selectOptions = computed<SelectGroupOption[]>(() => {
   const groups: SelectGroupOption[] = [];
-  const savedNames = new Set(profiles.value.map((p) => p.name));
   if (profiles.value.length) {
     groups.push({
       type: "group",
@@ -173,15 +184,12 @@ const selectOptions = computed<SelectGroupOption[]>(() => {
         .map((p) => ({ label: p.name, value: p.id })),
     });
   }
-  const availableTemplates = portalTemplates.filter(
-    (entry) => !savedNames.has(entry.meta.name),
-  );
-  if (availableTemplates.length) {
+  if (portalTemplates.length) {
     groups.push({
       type: "group",
       label: t("network.portal.group_templates"),
       key: "templates",
-      children: availableTemplates.map((entry) => ({
+      children: portalTemplates.map((entry) => ({
         label: entry.meta.name,
         value: TEMPLATE_PREFIX + entry.meta.id,
       })),
@@ -219,23 +227,23 @@ function editProfile(profile?: PortalProfile) {
 }
 
 function editSelected() {
-  if (selectedSaved.value) {
-    editProfile(selectedSaved.value);
-  } else if (selectedTemplate.value) {
-    editProfile({
-      name: selectedTemplate.value.meta.name,
-      remark: selectedTemplate.value.meta.description ?? null,
-      config: templateDraftConfig.value,
-    });
-  }
+  editProfile(selectedSaved.value ?? inlineProfile.value);
 }
 
 function savedProfile(profile: PortalProfile) {
+  // Saving an inline preset assigns a profile ID, but its WAN settings still
+  // belong to this draft. Changing selection normally restores a separate draft.
+  const inlineParams =
+    selectedTemplate.value &&
+    wanParamTemplate.value?.meta.matches?.(profile.config)
+      ? params.value
+      : undefined;
   profiles.value = [
     ...profiles.value.filter((p) => p.id !== profile.id),
     profile,
   ];
   selection.value = profile.id ?? null;
+  if (inlineParams) params.value = inlineParams;
 }
 
 const { link, ready, reload } = useWanLinkDraft(props, show, (draft) => {
@@ -260,25 +268,20 @@ async function commitSave(expectedVersion?: number) {
   const session = openSession;
   saving.value = true;
   let createdProfile: PortalProfile | null = null;
-  const usingInlineTemplate = !selectedSaved.value && !!selectedTemplate.value;
   try {
     let profileId: string | null = selectedSaved.value?.id ?? null;
-    if (usingInlineTemplate && selectedTemplate.value) {
-      createdProfile = await createPortalProfile({
-        name: selectedTemplate.value.meta.name,
-        remark: selectedTemplate.value.meta.description ?? null,
-        config: templateDraftConfig.value,
-      });
+    if (inlineProfile.value) {
+      createdProfile = await createPortalProfile(inlineProfile.value);
       profileId = createdProfile.id ?? null;
     }
 
     const overrides: Record<string, string> = {};
-    if (!usingInlineTemplate && profileId) {
+    if (profileId) {
       for (const key of paramKeys.value) {
-        const val = params.value[key];
-        if (val !== undefined && val !== "") {
-          overrides[key] = val;
-        }
+        const value =
+          params.value[key] ||
+          (wanParamTemplate.value ? paramDefaults.value[key] : undefined);
+        if (value) overrides[key] = value;
       }
     }
 
@@ -331,7 +334,7 @@ async function commitSave(expectedVersion?: number) {
       if (profileChanged || retained) {
         reconfirmDestinations.value = true;
         if (profileChanged) message.warning(t("network.portal.bind_conflict"));
-        if (createdProfile?.id) selection.value = createdProfile.id;
+        if (createdProfile?.id) savedProfile(createdProfile);
         profileRefresh.value++;
         return;
       }
@@ -475,10 +478,22 @@ async function save() {
           </n-flex>
         </n-form-item>
 
+        <n-text
+          v-if="
+            inlineProfile && inlineProfile.name !== selectedTemplate?.meta.name
+          "
+          depth="3"
+          style="display: block; margin-bottom: 12px"
+        >
+          {{
+            t("network.portal.new_profile_name", { name: inlineProfile.name })
+          }}
+        </n-text>
+
         <!-- Render contributed Vue template UI inline when picking a template directly -->
         <component
           :is="selectedTemplate.component"
-          v-if="selectedTemplate"
+          v-if="selectedTemplate && !wanParamTemplate"
           :key="selectedTemplate.meta.id"
           v-model:config="templateDraftConfig"
         />
@@ -514,10 +529,19 @@ async function save() {
           </n-flex>
         </n-alert>
 
+        <component
+          :is="wanParamTemplate.component"
+          v-if="wanParamTemplate"
+          :key="selection"
+          v-model:params="params"
+          :defaults="paramDefaults"
+        />
+
         <n-grid cols="1 480:2" :x-gap="12">
           <n-form-item-gi :label="t('network.portal.username')">
             <n-input
               v-model:value="username"
+              :input-props="{ 'aria-label': t('network.portal.username') }"
               autocomplete="off"
               @blur="commitUsernameOwner"
             />
@@ -526,6 +550,7 @@ async function save() {
             <n-flex vertical style="width: 100%" :size="6">
               <n-input
                 v-model:value="password"
+                :input-props="{ 'aria-label': t('network.portal.password') }"
                 type="password"
                 :disabled="sameCredentialBinding && clearPassword"
                 :placeholder="
@@ -547,7 +572,7 @@ async function save() {
         </n-grid>
 
         <n-grid
-          v-if="paramKeys.length && !selectedTemplate"
+          v-if="selectedSaved && !wanParamTemplate && paramKeys.length"
           cols="1 480:2"
           :x-gap="12"
         >
@@ -614,6 +639,7 @@ async function save() {
   <PortalProfileEditor
     v-model:show="editorOpen"
     :profile="editing"
+    :profiles="profiles"
     @saved="savedProfile"
   />
 </template>

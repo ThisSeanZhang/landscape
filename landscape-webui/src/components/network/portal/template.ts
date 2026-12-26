@@ -8,6 +8,8 @@ export interface PortalTemplateMeta {
   name: string;
   /** Short description shown below the selector. */
   description?: string;
+  /** WAN editors bind v-model:params and read defaults. Profile editors bind v-model:config. */
+  editor?: "profile" | "wan";
   /** Build the initial PortalProfileConfig when the user picks this template. */
   createDefault: () => PortalProfileConfig;
   /** Return true if an existing saved config can be edited by this template component. */

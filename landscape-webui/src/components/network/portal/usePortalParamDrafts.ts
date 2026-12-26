@@ -1,9 +1,6 @@
 import { ref, watch, type Ref } from "vue";
 
-export function usePortalParamDrafts(
-  selection: Ref<string | null>,
-  templatePrefix: string,
-) {
+export function usePortalParamDrafts(selection: Ref<string | null>) {
   const params = ref<Record<string, string>>({});
   const paramsBySelection = ref<Record<string, Record<string, string>>>({});
   let hydrating = false;
@@ -12,14 +9,10 @@ export function usePortalParamDrafts(
     selection,
     (next, prev) => {
       if (hydrating) return;
-      if (prev && !prev.startsWith(templatePrefix)) {
+      if (prev) {
         paramsBySelection.value[prev] = { ...params.value };
       }
-      if (next && !next.startsWith(templatePrefix)) {
-        params.value = { ...(paramsBySelection.value[next] ?? {}) };
-      } else {
-        params.value = {};
-      }
+      params.value = next ? { ...paramsBySelection.value[next] } : {};
     },
     { flush: "sync" },
   );

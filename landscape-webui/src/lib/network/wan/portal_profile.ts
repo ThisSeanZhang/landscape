@@ -60,6 +60,18 @@ export const examples = {
 
 export const example = examples.http;
 
+export function availableProfileName(
+  base: string,
+  profiles: readonly Pick<PortalProfile, "name">[],
+): string {
+  const used = new Set(profiles.map((profile) => profile.name.trim()));
+  let name = base;
+  for (let i = 2; used.has(name); i++) {
+    name = `${base} (${i})`;
+  }
+  return name;
+}
+
 function valueContains(value: unknown, needle: string): boolean {
   if (typeof value === "string") return value.includes(needle);
   if (Array.isArray(value)) return value.some((v) => valueContains(v, needle));

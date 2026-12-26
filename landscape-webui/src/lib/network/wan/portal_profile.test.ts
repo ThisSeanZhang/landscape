@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  availableProfileName,
   examples,
   parseConfig,
   parseProfile,
@@ -11,23 +12,50 @@ import {
 } from "./portal_profile";
 import {
   findMatchingTemplate,
+  findTemplateById,
   portalTemplates,
 } from "@/components/network/portal/template";
 import {
+  buildDrcomConfig,
   createDrcomDefault,
+  extractDrcomForm,
   meta as drcomMeta,
 } from "@/components/network/portal/templates/DrcomEportal.vue";
 
+function ncjtiConfig() {
+  const config = parseConfig(
+    findTemplateById("ncjti-student")?.meta.createDefault(),
+  );
+  if (config.t !== "http") throw new Error("Expected an HTTP portal");
+  return config;
+}
+
 describe("Portal profiles", () => {
-  it("round-trips http, srun4000 and ruijie_eportal profiles without server fields", () => {
-    for (const config of Object.values(examples)) {
+  it("suggests a free name for a preset without replacing a saved profile", () => {
+    const name = "Campus";
+    expect(availableProfileName(name, [])).toBe(name);
+    expect(availableProfileName(name, [{ name }])).toBe("Campus (2)");
+    expect(
+      availableProfileName(name, [
+        { name: "Campus (2)" },
+        { name },
+        { name: "Campus (4)" },
+      ]),
+    ).toBe("Campus (3)");
+  });
+
+  it("round-trips portal profiles without credentials or server fields", () => {
+    for (const config of [...Object.values(examples), ncjtiConfig()]) {
       const template = { name: "Campus", remark: "Test network", config };
       const original = parseProfile(JSON.stringify(template));
       const saved = {
         ...original,
         id: "server-id",
         update_at: 5,
-        credentials: { password: "private" },
+        credentials: {
+          username: crypto.randomUUID(),
+          password: crypto.randomUUID(),
+        },
         dns_servers: ["192.0.2.1"],
       };
       expect(JSON.parse(JSON.stringify(portableProfile(saved)))).toEqual(
@@ -148,6 +176,26 @@ describe("Portal profiles", () => {
     ).toBeUndefined();
   });
 
+  it("defaults Dr.COM requests to four digits and preserves legacy timestamp profiles", () => {
+    const config = createDrcomDefault();
+    for (const request of [
+      config.probe.request,
+      config.login[0].request,
+      config.logout!.request,
+    ]) {
+      expect(request.query?.v).toBe("${random:4}");
+      request.query!.v = "${timestamp}";
+    }
+    expect(drcomMeta.matches?.(config)).toBe(true);
+    expect(buildDrcomConfig(extractDrcomForm(config)!)).toEqual(config);
+
+    const campus = ncjtiConfig();
+    campus.login[0].request.query!.v = "${timestamp}";
+    expect(findMatchingTemplate(campus)).toBeUndefined();
+    campus.probe.request.query!.v = "${timestamp}";
+    expect(findMatchingTemplate(campus)?.meta.id).toBe("ncjti-student");
+  });
+
   it("only matches Dr.COM template when config can be edited without losing fields", () => {
     const base = createDrcomDefault();
     expect(drcomMeta.matches?.(base)).toBe(true);
@@ -223,7 +271,7 @@ describe("Portal profiles", () => {
           ...base.probe,
           request: {
             ...base.probe.request,
-            query: { callback: "custom_cb", v: "${timestamp}" },
+            query: { callback: "custom_cb", v: "${random:4}" },
           },
         },
       }),
@@ -235,7 +283,7 @@ describe("Portal profiles", () => {
           ...base.probe,
           request: {
             ...base.probe.request,
-            query: { callback: "dr1002", v: "${timestamp}", extra: "1" },
+            query: { callback: "dr1002", v: "${random:4}", extra: "1" },
           },
         },
       }),
@@ -286,8 +334,59 @@ describe("Portal profiles", () => {
     ).toBe(false);
   });
 
+  it("builds the NCJTI student login with WAN credentials and the selected ISP", () => {
+    const config = ncjtiConfig();
+    expect(profileParamDefaults(config)).toEqual({ isp: "cmcc" });
+    expect(config.probe.request).toMatchObject({
+      method: "GET",
+      url: "http://172.16.5.1/drcom/chkstatus",
+      query: { callback: "dr1002", v: "${random:4}" },
+    });
+    expect(config.login).toHaveLength(1);
+    expect(config.login[0].request).toEqual({
+      method: "GET",
+      url: "http://172.16.5.1:801/eportal/",
+      query: {
+        c: "Portal",
+        a: "login",
+        callback: "dr1004",
+        login_method: "1",
+        user_account: ",0,${username}@${param.isp}",
+        user_password: "${password}",
+        wlan_user_ip: "${wan.ipv4}",
+        wlan_user_ipv6: "",
+        wlan_user_mac: "000000000000",
+        wlan_ac_ip: "",
+        wlan_ac_name: "",
+        jsVersion: "3.3.3",
+        v: "${random:4}",
+      },
+    });
+    expect(config.login[0].expect).toEqual({
+      t: "json_eq",
+      path: "/result",
+      value: "1",
+    });
+    expect(config.logout).toBeNull();
+    expect(profileRequiresUsername(config)).toBe(true);
+    expect(profileRequiresPassword(config)).toBe(true);
+  });
+
+  it("reopens saved NCJTI profiles without claiming customized requests", () => {
+    const config = ncjtiConfig();
+    config.params = { isp: "custom" };
+    config.keepalive = null;
+    config.probe.extract = {};
+    config.login[0].request.body = { t: "none" };
+    expect(drcomMeta.matches?.(config)).toBe(false);
+    expect(findMatchingTemplate(config)?.meta.id).toBe("ncjti-student");
+
+    config.login[0].request.headers = { "X-Custom": "keep-me" };
+    expect(findMatchingTemplate(config)).toBeUndefined();
+  });
+
   it("auto-registers and validates every Vue template component in templates/", () => {
-    expect(portalTemplates.length).toBeGreaterThanOrEqual(3);
+    expect(portalTemplates.length).toBeGreaterThanOrEqual(4);
     const ids = new Set<string>();
     for (const entry of portalTemplates) {
       expect(entry.meta.id.trim().length).toBeGreaterThan(0);

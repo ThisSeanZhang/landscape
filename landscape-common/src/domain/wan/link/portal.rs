@@ -420,6 +420,16 @@ impl PortalResponseMatch {
     }
 }
 
+/// Decimal range for `${random:N}`. The exclusive upper bound must fit in u64.
+pub fn portal_random_range(key: &str) -> Option<std::ops::Range<u64>> {
+    let digits = key.strip_prefix("random:")?;
+    if !matches!(digits.as_bytes().first(), Some(b'1'..=b'9')) {
+        return None;
+    }
+    let end = 10_u64.checked_pow(digits.parse().ok()?)?;
+    Some(end / 10..end)
+}
+
 fn check_template(mut input: &str, known: &HashSet<String>) -> Result<(), WanLinkConfigError> {
     if input.len() > MAX_TEMPLATE_BYTES {
         return Err(invalid("template string too long"));
@@ -427,7 +437,7 @@ fn check_template(mut input: &str, known: &HashSet<String>) -> Result<(), WanLin
     while let Some((_, rest)) = input.split_once("${") {
         let (key, tail) =
             rest.split_once('}').ok_or_else(|| invalid("unclosed template variable"))?;
-        if !known.contains(key) {
+        if !known.contains(key) && portal_random_range(key).is_none() {
             return Err(invalid("unknown or unavailable template variable"));
         }
         input = tail;
@@ -688,6 +698,17 @@ mod tests {
                 "login": [{"name":"login","request":{"method":"POST","url":"https://portal.test/login"}}]
             }
         })).unwrap()
+    }
+
+    #[test]
+    fn random_templates_require_a_supported_decimal_width() {
+        assert_eq!(portal_random_range("random:1"), Some(1..10));
+        assert_eq!(portal_random_range("random:4"), Some(1000..10000));
+        let known = HashSet::new();
+        check_template("v=${random:4}&id=${random:19}", &known).unwrap();
+        for width in ["", "0", "04", "-1", "+1", "4:5", "4a", "20", "4294967296"] {
+            assert!(check_template(&format!("${{random:{width}}}"), &known).is_err());
+        }
     }
 
     #[test]
