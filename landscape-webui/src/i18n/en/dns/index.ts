@@ -11,9 +11,13 @@ export default {
     match_mode_catch_all: "Catch-all (all domains)",
     catch_all_alert_title: "Catch-all rule (matches all remaining domains)",
     catch_all_alert_desc:
-      'This rule handles any domain not matched by higher-priority rules. To route specific domains separately, keep this catch-all rule unchanged and click "Add Rule" to create a new rule with a smaller priority number.',
-    catch_all_priority_warning:
-      "Priority {index} is higher than or equal to other enabled rules in this flow and will shadow them. Use a larger priority number (e.g. 10000) for a catch-all rule.",
+      'This rule handles any domain not matched by earlier rules. To route specific domains separately, keep this catch-all rule unchanged and click "Add Rule" to create a new rule with a smaller priority number.',
+    priority_tie:
+      "An enabled rule already uses priority {index}. The UUID assigned on save will break the tie and may affect which rule matches.",
+    shadowed:
+      "An enabled catch-all comes before this rule. Equal priorities are ordered by ascending UUID.",
+    shadows_others:
+      "This catch-all comes before other enabled rules. To put it last, use a priority number larger than all the others.",
     source_rules_title: "Domain match rules (rule order is ignored)",
     err_upstream_required: "Please select a DNS upstream",
     err_sources_required:
@@ -40,8 +44,8 @@ export default {
     add_regex: "+Regex Match",
     add_source_rule: "Add a rule source",
     select_match_type: "Select match type",
-    duplicate_priority_warning:
-      "**Priority** cannot be -1 and must be unique, or it may overwrite existing rules",
+    invalid_priority:
+      "Enter a priority other than -1. Equal priorities are ordered by ascending rule UUID.",
     source_style_full: "Exact Match",
     source_style_domain: "Domain Match",
     source_style_regex: "Regex Match",
@@ -148,7 +152,7 @@ export default {
     no_match_rules: "Matches all domains",
     catch_all_badge: "Catch-All",
     shadowed_warning:
-      "Shadowed by an enabled catch-all rule with a higher priority (smaller number); this rule will not take effect at runtime.",
+      "An earlier catch-all matches the remaining domains first. Equal priorities are ordered by ascending rule UUID.",
     confirm_delete_last_catch_all:
       "This is the only enabled catch-all DNS rule in this flow. Deleting it will cause unmatched domains to return empty responses (NODATA). Delete anyway?",
   },

@@ -171,13 +171,23 @@ export function validateDnsRuleSource(
   return null;
 }
 
+// The API returns canonical UUID strings, whose lexical order matches Rust Uuid.
+export function compareDnsRules(
+  a: Pick<DNSRuleConfig, "id" | "index">,
+  b: Pick<DNSRuleConfig, "id" | "index">,
+): number {
+  if (a.index !== b.index) return a.index - b.index;
+  if (!a.id || !b.id || a.id === b.id) return 0;
+  return a.id < b.id ? -1 : 1;
+}
+
 export function analyzeFlowDnsRules(
   rules: DNSRuleConfig[],
 ): FlowDnsRuleAnalysis {
   const hasRules = rules.length > 0;
   const enabledCatchAllRules = rules
     .filter((rule) => rule.enable && isCatchAllDnsRule(rule))
-    .sort((a, b) => a.index - b.index);
+    .sort(compareDnsRules);
 
   const missingEnabledCatchAll = hasRules && enabledCatchAllRules.length === 0;
   const shadowedRuleIds = new Set<string>();
@@ -186,8 +196,7 @@ export function analyzeFlowDnsRules(
     const earliestCatchAll = enabledCatchAllRules[0];
     for (const rule of rules) {
       if (!rule.enable || !rule.id) continue;
-      if (earliestCatchAll.id && rule.id === earliestCatchAll.id) continue;
-      if (rule.index >= earliestCatchAll.index) {
+      if (compareDnsRules(rule, earliestCatchAll) > 0) {
         shadowedRuleIds.add(rule.id);
       }
     }
@@ -207,27 +216,36 @@ export function analyzeFlowDnsRules(
   };
 }
 
-export function willCatchAllShadowOtherRules(
+export function getDnsRuleOrderWarning(
   rule: Pick<DNSRuleConfig, "id" | "index" | "enable">,
   matchMode: DnsRuleMatchMode,
   flowRules: DNSRuleConfig[],
-): boolean {
-  if (
-    matchMode !== "catch_all" ||
-    !rule.enable ||
-    rule.index == null ||
-    Number.isNaN(rule.index) ||
-    rule.index === -1
-  ) {
-    return false;
+): "priority_tie" | "shadowed" | "shadows_others" | null {
+  if (!rule.enable || !Number.isFinite(rule.index) || rule.index === -1) {
+    return null;
   }
 
-  return flowRules.some(
-    (other) =>
-      other.enable &&
-      (!rule.id || other.id !== rule.id) &&
-      other.index >= rule.index,
+  const others = flowRules.filter(
+    (other) => other.enable && (!rule.id || other.id !== rule.id),
   );
+  if (
+    others.some(
+      (other) => isCatchAllDnsRule(other) && compareDnsRules(other, rule) < 0,
+    )
+  ) {
+    return "shadowed";
+  }
+  // New rules get their UUID on save. A tie alone cannot predict the winner.
+  if (!rule.id && others.some((other) => other.index === rule.index)) {
+    return "priority_tie";
+  }
+  if (
+    matchMode === "catch_all" &&
+    others.some((other) => compareDnsRules(rule, other) < 0)
+  ) {
+    return "shadows_others";
+  }
+  return null;
 }
 
 export function getCatchAllSaveWarningReason(params: {

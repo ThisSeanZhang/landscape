@@ -9,12 +9,13 @@ import {
   analyzeFlowDnsRules,
   changeUpstreamProtocol,
   cloneRuleSources,
+  compareDnsRules,
   createDnsRule,
   getCatchAllSaveWarningReason,
   isCatchAllDnsRule,
   resolveDnsRuleMatchMode,
   validateDnsRuleSource,
-  willCatchAllShadowOtherRules,
+  getDnsRuleOrderWarning,
 } from "./rules";
 
 const doh: DnsUpstreamConfig = {
@@ -329,6 +330,70 @@ describe("analyzeFlowDnsRules", () => {
   });
 });
 
+describe("DNS rules with equal priority", () => {
+  const smaller = "0195be11-257b-7001-8cc8-39a04a4e3012";
+  const larger = "0195be11-257b-7001-9c24-1b71dbe6c98b";
+
+  it.each([true, false])(
+    "respects UUID order with the catch-all first: %s",
+    (first) => {
+      const catchAll = makeRule({
+        id: first ? smaller : larger,
+        index: 10000,
+        source: [],
+      });
+      const conditional = makeRule({
+        id: first ? larger : smaller,
+        index: 10000,
+      });
+      for (const rules of [
+        [catchAll, conditional],
+        [conditional, catchAll],
+      ]) {
+        expect(
+          analyzeFlowDnsRules(rules).shadowedRuleIds.has(conditional.id!),
+        ).toBe(first);
+        expect([...rules].sort(compareDnsRules).map((r) => r.id)).toEqual([
+          smaller,
+          larger,
+        ]);
+        expect(getDnsRuleOrderWarning(catchAll, "catch_all", rules)).toBe(
+          first ? "shadows_others" : null,
+        );
+        expect(getDnsRuleOrderWarning(conditional, "conditional", rules)).toBe(
+          first ? "shadowed" : null,
+        );
+      }
+    },
+  );
+
+  it("warns of an uncertain order before an ID has been assigned", () => {
+    const draft = makeRule({ id: undefined, index: 10000 });
+    const other = makeRule({ id: smaller, index: 10000, source: [] });
+    expect(getDnsRuleOrderWarning(draft, "catch_all", [other])).toBe(
+      "priority_tie",
+    );
+    expect(getDnsRuleOrderWarning(draft, "conditional", [other])).toBe(
+      "priority_tie",
+    );
+    expect(
+      getDnsRuleOrderWarning(draft, "catch_all", [{ ...other, enable: false }]),
+    ).toBeNull();
+  });
+
+  it("selects the first of two catch-alls by UUID at priority 10000", () => {
+    const rules = [larger, smaller].map((id) =>
+      makeRule({ id, index: 10000, source: [] }),
+    );
+    const analysis = analyzeFlowDnsRules(rules);
+    expect(analysis.enabledCatchAllRules.map((r) => r.id)).toEqual([
+      smaller,
+      larger,
+    ]);
+    expect([...analysis.shadowedRuleIds]).toEqual([larger]);
+  });
+});
+
 describe("catch-all save guardrails", () => {
   const defaultCatchAll = makeRule({
     id: "default",
@@ -350,33 +415,33 @@ describe("catch-all save guardrails", () => {
 
   it("warns when a catch-all priority would shadow other enabled rules", () => {
     expect(
-      willCatchAllShadowOtherRules(
+      getDnsRuleOrderWarning(
         { id: "new-catch", index: 10, enable: true },
         "catch_all",
         [specificRule, defaultCatchAll],
       ),
-    ).toBe(true);
+    ).toBe("shadows_others");
     expect(
-      willCatchAllShadowOtherRules(
+      getDnsRuleOrderWarning(
         { id: "default", index: 10000, enable: true },
         "catch_all",
         [specificRule, defaultCatchAll],
       ),
-    ).toBe(false);
+    ).toBeNull();
     expect(
-      willCatchAllShadowOtherRules(
+      getDnsRuleOrderWarning(
         { id: "new-catch", index: 10, enable: false },
         "catch_all",
         [specificRule, defaultCatchAll],
       ),
-    ).toBe(false);
+    ).toBeNull();
     expect(
-      willCatchAllShadowOtherRules(
+      getDnsRuleOrderWarning(
         { id: "new-cond", index: 10, enable: true },
         "conditional",
         [specificRule, defaultCatchAll],
       ),
-    ).toBe(false);
+    ).toBeNull();
   });
 
   it("returns exact warning reason when editing catch-all rules", () => {
