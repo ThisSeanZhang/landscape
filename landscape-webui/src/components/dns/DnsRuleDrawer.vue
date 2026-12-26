@@ -10,7 +10,11 @@ import {
   copy_context_to_clipboard,
   read_context_from_clipboard,
 } from "@/lib/common";
-import { analyzeFlowDnsRules, compareDnsRules } from "@/lib/dns/rules";
+import {
+  analyzeFlowDnsRules,
+  compareDnsRules,
+  prepareDnsRuleImport,
+} from "@/lib/dns/rules";
 import { useMessage } from "naive-ui";
 import { DnsLookupIcon } from "@/icons";
 import { useI18n } from "vue-i18n";
@@ -60,15 +64,29 @@ async function export_config() {
 }
 
 async function import_rules() {
+  let input: unknown;
   try {
-    let rules = JSON.parse(await read_context_from_clipboard());
-    for (const rule of rules) {
-      rule.flow_id = props.flow_id;
-    }
-    await addManyDnsRules(rules);
-    message.success("Import Success");
+    input = JSON.parse(await read_context_from_clipboard());
+  } catch {
+    message.warning(t("dns.rule_drawer.invalid_import"));
+    return;
+  }
+  const batch = prepareDnsRuleImport(input, props.flow_id, rules.value);
+  if ("error" in batch) {
+    message.warning(
+      batch.error === "index_conflict"
+        ? t("dns.rule_drawer.import_conflict", { index: batch.index })
+        : t("dns.rule_drawer.invalid_import"),
+    );
+    return;
+  }
+  try {
+    await addManyDnsRules(batch.rules);
+    message.success(t("dns.rule_drawer.import_success"));
     await read_rules();
-  } catch (e) {}
+  } catch {
+    // The API interceptor already reports the error.
+  }
 }
 
 const title = computed(() => {
@@ -127,6 +145,16 @@ const flowRuleAnalysis = computed(() => analyzeFlowDnsRules(rules.value));
               </template>
             </n-button>
           </n-flex>
+          <n-alert
+            v-if="flowRuleAnalysis.duplicatePriorities.length"
+            type="warning"
+          >
+            {{
+              t("dns.rule_drawer.legacy_priorities", {
+                indices: flowRuleAnalysis.duplicatePriorities.join(", "),
+              })
+            }}
+          </n-alert>
           <n-alert
             v-if="flowRuleAnalysis.missingEnabledCatchAll"
             type="warning"

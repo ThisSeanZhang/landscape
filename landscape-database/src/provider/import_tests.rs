@@ -63,6 +63,34 @@ async fn wan_needs_declared_wan_iface() {
 }
 
 #[tokio::test]
+async fn dns_priority_duplicates_survive_preflight_and_restore_but_cannot_grow() {
+    use landscape_common::domain::dns::rule::DnsRuleConfigError;
+
+    let ids = [DBId::new_v4(), DBId::new_v4()];
+    let config = snapshot(json!({"dns_rules": ids.map(|id| json!({
+        "id": id, "name": "legacy", "enable": true, "index": 10000, "upstream_id": DBId::new_v4()
+    }))}));
+    let prepared = Provider::prepare_init_config(config).await.unwrap();
+    let db = Provider::mem_test_db().await;
+    db.truncate_and_fit_from(Some(prepared)).await.unwrap();
+    let store = db.dns_rule_store();
+    let rules = store.list().await.unwrap();
+    assert_eq!(rules.len(), 2);
+    for id in ids {
+        assert!(rules.iter().any(|r| r.id == id && r.index == 10000 && r.flow_id == 0));
+    }
+    let mut next = rules[0].clone();
+    next.id = DBId::new_v4();
+    assert!(matches!(
+        store.insert(next).await,
+        Err(DbError::Validation(Error::DnsRule(DnsRuleConfigError::IndexConflict {
+            flow_id: 0,
+            index: 10000,
+        })))
+    ));
+}
+
+#[tokio::test]
 async fn failed_snapshot_validation_rolls_back_and_skips_commit_hook() {
     let db = Provider::mem_test_db().await;
     db.truncate_and_fit_from(Some(wan())).await.unwrap();
