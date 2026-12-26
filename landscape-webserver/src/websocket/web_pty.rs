@@ -13,9 +13,7 @@ use futures::{Sink, SinkExt, Stream, StreamExt};
 use landscape::sys_service::web_pty::LandscapePtySession;
 use landscape_common::{
     concurrency::{spawn_task, task_label},
-    system::pty::{
-        LandscapePtyConfig, LandscapePtySize, PtyInMessage, PtyOutMessage, SessionChannel,
-    },
+    system::pty::{LandscapePtySize, PtyConfig, PtyInMessage, PtyOutMessage, SessionChannel},
 };
 use tokio::{sync::broadcast, time::timeout};
 
@@ -43,7 +41,7 @@ async fn create_pty(
     let pixel_height = parse_u16(&param["pixel_height"]);
     let shell = param["shell"].as_str().unwrap_or("bash").to_string();
 
-    let config = LandscapePtyConfig {
+    let config = PtyConfig {
         shell,
         size: LandscapePtySize { rows, cols, pixel_width, pixel_height },
     };
@@ -168,7 +166,7 @@ mod tests {
     const STALL_TIMEOUT: Duration = Duration::from_millis(100);
 
     fn session(shell: &str) -> (LandscapePtySession, SessionChannel) {
-        LandscapePtySession::new_with_channel(LandscapePtyConfig {
+        LandscapePtySession::new_with_channel(PtyConfig {
             shell: shell.into(),
             ..Default::default()
         })

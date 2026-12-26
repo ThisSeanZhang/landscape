@@ -3,7 +3,7 @@ use crate::system::config::RuntimeConfigSource;
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LandscapeSelfMonitorConfig {
+pub struct SelfMonitorConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub enabled: Option<bool>,
@@ -22,7 +22,7 @@ pub struct SelfMonitorRuntimeConfig {
     pub retention_days: u64,
 }
 
-impl RuntimeConfigSource for LandscapeSelfMonitorConfig {
+impl RuntimeConfigSource for SelfMonitorConfig {
     type Runtime = SelfMonitorRuntimeConfig;
     type Error = SelfMonitorConfigError;
     fn validate(&self) -> Result<(), Self::Error> {
@@ -52,13 +52,13 @@ impl RuntimeConfigSource for LandscapeSelfMonitorConfig {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct GetSelfMonitorConfigResponse {
-    pub config: LandscapeSelfMonitorConfig,
+    pub config: SelfMonitorConfig,
     pub hash: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct UpdateSelfMonitorConfigRequest {
-    pub config: LandscapeSelfMonitorConfig,
+    pub config: SelfMonitorConfig,
     pub expected_hash: String,
 }

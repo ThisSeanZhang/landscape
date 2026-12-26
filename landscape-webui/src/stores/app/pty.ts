@@ -5,7 +5,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { FitAddon } from "@xterm/addon-fit";
 import { LANDSCAPE_TOKEN_KEY } from "@/lib/common";
 import type {
-  LandscapePtyConfig,
+  PtyConfig,
   PtyOutMessage,
 } from "@landscape-router/types/api/schemas";
 import "@xterm/xterm/css/xterm.css";
@@ -84,7 +84,7 @@ export const usePtyStore = defineStore("pty", () => {
     localStorage.setItem("landscape-pty-dock-position", val),
   );
 
-  const config = ref<LandscapePtyConfig>({
+  const config = ref<PtyConfig>({
     shell: "bash",
     rows: 0,
     cols: 0,

@@ -5,10 +5,10 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::domain::static_nat::config4::{
-    RuntimeStaticNatMappingV4Config, StaticNatMappingV4Config, StaticNatV4Target,
+    StaticNatMappingV4Config, StaticNatMappingV4RuntimeConfig, StaticNatV4Target,
 };
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
-use landscape_common::domain::wan::link::{RuntimeWanLinkConfig, WanLinkConfig};
+use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkRuntimeConfig};
 use landscape_common::domain::wan::nat::config::NatConfig;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait};
 
@@ -34,7 +34,7 @@ impl StaticNatMappingV4Repository {
 
     pub async fn list_runtime_configs_v4(
         &self,
-    ) -> Result<Vec<RuntimeStaticNatMappingV4Config>, DbError> {
+    ) -> Result<Vec<StaticNatMappingV4RuntimeConfig>, DbError> {
         let configs: Vec<StaticNatMappingV4Config> = self.list().await?;
         let devices = load_devices_for_configs(&self.db, &configs).await?;
 
@@ -132,7 +132,7 @@ async fn enabled_link_nats_in<C: ConnectionTrait>(
         .into_iter()
         .filter(|link| link.nat.enable)
         .map(|link| {
-            let nat = RuntimeWanLinkConfig::from_config(&link).nat;
+            let nat = WanLinkRuntimeConfig::from_config(&link).nat;
             (
                 link.section_iface_name().to_string(),
                 NatConfig {
@@ -178,9 +178,9 @@ async fn validate_no_static_port_overlap<C: ConnectionTrait>(
 fn resolve_static_nat_mapping_v4_config(
     config: StaticNatMappingV4Config,
     devices: &HashMap<DBId, EnrolledDevice>,
-) -> Option<RuntimeStaticNatMappingV4Config> {
+) -> Option<StaticNatMappingV4RuntimeConfig> {
     let lan_ipv4 = resolve_static_nat_v4_target(&config, devices)?;
-    Some(RuntimeStaticNatMappingV4Config {
+    Some(StaticNatMappingV4RuntimeConfig {
         mapping_pair_ports: config.mapping_pair_ports,
         lan_ipv4,
         l4_protocols: config.l4_protocols,

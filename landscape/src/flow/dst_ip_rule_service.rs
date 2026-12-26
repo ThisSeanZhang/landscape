@@ -365,7 +365,7 @@ mod tests {
         use landscape_common::{
             database::controller::ConfigStoreController,
             domain::flow::{
-                RuntimeFlowConfig,
+                FlowRuntimeConfig,
                 dataplane::FlowRuleDataplane,
                 ip_mark::{IpMarkInfo, PortMarkInfo},
             },
@@ -384,7 +384,7 @@ mod tests {
         }
 
         impl FlowRuleDataplane for RecordingDataplane {
-            fn sync_flow_matches(&self, _configs: &[RuntimeFlowConfig]) {}
+            fn sync_flow_matches(&self, _configs: &[FlowRuntimeConfig]) {}
 
             fn set_dst_ip_marks(&self, flow_id: u32, ips: Vec<IpMarkInfo>) {
                 self.ip_marks.lock().unwrap().insert(flow_id, ips);

@@ -27,13 +27,13 @@ impl Default for LandscapePtySize {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LandscapePtyConfig {
+pub struct PtyConfig {
     #[serde(flatten)]
     pub size: LandscapePtySize,
     pub shell: String,
 }
 
-impl Default for LandscapePtyConfig {
+impl Default for PtyConfig {
     fn default() -> Self {
         Self {
             shell: "bash".to_string(),

@@ -1,4 +1,4 @@
-use super::{config::LandscapeGatewayConfig, error::GatewayConfigError};
+use super::{config::GatewayConfig, error::GatewayConfigError};
 use crate::system::config::{RuntimeConfigSource, runtime::warn_repair};
 
 const DEFAULT_ENABLE: bool = false;
@@ -23,12 +23,12 @@ impl Default for GatewayRuntimeConfig {
 }
 
 impl GatewayRuntimeConfig {
-    pub fn from_file_config(config: &LandscapeGatewayConfig) -> Self {
+    pub fn from_file_config(config: &GatewayConfig) -> Self {
         config.build_runtime()
     }
 }
 
-impl RuntimeConfigSource for LandscapeGatewayConfig {
+impl RuntimeConfigSource for GatewayConfig {
     type Runtime = GatewayRuntimeConfig;
     type Error = GatewayConfigError;
 
@@ -86,9 +86,9 @@ mod tests {
     #[test]
     fn strict_updates_reject_conflicting_and_ephemeral_ports() {
         for config in [
-            LandscapeGatewayConfig { http_port: Some(0), ..Default::default() },
-            LandscapeGatewayConfig { https_port: Some(0), ..Default::default() },
-            LandscapeGatewayConfig { http_port: Some(443), ..Default::default() },
+            GatewayConfig { http_port: Some(0), ..Default::default() },
+            GatewayConfig { https_port: Some(0), ..Default::default() },
+            GatewayConfig { http_port: Some(443), ..Default::default() },
         ] {
             assert!(config.to_runtime().is_err());
             let repaired = config.build_runtime();

@@ -1083,8 +1083,8 @@ fn runtime_slot() -> Arc<ArcSwap<HealthCheckRuntime>> {
 
 fn health_config(
     targets: Vec<std::net::Ipv4Addr>,
-) -> landscape_common::domain::wan::link::RuntimeWanLinkHealthCheckConfig {
-    landscape_common::domain::wan::link::RuntimeWanLinkHealthCheckConfig {
+) -> landscape_common::domain::wan::link::WanLinkHealthCheckRuntimeConfig {
+    landscape_common::domain::wan::link::WanLinkHealthCheckRuntimeConfig {
         enable: true,
         probe: landscape_common::domain::wan::link::RuntimeWanHealthProbe::Icmp {
             targets: targets.into_iter().map(Into::into).collect(),
@@ -1148,7 +1148,7 @@ fn ppp_keeps_ipv4_and_restarts_only_on_master_toggle() {
         assert!(config_change_tags(&cfg, &changed).contains(&SectionTag::Session));
         assert_eq!(link_default_intents(&changed), (false, false));
         let runtime =
-            landscape_common::domain::wan::link::RuntimeWanLinkConfig::from_config(&changed);
+            landscape_common::domain::wan::link::WanLinkRuntimeConfig::from_config(&changed);
         assert!(!runtime.pd.enable);
         assert!(changed.session.pd.enable);
         changed.session.v4.enable = true;

@@ -7,7 +7,7 @@ pub mod memory;
 
 pub use api::MemHistoryResponse;
 pub use config::{
-    GetSelfMonitorConfigResponse, LandscapeSelfMonitorConfig, SelfMonitorRuntimeConfig,
+    GetSelfMonitorConfigResponse, SelfMonitorConfig, SelfMonitorRuntimeConfig,
     UpdateSelfMonitorConfigRequest,
 };
 pub use error::SelfMonitorConfigError;

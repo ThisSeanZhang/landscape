@@ -6,5 +6,5 @@ pub use api::{
     GetDnsCacheConfigResponse, GetDohConfigResponse, UpdateDnsCacheConfigRequest,
     UpdateDohConfigRequest,
 };
-pub use config::{LandscapeDnsCacheConfig, LandscapeDnsConfig, LandscapeDohConfig};
-pub use runtime::{CacheRuntimeConfig, DohRuntimeConfig};
+pub use config::{DnsCacheConfig, DnsConfig, DohConfig};
+pub use runtime::{DnsCacheRuntimeConfig, DohRuntimeConfig};

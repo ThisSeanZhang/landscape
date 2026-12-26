@@ -5,7 +5,7 @@ use arc_swap::ArcSwap;
 use arc_swap::Guard;
 
 use landscape_common::domain::flow::DnsResultSink;
-use landscape_common::system::config::CacheRuntimeConfig;
+use landscape_common::system::config::DnsCacheRuntimeConfig;
 
 use crate::{
     domain::{ParsedDomain, normalize_domain_text},
@@ -40,7 +40,7 @@ pub(crate) enum SnapshotPatch {
 /// cache migration and datapath side effects.
 pub(crate) struct SnapshotStore {
     runtime: ArcSwap<RuntimeSnapshot>,
-    runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+    runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
     flow_id: u32,
     local_resolver: Arc<LocalResolver>,
     sink: Arc<dyn DnsResultSink>,
@@ -50,7 +50,7 @@ impl SnapshotStore {
     pub fn new(
         redirect_engine: RedirectEngine,
         resolve_engine: ResolveEngine,
-        runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+        runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
         flow_id: u32,
         local_resolver: Arc<LocalResolver>,
         sink: Arc<dyn DnsResultSink>,
@@ -70,7 +70,7 @@ impl SnapshotStore {
     }
 
     #[cfg(test)]
-    pub fn runtime_config(&self) -> &Arc<ArcSwap<CacheRuntimeConfig>> {
+    pub fn runtime_config(&self) -> &Arc<ArcSwap<DnsCacheRuntimeConfig>> {
         &self.runtime_config
     }
 

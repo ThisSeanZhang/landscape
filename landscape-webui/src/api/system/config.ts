@@ -4,11 +4,11 @@ import type {
   UpdateTimeConfigRequest,
   GetGatewayConfigResponse,
   GetLanHostnameConfigResponse,
-  LandscapeGatewayConfig,
-  LandscapeLanHostnameConfig,
+  GatewayConfig,
+  LanHostnameConfig,
   GetUiConfigResponse,
-  LandscapeMetricConfig,
-  LandscapeUiConfig,
+  MetricConfig,
+  UiConfig,
   UpdateGatewayConfigRequest,
   UpdateLanHostnameConfigRequest,
   UpdateUiConfigRequest,
@@ -71,7 +71,7 @@ export async function import_init_config(file: File, upload_only: boolean) {
   return await importInitConfig({ file }, { upload_only });
 }
 
-export async function get_ui_config(): Promise<LandscapeUiConfig> {
+export async function get_ui_config(): Promise<UiConfig> {
   return await getUiConfigFast();
 }
 
@@ -87,11 +87,11 @@ export async function update_ui_config(
   await updateUiConfig(payload);
 }
 
-export async function get_metric_config(): Promise<LandscapeMetricConfig> {
+export async function get_metric_config(): Promise<MetricConfig> {
   return await getMetricConfigFast();
 }
 
-export async function get_lan_hostname_config(): Promise<LandscapeLanHostnameConfig> {
+export async function get_lan_hostname_config(): Promise<LanHostnameConfig> {
   return await getLanHostnameConfigFast();
 }
 
@@ -109,7 +109,7 @@ export async function update_lan_hostname_config(
   await updateLanHostnameConfig(payload);
 }
 
-export async function get_gateway_config(): Promise<LandscapeGatewayConfig> {
+export async function get_gateway_config(): Promise<GatewayConfig> {
   return await getGatewayConfigFast();
 }
 

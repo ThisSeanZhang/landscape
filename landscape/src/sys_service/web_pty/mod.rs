@@ -1,7 +1,7 @@
 use landscape_common::{
     concurrency::{spawn_thread_with_key, thread_name},
     system::pty::{
-        LandscapePtyConfig, LandscapePtySize, PtyError, PtyInMessage, PtyOutMessage, SessionChannel,
+        LandscapePtySize, PtyConfig, PtyError, PtyInMessage, PtyOutMessage, SessionChannel,
     },
 };
 use std::{collections::HashMap, io, sync::Arc, thread, time::Duration};
@@ -41,7 +41,7 @@ impl LandscapePtyService {
     pub async fn new_session(
         &self,
         session_name: String,
-        config: LandscapePtyConfig,
+        config: PtyConfig,
     ) -> Result<SessionChannel, PtyError> {
         let (session, result) = LandscapePtySession::new_with_channel(config)?;
         let mut write = self.session.write().await;
@@ -68,7 +68,7 @@ impl Drop for LandscapePtySession {
 
 impl LandscapePtySession {
     /// A standalone session may have no subscribers while the shell prints its prompt.
-    pub async fn new(config: LandscapePtyConfig) -> Result<Self, PtyError> {
+    pub async fn new(config: PtyConfig) -> Result<Self, PtyError> {
         Self::spawn(config, false).map(|(session, _)| session)
     }
 
@@ -76,9 +76,7 @@ impl LandscapePtySession {
     /// an immediate exit is buffered while the WebSocket upgrade is in progress.
     /// Dropping the last output receiver stops the session.
     /// Call from a Tokio runtime with I/O and time enabled.
-    pub fn new_with_channel(
-        config: LandscapePtyConfig,
-    ) -> Result<(Self, SessionChannel), PtyError> {
+    pub fn new_with_channel(config: PtyConfig) -> Result<(Self, SessionChannel), PtyError> {
         Self::spawn(config, true)
     }
 
@@ -92,7 +90,7 @@ impl LandscapePtySession {
     }
 
     fn spawn(
-        config: LandscapePtyConfig,
+        config: PtyConfig,
         stop_on_output_closed: bool,
     ) -> Result<(Self, SessionChannel), PtyError> {
         let shell = config.shell.clone();

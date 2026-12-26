@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
-import type { LandscapeLanHostnameConfig } from "@landscape-router/types/api/schemas";
+import type { LanHostnameConfig } from "@landscape-router/types/api/schemas";
 import {
   get_lan_hostname_config_edit,
   update_lan_hostname_config,
@@ -25,7 +25,7 @@ export const useLanHostnameConfigStore = defineStore(
     }
 
     async function saveLanHostnameConfig() {
-      const new_lan_hostname: LandscapeLanHostnameConfig = {
+      const new_lan_hostname: LanHostnameConfig = {
         enable: enabled.value,
         lan_suffix: lanSuffix.value?.trim() || undefined,
       };

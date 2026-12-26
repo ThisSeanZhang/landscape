@@ -94,7 +94,7 @@ pub struct DnsMetricConfig {
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(from = "MetricFile")]
-pub struct LandscapeMetricConfig {
+pub struct MetricConfig {
     pub connect: ConnectMetricConfig,
     pub dns: DnsMetricConfig,
     #[serde(skip)]
@@ -125,7 +125,7 @@ struct MetricFile {
     cleanup_slice_window_secs: Option<u64>,
 }
 
-impl From<MetricFile> for LandscapeMetricConfig {
+impl From<MetricFile> for MetricConfig {
     fn from(file: MetricFile) -> Self {
         let enabled = file.mode.as_ref().map(|m| *m != LegacyMetricMode::Off);
         let backend = file.mode.as_ref().and_then(|m| match m {

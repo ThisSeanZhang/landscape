@@ -11,7 +11,7 @@ use crate::utils::time::get_f64_timestamp;
 
 use super::config::StaticMapPair;
 use super::error::StaticNatConfigError;
-pub use super::runtime::RuntimeStaticNatMappingV4Config;
+pub use super::runtime::StaticNatMappingV4RuntimeConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

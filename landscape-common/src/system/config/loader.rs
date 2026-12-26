@@ -178,8 +178,8 @@ mod tests {
         cli::web::WebCommArgs,
         system::{
             config::{LandscapeConfig, RuntimeConfig},
-            lan_hostname::LandscapeLanHostnameConfig,
-            web::LandscapeWebConfig,
+            lan_hostname::LanHostnameConfig,
+            web::WebConfig,
         },
     };
 
@@ -187,7 +187,7 @@ mod tests {
     fn new_with_file_config_uses_supplied_config_and_keeps_cli_precedence() {
         let temp_dir = tempfile::tempdir().unwrap();
         let init_config = LandscapeConfig {
-            web: LandscapeWebConfig {
+            web: WebConfig {
                 port: Some(7000),
                 address: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
                 ..Default::default()
@@ -239,7 +239,7 @@ mod tests {
                 ..Default::default()
             },
             Some(LandscapeConfig {
-                lan_hostname: LandscapeLanHostnameConfig {
+                lan_hostname: LanHostnameConfig {
                     enable: Some(true),
                     lan_suffix: Some("corp.test".to_string()),
                 },
@@ -255,19 +255,18 @@ mod tests {
     #[test]
     fn invalid_fields_fall_back_independently_and_keep_source_config() {
         use crate::system::config::{
-            LandscapeDnsCacheConfig, LandscapeDnsConfig, LandscapeDohConfig, LandscapeMetricConfig,
-            LandscapeTimeConfig,
+            DnsCacheConfig, DnsConfig, DohConfig, MetricConfig, TimeConfig,
         };
         let temp_dir = tempfile::tempdir().unwrap();
         let source = LandscapeConfig {
-            dns: LandscapeDnsConfig {
-                doh: LandscapeDohConfig {
+            dns: DnsConfig {
+                doh: DohConfig {
                     listen_port: Some(crate::DNS_LISTEN_PORT),
                     ..Default::default()
                 },
-                cache: LandscapeDnsCacheConfig { capacity: Some(123), ..Default::default() },
+                cache: DnsCacheConfig { capacity: Some(123), ..Default::default() },
             },
-            metric: LandscapeMetricConfig {
+            metric: MetricConfig {
                 connect: crate::system::config::ConnectMetricConfig {
                     store: crate::system::config::MetricStoreConfig {
                         cleanup_time_budget_secs: Some(61),
@@ -278,7 +277,7 @@ mod tests {
                 },
                 ..Default::default()
             },
-            time: LandscapeTimeConfig { timeout_secs: Some(7), ..Default::default() },
+            time: TimeConfig { timeout_secs: Some(7), ..Default::default() },
             ..Default::default()
         };
         let path = temp_dir.path().join(crate::LAND_CONFIG);

@@ -4,7 +4,7 @@ use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::system::config::{
     GetConnectMetricConfigResponse, GetDnsMetricConfigResponse, GetSelfMonitorConfigResponse,
-    LandscapeMetricConfig, UpdateConnectMetricConfigRequest, UpdateDnsMetricConfigRequest,
+    MetricConfig, UpdateConnectMetricConfigRequest, UpdateDnsMetricConfigRequest,
     UpdateSelfMonitorConfigRequest,
 };
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -31,11 +31,11 @@ where
     tag = "System Config",
     summary = "Get active metrics settings",
     operation_id = "get_metric_config_fast",
-    responses((status = 200, description = "Success", body = CommonApiResp<LandscapeMetricConfig>))
+    responses((status = 200, description = "Success", body = CommonApiResp<MetricConfig>))
 )]
 pub async fn get_metric_config_fast(
     State(configs): State<LandscapeConfigService>,
-) -> LandscapeApiResult<LandscapeMetricConfig> {
+) -> LandscapeApiResult<MetricConfig> {
     let metric_config = configs.get_metric_config_from_memory();
     LandscapeApiResp::success(metric_config)
 }

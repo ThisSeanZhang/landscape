@@ -5,7 +5,7 @@ use arc_swap::ArcSwap;
 use landscape_common::LANDSCAPE_DEFAULE_DHCP_V4_CLIENT_PORT;
 use landscape_common::cli::web::LAND_HOSTNAME;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, RuntimeWanLinkConfig, SessionIface, V4Runtime, WanLinkV4Model, WanV4Lease,
+    LinkStateHandle, SessionIface, V4Runtime, WanLinkRuntimeConfig, WanLinkV4Model, WanV4Lease,
     swap_if_changed,
 };
 use landscape_common::route::{LanRouteInfo, LanRouteMode, RouteTargetInfo, WanRouteTarget};
@@ -17,7 +17,7 @@ use landscape_common::domain::wan::link::SessionAccess;
 
 pub(super) async fn run(
     iface: SessionIface,
-    runtime: RuntimeWanLinkConfig,
+    runtime: WanLinkRuntimeConfig,
     status: ServiceHandle,
     routes: IpRouteService,
     dataplane: Arc<WanLinkDataplane>,

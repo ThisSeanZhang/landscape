@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use landscape_common::{
     domain::dns::rule::DNSRuleConfig,
     domain::flow::{NoopDnsResultSink, NoopFlowSocketRegistrar},
-    system::config::CacheRuntimeConfig,
+    system::config::DnsCacheRuntimeConfig,
     system::config::LanHostnameRuntimeConfig,
 };
 use landscape_core::{
@@ -62,7 +62,7 @@ async fn test_coordinator(source: Arc<dyn DnsConfigSource>) -> Arc<DnsCoordinato
     let server = LandscapeDnsServer::new(DnsServiceDeps {
         listen_port: 0,
         metric_reporter: Default::default(),
-        cache_runtime: CacheRuntimeConfig::default(),
+        cache_runtime: DnsCacheRuntimeConfig::default(),
         doh: None,
         local_answer_provider: None,
         doh_advertise_provider: None,
@@ -84,7 +84,7 @@ fn apply_cache_config_updates_cache_settings() {
         let coordinator = test_coordinator(source).await;
 
         coordinator
-            .apply_cache_config(CacheRuntimeConfig {
+            .apply_cache_config(DnsCacheRuntimeConfig {
                 cache_capacity: 32,
                 cache_ttl: 90,
                 negative_cache_ttl: 15,

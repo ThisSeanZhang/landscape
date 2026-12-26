@@ -11,7 +11,7 @@ use landscape_common::domain::dns::{
 };
 use landscape_common::domain::flow::{DnsResultSink, FlowSocketRegistrar};
 use landscape_common::system::config::LanHostnameRuntimeConfig;
-use landscape_common::system::config::{CacheRuntimeConfig, DohRuntimeConfig};
+use landscape_common::system::config::{DnsCacheRuntimeConfig, DohRuntimeConfig};
 use landscape_common::system::metric::dns::DnsMetricReporter;
 use landscape_core::lan_device::LanDeviceDirectory;
 use tokio::sync::Mutex;
@@ -60,7 +60,7 @@ pub struct LandscapeDnsServer {
     lifecycle: Arc<tokio::sync::RwLock<()>>,
     listener_failed: Arc<tokio::sync::Notify>,
     doh_readiness: DohReadiness,
-    cache_live_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+    cache_live_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
     doh: Option<DohSettings>,
     _mdns_service: Option<Arc<MdnsService>>,
     result_sink: Arc<dyn DnsResultSink>,
@@ -77,7 +77,7 @@ pub enum FlowRuntimeRefreshKind {
 pub struct DnsServiceDeps {
     pub listen_port: u16,
     pub metric_reporter: DnsMetricReporter,
-    pub cache_runtime: CacheRuntimeConfig,
+    pub cache_runtime: DnsCacheRuntimeConfig,
     pub doh: Option<DohSettings>,
     pub local_answer_provider: Option<Arc<dyn LocalDnsAnswerProvider>>,
     pub doh_advertise_provider: Option<Arc<dyn DohAdvertiseProvider>>,
@@ -302,7 +302,7 @@ impl LandscapeDnsServer {
             .collect()
     }
 
-    pub fn update_runtime_config(&self, cache_runtime: CacheRuntimeConfig) {
+    pub fn update_runtime_config(&self, cache_runtime: DnsCacheRuntimeConfig) {
         self.cache_live_config.store(Arc::new(cache_runtime));
     }
 
@@ -320,7 +320,7 @@ impl LandscapeDnsServer {
         }
     }
 
-    pub fn cache_config(&self) -> CacheRuntimeConfig {
+    pub fn cache_config(&self) -> DnsCacheRuntimeConfig {
         self.cache_live_config.load_full().as_ref().clone()
     }
 
@@ -542,7 +542,7 @@ mod tests {
     use super::*;
     use arc_swap::ArcSwap;
     use landscape_common::domain::flow::{NoopDnsResultSink, NoopFlowSocketRegistrar};
-    use landscape_common::system::config::CacheRuntimeConfig;
+    use landscape_common::system::config::DnsCacheRuntimeConfig;
     use landscape_common::system::config::LanHostnameRuntimeConfig;
     use landscape_core::lan_device::LanDeviceDirectory;
 
@@ -550,8 +550,8 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(test);
     }
 
-    fn test_cache_runtime_config() -> CacheRuntimeConfig {
-        CacheRuntimeConfig {
+    fn test_cache_runtime_config() -> DnsCacheRuntimeConfig {
+        DnsCacheRuntimeConfig {
             cache_capacity: 16,
             cache_ttl: 60,
             negative_cache_ttl: 10,

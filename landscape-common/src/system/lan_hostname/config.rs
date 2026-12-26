@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LandscapeLanHostnameConfig {
+pub struct LanHostnameConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub enable: Option<bool>,
@@ -16,7 +16,7 @@ mod tests {
     use crate::error::LdApiErrorInfo;
     use crate::system::config::LandscapeConfig;
 
-    use super::LandscapeLanHostnameConfig;
+    use super::LanHostnameConfig;
     use crate::system::config::{LanHostnameError, RuntimeConfigSource};
     use crate::system::lan_hostname::normalize_lan_suffix;
 
@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn serialization_uses_only_lan_hostname_key() {
         let config = LandscapeConfig {
-            lan_hostname: LandscapeLanHostnameConfig {
+            lan_hostname: LanHostnameConfig {
                 lan_suffix: Some("home".to_string()),
                 ..Default::default()
             },
@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn runtime_config_updates_from_file_config() {
-        let runtime = (LandscapeLanHostnameConfig {
+        let runtime = (LanHostnameConfig {
             lan_suffix: Some("home".to_string()),
             ..Default::default()
         })
@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn runtime_config_uses_default_when_suffix_is_omitted() {
-        let runtime = (LandscapeLanHostnameConfig::default()).to_runtime().unwrap();
+        let runtime = (LanHostnameConfig::default()).to_runtime().unwrap();
 
         assert!(runtime.enable);
         assert_eq!(runtime.lan_suffix, crate::DEFAULT_DNS_LAN_SUFFIX);
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn runtime_config_can_disable_lan_hostname_resolution() {
-        let runtime = (LandscapeLanHostnameConfig {
+        let runtime = (LanHostnameConfig {
             enable: Some(false),
             lan_suffix: Some("home".to_string()),
         })
@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn empty_lan_suffix_uses_default() {
-        let config = LandscapeLanHostnameConfig {
+        let config = LanHostnameConfig {
             enable: Some(true),
             lan_suffix: Some("   ".to_string()),
         };

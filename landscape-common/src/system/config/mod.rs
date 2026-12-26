@@ -6,39 +6,38 @@ pub mod loader;
 pub mod runtime;
 pub use runtime::RuntimeConfigSource;
 
-pub use crate::system::auth::{AuthRuntimeConfig, ChangePasswordRequest, LandscapeAuthConfig};
+pub use crate::system::auth::{AuthConfig, AuthRuntimeConfig, ChangePasswordRequest};
 pub use crate::system::dns::{
-    CacheRuntimeConfig, DohRuntimeConfig, GetDnsCacheConfigResponse, GetDohConfigResponse,
-    LandscapeDnsCacheConfig, LandscapeDnsConfig, LandscapeDohConfig, UpdateDnsCacheConfigRequest,
+    DnsCacheConfig, DnsCacheRuntimeConfig, DnsConfig, DohConfig, DohRuntimeConfig,
+    GetDnsCacheConfigResponse, GetDohConfigResponse, UpdateDnsCacheConfigRequest,
     UpdateDohConfigRequest,
 };
 pub use crate::system::gateway::{
-    GatewayRuntimeConfig, GetGatewayConfigResponse, LandscapeGatewayConfig,
-    UpdateGatewayConfigRequest,
+    GatewayConfig, GatewayRuntimeConfig, GetGatewayConfigResponse, UpdateGatewayConfigRequest,
 };
 pub use crate::system::lan_hostname::{
-    GetLanHostnameConfigResponse, LanHostnameError, LanHostnameRuntimeConfig,
-    LandscapeLanHostnameConfig, UpdateLanHostnameConfigRequest,
+    GetLanHostnameConfigResponse, LanHostnameConfig, LanHostnameError, LanHostnameRuntimeConfig,
+    UpdateLanHostnameConfigRequest,
 };
-pub use crate::system::log::{LandscapeLogConfig, LogRuntimeConfig};
+pub use crate::system::log::{LogConfig, LogRuntimeConfig};
 pub use crate::system::metric::{
     ConnectMetricConfig, ConnectMetricRuntimeConfig, DnsMetricConfig, DnsMetricRuntimeConfig,
-    GetConnectMetricConfigResponse, GetDnsMetricConfigResponse, LandscapeMetricConfig,
-    MetricStoreBackend, MetricStoreConfig, MetricStoreRuntimeConfig,
-    UpdateConnectMetricConfigRequest, UpdateDnsMetricConfigRequest,
+    GetConnectMetricConfigResponse, GetDnsMetricConfigResponse, MetricConfig, MetricStoreBackend,
+    MetricStoreConfig, MetricStoreRuntimeConfig, UpdateConnectMetricConfigRequest,
+    UpdateDnsMetricConfigRequest,
 };
 pub use crate::system::metric::{
-    GetSelfMonitorConfigResponse, LandscapeSelfMonitorConfig, SelfMonitorRuntimeConfig,
+    GetSelfMonitorConfigResponse, SelfMonitorConfig, SelfMonitorRuntimeConfig,
     UpdateSelfMonitorConfigRequest,
 };
-pub use crate::system::store::{LandscapeStoreConfig, StoreRuntimeConfig};
+pub use crate::system::store::{StoreConfig, StoreRuntimeConfig};
 pub use crate::system::time::{
-    GetTimeConfigResponse, LandscapeTimeConfig, TimeRuntimeConfig, UpdateTimeConfigRequest,
+    GetTimeConfigResponse, TimeConfig, TimeRuntimeConfig, UpdateTimeConfigRequest,
 };
 pub use crate::system::ui::{
-    GetUiConfigResponse, LandscapeThemeStyleConfig, LandscapeUiConfig, UpdateUiConfigRequest,
+    GetUiConfigResponse, ThemeStyleConfig, UiConfig, UpdateUiConfigRequest,
 };
-pub use crate::system::web::{LandscapeWebConfig, WebRuntimeConfig};
+pub use crate::system::web::{WebConfig, WebRuntimeConfig};
 
 use std::path::PathBuf;
 
@@ -50,36 +49,36 @@ use serde::{Deserialize, Serialize};
 pub struct LandscapeConfig {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub auth: LandscapeAuthConfig,
+    pub auth: AuthConfig,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub web: LandscapeWebConfig,
+    pub web: WebConfig,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub log: LandscapeLogConfig,
+    pub log: LogConfig,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub store: LandscapeStoreConfig,
+    pub store: StoreConfig,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub metric: LandscapeMetricConfig,
+    pub metric: MetricConfig,
     #[serde(default)]
-    pub self_monitor: LandscapeSelfMonitorConfig,
+    pub self_monitor: SelfMonitorConfig,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub dns: LandscapeDnsConfig,
+    pub dns: DnsConfig,
     #[serde(default, alias = "hostname_registry")]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub lan_hostname: LandscapeLanHostnameConfig,
+    pub lan_hostname: LanHostnameConfig,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub ui: LandscapeUiConfig,
+    pub ui: UiConfig,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub time: LandscapeTimeConfig,
+    pub time: TimeConfig,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub gateway: LandscapeGatewayConfig,
+    pub gateway: GatewayConfig,
 }
 
 impl LandscapeConfig {
@@ -139,10 +138,10 @@ pub struct RuntimeConfig {
     pub metric_connect: ConnectMetricRuntimeConfig,
     pub metric_dns: DnsMetricRuntimeConfig,
     pub self_monitor: SelfMonitorRuntimeConfig,
-    pub dns_cache: CacheRuntimeConfig,
+    pub dns_cache: DnsCacheRuntimeConfig,
     pub doh: DohRuntimeConfig,
     pub lan_hostname: LanHostnameRuntimeConfig,
-    pub ui: LandscapeUiConfig,
+    pub ui: UiConfig,
     pub time: TimeRuntimeConfig,
     pub gateway: GatewayRuntimeConfig,
     pub auto: bool,

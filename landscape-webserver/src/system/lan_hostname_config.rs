@@ -2,7 +2,7 @@ use crate::app::system_config::{SystemConfigChange, SystemConfigEditor};
 use axum::extract::State;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::system::config::LandscapeLanHostnameConfig;
+use landscape_common::system::config::LanHostnameConfig;
 use landscape_common::system::config::{
     GetLanHostnameConfigResponse, UpdateLanHostnameConfigRequest,
 };
@@ -31,11 +31,11 @@ pub async fn get_lan_hostname_config(
     tag = "System Config",
     summary = "Get active LAN hostname settings",
     operation_id = "get_lan_hostname_config_fast",
-    responses((status = 200, description = "Success", body = CommonApiResp<LandscapeLanHostnameConfig>))
+    responses((status = 200, description = "Success", body = CommonApiResp<LanHostnameConfig>))
 )]
 pub async fn get_lan_hostname_config_fast(
     State(config): State<LandscapeConfigService>,
-) -> LandscapeApiResult<LandscapeLanHostnameConfig> {
+) -> LandscapeApiResult<LanHostnameConfig> {
     let config = config.get_lan_hostname_config_from_memory();
     LandscapeApiResp::success(config)
 }

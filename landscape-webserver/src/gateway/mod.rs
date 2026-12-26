@@ -199,9 +199,7 @@ mod tests {
     use landscape_common::database::store::InternalConfigStore;
     #[cfg(not(feature = "gateway"))]
     use landscape_common::domain::gateway::GatewayServiceError;
-    use landscape_common::system::config::{
-        LandscapeConfig, LandscapeGatewayConfig, RuntimeConfig,
-    };
+    use landscape_common::system::config::{GatewayConfig, LandscapeConfig, RuntimeConfig};
     use landscape_database::provider::LandscapeDBServiceProvider;
     use std::time::Duration;
 
@@ -250,7 +248,7 @@ mod tests {
         let (_, hash) = config_service.get_gateway_config_from_file().unwrap();
         config_service
             .update_gateway_config(
-                LandscapeGatewayConfig {
+                GatewayConfig {
                     enable: Some(false),
                     http_port: Some(18080),
                     https_port: Some(18443),

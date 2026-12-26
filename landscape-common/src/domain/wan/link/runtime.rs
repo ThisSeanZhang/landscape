@@ -39,7 +39,7 @@ fn default_nat_port_range() -> Range<u16> {
 /// optional in the stored JSON (because the migration writes `null`) become
 /// concrete values with the legacy per-service defaults here.
 #[derive(Debug, Clone)]
-pub struct RuntimeWanLinkConfig {
+pub struct WanLinkRuntimeConfig {
     pub id: Uuid,
     pub name: String,
     pub attach_iface_name: String,
@@ -47,17 +47,17 @@ pub struct RuntimeWanLinkConfig {
     /// the dataplane-facing services key their eBPF control on.
     pub link_chain_id: u16,
     pub kind: RuntimeWanLinkKind,
-    pub v4: RuntimeWanLinkV4Config,
-    pub pd: RuntimeWanLinkPdConfig,
-    pub nat: RuntimeWanLinkNatConfig,
-    pub firewall: RuntimeWanLinkFirewallConfig,
-    pub mss: RuntimeWanLinkMssConfig,
+    pub v4: WanLinkV4RuntimeConfig,
+    pub pd: WanLinkPdRuntimeConfig,
+    pub nat: WanLinkNatRuntimeConfig,
+    pub firewall: WanLinkFirewallRuntimeConfig,
+    pub mss: WanLinkMssRuntimeConfig,
     /// IPv4 and IPv6 share the stored settings, but run independently.
-    pub health_check: RuntimeWanLinkHealthCheckConfig,
-    pub health_check_v6: RuntimeWanLinkHealthCheckConfig,
+    pub health_check: WanLinkHealthCheckRuntimeConfig,
+    pub health_check_v6: WanLinkHealthCheckRuntimeConfig,
 }
 
-impl RuntimeWanLinkConfig {
+impl WanLinkRuntimeConfig {
     pub fn from_config(config: &WanLinkConfig) -> Self {
         let kind = match &config.session.kind {
             WanLinkKind::Ethernet => RuntimeWanLinkKind::Ethernet,
@@ -97,11 +97,11 @@ impl RuntimeWanLinkConfig {
             attach_iface_name: config.attach_iface_name.clone(),
             link_chain_id: config.link_chain_id,
             kind,
-            v4: RuntimeWanLinkV4Config {
+            v4: WanLinkV4RuntimeConfig {
                 enable: config.session.v4.enable,
                 model: config.session.ipv4_model(),
             },
-            pd: RuntimeWanLinkPdConfig {
+            pd: WanLinkPdRuntimeConfig {
                 enable: config.session.pd_active(),
                 default_router: config.session.pd.default_router,
                 mac: config.session.pd.mac,
@@ -111,7 +111,7 @@ impl RuntimeWanLinkConfig {
                     .expected_pd_len
                     .unwrap_or(DEFAULT_EXPECTED_PD_LEN),
             },
-            nat: RuntimeWanLinkNatConfig {
+            nat: WanLinkNatRuntimeConfig {
                 enable: config.nat.enable,
                 tcp_range: config.nat.tcp_range.clone().unwrap_or_else(default_nat_port_range),
                 udp_range: config.nat.udp_range.clone().unwrap_or_else(default_nat_port_range),
@@ -121,16 +121,16 @@ impl RuntimeWanLinkConfig {
                     .clone()
                     .unwrap_or_else(default_nat_port_range),
             },
-            firewall: RuntimeWanLinkFirewallConfig { enable: config.firewall.enable },
-            mss: RuntimeWanLinkMssConfig {
+            firewall: WanLinkFirewallRuntimeConfig { enable: config.firewall.enable },
+            mss: WanLinkMssRuntimeConfig {
                 enable: config.mss.enable,
                 clamp_size: config.mss.clamp_size.unwrap_or(DEFAULT_CLAMP_SIZE),
             },
-            health_check: RuntimeWanLinkHealthCheckConfig::from_config(
+            health_check: WanLinkHealthCheckRuntimeConfig::from_config(
                 &config.health_check,
                 IpFamily::Ipv4,
             ),
-            health_check_v6: RuntimeWanLinkHealthCheckConfig::from_config(
+            health_check_v6: WanLinkHealthCheckRuntimeConfig::from_config(
                 &config.health_check,
                 IpFamily::Ipv6,
             ),
@@ -173,13 +173,13 @@ pub enum RuntimeWanLinkKind {
 /// The v4 model needs no default filling beyond what serde already applied,
 /// but is kept as a runtime section for symmetry with the other sections.
 #[derive(Debug, Clone)]
-pub struct RuntimeWanLinkV4Config {
+pub struct WanLinkV4RuntimeConfig {
     pub enable: bool,
     pub model: WanLinkV4Model,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeWanLinkPdConfig {
+pub struct WanLinkPdRuntimeConfig {
     pub enable: bool,
     pub default_router: bool,
     pub mac: MacAddr,
@@ -187,7 +187,7 @@ pub struct RuntimeWanLinkPdConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuntimeWanLinkNatConfig {
+pub struct WanLinkNatRuntimeConfig {
     pub enable: bool,
     pub tcp_range: Range<u16>,
     pub udp_range: Range<u16>,
@@ -195,19 +195,19 @@ pub struct RuntimeWanLinkNatConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RuntimeWanLinkFirewallConfig {
+pub struct WanLinkFirewallRuntimeConfig {
     pub enable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RuntimeWanLinkMssConfig {
+pub struct WanLinkMssRuntimeConfig {
     pub enable: bool,
     pub clamp_size: u16,
 }
 
 /// Health-check settings and targets for one address family.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RuntimeWanLinkHealthCheckConfig {
+pub struct WanLinkHealthCheckRuntimeConfig {
     pub enable: bool,
     pub probe: RuntimeWanHealthProbe,
     pub interval_secs: u16,
@@ -226,7 +226,7 @@ pub enum RuntimeWanHealthProbe {
     },
 }
 
-impl RuntimeWanLinkHealthCheckConfig {
+impl WanLinkHealthCheckRuntimeConfig {
     pub fn from_config(config: &WanLinkHealthCheckConfig, family: IpFamily) -> Self {
         let WanHealthProbeConfig::Icmp { targets, probe_gateway } = &config.probe;
         let targets: Vec<_> = targets
@@ -264,7 +264,7 @@ mod tests {
     use super::{
         DEFAULT_CLAMP_SIZE, DEFAULT_EXPECTED_PD_LEN, DEFAULT_NAT_PORT_RANGE_END,
         DEFAULT_NAT_PORT_RANGE_START, DEFAULT_REQUESTED_MRU, RuntimeWanHealthProbe,
-        RuntimeWanLinkConfig,
+        WanLinkRuntimeConfig,
     };
     use crate::domain::wan::link::WanHealthProbeConfig;
     use crate::domain::wan::link::WanLinkConfig;
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn from_config_fills_all_section_defaults() {
-        let runtime = RuntimeWanLinkConfig::from_config(&minimal_config());
+        let runtime = WanLinkRuntimeConfig::from_config(&minimal_config());
 
         assert_eq!(runtime.link_chain_id, 7);
         assert_eq!(runtime.pd.expected_pd_len, DEFAULT_EXPECTED_PD_LEN);
@@ -314,7 +314,7 @@ mod tests {
             probe_gateway: true,
         };
 
-        let runtime = RuntimeWanLinkConfig::from_config(&config);
+        let runtime = WanLinkRuntimeConfig::from_config(&config);
         for (health, targets) in
             [(runtime.health_check, vec![v4]), (runtime.health_check_v6, vec![v6, other_v6])]
         {
@@ -344,7 +344,7 @@ mod tests {
                 targets: targets.into_iter().map(|ip| ip.parse().unwrap()).collect(),
                 probe_gateway: gateway,
             };
-            let runtime = RuntimeWanLinkConfig::from_config(&config);
+            let runtime = WanLinkRuntimeConfig::from_config(&config);
             assert_eq!((runtime.health_check.enable, runtime.health_check_v6.enable), expected);
         }
     }
@@ -367,7 +367,7 @@ mod tests {
         }))
         .unwrap();
 
-        let runtime = RuntimeWanLinkConfig::from_config(&config);
+        let runtime = WanLinkRuntimeConfig::from_config(&config);
 
         assert_eq!(runtime.nat.tcp_range, 1024..2048);
         assert_eq!(runtime.nat.udp_range, 32768..65535);
@@ -394,7 +394,7 @@ mod tests {
         }))
         .unwrap();
 
-        let runtime = RuntimeWanLinkConfig::from_config(&config);
+        let runtime = WanLinkRuntimeConfig::from_config(&config);
 
         match runtime.kind {
             crate::domain::wan::link::RuntimeWanLinkKind::PppoeNative { requested_mru, .. } => {
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn section_iface_is_ppp_device_only_for_pppd_links() {
-        let ethernet = RuntimeWanLinkConfig::from_config(&minimal_config());
+        let ethernet = WanLinkRuntimeConfig::from_config(&minimal_config());
         assert_eq!(ethernet.section_iface_name(), "eth0");
 
         let config: WanLinkConfig = serde_json::from_value(json!({
@@ -424,7 +424,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let pppd = RuntimeWanLinkConfig::from_config(&config);
+        let pppd = WanLinkRuntimeConfig::from_config(&config);
         assert_eq!(pppd.section_iface_name(), "ppp0");
     }
 }

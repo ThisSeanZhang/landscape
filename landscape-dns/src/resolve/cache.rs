@@ -12,7 +12,7 @@ use uuid::Uuid;
 use landscape_common::{
     domain::dns::rule::FilterResult,
     domain::flow::{DnsResultSink, DnsRuntimeMarkInfo, FlowMarkInfo},
-    system::config::CacheRuntimeConfig,
+    system::config::DnsCacheRuntimeConfig,
 };
 
 use crate::domain::ParsedDomain;
@@ -164,7 +164,7 @@ pub(crate) struct CacheEntry {
 /// invalidation.
 pub(crate) struct CacheHandle {
     cache: DNSCache,
-    runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+    runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
     flow_id: u32,
     sink: Arc<dyn DnsResultSink>,
     // Retiring this snapshot waits for any synchronous datapath updates in progress.
@@ -183,7 +183,7 @@ impl std::fmt::Debug for CacheHandle {
 
 impl CacheHandle {
     pub fn new(
-        runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+        runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
         flow_id: u32,
         sink: Arc<dyn DnsResultSink>,
     ) -> Self {
@@ -196,7 +196,7 @@ impl CacheHandle {
         }
     }
 
-    fn build_cache(runtime_config: &CacheRuntimeConfig) -> DNSCache {
+    fn build_cache(runtime_config: &DnsCacheRuntimeConfig) -> DNSCache {
         Cache::builder()
             .max_capacity(runtime_config.cache_capacity as u64)
             .expire_after(CacheExpiry {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use landscape_common::domain::iface::SysIface;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, RuntimeWanLinkConfig, RuntimeWanLinkKind, SessionIface, SessionRuntime,
+    LinkStateHandle, RuntimeWanLinkKind, SessionIface, SessionRuntime, WanLinkRuntimeConfig,
     swap_if_changed,
 };
 use landscape_common::domain::wan::pppd::PPPDConfig;
@@ -17,7 +17,7 @@ use crate::wan_service::pppoe_client::NativeSessions;
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
     iface: SysIface,
-    runtime: RuntimeWanLinkConfig,
+    runtime: WanLinkRuntimeConfig,
     service_status: ServiceHandle,
     chain_dataplane: Arc<WanLinkDataplane>,
     session: LinkStateHandle,

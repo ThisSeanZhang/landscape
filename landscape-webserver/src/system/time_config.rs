@@ -3,7 +3,7 @@ use axum::extract::State;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::system::config::{
-    GetTimeConfigResponse, LandscapeTimeConfig, UpdateTimeConfigRequest,
+    GetTimeConfigResponse, TimeConfig, UpdateTimeConfigRequest,
 };
 use landscape_common::system::time::time_sync::TimeSyncStatus;
 
@@ -59,11 +59,11 @@ pub async fn get_time_config(
     tag = "System Config",
     summary = "Get active time settings",
     operation_id = "get_time_config_fast",
-    responses((status = 200, description = "Success", body = CommonApiResp<LandscapeTimeConfig>))
+    responses((status = 200, description = "Success", body = CommonApiResp<TimeConfig>))
 )]
 pub async fn get_time_config_fast(
     State(config): State<LandscapeConfigService>,
-) -> LandscapeApiResult<LandscapeTimeConfig> {
+) -> LandscapeApiResult<TimeConfig> {
     let time_config = config.get_time_config_from_memory();
     LandscapeApiResp::success(time_config)
 }

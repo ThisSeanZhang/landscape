@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
-import type { LandscapeTimeConfig } from "@landscape-router/types/api/schemas";
+import type { TimeConfig } from "@landscape-router/types/api/schemas";
 import { get_time_config_edit, update_time_config } from "@/api/system/config";
 
 export const useTimeConfigStore = defineStore("time_config", () => {
@@ -45,7 +45,7 @@ export const useTimeConfigStore = defineStore("time_config", () => {
         .split("\n")
         .map((s) => s.trim())
         .filter(Boolean);
-      const new_time: LandscapeTimeConfig = {
+      const new_time: TimeConfig = {
         enabled:
           enabled.value === "default" ? undefined : enabled.value === "enabled",
         server_enabled: serverEnabled.value,

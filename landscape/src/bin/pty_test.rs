@@ -1,9 +1,9 @@
 use landscape::sys_service::web_pty::LandscapePtySession;
-use landscape_common::system::pty::{LandscapePtyConfig, LandscapePtySize, PtyInMessage};
+use landscape_common::system::pty::{LandscapePtySize, PtyConfig, PtyInMessage};
 
 #[tokio::main]
 async fn main() {
-    let config = LandscapePtyConfig::default();
+    let config = PtyConfig::default();
     let session = LandscapePtySession::new(config).await.unwrap();
 
     let mut out = session.out_events.subscribe();

@@ -1,4 +1,4 @@
-use super::config::LandscapeLanHostnameConfig;
+use super::config::LanHostnameConfig;
 use super::error::LanHostnameError;
 use crate::domain::dns::domain::normalize_domain_name;
 use crate::system::config::{RuntimeConfigSource, runtime::warn_repair};
@@ -67,7 +67,7 @@ fn is_same_or_subdomain(name: &str, zone: &str) -> bool {
     name == zone || name.strip_suffix(zone).is_some_and(|prefix| prefix.ends_with('.'))
 }
 
-impl RuntimeConfigSource for LandscapeLanHostnameConfig {
+impl RuntimeConfigSource for LanHostnameConfig {
     type Runtime = LanHostnameRuntimeConfig;
     type Error = LanHostnameError;
 
@@ -109,7 +109,7 @@ mod tests {
     fn startup_disables_invalid_suffix_for_all_enable_settings() {
         for enable in [None, Some(true), Some(false)] {
             for suffix in ["corp.test", "home..arpa", "-lan"] {
-                let config = LandscapeLanHostnameConfig { enable, lan_suffix: Some(suffix.into()) };
+                let config = LanHostnameConfig { enable, lan_suffix: Some(suffix.into()) };
                 assert!(config.to_runtime().is_err());
                 let runtime = config.build_runtime();
                 assert!(!runtime.enable);
@@ -122,14 +122,14 @@ mod tests {
 
     #[test]
     fn valid_suffix_has_identical_strict_and_startup_results() {
-        let config = LandscapeLanHostnameConfig {
+        let config = LanHostnameConfig {
             enable: Some(false),
             lan_suffix: Some(" .Home.ARPA. ".into()),
         };
         assert_eq!(config.to_runtime().unwrap(), config.build_runtime());
         assert_eq!(config.build_runtime().lan_suffix, "home.arpa");
         assert_eq!(
-            LandscapeLanHostnameConfig::default().to_runtime().unwrap(),
+            LanHostnameConfig::default().to_runtime().unwrap(),
             LanHostnameRuntimeConfig::default()
         );
     }

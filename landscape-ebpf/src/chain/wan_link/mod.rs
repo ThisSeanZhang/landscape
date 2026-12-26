@@ -291,7 +291,7 @@ impl WanLinkDataplane {
         has_eth_header: bool,
         config: &NatConfig,
         wan_addr: Ipv4Addr,
-        static_configs: &[landscape_common::domain::static_nat::config4::RuntimeStaticNatMappingV4Config],
+        static_configs: &[landscape_common::domain::static_nat::config4::StaticNatMappingV4RuntimeConfig],
     ) -> Result<Box<dyn DataplaneGuard>, String> {
         self.observe(ifindex, has_eth_header);
         crate::stages::nat4::attach_nat4(

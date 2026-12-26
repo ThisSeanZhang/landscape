@@ -20,7 +20,7 @@ pub enum ResolvedFlowEntryMatchMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RuntimeFlowConfig {
+pub struct FlowRuntimeConfig {
     pub flow_id: u32,
     pub flow_match_rules: Vec<ResolvedFlowEntryRule>,
 }

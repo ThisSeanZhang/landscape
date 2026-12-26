@@ -149,11 +149,11 @@ impl Modify for SecurityAddon {
         landscape_common::system::container::ContainerImageTaskItem,
         landscape_common::system::container::ContainerImageEvent,
         landscape_common::system::pty::LandscapePtySize,
-        landscape_common::system::pty::LandscapePtyConfig,
+        landscape_common::system::pty::PtyConfig,
         landscape_common::system::pty::PtyInMessage,
         landscape_common::system::pty::PtyOutMessage,
         // UI Config
-        landscape_common::system::config::LandscapeThemeStyleConfig,
+        landscape_common::system::config::ThemeStyleConfig,
         landscape_common::system::ui::dashboard::DashboardProfile,
         // System capabilities
         landscape_common::system::capability::Capability,

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use idna::uts46::{AsciiDenyList, DnsLength, Hyphens, Uts46};
 
-use super::config::LandscapeTimeConfig;
+use super::config::TimeConfig;
 use crate::system::config::{RuntimeConfigSource, runtime::warn_repair};
 use crate::{
     DEFAULT_TIME_ENABLE, DEFAULT_TIME_SAMPLES_PER_SERVER, DEFAULT_TIME_SERVERS,
@@ -123,7 +123,7 @@ impl TimeRuntimeConfig {
     }
 }
 
-impl RuntimeConfigSource for LandscapeTimeConfig {
+impl RuntimeConfigSource for TimeConfig {
     type Runtime = TimeRuntimeConfig;
     type Error = crate::system::time::TimeSyncError;
 
@@ -182,7 +182,7 @@ mod tests {
             &long_label,
             &long_name,
         ] {
-            let config = LandscapeTimeConfig {
+            let config = TimeConfig {
                 enabled: Some(true),
                 servers: Some(vec!["pool.ntp.org".into(), invalid.into()]),
                 ..Default::default()
@@ -200,7 +200,7 @@ mod tests {
             ("bücher.example", "xn--bcher-kva.example", 123),
             ("192.0.2.1:125", "192.0.2.1", 125),
         ] {
-            let config = LandscapeTimeConfig {
+            let config = TimeConfig {
                 enabled: Some(true),
                 servers: Some(vec![server.into()]),
                 ..Default::default()
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn enabled_time_requires_servers_but_disabled_time_accepts_an_empty_list() {
-        let mut config = LandscapeTimeConfig {
+        let mut config = TimeConfig {
             enabled: Some(true),
             servers: Some(vec![]),
             ..Default::default()
@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn clearing_fields_restores_defaults_after_file_round_trip() {
-        let mut file_config = LandscapeTimeConfig {
+        let mut file_config = TimeConfig {
             enabled: Some(true),
             server_enabled: Some(true),
             servers: Some(vec!["custom:123".into()]),
@@ -237,10 +237,10 @@ mod tests {
             samples_per_server: Some(5),
         };
         let customized = file_config.to_runtime().unwrap();
-        file_config = LandscapeTimeConfig::default();
+        file_config = TimeConfig::default();
         let updated = file_config.to_runtime().unwrap();
         let saved = toml::to_string(&file_config).unwrap();
-        let reloaded: LandscapeTimeConfig = toml::from_str(&saved).unwrap();
+        let reloaded: TimeConfig = toml::from_str(&saved).unwrap();
         let restarted = reloaded.to_runtime().unwrap();
         assert_eq!(updated, restarted);
         assert_ne!(customized, updated);
@@ -248,7 +248,7 @@ mod tests {
         assert!(!updated.server_enabled);
         assert_eq!(updated.servers, TimeRuntimeConfig::default().servers);
         assert_eq!(
-            (LandscapeTimeConfig { samples_per_server: Some(0), ..Default::default() })
+            (TimeConfig { samples_per_server: Some(0), ..Default::default() })
                 .to_runtime()
                 .unwrap()
                 .samples_per_server,
@@ -257,7 +257,7 @@ mod tests {
     }
     #[test]
     fn conversion_normalizes_all_zero_timing_fields() {
-        let config = LandscapeTimeConfig {
+        let config = TimeConfig {
             sync_interval_secs: Some(0),
             timeout_secs: Some(0),
             samples_per_server: Some(0),

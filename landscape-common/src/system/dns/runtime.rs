@@ -1,18 +1,18 @@
 use serde::{Deserialize, Serialize};
 
-use super::config::{LandscapeDnsCacheConfig, LandscapeDohConfig};
+use super::config::{DnsCacheConfig, DohConfig};
 use crate::domain::dns::error::DnsConfigError;
 use crate::system::config::{RuntimeConfigSource, runtime::repair_on_error};
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct CacheRuntimeConfig {
+pub struct DnsCacheRuntimeConfig {
     pub cache_capacity: u32,
     pub cache_ttl: u32,
     pub negative_cache_ttl: u32,
 }
 
-impl Default for CacheRuntimeConfig {
+impl Default for DnsCacheRuntimeConfig {
     fn default() -> Self {
         Self {
             cache_capacity: crate::DEFAULT_DNS_CACHE_CAPACITY,
@@ -29,16 +29,16 @@ pub struct DohRuntimeConfig {
     pub http_endpoint: String,
 }
 
-impl RuntimeConfigSource for LandscapeDnsCacheConfig {
-    type Runtime = CacheRuntimeConfig;
+impl RuntimeConfigSource for DnsCacheConfig {
+    type Runtime = DnsCacheRuntimeConfig;
     type Error = DnsConfigError;
 
     fn validate(&self) -> Result<(), Self::Error> {
         Ok(())
     }
 
-    fn build_runtime(&self) -> CacheRuntimeConfig {
-        CacheRuntimeConfig {
+    fn build_runtime(&self) -> DnsCacheRuntimeConfig {
+        DnsCacheRuntimeConfig {
             cache_capacity: self.capacity.unwrap_or(crate::DEFAULT_DNS_CACHE_CAPACITY),
             cache_ttl: self.ttl.unwrap_or(crate::DEFAULT_DNS_CACHE_TTL),
             negative_cache_ttl: self.negative_ttl.unwrap_or(crate::DEFAULT_DNS_NEGATIVE_CACHE_TTL),
@@ -55,7 +55,7 @@ fn checked_doh_port(port: u16) -> Result<u16, DnsConfigError> {
     }
 }
 
-impl RuntimeConfigSource for LandscapeDohConfig {
+impl RuntimeConfigSource for DohConfig {
     type Runtime = DohRuntimeConfig;
     type Error = DnsConfigError;
 

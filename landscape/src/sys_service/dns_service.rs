@@ -10,7 +10,7 @@ use landscape_common::{
     domain::dns::{DnsServiceStatus, FlowDnsStatus},
     domain::flow::{DnsResultSink, FlowSocketRegistrar},
     event::dns::DnsEvent,
-    system::config::{CacheRuntimeConfig, DohRuntimeConfig},
+    system::config::{DnsCacheRuntimeConfig, DohRuntimeConfig},
     system::metric::dns::DnsMetricReporter,
 };
 use landscape_core::lan_device::LanDeviceDirectory;
@@ -82,7 +82,7 @@ impl LandscapeDnsService {
         dns_upstream_service: DnsUpstreamService,
         local_addrs: LocalAddrView,
         mut routes: AppliedRoutesReader,
-        mut cache_config: watch::Receiver<CacheRuntimeConfig>,
+        mut cache_config: watch::Receiver<DnsCacheRuntimeConfig>,
         doh_config: watch::Receiver<DohRuntimeConfig>,
         cert_service: CertService,
         metric_reporter: DnsMetricReporter,

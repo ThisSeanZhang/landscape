@@ -87,7 +87,7 @@ mod tests {
     use landscape_common::{
         cli::web::WebCommArgs,
         database::error::DbError,
-        system::config::{LandscapeTimeConfig, RuntimeConfig},
+        system::config::{RuntimeConfig, TimeConfig},
     };
     use landscape_database::provider::LandscapeDBServiceProvider;
 
@@ -111,7 +111,7 @@ mod tests {
         let (_, hash) = config.get_time_config_from_file().unwrap();
         let edit = |enabled: bool, hash: String| {
             SystemConfigChange::Time(UpdateTimeConfigRequest {
-                new_time: LandscapeTimeConfig {
+                new_time: TimeConfig {
                     enabled: Some(enabled),
                     servers: Some(vec!["127.0.0.1:1".into()]),
                     ..Default::default()

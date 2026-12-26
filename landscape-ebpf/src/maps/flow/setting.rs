@@ -1,5 +1,5 @@
 use landscape_common::domain::flow::{
-    ResolvedFlowEntryMatchMode, ResolvedFlowEntryRule, RuntimeFlowConfig,
+    FlowRuntimeConfig, ResolvedFlowEntryMatchMode, ResolvedFlowEntryRule,
 };
 use zerocopy::IntoBytes;
 
@@ -46,7 +46,7 @@ fn flow_match_key_from_rule(rule: &ResolvedFlowEntryRule) -> FlowMatchKey {
     match_key
 }
 
-pub fn build_flow_match_entries(configs: &[RuntimeFlowConfig]) -> RawEbpfMapEntries {
+pub fn build_flow_match_entries(configs: &[FlowRuntimeConfig]) -> RawEbpfMapEntries {
     let mut entries = RawEbpfMapEntries::new();
     for config in configs {
         for rule in &config.flow_match_rules {
@@ -76,7 +76,7 @@ pub fn reconcile_flow_match_entries(
 pub fn reconcile_flow_match_map(
     paths: &LandscapeMapPath,
     route_cache: &RouteCache,
-    configs: &[RuntimeFlowConfig],
+    configs: &[FlowRuntimeConfig],
 ) -> LdEbpfResult<()> {
     reconcile_flow_match_entries(paths, route_cache, build_flow_match_entries(configs))
 }

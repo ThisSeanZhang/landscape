@@ -23,7 +23,7 @@ struct ChainDnsServerInitInfo {
 impl DnsRequestHandler {
     fn new(
         init: ChainDnsServerInitInfo,
-        runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+        runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
         flow_id: u32,
         metric_reporter: DnsMetricReporter,
         local_resolver: Arc<LocalResolver>,
@@ -155,7 +155,7 @@ pub(crate) fn redirect_test_handler_with_addrs(
                 block_metadata_queries: true,
             }],
         },
-        Arc::new(ArcSwap::from_pointee(CacheRuntimeConfig {
+        Arc::new(ArcSwap::from_pointee(DnsCacheRuntimeConfig {
             cache_capacity: 16,
             cache_ttl: 60,
             negative_cache_ttl: 5,
@@ -240,15 +240,15 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(test);
     }
 
-    fn test_cache_runtime_config(negative_cache_ttl: u32) -> CacheRuntimeConfig {
-        CacheRuntimeConfig {
+    fn test_cache_runtime_config(negative_cache_ttl: u32) -> DnsCacheRuntimeConfig {
+        DnsCacheRuntimeConfig {
             cache_capacity: 16,
             cache_ttl: 60,
             negative_cache_ttl,
         }
     }
 
-    fn shared_cache_runtime_config(negative_cache_ttl: u32) -> Arc<ArcSwap<CacheRuntimeConfig>> {
+    fn shared_cache_runtime_config(negative_cache_ttl: u32) -> Arc<ArcSwap<DnsCacheRuntimeConfig>> {
         Arc::new(ArcSwap::from_pointee(test_cache_runtime_config(negative_cache_ttl)))
     }
 
@@ -306,7 +306,7 @@ mod tests {
     }
 
     fn test_handler_with_config(
-        runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+        runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
         flow_id: u32,
         dns_rules: Vec<DNSRuntimeRule>,
         redirect_rules: Vec<DNSRedirectRuntimeRule>,
@@ -1807,8 +1807,10 @@ mod tests {
         item.insert_time -= std::time::Duration::from_secs(30);
         old.cache.insert_raw(key.clone(), Arc::new(item)).await;
         assert!(old.cache.get(&key).await.is_some());
-        config
-            .store(Arc::new(CacheRuntimeConfig { cache_ttl: 10, ..test_cache_runtime_config(5) }));
+        config.store(Arc::new(DnsCacheRuntimeConfig {
+            cache_ttl: 10,
+            ..test_cache_runtime_config(5)
+        }));
         handler.renew_runtime_config(true).await;
         assert!(handler.snapshot.load_full().cache.get(&key).await.is_none());
     }
@@ -1933,7 +1935,7 @@ mod tests {
 
             let old_runtime = handler.snapshot.load_full();
 
-            runtime_config.store(Arc::new(CacheRuntimeConfig {
+            runtime_config.store(Arc::new(DnsCacheRuntimeConfig {
                 cache_capacity: 16,
                 cache_ttl: 120,
                 negative_cache_ttl: 22,

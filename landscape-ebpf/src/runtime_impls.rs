@@ -82,7 +82,7 @@ impl EbpfNatDataplane {
 impl NatDataplane for EbpfNatDataplane {
     fn sync_static_nat4(
         &self,
-        _configs: &[landscape_common::domain::static_nat::config4::RuntimeStaticNatMappingV4Config],
+        _configs: &[landscape_common::domain::static_nat::config4::StaticNatMappingV4RuntimeConfig],
     ) {
         // The NAT4 stage reload re-seeds the napt maps from the repository.
         self.rt.notify_static_nat4();
@@ -90,7 +90,7 @@ impl NatDataplane for EbpfNatDataplane {
 
     fn sync_static_nat6(
         &self,
-        configs: &[landscape_common::domain::static_nat::config6::RuntimeStaticNatMappingV6Config],
+        configs: &[landscape_common::domain::static_nat::config6::StaticNatMappingV6RuntimeConfig],
     ) {
         if let Err(e) = maps::nat::reconcile_static_nat6_map(&self.rt.paths, configs) {
             tracing::error!("reconcile static nat6 map error: {e:?}");
@@ -497,7 +497,7 @@ impl EbpfFlowRuleDataplane {
 }
 
 impl FlowRuleDataplane for EbpfFlowRuleDataplane {
-    fn sync_flow_matches(&self, configs: &[landscape_common::domain::flow::RuntimeFlowConfig]) {
+    fn sync_flow_matches(&self, configs: &[landscape_common::domain::flow::FlowRuntimeConfig]) {
         if let Err(e) =
             maps::flow::reconcile_flow_match_map(&self.rt.paths, self.rt.route_cache(), configs)
         {

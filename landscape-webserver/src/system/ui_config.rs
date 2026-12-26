@@ -2,9 +2,7 @@ use crate::app::system_config::{SystemConfigChange, SystemConfigEditor};
 use axum::extract::State;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::system::config::{
-    GetUiConfigResponse, LandscapeUiConfig, UpdateUiConfigRequest,
-};
+use landscape_common::system::config::{GetUiConfigResponse, UiConfig, UpdateUiConfigRequest};
 
 use crate::api::{JsonBody, LandscapeApiResp};
 use crate::error::LandscapeApiResult;
@@ -30,11 +28,11 @@ pub async fn get_ui_config(
     tag = "System Config",
     summary = "Get active Web UI settings",
     operation_id = "get_ui_config_fast",
-    responses((status = 200, description = "Success", body = CommonApiResp<LandscapeUiConfig>))
+    responses((status = 200, description = "Success", body = CommonApiResp<UiConfig>))
 )]
 pub async fn get_ui_config_fast(
     State(config): State<LandscapeConfigService>,
-) -> LandscapeApiResult<LandscapeUiConfig> {
+) -> LandscapeApiResult<UiConfig> {
     let ui_config = config.get_ui_config_from_memory();
     LandscapeApiResp::success(ui_config)
 }

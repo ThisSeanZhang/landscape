@@ -3,7 +3,7 @@ use axum::extract::State;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::system::config::{
-    GetGatewayConfigResponse, LandscapeGatewayConfig, UpdateGatewayConfigRequest,
+    GatewayConfig, GetGatewayConfigResponse, UpdateGatewayConfigRequest,
 };
 
 use crate::api::{JsonBody, LandscapeApiResp};
@@ -30,11 +30,11 @@ pub async fn get_gateway_config(
     tag = "System Config",
     summary = "Get active gateway settings",
     operation_id = "get_gateway_config_fast",
-    responses((status = 200, description = "Success", body = CommonApiResp<LandscapeGatewayConfig>))
+    responses((status = 200, description = "Success", body = CommonApiResp<GatewayConfig>))
 )]
 pub async fn get_gateway_config_fast(
     State(config): State<LandscapeConfigService>,
-) -> LandscapeApiResult<LandscapeGatewayConfig> {
+) -> LandscapeApiResult<GatewayConfig> {
     let gateway_config = config.get_gateway_config_from_memory();
     LandscapeApiResp::success(gateway_config)
 }

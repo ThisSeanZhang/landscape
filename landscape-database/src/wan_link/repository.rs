@@ -5,7 +5,7 @@ use landscape_common::domain::iface::CreateDevType;
 use landscape_common::domain::static_nat::config4::StaticNatMappingV4Config;
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::link::{
-    RuntimeWanLinkConfig, WanLinkConfig, WanLinkConfigError, WanLinkKind, WanSessionConfig,
+    WanLinkConfig, WanLinkConfigError, WanLinkKind, WanLinkRuntimeConfig, WanSessionConfig,
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
@@ -339,7 +339,7 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         // Dynamic NAT ranges (None → runtime defaults) must not cover an
         // enabled static mapping's wan_port.
         if config.nat.enable {
-            let nat = RuntimeWanLinkConfig::from_config(config).nat;
+            let nat = WanLinkRuntimeConfig::from_config(config).nat;
             let mappings = StaticNatMappingV4ConfigEntity::find()
                 .all(txn)
                 .await

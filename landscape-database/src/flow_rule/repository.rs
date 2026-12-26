@@ -4,8 +4,8 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::flow::config::FlowConfig;
 use landscape_common::domain::flow::{
-    FlowEntryMatchMode, FlowEntryRule, FlowRuleConfigError, FlowTarget, ResolvedFlowEntryMatchMode,
-    ResolvedFlowEntryRule, RuntimeFlowConfig,
+    FlowEntryMatchMode, FlowEntryRule, FlowRuleConfigError, FlowRuntimeConfig, FlowTarget,
+    ResolvedFlowEntryMatchMode, ResolvedFlowEntryRule,
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
@@ -30,7 +30,7 @@ impl FlowConfigRepository {
         Self { db }
     }
 
-    pub async fn list_runtime_configs(&self) -> Result<Vec<RuntimeFlowConfig>, DbError> {
+    pub async fn list_runtime_configs(&self) -> Result<Vec<FlowRuntimeConfig>, DbError> {
         let configs = self.list().await?;
         let devices = load_devices_for_configs(&self.db, &configs).await?;
         let mut result = Vec::new();
@@ -42,7 +42,7 @@ impl FlowConfigRepository {
                 .filter_map(|rule| resolve_flow_entry_rule(rule, &devices))
                 .collect();
 
-            result.push(RuntimeFlowConfig { flow_id: config.flow_id, flow_match_rules });
+            result.push(FlowRuntimeConfig { flow_id: config.flow_id, flow_match_rules });
         }
 
         Ok(result)

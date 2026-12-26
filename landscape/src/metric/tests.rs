@@ -116,8 +116,7 @@ fn service(
             connect_rx,
             dns_rx,
             watch::channel(
-                landscape_common::system::config::LandscapeSelfMonitorConfig::default()
-                    .build_runtime(),
+                landscape_common::system::config::SelfMonitorConfig::default().build_runtime(),
             )
             .1,
             factory.clone(),
@@ -273,11 +272,11 @@ async fn dpi_status_is_folded_into_service_status() {
 
 #[tokio::test]
 async fn self_monitor_config_and_parent_restart_leave_network_metrics_independent() {
-    use landscape_common::system::config::LandscapeSelfMonitorConfig;
+    use landscape_common::system::config::SelfMonitorConfig;
     let dir = tempfile::tempdir().unwrap();
     let (_connect, connect_rx) = watch::channel(connect_config(false));
     let (_dns, dns_rx) = watch::channel(dns_config(false));
-    let mut config = LandscapeSelfMonitorConfig {
+    let mut config = SelfMonitorConfig {
         enabled: Some(false),
         history_enabled: Some(false),
         ..Default::default()

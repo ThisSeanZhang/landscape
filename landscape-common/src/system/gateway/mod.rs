@@ -4,5 +4,5 @@ pub mod error;
 pub mod runtime;
 
 pub use api::{GetGatewayConfigResponse, UpdateGatewayConfigRequest};
-pub use config::LandscapeGatewayConfig;
+pub use config::GatewayConfig;
 pub use runtime::GatewayRuntimeConfig;

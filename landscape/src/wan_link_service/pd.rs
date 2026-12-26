@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use landscape_common::LANDSCAPE_DEFAULE_DHCP_V6_CLIENT_PORT;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, PdRuntime, RuntimeWanLinkPdConfig, SessionIface,
+    LinkStateHandle, PdRuntime, SessionIface, WanLinkPdRuntimeConfig,
 };
 use landscape_common::event::hub::IAPrefixEventSender;
 use landscape_common::route::RouteTargetInfo;
@@ -21,7 +21,7 @@ pub(super) async fn run(
     link_id: Uuid,
     chain_id: u16,
     iface: SessionIface,
-    config: RuntimeWanLinkPdConfig,
+    config: WanLinkPdRuntimeConfig,
     service_status: ServiceHandle,
     route_service: IpRouteService,
     chain_dataplane: Arc<WanLinkDataplane>,

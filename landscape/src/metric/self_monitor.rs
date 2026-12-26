@@ -65,7 +65,7 @@ impl MetricComponent for SelfMonitorService {
 mod tests {
     use std::time::Duration;
 
-    use landscape_common::system::config::{LandscapeSelfMonitorConfig, RuntimeConfigSource};
+    use landscape_common::system::config::{RuntimeConfigSource, SelfMonitorConfig};
     use landscape_common::system::metric::self_monitor::memory::MemHistoryQueryParams;
 
     use super::*;
@@ -87,7 +87,7 @@ mod tests {
     async fn history_only_opens_its_database_when_both_features_are_available() {
         let dir = tempfile::tempdir().unwrap();
         let metric_dir = dir.path().join(landscape_common::LANDSCAPE_METRIC_DIR_NAME);
-        let config = LandscapeSelfMonitorConfig::default().build_runtime();
+        let config = SelfMonitorConfig::default().build_runtime();
         let (_tx, rx) = watch::channel(config);
         let (monitor, stop, task) = start(metric_dir.clone(), rx);
         if cfg!(all(feature = "mem-track", feature = "metric-persistent")) {
@@ -113,9 +113,8 @@ mod tests {
     async fn history_disabled_behaves_like_memory_backend() {
         let dir = tempfile::tempdir().unwrap();
         let metric_dir = dir.path().join(landscape_common::LANDSCAPE_METRIC_DIR_NAME);
-        let config =
-            LandscapeSelfMonitorConfig { history_enabled: Some(false), ..Default::default() }
-                .build_runtime();
+        let config = SelfMonitorConfig { history_enabled: Some(false), ..Default::default() }
+            .build_runtime();
         let (_tx, rx) = watch::channel(config);
         let (monitor, stop, task) = start(metric_dir.clone(), rx);
         if cfg!(feature = "mem-track") {
@@ -142,7 +141,7 @@ mod tests {
     async fn sampling_follows_its_own_settings_and_build_capability() {
         let dir = tempfile::tempdir().unwrap();
         let metric_dir = dir.path().join(landscape_common::LANDSCAPE_METRIC_DIR_NAME);
-        let mut config = LandscapeSelfMonitorConfig {
+        let mut config = SelfMonitorConfig {
             enabled: Some(false),
             history_enabled: Some(false),
             ..Default::default()

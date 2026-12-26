@@ -36,8 +36,8 @@ use landscape_common::domain::lan::ipv6::{PdPrefixContext, PdPrefixContextMap};
 use landscape_common::domain::wan::ipv6_pd::config::DEFAULT_EXPECTED_PD_LEN;
 use landscape_common::domain::wan::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
 use landscape_common::domain::wan::link::{
-    LinkState, LinkStateHandle, RuntimeWanLinkConfig, RuntimeWanLinkHealthCheckConfig, SectionKind,
-    SessionIface, SessionPhase, SessionRuntime, SessionState, V4Runtime, WanLinkConfig,
+    LinkState, LinkStateHandle, SectionKind, SessionIface, SessionPhase, SessionRuntime,
+    SessionState, V4Runtime, WanLinkConfig, WanLinkHealthCheckRuntimeConfig, WanLinkRuntimeConfig,
     WanLinkRuntimeStatusStore, WanLinkSectionsSnapshot, WanLinkSectionsStatus, WanLinkStatus,
     WanLinkStatusHandle, WanLinkStatusStore, WanLinkV4Model, WanLinkVlanConfig,
 };
@@ -347,7 +347,7 @@ impl ServiceStarterTrait for WanLinkService {
                 Arc::new(move |iface, cfg, status| {
                     Box::pin(v4::run(
                         iface,
-                        RuntimeWanLinkConfig::from_config(&cfg),
+                        WanLinkRuntimeConfig::from_config(&cfg),
                         status,
                         route_service.clone(),
                         dp.clone(),
@@ -382,7 +382,7 @@ impl ServiceStarterTrait for WanLinkService {
                     let ebpf_rt = ebpf_rt.clone();
                     let static_nat4_store = static_nat4_store.clone();
                     Box::pin(async move {
-                        let runtime = RuntimeWanLinkConfig::from_config(&cfg);
+                        let runtime = WanLinkRuntimeConfig::from_config(&cfg);
                         // The ready gate guarantees a v4 lease; read its
                         // address to bake into the NAT objects.
                         let wan_addr = match state_rx.borrow_and_update().session.v4_ip() {
@@ -456,7 +456,7 @@ impl ServiceStarterTrait for WanLinkService {
                     let dataplane = dataplane.clone();
                     let mss_runtime = mss_runtime.clone();
                     Box::pin(async move {
-                        let runtime = RuntimeWanLinkConfig::from_config(&cfg);
+                        let runtime = WanLinkRuntimeConfig::from_config(&cfg);
                         mss::run(iface, runtime.mss, status, dataplane, mss_runtime).await;
                     })
                 })
@@ -481,7 +481,7 @@ impl ServiceStarterTrait for WanLinkService {
                     let dataplane = dataplane.clone();
                     let firewall_runtime = firewall_runtime.clone();
                     Box::pin(async move {
-                        let runtime = RuntimeWanLinkConfig::from_config(&cfg);
+                        let runtime = WanLinkRuntimeConfig::from_config(&cfg);
                         firewall::run(iface, runtime.firewall, status, dataplane, firewall_runtime)
                             .await;
                     })
@@ -509,7 +509,7 @@ impl ServiceStarterTrait for WanLinkService {
                 let pd_runtime = pd_runtime.clone();
                 let link_state = link_state.clone();
                 Arc::new(move |iface, cfg, status| {
-                    let runtime = RuntimeWanLinkConfig::from_config(&cfg);
+                    let runtime = WanLinkRuntimeConfig::from_config(&cfg);
                     let route_service = route_service.clone();
                     let chain_dataplane = chain_dataplane.clone();
                     let prefix_map = prefix_map.clone();
@@ -570,11 +570,11 @@ impl ServiceStarterTrait for WanLinkService {
         for family in [IpFamily::Ipv4, IpFamily::Ipv6] {
             let enabled: fn(&WanLinkConfig) -> bool = match family {
                 IpFamily::Ipv4 => |cfg| {
-                    RuntimeWanLinkHealthCheckConfig::from_config(&cfg.health_check, IpFamily::Ipv4)
+                    WanLinkHealthCheckRuntimeConfig::from_config(&cfg.health_check, IpFamily::Ipv4)
                         .enable
                 },
                 IpFamily::Ipv6 => |cfg| {
-                    RuntimeWanLinkHealthCheckConfig::from_config(&cfg.health_check, IpFamily::Ipv6)
+                    WanLinkHealthCheckRuntimeConfig::from_config(&cfg.health_check, IpFamily::Ipv6)
                         .enable
                 },
             };
@@ -623,7 +623,7 @@ impl ServiceStarterTrait for WanLinkService {
                                 cfg.link_chain_id,
                                 iface,
                                 link_state,
-                                RuntimeWanLinkHealthCheckConfig::from_config(
+                                WanLinkHealthCheckRuntimeConfig::from_config(
                                     &cfg.health_check,
                                     family,
                                 ),
@@ -819,8 +819,8 @@ fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<Secti
         tags.push(SectionTag::V4);
     }
     // Resolved-spec diff: normalized defaults must not respawn.
-    let new_rt = RuntimeWanLinkConfig::from_config(new);
-    let old_rt = RuntimeWanLinkConfig::from_config(applied);
+    let new_rt = WanLinkRuntimeConfig::from_config(new);
+    let old_rt = WanLinkRuntimeConfig::from_config(applied);
     if new_rt.nat != old_rt.nat || new_rt.v4.enable != old_rt.v4.enable {
         tags.push(SectionTag::Nat4);
     }
@@ -963,7 +963,7 @@ async fn run_session_supervisor(
             continue;
         };
         let run_ifindex = iface.index;
-        let runtime = RuntimeWanLinkConfig::from_config(&cfg);
+        let runtime = WanLinkRuntimeConfig::from_config(&cfg);
 
         let run = ServiceHandle::new();
         run.just_change_status(ServiceStatus::Staring);

@@ -28,7 +28,7 @@ pub use api::{
     AuthMode, AuthResetTarget, AuthSessionInfo, AuthStatusResponse, ChangePasswordRequest,
     InitAdminRequest, ResetLocalPasswordRequest,
 };
-pub use config::LandscapeAuthConfig;
+pub use config::AuthConfig;
 pub use error::{AuthError, PasswordChangeError, SystemSettingError, UserConfigError};
 pub use runtime::AuthRuntimeConfig;
 pub use user::{

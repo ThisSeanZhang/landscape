@@ -9,12 +9,12 @@ pub mod self_monitor;
 
 pub use config::{
     ConnectMetricConfig, ConnectMetricRuntimeConfig, DnsMetricConfig, DnsMetricRuntimeConfig,
-    GetConnectMetricConfigResponse, GetDnsMetricConfigResponse, LandscapeMetricConfig,
-    MetricStoreBackend, MetricStoreConfig, MetricStoreRuntimeConfig,
-    UpdateConnectMetricConfigRequest, UpdateDnsMetricConfigRequest,
+    GetConnectMetricConfigResponse, GetDnsMetricConfigResponse, MetricConfig, MetricStoreBackend,
+    MetricStoreConfig, MetricStoreRuntimeConfig, UpdateConnectMetricConfigRequest,
+    UpdateDnsMetricConfigRequest,
 };
 pub use error::MetricError;
 pub use self_monitor::{
-    GetSelfMonitorConfigResponse, LandscapeSelfMonitorConfig, MemHistoryResponse,
-    SelfMonitorConfigError, SelfMonitorRuntimeConfig, UpdateSelfMonitorConfigRequest,
+    GetSelfMonitorConfigResponse, MemHistoryResponse, SelfMonitorConfig, SelfMonitorConfigError,
+    SelfMonitorRuntimeConfig, UpdateSelfMonitorConfigRequest,
 };

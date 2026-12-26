@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::{RuntimeWanLinkMssConfig, SessionIface, swap_if_changed};
+use landscape_common::domain::wan::link::{SessionIface, WanLinkMssRuntimeConfig, swap_if_changed};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 pub(super) async fn run(
     iface: SessionIface,
-    config: RuntimeWanLinkMssConfig,
+    config: WanLinkMssRuntimeConfig,
     service_status: ServiceHandle,
     dataplane: Arc<WanLinkDataplane>,
     runtime: Arc<ArcSwap<ServiceStatus>>,

@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::{RuntimeWanLinkNatConfig, SessionIface, swap_if_changed};
+use landscape_common::domain::wan::link::{SessionIface, WanLinkNatRuntimeConfig, swap_if_changed};
 use landscape_common::domain::wan::nat::config::NatConfig;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_database::static_nat_mapping_v4::repository::StaticNatMappingV4Repository;
@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
     iface: SessionIface,
-    config: RuntimeWanLinkNatConfig,
+    config: WanLinkNatRuntimeConfig,
     wan_addr: Ipv4Addr,
     service_status: ServiceHandle,
     dataplane: Arc<WanLinkDataplane>,

@@ -45,7 +45,7 @@ pub struct WanLinkConfig {
     /// The kernel interface the link rides on, including a standalone VLAN
     /// interface. For pppd links the pppX device is carried in
     /// the `Pppd` variant's `ppp_iface_name` (see
-    /// `RuntimeWanLinkConfig::section_iface_name`).
+    /// `WanLinkRuntimeConfig::section_iface_name`).
     pub attach_iface_name: String,
     /// eBPF WAN chain slot, immutable once assigned; `0` means "unassigned".
     #[serde(default)]

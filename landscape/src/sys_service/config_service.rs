@@ -6,12 +6,11 @@ use landscape_common::domain::geo::GeoConfigKey;
 use landscape_common::domain::init::{InitConfig, InitConfigError};
 use landscape_common::domain::wan::firewall::blacklist::FirewallBlacklistSource;
 use landscape_common::system::config::{
-    CacheRuntimeConfig, ConfigUpdateError, ConnectMetricConfig, ConnectMetricRuntimeConfig,
-    DnsMetricConfig, DnsMetricRuntimeConfig, DohRuntimeConfig, GatewayRuntimeConfig,
-    LanHostnameRuntimeConfig, LandscapeConfig, LandscapeDnsCacheConfig, LandscapeDohConfig,
-    LandscapeGatewayConfig, LandscapeLanHostnameConfig, LandscapeMetricConfig,
-    LandscapeSelfMonitorConfig, LandscapeTimeConfig, LandscapeUiConfig, RuntimeConfig,
-    RuntimeConfigSource, SelfMonitorRuntimeConfig, TimeRuntimeConfig, config_toml_diagnostic,
+    ConfigUpdateError, ConnectMetricConfig, ConnectMetricRuntimeConfig, DnsCacheConfig,
+    DnsCacheRuntimeConfig, DnsMetricConfig, DnsMetricRuntimeConfig, DohConfig, DohRuntimeConfig,
+    GatewayConfig, GatewayRuntimeConfig, LanHostnameConfig, LanHostnameRuntimeConfig,
+    LandscapeConfig, MetricConfig, RuntimeConfig, RuntimeConfigSource, SelfMonitorConfig,
+    SelfMonitorRuntimeConfig, TimeConfig, TimeRuntimeConfig, UiConfig, config_toml_diagnostic,
 };
 use landscape_common::system::ui::dashboard::{DashboardLayout, DashboardProfile};
 use landscape_database::provider::LandscapeDBServiceProvider;
@@ -42,7 +41,7 @@ pub struct LandscapeConfigService {
     connect_metric_tx: watch::Sender<ConnectMetricRuntimeConfig>,
     dns_metric_tx: watch::Sender<DnsMetricRuntimeConfig>,
     self_monitor_tx: watch::Sender<SelfMonitorRuntimeConfig>,
-    dns_cache_tx: watch::Sender<CacheRuntimeConfig>,
+    dns_cache_tx: watch::Sender<DnsCacheRuntimeConfig>,
     doh_tx: watch::Sender<DohRuntimeConfig>,
     lan_hostname: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
     write_lock: Arc<Mutex<()>>,
@@ -357,7 +356,7 @@ impl LandscapeConfigService {
         Ok(snapshot)
     }
 
-    pub fn get_ui_config_from_memory(&self) -> LandscapeUiConfig {
+    pub fn get_ui_config_from_memory(&self) -> UiConfig {
         self.config.load().ui.clone()
     }
 
@@ -365,7 +364,7 @@ impl LandscapeConfigService {
         self.lan_hostname.clone()
     }
 
-    pub fn get_metric_config_from_memory(&self) -> LandscapeMetricConfig {
+    pub fn get_metric_config_from_memory(&self) -> MetricConfig {
         self.config.load().file_config.metric.clone()
     }
 
@@ -381,7 +380,7 @@ impl LandscapeConfigService {
         self.self_monitor_tx.subscribe()
     }
 
-    pub fn subscribe_dns_cache(&self) -> watch::Receiver<CacheRuntimeConfig> {
+    pub fn subscribe_dns_cache(&self) -> watch::Receiver<DnsCacheRuntimeConfig> {
         self.dns_cache_tx.subscribe()
     }
 
@@ -389,7 +388,7 @@ impl LandscapeConfigService {
         self.doh_tx.subscribe()
     }
 
-    pub fn get_lan_hostname_config_from_memory(&self) -> LandscapeLanHostnameConfig {
+    pub fn get_lan_hostname_config_from_memory(&self) -> LanHostnameConfig {
         self.config.load().file_config.lan_hostname.clone()
     }
 
@@ -397,7 +396,7 @@ impl LandscapeConfigService {
         self.config.load().lan_hostname.clone()
     }
 
-    pub fn get_time_config_from_memory(&self) -> LandscapeTimeConfig {
+    pub fn get_time_config_from_memory(&self) -> TimeConfig {
         self.config.load().file_config.time.clone()
     }
 
@@ -405,7 +404,7 @@ impl LandscapeConfigService {
         self.config.load().time.clone()
     }
 
-    pub fn get_gateway_config_from_memory(&self) -> LandscapeGatewayConfig {
+    pub fn get_gateway_config_from_memory(&self) -> GatewayConfig {
         self.config.load().file_config.gateway.clone()
     }
 
@@ -413,27 +412,25 @@ impl LandscapeConfigService {
         self.config.load().gateway.clone()
     }
 
-    pub fn get_time_config_from_file(&self) -> Result<(LandscapeTimeConfig, String), DbError> {
+    pub fn get_time_config_from_file(&self) -> Result<(TimeConfig, String), DbError> {
         self.read_section_from_file(&["time"], |config| config.time)
     }
 
-    pub fn get_dns_cache_from_file(&self) -> Result<(LandscapeDnsCacheConfig, String), DbError> {
+    pub fn get_dns_cache_from_file(&self) -> Result<(DnsCacheConfig, String), DbError> {
         self.read_section_from_file(&["dns", "cache"], |config| config.dns.cache)
     }
 
-    pub fn get_doh_from_file(&self) -> Result<(LandscapeDohConfig, String), DbError> {
+    pub fn get_doh_from_file(&self) -> Result<(DohConfig, String), DbError> {
         self.read_section_from_file(&["dns", "doh"], |config| config.dns.doh)
     }
 
     pub fn get_lan_hostname_config_from_file(
         &self,
-    ) -> Result<(LandscapeLanHostnameConfig, String), DbError> {
+    ) -> Result<(LanHostnameConfig, String), DbError> {
         self.read_section_from_file(&["lan_hostname"], |config| config.lan_hostname)
     }
 
-    pub fn get_gateway_config_from_file(
-        &self,
-    ) -> Result<(LandscapeGatewayConfig, String), DbError> {
+    pub fn get_gateway_config_from_file(&self) -> Result<(GatewayConfig, String), DbError> {
         self.read_section_from_file(&["gateway"], |config| config.gateway)
     }
 
@@ -460,7 +457,7 @@ impl LandscapeConfigService {
         self.store.reset_dashboard_layout(profile, updated_at).await
     }
 
-    pub async fn get_ui_config_from_file(&self) -> Result<(LandscapeUiConfig, String), DbError> {
+    pub async fn get_ui_config_from_file(&self) -> Result<(UiConfig, String), DbError> {
         self.read_section_from_file(&["ui"], |config| config.ui)
     }
 
@@ -472,9 +469,7 @@ impl LandscapeConfigService {
         self.read_section_from_file(&["metric", "dns"], |config| config.metric.dns)
     }
 
-    pub fn get_self_monitor_from_file(
-        &self,
-    ) -> Result<(LandscapeSelfMonitorConfig, String), DbError> {
+    pub fn get_self_monitor_from_file(&self) -> Result<(SelfMonitorConfig, String), DbError> {
         self.read_section_from_file(&["self_monitor"], |config| config.self_monitor)
     }
 
@@ -484,7 +479,7 @@ impl LandscapeConfigService {
 
     pub async fn update_ui_config(
         &self,
-        new_ui: LandscapeUiConfig,
+        new_ui: UiConfig,
         expected_hash: String,
     ) -> Result<(), DbError> {
         self.update_section(
@@ -570,7 +565,7 @@ impl LandscapeConfigService {
 
     pub async fn update_self_monitor_config(
         &self,
-        section: LandscapeSelfMonitorConfig,
+        section: SelfMonitorConfig,
         expected_hash: String,
     ) -> Result<(), ConfigUpdateError> {
         let runtime = section.to_runtime()?;
@@ -602,7 +597,7 @@ impl LandscapeConfigService {
 
     pub async fn update_dns_cache_config(
         &self,
-        section: LandscapeDnsCacheConfig,
+        section: DnsCacheConfig,
         expected_hash: String,
     ) -> Result<(), ConfigUpdateError> {
         let runtime = section.to_runtime()?;
@@ -630,7 +625,7 @@ impl LandscapeConfigService {
 
     pub async fn update_doh_config(
         &self,
-        section: LandscapeDohConfig,
+        section: DohConfig,
         expected_hash: String,
     ) -> Result<(), ConfigUpdateError> {
         let runtime = section.to_runtime()?;
@@ -658,7 +653,7 @@ impl LandscapeConfigService {
 
     pub async fn update_lan_hostname_config(
         &self,
-        new_lan_hostname: LandscapeLanHostnameConfig,
+        new_lan_hostname: LanHostnameConfig,
         expected_hash: String,
     ) -> Result<(), ConfigUpdateError> {
         let runtime_lan_hostname = new_lan_hostname.to_runtime()?;
@@ -694,7 +689,7 @@ impl LandscapeConfigService {
 
     pub async fn update_time_config(
         &self,
-        new_time: LandscapeTimeConfig,
+        new_time: TimeConfig,
         expected_hash: String,
         publish: impl FnOnce(TimeRuntimeConfig),
     ) -> Result<(), ConfigUpdateError> {
@@ -721,7 +716,7 @@ impl LandscapeConfigService {
 
     pub async fn update_gateway_config(
         &self,
-        new_gateway: LandscapeGatewayConfig,
+        new_gateway: GatewayConfig,
         expected_hash: String,
     ) -> Result<(), ConfigUpdateError> {
         let runtime = new_gateway.to_runtime()?;
@@ -1048,8 +1043,8 @@ mod tests {
         let before = Arc::clone(&service.config.load_full());
         let result = service
             .update_doh_config(
-                LandscapeDohConfig { listen_port: Some(53), ..Default::default() },
-                LandscapeConfigService::section_hash(&LandscapeDohConfig::default()).unwrap(),
+                DohConfig { listen_port: Some(53), ..Default::default() },
+                LandscapeConfigService::section_hash(&DohConfig::default()).unwrap(),
             )
             .await;
         assert!(matches!(result, Err(ConfigUpdateError::Dns(_))));
@@ -1068,12 +1063,11 @@ mod tests {
         assert!(matches!(result, Err(ConfigUpdateError::Metric(_))));
         let result = service
             .update_lan_hostname_config(
-                LandscapeLanHostnameConfig {
+                LanHostnameConfig {
                     lan_suffix: Some("corp.test".into()),
                     ..Default::default()
                 },
-                LandscapeConfigService::section_hash(&LandscapeLanHostnameConfig::default())
-                    .unwrap(),
+                LandscapeConfigService::section_hash(&LanHostnameConfig::default()).unwrap(),
             )
             .await;
         assert!(matches!(result, Err(ConfigUpdateError::LanHostname(_))));
@@ -1095,7 +1089,7 @@ mod tests {
         assert_eq!(doh.listen_port, Some(8443));
 
         std::fs::write(&path, old.replace("extra = 42", "extra = 43")).unwrap();
-        let new_cache = LandscapeDnsCacheConfig { ttl: Some(12), ..Default::default() };
+        let new_cache = DnsCacheConfig { ttl: Some(12), ..Default::default() };
         service.update_dns_cache_config(new_cache.clone(), cache_hash.clone()).await.unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         for retained in ["# user comment", "extra = 43", "doh_listen_port = 8443", "[dns.cache]"] {
@@ -1121,7 +1115,7 @@ mod tests {
         let saved = std::fs::read_to_string(&path).unwrap();
         let restarted: LandscapeConfig = toml::from_str(&saved).unwrap();
         assert!(saved.contains("[dns.doh]") && !saved.contains("doh_listen_port"));
-        assert_eq!(*cache_rx.borrow_and_update(), CacheRuntimeConfig::default());
+        assert_eq!(*cache_rx.borrow_and_update(), DnsCacheRuntimeConfig::default());
         assert_eq!(restarted.dns.cache.build_runtime(), *cache_rx.borrow());
         assert_eq!(restarted.dns.doh.build_runtime(), *doh_rx.borrow_and_update());
 
@@ -1140,10 +1134,7 @@ mod tests {
         // Remove the temporary config directory so creation of the transaction file fails.
         dir.close().unwrap();
         let result = service
-            .update_doh_config(
-                LandscapeDohConfig { listen_port: Some(8443), ..Default::default() },
-                hash,
-            )
+            .update_doh_config(DohConfig { listen_port: Some(8443), ..Default::default() }, hash)
             .await;
         assert!(matches!(result, Err(ConfigUpdateError::Storage(_))));
         assert!(Arc::ptr_eq(&previous, &service.config.load_full()));
@@ -1228,7 +1219,7 @@ mod tests {
         let mut published = None;
         service
             .update_time_config(
-                LandscapeTimeConfig {
+                TimeConfig {
                     sync_interval_secs: Some(0),
                     timeout_secs: Some(0),
                     samples_per_server: Some(0),
@@ -1269,10 +1260,7 @@ mod tests {
             let (_, hash) = service.get_lan_hostname_config_from_file().unwrap();
             service
                 .update_lan_hostname_config(
-                    LandscapeLanHostnameConfig {
-                        enable: Some(true),
-                        lan_suffix: Some(input.into()),
-                    },
+                    LanHostnameConfig { enable: Some(true), lan_suffix: Some(input.into()) },
                     hash,
                 )
                 .await
@@ -1291,7 +1279,7 @@ mod tests {
         let (dir, service) = service().await;
         let (_, hash) = service.get_time_config_from_file().unwrap();
         let previous = service.get_time_runtime_config();
-        let invalid_servers = LandscapeTimeConfig {
+        let invalid_servers = TimeConfig {
             enabled: Some(true),
             servers: Some(vec!["ntp..example".into()]),
             ..Default::default()
@@ -1310,7 +1298,7 @@ mod tests {
         assert_eq!(service.get_time_runtime_config(), previous);
         assert_eq!(service.get_time_config_from_file().unwrap().1, hash);
 
-        let update = LandscapeTimeConfig {
+        let update = TimeConfig {
             enabled: Some(!previous.enabled),
             ..Default::default()
         };

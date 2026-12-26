@@ -4,7 +4,7 @@ import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
 import type {
   ConnectMetricConfig,
   DnsMetricConfig,
-  LandscapeSelfMonitorConfig,
+  SelfMonitorConfig,
 } from "@landscape-router/types/api/schemas";
 import {
   getConnectMetricConfig,
@@ -53,7 +53,7 @@ export const useMetricConfigStore = defineStore("metric_config", () => ({
     getDnsMetricConfig,
     updateDnsMetricConfig,
   ),
-  selfMonitor: configSection<LandscapeSelfMonitorConfig>(
+  selfMonitor: configSection<SelfMonitorConfig>(
     {},
     getSelfMonitorConfig,
     updateSelfMonitorConfig,

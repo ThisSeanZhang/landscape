@@ -7,7 +7,7 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::domain::static_nat::config6::{
-    RuntimeStaticNatMappingV6Config, StaticNatMappingV6Config, StaticNatV6Target,
+    StaticNatMappingV6Config, StaticNatMappingV6RuntimeConfig, StaticNatV6Target,
 };
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction};
@@ -34,7 +34,7 @@ impl StaticNatMappingV6Repository {
         &self,
         wan_iid: u64,
         dynamic_device_ipv6s: &HashMap<DBId, HashSet<Ipv6Addr>>,
-    ) -> Result<Vec<RuntimeStaticNatMappingV6Config>, DbError> {
+    ) -> Result<Vec<StaticNatMappingV6RuntimeConfig>, DbError> {
         let configs: Vec<StaticNatMappingV6Config> = self.list().await?;
 
         Ok(configs
@@ -84,11 +84,11 @@ fn resolve_static_nat_mapping_v6_configs(
     config: StaticNatMappingV6Config,
     dynamic_device_ipv6s: &HashMap<DBId, HashSet<Ipv6Addr>>,
     wan_iid: u64,
-) -> Vec<RuntimeStaticNatMappingV6Config> {
+) -> Vec<StaticNatMappingV6RuntimeConfig> {
     let lan_ipv6s = resolve_static_nat_v6_targets(&config, dynamic_device_ipv6s, wan_iid);
     lan_ipv6s
         .into_iter()
-        .map(|lan_ipv6| RuntimeStaticNatMappingV6Config {
+        .map(|lan_ipv6| StaticNatMappingV6RuntimeConfig {
             port_config: config.port_config.clone(),
             lan_ipv6,
             l4_protocols: config.l4_protocols.clone(),

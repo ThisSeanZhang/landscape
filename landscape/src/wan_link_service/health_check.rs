@@ -12,8 +12,8 @@ use arc_swap::ArcSwap;
 use futures::future::join_all;
 use landscape_common::domain::wan::link::{HealthCheckRuntime, HealthProbeStatus};
 use landscape_common::domain::wan::link::{
-    HealthEvaluator, LinkStateHandle, RuntimeWanHealthProbe, RuntimeWanLinkHealthCheckConfig,
-    SessionIface, TargetProbe, WanLinkHealthInfo, WanLinkHealthState, swap_if_changed,
+    HealthEvaluator, LinkStateHandle, RuntimeWanHealthProbe, SessionIface, TargetProbe,
+    WanLinkHealthCheckRuntimeConfig, WanLinkHealthInfo, WanLinkHealthState, swap_if_changed,
 };
 use landscape_common::route::RouteOwner;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -45,7 +45,7 @@ pub(super) async fn run(
     chain_id: u16,
     iface: SessionIface,
     link_state: LinkStateHandle,
-    config: RuntimeWanLinkHealthCheckConfig,
+    config: WanLinkHealthCheckRuntimeConfig,
     service_status: ServiceHandle,
     probe: Arc<dyn WanHealthProbe>,
     route_service: IpRouteService,

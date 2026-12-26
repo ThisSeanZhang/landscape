@@ -24,7 +24,7 @@ pub struct StaticNat4MappingService {
     last_runtime_configs: Arc<
         std::sync::Mutex<
             Option<
-                Vec<landscape_common::domain::static_nat::config4::RuntimeStaticNatMappingV4Config>,
+                Vec<landscape_common::domain::static_nat::config4::StaticNatMappingV4RuntimeConfig>,
             >,
         >,
     >,

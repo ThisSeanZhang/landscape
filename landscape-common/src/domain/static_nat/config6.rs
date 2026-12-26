@@ -10,7 +10,7 @@ use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
 use super::error::StaticNatConfigError;
-pub use super::runtime::RuntimeStaticNatMappingV6Config;
+pub use super::runtime::StaticNatMappingV6RuntimeConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

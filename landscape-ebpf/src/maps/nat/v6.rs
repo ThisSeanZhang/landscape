@@ -1,5 +1,5 @@
 use landscape_common::domain::static_nat::config6::{
-    RuntimeStaticNatMappingV6Config, StaticNatV6PortConfig,
+    StaticNatMappingV6RuntimeConfig, StaticNatV6PortConfig,
 };
 use libbpf_rs::MapCore;
 use zerocopy::IntoBytes;
@@ -10,7 +10,7 @@ use crate::maps::{LandscapeMapPath, StaticNat6MappingKey, StaticNat6MappingValue
 use super::super::RawEbpfMapEntries;
 use super::{StaticNatMappingV6Item, reconcile_raw_map, update_raw_entries};
 
-pub fn build_static_nat6_entries(configs: &[RuntimeStaticNatMappingV6Config]) -> RawEbpfMapEntries {
+pub fn build_static_nat6_entries(configs: &[StaticNatMappingV6RuntimeConfig]) -> RawEbpfMapEntries {
     let mut entries = RawEbpfMapEntries::new();
     for config in configs {
         let lan_ip = config.lan_ipv6;
@@ -50,7 +50,7 @@ pub fn reconcile_static_nat6_entries(
 
 pub fn reconcile_static_nat6_map(
     paths: &LandscapeMapPath,
-    configs: &[RuntimeStaticNatMappingV6Config],
+    configs: &[StaticNatMappingV6RuntimeConfig],
 ) -> LdEbpfResult<()> {
     reconcile_static_nat6_entries(paths, build_static_nat6_entries(configs))
 }
@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     fn decode_single_entry(
-        config: RuntimeStaticNatMappingV6Config,
+        config: StaticNatMappingV6RuntimeConfig,
     ) -> (StaticNat6MappingKey, StaticNat6MappingValue) {
         let entries = build_static_nat6_entries(&[config]);
         assert_eq!(entries.len(), 1);
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn suffix_only_target_uses_exact_suffix_and_zero_prefix() {
         let target = "::1234:5678".parse::<Ipv6Addr>().unwrap();
-        let (key, value) = decode_single_entry(RuntimeStaticNatMappingV6Config {
+        let (key, value) = decode_single_entry(StaticNatMappingV6RuntimeConfig {
             port_config: StaticNatV6PortConfig::Ports { ports: vec![53] },
             lan_ipv6: target,
             l4_protocols: vec![17],
@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn full_target_splits_prefix_and_suffix() {
         let target = "fd00:1234:5678:abcd::42".parse::<Ipv6Addr>().unwrap();
-        let (key, value) = decode_single_entry(RuntimeStaticNatMappingV6Config {
+        let (key, value) = decode_single_entry(StaticNatMappingV6RuntimeConfig {
             port_config: StaticNatV6PortConfig::All,
             lan_ipv6: target,
             l4_protocols: vec![6],

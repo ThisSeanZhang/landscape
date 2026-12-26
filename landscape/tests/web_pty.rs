@@ -4,7 +4,7 @@
 mod sys_service {
     use landscape::sys_service::web_pty::{LandscapePtyService, LandscapePtySession};
     use landscape_common::system::pty::{
-        LandscapePtyConfig, LandscapePtySize, PtyInMessage, PtyOutMessage, SessionChannel,
+        LandscapePtySize, PtyConfig, PtyInMessage, PtyOutMessage, SessionChannel,
     };
     use std::{
         fs,
@@ -72,7 +72,7 @@ mod sys_service {
     }
 
     async fn idle_shell(end: End) -> (LandscapePtySession, SessionChannel, PathBuf) {
-        let config = LandscapePtyConfig { shell: "/bin/sh".into(), ..Default::default() };
+        let config = PtyConfig { shell: "/bin/sh".into(), ..Default::default() };
         let (session, mut channel) = LandscapePtySession::new_with_channel(config).unwrap();
         let size = LandscapePtySize {
             rows: 37,
@@ -263,7 +263,7 @@ mod sys_service {
 
     async fn delayed_subscription() {
         let baseline = resources();
-        let config = LandscapePtyConfig { shell: "/bin/sh".into(), ..Default::default() };
+        let config = PtyConfig { shell: "/bin/sh".into(), ..Default::default() };
         let session = LandscapePtySession::new(config).await.unwrap();
         // Let the PTY reader consume the interactive shell prompt with no subscribers.
         sleep(Duration::from_millis(100)).await;
@@ -290,7 +290,7 @@ mod sys_service {
     async fn service_disconnect(name: &str, command: &str) {
         let service = LandscapePtyService::new();
         let baseline = resources();
-        let config = LandscapePtyConfig { shell: "/bin/sh".into(), ..Default::default() };
+        let config = PtyConfig { shell: "/bin/sh".into(), ..Default::default() };
         let mut channel = service.new_session(name.into(), config).await.unwrap();
         let process = shell_process(&mut channel, command).await;
         let live = resources();

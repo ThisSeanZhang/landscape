@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref, watch } from "vue";
 import type { LandscapeApiOptions } from "@landscape-router/types/mutator";
-import type { LandscapeUiConfig } from "@landscape-router/types/api/schemas";
+import type { UiConfig } from "@landscape-router/types/api/schemas";
 import {
   get_ui_config,
   get_ui_config_edit,
@@ -59,7 +59,7 @@ export const usePreferenceStore = defineStore("preference", () => {
   }
 
   async function savePreference() {
-    const new_ui: LandscapeUiConfig = {
+    const new_ui: UiConfig = {
       language: language.value === "zh" ? undefined : language.value,
       timezone: timezone.value === "Asia/Shanghai" ? undefined : timezone.value,
       theme: theme.value === "dark" ? undefined : theme.value,

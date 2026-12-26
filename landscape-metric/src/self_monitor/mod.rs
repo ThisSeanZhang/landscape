@@ -111,13 +111,13 @@ impl SelfMonitorEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::system::config::{LandscapeSelfMonitorConfig, RuntimeConfigSource};
+    use landscape_common::system::config::{RuntimeConfigSource, SelfMonitorConfig};
 
     #[tokio::test]
     async fn history_only_opens_database_when_enabled_and_features_present() {
         let dir = tempfile::tempdir().unwrap();
         let metric_dir = dir.path().join("metrics");
-        let config = LandscapeSelfMonitorConfig::default().build_runtime();
+        let config = SelfMonitorConfig::default().build_runtime();
         let engine = SelfMonitorEngine::new(metric_dir.clone(), config).await.unwrap();
         if cfg!(all(feature = "mem-track", feature = "metric-persistent")) {
             let entries: Vec<_> = metric_dir
@@ -136,9 +136,8 @@ mod tests {
     async fn history_disabled_does_not_open_database_and_returns_empty() {
         let dir = tempfile::tempdir().unwrap();
         let metric_dir = dir.path().join("metrics");
-        let config =
-            LandscapeSelfMonitorConfig { history_enabled: Some(false), ..Default::default() }
-                .build_runtime();
+        let config = SelfMonitorConfig { history_enabled: Some(false), ..Default::default() }
+            .build_runtime();
         let engine = SelfMonitorEngine::new(metric_dir.clone(), config).await.unwrap();
         assert!(!metric_dir.exists());
         assert!(
