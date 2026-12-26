@@ -35,7 +35,11 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
-pub const DEFAULT_EXPIRE_TIME: usize = 60 * 60;
+/// Lifetime in seconds for an unrestricted local login.
+pub const DEFAULT_EXPIRE_TIME: usize = 7 * 24 * 60 * 60;
+/// Temporary recovery and mandatory password changes keep the one-hour lifetime.
+const SHORT_LOGIN_EXPIRE_TIME: usize = 60 * 60;
+const LOGIN_REFRESH_INTERVAL: usize = 30 * 60;
 pub const SYS_TOKEN_EXPIRE_TIME: usize = 60 * 60 * 24 * 365 * 30;
 const SNAPSHOT_TTL: Duration = Duration::from_secs(2);
 const MAX_STALE_SNAPSHOT_AGE: Duration = Duration::from_secs(30);
@@ -77,6 +81,14 @@ struct JwtClaims {
     /// True for machine-local `landscape_api_token`
     #[serde(default)]
     sys: bool,
+}
+
+impl JwtClaims {
+    fn should_refresh(&self, now: usize, lifetime: usize) -> bool {
+        // Keep the renewal cadence independent of the login lifetime. This also
+        // renews an unexpired one-hour local token on the first request after upgrade.
+        !self.sys && self.exp.saturating_sub(now) < lifetime.saturating_sub(LOGIN_REFRESH_INTERVAL)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -977,7 +989,8 @@ impl AuthService {
             let user_ok = username.as_bytes().ct_eq(ov.username.as_bytes());
             let pass_ok = password.as_bytes().ct_eq(ov.password.as_bytes());
             if bool::from(user_ok & pass_ok) {
-                let token = create_jwt(&ov.signing_key, ov.user_id, 0, DEFAULT_EXPIRE_TIME, false)?;
+                let token =
+                    create_jwt(&ov.signing_key, ov.user_id, 0, SHORT_LOGIN_EXPIRE_TIME, false)?;
                 return Ok(LoginResult {
                     success: true,
                     token,
@@ -1040,7 +1053,11 @@ impl AuthService {
             &snap.active_signing_key,
             current_user.id,
             current_user.token_version,
-            DEFAULT_EXPIRE_TIME,
+            if current_user.must_change_password {
+                SHORT_LOGIN_EXPIRE_TIME
+            } else {
+                DEFAULT_EXPIRE_TIME
+            },
             false,
         )?;
         Ok(LoginResult {
@@ -1132,9 +1149,8 @@ impl AuthService {
     }
 
     /// Verify a bearer/query JWT token against the cached (TTL-synced) snapshot.
-    /// Returns the resolved [`AuthContext`] and an optional refreshed token when the
-    /// current session token is within half of its remaining TTL and snapshot freshness
-    /// is verified.
+    /// Returns the resolved [`AuthContext`] and an optional replacement token
+    /// when the renewal interval has elapsed and the session is eligible.
     pub async fn verify_token(
         &self,
         token: &str,
@@ -1160,12 +1176,11 @@ impl AuthService {
             if claims.ver != 0 || user_id != ov.user_id || now >= claims.exp {
                 return Err(AuthError::InvalidToken);
             }
-            let refreshed =
-                if !claims.sys && claims.exp.saturating_sub(now) < DEFAULT_EXPIRE_TIME / 2 {
-                    create_jwt(&ov.signing_key, ov.user_id, 0, DEFAULT_EXPIRE_TIME, false).ok()
-                } else {
-                    None
-                };
+            let refreshed = if claims.should_refresh(now, SHORT_LOGIN_EXPIRE_TIME) {
+                create_jwt(&ov.signing_key, ov.user_id, 0, SHORT_LOGIN_EXPIRE_TIME, false).ok()
+            } else {
+                None
+            };
             return Ok((
                 AuthContext {
                     user_id: ov.user_id,
@@ -1232,9 +1247,8 @@ impl AuthService {
         }
 
         let refreshed = if !snapshot_stale
-            && !claims.sys
             && !user.must_change_password
-            && claims.exp.saturating_sub(now) < DEFAULT_EXPIRE_TIME / 2
+            && claims.should_refresh(now, DEFAULT_EXPIRE_TIME)
         {
             create_jwt(
                 &snap.active_signing_key,
@@ -1617,6 +1631,35 @@ mod tests {
         RuntimeConfig::new(WebCommArgs { config_dir: Some(dir.to_path_buf()), ..args })
     }
 
+    async fn verify_fresh_login(
+        auth: &AuthService,
+        token: &str,
+        started_at: u64,
+        lifetime_secs: u64,
+    ) -> AuthContext {
+        let (ctx, refreshed) = auth.verify_token(token).await.unwrap();
+        assert!(refreshed.is_none());
+        let now = jsonwebtoken::get_current_timestamp();
+        assert!((started_at + lifetime_secs..=now + lifetime_secs).contains(&(ctx.exp as u64)));
+        ctx
+    }
+
+    #[test]
+    fn login_refresh_interval_is_independent_of_token_lifetime() {
+        for lifetime in [DEFAULT_EXPIRE_TIME, SHORT_LOGIN_EXPIRE_TIME] {
+            let claims = JwtClaims {
+                sub: "test".into(),
+                ver: 1,
+                exp: lifetime,
+                sys: false,
+            };
+            assert!(!claims.should_refresh(30 * 60, lifetime));
+            assert!(claims.should_refresh(30 * 60 + 1, lifetime));
+            let system = JwtClaims { sys: true, ..claims };
+            assert!(!system.should_refresh(lifetime - 1, lifetime));
+        }
+    }
+
     #[tokio::test]
     async fn bootstrap_generates_random_password_by_default_and_writes_0600_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -1642,13 +1685,18 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
+        let started_at = jsonwebtoken::get_current_timestamp();
         let login = auth.login("root", &initial_pass).await.unwrap();
         assert!(login.success);
         assert_eq!(login.nickname, DEFAULT_ADMIN_NICKNAME);
 
-        let (ctx, _) = auth.verify_token(&login.token).await.unwrap();
+        let ctx = verify_fresh_login(&auth, &login.token, started_at, 3600).await;
         assert_eq!(ctx.username, "root");
         assert!(ctx.is_super_admin);
+        assert!(ctx.must_change_password);
+        let key = auth.snapshot.load().active_signing_key.clone();
+        let expiring = create_jwt(&key, ctx.user_id, ctx.token_version, 60, false).unwrap();
+        assert!(auth.verify_token(&expiring).await.unwrap().1.is_none());
 
         // Changing password invalidates old JWT and deletes initial_admin_password without creating landscape.toml
         auth.change_password(
@@ -1666,8 +1714,9 @@ mod tests {
         assert!(!dir.path().join(landscape_common::LAND_CONFIG).exists());
         assert!(matches!(auth.verify_token(&login.token).await, Err(AuthError::InvalidToken)));
 
+        let started_at = jsonwebtoken::get_current_timestamp();
         let login2 = auth.login("root", "NewPassword123").await.unwrap();
-        assert!(auth.verify_token(&login2.token).await.is_ok());
+        verify_fresh_login(&auth, &login2.token, started_at, 7 * 24 * 3600).await;
     }
 
     #[tokio::test]
@@ -1740,6 +1789,7 @@ mod tests {
         assert!(auth.need_web_init());
         assert_eq!(store.user_store().count().await.unwrap(), 0);
 
+        let started_at = jsonwebtoken::get_current_timestamp();
         let res = auth
             .init_admin(InitAdminRequest {
                 username: "admin".into(),
@@ -1752,7 +1802,7 @@ mod tests {
         assert!(res.success);
         assert_eq!(res.nickname, "Home Router");
         assert!(!auth.need_web_init());
-        assert!(auth.verify_token(&res.token).await.is_ok());
+        verify_fresh_login(&auth, &res.token, started_at, 7 * 24 * 3600).await;
 
         // Second init attempt must be rejected with InitNotAvailable (404)
         let second = auth
@@ -1957,10 +2007,16 @@ mod tests {
                 .await
                 .unwrap();
 
+        let started_at = jsonwebtoken::get_current_timestamp();
         let ov1_login = auth_ov1.login("alice", "TempPass9").await.unwrap();
         assert_eq!(ov1_login.nickname, "Alice");
-        let (ov1_ctx, _) = auth_ov1.verify_token(&ov1_login.token).await.unwrap();
+        let ov1_ctx = verify_fresh_login(&auth_ov1, &ov1_login.token, started_at, 3600).await;
         assert_eq!(ov1_ctx.user_id, alice.id);
+        let key = auth_ov1.snapshot.load().active_signing_key.clone();
+        let expiring = create_jwt(&key, alice.id, 0, 60, false).unwrap();
+        let started_at = jsonwebtoken::get_current_timestamp();
+        let (_, renewed) = auth_ov1.verify_token(&expiring).await.unwrap();
+        verify_fresh_login(&auth_ov1, &renewed.unwrap(), started_at, 3600).await;
         assert!(auth_ov1.is_session_active(&ov1_ctx).await);
         assert!(!auth_db.is_session_active(&ov1_ctx).await);
         // Ordinary DB JWT is rejected while override mode is active
@@ -2169,12 +2225,12 @@ mod tests {
         let user = store.user_store().find_by_username("root").await.unwrap().unwrap();
         let active_key = auth.snapshot.load().active_signing_key.clone();
 
-        // Mint a token nearing expiration (< DEFAULT_EXPIRE_TIME / 2) so normal verify_token refreshes it.
+        // An unexpired local token from before the upgrade should renew for seven days.
         let expiring_token =
-            create_jwt(&active_key, user.id, user.token_version, DEFAULT_EXPIRE_TIME / 4, false)
-                .unwrap();
+            create_jwt(&active_key, user.id, user.token_version, 3600, false).unwrap();
+        let started_at = jsonwebtoken::get_current_timestamp();
         let (_, refreshed) = auth.verify_token(&expiring_token).await.unwrap();
-        assert!(refreshed.is_some());
+        verify_fresh_login(&auth, &refreshed.unwrap(), started_at, 7 * 24 * 3600).await;
 
         // Break DB reads by dropping the `users` table so snapshot refresh fails.
         Repository::db(&store.user_store()).execute_unprepared("DROP TABLE users").await.unwrap();
