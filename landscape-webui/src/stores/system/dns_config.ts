@@ -13,6 +13,9 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
     capacity: null as number | null,
     ttl: null as number | null,
     negativeTtl: null as number | null,
+    optimistic: false,
+    optimisticMaxStale: null as number | null,
+    optimisticAnswerTtl: null as number | null,
     hash: null as string | null,
     saving: false,
   });
@@ -31,6 +34,9 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
     cache.capacity = response.cache.capacity ?? null;
     cache.ttl = response.cache.ttl ?? null;
     cache.negativeTtl = response.cache.negative_ttl ?? null;
+    cache.optimistic = response.cache.optimistic ?? false;
+    cache.optimisticMaxStale = response.cache.optimistic_max_stale ?? null;
+    cache.optimisticAnswerTtl = response.cache.optimistic_answer_ttl ?? null;
     cache.hash = response.hash;
   }
 
@@ -43,6 +49,9 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
           capacity: cache.capacity ?? undefined,
           ttl: cache.ttl ?? undefined,
           negative_ttl: cache.negativeTtl ?? undefined,
+          optimistic: cache.optimistic,
+          optimistic_max_stale: cache.optimisticMaxStale ?? undefined,
+          optimistic_answer_ttl: cache.optimisticAnswerTtl ?? undefined,
         },
         expected_hash: cache.hash,
       });

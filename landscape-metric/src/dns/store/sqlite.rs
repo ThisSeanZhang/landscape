@@ -14,10 +14,14 @@ use crate::dns::worker::DnsWriteBatch;
 use crate::runtime::clean_ip_string;
 use crate::sqlite::{logical_main_size_bytes, run_write_tx};
 
+/// 与 `DnsOutcome::is_cache_hit` 保持一致。
+const CACHE_HIT: &str = "'\"hit\"', '\"stale\"'";
+
 /// 延迟统计排除的 status;与内存窗口一致,仅 Normal/NxDomain 计入。
 /// NxDomain 含大量本地/缓存秒回查询(拦截 TLD、缓存 NXDOMAIN、被类型过滤的 NXDOMAIN),
 /// 耗时 0~1ms,故 p50/p95/p99 显示 1ms 属正常,并非 filter 等被计入。
-const LATENCY_EXCLUDE: &str = "'\"block\"', '\"filter\"', '\"error\"', '\"local\"', '\"hit\"'";
+const LATENCY_EXCLUDE: &str =
+    "'\"block\"', '\"filter\"', '\"error\"', '\"local\"', '\"hit\"', '\"stale\"'";
 
 const PERCENTILE_QUANTILES: [f64; 3] = [0.50, 0.95, 0.99];
 
@@ -752,14 +756,14 @@ pub(crate) async fn query_dns_summary(
     let mut base_qb = QueryBuilder::<Sqlite>::new(format!(
         "SELECT
             COUNT(*),
-            COUNT(CASE WHEN status = '\"hit\"' THEN 1 END),
+            COUNT(CASE WHEN status IN ({CACHE_HIT}) THEN 1 END),
             COUNT(CASE WHEN status NOT IN ('\"block\"', '\"filter\"', '\"error\"') THEN 1 END),
             COUNT(CASE WHEN query_type = 'A' AND status NOT IN ('\"block\"', '\"filter\"', '\"error\"') THEN 1 END),
-            COUNT(CASE WHEN query_type = 'A' AND status = '\"hit\"' THEN 1 END),
+            COUNT(CASE WHEN query_type = 'A' AND status IN ({CACHE_HIT}) THEN 1 END),
             COUNT(CASE WHEN query_type = 'AAAA' AND status NOT IN ('\"block\"', '\"filter\"', '\"error\"') THEN 1 END),
-            COUNT(CASE WHEN query_type = 'AAAA' AND status = '\"hit\"' THEN 1 END),
+            COUNT(CASE WHEN query_type = 'AAAA' AND status IN ({CACHE_HIT}) THEN 1 END),
             COUNT(CASE WHEN query_type NOT IN ('A', 'AAAA') AND status NOT IN ('\"block\"', '\"filter\"', '\"error\"') THEN 1 END),
-            COUNT(CASE WHEN query_type NOT IN ('A', 'AAAA') AND status = '\"hit\"' THEN 1 END),
+            COUNT(CASE WHEN query_type NOT IN ('A', 'AAAA') AND status IN ({CACHE_HIT}) THEN 1 END),
             COUNT(CASE WHEN status = '\"block\"' THEN 1 END),
             COUNT(CASE WHEN status = '\"filter\"' THEN 1 END),
             COUNT(CASE WHEN status = '\"nxdomain\"' THEN 1 END),
@@ -1113,6 +1117,7 @@ mod tests {
             dns_metric(7, "blocked.com", "A", DnsOutcome::Block, 100_006, 5),
             dns_metric(8, "cached.com", "A", DnsOutcome::Hit, 100_007, 1),
             dns_metric(9, "err.com", "A", DnsOutcome::Error, 100_008, 2),
+            dns_metric(10, "stale.com", "A", DnsOutcome::Stale, 100_009, 1),
         ];
         insert_dns_batch(&pool, &metrics).await.unwrap();
 
@@ -1126,12 +1131,13 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(summary.total_queries, 9);
-        assert_eq!(summary.cache_hit_count, 1);
-        assert_eq!(summary.total_effective_queries, 7);
+        assert_eq!(summary.total_queries, 10);
+        assert_eq!(summary.cache_hit_count, 2);
+        assert_eq!(summary.hit_count_v4, 2);
+        assert_eq!(summary.total_effective_queries, 8);
         assert_eq!(summary.block_count, 1);
         assert_eq!(summary.error_count, 1);
-        assert_eq!(summary.total_v4, 4);
+        assert_eq!(summary.total_v4, 5);
         assert_eq!(summary.total_v6, 3);
 
         assert_eq!(summary.avg_duration_ms, 60.0, "only normal latency counted");
@@ -1143,7 +1149,7 @@ mod tests {
         let top_names: Vec<_> =
             summary.top_domains.iter().map(|entry| entry.name.as_str()).collect();
         assert!(top_names.contains(&"hot.com") && top_names.contains(&"slow.com"));
-        assert_eq!(summary.top_domains.iter().map(|entry| entry.count).sum::<usize>(), 9);
+        assert_eq!(summary.top_domains.iter().map(|entry| entry.count).sum::<usize>(), 10);
         assert_eq!(summary.top_blocked[0].name, "blocked.com");
         assert_eq!(summary.slowest_domains[0].name, "slow.com");
 

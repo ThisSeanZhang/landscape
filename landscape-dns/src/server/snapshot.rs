@@ -116,7 +116,7 @@ impl SnapshotStore {
             // The refresh cap applies to the original lifetime. Reject expired
             // entries before matching or cloning any records.
             let min_ttl = item.min_ttl.min(ttl_cap);
-            if item.insert_time.elapsed().as_secs() >= u64::from(min_ttl) {
+            if !cache.is_servable(&item, min_ttl) {
                 continue;
             }
             let (domain, query_type) = &*key;

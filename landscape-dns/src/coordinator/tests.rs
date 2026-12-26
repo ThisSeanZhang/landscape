@@ -88,6 +88,9 @@ fn apply_cache_config_updates_cache_settings() {
                 cache_capacity: 32,
                 cache_ttl: 90,
                 negative_cache_ttl: 15,
+                optimistic: true,
+                optimistic_max_stale: 3600,
+                optimistic_answer_ttl: 5,
             })
             .await;
 
@@ -95,6 +98,9 @@ fn apply_cache_config_updates_cache_settings() {
         assert_eq!(cache.cache_capacity, 32);
         assert_eq!(cache.cache_ttl, 90);
         assert_eq!(cache.negative_cache_ttl, 15);
+        assert!(cache.optimistic);
+        assert_eq!(cache.optimistic_max_stale, 3600);
+        assert_eq!(cache.optimistic_answer_ttl, 5);
     });
 }
 

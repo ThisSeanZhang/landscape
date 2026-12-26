@@ -8,6 +8,12 @@ export default {
   cache_ttl_desc: "DNS 缓存记录的最长保存时间",
   cache_negative_ttl: "否定缓存 TTL (秒)",
   cache_negative_ttl_desc: "DNS 否定缓存（NXDOMAIN/NODATA）记录的保存时间",
+  cache_optimistic: "乐观缓存",
+  cache_optimistic_desc: "记录过期后仍立即返回，同时在后台刷新",
+  cache_max_stale: "过期可用 (秒)",
+  cache_max_stale_desc: "记录过期后仍可返回的最长时间",
+  cache_stale_ttl: "过期应答 TTL (秒)",
+  cache_stale_ttl_desc: "返回过期记录时告知客户端的 TTL，不超过记录原有 TTL",
 
   doh_title: "DNS over HTTPS（DoH）",
   save_doh: "保存 DoH 配置",

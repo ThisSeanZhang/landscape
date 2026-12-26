@@ -124,6 +124,7 @@ const queryTypeOptions = computed(() => [
 const statusOptions = computed(() => [
   { label: t("metric.dns.all_status"), value: undefined },
   { label: t("metric.dns.status_hit"), value: "hit" },
+  { label: t("metric.dns.status_stale"), value: "stale" },
   { label: t("metric.dns.status_normal"), value: "normal" },
   { label: t("metric.dns.status_block"), value: "block" },
   { label: t("metric.dns.status_local"), value: "local" },
@@ -311,6 +312,7 @@ const columns = computed<DataTableColumns<DnsLogEntry>>(() => [
         local: { type: "success", label: t("metric.dns.status_local") },
         block: { type: "warning", label: t("metric.dns.status_block") },
         hit: { type: "info", label: t("metric.dns.status_hit").split(" (")[0] },
+        stale: { type: "info", label: t("metric.dns.status_stale") },
         nxdomain: { type: "default", label: t("metric.dns.status_nxdomain") },
         filter: { type: "warning", label: t("metric.dns.status_filter") },
         normal: { type: "default", label: t("metric.dns.status_normal") },

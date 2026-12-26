@@ -504,6 +504,7 @@ impl LandscapeDnsServer {
     ) -> Option<FlowDnsRuntime> {
         let token = run.token.child_token();
         let tasks = TaskTracker::new();
+        let handler = handler.with_lifetime(token.clone(), tasks.clone());
         let listeners = FlowListeners {
             doh: self.doh.clone(),
             readiness: self.doh_readiness.clone(),
@@ -555,6 +556,7 @@ mod tests {
             cache_capacity: 16,
             cache_ttl: 60,
             negative_cache_ttl: 10,
+            ..Default::default()
         }
     }
 

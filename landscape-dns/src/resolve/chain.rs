@@ -153,7 +153,10 @@ impl<'a> ResolveChain<'a> {
             let outcome = if cached.response_code == ResponseCode::NXDomain {
                 DnsOutcome::NxDomain
             } else if filtered {
+                // Filtered queries never go upstream, so there is nothing to refresh.
                 DnsOutcome::Filter
+            } else if hit.stale {
+                DnsOutcome::Stale
             } else {
                 DnsOutcome::Hit
             };
@@ -202,6 +205,15 @@ impl<'a> ResolveChain<'a> {
             _ => DnsOutcome::Error,
         };
         DnsQueryAnswer { dns, outcome, authoritative: false }
+    }
+
+    /// Background refresh of an entry that was just served stale. A failed
+    /// lookup leaves the stale entry in place.
+    pub async fn revalidate(&self, domain: &ParsedDomain, query_type: RecordType) {
+        if let Some(resolver) = self.runtime.resolve_engine.find_match(domain) {
+            let policy = CacheWritePolicy::Write { query_filtered: false };
+            self.stage_rule(domain, query_type, resolver, policy, true).await;
+        }
     }
 
     /// Config-check path: read-only chain report, plus a projection of what a

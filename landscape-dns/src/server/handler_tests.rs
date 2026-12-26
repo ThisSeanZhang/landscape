@@ -159,6 +159,7 @@ pub(crate) fn redirect_test_handler_with_addrs(
             cache_capacity: 16,
             cache_ttl: 60,
             negative_cache_ttl: 5,
+            ..Default::default()
         })),
         1,
         DnsMetricReporter::default(),
@@ -245,6 +246,7 @@ mod tests {
             cache_capacity: 16,
             cache_ttl: 60,
             negative_cache_ttl,
+            ..Default::default()
         }
     }
 
@@ -1163,6 +1165,225 @@ mod tests {
             assert!(handler.snapshot.load_full().cache.dns_mark_list().is_empty());
         }
 
+        const OLD_ADDR: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 9);
+
+        fn optimistic_config() -> Arc<ArcSwap<CacheRuntimeConfig>> {
+            Arc::new(ArcSwap::from_pointee(CacheRuntimeConfig {
+                optimistic: true,
+                optimistic_max_stale: 3600,
+                optimistic_answer_ttl: 7,
+                ..test_cache_runtime_config(5)
+            }))
+        }
+
+        /// Caches `OLD_ADDR` with a 60s TTL, `expired_for` past its expiry.
+        async fn cache_expired(
+            handler: &DnsRequestHandler,
+            rule: &DNSRuntimeRule,
+            code: ResponseCode,
+            expired_for: Duration,
+        ) {
+            let name = "www.example.com.";
+            let records = match code {
+                ResponseCode::NoError => vec![sample_a_record(name, 60, OLD_ADDR)],
+                _ => vec![],
+            };
+            let mark = DnsRuntimeMarkInfo { mark: rule.mark, priority: 1, qos: 0 };
+            handler
+                .insert(
+                    name,
+                    RecordType::A,
+                    records,
+                    code,
+                    &mark,
+                    FilterResult::Unfilter,
+                    Some(rule.id),
+                    Some(rule.index),
+                )
+                .await;
+            let cache = &handler.snapshot.load_full().cache;
+            let key = (Arc::from(name), RecordType::A);
+            let mut item = (*cache.get(&key).await.unwrap()).clone();
+            item.insert_time -= Duration::from_secs(item.min_ttl.into()) + expired_for;
+            cache.insert_raw(key, Arc::new(item)).await;
+        }
+
+        async fn wait_for_refreshes(handler: &DnsRequestHandler) {
+            handler.tasks.close();
+            tokio::time::timeout(Duration::from_secs(10), handler.tasks.wait()).await.unwrap();
+        }
+
+        fn addr(message: &Message) -> String {
+            message.answers[0].data.to_string()
+        }
+
+        #[tokio::test]
+        async fn optimistic_cache_answers_stale_and_refreshes_once_in_background() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            let release = Arc::new(tokio::sync::Notify::new());
+            server.push_udp(ScriptedAction::AnswerOn(release.clone()));
+            let rule = server_rule(&server, true);
+            let handler =
+                test_handler_with_config(optimistic_config(), 1, vec![rule.clone()], vec![]);
+            cache_expired(&handler, &rule, ResponseCode::NoError, Duration::from_secs(60)).await;
+            let req = request();
+            let hit = handler.resolve_query(&req.domain, RecordType::A).await;
+            assert_eq!(hit.outcome, DnsOutcome::Stale);
+
+            // The upstream is held, so these can only be answered from the cache.
+            for _ in 0..3 {
+                let stale = wire_answer(&handler, &req).await;
+                assert_eq!(addr(&stale), OLD_ADDR.to_string());
+                assert_eq!(stale.answers[0].ttl, 7);
+            }
+            assert_eq!(handler.tasks.len(), 1);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while server.queries() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            release.notify_one();
+            wait_for_refreshes(&handler).await;
+
+            assert_eq!(addr(&wire_answer(&handler, &req).await), "1.2.3.4");
+            assert_eq!(server.queries(), 1);
+            assert!(handler.tasks.is_empty());
+        }
+
+        #[tokio::test]
+        async fn failed_refresh_keeps_the_stale_answer_and_is_retried() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            for _ in 0..8 {
+                server.push_udp(ScriptedAction::Code(ResponseCode::Refused));
+            }
+            let rule = server_rule(&server, true);
+            let handler =
+                test_handler_with_config(optimistic_config(), 1, vec![rule.clone()], vec![]);
+            cache_expired(&handler, &rule, ResponseCode::NoError, Duration::from_secs(60)).await;
+            let req = request();
+
+            let mut queries = 0;
+            for _ in 0..2 {
+                assert_eq!(addr(&wire_answer(&handler, &req).await), OLD_ADDR.to_string());
+                wait_for_refreshes(&handler).await;
+                assert!(server.queries() > queries);
+                queries = server.queries();
+            }
+        }
+
+        #[tokio::test]
+        async fn unservable_entries_wait_for_the_upstream() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            let minute = Duration::from_secs(60);
+            for (config, code, expired_for) in [
+                (shared_cache_runtime_config(5), ResponseCode::NoError, minute),
+                (optimistic_config(), ResponseCode::NXDomain, minute),
+                (optimistic_config(), ResponseCode::NoError, Duration::from_secs(3600)),
+            ] {
+                let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+                let rule = server_rule(&server, true);
+                let handler = test_handler_with_config(config, 1, vec![rule.clone()], vec![]);
+                cache_expired(&handler, &rule, code, expired_for).await;
+                assert_eq!(addr(&wire_answer(&handler, &request()).await), "1.2.3.4");
+                assert_eq!(server.queries(), 1);
+                assert!(handler.tasks.is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn stopping_the_flow_cancels_a_running_refresh() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            server.push_udp(ScriptedAction::HoldOpen);
+            let rule = server_rule(&server, true);
+            let (token, tasks) = (CancellationToken::new(), TaskTracker::new());
+            let handler =
+                test_handler_with_config(optimistic_config(), 1, vec![rule.clone()], vec![])
+                    .with_lifetime(token.clone(), tasks.clone());
+            cache_expired(&handler, &rule, ResponseCode::NoError, Duration::from_secs(60)).await;
+            wire_answer(&handler, &request()).await;
+            assert_eq!(tasks.len(), 1);
+            token.cancel();
+            tasks.close();
+            tokio::time::timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn stale_entries_keep_their_marks_until_the_config_rules_them_out() {
+            let rule = DNSRuntimeRule {
+                mark: FlowMark::from(0x0100),
+                ..test_runtime_rule()
+            };
+            let shorter = CacheRuntimeConfig {
+                optimistic_max_stale: 30,
+                ..(**optimistic_config().load()).clone()
+            };
+            for next in [test_cache_runtime_config(5), shorter] {
+                let config = optimistic_config();
+                let handler =
+                    test_handler_with_config(config.clone(), 1, vec![rule.clone()], vec![]);
+                cache_expired(&handler, &rule, ResponseCode::NoError, Duration::from_secs(60))
+                    .await;
+                assert_eq!(handler.snapshot.load_full().cache.dns_mark_list().len(), 1);
+
+                handler.renew_runtime_config(true).await;
+                assert_eq!(handler.snapshot.load_full().cache.dns_mark_list().len(), 1);
+
+                config.store(Arc::new(next));
+                handler.renew_runtime_config(true).await;
+                assert!(handler.snapshot.load_full().cache.dns_mark_list().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn rule_reload_keeps_stale_entries_only_for_the_same_upstream() {
+            let pool = Arc::new(ResolvePool::default());
+            let rule = test_runtime_rule();
+            let engines = |rule: &DNSRuntimeRule| {
+                let init = ChainDnsServerInitInfo {
+                    dns_rules: vec![rule.clone()],
+                    ..Default::default()
+                };
+                DnsRequestHandler::test_engines_with_pool(init, &pool)
+            };
+            let (redirects, resolves) = engines(&rule);
+            let handler = DnsRequestHandler::from_engines(
+                redirects,
+                resolves,
+                HandlerDeps {
+                    runtime_config: optimistic_config(),
+                    flow_id: 1,
+                    metric_reporter: Default::default(),
+                    local_resolver: test_local_resolver(),
+                    sink: Arc::new(NoopDnsResultSink),
+                },
+            );
+            cache_expired(&handler, &rule, ResponseCode::NoError, Duration::from_secs(60)).await;
+            let domain = request().domain;
+
+            handler.renew_dns_rules(engines(&rule).1).await;
+            let runtime = handler.snapshot.load_full();
+            assert!(runtime.cache.lookup(&domain, RecordType::A).await.unwrap().stale);
+
+            // Editing the upstream drops its shared resolver.
+            pool.invalidate(&std::collections::HashSet::from([rule.resolve_mode.id]));
+            handler.renew_dns_rules(engines(&rule).1).await;
+            let runtime = handler.snapshot.load_full();
+            assert!(runtime.cache.lookup(&domain, RecordType::A).await.is_none());
+        }
+
         #[tokio::test]
         async fn slow_upstream_does_not_hold_back_later_tcp_queries() {
             if !mark_supported_or_fail() {
@@ -1937,6 +2158,7 @@ mod tests {
                 cache_capacity: 16,
                 cache_ttl: 120,
                 negative_cache_ttl: 22,
+                ..Default::default()
             }));
             handler.renew_runtime_config(true).await;
 
