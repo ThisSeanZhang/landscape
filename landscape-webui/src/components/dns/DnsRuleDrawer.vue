@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { DnsRuleConfig } from "@landscape-router/types/api/schemas";
 import DnsRuleCard from "@/components/dns/DnsRuleCard.vue";
 import {
   getFlowDnsRules,
   addManyDnsRules,
 } from "@landscape-router/types/api/dns-rules/dns-rules";
+import { getDnsUpstreams } from "@landscape-router/types/api/dns-upstreams/dns-upstreams";
 import {
   copy_context_to_clipboard,
   read_context_from_clipboard,
@@ -13,6 +14,7 @@ import {
 import {
   analyzeFlowDnsRules,
   compareDnsRules,
+  isUnreportedNetworkError,
   prepareDnsRuleImport,
 } from "@/lib/dns/rules";
 import { useMessage } from "naive-ui";
@@ -31,12 +33,44 @@ const props = withDefaults(defineProps<Props>(), {
 const show = defineModel<boolean>("show", { required: true });
 const rules = ref<DnsRuleConfig[]>([]);
 
+let readToken = 0;
+let activeReads = 0;
+let importToken = 0;
+let mounted = true;
+
+watch([show, () => props.flow_id], ([visible]) => {
+  importToken += 1;
+  if (!visible) {
+    readToken += 1;
+  }
+});
+
+onBeforeUnmount(() => {
+  mounted = false;
+  importToken += 1;
+  readToken += 1;
+});
+
+function isImportActive(token: number, flowId: number) {
+  return (
+    mounted && token === importToken && show.value && flowId === props.flow_id
+  );
+}
+
 async function read_rules() {
+  const token = ++readToken;
+  const flowId = props.flow_id;
+  activeReads += 1;
   rule_loading_spin.value = true;
   try {
-    rules.value = (await getFlowDnsRules(props.flow_id)).sort(compareDnsRules);
+    const fresh = (await getFlowDnsRules(flowId)).sort(compareDnsRules);
+    if (!mounted || token !== readToken || flowId !== props.flow_id) return;
+    rules.value = fresh;
   } finally {
-    rule_loading_spin.value = false;
+    activeReads = Math.max(0, activeReads - 1);
+    if (mounted) {
+      rule_loading_spin.value = activeReads > 0;
+    }
   }
 }
 
@@ -64,28 +98,95 @@ async function export_config() {
 }
 
 async function import_rules() {
+  const iToken = ++importToken;
+  const flowId = props.flow_id;
   let input: unknown;
   try {
-    input = JSON.parse(await read_context_from_clipboard());
+    const raw = await read_context_from_clipboard();
+    if (!isImportActive(iToken, flowId)) {
+      return;
+    }
+    input = JSON.parse(raw);
   } catch {
+    if (!isImportActive(iToken, flowId)) {
+      return;
+    }
     message.warning(t("dns.rule_drawer.invalid_import"));
     return;
   }
-  const batch = prepareDnsRuleImport(input, props.flow_id, rules.value);
-  if ("error" in batch) {
-    message.warning(
-      batch.error === "index_conflict"
-        ? t("dns.rule_drawer.import_conflict", { index: batch.index })
-        : t("dns.rule_drawer.invalid_import"),
+
+  let latestRules: DnsRuleConfig[];
+  let validUpstreamIds: Set<string>;
+  try {
+    const rToken = ++readToken;
+    const [freshRules, upstreams] = await Promise.all([
+      getFlowDnsRules(flowId),
+      getDnsUpstreams(),
+    ]);
+    if (!isImportActive(iToken, flowId)) {
+      return;
+    }
+    if (rToken !== readToken) {
+      message.warning(t("dns.rule_drawer.import_stale_retry"));
+      return;
+    }
+    latestRules = [...freshRules].sort(compareDnsRules);
+    rules.value = latestRules;
+    validUpstreamIds = new Set(
+      upstreams
+        .map((item) => item.id)
+        .filter((id): id is string => typeof id === "string" && id.length > 0),
     );
+  } catch (error) {
+    if (isImportActive(iToken, flowId) && isUnreportedNetworkError(error)) {
+      message.error(t("dns.rule_drawer.import_preflight_error"));
+    }
+    return;
+  }
+
+  const batch = prepareDnsRuleImport(
+    input,
+    flowId,
+    latestRules,
+    validUpstreamIds,
+  );
+  if ("error" in batch) {
+    if (batch.error === "index_conflict") {
+      message.warning(
+        t("dns.rule_drawer.import_conflict", { index: batch.index }),
+      );
+    } else if (batch.error === "missing_upstream") {
+      message.warning(
+        t("dns.rule_drawer.import_missing_upstream", {
+          upstream_id: batch.upstreamId,
+        }),
+      );
+    } else {
+      message.warning(t("dns.rule_drawer.invalid_import"));
+    }
     return;
   }
   try {
     await addManyDnsRules(batch.rules);
-    message.success(t("dns.rule_drawer.import_success"));
+  } catch (error) {
+    const errorId = (error as { error_id?: string } | null)?.error_id;
+    if (errorId === "dns_rule.index_conflict") {
+      if (mounted && show.value && flowId === props.flow_id) {
+        await read_rules().catch(() => {});
+      }
+    } else if (isUnreportedNetworkError(error)) {
+      message.error(t("dns.rule_drawer.import_network_error"));
+    }
+    return;
+  }
+  message.success(t("dns.rule_drawer.import_success"));
+  if (!mounted || !show.value || flowId !== props.flow_id) return;
+  try {
     await read_rules();
-  } catch {
-    // The API interceptor already reports the error.
+  } catch (error) {
+    if (isUnreportedNetworkError(error)) {
+      message.warning(t("dns.rule_drawer.import_refresh_failed"));
+    }
   }
 }
 

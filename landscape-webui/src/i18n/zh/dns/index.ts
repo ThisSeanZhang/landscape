@@ -13,6 +13,15 @@ export default {
     catch_all_alert_desc:
       "此规则匹配前面所有规则未命中的域名。如需为特定域名单独分流，请保持此兜底规则不变，改为点击“增加规则”新建一条优先级数值更小的规则。",
     priority_in_use: "优先级 {index} 已被占用，停用的规则也会保留优先级。",
+    recheck_priority: "重新检查",
+    recheck_failed: "无法刷新当前流规则列表，请稍后重试。",
+    load_failed: "规则加载失败，请重试。",
+    reload: "重新加载",
+    stale_version_warning:
+      "该规则已在别处更新，请先备份修改内容后重新加载再保存。",
+    save_network_error:
+      "保存请求未收到服务器响应，请刷新确认当前配置后再重试。",
+    invalid_source_import: "剪贴板中的域名匹配项格式无效，原有匹配项未修改。",
     shadowed: "已有兜底规则排在这条规则之前。优先级相同时按 UUID 升序匹配。",
     shadows_others:
       "这条兜底规则会先于部分启用的规则匹配。要让它最后生效，请设置比其他规则更大的优先级数值。",
@@ -159,6 +168,15 @@ export default {
     invalid_import: "无法从剪贴板读取有效的 DNS 规则数组。",
     import_conflict:
       "优先级 {index} 已被占用或在本批规则中重复，本次未导入任何规则。",
+    import_missing_upstream:
+      "剪贴板中的上游配置（{upstream_id}）在当前设备不存在，本次未导入任何规则。",
+    import_preflight_error:
+      "无法加载当前流规则或上游列表，本次未导入任何规则。",
+    import_stale_retry: "当前流规则列表刚有更新，请重新点击导入。",
+    import_network_error:
+      "导入请求未收到服务器响应，请刷新列表确认结果后再重试。",
+    import_refresh_failed:
+      "DNS 规则已导入，但刷新列表失败，请重新打开查看最新规则。",
     import_success: "DNS 规则已导入。",
     legacy_priorities:
       "存在重复优先级的历史规则（{indices}）。相同优先级的规则按 UUID 升序匹配，建议逐步调整为不同优先级。",

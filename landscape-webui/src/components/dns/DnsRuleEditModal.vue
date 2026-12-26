@@ -9,6 +9,7 @@ import {
   cloneRuleSources,
   getCatchAllSaveWarningReason,
   isCatchAllDnsRule,
+  parseRuleSources,
   resolveDnsRuleMatchMode,
   validateDnsRuleSource,
   getDnsRuleOrderWarning,
@@ -17,7 +18,7 @@ import {
   type DnsRuleValidationError,
 } from "@/lib/dns/rules";
 import { useDialog, useMessage } from "naive-ui";
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import QosClassSelect from "@/components/common/QosClassSelect.vue";
 import DomainMatchInput from "@/components/dns/DomainMatchInput.vue";
@@ -45,15 +46,29 @@ const emit = defineEmits(["refresh"]);
 const show = defineModel<boolean>("show", { required: true });
 
 const origin_rule_json = ref<string>("");
-const { rule, currentFlowRules, priorityConflict, load, submit } =
-  useDnsRuleDraft(props);
+const {
+  rule,
+  currentFlowRules,
+  flowRulesKnown,
+  originallyEnabled,
+  priorityConflict,
+  loading,
+  loadFailed,
+  submitting,
+  checkingNeighbors,
+  staleVersion,
+  getSession,
+  load,
+  reset,
+  refreshNeighbors,
+  submit,
+} = useDnsRuleDraft(props);
 const matchMode = ref<DnsRuleMatchMode>("conditional");
 const originalMatchMode = ref<DnsRuleMatchMode>("conditional");
 const originallyCatchAll = ref(false);
 const draftSources = ref<RuleSource[]>([]);
 const validationError = ref<DnsRuleValidationError | null>(null);
 
-const commit_spin = ref(false);
 const isEditing = computed(() => props.rule_id != null);
 
 const isModified = computed(() => {
@@ -152,14 +167,63 @@ watch(
   { deep: true },
 );
 
-async function enter() {
+let pasteToken = 0;
+let activeConfirmDialog: { destroy: () => void } | null = null;
+
+function destroyConfirmDialog() {
+  activeConfirmDialog?.destroy();
+  activeConfirmDialog = null;
+}
+
+function clearLocalDraft() {
+  pasteToken += 1;
+  destroyConfirmDialog();
   validationError.value = null;
-  await load();
-  matchMode.value = resolveDnsRuleMatchMode(rule.value, !isEditing.value);
+  matchMode.value = "conditional";
+  originalMatchMode.value = "conditional";
+  originallyCatchAll.value = false;
+  draftSources.value = [];
+  origin_rule_json.value = "";
+}
+
+watch(show, (visible) => {
+  if (!visible) {
+    clearLocalDraft();
+    reset();
+  }
+});
+
+onBeforeUnmount(() => {
+  clearLocalDraft();
+  reset();
+});
+
+async function enter() {
+  clearLocalDraft();
+  if (!isEditing.value) {
+    const loadPromise = load();
+    matchMode.value = resolveDnsRuleMatchMode(rule.value, true);
+    originalMatchMode.value = matchMode.value;
+    originallyCatchAll.value = false;
+    draftSources.value = [];
+    origin_rule_json.value = JSON.stringify(rule.value);
+    await loadPromise;
+    return;
+  }
+  const loaded = await load();
+  if (!loaded) return;
+  matchMode.value = resolveDnsRuleMatchMode(rule.value, false);
   originalMatchMode.value = matchMode.value;
-  originallyCatchAll.value = isEditing.value && isCatchAllDnsRule(rule.value);
+  originallyCatchAll.value = isCatchAllDnsRule(rule.value);
   draftSources.value = cloneRuleSources(rule.value.source);
   origin_rule_json.value = JSON.stringify(rule.value);
+}
+
+async function handleRecheckPriority() {
+  const status = await refreshNeighbors();
+  if (status === "failed") {
+    message.warning(t("dns.rule_edit.recheck_failed"));
+  }
 }
 
 function handleMatchModeChange(nextMode: DnsRuleMatchMode) {
@@ -193,19 +257,30 @@ function confirmWarningContent(reason: CatchAllSaveWarningReason): string {
 }
 
 async function submitRule(payload: DnsRuleConfig) {
-  try {
-    commit_spin.value = true;
-    if (await submit(payload)) {
-      show.value = false;
-      emit("refresh");
-    }
-  } finally {
-    commit_spin.value = false;
+  const result = await submit(payload);
+  if (result.status === "saved") {
+    show.value = false;
+    emit("refresh");
+  } else if (result.status === "stale_saved") {
+    emit("refresh");
+  } else if (
+    (result.status === "failed" || result.status === "stale_failed") &&
+    result.networkError
+  ) {
+    message.error(t("dns.rule_edit.save_network_error"));
   }
 }
 
 async function saveRule() {
-  if (commit_spin.value || priorityConflict.value) return;
+  if (
+    submitting.value ||
+    loading.value ||
+    loadFailed.value ||
+    staleVersion.value ||
+    priorityConflict.value
+  ) {
+    return;
+  }
 
   const payload = buildPayload();
   const error = validateDnsRuleSource(payload, matchMode.value);
@@ -218,19 +293,33 @@ async function saveRule() {
   const warningReason = getCatchAllSaveWarningReason({
     isEditing: isEditing.value,
     originallyCatchAll: originallyCatchAll.value,
+    originallyEnabled: originallyEnabled.value,
     nextMatchMode: matchMode.value,
     nextEnabled: payload.enable,
     ruleId: payload.id,
     flowRules: currentFlowRules.value,
+    flowRulesKnown: flowRulesKnown.value,
   });
 
   if (warningReason) {
-    dialog.warning({
+    const session = getSession();
+    destroyConfirmDialog();
+    activeConfirmDialog = dialog.warning({
       title: t("dns.rule_edit.confirm_catch_all_change_title"),
       content: confirmWarningContent(warningReason),
       positiveText: t("dns.rule_edit.confirm_catch_all_save"),
       negativeText: t("common.cancel"),
-      onPositiveClick: () => submitRule(payload),
+      onPositiveClick: () => {
+        activeConfirmDialog = null;
+        if (session !== getSession() || !show.value) return;
+        return submitRule(payload);
+      },
+      onNegativeClick: () => {
+        activeConfirmDialog = null;
+      },
+      onClose: () => {
+        activeConfirmDialog = null;
+      },
     });
     return;
   }
@@ -244,21 +333,49 @@ async function export_config() {
 }
 
 async function import_rules() {
+  if (loading.value || loadFailed.value) return;
+  const session = getSession();
+  const pToken = ++pasteToken;
   try {
-    let rules = JSON.parse(await read_context_from_clipboard());
-    if (Array.isArray(rules)) {
-      rule.value.source = rules;
+    const raw = await read_context_from_clipboard();
+    if (session !== getSession() || pToken !== pasteToken || !show.value) {
+      return;
     }
-  } catch (e) {}
+    const parsed = parseRuleSources(JSON.parse(raw));
+    if (parsed === null) {
+      message.warning(t("dns.rule_edit.invalid_source_import"));
+      return;
+    }
+    rule.value.source = parsed;
+  } catch {
+    if (session !== getSession() || pToken !== pasteToken || !show.value) {
+      return;
+    }
+    message.warning(t("dns.rule_edit.invalid_source_import"));
+  }
 }
 
 async function append_import_rules() {
+  if (loading.value || loadFailed.value) return;
+  const session = getSession();
+  const pToken = ++pasteToken;
   try {
-    let rules = JSON.parse(await read_context_from_clipboard());
-    if (Array.isArray(rules)) {
-      rule.value.source.unshift(...rules);
+    const raw = await read_context_from_clipboard();
+    if (session !== getSession() || pToken !== pasteToken || !show.value) {
+      return;
     }
-  } catch (e) {}
+    const parsed = parseRuleSources(JSON.parse(raw));
+    if (parsed === null) {
+      message.warning(t("dns.rule_edit.invalid_source_import"));
+      return;
+    }
+    rule.value.source.unshift(...parsed);
+  } catch {
+    if (session !== getSession() || pToken !== pasteToken || !show.value) {
+      return;
+    }
+    message.warning(t("dns.rule_edit.invalid_source_import"));
+  }
 }
 </script>
 
@@ -266,11 +383,38 @@ async function append_import_rules() {
   <ConfigModal
     v-model:show="show"
     v-model:enabled="rule_enabled"
+    :switch-disabled="loading || loadFailed"
     :title="t('dns.rule_edit.title')"
     width="600px"
     @after-enter="enter"
   >
-    <n-form style="flex: 1" ref="formRef" :model="rule" :cols="5">
+    <n-alert v-if="loadFailed" type="error" style="margin-bottom: 12px">
+      <n-flex align="center" justify="space-between">
+        <span>{{ t("dns.rule_edit.load_failed") }}</span>
+        <n-button size="tiny" @click="enter">
+          {{ t("dns.rule_edit.reload") }}
+        </n-button>
+      </n-flex>
+    </n-alert>
+    <n-alert
+      v-else-if="staleVersion"
+      type="warning"
+      style="margin-bottom: 12px"
+    >
+      <n-flex align="center" justify="space-between">
+        <span>{{ t("dns.rule_edit.stale_version_warning") }}</span>
+        <n-button size="tiny" @click="enter">
+          {{ t("dns.rule_edit.reload") }}
+        </n-button>
+      </n-flex>
+    </n-alert>
+    <n-form
+      style="flex: 1"
+      ref="formRef"
+      :model="rule"
+      :cols="5"
+      :disabled="loading || loadFailed"
+    >
       <n-grid x-gap="10" :cols="5">
         <n-form-item-gi
           :label="t('dns.rule_edit.priority')"
@@ -278,7 +422,18 @@ async function append_import_rules() {
           :validation-status="priorityFeedback ? 'error' : undefined"
           :feedback="priorityFeedback"
         >
-          <n-input-number v-model:value="rule.index" clearable />
+          <n-flex align="center" :wrap="false" style="width: 100%">
+            <n-input-number v-model:value="rule.index" clearable />
+            <n-button
+              v-if="priorityConflict"
+              size="small"
+              quaternary
+              :loading="checkingNeighbors"
+              @click="handleRecheckPriority"
+            >
+              {{ t("dns.rule_edit.recheck_priority") }}
+            </n-button>
+          </n-flex>
         </n-form-item-gi>
 
         <n-form-item-gi
@@ -390,15 +545,26 @@ async function append_import_rules() {
                 "
               ></button>
 
-              <n-button :focusable="false" size="tiny" @click="export_config">
+              <n-button
+                :focusable="false"
+                size="tiny"
+                :disabled="loading || loadFailed"
+                @click="export_config"
+              >
                 {{ t("dns.rule_edit.copy") }}
               </n-button>
-              <n-button :focusable="false" size="tiny" @click="import_rules">
+              <n-button
+                :focusable="false"
+                size="tiny"
+                :disabled="loading || loadFailed"
+                @click="import_rules"
+              >
                 {{ t("dns.rule_edit.paste_replace") }}
               </n-button>
               <n-button
                 :focusable="false"
                 size="tiny"
+                :disabled="loading || loadFailed"
                 @click="append_import_rules"
               >
                 {{ t("dns.rule_edit.paste_append") }}
@@ -413,9 +579,15 @@ async function append_import_rules() {
       <n-flex justify="space-between">
         <n-button @click="show = false">{{ t("common.cancel") }}</n-button>
         <n-button
-          :loading="commit_spin"
+          :loading="submitting"
           @click="saveRule"
-          :disabled="priorityConflict || (isEditing && !isModified)"
+          :disabled="
+            loading ||
+            loadFailed ||
+            staleVersion ||
+            priorityConflict ||
+            (isEditing && !isModified)
+          "
         >
           {{ t("common.save") }}
         </n-button>
