@@ -10,7 +10,7 @@ mod test_driver;
 mod test_fsm;
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::{LinkStateHandle, V4Runtime};
+use landscape_common::domain::wan::link::{LinkStateHandle, WanIpv4Runtime};
 use landscape_common::net::MacAddr;
 use landscape_common::service::ServiceHandle;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::sys_service::route::IpRouteService;
 
 #[derive(Clone)]
-pub struct DhcpV4ClientServiceRuntimeConfig {
+pub struct Dhcpv4ClientServiceRuntimeConfig {
     pub link_id: Uuid,
     pub chain_id: u16,
     pub ifindex: u32,
@@ -31,16 +31,16 @@ pub struct DhcpV4ClientServiceRuntimeConfig {
     pub default_router: bool,
 }
 
-pub struct DhcpV4ClientServices {
+pub struct Dhcpv4ClientServices {
     pub route_service: IpRouteService,
     pub chain_dataplane: Arc<WanLinkDataplane>,
     pub session: Option<LinkStateHandle>,
-    pub runtime: Arc<ArcSwap<V4Runtime>>,
+    pub runtime: Arc<ArcSwap<WanIpv4Runtime>>,
 }
 
 pub async fn run(
-    config: DhcpV4ClientServiceRuntimeConfig,
-    services: DhcpV4ClientServices,
+    config: Dhcpv4ClientServiceRuntimeConfig,
+    services: Dhcpv4ClientServices,
     service_status: ServiceHandle,
 ) {
     driver::run(config, services, service_status).await

@@ -1,14 +1,14 @@
 use crate::repository::{TryFromModel, UpdateActiveModel, decode_json};
 use landscape_common::database::error::DbError;
-use landscape_common::domain::lan::ipv6::LanIPv6ServiceConfigV2;
+use landscape_common::domain::lan::ipv6::LanIpv6ServiceConfig;
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::{DBJson, DBTimestamp};
 
-pub type LanIPv6ServiceConfigV2Model = Model;
-pub type LanIPv6ServiceConfigV2Entity = Entity;
-pub type LanIPv6ServiceConfigV2ActiveModel = ActiveModel;
+pub type LanIpv6ServiceConfigModel = Model;
+pub type LanIpv6ServiceConfigEntity = Entity;
+pub type LanIpv6ServiceConfigActiveModel = ActiveModel;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "lan_ipv6_service_configs_v2")]
@@ -27,9 +27,9 @@ pub enum Relation {}
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {}
 
-impl TryFromModel<Model> for LanIPv6ServiceConfigV2 {
+impl TryFromModel<Model> for LanIpv6ServiceConfig {
     fn try_from_model(entity: Model) -> Result<Self, DbError> {
-        Ok(LanIPv6ServiceConfigV2 {
+        Ok(LanIpv6ServiceConfig {
             lan_network_id: entity.lan_network_id,
             enable: entity.enable,
             update_at: entity.update_at,
@@ -38,8 +38,8 @@ impl TryFromModel<Model> for LanIPv6ServiceConfigV2 {
     }
 }
 
-impl From<LanIPv6ServiceConfigV2> for ActiveModel {
-    fn from(val: LanIPv6ServiceConfigV2) -> Self {
+impl From<LanIpv6ServiceConfig> for ActiveModel {
+    fn from(val: LanIpv6ServiceConfig) -> Self {
         let mut active = ActiveModel {
             lan_network_id: Set(val.lan_network_id),
             ..Default::default()
@@ -49,7 +49,7 @@ impl From<LanIPv6ServiceConfigV2> for ActiveModel {
     }
 }
 
-impl UpdateActiveModel<ActiveModel> for LanIPv6ServiceConfigV2 {
+impl UpdateActiveModel<ActiveModel> for LanIpv6ServiceConfig {
     fn update(self, active: &mut ActiveModel) {
         active.enable = Set(self.enable);
         active.update_at = Set(self.update_at);

@@ -9,7 +9,7 @@ use crate::domain::wan::pppd::PPPoEPlugin;
 use crate::net::MacAddr;
 
 use super::{
-    WanHealthProbeConfig, WanLinkConfig, WanLinkHealthCheckConfig, WanLinkKind, WanLinkV4Model,
+    WanHealthProbeConfig, WanLinkConfig, WanLinkHealthCheckConfig, WanLinkIpv4Model, WanLinkKind,
 };
 
 /// Default MRU requested from the AC when the stored kind config carries 0.
@@ -47,7 +47,7 @@ pub struct WanLinkRuntimeConfig {
     /// the dataplane-facing services key their eBPF control on.
     pub link_chain_id: u16,
     pub kind: RuntimeWanLinkKind,
-    pub v4: WanLinkV4RuntimeConfig,
+    pub v4: WanLinkIpv4RuntimeConfig,
     pub pd: WanLinkPdRuntimeConfig,
     pub nat: WanLinkNatRuntimeConfig,
     pub firewall: WanLinkFirewallRuntimeConfig,
@@ -97,7 +97,7 @@ impl WanLinkRuntimeConfig {
             attach_iface_name: config.attach_iface_name.clone(),
             link_chain_id: config.link_chain_id,
             kind,
-            v4: WanLinkV4RuntimeConfig {
+            v4: WanLinkIpv4RuntimeConfig {
                 enable: config.session.v4.enable,
                 model: config.session.ipv4_model(),
             },
@@ -173,9 +173,9 @@ pub enum RuntimeWanLinkKind {
 /// The v4 model needs no default filling beyond what serde already applied,
 /// but is kept as a runtime section for symmetry with the other sections.
 #[derive(Debug, Clone)]
-pub struct WanLinkV4RuntimeConfig {
+pub struct WanLinkIpv4RuntimeConfig {
     pub enable: bool,
-    pub model: WanLinkV4Model,
+    pub model: WanLinkIpv4Model,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

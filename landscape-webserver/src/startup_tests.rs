@@ -14,7 +14,7 @@ use landscape_common::{
     domain::gateway::{GatewayRuleConfigError, HttpUpstreamRuleConfig, ProxyRequestHeader},
     domain::iface::{DeviceKind, DeviceType, IfaceZoneType, NetworkIfaceConfig, SysIface},
     domain::init::{InitConfig, InitConfigError},
-    domain::lan::ipv6::{IPv6ServiceMode, PrefixParentSource},
+    domain::lan::ipv6::{Ipv6ServiceMode, PrefixParentSource},
     domain::wan::link::WanLinkVlanConfig,
     system::config::RuntimeConfig,
 };
@@ -294,7 +294,7 @@ async fn generated_vlan_and_slaac_bindings_survive_startup_import() {
     assert_eq!(member.lan_network_id, init.lan_networks[0].id);
     let slaac = &init.lan_ipv6s[0];
     assert_eq!(slaac.lan_network_id, member.lan_network_id);
-    assert_eq!(slaac.config.mode, IPv6ServiceMode::Slaac);
+    assert_eq!(slaac.config.mode, Ipv6ServiceMode::Slaac);
     assert_eq!(
         slaac.config.prefix_groups[0].parent,
         PrefixParentSource::Pd {

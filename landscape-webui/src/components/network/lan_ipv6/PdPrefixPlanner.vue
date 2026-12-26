@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type {
-  ApiLanIPv6ServiceConfigV2 as LanIPv6ServiceConfigV2,
+  ApiLanIpv6ServiceConfig as LanIpv6ServiceConfig,
   ApiLanPrefixGroupConfig as LanPrefixGroupConfig,
-  IPv6ServiceMode,
+  Ipv6ServiceMode,
   LDIAPrefix,
 } from "@landscape-router/types/api/schemas";
 
@@ -14,7 +14,7 @@ import {
   poolIndexFromPlannerUnitStart,
   type PlannerUnit,
 } from "@/lib/network/ipv6/ipv6_planner";
-import type { ServiceKind } from "@/lib/network/ipv6/lan_ipv6_v2_helpers";
+import type { ServiceKind } from "@/lib/network/ipv6/lan_ipv6_helpers";
 import { useThemeVars } from "naive-ui";
 import {
   computed,
@@ -35,9 +35,9 @@ const themeVars = useThemeVars();
 const props = defineProps<{
   currentIfaceName: string;
   currentGroups: LanPrefixGroupConfig[];
-  currentMode?: IPv6ServiceMode;
+  currentMode?: Ipv6ServiceMode;
   editGroup?: LanPrefixGroupConfig;
-  otherConfigsV2: LanIPv6ServiceConfigV2[];
+  otherConfigs: LanIpv6ServiceConfig[];
   selectedKind: ServiceKind;
   prefixInfos: Map<string, LDIAPrefix | null>;
   expectedPdLens: Map<string, number>;
@@ -73,7 +73,7 @@ const planner = computed(() =>
     currentIfaceName: props.currentIfaceName,
     currentGroups: props.currentGroups,
     currentMode: props.currentMode,
-    otherConfigsV2: props.otherConfigsV2,
+    otherConfigs: props.otherConfigs,
     editGroup: props.editGroup,
     selectedKind: props.selectedKind,
     prefixInfos: props.prefixInfos,
@@ -461,7 +461,7 @@ function onCanvasClick(event: MouseEvent) {
       currentIfaceName: props.currentIfaceName,
       currentGroups: props.currentGroups,
       currentMode: props.currentMode,
-      otherConfigsV2: props.otherConfigsV2,
+      otherConfigs: props.otherConfigs,
       editGroup: props.editGroup,
       selectedKind: props.selectedKind,
       prefixInfos: props.prefixInfos,

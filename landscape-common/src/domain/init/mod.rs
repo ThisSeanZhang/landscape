@@ -18,13 +18,13 @@ use crate::domain::flow::service::FlowWanServiceConfig;
 use crate::domain::gateway::HttpUpstreamRuleConfig;
 use crate::domain::geo::{GeoIpSourceConfig, GeoSiteSourceConfig};
 use crate::domain::iface::NetworkIfaceConfig;
-use crate::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
-use crate::domain::lan::ipv6::LanIPv6ServiceConfigV2;
+use crate::domain::lan::dhcpv4::config::Dhcpv4ServiceConfig;
+use crate::domain::lan::ipv6::LanIpv6ServiceConfig;
 use crate::domain::lan::network::{LanNetworkConfig, LanNetworkMemberConfig, OrphanLanService};
 use crate::domain::lan::route::StaticRouteConfig;
 use crate::domain::lan::wifi::WifiServiceConfig;
-use crate::domain::static_nat::config4::StaticNatMappingV4Config;
-use crate::domain::static_nat::config6::StaticNatMappingV6Config;
+use crate::domain::static_nat::config4::StaticNat4MappingConfig;
+use crate::domain::static_nat::config6::StaticNat6MappingConfig;
 use crate::domain::wan::firewall::FirewallRuleConfig;
 use crate::domain::wan::firewall::blacklist::FirewallBlacklistConfig;
 use crate::domain::wan::link::WanLinkConfig;
@@ -71,7 +71,7 @@ pub struct InitConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dst_ip_mark: Vec<WanIpRuleConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub lan_ipv6s: Vec<LanIPv6ServiceConfigV2>,
+    pub lan_ipv6s: Vec<LanIpv6ServiceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub firewall_rules: Vec<FirewallRuleConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -79,7 +79,7 @@ pub struct InitConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub wifi_configs: Vec<WifiServiceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub dhcpv4_services: Vec<DHCPv4ServiceConfig>,
+    pub dhcpv4_services: Vec<Dhcpv4ServiceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub geo_ips: Vec<GeoIpSourceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -89,9 +89,9 @@ pub struct InitConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub route_wans: Vec<RouteWanServiceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub static_nat_mappings_v4: Vec<StaticNatMappingV4Config>,
+    pub static_nat_mappings_v4: Vec<StaticNat4MappingConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub static_nat_mappings_v6: Vec<StaticNatMappingV6Config>,
+    pub static_nat_mappings_v6: Vec<StaticNat6MappingConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dns_redirects: Vec<DNSRedirectRule>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn deserialize_v2_lan_ipv6s_without_conversion() {
+    fn deserialize_lan_ipv6_configs_without_conversion() {
         let config: InitConfig = toml::from_str(
             r#"
                 [[lan_ipv6s]]

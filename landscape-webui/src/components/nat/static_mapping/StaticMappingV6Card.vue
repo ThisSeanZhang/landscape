@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ResourceLink from "@/components/common/ResourceLink.vue";
 import { delete_static_nat_mapping_v6 } from "@/api/firewall/static_nat_mapping";
-import type { StaticNatMappingV6ConfigView as StaticNatMappingV6Config } from "@landscape-router/types/api/schemas";
+import type { StaticNat6MappingConfigView as StaticNat6MappingConfig } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 
 import { useFrontEndStore } from "@/stores/app/front_end_config";
@@ -17,7 +17,7 @@ const prefStore = usePreferenceStore();
 const frontEndStore = useFrontEndStore();
 const { t } = useI18n();
 
-const rule = defineModel<StaticNatMappingV6Config>("rule", { required: true });
+const rule = defineModel<StaticNat6MappingConfig>("rule", { required: true });
 const title = computed(
   () => rule.value.name?.trim() || rule.value.remark || t("common.unnamed"),
 );

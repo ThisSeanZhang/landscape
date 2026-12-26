@@ -1,12 +1,12 @@
 use landscape_common::SYSCTL_IPV4_RP_FILTER_PATTERN;
 use landscape_common::net_proto::dhcp::{
-    DhcpV4Option as DhcpOption, DhcpV4OptionCode as OptionCode, DhcpV4Options,
+    Dhcpv4Option as DhcpOption, Dhcpv4OptionCode as OptionCode, Dhcpv4Options,
 };
 use landscape_common::route::{LanRouteInfo, LanRouteMode, RouteTargetInfo, WanRouteTarget};
 use std::net::{IpAddr, Ipv4Addr};
 
 use super::fsm::LeaseParams;
-use super::{DhcpV4ClientServiceRuntimeConfig, DhcpV4ClientServices};
+use super::{Dhcpv4ClientServiceRuntimeConfig, Dhcpv4ClientServices};
 
 pub(crate) struct AppliedAddr {
     pub(crate) ip: Ipv4Addr,
@@ -52,8 +52,8 @@ async fn run_ip_cmd(args: &[String]) -> bool {
 
 pub(crate) async fn apply_lease(
     params: &LeaseParams,
-    config: &DhcpV4ClientServiceRuntimeConfig,
-    services: &DhcpV4ClientServices,
+    config: &Dhcpv4ClientServiceRuntimeConfig,
+    services: &Dhcpv4ClientServices,
     applied: &mut Option<AppliedAddr>,
 ) {
     let prev = applied.take();
@@ -135,8 +135,8 @@ pub(crate) async fn apply_lease(
 
 pub(crate) async fn release(
     applied: &Option<AppliedAddr>,
-    config: &DhcpV4ClientServiceRuntimeConfig,
-    services: &DhcpV4ClientServices,
+    config: &Dhcpv4ClientServiceRuntimeConfig,
+    services: &Dhcpv4ClientServices,
 ) {
     if let Some(prev) = applied {
         run_ip_cmd(&build_del_args(prev.ip, prev.prefix, &config.iface_name)).await;
@@ -160,7 +160,7 @@ fn build_del_args(ip: Ipv4Addr, prefix: u8, iface_name: &str) -> Vec<String> {
 fn build_replace_args(
     yiaddr: Ipv4Addr,
     prefix: u32,
-    options: &DhcpV4Options,
+    options: &Dhcpv4Options,
     iface_name: &str,
     renew_time: u64,
     lease_time: u64,
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn replace_args_include_broadcast_and_lifetimes() {
-        let mut options = DhcpV4Options::default();
+        let mut options = Dhcpv4Options::default();
         options.insert(DhcpOption::BroadcastAddr(Ipv4Addr::new(192, 0, 2, 255)));
         let args = build_replace_args(Ipv4Addr::new(192, 0, 2, 10), 24, &options, "ens4", 50, 100);
         assert_eq!(
@@ -214,7 +214,7 @@ mod tests {
         let args = build_replace_args(
             Ipv4Addr::new(192, 0, 2, 10),
             24,
-            &DhcpV4Options::default(),
+            &Dhcpv4Options::default(),
             "ens4",
             50,
             100,

@@ -14,45 +14,45 @@ import {
   addManyStaticNatMappingsV6,
 } from "@landscape-router/types/api/static-nat-mappings/static-nat-mappings";
 import type {
-  CreateStaticNatMappingV4Config,
-  CreateStaticNatMappingV6Config,
+  CreateStaticNat4MappingConfig,
+  CreateStaticNat6MappingConfig,
   CheckStaticNatV4ConflictParams,
   PortConflictCheckResponse,
-  StaticNatMappingV4ConfigView as StaticNatMappingV4Config,
-  StaticNatMappingV6ConfigView as StaticNatMappingV6Config,
-  UpdateStaticNatMappingV4Config,
-  UpdateStaticNatMappingV6Config,
+  StaticNat4MappingConfigView as StaticNat4MappingConfig,
+  StaticNat6MappingConfigView as StaticNat6MappingConfig,
+  UpdateStaticNat4MappingConfig,
+  UpdateStaticNat6MappingConfig,
 } from "@landscape-router/types/api/schemas";
 
 // --- IPv4 ---
 
 export async function get_static_nat_mappings_v4(): Promise<
-  StaticNatMappingV4Config[]
+  StaticNat4MappingConfig[]
 > {
   return getStaticNatMappingsV4();
 }
 
 export async function get_static_nat_mapping_v4(
   id: string,
-): Promise<StaticNatMappingV4Config> {
+): Promise<StaticNat4MappingConfig> {
   return getStaticNatMappingV4(id);
 }
 
 export async function create_static_nat_mapping_v4(
-  rule: CreateStaticNatMappingV4Config,
-): Promise<StaticNatMappingV4Config> {
+  rule: CreateStaticNat4MappingConfig,
+): Promise<StaticNat4MappingConfig> {
   return addStaticNatMappingV4(rule);
 }
 
 export async function update_static_nat_mapping_v4(
   id: string,
-  rule: UpdateStaticNatMappingV4Config,
-): Promise<StaticNatMappingV4Config> {
+  rule: UpdateStaticNat4MappingConfig,
+): Promise<StaticNat4MappingConfig> {
   return updateStaticNatMappingV4(id, rule);
 }
 
 export async function push_many_static_nat_mapping_v4(
-  rules: CreateStaticNatMappingV4Config[],
+  rules: CreateStaticNat4MappingConfig[],
 ): Promise<void> {
   await addManyStaticNatMappingsV4(rules);
 }
@@ -75,32 +75,32 @@ export async function check_static_nat_v4_conflict(
 // --- IPv6 ---
 
 export async function get_static_nat_mappings_v6(): Promise<
-  StaticNatMappingV6Config[]
+  StaticNat6MappingConfig[]
 > {
   return getStaticNatMappingsV6();
 }
 
 export async function get_static_nat_mapping_v6(
   id: string,
-): Promise<StaticNatMappingV6Config> {
+): Promise<StaticNat6MappingConfig> {
   return getStaticNatMappingV6(id);
 }
 
 export async function create_static_nat_mapping_v6(
-  rule: CreateStaticNatMappingV6Config,
-): Promise<StaticNatMappingV6Config> {
+  rule: CreateStaticNat6MappingConfig,
+): Promise<StaticNat6MappingConfig> {
   return addStaticNatMappingV6(rule);
 }
 
 export async function update_static_nat_mapping_v6(
   id: string,
-  rule: UpdateStaticNatMappingV6Config,
-): Promise<StaticNatMappingV6Config> {
+  rule: UpdateStaticNat6MappingConfig,
+): Promise<StaticNat6MappingConfig> {
   return updateStaticNatMappingV6(id, rule);
 }
 
 export async function push_many_static_nat_mapping_v6(
-  rules: CreateStaticNatMappingV6Config[],
+  rules: CreateStaticNat6MappingConfig[],
 ): Promise<void> {
   await addManyStaticNatMappingsV6(rules);
 }

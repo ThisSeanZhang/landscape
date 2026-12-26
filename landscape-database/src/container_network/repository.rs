@@ -419,7 +419,7 @@ mod tests {
 
         // DHCPv4 service is rejected on container-managed LAN networks.
         let mut dhcp =
-            landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig::new(saved_lan.id);
+            landscape_common::domain::lan::dhcpv4::config::Dhcpv4ServiceConfig::new(saved_lan.id);
         dhcp.enable = true;
         assert!(matches!(
             provider.dhcp_v4_server_store().insert(dhcp).await.unwrap_err(),

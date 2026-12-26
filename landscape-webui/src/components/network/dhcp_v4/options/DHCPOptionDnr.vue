@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import type { DhcpV4DnrOptionConfig } from "@landscape-router/types/api/schemas";
+import type { Dhcpv4DnrOptionConfig } from "@landscape-router/types/api/schemas";
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
 
-const model = defineModel<DhcpV4DnrOptionConfig>({ required: true });
+const model = defineModel<Dhcpv4DnrOptionConfig>({ required: true });
 
 const modeOptions = [
   { label: t("dhcp_v4.option_dnr.use_local"), value: "local" },

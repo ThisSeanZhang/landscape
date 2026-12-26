@@ -46,12 +46,12 @@ fn vid_conflict(err: DbError, expected: u16) {
 
 #[tokio::test]
 async fn auto_init_dhcp_conflict_rolls_back_new_ports_and_restores_existing_config() {
-    use landscape_common::domain::lan::dhcpv4::{DhcpConfigError, config::DHCPv4ServiceConfig};
+    use landscape_common::domain::lan::dhcpv4::{DhcpConfigError, config::Dhcpv4ServiceConfig};
 
     let db = LandscapeDBServiceProvider::mem_test_db().await;
     let lan = db.lan_network_store().insert(network(42)).await.unwrap().new;
     let dhcp = db.dhcp_v4_server_store();
-    dhcp.insert(DHCPv4ServiceConfig::new(lan.id)).await.unwrap();
+    dhcp.insert(Dhcpv4ServiceConfig::new(lan.id)).await.unwrap();
     let mut saved = port("eth0");
     saved.zone_type = IfaceZoneType::Undefined;
     let saved = db.iface_store().insert(saved).await.unwrap().new;
@@ -219,7 +219,7 @@ async fn importing_conflicting_vlan_or_tagged_subinterface_rolls_back_snapshot()
 #[tokio::test]
 async fn orphan_services_are_inactive_until_assigned_and_never_replace_existing_services() {
     use landscape_common::domain::lan::{
-        dhcpv4::config::DHCPv4ServerConfig, network::OrphanLanService,
+        dhcpv4::config::Dhcpv4ServerConfig, network::OrphanLanService,
     };
     let db = LandscapeDBServiceProvider::mem_test_db().await;
     let lan = network(8);
@@ -235,7 +235,7 @@ async fn orphan_services_are_inactive_until_assigned_and_never_replace_existing_
         "lost0",
         "dhcp_v4",
         false,
-        serde_json::to_string(&DHCPv4ServerConfig::default()).unwrap(),
+        serde_json::to_string(&Dhcpv4ServerConfig::default()).unwrap(),
     );
     let other = orphan("lost1", "dhcp_v4", true, dhcp.config.clone());
     let ipv6 = orphan(
@@ -260,7 +260,7 @@ async fn orphan_services_are_inactive_until_assigned_and_never_replace_existing_
     .await
     .unwrap();
     let networks = db.lan_network_store();
-    assert!(db.lan_ipv6_v2_service_store().list().await.unwrap().is_empty());
+    assert!(db.lan_ipv6_service_store().list().await.unwrap().is_empty());
     assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
     assert!(networks.assign_orphan(dhcp.id, crate::DBId::new_v4()).await.is_err());
     assert_eq!(networks.list_orphans().await.unwrap().len(), 3);
@@ -268,12 +268,12 @@ async fn orphan_services_are_inactive_until_assigned_and_never_replace_existing_
     assert!(networks.assign_orphan(other.id, lan.id).await.is_err());
     assert!(!db.dhcp_v4_server_store().find_by_id(lan.id).await.unwrap().unwrap().enable);
     networks.assign_orphan(ipv6.id, lan.id).await.unwrap();
-    assert!(db.lan_ipv6_v2_service_store().find_by_id(lan.id).await.unwrap().unwrap().enable);
+    assert!(db.lan_ipv6_service_store().find_by_id(lan.id).await.unwrap().unwrap().enable);
     assert_eq!(networks.list_orphans().await.unwrap()[0].id, other.id);
     networks.delete_orphan(other.id).await.unwrap();
     assert!(networks.list_orphans().await.unwrap().is_empty());
     networks.delete_and_get(lan.id).await.unwrap();
-    assert!(db.lan_ipv6_v2_service_store().list().await.unwrap().is_empty());
+    assert!(db.lan_ipv6_service_store().list().await.unwrap().is_empty());
     assert!(db.dhcp_v4_server_store().list().await.unwrap().is_empty());
 }
 
@@ -284,7 +284,7 @@ async fn unbound_devices_are_excluded_from_each_lan_and_survive_lan_deletion() {
     let lan = networks.insert(network(3)).await.unwrap().new;
     let other = networks.insert(network(4)).await.unwrap().new;
     db.dhcp_v4_server_store()
-        .insert(landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig::new(lan.id))
+        .insert(landscape_common::domain::lan::dhcpv4::config::Dhcpv4ServiceConfig::new(lan.id))
         .await
         .unwrap();
     let devices = db.enrolled_device_store();

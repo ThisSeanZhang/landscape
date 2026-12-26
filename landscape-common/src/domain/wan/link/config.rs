@@ -13,7 +13,7 @@ use crate::domain::wan::link::error::WanLinkConfigError;
 use crate::domain::wan::nat::error::NatConfigError;
 use crate::domain::wan::pppd::{PPPDConfig, PPPoEPlugin};
 use crate::net::MacAddr;
-use crate::net_proto::udp::dhcp::DhcpV4Options;
+use crate::net_proto::udp::dhcp::Dhcpv4Options;
 use crate::service::manager::ServiceKeyProvider;
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
@@ -79,7 +79,7 @@ pub struct WanSessionConfig {
     #[serde(default)]
     pub kind: WanLinkKind,
     #[serde(default)]
-    pub v4: WanLinkV4Config,
+    pub v4: WanLinkIpv4Config,
     #[serde(default)]
     pub pd: WanLinkPdConfig,
 }
@@ -92,12 +92,14 @@ impl WanSessionConfig {
     }
 
     pub fn ipv4_active(&self) -> bool {
-        self.v4.enable && !matches!(self.ipv4_model(), WanLinkV4Model::Nothing)
+        self.v4.enable && !matches!(self.ipv4_model(), WanLinkIpv4Model::Nothing)
     }
 
     pub fn active_static_ipv4(&self) -> Option<Ipv4Addr> {
         match (&self.kind, &self.v4.model) {
-            (WanLinkKind::Ethernet, WanLinkV4Model::Static { ipv4, .. }) if self.v4.enable => *ipv4,
+            (WanLinkKind::Ethernet, WanLinkIpv4Model::Static { ipv4, .. }) if self.v4.enable => {
+                *ipv4
+            }
             _ => None,
         }
     }
@@ -108,15 +110,15 @@ impl WanSessionConfig {
     }
 
     /// The access protocol determines how a PPP address is obtained.
-    pub fn ipv4_model(&self) -> WanLinkV4Model {
+    pub fn ipv4_model(&self) -> WanLinkIpv4Model {
         match self.kind {
             WanLinkKind::Ethernet => self.v4.model.clone(),
-            _ => WanLinkV4Model::Ipcp { default_router: self.v4.model.default_router() },
+            _ => WanLinkIpv4Model::Ipcp { default_router: self.v4.model.default_router() },
         }
     }
 }
 
-impl WanLinkV4Model {
+impl WanLinkIpv4Model {
     pub fn default_router(&self) -> bool {
         match self {
             Self::Nothing => false,
@@ -242,17 +244,17 @@ impl WanLinkVlanConfig {
 /// IPv4 acquisition section of a link.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct WanLinkV4Config {
+pub struct WanLinkIpv4Config {
     #[serde(default)]
     pub enable: bool,
     #[serde(default)]
-    pub model: WanLinkV4Model,
+    pub model: WanLinkIpv4Model,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "t", rename_all = "snake_case")]
-pub enum WanLinkV4Model {
+pub enum WanLinkIpv4Model {
     #[default]
     Nothing,
     /// Address assigned by the PPP peer via IPCP (pppd / native PPPoE).
@@ -291,7 +293,7 @@ pub enum WanLinkV4Model {
         default_router: bool,
         #[serde(default)]
         #[cfg_attr(feature = "openapi", schema(value_type = Vec<serde_json::Value>))]
-        custome_opts: Vec<DhcpV4Options>,
+        custome_opts: Vec<Dhcpv4Options>,
     },
 }
 
@@ -464,7 +466,7 @@ impl ValidatableConfig for WanLinkConfig {
             .into());
         }
         if let Some(ip) = self.session.active_static_ipv4()
-            && let WanLinkV4Model::Static { default_router_ip: Some(gateway), .. } =
+            && let WanLinkIpv4Model::Static { default_router_ip: Some(gateway), .. } =
                 self.session.v4.model
             && ip == gateway
         {

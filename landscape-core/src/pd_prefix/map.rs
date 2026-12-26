@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use dashmap::DashMap;
-use landscape_common::domain::wan::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
+use landscape_common::domain::wan::ipv6_pd::{Ipv6PdPrefixStatus, LDIAPrefix};
 use uuid::Uuid;
 
 /// Process-wide PD prefix state, keyed by the wan link uuid
@@ -9,7 +9,7 @@ use uuid::Uuid;
 /// IPv6 service, DDNS and the REST status views.
 #[derive(Clone)]
 pub struct IAPrefixMap {
-    inner: Arc<DashMap<Uuid, IPV6PDPrefixStatus>>,
+    inner: Arc<DashMap<Uuid, Ipv6PdPrefixStatus>>,
 }
 
 impl Default for IAPrefixMap {
@@ -24,10 +24,10 @@ impl IAPrefixMap {
     }
 
     pub fn store(&self, link_id: Uuid, prefix: LDIAPrefix, expected_pd_len: u8) {
-        self.inner.insert(link_id, IPV6PDPrefixStatus::new(expected_pd_len, prefix));
+        self.inner.insert(link_id, Ipv6PdPrefixStatus::new(expected_pd_len, prefix));
     }
 
-    pub fn remove(&self, link_id: &Uuid) -> Option<IPV6PDPrefixStatus> {
+    pub fn remove(&self, link_id: &Uuid) -> Option<Ipv6PdPrefixStatus> {
         self.inner.remove(link_id).map(|(_, status)| status)
     }
 
@@ -55,7 +55,7 @@ impl IAPrefixMap {
         self.inner.iter().map(|e| (*e.key(), Some(e.value().actual_prefix.clone()))).collect()
     }
 
-    pub fn get_prefix_statuses(&self) -> HashMap<Uuid, IPV6PDPrefixStatus> {
+    pub fn get_prefix_statuses(&self) -> HashMap<Uuid, Ipv6PdPrefixStatus> {
         self.inner.iter().map(|e| (*e.key(), e.value().clone())).collect()
     }
 }

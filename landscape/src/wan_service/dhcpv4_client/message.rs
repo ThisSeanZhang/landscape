@@ -1,7 +1,7 @@
 use landscape_common::net::MacAddr;
 use landscape_common::net_proto::dhcp::{
-    DhcpV4Flags, DhcpV4Message, DhcpV4MessageType as MessageType, DhcpV4OpCode,
-    DhcpV4Option as DhcpOption, DhcpV4OptionCode as OptionCode, DhcpV4Options,
+    Dhcpv4Flags, Dhcpv4Message, Dhcpv4MessageType as MessageType, Dhcpv4OpCode,
+    Dhcpv4Option as DhcpOption, Dhcpv4OptionCode as OptionCode, Dhcpv4Options,
 };
 use std::net::Ipv4Addr;
 
@@ -24,11 +24,11 @@ pub(crate) fn gen_discover(
     requested_ip: Option<Ipv4Addr>,
     hostname: &str,
     use_broadcast: bool,
-) -> DhcpV4Message {
-    let mut msg = DhcpV4Message::default();
-    msg.set_opcode(DhcpV4OpCode::BootRequest);
+) -> Dhcpv4Message {
+    let mut msg = Dhcpv4Message::default();
+    msg.set_opcode(Dhcpv4OpCode::BootRequest);
     msg.set_xid(xid);
-    let mut flags = DhcpV4Flags::default();
+    let mut flags = Dhcpv4Flags::default();
     if use_broadcast || requested_ip.is_none() {
         flags = flags.set_broadcast();
     }
@@ -52,11 +52,11 @@ pub(crate) fn gen_request(
     mac_addr: MacAddr,
     ciaddr: Ipv4Addr,
     yiaddr: Ipv4Addr,
-    mut options: DhcpV4Options,
+    mut options: Dhcpv4Options,
     hostname: &str,
-) -> DhcpV4Message {
-    let mut msg = DhcpV4Message::default();
-    msg.set_opcode(DhcpV4OpCode::BootRequest);
+) -> Dhcpv4Message {
+    let mut msg = Dhcpv4Message::default();
+    msg.set_opcode(Dhcpv4OpCode::BootRequest);
     msg.set_xid(xid);
 
     msg.set_chaddr(&mac_addr.octets());
@@ -74,9 +74,9 @@ pub(crate) fn gen_request(
 
     if ciaddr.is_unspecified() {
         options.insert(DhcpOption::RequestedIpAddress(yiaddr));
-        msg.set_flags(DhcpV4Flags::default().set_broadcast());
+        msg.set_flags(Dhcpv4Flags::default().set_broadcast());
     } else {
-        msg.set_flags(DhcpV4Flags::default());
+        msg.set_flags(Dhcpv4Flags::default());
     }
 
     *msg.opts_mut() = options;

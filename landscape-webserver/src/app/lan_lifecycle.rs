@@ -15,7 +15,7 @@ use landscape_common::domain::lan::network::{LanNetworkConfig, error::LanNetwork
 use landscape_common::domain::lan::route::StaticRouteConfig;
 use landscape_common::event::hub::IfaceEventReader;
 use landscape_common::net::MacAddr;
-use landscape_common::route::{LanIPv6RouteKey, LanRouteInfo};
+use landscape_common::route::{LanIpv6RouteKey, LanRouteInfo};
 use landscape_common::service::controller::ConfigStoreServiceController;
 use landscape_ebpf::runtime::EbpfRuntime;
 use tokio::sync::{Mutex, broadcast::error::RecvError, watch};
@@ -117,7 +117,7 @@ impl Applied {
                 std::net::IpAddr::V6(subnet) => {
                     service
                         .insert_ipv6_lan_route(
-                            LanIPv6RouteKey { iface_name: key, subnet, prefix_len: info.prefix },
+                            LanIpv6RouteKey { iface_name: key, subnet, prefix_len: info.prefix },
                             info.clone(),
                         )
                         .await

@@ -3,7 +3,7 @@ use std::net::Ipv6Addr;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::dhcpv6_config::DHCPv6ServerConfig;
+use super::dhcpv6_config::Dhcpv6ServerConfig;
 use crate::database::repository::LandscapeDBStore;
 use crate::service::manager::ServiceKeyProvider;
 use crate::utils::time::get_f64_timestamp;
@@ -11,7 +11,7 @@ use crate::utils::time::get_f64_timestamp;
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum IPv6ServiceMode {
+pub enum Ipv6ServiceMode {
     #[default]
     Slaac,
     Stateful,
@@ -139,10 +139,10 @@ pub struct LanPrefixGroupConfig {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LanIPv6ConfigV2 {
+pub struct LanIpv6Config {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub mode: IPv6ServiceMode,
+    pub mode: Ipv6ServiceMode,
     // Deprecated: the RA interval is derived from `lifetime` at runtime.
     // Removal is rollback-safe to this version because the serde default restores 300.
     #[serde(default = "default_lifetime")]
@@ -158,7 +158,7 @@ pub struct LanIPv6ConfigV2 {
     pub prefix_groups: Vec<LanPrefixGroupConfig>,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
-    pub dhcpv6: Option<DHCPv6ServerConfig>,
+    pub dhcpv6: Option<Dhcpv6ServerConfig>,
     /// When true, RA RDNSS and DHCPv6 DNS options advertise only the
     /// interface's stable link-local address instead of dynamic PD / static GUA
     /// subnet router addresses. Defaults to false for backward compatibility.
@@ -171,7 +171,7 @@ pub(crate) fn default_lifetime() -> u32 {
     300
 }
 
-impl LanIPv6ConfigV2 {
+impl LanIpv6Config {
     pub fn preferred_lifetime(&self) -> u32 {
         self.lifetime
     }
@@ -198,23 +198,23 @@ impl LanIPv6ConfigV2 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LanIPv6ServiceConfigV2 {
+pub struct LanIpv6ServiceConfig {
     pub lan_network_id: Uuid,
     pub enable: bool,
-    pub config: LanIPv6ConfigV2,
+    pub config: LanIpv6Config,
 
     #[serde(default = "get_f64_timestamp")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,
 }
 
-impl ServiceKeyProvider for LanIPv6ServiceConfigV2 {
+impl ServiceKeyProvider for LanIpv6ServiceConfig {
     fn service_key(&self) -> String {
         self.lan_network_id.to_string()
     }
 }
 
-impl LandscapeDBStore<Uuid> for LanIPv6ServiceConfigV2 {
+impl LandscapeDBStore<Uuid> for LanIpv6ServiceConfig {
     fn get_id(&self) -> Uuid {
         self.lan_network_id
     }
@@ -230,7 +230,7 @@ pub fn ra_flag_default() -> RouterFlags {
     0x40.into()
 }
 
-impl crate::database::validator::ValidatableConfig for LanIPv6ServiceConfigV2 {
+impl crate::database::validator::ValidatableConfig for LanIpv6ServiceConfig {
     fn validate(&self) -> Result<(), crate::database::ServiceConfigError> {
         self.config.validate()
     }
@@ -242,16 +242,16 @@ mod tests {
 
     #[test]
     fn default_ra_flag_matches_default_slaac_mode() {
-        let config: LanIPv6ConfigV2 = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert_eq!(config.mode, IPv6ServiceMode::Slaac);
+        let config: LanIpv6Config = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(config.mode, Ipv6ServiceMode::Slaac);
         assert!(!config.ra_flag.managed_address_config);
         assert!(config.ra_flag.other_config);
     }
 
     #[test]
     fn ra_interval_and_rdnss_lifetime_follow_configured_lifetime() {
-        let make = |lifetime| LanIPv6ConfigV2 {
-            mode: IPv6ServiceMode::Slaac,
+        let make = |lifetime| LanIpv6Config {
+            mode: Ipv6ServiceMode::Slaac,
             ad_interval: 30,
             lifetime,
             ra_flag: ra_flag_default(),
@@ -303,14 +303,14 @@ mod tests {
             }
         }"#;
 
-        let cfg: LanIPv6ConfigV2 = serde_json::from_str(legacy_json).expect("legacy json parses");
+        let cfg: LanIpv6Config = serde_json::from_str(legacy_json).expect("legacy json parses");
         assert!(!cfg.rdnss_link_local_only);
     }
 
     #[test]
     fn explicit_rdnss_link_local_only_true_is_preserved() {
         let json = r#"{"mode": "slaac", "lifetime": 300, "rdnss_link_local_only": true}"#;
-        let cfg: LanIPv6ConfigV2 = serde_json::from_str(json).expect("json parses");
+        let cfg: LanIpv6Config = serde_json::from_str(json).expect("json parses");
         assert!(cfg.rdnss_link_local_only);
     }
 }

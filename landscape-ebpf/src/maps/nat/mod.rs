@@ -7,7 +7,7 @@ use crate::bpf_error::LdEbpfResult;
 use super::{RawEbpfMapEntries, apply_raw_map_diff, diff_raw_map, snapshot_raw_map};
 
 #[derive(Debug)]
-pub struct StaticNatMappingV6Item {
+pub struct StaticNat6MappingItem {
     pub port: u16,
     pub lan_ip: Ipv6Addr,
     pub l4_protocol: u8,

@@ -6,7 +6,7 @@ use deku::writer::Writer;
 use deku::{DekuError, DekuReader, DekuWriter};
 use serde::{Deserialize, Serialize};
 
-// ─── IcmpV6Option ──────────────────────────────────────────────────────────
+// ─── Icmpv6Option ──────────────────────────────────────────────────────────
 
 /// ICMPv6 Neighbor Discovery Option (RFC 4861, Section 4.6)
 ///
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 ///   Length (1 byte, in units of 8 octets including Type + Length)
 ///   Value  (variable)
 #[derive(Debug, Clone)]
-pub enum IcmpV6Option {
+pub enum Icmpv6Option {
     /// Type 1 - Source Link-Layer Address
     SourceLinkLayerAddress { length: u8, addr: [u8; 6] },
     /// Type 2 - Target Link-Layer Address
@@ -50,18 +50,18 @@ pub enum IcmpV6Option {
 
 // ─── code() + convenience constructors ──────────────────────────────────────
 
-impl IcmpV6Option {
+impl Icmpv6Option {
     /// Returns the option type code.
     pub fn code(&self) -> u8 {
         match self {
-            IcmpV6Option::SourceLinkLayerAddress { .. } => 1,
-            IcmpV6Option::TargetLinkLayerAddress { .. } => 2,
-            IcmpV6Option::PrefixInformation { .. } => 3,
-            IcmpV6Option::MTU { .. } => 5,
-            IcmpV6Option::AdvertisementInterval { .. } => 7,
-            IcmpV6Option::RouteInformation { .. } => 24,
-            IcmpV6Option::RecursiveDNSServer { .. } => 25,
-            IcmpV6Option::Unknown { code, .. } => *code,
+            Icmpv6Option::SourceLinkLayerAddress { .. } => 1,
+            Icmpv6Option::TargetLinkLayerAddress { .. } => 2,
+            Icmpv6Option::PrefixInformation { .. } => 3,
+            Icmpv6Option::MTU { .. } => 5,
+            Icmpv6Option::AdvertisementInterval { .. } => 7,
+            Icmpv6Option::RouteInformation { .. } => 24,
+            Icmpv6Option::RecursiveDNSServer { .. } => 25,
+            Icmpv6Option::Unknown { code, .. } => *code,
         }
     }
 
@@ -127,7 +127,7 @@ impl IcmpV6Option {
 
 // ─── DekuReader ─────────────────────────────────────────────────────────────
 
-impl<'a> DekuReader<'a> for IcmpV6Option {
+impl<'a> DekuReader<'a> for Icmpv6Option {
     fn from_reader_with_ctx<R: std::io::Read + std::io::Seek>(
         reader: &mut Reader<R>,
         _ctx: (),
@@ -144,7 +144,7 @@ impl<'a> DekuReader<'a> for IcmpV6Option {
                 for _ in 0..skip {
                     let _ = u8::from_reader_with_ctx(reader, Endian::Big)?;
                 }
-                Ok(IcmpV6Option::SourceLinkLayerAddress { length, addr })
+                Ok(Icmpv6Option::SourceLinkLayerAddress { length, addr })
             }
             2 => {
                 // TargetLinkLayerAddress: 6-byte MAC
@@ -153,7 +153,7 @@ impl<'a> DekuReader<'a> for IcmpV6Option {
                 for _ in 0..skip {
                     let _ = u8::from_reader_with_ctx(reader, Endian::Big)?;
                 }
-                Ok(IcmpV6Option::TargetLinkLayerAddress { length, addr })
+                Ok(Icmpv6Option::TargetLinkLayerAddress { length, addr })
             }
             3 => {
                 // PrefixInformation: 30 bytes payload
@@ -163,7 +163,7 @@ impl<'a> DekuReader<'a> for IcmpV6Option {
                 let preferred_lifetime = u32::from_reader_with_ctx(reader, Endian::Big)?;
                 let reserved2 = u32::from_reader_with_ctx(reader, Endian::Big)?;
                 let prefix = <[u8; 16]>::from_reader_with_ctx(reader, Endian::Big)?;
-                Ok(IcmpV6Option::PrefixInformation {
+                Ok(Icmpv6Option::PrefixInformation {
                     length,
                     prefix_length,
                     flags,
@@ -177,13 +177,13 @@ impl<'a> DekuReader<'a> for IcmpV6Option {
                 // MTU: reserved(2) + mtu(4) = 6 bytes
                 let reserved = u16::from_reader_with_ctx(reader, Endian::Big)?;
                 let mtu = u32::from_reader_with_ctx(reader, Endian::Big)?;
-                Ok(IcmpV6Option::MTU { length, reserved, mtu })
+                Ok(Icmpv6Option::MTU { length, reserved, mtu })
             }
             7 => {
                 // AdvertisementInterval: reserved(2) + interval(4) = 6 bytes
                 let reserved = u16::from_reader_with_ctx(reader, Endian::Big)?;
                 let interval = u32::from_reader_with_ctx(reader, Endian::Big)?;
-                Ok(IcmpV6Option::AdvertisementInterval { length, reserved, interval })
+                Ok(Icmpv6Option::AdvertisementInterval { length, reserved, interval })
             }
             24 => {
                 // RouteInformation: prefix_length(1) + flags(1) + route_lifetime(4) + prefix(var)
@@ -195,7 +195,7 @@ impl<'a> DekuReader<'a> for IcmpV6Option {
                 for byte in prefix.iter_mut() {
                     *byte = u8::from_reader_with_ctx(reader, Endian::Big)?;
                 }
-                Ok(IcmpV6Option::RouteInformation {
+                Ok(Icmpv6Option::RouteInformation {
                     length,
                     prefix_length,
                     flags,
@@ -212,14 +212,14 @@ impl<'a> DekuReader<'a> for IcmpV6Option {
                 for byte in addresses.iter_mut() {
                     *byte = u8::from_reader_with_ctx(reader, Endian::Big)?;
                 }
-                Ok(IcmpV6Option::RecursiveDNSServer { length, reserved, lifetime, addresses })
+                Ok(Icmpv6Option::RecursiveDNSServer { length, reserved, lifetime, addresses })
             }
             code => {
                 let mut data = vec![0u8; data_len];
                 for byte in data.iter_mut() {
                     *byte = u8::from_reader_with_ctx(reader, Endian::Big)?;
                 }
-                Ok(IcmpV6Option::Unknown { code, length, data })
+                Ok(Icmpv6Option::Unknown { code, length, data })
             }
         }
     }
@@ -227,24 +227,24 @@ impl<'a> DekuReader<'a> for IcmpV6Option {
 
 // ─── DekuWriter ─────────────────────────────────────────────────────────────
 
-impl DekuWriter for IcmpV6Option {
+impl DekuWriter for Icmpv6Option {
     fn to_writer<W: std::io::Write + std::io::Seek>(
         &self,
         writer: &mut Writer<W>,
         _ctx: (),
     ) -> Result<(), DekuError> {
         match self {
-            IcmpV6Option::SourceLinkLayerAddress { length, addr } => {
+            Icmpv6Option::SourceLinkLayerAddress { length, addr } => {
                 1u8.to_writer(writer, Endian::Big)?;
                 length.to_writer(writer, Endian::Big)?;
                 writer.write_bytes(addr)?;
             }
-            IcmpV6Option::TargetLinkLayerAddress { length, addr } => {
+            Icmpv6Option::TargetLinkLayerAddress { length, addr } => {
                 2u8.to_writer(writer, Endian::Big)?;
                 length.to_writer(writer, Endian::Big)?;
                 writer.write_bytes(addr)?;
             }
-            IcmpV6Option::PrefixInformation {
+            Icmpv6Option::PrefixInformation {
                 length,
                 prefix_length,
                 flags,
@@ -262,19 +262,19 @@ impl DekuWriter for IcmpV6Option {
                 reserved2.to_writer(writer, Endian::Big)?;
                 writer.write_bytes(prefix)?;
             }
-            IcmpV6Option::MTU { length, reserved, mtu } => {
+            Icmpv6Option::MTU { length, reserved, mtu } => {
                 5u8.to_writer(writer, Endian::Big)?;
                 length.to_writer(writer, Endian::Big)?;
                 reserved.to_writer(writer, Endian::Big)?;
                 mtu.to_writer(writer, Endian::Big)?;
             }
-            IcmpV6Option::AdvertisementInterval { length, reserved, interval } => {
+            Icmpv6Option::AdvertisementInterval { length, reserved, interval } => {
                 7u8.to_writer(writer, Endian::Big)?;
                 length.to_writer(writer, Endian::Big)?;
                 reserved.to_writer(writer, Endian::Big)?;
                 interval.to_writer(writer, Endian::Big)?;
             }
-            IcmpV6Option::RouteInformation {
+            Icmpv6Option::RouteInformation {
                 length,
                 prefix_length,
                 flags,
@@ -288,14 +288,14 @@ impl DekuWriter for IcmpV6Option {
                 route_lifetime.to_writer(writer, Endian::Big)?;
                 writer.write_bytes(prefix)?;
             }
-            IcmpV6Option::RecursiveDNSServer { length, reserved, lifetime, addresses } => {
+            Icmpv6Option::RecursiveDNSServer { length, reserved, lifetime, addresses } => {
                 25u8.to_writer(writer, Endian::Big)?;
                 length.to_writer(writer, Endian::Big)?;
                 reserved.to_writer(writer, Endian::Big)?;
                 lifetime.to_writer(writer, Endian::Big)?;
                 writer.write_bytes(addresses)?;
             }
-            IcmpV6Option::Unknown { code, length, data } => {
+            Icmpv6Option::Unknown { code, length, data } => {
                 code.to_writer(writer, Endian::Big)?;
                 length.to_writer(writer, Endian::Big)?;
                 writer.write_bytes(data)?;
@@ -305,50 +305,50 @@ impl DekuWriter for IcmpV6Option {
     }
 }
 
-// ─── IcmpV6Options (sorted collection) ─────────────────────────────────────
+// ─── Icmpv6Options (sorted collection) ─────────────────────────────────────
 
 #[derive(Debug, Clone, Default)]
-pub struct IcmpV6Options(pub(crate) Vec<IcmpV6Option>);
+pub struct Icmpv6Options(pub(crate) Vec<Icmpv6Option>);
 
-impl IcmpV6Options {
+impl Icmpv6Options {
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Insert an option, maintaining sort order by code.
-    pub fn insert(&mut self, opt: IcmpV6Option) {
+    pub fn insert(&mut self, opt: Icmpv6Option) {
         let i = self.0.partition_point(|x| x.code() < opt.code());
         self.0.insert(i, opt);
     }
 
     /// Get the first option matching this type code.
-    pub fn get(&self, code: u8) -> Option<&IcmpV6Option> {
+    pub fn get(&self, code: u8) -> Option<&Icmpv6Option> {
         self.0.iter().find(|x| x.code() == code)
     }
 
     /// Get all options matching this type code.
-    pub fn get_all(&self, code: u8) -> Vec<&IcmpV6Option> {
+    pub fn get_all(&self, code: u8) -> Vec<&Icmpv6Option> {
         self.0.iter().filter(|x| x.code() == code).collect()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &IcmpV6Option> {
+    pub fn iter(&self) -> impl Iterator<Item = &Icmpv6Option> {
         self.0.iter()
     }
 }
 
-impl IntoIterator for IcmpV6Options {
-    type Item = IcmpV6Option;
+impl IntoIterator for Icmpv6Options {
+    type Item = Icmpv6Option;
     type IntoIter = std::vec::IntoIter<Self::Item>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
     }
 }
 
-impl FromIterator<IcmpV6Option> for IcmpV6Options {
-    fn from_iter<T: IntoIterator<Item = IcmpV6Option>>(iter: T) -> Self {
+impl FromIterator<Icmpv6Option> for Icmpv6Options {
+    fn from_iter<T: IntoIterator<Item = Icmpv6Option>>(iter: T) -> Self {
         let mut opts: Vec<_> = iter.into_iter().collect();
         opts.sort_by_key(|o| o.code());
-        IcmpV6Options(opts)
+        Icmpv6Options(opts)
     }
 }
 
@@ -394,9 +394,9 @@ impl PrefixInformation {
     }
 }
 
-impl From<PrefixInformation> for IcmpV6Option {
+impl From<PrefixInformation> for Icmpv6Option {
     fn from(pi: PrefixInformation) -> Self {
-        IcmpV6Option::PrefixInformation {
+        Icmpv6Option::PrefixInformation {
             length: 4,
             prefix_length: pi.prefix_length,
             flags: pi.flags,
@@ -427,9 +427,9 @@ impl RouteInformation {
     }
 }
 
-impl From<RouteInformation> for IcmpV6Option {
+impl From<RouteInformation> for Icmpv6Option {
     fn from(ri: RouteInformation) -> Self {
-        IcmpV6Option::RouteInformation {
+        Icmpv6Option::RouteInformation {
             length: 3,
             prefix_length: ri.prefix_length,
             flags: ri.flags,
@@ -445,20 +445,20 @@ mod tests {
 
     #[test]
     fn test_option_code() {
-        assert_eq!(IcmpV6Option::source_link_layer_address(&[1, 2, 3, 4, 5, 6]).code(), 1);
-        assert_eq!(IcmpV6Option::mtu(1500).code(), 5);
+        assert_eq!(Icmpv6Option::source_link_layer_address(&[1, 2, 3, 4, 5, 6]).code(), 1);
+        assert_eq!(Icmpv6Option::mtu(1500).code(), 5);
         assert_eq!(
-            IcmpV6Option::prefix_information(64, 600, 300, Ipv6Addr::UNSPECIFIED, true).code(),
+            Icmpv6Option::prefix_information(64, 600, 300, Ipv6Addr::UNSPECIFIED, true).code(),
             3
         );
     }
 
     #[test]
     fn test_options_insert_sorted() {
-        let mut opts = IcmpV6Options::new();
-        opts.insert(IcmpV6Option::mtu(1500)); // code 5
-        opts.insert(IcmpV6Option::source_link_layer_address(&[0; 6])); // code 1
-        opts.insert(IcmpV6Option::advertisement_interval(60_000)); // code 7
+        let mut opts = Icmpv6Options::new();
+        opts.insert(Icmpv6Option::mtu(1500)); // code 5
+        opts.insert(Icmpv6Option::source_link_layer_address(&[0; 6])); // code 1
+        opts.insert(Icmpv6Option::advertisement_interval(60_000)); // code 7
 
         let codes: Vec<u8> = opts.iter().map(|o| o.code()).collect();
         assert_eq!(codes, vec![1, 5, 7]);
@@ -466,15 +466,15 @@ mod tests {
 
     #[test]
     fn test_options_get() {
-        let mut opts = IcmpV6Options::new();
-        opts.insert(IcmpV6Option::mtu(1500));
+        let mut opts = Icmpv6Options::new();
+        opts.insert(Icmpv6Option::mtu(1500));
         assert!(opts.get(5).is_some());
         assert!(opts.get(1).is_none());
     }
 
     #[test]
     fn test_roundtrip_source_link_layer_address() {
-        let opt = IcmpV6Option::source_link_layer_address(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        let opt = Icmpv6Option::source_link_layer_address(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
 
         // Write
         let mut buf = std::io::Cursor::new(Vec::new());
@@ -486,10 +486,10 @@ mod tests {
         // Read
         let mut cursor = std::io::Cursor::new(bytes.as_slice());
         let mut reader = Reader::new(&mut cursor);
-        let decoded = IcmpV6Option::from_reader_with_ctx(&mut reader, ()).unwrap();
+        let decoded = Icmpv6Option::from_reader_with_ctx(&mut reader, ()).unwrap();
 
         assert_eq!(decoded.code(), 1);
-        if let IcmpV6Option::SourceLinkLayerAddress { addr, .. } = decoded {
+        if let Icmpv6Option::SourceLinkLayerAddress { addr, .. } = decoded {
             assert_eq!(addr, [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
         } else {
             panic!("Expected SourceLinkLayerAddress");
@@ -499,7 +499,7 @@ mod tests {
     #[test]
     fn test_roundtrip_prefix_information() {
         let prefix = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0);
-        let opt = IcmpV6Option::prefix_information(64, 600, 300, prefix, true);
+        let opt = Icmpv6Option::prefix_information(64, 600, 300, prefix, true);
 
         let mut buf = std::io::Cursor::new(Vec::new());
         let mut writer = Writer::new(&mut buf);
@@ -511,9 +511,9 @@ mod tests {
 
         let mut cursor = std::io::Cursor::new(bytes.as_slice());
         let mut reader = Reader::new(&mut cursor);
-        let decoded = IcmpV6Option::from_reader_with_ctx(&mut reader, ()).unwrap();
+        let decoded = Icmpv6Option::from_reader_with_ctx(&mut reader, ()).unwrap();
 
-        if let IcmpV6Option::PrefixInformation {
+        if let Icmpv6Option::PrefixInformation {
             prefix_length,
             flags,
             valid_lifetime,
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn test_roundtrip_mtu() {
-        let opt = IcmpV6Option::mtu(1500);
+        let opt = Icmpv6Option::mtu(1500);
 
         let mut buf = std::io::Cursor::new(Vec::new());
         let mut writer = Writer::new(&mut buf);
@@ -546,9 +546,9 @@ mod tests {
 
         let mut cursor = std::io::Cursor::new(bytes.as_slice());
         let mut reader = Reader::new(&mut cursor);
-        let decoded = IcmpV6Option::from_reader_with_ctx(&mut reader, ()).unwrap();
+        let decoded = Icmpv6Option::from_reader_with_ctx(&mut reader, ()).unwrap();
 
-        if let IcmpV6Option::MTU { mtu, .. } = decoded {
+        if let Icmpv6Option::MTU { mtu, .. } = decoded {
             assert_eq!(mtu, 1500);
         } else {
             panic!("Expected MTU");
@@ -559,14 +559,14 @@ mod tests {
     fn test_from_prefix_information() {
         let pi =
             PrefixInformation::new(64, 600, 300, Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0));
-        let opt: IcmpV6Option = pi.into();
+        let opt: Icmpv6Option = pi.into();
         assert_eq!(opt.code(), 3);
     }
 
     #[test]
     fn test_roundtrip_route_information_zero_lifetime() {
         let prefix = Ipv6Addr::new(0x2001, 0xdb8, 0x1, 0, 0, 0, 0, 0);
-        let opt = IcmpV6Option::route_information_with_lifetime(64, 0, prefix);
+        let opt = Icmpv6Option::route_information_with_lifetime(64, 0, prefix);
 
         let mut buf = std::io::Cursor::new(Vec::new());
         let mut writer = Writer::new(&mut buf);
@@ -577,10 +577,10 @@ mod tests {
         assert_eq!(bytes.len(), 24);
         let mut cursor = std::io::Cursor::new(bytes.as_slice());
         let mut reader = Reader::new(&mut cursor);
-        let decoded = IcmpV6Option::from_reader_with_ctx(&mut reader, ()).unwrap();
+        let decoded = Icmpv6Option::from_reader_with_ctx(&mut reader, ()).unwrap();
 
         match decoded {
-            IcmpV6Option::RouteInformation {
+            Icmpv6Option::RouteInformation {
                 prefix_length,
                 route_lifetime,
                 prefix: decoded_prefix,

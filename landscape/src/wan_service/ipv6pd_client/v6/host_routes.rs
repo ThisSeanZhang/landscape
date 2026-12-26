@@ -2,7 +2,7 @@ use std::{collections::HashMap, net::Ipv6Addr, time::Duration};
 
 use landscape_common::{
     net::MacAddr,
-    route::{LanIPv6RouteKey, LanRouteInfo, LanRouteMode},
+    route::{LanIpv6RouteKey, LanRouteInfo, LanRouteMode},
 };
 use tokio::time::Instant;
 
@@ -22,8 +22,8 @@ pub(super) struct WanHostRoutes<'a> {
     valid_until: HashMap<Ipv6Addr, Instant>,
 }
 
-fn key(iface: &str, addr: Ipv6Addr) -> LanIPv6RouteKey {
-    LanIPv6RouteKey {
+fn key(iface: &str, addr: Ipv6Addr) -> LanIpv6RouteKey {
+    LanIpv6RouteKey {
         iface_name: iface.to_owned(),
         subnet: addr,
         prefix_len: 128,
@@ -116,7 +116,7 @@ mod tests {
         let iface = "wan0";
         let a: Ipv6Addr = "2001:db8:1::42".parse().unwrap();
         let b: Ipv6Addr = "2001:db8:2::42".parse().unwrap();
-        let lan_key = LanIPv6RouteKey {
+        let lan_key = LanIpv6RouteKey {
             iface_name: "lan0".into(),
             subnet: "2001:db8:1::".parse().unwrap(),
             prefix_len: 64,

@@ -7,25 +7,24 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::domain::static_nat::config6::{
-    StaticNatMappingV6Config, StaticNatMappingV6RuntimeConfig, StaticNatV6Target,
+    StaticNat6MappingConfig, StaticNat6MappingRuntimeConfig, StaticNat6Target,
 };
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction};
 
 use super::entity::{
-    StaticNatMappingV6ConfigActiveModel, StaticNatMappingV6ConfigEntity,
-    StaticNatMappingV6ConfigModel,
+    StaticNat6MappingConfigActiveModel, StaticNat6MappingConfigEntity, StaticNat6MappingConfigModel,
 };
 use crate::DBId;
 use crate::enrolled_device::repository::find_devices_by_ids;
 use crate::validator::{RepoValidator, reject};
 
 #[derive(Clone)]
-pub struct StaticNatMappingV6Repository {
+pub struct StaticNat6MappingRepository {
     db: DatabaseConnection,
 }
 
-impl StaticNatMappingV6Repository {
+impl StaticNat6MappingRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
@@ -34,8 +33,8 @@ impl StaticNatMappingV6Repository {
         &self,
         wan_iid: u64,
         dynamic_device_ipv6s: &HashMap<DBId, HashSet<Ipv6Addr>>,
-    ) -> Result<Vec<StaticNatMappingV6RuntimeConfig>, DbError> {
-        let configs: Vec<StaticNatMappingV6Config> = self.list().await?;
+    ) -> Result<Vec<StaticNat6MappingRuntimeConfig>, DbError> {
+        let configs: Vec<StaticNat6MappingConfig> = self.list().await?;
 
         Ok(configs
             .into_iter()
@@ -49,11 +48,11 @@ impl StaticNatMappingV6Repository {
 
 async fn load_devices_for_configs<C: ConnectionTrait>(
     db: &C,
-    configs: &[StaticNatMappingV6Config],
+    configs: &[StaticNat6MappingConfig],
 ) -> Result<HashMap<DBId, EnrolledDevice>, DbError> {
     let mut device_ids = HashSet::new();
     for config in configs {
-        if let Some(StaticNatV6Target::Device { device_ids: ids }) = config.lan_target.as_ref() {
+        if let Some(StaticNat6Target::Device { device_ids: ids }) = config.lan_target.as_ref() {
             device_ids.extend(ids);
         }
     }
@@ -62,11 +61,11 @@ async fn load_devices_for_configs<C: ConnectionTrait>(
 
 async fn validate_runtime_target_v6<C: ConnectionTrait>(
     db: &C,
-    config: &StaticNatMappingV6Config,
+    config: &StaticNat6MappingConfig,
 ) -> Result<(), DbError> {
     let devices = load_devices_for_configs(db, std::slice::from_ref(config)).await?;
 
-    if let Some(StaticNatV6Target::Device { device_ids }) = config.lan_target.as_ref()
+    if let Some(StaticNat6Target::Device { device_ids }) = config.lan_target.as_ref()
         && config.enable
         && !config.l4_protocols.is_empty()
     {
@@ -81,14 +80,14 @@ async fn validate_runtime_target_v6<C: ConnectionTrait>(
 }
 
 fn resolve_static_nat_mapping_v6_configs(
-    config: StaticNatMappingV6Config,
+    config: StaticNat6MappingConfig,
     dynamic_device_ipv6s: &HashMap<DBId, HashSet<Ipv6Addr>>,
     wan_iid: u64,
-) -> Vec<StaticNatMappingV6RuntimeConfig> {
+) -> Vec<StaticNat6MappingRuntimeConfig> {
     let lan_ipv6s = resolve_static_nat_v6_targets(&config, dynamic_device_ipv6s, wan_iid);
     lan_ipv6s
         .into_iter()
-        .map(|lan_ipv6| StaticNatMappingV6RuntimeConfig {
+        .map(|lan_ipv6| StaticNat6MappingRuntimeConfig {
             port_config: config.port_config.clone(),
             lan_ipv6,
             l4_protocols: config.l4_protocols.clone(),
@@ -97,17 +96,17 @@ fn resolve_static_nat_mapping_v6_configs(
 }
 
 fn resolve_static_nat_v6_targets(
-    config: &StaticNatMappingV6Config,
+    config: &StaticNat6MappingConfig,
     dynamic_device_ipv6s: &HashMap<DBId, HashSet<Ipv6Addr>>,
     wan_iid: u64,
 ) -> Vec<Ipv6Addr> {
     let local_address = Ipv6Addr::from(wan_iid as u128);
     match config.lan_target.as_ref() {
-        Some(StaticNatV6Target::Address { ipv6 }) if ipv6.is_unspecified() => vec![local_address],
-        Some(StaticNatV6Target::Address { ipv6 }) if ipv6.is_unique_local() => vec![*ipv6],
-        Some(StaticNatV6Target::Address { ipv6 }) => vec![suffix_only_addr(*ipv6)],
-        Some(StaticNatV6Target::Local) => vec![local_address],
-        Some(StaticNatV6Target::Device { device_ids }) => {
+        Some(StaticNat6Target::Address { ipv6 }) if ipv6.is_unspecified() => vec![local_address],
+        Some(StaticNat6Target::Address { ipv6 }) if ipv6.is_unique_local() => vec![*ipv6],
+        Some(StaticNat6Target::Address { ipv6 }) => vec![suffix_only_addr(*ipv6)],
+        Some(StaticNat6Target::Local) => vec![local_address],
+        Some(StaticNat6Target::Device { device_ids }) => {
             resolve_device_ipv6s(device_ids, dynamic_device_ipv6s)
         }
         None => vec![],
@@ -161,24 +160,24 @@ fn suffix_only_addr(ip: Ipv6Addr) -> Ipv6Addr {
 }
 
 crate::impl_repository!(
-    StaticNatMappingV6Repository,
-    StaticNatMappingV6ConfigModel,
-    StaticNatMappingV6ConfigEntity,
-    StaticNatMappingV6ConfigActiveModel,
-    StaticNatMappingV6Config,
+    StaticNat6MappingRepository,
+    StaticNat6MappingConfigModel,
+    StaticNat6MappingConfigEntity,
+    StaticNat6MappingConfigActiveModel,
+    StaticNat6MappingConfig,
     DBId
 );
 
 #[async_trait::async_trait]
-impl RepoValidator<StaticNatMappingV6Config> for StaticNatMappingV6Repository {
-    fn missing(&self, config: &StaticNatMappingV6Config) -> DbError {
+impl RepoValidator<StaticNat6MappingConfig> for StaticNat6MappingRepository {
+    fn missing(&self, config: &StaticNat6MappingConfig) -> DbError {
         reject(StaticNatConfigError::NotFound(config.id))
     }
 
     async fn check_zone(
         &self,
         _txn: &DatabaseTransaction,
-        _config: &StaticNatMappingV6Config,
+        _config: &StaticNat6MappingConfig,
     ) -> Result<(), DbError> {
         Ok(())
     }
@@ -186,7 +185,7 @@ impl RepoValidator<StaticNatMappingV6Config> for StaticNatMappingV6Repository {
     async fn normalize(
         &self,
         txn: &DatabaseTransaction,
-        config: &mut StaticNatMappingV6Config,
+        config: &mut StaticNat6MappingConfig,
     ) -> Result<(), DbError> {
         crate::wan_link::repository::resolve_wan_link_binding(
             txn,
@@ -200,7 +199,7 @@ impl RepoValidator<StaticNatMappingV6Config> for StaticNatMappingV6Repository {
     async fn validate_snapshot(
         &self,
         txn: &DatabaseTransaction,
-        config: &StaticNatMappingV6Config,
+        config: &StaticNat6MappingConfig,
     ) -> Result<(), DbError> {
         validate_runtime_target_v6(txn, config).await
     }
@@ -209,18 +208,18 @@ impl RepoValidator<StaticNatMappingV6Config> for StaticNatMappingV6Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use landscape_common::domain::static_nat::config6::StaticNatV6PortConfig;
+    use landscape_common::domain::static_nat::config6::StaticNat6PortConfig;
     use sea_orm::prelude::Uuid;
 
-    fn config(target: StaticNatV6Target) -> StaticNatMappingV6Config {
-        StaticNatMappingV6Config {
+    fn config(target: StaticNat6Target) -> StaticNat6MappingConfig {
+        StaticNat6MappingConfig {
             id: Uuid::new_v4(),
             name: None,
             enable: true,
             remark: String::new(),
             wan_link_id: None,
             wan_iface_name: None,
-            port_config: StaticNatV6PortConfig::Ports { ports: vec![53] },
+            port_config: StaticNat6PortConfig::Ports { ports: vec![53] },
             lan_target: Some(target),
             l4_protocols: vec![17],
             update_at: 0.0,
@@ -249,7 +248,7 @@ mod tests {
     }
 
     fn resolve(
-        target: StaticNatV6Target,
+        target: StaticNat6Target,
         cache: &HashMap<DBId, HashSet<Ipv6Addr>>,
     ) -> Vec<Ipv6Addr> {
         resolve_static_nat_v6_targets(&config(target), cache, 0)
@@ -260,8 +259,7 @@ mod tests {
         let wan_iid = 0x1234_5678_9abc_def0;
         let expected = Ipv6Addr::from(wan_iid as u128);
 
-        for target in [StaticNatV6Target::Local, StaticNatV6Target::address(Ipv6Addr::UNSPECIFIED)]
-        {
+        for target in [StaticNat6Target::Local, StaticNat6Target::address(Ipv6Addr::UNSPECIFIED)] {
             assert_eq!(
                 resolve_static_nat_v6_targets(&config(target), &HashMap::new(), wan_iid),
                 vec![expected]
@@ -272,20 +270,20 @@ mod tests {
     #[test]
     fn suffix_only_address_is_not_replaced_by_wan_iid() {
         let target = "::1234".parse().unwrap();
-        assert_eq!(resolve(StaticNatV6Target::address(target), &HashMap::new()), vec![target]);
+        assert_eq!(resolve(StaticNat6Target::address(target), &HashMap::new()), vec![target]);
     }
 
     #[test]
     fn ula_address_target_keeps_its_prefix() {
         let target = ula(0x1234);
-        assert_eq!(resolve(StaticNatV6Target::address(target), &HashMap::new()), vec![target]);
+        assert_eq!(resolve(StaticNat6Target::address(target), &HashMap::new()), vec![target]);
     }
 
     #[test]
     fn gua_address_target_uses_zero_prefix() {
         let target = gua(0x1234);
         assert_eq!(
-            resolve(StaticNatV6Target::address(target), &HashMap::new()),
+            resolve(StaticNat6Target::address(target), &HashMap::new()),
             vec![suffix_only(0x1234)]
         );
     }
@@ -296,7 +294,7 @@ mod tests {
         let cache = cache(vec![(device_id, vec![gua(0x100), ula(0x100)])]);
 
         assert_eq!(
-            resolve(StaticNatV6Target::Device { device_ids: vec![device_id] }, &cache),
+            resolve(StaticNat6Target::Device { device_ids: vec![device_id] }, &cache),
             vec![ula(0x100)]
         );
     }
@@ -307,7 +305,7 @@ mod tests {
         let cache = cache(vec![(device_id, vec![gua(0x100)])]);
 
         assert_eq!(
-            resolve(StaticNatV6Target::Device { device_ids: vec![device_id] }, &cache),
+            resolve(StaticNat6Target::Device { device_ids: vec![device_id] }, &cache),
             vec![suffix_only(0x100)]
         );
     }
@@ -318,7 +316,7 @@ mod tests {
         let cache = cache(vec![(device_id, vec![ula(0x100), gua(0x200)])]);
 
         assert_eq!(
-            resolve(StaticNatV6Target::Device { device_ids: vec![device_id] }, &cache),
+            resolve(StaticNat6Target::Device { device_ids: vec![device_id] }, &cache),
             vec![ula(0x100), suffix_only(0x200)]
         );
     }
@@ -331,7 +329,7 @@ mod tests {
         let cache = cache(vec![(device_id, vec![higher, lower])]);
 
         assert_eq!(
-            resolve(StaticNatV6Target::Device { device_ids: vec![device_id] }, &cache),
+            resolve(StaticNat6Target::Device { device_ids: vec![device_id] }, &cache),
             vec![lower]
         );
     }
@@ -343,7 +341,7 @@ mod tests {
         let cache = cache(vec![(first, vec![ula(0x100)]), (second, vec![gua(0x100), gua(0x200)])]);
 
         assert_eq!(
-            resolve(StaticNatV6Target::Device { device_ids: vec![first, second] }, &cache),
+            resolve(StaticNat6Target::Device { device_ids: vec![first, second] }, &cache),
             vec![ula(0x100), suffix_only(0x200)]
         );
     }
@@ -354,7 +352,7 @@ mod tests {
         let cache = cache(vec![]);
 
         assert_eq!(
-            resolve(StaticNatV6Target::Device { device_ids: vec![device_id] }, &cache),
+            resolve(StaticNat6Target::Device { device_ids: vec![device_id] }, &cache),
             Vec::<Ipv6Addr>::new()
         );
     }
@@ -366,7 +364,7 @@ mod tests {
         let cache = cache(vec![(selected, vec![ula(0x100)]), (other, vec![ula(0x200)])]);
 
         assert_eq!(
-            resolve(StaticNatV6Target::Device { device_ids: vec![selected] }, &cache),
+            resolve(StaticNat6Target::Device { device_ids: vec![selected] }, &cache),
             vec![ula(0x100)]
         );
     }

@@ -241,13 +241,13 @@ async fn https_verifies_certificate_and_preserves_hostname_with_custom_resolutio
 
 #[tokio::test]
 async fn portal_without_wan_dns_skips_names_but_allows_literals_and_host_overrides() {
-    use landscape_common::domain::wan::link::{SessionIface, WanV4Lease};
+    use landscape_common::domain::wan::link::{SessionIface, WanIpv4Lease};
 
     let addr = serve(Router::new().route("/", get(|| async { "ok" }))).await;
     let (link, _) = LinkStateHandle::new(None);
     link.session_up(
         SessionIface::new(1, "lo", None),
-        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+        Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let client =
         WanHttpClient::for_portal(&link, 0, &[], Some(("portal.test", Ipv4Addr::LOCALHOST)))
@@ -262,11 +262,11 @@ async fn portal_without_wan_dns_skips_names_but_allows_literals_and_host_overrid
 
 #[tokio::test]
 async fn lease_revocation_permanently_invalidates_pooled_client() {
-    use landscape_common::domain::wan::link::{SessionIface, WanV4Lease};
+    use landscape_common::domain::wan::link::{SessionIface, WanIpv4Lease};
     let addr = serve(Router::new().route("/", get(|| async { "ok" }))).await;
     let url = format!("http://{addr}/");
     let (link, _) = LinkStateHandle::new(None);
-    let lease = Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST));
+    let lease = Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST));
     link.session_up(SessionIface::new(1, "lo", None), lease);
     let client = WanHttpClient::for_link(&link, 0).unwrap();
     link.set_v4_lease(lease);
@@ -279,7 +279,7 @@ async fn lease_revocation_permanently_invalidates_pooled_client() {
 
 #[tokio::test]
 async fn link_bound_client_enforces_session_epoch_across_literals_overrides_pool_and_inflight() {
-    use landscape_common::domain::wan::link::{SessionIface, WanV4Lease};
+    use landscape_common::domain::wan::link::{SessionIface, WanIpv4Lease};
 
     let app = Router::new().route("/fast", get(|| async { "ok" })).route(
         "/slow",
@@ -294,7 +294,7 @@ async fn link_bound_client_enforces_session_epoch_across_literals_overrides_pool
     let (link, _) = LinkStateHandle::new(None);
     link.session_up(
         SessionIface::new(1, "lo", None),
-        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+        Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
 
     // IP literal host_override must be rejected instead of silently ignored.
@@ -328,7 +328,7 @@ async fn link_bound_client_enforces_session_epoch_across_literals_overrides_pool
     link.session_down();
     link.session_up(
         SessionIface::new(1, "lo", None),
-        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+        Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     assert!(matches!(inflight.await.unwrap(), Err(WanHttpError::SessionChanged)));
 

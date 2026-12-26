@@ -1,6 +1,6 @@
 use bytes::BytesMut;
 use landscape_common::net_proto::NetProtoCodec;
-use landscape_common::net_proto::udp::dhcp::DhcpV4Message;
+use landscape_common::net_proto::udp::dhcp::Dhcpv4Message;
 use std::net::Ipv4Addr;
 
 pub(crate) fn build_raw_frame(
@@ -9,7 +9,7 @@ pub(crate) fn build_raw_frame(
     dest_ip: Ipv4Addr,
     source_port: u16,
     dest_port: u16,
-    msg: &DhcpV4Message,
+    msg: &Dhcpv4Message,
 ) -> std::io::Result<Vec<u8>> {
     let mut payload = BytesMut::new();
     msg.encode(&mut payload).map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -25,7 +25,7 @@ pub(crate) fn decode_raw_frame(
     buf: &[u8],
     client_port: u16,
     server_port: u16,
-) -> Option<DhcpV4Message> {
+) -> Option<Dhcpv4Message> {
     if buf.is_empty() {
         return None;
     }
@@ -37,7 +37,7 @@ pub(crate) fn decode_raw_frame(
         return None;
     }
     let mut payload = BytesMut::from(headers.payload.slice());
-    match DhcpV4Message::decode(&mut payload) {
+    match Dhcpv4Message::decode(&mut payload) {
         Ok(Some(msg)) => Some(msg),
         _ => None,
     }
@@ -47,11 +47,11 @@ pub(crate) fn decode_raw_frame(
 mod tests {
     use super::*;
 
-    fn sample_msg() -> DhcpV4Message {
-        let mut msg = DhcpV4Message::default();
+    fn sample_msg() -> Dhcpv4Message {
+        let mut msg = Dhcpv4Message::default();
         msg.set_xid(0x1234_5678);
-        msg.opts_mut().insert(landscape_common::net_proto::dhcp::DhcpV4Option::MessageType(
-            landscape_common::net_proto::dhcp::DhcpV4MessageType::Discover,
+        msg.opts_mut().insert(landscape_common::net_proto::dhcp::Dhcpv4Option::MessageType(
+            landscape_common::net_proto::dhcp::Dhcpv4MessageType::Discover,
         ));
         msg
     }

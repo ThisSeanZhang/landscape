@@ -18,7 +18,7 @@ use crate::repository::{TryFromModel, decode_json};
 use crate::validator::{RepoValidator, reject};
 use crate::wan_link::entity as wan;
 use crate::{
-    dhcp_v4_server::entity as dhcp, enrolled_device::entity as device, lan_ipv6_v2::entity as ipv6,
+    dhcp_v4_server::entity as dhcp, enrolled_device::entity as device, lan_ipv6::entity as ipv6,
     static_route::entity as route,
 };
 
@@ -567,11 +567,11 @@ pub(crate) async fn pd_parent_references(
     db: &impl sea_orm::ConnectionTrait,
     link: DBId,
 ) -> Result<Vec<String>, DbError> {
-    use landscape_common::domain::lan::ipv6::{LanIPv6ServiceConfigV2, PrefixParentSource};
+    use landscape_common::domain::lan::ipv6::{LanIpv6ServiceConfig, PrefixParentSource};
 
     let mut ids = Vec::new();
     for row in ipv6::Entity::find().all(db).await.map_err(DbError::database)? {
-        let service = LanIPv6ServiceConfigV2::try_from_model(row)?;
+        let service = LanIpv6ServiceConfig::try_from_model(row)?;
         if service.config.prefix_groups.iter().any(|group| {
             matches!(group.parent, PrefixParentSource::Pd { link_id, .. } if link_id == link)
         }) {

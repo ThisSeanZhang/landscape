@@ -3,13 +3,13 @@ import { useLanNetworkStore } from "@/stores/network/lan_network";
 import type {
   SourceType,
   ServiceKind,
-} from "@/lib/network/ipv6/lan_ipv6_v2_helpers";
+} from "@/lib/network/ipv6/lan_ipv6_helpers";
 import type {
   LDIAPrefix,
   ServiceStatus,
-  ApiLanIPv6ServiceConfigV2 as LanIPv6ServiceConfigV2,
+  ApiLanIpv6ServiceConfig as LanIpv6ServiceConfig,
   ApiLanPrefixGroupConfig as LanPrefixGroupConfig,
-  IPv6ServiceMode,
+  Ipv6ServiceMode,
 } from "@landscape-router/types/api/schemas";
 import { get_current_ip_prefix_info } from "@/api/network/services/ipv6pd";
 import { get_all_lan_ipv6_configs } from "@/api/network/services/lan_ipv6";
@@ -76,7 +76,7 @@ const props = defineProps<{
   allowedServiceKinds?: ServiceKind[];
   currentIfaceName: string;
   currentGroups?: LanPrefixGroupConfig[];
-  currentMode?: IPv6ServiceMode;
+  currentMode?: Ipv6ServiceMode;
   initialKind?: ServiceKind;
 }>();
 
@@ -93,7 +93,7 @@ const snapshotPrefixLen = ref(60);
 const pdPoolLenDraft = ref(64);
 const draftGroupId = ref("");
 
-const otherLanConfigsV2 = ref<LanIPv6ServiceConfigV2[]>([]);
+const otherLanConfigs = ref<LanIpv6ServiceConfig[]>([]);
 const prefixInfos = ref<Map<string, LDIAPrefix | null>>(new Map());
 const ipv6PdIfaces = ref<Map<string, ServiceStatus>>(new Map());
 const pdLinks = ref<WanLink[]>([]);
@@ -180,7 +180,7 @@ const commitSaveState = computed(() => {
       currentIfaceName: props.currentIfaceName,
       currentGroups: currentPlannerGroups.value,
       currentMode: props.currentMode,
-      otherConfigsV2: otherLanConfigsV2.value,
+      otherConfigs: otherLanConfigs.value,
       editGroup: draftGroup.value,
       selectedKind: kind,
       prefixInfos: prefixInfos.value,
@@ -403,7 +403,7 @@ function validatePdInterval(
       currentIfaceName: props.currentIfaceName,
       currentGroups: currentPlannerGroups.value,
       currentMode: props.currentMode,
-      otherConfigsV2: otherLanConfigsV2.value,
+      otherConfigs: otherLanConfigs.value,
       editGroup: draftGroup.value,
       selectedKind: "pd",
       prefixInfos: prefixInfos.value,
@@ -540,7 +540,7 @@ function onPlannerInteract(payload: PlannerInteractionPayload) {
       currentIfaceName: props.currentIfaceName,
       currentGroups: currentPlannerGroups.value,
       currentMode: props.currentMode,
-      otherConfigsV2: otherLanConfigsV2.value,
+      otherConfigs: otherLanConfigs.value,
       editGroup: draftGroup.value,
       selectedKind: "pd",
       prefixInfos: prefixInfos.value,
@@ -648,7 +648,7 @@ async function searchIpv6Pd() {
 async function loadPlannerContext() {
   prefixInfos.value = await get_current_ip_prefix_info();
   const allConfigs = await get_all_lan_ipv6_configs();
-  otherLanConfigsV2.value = allConfigs.filter(
+  otherLanConfigs.value = allConfigs.filter(
     (config) =>
       config.lan_network_id !== networks.idForIface(props.currentIfaceName),
   );
@@ -711,7 +711,7 @@ function clearStaleSelectionsOnOpen() {
       currentIfaceName: props.currentIfaceName,
       currentGroups: currentPlannerGroups.value,
       currentMode: props.currentMode,
-      otherConfigsV2: otherLanConfigsV2.value,
+      otherConfigs: otherLanConfigs.value,
       editGroup: draftGroup.value,
       selectedKind: kind,
       prefixInfos: prefixInfos.value,
@@ -920,7 +920,7 @@ function cancelEmptyDraftAction() {
                 :current-groups="currentPlannerGroups"
                 :current-mode="currentMode"
                 :edit-group="draftGroup"
-                :other-configs-v2="otherLanConfigsV2"
+                :other-configs="otherLanConfigs"
                 :selected-kind="selectedKind"
                 :prefix-infos="prefixInfos"
                 :expected-pd-lens="expectedPdLens"

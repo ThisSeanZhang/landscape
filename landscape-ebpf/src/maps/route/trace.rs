@@ -25,8 +25,8 @@ use super::types::{
 use crate::{
     LANDSCAPE_IPV4_TYPE, LANDSCAPE_IPV6_TYPE,
     maps::{
-        FlowDnsMatchKeyV4, FlowDnsMatchKeyV6, FlowDnsMatchValueV4, FlowDnsMatchValueV6,
-        FlowIpTrieKeyV4, FlowIpTrieKeyV6, FlowIpTrieValueV4, FlowIpTrieValueV6, FlowMatchKey,
+        FlowDnsIpv4MatchKey, FlowDnsIpv4MatchValue, FlowDnsIpv6MatchKey, FlowDnsIpv6MatchValue,
+        FlowIpv4TrieKey, FlowIpv4TrieValue, FlowIpv6TrieKey, FlowIpv6TrieValue, FlowMatchKey,
         LandscapeMapPath,
         flow_wanip::types::{FLOW_L4_MAX_RULES_PER_FLOW, FlowL4RuleSet},
     },
@@ -439,15 +439,15 @@ fn lookup_verdict_context_v4(
         let outer = libbpf_rs::MapHandle::from_pinned_path(&paths.flow4_ip_map).ok()?;
         let inner = lookup_inner_map(&outer, flow_id_key)?;
 
-        let mut trie_key = FlowIpTrieKeyV4::default();
+        let mut trie_key = FlowIpv4TrieKey::default();
         trie_key.prefixlen = 32;
         trie_key.addr = dst_ip.to_bits().to_be();
 
         let val_bytes = inner.lookup(trie_key.as_bytes(), MapFlags::ANY).ok()??;
-        if val_bytes.len() < size_of::<FlowIpTrieValueV4>() {
+        if val_bytes.len() < size_of::<FlowIpv4TrieValue>() {
             return None;
         }
-        let val = FlowIpTrieValueV4::read_from_bytes(&val_bytes).ok()?;
+        let val = FlowIpv4TrieValue::read_from_bytes(&val_bytes).ok()?;
         Some(FlowRuleMatchResult {
             // The map value is a payload-only standard layout; decode the low 16 bits
             mark: FlowMark::from(val.mark as u16),
@@ -460,14 +460,14 @@ fn lookup_verdict_context_v4(
         let outer = libbpf_rs::MapHandle::from_pinned_path(&paths.flow4_dns_map).ok()?;
         let inner = lookup_inner_map(&outer, flow_id_key)?;
 
-        let mut dns_key = FlowDnsMatchKeyV4::default();
+        let mut dns_key = FlowDnsIpv4MatchKey::default();
         dns_key.addr = dst_ip.to_bits().to_be();
 
         let val_bytes = inner.lookup(dns_key.as_bytes(), MapFlags::ANY).ok()??;
-        if val_bytes.len() < size_of::<FlowDnsMatchValueV4>() {
+        if val_bytes.len() < size_of::<FlowDnsIpv4MatchValue>() {
             return None;
         }
-        let val = FlowDnsMatchValueV4::read_from_bytes(&val_bytes).ok()?;
+        let val = FlowDnsIpv4MatchValue::read_from_bytes(&val_bytes).ok()?;
         Some(FlowRuleMatchResult {
             // The map value is a payload-only standard layout; decode the low 16 bits
             mark: FlowMark::from(val.mark as u16),
@@ -492,15 +492,15 @@ fn lookup_verdict_context_v6(
         let outer = libbpf_rs::MapHandle::from_pinned_path(&paths.flow6_ip_map).ok()?;
         let inner = lookup_inner_map(&outer, flow_id_key)?;
 
-        let mut trie_key = FlowIpTrieKeyV6::default();
+        let mut trie_key = FlowIpv6TrieKey::default();
         trie_key.prefixlen = 128;
         trie_key.addr = dst_ip.to_bits().to_be_bytes();
 
         let val_bytes = inner.lookup(trie_key.as_bytes(), MapFlags::ANY).ok()??;
-        if val_bytes.len() < size_of::<FlowIpTrieValueV6>() {
+        if val_bytes.len() < size_of::<FlowIpv6TrieValue>() {
             return None;
         }
-        let val = FlowIpTrieValueV6::read_from_bytes(&val_bytes).ok()?;
+        let val = FlowIpv6TrieValue::read_from_bytes(&val_bytes).ok()?;
         Some(FlowRuleMatchResult {
             // The map value is a payload-only standard layout; decode the low 16 bits
             mark: FlowMark::from(val.mark as u16),
@@ -513,14 +513,14 @@ fn lookup_verdict_context_v6(
         let outer = libbpf_rs::MapHandle::from_pinned_path(&paths.flow6_dns_map).ok()?;
         let inner = lookup_inner_map(&outer, flow_id_key)?;
 
-        let mut dns_key = FlowDnsMatchKeyV6::default();
+        let mut dns_key = FlowDnsIpv6MatchKey::default();
         dns_key.addr = dst_ip.to_bits().to_be_bytes();
 
         let val_bytes = inner.lookup(dns_key.as_bytes(), MapFlags::ANY).ok()??;
-        if val_bytes.len() < size_of::<FlowDnsMatchValueV6>() {
+        if val_bytes.len() < size_of::<FlowDnsIpv6MatchValue>() {
             return None;
         }
-        let val = FlowDnsMatchValueV6::read_from_bytes(&val_bytes).ok()?;
+        let val = FlowDnsIpv6MatchValue::read_from_bytes(&val_bytes).ok()?;
         Some(FlowRuleMatchResult {
             // The map value is a payload-only standard layout; decode the low 16 bits
             mark: FlowMark::from(val.mark as u16),

@@ -18,8 +18,8 @@ use landscape::{
     docker::LandscapeDockerService,
     flow::{dst_ip_rule_service::DstIpRuleService, rule_service::FlowRuleService},
     geo::{ip_service::GeoIpService, site_service::GeoSiteService},
-    lan_service::lan_dhcp4_service::DHCPv4ServerManagerService,
-    lan_service::lan_ipv6_service::LanIPv6ManagerService,
+    lan_service::lan_dhcp4_service::Dhcpv4ServerManagerService,
+    lan_service::lan_ipv6_service::LanIpv6ManagerService,
     lan_service::lan_network_service::LanNetworkService,
     metric::MetricService,
     netlink::NetlinkClient,
@@ -47,7 +47,7 @@ use landscape_core::lan_device::LanDeviceDirectory;
 use landscape_core::pd_prefix::IAPrefixMap;
 use landscape_core::time::SyncTimeService;
 use landscape_database::provider::LandscapeDBServiceProvider;
-use landscape_ebpf::chain::ip6_dao_event::Ip6DaoEventSource;
+use landscape_ebpf::chain::ip6_dao_event::Ipv6DaoEventSource;
 use landscape_ebpf::runtime::EbpfRuntime;
 use tokio::sync::mpsc;
 
@@ -252,7 +252,7 @@ pub(crate) async fn build_app(
             .set_vmac_topology(update.state.vmac_topology())
             .map_err(|e| StartupError::Config(format!("LAN neighbour topology: {e}")))?;
     }
-    let dao_event_source = match Ip6DaoEventSource::spawn(ebpf_paths.clone()) {
+    let dao_event_source = match Ipv6DaoEventSource::spawn(ebpf_paths.clone()) {
         Ok(source) => {
             tracing::info!("ip6_dao_event ringbuf consumer started");
             Some(Arc::new(source))
@@ -262,7 +262,7 @@ pub(crate) async fn build_app(
             None
         }
     };
-    let lan_ipv6_service = LanIPv6ManagerService::new(
+    let lan_ipv6_service = LanIpv6ManagerService::new(
         db_store_provider.clone(),
         event_handle.subscribe_device(),
         event_handle.subscribe_ipv6_prefix(),
@@ -373,7 +373,7 @@ pub(crate) async fn build_app(
 
     let wifi_service = WifiServiceManagerService::new(db_store_provider.clone()).await?;
 
-    let dhcp_v4_server_service = DHCPv4ServerManagerService::new(
+    let dhcp_v4_server_service = Dhcpv4ServerManagerService::new(
         route_service.clone(),
         db_store_provider.clone(),
         cert_service.api_tls_resolver(),

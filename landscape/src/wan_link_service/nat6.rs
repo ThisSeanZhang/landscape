@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::{LinkState, SessionIface, WanV6Prefix, swap_if_changed};
+use landscape_common::domain::wan::link::{
+    LinkState, SessionIface, WanIpv6Prefix, swap_if_changed,
+};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 use tokio::sync::watch;
@@ -27,7 +29,7 @@ pub(super) async fn run(
             state
                 .session
                 .v6_prefix
-                .map(|WanV6Prefix { prefix_ip, prefix_len }| (prefix_ip, prefix_len)),
+                .map(|WanIpv6Prefix { prefix_ip, prefix_len }| (prefix_ip, prefix_len)),
             state.session.wan_v6_addr,
         )
     }

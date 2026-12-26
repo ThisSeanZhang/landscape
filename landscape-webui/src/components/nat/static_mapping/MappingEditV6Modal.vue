@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { useMessage } from "naive-ui";
 import type {
-  StaticNatMappingV6ConfigView,
-  StaticNatV6Target,
+  StaticNat6MappingConfigView,
+  StaticNat6Target,
 } from "@landscape-router/types/api/schemas";
 
 import { computed, ref } from "vue";
@@ -30,7 +30,7 @@ const show = defineModel<boolean>("show", { required: true });
 
 const origin_rule_json = ref<string>("");
 
-const rule = ref<StaticNatMappingV6ConfigView>();
+const rule = ref<StaticNat6MappingConfigView>();
 
 const enrolledDeviceStore = useEnrolledDeviceStore();
 type TargetMode = "address" | "local" | "device";
@@ -137,11 +137,11 @@ function syncRuleTarget() {
   };
 }
 
-const addressTarget = computed<StaticNatV6Target & { t: "address" }>(() => {
+const addressTarget = computed<StaticNat6Target & { t: "address" }>(() => {
   if (!rule.value?.lan_target || rule.value.lan_target.t !== "address") {
     return { t: "address", ipv6: "" };
   }
-  return rule.value.lan_target as StaticNatV6Target & { t: "address" };
+  return rule.value.lan_target as StaticNat6Target & { t: "address" };
 });
 
 const ipv6Pattern =

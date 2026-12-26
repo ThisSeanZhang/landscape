@@ -4,11 +4,11 @@ use crate::{
     domain::init::InitConfig,
     domain::static_nat::{
         config::StaticMapPair,
-        config4::{StaticNatMappingV4Config, StaticNatV4Target},
+        config4::{StaticNat4MappingConfig, StaticNat4Target},
     },
     domain::wan::link::{
-        WanLinkConfig, WanLinkFirewallConfig, WanLinkHealthCheckConfig, WanLinkKind,
-        WanLinkMssConfig, WanLinkNatConfig, WanLinkPdConfig, WanLinkV4Config, WanLinkV4Model,
+        WanLinkConfig, WanLinkFirewallConfig, WanLinkHealthCheckConfig, WanLinkIpv4Config,
+        WanLinkIpv4Model, WanLinkKind, WanLinkMssConfig, WanLinkNatConfig, WanLinkPdConfig,
         WanLinkVlanConfig,
     },
     domain::wan::{nat::config::NatConfig, route::RouteWanServiceConfig},
@@ -50,7 +50,7 @@ impl ConfigCliArgs {
         // For pppd, WAN services bind to the PPP interface, not its carrier.
         let iface = link.section_iface_name();
         if !static_nat_pairs.is_empty() {
-            let mapping = StaticNatMappingV4Config {
+            let mapping = StaticNat4MappingConfig {
                 id: gen_database_uuid(),
                 name: None,
                 enable: true,
@@ -58,7 +58,7 @@ impl ConfigCliArgs {
                 wan_link_id: Some(link.id),
                 wan_iface_name: Some(iface.to_string()),
                 mapping_pair_ports: static_nat_pairs,
-                lan_target: Some(StaticNatV4Target::Local),
+                lan_target: Some(StaticNat4Target::Local),
                 l4_protocols: vec![TCP_L4_PROTOCOL],
                 update_at: now,
             };
@@ -104,7 +104,7 @@ impl ConfigCliArgs {
             link_chain_id: 0,
             session: crate::domain::wan::link::WanSessionConfig {
                 kind: WanLinkKind::Ethernet,
-                v4: WanLinkV4Config::default(),
+                v4: WanLinkIpv4Config::default(),
                 pd: Default::default(),
             },
             vlan: match (self.wan_vid, self.wan_pcp) {
@@ -122,9 +122,9 @@ impl ConfigCliArgs {
 
         match self.wan_mode {
             WanMode::Dhcp => {
-                link.session.v4 = WanLinkV4Config {
+                link.session.v4 = WanLinkIpv4Config {
                     enable: true,
-                    model: WanLinkV4Model::DhcpClient {
+                    model: WanLinkIpv4Model::DhcpClient {
                         hostname: None,
                         default_router: self.default_route(),
                         custome_opts: Vec::new(),
@@ -135,9 +135,9 @@ impl ConfigCliArgs {
                 let raw = self.wan_ip.as_deref().ok_or(ConfigCliError::MissingWanIp)?;
                 let (ipv4, mask) = parse_ipv4_cidr(raw)?;
                 let gateway = self.wan_gateway.ok_or(ConfigCliError::MissingWanGateway)?;
-                link.session.v4 = WanLinkV4Config {
+                link.session.v4 = WanLinkIpv4Config {
                     enable: true,
-                    model: WanLinkV4Model::Static {
+                    model: WanLinkIpv4Model::Static {
                         ipv4: Some(ipv4),
                         ipv4_mask: Some(mask),
                         ipv6: self.wan_ipv6,
@@ -160,9 +160,9 @@ impl ConfigCliArgs {
                     lcp_echo_interval: None,
                     redial_backoff_base_secs: None,
                 };
-                link.session.v4 = WanLinkV4Config {
+                link.session.v4 = WanLinkIpv4Config {
                     enable: true,
-                    model: WanLinkV4Model::Ipcp { default_router: self.default_route() },
+                    model: WanLinkIpv4Model::Ipcp { default_router: self.default_route() },
                 };
             }
             WanMode::Pppd => {
@@ -174,9 +174,9 @@ impl ConfigCliArgs {
                     ac: self.pppoe_ac_name.clone(),
                     plugin: self.pppd_plugin.into(),
                 };
-                link.session.v4 = WanLinkV4Config {
+                link.session.v4 = WanLinkIpv4Config {
                     enable: true,
-                    model: WanLinkV4Model::Ipcp { default_router: self.default_route() },
+                    model: WanLinkIpv4Model::Ipcp { default_router: self.default_route() },
                 };
             }
             WanMode::None => {}

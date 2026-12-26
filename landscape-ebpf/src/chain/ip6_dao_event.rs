@@ -17,16 +17,16 @@ use crate::metric::{dup_epoll_async_fd, run_ringbuf_loop};
 /// implicit tail padding.
 #[derive(Debug, Clone, Copy, zerocopy::FromBytes)]
 #[repr(C)]
-pub struct Ip6DaoEvent {
+pub struct Ipv6DaoEvent {
     pub ifindex: u32,
     pub ip: [u8; 16],
     pub mac: [u8; 6],
     pub __pad: [u8; 6],
 }
 
-impl Ip6DaoEvent {
+impl Ipv6DaoEvent {
     fn try_from_wire(data: &[u8]) -> Result<Self, String> {
-        Ip6DaoEvent::read_from_bytes(data)
+        Ipv6DaoEvent::read_from_bytes(data)
             .map_err(|e| format!("unexpected ip6_dao_event wire bytes: {e:?}"))
     }
 
@@ -43,28 +43,28 @@ impl Ip6DaoEvent {
 
 /// Event source that consumes the globally shared `ip6_dao_events` ringbuf and
 /// forwards decoded events through the channel attached via
-/// [`Ip6DaoEventSource::attach_channel`]. Exactly one instance should exist
+/// [`Ipv6DaoEventSource::attach_channel`]. Exactly one instance should exist
 /// process-wide; per-iface dispatch is left to the service side. A supervisor
 /// holding this source re-attaches a fresh channel whenever the downstream
 /// dispatcher task dies, and rebuilds the ringbuf consumer when its task exits
 /// unexpectedly, so DAD learning self-heals instead of silently going dark.
-pub struct Ip6DaoEventSource {
+pub struct Ipv6DaoEventSource {
     paths: Arc<LandscapeMapPath>,
     cancel: CancellationToken,
-    tx_slot: Arc<ArcSwapOption<mpsc::Sender<Ip6DaoEvent>>>,
+    tx_slot: Arc<ArcSwapOption<mpsc::Sender<Ipv6DaoEvent>>>,
     /// Fired when the current ringbuf consumer task exits.
     died: std::sync::Mutex<CancellationToken>,
 }
 
-impl Ip6DaoEventSource {
+impl Ipv6DaoEventSource {
     /// Starts the process-wide ringbuf consumer. Events are dropped until a
     /// channel is attached via [`Self::attach_channel`].
     pub fn spawn(paths: Arc<LandscapeMapPath>) -> Result<Self, String> {
-        let tx_slot = Arc::new(ArcSwapOption::<mpsc::Sender<Ip6DaoEvent>>::new(None));
+        let tx_slot = Arc::new(ArcSwapOption::<mpsc::Sender<Ipv6DaoEvent>>::new(None));
         let cancel = CancellationToken::new();
         let died = CancellationToken::new();
         Self::spawn_consumer_loop(paths.clone(), tx_slot.clone(), cancel.clone(), died.clone())?;
-        Ok(Ip6DaoEventSource {
+        Ok(Ipv6DaoEventSource {
             paths,
             cancel,
             tx_slot,
@@ -76,7 +76,7 @@ impl Ip6DaoEventSource {
     /// loop, firing `died` on any exit so the supervisor can rebuild it.
     fn spawn_consumer_loop(
         paths: Arc<LandscapeMapPath>,
-        tx_slot: Arc<ArcSwapOption<mpsc::Sender<Ip6DaoEvent>>>,
+        tx_slot: Arc<ArcSwapOption<mpsc::Sender<Ipv6DaoEvent>>>,
         cancel: CancellationToken,
         died: CancellationToken,
     ) -> Result<(), String> {
@@ -84,7 +84,7 @@ impl Ip6DaoEventSource {
             .map_err(|e| format!("failed to open pinned ip6_dao_events map: {e}"))?;
         let tx_slot_cb = tx_slot.clone();
         let callback = move |data: &[u8]| -> i32 {
-            let event = match Ip6DaoEvent::try_from_wire(data) {
+            let event = match Ipv6DaoEvent::try_from_wire(data) {
                 Ok(ev) => ev,
                 Err(e) => {
                     tracing::warn!("{e}; dropping ip6_dao_event");
@@ -133,7 +133,7 @@ impl Ip6DaoEventSource {
     /// Redirects the event flow to a new channel; the ringbuf consumer keeps
     /// running and all following events go through `tx`. Used by the supervisor
     /// to restart a dead dispatcher without recreating the ringbuf consumer.
-    pub fn attach_channel(&self, tx: mpsc::Sender<Ip6DaoEvent>) {
+    pub fn attach_channel(&self, tx: mpsc::Sender<Ipv6DaoEvent>) {
         self.tx_slot.store(Some(Arc::new(tx)));
     }
 
@@ -178,9 +178,9 @@ impl Ip6DaoEventSource {
     pub(crate) fn test_new(
         paths: Arc<LandscapeMapPath>,
         cancel: CancellationToken,
-        tx_slot: Arc<ArcSwapOption<mpsc::Sender<Ip6DaoEvent>>>,
+        tx_slot: Arc<ArcSwapOption<mpsc::Sender<Ipv6DaoEvent>>>,
     ) -> Self {
-        Ip6DaoEventSource {
+        Ipv6DaoEventSource {
             paths,
             cancel,
             tx_slot,
@@ -189,7 +189,7 @@ impl Ip6DaoEventSource {
     }
 }
 
-impl Drop for Ip6DaoEventSource {
+impl Drop for Ipv6DaoEventSource {
     fn drop(&mut self) {
         tracing::info!("ip6_dao_event source dropped; cancelling ringbuf consumer");
         self.cancel.cancel();
@@ -204,37 +204,37 @@ mod tests {
     fn wire_layout_matches_bpf_struct() {
         use std::mem::{offset_of, size_of};
         assert_eq!(
-            size_of::<Ip6DaoEvent>(),
+            size_of::<Ipv6DaoEvent>(),
             size_of::<crate::skel::tc_lan_dao::types::ip6_dao_event>(),
             "wire size must match bpf ip6_dao_event"
         );
         assert_eq!(
-            offset_of!(Ip6DaoEvent, ifindex),
+            offset_of!(Ipv6DaoEvent, ifindex),
             offset_of!(crate::skel::tc_lan_dao::types::ip6_dao_event, ifindex)
         );
         assert_eq!(
-            offset_of!(Ip6DaoEvent, ip),
+            offset_of!(Ipv6DaoEvent, ip),
             offset_of!(crate::skel::tc_lan_dao::types::ip6_dao_event, ip)
         );
         assert_eq!(
-            offset_of!(Ip6DaoEvent, mac),
+            offset_of!(Ipv6DaoEvent, mac),
             offset_of!(crate::skel::tc_lan_dao::types::ip6_dao_event, mac)
         );
         assert_eq!(
-            offset_of!(Ip6DaoEvent, __pad),
+            offset_of!(Ipv6DaoEvent, __pad),
             offset_of!(crate::skel::tc_lan_dao::types::ip6_dao_event, __pad)
         );
     }
 
     #[test]
     fn try_from_wire_roundtrip() {
-        let mut bytes = [0u8; size_of::<Ip6DaoEvent>()];
+        let mut bytes = [0u8; size_of::<Ipv6DaoEvent>()];
         bytes[0..4].copy_from_slice(&7u32.to_le_bytes());
         bytes[4..20].copy_from_slice(&[0xfd; 16]);
         bytes[20..26].copy_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
         bytes[26..32].copy_from_slice(&[0xab; 6]);
 
-        let ev = Ip6DaoEvent::try_from_wire(&bytes).expect("decode wire bytes");
+        let ev = Ipv6DaoEvent::try_from_wire(&bytes).expect("decode wire bytes");
         assert_eq!(ev.ifindex, 7);
         assert_eq!(ev.ip, [0xfd; 16]);
         assert_eq!(ev.mac, [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn try_from_wire_rejects_wrong_size() {
-        assert!(Ip6DaoEvent::try_from_wire(&[0u8; size_of::<Ip6DaoEvent>() - 1]).is_err());
-        assert!(Ip6DaoEvent::try_from_wire(&[0u8; size_of::<Ip6DaoEvent>() + 1]).is_err());
+        assert!(Ipv6DaoEvent::try_from_wire(&[0u8; size_of::<Ipv6DaoEvent>() - 1]).is_err());
+        assert!(Ipv6DaoEvent::try_from_wire(&[0u8; size_of::<Ipv6DaoEvent>() + 1]).is_err());
     }
 }

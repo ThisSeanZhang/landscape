@@ -3,7 +3,7 @@ import type {
   PortalRuntime,
   PdRuntime,
   ServiceStatus,
-  V4Runtime,
+  WanIpv4Runtime,
   WanLinkHealthState,
   WanUpstreamDns,
 } from "@landscape-router/types/api/schemas";
@@ -39,8 +39,8 @@ export function formatPortalRuntime(
   return { text: t("network.portal.state." + state), tone };
 }
 
-export function formatV4Runtime(
-  rt: V4Runtime,
+export function formatWanIpv4Runtime(
+  rt: WanIpv4Runtime,
   t: RuntimeT,
   mask: RuntimeMask = identity_mask,
 ): RuntimeDisplay {
@@ -57,7 +57,7 @@ export function formatV4Runtime(
         tone: "success",
       };
     case "dhcp":
-      return formatDhcpV4(rt, t, mask);
+      return formatDhcpv4(rt, t, mask);
     case "pppoe":
       return formatPppoe(rt, t, mask);
     case "pppd":
@@ -65,8 +65,8 @@ export function formatV4Runtime(
   }
 }
 
-function formatDhcpV4(
-  rt: V4Runtime & { t: "dhcp" },
+function formatDhcpv4(
+  rt: WanIpv4Runtime & { t: "dhcp" },
   t: RuntimeT,
   mask: RuntimeMask,
 ): RuntimeDisplay {
@@ -127,7 +127,7 @@ export function upstreamDnsRows(
 }
 
 function formatPppoe(
-  rt: V4Runtime,
+  rt: WanIpv4Runtime,
   t: RuntimeT,
   mask: RuntimeMask,
 ): RuntimeDisplay {
@@ -167,7 +167,7 @@ function formatPppoe(
 }
 
 function formatPppd(
-  rt: V4Runtime,
+  rt: WanIpv4Runtime,
   t: RuntimeT,
   mask: RuntimeMask,
 ): RuntimeDisplay {

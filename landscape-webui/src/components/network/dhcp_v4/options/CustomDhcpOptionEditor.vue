@@ -8,8 +8,8 @@ import DHCPOptionNtp from "./DHCPOptionNtp.vue";
 import DHCPOptionDnr from "./DHCPOptionDnr.vue";
 import type {
   CustomDhcpOption,
-  DhcpV4DnrOptionConfig,
-  DhcpV4NtpOptionConfig,
+  Dhcpv4DnrOptionConfig,
+  Dhcpv4NtpOptionConfig,
   RelayAgentInfo,
 } from "@landscape-router/types/api/schemas";
 
@@ -77,7 +77,7 @@ const validationErrors = computed(() => {
     }
 
     if (key === "NtpServers") {
-      if (!isValidNtp(value as DhcpV4NtpOptionConfig)) {
+      if (!isValidNtp(value as Dhcpv4NtpOptionConfig)) {
         errors.push("Option 42 requires 1 to 63 unicast IPv4 addresses");
       }
       continue;
@@ -86,7 +86,7 @@ const validationErrors = computed(() => {
     if (key === "Dnr") {
       if (value === null || typeof value !== "object" || Array.isArray(value)) {
         errors.push("DNR must be a JSON object");
-      } else if (!isValidDnr(value as DhcpV4DnrOptionConfig)) {
+      } else if (!isValidDnr(value as Dhcpv4DnrOptionConfig)) {
         errors.push("DNR custom values are invalid");
       }
       continue;
@@ -133,13 +133,13 @@ function isInvalid(opt: CustomDhcpOption): boolean {
       Object.keys(value).length === 0
     );
   }
-  if (key === "NtpServers") return !isValidNtp(value as DhcpV4NtpOptionConfig);
+  if (key === "NtpServers") return !isValidNtp(value as Dhcpv4NtpOptionConfig);
   if (key === "Dnr") {
     return (
       value === null ||
       typeof value !== "object" ||
       Array.isArray(value) ||
-      !isValidDnr(value as DhcpV4DnrOptionConfig)
+      !isValidDnr(value as Dhcpv4DnrOptionConfig)
     );
   }
   return true;
@@ -151,7 +151,7 @@ function onCreate(): CustomDhcpOption {
 
 function getDefaultValue(
   newType: string,
-): string | RelayAgentInfo | DhcpV4DnrOptionConfig {
+): string | RelayAgentInfo | Dhcpv4DnrOptionConfig {
   if (newType === "RelayAgentInformation") return {};
   if (newType === "NtpServers" || newType === "Dnr") return { mode: "local" };
   return "";
@@ -169,7 +169,7 @@ function onChangeType(opt: CustomDhcpOption, newType: string): void {
     getDefaultValue(newType);
 }
 
-function isValidNtp(value: DhcpV4NtpOptionConfig): boolean {
+function isValidNtp(value: Dhcpv4NtpOptionConfig): boolean {
   if (value?.mode === "local") return true;
   return (
     value?.mode === "custom" &&
@@ -185,7 +185,7 @@ function isValidNtp(value: DhcpV4NtpOptionConfig): boolean {
   );
 }
 
-function isValidDnr(value: DhcpV4DnrOptionConfig): boolean {
+function isValidDnr(value: Dhcpv4DnrOptionConfig): boolean {
   if (value.mode === "local") return true;
   if (value.mode !== "custom") return false;
   if (

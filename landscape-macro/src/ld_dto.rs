@@ -34,7 +34,7 @@
 //!
 //! ```ignore
 //! #[derive(Debug, Clone, Serialize, Deserialize, LdCreate, LdUpdate, LdView)]
-//! pub struct StaticNatMappingV4Config {
+//! pub struct StaticNat4MappingConfig {
 //!     #[serde(default = "gen_database_uuid")]
 //!     pub id: Uuid,
 //!     #[ld(internal)]
@@ -44,9 +44,9 @@
 //!     ...
 //! }
 //! ```
-//! generates `CreateStaticNatMappingV4Config` (no `id`/`update_at`/
-//! `wan_iface_name`), `UpdateStaticNatMappingV4Config` (required `id` +
-//! `update_at`) and `StaticNatMappingV4ConfigView` (no `wan_iface_name`).
+//! generates `CreateStaticNat4MappingConfig` (no `id`/`update_at`/
+//! `wan_iface_name`), `UpdateStaticNat4MappingConfig` (required `id` +
+//! `update_at`) and `StaticNat4MappingConfigView` (no `wan_iface_name`).
 
 use quote::{format_ident, quote};
 use syn::{Attribute, Data, DeriveInput, Fields, Ident, Lit, LitStr, Type};

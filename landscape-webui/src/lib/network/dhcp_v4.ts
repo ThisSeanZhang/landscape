@@ -1,9 +1,9 @@
 import { IPv4, IPv4CidrRange } from "ip-num";
-import type { DHCPv4ServiceConfig } from "@landscape-router/types/api/schemas";
+import type { Dhcpv4ServiceConfig } from "@landscape-router/types/api/schemas";
 
 export function createDhcpV4Config(
   lanNetworkId: string,
-  stored?: DHCPv4ServiceConfig,
+  stored?: Dhcpv4ServiceConfig,
 ) {
   const config = stored?.config;
   const serverIp = config?.server_ip_addr ?? "192.168.5.1";
@@ -28,7 +28,7 @@ export function createDhcpV4Config(
       ip_range_start: start,
       ip_range_end: end,
     },
-  } satisfies DHCPv4ServiceConfig;
+  } satisfies Dhcpv4ServiceConfig;
 }
 
 export function get_dhcp_range(cidr: string): [string, string] {

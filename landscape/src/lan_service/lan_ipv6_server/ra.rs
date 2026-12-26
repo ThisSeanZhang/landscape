@@ -5,7 +5,7 @@ use landscape_common::{
     net::MacAddr,
     net_proto::icmpv6::{
         messages::{Icmpv6Message, RouterAdvertisement},
-        options::{IcmpV6Option, IcmpV6Options},
+        options::{Icmpv6Option, Icmpv6Options},
     },
 };
 
@@ -21,35 +21,35 @@ pub fn build_deprecation_ra_from_subnets(
     mac_addr: &MacAddr,
     params: &Ipv6LanReplyParams,
 ) -> Icmpv6Message {
-    let mut opts = IcmpV6Options::new();
-    opts.insert(IcmpV6Option::source_link_layer_address(&mac_addr.octets()));
+    let mut opts = Icmpv6Options::new();
+    opts.insert(Icmpv6Option::source_link_layer_address(&mac_addr.octets()));
 
     let mut has_prefix = false;
 
     for sn in removed {
         if sn.has_ra {
-            opts.insert(IcmpV6Option::prefix_information(
+            opts.insert(Icmpv6Option::prefix_information(
                 sn.sub_prefix_len,
                 0,
                 0,
                 sn.sub_prefix,
                 params.ra_autonomous,
             ));
-            opts.insert(IcmpV6Option::route_information_with_lifetime(
+            opts.insert(Icmpv6Option::route_information_with_lifetime(
                 sn.sub_prefix_len,
                 0,
                 sn.sub_prefix,
             ));
             has_prefix = true;
         } else if sn.is_na {
-            opts.insert(IcmpV6Option::prefix_information(
+            opts.insert(Icmpv6Option::prefix_information(
                 sn.sub_prefix_len,
                 0,
                 0,
                 sn.sub_prefix,
                 false,
             ));
-            opts.insert(IcmpV6Option::route_information_with_lifetime(
+            opts.insert(Icmpv6Option::route_information_with_lifetime(
                 sn.sub_prefix_len,
                 0,
                 sn.sub_prefix,
@@ -74,11 +74,11 @@ pub fn build_deprecation_ra_from_subnets(
         return Icmpv6Message::RouterAdvertisement(RouterAdvertisement::new(params.ra_flags, opts));
     }
 
-    opts.insert(IcmpV6Option::recursive_dns_server(params.rdnss_lifetime, link_local));
+    opts.insert(Icmpv6Option::recursive_dns_server(params.rdnss_lifetime, link_local));
     for ip in withdrawn_dns {
-        opts.insert(IcmpV6Option::recursive_dns_server(0, ip));
+        opts.insert(Icmpv6Option::recursive_dns_server(0, ip));
     }
-    opts.insert(IcmpV6Option::mtu(1500));
+    opts.insert(Icmpv6Option::mtu(1500));
 
     Icmpv6Message::RouterAdvertisement(RouterAdvertisement::new(params.ra_flags, opts))
 }
@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(pios.len(), 1);
         assert!(matches!(
             pios[0],
-            IcmpV6Option::PrefixInformation {
+            Icmpv6Option::PrefixInformation {
                 prefix_length: 64,
                 valid_lifetime: 0,
                 preferred_lifetime: 0,
@@ -155,7 +155,7 @@ mod tests {
         assert_eq!(rios.len(), 1);
         assert!(matches!(
             rios[0],
-            IcmpV6Option::RouteInformation {
+            Icmpv6Option::RouteInformation {
                 prefix_length: 64,
                 route_lifetime: 0,
                 prefix,
@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(rdnss.len(), 1, "link-local-only mode must not emit GUA RDNSS");
         assert!(matches!(
             rdnss[0],
-            IcmpV6Option::RecursiveDNSServer { lifetime: 600, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 600, addresses, .. }
                 if addresses.as_slice() == link_local.octets()
         ));
     }
@@ -197,19 +197,19 @@ mod tests {
         let ra = decode_ra(&build_deprecation_ra_from_subnets(&[removed], &[], &mac, &params));
         assert!(matches!(
             ra.opts.get(3),
-            Some(IcmpV6Option::PrefixInformation { valid_lifetime: 0, preferred_lifetime: 0, prefix, .. })
+            Some(Icmpv6Option::PrefixInformation { valid_lifetime: 0, preferred_lifetime: 0, prefix, .. })
                 if *prefix == prefix_bytes
         ));
         assert!(matches!(
             ra.opts.get(24),
-            Some(IcmpV6Option::RouteInformation { route_lifetime: 0, prefix, .. })
+            Some(Icmpv6Option::RouteInformation { route_lifetime: 0, prefix, .. })
                 if prefix.as_slice() == prefix_bytes
         ));
         let rdnss = ra.opts.get_all(25);
         assert_eq!(rdnss.len(), 1);
         assert!(matches!(
             rdnss[0],
-            IcmpV6Option::RecursiveDNSServer { lifetime: 600, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 600, addresses, .. }
                 if addresses.as_slice() == mac.to_ipv6_link_local().octets()
         ));
     }
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(rios.len(), 1);
         assert!(matches!(
             rios[0],
-            IcmpV6Option::RouteInformation {
+            Icmpv6Option::RouteInformation {
                 prefix_length: 64,
                 route_lifetime: 0,
                 prefix,
@@ -251,12 +251,12 @@ mod tests {
         assert_eq!(rdnss.len(), 2, "must keep link-local RDNSS and withdraw old GUA RDNSS");
         assert!(rdnss.iter().any(|opt| matches!(
             opt,
-            IcmpV6Option::RecursiveDNSServer { lifetime: 1800, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 1800, addresses, .. }
                 if addresses.as_slice() == link_local.octets()
         )));
         assert!(rdnss.iter().any(|opt| matches!(
             opt,
-            IcmpV6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
                 if addresses.as_slice() == old_gua_dns.octets()
         )));
     }

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use landscape_common::database::error::DbError;
 use landscape_common::domain::iface::CreateDevType;
-use landscape_common::domain::static_nat::config4::StaticNatMappingV4Config;
+use landscape_common::domain::static_nat::config4::StaticNat4MappingConfig;
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::link::{
     WanLinkConfig, WanLinkConfigError, WanLinkKind, WanLinkRuntimeConfig, WanSessionConfig,
@@ -18,7 +18,7 @@ use crate::dhcp_v4_server::entity as dhcp;
 use crate::iface::entity::NetIfaceConfigEntity;
 use crate::provider::SnapshotError;
 use crate::repository::{TryFromModel, decode_json};
-use crate::static_nat_mapping_v4::entity::StaticNatMappingV4ConfigEntity;
+use crate::static_nat_mapping_v4::entity::StaticNat4MappingConfigEntity;
 use crate::validator::{RepoValidator, reject};
 
 #[derive(Clone)]
@@ -340,12 +340,12 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         // enabled static mapping's wan_port.
         if config.nat.enable {
             let nat = WanLinkRuntimeConfig::from_config(config).nat;
-            let mappings = StaticNatMappingV4ConfigEntity::find()
+            let mappings = StaticNat4MappingConfigEntity::find()
                 .all(txn)
                 .await
                 .map_err(DbError::database)?
                 .into_iter()
-                .map(StaticNatMappingV4Config::try_from_model)
+                .map(StaticNat4MappingConfig::try_from_model)
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
                 .filter(|mapping| mapping.enable)
@@ -400,7 +400,7 @@ mod tests {
     };
     use landscape_common::domain::static_nat::config::StaticMapPair;
     use landscape_common::domain::static_nat::config4::{
-        StaticNatMappingV4Config, StaticNatV4Target,
+        StaticNat4MappingConfig, StaticNat4Target,
     };
     use landscape_common::domain::wan::link::{
         WanLinkConfig, WanLinkConfigError, WanLinkKind, WanLinkNatConfig,
@@ -478,7 +478,7 @@ mod tests {
     ) {
         provider
             .static_nat_mapping_v4_store()
-            .upsert_unchecked(StaticNatMappingV4Config {
+            .upsert_unchecked(StaticNat4MappingConfig {
                 id: Uuid::new_v4(),
                 name: None,
                 enable: true,
@@ -486,7 +486,7 @@ mod tests {
                 wan_link_id: None,
                 wan_iface_name: None,
                 mapping_pair_ports: vec![StaticMapPair { wan_port, lan_port: 80 }],
-                lan_target: Some(StaticNatV4Target::address(std::net::Ipv4Addr::new(
+                lan_target: Some(StaticNat4Target::address(std::net::Ipv4Addr::new(
                     192, 168, 1, 100,
                 ))),
                 l4_protocols: vec![proto],
@@ -817,7 +817,7 @@ mod tests {
     #[tokio::test]
     async fn native_pppoe_sessions_can_share_a_carrier_and_vlan() {
         use landscape_common::domain::init::InitConfig;
-        use landscape_common::domain::wan::link::{WanLinkV4Model, WanLinkVlanConfig};
+        use landscape_common::domain::wan::link::{WanLinkIpv4Model, WanLinkVlanConfig};
         let provider = setup().await;
         let repo = provider.wan_link_store();
         let mut links = Vec::new();
@@ -828,7 +828,7 @@ mod tests {
                 config.vlan = WanLinkVlanConfig::Single { vid, pcp: 0 };
             }
             config.session.v4.enable = true;
-            config.session.v4.model = WanLinkV4Model::Ipcp { default_router: false };
+            config.session.v4.model = WanLinkIpv4Model::Ipcp { default_router: false };
             let saved = repo.insert(config).await.unwrap().new;
             assert_ne!(saved.link_chain_id, 0);
             assert!(chains.insert(saved.link_chain_id));

@@ -2,34 +2,34 @@ use serde::{Deserialize, Serialize};
 
 use crate::database::ServiceConfigError;
 
-use super::{LanIPv6ConfigError, WAN_IID_MARKER};
+use super::{LanIpv6ConfigError, WAN_IID_MARKER};
 
 pub const DEFAULT_IA_NA_POOL_SPAN: u64 = 0xFFFF;
 
 /// DHCPv6 server config — parameters only.
-/// Prefix pools are defined in LanIPv6ConfigV2.prefix_groups.
+/// Prefix pools are defined in LanIpv6Config.prefix_groups.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Default)]
-pub struct DHCPv6ServerConfig {
+pub struct Dhcpv6ServerConfig {
     pub enable: bool,
 
     /// IA_NA: stateful address assignment
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
-    pub ia_na: Option<DHCPv6IANAConfig>,
+    pub ia_na: Option<Dhcpv6IANAConfig>,
 
     /// IA_PD: prefix delegation to downstream routers
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
-    pub ia_pd: Option<DHCPv6IAPDConfig>,
+    pub ia_pd: Option<Dhcpv6IAPDConfig>,
 }
 
 /// IA_NA config — address assignment parameters.
 /// Prefixes come from prefix groups with an NA configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct DHCPv6IANAConfig {
+pub struct Dhcpv6IANAConfig {
     /// Max prefix length to qualify (e.g., 64 means prefixes with len <= 64 are used).
     pub max_prefix_len: u8,
 
@@ -41,7 +41,7 @@ pub struct DHCPv6IANAConfig {
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub pool_end: Option<u64>,
 
-    // Deprecated: IA_NA lifetimes now come from LanIPv6ConfigV2::lifetime.
+    // Deprecated: IA_NA lifetimes now come from LanIpv6Config::lifetime.
     // Remove both fields and their validation together. Configs saved without them
     // can roll back to this version through the 300/600 serde defaults below.
     /// Legacy preferred lifetime (seconds), default: 300.
@@ -63,14 +63,14 @@ pub struct DHCPv6IANAConfig {
 /// Prefixes come from prefix groups with a PD configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct DHCPv6IAPDConfig {
+pub struct Dhcpv6IAPDConfig {
     /// Minimum network size for qualifying PD pool blocks (upper bound on prefix_len).
     /// Blocks with prefix_len > this value (i.e. smaller networks) are excluded.
     /// Example: setting /56 means /48 and /56 blocks qualify, but /60 does not.
     /// The actual delegated prefix length is taken from the block's own config.
     pub delegate_prefix_len: u8,
 
-    // Deprecated: IA_PD lifetimes now come from LanIPv6ConfigV2::lifetime.
+    // Deprecated: IA_PD lifetimes now come from LanIpv6Config::lifetime.
     // Remove both fields and their validation together. Configs saved without them
     // can roll back to this version through the 300/600 serde defaults below.
     /// Legacy preferred lifetime (seconds), default: 300.
@@ -92,7 +92,7 @@ fn default_valid_lifetime() -> u32 {
     600
 }
 
-impl DHCPv6ServerConfig {
+impl Dhcpv6ServerConfig {
     pub fn validate(&self) -> Result<(), ServiceConfigError> {
         if !self.enable {
             return Ok(());
@@ -100,14 +100,14 @@ impl DHCPv6ServerConfig {
 
         if let Some(ia_na) = &self.ia_na {
             if ia_na.max_prefix_len == 0 || ia_na.max_prefix_len > 127 {
-                return Err(LanIPv6ConfigError::IaNaInvalidMaxPrefixLen {
+                return Err(LanIpv6ConfigError::IaNaInvalidMaxPrefixLen {
                     len: ia_na.max_prefix_len,
                 }
                 .into());
             }
 
             if ia_na.pool_start >= WAN_IID_MARKER {
-                return Err(LanIPv6ConfigError::IaNaPoolStartExceedsBound {
+                return Err(LanIpv6ConfigError::IaNaPoolStartExceedsBound {
                     pool_start: ia_na.pool_start,
                 }
                 .into());
@@ -117,42 +117,42 @@ impl DHCPv6ServerConfig {
                 .pool_end
                 .unwrap_or_else(|| ia_na.pool_start.saturating_add(DEFAULT_IA_NA_POOL_SPAN));
             if pool_end <= ia_na.pool_start {
-                return Err(LanIPv6ConfigError::IaNaInvalidPoolRange {
+                return Err(LanIpv6ConfigError::IaNaInvalidPoolRange {
                     pool_start: ia_na.pool_start,
                     pool_end,
                 }
                 .into());
             }
             if pool_end > WAN_IID_MARKER {
-                return Err(LanIPv6ConfigError::IaNaPoolEndExceedsBound {
+                return Err(LanIpv6ConfigError::IaNaPoolEndExceedsBound {
                     pool_end,
                     max: WAN_IID_MARKER,
                 }
                 .into());
             }
             if ia_na.valid_lifetime == 0 {
-                return Err(LanIPv6ConfigError::IaNaZeroValidLifetime.into());
+                return Err(LanIpv6ConfigError::IaNaZeroValidLifetime.into());
             }
 
             if ia_na.preferred_lifetime > ia_na.valid_lifetime {
-                return Err(LanIPv6ConfigError::IaNaPreferredExceedsValidLifetime.into());
+                return Err(LanIpv6ConfigError::IaNaPreferredExceedsValidLifetime.into());
             }
         }
 
         if let Some(ia_pd) = &self.ia_pd {
             if ia_pd.delegate_prefix_len == 0 || ia_pd.delegate_prefix_len > 128 {
-                return Err(LanIPv6ConfigError::IaPdInvalidDelegatePrefixLen {
+                return Err(LanIpv6ConfigError::IaPdInvalidDelegatePrefixLen {
                     len: ia_pd.delegate_prefix_len,
                 }
                 .into());
             }
 
             if ia_pd.valid_lifetime == 0 {
-                return Err(LanIPv6ConfigError::IaPdZeroValidLifetime.into());
+                return Err(LanIpv6ConfigError::IaPdZeroValidLifetime.into());
             }
 
             if ia_pd.preferred_lifetime > ia_pd.valid_lifetime {
-                return Err(LanIPv6ConfigError::IaPdPreferredExceedsValidLifetime.into());
+                return Err(LanIpv6ConfigError::IaPdPreferredExceedsValidLifetime.into());
             }
         }
 
@@ -164,10 +164,10 @@ impl DHCPv6ServerConfig {
 mod tests {
     use super::*;
 
-    fn enabled_ia_na(pool_start: u64, pool_end: Option<u64>) -> DHCPv6ServerConfig {
-        DHCPv6ServerConfig {
+    fn enabled_ia_na(pool_start: u64, pool_end: Option<u64>) -> Dhcpv6ServerConfig {
+        Dhcpv6ServerConfig {
             enable: true,
-            ia_na: Some(DHCPv6IANAConfig {
+            ia_na: Some(Dhcpv6IANAConfig {
                 max_prefix_len: 64,
                 pool_start,
                 pool_end,
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn validate_allows_temporarily_disabling_ia_na_and_ia_pd() {
-        let config = DHCPv6ServerConfig { enable: true, ia_na: None, ia_pd: None };
+        let config = Dhcpv6ServerConfig { enable: true, ia_na: None, ia_pd: None };
 
         assert!(config.validate().is_ok());
     }

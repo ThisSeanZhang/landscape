@@ -3,7 +3,7 @@ use crate::wan_link_service::http_client::WanHttpClient;
 use hickory_proto::op::OpCode;
 use hickory_proto::rr::Record;
 use hickory_proto::rr::rdata::{A, CNAME};
-use landscape_common::domain::wan::link::{SessionIface, WanV4Lease};
+use landscape_common::domain::wan::link::{SessionIface, WanIpv4Lease};
 use tokio::net::TcpListener;
 
 const SOURCE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 3);
@@ -14,7 +14,7 @@ fn setup(servers: &[Ipv4Addr], port: u16) -> (LinkStateHandle, WanSocketBinding,
     let (link, _) = LinkStateHandle::new(None);
     link.session_up_with_dns(
         SessionIface::new(1, "lo", None),
-        Some(WanV4Lease::new(1, SOURCE)),
+        Some(WanIpv4Lease::new(1, SOURCE)),
         WanUpstreamDns::from_ipv4(servers.iter().copied()),
     );
     let binding = WanSocketBinding {
@@ -107,7 +107,7 @@ async fn retries_server_failure_and_reads_renewed_dns_without_caching() {
     let ips = resolver.resolve(&binding, "portal.test").await.unwrap();
     assert_eq!(ips, vec![IpAddr::V4(PRIMARY)]);
     link.set_v4_lease_with_dns(
-        Some(WanV4Lease::new(1, SOURCE)),
+        Some(WanIpv4Lease::new(1, SOURCE)),
         WanUpstreamDns::from_ipv4([PRIMARY, SECONDARY]),
     );
     let ips = resolver.resolve(&binding, "portal.test").await.unwrap();
@@ -181,7 +181,7 @@ async fn wan_only_resolution_tracks_dns_arrival_and_removal() {
     let udp = UdpSocket::bind((PRIMARY, 0)).await.unwrap();
     let (link, binding, resolver) = setup(&[], udp.local_addr().unwrap().port());
     let resolver = resolver.without_system_dns();
-    let lease = Some(WanV4Lease::new(1, SOURCE));
+    let lease = Some(WanIpv4Lease::new(1, SOURCE));
     assert_eq!(
         resolver.resolve(&binding, "localhost").await.unwrap_err().kind(),
         io::ErrorKind::NotConnected
@@ -236,7 +236,7 @@ async fn configured_dns_never_falls_back_to_system_even_for_localhost() {
     assert!(resolver.resolve(&binding, "localhost").await.is_err());
     server.await.unwrap();
 
-    link.set_v4_lease(Some(WanV4Lease::new(1, SOURCE)));
+    link.set_v4_lease(Some(WanIpv4Lease::new(1, SOURCE)));
     let ips = resolver.resolve(&binding, "localhost").await.unwrap();
     assert!(ips.iter().any(IpAddr::is_loopback));
 }
@@ -244,7 +244,7 @@ async fn configured_dns_never_falls_back_to_system_even_for_localhost() {
 #[tokio::test]
 async fn revoked_and_reacquired_address_cannot_revive_resolver() {
     let (link, binding, resolver) = setup(&[], 53);
-    let lease = Some(WanV4Lease::new(1, SOURCE));
+    let lease = Some(WanIpv4Lease::new(1, SOURCE));
     link.set_v4_lease(lease);
     assert!(resolver.resolve(&binding, "localhost").await.is_ok());
     link.set_v4_lease(None);
@@ -260,7 +260,7 @@ async fn disconnected_or_redialed_link_cannot_use_old_resolver() {
     let (link, binding, resolver) = setup(&[], 53);
     link.session_down();
     assert!(matches!(WanHttpClient::for_link(&link, 0), Err(WanHttpError::InvalidBinding)));
-    link.session_up(SessionIface::new(1, "lo", None), Some(WanV4Lease::new(1, SOURCE)));
+    link.session_up(SessionIface::new(1, "lo", None), Some(WanIpv4Lease::new(1, SOURCE)));
     let error = resolver.resolve(&binding, "localhost").await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotConnected);
 }

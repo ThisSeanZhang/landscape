@@ -2,14 +2,14 @@ use landscape_common::LANDSCAPE_DEFAULT_LAN_NAME;
 use landscape_common::database::{error::DbError, store::WriteMode, validator::ValidatableConfig};
 use landscape_common::domain::iface::NetworkIfaceConfig;
 use landscape_common::domain::lan::{
-    dhcpv4::config::DHCPv4ServiceConfig,
+    dhcpv4::config::Dhcpv4ServiceConfig,
     network::{LanNetworkConfig, LanNetworkMemberConfig, LanNetworkMode},
 };
 use landscape_common::utils::{id::gen_database_uuid, time::get_f64_timestamp};
 use sea_orm::DatabaseConnection;
 
 use crate::dhcp_v4_server::{
-    entity::DHCPv4ServiceConfigEntity, repository::DHCPv4ServerRepository,
+    entity::Dhcpv4ServiceConfigEntity, repository::Dhcpv4ServerRepository,
 };
 use crate::iface::entity::NetIfaceConfigEntity;
 use crate::lan_network::{
@@ -61,12 +61,12 @@ impl AutoInitOps {
             member.validate()?;
             members.push(member);
         }
-        let dhcp = DHCPv4ServiceConfig::new(lan.id);
+        let dhcp = Dhcpv4ServiceConfig::new(lan.id);
         dhcp.validate()?;
 
         let networks = LanNetworkRepository::new(self.db.clone());
         let memberships = LanNetworkMemberRepository::new(self.db.clone());
-        let servers = DHCPv4ServerRepository::new(self.db.clone());
+        let servers = Dhcpv4ServerRepository::new(self.db.clone());
         txn_retry_loop!(self, async |txn| {
             for iface in ifaces {
                 StoreWriter::<NetIfaceConfigEntity, _>::write_unchecked_in_tx(
@@ -92,7 +92,7 @@ impl AutoInitOps {
                 )
                 .await?;
             }
-            StoreWriter::<DHCPv4ServiceConfigEntity, _>::checked_write_in_tx(
+            StoreWriter::<Dhcpv4ServiceConfigEntity, _>::checked_write_in_tx(
                 txn,
                 &servers,
                 dhcp.clone(),

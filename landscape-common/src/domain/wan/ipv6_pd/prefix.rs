@@ -24,13 +24,13 @@ pub struct LDIAPrefix {
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct IPV6PDPrefixStatus {
+pub struct Ipv6PdPrefixStatus {
     pub expected_pd_len: u8,
     pub actual_prefix: LDIAPrefix,
     pub meets_expected_pd_len: bool,
 }
 
-impl IPV6PDPrefixStatus {
+impl Ipv6PdPrefixStatus {
     pub fn new(expected_pd_len: u8, actual_prefix: LDIAPrefix) -> Self {
         let meets_expected_pd_len =
             prefix_len_meets_expectation(actual_prefix.prefix_len, expected_pd_len);
@@ -47,7 +47,7 @@ mod tests {
     use std::net::Ipv6Addr;
 
     use super::{
-        IPV6PDPrefixStatus, LDIAPrefix, pd_expectation_fits_snapshot, prefix_len_meets_expectation,
+        Ipv6PdPrefixStatus, LDIAPrefix, pd_expectation_fits_snapshot, prefix_len_meets_expectation,
     };
 
     fn prefix(prefix_len: u8) -> LDIAPrefix {
@@ -62,8 +62,8 @@ mod tests {
 
     #[test]
     fn larger_or_equal_network_meets_expected_pd_len() {
-        assert!(IPV6PDPrefixStatus::new(60, prefix(56)).meets_expected_pd_len);
-        assert!(IPV6PDPrefixStatus::new(60, prefix(60)).meets_expected_pd_len);
+        assert!(Ipv6PdPrefixStatus::new(60, prefix(56)).meets_expected_pd_len);
+        assert!(Ipv6PdPrefixStatus::new(60, prefix(60)).meets_expected_pd_len);
     }
 
     #[test]
@@ -79,6 +79,6 @@ mod tests {
 
     #[test]
     fn smaller_network_does_not_meet_expected_pd_len() {
-        assert!(!IPV6PDPrefixStatus::new(60, prefix(64)).meets_expected_pd_len);
+        assert!(!Ipv6PdPrefixStatus::new(60, prefix(64)).meets_expected_pd_len);
     }
 }

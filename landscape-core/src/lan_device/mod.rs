@@ -23,7 +23,9 @@ mod entry;
 mod snapshot;
 mod writer;
 
-pub use entry::{AddressSourceV4, AddressSourceV6, ArpPresence, DhcpLeaseTimes, LanDeviceEntry};
+pub use entry::{
+    ArpPresence, DhcpLeaseTimes, Ipv4AddressSource, Ipv6AddressSource, LanDeviceEntry,
+};
 pub use snapshot::DirectorySnapshot;
 
 #[cfg(test)]
@@ -38,8 +40,8 @@ use dashmap::DashMap;
 use landscape_common::LAND_ARP_SCAN_INTERVAL;
 use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::event::hub::{
-    EnrolledDeviceEvent, EnrolledDeviceEventReader, IPv4AssignEventReader, IPv6AssignEvent,
-    IPv6AssignEventReader, LanDeviceEventSender, LanDiscoveryEventReader,
+    EnrolledDeviceEvent, EnrolledDeviceEventReader, Ipv4AssignEventReader, Ipv6AssignEvent,
+    Ipv6AssignEventReader, LanDeviceEventSender, LanDiscoveryEventReader,
 };
 use landscape_common::net::MacAddr;
 use landscape_common::utils::time::get_f64_timestamp;
@@ -97,8 +99,8 @@ impl LanDeviceDirectory {
         initial_devices: Vec<EnrolledDevice>,
         event_sender: LanDeviceEventSender,
         device_reader: EnrolledDeviceEventReader,
-        ipv4_reader: IPv4AssignEventReader,
-        ipv6_reader: IPv6AssignEventReader,
+        ipv4_reader: Ipv4AssignEventReader,
+        ipv6_reader: Ipv6AssignEventReader,
         discovery_reader: LanDiscoveryEventReader,
     ) -> Arc<Self> {
         let directory = Self::with_seed(&initial_devices, Some(event_sender));
@@ -135,8 +137,8 @@ impl LanDeviceDirectory {
     fn spawn_projection(
         self: &Arc<Self>,
         device_reader: EnrolledDeviceEventReader,
-        ipv4_reader: IPv4AssignEventReader,
-        ipv6_reader: IPv6AssignEventReader,
+        ipv4_reader: Ipv4AssignEventReader,
+        ipv6_reader: Ipv6AssignEventReader,
         discovery_reader: LanDiscoveryEventReader,
     ) {
         let directory = self.clone();
@@ -265,7 +267,7 @@ impl LanDeviceDirectory {
     }
 
     #[doc(hidden)]
-    pub fn apply_ipv6_event_for_test(&self, event: IPv6AssignEvent) {
+    pub fn apply_ipv6_event_for_test(&self, event: Ipv6AssignEvent) {
         self.apply_ipv6_event(event);
     }
 }

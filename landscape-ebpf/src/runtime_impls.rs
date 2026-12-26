@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use crate::maps;
 use crate::runtime::EbpfRuntime;
 use landscape_common::domain::flow::dataplane::FlowRuleDataplane;
-use landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane;
+use landscape_common::domain::lan::ipv6::dataplane::Ipv6DaoFilterDataplane;
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 use landscape_common::domain::lan::route::dataplane::LanRouteDataplane;
 use landscape_common::domain::wan::firewall::dataplane::FirewallDataplane;
@@ -82,7 +82,7 @@ impl EbpfNatDataplane {
 impl NatDataplane for EbpfNatDataplane {
     fn sync_static_nat4(
         &self,
-        _configs: &[landscape_common::domain::static_nat::config4::StaticNatMappingV4RuntimeConfig],
+        _configs: &[landscape_common::domain::static_nat::config4::StaticNat4MappingRuntimeConfig],
     ) {
         // The NAT4 stage reload re-seeds the napt maps from the repository.
         self.rt.notify_static_nat4();
@@ -90,7 +90,7 @@ impl NatDataplane for EbpfNatDataplane {
 
     fn sync_static_nat6(
         &self,
-        configs: &[landscape_common::domain::static_nat::config6::StaticNatMappingV6RuntimeConfig],
+        configs: &[landscape_common::domain::static_nat::config6::StaticNat6MappingRuntimeConfig],
     ) {
         if let Err(e) = maps::nat::reconcile_static_nat6_map(&self.rt.paths, configs) {
             tracing::error!("reconcile static nat6 map error: {e:?}");
@@ -130,17 +130,17 @@ impl LanRouteDataplane for EbpfLanRouteDataplane {
 // LAN IPv6 DAD observer
 // ─────────────────────────────────────────────────────────────────────────
 
-pub struct EbpfIp6DaoFilterDataplane {
+pub struct EbpfIpv6DaoFilterDataplane {
     rt: Arc<EbpfRuntime>,
 }
 
-impl EbpfIp6DaoFilterDataplane {
+impl EbpfIpv6DaoFilterDataplane {
     pub(crate) fn new(rt: Arc<EbpfRuntime>) -> Self {
         Self { rt }
     }
 }
 
-impl Ip6DaoFilterDataplane for EbpfIp6DaoFilterDataplane {
+impl Ipv6DaoFilterDataplane for EbpfIpv6DaoFilterDataplane {
     fn install_tc_dao(&self, ifindex: u32) -> Result<Box<dyn DataplaneGuard>, String> {
         crate::dao_ns::init_tc_lan_dao(&self.rt, ifindex)
             .map(|handle| Box::new(handle) as Box<dyn DataplaneGuard>)

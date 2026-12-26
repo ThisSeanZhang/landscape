@@ -103,7 +103,7 @@ pub(crate) struct TproxyPacketTestResult {
 /// C side `route4_context`.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct RouteContextV4 {
+pub(crate) struct Ipv4RouteContext {
     pub saddr: u32,
     pub daddr: u32,
     pub sport: u16,
@@ -119,7 +119,7 @@ pub(crate) struct RouteContextV4 {
 /// C side `route6_context`.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct RouteContextV6 {
+pub(crate) struct Ipv6RouteContext {
     pub saddr: [u8; 16],
     pub daddr: [u8; 16],
     pub sport: u16,
@@ -144,8 +144,8 @@ pub(crate) struct RouteView {
 #[derive(Debug, Default, Clone, Copy, FromBytes, Immutable, PartialEq, Eq)]
 pub(crate) struct RoutePacketTestResult {
     pub route: RouteView,
-    pub v4: RouteContextV4,
-    pub v6: RouteContextV6,
+    pub v4: Ipv4RouteContext,
+    pub v6: Ipv6RouteContext,
     pub scan_ret: i32,
     pub read_ret: i32,
     pub forward_ret: i32,

@@ -1,7 +1,7 @@
 import type {
-  ApiLanIPv6ServiceConfigV2 as LanIPv6ServiceConfigV2,
+  ApiLanIpv6ServiceConfig as LanIpv6ServiceConfig,
   ApiLanPrefixGroupConfig as LanPrefixGroupConfig,
-  IPv6ServiceMode,
+  Ipv6ServiceMode,
   LDIAPrefix,
 } from "@landscape-router/types/api/schemas";
 
@@ -11,7 +11,7 @@ import {
   wanPrefixMeetsExpectation,
   type LanSnapshotCompatibility,
   type ServiceKind,
-} from "./lan_ipv6_v2_helpers";
+} from "./lan_ipv6_helpers";
 
 export type PlannerState = "idle" | "preview" | "resolved";
 export type PlannerRenderMode = "full" | "summary_only";
@@ -132,8 +132,8 @@ export function shouldResetStalePlannerSelection(
 export interface BuildGroupPlannerOptions {
   currentIfaceName: string;
   currentGroups: LanPrefixGroupConfig[];
-  currentMode?: IPv6ServiceMode;
-  otherConfigsV2: LanIPv6ServiceConfigV2[];
+  currentMode?: Ipv6ServiceMode;
+  otherConfigs: LanIpv6ServiceConfig[];
   editGroup?: LanPrefixGroupConfig;
   selectedKind: ServiceKind;
   // Both PD maps are keyed by the wan link uuid (the backend keys acquired
@@ -611,7 +611,7 @@ function occupancyParentKeyForParent(
 }
 
 function entryActiveInMode(
-  mode: IPv6ServiceMode | undefined,
+  mode: Ipv6ServiceMode | undefined,
   serviceKind: ServiceKind,
 ): boolean {
   switch (mode) {
@@ -630,7 +630,7 @@ function entryActiveInMode(
 
 function buildEntriesForGroup(
   group: LanPrefixGroupConfig,
-  mode: IPv6ServiceMode | undefined,
+  mode: Ipv6ServiceMode | undefined,
 ): GroupPlannerEntry[] {
   const parent = plannerParentFromGroup(group);
   const result: GroupPlannerEntry[] = [];
@@ -823,7 +823,7 @@ function buildGroupOccupancyRecords(
       ),
   );
 
-  const otherRecords = options.otherConfigsV2.flatMap((config) =>
+  const otherRecords = options.otherConfigs.flatMap((config) =>
     (config.config.prefix_groups ?? [])
       // Match the current-interface canvas behavior: keep configured results visible
       // for other LANs as well, so users can see occupied positions even when a mode

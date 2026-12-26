@@ -14,7 +14,7 @@ use crate::bpf_error::LdEbpfResult;
 use crate::maps::{InnerMapSpec, MapCreateSpec, ensure_pinned_map};
 
 use super::types::{
-    FlowDnsMatchKeyV4, FlowDnsMatchKeyV6, FlowDnsMatchValueV4, FlowDnsMatchValueV6,
+    FlowDnsIpv4MatchKey, FlowDnsIpv4MatchValue, FlowDnsIpv6MatchKey, FlowDnsIpv6MatchValue,
 };
 
 const FLOW_OUTER_MAX_ENTRIES: u32 = 256;
@@ -28,8 +28,8 @@ pub(crate) const FLOW6_DNS_MAP_PIN: &str = "flow6_dns_map";
 pub(crate) const EACH_FLOW_DNS_V4: InnerMapSpec = InnerMapSpec {
     map_type: MapType::LruHash,
     name: "each_flow_dns_v4",
-    key_size: size_of::<FlowDnsMatchKeyV4>() as u32,
-    value_size: size_of::<FlowDnsMatchValueV4>() as u32,
+    key_size: size_of::<FlowDnsIpv4MatchKey>() as u32,
+    value_size: size_of::<FlowDnsIpv4MatchValue>() as u32,
     max_entries: DNS_MATCH_MAX_ENTRIES,
     map_flags: 0,
 };
@@ -38,8 +38,8 @@ pub(crate) const EACH_FLOW_DNS_V4: InnerMapSpec = InnerMapSpec {
 pub(crate) const EACH_FLOW_DNS_V6: InnerMapSpec = InnerMapSpec {
     map_type: MapType::LruHash,
     name: "each_flow_dns_v6",
-    key_size: size_of::<FlowDnsMatchKeyV6>() as u32,
-    value_size: size_of::<FlowDnsMatchValueV6>() as u32,
+    key_size: size_of::<FlowDnsIpv6MatchKey>() as u32,
+    value_size: size_of::<FlowDnsIpv6MatchValue>() as u32,
     max_entries: DNS_MATCH_MAX_ENTRIES,
     map_flags: 0,
 };

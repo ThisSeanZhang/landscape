@@ -1,14 +1,14 @@
 use crate::repository::{TryFromModel, UpdateActiveModel};
 use landscape_common::database::error::DbError;
-use landscape_common::domain::lan::dhcpv4::config::{DHCPv4ServerConfig, DHCPv4ServiceConfig};
+use landscape_common::domain::lan::dhcpv4::config::{Dhcpv4ServerConfig, Dhcpv4ServiceConfig};
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 
 use crate::{DBJson, DBTimestamp};
 
-pub type DHCPv4ServiceConfigModel = Model;
-pub type DHCPv4ServiceConfigEntity = Entity;
-pub type DHCPv4ServiceConfigActiveModel = ActiveModel;
+pub type Dhcpv4ServiceConfigModel = Model;
+pub type Dhcpv4ServiceConfigEntity = Entity;
+pub type Dhcpv4ServiceConfigActiveModel = ActiveModel;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "dhcp_v4_server_configs")]
@@ -41,9 +41,9 @@ pub enum Relation {}
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {}
 
-impl TryFromModel<Model> for DHCPv4ServiceConfig {
+impl TryFromModel<Model> for Dhcpv4ServiceConfig {
     fn try_from_model(entity: Model) -> Result<Self, DbError> {
-        let config = DHCPv4ServerConfig {
+        let config = Dhcpv4ServerConfig {
             ip_range_start: entity.ip_range_start.parse().map_err(|e| {
                 DbError::database_msg(format!("failed to decode column 'ip_range_start': {e}"))
             })?,
@@ -64,7 +64,7 @@ impl TryFromModel<Model> for DHCPv4ServiceConfig {
             address_lease_time: entity.address_lease_time,
             custom_options: serde_json::from_value(entity.custom_options).unwrap_or_default(),
         };
-        Ok(DHCPv4ServiceConfig {
+        Ok(Dhcpv4ServiceConfig {
             lan_network_id: entity.lan_network_id,
             enable: entity.enable,
             update_at: entity.update_at,
@@ -73,8 +73,8 @@ impl TryFromModel<Model> for DHCPv4ServiceConfig {
     }
 }
 
-impl From<DHCPv4ServiceConfig> for ActiveModel {
-    fn from(val: DHCPv4ServiceConfig) -> Self {
+impl From<Dhcpv4ServiceConfig> for ActiveModel {
+    fn from(val: Dhcpv4ServiceConfig) -> Self {
         let mut active = ActiveModel {
             lan_network_id: Set(val.lan_network_id),
             ..Default::default()
@@ -84,7 +84,7 @@ impl From<DHCPv4ServiceConfig> for ActiveModel {
     }
 }
 
-impl UpdateActiveModel<ActiveModel> for DHCPv4ServiceConfig {
+impl UpdateActiveModel<ActiveModel> for Dhcpv4ServiceConfig {
     fn update(self, active: &mut ActiveModel) {
         active.enable = Set(self.enable);
         active.ip_range_start = Set(self.config.ip_range_start.to_string());

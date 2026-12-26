@@ -167,7 +167,7 @@ impl Modify for SecurityAddon {
         landscape_common::route::RouteTargetInfo,
         landscape_common::route::LanRouteInfo,
         landscape_common::route::LanRouteMode,
-        landscape_common::route::LanIPv6RouteKey,
+        landscape_common::route::LanIpv6RouteKey,
     ))
 )]
 pub struct ApiDoc;

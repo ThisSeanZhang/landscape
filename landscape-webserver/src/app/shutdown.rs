@@ -3,7 +3,7 @@ use std::{net::IpAddr, panic::AssertUnwindSafe, time::Duration};
 use futures::FutureExt;
 
 use landscape_common::database::controller::ConfigStoreController;
-use landscape_common::domain::wan::link::WanLinkV4Model;
+use landscape_common::domain::wan::link::WanLinkIpv4Model;
 use landscape_common::service::controller::ConfigStoreServiceController;
 
 use super::LandscapeApp;
@@ -154,7 +154,7 @@ impl LandscapeApp {
 
         for link in &wan_links {
             if link.session.v4.enable
-                && let WanLinkV4Model::Static {
+                && let WanLinkIpv4Model::Static {
                     ipv4: Some(ipv4_addr),
                     ipv4_mask: Some(prefix_len),
                     ..

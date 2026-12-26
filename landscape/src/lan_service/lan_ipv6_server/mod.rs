@@ -7,7 +7,7 @@ use std::{
 use landscape_common::{
     domain::device::EnrolledDevice,
     domain::lan::ipv6::{
-        DEFAULT_IA_NA_POOL_SPAN, DHCPv6IANAConfig, DHCPv6IAPDConfig, LanPrefixGroupConfig,
+        DEFAULT_IA_NA_POOL_SPAN, Dhcpv6IANAConfig, Dhcpv6IAPDConfig, LanPrefixGroupConfig,
         PrefixParentSource, checked_allocate_subnet,
     },
     domain::wan::ipv6_pd::pd_expectation_fits_snapshot,
@@ -363,8 +363,8 @@ impl DnsServers {
 
 pub struct Ipv6ServerStatus {
     // ── Config ──
-    na_config: Option<DHCPv6IANAConfig>,
-    pd_config: Option<DHCPv6IAPDConfig>,
+    na_config: Option<Dhcpv6IANAConfig>,
+    pd_config: Option<Dhcpv6IAPDConfig>,
 
     // ── Prefix state ──
     prefix_state: PrefixState,
@@ -410,8 +410,8 @@ impl Ipv6ServerStatus {
     // ── construction ───────────────────────────────────────────────────────
 
     pub fn new(
-        na_config: Option<DHCPv6IANAConfig>,
-        pd_config: Option<DHCPv6IAPDConfig>,
+        na_config: Option<Dhcpv6IANAConfig>,
+        pd_config: Option<Dhcpv6IAPDConfig>,
         devices: Vec<EnrolledDevice>,
         reconf_tx: mpsc::UnboundedSender<MacAddr>,
     ) -> Self {

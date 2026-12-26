@@ -1,23 +1,23 @@
 use landscape_common::net::MacAddr;
 use landscape_common::net_proto::dhcp::{
-    DhcpV4Message, DhcpV4MessageType as MessageType, DhcpV4OpCode, DhcpV4Option as DhcpOption,
-    DhcpV4OptionCode as OptionCode, DhcpV4Options,
+    Dhcpv4Message, Dhcpv4MessageType as MessageType, Dhcpv4OpCode, Dhcpv4Option as DhcpOption,
+    Dhcpv4OptionCode as OptionCode, Dhcpv4Options,
 };
 use std::net::Ipv4Addr;
 use std::time::Duration;
 use tokio::time::Instant;
 
-use super::fsm::{DhcpState, DhcpV4Fsm, FsmAction, FsmEvent, LeaseContext, get_renew_times};
+use super::fsm::{DhcpState, Dhcpv4Fsm, FsmAction, FsmEvent, LeaseContext, get_renew_times};
 
 pub(crate) const TEST_MAC: MacAddr = MacAddr(0x02, 0x00, 0x00, 0x00, 0x00, 0x01);
 pub(crate) const OFFER_IP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 10);
 pub(crate) const SERVER_IP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
-fn new_fsm() -> DhcpV4Fsm {
-    DhcpV4Fsm::new(TEST_MAC, "test-host".to_string())
+fn new_fsm() -> Dhcpv4Fsm {
+    Dhcpv4Fsm::new(TEST_MAC, "test-host".to_string())
 }
 
-fn current_xid(fsm: &DhcpV4Fsm) -> u32 {
+fn current_xid(fsm: &Dhcpv4Fsm) -> u32 {
     match &fsm.state {
         DhcpState::Discovering { xid, .. } | DhcpState::Requesting { xid, .. } => *xid,
         DhcpState::Bound { lease }
@@ -26,15 +26,15 @@ fn current_xid(fsm: &DhcpV4Fsm) -> u32 {
     }
 }
 
-pub(crate) fn server_msg(msg_type: MessageType, xid: u32) -> DhcpV4Message {
-    let mut msg = DhcpV4Message::default();
-    msg.set_opcode(DhcpV4OpCode::BootReply);
+pub(crate) fn server_msg(msg_type: MessageType, xid: u32) -> Dhcpv4Message {
+    let mut msg = Dhcpv4Message::default();
+    msg.set_opcode(Dhcpv4OpCode::BootReply);
     msg.set_xid(xid);
     msg.opts_mut().insert(DhcpOption::MessageType(msg_type));
     msg
 }
 
-pub(crate) fn ack_msg(xid: u32, yiaddr: Ipv4Addr, lease_secs: u32) -> DhcpV4Message {
+pub(crate) fn ack_msg(xid: u32, yiaddr: Ipv4Addr, lease_secs: u32) -> Dhcpv4Message {
     let mut msg = server_msg(MessageType::Ack, xid);
     msg.set_yiaddr(yiaddr);
     msg.set_siaddr(SERVER_IP);
@@ -43,7 +43,7 @@ pub(crate) fn ack_msg(xid: u32, yiaddr: Ipv4Addr, lease_secs: u32) -> DhcpV4Mess
     msg
 }
 
-fn requesting_fsm() -> (DhcpV4Fsm, u32) {
+fn requesting_fsm() -> (Dhcpv4Fsm, u32) {
     let mut fsm = new_fsm();
     let xid = current_xid(&fsm);
     let mut offer = server_msg(MessageType::Offer, xid);
@@ -55,7 +55,7 @@ fn requesting_fsm() -> (DhcpV4Fsm, u32) {
     (fsm, xid)
 }
 
-fn bound_fsm(renew: u64, rebind: u64, lease: u64) -> DhcpV4Fsm {
+fn bound_fsm(renew: u64, rebind: u64, lease: u64) -> Dhcpv4Fsm {
     let now = Instant::now();
     let mut fsm = new_fsm();
     fsm.state = DhcpState::Bound {
@@ -64,7 +64,7 @@ fn bound_fsm(renew: u64, rebind: u64, lease: u64) -> DhcpV4Fsm {
             ciaddr: Ipv4Addr::UNSPECIFIED,
             yiaddr: OFFER_IP,
             siaddr: SERVER_IP,
-            options: DhcpV4Options::default(),
+            options: Dhcpv4Options::default(),
             renew_at: now + Duration::from_secs(renew),
             rebind_at: now + Duration::from_secs(rebind),
             lease_at: now + Duration::from_secs(lease),
@@ -73,7 +73,7 @@ fn bound_fsm(renew: u64, rebind: u64, lease: u64) -> DhcpV4Fsm {
     fsm
 }
 
-fn sends(actions: &[FsmAction]) -> Vec<(&DhcpV4Message, Ipv4Addr)> {
+fn sends(actions: &[FsmAction]) -> Vec<(&Dhcpv4Message, Ipv4Addr)> {
     actions
         .iter()
         .filter_map(|a| match a {
@@ -100,15 +100,15 @@ fn bind_lease(actions: &[FsmAction]) -> Option<&super::fsm::LeaseParams> {
     })
 }
 
-pub(crate) fn msg_type_of(msg: &DhcpV4Message) -> Option<MessageType> {
+pub(crate) fn msg_type_of(msg: &Dhcpv4Message) -> Option<MessageType> {
     match msg.opts().get(OptionCode::MessageType) {
         Some(DhcpOption::MessageType(t)) => Some(*t),
         _ => None,
     }
 }
 
-fn lease_opts(lease: u32, t1: Option<u32>, t2: Option<u32>) -> DhcpV4Options {
-    let mut options = DhcpV4Options::default();
+fn lease_opts(lease: u32, t1: Option<u32>, t2: Option<u32>) -> Dhcpv4Options {
+    let mut options = Dhcpv4Options::default();
     options.insert(DhcpOption::AddressLeaseTime(lease));
     if let Some(t1) = t1 {
         options.insert(DhcpOption::Renewal(t1));
@@ -121,7 +121,7 @@ fn lease_opts(lease: u32, t1: Option<u32>, t2: Option<u32>) -> DhcpV4Options {
 
 #[test]
 fn malformed_lease_options_fall_back_to_rfc_defaults() {
-    assert!(get_renew_times(&DhcpV4Options::default()).is_none());
+    assert!(get_renew_times(&Dhcpv4Options::default()).is_none());
     assert!(get_renew_times(&lease_opts(0, None, None)).is_none());
     let defaults =
         (Duration::from_secs(50), Duration::from_millis(87_500), Duration::from_secs(100));
@@ -352,7 +352,7 @@ async fn renew_retransmit_waits_half_of_remaining_time_until_t2() {
     assert_eq!(timers(&actions), vec![Duration::from_secs(1980)]);
 }
 
-fn assert_expired(fsm: &DhcpV4Fsm, actions: &[FsmAction]) {
+fn assert_expired(fsm: &Dhcpv4Fsm, actions: &[FsmAction]) {
     assert!(matches!(
         actions,
         [FsmAction::ReleaseLease, FsmAction::Send { msg, dest }, FsmAction::ScheduleTimer(at)]
@@ -648,12 +648,12 @@ async fn inbound_filters_drop_invalid_packets() {
     let xid = current_xid(&fsm);
 
     let mut boot_request = server_msg(MessageType::Offer, xid);
-    boot_request.set_opcode(DhcpV4OpCode::BootRequest);
+    boot_request.set_opcode(Dhcpv4OpCode::BootRequest);
     assert!(fsm.on_event(FsmEvent::Recv(boot_request)).is_empty());
     assert!(matches!(&fsm.state, DhcpState::Discovering { .. }));
 
-    let mut no_type = DhcpV4Message::default();
-    no_type.set_opcode(DhcpV4OpCode::BootReply);
+    let mut no_type = Dhcpv4Message::default();
+    no_type.set_opcode(Dhcpv4OpCode::BootReply);
     no_type.set_xid(xid);
     assert!(fsm.on_event(FsmEvent::Recv(no_type)).is_empty());
     assert!(matches!(&fsm.state, DhcpState::Discovering { .. }));

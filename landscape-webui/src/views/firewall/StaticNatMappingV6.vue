@@ -1,11 +1,11 @@
 <script lang="ts" setup>
 import { useListFocus } from "@/composables/useRouteFocus";
 import { get_static_nat_mappings_v6 } from "@/api/firewall/static_nat_mapping";
-import type { StaticNatMappingV6ConfigView as StaticNatMappingV6Config } from "@landscape-router/types/api/schemas";
+import type { StaticNat6MappingConfigView as StaticNat6MappingConfig } from "@landscape-router/types/api/schemas";
 import { ref, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 
-const mapping_rules = ref<StaticNatMappingV6Config[]>([]);
+const mapping_rules = ref<StaticNat6MappingConfig[]>([]);
 const { t } = useI18n();
 
 async function refresh_rules() {

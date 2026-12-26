@@ -1,5 +1,5 @@
 use landscape_common::database::error::DbError;
-use landscape_common::domain::static_nat::config4::{StaticNatMappingV4Config, StaticNatV4Target};
+use landscape_common::domain::static_nat::config4::{StaticNat4MappingConfig, StaticNat4Target};
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 use serde::{Deserialize, Serialize};
 
@@ -8,9 +8,9 @@ use crate::DBJson;
 use crate::DBTimestamp;
 use crate::repository::{TryFromModel, decode_json};
 
-pub type StaticNatMappingV4ConfigModel = Model;
-pub type StaticNatMappingV4ConfigEntity = Entity;
-pub type StaticNatMappingV4ConfigActiveModel = ActiveModel;
+pub type StaticNat4MappingConfigModel = Model;
+pub type StaticNat4MappingConfigEntity = Entity;
+pub type StaticNat4MappingConfigActiveModel = ActiveModel;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "static_nat_mapping_v4_configs")]
@@ -38,10 +38,10 @@ pub enum Relation {}
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {}
 
-impl TryFromModel<Model> for StaticNatMappingV4Config {
+impl TryFromModel<Model> for StaticNat4MappingConfig {
     fn try_from_model(model: Model) -> Result<Self, DbError> {
         let lan_ipv4 = model.lan_ipv4.and_then(|e| e.parse().ok());
-        Ok(StaticNatMappingV4Config {
+        Ok(StaticNat4MappingConfig {
             id: model.id,
             name: model.name,
             enable: model.enable,
@@ -52,22 +52,22 @@ impl TryFromModel<Model> for StaticNatMappingV4Config {
             lan_target: model
                 .lan_target
                 .and_then(|target| serde_json::from_value(target).ok())
-                .or_else(|| lan_ipv4.map(StaticNatV4Target::address)),
+                .or_else(|| lan_ipv4.map(StaticNat4Target::address)),
             l4_protocols: decode_json(model.l4_protocols, "l4_protocols")?,
             update_at: model.update_at,
         })
     }
 }
 
-impl From<StaticNatMappingV4Config> for ActiveModel {
-    fn from(val: StaticNatMappingV4Config) -> Self {
+impl From<StaticNat4MappingConfig> for ActiveModel {
+    fn from(val: StaticNat4MappingConfig) -> Self {
         let mut active = ActiveModel { id: Set(val.id), ..Default::default() };
         crate::repository::UpdateActiveModel::<ActiveModel>::update(val, &mut active);
         active
     }
 }
 
-impl crate::repository::UpdateActiveModel<ActiveModel> for StaticNatMappingV4Config {
+impl crate::repository::UpdateActiveModel<ActiveModel> for StaticNat4MappingConfig {
     fn update(self, active: &mut ActiveModel) {
         active.name = Set(self.name);
         active.enable = Set(self.enable);
@@ -84,16 +84,16 @@ impl crate::repository::UpdateActiveModel<ActiveModel> for StaticNatMappingV4Con
 }
 
 fn address_from_target(
-    lan_target: Option<&StaticNatV4Target>,
+    lan_target: Option<&StaticNat4Target>,
 ) -> (Option<std::net::Ipv4Addr>, Option<serde_json::Value>) {
     match lan_target {
-        Some(StaticNatV4Target::Address { ipv4 }) => {
+        Some(StaticNat4Target::Address { ipv4 }) => {
             (Some(*ipv4), Some(serde_json::json!({"t": "address", "ipv4": ipv4.to_string()})))
         }
-        Some(StaticNatV4Target::Local) => {
+        Some(StaticNat4Target::Local) => {
             (Some(std::net::Ipv4Addr::UNSPECIFIED), Some(serde_json::json!({"t": "local"})))
         }
-        Some(StaticNatV4Target::Device { device_id }) => {
+        Some(StaticNat4Target::Device { device_id }) => {
             (None, Some(serde_json::json!({"t": "device", "device_id": device_id.to_string()})))
         }
         None => (None, None),

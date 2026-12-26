@@ -9,7 +9,7 @@ use landscape_common::{
     domain::flow::{FlowTarget, WeightedFlowTarget, config::FlowConfig},
     domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState},
     route::{
-        LanIPv6RouteKey, LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, RouteTargetKind,
+        LanIpv6RouteKey, LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, RouteTargetKind,
         WanRouteTarget,
         dataplane::{PublishError, PublishOutcome, WanTargetBatch, WanTargetCandidate},
     },
@@ -353,7 +353,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
         let service = test_used_ip_route();
         let mut routes = service.ipv6_lan_ifaces.write().await;
         routes.insert(
-            LanIPv6RouteKey {
+            LanIpv6RouteKey {
                 iface_name: "lan0".to_string(),
                 subnet: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
                 prefix_len: 64,
@@ -369,7 +369,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
             },
         );
         routes.insert(
-            LanIPv6RouteKey {
+            LanIpv6RouteKey {
                 iface_name: "lan1".to_string(),
                 subnet: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
                 prefix_len: 64,
@@ -385,7 +385,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
             },
         );
         routes.insert(
-            LanIPv6RouteKey {
+            LanIpv6RouteKey {
                 iface_name: "lan2".to_string(),
                 subnet: Ipv6Addr::UNSPECIFIED,
                 prefix_len: 64,
@@ -401,7 +401,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
             },
         );
         routes.insert(
-            LanIPv6RouteKey {
+            LanIpv6RouteKey {
                 iface_name: "lan3".to_string(),
                 subnet: Ipv6Addr::LOCALHOST,
                 prefix_len: 128,
@@ -417,7 +417,7 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
             },
         );
         routes.insert(
-            LanIPv6RouteKey {
+            LanIpv6RouteKey {
                 iface_name: "lan4".to_string(),
                 subnet: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1),
                 prefix_len: 64,
@@ -448,12 +448,12 @@ fn reachable_local_ipv6_addrs_keep_link_local_and_deduplicate() {
 fn remove_ipv6_lan_route_by_key_state_update_keeps_other_routes_for_same_iface() {
     run_async_test(async {
         let service = test_used_ip_route();
-        let key_a = LanIPv6RouteKey {
+        let key_a = LanIpv6RouteKey {
             iface_name: "lan0".to_string(),
             subnet: Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 0),
             prefix_len: 64,
         };
-        let key_b = LanIPv6RouteKey {
+        let key_b = LanIpv6RouteKey {
             iface_name: "lan0".to_string(),
             subnet: Ipv6Addr::new(0x2001, 0xdb8, 0, 2, 0, 0, 0, 0),
             prefix_len: 64,
@@ -1738,7 +1738,7 @@ fn ipv6_later_lan_host_route_cannot_shadow_owned_wan_host() {
         let dp = std::sync::Arc::new(RecordingRouteDataplane::default());
         let routes = IpRouteService::new(dp.clone());
         let addr = "2001:db8::10".parse().unwrap();
-        let key = |iface: &str| LanIPv6RouteKey {
+        let key = |iface: &str| LanIpv6RouteKey {
             iface_name: iface.into(),
             subnet: addr,
             prefix_len: 128,

@@ -71,7 +71,7 @@ fn v4_other() -> Ipv4Addr {
     Ipv4Addr::from_str("192.168.1.99").unwrap()
 }
 
-struct V6Expect {
+struct Ipv6Expect {
     in_wan: i32,
     in_lan: i32,
     in_wan_egress: i32,
@@ -80,7 +80,7 @@ struct V6Expect {
 fn run_v6_progs(
     skel: &crate::tests::route::test_route::TestRouteSkel<'_>,
     label: &str,
-    expect: &V6Expect,
+    expect: &Ipv6Expect,
 ) {
     let pkt = simple_ipv6_tcp_syn(v6_src(), v6_dst());
     for (prog, name, want) in [
@@ -119,7 +119,7 @@ fn v6_with_entry(
     route_type: u8,
     ifindex: u32,
     has_mac: bool,
-    expect: &V6Expect,
+    expect: &Ipv6Expect,
 ) {
     let mut builder = TestRouteSkelBuilder::default();
     let pin_root = isolated_pin_root(pin);
@@ -160,7 +160,7 @@ fn v6_lan_redirect_miss_passes_through_all_three() {
     run_v6_progs(
         &skel,
         "v6 miss",
-        &V6Expect {
+        &Ipv6Expect {
             in_wan: RET_OK,
             in_lan: RET_OK,
             in_wan_egress: RET_OK,
@@ -180,7 +180,7 @@ fn v6_wan_self_entry() {
         WAN_ROUTE_TYPE,
         TARGET_IFINDEX,
         false,
-        &V6Expect {
+        &Ipv6Expect {
             in_wan: RET_UNSPEC,
             in_lan: RET_UNSPEC,
             in_wan_egress: RET_OK,
@@ -201,7 +201,7 @@ fn v6_wan_other_entry() {
         WAN_ROUTE_TYPE,
         TARGET_IFINDEX,
         false,
-        &V6Expect {
+        &Ipv6Expect {
             in_wan: RET_REDIRECT,
             in_lan: RET_OK,
             in_wan_egress: RET_OK,
@@ -221,7 +221,7 @@ fn v6_lan_self_addr_entry() {
         LAN_ROUTE_TYPE,
         TARGET_IFINDEX,
         false,
-        &V6Expect {
+        &Ipv6Expect {
             in_wan: RET_UNSPEC,
             in_lan: RET_UNSPEC,
             in_wan_egress: RET_UNSPEC,
@@ -241,7 +241,7 @@ fn v6_lan_other_no_mac_redirects() {
         LAN_ROUTE_TYPE,
         TARGET_IFINDEX,
         false,
-        &V6Expect {
+        &Ipv6Expect {
             in_wan: RET_REDIRECT,
             in_lan: RET_REDIRECT,
             in_wan_egress: RET_REDIRECT,

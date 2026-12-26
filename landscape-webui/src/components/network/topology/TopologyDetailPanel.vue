@@ -30,7 +30,7 @@ import {
   formatPdRuntime,
   formatServiceStatus,
   formatPortalRuntime,
-  formatV4Runtime,
+  formatWanIpv4Runtime,
   upstreamDnsRows,
   type RuntimeDisplay,
   type RuntimeMask,
@@ -249,7 +249,7 @@ const runtime_rows = computed<RuntimeRow[]>(() => {
     const connected_secs = v4_connected_secs(address);
     rows.push({
       label: ppp ? "IPv4 · IPCP" : t("topology.panel.runtime_v4"),
-      display: formatV4Runtime(address, runtime_rt, runtime_mask),
+      display: formatWanIpv4Runtime(address, runtime_rt, runtime_mask),
       time: v4_lease_secs(address) ?? connected_secs,
       time_label:
         connected_secs === undefined

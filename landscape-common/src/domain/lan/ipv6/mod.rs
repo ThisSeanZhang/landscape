@@ -6,20 +6,20 @@ pub mod error;
 pub mod prefix_group;
 pub mod runtime;
 
-pub use dataplane::{Ip6DaoFilterDataplane, NoopIp6DaoFilterDataplane};
+pub use dataplane::{Ipv6DaoFilterDataplane, NoopIpv6DaoFilterDataplane};
 
 pub use config::{
-    IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig, NaPrefixConfig,
+    Ipv6ServiceMode, LanIpv6Config, LanIpv6ServiceConfig, LanPrefixGroupConfig, NaPrefixConfig,
     PdPrefixRangeConfig, PrefixGroupServiceKind, PrefixParentSource, RaPrefixConfig, RouterFlags,
 };
 
 pub use dhcpv6_config::{
-    DEFAULT_IA_NA_POOL_SPAN, DHCPv6IANAConfig, DHCPv6IAPDConfig, DHCPv6ServerConfig,
+    DEFAULT_IA_NA_POOL_SPAN, Dhcpv6IANAConfig, Dhcpv6IAPDConfig, Dhcpv6ServerConfig,
 };
-pub use error::{LanIPv6ConfigError, LanIPv6Error};
+pub use error::{LanIpv6ConfigError, LanIpv6Error};
 
 pub use prefix_group::{
-    validate_cross_interface_v2, validate_cross_interface_v2_with_pd_context,
+    validate_cross_interface, validate_cross_interface_with_pd_context,
     validate_global_prefix_conflicts, validate_prefix_groups,
     validate_prefix_groups_with_pd_context,
 };

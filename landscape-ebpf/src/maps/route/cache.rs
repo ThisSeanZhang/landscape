@@ -33,11 +33,11 @@ use crate::maps::route::types::RT_SLOT_FLAG_PINNED;
 #[cfg(test)]
 use crate::maps::route::types::set_target_kind_flags;
 use crate::maps::route::types::{
-    RT_CACHE_ARENA_BYTES, RT_CACHE_BUCKETS, RT_CACHE_OFF_V4_L1, RT_CACHE_OFF_V4_L2,
-    RT_CACHE_OFF_V6_L1, RT_CACHE_OFF_V6_L2, RT_CACHE_TBL_V4_L1, RT_CACHE_TBL_V4_L2,
-    RT_CACHE_TBL_V6_L1, RT_CACHE_TBL_V6_L2, RT_CACHE_WAYS, RT_SLOT_FLAG_HAS_MAC,
-    RT_SLOT_FLAG_XDP_REDIRECT, Route4CacheValue, Route6CacheValue, RtCacheCtrlState, RtCacheSlotV4,
-    RtCacheSlotV6, target_kind_from_flags,
+    Ipv4RtCacheSlot, Ipv6RtCacheSlot, RT_CACHE_ARENA_BYTES, RT_CACHE_BUCKETS, RT_CACHE_OFF_V4_L1,
+    RT_CACHE_OFF_V4_L2, RT_CACHE_OFF_V6_L1, RT_CACHE_OFF_V6_L2, RT_CACHE_TBL_V4_L1,
+    RT_CACHE_TBL_V4_L2, RT_CACHE_TBL_V6_L1, RT_CACHE_TBL_V6_L2, RT_CACHE_WAYS,
+    RT_SLOT_FLAG_HAS_MAC, RT_SLOT_FLAG_XDP_REDIRECT, Route4CacheValue, Route6CacheValue,
+    RtCacheCtrlState, target_kind_from_flags,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -264,10 +264,12 @@ impl RedirectSyncCoordinator {
     }
 }
 
-const _: () = assert!(offset_of!(RtCacheSlotV4, slot_gen).is_multiple_of(align_of::<AtomicU32>()));
-const _: () = assert!(offset_of!(RtCacheSlotV6, slot_gen).is_multiple_of(align_of::<AtomicU32>()));
-const _: () = assert!(size_of::<RtCacheSlotV4>().is_multiple_of(align_of::<AtomicU32>()));
-const _: () = assert!(size_of::<RtCacheSlotV6>().is_multiple_of(align_of::<AtomicU32>()));
+const _: () =
+    assert!(offset_of!(Ipv4RtCacheSlot, slot_gen).is_multiple_of(align_of::<AtomicU32>()));
+const _: () =
+    assert!(offset_of!(Ipv6RtCacheSlot, slot_gen).is_multiple_of(align_of::<AtomicU32>()));
+const _: () = assert!(size_of::<Ipv4RtCacheSlot>().is_multiple_of(align_of::<AtomicU32>()));
+const _: () = assert!(size_of::<Ipv6RtCacheSlot>().is_multiple_of(align_of::<AtomicU32>()));
 
 /// Process-lifetime owner of the unpinned `rt_cache_ctrl_map` (608 KiB) and
 /// `rt_cache_arena` (12 MiB) maps and their single persistent userspace `mmap`s.
@@ -1055,7 +1057,7 @@ unsafe fn update_raw_v4_redirect_able_bucket(
     let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[tbl_base + b] };
     let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).seq) };
     let tags_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).tags) };
-    let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+    let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<Ipv4RtCacheSlot>();
 
     let mut needs_lock = false;
     let s1 = seq_atom.load(Ordering::Acquire);
@@ -1071,8 +1073,8 @@ unsafe fn update_raw_v4_redirect_able_bucket(
                 }
                 let slot_ptr = unsafe {
                     arena_ptr
-                        .add(bucket_off + w * size_of::<RtCacheSlotV4>())
-                        .cast::<RtCacheSlotV4>()
+                        .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                        .cast::<Ipv4RtCacheSlot>()
                 };
                 let slot_ifindex =
                     unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).ifindex) };
@@ -1123,7 +1125,7 @@ unsafe fn update_raw_v4_redirect_able_bucket(
             continue;
         }
         let slot_ptr = unsafe {
-            arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>()
+            arena_ptr.add(bucket_off + w * size_of::<Ipv4RtCacheSlot>()).cast::<Ipv4RtCacheSlot>()
         };
         let slot_ifindex = unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).ifindex) };
         if slot_ifindex != target_ifindex {
@@ -1167,7 +1169,7 @@ unsafe fn update_raw_v6_redirect_able_bucket(
     let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[tbl_base + b] };
     let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).seq) };
     let tags_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).tags) };
-    let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+    let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<Ipv6RtCacheSlot>();
 
     let mut needs_lock = false;
     let s1 = seq_atom.load(Ordering::Acquire);
@@ -1183,8 +1185,8 @@ unsafe fn update_raw_v6_redirect_able_bucket(
                 }
                 let slot_ptr = unsafe {
                     arena_ptr
-                        .add(bucket_off + w * size_of::<RtCacheSlotV6>())
-                        .cast::<RtCacheSlotV6>()
+                        .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                        .cast::<Ipv6RtCacheSlot>()
                 };
                 let slot_ifindex =
                     unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).ifindex) };
@@ -1235,7 +1237,7 @@ unsafe fn update_raw_v6_redirect_able_bucket(
             continue;
         }
         let slot_ptr = unsafe {
-            arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>()
+            arena_ptr.add(bucket_off + w * size_of::<Ipv6RtCacheSlot>()).cast::<Ipv6RtCacheSlot>()
         };
         let slot_ifindex = unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).ifindex) };
         if slot_ifindex != target_ifindex {
@@ -1287,7 +1289,7 @@ unsafe fn invalidate_raw_v4_table(
         let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[tbl_base + b] };
         let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).seq) };
         let tags_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).tags) };
-        let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+        let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<Ipv4RtCacheSlot>();
 
         // Phase 1: lock-free seqlock-validated pre-filter.
         let mut needs_lock = false;
@@ -1304,8 +1306,8 @@ unsafe fn invalidate_raw_v4_table(
                     }
                     let slot_ptr = unsafe {
                         arena_ptr
-                            .add(bucket_off + w * size_of::<RtCacheSlotV4>())
-                            .cast::<RtCacheSlotV4>()
+                            .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                            .cast::<Ipv4RtCacheSlot>()
                     };
                     let remote_addr =
                         unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) };
@@ -1352,7 +1354,9 @@ unsafe fn invalidate_raw_v4_table(
                 continue;
             }
             let slot_ptr = unsafe {
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>()
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                    .cast::<Ipv4RtCacheSlot>()
             };
             let remote_addr =
                 unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) };
@@ -1387,7 +1391,7 @@ unsafe fn invalidate_raw_v6_table(
         let bctrl = unsafe { &raw mut (*ctrl_ptr).buckets[tbl_base + b] };
         let seq_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).seq) };
         let tags_atom = unsafe { AtomicU64::from_ptr(&raw mut (*bctrl).tags) };
-        let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+        let bucket_off = base_off + b * RT_CACHE_WAYS * size_of::<Ipv6RtCacheSlot>();
 
         let mut needs_lock = false;
         let s1 = seq_atom.load(Ordering::Acquire);
@@ -1403,8 +1407,8 @@ unsafe fn invalidate_raw_v6_table(
                     }
                     let slot_ptr = unsafe {
                         arena_ptr
-                            .add(bucket_off + w * size_of::<RtCacheSlotV6>())
-                            .cast::<RtCacheSlotV6>()
+                            .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                            .cast::<Ipv6RtCacheSlot>()
                     };
                     let remote_addr =
                         unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) };
@@ -1446,7 +1450,9 @@ unsafe fn invalidate_raw_v6_table(
                 continue;
             }
             let slot_ptr = unsafe {
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>()
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                    .cast::<Ipv6RtCacheSlot>()
             };
             let remote_addr =
                 unsafe { std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) };
@@ -1537,7 +1543,7 @@ unsafe fn lookup_raw_v4(
     let tags =
         unsafe { (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed) };
 
-    let bucket_off = RT_CACHE_OFF_V4_L1 + b1 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+    let bucket_off = RT_CACHE_OFF_V4_L1 + b1 * RT_CACHE_WAYS * size_of::<Ipv4RtCacheSlot>();
     for w in 0..RT_CACHE_WAYS {
         let tag_w = ((tags >> (w * 8)) & 0xff) as u8;
         if tag_w != want_tag {
@@ -1545,7 +1551,9 @@ unsafe fn lookup_raw_v4(
         }
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                    .cast::<Ipv4RtCacheSlot>(),
             )
         };
         if sl.local_addr != l_be || sl.remote_addr != r_be {
@@ -1605,7 +1613,7 @@ unsafe fn lookup_raw_v6(
     let tags =
         unsafe { (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed) };
 
-    let bucket_off = RT_CACHE_OFF_V6_L1 + b1 * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+    let bucket_off = RT_CACHE_OFF_V6_L1 + b1 * RT_CACHE_WAYS * size_of::<Ipv6RtCacheSlot>();
     for w in 0..RT_CACHE_WAYS {
         let tag_w = ((tags >> (w * 8)) & 0xff) as u8;
         if tag_w != want_tag {
@@ -1613,7 +1621,9 @@ unsafe fn lookup_raw_v6(
         }
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                    .cast::<Ipv6RtCacheSlot>(),
             )
         };
         if sl.local_addr != lb || sl.remote_addr != rb {
@@ -1691,7 +1701,7 @@ unsafe fn lookup_raw_v4_l2(
     let tags =
         unsafe { (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed) };
 
-    let bucket_off = RT_CACHE_OFF_V4_L2 + b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+    let bucket_off = RT_CACHE_OFF_V4_L2 + b2 * RT_CACHE_WAYS * size_of::<Ipv4RtCacheSlot>();
     for w in 0..RT_CACHE_WAYS {
         let tag_w = ((tags >> (w * 8)) & 0xff) as u8;
         if tag_w != want_tag {
@@ -1699,7 +1709,9 @@ unsafe fn lookup_raw_v4_l2(
         }
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                    .cast::<Ipv4RtCacheSlot>(),
             )
         };
         if sl.local_addr != l_be
@@ -1770,7 +1782,7 @@ unsafe fn lookup_raw_v6_l2(
     let tags =
         unsafe { (&*(&raw const (*bctrl).tags).cast::<AtomicU64>()).load(Ordering::Relaxed) };
 
-    let bucket_off = RT_CACHE_OFF_V6_L2 + b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+    let bucket_off = RT_CACHE_OFF_V6_L2 + b2 * RT_CACHE_WAYS * size_of::<Ipv6RtCacheSlot>();
     for w in 0..RT_CACHE_WAYS {
         let tag_w = ((tags >> (w * 8)) & 0xff) as u8;
         if tag_w != want_tag {
@@ -1778,7 +1790,9 @@ unsafe fn lookup_raw_v6_l2(
         }
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                    .cast::<Ipv6RtCacheSlot>(),
             )
         };
         if sl.local_addr != lb
@@ -1853,7 +1867,7 @@ unsafe fn scan_raw_v4_l2_by_pair(
         let s =
             unsafe { (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).load(Ordering::Acquire) };
         let pbits = (s >> 56) as u8;
-        let bucket_off = RT_CACHE_OFF_V4_L2 + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+        let bucket_off = RT_CACHE_OFF_V4_L2 + b * RT_CACHE_WAYS * size_of::<Ipv4RtCacheSlot>();
         for w in 0..RT_CACHE_WAYS {
             if ((tags >> (w * 8)) & 0x80) == 0 {
                 continue;
@@ -1861,8 +1875,8 @@ unsafe fn scan_raw_v4_l2_by_pair(
             let sl = unsafe {
                 std::ptr::read_volatile(
                     arena_ptr
-                        .add(bucket_off + w * size_of::<RtCacheSlotV4>())
-                        .cast::<RtCacheSlotV4>(),
+                        .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                        .cast::<Ipv4RtCacheSlot>(),
                 )
             };
             if sl.local_addr != l_be || sl.remote_addr != r_be {
@@ -1930,7 +1944,7 @@ unsafe fn scan_raw_v6_l2_by_pair(
         let s =
             unsafe { (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).load(Ordering::Acquire) };
         let pbits = (s >> 56) as u8;
-        let bucket_off = RT_CACHE_OFF_V6_L2 + b * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+        let bucket_off = RT_CACHE_OFF_V6_L2 + b * RT_CACHE_WAYS * size_of::<Ipv6RtCacheSlot>();
         for w in 0..RT_CACHE_WAYS {
             if ((tags >> (w * 8)) & 0x80) == 0 {
                 continue;
@@ -1938,8 +1952,8 @@ unsafe fn scan_raw_v6_l2_by_pair(
             let sl = unsafe {
                 std::ptr::read_volatile(
                     arena_ptr
-                        .add(bucket_off + w * size_of::<RtCacheSlotV6>())
-                        .cast::<RtCacheSlotV6>(),
+                        .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                        .cast::<Ipv6RtCacheSlot>(),
                 )
             };
             if sl.local_addr != lb || sl.remote_addr != rb {
@@ -1995,7 +2009,7 @@ unsafe fn put_raw_v4(
     let mut pbits = (s >> 56) as u8;
     let tags = unsafe { (*bctrl).tags };
 
-    let bucket_off = RT_CACHE_OFF_V4_L1 + b1 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+    let bucket_off = RT_CACHE_OFF_V4_L1 + b1 * RT_CACHE_WAYS * size_of::<Ipv4RtCacheSlot>();
     let mut hit_way = None;
     let mut empty_way = None;
     for w in 0..RT_CACHE_WAYS {
@@ -2010,8 +2024,8 @@ unsafe fn put_raw_v4(
             let sl = unsafe {
                 std::ptr::read_volatile(
                     arena_ptr
-                        .add(bucket_off + w * size_of::<RtCacheSlotV4>())
-                        .cast::<RtCacheSlotV4>(),
+                        .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                        .cast::<Ipv4RtCacheSlot>(),
                 )
             };
             if sl.local_addr == l_be && sl.remote_addr == r_be {
@@ -2024,7 +2038,9 @@ unsafe fn put_raw_v4(
     let victim = if let Some(w) = hit_way {
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                    .cast::<Ipv4RtCacheSlot>(),
             )
         };
         let slot_pin = (pbits & (1u8 << w)) != 0 && sl.slot_gen == wan_gen;
@@ -2061,7 +2077,7 @@ unsafe fn put_raw_v4(
         fl |= (val.qos & 7) << 4;
     }
 
-    let slot = RtCacheSlotV4 {
+    let slot = Ipv4RtCacheSlot {
         local_addr: l_be,
         remote_addr: r_be,
         local_port: 0,
@@ -2076,7 +2092,9 @@ unsafe fn put_raw_v4(
     };
     unsafe {
         std::ptr::write_volatile(
-            arena_ptr.add(bucket_off + victim * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+            arena_ptr
+                .add(bucket_off + victim * size_of::<Ipv4RtCacheSlot>())
+                .cast::<Ipv4RtCacheSlot>(),
             slot,
         );
     }
@@ -2121,7 +2139,7 @@ unsafe fn put_raw_v6(
     let mut pbits = (s >> 56) as u8;
     let tags = unsafe { (*bctrl).tags };
 
-    let bucket_off = RT_CACHE_OFF_V6_L1 + b1 * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+    let bucket_off = RT_CACHE_OFF_V6_L1 + b1 * RT_CACHE_WAYS * size_of::<Ipv6RtCacheSlot>();
     let mut hit_way = None;
     let mut empty_way = None;
     for w in 0..RT_CACHE_WAYS {
@@ -2136,8 +2154,8 @@ unsafe fn put_raw_v6(
             let sl = unsafe {
                 std::ptr::read_volatile(
                     arena_ptr
-                        .add(bucket_off + w * size_of::<RtCacheSlotV6>())
-                        .cast::<RtCacheSlotV6>(),
+                        .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                        .cast::<Ipv6RtCacheSlot>(),
                 )
             };
             if sl.local_addr == lb && sl.remote_addr == rb {
@@ -2150,7 +2168,9 @@ unsafe fn put_raw_v6(
     let victim = if let Some(w) = hit_way {
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                    .cast::<Ipv6RtCacheSlot>(),
             )
         };
         let slot_pin = (pbits & (1u8 << w)) != 0 && sl.slot_gen == wan_gen;
@@ -2186,7 +2206,7 @@ unsafe fn put_raw_v6(
         fl |= (val.qos & 7) << 4;
     }
 
-    let slot = RtCacheSlotV6 {
+    let slot = Ipv6RtCacheSlot {
         local_addr: lb,
         remote_addr: rb,
         local_port: 0,
@@ -2202,7 +2222,9 @@ unsafe fn put_raw_v6(
     };
     unsafe {
         std::ptr::write_volatile(
-            arena_ptr.add(bucket_off + victim * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+            arena_ptr
+                .add(bucket_off + victim * size_of::<Ipv6RtCacheSlot>())
+                .cast::<Ipv6RtCacheSlot>(),
             slot,
         );
     }
@@ -2255,7 +2277,7 @@ unsafe fn put_raw_v4_l2(
     let mut pbits = (s >> 56) as u8;
     let tags = unsafe { (*bctrl).tags };
 
-    let bucket_off = RT_CACHE_OFF_V4_L2 + b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+    let bucket_off = RT_CACHE_OFF_V4_L2 + b2 * RT_CACHE_WAYS * size_of::<Ipv4RtCacheSlot>();
     let mut hit_way = None;
     let mut empty_way = None;
     for w in 0..RT_CACHE_WAYS {
@@ -2270,8 +2292,8 @@ unsafe fn put_raw_v4_l2(
             let sl = unsafe {
                 std::ptr::read_volatile(
                     arena_ptr
-                        .add(bucket_off + w * size_of::<RtCacheSlotV4>())
-                        .cast::<RtCacheSlotV4>(),
+                        .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                        .cast::<Ipv4RtCacheSlot>(),
                 )
             };
             if sl.local_addr == l_be
@@ -2291,7 +2313,9 @@ unsafe fn put_raw_v4_l2(
     let victim = if let Some(w) = hit_way {
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                    .cast::<Ipv4RtCacheSlot>(),
             )
         };
         let slot_pin = (pbits & (1u8 << w)) != 0 && sl.slot_gen == wan_gen;
@@ -2315,7 +2339,9 @@ unsafe fn put_raw_v4_l2(
         };
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                    .cast::<Ipv4RtCacheSlot>(),
             )
         };
         let mut old_bytes = [0u8; 8];
@@ -2339,7 +2365,7 @@ unsafe fn put_raw_v4_l2(
         fl |= (val.qos & 7) << 4;
     }
 
-    let slot = RtCacheSlotV4 {
+    let slot = Ipv4RtCacheSlot {
         local_addr: l_be,
         remote_addr: r_be,
         local_port: lp_be,
@@ -2354,7 +2380,9 @@ unsafe fn put_raw_v4_l2(
     };
     unsafe {
         std::ptr::write_volatile(
-            arena_ptr.add(bucket_off + victim * size_of::<RtCacheSlotV4>()).cast::<RtCacheSlotV4>(),
+            arena_ptr
+                .add(bucket_off + victim * size_of::<Ipv4RtCacheSlot>())
+                .cast::<Ipv4RtCacheSlot>(),
             slot,
         );
     }
@@ -2415,7 +2443,7 @@ unsafe fn put_raw_v6_l2(
     let mut pbits = (s >> 56) as u8;
     let tags = unsafe { (*bctrl).tags };
 
-    let bucket_off = RT_CACHE_OFF_V6_L2 + b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV6>();
+    let bucket_off = RT_CACHE_OFF_V6_L2 + b2 * RT_CACHE_WAYS * size_of::<Ipv6RtCacheSlot>();
     let mut hit_way = None;
     let mut empty_way = None;
     for w in 0..RT_CACHE_WAYS {
@@ -2430,8 +2458,8 @@ unsafe fn put_raw_v6_l2(
             let sl = unsafe {
                 std::ptr::read_volatile(
                     arena_ptr
-                        .add(bucket_off + w * size_of::<RtCacheSlotV6>())
-                        .cast::<RtCacheSlotV6>(),
+                        .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                        .cast::<Ipv6RtCacheSlot>(),
                 )
             };
             if sl.local_addr == lb
@@ -2451,7 +2479,9 @@ unsafe fn put_raw_v6_l2(
     let victim = if let Some(w) = hit_way {
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                    .cast::<Ipv6RtCacheSlot>(),
             )
         };
         let slot_pin = (pbits & (1u8 << w)) != 0 && sl.slot_gen == wan_gen;
@@ -2475,7 +2505,9 @@ unsafe fn put_raw_v6_l2(
         };
         let sl = unsafe {
             std::ptr::read_volatile(
-                arena_ptr.add(bucket_off + w * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+                arena_ptr
+                    .add(bucket_off + w * size_of::<Ipv6RtCacheSlot>())
+                    .cast::<Ipv6RtCacheSlot>(),
             )
         };
         let old_a = [
@@ -2502,7 +2534,7 @@ unsafe fn put_raw_v6_l2(
         fl |= (val.qos & 7) << 4;
     }
 
-    let slot = RtCacheSlotV6 {
+    let slot = Ipv6RtCacheSlot {
         local_addr: lb,
         remote_addr: rb,
         local_port: lp_be,
@@ -2518,7 +2550,9 @@ unsafe fn put_raw_v6_l2(
     };
     unsafe {
         std::ptr::write_volatile(
-            arena_ptr.add(bucket_off + victim * size_of::<RtCacheSlotV6>()).cast::<RtCacheSlotV6>(),
+            arena_ptr
+                .add(bucket_off + victim * size_of::<Ipv6RtCacheSlot>())
+                .cast::<Ipv6RtCacheSlot>(),
             slot,
         );
     }
@@ -2580,7 +2614,7 @@ unsafe fn count_raw_entries_v4(
                 (&*(&raw const (*bctrl).seq).cast::<AtomicU64>()).load(Ordering::Acquire)
             };
             let pbits = (s >> 56) as u8;
-            let bucket_off = base_off + b1 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+            let bucket_off = base_off + b1 * RT_CACHE_WAYS * size_of::<Ipv4RtCacheSlot>();
             for w in 0..RT_CACHE_WAYS {
                 if ((tags >> (w * 8)) & 0xff) == 0 {
                     continue;
@@ -2592,8 +2626,8 @@ unsafe fn count_raw_entries_v4(
                 let sl = unsafe {
                     std::ptr::read_volatile(
                         arena_ptr
-                            .add(bucket_off + w * size_of::<RtCacheSlotV4>())
-                            .cast::<RtCacheSlotV4>(),
+                            .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                            .cast::<Ipv4RtCacheSlot>(),
                     )
                 };
                 if sl.slot_gen == if is_pin { wan_gen } else { lan_gen } {
@@ -3755,7 +3789,7 @@ mod tests {
         let writer = std::thread::spawn(move || {
             let flat = RT_CACHE_TBL_V4_L2 * RT_CACHE_BUCKETS + target_b2;
             let bucket_off =
-                RT_CACHE_OFF_V4_L2 + target_b2 * RT_CACHE_WAYS * size_of::<RtCacheSlotV4>();
+                RT_CACHE_OFF_V4_L2 + target_b2 * RT_CACHE_WAYS * size_of::<Ipv4RtCacheSlot>();
             let target_be = target.to_bits().to_be();
             while !stop_w.load(Ordering::Relaxed) {
                 unsafe {
@@ -3785,8 +3819,8 @@ mod tests {
                         let slot_ptr = cache_w
                             .0
                             .arena_ptr
-                            .add(bucket_off + w * size_of::<RtCacheSlotV4>())
-                            .cast::<RtCacheSlotV4>();
+                            .add(bucket_off + w * size_of::<Ipv4RtCacheSlot>())
+                            .cast::<Ipv4RtCacheSlot>();
                         if std::ptr::read_volatile(&raw const (*slot_ptr).remote_addr) == target_be
                         {
                             AtomicU32::from_ptr(&raw mut (*slot_ptr).slot_gen)

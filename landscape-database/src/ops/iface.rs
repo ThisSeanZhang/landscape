@@ -269,7 +269,7 @@ mod tests {
     use landscape_common::database::store::ConfigStore;
     use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::iface::{IfaceZoneType, NetworkIfaceConfig};
-    use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
+    use landscape_common::domain::lan::dhcpv4::config::Dhcpv4ServiceConfig;
     use landscape_common::domain::lan::route::StaticRouteConfig;
     use landscape_common::domain::lan::wifi::WifiServiceConfig;
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
@@ -596,7 +596,7 @@ mod tests {
             .unwrap();
         provider
             .dhcp_v4_server_store()
-            .insert(DHCPv4ServiceConfig {
+            .insert(Dhcpv4ServiceConfig {
                 lan_network_id,
                 enable: true,
                 config: Default::default(),
@@ -663,7 +663,7 @@ mod tests {
             .new;
         provider
             .dhcp_v4_server_store()
-            .insert(DHCPv4ServiceConfig {
+            .insert(Dhcpv4ServiceConfig {
                 lan_network_id,
                 enable: true,
                 config: Default::default(),

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { ServiceKind } from "@/lib/network/ipv6/lan_ipv6_v2_helpers";
+import type { ServiceKind } from "@/lib/network/ipv6/lan_ipv6_helpers";
 import type {
   ApiLanPrefixGroupConfig as LanPrefixGroupConfig,
-  IPv6ServiceMode,
+  Ipv6ServiceMode,
 } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 import { EditIcon, TrashIcon } from "@/icons";
@@ -14,7 +14,7 @@ import {
   groupParentLabel,
   lanSnapshotCompatibility,
   sourceTypeFromParent,
-} from "@/lib/network/ipv6/lan_ipv6_v2_helpers";
+} from "@/lib/network/ipv6/lan_ipv6_helpers";
 
 const { t } = useI18n({ useScope: "global" });
 const wanLinkStore = useWanLinkStore();
@@ -24,7 +24,7 @@ const props = defineProps<{
   allowedServiceKinds: ServiceKind[];
   ifaceName: string;
   currentGroups: LanPrefixGroupConfig[];
-  currentMode?: IPv6ServiceMode;
+  currentMode?: Ipv6ServiceMode;
   expectedPdLens: Map<string, number>;
 }>();
 

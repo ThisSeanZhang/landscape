@@ -306,7 +306,7 @@ impl LanRouteInfo {
 
 #[derive(Eq, Hash, PartialEq, Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LanIPv6RouteKey {
+pub struct LanIpv6RouteKey {
     pub iface_name: String,
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub subnet: Ipv6Addr,
@@ -334,7 +334,7 @@ pub struct Ipv4LanRouteEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Ipv6LanRouteEntry {
-    pub key: LanIPv6RouteKey,
+    pub key: LanIpv6RouteKey,
     pub info: LanRouteInfo,
 }
 

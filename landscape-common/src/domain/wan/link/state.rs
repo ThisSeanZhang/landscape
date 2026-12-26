@@ -79,12 +79,12 @@ impl SessionIface {
 
 /// The v4 lease a session holds. NAT re-attaches when it changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WanV4Lease {
+pub struct WanIpv4Lease {
     pub ifindex: u32,
     pub ip: Ipv4Addr,
 }
 
-impl WanV4Lease {
+impl WanIpv4Lease {
     pub fn new(ifindex: u32, ip: Ipv4Addr) -> Self {
         Self { ifindex, ip }
     }
@@ -156,7 +156,7 @@ impl GatewayNsTarget {
 
 /// The delegated v6 prefix bound on the WAN side; nat6 starts on its presence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WanV6Prefix {
+pub struct WanIpv6Prefix {
     pub prefix_ip: Ipv6Addr,
     pub prefix_len: u8,
 }
@@ -166,7 +166,7 @@ pub enum SessionPhase {
     #[default]
     Down,
     /// `lease` is `Some` for v4 acquisition; PPP / PD-only anchors are `None`.
-    Up { iface: SessionIface, lease: Option<WanV4Lease> },
+    Up { iface: SessionIface, lease: Option<WanIpv4Lease> },
 }
 
 impl SessionPhase {
@@ -208,7 +208,7 @@ pub struct SessionState {
     pub upstream_dns: WanUpstreamDns,
     pub phase: SessionPhase,
     /// Prefix bound by PD. Kept outside `phase` so renewals do not bump `epoch`.
-    pub v6_prefix: Option<WanV6Prefix>,
+    pub v6_prefix: Option<WanIpv6Prefix>,
     /// WAN-side /128 (prefix + shared IID); `None` when not derivable.
     pub wan_v6_addr: Option<Ipv6Addr>,
     /// Incremented on disconnect or re-anchor, including same-address redials.
@@ -294,14 +294,14 @@ impl LinkStateHandle {
 
     /// Publishes a session anchor. Lease-only
     /// changes restart just the `SessionAndLease` sections.
-    pub fn session_up(&self, iface: SessionIface, lease: Option<WanV4Lease>) {
+    pub fn session_up(&self, iface: SessionIface, lease: Option<WanIpv4Lease>) {
         self.session_up_with_dns(iface, lease, WanUpstreamDns::default());
     }
 
     pub fn session_up_with_dns(
         &self,
         iface: SessionIface,
-        lease: Option<WanV4Lease>,
+        lease: Option<WanIpv4Lease>,
         upstream_dns: WanUpstreamDns,
     ) {
         self.tx.send_if_modified(|state| {
@@ -336,13 +336,13 @@ impl LinkStateHandle {
         });
     }
 
-    pub fn set_v4_lease(&self, value: Option<WanV4Lease>) {
+    pub fn set_v4_lease(&self, value: Option<WanIpv4Lease>) {
         self.set_v4_lease_with_dns(value, WanUpstreamDns::default());
     }
 
     /// Publish the address and DHCP DNS together, including DNS-only renewals.
     /// IPCP DNS belongs to the PPP session and survives IPv4 section restarts.
-    pub fn set_v4_lease_with_dns(&self, value: Option<WanV4Lease>, dns: WanUpstreamDns) {
+    pub fn set_v4_lease_with_dns(&self, value: Option<WanIpv4Lease>, dns: WanUpstreamDns) {
         self.tx.send_if_modified(|state| {
             let SessionPhase::Up { lease, iface } = &mut state.session.phase else {
                 return false;
@@ -386,7 +386,7 @@ impl LinkStateHandle {
 
     /// Publishes the PD prefix and derived /128 without bumping `epoch`.
     /// Unchanged updates are no-ops.
-    pub fn set_v6_prefix(&self, prefix: WanV6Prefix, wan_addr: Option<Ipv6Addr>) {
+    pub fn set_v6_prefix(&self, prefix: WanIpv6Prefix, wan_addr: Option<Ipv6Addr>) {
         self.tx.send_if_modified(|state| {
             if !state.session.is_up()
                 || (state.session.v6_prefix == Some(prefix)
@@ -420,8 +420,8 @@ mod tests {
         SessionIface::new(3, "eth0", None)
     }
 
-    fn lease(ip: [u8; 4]) -> WanV4Lease {
-        WanV4Lease::new(3, Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]))
+    fn lease(ip: [u8; 4]) -> WanIpv4Lease {
+        WanIpv4Lease::new(3, Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]))
     }
 
     #[test]
@@ -432,7 +432,7 @@ mod tests {
         let epoch = rx.borrow_and_update().session.epoch;
         let server = Ipv4Addr::new(10, 0, 0, 53);
         let dns = WanUpstreamDns::from_ipv4([server]);
-        link.set_v4_lease_with_dns(Some(WanV4Lease::new(77, lease.ip)), dns.clone());
+        link.set_v4_lease_with_dns(Some(WanIpv4Lease::new(77, lease.ip)), dns.clone());
         assert!(!rx.has_changed().unwrap());
         link.set_v4_lease_with_dns(Some(lease), dns.clone());
         assert!(rx.has_changed().unwrap());
@@ -491,7 +491,7 @@ mod tests {
 
         // Re-anchor (Up -> Up with a different iface): bump.
         let other = SessionIface::new(7, "eth1", None);
-        handle.session_up(other, Some(WanV4Lease::new(7, Ipv4Addr::new(10, 0, 0, 4))));
+        handle.session_up(other, Some(WanIpv4Lease::new(7, Ipv4Addr::new(10, 0, 0, 4))));
         assert_eq!(rx.borrow().session.epoch, 2);
     }
 
@@ -506,8 +506,8 @@ mod tests {
         assert!(snapshot.carrier.is_none());
     }
 
-    fn v6_prefix(n: u16) -> WanV6Prefix {
-        WanV6Prefix {
+    fn v6_prefix(n: u16) -> WanIpv6Prefix {
+        WanIpv6Prefix {
             prefix_ip: Ipv6Addr::new(0x2001, 0xdb8, 0, n, 0, 0, 0, 0),
             prefix_len: 56,
         }

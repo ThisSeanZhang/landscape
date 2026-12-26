@@ -8,7 +8,7 @@ use landscape_common::LAND_ARP_SCAN_INTERVAL;
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::ConfigStore;
-use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
+use landscape_common::domain::lan::dhcpv4::config::Dhcpv4ServiceConfig;
 use landscape_common::event::hub::{
     LanDiscoveryEvent, LanDiscoveryEventSender, LanDiscoverySource,
 };
@@ -18,7 +18,7 @@ use landscape_common::service::ServiceHandle;
 use landscape_common::service::ServiceStatus;
 use landscape_common::service::controller::ConfigStoreServiceController;
 use landscape_common::service::manager::{ServiceKeyProvider, ServiceManager, ServiceStarterTrait};
-use landscape_database::dhcp_v4_server::repository::DHCPv4ServerRepository;
+use landscape_database::dhcp_v4_server::repository::Dhcpv4ServerRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -28,13 +28,13 @@ use landscape_common::system::config::{DohRuntimeConfig, LanHostnameRuntimeConfi
 
 use crate::LandscapeSingleIpInfo;
 use crate::get_iface_by_name;
-use crate::lan_service::lan_dhcp4_server::server::{DHCPv4Server, DhcpV4DnrRuntimeContext};
-use crate::lan_service::lan_dhcp4_server::status::{DhcpV4AssignStatus, StaticBindingEntry};
+use crate::lan_service::lan_dhcp4_server::server::{Dhcpv4DnrRuntimeContext, Dhcpv4Server};
+use crate::lan_service::lan_dhcp4_server::status::{Dhcpv4AssignStatus, StaticBindingEntry};
 use crate::netlink::lan_switch::lan_gateway_mac;
 use crate::sys_service::route::IpRouteService;
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 use landscape_common::event::hub::{
-    EnrolledDeviceEvent, EnrolledDeviceEventReader, IPv4AssignEventSender,
+    EnrolledDeviceEvent, EnrolledDeviceEventReader, Ipv4AssignEventSender,
 };
 use landscape_core::cert::SharedSniResolver;
 
@@ -45,7 +45,7 @@ struct IfaceIpv4Cleanup {
 }
 
 impl IfaceIpv4Cleanup {
-    fn from_dhcp_v4_config(config: &DHCPv4ServiceConfig) -> Self {
+    fn from_dhcp_v4_config(config: &Dhcpv4ServiceConfig) -> Self {
         Self {
             addr: config.config.server_ip_addr,
             prefix: config.config.network_mask,
@@ -70,21 +70,21 @@ impl IfaceIpv4Cleanup {
 
 #[derive(Clone)]
 #[allow(dead_code)]
-pub struct DHCPv4ServerStarter {
-    pub iface_status_map: Arc<RwLock<HashMap<String, Arc<Mutex<DhcpV4AssignStatus>>>>>,
+pub struct Dhcpv4ServerStarter {
+    pub iface_status_map: Arc<RwLock<HashMap<String, Arc<Mutex<Dhcpv4AssignStatus>>>>>,
     route_service: IpRouteService,
     db_provider: LandscapeDBServiceProvider,
     api_tls_resolver: SharedSniResolver,
     advertised_doh: Arc<ArcSwapOption<DohRuntimeConfig>>,
     /// Live LAN suffix, advertised as DHCP option 15/119.
     lan_domain_state: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
-    ipv4_assign_sender: IPv4AssignEventSender,
+    ipv4_assign_sender: Ipv4AssignEventSender,
     /// Feeds ARP scan observations into the LAN device directory.
     lan_discovery_sender: LanDiscoveryEventSender,
     mac_binding: Arc<dyn MacBindingDataplane>,
 }
 
-impl DHCPv4ServerStarter {
+impl Dhcpv4ServerStarter {
     #[allow(clippy::too_many_arguments)] // 服务依赖逐项注入，与 manager 构造器一致
     pub fn new(
         route_service: IpRouteService,
@@ -92,11 +92,11 @@ impl DHCPv4ServerStarter {
         api_tls_resolver: SharedSniResolver,
         advertised_doh: Arc<ArcSwapOption<DohRuntimeConfig>>,
         lan_domain_state: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
-        ipv4_assign_sender: IPv4AssignEventSender,
+        ipv4_assign_sender: Ipv4AssignEventSender,
         lan_discovery_sender: LanDiscoveryEventSender,
         mac_binding: Arc<dyn MacBindingDataplane>,
-    ) -> DHCPv4ServerStarter {
-        DHCPv4ServerStarter {
+    ) -> Dhcpv4ServerStarter {
+        Dhcpv4ServerStarter {
             route_service,
             db_provider,
             api_tls_resolver,
@@ -111,10 +111,10 @@ impl DHCPv4ServerStarter {
 }
 
 #[async_trait::async_trait]
-impl ServiceStarterTrait for DHCPv4ServerStarter {
-    type Config = DHCPv4ServiceConfig;
+impl ServiceStarterTrait for Dhcpv4ServerStarter {
+    type Config = Dhcpv4ServiceConfig;
 
-    async fn start(&self, config: DHCPv4ServiceConfig) -> ServiceHandle {
+    async fn start(&self, config: Dhcpv4ServiceConfig) -> ServiceHandle {
         let service_status = ServiceHandle::new();
         let Ok(lan) =
             self.db_provider.lan_network_store().resolve_interface(config.lan_network_id).await
@@ -166,7 +166,7 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
 
             let store_key = config.service_key();
 
-            let status = DhcpV4AssignStatus::from_config_and_devices(&config.config, bindings);
+            let status = Dhcpv4AssignStatus::from_config_and_devices(&config.config, bindings);
             let status_arc = Arc::new(Mutex::new(status));
             {
                 self.iface_status_map.write().await.insert(store_key.clone(), status_arc.clone());
@@ -178,11 +178,11 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
             let server_addr = config.config.server_ip_addr;
             let network_mask = config.config.network_mask;
             let iface_ifindex = iface.index;
-            let dnr_context = Some(DhcpV4DnrRuntimeContext {
+            let dnr_context = Some(Dhcpv4DnrRuntimeContext {
                 local_domains: self.api_tls_resolver.advertised_domains_state(),
                 endpoint: self.advertised_doh.clone(),
             });
-            let dhcp_server = DHCPv4Server::new(
+            let dhcp_server = Dhcpv4Server::new(
                 config.config.clone(),
                 dnr_context,
                 Some(self.lan_domain_state.clone()),
@@ -282,19 +282,19 @@ impl ServiceStarterTrait for DHCPv4ServerStarter {
 }
 
 #[derive(Clone)]
-pub struct DHCPv4ServerManagerService {
-    service: ServiceManager<DHCPv4ServerStarter>,
-    store: DHCPv4ServerRepository,
-    server_starter: DHCPv4ServerStarter,
+pub struct Dhcpv4ServerManagerService {
+    service: ServiceManager<Dhcpv4ServerStarter>,
+    store: Dhcpv4ServerRepository,
+    server_starter: Dhcpv4ServerStarter,
 }
 
 #[async_trait::async_trait]
-impl ConfigStoreController for DHCPv4ServerManagerService {
+impl ConfigStoreController for Dhcpv4ServerManagerService {
     type Id = uuid::Uuid;
 
-    type Config = DHCPv4ServiceConfig;
+    type Config = Dhcpv4ServiceConfig;
 
-    type Store = DHCPv4ServerRepository;
+    type Store = Dhcpv4ServerRepository;
 
     fn get_store(&self) -> &Self::Store {
         &self.store
@@ -321,15 +321,15 @@ impl ConfigStoreController for DHCPv4ServerManagerService {
     }
 }
 
-impl ConfigStoreServiceController for DHCPv4ServerManagerService {
-    type H = DHCPv4ServerStarter;
+impl ConfigStoreServiceController for Dhcpv4ServerManagerService {
+    type H = Dhcpv4ServerStarter;
 
     fn get_service(&self) -> &ServiceManager<Self::H> {
         &self.service
     }
 }
 
-impl DHCPv4ServerManagerService {
+impl Dhcpv4ServerManagerService {
     #[allow(clippy::too_many_arguments)]
     pub async fn new(
         route_service: IpRouteService,
@@ -337,13 +337,13 @@ impl DHCPv4ServerManagerService {
         api_tls_resolver: SharedSniResolver,
         advertised_doh: Arc<ArcSwapOption<DohRuntimeConfig>>,
         lan_domain_state: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
-        ipv4_assign_sender: IPv4AssignEventSender,
+        ipv4_assign_sender: Ipv4AssignEventSender,
         lan_discovery_sender: LanDiscoveryEventSender,
         mut device_reader: EnrolledDeviceEventReader,
         mac_binding: Arc<dyn MacBindingDataplane>,
     ) -> Self {
         let store = store_service.dhcp_v4_server_store();
-        let server_starter = DHCPv4ServerStarter::new(
+        let server_starter = Dhcpv4ServerStarter::new(
             route_service,
             store_service.clone(),
             api_tls_resolver,
@@ -393,7 +393,7 @@ impl DHCPv4ServerManagerService {
         &self,
         id: uuid::Uuid,
         iface_name: &str,
-        config: Option<&DHCPv4ServiceConfig>,
+        config: Option<&Dhcpv4ServiceConfig>,
     ) {
         let key = id.to_string();
         self.service.stop_service(key.clone()).await;
@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn iface_ipv4_cleanup_uses_dhcp_server_addr_and_mask() {
         let cleanup =
-            IfaceIpv4Cleanup::from_dhcp_v4_config(&DHCPv4ServiceConfig::new(uuid::Uuid::new_v4()));
+            IfaceIpv4Cleanup::from_dhcp_v4_config(&Dhcpv4ServiceConfig::new(uuid::Uuid::new_v4()));
 
         assert_eq!(cleanup.addr, Ipv4Addr::new(192, 168, 5, 1));
         assert_eq!(cleanup.prefix, 24);

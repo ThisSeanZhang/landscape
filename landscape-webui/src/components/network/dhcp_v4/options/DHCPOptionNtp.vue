@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import type { DhcpV4NtpOptionConfig } from "@landscape-router/types/api/schemas";
+import type { Dhcpv4NtpOptionConfig } from "@landscape-router/types/api/schemas";
 
-const model = defineModel<DhcpV4NtpOptionConfig>({ required: true });
+const model = defineModel<Dhcpv4NtpOptionConfig>({ required: true });
 const { t } = useI18n();
 const modes = computed(() => [
   { label: t("dhcp_v4.option_ntp.use_local"), value: "local" },

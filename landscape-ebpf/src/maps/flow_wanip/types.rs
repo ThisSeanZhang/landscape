@@ -5,21 +5,21 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct FlowIpTrieKeyV4 {
+pub(crate) struct FlowIpv4TrieKey {
     pub prefixlen: u32,
     pub addr: u32,
 }
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct FlowIpTrieKeyV6 {
+pub(crate) struct FlowIpv6TrieKey {
     pub prefixlen: u32,
     pub addr: [u8; 16],
 }
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct FlowIpTrieValueV4 {
+pub(crate) struct FlowIpv4TrieValue {
     pub mark: u32,
     pub priority: u16,
     pub qos: u8,
@@ -28,7 +28,7 @@ pub(crate) struct FlowIpTrieValueV4 {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct FlowIpTrieValueV6 {
+pub(crate) struct FlowIpv6TrieValue {
     pub mark: u32,
     pub priority: u16,
     pub qos: u8,
@@ -63,23 +63,23 @@ mod tests {
 
     #[test]
     fn flow_ip_trie_layouts_match_skel() {
-        assert_size!(FlowIpTrieKeyV4, share::flow_ip_trie_key_v4);
-        assert_field!(FlowIpTrieKeyV4, share::flow_ip_trie_key_v4, prefixlen);
-        assert_field!(FlowIpTrieKeyV4, share::flow_ip_trie_key_v4, addr);
+        assert_size!(FlowIpv4TrieKey, share::flow_ip_trie_key_v4);
+        assert_field!(FlowIpv4TrieKey, share::flow_ip_trie_key_v4, prefixlen);
+        assert_field!(FlowIpv4TrieKey, share::flow_ip_trie_key_v4, addr);
 
-        assert_size!(FlowIpTrieKeyV6, share::flow_ip_trie_key_v6);
-        assert_field!(FlowIpTrieKeyV6, share::flow_ip_trie_key_v6, prefixlen);
-        assert_field!(FlowIpTrieKeyV6, share::flow_ip_trie_key_v6, addr);
+        assert_size!(FlowIpv6TrieKey, share::flow_ip_trie_key_v6);
+        assert_field!(FlowIpv6TrieKey, share::flow_ip_trie_key_v6, prefixlen);
+        assert_field!(FlowIpv6TrieKey, share::flow_ip_trie_key_v6, addr);
 
-        assert_size!(FlowIpTrieValueV4, share::flow_ip_trie_value_v4);
-        assert_field!(FlowIpTrieValueV4, share::flow_ip_trie_value_v4, mark);
-        assert_field!(FlowIpTrieValueV4, share::flow_ip_trie_value_v4, priority);
-        assert_field!(FlowIpTrieValueV4, share::flow_ip_trie_value_v4, qos);
+        assert_size!(FlowIpv4TrieValue, share::flow_ip_trie_value_v4);
+        assert_field!(FlowIpv4TrieValue, share::flow_ip_trie_value_v4, mark);
+        assert_field!(FlowIpv4TrieValue, share::flow_ip_trie_value_v4, priority);
+        assert_field!(FlowIpv4TrieValue, share::flow_ip_trie_value_v4, qos);
 
-        assert_size!(FlowIpTrieValueV6, share::flow_ip_trie_value_v6);
-        assert_field!(FlowIpTrieValueV6, share::flow_ip_trie_value_v6, mark);
-        assert_field!(FlowIpTrieValueV6, share::flow_ip_trie_value_v6, priority);
-        assert_field!(FlowIpTrieValueV6, share::flow_ip_trie_value_v6, qos);
+        assert_size!(FlowIpv6TrieValue, share::flow_ip_trie_value_v6);
+        assert_field!(FlowIpv6TrieValue, share::flow_ip_trie_value_v6, mark);
+        assert_field!(FlowIpv6TrieValue, share::flow_ip_trie_value_v6, priority);
+        assert_field!(FlowIpv6TrieValue, share::flow_ip_trie_value_v6, qos);
 
         assert_size!(FlowL4RuleEntry, share::flow_l4_rule_entry);
         assert_field!(FlowL4RuleEntry, share::flow_l4_rule_entry, mark);

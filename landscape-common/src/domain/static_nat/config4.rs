@@ -11,13 +11,13 @@ use crate::utils::time::get_f64_timestamp;
 
 use super::config::StaticMapPair;
 use super::error::StaticNatConfigError;
-pub use super::runtime::StaticNatMappingV4RuntimeConfig;
+pub use super::runtime::StaticNat4MappingRuntimeConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "t")]
 #[serde(rename_all = "snake_case")]
-pub enum StaticNatV4Target {
+pub enum StaticNat4Target {
     Address {
         #[cfg_attr(feature = "openapi", schema(value_type = String))]
         ipv4: Ipv4Addr,
@@ -28,7 +28,7 @@ pub enum StaticNatV4Target {
     },
 }
 
-impl StaticNatV4Target {
+impl StaticNat4Target {
     pub fn address(ipv4: Ipv4Addr) -> Self {
         Self::Address { ipv4 }
     }
@@ -36,7 +36,7 @@ impl StaticNatV4Target {
 
 #[derive(Debug, Clone, Serialize, Deserialize, LdCreate, LdUpdate, LdView)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct StaticNatMappingV4Config {
+pub struct StaticNat4MappingConfig {
     #[serde(default = "gen_database_uuid")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub id: Uuid,
@@ -54,14 +54,14 @@ pub struct StaticNatMappingV4Config {
     pub mapping_pair_ports: Vec<StaticMapPair>,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false))]
-    pub lan_target: Option<StaticNatV4Target>,
+    pub lan_target: Option<StaticNat4Target>,
     pub l4_protocols: Vec<u8>,
     #[serde(default = "get_f64_timestamp")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,
 }
 
-impl crate::database::validator::ValidatableConfig for StaticNatMappingV4Config {
+impl crate::database::validator::ValidatableConfig for StaticNat4MappingConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         if self.enable && self.mapping_pair_ports.is_empty() {
             return Err(StaticNatConfigError::EmptyPortMappings.into());
@@ -72,7 +72,7 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV4Config 
                 None => {
                     return Err(StaticNatConfigError::MissingLanTarget.into());
                 }
-                Some(StaticNatV4Target::Device { device_id }) if device_id.is_nil() => {
+                Some(StaticNat4Target::Device { device_id }) if device_id.is_nil() => {
                     return Err(StaticNatConfigError::InvalidDeviceTarget.into());
                 }
                 _ => {}
@@ -105,7 +105,7 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV4Config 
     }
 }
 
-impl StaticNatMappingV4Config {
+impl StaticNat4MappingConfig {
     pub fn validate_no_dynamic_port_overlap(
         &self,
         nat_config: &NatConfig,
@@ -136,7 +136,7 @@ impl StaticNatMappingV4Config {
     }
 }
 
-impl LandscapeDBStore<Uuid> for StaticNatMappingV4Config {
+impl LandscapeDBStore<Uuid> for StaticNat4MappingConfig {
     fn get_id(&self) -> Uuid {
         self.id
     }
@@ -153,8 +153,8 @@ mod tests {
     use super::*;
     use crate::database::validator::ValidatableConfig as _;
 
-    fn base_config() -> StaticNatMappingV4Config {
-        StaticNatMappingV4Config {
+    fn base_config() -> StaticNat4MappingConfig {
+        StaticNat4MappingConfig {
             id: Uuid::nil(),
             name: None,
             enable: true,
@@ -162,7 +162,7 @@ mod tests {
             wan_link_id: None,
             wan_iface_name: Some("eth0".to_string()),
             mapping_pair_ports: vec![StaticMapPair { wan_port: 22, lan_port: 22 }],
-            lan_target: Some(StaticNatV4Target::Local),
+            lan_target: Some(StaticNat4Target::Local),
             l4_protocols: vec![6],
             update_at: 0.0,
         }

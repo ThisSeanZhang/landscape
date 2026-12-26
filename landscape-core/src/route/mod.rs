@@ -28,7 +28,7 @@ use std::{collections::HashMap, net::IpAddr, sync::Arc};
 use arc_swap::ArcSwap;
 use landscape_common::event::hub::RouteEventSender;
 use landscape_common::route::{
-    LanIPv6RouteKey, LanRouteInfo, RouteOwner, RouteTargetInfo, WanRouteTarget,
+    LanIpv6RouteKey, LanRouteInfo, RouteOwner, RouteTargetInfo, WanRouteTarget,
     dataplane::{NoopRouteTableDataplane, RouteTableDataplane},
 };
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -42,7 +42,7 @@ pub(crate) type WanRoutesByOwner = HashMap<RouteOwner, WanRouteTarget>;
 // One owner may publish multiple IPv4 LAN routes; same-subnet routes replace each other.
 pub(crate) type Ipv4LanRoutesByOwner = HashMap<String, Vec<LanRouteInfo>>;
 // Each IPv6 LAN route is keyed individually to support precise updates and removals.
-pub(crate) type Ipv6LanRoutesByKey = HashMap<LanIPv6RouteKey, LanRouteInfo>;
+pub(crate) type Ipv6LanRoutesByKey = HashMap<LanIpv6RouteKey, LanRouteInfo>;
 
 #[derive(Clone)]
 pub struct IpRouteService {

@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::net::MacAddr;
 
 #[derive(Debug, Clone)]
-pub struct IPv4AssignInfo {
+pub struct Ipv4AssignInfo {
     pub iface_name: String,
     pub mac: MacAddr,
     pub ip: Ipv4Addr,
@@ -18,39 +18,39 @@ pub struct IPv4AssignInfo {
 }
 
 #[derive(Debug, Clone)]
-pub enum IPv4AssignEvent {
-    Allocated(IPv4AssignInfo),
-    Expired(IPv4AssignInfo),
+pub enum Ipv4AssignEvent {
+    Allocated(Ipv4AssignInfo),
+    Expired(Ipv4AssignInfo),
 }
 
 #[derive(Clone)]
-pub struct IPv4AssignEventSender {
-    tx: mpsc::Sender<IPv4AssignEvent>,
+pub struct Ipv4AssignEventSender {
+    tx: mpsc::Sender<Ipv4AssignEvent>,
 }
 
-impl IPv4AssignEventSender {
-    pub fn new(tx: mpsc::Sender<IPv4AssignEvent>) -> Self {
+impl Ipv4AssignEventSender {
+    pub fn new(tx: mpsc::Sender<Ipv4AssignEvent>) -> Self {
         Self { tx }
     }
 
     pub fn try_send(
         &self,
-        event: IPv4AssignEvent,
-    ) -> Result<(), mpsc::error::TrySendError<IPv4AssignEvent>> {
+        event: Ipv4AssignEvent,
+    ) -> Result<(), mpsc::error::TrySendError<Ipv4AssignEvent>> {
         self.tx.try_send(event)
     }
 }
 
-pub struct IPv4AssignEventReader {
-    rx: broadcast::Receiver<IPv4AssignEvent>,
+pub struct Ipv4AssignEventReader {
+    rx: broadcast::Receiver<Ipv4AssignEvent>,
 }
 
-impl IPv4AssignEventReader {
-    pub fn new(rx: broadcast::Receiver<IPv4AssignEvent>) -> Self {
+impl Ipv4AssignEventReader {
+    pub fn new(rx: broadcast::Receiver<Ipv4AssignEvent>) -> Self {
         Self { rx }
     }
 
-    pub async fn recv(&mut self) -> Result<IPv4AssignEvent, broadcast::error::RecvError> {
+    pub async fn recv(&mut self) -> Result<Ipv4AssignEvent, broadcast::error::RecvError> {
         self.rx.recv().await
     }
 }

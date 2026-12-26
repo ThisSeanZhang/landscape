@@ -10,7 +10,7 @@ use landscape_common::domain::ddns::{
 };
 use landscape_common::domain::lan::ipv6::{combine_ipv6_prefix_suffix, extract_ipv6_suffix};
 use landscape_common::route::RouteOwner;
-use landscape_core::lan_device::AddressSourceV6;
+use landscape_core::lan_device::Ipv6AddressSource;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -46,7 +46,7 @@ fn ipv6_scope_rank(ip: &Ipv6Addr) -> u8 {
     }
 }
 
-fn sort_ipv6_candidates(candidates: &mut [(Ipv6Addr, AddressSourceV6)]) {
+fn sort_ipv6_candidates(candidates: &mut [(Ipv6Addr, Ipv6AddressSource)]) {
     candidates.sort_by_key(|(ip, source)| (ipv6_scope_rank(ip), source.rank(), *ip));
 }
 
@@ -405,7 +405,7 @@ impl DdnsService {
                 {
                     match wanted_family {
                         IpFamily::Ipv6 => {
-                            let mut candidates: Vec<(Ipv6Addr, AddressSourceV6)> = match self
+                            let mut candidates: Vec<(Ipv6Addr, Ipv6AddressSource)> = match self
                                 .directory
                                 .entry_by_device_id(device_id)
                             {
@@ -621,13 +621,13 @@ mod tests {
         let ula_slaac = ipv6(0xfd00, 3);
 
         let mut candidates = vec![
-            (ula_slaac, AddressSourceV6::Slaac),
-            (gua_slaac, AddressSourceV6::Slaac),
-            (ula_dhcpv6, AddressSourceV6::Dhcpv6),
-            (gua_static_high, AddressSourceV6::Static),
-            (ula_static, AddressSourceV6::Static),
-            (gua_dhcpv6, AddressSourceV6::Dhcpv6),
-            (gua_static_low, AddressSourceV6::Static),
+            (ula_slaac, Ipv6AddressSource::Slaac),
+            (gua_slaac, Ipv6AddressSource::Slaac),
+            (ula_dhcpv6, Ipv6AddressSource::Dhcpv6),
+            (gua_static_high, Ipv6AddressSource::Static),
+            (ula_static, Ipv6AddressSource::Static),
+            (gua_dhcpv6, Ipv6AddressSource::Dhcpv6),
+            (gua_static_low, Ipv6AddressSource::Static),
         ];
 
         sort_ipv6_candidates(&mut candidates);

@@ -4,9 +4,9 @@ use crate::{
     domain::iface::{IfaceZoneType, VLAN_ID_MAX, VLAN_ID_MIN},
     domain::init::InitConfig,
     domain::lan::{
-        dhcpv4::config::{DHCPv4ServerConfig, DHCPv4ServiceConfig},
+        dhcpv4::config::{Dhcpv4ServerConfig, Dhcpv4ServiceConfig},
         ipv6::{
-            IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig,
+            Ipv6ServiceMode, LanIpv6Config, LanIpv6ServiceConfig, LanPrefixGroupConfig,
             PrefixParentSource, RaPrefixConfig,
             config::{default_lifetime, ra_flag_default},
         },
@@ -89,7 +89,7 @@ impl ConfigCliArgs {
             init.dhcpv4_services.push(self.build_dhcp_config(lan_network_id, now)?);
         }
         if let Some(LanIpv6Mode::Slaac) = self.lan_ipv6 {
-            init.lan_ipv6s.push(LanIPv6ServiceConfigV2 {
+            init.lan_ipv6s.push(LanIpv6ServiceConfig {
                 lan_network_id,
                 enable: true,
                 config: build_slaac_config(init)?,
@@ -103,7 +103,7 @@ impl ConfigCliArgs {
         &self,
         lan_network_id: uuid::Uuid,
         now: f64,
-    ) -> Result<DHCPv4ServiceConfig, ConfigCliError> {
+    ) -> Result<Dhcpv4ServiceConfig, ConfigCliError> {
         let (server_ip, network_mask) =
             parse_ipv4_cidr(self.lan_ip.as_deref().unwrap_or(DEFAULT_LAN_IP))?;
         let (ip_range_start, ip_range_end) = match &self.lan_dhcp_range {
@@ -111,7 +111,7 @@ impl ConfigCliArgs {
             None => default_dhcp_range(server_ip, network_mask),
         };
 
-        let config = DHCPv4ServerConfig {
+        let config = Dhcpv4ServerConfig {
             ip_range_start,
             ip_range_end,
             server_ip_addr: server_ip,
@@ -121,7 +121,7 @@ impl ConfigCliArgs {
         };
         config.validate().map_err(|e| ConfigCliError::InvalidDhcpConfig(e.to_string()))?;
 
-        Ok(DHCPv4ServiceConfig {
+        Ok(Dhcpv4ServiceConfig {
             lan_network_id,
             enable: true,
             config,
@@ -130,7 +130,7 @@ impl ConfigCliArgs {
     }
 }
 
-fn build_slaac_config(init: &InitConfig) -> Result<LanIPv6ConfigV2, ConfigCliError> {
+fn build_slaac_config(init: &InitConfig) -> Result<LanIpv6Config, ConfigCliError> {
     let link = init
         .wan_links
         .first()
@@ -142,8 +142,8 @@ fn build_slaac_config(init: &InitConfig) -> Result<LanIPv6ConfigV2, ConfigCliErr
         return Err(ConfigCliError::InsufficientPdSpace);
     }
     let lifetime = default_lifetime();
-    Ok(LanIPv6ConfigV2 {
-        mode: IPv6ServiceMode::Slaac,
+    Ok(LanIpv6Config {
+        mode: Ipv6ServiceMode::Slaac,
         ad_interval: lifetime,
         lifetime,
         ra_flag: ra_flag_default(),

@@ -8,7 +8,7 @@ use axum::{
 };
 use landscape_common::database::store::{ConfigStore, InternalConfigStore};
 use landscape_common::domain::wan::link::{
-    PortalHttpRequest, SessionIface, WanLinkConfig, WanV4Lease,
+    PortalHttpRequest, SessionIface, WanIpv4Lease, WanLinkConfig,
 };
 use landscape_common::net::MacAddr;
 use num_bigint::BigUint;
@@ -452,7 +452,7 @@ async fn start_http(
     let (link, _) = LinkStateHandle::new(None);
     link.session_up(
         SessionIface::new(1, "lo", None),
-        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+        Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
@@ -1004,7 +1004,7 @@ async fn check_drcom_login(
     .unwrap();
 
     let (link, _) = LinkStateHandle::new(carrier);
-    link.session_up(iface, Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)));
+    link.session_up(iface, Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)));
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
@@ -1101,7 +1101,7 @@ async fn http_mode_extracts_query_string_with_body_regex() {
     let (link, _) = LinkStateHandle::new(None);
     link.session_up(
         SessionIface::new(1, "lo", None),
-        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+        Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
@@ -1256,7 +1256,7 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
     let (link, _) = LinkStateHandle::new(None);
     link.session_up(
         SessionIface::new(1, "lo", None),
-        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+        Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
@@ -1409,7 +1409,7 @@ async fn transient_403_on_non_credential_init_step_retries_instead_of_rejecting(
     let (link, _) = LinkStateHandle::new(None);
     link.session_up(
         SessionIface::new(1, "lo", None),
-        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+        Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
@@ -1533,7 +1533,7 @@ async fn ruijie_eportal_end_to_end_rsa_login_rejection_and_logout() {
     let (link, _) = LinkStateHandle::new(None);
     link.session_up(
         SessionIface::new(1, "lo", None),
-        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+        Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);

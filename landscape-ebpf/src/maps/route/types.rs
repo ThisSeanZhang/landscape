@@ -177,7 +177,7 @@ pub(crate) fn set_target_kind_flags(flags: &mut u8, kind: u8) {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct RtCacheSlotV4 {
+pub(crate) struct Ipv4RtCacheSlot {
     pub local_addr: u32,
     pub remote_addr: u32,
     pub local_port: u16,
@@ -193,7 +193,7 @@ pub(crate) struct RtCacheSlotV4 {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct RtCacheSlotV6 {
+pub(crate) struct Ipv6RtCacheSlot {
     pub local_addr: [u8; 16],
     pub remote_addr: [u8; 16],
     pub local_port: u16,
@@ -331,8 +331,8 @@ mod tests {
         assert_eq!(offset_of!(Route4CacheValue, link_chain_id), 12);
         assert_eq!(offset_of!(Route6CacheValue, link_chain_id), 12);
 
-        assert_eq!(size_of::<RtCacheSlotV4>(), 32);
-        assert_eq!(size_of::<RtCacheSlotV6>(), 64);
+        assert_eq!(size_of::<Ipv4RtCacheSlot>(), 32);
+        assert_eq!(size_of::<Ipv6RtCacheSlot>(), 64);
         assert_size!(RtCacheCfg, share::rt_cache_cfg);
         assert_field!(RtCacheCfg, share::rt_cache_cfg, lan_rule_seq);
         assert_size!(RtCacheCtrlBucket, share::rt_cache_ctrl_bucket);

@@ -3,7 +3,7 @@ use std::net::Ipv6Addr;
 use bytes::{Buf, BytesMut};
 use deku::{DekuContainerRead, DekuContainerWrite, DekuRead, DekuReader, DekuWrite, DekuWriter};
 
-use super::options::{IcmpV6Option, IcmpV6Options};
+use super::options::{Icmpv6Option, Icmpv6Options};
 use crate::net_proto::error::NetProtoError;
 use crate::net_proto::{LandscapeCodec, NetProtoCodec};
 
@@ -169,10 +169,10 @@ impl From<Icmpv6Type> for u8 {
 
 fn read_icmpv6_options<R: std::io::Read + std::io::Seek>(
     reader: &mut deku::reader::Reader<R>,
-) -> Result<IcmpV6Options, deku::DekuError> {
-    let mut opts = IcmpV6Options::new();
+) -> Result<Icmpv6Options, deku::DekuError> {
+    let mut opts = Icmpv6Options::new();
     while !reader.end() {
-        match IcmpV6Option::from_reader_with_ctx(reader, ()) {
+        match Icmpv6Option::from_reader_with_ctx(reader, ()) {
             Ok(opt) => opts.insert(opt),
             Err(_) => break,
         }
@@ -182,7 +182,7 @@ fn read_icmpv6_options<R: std::io::Read + std::io::Seek>(
 
 fn write_icmpv6_options<W: std::io::Write + std::io::Seek>(
     writer: &mut deku::writer::Writer<W>,
-    opts: &IcmpV6Options,
+    opts: &Icmpv6Options,
 ) -> Result<(), deku::DekuError> {
     for opt in opts.iter() {
         opt.to_writer(writer, ())?;
@@ -203,7 +203,7 @@ pub struct RouterSolicitation {
         reader = "read_icmpv6_options(deku::reader)",
         writer = "write_icmpv6_options(deku::writer, &self.opts)"
     )]
-    pub opts: IcmpV6Options,
+    pub opts: Icmpv6Options,
 }
 
 #[derive(Debug, Clone, DekuRead, DekuWrite)]
@@ -221,15 +221,15 @@ pub struct RouterAdvertisement {
         reader = "read_icmpv6_options(deku::reader)",
         writer = "write_icmpv6_options(deku::writer, &self.opts)"
     )]
-    pub opts: IcmpV6Options,
+    pub opts: Icmpv6Options,
 }
 
 impl RouterAdvertisement {
-    pub fn new(flags: u8, opts: IcmpV6Options) -> Self {
+    pub fn new(flags: u8, opts: Icmpv6Options) -> Self {
         Self::with_router_lifetime(flags, 1800, opts)
     }
 
-    pub fn with_router_lifetime(flags: u8, router_lifetime: u16, opts: IcmpV6Options) -> Self {
+    pub fn with_router_lifetime(flags: u8, router_lifetime: u16, opts: Icmpv6Options) -> Self {
         Self {
             msg_type: 134, // RouterAdvertisement
             msg_code: 0,
@@ -262,11 +262,11 @@ pub struct NeighborSolicitation {
         reader = "read_icmpv6_options(deku::reader)",
         writer = "write_icmpv6_options(deku::writer, &self.opts)"
     )]
-    pub opts: IcmpV6Options,
+    pub opts: Icmpv6Options,
 }
 
 impl NeighborSolicitation {
-    pub fn new(target_address: Ipv6Addr, opts: IcmpV6Options) -> Self {
+    pub fn new(target_address: Ipv6Addr, opts: Icmpv6Options) -> Self {
         Self {
             msg_type: 135, // NeighborSolicitation
             msg_code: 0,
@@ -294,11 +294,11 @@ pub struct NeighborAdvertisement {
         reader = "read_icmpv6_options(deku::reader)",
         writer = "write_icmpv6_options(deku::writer, &self.opts)"
     )]
-    pub opts: IcmpV6Options,
+    pub opts: Icmpv6Options,
 }
 
 impl NeighborAdvertisement {
-    pub fn new(flags: u32, target_address: Ipv6Addr, opts: IcmpV6Options) -> Self {
+    pub fn new(flags: u32, target_address: Ipv6Addr, opts: Icmpv6Options) -> Self {
         Self {
             msg_type: 136, // NeighborAdvertisement
             msg_code: 0,
@@ -309,7 +309,7 @@ impl NeighborAdvertisement {
         }
     }
 
-    pub fn solicited(target_address: Ipv6Addr, override_flag: bool, opts: IcmpV6Options) -> Self {
+    pub fn solicited(target_address: Ipv6Addr, override_flag: bool, opts: Icmpv6Options) -> Self {
         let mut flags = 0u32;
         flags |= 1 << 30; // S (Solicited)
         if override_flag {
@@ -402,10 +402,10 @@ mod tests {
 
     #[test]
     fn test_router_advertisement_roundtrip() {
-        let mut opts = IcmpV6Options::new();
-        opts.insert(IcmpV6Option::source_link_layer_address(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]));
-        opts.insert(IcmpV6Option::mtu(1500));
-        opts.insert(IcmpV6Option::advertisement_interval(60_000));
+        let mut opts = Icmpv6Options::new();
+        opts.insert(Icmpv6Option::source_link_layer_address(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]));
+        opts.insert(Icmpv6Option::mtu(1500));
+        opts.insert(Icmpv6Option::advertisement_interval(60_000));
 
         let ra = RouterAdvertisement::new(0x80, opts); // M=1
 
@@ -425,8 +425,8 @@ mod tests {
 
     #[test]
     fn test_icmpv6_message_encode_decode() {
-        let mut opts = IcmpV6Options::new();
-        opts.insert(IcmpV6Option::mtu(1500));
+        let mut opts = Icmpv6Options::new();
+        opts.insert(Icmpv6Option::mtu(1500));
 
         let ra = RouterAdvertisement::new(0, opts);
         let msg = Icmpv6Message::RouterAdvertisement(ra);
@@ -443,8 +443,8 @@ mod tests {
     fn test_neighbor_solicitation_roundtrip_with_source_link_layer_address() {
         let target = "fe80::1".parse().unwrap();
         let mac = [0x02, 0x00, 0x00, 0x12, 0x34, 0x56];
-        let mut opts = IcmpV6Options::new();
-        opts.insert(IcmpV6Option::source_link_layer_address(&mac));
+        let mut opts = Icmpv6Options::new();
+        opts.insert(Icmpv6Option::source_link_layer_address(&mac));
 
         let ns = NeighborSolicitation::new(target, opts);
         let msg = Icmpv6Message::NeighborSolicitation(ns);
@@ -457,7 +457,7 @@ mod tests {
             Icmpv6Message::NeighborSolicitation(ns) => {
                 assert_eq!(ns.target_addr(), target);
                 assert!(
-                    matches!(ns.opts.get(1), Some(IcmpV6Option::SourceLinkLayerAddress { addr, .. }) if addr == &mac)
+                    matches!(ns.opts.get(1), Some(Icmpv6Option::SourceLinkLayerAddress { addr, .. }) if addr == &mac)
                 );
             }
             other => panic!("expected NeighborSolicitation, got {other:?}"),

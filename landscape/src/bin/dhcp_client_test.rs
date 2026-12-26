@@ -31,7 +31,7 @@ async fn main() {
         if let Some(iface) = get_iface_by_name(&args.iface_name).await
             && let Some(mac) = iface.mac
         {
-            let config = landscape::wan_service::dhcpv4_client::DhcpV4ClientServiceRuntimeConfig {
+            let config = landscape::wan_service::dhcpv4_client::Dhcpv4ClientServiceRuntimeConfig {
                 link_id: uuid::Uuid::new_v4(),
                 chain_id: 1,
                 ifindex: iface.index,
@@ -41,7 +41,7 @@ async fn main() {
                 hostname: "TEST-PC".to_string(),
                 default_router: false,
             };
-            let services = landscape::wan_service::dhcpv4_client::DhcpV4ClientServices {
+            let services = landscape::wan_service::dhcpv4_client::Dhcpv4ClientServices {
                 route_service: IpRouteService::new(rt.clone().route_table()),
                 chain_dataplane: landscape_ebpf::chain::wan_link::WanLinkDataplane::new(
                     rt.backbone().clone(),
@@ -52,7 +52,7 @@ async fn main() {
                 .expect("stand up wan link dataplane"),
                 session: None,
                 runtime: Arc::new(arc_swap::ArcSwap::from_pointee(
-                    landscape_common::domain::wan::link::V4Runtime::Idle,
+                    landscape_common::domain::wan::link::WanIpv4Runtime::Idle,
                 )),
             };
             landscape::wan_service::dhcpv4_client::run(config, services, status).await;

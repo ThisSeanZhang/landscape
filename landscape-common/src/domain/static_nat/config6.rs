@@ -10,13 +10,13 @@ use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
 use super::error::StaticNatConfigError;
-pub use super::runtime::StaticNatMappingV6RuntimeConfig;
+pub use super::runtime::StaticNat6MappingRuntimeConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "t")]
 #[serde(rename_all = "snake_case")]
-pub enum StaticNatV6Target {
+pub enum StaticNat6Target {
     Address {
         #[cfg_attr(feature = "openapi", schema(value_type = String))]
         ipv6: Ipv6Addr,
@@ -29,7 +29,7 @@ pub enum StaticNatV6Target {
     },
 }
 
-impl StaticNatV6Target {
+impl StaticNat6Target {
     pub fn address(ipv6: Ipv6Addr) -> Self {
         Self::Address { ipv6 }
     }
@@ -38,12 +38,12 @@ impl StaticNatV6Target {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "mode", rename_all = "snake_case")]
-pub enum StaticNatV6PortConfig {
+pub enum StaticNat6PortConfig {
     All,
     Ports { ports: Vec<u16> },
 }
 
-impl Default for StaticNatV6PortConfig {
+impl Default for StaticNat6PortConfig {
     fn default() -> Self {
         Self::Ports { ports: Vec::new() }
     }
@@ -51,7 +51,7 @@ impl Default for StaticNatV6PortConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, LdCreate, LdUpdate, LdView)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct StaticNatMappingV6Config {
+pub struct StaticNat6MappingConfig {
     #[serde(default = "gen_database_uuid")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub id: Uuid,
@@ -66,32 +66,32 @@ pub struct StaticNatMappingV6Config {
     /// CLEAN when 1.0.0 (dropped with the legacy name-keyed format).
     #[ld(internal)]
     pub wan_iface_name: Option<String>,
-    pub port_config: StaticNatV6PortConfig,
+    pub port_config: StaticNat6PortConfig,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false))]
-    pub lan_target: Option<StaticNatV6Target>,
+    pub lan_target: Option<StaticNat6Target>,
     pub l4_protocols: Vec<u8>,
     #[serde(default = "get_f64_timestamp")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,
 }
 
-impl crate::database::validator::ValidatableConfig for StaticNatMappingV6Config {
+impl crate::database::validator::ValidatableConfig for StaticNat6MappingConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         if self.enable {
             match self.lan_target.as_ref() {
                 None => {
                     return Err(StaticNatConfigError::MissingLanTarget.into());
                 }
-                Some(StaticNatV6Target::Device { device_ids }) if device_ids.is_empty() => {
+                Some(StaticNat6Target::Device { device_ids }) if device_ids.is_empty() => {
                     return Err(StaticNatConfigError::EmptyDeviceTarget.into());
                 }
-                Some(StaticNatV6Target::Device { device_ids })
+                Some(StaticNat6Target::Device { device_ids })
                     if device_ids.iter().any(|id| id.is_nil()) =>
                 {
                     return Err(StaticNatConfigError::InvalidDeviceTarget.into());
                 }
-                Some(StaticNatV6Target::Device { device_ids }) => {
+                Some(StaticNat6Target::Device { device_ids }) => {
                     let mut seen = HashSet::new();
                     for id in device_ids {
                         if !seen.insert(id) {
@@ -104,7 +104,7 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV6Config 
         }
 
         if self.enable
-            && let StaticNatV6PortConfig::Ports { ports } = &self.port_config
+            && let StaticNat6PortConfig::Ports { ports } = &self.port_config
         {
             if ports.is_empty() {
                 return Err(StaticNatConfigError::EmptyPortMappings.into());
@@ -121,13 +121,12 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV6Config 
         }
 
         if self.enable {
-            let is_local_target =
-                matches!(self.lan_target.as_ref(), Some(StaticNatV6Target::Local))
-                    || matches!(
-                        self.lan_target.as_ref(),
-                        Some(StaticNatV6Target::Address { ipv6 }) if ipv6.is_unspecified()
-                    );
-            if matches!(self.port_config, StaticNatV6PortConfig::All) && is_local_target {
+            let is_local_target = matches!(self.lan_target.as_ref(), Some(StaticNat6Target::Local))
+                || matches!(
+                    self.lan_target.as_ref(),
+                    Some(StaticNat6Target::Address { ipv6 }) if ipv6.is_unspecified()
+                );
+            if matches!(self.port_config, StaticNat6PortConfig::All) && is_local_target {
                 return Err(StaticNatConfigError::LocalTargetAllPortsUnsupported.into());
             }
         }
@@ -144,7 +143,7 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV6Config 
     }
 }
 
-impl LandscapeDBStore<Uuid> for StaticNatMappingV6Config {
+impl LandscapeDBStore<Uuid> for StaticNat6MappingConfig {
     fn get_id(&self) -> Uuid {
         self.id
     }
@@ -163,15 +162,15 @@ mod tests {
 
     #[test]
     fn legacy_unspecified_address_uses_local_port_validation() {
-        let config = StaticNatMappingV6Config {
+        let config = StaticNat6MappingConfig {
             id: Uuid::nil(),
             name: None,
             enable: true,
             remark: String::new(),
             wan_link_id: None,
             wan_iface_name: None,
-            port_config: StaticNatV6PortConfig::All,
-            lan_target: Some(StaticNatV6Target::address(Ipv6Addr::UNSPECIFIED)),
+            port_config: StaticNat6PortConfig::All,
+            lan_target: Some(StaticNat6Target::address(Ipv6Addr::UNSPECIFIED)),
             l4_protocols: vec![17],
             update_at: 0.0,
         };

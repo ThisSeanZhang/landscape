@@ -32,7 +32,7 @@ use super::bench_nat6::BenchNat6SkelBuilder;
 use crate::{
     maps::{
         Nat6MappingKey, Nat6TimerKey, Nat6TimerValue,
-        nat::{StaticNatMappingV6Item, add_static_nat6_mapping},
+        nat::{StaticNat6MappingItem, add_static_nat6_mapping},
     },
     stages::nat6::{compute_npt_mask, wan_ro_prefix6},
     tests::isolated_pin_root,
@@ -221,8 +221,8 @@ fn nat6_steady_state_cost() {
     }
 
     // Seed distractors in `nat6_static_map` so miss-path static lookups walk populated buckets.
-    let static_distractors: Vec<StaticNatMappingV6Item> = (0..16u16)
-        .map(|i| StaticNatMappingV6Item {
+    let static_distractors: Vec<StaticNat6MappingItem> = (0..16u16)
+        .map(|i| StaticNat6MappingItem {
             port: 30000 + i,
             lan_ip: Ipv6Addr::new(0xfd00, 0x1234, 0x5678, 0xabc5, 0, 0, 0, 0x200 + i),
             l4_protocol: PROTO_UDP,

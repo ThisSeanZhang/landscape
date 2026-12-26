@@ -6,7 +6,7 @@ use libbpf_rs::{
     skel::{OpenSkel, SkelBuilder as _},
 };
 
-use crate::maps::nat::StaticNatMappingV6Item;
+use crate::maps::nat::StaticNat6MappingItem;
 use crate::skel::xdp_nat6::XdpNat6SkelBuilder;
 
 const IFINDEX: u32 = 6;
@@ -121,7 +121,7 @@ fn assert_xdp_round_trip(
     if let Some(target) = static_target {
         crate::maps::nat::add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: client_port, lan_ip: target, l4_protocol: 17 }],
+            vec![StaticNat6MappingItem { port: client_port, lan_ip: target, l4_protocol: 17 }],
         );
     }
 
@@ -313,7 +313,7 @@ fn xdp_nonzero_prefix_static_ingress_first_packet_and_ct_hit_sets_static_mark() 
 
     crate::maps::nat::add_static_nat6_mapping(
         &skel.maps.nat6_static_map,
-        vec![StaticNatMappingV6Item { port: 80, lan_ip: lan_host(), l4_protocol: 17 }],
+        vec![StaticNat6MappingItem { port: 80, lan_ip: lan_host(), l4_protocol: 17 }],
     );
 
     let ingress = build_ipv6_udp(remote(), wan_npt_addr(), 9999, 80);

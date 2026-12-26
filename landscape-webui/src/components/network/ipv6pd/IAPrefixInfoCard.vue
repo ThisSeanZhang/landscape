@@ -4,7 +4,7 @@ import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { HelpFilledIcon } from "@/icons";
-import type { IPV6PDPrefixStatus } from "@landscape-router/types/api/schemas";
+import type { Ipv6PdPrefixStatus } from "@landscape-router/types/api/schemas";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { usePreferenceStore } from "@/stores/app/preference";
 const prefStore = usePreferenceStore();
@@ -13,7 +13,7 @@ const { t } = useI18n();
 const frontEndStore = useFrontEndStore();
 
 interface Props {
-  prefix_status: IPV6PDPrefixStatus;
+  prefix_status: Ipv6PdPrefixStatus;
   iface_name: string;
   linkId: string;
   show_action?: boolean;

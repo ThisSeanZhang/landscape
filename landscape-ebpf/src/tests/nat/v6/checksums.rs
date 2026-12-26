@@ -16,7 +16,7 @@ use super::static_nat_xdp::XDP_PIPE_META_LEN;
 use crate::{
     maps::{
         Nat6TimerKey, Nat6TimerValue,
-        nat::{StaticNatMappingV6Item, add_static_nat6_mapping},
+        nat::{StaticNat6MappingItem, add_static_nat6_mapping},
     },
     skel::{
         tc_nat6::{TcNat6Skel, TcNat6SkelBuilder},
@@ -170,7 +170,7 @@ fn run_marked(
 fn map_udp53(tc: &TcNat6Skel<'_>, target: Ipv6Addr) {
     add_static_nat6_mapping(
         &tc.maps.nat6_static_map,
-        [StaticNatMappingV6Item {
+        [StaticNat6MappingItem {
             port: 53,
             lan_ip: target,
             l4_protocol: ip_number::UDP.0,
@@ -585,7 +585,7 @@ fn icmp6_error_without_usable_dynamic_flow_is_dropped() {
 
         add_static_nat6_mapping(
             &tc.maps.nat6_static_map,
-            [StaticNatMappingV6Item {
+            [StaticNat6MappingItem {
                 port: 10000,
                 lan_ip: LAN_CLIENT,
                 l4_protocol: ip_number::TCP.0,
@@ -617,7 +617,7 @@ fn icmp6_short_tcp_quote() {
     with_nat6(|tc, xdp| {
         add_static_nat6_mapping(
             &tc.maps.nat6_static_map,
-            [StaticNatMappingV6Item {
+            [StaticNat6MappingItem {
                 port: 443,
                 lan_ip: LAN_CLIENT,
                 l4_protocol: ip_number::TCP.0,
@@ -765,8 +765,8 @@ fn exact_ct_then_static_then_shared_dynamic_mapping_across_hooks() {
         add_static_nat6_mapping(
             &tc.maps.nat6_static_map,
             [
-                StaticNatMappingV6Item { port: 0, lan_ip: LAN_CLIENT, l4_protocol: 17 },
-                StaticNatMappingV6Item {
+                StaticNat6MappingItem { port: 0, lan_ip: LAN_CLIENT, l4_protocol: 17 },
+                StaticNat6MappingItem {
                     port: 12345,
                     lan_ip: "::100".parse().unwrap(),
                     l4_protocol: 17,

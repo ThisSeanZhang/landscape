@@ -1,42 +1,41 @@
 use landscape_common::database::error::DbError;
 use landscape_common::domain::lan::ipv6::{
-    LanIPv6ConfigError, LanIPv6ServiceConfigV2, PrefixParentSource,
-    validate_global_prefix_conflicts,
+    LanIpv6ConfigError, LanIpv6ServiceConfig, PrefixParentSource, validate_global_prefix_conflicts,
 };
 use sea_orm::{DatabaseConnection, DatabaseTransaction, EntityTrait};
 
 use super::entity::{
-    LanIPv6ServiceConfigV2ActiveModel, LanIPv6ServiceConfigV2Entity, LanIPv6ServiceConfigV2Model,
+    LanIpv6ServiceConfigActiveModel, LanIpv6ServiceConfigEntity, LanIpv6ServiceConfigModel,
 };
 use crate::validator::{RepoValidator, reject};
 use crate::wan_link::repository::{net_iface_map, resolve_wan_link_name};
 
 #[derive(Clone)]
-pub struct LanIPv6V2ServiceRepository {
+pub struct LanIpv6ServiceRepository {
     db: DatabaseConnection,
 }
 
-impl LanIPv6V2ServiceRepository {
+impl LanIpv6ServiceRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
 }
 
 crate::impl_repository!(
-    LanIPv6V2ServiceRepository,
-    LanIPv6ServiceConfigV2Model,
-    LanIPv6ServiceConfigV2Entity,
-    LanIPv6ServiceConfigV2ActiveModel,
-    LanIPv6ServiceConfigV2,
+    LanIpv6ServiceRepository,
+    LanIpv6ServiceConfigModel,
+    LanIpv6ServiceConfigEntity,
+    LanIpv6ServiceConfigActiveModel,
+    LanIpv6ServiceConfig,
     crate::DBId
 );
 
 #[async_trait::async_trait]
-impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
+impl RepoValidator<LanIpv6ServiceConfig> for LanIpv6ServiceRepository {
     async fn check_zone(
         &self,
         txn: &DatabaseTransaction,
-        config: &LanIPv6ServiceConfigV2,
+        config: &LanIpv6ServiceConfig,
     ) -> Result<(), DbError> {
         crate::lan_network::repository::require_network(txn, config.lan_network_id).await
     }
@@ -47,7 +46,7 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
     async fn normalize(
         &self,
         txn: &DatabaseTransaction,
-        config: &mut LanIPv6ServiceConfigV2,
+        config: &mut LanIpv6ServiceConfig,
     ) -> Result<(), DbError> {
         if config
             .config
@@ -61,7 +60,7 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
                     continue;
                 };
                 if link_id.is_nil() {
-                    return Err(reject(LanIPv6ConfigError::MissingPdWanLink));
+                    return Err(reject(LanIpv6ConfigError::MissingPdWanLink));
                 }
                 let iface = resolve_wan_link_name(&links, *link_id, "PD parent")?;
                 if depend_iface != iface {
@@ -77,15 +76,15 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
     async fn validate_cross(
         &self,
         txn: &DatabaseTransaction,
-        config: &mut LanIPv6ServiceConfigV2,
+        config: &mut LanIpv6ServiceConfig,
     ) -> Result<(), DbError> {
         use crate::repository::TryFromModel;
-        let existing: Vec<LanIPv6ServiceConfigV2> = LanIPv6ServiceConfigV2Entity::find()
+        let existing: Vec<LanIpv6ServiceConfig> = LanIpv6ServiceConfigEntity::find()
             .all(txn)
             .await
             .map_err(DbError::database)?
             .into_iter()
-            .map(LanIPv6ServiceConfigV2::try_from_model)
+            .map(LanIpv6ServiceConfig::try_from_model)
             .collect::<Result<Vec<_>, _>>()?;
         validate_global_prefix_conflicts(config, &existing, None).map_err(reject)?;
         Ok(())
@@ -97,7 +96,7 @@ mod tests {
     use landscape_common::database::store::ConfigStore;
     use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::lan::ipv6::{
-        IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig,
+        Ipv6ServiceMode, LanIpv6Config, LanIpv6ServiceConfig, LanPrefixGroupConfig,
         PrefixParentSource, RaPrefixConfig, RouterFlags,
     };
     use landscape_common::domain::wan::link::{WanLinkConfig, WanLinkKind};
@@ -160,12 +159,12 @@ mod tests {
         provider
     }
 
-    fn pd_config(link_id: Uuid, depend_iface: &str) -> LanIPv6ServiceConfigV2 {
-        LanIPv6ServiceConfigV2 {
+    fn pd_config(link_id: Uuid, depend_iface: &str) -> LanIpv6ServiceConfig {
+        LanIpv6ServiceConfig {
             lan_network_id: Uuid::from_u128(1),
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Slaac,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Slaac,
                 ad_interval: 300,
                 lifetime: 300,
                 ra_flag: RouterFlags::from(0x40),
@@ -191,7 +190,7 @@ mod tests {
         }
     }
 
-    fn parent_depend_iface(config: &LanIPv6ServiceConfigV2) -> &str {
+    fn parent_depend_iface(config: &LanIpv6ServiceConfig) -> &str {
         match &config.config.prefix_groups[0].parent {
             PrefixParentSource::Pd { depend_iface, .. } => depend_iface,
             other => panic!("expected pd parent, got {other:?}"),
@@ -213,7 +212,7 @@ mod tests {
 
         // a stale mirror on a valid reference is refreshed
         let saved = provider
-            .lan_ipv6_v2_service_store()
+            .lan_ipv6_service_store()
             .insert(pd_config(link_id, "stale-name"))
             .await
             .unwrap()
@@ -229,7 +228,7 @@ mod tests {
 
         let provider = setup().await;
         let links = provider.wan_link_store();
-        let services = provider.lan_ipv6_v2_service_store();
+        let services = provider.lan_ipv6_service_store();
         let ifaces = provider.iface_store();
         let mut iface = ifaces
             .insert(
@@ -298,17 +297,16 @@ mod tests {
     async fn pd_parent_with_nil_link_id_is_rejected() {
         use landscape_common::database::ServiceConfigError;
         use landscape_common::database::error::DbError;
-        use landscape_common::domain::lan::ipv6::LanIPv6ConfigError;
+        use landscape_common::domain::lan::ipv6::LanIpv6ConfigError;
 
         let provider = setup().await;
 
-        let result =
-            provider.lan_ipv6_v2_service_store().insert(pd_config(Uuid::nil(), "ppp9")).await;
+        let result = provider.lan_ipv6_service_store().insert(pd_config(Uuid::nil(), "ppp9")).await;
         assert!(
             matches!(
                 result,
                 Err(DbError::Validation(ServiceConfigError::LanIpv6(
-                    LanIPv6ConfigError::MissingPdWanLink
+                    LanIpv6ConfigError::MissingPdWanLink
                 )))
             ),
             "a missing link_id must be rejected, got {result:?}"
@@ -324,7 +322,7 @@ mod tests {
         let provider = setup().await;
 
         let result =
-            provider.lan_ipv6_v2_service_store().insert(pd_config(Uuid::new_v4(), "ppp9")).await;
+            provider.lan_ipv6_service_store().insert(pd_config(Uuid::new_v4(), "ppp9")).await;
         assert!(
             matches!(
                 result,
@@ -345,7 +343,7 @@ mod tests {
             parent_prefix_len: 60,
         };
 
-        let result = provider.lan_ipv6_v2_service_store().insert(config).await;
+        let result = provider.lan_ipv6_service_store().insert(config).await;
         assert!(result.is_ok(), "no PD parents → nothing to resolve");
     }
 
@@ -353,7 +351,7 @@ mod tests {
     async fn cross_network_prefix_slot_conflict_is_rejected_by_insert() {
         use landscape_common::database::ServiceConfigError;
         use landscape_common::database::error::DbError;
-        use landscape_common::domain::lan::ipv6::LanIPv6ConfigError;
+        use landscape_common::domain::lan::ipv6::LanIpv6ConfigError;
 
         let provider = setup().await;
         add_network(&provider, 2).await;
@@ -363,15 +361,15 @@ mod tests {
             base_prefix: "fd00:1::".parse().unwrap(),
             parent_prefix_len: 60,
         };
-        provider.lan_ipv6_v2_service_store().insert(first.clone()).await.unwrap();
+        provider.lan_ipv6_service_store().insert(first.clone()).await.unwrap();
 
         let mut second = first;
         second.lan_network_id = Uuid::from_u128(2);
-        let err = provider.lan_ipv6_v2_service_store().insert(second).await.unwrap_err();
+        let err = provider.lan_ipv6_service_store().insert(second).await.unwrap_err();
         assert!(matches!(
             err,
             DbError::Validation(ServiceConfigError::LanIpv6(
-                LanIPv6ConfigError::PrefixSlotOverlap(_)
+                LanIpv6ConfigError::PrefixSlotOverlap(_)
             ))
         ));
     }

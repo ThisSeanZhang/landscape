@@ -3,11 +3,11 @@ use std::net::Ipv6Addr;
 use uuid::Uuid;
 
 use super::config::{
-    IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig,
+    Ipv6ServiceMode, LanIpv6Config, LanIpv6ServiceConfig, LanPrefixGroupConfig,
     PrefixGroupServiceKind, PrefixParentSource,
 };
 use super::error::{
-    LanIPv6ConfigError, PrefixSlotOverlapDetails, WanReservedPrefixConflictDetails,
+    LanIpv6ConfigError, PrefixSlotOverlapDetails, WanReservedPrefixConflictDetails,
 };
 use super::runtime::{ExpandedParentKey, ExpandedPrefixEntry, PdPrefixContextMap};
 use crate::database::ServiceConfigError;
@@ -133,13 +133,13 @@ impl LanPrefixGroupConfig {
         pd_contexts: Option<&PdPrefixContextMap>,
     ) -> Result<(), ServiceConfigError> {
         if self.group_id.trim().is_empty() {
-            return Err(LanIPv6ConfigError::EmptyGroupId.into());
+            return Err(LanIpv6ConfigError::EmptyGroupId.into());
         }
 
         match &self.parent {
             PrefixParentSource::Static { parent_prefix_len, .. } => {
                 if *parent_prefix_len < 56 || *parent_prefix_len > 63 {
-                    return Err(LanIPv6ConfigError::InvalidStaticParentPrefixLen {
+                    return Err(LanIpv6ConfigError::InvalidStaticParentPrefixLen {
                         len: *parent_prefix_len,
                     }
                     .into());
@@ -147,7 +147,7 @@ impl LanPrefixGroupConfig {
             }
             PrefixParentSource::Pd { link_id, expected_pd_len_snapshot, .. } => {
                 if *expected_pd_len_snapshot == 0 || *expected_pd_len_snapshot > 127 {
-                    return Err(LanIPv6ConfigError::InvalidPdExpectedLen {
+                    return Err(LanIpv6ConfigError::InvalidPdExpectedLen {
                         len: *expected_pd_len_snapshot,
                     }
                     .into());
@@ -157,7 +157,7 @@ impl LanPrefixGroupConfig {
                 // side can be changed later; runtime subnet activation applies that gate.
                 if pd_contexts.is_some_and(|contexts| !contexts.contains_key(link_id)) {
                     return Err(
-                        LanIPv6ConfigError::PdParentMissingConfig { link_id: *link_id }.into()
+                        LanIpv6ConfigError::PdParentMissingConfig { link_id: *link_id }.into()
                     );
                 }
             }
@@ -165,10 +165,10 @@ impl LanPrefixGroupConfig {
 
         if let Some(pd) = &self.pd {
             if pd.pool_len == 0 || pd.pool_len > 64 {
-                return Err(LanIPv6ConfigError::InvalidPdPoolLen { pool_len: pd.pool_len }.into());
+                return Err(LanIpv6ConfigError::InvalidPdPoolLen { pool_len: pd.pool_len }.into());
             }
             if pd.end_index < pd.start_index {
-                return Err(LanIPv6ConfigError::InvalidPdIndexRange {
+                return Err(LanIpv6ConfigError::InvalidPdIndexRange {
                     start_index: pd.start_index,
                     end_index: pd.end_index,
                 }
@@ -179,21 +179,21 @@ impl LanPrefixGroupConfig {
         let parent_len = self.parent.resolved_parent_prefix_len();
         if let Some(ra) = &self.ra {
             if ra.pool_index == 0 {
-                return Err(LanIPv6ConfigError::ReservedWanSubnetIndex {
+                return Err(LanIpv6ConfigError::ReservedWanSubnetIndex {
                     kind: "RA",
                     index: ra.pool_index,
                 }
                 .into());
             }
             if 64 <= parent_len {
-                return Err(LanIPv6ConfigError::ParentPrefixTooSpecificFor64 {
+                return Err(LanIpv6ConfigError::ParentPrefixTooSpecificFor64 {
                     kind: "RA",
                     parent_len,
                 }
                 .into());
             }
             if !self.group_has_capacity(ra.pool_index, ra.pool_index, 64, parent_len) {
-                return Err(LanIPv6ConfigError::PoolIndexExceedsCapacity {
+                return Err(LanIpv6ConfigError::PoolIndexExceedsCapacity {
                     kind: "RA",
                     pool_index: ra.pool_index,
                 }
@@ -202,21 +202,21 @@ impl LanPrefixGroupConfig {
         }
         if let Some(na) = &self.na {
             if na.pool_index == 0 {
-                return Err(LanIPv6ConfigError::ReservedWanSubnetIndex {
+                return Err(LanIpv6ConfigError::ReservedWanSubnetIndex {
                     kind: "IA_NA",
                     index: na.pool_index,
                 }
                 .into());
             }
             if 64 <= parent_len {
-                return Err(LanIPv6ConfigError::ParentPrefixTooSpecificFor64 {
+                return Err(LanIpv6ConfigError::ParentPrefixTooSpecificFor64 {
                     kind: "IA_NA",
                     parent_len,
                 }
                 .into());
             }
             if !self.group_has_capacity(na.pool_index, na.pool_index, 64, parent_len) {
-                return Err(LanIPv6ConfigError::PoolIndexExceedsCapacity {
+                return Err(LanIpv6ConfigError::PoolIndexExceedsCapacity {
                     kind: "IA_NA",
                     pool_index: na.pool_index,
                 }
@@ -225,21 +225,21 @@ impl LanPrefixGroupConfig {
         }
         if let Some(pd) = &self.pd {
             if pd.start_index == 0 {
-                return Err(LanIPv6ConfigError::ReservedWanSubnetIndex {
+                return Err(LanIpv6ConfigError::ReservedWanSubnetIndex {
                     kind: "IA_PD",
                     index: pd.start_index,
                 }
                 .into());
             }
             if pd.pool_len <= parent_len {
-                return Err(LanIPv6ConfigError::IaPdPoolLenNotGreaterThanParent {
+                return Err(LanIpv6ConfigError::IaPdPoolLenNotGreaterThanParent {
                     pool_len: pd.pool_len,
                     parent_len,
                 }
                 .into());
             }
             if !self.group_has_capacity(pd.start_index, pd.end_index, pd.pool_len, parent_len) {
-                return Err(LanIPv6ConfigError::IaPdRangeExceedsCapacity {
+                return Err(LanIpv6ConfigError::IaPdRangeExceedsCapacity {
                     start_index: pd.start_index,
                     end_index: pd.end_index,
                     pool_len: pd.pool_len,
@@ -265,21 +265,21 @@ impl LanPrefixGroupConfig {
         (end_index as u64) < max_blocks && start_index <= end_index
     }
 
-    pub fn active_entries(&self, mode: IPv6ServiceMode) -> Vec<ExpandedPrefixEntry> {
+    pub fn active_entries(&self, mode: Ipv6ServiceMode) -> Vec<ExpandedPrefixEntry> {
         self.active_entries_with_pd_context(mode, None)
     }
 
     pub fn active_entries_with_pd_context(
         &self,
-        mode: IPv6ServiceMode,
+        mode: Ipv6ServiceMode,
         pd_contexts: Option<&PdPrefixContextMap>,
     ) -> Vec<ExpandedPrefixEntry> {
         let mut result = Vec::new();
         let parent = self.parent.expanded_parent_key(pd_contexts);
         let parent_prefix_len = self.parent.resolved_parent_prefix_len();
-        let include_ra = matches!(mode, IPv6ServiceMode::Slaac | IPv6ServiceMode::SlaacDhcpv6);
-        let include_na = matches!(mode, IPv6ServiceMode::Stateful | IPv6ServiceMode::SlaacDhcpv6);
-        let include_pd = matches!(mode, IPv6ServiceMode::Stateful | IPv6ServiceMode::SlaacDhcpv6);
+        let include_ra = matches!(mode, Ipv6ServiceMode::Slaac | Ipv6ServiceMode::SlaacDhcpv6);
+        let include_na = matches!(mode, Ipv6ServiceMode::Stateful | Ipv6ServiceMode::SlaacDhcpv6);
+        let include_pd = matches!(mode, Ipv6ServiceMode::Stateful | Ipv6ServiceMode::SlaacDhcpv6);
 
         if include_ra && let Some(ra) = &self.ra {
             result.push(ExpandedPrefixEntry {
@@ -327,7 +327,7 @@ pub fn validate_prefix_groups_with_pd_context(
     for group in groups {
         if !group_ids.insert(group.group_id.as_str()) {
             return Err(
-                LanIPv6ConfigError::DuplicateGroupId { group_id: group.group_id.clone() }.into()
+                LanIpv6ConfigError::DuplicateGroupId { group_id: group.group_id.clone() }.into()
             );
         }
     }
@@ -338,7 +338,7 @@ pub fn validate_prefix_groups_with_pd_context(
             group.validate_with_pd_context(pd_contexts)?;
 
             let entries =
-                group.active_entries_with_pd_context(IPv6ServiceMode::SlaacDhcpv6, pd_contexts);
+                group.active_entries_with_pd_context(Ipv6ServiceMode::SlaacDhcpv6, pd_contexts);
             for i in 0..entries.len() {
                 for j in (i + 1)..entries.len() {
                     validate_expanded_pair(&entries[i], &entries[j], true)?;
@@ -390,13 +390,13 @@ fn validate_expanded_pair(
         return Ok(());
     };
     if start_a <= end_b && start_b <= end_a {
-        return Err(LanIPv6ConfigError::PrefixGroupConflict.into());
+        return Err(LanIpv6ConfigError::PrefixGroupConflict.into());
     }
 
     Ok(())
 }
 
-impl LanIPv6ConfigV2 {
+impl LanIpv6Config {
     pub fn validate(&self) -> Result<(), ServiceConfigError> {
         self.validate_with_pd_context(None)
     }
@@ -408,7 +408,7 @@ impl LanIPv6ConfigV2 {
         validate_prefix_groups_with_pd_context(&self.prefix_groups, pd_contexts)?;
 
         if self.lifetime < 60 || self.lifetime > u16::MAX as u32 {
-            return Err(LanIPv6ConfigError::InvalidLifetime {
+            return Err(LanIpv6ConfigError::InvalidLifetime {
                 lifetime: self.lifetime,
                 max: u16::MAX as u32,
             }
@@ -416,50 +416,50 @@ impl LanIPv6ConfigV2 {
         }
 
         match self.mode {
-            IPv6ServiceMode::Slaac => {
+            Ipv6ServiceMode::Slaac => {
                 if !self.prefix_groups.iter().any(|group| group.ra.is_some()) {
-                    return Err(LanIPv6ConfigError::SlaacRequiresRaGroup.into());
+                    return Err(LanIpv6ConfigError::SlaacRequiresRaGroup.into());
                 }
                 if self.ra_flag.managed_address_config {
-                    return Err(LanIPv6ConfigError::SlaacRequiresMFlagZero.into());
+                    return Err(LanIpv6ConfigError::SlaacRequiresMFlagZero.into());
                 }
                 if let Some(dhcpv6) = &self.dhcpv6
                     && dhcpv6.enable
                 {
-                    return Err(LanIPv6ConfigError::SlaacDisallowsDhcpv6.into());
+                    return Err(LanIpv6ConfigError::SlaacDisallowsDhcpv6.into());
                 }
             }
-            IPv6ServiceMode::Stateful => {
+            Ipv6ServiceMode::Stateful => {
                 if !self.prefix_groups.iter().any(|group| group.na.is_some()) {
-                    return Err(LanIPv6ConfigError::StatefulRequiresNaGroup.into());
+                    return Err(LanIpv6ConfigError::StatefulRequiresNaGroup.into());
                 }
                 if !self.ra_flag.managed_address_config || !self.ra_flag.other_config {
                     return Err(
-                        LanIPv6ConfigError::ModeRequiresMAndOFlags { mode: "Stateful" }.into()
+                        LanIpv6ConfigError::ModeRequiresMAndOFlags { mode: "Stateful" }.into()
                     );
                 }
                 let dhcpv6 = self
                     .dhcpv6
                     .as_ref()
-                    .ok_or(LanIPv6ConfigError::ModeRequiresDhcpv6Config { mode: "Stateful" })?;
+                    .ok_or(LanIpv6ConfigError::ModeRequiresDhcpv6Config { mode: "Stateful" })?;
                 if !dhcpv6.enable {
                     return Err(
-                        LanIPv6ConfigError::ModeRequiresDhcpv6Enabled { mode: "Stateful" }.into()
+                        LanIpv6ConfigError::ModeRequiresDhcpv6Enabled { mode: "Stateful" }.into()
                     );
                 }
                 dhcpv6.validate()?;
             }
-            IPv6ServiceMode::SlaacDhcpv6 => {
+            Ipv6ServiceMode::SlaacDhcpv6 => {
                 let ra_groups: Vec<_> =
                     self.prefix_groups.iter().filter(|group| group.ra.is_some()).collect();
                 if ra_groups.is_empty() {
-                    return Err(LanIPv6ConfigError::SlaacDhcpv6RequiresRaGroup.into());
+                    return Err(LanIpv6ConfigError::SlaacDhcpv6RequiresRaGroup.into());
                 }
                 for group in &ra_groups {
                     if let PrefixParentSource::Static { base_prefix, .. } = &group.parent
                         && !is_ula(*base_prefix)
                     {
-                        return Err(LanIPv6ConfigError::SlaacDhcpv6RaMustBeUla {
+                        return Err(LanIpv6ConfigError::SlaacDhcpv6RaMustBeUla {
                             base_prefix: *base_prefix,
                         }
                         .into());
@@ -467,7 +467,7 @@ impl LanIPv6ConfigV2 {
                 }
                 if !self.ra_flag.managed_address_config || !self.ra_flag.other_config {
                     return Err(
-                        LanIPv6ConfigError::ModeRequiresMAndOFlags { mode: "SlaacDhcpv6" }.into()
+                        LanIpv6ConfigError::ModeRequiresMAndOFlags { mode: "SlaacDhcpv6" }.into()
                     );
                 }
                 let dhcpv6_source_count = self
@@ -476,14 +476,14 @@ impl LanIPv6ConfigV2 {
                     .filter(|group| group.na.is_some() || group.pd.is_some())
                     .count();
                 if dhcpv6_source_count == 0 {
-                    return Err(LanIPv6ConfigError::SlaacDhcpv6RequiresDhcpv6Group.into());
+                    return Err(LanIpv6ConfigError::SlaacDhcpv6RequiresDhcpv6Group.into());
                 }
                 let dhcpv6 = self
                     .dhcpv6
                     .as_ref()
-                    .ok_or(LanIPv6ConfigError::ModeRequiresDhcpv6Config { mode: "SlaacDhcpv6" })?;
+                    .ok_or(LanIpv6ConfigError::ModeRequiresDhcpv6Config { mode: "SlaacDhcpv6" })?;
                 if !dhcpv6.enable {
-                    return Err(LanIPv6ConfigError::ModeRequiresDhcpv6Enabled {
+                    return Err(LanIpv6ConfigError::ModeRequiresDhcpv6Enabled {
                         mode: "SlaacDhcpv6",
                     }
                     .into());
@@ -510,16 +510,16 @@ impl LanIPv6ConfigV2 {
     }
 }
 
-pub fn validate_cross_interface_v2(
-    new_config: &LanIPv6ServiceConfigV2,
-    other_configs: &[LanIPv6ServiceConfigV2],
+pub fn validate_cross_interface(
+    new_config: &LanIpv6ServiceConfig,
+    other_configs: &[LanIpv6ServiceConfig],
 ) -> Result<(), ServiceConfigError> {
-    validate_cross_interface_v2_with_pd_context(new_config, other_configs, None)
+    validate_cross_interface_with_pd_context(new_config, other_configs, None)
 }
 
-pub fn validate_cross_interface_v2_with_pd_context(
-    new_config: &LanIPv6ServiceConfigV2,
-    other_configs: &[LanIPv6ServiceConfigV2],
+pub fn validate_cross_interface_with_pd_context(
+    new_config: &LanIpv6ServiceConfig,
+    other_configs: &[LanIpv6ServiceConfig],
     pd_contexts: Option<&PdPrefixContextMap>,
 ) -> Result<(), ServiceConfigError> {
     let new_entries = new_config.config.active_entries_with_pd_context(pd_contexts);
@@ -543,10 +543,10 @@ pub fn validate_cross_interface_v2_with_pd_context(
 }
 
 fn build_merged_configs(
-    pending: &LanIPv6ServiceConfigV2,
-    existing: &[LanIPv6ServiceConfigV2],
-) -> Vec<LanIPv6ServiceConfigV2> {
-    let mut merged: Vec<LanIPv6ServiceConfigV2> =
+    pending: &LanIpv6ServiceConfig,
+    existing: &[LanIpv6ServiceConfig],
+) -> Vec<LanIpv6ServiceConfig> {
+    let mut merged: Vec<LanIpv6ServiceConfig> =
         existing.iter().filter(|c| c.lan_network_id != pending.lan_network_id).cloned().collect();
     merged.push(pending.clone());
     merged
@@ -588,10 +588,10 @@ impl SourcedEntry {
 ///
 /// Within the same prefix group, RA + IA_NA sharing on the same subnet is still permitted.
 pub fn validate_global_prefix_conflicts(
-    pending: &LanIPv6ServiceConfigV2,
-    existing: &[LanIPv6ServiceConfigV2],
+    pending: &LanIpv6ServiceConfig,
+    existing: &[LanIpv6ServiceConfig],
     pd_contexts: Option<&PdPrefixContextMap>,
-) -> Result<(), LanIPv6ConfigError> {
+) -> Result<(), LanIpv6ConfigError> {
     let merged = build_merged_configs(pending, existing);
 
     let mut sourced_entries: Vec<SourcedEntry> = Vec::new();
@@ -601,7 +601,7 @@ pub fn validate_global_prefix_conflicts(
             let group_instance = next_group_instance;
             next_group_instance += 1;
             let entries =
-                group.active_entries_with_pd_context(IPv6ServiceMode::SlaacDhcpv6, pd_contexts);
+                group.active_entries_with_pd_context(Ipv6ServiceMode::SlaacDhcpv6, pd_contexts);
             for entry in entries {
                 sourced_entries.push(SourcedEntry {
                     group_instance,
@@ -618,7 +618,7 @@ pub fn validate_global_prefix_conflicts(
             continue;
         };
         if start == 0 {
-            return Err(LanIPv6ConfigError::WanReservedPrefixConflict(Box::new(
+            return Err(LanIpv6ConfigError::WanReservedPrefixConflict(Box::new(
                 WanReservedPrefixConflictDetails {
                     lan_network_id: sourced.lan_network_id,
                     group_id: sourced.group_id.clone(),
@@ -663,7 +663,7 @@ pub fn validate_global_prefix_conflicts(
                 format!("{}-{}", overlap_start, overlap_end)
             };
 
-            return Err(LanIPv6ConfigError::PrefixSlotOverlap(Box::new(
+            return Err(LanIpv6ConfigError::PrefixSlotOverlap(Box::new(
                 PrefixSlotOverlapDetails {
                     slot_range,
                     left_lan_network_id: left.lan_network_id,
@@ -687,10 +687,10 @@ pub fn validate_global_prefix_conflicts(
 #[cfg(test)]
 mod tests {
     use super::super::config::{
-        LanIPv6ConfigV2, LanIPv6ServiceConfigV2, LanPrefixGroupConfig, NaPrefixConfig,
+        LanIpv6Config, LanIpv6ServiceConfig, LanPrefixGroupConfig, NaPrefixConfig,
         PdPrefixRangeConfig, PrefixParentSource, RaPrefixConfig, RouterFlags, ra_flag_default,
     };
-    use super::super::dhcpv6_config::DHCPv6ServerConfig;
+    use super::super::dhcpv6_config::Dhcpv6ServerConfig;
     use super::super::runtime::PdPrefixContext;
     use super::*;
     use crate::domain::wan::ipv6_pd::LDIAPrefix;
@@ -790,9 +790,9 @@ mod tests {
     }
 
     #[test]
-    fn v2_stateful_requires_enabled_dhcpv6() {
-        let config = LanIPv6ConfigV2 {
-            mode: IPv6ServiceMode::Stateful,
+    fn stateful_requires_enabled_dhcpv6() {
+        let config = LanIpv6Config {
+            mode: Ipv6ServiceMode::Stateful,
             ad_interval: 300,
             rdnss_link_local_only: false,
             lifetime: 300,
@@ -852,9 +852,9 @@ mod tests {
     }
 
     #[test]
-    fn v2_slaac_does_not_allow_enabled_dhcpv6() {
-        let config = LanIPv6ConfigV2 {
-            mode: IPv6ServiceMode::Slaac,
+    fn slaac_does_not_allow_enabled_dhcpv6() {
+        let config = LanIpv6Config {
+            mode: Ipv6ServiceMode::Slaac,
             ad_interval: 300,
             rdnss_link_local_only: false,
             lifetime: 300,
@@ -877,16 +877,16 @@ mod tests {
                 na: None,
                 pd: None,
             }],
-            dhcpv6: Some(DHCPv6ServerConfig { enable: true, ..DHCPv6ServerConfig::default() }),
+            dhcpv6: Some(Dhcpv6ServerConfig { enable: true, ..Dhcpv6ServerConfig::default() }),
         };
 
         assert!(config.validate().is_err());
     }
 
     #[test]
-    fn v2_slaac_dhcpv6_accepts_pd_ra_groups() {
-        let config = LanIPv6ConfigV2 {
-            mode: IPv6ServiceMode::SlaacDhcpv6,
+    fn slaac_dhcpv6_accepts_pd_ra_groups() {
+        let config = LanIpv6Config {
+            mode: Ipv6ServiceMode::SlaacDhcpv6,
             ad_interval: 300,
             rdnss_link_local_only: false,
             lifetime: 300,
@@ -918,9 +918,9 @@ mod tests {
                     pd: None,
                 },
             ],
-            dhcpv6: Some(DHCPv6ServerConfig {
+            dhcpv6: Some(Dhcpv6ServerConfig {
                 enable: true,
-                ia_na: Some(super::super::dhcpv6_config::DHCPv6IANAConfig {
+                ia_na: Some(super::super::dhcpv6_config::Dhcpv6IANAConfig {
                     max_prefix_len: 64,
                     pool_start: 0x100,
                     pool_end: Some(0x200),
@@ -935,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_same_group_rejects_ra_pd_overlap() {
+    fn same_group_rejects_ra_pd_overlap() {
         let config = LanPrefixGroupConfig {
             group_id: "same-parent".to_string(),
             parent: PrefixParentSource::Pd {
@@ -956,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_same_group_allows_ra_na_share() {
+    fn same_group_allows_ra_na_share() {
         let config = LanPrefixGroupConfig {
             group_id: "same-parent".to_string(),
             parent: PrefixParentSource::Pd {
@@ -977,7 +977,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_pd_parent_capacity_uses_snapshot_without_runtime_prefix() {
+    fn pd_parent_capacity_uses_snapshot_without_runtime_prefix() {
         let config = LanPrefixGroupConfig {
             group_id: "capacity-ok".to_string(),
             parent: PrefixParentSource::Pd {
@@ -994,7 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_pd_parent_capacity_rejects_indices_beyond_snapshot_without_runtime_prefix() {
+    fn pd_parent_capacity_rejects_indices_beyond_snapshot_without_runtime_prefix() {
         let config = LanPrefixGroupConfig {
             group_id: "capacity-bad".to_string(),
             parent: PrefixParentSource::Pd {
@@ -1011,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_pd_parent_capacity_does_not_expand_to_runtime_prefix_len() {
+    fn pd_parent_capacity_does_not_expand_to_runtime_prefix_len() {
         let config = LanPrefixGroupConfig {
             group_id: "capacity-runtime".to_string(),
             parent: PrefixParentSource::Pd {
@@ -1029,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_same_runtime_pd_parent_conflicts_even_if_planned_lengths_differ() {
+    fn same_runtime_pd_parent_conflicts_even_if_planned_lengths_differ() {
         let groups = vec![
             LanPrefixGroupConfig {
                 group_id: "group-a".to_string(),
@@ -1066,14 +1066,14 @@ mod tests {
     }
 
     #[test]
-    fn v2_cross_interface_conflicts_when_runtime_pd_prefix_matches_across_ifaces() {
+    fn cross_interface_conflicts_when_runtime_pd_prefix_matches_across_ifaces() {
         let wan0_link = Uuid::new_v4();
         let wan1_link = Uuid::new_v4();
-        let new_config = LanIPv6ServiceConfigV2 {
+        let new_config = LanIpv6ServiceConfig {
             lan_network_id: LAN_A,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Slaac,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Slaac,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1098,11 +1098,11 @@ mod tests {
             update_at: 0.0,
         };
 
-        let other_configs = vec![LanIPv6ServiceConfigV2 {
+        let other_configs = vec![LanIpv6ServiceConfig {
             lan_network_id: LAN_B,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Stateful,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Stateful,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1118,9 +1118,9 @@ mod tests {
                     na: None,
                     pd: Some(PdPrefixRangeConfig { pool_len: 64, start_index: 0, end_index: 0 }),
                 }],
-                dhcpv6: Some(DHCPv6ServerConfig {
+                dhcpv6: Some(Dhcpv6ServerConfig {
                     enable: true,
-                    ia_na: Some(super::super::dhcpv6_config::DHCPv6IANAConfig {
+                    ia_na: Some(super::super::dhcpv6_config::Dhcpv6IANAConfig {
                         max_prefix_len: 64,
                         pool_start: 0x100,
                         pool_end: None,
@@ -1152,12 +1152,8 @@ mod tests {
         ]);
 
         assert!(
-            validate_cross_interface_v2_with_pd_context(
-                &new_config,
-                &other_configs,
-                Some(&contexts),
-            )
-            .is_err()
+            validate_cross_interface_with_pd_context(&new_config, &other_configs, Some(&contexts),)
+                .is_err()
         );
     }
 
@@ -1184,12 +1180,12 @@ mod tests {
     }
 
     #[test]
-    fn v2_cross_interface_ra_and_na_cannot_share_same_prefix() {
-        let new_config = LanIPv6ServiceConfigV2 {
+    fn cross_interface_ra_and_na_cannot_share_same_prefix() {
+        let new_config = LanIpv6ServiceConfig {
             lan_network_id: LAN_A,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Slaac,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Slaac,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1213,11 +1209,11 @@ mod tests {
             update_at: 0.0,
         };
 
-        let other_configs = vec![LanIPv6ServiceConfigV2 {
+        let other_configs = vec![LanIpv6ServiceConfig {
             lan_network_id: LAN_B,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Stateful,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Stateful,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1232,9 +1228,9 @@ mod tests {
                     na: Some(NaPrefixConfig { pool_index: 0 }),
                     pd: None,
                 }],
-                dhcpv6: Some(DHCPv6ServerConfig {
+                dhcpv6: Some(Dhcpv6ServerConfig {
                     enable: true,
-                    ia_na: Some(super::super::dhcpv6_config::DHCPv6IANAConfig {
+                    ia_na: Some(super::super::dhcpv6_config::Dhcpv6IANAConfig {
                         max_prefix_len: 64,
                         pool_start: 0x100,
                         pool_end: None,
@@ -1247,7 +1243,7 @@ mod tests {
             update_at: 0.0,
         }];
 
-        assert!(validate_cross_interface_v2(&new_config, &other_configs).is_err());
+        assert!(validate_cross_interface(&new_config, &other_configs).is_err());
     }
 
     // ── Global /64 slot conflict validation tests ──
@@ -1257,12 +1253,12 @@ mod tests {
         base_prefix: &str,
         parent_len: u8,
         pool_index: u32,
-    ) -> LanIPv6ServiceConfigV2 {
-        LanIPv6ServiceConfigV2 {
+    ) -> LanIpv6ServiceConfig {
+        LanIpv6ServiceConfig {
             lan_network_id,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Slaac,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Slaac,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1294,12 +1290,12 @@ mod tests {
         pool_len: u8,
         start: u32,
         end: u32,
-    ) -> LanIPv6ServiceConfigV2 {
-        LanIPv6ServiceConfigV2 {
+    ) -> LanIpv6ServiceConfig {
+        LanIpv6ServiceConfig {
             lan_network_id,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Stateful,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Stateful,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1315,9 +1311,9 @@ mod tests {
                     na: None,
                     pd: Some(PdPrefixRangeConfig { pool_len, start_index: start, end_index: end }),
                 }],
-                dhcpv6: Some(DHCPv6ServerConfig {
+                dhcpv6: Some(Dhcpv6ServerConfig {
                     enable: true,
-                    ia_na: Some(super::super::dhcpv6_config::DHCPv6IANAConfig {
+                    ia_na: Some(super::super::dhcpv6_config::Dhcpv6IANAConfig {
                         max_prefix_len: 64,
                         pool_start: 0x100,
                         pool_end: None,
@@ -1349,11 +1345,11 @@ mod tests {
 
     #[test]
     fn global_same_group_ra_na_share_allowed() {
-        let config = LanIPv6ServiceConfigV2 {
+        let config = LanIpv6ServiceConfig {
             lan_network_id: LAN_A,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::SlaacDhcpv6,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::SlaacDhcpv6,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1372,9 +1368,9 @@ mod tests {
                     na: Some(NaPrefixConfig { pool_index: 1 }),
                     pd: None,
                 }],
-                dhcpv6: Some(DHCPv6ServerConfig {
+                dhcpv6: Some(Dhcpv6ServerConfig {
                     enable: true,
-                    ia_na: Some(super::super::dhcpv6_config::DHCPv6IANAConfig {
+                    ia_na: Some(super::super::dhcpv6_config::Dhcpv6IANAConfig {
                         max_prefix_len: 64,
                         pool_start: 0x100,
                         pool_end: None,
@@ -1400,11 +1396,11 @@ mod tests {
 
     #[test]
     fn global_different_parent_prefix_len_same_64_slot_conflicts() {
-        let pending = LanIPv6ServiceConfigV2 {
+        let pending = LanIpv6ServiceConfig {
             lan_network_id: LAN_A,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Slaac,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Slaac,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1428,11 +1424,11 @@ mod tests {
             update_at: 0.0,
         };
 
-        let existing = vec![LanIPv6ServiceConfigV2 {
+        let existing = vec![LanIpv6ServiceConfig {
             lan_network_id: LAN_B,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Slaac,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Slaac,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1477,11 +1473,11 @@ mod tests {
 
     #[test]
     fn global_pd_range_at_60_overlaps_ra_at_64_same_parent_prefix() {
-        let pending = LanIPv6ServiceConfigV2 {
+        let pending = LanIpv6ServiceConfig {
             lan_network_id: LAN_A,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Slaac,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Slaac,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1505,11 +1501,11 @@ mod tests {
             update_at: 0.0,
         };
 
-        let existing = vec![LanIPv6ServiceConfigV2 {
+        let existing = vec![LanIpv6ServiceConfig {
             lan_network_id: LAN_B,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Stateful,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Stateful,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1524,9 +1520,9 @@ mod tests {
                     na: None,
                     pd: Some(PdPrefixRangeConfig { pool_len: 60, start_index: 1, end_index: 1 }),
                 }],
-                dhcpv6: Some(DHCPv6ServerConfig {
+                dhcpv6: Some(Dhcpv6ServerConfig {
                     enable: true,
-                    ia_na: Some(super::super::dhcpv6_config::DHCPv6IANAConfig {
+                    ia_na: Some(super::super::dhcpv6_config::Dhcpv6IANAConfig {
                         max_prefix_len: 64,
                         pool_start: 0x100,
                         pool_end: None,
@@ -1550,11 +1546,11 @@ mod tests {
     #[test]
     fn global_disabled_interface_still_checked() {
         let pending = config_slaac_ra(LAN_A, "fd00::", 56, 1);
-        let existing = vec![LanIPv6ServiceConfigV2 {
+        let existing = vec![LanIpv6ServiceConfig {
             lan_network_id: LAN_B,
             enable: false,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::Slaac,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::Slaac,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1646,11 +1642,11 @@ mod tests {
 
     #[test]
     fn global_ra_na_different_groups_same_slot_conflicts() {
-        let config = LanIPv6ServiceConfigV2 {
+        let config = LanIpv6ServiceConfig {
             lan_network_id: LAN_A,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::SlaacDhcpv6,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::SlaacDhcpv6,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1681,9 +1677,9 @@ mod tests {
                         pd: None,
                     },
                 ],
-                dhcpv6: Some(DHCPv6ServerConfig {
+                dhcpv6: Some(Dhcpv6ServerConfig {
                     enable: true,
-                    ia_na: Some(super::super::dhcpv6_config::DHCPv6IANAConfig {
+                    ia_na: Some(super::super::dhcpv6_config::Dhcpv6IANAConfig {
                         max_prefix_len: 64,
                         pool_start: 0x100,
                         pool_end: None,
@@ -1701,11 +1697,11 @@ mod tests {
 
     #[test]
     fn global_duplicate_group_ids_do_not_enable_ra_na_sharing() {
-        let config = LanIPv6ServiceConfigV2 {
+        let config = LanIpv6ServiceConfig {
             lan_network_id: LAN_A,
             enable: true,
-            config: LanIPv6ConfigV2 {
-                mode: IPv6ServiceMode::SlaacDhcpv6,
+            config: LanIpv6Config {
+                mode: Ipv6ServiceMode::SlaacDhcpv6,
                 ad_interval: 300,
                 rdnss_link_local_only: false,
                 lifetime: 300,
@@ -1736,9 +1732,9 @@ mod tests {
                         pd: None,
                     },
                 ],
-                dhcpv6: Some(DHCPv6ServerConfig {
+                dhcpv6: Some(Dhcpv6ServerConfig {
                     enable: true,
-                    ia_na: Some(super::super::dhcpv6_config::DHCPv6IANAConfig {
+                    ia_na: Some(super::super::dhcpv6_config::Dhcpv6IANAConfig {
                         max_prefix_len: 64,
                         pool_start: 0x100,
                         pool_end: None,

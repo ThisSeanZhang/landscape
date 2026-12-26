@@ -5,7 +5,7 @@ use arc_swap::ArcSwap;
 use landscape_common::domain::wan::link::{SessionIface, WanLinkNatRuntimeConfig, swap_if_changed};
 use landscape_common::domain::wan::nat::config::NatConfig;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
-use landscape_database::static_nat_mapping_v4::repository::StaticNatMappingV4Repository;
+use landscape_database::static_nat_mapping_v4::repository::StaticNat4MappingRepository;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 use tokio::sync::broadcast;
 
@@ -21,7 +21,7 @@ pub(super) async fn run(
     service_status: ServiceHandle,
     dataplane: Arc<WanLinkDataplane>,
     runtime: Arc<ArcSwap<ServiceStatus>>,
-    static_nat4_store: StaticNatMappingV4Repository,
+    static_nat4_store: StaticNat4MappingRepository,
     mut static_events: broadcast::Receiver<()>,
 ) {
     let nat_config = NatConfig {

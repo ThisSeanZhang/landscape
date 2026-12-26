@@ -20,7 +20,7 @@ import {
   formatPdRuntime,
   formatServiceStatus,
   formatPortalRuntime,
-  formatV4Runtime,
+  formatWanIpv4Runtime,
   upstreamDnsRows,
   type RuntimeDisplay,
   type RuntimeMask,
@@ -135,7 +135,7 @@ const runtimeRows = computed(() => {
   if (link.session.v4.enable) {
     rows.push({
       label: ppp ? "IPv4 · IPCP" : t("topology.panel.runtime_v4"),
-      display: formatV4Runtime(address, runtimeRt, runtimeMask),
+      display: formatWanIpv4Runtime(address, runtimeRt, runtimeMask),
     });
   }
   rows.push(...upstreamDnsRows(snap.upstream_dns, runtimeRt, runtimeMask));

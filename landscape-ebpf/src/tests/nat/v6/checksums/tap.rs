@@ -16,7 +16,7 @@ use nix::net::if_::if_nametoindex;
 
 use super::{LAN_CLIENT, REMOTE, ROUTER, TC_ACT_UNSPEC, WAN_CLIENT, WAN_PREFIX, icmp6_error};
 use crate::{
-    maps::nat::{StaticNatMappingV6Item, add_static_nat6_mapping},
+    maps::nat::{StaticNat6MappingItem, add_static_nat6_mapping},
     tests::{
         helper::{
             map::read_unaligned,
@@ -66,7 +66,7 @@ fn tc_packet_too_big_tap() {
     let skel = open.load().unwrap();
     add_static_nat6_mapping(
         &skel.maps.nat6_static_map,
-        [StaticNatMappingV6Item {
+        [StaticNat6MappingItem {
             lan_ip: LAN_CLIENT,
             port: 12345,
             l4_protocol: ip_number::TCP.0,

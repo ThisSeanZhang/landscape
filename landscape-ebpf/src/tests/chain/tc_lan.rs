@@ -291,7 +291,7 @@ mod tests {
     /// ifindex / target IP / source MAC (ringbuf wire layout).
     #[test]
     fn tc_lan_dao_emits_dad_event_on_learn() {
-        use crate::chain::ip6_dao_event::Ip6DaoEvent;
+        use crate::chain::ip6_dao_event::Ipv6DaoEvent;
         use landscape_common::net::MacAddr;
         use libbpf_rs::RingBufferBuilder;
         use std::sync::{Arc, Mutex};
@@ -301,12 +301,12 @@ mod tests {
         let target = Ipv6Addr::from_str("fd00::100").unwrap();
         let (skel, mut ctx, backing) = load_tc_lan_dao_skel();
 
-        let events: Arc<Mutex<Vec<Ip6DaoEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events: Arc<Mutex<Vec<Ipv6DaoEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let events_cb = events.clone();
         let mut rb_builder = RingBufferBuilder::new();
         rb_builder
             .add(&skel.maps.ip6_dao_events, move |data: &[u8]| {
-                let event = Ip6DaoEvent::read_from_bytes(data).expect("decode ip6_dao_event");
+                let event = Ipv6DaoEvent::read_from_bytes(data).expect("decode ip6_dao_event");
                 events_cb.lock().unwrap().push(event);
                 0
             })
@@ -335,7 +335,7 @@ mod tests {
     /// re-verify liveness (the original owner may be gone).
     #[test]
     fn tc_lan_dao_authoritative_binding_reclaim_by_other_host_emits_event() {
-        use crate::chain::ip6_dao_event::Ip6DaoEvent;
+        use crate::chain::ip6_dao_event::Ipv6DaoEvent;
         use landscape_common::net::MacAddr;
         use libbpf_rs::RingBufferBuilder;
         use std::sync::{Arc, Mutex};
@@ -359,12 +359,12 @@ mod tests {
             .update(as_bytes(&key), &existing, MapFlags::ANY)
             .expect("pre-insert authoritative binding");
 
-        let events: Arc<Mutex<Vec<Ip6DaoEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events: Arc<Mutex<Vec<Ipv6DaoEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let events_cb = events.clone();
         let mut rb_builder = RingBufferBuilder::new();
         rb_builder
             .add(&skel.maps.ip6_dao_events, move |data: &[u8]| {
-                let event = Ip6DaoEvent::read_from_bytes(data).expect("decode ip6_dao_event");
+                let event = Ipv6DaoEvent::read_from_bytes(data).expect("decode ip6_dao_event");
                 events_cb.lock().unwrap().push(event);
                 0
             })
@@ -396,7 +396,7 @@ mod tests {
     /// MAC, so userspace re-verifies liveness.
     #[test]
     fn tc_lan_dao_reclaim_by_other_host_emits_event() {
-        use crate::chain::ip6_dao_event::Ip6DaoEvent;
+        use crate::chain::ip6_dao_event::Ipv6DaoEvent;
         use landscape_common::net::MacAddr;
         use libbpf_rs::RingBufferBuilder;
         use std::sync::{Arc, Mutex};
@@ -418,12 +418,12 @@ mod tests {
             .update(as_bytes(&key), &existing, MapFlags::ANY)
             .expect("pre-insert DAD-sourced binding");
 
-        let events: Arc<Mutex<Vec<Ip6DaoEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events: Arc<Mutex<Vec<Ipv6DaoEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let events_cb = events.clone();
         let mut rb_builder = RingBufferBuilder::new();
         rb_builder
             .add(&skel.maps.ip6_dao_events, move |data: &[u8]| {
-                let event = Ip6DaoEvent::read_from_bytes(data).expect("decode ip6_dao_event");
+                let event = Ipv6DaoEvent::read_from_bytes(data).expect("decode ip6_dao_event");
                 events_cb.lock().unwrap().push(event);
                 0
             })
@@ -755,7 +755,7 @@ mod tests {
     /// path).
     #[tokio::test(flavor = "multi_thread")]
     async fn ip6_dao_source_attach_channel_redirects_events() {
-        use crate::chain::ip6_dao_event::{Ip6DaoEvent, Ip6DaoEventSource};
+        use crate::chain::ip6_dao_event::{Ipv6DaoEvent, Ipv6DaoEventSource};
         use arc_swap::ArcSwapOption;
         use landscape_common::concurrency::{spawn_task, task_label};
         use libbpf_rs::RingBufferBuilder;
@@ -767,8 +767,8 @@ mod tests {
 
         let (skel, mut ctx, backing) = load_tc_lan_dao_skel();
 
-        let (tx1, mut rx1) = tokio::sync::mpsc::channel::<Ip6DaoEvent>(16);
-        let (tx2, mut rx2) = tokio::sync::mpsc::channel::<Ip6DaoEvent>(16);
+        let (tx1, mut rx1) = tokio::sync::mpsc::channel::<Ipv6DaoEvent>(16);
+        let (tx2, mut rx2) = tokio::sync::mpsc::channel::<Ipv6DaoEvent>(16);
         let tx_slot = Arc::new(ArcSwapOption::new(Some(Arc::new(tx1))));
 
         let mut rb_builder = RingBufferBuilder::new();
@@ -776,7 +776,7 @@ mod tests {
             .add(&skel.maps.ip6_dao_events, {
                 let tx_slot = tx_slot.clone();
                 move |data: &[u8]| {
-                    let event = Ip6DaoEvent::read_from_bytes(data).expect("decode ip6_dao_event");
+                    let event = Ipv6DaoEvent::read_from_bytes(data).expect("decode ip6_dao_event");
                     if let Some(tx) = tx_slot.load().as_ref() {
                         let _ = tx.try_send(event);
                     }
@@ -792,7 +792,7 @@ mod tests {
             crate::metric::run_ringbuf_loop(ringbuf, async_fd, cancel.clone()),
         );
         let pin_root = isolated_pin_root("ip6-dao-source");
-        let source = Ip6DaoEventSource::test_new(
+        let source = Ipv6DaoEventSource::test_new(
             Arc::new(crate::LandscapeMapPath::from_root(&pin_root)),
             cancel,
             tx_slot,

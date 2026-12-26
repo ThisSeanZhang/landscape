@@ -7,7 +7,7 @@ use std::{
 use landscape_common::concurrency::task_label;
 use landscape_common::net_proto::udp::dhcp::v4::{Flags, Opcode, OptionCode};
 use landscape_common::net_proto::udp::dhcp::{
-    DhcpV4Message, DhcpV4MessageType, DhcpV4Option, Encodable, Encoder, try_decode_dhcpv4,
+    Dhcpv4Message, Dhcpv4MessageType, Dhcpv4Option, Encodable, Encoder, try_decode_dhcpv4,
     v4_helpers::apply_custom_and_filter, v4_helpers::get_default_request_list,
     v4_helpers::get_hostname, v4_helpers::has_option,
 };
@@ -21,14 +21,14 @@ use landscape_common::domain::dns::dnr::{
     normalize_advertise_domains,
 };
 use landscape_common::domain::lan::dhcpv4::config::{
-    CustomDhcpOption, DHCPv4ServerConfig, DhcpV4DnrOptionConfig, DhcpV4NtpOptionConfig,
+    CustomDhcpOption, Dhcpv4DnrOptionConfig, Dhcpv4NtpOptionConfig, Dhcpv4ServerConfig,
 };
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
-use landscape_common::event::hub::{IPv4AssignEvent, IPv4AssignEventSender, IPv4AssignInfo};
+use landscape_common::event::hub::{Ipv4AssignEvent, Ipv4AssignEventSender, Ipv4AssignInfo};
 use landscape_common::net::MacAddr;
 use landscape_common::system::config::{DohRuntimeConfig, LanHostnameRuntimeConfig};
 
-use crate::lan_service::lan_dhcp4_server::status::DhcpV4AssignStatus;
+use crate::lan_service::lan_dhcp4_server::status::Dhcpv4AssignStatus;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_common::{
     LANDSCAPE_DEFAULE_DHCP_V4_SERVER_PORT, LANDSCAPE_DHCP_DEFAULT_ADDRESS_LEASE_TIME,
@@ -50,7 +50,7 @@ const DHCP_MAGIC_COOKIE: u32 = 0x63825363;
 /// first. If a DHCP client misbehaves with this server's OFFER/ACK, check
 /// this ordering first — option 53 is only *required* to be present, not to
 /// be first, but some clients expect it there.
-fn encode_dhcpv4(msg: &DhcpV4Message) -> Vec<u8> {
+fn encode_dhcpv4(msg: &Dhcpv4Message) -> Vec<u8> {
     let mut buf = Vec::new();
     let mut e = Encoder::new(&mut buf);
     msg.encode(&mut e).expect("encode dhcp v4 message");
@@ -64,7 +64,7 @@ fn encode_dhcpv4(msg: &DhcpV4Message) -> Vec<u8> {
 /// clients always send `hlen == 6`; a larger `hlen` (up to 16) keeps the
 /// leading 6 bytes, matching the legacy fixed-offset parser. Anything else is
 /// not a client this server can serve.
-fn client_chaddr(msg: &DhcpV4Message) -> Option<MacAddr> {
+fn client_chaddr(msg: &Dhcpv4Message) -> Option<MacAddr> {
     let hlen = msg.hlen();
     if !(6..=16).contains(&hlen) {
         return None;
@@ -85,9 +85,9 @@ pub async fn dhcp_v4_server(
     iface_mac: Option<MacAddr>,
     server_ip: Ipv4Addr,
     prefix_length: u8,
-    dhcp_server: DHCPv4Server,
+    dhcp_server: Dhcpv4Server,
     service_status: ServiceHandle,
-    ipv4_assign_sender: IPv4AssignEventSender,
+    ipv4_assign_sender: Ipv4AssignEventSender,
     dataplane: Arc<dyn MacBindingDataplane>,
 ) {
     service_status.just_change_status(ServiceStatus::Staring);
@@ -195,7 +195,7 @@ pub async fn dhcp_v4_server(
                         let s = dhcp_server.status.lock().unwrap();
                         s.static_bindings.get(&mac).and_then(|b| b.device_id)
                     };
-                    ipv4_assign_sender.try_send(IPv4AssignEvent::Expired(IPv4AssignInfo {
+                    ipv4_assign_sender.try_send(Ipv4AssignEvent::Expired(Ipv4AssignInfo {
                         iface_name: iface_name.clone(),
                         mac,
                         ip,
@@ -226,12 +226,12 @@ pub async fn dhcp_v4_server(
 
 #[allow(clippy::too_many_arguments)]
 async fn handle_dhcp_message(
-    dhcp_server: &mut DHCPv4Server,
+    dhcp_server: &mut Dhcpv4Server,
     send_socket: &Arc<UdpSocket>,
     iface_ifindex: u32,
     iface_mac: Option<MacAddr>,
     (message, msg_addr): (Vec<u8>, SocketAddr),
-    ipv4_assign_sender: &IPv4AssignEventSender,
+    ipv4_assign_sender: &Ipv4AssignEventSender,
     iface_name: &str,
     dataplane: &dyn MacBindingDataplane,
 ) -> bool {
@@ -252,7 +252,7 @@ async fn handle_dhcp_message(
 
     if dhcp.opcode() == Opcode::BootRequest {
         match dhcp.opts().msg_type() {
-            Some(DhcpV4MessageType::Discover) => {
+            Some(Dhcpv4MessageType::Discover) => {
                 let Some(payload) = gen_offer(dhcp_server, &dhcp) else { return false };
                 let payload = encode_dhcpv4(&payload);
 
@@ -269,7 +269,7 @@ async fn handle_dhcp_message(
                 }
                 return true;
             }
-            Some(DhcpV4MessageType::Request) => {
+            Some(Dhcpv4MessageType::Request) => {
                 let mac = chaddr;
                 let hostname = get_hostname(&dhcp);
                 let Some(payload) =
@@ -278,13 +278,13 @@ async fn handle_dhcp_message(
                     return false;
                 };
 
-                if matches!(payload.opts().msg_type(), Some(DhcpV4MessageType::Ack)) {
+                if matches!(payload.opts().msg_type(), Some(Dhcpv4MessageType::Ack)) {
                     let device_id = {
                         let s = dhcp_server.status.lock().unwrap();
                         s.static_bindings.get(&mac).and_then(|b| b.device_id)
                     };
                     ipv4_assign_sender
-                        .try_send(IPv4AssignEvent::Allocated(IPv4AssignInfo {
+                        .try_send(Ipv4AssignEvent::Allocated(Ipv4AssignInfo {
                             iface_name: iface_name.to_string(),
                             mac,
                             ip: payload.yiaddr(),
@@ -310,9 +310,9 @@ async fn handle_dhcp_message(
                 }
                 return true;
             }
-            Some(DhcpV4MessageType::Decline) => {
+            Some(Dhcpv4MessageType::Decline) => {
                 let mac = chaddr;
-                if let Some(DhcpV4Option::RequestedIpAddress(ip)) = has_option(&dhcp, 50) {
+                if let Some(Dhcpv4Option::RequestedIpAddress(ip)) = has_option(&dhcp, 50) {
                     let (device_id, hostname) = {
                         let s = dhcp_server.status.lock().unwrap();
                         let id = s.static_bindings.get(&mac).and_then(|b| b.device_id);
@@ -321,7 +321,7 @@ async fn handle_dhcp_message(
                     };
                     dhcp_server.add_decline_ip(ip);
                     ipv4_assign_sender
-                        .try_send(IPv4AssignEvent::Expired(IPv4AssignInfo {
+                        .try_send(Ipv4AssignEvent::Expired(Ipv4AssignInfo {
                             iface_name: iface_name.to_string(),
                             mac,
                             ip,
@@ -332,9 +332,9 @@ async fn handle_dhcp_message(
                         .ok();
                 }
             }
-            // DhcpV4MessageType::Ack => todo!(),
-            // DhcpV4MessageType::Nak => todo!(),
-            Some(DhcpV4MessageType::Release) => {
+            // Dhcpv4MessageType::Ack => todo!(),
+            // Dhcpv4MessageType::Nak => todo!(),
+            Some(Dhcpv4MessageType::Release) => {
                 let mac = chaddr;
                 let ip = dhcp.ciaddr();
                 tracing::info!("req: Release, {dhcp:?}");
@@ -346,7 +346,7 @@ async fn handle_dhcp_message(
                 };
                 if dhcp_server.release_ip(&mac, ip) {
                     ipv4_assign_sender
-                        .try_send(IPv4AssignEvent::Expired(IPv4AssignInfo {
+                        .try_send(Ipv4AssignEvent::Expired(Ipv4AssignInfo {
                             iface_name: iface_name.to_string(),
                             mac,
                             ip,
@@ -357,19 +357,19 @@ async fn handle_dhcp_message(
                         .ok();
                 }
             }
-            Some(DhcpV4MessageType::Inform) => {
+            Some(Dhcpv4MessageType::Inform) => {
                 tracing::info!("req: Inform, {dhcp:?}");
             }
-            // DhcpV4MessageType::ForceRenew => todo!(),
-            // DhcpV4MessageType::LeaseQuery => todo!(),
-            // DhcpV4MessageType::LeaseUnassigned => todo!(),
-            // DhcpV4MessageType::LeaseUnknown => todo!(),
-            // DhcpV4MessageType::LeaseActive => todo!(),
-            // DhcpV4MessageType::BulkLeaseQuery => todo!(),
-            // DhcpV4MessageType::LeaseQueryDone => todo!(),
-            // DhcpV4MessageType::ActiveLeaseQuery => todo!(),
-            // DhcpV4MessageType::LeaseQueryStatus => todo!(),
-            // DhcpV4MessageType::Tls => todo!(),
+            // Dhcpv4MessageType::ForceRenew => todo!(),
+            // Dhcpv4MessageType::LeaseQuery => todo!(),
+            // Dhcpv4MessageType::LeaseUnassigned => todo!(),
+            // Dhcpv4MessageType::LeaseUnknown => todo!(),
+            // Dhcpv4MessageType::LeaseActive => todo!(),
+            // Dhcpv4MessageType::BulkLeaseQuery => todo!(),
+            // Dhcpv4MessageType::LeaseQueryDone => todo!(),
+            // Dhcpv4MessageType::ActiveLeaseQuery => todo!(),
+            // Dhcpv4MessageType::LeaseQueryStatus => todo!(),
+            // Dhcpv4MessageType::Tls => todo!(),
             _ => {}
         }
     }
@@ -388,8 +388,8 @@ async fn handle_dhcp_message(
 /// is dropped by neighbour resolution. Only that exact request shape is sent
 /// to the broadcast address; normal RENEWING/REBINDING keeps unicast ACKs.
 fn ack_dest(
-    reply: &DhcpV4Message,
-    request: &DhcpV4Message,
+    reply: &Dhcpv4Message,
+    request: &Dhcpv4Message,
     server_ip: Ipv4Addr,
     msg_addr: SocketAddr,
 ) -> SocketAddr {
@@ -402,8 +402,8 @@ fn ack_dest(
     let selecting_for_this_server =
         matches!(
             has_option(request, 54),
-            Some(DhcpV4Option::ServerIdentifier(id)) if id == server_ip
-        ) && matches!(has_option(request, 50), Some(DhcpV4Option::RequestedIpAddress(_)));
+            Some(Dhcpv4Option::ServerIdentifier(id)) if id == server_ip
+        ) && matches!(has_option(request, 50), Some(Dhcpv4Option::RequestedIpAddress(_)));
     if selecting_for_this_server
         && !request.ciaddr().is_unspecified()
         && reply.ciaddr() == reply.yiaddr()
@@ -415,7 +415,7 @@ fn ack_dest(
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct DhcpV4DnrRuntimeContext {
+pub struct Dhcpv4DnrRuntimeContext {
     /// Certificate/SNI domains are shared with the TLS resolver and hot-reload
     /// into DHCP DNR responses without restarting the DHCP service.
     pub local_domains: Arc<ArcSwap<Vec<String>>>,
@@ -423,27 +423,27 @@ pub struct DhcpV4DnrRuntimeContext {
     pub endpoint: Arc<ArcSwapOption<DohRuntimeConfig>>,
 }
 
-pub struct DHCPv4Server {
+pub struct Dhcpv4Server {
     pub server_ip: Ipv4Addr,
-    pub options_map: HashMap<u8, DhcpV4Option>,
+    pub options_map: HashMap<u8, Dhcpv4Option>,
     pub global_custom_options: Vec<(u8, Vec<u8>)>,
     pub global_dynamic_options: Vec<CustomDhcpOption>,
-    pub dnr_context: Option<DhcpV4DnrRuntimeContext>,
+    pub dnr_context: Option<Dhcpv4DnrRuntimeContext>,
     /// Live hostname-registry config; the LAN suffix it holds is advertised as
     /// option 15/119 and is re-read per response so a config edit applies
     /// without restarting the DHCP service.
     pub lan_domain_state: Option<Arc<ArcSwap<LanHostnameRuntimeConfig>>>,
     pub address_lease_time: u32,
     pub iface_name: String,
-    status: Arc<Mutex<DhcpV4AssignStatus>>,
+    status: Arc<Mutex<Dhcpv4AssignStatus>>,
 }
 
-impl DHCPv4Server {
+impl Dhcpv4Server {
     pub fn new(
-        config: DHCPv4ServerConfig,
-        dnr_context: Option<DhcpV4DnrRuntimeContext>,
+        config: Dhcpv4ServerConfig,
+        dnr_context: Option<Dhcpv4DnrRuntimeContext>,
         lan_domain_state: Option<Arc<ArcSwap<LanHostnameRuntimeConfig>>>,
-        status: Arc<Mutex<DhcpV4AssignStatus>>,
+        status: Arc<Mutex<Dhcpv4AssignStatus>>,
         iface_name: String,
     ) -> Self {
         let ipv4 = Ipv4Inet::new(config.server_ip_addr, config.network_mask).unwrap();
@@ -451,11 +451,11 @@ impl DHCPv4Server {
         let broadcast_u32 = u32::from(config.server_ip_addr) | !u32::from(cidr.mask());
 
         let options = [
-            DhcpV4Option::SubnetMask(cidr.mask()),
-            DhcpV4Option::Router(vec![config.server_ip_addr]),
-            DhcpV4Option::ServerIdentifier(config.server_ip_addr),
-            DhcpV4Option::DomainNameServer(vec![config.server_ip_addr]),
-            DhcpV4Option::BroadcastAddr(Ipv4Addr::from(broadcast_u32)),
+            Dhcpv4Option::SubnetMask(cidr.mask()),
+            Dhcpv4Option::Router(vec![config.server_ip_addr]),
+            Dhcpv4Option::ServerIdentifier(config.server_ip_addr),
+            Dhcpv4Option::DomainNameServer(vec![config.server_ip_addr]),
+            Dhcpv4Option::BroadcastAddr(Ipv4Addr::from(broadcast_u32)),
         ];
 
         let mut options_map = HashMap::new();
@@ -491,7 +491,7 @@ impl DHCPv4Server {
         let address_lease_time =
             config.address_lease_time.unwrap_or(LANDSCAPE_DHCP_DEFAULT_ADDRESS_LEASE_TIME);
 
-        DHCPv4Server {
+        Dhcpv4Server {
             server_ip: config.server_ip_addr,
             options_map,
             global_custom_options,
@@ -510,20 +510,20 @@ impl DHCPv4Server {
     /// Returns `None` when local naming is disabled, the suffix is empty, or the
     /// suffix is not a valid DNS name, and is read on every response so a
     /// config edit takes effect without a service restart.
-    fn lan_domain_option(&self, code: u8) -> Option<DhcpV4Option> {
+    fn lan_domain_option(&self, code: u8) -> Option<Dhcpv4Option> {
         let config = self.lan_domain_state.as_ref()?.load();
         if !config.enable || config.lan_suffix.is_empty() {
             return None;
         }
         let suffix = config.lan_suffix.clone();
         match code {
-            DHCPV4_DOMAIN_NAME_OPTION_CODE => Some(DhcpV4Option::DomainName(suffix)),
+            DHCPV4_DOMAIN_NAME_OPTION_CODE => Some(Dhcpv4Option::DomainName(suffix)),
             DHCPV4_DOMAIN_SEARCH_OPTION_CODE => {
                 // Option 119 carries wire-format DNS names, so the suffix has
                 // to parse as one; a bad suffix is skipped rather than
                 // poisoning the whole response.
                 match hickory_proto::rr::Name::from_utf8(format!("{suffix}.")) {
-                    Ok(name) => Some(DhcpV4Option::DomainSearch(vec![name])),
+                    Ok(name) => Some(Dhcpv4Option::DomainSearch(vec![name])),
                     Err(e) => {
                         tracing::warn!(
                             "lan_suffix {:?} is not a valid DNS name ({e}) — option {} skipped",
@@ -540,7 +540,7 @@ impl DHCPv4Server {
 
     /// Option the client asked for in its parameter request list (option 55)
     /// that is derived at response time instead of being pinned at startup.
-    fn dynamic_requested_option(&self, code: u8) -> Option<DhcpV4Option> {
+    fn dynamic_requested_option(&self, code: u8) -> Option<Dhcpv4Option> {
         match code {
             DHCPV4_DOMAIN_NAME_OPTION_CODE | DHCPV4_DOMAIN_SEARCH_OPTION_CODE => {
                 self.lan_domain_option(code)
@@ -550,18 +550,18 @@ impl DHCPv4Server {
     }
 
     #[cfg(test)]
-    fn init(config: DHCPv4ServerConfig) -> Self {
-        let status = Arc::new(Mutex::new(DhcpV4AssignStatus::init_for_test(config.clone())));
+    fn init(config: Dhcpv4ServerConfig) -> Self {
+        let status = Arc::new(Mutex::new(Dhcpv4AssignStatus::init_for_test(config.clone())));
         Self::new(config, None, None, status, "test".to_string())
     }
 
     #[cfg(test)]
     fn init_with_enrolled(
-        config: DHCPv4ServerConfig,
-        dnr_context: Option<DhcpV4DnrRuntimeContext>,
+        config: Dhcpv4ServerConfig,
+        dnr_context: Option<Dhcpv4DnrRuntimeContext>,
         enrolled_devices: Vec<EnrolledDevice>,
     ) -> Self {
-        let status = Arc::new(Mutex::new(DhcpV4AssignStatus::from_config_and_devices(
+        let status = Arc::new(Mutex::new(Dhcpv4AssignStatus::from_config_and_devices(
             &config,
             enrolled_devices,
         )));
@@ -569,8 +569,8 @@ impl DHCPv4Server {
     }
 
     #[cfg(test)]
-    fn init_with_lan_suffix(config: DHCPv4ServerConfig, lan_suffix: &str) -> Self {
-        let status = Arc::new(Mutex::new(DhcpV4AssignStatus::init_for_test(config.clone())));
+    fn init_with_lan_suffix(config: Dhcpv4ServerConfig, lan_suffix: &str) -> Self {
+        let status = Arc::new(Mutex::new(Dhcpv4AssignStatus::init_for_test(config.clone())));
         let lan_domain_state = Arc::new(ArcSwap::from_pointee(LanHostnameRuntimeConfig {
             enable: true,
             lan_suffix: lan_suffix.to_string(),
@@ -619,7 +619,7 @@ impl DHCPv4Server {
         source: &str,
         custom_options: &[CustomDhcpOption],
         server_ip: Ipv4Addr,
-        dnr_context: Option<&DhcpV4DnrRuntimeContext>,
+        dnr_context: Option<&Dhcpv4DnrRuntimeContext>,
         merged: &mut HashMap<u8, Vec<u8>>,
     ) {
         for opt in custom_options {
@@ -669,8 +669,8 @@ impl DHCPv4Server {
 
 fn encode_custom_option(
     opt: &CustomDhcpOption,
-    config: &DHCPv4ServerConfig,
-    dnr_context: Option<&DhcpV4DnrRuntimeContext>,
+    config: &Dhcpv4ServerConfig,
+    dnr_context: Option<&Dhcpv4DnrRuntimeContext>,
 ) -> Result<Option<(u8, Vec<u8>)>, String> {
     encode_custom_option_with_defaults(opt, config.server_ip_addr, dnr_context)
 }
@@ -678,9 +678,9 @@ fn encode_custom_option(
 fn encode_custom_option_with_defaults(
     opt: &CustomDhcpOption,
     server_ip: Ipv4Addr,
-    dnr_context: Option<&DhcpV4DnrRuntimeContext>,
+    dnr_context: Option<&Dhcpv4DnrRuntimeContext>,
 ) -> Result<Option<(u8, Vec<u8>)>, String> {
-    if let CustomDhcpOption::NtpServers(DhcpV4NtpOptionConfig::Local) = opt {
+    if let CustomDhcpOption::NtpServers(Dhcpv4NtpOptionConfig::Local) = opt {
         return Ok(Some((opt.code(), server_ip.octets().to_vec())));
     }
     let CustomDhcpOption::Dnr(config) = opt else {
@@ -693,7 +693,7 @@ fn encode_custom_option_with_defaults(
 
     let endpoint = context.endpoint.load_full();
     let (domains, ips, port, doh_path) = match config {
-        DhcpV4DnrOptionConfig::Local => {
+        Dhcpv4DnrOptionConfig::Local => {
             let Some(endpoint) = endpoint else {
                 return Ok(None);
             };
@@ -704,7 +704,7 @@ fn encode_custom_option_with_defaults(
                 endpoint.http_endpoint.clone(),
             )
         }
-        DhcpV4DnrOptionConfig::Custom { domains, ips, port, doh_path } => {
+        Dhcpv4DnrOptionConfig::Custom { domains, ips, port, doh_path } => {
             let domains = if domains.is_empty() {
                 context.local_domains.load().as_ref().clone()
             } else {
@@ -740,7 +740,7 @@ fn encode_custom_option_with_defaults(
 }
 
 /// get offer
-pub fn gen_offer(server: &mut DHCPv4Server, frame: &DhcpV4Message) -> Option<DhcpV4Message> {
+pub fn gen_offer(server: &mut Dhcpv4Server, frame: &Dhcpv4Message) -> Option<Dhcpv4Message> {
     let chaddr = client_chaddr(frame)?;
     let request_params = if let Some(request_params) = has_option(frame, 55) {
         request_params
@@ -751,7 +751,7 @@ pub fn gen_offer(server: &mut DHCPv4Server, frame: &DhcpV4Message) -> Option<Dhc
     // Resolve custom options and filter set for this client
     let (custom_opts, filter_set) = server.resolve_options_for_mac(&chaddr);
 
-    let mut reply = DhcpV4Message::default();
+    let mut reply = Dhcpv4Message::default();
     reply
         .set_opcode(Opcode::BootReply)
         .set_xid(frame.xid())
@@ -760,7 +760,7 @@ pub fn gen_offer(server: &mut DHCPv4Server, frame: &DhcpV4Message) -> Option<Dhc
         .set_chaddr(&chaddr.octets())
         .set_siaddr(server.server_ip);
 
-    if let DhcpV4Option::ParameterRequestList(info_list) = request_params {
+    if let Dhcpv4Option::ParameterRequestList(info_list) = request_params {
         for option_code in info_list {
             let each_index = u8::from(option_code);
             // Skip if this option code is filtered out for this client
@@ -779,9 +779,9 @@ pub fn gen_offer(server: &mut DHCPv4Server, frame: &DhcpV4Message) -> Option<Dhc
         }
     }
 
-    reply.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Offer));
-    reply.opts_mut().insert(DhcpV4Option::AddressLeaseTime(server.address_lease_time));
-    reply.opts_mut().insert(DhcpV4Option::ServerIdentifier(server.server_ip));
+    reply.opts_mut().insert(Dhcpv4Option::MessageType(Dhcpv4MessageType::Offer));
+    reply.opts_mut().insert(Dhcpv4Option::AddressLeaseTime(server.address_lease_time));
+    reply.opts_mut().insert(Dhcpv4Option::ServerIdentifier(server.server_ip));
 
     apply_custom_and_filter(&mut reply, custom_opts, &filter_set);
 
@@ -791,12 +791,12 @@ pub fn gen_offer(server: &mut DHCPv4Server, frame: &DhcpV4Message) -> Option<Dhc
 }
 
 fn gen_ack(
-    server: &mut DHCPv4Server,
-    frame: &DhcpV4Message,
+    server: &mut Dhcpv4Server,
+    frame: &Dhcpv4Message,
     iface_ifindex: u32,
     iface_mac: Option<MacAddr>,
     dataplane: &dyn MacBindingDataplane,
-) -> Option<DhcpV4Message> {
+) -> Option<Dhcpv4Message> {
     let chaddr = client_chaddr(frame)?;
     let request_params = if let Some(request_params) = has_option(frame, 55) {
         request_params
@@ -807,7 +807,7 @@ fn gen_ack(
     // Resolve custom options and filter set for this client
     let (custom_opts, filter_set) = server.resolve_options_for_mac(&chaddr);
 
-    let mut reply = DhcpV4Message::default();
+    let mut reply = Dhcpv4Message::default();
     reply
         .set_opcode(Opcode::BootReply)
         .set_xid(frame.xid())
@@ -816,7 +816,7 @@ fn gen_ack(
         .set_chaddr(&chaddr.octets())
         .set_siaddr(server.server_ip);
 
-    if let DhcpV4Option::ParameterRequestList(info_list) = request_params {
+    if let Dhcpv4Option::ParameterRequestList(info_list) = request_params {
         for option_code in info_list {
             let each_index = u8::from(option_code);
             // Skip if this option code is filtered out for this client
@@ -837,7 +837,7 @@ fn gen_ack(
         client_ip = Some(frame.ciaddr());
     }
 
-    if let Some(DhcpV4Option::RequestedIpAddress(ciaddr)) = has_option(frame, 50) {
+    if let Some(Dhcpv4Option::RequestedIpAddress(ciaddr)) = has_option(frame, 50) {
         tracing::debug!("client ip in option");
         client_ip = Some(ciaddr);
     }
@@ -850,14 +850,14 @@ fn gen_ack(
     let ack_result = server.ack_request(&chaddr, client_ip, get_hostname(frame));
 
     let (message_type, client_addr, ciaddr) = if ack_result {
-        (DhcpV4MessageType::Ack, client_ip, frame.ciaddr())
+        (Dhcpv4MessageType::Ack, client_ip, frame.ciaddr())
     } else {
         // RFC 2131 4.3.2: the NAK reports "your notion of the network is
         // wrong" and carries no address — both ciaddr and yiaddr stay 0.0.0.0.
-        (DhcpV4MessageType::Nak, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED)
+        (Dhcpv4MessageType::Nak, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED)
     };
 
-    let is_nak = matches!(message_type, DhcpV4MessageType::Nak);
+    let is_nak = matches!(message_type, Dhcpv4MessageType::Nak);
 
     if is_nak {
         // RFC 2131 table 3: a NAK carries no configuration parameters; only
@@ -866,11 +866,11 @@ fn gen_ack(
     }
 
     reply.set_ciaddr(ciaddr).set_yiaddr(client_addr);
-    reply.opts_mut().insert(DhcpV4Option::MessageType(message_type));
+    reply.opts_mut().insert(Dhcpv4Option::MessageType(message_type));
     if !is_nak {
-        reply.opts_mut().insert(DhcpV4Option::AddressLeaseTime(server.address_lease_time));
+        reply.opts_mut().insert(Dhcpv4Option::AddressLeaseTime(server.address_lease_time));
     }
-    reply.opts_mut().insert(DhcpV4Option::ServerIdentifier(server.server_ip));
+    reply.opts_mut().insert(Dhcpv4Option::ServerIdentifier(server.server_ip));
 
     if !is_nak {
         apply_custom_and_filter(&mut reply, custom_opts, &filter_set);
@@ -894,27 +894,27 @@ mod tests {
     use landscape_common::domain::lan::mac_binding::NoopMacBindingDataplane;
     use landscape_common::net_proto::udp::dhcp::v4::{Flags, Opcode, OptionCode};
     use landscape_common::net_proto::udp::dhcp::{
-        Decodable, Decoder, DhcpV4Message, DhcpV4MessageType, DhcpV4Option, Encodable, Encoder,
+        Decodable, Decoder, Dhcpv4Message, Dhcpv4MessageType, Dhcpv4Option, Encodable, Encoder,
     };
     use landscape_common::system::config::DohRuntimeConfig;
     use landscape_common::{
         domain::device::EnrolledDevice,
         domain::dns::dnr::{DHCPV4_DNR_OPTION_CODE, encode_dns_name},
         domain::lan::dhcpv4::config::{
-            CustomDhcpOption, DHCPv4ServerConfig, DhcpV4DnrOptionConfig,
+            CustomDhcpOption, Dhcpv4DnrOptionConfig, Dhcpv4ServerConfig,
         },
-        event::hub::IPv4AssignEventSender,
+        event::hub::Ipv4AssignEventSender,
         net::MacAddr,
     };
     use tokio::net::UdpSocket;
 
     use super::{
-        DHCPV4_DOMAIN_NAME_OPTION_CODE, DHCPV4_DOMAIN_SEARCH_OPTION_CODE, DHCPv4Server,
-        DhcpV4DnrRuntimeContext, LanHostnameRuntimeConfig, ack_dest, client_chaddr, gen_ack,
-        gen_offer, handle_dhcp_message,
+        DHCPV4_DOMAIN_NAME_OPTION_CODE, DHCPV4_DOMAIN_SEARCH_OPTION_CODE, Dhcpv4DnrRuntimeContext,
+        Dhcpv4Server, LanHostnameRuntimeConfig, ack_dest, client_chaddr, gen_ack, gen_offer,
+        handle_dhcp_message,
     };
 
-    fn option_payload(server: &DHCPv4Server, mac: &MacAddr, code: u8) -> Vec<u8> {
+    fn option_payload(server: &Dhcpv4Server, mac: &MacAddr, code: u8) -> Vec<u8> {
         server
             .resolve_options_for_mac(mac)
             .0
@@ -930,42 +930,42 @@ mod tests {
     #[test]
     fn local_ntp_is_opt_in_and_uses_this_dhcp_server_address() {
         let mac = MacAddr::from_str("00:00:00:00:00:01").unwrap();
-        let mut config = DHCPv4ServerConfig::default();
-        let server = DHCPv4Server::init(config.clone());
+        let mut config = Dhcpv4ServerConfig::default();
+        let server = Dhcpv4Server::init(config.clone());
         assert!(!server.resolve_options_for_mac(&mac).0.iter().any(|(code, _)| *code == 42));
         config.server_ip_addr = Ipv4Addr::new(192, 168, 55, 1);
         config.ip_range_start = Ipv4Addr::new(192, 168, 55, 100);
         config
             .custom_options
-            .push(CustomDhcpOption::NtpServers(super::DhcpV4NtpOptionConfig::Local));
+            .push(CustomDhcpOption::NtpServers(super::Dhcpv4NtpOptionConfig::Local));
         config.validate().unwrap();
-        let mut server = DHCPv4Server::init(config);
+        let mut server = Dhcpv4Server::init(config);
         assert_eq!(option_payload(&server, &mac, 42), [192, 168, 55, 1]);
         let mut request = message_with_hlen(6, &mac.octets());
         let offer = gen_offer(&mut server, &request).unwrap();
-        request.opts_mut().insert(DhcpV4Option::RequestedIpAddress(offer.yiaddr()));
-        request.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Request));
+        request.opts_mut().insert(Dhcpv4Option::RequestedIpAddress(offer.yiaddr()));
+        request.opts_mut().insert(Dhcpv4Option::MessageType(Dhcpv4MessageType::Request));
         let ack = gen_ack(&mut server, &request, 1, None, &NoopMacBindingDataplane).unwrap();
         for reply in [offer, ack] {
             let bytes = super::encode_dhcpv4(&reply);
-            let decoded = DhcpV4Message::decode(&mut Decoder::new(&bytes)).unwrap();
+            let decoded = Dhcpv4Message::decode(&mut Decoder::new(&bytes)).unwrap();
             assert_eq!(
                 decoded.opts().get(OptionCode::NtpServers),
-                Some(&DhcpV4Option::NtpServers(vec![Ipv4Addr::new(192, 168, 55, 1)]))
+                Some(&Dhcpv4Option::NtpServers(vec![Ipv4Addr::new(192, 168, 55, 1)]))
             );
         }
     }
 
     #[test]
     fn resolve_options_returns_global_when_no_per_mac() {
-        let config = DHCPv4ServerConfig {
+        let config = Dhcpv4ServerConfig {
             custom_options: vec![
                 CustomDhcpOption::TFTPServerName("192.168.1.1".to_string()),
                 CustomDhcpOption::BootfileName("ipxe.kpxe".to_string()),
             ],
-            ..DHCPv4ServerConfig::default()
+            ..Dhcpv4ServerConfig::default()
         };
-        let server = DHCPv4Server::init(config);
+        let server = Dhcpv4Server::init(config);
         let mac = MacAddr::from_str("00:00:00:00:00:01").unwrap();
 
         let (opts, filter) = server.resolve_options_for_mac(&mac);
@@ -979,20 +979,20 @@ mod tests {
 
     #[test]
     fn resolve_options_hot_encodes_live_doh_endpoint_and_domains() {
-        let config = DHCPv4ServerConfig {
-            custom_options: vec![CustomDhcpOption::Dnr(DhcpV4DnrOptionConfig::Local)],
-            ..DHCPv4ServerConfig::default()
+        let config = Dhcpv4ServerConfig {
+            custom_options: vec![CustomDhcpOption::Dnr(Dhcpv4DnrOptionConfig::Local)],
+            ..Dhcpv4ServerConfig::default()
         };
         let local_domains = Arc::new(ArcSwap::from_pointee(vec!["old.example.com".to_string()]));
         let endpoint = Arc::new(ArcSwapOption::from(Some(Arc::new(DohRuntimeConfig {
             listen_port: 443,
             http_endpoint: "/old".into(),
         }))));
-        let dnr_context = DhcpV4DnrRuntimeContext {
+        let dnr_context = Dhcpv4DnrRuntimeContext {
             local_domains: local_domains.clone(),
             endpoint: endpoint.clone(),
         };
-        let server = DHCPv4Server::init_with_enrolled(config, Some(dnr_context), vec![]);
+        let server = Dhcpv4Server::init_with_enrolled(config, Some(dnr_context), vec![]);
         let mac = MacAddr::from_str("00:00:00:00:00:01").unwrap();
 
         let old_payload = option_payload(&server, &mac, DHCPV4_DNR_OPTION_CODE);
@@ -1024,15 +1024,15 @@ mod tests {
 
     #[test]
     fn explicit_custom_dnr_endpoint_survives_local_doh_stopping() {
-        let custom = CustomDhcpOption::Dnr(DhcpV4DnrOptionConfig::Custom {
+        let custom = CustomDhcpOption::Dnr(Dhcpv4DnrOptionConfig::Custom {
             domains: vec!["remote.example".into()],
             ips: vec![Ipv4Addr::new(10, 0, 0, 1)],
             port: Some(9443),
             doh_path: Some("/remote".into()),
         });
-        let server = DHCPv4Server::init_with_enrolled(
-            DHCPv4ServerConfig { custom_options: vec![custom], ..Default::default() },
-            Some(DhcpV4DnrRuntimeContext::default()),
+        let server = Dhcpv4Server::init_with_enrolled(
+            Dhcpv4ServerConfig { custom_options: vec![custom], ..Default::default() },
+            Some(Dhcpv4DnrRuntimeContext::default()),
             vec![],
         );
         let payload = option_payload(
@@ -1046,12 +1046,12 @@ mod tests {
 
     #[test]
     fn resolve_options_enrolled_overrides_global_by_code() {
-        let config = DHCPv4ServerConfig {
+        let config = Dhcpv4ServerConfig {
             custom_options: vec![
                 CustomDhcpOption::TFTPServerName("192.168.1.1".to_string()),
                 CustomDhcpOption::BootfileName("ipxe.kpxe".to_string()),
             ],
-            ..DHCPv4ServerConfig::default()
+            ..Dhcpv4ServerConfig::default()
         };
         let mac = MacAddr::from_str("AA:BB:CC:DD:EE:FF").unwrap();
         let enrolled = EnrolledDevice {
@@ -1066,7 +1066,7 @@ mod tests {
             .unwrap()
         };
 
-        let server = DHCPv4Server::init_with_enrolled(config, None, vec![enrolled]);
+        let server = Dhcpv4Server::init_with_enrolled(config, None, vec![enrolled]);
 
         let (opts, _) = server.resolve_options_for_mac(&mac);
         let opts_map: std::collections::HashMap<u8, Vec<u8>> = opts.into_iter().collect();
@@ -1092,7 +1092,7 @@ mod tests {
         };
 
         let server =
-            DHCPv4Server::init_with_enrolled(DHCPv4ServerConfig::default(), None, vec![enrolled]);
+            Dhcpv4Server::init_with_enrolled(Dhcpv4ServerConfig::default(), None, vec![enrolled]);
 
         let (_, filter) = server.resolve_options_for_mac(&mac);
         assert!(filter.contains(&15));
@@ -1104,10 +1104,10 @@ mod tests {
 
     #[test]
     fn lan_domain_options_derive_from_lan_suffix() {
-        let server = DHCPv4Server::init_with_lan_suffix(DHCPv4ServerConfig::default(), "lan");
+        let server = Dhcpv4Server::init_with_lan_suffix(Dhcpv4ServerConfig::default(), "lan");
 
         let name = server.lan_domain_option(DHCPV4_DOMAIN_NAME_OPTION_CODE).unwrap();
-        assert!(matches!(name, DhcpV4Option::DomainName(ref d) if d == "lan"));
+        assert!(matches!(name, Dhcpv4Option::DomainName(ref d) if d == "lan"));
 
         let search = server.lan_domain_option(DHCPV4_DOMAIN_SEARCH_OPTION_CODE).unwrap();
         // Wire format: one length-prefixed label plus the root terminator.
@@ -1119,7 +1119,7 @@ mod tests {
 
     #[test]
     fn lan_domain_options_encode_multi_label_suffix() {
-        let server = DHCPv4Server::init_with_lan_suffix(DHCPv4ServerConfig::default(), "home.arpa");
+        let server = Dhcpv4Server::init_with_lan_suffix(Dhcpv4ServerConfig::default(), "home.arpa");
 
         let search = server.lan_domain_option(DHCPV4_DOMAIN_SEARCH_OPTION_CODE).unwrap();
         let mut buf = Vec::new();
@@ -1130,23 +1130,23 @@ mod tests {
 
     #[test]
     fn lan_domain_options_absent_when_suffix_empty() {
-        let server = DHCPv4Server::init_with_lan_suffix(DHCPv4ServerConfig::default(), "");
+        let server = Dhcpv4Server::init_with_lan_suffix(Dhcpv4ServerConfig::default(), "");
         assert!(server.lan_domain_option(DHCPV4_DOMAIN_NAME_OPTION_CODE).is_none());
         assert!(server.lan_domain_option(DHCPV4_DOMAIN_SEARCH_OPTION_CODE).is_none());
     }
 
     #[test]
     fn lan_domain_options_absent_without_registry() {
-        let server = DHCPv4Server::init(DHCPv4ServerConfig::default());
+        let server = Dhcpv4Server::init(Dhcpv4ServerConfig::default());
         assert!(server.dynamic_requested_option(DHCPV4_DOMAIN_NAME_OPTION_CODE).is_none());
         assert!(server.dynamic_requested_option(DHCPV4_DOMAIN_SEARCH_OPTION_CODE).is_none());
     }
 
     #[test]
     fn lan_domain_options_follow_a_live_config_edit() {
-        let config = DHCPv4ServerConfig::default();
+        let config = Dhcpv4ServerConfig::default();
         let status = Arc::new(std::sync::Mutex::new(
-            crate::lan_service::lan_dhcp4_server::status::DhcpV4AssignStatus::init_for_test(
+            crate::lan_service::lan_dhcp4_server::status::Dhcpv4AssignStatus::init_for_test(
                 config.clone(),
             ),
         ));
@@ -1155,17 +1155,17 @@ mod tests {
             lan_suffix: "lan".to_string(),
         }));
         let server =
-            DHCPv4Server::new(config, None, Some(state.clone()), status, "test".to_string());
+            Dhcpv4Server::new(config, None, Some(state.clone()), status, "test".to_string());
 
         assert!(matches!(server.lan_domain_option(DHCPV4_DOMAIN_NAME_OPTION_CODE).unwrap(),
-                DhcpV4Option::DomainName(ref d) if d == "lan"));
+                Dhcpv4Option::DomainName(ref d) if d == "lan"));
 
         state.store(Arc::new(LanHostnameRuntimeConfig {
             enable: true,
             lan_suffix: "home.arpa".to_string(),
         }));
         assert!(matches!(server.lan_domain_option(DHCPV4_DOMAIN_NAME_OPTION_CODE).unwrap(),
-                DhcpV4Option::DomainName(ref d) if d == "home.arpa"));
+                Dhcpv4Option::DomainName(ref d) if d == "home.arpa"));
 
         state.store(Arc::new(LanHostnameRuntimeConfig {
             enable: false,
@@ -1177,19 +1177,19 @@ mod tests {
 
     #[test]
     fn dynamic_requested_option_ignores_unrelated_codes() {
-        let server = DHCPv4Server::init_with_lan_suffix(DHCPv4ServerConfig::default(), "lan");
+        let server = Dhcpv4Server::init_with_lan_suffix(Dhcpv4ServerConfig::default(), "lan");
         assert!(server.dynamic_requested_option(66).is_none());
         assert!(server.dynamic_requested_option(6).is_none());
     }
 
     #[test]
     fn resolve_options_enrolled_overrides_dhcp_config_common_options() {
-        let config = DHCPv4ServerConfig {
+        let config = Dhcpv4ServerConfig {
             custom_options: vec![
                 CustomDhcpOption::TFTPServerName("global-tftp".to_string()),
                 CustomDhcpOption::BootfileName("config.kpxe".to_string()),
             ],
-            ..DHCPv4ServerConfig::default()
+            ..Dhcpv4ServerConfig::default()
         };
         let mac = MacAddr::from_str("AA:BB:CC:DD:EE:FF").unwrap();
         let enrolled = EnrolledDevice {
@@ -1205,7 +1205,7 @@ mod tests {
             .unwrap()
         };
 
-        let server = DHCPv4Server::init_with_enrolled(config, None, vec![enrolled]);
+        let server = Dhcpv4Server::init_with_enrolled(config, None, vec![enrolled]);
 
         let (opts, filter) = server.resolve_options_for_mac(&mac);
         let opts_map: std::collections::HashMap<u8, Vec<u8>> = opts.into_iter().collect();
@@ -1218,17 +1218,17 @@ mod tests {
 
     /// Encode a message and then patch the wire `hlen` byte (offset 2) before
     /// decoding. dhcproto's `set_chaddr` sanitizes `hlen`, so this is the only
-    /// way to obtain a `DhcpV4Message` carrying a malformed `hlen` (e.g. > 16,
+    /// way to obtain a `Dhcpv4Message` carrying a malformed `hlen` (e.g. > 16,
     /// which makes `Message::chaddr()` panic).
-    fn message_with_hlen(hlen: u8, chaddr: &[u8; 6]) -> DhcpV4Message {
-        let mut msg = DhcpV4Message::default();
+    fn message_with_hlen(hlen: u8, chaddr: &[u8; 6]) -> Dhcpv4Message {
+        let mut msg = Dhcpv4Message::default();
         msg.set_opcode(Opcode::BootRequest).set_chaddr(chaddr);
-        msg.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Discover));
+        msg.opts_mut().insert(Dhcpv4Option::MessageType(Dhcpv4MessageType::Discover));
         let mut buf = Vec::new();
         let mut e = Encoder::new(&mut buf);
         msg.encode(&mut e).expect("encode message");
         buf[2] = hlen;
-        DhcpV4Message::decode(&mut Decoder::new(&buf)).expect("decode patched message")
+        Dhcpv4Message::decode(&mut Decoder::new(&buf)).expect("decode patched message")
     }
 
     #[test]
@@ -1252,26 +1252,26 @@ mod tests {
 
     #[test]
     fn gen_offer_rejects_hlen_over_16_without_panicking() {
-        let mut server = DHCPv4Server::init(DHCPv4ServerConfig::default());
+        let mut server = Dhcpv4Server::init(Dhcpv4ServerConfig::default());
         let msg = message_with_hlen(255, &[0xaa; 6]);
         assert!(gen_offer(&mut server, &msg).is_none());
     }
 
     #[test]
     fn gen_ack_rejects_hlen_over_16_without_panicking() {
-        let mut server = DHCPv4Server::init(DHCPv4ServerConfig::default());
+        let mut server = Dhcpv4Server::init(Dhcpv4ServerConfig::default());
         let mut msg = message_with_hlen(255, &[0xaa; 6]);
-        msg.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Request));
-        msg.opts_mut().insert(DhcpV4Option::RequestedIpAddress(Ipv4Addr::new(192, 168, 1, 100)));
+        msg.opts_mut().insert(Dhcpv4Option::MessageType(Dhcpv4MessageType::Request));
+        msg.opts_mut().insert(Dhcpv4Option::RequestedIpAddress(Ipv4Addr::new(192, 168, 1, 100)));
         assert!(gen_ack(&mut server, &msg, 1, None, &NoopMacBindingDataplane).is_none());
     }
 
     #[tokio::test]
     async fn handle_dhcp_message_drops_hlen_over_16_packet() {
-        let mut server = DHCPv4Server::init(DHCPv4ServerConfig::default());
+        let mut server = Dhcpv4Server::init(Dhcpv4ServerConfig::default());
         let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
-        let sender = IPv4AssignEventSender::new(tx);
+        let sender = Ipv4AssignEventSender::new(tx);
 
         // Re-encoding preserves the patched hlen, so the wire bytes stay malicious.
         let mut buf = Vec::new();
@@ -1294,7 +1294,7 @@ mod tests {
 
     #[test]
     fn empty_pool_only_serves_clients_with_static_bindings() {
-        let mut config = DHCPv4ServerConfig::default();
+        let mut config = Dhcpv4ServerConfig::default();
         config.ip_range_end = Some(config.ip_range_start);
         config.validate().unwrap();
 
@@ -1304,7 +1304,7 @@ mod tests {
             "mac": MacAddr::from(bound), "name": "printer", "ipv4": ip
         }))
         .unwrap();
-        let mut server = DHCPv4Server::init_with_enrolled(config, None, vec![device]);
+        let mut server = Dhcpv4Server::init_with_enrolled(config, None, vec![device]);
 
         let unbound = message_with_hlen(6, &[0x02, 0, 0, 0, 0, 2]);
         assert!(gen_offer(&mut server, &unbound).is_none());
@@ -1312,26 +1312,26 @@ mod tests {
         let mut request = message_with_hlen(6, &bound);
         let offer = gen_offer(&mut server, &request).unwrap();
         assert_eq!(offer.yiaddr(), ip);
-        request.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Request));
-        request.opts_mut().insert(DhcpV4Option::RequestedIpAddress(ip));
+        request.opts_mut().insert(Dhcpv4Option::MessageType(Dhcpv4MessageType::Request));
+        request.opts_mut().insert(Dhcpv4Option::RequestedIpAddress(ip));
         let ack = gen_ack(&mut server, &request, 1, None, &NoopMacBindingDataplane).unwrap();
-        assert_eq!(ack.opts().msg_type(), Some(DhcpV4MessageType::Ack));
+        assert_eq!(ack.opts().msg_type(), Some(Dhcpv4MessageType::Ack));
         assert_eq!(ack.yiaddr(), ip);
     }
 
     #[test]
     fn gen_ack_serves_ethernet_client() {
-        let mut server = DHCPv4Server::init(DHCPv4ServerConfig::default());
+        let mut server = Dhcpv4Server::init(Dhcpv4ServerConfig::default());
         let mac = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
-        let mut msg = DhcpV4Message::default();
+        let mut msg = Dhcpv4Message::default();
         msg.set_opcode(Opcode::BootRequest).set_chaddr(&mac);
-        msg.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Request));
+        msg.opts_mut().insert(Dhcpv4Option::MessageType(Dhcpv4MessageType::Request));
         // Offer the client an address first, then have it request that address.
         let offered = server.offer_ip(&MacAddr::from_arry(&mac).unwrap(), None).unwrap();
-        msg.opts_mut().insert(DhcpV4Option::RequestedIpAddress(offered));
+        msg.opts_mut().insert(Dhcpv4Option::RequestedIpAddress(offered));
 
         let ack = gen_ack(&mut server, &msg, 1, None, &NoopMacBindingDataplane).expect("ack");
-        assert_eq!(ack.opts().msg_type(), Some(DhcpV4MessageType::Ack));
+        assert_eq!(ack.opts().msg_type(), Some(Dhcpv4MessageType::Ack));
         assert_eq!(ack.yiaddr(), offered);
         assert_eq!(ack.ciaddr(), Ipv4Addr::UNSPECIFIED);
         assert!(ack.opts().get(OptionCode::ServerIdentifier).is_some());
@@ -1340,21 +1340,21 @@ mod tests {
 
     #[test]
     fn gen_ack_nak_carries_only_message_type_and_server_identifier() {
-        let mut server = DHCPv4Server::init(DHCPv4ServerConfig::default());
+        let mut server = Dhcpv4Server::init(Dhcpv4ServerConfig::default());
         let mac = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
-        let mut msg = DhcpV4Message::default();
+        let mut msg = Dhcpv4Message::default();
         msg.set_opcode(Opcode::BootRequest).set_chaddr(&mac);
-        msg.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Request));
-        msg.opts_mut().insert(DhcpV4Option::ParameterRequestList(vec![
+        msg.opts_mut().insert(Dhcpv4Option::MessageType(Dhcpv4MessageType::Request));
+        msg.opts_mut().insert(Dhcpv4Option::ParameterRequestList(vec![
             OptionCode::SubnetMask,
             OptionCode::Router,
             OptionCode::DomainNameServer,
         ]));
         // Out-of-range address: ack_request() refuses it, so the server NAKs.
-        msg.opts_mut().insert(DhcpV4Option::RequestedIpAddress(Ipv4Addr::new(10, 99, 99, 99)));
+        msg.opts_mut().insert(Dhcpv4Option::RequestedIpAddress(Ipv4Addr::new(10, 99, 99, 99)));
 
         let nak = gen_ack(&mut server, &msg, 1, None, &NoopMacBindingDataplane).expect("nak");
-        assert_eq!(nak.opts().msg_type(), Some(DhcpV4MessageType::Nak));
+        assert_eq!(nak.opts().msg_type(), Some(Dhcpv4MessageType::Nak));
         // RFC 2131 4.3.2: the NAK carries no address...
         assert_eq!(nak.yiaddr(), Ipv4Addr::UNSPECIFIED);
         assert_eq!(nak.ciaddr(), Ipv4Addr::UNSPECIFIED);
@@ -1366,8 +1366,8 @@ mod tests {
         assert!(nak.opts().get(OptionCode::Router).is_none());
     }
 
-    fn reply_with(ciaddr: Ipv4Addr, yiaddr: Ipv4Addr, broadcast: bool) -> DhcpV4Message {
-        let mut reply = DhcpV4Message::default();
+    fn reply_with(ciaddr: Ipv4Addr, yiaddr: Ipv4Addr, broadcast: bool) -> Dhcpv4Message {
+        let mut reply = Dhcpv4Message::default();
         reply.set_ciaddr(ciaddr).set_yiaddr(yiaddr);
         if broadcast {
             reply.set_flags(Flags::from(0x8000u16));
@@ -1382,14 +1382,14 @@ mod tests {
         server_id: Option<Ipv4Addr>,
         with_requested_ip: Option<Ipv4Addr>,
         broadcast: bool,
-    ) -> DhcpV4Message {
-        let mut req = DhcpV4Message::default();
+    ) -> Dhcpv4Message {
+        let mut req = Dhcpv4Message::default();
         req.set_ciaddr(ciaddr);
         if let Some(id) = server_id {
-            req.opts_mut().insert(DhcpV4Option::ServerIdentifier(id));
+            req.opts_mut().insert(Dhcpv4Option::ServerIdentifier(id));
         }
         if let Some(ip) = with_requested_ip {
-            req.opts_mut().insert(DhcpV4Option::RequestedIpAddress(ip));
+            req.opts_mut().insert(Dhcpv4Option::RequestedIpAddress(ip));
         }
         if broadcast {
             req.set_flags(Flags::from(0x8000u16));

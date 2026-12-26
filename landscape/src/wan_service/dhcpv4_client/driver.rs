@@ -1,9 +1,9 @@
 use arc_swap::ArcSwap;
 use landscape_common::LANDSCAPE_DEFAULE_DHCP_V4_SERVER_PORT;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, V4Runtime, WanUpstreamDns, WanV4Lease, swap_if_changed,
+    LinkStateHandle, WanIpv4Lease, WanIpv4Runtime, WanUpstreamDns, swap_if_changed,
 };
-use landscape_common::net_proto::udp::dhcp::{DhcpV4Message, DhcpV4Option, DhcpV4OptionCode};
+use landscape_common::net_proto::udp::dhcp::{Dhcpv4Message, Dhcpv4Option, Dhcpv4OptionCode};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use std::io;
 use std::net::Ipv4Addr;
@@ -11,55 +11,55 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until};
 
-use super::fsm::{DhcpV4Fsm, FsmAction, FsmEvent, LeaseParams};
-use super::socket::AdaptiveDhcpV4Socket;
+use super::fsm::{Dhcpv4Fsm, FsmAction, FsmEvent, LeaseParams};
+use super::socket::AdaptiveDhcpv4Socket;
 use super::system::{self, AppliedAddr};
-use super::{DhcpV4ClientServiceRuntimeConfig, DhcpV4ClientServices};
+use super::{Dhcpv4ClientServiceRuntimeConfig, Dhcpv4ClientServices};
 
 const SOCKET_RETRY: Duration = Duration::from_secs(1);
 
 #[async_trait::async_trait]
-pub(crate) trait DhcpV4Io: Send {
+pub(crate) trait Dhcpv4Io: Send {
     fn update_lease(&mut self, ip: Option<Ipv4Addr>) -> io::Result<()>;
     fn udp_bound(&self) -> bool;
-    async fn send(&self, msg: &DhcpV4Message, dest_ip: Ipv4Addr) -> io::Result<()>;
-    async fn recv(&self) -> io::Result<DhcpV4Message>;
+    async fn send(&self, msg: &Dhcpv4Message, dest_ip: Ipv4Addr) -> io::Result<()>;
+    async fn recv(&self) -> io::Result<Dhcpv4Message>;
 }
 
 #[async_trait::async_trait]
-impl DhcpV4Io for AdaptiveDhcpV4Socket {
+impl Dhcpv4Io for AdaptiveDhcpv4Socket {
     fn update_lease(&mut self, ip: Option<Ipv4Addr>) -> io::Result<()> {
-        AdaptiveDhcpV4Socket::update_lease(self, ip)
+        AdaptiveDhcpv4Socket::update_lease(self, ip)
     }
 
     fn udp_bound(&self) -> bool {
-        AdaptiveDhcpV4Socket::udp_bound(self)
+        AdaptiveDhcpv4Socket::udp_bound(self)
     }
 
-    async fn send(&self, msg: &DhcpV4Message, dest_ip: Ipv4Addr) -> io::Result<()> {
-        AdaptiveDhcpV4Socket::send(self, msg, dest_ip).await
+    async fn send(&self, msg: &Dhcpv4Message, dest_ip: Ipv4Addr) -> io::Result<()> {
+        AdaptiveDhcpv4Socket::send(self, msg, dest_ip).await
     }
 
-    async fn recv(&self) -> io::Result<DhcpV4Message> {
-        AdaptiveDhcpV4Socket::recv(self).await
+    async fn recv(&self) -> io::Result<Dhcpv4Message> {
+        AdaptiveDhcpv4Socket::recv(self).await
     }
 }
 
 #[async_trait::async_trait]
-pub(crate) trait DhcpV4SystemOps: Send {
+pub(crate) trait Dhcpv4SystemOps: Send {
     async fn setup(&mut self, iface_name: &str);
     async fn apply_lease(&mut self, params: &LeaseParams) -> bool;
     async fn release(&mut self);
 }
 
 struct RealSystemOps {
-    config: DhcpV4ClientServiceRuntimeConfig,
-    services: DhcpV4ClientServices,
+    config: Dhcpv4ClientServiceRuntimeConfig,
+    services: Dhcpv4ClientServices,
     applied: Option<AppliedAddr>,
 }
 
 #[async_trait::async_trait]
-impl DhcpV4SystemOps for RealSystemOps {
+impl Dhcpv4SystemOps for RealSystemOps {
     async fn setup(&mut self, iface_name: &str) {
         system::disable_rp_filter(iface_name);
     }
@@ -76,11 +76,11 @@ impl DhcpV4SystemOps for RealSystemOps {
 }
 
 pub(crate) async fn run(
-    config: DhcpV4ClientServiceRuntimeConfig,
-    services: DhcpV4ClientServices,
+    config: Dhcpv4ClientServiceRuntimeConfig,
+    services: Dhcpv4ClientServices,
     service_status: ServiceHandle,
 ) {
-    let io = AdaptiveDhcpV4Socket::new(
+    let io = AdaptiveDhcpv4Socket::new(
         services.chain_dataplane.ctrl_hub().clone(),
         config.ifindex,
         services.chain_dataplane.vlan(),
@@ -96,27 +96,27 @@ pub(crate) async fn run(
 }
 
 pub(crate) async fn run_with<IO, OPS>(
-    config: DhcpV4ClientServiceRuntimeConfig,
+    config: Dhcpv4ClientServiceRuntimeConfig,
     mut io: IO,
     mut ops: OPS,
     session: Option<LinkStateHandle>,
-    runtime: Arc<ArcSwap<V4Runtime>>,
+    runtime: Arc<ArcSwap<WanIpv4Runtime>>,
     service_status: ServiceHandle,
 ) where
-    IO: DhcpV4Io,
-    OPS: DhcpV4SystemOps,
+    IO: Dhcpv4Io,
+    OPS: Dhcpv4SystemOps,
 {
     service_status.just_change_status(ServiceStatus::Staring);
     tracing::info!("DHCP V4 Client Starting");
 
     ops.setup(&config.iface_name).await;
 
-    let mut fsm = DhcpV4Fsm::new(config.mac_addr, config.hostname.clone());
+    let mut fsm = Dhcpv4Fsm::new(config.mac_addr, config.hostname.clone());
 
     swap_if_changed(&runtime, fsm.runtime_status().into());
 
     let mut deadline = Instant::now();
-    let mut packet: Option<(DhcpV4Message, Ipv4Addr)> = None;
+    let mut packet: Option<(Dhcpv4Message, Ipv4Addr)> = None;
     let mut waiting_for_udp = false;
     let stop_token = service_status.stop_token();
 
@@ -202,14 +202,14 @@ pub(crate) async fn run_with<IO, OPS>(
                         break 'driver;
                     }
                     if let Some(session) = session.as_ref() {
-                        let dns = match params.options.get(DhcpV4OptionCode::DomainNameServer) {
-                            Some(DhcpV4Option::DomainNameServer(servers)) => {
+                        let dns = match params.options.get(Dhcpv4OptionCode::DomainNameServer) {
+                            Some(Dhcpv4Option::DomainNameServer(servers)) => {
                                 WanUpstreamDns::from_ipv4(servers.iter().copied())
                             }
                             _ => WanUpstreamDns::default(),
                         };
                         session.set_v4_lease_with_dns(
-                            Some(WanV4Lease::new(config.ifindex, params.yiaddr)),
+                            Some(WanIpv4Lease::new(config.ifindex, params.yiaddr)),
                             dns,
                         );
                     }
@@ -237,7 +237,7 @@ pub(crate) async fn run_with<IO, OPS>(
     }
     ops.release().await;
 
-    swap_if_changed(&runtime, V4Runtime::Stopped);
+    swap_if_changed(&runtime, WanIpv4Runtime::Stopped);
 
     if !service_status.is_stop() {
         service_status.just_change_status(if service_status.is_exit() {

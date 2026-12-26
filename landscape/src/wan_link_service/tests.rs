@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use arc_swap::ArcSwap;
 use landscape_common::domain::wan::link::{
-    HealthCheckRuntime, LinkStateHandle, SectionKind, SessionIface, WanLinkConfig, WanLinkKind,
-    WanLinkStatusHandle, WanV4Lease,
+    HealthCheckRuntime, LinkStateHandle, SectionKind, SessionIface, WanIpv4Lease, WanLinkConfig,
+    WanLinkKind, WanLinkStatusHandle,
 };
 use landscape_common::service::manager::{ServiceManager, ServiceStarterTrait};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -484,12 +484,12 @@ fn board() -> WanLinkStatusHandle {
     WanLinkStatusHandle::new(Uuid::new_v4(), Arc::default(), true)
 }
 
-fn lease(ip: [u8; 4]) -> WanV4Lease {
-    WanV4Lease::new(1, std::net::Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]))
+fn lease(ip: [u8; 4]) -> WanIpv4Lease {
+    WanIpv4Lease::new(1, std::net::Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]))
 }
 
-fn v6_prefix() -> landscape_common::domain::wan::link::WanV6Prefix {
-    landscape_common::domain::wan::link::WanV6Prefix {
+fn v6_prefix() -> landscape_common::domain::wan::link::WanIpv6Prefix {
+    landscape_common::domain::wan::link::WanIpv6Prefix {
         prefix_ip: std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 0),
         prefix_len: 56,
     }
@@ -1036,7 +1036,7 @@ async fn health_check_runner_forwards_chain_id_dev_and_src_to_probe() {
 
     let (link_state, _state_rx) = LinkStateHandle::new(None);
     link_state
-        .session_up(SessionIface::new(37, "enp1s0.101", None), Some(WanV4Lease::new(37, src)));
+        .session_up(SessionIface::new(37, "enp1s0.101", None), Some(WanIpv4Lease::new(37, src)));
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     let probe: Arc<dyn WanHealthProbe> = Arc::new(CaptureProbe { seen: seen.clone() });
@@ -1124,7 +1124,7 @@ async fn wait_status(handle: &ServiceHandle, want: ServiceStatus) {
 
 #[test]
 fn ppp_keeps_ipv4_and_restarts_only_on_master_toggle() {
-    use landscape_common::domain::wan::link::WanLinkV4Model;
+    use landscape_common::domain::wan::link::WanLinkIpv4Model;
     let native =
         serde_json::from_value(serde_json::json!({"t":"pppoe_native","requested_mru":1492}))
             .unwrap();
@@ -1132,10 +1132,10 @@ fn ppp_keeps_ipv4_and_restarts_only_on_master_toggle() {
         let mut cfg = link_config(true);
         cfg.session.kind = kind;
         cfg.session.v4.enable = true;
-        cfg.session.v4.model = WanLinkV4Model::Ipcp { default_router: true };
+        cfg.session.v4.model = WanLinkIpv4Model::Ipcp { default_router: true };
         cfg.session.pd.enable = true;
         let mut changed = cfg.clone();
-        changed.session.v4.model = WanLinkV4Model::Ipcp { default_router: false };
+        changed.session.v4.model = WanLinkIpv4Model::Ipcp { default_router: false };
         changed.session.pd.default_router = true;
         assert!(config_change_tags(&cfg, &changed).is_empty());
         assert_eq!(link_default_intents(&changed), (false, true));

@@ -3,8 +3,8 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::domain::static_nat::config6::{
-    CreateStaticNatMappingV6Config, StaticNatMappingV6Config, StaticNatMappingV6ConfigView,
-    UpdateStaticNatMappingV6Config,
+    CreateStaticNat6MappingConfig, StaticNat6MappingConfig, StaticNat6MappingConfigView,
+    UpdateStaticNat6MappingConfig,
 };
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -29,12 +29,12 @@ pub fn get_static_nat_mapping_v6_paths() -> OpenApiRouter<LandscapeApp> {
     path = "/static_mappings/v6",
     tag = "Static NAT Mappings",
     summary = "List static IPv6 NAT mappings",
-    responses((status = 200, description = "Success", body = CommonApiResp<Vec<StaticNatMappingV6ConfigView>>))
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<StaticNat6MappingConfigView>>))
 )]
 async fn get_static_nat_mappings_v6(
     State(state): State<LandscapeApp>,
-) -> LandscapeApiResult<Vec<StaticNatMappingV6ConfigView>> {
-    let result: Vec<StaticNatMappingV6ConfigView> = state
+) -> LandscapeApiResult<Vec<StaticNat6MappingConfigView>> {
+    let result: Vec<StaticNat6MappingConfigView> = state
         .managed
         .static_nat6_mapping_service
         .list()
@@ -52,14 +52,14 @@ async fn get_static_nat_mappings_v6(
     summary = "Get a static IPv6 NAT mapping",
     params(("id" = Uuid, Path, description = "Static NAT mapping v6 ID")),
     responses(
-        (status = 200, description = "Success", body = CommonApiResp<StaticNatMappingV6ConfigView>),
+        (status = 200, description = "Success", body = CommonApiResp<StaticNat6MappingConfigView>),
         (status = 404, description = "Not found")
     )
 )]
 async fn get_static_nat_mapping_v6(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
-) -> LandscapeApiResult<StaticNatMappingV6ConfigView> {
+) -> LandscapeApiResult<StaticNat6MappingConfigView> {
     LandscapeApiResp::success(
         state.managed.static_nat6_mapping_service.find_or_err(id).await?.into(),
     )
@@ -70,14 +70,14 @@ async fn get_static_nat_mapping_v6(
     path = "/static_mappings/v6",
     tag = "Static NAT Mappings",
     summary = "Create a static IPv6 NAT mapping",
-    request_body = CreateStaticNatMappingV6Config,
-    responses((status = 200, description = "Success", body = CommonApiResp<StaticNatMappingV6ConfigView>))
+    request_body = CreateStaticNat6MappingConfig,
+    responses((status = 200, description = "Success", body = CommonApiResp<StaticNat6MappingConfigView>))
 )]
 async fn add_static_nat_mapping_v6(
     State(state): State<LandscapeApp>,
-    JsonBody(config): JsonBody<CreateStaticNatMappingV6Config>,
-) -> LandscapeApiResult<StaticNatMappingV6ConfigView> {
-    let config: StaticNatMappingV6Config = config.into();
+    JsonBody(config): JsonBody<CreateStaticNat6MappingConfig>,
+) -> LandscapeApiResult<StaticNat6MappingConfigView> {
+    let config: StaticNat6MappingConfig = config.into();
     let result = state.managed.static_nat6_mapping_service.insert(config).await?;
     LandscapeApiResp::success(result.into())
 }
@@ -88,19 +88,19 @@ async fn add_static_nat_mapping_v6(
     tag = "Static NAT Mappings",
     summary = "Update a static IPv6 NAT mapping",
     params(("id" = Uuid, Path, description = "Static NAT mapping v6 ID")),
-    request_body = UpdateStaticNatMappingV6Config,
+    request_body = UpdateStaticNat6MappingConfig,
     responses(
-        (status = 200, description = "Success", body = CommonApiResp<StaticNatMappingV6ConfigView>),
+        (status = 200, description = "Success", body = CommonApiResp<StaticNat6MappingConfigView>),
         (status = 404, description = "Not found")
     )
 )]
 async fn update_static_nat_mapping_v6(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
-    JsonBody(body): JsonBody<UpdateStaticNatMappingV6Config>,
-) -> LandscapeApiResult<StaticNatMappingV6ConfigView> {
+    JsonBody(body): JsonBody<UpdateStaticNat6MappingConfig>,
+) -> LandscapeApiResult<StaticNat6MappingConfigView> {
     // Path id wins; update_at must echo the client's last-seen version.
-    let mut config: StaticNatMappingV6Config = body.into();
+    let mut config: StaticNat6MappingConfig = body.into();
     config.id = id;
     let result = state.managed.static_nat6_mapping_service.update(config).await?;
     LandscapeApiResp::success(result.into())
@@ -111,14 +111,14 @@ async fn update_static_nat_mapping_v6(
     path = "/static_mappings/v6/batch",
     tag = "Static NAT Mappings",
     summary = "Create static IPv6 NAT mappings in bulk",
-    request_body = Vec<CreateStaticNatMappingV6Config>,
+    request_body = Vec<CreateStaticNat6MappingConfig>,
     responses((status = 200, description = "Success"))
 )]
 async fn add_many_static_nat_mappings_v6(
     State(state): State<LandscapeApp>,
-    JsonBody(configs): JsonBody<Vec<CreateStaticNatMappingV6Config>>,
+    JsonBody(configs): JsonBody<Vec<CreateStaticNat6MappingConfig>>,
 ) -> LandscapeApiResult<()> {
-    let configs: Vec<StaticNatMappingV6Config> = configs.into_iter().map(Into::into).collect();
+    let configs: Vec<StaticNat6MappingConfig> = configs.into_iter().map(Into::into).collect();
     state.managed.static_nat6_mapping_service.insert_many(configs).await?;
     LandscapeApiResp::success(())
 }

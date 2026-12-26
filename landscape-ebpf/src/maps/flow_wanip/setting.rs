@@ -7,7 +7,7 @@ use zerocopy::IntoBytes;
 use crate::{
     bpf_error::LdEbpfResult,
     maps::{
-        FlowIpTrieKeyV4, FlowIpTrieKeyV6, FlowIpTrieValueV4, FlowIpTrieValueV6, LandscapeMapPath,
+        FlowIpv4TrieKey, FlowIpv4TrieValue, FlowIpv6TrieKey, FlowIpv6TrieValue, LandscapeMapPath,
         flow_wanip::types::{FLOW_L4_MAX_RULES_PER_FLOW, FlowL4RuleEntry, FlowL4RuleSet},
     },
 };
@@ -30,8 +30,8 @@ where
         ..Default::default()
     };
 
-    let key_size = size_of::<FlowIpTrieKeyV4>() as u32;
-    let value_size = size_of::<FlowIpTrieValueV4>() as u32;
+    let key_size = size_of::<FlowIpv4TrieKey>() as u32;
+    let value_size = size_of::<FlowIpv4TrieValue>() as u32;
 
     let map = MapHandle::create(
         MapType::LpmTrie,
@@ -73,12 +73,12 @@ where
         };
 
         let mark: u32 = (*mark).into();
-        let mut value = FlowIpTrieValueV4::default();
+        let mut value = FlowIpv4TrieValue::default();
         value.mark = mark;
         value.priority = *priority;
         value.qos = *qos;
 
-        let mut key = FlowIpTrieKeyV4::default();
+        let mut key = FlowIpv4TrieKey::default();
         key.addr = ipv4_addr.to_bits().to_be();
         key.prefixlen = cidr.prefix;
 
@@ -115,8 +115,8 @@ where
         ..Default::default()
     };
 
-    let key_size = size_of::<FlowIpTrieKeyV6>() as u32;
-    let value_size = size_of::<FlowIpTrieValueV6>() as u32;
+    let key_size = size_of::<FlowIpv6TrieKey>() as u32;
+    let value_size = size_of::<FlowIpv6TrieValue>() as u32;
 
     let map = MapHandle::create(
         MapType::LpmTrie,
@@ -158,12 +158,12 @@ where
         };
 
         let mark: u32 = (*mark).into();
-        let mut value = FlowIpTrieValueV6::default();
+        let mut value = FlowIpv6TrieValue::default();
         value.mark = mark;
         value.priority = *priority;
         value.qos = *qos;
 
-        let mut key = FlowIpTrieKeyV6::default();
+        let mut key = FlowIpv6TrieKey::default();
         key.addr.copy_from_slice(&ipv6_addr.to_bits().to_be_bytes());
         key.prefixlen = cidr.prefix;
 

@@ -1,7 +1,7 @@
 use std::net::Ipv6Addr;
 
 use landscape_common::{
-    domain::lan::ipv6::DHCPv6IAPDConfig,
+    domain::lan::ipv6::Dhcpv6IAPDConfig,
     domain::lan::ipv6::{LanPrefixGroupConfig, PdPrefixRangeConfig, PrefixParentSource},
 };
 use landscape_core::pd_prefix::IAPrefixMap;
@@ -13,7 +13,7 @@ fn make_pd_status() -> Ipv6ServerStatus {
 }
 
 fn make_pd_status_with_filter(delegate_prefix_len: u8) -> Ipv6ServerStatus {
-    let pd_config = DHCPv6IAPDConfig {
+    let pd_config = Dhcpv6IAPDConfig {
         delegate_prefix_len,
         preferred_lifetime: 3600,
         valid_lifetime: 7200,

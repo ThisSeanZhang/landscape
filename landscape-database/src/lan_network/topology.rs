@@ -3,7 +3,7 @@ use landscape_common::database::{error::DbError, store::Change, validator::Valid
 use landscape_common::domain::{
     device::EnrolledDevice,
     lan::{
-        dhcpv4::config::DHCPv4ServiceConfig,
+        dhcpv4::config::Dhcpv4ServiceConfig,
         network::{
             LanNetworkConfig, LanNetworkMemberConfig, error::LanNetworkConfigError,
             validate_iface_modes,
@@ -23,7 +23,7 @@ use crate::{
     DBId,
     dhcp_v4_server::entity as dhcp,
     enrolled_device::entity as device,
-    lan_ipv6_v2::entity as ipv6,
+    lan_ipv6::entity as ipv6,
     repository::TryFromModel,
     static_route::entity as route,
     validator::reject,
@@ -56,7 +56,7 @@ pub(super) async fn read_topology(txn: &DatabaseTransaction) -> Result<LanTopolo
 pub struct DeletedLanNetwork {
     pub id: DBId,
     pub iface_name: String,
-    pub dhcp: Option<DHCPv4ServiceConfig>,
+    pub dhcp: Option<Dhcpv4ServiceConfig>,
     pub devices: Vec<Change<EnrolledDevice>>,
 }
 
@@ -138,7 +138,7 @@ pub(super) async fn clear_dependencies(
         .one(txn)
         .await
         .map_err(DbError::database)?
-        .map(DHCPv4ServiceConfig::try_from_model)
+        .map(Dhcpv4ServiceConfig::try_from_model)
         .transpose()?;
     // Keep device identities and static assignments for the operator to
     // reassign. Bump versions so stale editors cannot restore deleted IDs.

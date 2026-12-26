@@ -5,7 +5,7 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::net::MacAddr;
 use landscape_common::utils::time::get_f64_timestamp;
 use landscape_core::lan_device::{
-    AddressSourceV4, AddressSourceV6, DhcpLeaseTimes, LanDeviceEntry,
+    DhcpLeaseTimes, Ipv4AddressSource, Ipv6AddressSource, LanDeviceEntry,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -29,12 +29,12 @@ pub enum LanDeviceIpv4Source {
     Arp,
 }
 
-impl From<AddressSourceV4> for LanDeviceIpv4Source {
-    fn from(source: AddressSourceV4) -> Self {
+impl From<Ipv4AddressSource> for LanDeviceIpv4Source {
+    fn from(source: Ipv4AddressSource) -> Self {
         match source {
-            AddressSourceV4::Static => Self::Static,
-            AddressSourceV4::Lease => Self::Lease,
-            AddressSourceV4::Arp => Self::Arp,
+            Ipv4AddressSource::Static => Self::Static,
+            Ipv4AddressSource::Lease => Self::Lease,
+            Ipv4AddressSource::Arp => Self::Arp,
         }
     }
 }
@@ -53,14 +53,14 @@ pub enum LanDeviceIpv6Source {
 }
 
 impl LanDeviceIpv6Source {
-    fn classify(source: AddressSourceV6, ip: Ipv6Addr) -> Self {
+    fn classify(source: Ipv6AddressSource, ip: Ipv6Addr) -> Self {
         if ip.is_unicast_link_local() {
             return Self::LinkLocal;
         }
         match source {
-            AddressSourceV6::Static => Self::Static,
-            AddressSourceV6::Dhcpv6 => Self::Dhcpv6,
-            AddressSourceV6::Slaac => Self::Slaac,
+            Ipv6AddressSource::Static => Self::Static,
+            Ipv6AddressSource::Dhcpv6 => Self::Dhcpv6,
+            Ipv6AddressSource::Slaac => Self::Slaac,
         }
     }
 }
@@ -153,7 +153,7 @@ fn to_view(entry: &LanDeviceEntry, now: f64) -> LanDeviceView {
             ip,
             // A present address without a source tag only occurs behind a
             // stale index; treat it as the weakest evidence.
-            source: LanDeviceIpv4Source::from(entry.ipv4_source.unwrap_or(AddressSourceV4::Arp)),
+            source: LanDeviceIpv4Source::from(entry.ipv4_source.unwrap_or(Ipv4AddressSource::Arp)),
         }),
         ipv6_addrs,
         iface_name: entry.iface_name.clone(),
@@ -199,7 +199,7 @@ mod tests {
     use std::net::Ipv6Addr;
 
     use landscape_common::event::hub::{
-        IPv6AssignEvent, IPv6AssignInfo, IPv6AssignSource, Ipv6AssignAddress,
+        Ipv6AssignAddress, Ipv6AssignEvent, Ipv6AssignInfo, Ipv6AssignSource,
     };
     use landscape_core::lan_device::{DirectorySeedDevice, LanDeviceDirectory};
 
@@ -224,21 +224,21 @@ mod tests {
         // A SLAAC observation whose interface id matches the enrolled suffix
         // upgrades to `static`; a foreign address stays `slaac`; a
         // link-local address is classified by scope regardless of source.
-        directory.apply_ipv6_event_for_test(IPv6AssignEvent::Allocated(IPv6AssignInfo {
+        directory.apply_ipv6_event_for_test(Ipv6AssignEvent::Allocated(Ipv6AssignInfo {
             iface_name: "lan0".to_string(),
             mac: mac(9),
             ips: vec![
                 Ipv6AssignAddress {
                     ip: ipv6("fd00::9"),
-                    source: IPv6AssignSource::Slaac,
+                    source: Ipv6AssignSource::Slaac,
                 },
                 Ipv6AssignAddress {
                     ip: ipv6("fd00::1234"),
-                    source: IPv6AssignSource::Slaac,
+                    source: Ipv6AssignSource::Slaac,
                 },
                 Ipv6AssignAddress {
                     ip: ipv6("fe80::1234"),
-                    source: IPv6AssignSource::Slaac,
+                    source: Ipv6AssignSource::Slaac,
                 },
             ],
             device_id: None,

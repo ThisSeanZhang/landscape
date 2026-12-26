@@ -329,7 +329,7 @@ impl LandscapeConfigService {
             dns_upstream_configs: self.store.dns_upstream_config_store().list().await?,
             device_tags: self.store.device_tag_store().list().await?,
             enrolled_devices: self.store.enrolled_device_store().list().await?,
-            lan_ipv6s: self.store.lan_ipv6_v2_service_store().list().await?,
+            lan_ipv6s: self.store.lan_ipv6_service_store().list().await?,
             cert_accounts: self.store.cert_account_store().list().await?,
             certs: self.store.cert_store().list().await?,
             gateway_rules: self.store.gateway_http_upstream_store().list().await?,

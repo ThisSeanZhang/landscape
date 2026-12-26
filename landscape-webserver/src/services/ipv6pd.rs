@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use axum::extract::State;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
-use landscape_common::domain::wan::ipv6_pd::IPV6PDPrefixStatus;
+use landscape_common::domain::wan::ipv6_pd::Ipv6PdPrefixStatus;
 use landscape_common::domain::wan::ipv6_pd::LDIAPrefix;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -24,11 +24,11 @@ pub fn get_iface_pdclient_paths() -> OpenApiRouter<LandscapeApp> {
     tag = "IPv6 PD",
     summary = "List IPv6 prefix delegation statuses",
     operation_id = "get_all_ipv6pd_prefix_status",
-    responses((status = 200, description = "Success", body = CommonApiResp<HashMap<String, IPV6PDPrefixStatus>>))
+    responses((status = 200, description = "Success", body = CommonApiResp<HashMap<String, Ipv6PdPrefixStatus>>))
 )]
 async fn get_all_prefix_status(
     State(state): State<LandscapeApp>,
-) -> LandscapeApiResult<HashMap<String, IPV6PDPrefixStatus>> {
+) -> LandscapeApiResult<HashMap<String, Ipv6PdPrefixStatus>> {
     LandscapeApiResp::success(state.managed.wan_link_service.get_ipv6_prefix_statuses())
 }
 

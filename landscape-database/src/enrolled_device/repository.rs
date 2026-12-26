@@ -309,7 +309,7 @@ mod tests {
         database::{error::DbError, store::ConfigStore},
         domain::{
             device::{EnrolledDevice, EnrolledDeviceConfigError},
-            lan::dhcpv4::config::DHCPv4ServiceConfig,
+            lan::dhcpv4::config::Dhcpv4ServiceConfig,
         },
         net::MacAddr,
     };
@@ -533,7 +533,7 @@ mod tests {
             .await
             .unwrap()
             .new;
-        provider.dhcp_v4_server_store().insert(DHCPv4ServiceConfig::new(network.id)).await.unwrap();
+        provider.dhcp_v4_server_store().insert(Dhcpv4ServiceConfig::new(network.id)).await.unwrap();
         let repo = provider.enrolled_device_store();
 
         let mut out_of_range = device(0x21);

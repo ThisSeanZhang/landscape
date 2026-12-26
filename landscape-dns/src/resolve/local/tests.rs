@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use arc_swap::ArcSwap;
 use hickory_proto::serialize::binary::BinEncodable;
 use landscape_common::{
-    event::hub::{IPv6AssignEvent, Ipv6AssignAddress},
+    event::hub::{Ipv6AssignAddress, Ipv6AssignEvent},
     net::MacAddr,
     system::config::LanHostnameRuntimeConfig,
 };
@@ -57,8 +57,8 @@ fn directory(devices: Vec<DirectorySeedDevice>) -> Arc<LanDeviceDirectory> {
     LanDeviceDirectory::new_seeded_for_test(devices)
 }
 
-fn v6_allocated(mac: [u8; 6], addrs: Vec<(Ipv6Addr, bool)>) -> IPv6AssignEvent {
-    IPv6AssignEvent::Allocated(landscape_common::event::hub::IPv6AssignInfo {
+fn v6_allocated(mac: [u8; 6], addrs: Vec<(Ipv6Addr, bool)>) -> Ipv6AssignEvent {
+    Ipv6AssignEvent::Allocated(landscape_common::event::hub::Ipv6AssignInfo {
         iface_name: "eth0".to_string(),
         mac: MacAddr(mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]),
         ips: addrs

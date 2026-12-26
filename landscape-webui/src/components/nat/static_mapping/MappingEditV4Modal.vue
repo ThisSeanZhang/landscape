@@ -2,8 +2,8 @@
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import { useMessage } from "naive-ui";
 import type {
-  StaticNatMappingV4ConfigView,
-  StaticNatV4Target,
+  StaticNat4MappingConfigView,
+  StaticNat4Target,
   PortConflictCheckResponse,
 } from "@landscape-router/types/api/schemas";
 
@@ -36,7 +36,7 @@ const show = defineModel<boolean>("show", { required: true });
 
 const origin_rule_json = ref<string>("");
 
-const rule = ref<StaticNatMappingV4ConfigView>();
+const rule = ref<StaticNat4MappingConfigView>();
 const portInputRefs = ref<any[]>([]);
 
 const networks = useLanNetworkStore();
@@ -157,11 +157,11 @@ function syncRuleTarget() {
   };
 }
 
-const addressTarget = computed<StaticNatV4Target & { t: "address" }>(() => {
+const addressTarget = computed<StaticNat4Target & { t: "address" }>(() => {
   if (!rule.value?.lan_target || rule.value.lan_target.t !== "address") {
     return { t: "address", ipv4: "" };
   }
-  return rule.value.lan_target as StaticNatV4Target & { t: "address" };
+  return rule.value.lan_target as StaticNat4Target & { t: "address" };
 });
 
 const selectedDevice = computed(() =>

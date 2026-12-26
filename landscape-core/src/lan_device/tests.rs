@@ -4,8 +4,8 @@ use std::sync::Arc;
 use landscape_common::LAND_ARP_SCAN_INTERVAL;
 use landscape_common::domain::device::EnrolledDevice;
 use landscape_common::event::hub::{
-    EnrolledDeviceEvent, IPv4AssignEvent, IPv4AssignInfo, IPv6AssignEvent, IPv6AssignInfo,
-    IPv6AssignSource, Ipv6AssignAddress, LanDeviceChange, LanDeviceEvent, LanDeviceEventSender,
+    EnrolledDeviceEvent, Ipv4AssignEvent, Ipv4AssignInfo, Ipv6AssignAddress, Ipv6AssignEvent,
+    Ipv6AssignInfo, Ipv6AssignSource, LanDeviceChange, LanDeviceEvent, LanDeviceEventSender,
     LanDiscoveryEvent, LanDiscoverySource,
 };
 use landscape_common::net::MacAddr;
@@ -53,8 +53,8 @@ fn ipv4_allocated(
     ip: Ipv4Addr,
     hostname: Option<&str>,
     device_id: Option<Uuid>,
-) -> IPv4AssignEvent {
-    IPv4AssignEvent::Allocated(IPv4AssignInfo {
+) -> Ipv4AssignEvent {
+    Ipv4AssignEvent::Allocated(Ipv4AssignInfo {
         iface_name: "lan0".to_string(),
         mac: v4(mac),
         ip,
@@ -70,8 +70,8 @@ fn ipv4_allocated_with_lease(
     hostname: Option<&str>,
     device_id: Option<Uuid>,
     lease_time_secs: u32,
-) -> IPv4AssignEvent {
-    IPv4AssignEvent::Allocated(IPv4AssignInfo {
+) -> Ipv4AssignEvent {
+    Ipv4AssignEvent::Allocated(Ipv4AssignInfo {
         iface_name: "lan0".to_string(),
         mac: v4(mac),
         ip,
@@ -81,8 +81,8 @@ fn ipv4_allocated_with_lease(
     })
 }
 
-fn ipv4_expired(mac: [u8; 6], ip: Ipv4Addr, hostname: Option<&str>) -> IPv4AssignEvent {
-    IPv4AssignEvent::Expired(IPv4AssignInfo {
+fn ipv4_expired(mac: [u8; 6], ip: Ipv4Addr, hostname: Option<&str>) -> Ipv4AssignEvent {
+    Ipv4AssignEvent::Expired(Ipv4AssignInfo {
         iface_name: "lan0".to_string(),
         mac: v4(mac),
         ip,
@@ -92,16 +92,16 @@ fn ipv4_expired(mac: [u8; 6], ip: Ipv4Addr, hostname: Option<&str>) -> IPv4Assig
     })
 }
 
-fn ipv6_addrs(addrs: Vec<(Ipv6Addr, IPv6AssignSource)>) -> Vec<Ipv6AssignAddress> {
+fn ipv6_addrs(addrs: Vec<(Ipv6Addr, Ipv6AssignSource)>) -> Vec<Ipv6AssignAddress> {
     addrs.into_iter().map(|(ip, source)| Ipv6AssignAddress { ip, source }).collect()
 }
 
 fn ipv6_allocated(
     mac: [u8; 6],
-    addrs: Vec<(Ipv6Addr, IPv6AssignSource)>,
+    addrs: Vec<(Ipv6Addr, Ipv6AssignSource)>,
     device_id: Option<Uuid>,
-) -> IPv6AssignEvent {
-    IPv6AssignEvent::Allocated(IPv6AssignInfo {
+) -> Ipv6AssignEvent {
+    Ipv6AssignEvent::Allocated(Ipv6AssignInfo {
         iface_name: "lan0".to_string(),
         mac: v4(mac),
         ips: ipv6_addrs(addrs),
@@ -109,8 +109,8 @@ fn ipv6_allocated(
     })
 }
 
-fn ipv6_flush(mac: [u8; 6], addrs: Vec<(Ipv6Addr, IPv6AssignSource)>) -> IPv6AssignEvent {
-    IPv6AssignEvent::Flush(IPv6AssignInfo {
+fn ipv6_flush(mac: [u8; 6], addrs: Vec<(Ipv6Addr, Ipv6AssignSource)>) -> Ipv6AssignEvent {
+    Ipv6AssignEvent::Flush(Ipv6AssignInfo {
         iface_name: "lan0".to_string(),
         mac: v4(mac),
         ips: ipv6_addrs(addrs),
@@ -210,7 +210,7 @@ fn ipv4_lease_lifecycle_and_reverse_lookup() {
 
     dir.apply_ipv4_event(ipv4_allocated([0, 0, 0, 0, 0, 1], ip, Some("phone"), None));
     let entry = dir.entry_by_ipv4(&ip).unwrap();
-    assert_eq!(entry.ipv4_source, Some(AddressSourceV4::Lease));
+    assert_eq!(entry.ipv4_source, Some(Ipv4AddressSource::Lease));
     assert_eq!(entry.hostname.as_deref(), Some("phone"));
 
     dir.apply_ipv4_event(ipv4_expired([0, 0, 0, 0, 0, 1], ip, Some("phone")));
@@ -224,14 +224,14 @@ fn arp_discovery_does_not_displace_lease() {
     let ip = ipv4("10.0.0.7");
 
     dir.apply_discovery_event(discovery(Some([0, 0, 0, 0, 0, 9]), IpAddr::V4(ip)));
-    assert_eq!(dir.entry_by_ipv4(&ip).unwrap().ipv4_source, Some(AddressSourceV4::Arp));
+    assert_eq!(dir.entry_by_ipv4(&ip).unwrap().ipv4_source, Some(Ipv4AddressSource::Arp));
 
     dir.apply_ipv4_event(ipv4_allocated([0, 0, 0, 0, 0, 9], ip, None, None));
-    assert_eq!(dir.entry_by_ipv4(&ip).unwrap().ipv4_source, Some(AddressSourceV4::Lease));
+    assert_eq!(dir.entry_by_ipv4(&ip).unwrap().ipv4_source, Some(Ipv4AddressSource::Lease));
 
     // A later ARP observation refreshes but does not downgrade the lease.
     dir.apply_discovery_event(discovery(Some([0, 0, 0, 0, 0, 9]), IpAddr::V4(ip)));
-    assert_eq!(dir.entry_by_ipv4(&ip).unwrap().ipv4_source, Some(AddressSourceV4::Lease));
+    assert_eq!(dir.entry_by_ipv4(&ip).unwrap().ipv4_source, Some(Ipv4AddressSource::Lease));
 }
 
 // ── address claim arbitration (cross-entry evidence strength) ──────
@@ -247,7 +247,7 @@ fn arp_discovery_does_not_displace_enrolled_static() {
 
     let owner = dir.entry_by_ipv4(&static_ip).unwrap();
     assert_eq!(owner.device_id, Some(id));
-    assert_eq!(owner.ipv4_source, Some(AddressSourceV4::Static));
+    assert_eq!(owner.ipv4_source, Some(Ipv4AddressSource::Static));
     assert_eq!(dir.entry_by_mac(&v4([0, 0, 0, 0, 0, 2])).unwrap().ipv4, None);
 }
 
@@ -261,7 +261,7 @@ fn arp_discovery_does_not_displace_other_devices_lease() {
 
     let owner = dir.entry_by_ipv4(&ip).unwrap();
     assert_eq!(owner.mac, Some(v4([0, 0, 0, 0, 0, 1])));
-    assert_eq!(owner.ipv4_source, Some(AddressSourceV4::Lease));
+    assert_eq!(owner.ipv4_source, Some(Ipv4AddressSource::Lease));
     assert_eq!(dir.entry_by_mac(&v4([0, 0, 0, 0, 0, 2])).unwrap().ipv4, None);
 }
 
@@ -276,7 +276,7 @@ fn dhcp_lease_does_not_displace_enrolled_static() {
 
     let owner = dir.entry_by_ipv4(&static_ip).unwrap();
     assert_eq!(owner.device_id, Some(id));
-    assert_eq!(owner.ipv4_source, Some(AddressSourceV4::Static));
+    assert_eq!(owner.ipv4_source, Some(Ipv4AddressSource::Static));
     // The lease holder keeps its hostname but not the conflicting address.
     assert_eq!(dir.entry_by_hostname("phone").unwrap().ipv4, None);
 }
@@ -322,7 +322,7 @@ fn config_events_do_not_refresh_liveness() {
 
     // PD prefix flush is router-side bookkeeping, not device activity.
     dir.backdate_last_active_for_test(&id, 0.0);
-    dir.apply_ipv6_event(IPv6AssignEvent::Flush(IPv6AssignInfo {
+    dir.apply_ipv6_event(Ipv6AssignEvent::Flush(Ipv6AssignInfo {
         iface_name: "lan0".to_string(),
         mac: v4(mac),
         device_id: None,
@@ -348,7 +348,7 @@ fn enrolled_static_displaces_arp_owner() {
     let ip = ipv4("10.0.0.9");
 
     dir.apply_discovery_event(discovery(Some([0, 0, 0, 0, 0, 2]), IpAddr::V4(ip)));
-    assert_eq!(dir.entry_by_ipv4(&ip).unwrap().ipv4_source, Some(AddressSourceV4::Arp));
+    assert_eq!(dir.entry_by_ipv4(&ip).unwrap().ipv4_source, Some(Ipv4AddressSource::Arp));
 
     // Enrolling a static binding afterwards takes the address over.
     let id = Uuid::new_v4();
@@ -359,7 +359,7 @@ fn enrolled_static_displaces_arp_owner() {
 
     let owner = dir.entry_by_ipv4(&ip).unwrap();
     assert_eq!(owner.device_id, Some(id));
-    assert_eq!(owner.ipv4_source, Some(AddressSourceV4::Static));
+    assert_eq!(owner.ipv4_source, Some(Ipv4AddressSource::Static));
     assert_eq!(dir.entry_by_mac(&v4([0, 0, 0, 0, 0, 2])).unwrap().ipv4, None);
 }
 
@@ -370,14 +370,14 @@ fn neighbor_discovery_does_not_displace_dhcpv6_of_another_device() {
 
     dir.apply_ipv6_event(ipv6_allocated(
         [0, 0, 0, 0, 0, 1],
-        vec![(ip, IPv6AssignSource::Dhcpv6)],
+        vec![(ip, Ipv6AssignSource::Dhcpv6)],
         None,
     ));
     dir.apply_discovery_event(neighbor(Some([0, 0, 0, 0, 0, 2]), ip));
 
     let owner = dir.entry_by_ipv6(&ip).unwrap();
     assert_eq!(owner.mac, Some(v4([0, 0, 0, 0, 0, 1])));
-    assert_eq!(owner.ipv6_addrs.get(&ip), Some(&AddressSourceV6::Dhcpv6));
+    assert_eq!(owner.ipv6_addrs.get(&ip), Some(&Ipv6AddressSource::Dhcpv6));
     assert!(dir.entry_by_mac(&v4([0, 0, 0, 0, 0, 2])).unwrap().ipv6_addrs.is_empty());
 }
 
@@ -388,7 +388,7 @@ fn slaac_address_moves_between_entries() {
 
     dir.apply_ipv6_event(ipv6_allocated(
         [0, 0, 0, 0, 0, 1],
-        vec![(ip, IPv6AssignSource::Slaac)],
+        vec![(ip, Ipv6AssignSource::Slaac)],
         None,
     ));
     dir.apply_discovery_event(neighbor(Some([0, 0, 0, 0, 0, 2]), ip));
@@ -408,20 +408,20 @@ fn ipv6_allocated_expired_flush() {
     let b = ipv6("2001:db8:1::20");
     let mac = [0, 0, 0, 0, 0, 2];
 
-    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(a, IPv6AssignSource::Dhcpv6)], None));
+    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(a, Ipv6AssignSource::Dhcpv6)], None));
     assert!(dir.entry_by_ipv6(&a).is_some());
 
-    dir.apply_ipv6_event(IPv6AssignEvent::Expired(IPv6AssignInfo {
+    dir.apply_ipv6_event(Ipv6AssignEvent::Expired(Ipv6AssignInfo {
         iface_name: "lan0".to_string(),
         mac: v4(mac),
-        ips: ipv6_addrs(vec![(a, IPv6AssignSource::Dhcpv6)]),
+        ips: ipv6_addrs(vec![(a, Ipv6AssignSource::Dhcpv6)]),
         device_id: None,
     }));
     assert!(dir.entry_by_ipv6(&a).is_none());
 
     dir.apply_ipv6_event(ipv6_flush(
         mac,
-        vec![(a, IPv6AssignSource::Dhcpv6), (b, IPv6AssignSource::Slaac)],
+        vec![(a, Ipv6AssignSource::Dhcpv6), (b, Ipv6AssignSource::Slaac)],
     ));
     let entry = dir.entry_by_ipv6(&b).unwrap();
     assert_eq!(entry.ipv6_addrs.len(), 2);
@@ -439,10 +439,10 @@ fn preferred_ipv6_prefers_managed_sources() {
     let dhcpv6 = ipv6("2001:db8:1::2");
     let mac = [0, 0, 0, 0, 0, 3];
 
-    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(slaac, IPv6AssignSource::Slaac)], None));
+    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(slaac, Ipv6AssignSource::Slaac)], None));
     assert_eq!(dir.entry_by_mac(&v4(mac)).unwrap().preferred_ipv6(), Some(slaac));
 
-    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(dhcpv6, IPv6AssignSource::Dhcpv6)], None));
+    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(dhcpv6, Ipv6AssignSource::Dhcpv6)], None));
     assert_eq!(dir.entry_by_mac(&v4(mac)).unwrap().preferred_ipv6(), Some(dhcpv6));
 }
 
@@ -457,11 +457,11 @@ fn enrolled_suffix_upgrades_address_to_static() {
 
     dir.apply_ipv6_event(ipv6_allocated(
         [0, 0, 0, 0, 0, 4],
-        vec![(assigned, IPv6AssignSource::Dhcpv6)],
+        vec![(assigned, Ipv6AssignSource::Dhcpv6)],
         Some(id),
     ));
     let entry = dir.entry_by_device_id(&id).unwrap();
-    assert_eq!(entry.ipv6_addrs.get(&assigned), Some(&AddressSourceV6::Static));
+    assert_eq!(entry.ipv6_addrs.get(&assigned), Some(&Ipv6AddressSource::Static));
     assert_eq!(entry.preferred_ipv6(), Some(assigned));
 }
 
@@ -476,7 +476,7 @@ fn mac_less_discovery_creates_ip_anchored_entry_then_mac_absorbs() {
     dir.apply_discovery_event(discovery(None, IpAddr::V4(ip)));
     let anon = dir.entry_by_ipv4(&ip).unwrap();
     assert_eq!(anon.mac, None);
-    assert_eq!(anon.ipv4_source, Some(AddressSourceV4::Arp));
+    assert_eq!(anon.ipv4_source, Some(Ipv4AddressSource::Arp));
 
     // A DHCP ACK for the same IP anchors it to the MAC; the address
     // moves and the anonymous entry no longer owns it.
@@ -507,7 +507,7 @@ fn device_deleted_keeps_observations_but_drops_identity() {
 
     dir.apply_ipv6_event(ipv6_allocated(
         [0, 0, 0, 0, 0, 5],
-        vec![(ipv6("fd00::5"), IPv6AssignSource::Slaac)],
+        vec![(ipv6("fd00::5"), Ipv6AssignSource::Slaac)],
         Some(id),
     ));
 
@@ -563,7 +563,7 @@ fn is_online_requires_lease_dhcpv6_or_recent_activity() {
     // SLAAC-only, freshly observed: online via last_active.
     dir.apply_ipv6_event(ipv6_allocated(
         mac,
-        vec![(ipv6("fd00::1"), IPv6AssignSource::Slaac)],
+        vec![(ipv6("fd00::1"), Ipv6AssignSource::Slaac)],
         None,
     ));
     assert!(dir.entry_by_mac(&v4(mac)).unwrap().is_online());
@@ -575,7 +575,7 @@ fn is_online_requires_lease_dhcpv6_or_recent_activity() {
 
     // A DHCPv6 address alone keeps it online.
     dir.update_entry(&id, |e| {
-        e.ipv6_addrs.insert(ipv6("fd00::2"), AddressSourceV6::Dhcpv6);
+        e.ipv6_addrs.insert(ipv6("fd00::2"), Ipv6AddressSource::Dhcpv6);
     });
     assert!(dir.entry_by_mac(&v4(mac)).unwrap().is_online());
 }
@@ -596,7 +596,7 @@ fn enrolled_static_config_never_observed_is_offline() {
 
     let entry = dir.entry_by_mac(&v4(mac)).unwrap();
     assert_eq!(entry.ipv4, Some(ip));
-    assert_eq!(entry.ipv4_source, Some(AddressSourceV4::Static));
+    assert_eq!(entry.ipv4_source, Some(Ipv4AddressSource::Static));
     assert_eq!(entry.last_active, 0.0, "never observed");
     assert!(!entry.is_online(), "static config alone must not read online");
 }
@@ -740,12 +740,12 @@ fn emission_addresses_on_ipv6_source_tag_upgrade() {
     let mac = [0, 0, 0, 0, 0, 9];
     let addr = ipv6("fd00::1");
 
-    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(addr, IPv6AssignSource::Slaac)], None));
+    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(addr, Ipv6AssignSource::Slaac)], None));
     drain(&mut rx);
 
     // Same address re-observed as DHCPv6: the source tag (AAAA priority)
     // is observable, so `Addresses` fires again.
-    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(addr, IPv6AssignSource::Dhcpv6)], None));
+    dir.apply_ipv6_event(ipv6_allocated(mac, vec![(addr, Ipv6AssignSource::Dhcpv6)], None));
     let events = drain(&mut rx);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].change, LanDeviceChange::Addresses);

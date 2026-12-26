@@ -1,8 +1,8 @@
-use landscape_common::domain::wan::link::DhcpV4Runtime;
+use landscape_common::domain::wan::link::Dhcpv4Runtime;
 use landscape_common::net::MacAddr;
 use landscape_common::net_proto::dhcp::{
-    DhcpV4Message, DhcpV4MessageType as MessageType, DhcpV4OpCode, DhcpV4Option as DhcpOption,
-    DhcpV4OptionCode as OptionCode, DhcpV4Options,
+    Dhcpv4Message, Dhcpv4MessageType as MessageType, Dhcpv4OpCode, Dhcpv4Option as DhcpOption,
+    Dhcpv4OptionCode as OptionCode, Dhcpv4Options,
 };
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -39,7 +39,7 @@ fn retry_wait(attempts: u64) -> Duration {
 pub(crate) struct OfferContext {
     pub(crate) yiaddr: Ipv4Addr,
     pub(crate) siaddr: Ipv4Addr,
-    pub(crate) options: DhcpV4Options,
+    pub(crate) options: Dhcpv4Options,
 }
 
 #[derive(Clone, Debug)]
@@ -48,7 +48,7 @@ pub(crate) struct LeaseContext {
     pub(crate) ciaddr: Ipv4Addr,
     pub(crate) yiaddr: Ipv4Addr,
     pub(crate) siaddr: Ipv4Addr,
-    pub(crate) options: DhcpV4Options,
+    pub(crate) options: Dhcpv4Options,
     pub(crate) renew_at: Instant,
     pub(crate) rebind_at: Instant,
     pub(crate) lease_at: Instant,
@@ -57,7 +57,7 @@ pub(crate) struct LeaseContext {
 #[derive(Clone, Debug)]
 pub(crate) struct LeaseParams {
     pub(crate) yiaddr: Ipv4Addr,
-    pub(crate) options: DhcpV4Options,
+    pub(crate) options: Dhcpv4Options,
     pub(crate) prefix: u32,
     pub(crate) renew_time: u64,
     pub(crate) lease_time: u64,
@@ -82,18 +82,18 @@ impl DhcpState {
 #[derive(Debug)]
 pub(crate) enum FsmEvent {
     TimerFired,
-    Recv(DhcpV4Message),
+    Recv(Dhcpv4Message),
 }
 
 #[derive(Debug)]
 pub(crate) enum FsmAction {
-    Send { msg: DhcpV4Message, dest: Ipv4Addr },
+    Send { msg: Dhcpv4Message, dest: Ipv4Addr },
     ScheduleTimer(Instant),
     BindLease(LeaseParams),
     ReleaseLease,
 }
 
-pub(crate) struct DhcpV4Fsm {
+pub(crate) struct Dhcpv4Fsm {
     pub(crate) state: DhcpState,
     pub(crate) attempts: u64,
     pub(crate) connect_failure_count: u32,
@@ -102,7 +102,7 @@ pub(crate) struct DhcpV4Fsm {
     hostname: String,
 }
 
-impl DhcpV4Fsm {
+impl Dhcpv4Fsm {
     pub(crate) fn new(mac_addr: MacAddr, hostname: String) -> Self {
         Self {
             state: DhcpState::init(None),
@@ -138,21 +138,21 @@ impl DhcpV4Fsm {
         }
     }
 
-    pub(crate) fn runtime_status(&self) -> DhcpV4Runtime {
+    pub(crate) fn runtime_status(&self) -> Dhcpv4Runtime {
         match &self.state {
-            DhcpState::Discovering { .. } => DhcpV4Runtime::Discovering {
+            DhcpState::Discovering { .. } => Dhcpv4Runtime::Discovering {
                 attempts: self.attempts,
                 backoff_rounds: self.connect_failure_count,
             },
             DhcpState::Requesting { offer, .. } => {
-                DhcpV4Runtime::Requesting { offered_ip: offer.yiaddr }
+                Dhcpv4Runtime::Requesting { offered_ip: offer.yiaddr }
             }
             DhcpState::Bound { lease } => {
                 let (ip, prefix, lease_secs, renew_secs) = lease_projection(lease);
-                DhcpV4Runtime::Bound { ip, prefix, lease_secs, renew_secs }
+                Dhcpv4Runtime::Bound { ip, prefix, lease_secs, renew_secs }
             }
-            DhcpState::Renewing { lease } => DhcpV4Runtime::Renewing { ip: lease_ip(lease) },
-            DhcpState::Rebind { lease } => DhcpV4Runtime::Rebinding { ip: lease_ip(lease) },
+            DhcpState::Renewing { lease } => Dhcpv4Runtime::Renewing { ip: lease_ip(lease) },
+            DhcpState::Rebind { lease } => Dhcpv4Runtime::Rebinding { ip: lease_ip(lease) },
         }
     }
 
@@ -260,7 +260,7 @@ impl DhcpV4Fsm {
             self.mac_addr,
             lease.ciaddr,
             lease.yiaddr,
-            DhcpV4Options::default(),
+            Dhcpv4Options::default(),
             &self.hostname,
         );
         let (dest, deadline) = if now >= lease.rebind_at {
@@ -286,8 +286,8 @@ impl DhcpV4Fsm {
         vec![FsmAction::Send { msg, dest }, FsmAction::ScheduleTimer(now + wait)]
     }
 
-    fn on_recv(&mut self, dhcp: DhcpV4Message, now: Instant) -> Vec<FsmAction> {
-        if dhcp.opcode() != DhcpV4OpCode::BootReply {
+    fn on_recv(&mut self, dhcp: Dhcpv4Message, now: Instant) -> Vec<FsmAction> {
+        if dhcp.opcode() != Dhcpv4OpCode::BootReply {
             tracing::error!("is not server op");
             return vec![];
         }
@@ -356,7 +356,7 @@ impl DhcpV4Fsm {
         }
     }
 
-    fn handle_ack(&mut self, dhcp: DhcpV4Message, now: Instant) -> Vec<FsmAction> {
+    fn handle_ack(&mut self, dhcp: Dhcpv4Message, now: Instant) -> Vec<FsmAction> {
         let Some(request_sent_at) = self.request_sent_at else {
             return vec![];
         };
@@ -479,7 +479,7 @@ fn lease_projection(lease: &LeaseContext) -> (Ipv4Addr, u8, u64, u64) {
     (ip, prefix, lease_time.as_secs(), renew.as_secs())
 }
 
-pub(crate) fn get_renew_times(options: &DhcpV4Options) -> Option<(Duration, Duration, Duration)> {
+pub(crate) fn get_renew_times(options: &Dhcpv4Options) -> Option<(Duration, Duration, Duration)> {
     let lease = match options.get(OptionCode::AddressLeaseTime)? {
         DhcpOption::AddressLeaseTime(t) if *t > 0 => Duration::from_secs(u64::from(*t)),
         _ => return None,

@@ -4,7 +4,7 @@ use landscape_common::net_proto::NetProtoCodec;
 use landscape_common::net_proto::icmpv6::messages::{
     Icmpv6Message, NeighborSolicitation, RouterAdvertisement,
 };
-use landscape_common::net_proto::icmpv6::options::{IcmpV6Option, IcmpV6Options};
+use landscape_common::net_proto::icmpv6::options::{Icmpv6Option, Icmpv6Options};
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::net::UdpSocket;
@@ -17,7 +17,7 @@ pub fn extract_mac_from_rs(data: &[u8]) -> Option<MacAddr> {
     let msg = parse(data)?;
     match msg {
         Icmpv6Message::RouterSolicitation(rs) => match rs.opts.get(1)? {
-            IcmpV6Option::SourceLinkLayerAddress { addr, .. } => Some(MacAddr::from(*addr)),
+            Icmpv6Option::SourceLinkLayerAddress { addr, .. } => Some(MacAddr::from(*addr)),
             _ => None,
         },
         _ => None,
@@ -31,7 +31,7 @@ pub fn extract_mac_from_ns(data: &[u8]) -> Option<MacAddr> {
     let msg = parse(data)?;
     match msg {
         Icmpv6Message::NeighborSolicitation(ns) => match ns.opts.get(1)? {
-            IcmpV6Option::SourceLinkLayerAddress { addr, .. } => Some(MacAddr::from(*addr)),
+            Icmpv6Option::SourceLinkLayerAddress { addr, .. } => Some(MacAddr::from(*addr)),
             _ => None,
         },
         _ => None,
@@ -41,8 +41,8 @@ pub fn extract_mac_from_ns(data: &[u8]) -> Option<MacAddr> {
 /// Build a unicast Neighbor Solicitation used as a SLAAC liveness probe.
 /// The target's NA reply refreshes the entry via `handle_na`.
 pub fn build_ns(target: Ipv6Addr, mac_addr: &MacAddr) -> Icmpv6Message {
-    let mut opts = IcmpV6Options::new();
-    opts.insert(IcmpV6Option::source_link_layer_address(&mac_addr.octets()));
+    let mut opts = Icmpv6Options::new();
+    opts.insert(Icmpv6Option::source_link_layer_address(&mac_addr.octets()));
     Icmpv6Message::NeighborSolicitation(NeighborSolicitation::new(target, opts))
 }
 
@@ -64,48 +64,48 @@ pub fn build_ra(
     mac_addr: &MacAddr,
     icmp_ad_interval_ms: u32,
 ) -> Icmpv6Message {
-    let mut opts = IcmpV6Options::new();
-    opts.insert(IcmpV6Option::source_link_layer_address(&mac_addr.octets()));
+    let mut opts = Icmpv6Options::new();
+    opts.insert(Icmpv6Option::source_link_layer_address(&mac_addr.octets()));
 
     // RA-eligible prefixes with autonomous flag from params
     let autonomous = params.ra_autonomous;
     for entry in status.ra_entries() {
-        opts.insert(IcmpV6Option::prefix_information(
+        opts.insert(Icmpv6Option::prefix_information(
             entry.prefix_len,
             entry.valid_lifetime,
             entry.preferred_lifetime,
             entry.prefix,
             autonomous,
         ));
-        opts.insert(IcmpV6Option::route_information(entry.prefix_len, entry.prefix));
+        opts.insert(Icmpv6Option::route_information(entry.prefix_len, entry.prefix));
     }
 
     // A=0: on-link only prefixes (na_entries not in ra_entries)
     // RFC 4861 4.6.2: preferred_lifetime MUST be zero when A=0
     for (prefix, prefix_len) in onlink_only_prefixes(status) {
-        opts.insert(IcmpV6Option::prefix_information(
+        opts.insert(Icmpv6Option::prefix_information(
             prefix_len,
             params.valid_lifetime,
             0,
             prefix,
             false,
         ));
-        opts.insert(IcmpV6Option::route_information(prefix_len, prefix));
+        opts.insert(Icmpv6Option::route_information(prefix_len, prefix));
     }
 
     // DNS servers: always advertise stable link-local; optionally include static + dynamic GUA
-    opts.insert(IcmpV6Option::recursive_dns_server(
+    opts.insert(Icmpv6Option::recursive_dns_server(
         params.rdnss_lifetime,
         mac_addr.to_ipv6_link_local(),
     ));
     if !params.rdnss_link_local_only {
         for ip in status.dns_servers().iter() {
-            opts.insert(IcmpV6Option::recursive_dns_server(params.rdnss_lifetime, ip));
+            opts.insert(Icmpv6Option::recursive_dns_server(params.rdnss_lifetime, ip));
         }
     }
 
-    opts.insert(IcmpV6Option::mtu(1500));
-    opts.insert(IcmpV6Option::advertisement_interval(icmp_ad_interval_ms));
+    opts.insert(Icmpv6Option::mtu(1500));
+    opts.insert(Icmpv6Option::advertisement_interval(icmp_ad_interval_ms));
 
     Icmpv6Message::RouterAdvertisement(RouterAdvertisement::new(params.ra_flags, opts))
 }
@@ -161,7 +161,7 @@ pub fn handle_na(
     let ip = msg.target_addr();
 
     let mac = match msg.opts.get(2) {
-        Some(IcmpV6Option::TargetLinkLayerAddress { addr, .. }) => MacAddr::from(*addr),
+        Some(Icmpv6Option::TargetLinkLayerAddress { addr, .. }) => MacAddr::from(*addr),
         _ => {
             // RFC 4861 permits omitting TLLA in a response to a unicast NS.
             // Only use this as a refresh when it is clearly the response to
@@ -207,19 +207,19 @@ pub fn build_deprecation_ra(
     params: &Ipv6LanReplyParams,
     mac_addr: &MacAddr,
 ) -> Icmpv6Message {
-    let mut opts = IcmpV6Options::new();
-    opts.insert(IcmpV6Option::source_link_layer_address(&mac_addr.octets()));
+    let mut opts = Icmpv6Options::new();
+    opts.insert(Icmpv6Option::source_link_layer_address(&mac_addr.octets()));
 
     for entry in status.ra_entries() {
         // SLAAC address lifetimes are only updated when A is set (RFC 4862 §5.5.3(a)).
-        opts.insert(IcmpV6Option::prefix_information(
+        opts.insert(Icmpv6Option::prefix_information(
             entry.prefix_len,
             0,
             0,
             entry.prefix,
             params.ra_autonomous,
         ));
-        opts.insert(IcmpV6Option::route_information_with_lifetime(
+        opts.insert(Icmpv6Option::route_information_with_lifetime(
             entry.prefix_len,
             0,
             entry.prefix,
@@ -227,20 +227,20 @@ pub fn build_deprecation_ra(
     }
 
     for (prefix, prefix_len) in onlink_only_prefixes(status) {
-        opts.insert(IcmpV6Option::prefix_information(prefix_len, 0, 0, prefix, false));
-        opts.insert(IcmpV6Option::route_information_with_lifetime(prefix_len, 0, prefix));
+        opts.insert(Icmpv6Option::prefix_information(prefix_len, 0, 0, prefix, false));
+        opts.insert(Icmpv6Option::route_information_with_lifetime(prefix_len, 0, prefix));
     }
 
     let link_local = mac_addr.to_ipv6_link_local();
-    opts.insert(IcmpV6Option::recursive_dns_server(0, link_local));
+    opts.insert(Icmpv6Option::recursive_dns_server(0, link_local));
     if !params.rdnss_link_local_only {
         for ip in status.dns_servers().iter() {
             if ip != link_local {
-                opts.insert(IcmpV6Option::recursive_dns_server(0, ip));
+                opts.insert(Icmpv6Option::recursive_dns_server(0, ip));
             }
         }
     }
-    opts.insert(IcmpV6Option::mtu(1500));
+    opts.insert(Icmpv6Option::mtu(1500));
 
     Icmpv6Message::RouterAdvertisement(RouterAdvertisement::with_router_lifetime(
         params.ra_flags,
@@ -292,9 +292,9 @@ mod tests {
 
     #[test]
     fn extract_mac_from_neighbor_solicitation() {
-        let mut opts = IcmpV6Options::new();
+        let mut opts = Icmpv6Options::new();
         let mac = [0x02, 0x00, 0x00, 0x12, 0x34, 0x56];
-        opts.insert(IcmpV6Option::source_link_layer_address(&mac));
+        opts.insert(Icmpv6Option::source_link_layer_address(&mac));
         let msg = Icmpv6Message::NeighborSolicitation(NeighborSolicitation::new(
             "fe80::1".parse().unwrap(),
             opts,
@@ -310,7 +310,7 @@ mod tests {
     fn extract_mac_from_neighbor_solicitation_requires_source_link_layer_address() {
         let msg = Icmpv6Message::NeighborSolicitation(NeighborSolicitation::new(
             "fe80::1".parse().unwrap(),
-            IcmpV6Options::new(),
+            Icmpv6Options::new(),
         ));
 
         let mut bytes = BytesMut::new();
@@ -336,8 +336,8 @@ mod tests {
         let ip: Ipv6Addr = "fd00::1234".parse().unwrap();
         status.record_slaac_addr(mac, ip);
 
-        let mut opts = IcmpV6Options::new();
-        opts.insert(IcmpV6Option::TargetLinkLayerAddress { length: 1, addr: mac.octets() });
+        let mut opts = Icmpv6Options::new();
+        opts.insert(Icmpv6Option::TargetLinkLayerAddress { length: 1, addr: mac.octets() });
         let msg =
             Icmpv6Message::NeighborAdvertisement(NeighborAdvertisement::solicited(ip, true, opts));
         let mut bytes = BytesMut::new();
@@ -362,7 +362,7 @@ mod tests {
         let msg = Icmpv6Message::NeighborAdvertisement(NeighborAdvertisement::solicited(
             ip,
             true,
-            IcmpV6Options::new(),
+            Icmpv6Options::new(),
         ));
         let mut bytes = BytesMut::new();
         NetProtoCodec::encode(&msg, &mut bytes).unwrap();
@@ -386,7 +386,7 @@ mod tests {
         let msg = Icmpv6Message::NeighborAdvertisement(NeighborAdvertisement::solicited(
             ip,
             true,
-            IcmpV6Options::new(),
+            Icmpv6Options::new(),
         ));
         let mut bytes = BytesMut::new();
         NetProtoCodec::encode(&msg, &mut bytes).unwrap();
@@ -409,7 +409,7 @@ mod tests {
         let msg = Icmpv6Message::NeighborAdvertisement(NeighborAdvertisement::new(
             0,
             ip,
-            IcmpV6Options::new(),
+            Icmpv6Options::new(),
         ));
         let mut bytes = BytesMut::new();
         NetProtoCodec::encode(&msg, &mut bytes).unwrap();
@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(rdnss.len(), 1);
         assert!(matches!(
             rdnss[0],
-            IcmpV6Option::RecursiveDNSServer { lifetime: 600, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 600, addresses, .. }
                 if addresses.as_slice() == link_local.octets()
         ));
     }
@@ -492,12 +492,12 @@ mod tests {
         assert_eq!(rdnss.len(), 2);
         assert!(rdnss.iter().any(|opt| matches!(
             opt,
-            IcmpV6Option::RecursiveDNSServer { lifetime: 1800, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 1800, addresses, .. }
                 if addresses.as_slice() == link_local.octets()
         )));
         assert!(rdnss.iter().any(|opt| matches!(
             opt,
-            IcmpV6Option::RecursiveDNSServer { lifetime: 1800, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 1800, addresses, .. }
                 if addresses.as_slice() == gua_dns.octets()
         )));
     }
@@ -536,7 +536,7 @@ mod tests {
                 assert!(
                     pios.iter().any(|pio| matches!(
                         pio,
-                        IcmpV6Option::PrefixInformation {
+                        Icmpv6Option::PrefixInformation {
                             prefix: p, flags, preferred_lifetime: 0, valid_lifetime: 0, ..
                         } if *p == prefix && (flags & 0x40 != 0) == autonomous
                     )),
@@ -568,7 +568,7 @@ mod tests {
         assert_eq!(ra_ll.router_lifetime, 0, "stop RA must zero router_lifetime");
         assert!(matches!(
             ra_ll.opts.get(3),
-            Some(IcmpV6Option::PrefixInformation {
+            Some(Icmpv6Option::PrefixInformation {
                 valid_lifetime: 0,
                 preferred_lifetime: 0,
                 prefix: p,
@@ -577,7 +577,7 @@ mod tests {
         ));
         assert!(matches!(
             ra_ll.opts.get(24),
-            Some(IcmpV6Option::RouteInformation {
+            Some(Icmpv6Option::RouteInformation {
                 route_lifetime: 0,
                 prefix: p,
                 ..
@@ -587,7 +587,7 @@ mod tests {
         assert_eq!(rdnss_ll.len(), 1);
         assert!(matches!(
             rdnss_ll[0],
-            IcmpV6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
                 if addresses.as_slice() == link_local.octets()
         ));
 
@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(ra_dual.router_lifetime, 0);
         assert!(matches!(
             ra_dual.opts.get(24),
-            Some(IcmpV6Option::RouteInformation {
+            Some(Icmpv6Option::RouteInformation {
                 route_lifetime: 0,
                 prefix: p,
                 ..
@@ -607,12 +607,12 @@ mod tests {
         assert_eq!(rdnss_dual.len(), 2);
         assert!(rdnss_dual.iter().any(|opt| matches!(
             opt,
-            IcmpV6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
                 if addresses.as_slice() == link_local.octets()
         )));
         assert!(rdnss_dual.iter().any(|opt| matches!(
             opt,
-            IcmpV6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
                 if addresses.as_slice() == gua_dns.octets()
         )));
 
@@ -625,7 +625,7 @@ mod tests {
         assert_eq!(rdnss_empty.len(), 1);
         assert!(matches!(
             rdnss_empty[0],
-            IcmpV6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
+            Icmpv6Option::RecursiveDNSServer { lifetime: 0, addresses, .. }
                 if addresses.as_slice() == link_local.octets()
         ));
     }

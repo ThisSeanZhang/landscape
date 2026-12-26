@@ -219,8 +219,8 @@ impl EbpfRuntime {
     /// LAN IPv6 DAD-NS observer capability (standalone `tc_lan_dao` filter).
     pub fn ipv6_dao_filter(
         self: Arc<Self>,
-    ) -> Arc<dyn landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane> {
-        Arc::new(crate::runtime_impls::EbpfIp6DaoFilterDataplane::new(self))
+    ) -> Arc<dyn landscape_common::domain::lan::ipv6::dataplane::Ipv6DaoFilterDataplane> {
+        Arc::new(crate::runtime_impls::EbpfIpv6DaoFilterDataplane::new(self))
     }
 
     pub fn set_vmac_topology(&self, topology: maps::mac::VmacTopology) -> LdEbpfResult<()> {

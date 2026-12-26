@@ -8,7 +8,7 @@ use libbpf_rs::{
 use zerocopy::IntoBytes;
 
 use crate::{
-    maps::nat::StaticNatMappingV6Item,
+    maps::nat::StaticNat6MappingItem,
     maps::{Nat6MappingKey, Nat6TimerKey, Nat6TimerValue},
     skel::tc_nat6::TcNat6SkelBuilder,
     tests::TestSkb,
@@ -140,7 +140,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 80, lan_ip: lan_host(), l4_protocol: 6 }],
+            vec![StaticNat6MappingItem { port: 80, lan_ip: lan_host(), l4_protocol: 6 }],
         );
 
         add_ct6_entry(
@@ -207,7 +207,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 80, lan_ip: lan_host(), l4_protocol: 6 }],
+            vec![StaticNat6MappingItem { port: 80, lan_ip: lan_host(), l4_protocol: 6 }],
         );
 
         add_ct6_entry(
@@ -266,7 +266,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 80, lan_ip: local_target(), l4_protocol: 6 }],
+            vec![StaticNat6MappingItem { port: 80, lan_ip: local_target(), l4_protocol: 6 }],
         );
 
         add_ct6_entry(
@@ -333,7 +333,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 80, lan_ip: local_target(), l4_protocol: 6 }],
+            vec![StaticNat6MappingItem { port: 80, lan_ip: local_target(), l4_protocol: 6 }],
         );
 
         add_ct6_entry(
@@ -391,7 +391,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 53, lan_ip: local_target(), l4_protocol: 17 }],
+            vec![StaticNat6MappingItem { port: 53, lan_ip: local_target(), l4_protocol: 17 }],
         );
 
         add_ct6_entry(
@@ -449,7 +449,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 53, lan_ip: local_target(), l4_protocol: 17 }],
+            vec![StaticNat6MappingItem { port: 53, lan_ip: local_target(), l4_protocol: 17 }],
         );
 
         add_ct6_entry(
@@ -507,7 +507,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item {
+            vec![StaticNat6MappingItem {
                 port: 80,
                 lan_ip: Ipv6Addr::UNSPECIFIED,
                 l4_protocol: 6,
@@ -547,7 +547,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 0, lan_ip: lan_host(), l4_protocol: 6 }],
+            vec![StaticNat6MappingItem { port: 0, lan_ip: lan_host(), l4_protocol: 6 }],
         );
 
         let pkt = build_ipv6_tcp(remote(), wan_npt_addr(), 9999, 443);
@@ -594,7 +594,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 0, lan_ip: lan_host(), l4_protocol: 6 }],
+            vec![StaticNat6MappingItem { port: 0, lan_ip: lan_host(), l4_protocol: 6 }],
         );
 
         let pkt = build_ipv6_tcp(lan_host(), remote(), 443, 9999);
@@ -643,8 +643,8 @@ mod tests {
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
             vec![
-                StaticNatMappingV6Item { port: 80, lan_ip: lan_host(), l4_protocol: 6 },
-                StaticNatMappingV6Item { port: 0, lan_ip: lan_host(), l4_protocol: 6 },
+                StaticNat6MappingItem { port: 80, lan_ip: lan_host(), l4_protocol: 6 },
+                StaticNat6MappingItem { port: 0, lan_ip: lan_host(), l4_protocol: 6 },
             ],
         );
 
@@ -706,7 +706,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 80, lan_ip: lan_host(), l4_protocol: 6 }],
+            vec![StaticNat6MappingItem { port: 80, lan_ip: lan_host(), l4_protocol: 6 }],
         );
 
         let mut outgoing = build_ipv6_tcp(lan_host(), remote(), 80, 9999);

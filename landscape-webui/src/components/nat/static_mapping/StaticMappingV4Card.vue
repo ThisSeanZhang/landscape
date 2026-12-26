@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ResourceLink from "@/components/common/ResourceLink.vue";
 import { delete_static_nat_mapping_v4 } from "@/api/firewall/static_nat_mapping";
-import type { StaticNatMappingV4ConfigView as StaticNatMappingV4Config } from "@landscape-router/types/api/schemas";
+import type { StaticNat4MappingConfigView as StaticNat4MappingConfig } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 import { ArrowRightIcon } from "@/icons";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
@@ -17,7 +17,7 @@ const prefStore = usePreferenceStore();
 const frontEndStore = useFrontEndStore();
 const { t } = useI18n();
 
-const rule = defineModel<StaticNatMappingV4Config>("rule", { required: true });
+const rule = defineModel<StaticNat4MappingConfig>("rule", { required: true });
 const title = computed(
   () => rule.value.name?.trim() || rule.value.remark || t("common.unnamed"),
 );

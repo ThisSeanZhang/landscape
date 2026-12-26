@@ -5,8 +5,8 @@ use super::discovery::{LanDiscoveryEvent, LanDiscoveryEventReader};
 use super::frontend_event::{FrontendEvent, FrontendEventReader};
 use super::iface::IfaceEventReader;
 use super::iface::IfaceObserverAction;
-use super::ipv4::{IPv4AssignEvent, IPv4AssignEventReader};
-use super::ipv6::{IAPrefixEvent, IAPrefixEventReader, IPv6AssignEvent, IPv6AssignEventReader};
+use super::ipv4::{Ipv4AssignEvent, Ipv4AssignEventReader};
+use super::ipv6::{IAPrefixEvent, IAPrefixEventReader, Ipv6AssignEvent, Ipv6AssignEventReader};
 use super::lan_device::{LanDeviceEvent, LanDeviceEventReader};
 use super::route::{
     AppliedRoutesReader, WanChangeEventReader, WanLinkHealthEventReader, WanRouteEventReader,
@@ -19,8 +19,8 @@ pub struct EventHubHandle {
     iface_broadcast_tx: broadcast::Sender<IfaceObserverAction>,
     frontend_broadcast_tx: broadcast::Sender<FrontendEvent>,
     device_broadcast_tx: broadcast::Sender<EnrolledDeviceEvent>,
-    ipv4_broadcast_tx: broadcast::Sender<IPv4AssignEvent>,
-    ipv6_broadcast_tx: broadcast::Sender<IPv6AssignEvent>,
+    ipv4_broadcast_tx: broadcast::Sender<Ipv4AssignEvent>,
+    ipv6_broadcast_tx: broadcast::Sender<Ipv6AssignEvent>,
     ia_prefix_broadcast_tx: broadcast::Sender<IAPrefixEvent>,
     discovery_broadcast_tx: broadcast::Sender<LanDiscoveryEvent>,
     lan_device_broadcast_tx: broadcast::Sender<LanDeviceEvent>,
@@ -30,8 +30,8 @@ pub struct EventHubHandle {
     _broadcast_rx: broadcast::Receiver<IfaceObserverAction>,
     _frontend_broadcast_rx: broadcast::Receiver<FrontendEvent>,
     _device_broadcast_rx: broadcast::Receiver<EnrolledDeviceEvent>,
-    _ipv4_broadcast_rx: broadcast::Receiver<IPv4AssignEvent>,
-    _ipv6_broadcast_rx: broadcast::Receiver<IPv6AssignEvent>,
+    _ipv4_broadcast_rx: broadcast::Receiver<Ipv4AssignEvent>,
+    _ipv6_broadcast_rx: broadcast::Receiver<Ipv6AssignEvent>,
     _ia_prefix_broadcast_rx: broadcast::Receiver<IAPrefixEvent>,
     _discovery_broadcast_rx: broadcast::Receiver<LanDiscoveryEvent>,
     _lan_device_broadcast_rx: broadcast::Receiver<LanDeviceEvent>,
@@ -49,10 +49,10 @@ impl EventHubHandle {
         frontend_broadcast_rx: broadcast::Receiver<FrontendEvent>,
         device_broadcast_tx: broadcast::Sender<EnrolledDeviceEvent>,
         device_broadcast_rx: broadcast::Receiver<EnrolledDeviceEvent>,
-        ipv4_broadcast_tx: broadcast::Sender<IPv4AssignEvent>,
-        ipv4_broadcast_rx: broadcast::Receiver<IPv4AssignEvent>,
-        ipv6_broadcast_tx: broadcast::Sender<IPv6AssignEvent>,
-        ipv6_broadcast_rx: broadcast::Receiver<IPv6AssignEvent>,
+        ipv4_broadcast_tx: broadcast::Sender<Ipv4AssignEvent>,
+        ipv4_broadcast_rx: broadcast::Receiver<Ipv4AssignEvent>,
+        ipv6_broadcast_tx: broadcast::Sender<Ipv6AssignEvent>,
+        ipv6_broadcast_rx: broadcast::Receiver<Ipv6AssignEvent>,
         ia_prefix_broadcast_tx: broadcast::Sender<IAPrefixEvent>,
         ia_prefix_broadcast_rx: broadcast::Receiver<IAPrefixEvent>,
         discovery_broadcast_tx: broadcast::Sender<LanDiscoveryEvent>,
@@ -113,12 +113,12 @@ impl EventHubHandle {
         EnrolledDeviceEventReader::new(self.device_broadcast_tx.subscribe())
     }
 
-    pub fn subscribe_ipv4_assign(&self) -> IPv4AssignEventReader {
-        IPv4AssignEventReader::new(self.ipv4_broadcast_tx.subscribe())
+    pub fn subscribe_ipv4_assign(&self) -> Ipv4AssignEventReader {
+        Ipv4AssignEventReader::new(self.ipv4_broadcast_tx.subscribe())
     }
 
-    pub fn subscribe_ipv6_assign(&self) -> IPv6AssignEventReader {
-        IPv6AssignEventReader::new(self.ipv6_broadcast_tx.subscribe())
+    pub fn subscribe_ipv6_assign(&self) -> Ipv6AssignEventReader {
+        Ipv6AssignEventReader::new(self.ipv6_broadcast_tx.subscribe())
     }
 
     pub fn subscribe_ipv6_prefix(&self) -> IAPrefixEventReader {
@@ -133,9 +133,9 @@ impl EventHubHandle {
         LanDeviceEventReader::new(self.lan_device_broadcast_tx.subscribe())
     }
 
-    // TODO: Refactor LanIPv6Service to use subscribe_ipv6_prefix() instead of
+    // TODO: Refactor LanIpv6Service to use subscribe_ipv6_prefix() instead of
     // receiving the raw broadcast::Sender. The sender is currently threaded
-    // through multiple service layers (LanIPv6ManagerService -> LanIPv6Service
+    // through multiple service layers (LanIpv6ManagerService -> LanIpv6Service
     // -> spawn_prefix_watcher / spawn_pd_watcher) only so watchers can call
     // .subscribe() on it. Once that is cleaned up this method can be removed.
     pub fn ipv6_prefix_broadcast_tx(&self) -> broadcast::Sender<IAPrefixEvent> {

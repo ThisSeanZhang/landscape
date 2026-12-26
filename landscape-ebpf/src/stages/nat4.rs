@@ -3,7 +3,7 @@ use std::net::Ipv4Addr;
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 
-use landscape_common::domain::static_nat::config4::StaticNatMappingV4RuntimeConfig;
+use landscape_common::domain::static_nat::config4::StaticNat4MappingRuntimeConfig;
 use landscape_common::domain::wan::nat::config::NatConfig;
 use libbpf_rs::MapCore;
 
@@ -102,7 +102,7 @@ fn seed_runtime_queues(skel: &TcNat4V4Skel<'_>, config: &NatConfig, reserved: &H
 /// reserved set also protects against a malformed runtime configuration.
 fn seed_static_nat4(
     skel: &TcNat4V4Skel<'_>,
-    configs: &[StaticNatMappingV4RuntimeConfig],
+    configs: &[StaticNat4MappingRuntimeConfig],
 ) -> HashSet<(u8, u16)> {
     let mut reserved = HashSet::new();
 
@@ -171,7 +171,7 @@ pub fn attach_nat4(
     has_eth_header: bool,
     config: &NatConfig,
     wan_addr: Ipv4Addr,
-    static_configs: &[StaticNatMappingV4RuntimeConfig],
+    static_configs: &[StaticNat4MappingRuntimeConfig],
 ) -> LdEbpfResult<Nat4Handle> {
     use crate::chain::stage::{FamilyProg, FromLanStageType, FromWanStageType, StageFamily};
     use crate::landscape::{OwnedOpenObject, pin_and_reuse_map};

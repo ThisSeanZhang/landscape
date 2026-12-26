@@ -3,7 +3,7 @@ use landscape_common::{
     domain::{
         init::InitConfigError,
         lan::{
-            ipv6::{LanIPv6ConfigError, LanIPv6ServiceConfigV2},
+            ipv6::{LanIpv6ConfigError, LanIpv6ServiceConfig},
             network::error::LanNetworkConfigError,
         },
         wan::shaper::error::WanShaperConfigError,
@@ -35,12 +35,12 @@ impl SnapshotError {
                 LanNetworkConfigError::UnknownNetwork { .. },
             )) => ".lan_network_id",
             DbError::Validation(ServiceConfigError::LanIpv6(error)) => match error {
-                LanIPv6ConfigError::SlaacRequiresMFlagZero
-                | LanIPv6ConfigError::ModeRequiresMAndOFlags { .. } => ".config.ra_flag",
-                LanIPv6ConfigError::InvalidLifetime { .. } => ".config.lifetime",
-                LanIPv6ConfigError::SlaacDisallowsDhcpv6
-                | LanIPv6ConfigError::ModeRequiresDhcpv6Config { .. }
-                | LanIPv6ConfigError::ModeRequiresDhcpv6Enabled { .. } => ".config.dhcpv6",
+                LanIpv6ConfigError::SlaacRequiresMFlagZero
+                | LanIpv6ConfigError::ModeRequiresMAndOFlags { .. } => ".config.ra_flag",
+                LanIpv6ConfigError::InvalidLifetime { .. } => ".config.lifetime",
+                LanIpv6ConfigError::SlaacDisallowsDhcpv6
+                | LanIpv6ConfigError::ModeRequiresDhcpv6Config { .. }
+                | LanIpv6ConfigError::ModeRequiresDhcpv6Enabled { .. } => ".config.dhcpv6",
                 _ => ".config",
             },
             DbError::Validation(ServiceConfigError::WanShaper(error)) => match error {
@@ -55,8 +55,8 @@ impl SnapshotError {
     }
 
     pub(super) fn prefix_conflict(
-        lans: &[LanIPv6ServiceConfigV2],
-        error: LanIPv6ConfigError,
+        lans: &[LanIpv6ServiceConfig],
+        error: LanIpv6ConfigError,
     ) -> Self {
         // The global checker merges groups in a different order from the input.
         let group_path = |id, group: &str| {
@@ -70,10 +70,10 @@ impl SnapshotError {
             }
         };
         let path = match &error {
-            LanIPv6ConfigError::WanReservedPrefixConflict(e) => {
+            LanIpv6ConfigError::WanReservedPrefixConflict(e) => {
                 group_path(e.lan_network_id, &e.group_id)
             }
-            LanIPv6ConfigError::PrefixSlotOverlap(e) => format!(
+            LanIpv6ConfigError::PrefixSlotOverlap(e) => format!(
                 "{}, {}",
                 group_path(e.left_lan_network_id, &e.left_group_id),
                 group_path(e.right_lan_network_id, &e.right_group_id)

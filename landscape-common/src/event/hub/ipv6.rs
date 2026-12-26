@@ -7,7 +7,7 @@ use crate::net::MacAddr;
 
 /// How an IPv6 address was assigned/learned by the LAN IPv6 server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IPv6AssignSource {
+pub enum Ipv6AssignSource {
     /// Learned from ND/RA observation (SLAAC).
     Slaac,
     /// Assigned through a DHCPv6 IA_NA exchange (incl. static bindings).
@@ -19,21 +19,21 @@ pub enum IPv6AssignSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ipv6AssignAddress {
     pub ip: Ipv6Addr,
-    pub source: IPv6AssignSource,
+    pub source: Ipv6AssignSource,
 }
 
 impl Ipv6AssignAddress {
     pub fn slaac(ip: Ipv6Addr) -> Self {
-        Self { ip, source: IPv6AssignSource::Slaac }
+        Self { ip, source: Ipv6AssignSource::Slaac }
     }
 
     pub fn dhcpv6(ip: Ipv6Addr) -> Self {
-        Self { ip, source: IPv6AssignSource::Dhcpv6 }
+        Self { ip, source: Ipv6AssignSource::Dhcpv6 }
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct IPv6AssignInfo {
+pub struct Ipv6AssignInfo {
     pub iface_name: String,
     pub mac: MacAddr,
     pub ips: Vec<Ipv6AssignAddress>,
@@ -41,51 +41,51 @@ pub struct IPv6AssignInfo {
 }
 
 #[derive(Debug, Clone)]
-pub enum IPv6AssignEvent {
-    Allocated(IPv6AssignInfo),
-    Expired(IPv6AssignInfo),
-    Flush(IPv6AssignInfo),
+pub enum Ipv6AssignEvent {
+    Allocated(Ipv6AssignInfo),
+    Expired(Ipv6AssignInfo),
+    Flush(Ipv6AssignInfo),
 }
 
 // ── Sender ────────────────────────────────────────────────────
 
 #[derive(Clone)]
-pub struct IPv6AssignEventSender {
-    tx: mpsc::Sender<IPv6AssignEvent>,
+pub struct Ipv6AssignEventSender {
+    tx: mpsc::Sender<Ipv6AssignEvent>,
 }
 
-impl IPv6AssignEventSender {
-    pub fn new(tx: mpsc::Sender<IPv6AssignEvent>) -> Self {
+impl Ipv6AssignEventSender {
+    pub fn new(tx: mpsc::Sender<Ipv6AssignEvent>) -> Self {
         Self { tx }
     }
 
     pub async fn send(
         &self,
-        event: IPv6AssignEvent,
-    ) -> Result<(), mpsc::error::SendError<IPv6AssignEvent>> {
+        event: Ipv6AssignEvent,
+    ) -> Result<(), mpsc::error::SendError<Ipv6AssignEvent>> {
         self.tx.send(event).await
     }
 
     pub fn try_send(
         &self,
-        event: IPv6AssignEvent,
-    ) -> Result<(), mpsc::error::TrySendError<IPv6AssignEvent>> {
+        event: Ipv6AssignEvent,
+    ) -> Result<(), mpsc::error::TrySendError<Ipv6AssignEvent>> {
         self.tx.try_send(event)
     }
 }
 
 // ── Reader ────────────────────────────────────────────────────
 
-pub struct IPv6AssignEventReader {
-    rx: broadcast::Receiver<IPv6AssignEvent>,
+pub struct Ipv6AssignEventReader {
+    rx: broadcast::Receiver<Ipv6AssignEvent>,
 }
 
-impl IPv6AssignEventReader {
-    pub fn new(rx: broadcast::Receiver<IPv6AssignEvent>) -> Self {
+impl Ipv6AssignEventReader {
+    pub fn new(rx: broadcast::Receiver<Ipv6AssignEvent>) -> Self {
         Self { rx }
     }
 
-    pub async fn recv(&mut self) -> Result<IPv6AssignEvent, broadcast::error::RecvError> {
+    pub async fn recv(&mut self) -> Result<Ipv6AssignEvent, broadcast::error::RecvError> {
         self.rx.recv().await
     }
 }

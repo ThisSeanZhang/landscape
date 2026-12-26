@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useServiceConfigEditor } from "@/composables/useServiceConfigEditor";
 import { useLanNetworkStore } from "@/stores/network/lan_network";
-import type { ServiceKind } from "@/lib/network/ipv6/lan_ipv6_v2_helpers";
+import type { ServiceKind } from "@/lib/network/ipv6/lan_ipv6_helpers";
 import { computed, ref } from "vue";
 import { FormInst, useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
@@ -13,9 +13,9 @@ import {
   update_lan_ipv6_config,
 } from "@/api/network/services/lan_ipv6";
 import type {
-  ApiLanIPv6ServiceConfigV2 as LanIPv6ServiceConfigV2,
+  ApiLanIpv6ServiceConfig as LanIpv6ServiceConfig,
   ApiLanPrefixGroupConfig as LanPrefixGroupConfig,
-  IPv6ServiceMode,
+  Ipv6ServiceMode,
 } from "@landscape-router/types/api/schemas";
 import DHCPv6ServerCard from "@/components/network/dhcp_v6/DHCPv6ServerCard.vue";
 import PrefixGroupCard from "./PrefixGroupCard.vue";
@@ -44,7 +44,7 @@ const { load, save, ready } = useServiceConfigEditor(
   update_lan_ipv6_config,
   "service.config_not_found",
 );
-const service_config = ref<LanIPv6ServiceConfigV2>();
+const service_config = ref<LanIpv6ServiceConfig>();
 const expectedPdLens = ref<Map<string, number>>(new Map());
 const origin_config_json = ref("");
 
@@ -65,12 +65,12 @@ const config_dirty = computed(
     origin_config_json.value !== JSON.stringify(service_config.value),
 );
 
-function default_config(lanNetworkId: string): LanIPv6ServiceConfigV2 {
+function default_config(lanNetworkId: string): LanIpv6ServiceConfig {
   return {
     lan_network_id: lanNetworkId,
     enable: true,
     config: {
-      mode: "slaac" as IPv6ServiceMode,
+      mode: "slaac" as Ipv6ServiceMode,
       ad_interval: 300,
       lifetime: 300,
       ra_flag: {
@@ -141,7 +141,7 @@ async function on_modal_enter() {
     }
     // Default mode to slaac if not set
     if (!service_config.value.config.mode) {
-      service_config.value.config.mode = "slaac" as IPv6ServiceMode;
+      service_config.value.config.mode = "slaac" as Ipv6ServiceMode;
     }
     if (service_config.value.config.lifetime == null) {
       service_config.value.config.lifetime = 300;
@@ -157,7 +157,7 @@ async function on_modal_enter() {
     : "";
 }
 
-function on_mode_change(mode: IPv6ServiceMode) {
+function on_mode_change(mode: Ipv6ServiceMode) {
   if (!service_config.value) return;
   service_config.value.config.mode = mode;
 

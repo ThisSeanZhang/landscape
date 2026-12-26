@@ -5,19 +5,19 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct FlowDnsMatchKeyV4 {
+pub(crate) struct FlowDnsIpv4MatchKey {
     pub addr: u32,
 }
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct FlowDnsMatchKeyV6 {
+pub(crate) struct FlowDnsIpv6MatchKey {
     pub addr: [u8; 16],
 }
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct FlowDnsMatchValueV4 {
+pub(crate) struct FlowDnsIpv4MatchValue {
     pub mark: u32,
     pub priority: u16,
     pub qos: u8,
@@ -26,7 +26,7 @@ pub(crate) struct FlowDnsMatchValueV4 {
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, FromBytes, IntoBytes, Immutable, PartialEq, Eq)]
-pub(crate) struct FlowDnsMatchValueV6 {
+pub(crate) struct FlowDnsIpv6MatchValue {
     pub mark: u32,
     pub priority: u16,
     pub qos: u8,
@@ -40,20 +40,20 @@ mod tests {
 
     #[test]
     fn flow_dns_layouts_match_skel() {
-        assert_size!(FlowDnsMatchKeyV4, share::flow_dns_match_key_v4);
-        assert_field!(FlowDnsMatchKeyV4, share::flow_dns_match_key_v4, addr);
+        assert_size!(FlowDnsIpv4MatchKey, share::flow_dns_match_key_v4);
+        assert_field!(FlowDnsIpv4MatchKey, share::flow_dns_match_key_v4, addr);
 
-        assert_size!(FlowDnsMatchKeyV6, share::flow_dns_match_key_v6);
-        assert_field!(FlowDnsMatchKeyV6, share::flow_dns_match_key_v6, addr);
+        assert_size!(FlowDnsIpv6MatchKey, share::flow_dns_match_key_v6);
+        assert_field!(FlowDnsIpv6MatchKey, share::flow_dns_match_key_v6, addr);
 
-        assert_size!(FlowDnsMatchValueV4, share::flow_dns_match_value_v4);
-        assert_field!(FlowDnsMatchValueV4, share::flow_dns_match_value_v4, mark);
-        assert_field!(FlowDnsMatchValueV4, share::flow_dns_match_value_v4, priority);
-        assert_field!(FlowDnsMatchValueV4, share::flow_dns_match_value_v4, qos);
+        assert_size!(FlowDnsIpv4MatchValue, share::flow_dns_match_value_v4);
+        assert_field!(FlowDnsIpv4MatchValue, share::flow_dns_match_value_v4, mark);
+        assert_field!(FlowDnsIpv4MatchValue, share::flow_dns_match_value_v4, priority);
+        assert_field!(FlowDnsIpv4MatchValue, share::flow_dns_match_value_v4, qos);
 
-        assert_size!(FlowDnsMatchValueV6, share::flow_dns_match_value_v6);
-        assert_field!(FlowDnsMatchValueV6, share::flow_dns_match_value_v6, mark);
-        assert_field!(FlowDnsMatchValueV6, share::flow_dns_match_value_v6, priority);
-        assert_field!(FlowDnsMatchValueV6, share::flow_dns_match_value_v6, qos);
+        assert_size!(FlowDnsIpv6MatchValue, share::flow_dns_match_value_v6);
+        assert_field!(FlowDnsIpv6MatchValue, share::flow_dns_match_value_v6, mark);
+        assert_field!(FlowDnsIpv6MatchValue, share::flow_dns_match_value_v6, priority);
+        assert_field!(FlowDnsIpv6MatchValue, share::flow_dns_match_value_v6, qos);
     }
 }

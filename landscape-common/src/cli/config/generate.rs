@@ -170,9 +170,9 @@ mod tests {
         cli::config::{DEFAULT_LAN_IP, DEFAULT_PPPD_IFACE, DEFAULT_PPPOE_MTU, LanIpv6Mode},
         domain::lan::ipv6::PrefixParentSource,
         domain::lan::network::LanNetworkMode,
-        domain::static_nat::{config::StaticMapPair, config4::StaticNatV4Target},
+        domain::static_nat::{config::StaticMapPair, config4::StaticNat4Target},
         domain::wan::{
-            link::{WanLinkKind, WanLinkV4Model, WanLinkVlanConfig},
+            link::{WanLinkIpv4Model, WanLinkKind, WanLinkVlanConfig},
             pppd::PPPoEPlugin,
         },
     };
@@ -212,7 +212,7 @@ mod tests {
         assert!(link.session.v4.enable);
         assert!(matches!(
             &link.session.v4.model,
-            WanLinkV4Model::DhcpClient { default_router: true, .. }
+            WanLinkIpv4Model::DhcpClient { default_router: true, .. }
         ));
 
         assert_eq!(init.lan_networks.len(), 1);
@@ -478,7 +478,7 @@ mod tests {
                 StaticMapPair { wan_port: 6443, lan_port: 16443 }
             ]
         );
-        assert_eq!(mapping.lan_target, Some(StaticNatV4Target::Local));
+        assert_eq!(mapping.lan_target, Some(StaticNat4Target::Local));
         assert_eq!(mapping.l4_protocols, vec![6]);
     }
 
@@ -602,7 +602,7 @@ mod tests {
         assert_eq!(init.wan_links.len(), 1);
         let link = &init.wan_links[0];
         assert!(!link.session.v4.enable);
-        assert!(matches!(link.session.v4.model, WanLinkV4Model::Nothing));
+        assert!(matches!(link.session.v4.model, WanLinkIpv4Model::Nothing));
         assert!(link.nat.enable);
         assert_eq!(init.route_wans.len(), 1);
         assert_eq!(init.route_wans[0].iface_name, "eth0");
@@ -684,7 +684,7 @@ mod tests {
         args.wan_gateway = Some(Ipv4Addr::new(203, 0, 113, 1));
         let init = args.build_init_config().unwrap();
         match &init.wan_links[0].session.v4.model {
-            WanLinkV4Model::Static { ipv4, ipv4_mask, default_router_ip, .. } => {
+            WanLinkIpv4Model::Static { ipv4, ipv4_mask, default_router_ip, .. } => {
                 assert_eq!(*ipv4, Some(Ipv4Addr::new(203, 0, 113, 2)));
                 assert_eq!(*ipv4_mask, Some(24));
                 assert_eq!(*default_router_ip, Some(Ipv4Addr::new(203, 0, 113, 1)));
@@ -706,7 +706,7 @@ mod tests {
         let link = &init.wan_links[0];
         assert!(link.mss.enable, "pppoe defaults to mss-clamp");
         assert!(link.session.v4.enable);
-        assert!(matches!(link.session.v4.model, WanLinkV4Model::Ipcp { default_router: true }));
+        assert!(matches!(link.session.v4.model, WanLinkIpv4Model::Ipcp { default_router: true }));
         match &link.session.kind {
             WanLinkKind::PppoeNative { username, password, requested_mru, ac_name, .. } => {
                 assert_eq!(username, "user");
@@ -755,7 +755,7 @@ mod tests {
         let link = &init.wan_links[0];
         assert_eq!(link.attach_iface_name, "eth0");
         assert!(link.session.v4.enable);
-        assert!(matches!(link.session.v4.model, WanLinkV4Model::Ipcp { default_router: true }));
+        assert!(matches!(link.session.v4.model, WanLinkIpv4Model::Ipcp { default_router: true }));
         match &link.session.kind {
             WanLinkKind::Pppd { ppp_iface_name, peer_id, password, plugin, .. } => {
                 assert_eq!(ppp_iface_name, DEFAULT_PPPD_IFACE);

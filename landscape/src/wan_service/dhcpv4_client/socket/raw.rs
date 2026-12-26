@@ -1,4 +1,4 @@
-use landscape_common::net_proto::udp::dhcp::DhcpV4Message;
+use landscape_common::net_proto::udp::dhcp::Dhcpv4Message;
 use landscape_ebpf::chain::wan_ctrl::{CtrlFrame, CtrlKind, CtrlSubGuard, VlanEncap, WanCtrlHub};
 use libc::{AF_PACKET, SOCK_CLOEXEC, SOCK_NONBLOCK, SOCK_RAW};
 use socket2::{SockAddr, Socket};
@@ -66,7 +66,7 @@ impl RawPacketSocket {
 
     pub(crate) async fn send_dhcp_packet(
         &self,
-        msg: &DhcpV4Message,
+        msg: &Dhcpv4Message,
         dest_ip: Ipv4Addr,
     ) -> io::Result<()> {
         let plain = build_raw_frame(

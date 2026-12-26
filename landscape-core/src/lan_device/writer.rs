@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 use landscape_common::event::hub::{
-    EnrolledDeviceEvent, IPv4AssignEvent, IPv6AssignEvent, LanDeviceChange, LanDeviceEvent,
+    EnrolledDeviceEvent, Ipv4AssignEvent, Ipv6AssignEvent, LanDeviceChange, LanDeviceEvent,
     LanDiscoveryEvent, LanDiscoverySource,
 };
 use landscape_common::net::MacAddr;
@@ -16,7 +16,7 @@ use landscape_common::utils::time::get_f64_timestamp;
 use uuid::Uuid;
 
 use super::entry::{
-    AddressSourceV4, AddressSourceV6, DhcpLeaseTimes, LanDeviceEntry, ipv6_interface_id,
+    DhcpLeaseTimes, Ipv4AddressSource, Ipv6AddressSource, LanDeviceEntry, ipv6_interface_id,
 };
 use super::{ANONYMOUS_TTL_MS, DEVICE_ID_REANCHOR_IDLE_MS, LanDeviceDirectory};
 
@@ -126,7 +126,7 @@ impl LanDeviceDirectory {
     /// the address belongs to a different entry, a weaker claim is rejected
     /// (`false`), equal or stronger claims move the address over. Self-claims
     /// always succeed. A missing owner source (stale index) counts as weakest.
-    fn claim_ipv4(&self, id: Uuid, ip: Ipv4Addr, source: AddressSourceV4) -> bool {
+    fn claim_ipv4(&self, id: Uuid, ip: Ipv4Addr, source: Ipv4AddressSource) -> bool {
         let owner = self.by_ipv4.get(&ip).map(|r| *r.value()).filter(|owner| *owner != id);
         if let Some(owner) = owner {
             let owner_rank =
@@ -158,7 +158,7 @@ impl LanDeviceDirectory {
     /// Claims `ip` for entry `id` under evidence-strength arbitration; see
     /// [`Self::claim_ipv4`]. The owner's rank is per-address (an entry may
     /// hold addresses of different strengths).
-    fn claim_ipv6(&self, id: Uuid, ip: Ipv6Addr, source: AddressSourceV6) -> bool {
+    fn claim_ipv6(&self, id: Uuid, ip: Ipv6Addr, source: Ipv6AddressSource) -> bool {
         let owner = self.by_ipv6.get(&ip).map(|r| *r.value()).filter(|owner| *owner != id);
         if let Some(owner) = owner {
             let owner_rank = self
@@ -369,10 +369,10 @@ impl LanDeviceDirectory {
 
                 match new.ipv4 {
                     Some(ip) => {
-                        self.claim_ipv4(id, ip, AddressSourceV4::Static);
+                        self.claim_ipv4(id, ip, Ipv4AddressSource::Static);
                     }
                     None => {
-                        if let Some((ip, AddressSourceV4::Static)) =
+                        if let Some((ip, Ipv4AddressSource::Static)) =
                             current_ipv4(&self.entries, &id)
                         {
                             self.release_ipv4(&id, ip);
@@ -393,10 +393,10 @@ impl LanDeviceDirectory {
                     match new.ipv4 {
                         Some(ip) => {
                             e.ipv4 = Some(ip);
-                            e.ipv4_source = Some(AddressSourceV4::Static);
+                            e.ipv4_source = Some(Ipv4AddressSource::Static);
                         }
                         None => {
-                            if e.ipv4_source == Some(AddressSourceV4::Static) {
+                            if e.ipv4_source == Some(Ipv4AddressSource::Static) {
                                 e.ipv4 = None;
                                 e.ipv4_source = None;
                             }
@@ -419,7 +419,7 @@ impl LanDeviceDirectory {
                 // Release enrolled-only data; observed leases/SLAAC stay so
                 // the (now anonymous) device remains visible on the LAN.
                 self.claim_hostname(&id, None, false);
-                if let Some((ip, AddressSourceV4::Static)) = current_ipv4(&self.entries, &id) {
+                if let Some((ip, Ipv4AddressSource::Static)) = current_ipv4(&self.entries, &id) {
                     self.release_ipv4(&id, ip);
                 }
                 let static_v6: Vec<Ipv6Addr> = self
@@ -428,7 +428,7 @@ impl LanDeviceDirectory {
                     .map(|e| {
                         e.ipv6_addrs
                             .iter()
-                            .filter(|(_, s)| **s == AddressSourceV6::Static)
+                            .filter(|(_, s)| **s == Ipv6AddressSource::Static)
                             .map(|(ip, _)| *ip)
                             .collect()
                     })
@@ -448,9 +448,9 @@ impl LanDeviceDirectory {
         }
     }
 
-    pub(super) fn apply_ipv4_event(&self, event: IPv4AssignEvent) {
+    pub(super) fn apply_ipv4_event(&self, event: Ipv4AssignEvent) {
         match event {
-            IPv4AssignEvent::Allocated(info) => {
+            Ipv4AssignEvent::Allocated(info) => {
                 let id = self.resolve_or_create_by_mac(info.mac);
                 // Bind the enrolled identity before committing addresses, so
                 // the `Addresses` change event already carries the device_id
@@ -461,19 +461,20 @@ impl LanDeviceDirectory {
                 // An enrolled static IPv4 wins over DHCP observations for the
                 // same device (parity with the old hostname registry).
                 let current = current_ipv4(&self.entries, &id);
-                let static_conflict = current
-                    .is_some_and(|(ip, source)| source == AddressSourceV4::Static && ip != info.ip);
+                let static_conflict = current.is_some_and(|(ip, source)| {
+                    source == Ipv4AddressSource::Static && ip != info.ip
+                });
                 if !static_conflict {
-                    let claimed = self.claim_ipv4(id, info.ip, AddressSourceV4::Lease);
+                    let claimed = self.claim_ipv4(id, info.ip, Ipv4AddressSource::Lease);
                     let keep_static = current.is_some_and(|(ip, source)| {
-                        source == AddressSourceV4::Static && ip == info.ip
+                        source == Ipv4AddressSource::Static && ip == info.ip
                     });
                     let now = get_f64_timestamp();
                     self.update_entry(&id, |e| {
                         e.mac = Some(info.mac);
                         if claimed && !keep_static {
                             e.ipv4 = Some(info.ip);
-                            e.ipv4_source = Some(AddressSourceV4::Lease);
+                            e.ipv4_source = Some(Ipv4AddressSource::Lease);
                         }
                         e.iface_name = Some(info.iface_name.clone());
                         e.last_active = now;
@@ -506,7 +507,7 @@ impl LanDeviceDirectory {
                     self.claim_hostname(&id, Some(hostname), false);
                 }
             }
-            IPv4AssignEvent::Expired(info) => {
+            Ipv4AssignEvent::Expired(info) => {
                 let Some(id) = self.by_mac.get(&info.mac).map(|r| *r.value()) else { return };
                 self.release_ipv4(&id, info.ip);
                 if let Some(hostname) =
@@ -534,16 +535,16 @@ impl LanDeviceDirectory {
         }
     }
 
-    pub(super) fn apply_ipv6_event(&self, event: IPv6AssignEvent) {
+    pub(super) fn apply_ipv6_event(&self, event: Ipv6AssignEvent) {
         match event {
-            IPv6AssignEvent::Allocated(info) => {
+            Ipv6AssignEvent::Allocated(info) => {
                 let id = self.resolve_or_create_by_mac(info.mac);
                 if let Some(device_id) = info.device_id {
                     self.set_device_id(&id, device_id);
                 }
                 let suffix = self.entries.get(&id).and_then(|e| e.enrolled_ipv6_suffix);
                 for addr in &info.ips {
-                    let source = AddressSourceV6::from_event(addr.source, suffix, addr.ip);
+                    let source = Ipv6AddressSource::from_event(addr.source, suffix, addr.ip);
                     if self.claim_ipv6(id, addr.ip, source) {
                         self.update_entry(&id, |e| {
                             e.ipv6_addrs.insert(addr.ip, source);
@@ -556,7 +557,7 @@ impl LanDeviceDirectory {
                     e.last_active = get_f64_timestamp();
                 });
             }
-            IPv6AssignEvent::Expired(info) => {
+            Ipv6AssignEvent::Expired(info) => {
                 let Some(id) = self.by_mac.get(&info.mac).map(|r| *r.value()) else { return };
                 for addr in &info.ips {
                     self.by_ipv6.remove_if(&addr.ip, |_, owner| *owner == id);
@@ -565,7 +566,7 @@ impl LanDeviceDirectory {
                     });
                 }
             }
-            IPv6AssignEvent::Flush(info) => {
+            Ipv6AssignEvent::Flush(info) => {
                 let id = self.resolve_or_create_by_mac(info.mac);
                 if let Some(device_id) = info.device_id {
                     self.set_device_id(&id, device_id);
@@ -581,7 +582,7 @@ impl LanDeviceDirectory {
                 }
                 self.update_entry(&id, |e| e.ipv6_addrs.clear());
                 for addr in &info.ips {
-                    let source = AddressSourceV6::from_event(addr.source, suffix, addr.ip);
+                    let source = Ipv6AddressSource::from_event(addr.source, suffix, addr.ip);
                     if self.claim_ipv6(id, addr.ip, source) {
                         self.update_entry(&id, |e| {
                             e.ipv6_addrs.insert(addr.ip, source);
@@ -628,20 +629,20 @@ impl LanDeviceDirectory {
                 // refreshes activity, but never displaces another entry's
                 // lease/static address (rank arbitration in `claim_ipv4`).
                 if current_ipv4(&self.entries, &id).is_none()
-                    && self.claim_ipv4(id, ip, AddressSourceV4::Arp)
+                    && self.claim_ipv4(id, ip, Ipv4AddressSource::Arp)
                 {
                     self.update_entry(&id, |e| {
                         e.ipv4 = Some(ip);
-                        e.ipv4_source = Some(AddressSourceV4::Arp);
+                        e.ipv4_source = Some(Ipv4AddressSource::Arp);
                     });
                 }
             }
             IpAddr::V6(ip) => {
                 let known =
                     self.entries.get(&id).map(|e| e.ipv6_addrs.contains_key(&ip)).unwrap_or(false);
-                if !known && self.claim_ipv6(id, ip, AddressSourceV6::Slaac) {
+                if !known && self.claim_ipv6(id, ip, Ipv6AddressSource::Slaac) {
                     self.update_entry(&id, |e| {
-                        e.ipv6_addrs.insert(ip, AddressSourceV6::Slaac);
+                        e.ipv6_addrs.insert(ip, Ipv6AddressSource::Slaac);
                     });
                 }
             }
@@ -720,6 +721,6 @@ impl LanDeviceDirectory {
 fn current_ipv4(
     entries: &DashMap<Uuid, Arc<LanDeviceEntry>>,
     id: &Uuid,
-) -> Option<(Ipv4Addr, AddressSourceV4)> {
+) -> Option<(Ipv4Addr, Ipv4AddressSource)> {
     entries.get(id).and_then(|e| e.ipv4.zip(e.ipv4_source))
 }

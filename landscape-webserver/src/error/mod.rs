@@ -20,7 +20,7 @@ use landscape_common::domain::geo::GeoError;
 use landscape_common::domain::iface::IfaceError;
 use landscape_common::domain::init::InitConfigError;
 use landscape_common::domain::lan::dhcpv4::DhcpError;
-use landscape_common::domain::lan::ipv6::LanIPv6Error;
+use landscape_common::domain::lan::ipv6::LanIpv6Error;
 use landscape_common::domain::static_nat::error::StaticNatError;
 use landscape_common::domain::wan::firewall::FirewallError;
 use landscape_common::domain::wan::link::WanLinkError;
@@ -102,7 +102,7 @@ define_landscape_api_error! {
     Firewall(FirewallError),
     WanLink(WanLinkError),
     Dhcp(DhcpError),
-    LanIPv6(LanIPv6Error),
+    LanIPv6(LanIpv6Error),
     Geo(GeoError),
     Iface(IfaceError),
     StaticNat(StaticNatError),
@@ -148,7 +148,7 @@ mod tests {
     use landscape_common::domain::flow::FlowRuleError;
     use landscape_common::domain::gateway::{GatewayRuleConfigError, GatewayServiceError};
     use landscape_common::domain::geo::{GeoConfigError, GeoError};
-    use landscape_common::domain::lan::ipv6::{LanIPv6ConfigError, LanIPv6Error};
+    use landscape_common::domain::lan::ipv6::{LanIpv6ConfigError, LanIpv6Error};
     use landscape_common::domain::static_nat::error::StaticNatError;
 
     #[tokio::test]
@@ -273,7 +273,7 @@ mod tests {
             LandscapeApiError::Ddns(DdnsError::Database(DbError::Conflict)),
             LandscapeApiError::FlowRule(FlowRuleError::Database(DbError::Conflict)),
             LandscapeApiError::StaticNat(StaticNatError::Database(DbError::Conflict)),
-            LandscapeApiError::LanIPv6(LanIPv6Error::Database(DbError::Conflict)),
+            LandscapeApiError::LanIPv6(LanIpv6Error::Database(DbError::Conflict)),
             LandscapeApiError::DnsProviderProfile(DnsProviderProfileError::Database(
                 DbError::Conflict,
             )),
@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn nested_lan_ipv6_config_error_preserves_id_and_status() {
         let e =
-            LandscapeApiError::LanIPv6(LanIPv6Error::Config(LanIPv6ConfigError::ConfigConflict));
+            LandscapeApiError::LanIPv6(LanIpv6Error::Config(LanIpv6ConfigError::ConfigConflict));
         assert_eq!(e.error_id(), "lan_ipv6.config_conflict");
         assert_eq!(e.http_status(), StatusCode::CONFLICT);
     }
@@ -391,7 +391,7 @@ mod tests {
             ),
             (
                 LandscapeApiError::ServiceConfig(ServiceConfigError::LanIpv6(
-                    LanIPv6ConfigError::DuplicateGroupId { group_id: "g1".to_string() },
+                    LanIpv6ConfigError::DuplicateGroupId { group_id: "g1".to_string() },
                 )),
                 "lan_ipv6.duplicate_group_id",
                 StatusCode::UNPROCESSABLE_ENTITY,

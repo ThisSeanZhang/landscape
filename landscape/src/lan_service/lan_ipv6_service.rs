@@ -1,11 +1,11 @@
 use landscape_common::concurrency::{spawn_task, task_label};
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::ConfigStore as LandscapeDBStore;
-use landscape_common::domain::lan::ipv6::dataplane::Ip6DaoFilterDataplane;
-use landscape_common::domain::lan::ipv6::{IPv6ServiceMode, LanIPv6ServiceConfigV2};
+use landscape_common::domain::lan::ipv6::dataplane::Ipv6DaoFilterDataplane;
+use landscape_common::domain::lan::ipv6::{Ipv6ServiceMode, LanIpv6ServiceConfig};
 use landscape_common::event::hub::{
     EnrolledDeviceEvent, EnrolledDeviceEventReader, IAPrefixEvent, IAPrefixEventReader,
-    IPv6AssignEvent, IPv6AssignEventSender, IPv6AssignInfo,
+    Ipv6AssignEvent, Ipv6AssignEventSender, Ipv6AssignInfo,
 };
 use landscape_common::net::MacAddr;
 use landscape_common::service::controller::ConfigStoreServiceController;
@@ -14,7 +14,7 @@ use landscape_common::service::manager::ServiceStarterTrait;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_core::pd_prefix::IAPrefixMap;
 use landscape_database::enrolled_device::repository::EnrolledDeviceRepository;
-use landscape_database::lan_ipv6_v2::repository::LanIPv6V2ServiceRepository;
+use landscape_database::lan_ipv6::repository::LanIpv6ServiceRepository;
 use landscape_database::lan_network::repository::LanNetworkRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
 use std::sync::Arc;
@@ -29,7 +29,7 @@ use crate::sys_service::route::IpRouteService;
 use dashmap::DashMap;
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 
-use landscape_ebpf::chain::ip6_dao_event::{Ip6DaoEvent, Ip6DaoEventSource};
+use landscape_ebpf::chain::ip6_dao_event::{Ipv6DaoEvent, Ipv6DaoEventSource};
 
 mod mac_link_map;
 pub use self::mac_link_map::{MacLinkMapCache, start_periodic_scan};
@@ -42,34 +42,34 @@ struct ActiveLanBindings {
 }
 
 #[derive(Clone)]
-pub struct LanIPv6Service {
+pub struct LanIpv6Service {
     route_service: IpRouteService,
     prefix_map: IAPrefixMap,
     networks: LanNetworkRepository,
     enrolled_device_store: EnrolledDeviceRepository,
-    ipv6_assign_sender: IPv6AssignEventSender,
+    ipv6_assign_sender: Ipv6AssignEventSender,
     status_map: Arc<DashMap<Uuid, ActiveLanBindings>>,
     per_iface_txs: Arc<DashMap<String, watch::Sender<()>>>,
     mac_link_map_cache: Arc<MacLinkMapCache>,
     mac_binding: Arc<dyn MacBindingDataplane>,
     /// Standalone DAD observer filter; `None` when the ringbuf consumer is
     /// not running (attaching the filter without a consumer is pure overhead).
-    dao_filter: Option<Arc<dyn Ip6DaoFilterDataplane>>,
+    dao_filter: Option<Arc<dyn Ipv6DaoFilterDataplane>>,
     /// Per-ifindex channel to the DAD learning consumer of each running server.
-    dao_event_senders: Arc<DashMap<u32, mpsc::Sender<Ip6DaoEvent>>>,
+    dao_event_senders: Arc<DashMap<u32, mpsc::Sender<Ipv6DaoEvent>>>,
 }
 
-impl LanIPv6Service {
+impl LanIpv6Service {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         route_service: IpRouteService,
         prefix_map: IAPrefixMap,
         networks: LanNetworkRepository,
         enrolled_device_store: EnrolledDeviceRepository,
-        ipv6_assign_sender: IPv6AssignEventSender,
+        ipv6_assign_sender: Ipv6AssignEventSender,
         mac_link_map_cache: Arc<MacLinkMapCache>,
         mac_binding: Arc<dyn MacBindingDataplane>,
-        dao_filter: Option<Arc<dyn Ip6DaoFilterDataplane>>,
+        dao_filter: Option<Arc<dyn Ipv6DaoFilterDataplane>>,
     ) -> Self {
         Self {
             route_service,
@@ -90,8 +90,8 @@ impl LanIPv6Service {
 /// Inner DAD dispatch loop: forwards events from `rx` to the per-iface
 /// senders registered in `dao_event_senders`. Runs until the channel closes.
 async fn run_dad_dispatcher(
-    mut rx: mpsc::Receiver<Ip6DaoEvent>,
-    dao_event_senders: Arc<DashMap<u32, mpsc::Sender<Ip6DaoEvent>>>,
+    mut rx: mpsc::Receiver<Ipv6DaoEvent>,
+    dao_event_senders: Arc<DashMap<u32, mpsc::Sender<Ipv6DaoEvent>>>,
 ) {
     while let Some(ev) = rx.recv().await {
         match dao_event_senders.get(&ev.ifindex) {
@@ -116,8 +116,8 @@ async fn run_dad_dispatcher(
 /// Supervisor keeping the per-ifindex DAD dispatcher and the ringbuf consumer
 /// alive: on task death it re-attaches a fresh channel / rebuilds the consumer.
 async fn supervise_dad_dispatcher(
-    source: Arc<Ip6DaoEventSource>,
-    dao_event_senders: Arc<DashMap<u32, mpsc::Sender<Ip6DaoEvent>>>,
+    source: Arc<Ipv6DaoEventSource>,
+    dao_event_senders: Arc<DashMap<u32, mpsc::Sender<Ipv6DaoEvent>>>,
 ) {
     let shutdown = source.cancelled();
     loop {
@@ -166,10 +166,10 @@ async fn supervise_dad_dispatcher(
 }
 
 #[async_trait::async_trait]
-impl ServiceStarterTrait for LanIPv6Service {
-    type Config = LanIPv6ServiceConfigV2;
+impl ServiceStarterTrait for LanIpv6Service {
+    type Config = LanIpv6ServiceConfig;
 
-    async fn start(&self, config: LanIPv6ServiceConfigV2) -> ServiceHandle {
+    async fn start(&self, config: LanIpv6ServiceConfig) -> ServiceHandle {
         let service_status = ServiceHandle::new();
         let Ok(lan) = self.networks.resolve_interface(config.lan_network_id).await else {
             tracing::warn!(network = %config.lan_network_id, "LAN network unavailable");
@@ -215,12 +215,12 @@ impl ServiceStarterTrait for LanIPv6Service {
             let dhcpv6_enabled = config.config.dhcpv6.as_ref().is_some_and(|c| c.enable);
 
             match mode {
-                IPv6ServiceMode::Slaac => {
+                Ipv6ServiceMode::Slaac => {
                     if dhcpv6_enabled {
                         tracing::warn!("Slaac mode selected but DHCPv6 enabled; disabling DHCPv6");
                     }
                 }
-                IPv6ServiceMode::Stateful | IPv6ServiceMode::SlaacDhcpv6 => {
+                Ipv6ServiceMode::Stateful | Ipv6ServiceMode::SlaacDhcpv6 => {
                     if !dhcpv6_enabled {
                         tracing::error!("{:?} mode but DHCPv6 not enabled", mode);
                         service_status.just_change_status(ServiceStatus::Failed);
@@ -245,9 +245,9 @@ impl ServiceStarterTrait for LanIPv6Service {
             let icmp_ad_interval = config.config.icmp_ad_interval();
 
             let mut ra_flags_raw: u8 = config.config.ra_flag.into();
-            let ra_autonomous = mode != IPv6ServiceMode::Stateful;
+            let ra_autonomous = mode != Ipv6ServiceMode::Stateful;
             // M flag: managed address configuration
-            if mode == IPv6ServiceMode::Slaac {
+            if mode == Ipv6ServiceMode::Slaac {
                 ra_flags_raw &= !0x80; // clear M flag
             } else {
                 ra_flags_raw |= 0x80; // set M flag
@@ -370,21 +370,21 @@ impl ServiceStarterTrait for LanIPv6Service {
 }
 
 #[derive(Clone)]
-pub struct LanIPv6ManagerService {
-    store: LanIPv6V2ServiceRepository,
-    service: ServiceManager<LanIPv6Service>,
+pub struct LanIpv6ManagerService {
+    store: LanIpv6ServiceRepository,
+    service: ServiceManager<LanIpv6Service>,
     #[allow(dead_code)]
     mac_link_map_cache: Arc<MacLinkMapCache>,
     /// Keeps the global DAD ringbuf consumer alive (Arc refcount only).
     #[allow(dead_code)]
-    dao_event_source: Option<Arc<Ip6DaoEventSource>>,
+    dao_event_source: Option<Arc<Ipv6DaoEventSource>>,
 }
 
 #[async_trait::async_trait]
-impl ConfigStoreController for LanIPv6ManagerService {
+impl ConfigStoreController for LanIpv6ManagerService {
     type Id = uuid::Uuid;
-    type Config = LanIPv6ServiceConfigV2;
-    type Store = LanIPv6V2ServiceRepository;
+    type Config = LanIpv6ServiceConfig;
+    type Store = LanIpv6ServiceRepository;
 
     fn get_store(&self) -> &Self::Store {
         &self.store
@@ -395,15 +395,15 @@ impl ConfigStoreController for LanIPv6ManagerService {
     }
 }
 
-impl ConfigStoreServiceController for LanIPv6ManagerService {
-    type H = LanIPv6Service;
+impl ConfigStoreServiceController for LanIpv6ManagerService {
+    type H = LanIpv6Service;
 
     fn get_service(&self) -> &ServiceManager<Self::H> {
         &self.service
     }
 }
 
-impl LanIPv6ManagerService {
+impl LanIpv6ManagerService {
     #[allow(clippy::too_many_arguments)]
     pub async fn new(
         store_service: LandscapeDBServiceProvider,
@@ -411,12 +411,12 @@ impl LanIPv6ManagerService {
         mut prefix_update_tx: IAPrefixEventReader,
         route_service: IpRouteService,
         prefix_map: IAPrefixMap,
-        ipv6_assign_sender: IPv6AssignEventSender,
+        ipv6_assign_sender: Ipv6AssignEventSender,
         mac_binding: Arc<dyn MacBindingDataplane>,
-        dao_event_source: Option<Arc<Ip6DaoEventSource>>,
-        dao_filter: Arc<dyn Ip6DaoFilterDataplane>,
+        dao_event_source: Option<Arc<Ipv6DaoEventSource>>,
+        dao_filter: Arc<dyn Ipv6DaoFilterDataplane>,
     ) -> Self {
-        let store = store_service.lan_ipv6_v2_service_store();
+        let store = store_service.lan_ipv6_service_store();
         let enrolled_device_store = store_service.enrolled_device_store();
         let prefix_map_for_starter = prefix_map.clone();
 
@@ -428,7 +428,7 @@ impl LanIPv6ManagerService {
         // events nobody reads (the ringbuf silently drops them when full).
         let dao_filter = dao_event_source.clone().map(|_| dao_filter);
 
-        let server_starter = LanIPv6Service::new(
+        let server_starter = LanIpv6Service::new(
             route_service,
             prefix_map_for_starter,
             store_service.lan_network_store(),
@@ -495,7 +495,7 @@ impl LanIPv6ManagerService {
                             let mut s = active.status.lock().await;
                             let r = s.update_device_binding(d.mac, if add { d.ipv6 } else { None });
                             s.trigger_reconfigure_for_changes(&r);
-                            let _ = ipv6_assign_sender.try_send(IPv6AssignEvent::Flush(IPv6AssignInfo {
+                            let _ = ipv6_assign_sender.try_send(Ipv6AssignEvent::Flush(Ipv6AssignInfo {
                                 iface_name: active.iface_name, mac: d.mac,
                                 ips: s.all_assigned_addrs_for_mac(&d.mac), device_id: add.then_some(d.id),
                             }));
@@ -518,13 +518,13 @@ impl LanIPv6ManagerService {
 mod tests {
     use super::*;
 
-    fn sample_event(ifindex: u32, ip: u8) -> Ip6DaoEvent {
-        Ip6DaoEvent { ifindex, ip: [ip; 16], mac: [1; 6], __pad: [0; 6] }
+    fn sample_event(ifindex: u32, ip: u8) -> Ipv6DaoEvent {
+        Ipv6DaoEvent { ifindex, ip: [ip; 16], mac: [1; 6], __pad: [0; 6] }
     }
 
     #[tokio::test]
     async fn dad_dispatcher_forwards_to_matching_ifindex() {
-        let senders: Arc<DashMap<u32, mpsc::Sender<Ip6DaoEvent>>> = Arc::new(DashMap::new());
+        let senders: Arc<DashMap<u32, mpsc::Sender<Ipv6DaoEvent>>> = Arc::new(DashMap::new());
         let (tx, mut rx) = mpsc::channel(8);
         senders.insert(6, tx);
         let (in_tx, in_rx) = mpsc::channel(8);
@@ -540,7 +540,7 @@ mod tests {
 
     #[tokio::test]
     async fn dad_dispatcher_drops_unknown_ifindex() {
-        let senders: Arc<DashMap<u32, mpsc::Sender<Ip6DaoEvent>>> = Arc::new(DashMap::new());
+        let senders: Arc<DashMap<u32, mpsc::Sender<Ipv6DaoEvent>>> = Arc::new(DashMap::new());
         let (in_tx, in_rx) = mpsc::channel(8);
 
         let dispatch = tokio::spawn(run_dad_dispatcher(in_rx, senders));
@@ -554,10 +554,10 @@ mod tests {
     async fn dad_dispatcher_survives_closed_per_iface_channel() {
         // A per-iface receiver that died (service restart race) must not kill
         // the dispatch loop: later events for live ifindexes still arrive.
-        let senders: Arc<DashMap<u32, mpsc::Sender<Ip6DaoEvent>>> = Arc::new(DashMap::new());
-        let (dead_tx, _dead_rx) = mpsc::channel::<Ip6DaoEvent>(8);
+        let senders: Arc<DashMap<u32, mpsc::Sender<Ipv6DaoEvent>>> = Arc::new(DashMap::new());
+        let (dead_tx, _dead_rx) = mpsc::channel::<Ipv6DaoEvent>(8);
         senders.insert(6, dead_tx);
-        let (live_tx, mut live_rx) = mpsc::channel::<Ip6DaoEvent>(8);
+        let (live_tx, mut live_rx) = mpsc::channel::<Ipv6DaoEvent>(8);
         senders.insert(7, live_tx);
         let (in_tx, in_rx) = mpsc::channel(8);
 

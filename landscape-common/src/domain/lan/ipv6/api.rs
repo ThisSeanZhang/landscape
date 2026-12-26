@@ -5,9 +5,8 @@ use uuid::Uuid;
 
 use super::config::ra_flag_default;
 use super::{
-    DHCPv6ServerConfig, IPv6ServiceMode, LanIPv6ConfigV2, LanIPv6ServiceConfigV2,
-    LanPrefixGroupConfig, NaPrefixConfig, PdPrefixRangeConfig, PrefixParentSource, RaPrefixConfig,
-    RouterFlags,
+    Dhcpv6ServerConfig, Ipv6ServiceMode, LanIpv6Config, LanIpv6ServiceConfig, LanPrefixGroupConfig,
+    NaPrefixConfig, PdPrefixRangeConfig, PrefixParentSource, RaPrefixConfig, RouterFlags,
 };
 use crate::utils::time::get_f64_timestamp;
 
@@ -103,13 +102,13 @@ impl From<ApiLanPrefixGroupConfig> for LanPrefixGroupConfig {
     }
 }
 
-/// API view of [`LanIPv6ConfigV2`].
+/// API view of [`LanIpv6Config`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct ApiLanIPv6ConfigV2 {
+pub struct ApiLanIpv6Config {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
-    pub mode: IPv6ServiceMode,
+    pub mode: Ipv6ServiceMode,
     #[serde(default = "default_lifetime")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub ad_interval: u32,
@@ -123,14 +122,14 @@ pub struct ApiLanIPv6ConfigV2 {
     pub prefix_groups: Vec<ApiLanPrefixGroupConfig>,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
-    pub dhcpv6: Option<DHCPv6ServerConfig>,
+    pub dhcpv6: Option<Dhcpv6ServerConfig>,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub rdnss_link_local_only: bool,
 }
 
-impl From<LanIPv6ConfigV2> for ApiLanIPv6ConfigV2 {
-    fn from(value: LanIPv6ConfigV2) -> Self {
+impl From<LanIpv6Config> for ApiLanIpv6Config {
+    fn from(value: LanIpv6Config) -> Self {
         Self {
             mode: value.mode,
             ad_interval: value.ad_interval,
@@ -143,8 +142,8 @@ impl From<LanIPv6ConfigV2> for ApiLanIPv6ConfigV2 {
     }
 }
 
-impl From<ApiLanIPv6ConfigV2> for LanIPv6ConfigV2 {
-    fn from(value: ApiLanIPv6ConfigV2) -> Self {
+impl From<ApiLanIpv6Config> for LanIpv6Config {
+    fn from(value: ApiLanIpv6Config) -> Self {
         Self {
             mode: value.mode,
             ad_interval: value.ad_interval,
@@ -157,20 +156,20 @@ impl From<ApiLanIPv6ConfigV2> for LanIPv6ConfigV2 {
     }
 }
 
-/// API view of [`LanIPv6ServiceConfigV2`].
+/// API view of [`LanIpv6ServiceConfig`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct ApiLanIPv6ServiceConfigV2 {
+pub struct ApiLanIpv6ServiceConfig {
     pub lan_network_id: Uuid,
     pub enable: bool,
-    pub config: ApiLanIPv6ConfigV2,
+    pub config: ApiLanIpv6Config,
     #[serde(default = "get_f64_timestamp")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,
 }
 
-impl From<LanIPv6ServiceConfigV2> for ApiLanIPv6ServiceConfigV2 {
-    fn from(value: LanIPv6ServiceConfigV2) -> Self {
+impl From<LanIpv6ServiceConfig> for ApiLanIpv6ServiceConfig {
+    fn from(value: LanIpv6ServiceConfig) -> Self {
         Self {
             lan_network_id: value.lan_network_id,
             enable: value.enable,
@@ -180,8 +179,8 @@ impl From<LanIPv6ServiceConfigV2> for ApiLanIPv6ServiceConfigV2 {
     }
 }
 
-impl From<ApiLanIPv6ServiceConfigV2> for LanIPv6ServiceConfigV2 {
-    fn from(value: ApiLanIPv6ServiceConfigV2) -> Self {
+impl From<ApiLanIpv6ServiceConfig> for LanIpv6ServiceConfig {
+    fn from(value: ApiLanIpv6ServiceConfig) -> Self {
         Self {
             lan_network_id: value.lan_network_id,
             enable: value.enable,

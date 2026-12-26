@@ -4,7 +4,7 @@ mod raw;
 use bytes::BytesMut;
 use landscape_common::domain::flow::mark::{MarkType, SocketMark};
 use landscape_common::net_proto::NetProtoCodec;
-use landscape_common::net_proto::udp::dhcp::{DhcpV4Message, try_decode_dhcpv4};
+use landscape_common::net_proto::udp::dhcp::{Dhcpv4Message, try_decode_dhcpv4};
 use landscape_ebpf::chain::wan_ctrl::{CtrlFrame, VlanEncap, WanCtrlHub};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use frame::decode_raw_frame;
 use raw::RawPacketSocket;
 
-pub(crate) struct AdaptiveDhcpV4Socket {
+pub(crate) struct AdaptiveDhcpv4Socket {
     ctrl_hub: Arc<WanCtrlHub>,
     ifindex: u32,
     vlan_encap: VlanEncap,
@@ -29,7 +29,7 @@ pub(crate) struct AdaptiveDhcpV4Socket {
     udp: Option<(Ipv4Addr, UdpSocket)>,
 }
 
-impl AdaptiveDhcpV4Socket {
+impl AdaptiveDhcpv4Socket {
     pub(crate) fn new(
         ctrl_hub: Arc<WanCtrlHub>,
         ifindex: u32,
@@ -81,7 +81,7 @@ impl AdaptiveDhcpV4Socket {
         self.udp.is_some()
     }
 
-    pub(crate) async fn send(&self, msg: &DhcpV4Message, dest_ip: Ipv4Addr) -> io::Result<()> {
+    pub(crate) async fn send(&self, msg: &Dhcpv4Message, dest_ip: Ipv4Addr) -> io::Result<()> {
         // AF_PACKET provides the link's explicit VLAN tags for broadcasts.
         // Never send a unicast request to the raw socket's broadcast MAC.
         if dest_ip.is_broadcast()
@@ -101,7 +101,7 @@ impl AdaptiveDhcpV4Socket {
         Ok(())
     }
 
-    pub(crate) async fn recv(&self) -> io::Result<DhcpV4Message> {
+    pub(crate) async fn recv(&self) -> io::Result<Dhcpv4Message> {
         // Only the channel receiver needs exclusive access. Both transports
         // must remain available to send while a receive is pending.
         let mut raw = match &self.raw {
@@ -123,7 +123,7 @@ async fn recv_packet(
     udp: Option<&UdpSocket>,
     client_port: u16,
     server_port: u16,
-) -> io::Result<DhcpV4Message> {
+) -> io::Result<Dhcpv4Message> {
     let mut udp_buf = [0u8; 2048];
     loop {
         tokio::select! {
@@ -188,11 +188,11 @@ fn update_udp(
 
 #[cfg(test)]
 mod tests {
-    use super::super::fsm::{DhcpState, DhcpV4Fsm, FsmAction, FsmEvent};
+    use super::super::fsm::{DhcpState, Dhcpv4Fsm, FsmAction, FsmEvent};
     use super::super::test_fsm::{SERVER_IP, TEST_MAC, ack_msg, server_msg};
     use super::*;
     use landscape_common::net_proto::dhcp::{
-        DhcpV4MessageType as MessageType, DhcpV4Option as DhcpOption,
+        Dhcpv4MessageType as MessageType, Dhcpv4Option as DhcpOption,
     };
     use landscape_ebpf::chain::wan_ctrl::CtrlKind;
     use std::time::Duration;
@@ -201,8 +201,8 @@ mod tests {
         pnet::datalink::interfaces().into_iter().find(|iface| iface.is_loopback()).unwrap().index
     }
 
-    async fn rebinding() -> (DhcpV4Fsm, u32) {
-        let mut fsm = DhcpV4Fsm::new(TEST_MAC, "test-host".into());
+    async fn rebinding() -> (Dhcpv4Fsm, u32) {
+        let mut fsm = Dhcpv4Fsm::new(TEST_MAC, "test-host".into());
         let DhcpState::Discovering { xid, .. } = fsm.state else { unreachable!() };
         let mut offer = server_msg(MessageType::Offer, xid);
         offer.set_yiaddr(Ipv4Addr::LOCALHOST);

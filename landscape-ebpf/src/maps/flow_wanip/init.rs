@@ -14,7 +14,7 @@ use crate::bpf_error::LdEbpfResult;
 use crate::maps::{InnerMapSpec, MapCreateSpec, ensure_pinned_map, recreate_pinned_map};
 
 use super::types::{
-    FlowIpTrieKeyV4, FlowIpTrieKeyV6, FlowIpTrieValueV4, FlowIpTrieValueV6, FlowL4RuleSet,
+    FlowIpv4TrieKey, FlowIpv4TrieValue, FlowIpv6TrieKey, FlowIpv6TrieValue, FlowL4RuleSet,
 };
 
 const FLOW_OUTER_MAX_ENTRIES: u32 = 256;
@@ -30,8 +30,8 @@ pub(crate) const FLOW_L4_RULE_MAP_PIN: &str = "flow_l4_rule_map";
 pub(crate) const EACH_FLOW_IP_TRIE_V4: InnerMapSpec = InnerMapSpec {
     map_type: MapType::LpmTrie,
     name: "each_flow_ip_trie_v4",
-    key_size: size_of::<FlowIpTrieKeyV4>() as u32,
-    value_size: size_of::<FlowIpTrieValueV4>() as u32,
+    key_size: size_of::<FlowIpv4TrieKey>() as u32,
+    value_size: size_of::<FlowIpv4TrieValue>() as u32,
     max_entries: FLOW_IP_TRIE_MAX_ENTRIES,
     map_flags: libbpf_sys::BPF_F_NO_PREALLOC,
 };
@@ -41,8 +41,8 @@ pub(crate) const EACH_FLOW_IP_TRIE_V4: InnerMapSpec = InnerMapSpec {
 pub(crate) const EACH_FLOW_IP_TRIE_V6: InnerMapSpec = InnerMapSpec {
     map_type: MapType::LpmTrie,
     name: "each_flow_ip_trie_v6",
-    key_size: size_of::<FlowIpTrieKeyV6>() as u32,
-    value_size: size_of::<FlowIpTrieValueV6>() as u32,
+    key_size: size_of::<FlowIpv6TrieKey>() as u32,
+    value_size: size_of::<FlowIpv6TrieValue>() as u32,
     max_entries: FLOW_IP_TRIE_MAX_ENTRIES,
     map_flags: libbpf_sys::BPF_F_NO_PREALLOC,
 };

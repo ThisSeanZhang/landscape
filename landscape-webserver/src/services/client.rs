@@ -5,7 +5,7 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::net::MacAddr;
 use landscape_common::net::ip::extract_real_ip;
 use landscape_common::system::client::{CallerLookupMatch, CallerLookupSource};
-use landscape_core::lan_device::{AddressSourceV4, AddressSourceV6, LanDeviceDirectory};
+use landscape_core::lan_device::{Ipv4AddressSource, Ipv6AddressSource, LanDeviceDirectory};
 use serde::Serialize;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
@@ -27,10 +27,10 @@ fn lookup_match_by_ipv4(directory: &LanDeviceDirectory, ip: Ipv4Addr) -> Option<
         mac: entry.mac,
         hostname: entry.hostname.clone(),
         source: match entry.ipv4_source {
-            Some(AddressSourceV4::Arp) => CallerLookupSource::Arp,
+            Some(Ipv4AddressSource::Arp) => CallerLookupSource::Arp,
             // Lease and static both count as managed DHCP-style assignments;
             // a missing tag (stale index) maps defensively to the same.
-            Some(AddressSourceV4::Lease) | Some(AddressSourceV4::Static) | None => {
+            Some(Ipv4AddressSource::Lease) | Some(Ipv4AddressSource::Static) | None => {
                 CallerLookupSource::DhcpV4
             }
         },
@@ -47,8 +47,8 @@ fn lookup_match_by_ipv6(directory: &LanDeviceDirectory, ip: Ipv6Addr) -> Option<
         mac: entry.mac,
         hostname: entry.hostname.clone(),
         source: match source {
-            AddressSourceV6::Slaac => CallerLookupSource::Ipv6Ra,
-            AddressSourceV6::Dhcpv6 | AddressSourceV6::Static => CallerLookupSource::DhcpV6,
+            Ipv6AddressSource::Slaac => CallerLookupSource::Ipv6Ra,
+            Ipv6AddressSource::Dhcpv6 | Ipv6AddressSource::Static => CallerLookupSource::DhcpV6,
         },
     })
 }

@@ -1,6 +1,6 @@
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import type {
-  DHCPv4ServiceConfig,
+  Dhcpv4ServiceConfig,
   ServiceStatus,
 } from "@landscape-router/types/api/schemas";
 
@@ -21,19 +21,19 @@ export async function get_all_dhcp_v4_status(): Promise<
 
 export async function get_iface_dhcp_v4_config(
   lanNetworkId: string,
-): Promise<DHCPv4ServiceConfig> {
+): Promise<Dhcpv4ServiceConfig> {
   return getDhcpV4ServiceConfig(lanNetworkId, { silent: true });
 }
 
 export async function create_dhcp_v4_config(
-  dhcp_v4_config: DHCPv4ServiceConfig,
+  dhcp_v4_config: Dhcpv4ServiceConfig,
 ): Promise<void> {
   await createDhcpV4Config(dhcp_v4_config);
 }
 
 export async function update_dhcp_v4_config(
   key: string,
-  dhcp_v4_config: DHCPv4ServiceConfig,
+  dhcp_v4_config: Dhcpv4ServiceConfig,
 ): Promise<void> {
   await updateDhcpV4Config(key, dhcp_v4_config);
 }

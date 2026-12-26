@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use landscape_common::route::{LanIPv6RouteKey, LanRouteInfo, LanRouteMode};
+use landscape_common::route::{LanIpv6RouteKey, LanRouteInfo, LanRouteMode};
 
 use super::{IpRouteService, Ipv4LanRoutesByOwner, Ipv6LanRoutesByKey, clone_locked_state};
 
@@ -115,7 +115,7 @@ impl IpRouteService {
     pub(super) fn upsert_ipv6_lan_route_by_key(
         &self,
         routes: &mut Ipv6LanRoutesByKey,
-        key: LanIPv6RouteKey,
+        key: LanIpv6RouteKey,
         route: LanRouteInfo,
     ) -> Ipv6LanRouteUpdate {
         match routes.get(&key) {
@@ -153,7 +153,7 @@ impl IpRouteService {
     pub(super) fn remove_ipv6_lan_route_by_key_inner(
         &self,
         routes: &mut Ipv6LanRoutesByKey,
-        key: &LanIPv6RouteKey,
+        key: &LanIpv6RouteKey,
     ) -> Option<LanRouteInfo> {
         let removed = routes.remove(key);
         if removed.is_some() {
@@ -180,7 +180,7 @@ impl IpRouteService {
         self.sync_ipv4_lan_update(&routes, update);
     }
 
-    pub async fn insert_ipv6_lan_route(&self, key: LanIPv6RouteKey, new_info: LanRouteInfo) {
+    pub async fn insert_ipv6_lan_route(&self, key: LanIpv6RouteKey, new_info: LanRouteInfo) {
         let mut routes = self.ipv6_lan_ifaces.write().await;
         let update = self.upsert_ipv6_lan_route_by_key(&mut routes, key, new_info);
         // Serialize publication with withdrawal: the LPM key has no interface component.
@@ -212,7 +212,7 @@ impl IpRouteService {
         }
     }
 
-    pub async fn remove_ipv6_lan_route_by_key(&self, key: &LanIPv6RouteKey) {
+    pub async fn remove_ipv6_lan_route_by_key(&self, key: &LanIpv6RouteKey) {
         let mut routes = self.ipv6_lan_ifaces.write().await;
         if let Some(removed) = self.remove_ipv6_lan_route_by_key_inner(&mut routes, key) {
             self.withdraw_ipv6_lan_route(&routes, removed);

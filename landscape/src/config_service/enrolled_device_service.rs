@@ -7,7 +7,7 @@ use landscape_common::domain::device::{
     DeviceTag, EnrolledDevice, EnrolledDeviceConfigError, EnrolledDeviceError,
 };
 use landscape_common::event::hub::{EnrolledDeviceEvent, EnrolledDeviceEventSender};
-use landscape_database::dhcp_v4_server::repository::DHCPv4ServerRepository;
+use landscape_database::dhcp_v4_server::repository::Dhcpv4ServerRepository;
 use landscape_database::enrolled_device::repository::EnrolledDeviceRepository;
 use landscape_database::enrolled_device::tag::DeviceTagRepository;
 use landscape_database::provider::LandscapeDBServiceProvider;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 pub struct EnrolledDeviceService {
     store: EnrolledDeviceRepository,
     tags: DeviceTagRepository,
-    dhcp_repo: DHCPv4ServerRepository,
+    dhcp_repo: Dhcpv4ServerRepository,
     device_sender: EnrolledDeviceEventSender,
 }
 

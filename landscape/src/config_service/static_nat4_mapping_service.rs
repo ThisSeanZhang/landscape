@@ -8,23 +8,23 @@ use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::domain::static_nat::config::StaticMapPair;
-use landscape_common::domain::static_nat::config4::{StaticNatMappingV4Config, StaticNatV4Target};
+use landscape_common::domain::static_nat::config4::{StaticNat4MappingConfig, StaticNat4Target};
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::nat::dataplane::NatDataplane;
 use landscape_common::event::hub::EnrolledDeviceEventReader;
 use landscape_common::utils::time::get_f64_timestamp;
 use landscape_database::provider::LandscapeDBServiceProvider;
-use landscape_database::static_nat_mapping_v4::repository::StaticNatMappingV4Repository;
+use landscape_database::static_nat_mapping_v4::repository::StaticNat4MappingRepository;
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct StaticNat4MappingService {
-    store: StaticNatMappingV4Repository,
+    store: StaticNat4MappingRepository,
     dataplane: Arc<dyn NatDataplane>,
     last_runtime_configs: Arc<
         std::sync::Mutex<
             Option<
-                Vec<landscape_common::domain::static_nat::config4::StaticNatMappingV4RuntimeConfig>,
+                Vec<landscape_common::domain::static_nat::config4::StaticNat4MappingRuntimeConfig>,
             >,
         >,
     >,
@@ -123,8 +123,8 @@ impl StaticNat4MappingService {
 #[async_trait::async_trait]
 impl ConfigStoreController for StaticNat4MappingService {
     type Id = Uuid;
-    type Config = StaticNatMappingV4Config;
-    type Store = StaticNatMappingV4Repository;
+    type Config = StaticNat4MappingConfig;
+    type Store = StaticNat4MappingRepository;
 
     fn get_store(&self) -> &Self::Store {
         &self.store
@@ -143,14 +143,14 @@ impl ConfigStoreController for StaticNat4MappingService {
     }
 }
 
-fn default_static_mapping_v4_rules() -> Vec<StaticNatMappingV4Config> {
+fn default_static_mapping_v4_rules() -> Vec<StaticNat4MappingConfig> {
     let mut result = Vec::with_capacity(4);
     // DHCPv4 Client
-    result.push(StaticNatMappingV4Config {
+    result.push(StaticNat4MappingConfig {
         name: None,
         wan_link_id: None,
         wan_iface_name: None,
-        lan_target: Some(StaticNatV4Target::address(Ipv4Addr::UNSPECIFIED)),
+        lan_target: Some(StaticNat4Target::address(Ipv4Addr::UNSPECIFIED)),
         l4_protocols: vec![17],
         id: Uuid::new_v4(),
         enable: true,
@@ -163,11 +163,11 @@ fn default_static_mapping_v4_rules() -> Vec<StaticNatMappingV4Config> {
     });
     #[cfg(debug_assertions)]
     {
-        result.push(StaticNatMappingV4Config {
+        result.push(StaticNat4MappingConfig {
             name: None,
             wan_link_id: None,
             wan_iface_name: None,
-            lan_target: Some(StaticNatV4Target::address(Ipv4Addr::UNSPECIFIED)),
+            lan_target: Some(StaticNat4Target::address(Ipv4Addr::UNSPECIFIED)),
             l4_protocols: vec![6, 17],
             id: Uuid::new_v4(),
             enable: true,
@@ -175,11 +175,11 @@ fn default_static_mapping_v4_rules() -> Vec<StaticNatMappingV4Config> {
             update_at: get_f64_timestamp(),
             mapping_pair_ports: vec![StaticMapPair { wan_port: 8080, lan_port: 8081 }],
         });
-        result.push(StaticNatMappingV4Config {
+        result.push(StaticNat4MappingConfig {
             name: None,
             wan_link_id: None,
             wan_iface_name: None,
-            lan_target: Some(StaticNatV4Target::address(Ipv4Addr::UNSPECIFIED)),
+            lan_target: Some(StaticNat4Target::address(Ipv4Addr::UNSPECIFIED)),
             l4_protocols: vec![6],
             id: Uuid::new_v4(),
             enable: true,
@@ -187,11 +187,11 @@ fn default_static_mapping_v4_rules() -> Vec<StaticNatMappingV4Config> {
             update_at: get_f64_timestamp(),
             mapping_pair_ports: vec![StaticMapPair { wan_port: 5173, lan_port: 5173 }],
         });
-        result.push(StaticNatMappingV4Config {
+        result.push(StaticNat4MappingConfig {
             name: None,
             wan_link_id: None,
             wan_iface_name: None,
-            lan_target: Some(StaticNatV4Target::address(Ipv4Addr::UNSPECIFIED)),
+            lan_target: Some(StaticNat4Target::address(Ipv4Addr::UNSPECIFIED)),
             l4_protocols: vec![6],
             id: Uuid::new_v4(),
             enable: true,

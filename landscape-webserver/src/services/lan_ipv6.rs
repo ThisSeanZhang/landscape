@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::controller::ConfigStoreController;
-use landscape_common::domain::lan::ipv6::LanIPv6ServiceConfigV2;
-use landscape_common::domain::lan::ipv6::api::ApiLanIPv6ServiceConfigV2;
+use landscape_common::domain::lan::ipv6::LanIpv6ServiceConfig;
+use landscape_common::domain::lan::ipv6::api::ApiLanIpv6ServiceConfig;
 use landscape_common::service::ServiceStatus;
 use landscape_common::service::controller::ConfigStoreServiceController;
 use utoipa_axum::router::OpenApiRouter;
@@ -43,11 +43,11 @@ async fn get_all_status(
     tag = "LAN IPv6",
     summary = "List LAN IPv6 configurations",
     operation_id = "get_all_lan_ipv6_configs",
-    responses((status = 200, description = "Success", body = CommonApiResp<Vec<ApiLanIPv6ServiceConfigV2>>))
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<ApiLanIpv6ServiceConfig>>))
 )]
 async fn get_all_lan_ipv6_configs(
     State(state): State<LandscapeApp>,
-) -> LandscapeApiResult<Vec<ApiLanIPv6ServiceConfigV2>> {
+) -> LandscapeApiResult<Vec<ApiLanIpv6ServiceConfig>> {
     LandscapeApiResp::success(
         state.managed.lan_ipv6_service.list().await?.into_iter().map(Into::into).collect(),
     )
@@ -60,14 +60,14 @@ async fn get_all_lan_ipv6_configs(
     summary = "Get IPv6 settings for a LAN",
     params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses(
-        (status = 200, description = "Success", body = CommonApiResp<ApiLanIPv6ServiceConfigV2>),
+        (status = 200, description = "Success", body = CommonApiResp<ApiLanIpv6ServiceConfig>),
         (status = 404, description = "Not found")
     )
 )]
 async fn get_lan_ipv6_config(
     State(state): State<LandscapeApp>,
     Path(lan_network_id): Path<uuid::Uuid>,
-) -> LandscapeApiResult<ApiLanIPv6ServiceConfigV2> {
+) -> LandscapeApiResult<ApiLanIpv6ServiceConfig> {
     LandscapeApiResp::success(
         state.managed.lan_ipv6_service.find_or_err(lan_network_id).await?.into(),
     )
@@ -78,12 +78,12 @@ async fn get_lan_ipv6_config(
     path = "/lan_ipv6",
     tag = "LAN IPv6",
     summary = "Configure IPv6 for a LAN",
-    request_body = ApiLanIPv6ServiceConfigV2,
+    request_body = ApiLanIpv6ServiceConfig,
     responses((status = 200, description = "Success"))
 )]
 async fn create_lan_ipv6_config(
     State(state): State<LandscapeApp>,
-    JsonBody(payload): JsonBody<ApiLanIPv6ServiceConfigV2>,
+    JsonBody(payload): JsonBody<ApiLanIpv6ServiceConfig>,
 ) -> LandscapeApiResult<()> {
     write_config(state, payload, WriteMode::Insert).await
 }
@@ -94,13 +94,13 @@ async fn create_lan_ipv6_config(
     params(("lan_network_id" = uuid::Uuid, Path)),
     tag = "LAN IPv6",
     summary = "Update IPv6 settings for a LAN",
-    request_body = ApiLanIPv6ServiceConfigV2,
+    request_body = ApiLanIpv6ServiceConfig,
     responses((status = 200, description = "Success"))
 )]
 async fn update_lan_ipv6_config(
     State(state): State<LandscapeApp>,
     Path(lan_network_id): Path<uuid::Uuid>,
-    JsonBody(mut payload): JsonBody<ApiLanIPv6ServiceConfigV2>,
+    JsonBody(mut payload): JsonBody<ApiLanIpv6ServiceConfig>,
 ) -> LandscapeApiResult<()> {
     payload.lan_network_id = lan_network_id;
     write_config(state, payload, WriteMode::Update).await
@@ -108,11 +108,11 @@ async fn update_lan_ipv6_config(
 
 async fn write_config(
     state: LandscapeApp,
-    payload: ApiLanIPv6ServiceConfigV2,
+    payload: ApiLanIpv6ServiceConfig,
     mode: WriteMode,
 ) -> LandscapeApiResult<()> {
     let mut applied = state.managed.lan_lifecycle.state.lock().await;
-    let config: LanIPv6ServiceConfigV2 = payload.into();
+    let config: LanIpv6ServiceConfig = payload.into();
     let pd_contexts = state.managed.wan_link_service.get_pd_prefix_contexts().await;
     config.config.validate_with_pd_context(Some(&pd_contexts))?;
 

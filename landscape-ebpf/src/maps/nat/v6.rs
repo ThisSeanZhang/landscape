@@ -1,5 +1,5 @@
 use landscape_common::domain::static_nat::config6::{
-    StaticNatMappingV6RuntimeConfig, StaticNatV6PortConfig,
+    StaticNat6MappingRuntimeConfig, StaticNat6PortConfig,
 };
 use libbpf_rs::MapCore;
 use zerocopy::IntoBytes;
@@ -8,25 +8,25 @@ use crate::bpf_error::LdEbpfResult;
 use crate::maps::{LandscapeMapPath, StaticNat6MappingKey, StaticNat6MappingValue};
 
 use super::super::RawEbpfMapEntries;
-use super::{StaticNatMappingV6Item, reconcile_raw_map, update_raw_entries};
+use super::{StaticNat6MappingItem, reconcile_raw_map, update_raw_entries};
 
-pub fn build_static_nat6_entries(configs: &[StaticNatMappingV6RuntimeConfig]) -> RawEbpfMapEntries {
+pub fn build_static_nat6_entries(configs: &[StaticNat6MappingRuntimeConfig]) -> RawEbpfMapEntries {
     let mut entries = RawEbpfMapEntries::new();
     for config in configs {
         let lan_ip = config.lan_ipv6;
         for l4_protocol in &config.l4_protocols {
             match &config.port_config {
-                StaticNatV6PortConfig::All => {
+                StaticNat6PortConfig::All => {
                     insert_static_nat6_item_entries(
                         &mut entries,
-                        StaticNatMappingV6Item { port: 0, lan_ip, l4_protocol: *l4_protocol },
+                        StaticNat6MappingItem { port: 0, lan_ip, l4_protocol: *l4_protocol },
                     );
                 }
-                StaticNatV6PortConfig::Ports { ports } => {
+                StaticNat6PortConfig::Ports { ports } => {
                     for port in ports {
                         insert_static_nat6_item_entries(
                             &mut entries,
-                            StaticNatMappingV6Item {
+                            StaticNat6MappingItem {
                                 port: *port,
                                 lan_ip,
                                 l4_protocol: *l4_protocol,
@@ -50,14 +50,14 @@ pub fn reconcile_static_nat6_entries(
 
 pub fn reconcile_static_nat6_map(
     paths: &LandscapeMapPath,
-    configs: &[StaticNatMappingV6RuntimeConfig],
+    configs: &[StaticNat6MappingRuntimeConfig],
 ) -> LdEbpfResult<()> {
     reconcile_static_nat6_entries(paths, build_static_nat6_entries(configs))
 }
 
 fn insert_static_nat6_item_entries(
     entries: &mut RawEbpfMapEntries,
-    static_mapping: StaticNatMappingV6Item,
+    static_mapping: StaticNat6MappingItem,
 ) {
     let ipv6_addr = static_mapping.lan_ip;
     let ip_bytes = ipv6_addr.to_bits().to_be_bytes();
@@ -78,7 +78,7 @@ fn insert_static_nat6_item_entries(
 pub fn add_static_nat6_mapping<T, I>(static_nat_mappings: &T, mappings: I)
 where
     T: MapCore,
-    I: IntoIterator<Item = StaticNatMappingV6Item>,
+    I: IntoIterator<Item = StaticNat6MappingItem>,
     I::IntoIter: ExactSizeIterator,
 {
     let desired = raw_static_nat6_entries_from_items(mappings);
@@ -92,7 +92,7 @@ where
 
 fn raw_static_nat6_entries_from_items<I>(mappings: I) -> RawEbpfMapEntries
 where
-    I: IntoIterator<Item = StaticNatMappingV6Item>,
+    I: IntoIterator<Item = StaticNat6MappingItem>,
 {
     let mut entries = RawEbpfMapEntries::new();
     for mapping in mappings {
@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     fn decode_single_entry(
-        config: StaticNatMappingV6RuntimeConfig,
+        config: StaticNat6MappingRuntimeConfig,
     ) -> (StaticNat6MappingKey, StaticNat6MappingValue) {
         let entries = build_static_nat6_entries(&[config]);
         assert_eq!(entries.len(), 1);
@@ -124,8 +124,8 @@ mod tests {
     #[test]
     fn suffix_only_target_uses_exact_suffix_and_zero_prefix() {
         let target = "::1234:5678".parse::<Ipv6Addr>().unwrap();
-        let (key, value) = decode_single_entry(StaticNatMappingV6RuntimeConfig {
-            port_config: StaticNatV6PortConfig::Ports { ports: vec![53] },
+        let (key, value) = decode_single_entry(StaticNat6MappingRuntimeConfig {
+            port_config: StaticNat6PortConfig::Ports { ports: vec![53] },
             lan_ipv6: target,
             l4_protocols: vec![17],
         });
@@ -139,8 +139,8 @@ mod tests {
     #[test]
     fn full_target_splits_prefix_and_suffix() {
         let target = "fd00:1234:5678:abcd::42".parse::<Ipv6Addr>().unwrap();
-        let (key, value) = decode_single_entry(StaticNatMappingV6RuntimeConfig {
-            port_config: StaticNatV6PortConfig::All,
+        let (key, value) = decode_single_entry(StaticNat6MappingRuntimeConfig {
+            port_config: StaticNat6PortConfig::All,
             lan_ipv6: target,
             l4_protocols: vec![6],
         });

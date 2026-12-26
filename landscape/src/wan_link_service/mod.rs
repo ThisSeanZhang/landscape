@@ -34,12 +34,13 @@ use landscape_common::database::store::{Change, ConfigStore};
 use landscape_common::domain::ddns::IpFamily;
 use landscape_common::domain::lan::ipv6::{PdPrefixContext, PdPrefixContextMap};
 use landscape_common::domain::wan::ipv6_pd::config::DEFAULT_EXPECTED_PD_LEN;
-use landscape_common::domain::wan::ipv6_pd::{IPV6PDPrefixStatus, LDIAPrefix};
+use landscape_common::domain::wan::ipv6_pd::{Ipv6PdPrefixStatus, LDIAPrefix};
 use landscape_common::domain::wan::link::{
     LinkState, LinkStateHandle, SectionKind, SessionIface, SessionPhase, SessionRuntime,
-    SessionState, V4Runtime, WanLinkConfig, WanLinkHealthCheckRuntimeConfig, WanLinkRuntimeConfig,
-    WanLinkRuntimeStatusStore, WanLinkSectionsSnapshot, WanLinkSectionsStatus, WanLinkStatus,
-    WanLinkStatusHandle, WanLinkStatusStore, WanLinkV4Model, WanLinkVlanConfig,
+    SessionState, WanIpv4Runtime, WanLinkConfig, WanLinkHealthCheckRuntimeConfig, WanLinkIpv4Model,
+    WanLinkRuntimeConfig, WanLinkRuntimeStatusStore, WanLinkSectionsSnapshot,
+    WanLinkSectionsStatus, WanLinkStatus, WanLinkStatusHandle, WanLinkStatusStore,
+    WanLinkVlanConfig,
 };
 use landscape_common::event::hub::iface::IfaceObserverAction;
 use landscape_common::event::hub::{IAPrefixEventSender, IfaceEventReader};
@@ -50,7 +51,7 @@ use landscape_common::service::{
 };
 use landscape_core::pd_prefix::IAPrefixMap;
 use landscape_database::provider::LandscapeDBServiceProvider;
-use landscape_database::static_nat_mapping_v4::repository::StaticNatMappingV4Repository;
+use landscape_database::static_nat_mapping_v4::repository::StaticNat4MappingRepository;
 use landscape_database::wan_link::repository::WanLinkRepository;
 use landscape_ebpf::chain::wan_ctrl::VlanEncap;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
@@ -137,7 +138,7 @@ pub struct WanLinkService {
     status_store: WanLinkStatusStore,
     runtime_status_store: WanLinkRuntimeStatusStore,
     portal_profiles: PortalProfileService,
-    static_nat4_store: StaticNatMappingV4Repository,
+    static_nat4_store: StaticNat4MappingRepository,
 }
 
 impl WanLinkService {
@@ -154,7 +155,7 @@ impl WanLinkService {
         status_store: WanLinkStatusStore,
         runtime_status_store: WanLinkRuntimeStatusStore,
         portal_profiles: PortalProfileService,
-        static_nat4_store: StaticNatMappingV4Repository,
+        static_nat4_store: StaticNat4MappingRepository,
     ) -> Self {
         Self {
             native_sessions: Default::default(),
@@ -236,7 +237,7 @@ impl ServiceStarterTrait for WanLinkService {
 
         let cfg_rx = config_tx.subscribe();
         let sections = Arc::new(WanLinkSectionsStatus::new(state_rx.clone()));
-        sections.set_v4(V4Runtime::Idle);
+        sections.set_v4(WanIpv4Runtime::Idle);
         self.runtime_status_store.install(config.id, sections.clone());
         let v4_runtime = sections.v4_slot();
         let pd_runtime = sections.pd_slot();
@@ -808,9 +809,9 @@ fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<Secti
     let acquisition = |cfg: &WanLinkConfig| {
         let mut model = cfg.session.ipv4_model();
         match &mut model {
-            WanLinkV4Model::Static { default_router, .. }
-            | WanLinkV4Model::DhcpClient { default_router, .. }
-            | WanLinkV4Model::Ipcp { default_router } => *default_router = false,
+            WanLinkIpv4Model::Static { default_router, .. }
+            | WanLinkIpv4Model::DhcpClient { default_router, .. }
+            | WanLinkIpv4Model::Ipcp { default_router } => *default_router = false,
             _ => {}
         }
         (cfg.session.v4.enable, model)
@@ -1398,7 +1399,7 @@ impl WanLinkServiceManagerService {
     }
 
     /// Keyed by the wan link uuid (stringified for the REST view).
-    pub fn get_ipv6_prefix_statuses(&self) -> HashMap<String, IPV6PDPrefixStatus> {
+    pub fn get_ipv6_prefix_statuses(&self) -> HashMap<String, Ipv6PdPrefixStatus> {
         self.prefix_map
             .get_prefix_statuses()
             .into_iter()

@@ -20,7 +20,7 @@ pub fn swap_if_changed<T: PartialEq>(slot: &ArcSwap<T>, v: T) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum DhcpV4Runtime {
+pub enum Dhcpv4Runtime {
     Discovering {
         attempts: u64,
         backoff_rounds: u32,
@@ -182,10 +182,10 @@ pub enum SessionRuntime {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "t")]
 #[serde(rename_all = "snake_case")]
-pub enum V4Runtime {
+pub enum WanIpv4Runtime {
     #[default]
     Idle,
-    Dhcp(DhcpV4Runtime),
+    Dhcp(Dhcpv4Runtime),
     Pppoe(PppoeRuntime),
     Pppd(PppdRuntime),
     Static {
@@ -196,9 +196,9 @@ pub enum V4Runtime {
     Stopped,
 }
 
-impl From<DhcpV4Runtime> for V4Runtime {
-    fn from(v: DhcpV4Runtime) -> Self {
-        V4Runtime::Dhcp(v)
+impl From<Dhcpv4Runtime> for WanIpv4Runtime {
+    fn from(v: Dhcpv4Runtime) -> Self {
+        WanIpv4Runtime::Dhcp(v)
     }
 }
 
@@ -206,7 +206,7 @@ impl From<DhcpV4Runtime> for V4Runtime {
 pub struct WanLinkSectionsStatus {
     link_state: watch::Receiver<LinkState>,
     session: Arc<ArcSwap<SessionRuntime>>,
-    v4: Arc<ArcSwap<V4Runtime>>,
+    v4: Arc<ArcSwap<WanIpv4Runtime>>,
     pd: Arc<ArcSwap<PdRuntime>>,
     nat4: Arc<ArcSwap<ServiceStatus>>,
     nat6: Arc<ArcSwap<ServiceStatus>>,
@@ -238,15 +238,15 @@ impl WanLinkSectionsStatus {
         self.session.clone()
     }
 
-    pub fn v4_slot(&self) -> Arc<ArcSwap<V4Runtime>> {
+    pub fn v4_slot(&self) -> Arc<ArcSwap<WanIpv4Runtime>> {
         self.v4.clone()
     }
 
-    pub fn set_v4(&self, v: V4Runtime) {
+    pub fn set_v4(&self, v: WanIpv4Runtime) {
         swap_if_changed(&self.v4, v);
     }
 
-    pub fn v4(&self) -> V4Runtime {
+    pub fn v4(&self) -> WanIpv4Runtime {
         (**self.v4.load()).clone()
     }
 
@@ -335,9 +335,9 @@ impl WanLinkSectionsStatus {
         WanLinkSectionsSnapshot {
             // Older v1 clients read PPP negotiation details from v4.
             v4: match &session {
-                SessionRuntime::Pppoe(ppp) => V4Runtime::Pppoe(ppp.clone()),
-                SessionRuntime::Pppd(ppp) => V4Runtime::Pppd(ppp.clone()),
-                SessionRuntime::Stopped => V4Runtime::Stopped,
+                SessionRuntime::Pppoe(ppp) => WanIpv4Runtime::Pppoe(ppp.clone()),
+                SessionRuntime::Pppd(ppp) => WanIpv4Runtime::Pppd(ppp.clone()),
+                SessionRuntime::Stopped => WanIpv4Runtime::Stopped,
                 _ => self.v4(),
             },
             session,
@@ -359,7 +359,7 @@ impl WanLinkSectionsStatus {
 pub struct WanLinkSectionsSnapshot {
     pub upstream_dns: WanUpstreamDns,
     pub session: SessionRuntime,
-    pub v4: V4Runtime,
+    pub v4: WanIpv4Runtime,
     pub pd: PdRuntime,
     pub nat4: ServiceStatus,
     pub nat6: ServiceStatus,
@@ -423,19 +423,19 @@ mod tests {
 
     #[test]
     fn swap_if_changed_keeps_arc_on_equal_value() {
-        let slot = ArcSwap::new(Arc::new(V4Runtime::Idle));
+        let slot = ArcSwap::new(Arc::new(WanIpv4Runtime::Idle));
         let before = slot.load_full();
-        swap_if_changed(&slot, V4Runtime::Idle);
+        swap_if_changed(&slot, WanIpv4Runtime::Idle);
         let after = slot.load_full();
         assert!(Arc::ptr_eq(&before, &after));
 
-        swap_if_changed(&slot, V4Runtime::Stopped);
-        assert_eq!(*slot.load_full(), V4Runtime::Stopped);
+        swap_if_changed(&slot, WanIpv4Runtime::Stopped);
+        assert_eq!(*slot.load_full(), WanIpv4Runtime::Stopped);
     }
 
     #[test]
     fn snapshot_reads_ipcp_dns_from_the_current_session() {
-        use super::super::state::{LinkStateHandle, SessionAccess, SessionIface, WanV4Lease};
+        use super::super::state::{LinkStateHandle, SessionAccess, SessionIface, WanIpv4Lease};
         let (link, rx) = LinkStateHandle::new(None);
         let sections = WanLinkSectionsStatus::new(rx);
         let local = Ipv4Addr::new(192, 0, 2, 10);
@@ -444,7 +444,7 @@ mod tests {
             SessionIface::new(3, "test0", None).with_ppp(SessionAccess::NativePppoe, local, peer);
         let dns = WanUpstreamDns::from_ipv4([peer]);
         link.session_up_with_dns(iface.clone(), None, dns.clone());
-        link.set_v4_lease(Some(WanV4Lease::new(3, local)));
+        link.set_v4_lease(Some(WanIpv4Lease::new(3, local)));
         assert_eq!(sections.snapshot().upstream_dns, dns);
         link.set_v4_lease(None);
         assert_eq!(sections.snapshot().upstream_dns, dns);
@@ -493,17 +493,19 @@ mod tests {
         let sections = WanLinkSectionsStatus::new(watch::channel(LinkState::default()).1);
         let slot = sections.v4_slot();
 
-        slot.store(Arc::new(V4Runtime::Dhcp(DhcpV4Runtime::Requesting {
+        slot.store(Arc::new(WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Requesting {
             offered_ip: Ipv4Addr::new(10, 0, 0, 2),
         })));
 
         assert_eq!(
             sections.v4(),
-            V4Runtime::Dhcp(DhcpV4Runtime::Requesting { offered_ip: Ipv4Addr::new(10, 0, 0, 2) })
+            WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Requesting {
+                offered_ip: Ipv4Addr::new(10, 0, 0, 2)
+            })
         );
 
-        sections.set_v4(V4Runtime::Stopped);
-        assert_eq!(*slot.load_full(), V4Runtime::Stopped);
+        sections.set_v4(WanIpv4Runtime::Stopped);
+        assert_eq!(*slot.load_full(), WanIpv4Runtime::Stopped);
     }
 
     #[test]
@@ -511,7 +513,7 @@ mod tests {
         let store = WanLinkRuntimeStatusStore::default();
         let id = Uuid::new_v4();
         let sections = Arc::new(WanLinkSectionsStatus::new(watch::channel(LinkState::default()).1));
-        sections.set_v4(V4Runtime::Dhcp(DhcpV4Runtime::Bound {
+        sections.set_v4(WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Bound {
             ip: Ipv4Addr::new(1, 2, 3, 4),
             prefix: 24,
             lease_secs: 3600,
@@ -521,7 +523,7 @@ mod tests {
         store.install(id, sections);
         assert_eq!(
             store.snapshots().get(&id).map(|s| s.v4.clone()),
-            Some(V4Runtime::Dhcp(DhcpV4Runtime::Bound {
+            Some(WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Bound {
                 ip: Ipv4Addr::new(1, 2, 3, 4),
                 prefix: 24,
                 lease_secs: 3600,

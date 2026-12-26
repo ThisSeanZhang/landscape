@@ -9,40 +9,40 @@ pub use dhcproto::v6;
 pub use dhcproto::{Decodable, Decoder, Encodable, Encoder};
 
 /// Unified type for DHCPv4 messages.
-pub type DhcpV4Message = v4::Message;
+pub type Dhcpv4Message = v4::Message;
 
 /// Unified type for DHCPv6 messages.
-pub type DhcpV6Message = v6::Message;
+pub type Dhcpv6Message = v6::Message;
 
 /// DHCPv4 Message Type.
-pub use v4::MessageType as DhcpV4MessageType;
+pub use v4::MessageType as Dhcpv4MessageType;
 
 /// DHCPv6 Message Type.
-pub use v6::MessageType as DhcpV6MessageType;
+pub use v6::MessageType as Dhcpv6MessageType;
 
 /// Common DHCPv4 option codes for convenience.
-pub use v4::OptionCode as DhcpV4OptionCode;
+pub use v4::OptionCode as Dhcpv4OptionCode;
 
 /// Common DHCPv6 option codes for convenience.
-pub use v6::OptionCode as DhcpV6OptionCode;
+pub use v6::OptionCode as Dhcpv6OptionCode;
 
 /// DHCPv4 Option types.
-pub use v4::DhcpOption as DhcpV4Option;
+pub use v4::DhcpOption as Dhcpv4Option;
 
 /// DHCPv6 Option types.
-pub use v6::DhcpOption as DhcpV6Option;
+pub use v6::DhcpOption as Dhcpv6Option;
 
 /// DHCPv4 Options collection.
-pub use v4::DhcpOptions as DhcpV4Options;
+pub use v4::DhcpOptions as Dhcpv4Options;
 /// DHCPv4 Flags.
-pub use v4::Flags as DhcpV4Flags;
+pub use v4::Flags as Dhcpv4Flags;
 /// DHCPv4 OpCode.
-pub use v4::Opcode as DhcpV4OpCode;
+pub use v4::Opcode as Dhcpv4OpCode;
 
 /// DHCPv6 Options collection.
-pub use v6::DhcpOptions as DhcpV6Options;
+pub use v6::DhcpOptions as Dhcpv6Options;
 
-impl NetProtoCodec for DhcpV4Message {
+impl NetProtoCodec for Dhcpv4Message {
     fn decode(src: &mut BytesMut) -> Result<Option<Self>, NetProtoError> {
         if src.is_empty() {
             return Ok(None);
@@ -69,7 +69,7 @@ impl NetProtoCodec for DhcpV4Message {
     }
 }
 
-impl NetProtoCodec for DhcpV6Message {
+impl NetProtoCodec for Dhcpv6Message {
     fn decode(src: &mut BytesMut) -> Result<Option<Self>, NetProtoError> {
         if src.is_empty() {
             return Ok(None);
@@ -90,10 +90,10 @@ impl NetProtoCodec for DhcpV6Message {
 }
 
 /// Codec for DHCPv4 messages.
-pub type DhcpV4Codec = crate::net_proto::LandscapeCodec<DhcpV4Message>;
+pub type Dhcpv4Codec = crate::net_proto::LandscapeCodec<Dhcpv4Message>;
 
 /// Codec for DHCPv6 messages.
-pub type DhcpV6Codec = crate::net_proto::LandscapeCodec<DhcpV6Message>;
+pub type Dhcpv6Codec = crate::net_proto::LandscapeCodec<Dhcpv6Message>;
 
 /// Decode a DHCPv4 message from untrusted wire bytes.
 ///
@@ -102,12 +102,12 @@ pub type DhcpV6Codec = crate::net_proto::LandscapeCodec<DhcpV6Message>;
 /// input panics instead of erroring. This wrapper rejects exactly those
 /// packets before decoding, making the decode below total in every build. In
 /// release builds the pre-check is a no-op and behavior is unchanged.
-pub fn try_decode_dhcpv4(data: &[u8]) -> Option<DhcpV4Message> {
+pub fn try_decode_dhcpv4(data: &[u8]) -> Option<Dhcpv4Message> {
     if data.len() >= 240 && !dhcpv4_options_are_safe(&data[240..]) {
         return None;
     }
     let mut decoder = Decoder::new(data);
-    <DhcpV4Message as Decodable>::decode(&mut decoder).ok()
+    <Dhcpv4Message as Decodable>::decode(&mut decoder).ok()
 }
 
 /// Option codes whose dhcproto 0.15 decoder can panic on a malformed length
@@ -192,13 +192,13 @@ fn dhcpv4_options_are_safe(_options: &[u8]) -> bool {
 }
 
 /// Default option set for a DHCPv6 Solicit (ORO + IA_PD + ReconfAccept).
-pub fn get_solicit_options() -> DhcpV6Options {
-    let mut options = DhcpV6Options::new();
+pub fn get_solicit_options() -> Dhcpv6Options {
+    let mut options = Dhcpv6Options::new();
     let oro = v6::ORO {
         opts: vec![v6::OptionCode::IAPrefix, v6::OptionCode::DomainNameServers],
     };
 
-    let iapd = v6::IAPD { id: 1, t1: 0, t2: 0, opts: DhcpV6Options::new() };
+    let iapd = v6::IAPD { id: 1, t1: 0, t2: 0, opts: Dhcpv6Options::new() };
     options.insert(v6::DhcpOption::ORO(oro));
     options.insert(v6::DhcpOption::IAPD(iapd));
     options.insert(v6::DhcpOption::ReconfAccept);
@@ -214,10 +214,10 @@ mod tests {
     /// a Discover message type and the given raw options appended verbatim, so
     /// wire bytes are exact.
     fn build_message(opts: &[(u8, Vec<u8>)]) -> Vec<u8> {
-        let header = DhcpV4Message::default();
+        let header = Dhcpv4Message::default();
         let mut buf = Vec::new();
         let mut e = Encoder::new(&mut buf);
-        <DhcpV4Message as Encodable>::encode(&header, &mut e).expect("encode header");
+        <Dhcpv4Message as Encodable>::encode(&header, &mut e).expect("encode header");
         buf.extend_from_slice(&[53, 1, MessageType::Discover.into()]);
         for (code, data) in opts {
             buf.push(*code);

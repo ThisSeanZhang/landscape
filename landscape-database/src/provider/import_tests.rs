@@ -287,7 +287,7 @@ async fn duplicate_ppp_device_names_are_rejected() {
 
 #[tokio::test]
 async fn slaac_defaults_and_global_prefix_slots_are_checked_together() {
-    use landscape_common::domain::lan::ipv6::LanIPv6ConfigError;
+    use landscape_common::domain::lan::ipv6::LanIpv6ConfigError;
     let mut cfg = InitConfig::default();
     for (vid, slot) in [(10, 1), (20, 2), (30, 2)] {
         let id = DBId::new_v4();
@@ -309,7 +309,7 @@ async fn slaac_defaults_and_global_prefix_slots_are_checked_together() {
     }
     assert!(matches!(
         Provider::validate_init_config_can_import(cfg.clone()).await,
-        Err(DbError::Validation(Error::LanIpv6(LanIPv6ConfigError::PrefixSlotOverlap(_))))
+        Err(DbError::Validation(Error::LanIpv6(LanIpv6ConfigError::PrefixSlotOverlap(_))))
     ));
     let error = Provider::prepare_init_config(cfg.clone()).await.unwrap_err().to_string();
     for index in [1, 2] {
@@ -326,6 +326,6 @@ async fn slaac_defaults_and_global_prefix_slots_are_checked_together() {
     assert!(error.to_string().contains("lan_ipv6s[2].config.ra_flag:"), "{error}");
     assert!(matches!(
         Provider::validate_init_config_can_import(cfg).await,
-        Err(DbError::Validation(Error::LanIpv6(LanIPv6ConfigError::SlaacRequiresMFlagZero)))
+        Err(DbError::Validation(Error::LanIpv6(LanIpv6ConfigError::SlaacRequiresMFlagZero)))
     ));
 }

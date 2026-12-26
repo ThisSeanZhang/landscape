@@ -15,11 +15,10 @@ pub use discovery::{
 pub use frontend_event::{FrontendEvent, FrontendEventReader};
 pub use handle::EventHubHandle;
 pub use iface::{IfaceEventReader, IfaceEventSender};
-pub use ipv4::{IPv4AssignEvent, IPv4AssignEventReader, IPv4AssignEventSender, IPv4AssignInfo};
+pub use ipv4::{Ipv4AssignEvent, Ipv4AssignEventReader, Ipv4AssignEventSender, Ipv4AssignInfo};
 pub use ipv6::{
-    IAPrefixEvent, IAPrefixEventReader, IAPrefixEventSender, IPv6AssignEvent,
-    IPv6AssignEventReader, IPv6AssignEventSender, IPv6AssignInfo, IPv6AssignSource,
-    Ipv6AssignAddress,
+    IAPrefixEvent, IAPrefixEventReader, IAPrefixEventSender, Ipv6AssignAddress, Ipv6AssignEvent,
+    Ipv6AssignEventReader, Ipv6AssignEventSender, Ipv6AssignInfo, Ipv6AssignSource,
 };
 pub use lan_device::{LanDeviceChange, LanDeviceEvent, LanDeviceEventReader, LanDeviceEventSender};
 pub use route::{
@@ -64,15 +63,15 @@ pub struct EventHub {
     device_broadcast_rx: broadcast::Receiver<EnrolledDeviceEvent>,
     device_mpsc_tx: mpsc::Sender<EnrolledDeviceEvent>,
 
-    ipv4_rx: mpsc::Receiver<IPv4AssignEvent>,
-    ipv4_broadcast_tx: broadcast::Sender<IPv4AssignEvent>,
-    ipv4_broadcast_rx: broadcast::Receiver<IPv4AssignEvent>,
-    ipv4_mpsc_tx: mpsc::Sender<IPv4AssignEvent>,
+    ipv4_rx: mpsc::Receiver<Ipv4AssignEvent>,
+    ipv4_broadcast_tx: broadcast::Sender<Ipv4AssignEvent>,
+    ipv4_broadcast_rx: broadcast::Receiver<Ipv4AssignEvent>,
+    ipv4_mpsc_tx: mpsc::Sender<Ipv4AssignEvent>,
 
-    ipv6_rx: mpsc::Receiver<IPv6AssignEvent>,
-    ipv6_broadcast_tx: broadcast::Sender<IPv6AssignEvent>,
-    ipv6_broadcast_rx: broadcast::Receiver<IPv6AssignEvent>,
-    ipv6_mpsc_tx: mpsc::Sender<IPv6AssignEvent>,
+    ipv6_rx: mpsc::Receiver<Ipv6AssignEvent>,
+    ipv6_broadcast_tx: broadcast::Sender<Ipv6AssignEvent>,
+    ipv6_broadcast_rx: broadcast::Receiver<Ipv6AssignEvent>,
+    ipv6_mpsc_tx: mpsc::Sender<Ipv6AssignEvent>,
 
     ia_prefix_rx: mpsc::Receiver<IAPrefixEvent>,
     ia_prefix_broadcast_tx: broadcast::Sender<IAPrefixEvent>,
@@ -178,12 +177,12 @@ impl EventHub {
         EnrolledDeviceEventSender::new(self.device_mpsc_tx.clone())
     }
 
-    pub fn ipv4_sender(&self) -> IPv4AssignEventSender {
-        IPv4AssignEventSender::new(self.ipv4_mpsc_tx.clone())
+    pub fn ipv4_sender(&self) -> Ipv4AssignEventSender {
+        Ipv4AssignEventSender::new(self.ipv4_mpsc_tx.clone())
     }
 
-    pub fn ipv6_sender(&self) -> IPv6AssignEventSender {
-        IPv6AssignEventSender::new(self.ipv6_mpsc_tx.clone())
+    pub fn ipv6_sender(&self) -> Ipv6AssignEventSender {
+        Ipv6AssignEventSender::new(self.ipv6_mpsc_tx.clone())
     }
 
     pub fn ipv6_prefix_sender(&self) -> IAPrefixEventSender {
@@ -293,10 +292,10 @@ impl EventHub {
         frontend_broadcast_tx: broadcast::Sender<FrontendEvent>,
         mut device_rx: mpsc::Receiver<EnrolledDeviceEvent>,
         device_broadcast_tx: broadcast::Sender<EnrolledDeviceEvent>,
-        mut ipv4_rx: mpsc::Receiver<IPv4AssignEvent>,
-        ipv4_broadcast_tx: broadcast::Sender<IPv4AssignEvent>,
-        mut ipv6_rx: mpsc::Receiver<IPv6AssignEvent>,
-        ipv6_broadcast_tx: broadcast::Sender<IPv6AssignEvent>,
+        mut ipv4_rx: mpsc::Receiver<Ipv4AssignEvent>,
+        ipv4_broadcast_tx: broadcast::Sender<Ipv4AssignEvent>,
+        mut ipv6_rx: mpsc::Receiver<Ipv6AssignEvent>,
+        ipv6_broadcast_tx: broadcast::Sender<Ipv6AssignEvent>,
         mut ia_prefix_rx: mpsc::Receiver<IAPrefixEvent>,
         ia_prefix_broadcast_tx: broadcast::Sender<IAPrefixEvent>,
         mut discovery_rx: mpsc::Receiver<LanDiscoveryEvent>,

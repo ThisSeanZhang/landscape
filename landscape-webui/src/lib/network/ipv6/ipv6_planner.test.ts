@@ -1,4 +1,4 @@
-import type { ServiceKind } from "./lan_ipv6_v2_helpers";
+import type { ServiceKind } from "./lan_ipv6_helpers";
 import {
   alignPlannerUnitRangeToPrefix,
   buildPrefixPlannerViewFromGroups,
@@ -11,7 +11,7 @@ import {
   type PlannerUnit,
 } from "./ipv6_planner";
 import type {
-  ApiLanIPv6ServiceConfigV2 as LanIPv6ServiceConfigV2,
+  ApiLanIpv6ServiceConfig as LanIpv6ServiceConfig,
   ApiLanPrefixGroupConfig as LanPrefixGroupConfig,
 } from "@landscape-router/types/api/schemas";
 import { describe, expect, it } from "vitest";
@@ -37,7 +37,7 @@ function staticGroup(
 function lanConfig(
   ifaceName: string,
   groups: LanPrefixGroupConfig[],
-): LanIPv6ServiceConfigV2 {
+): LanIpv6ServiceConfig {
   return {
     lan_network_id: ifaceName,
     enable: true,
@@ -59,7 +59,7 @@ function lanConfig(
 function plannerOptions(
   editGroup: LanPrefixGroupConfig,
   selectedKind: ServiceKind,
-  otherConfigsV2: LanIPv6ServiceConfigV2[] = [],
+  otherConfigs: LanIpv6ServiceConfig[] = [],
   currentGroups: LanPrefixGroupConfig[] = [editGroup],
   overrides: Partial<BuildGroupPlannerOptions> = {},
 ): BuildGroupPlannerOptions {
@@ -67,7 +67,7 @@ function plannerOptions(
     currentIfaceName: "lan-current",
     currentGroups,
     currentMode: "slaac_dhcpv6",
-    otherConfigsV2,
+    otherConfigs,
     editGroup,
     selectedKind,
     prefixInfos: new Map(),

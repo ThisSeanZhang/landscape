@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use landscape_common::concurrency::spawn_named_thread;
 
 use super::{
-    BucketSeqGuard, RT_CACHE_BUCKETS, RT_CACHE_OFF_V4_L2, RT_CACHE_OFF_V6_L2, RT_CACHE_TBL_V4_L2,
-    RT_CACHE_TBL_V6_L2, RT_CACHE_WAYS, RT_SLOT_FLAG_HAS_MAC, RT_SLOT_FLAG_XDP_REDIRECT, RouteCache,
-    RtCacheCtrlState, RtCacheSlotV4, RtCacheSlotV6, active_gen,
+    BucketSeqGuard, Ipv4RtCacheSlot, Ipv6RtCacheSlot, RT_CACHE_BUCKETS, RT_CACHE_OFF_V4_L2,
+    RT_CACHE_OFF_V6_L2, RT_CACHE_TBL_V4_L2, RT_CACHE_TBL_V6_L2, RT_CACHE_WAYS,
+    RT_SLOT_FLAG_HAS_MAC, RT_SLOT_FLAG_XDP_REDIRECT, RouteCache, RtCacheCtrlState, active_gen,
 };
 use crate::chain::stage::StageFamily;
 use crate::maps::{LandscapeMapPath, redirect_able};
@@ -292,8 +292,8 @@ unsafe fn scan(
                 }};
             }
             let (chain, iface, gen_id, flags) = match family {
-                StageFamily::V4 => fields!(RtCacheSlotV4),
-                StageFamily::V6 => fields!(RtCacheSlotV6),
+                StageFamily::V4 => fields!(Ipv4RtCacheSlot),
+                StageFamily::V6 => fields!(Ipv6RtCacheSlot),
             };
             let Some(update) = action(chain, iface.load(Ordering::Relaxed)) else {
                 continue;

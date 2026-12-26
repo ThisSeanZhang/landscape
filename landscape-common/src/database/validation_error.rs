@@ -47,7 +47,7 @@ pub enum ServiceConfigError {
 
     #[error(transparent)]
     #[api_error(transparent)]
-    LanIpv6(#[from] crate::domain::lan::ipv6::error::LanIPv6ConfigError),
+    LanIpv6(#[from] crate::domain::lan::ipv6::error::LanIpv6ConfigError),
 
     #[error(transparent)]
     #[api_error(transparent)]

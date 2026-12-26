@@ -1,7 +1,7 @@
 use std::net::Ipv6Addr;
 
 use landscape_common::{
-    domain::lan::ipv6::DHCPv6IANAConfig,
+    domain::lan::ipv6::Dhcpv6IANAConfig,
     domain::lan::ipv6::{LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig},
     net::MacAddr,
 };
@@ -12,7 +12,7 @@ use super::*;
 const NA_TEST_MAC: MacAddr = MacAddr(0x00, 0x11, 0x22, 0x33, 0x44, 0x55);
 
 fn make_na_status() -> Ipv6ServerStatus {
-    let na_config = DHCPv6IANAConfig {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x1FF),
@@ -24,7 +24,7 @@ fn make_na_status() -> Ipv6ServerStatus {
 }
 
 fn make_status_with_prefixes() -> Ipv6ServerStatus {
-    let na_config = DHCPv6IANAConfig {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x1FF),
@@ -137,7 +137,7 @@ fn get_na_addresses_for_unknown_duid_returns_empty() {
 
 #[test]
 fn offer_na_exhausts_pool() {
-    let na_config = DHCPv6IANAConfig {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x102),

@@ -26,8 +26,8 @@ use landscape::{
     docker::LandscapeDockerService,
     flow::{dst_ip_rule_service::DstIpRuleService, rule_service::FlowRuleService},
     geo::{ip_service::GeoIpService, site_service::GeoSiteService},
-    lan_service::lan_dhcp4_service::DHCPv4ServerManagerService,
-    lan_service::lan_ipv6_service::LanIPv6ManagerService,
+    lan_service::lan_dhcp4_service::Dhcpv4ServerManagerService,
+    lan_service::lan_ipv6_service::LanIpv6ManagerService,
     lan_service::lan_network_service::LanNetworkService,
     metric::MetricService,
     sys_service::gateway::GatewayService,
@@ -135,7 +135,7 @@ pub(crate) struct ManagedServices {
     pub geo_ip_service: GeoIpService,
     pub firewall_blacklist_service: FirewallBlacklistService,
 
-    pub dhcp_v4_server_service: DHCPv4ServerManagerService,
+    pub dhcp_v4_server_service: Dhcpv4ServerManagerService,
     pub lan_lifecycle: Arc<lan_lifecycle::LanLifecycle>,
     pub lan_network_service: LanNetworkService,
     pub route_wan_service: RouteWanServiceManagerService,
@@ -147,7 +147,7 @@ pub(crate) struct ManagedServices {
     /// WAN egress shaper (HTB dispatcher + per-link cake), tc-backed.
     pub wan_shaper_service: WanShaperService,
     /// ipv6
-    pub lan_ipv6_service: LanIPv6ManagerService,
+    pub lan_ipv6_service: LanIpv6ManagerService,
     // Static NAT Mapping
     pub static_nat4_mapping_service: StaticNat4MappingService,
     pub static_nat6_mapping_service: StaticNat6MappingService,

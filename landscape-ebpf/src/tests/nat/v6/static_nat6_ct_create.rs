@@ -8,7 +8,7 @@ use libbpf_rs::{
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::{
-    maps::nat::StaticNatMappingV6Item,
+    maps::nat::StaticNat6MappingItem,
     maps::{Nat6MappingKey, Nat6TimerKey, Nat6TimerValue},
     skel::tc_nat6::TcNat6SkelBuilder,
     tests::TestSkb,
@@ -101,7 +101,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 80, lan_ip: lan_host(), l4_protocol: 17 }],
+            vec![StaticNat6MappingItem { port: 80, lan_ip: lan_host(), l4_protocol: 17 }],
         );
 
         // No pre-populated CT entry — create path should be exercised.
@@ -163,7 +163,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 80, lan_ip: lan_host(), l4_protocol: 17 }],
+            vec![StaticNat6MappingItem { port: 80, lan_ip: lan_host(), l4_protocol: 17 }],
         );
 
         // No pre-populated CT.
@@ -240,7 +240,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 0, lan_ip: lan_host(), l4_protocol: 17 }],
+            vec![StaticNat6MappingItem { port: 0, lan_ip: lan_host(), l4_protocol: 17 }],
         );
 
         let pkt = build_ipv6_udp(lan_host(), remote(), 443, 9999);
@@ -294,7 +294,7 @@ mod tests {
 
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 0, lan_ip: lan_host(), l4_protocol: 17 }],
+            vec![StaticNat6MappingItem { port: 0, lan_ip: lan_host(), l4_protocol: 17 }],
         );
 
         let wan_npt_ip = Ipv6Addr::from_str("2409:8888:6666:4f25::100").unwrap();
@@ -358,7 +358,7 @@ mod tests {
         let skel = open_skel.load().unwrap();
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 53, lan_ip: local_target(), l4_protocol: 17 }],
+            vec![StaticNat6MappingItem { port: 53, lan_ip: local_target(), l4_protocol: 17 }],
         );
 
         for _ in 0..2 {
@@ -406,7 +406,7 @@ mod tests {
         let skel = open_skel.load().unwrap();
         add_static_nat6_mapping(
             &skel.maps.nat6_static_map,
-            vec![StaticNatMappingV6Item { port: 53, lan_ip: local_target(), l4_protocol: 17 }],
+            vec![StaticNat6MappingItem { port: 53, lan_ip: local_target(), l4_protocol: 17 }],
         );
 
         for _ in 0..2 {

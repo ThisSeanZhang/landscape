@@ -1,22 +1,22 @@
 use landscape_common::database::error::DbError;
 use landscape_common::domain::lan::dhcpv4::DhcpConfigError;
-use landscape_common::domain::lan::dhcpv4::config::DHCPv4ServiceConfig;
+use landscape_common::domain::lan::dhcpv4::config::Dhcpv4ServiceConfig;
 use landscape_common::domain::wan::link::WanLinkConfigError;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
 };
 
 use super::entity::{
-    Column, DHCPv4ServiceConfigActiveModel, DHCPv4ServiceConfigEntity, DHCPv4ServiceConfigModel,
+    Column, Dhcpv4ServiceConfigActiveModel, Dhcpv4ServiceConfigEntity, Dhcpv4ServiceConfigModel,
 };
 use crate::validator::{RepoValidator, reject};
 
 #[derive(Clone)]
-pub struct DHCPv4ServerRepository {
+pub struct Dhcpv4ServerRepository {
     db: DatabaseConnection,
 }
 
-impl DHCPv4ServerRepository {
+impl Dhcpv4ServerRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
@@ -35,7 +35,7 @@ pub(crate) async fn is_ip_in_subnet_in<C: ConnectionTrait>(
     lan_network_id: crate::DBId,
     ip: u32,
 ) -> Result<bool, DbError> {
-    let exists: Option<DHCPv4ServiceConfigModel> = DHCPv4ServiceConfigEntity::find()
+    let exists: Option<Dhcpv4ServiceConfigModel> = Dhcpv4ServiceConfigEntity::find()
         .filter(Column::LanNetworkId.eq(lan_network_id))
         .filter(Column::NetworkStart.lte(ip))
         .filter(Column::NetworkEnd.gte(ip))
@@ -57,7 +57,7 @@ async fn check_ip_range_conflict_in<C: ConnectionTrait>(
     let network_start = ip_u32 & mask_u32;
     let network_end = network_start | !mask_u32;
 
-    let conflict: Option<DHCPv4ServiceConfigModel> = DHCPv4ServiceConfigEntity::find()
+    let conflict: Option<Dhcpv4ServiceConfigModel> = Dhcpv4ServiceConfigEntity::find()
         .filter(Column::LanNetworkId.ne(lan_network_id))
         .filter(Column::NetworkStart.lte(network_end))
         .filter(Column::NetworkEnd.gte(network_start))
@@ -69,20 +69,20 @@ async fn check_ip_range_conflict_in<C: ConnectionTrait>(
 }
 
 crate::impl_repository!(
-    DHCPv4ServerRepository,
-    DHCPv4ServiceConfigModel,
-    DHCPv4ServiceConfigEntity,
-    DHCPv4ServiceConfigActiveModel,
-    DHCPv4ServiceConfig,
+    Dhcpv4ServerRepository,
+    Dhcpv4ServiceConfigModel,
+    Dhcpv4ServiceConfigEntity,
+    Dhcpv4ServiceConfigActiveModel,
+    Dhcpv4ServiceConfig,
     crate::DBId
 );
 
 #[async_trait::async_trait]
-impl RepoValidator<DHCPv4ServiceConfig> for DHCPv4ServerRepository {
+impl RepoValidator<Dhcpv4ServiceConfig> for Dhcpv4ServerRepository {
     async fn check_zone(
         &self,
         txn: &DatabaseTransaction,
-        config: &DHCPv4ServiceConfig,
+        config: &Dhcpv4ServiceConfig,
     ) -> Result<(), DbError> {
         crate::lan_network::repository::require_manual_network(txn, config.lan_network_id).await
     }
@@ -91,7 +91,7 @@ impl RepoValidator<DHCPv4ServiceConfig> for DHCPv4ServerRepository {
     async fn validate_cross(
         &self,
         txn: &DatabaseTransaction,
-        config: &mut DHCPv4ServiceConfig,
+        config: &mut Dhcpv4ServiceConfig,
     ) -> Result<(), DbError> {
         let ip = config.config.server_ip_addr;
         if config.enable
@@ -108,7 +108,7 @@ impl RepoValidator<DHCPv4ServiceConfig> for DHCPv4ServerRepository {
     async fn validate_snapshot(
         &self,
         txn: &DatabaseTransaction,
-        config: &DHCPv4ServiceConfig,
+        config: &Dhcpv4ServiceConfig,
     ) -> Result<(), DbError> {
         if let Some(conflict_network_id) = check_ip_range_conflict_in(
             txn,

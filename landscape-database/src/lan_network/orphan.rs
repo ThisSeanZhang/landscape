@@ -1,19 +1,17 @@
 use landscape_common::database::store::WriteMode;
 use landscape_common::database::{error::DbError, validator::ValidatableConfig};
 use landscape_common::domain::lan::{
-    dhcpv4::config::DHCPv4ServiceConfig,
-    ipv6::LanIPv6ServiceConfigV2,
+    dhcpv4::config::Dhcpv4ServiceConfig,
+    ipv6::LanIpv6ServiceConfig,
     network::{OrphanLanService, error::LanNetworkConfigError},
 };
 use sea_orm::{ActiveValue::Set, DatabaseTransaction, entity::prelude::*};
 
 use super::repository::LanNetworkRepository;
 use crate::dhcp_v4_server::{
-    entity::DHCPv4ServiceConfigEntity, repository::DHCPv4ServerRepository,
+    entity::Dhcpv4ServiceConfigEntity, repository::Dhcpv4ServerRepository,
 };
-use crate::lan_ipv6_v2::{
-    entity::LanIPv6ServiceConfigV2Entity, repository::LanIPv6V2ServiceRepository,
-};
+use crate::lan_ipv6::{entity::LanIpv6ServiceConfigEntity, repository::LanIpv6ServiceRepository};
 use crate::validator::reject;
 use crate::writer::{StoreWriter, UpsertErr, txn_retry_loop};
 
@@ -55,8 +53,8 @@ pub(crate) async fn replace(
 }
 
 pub enum AssignedService {
-    Dhcp(DHCPv4ServiceConfig),
-    Ipv6(LanIPv6ServiceConfigV2),
+    Dhcp(Dhcpv4ServiceConfig),
+    Ipv6(LanIpv6ServiceConfig),
 }
 
 fn missing(id: Uuid) -> DbError {
@@ -128,16 +126,16 @@ impl LanNetworkRepository {
             }
             let result = match row.kind.as_str() {
                 "dhcp_v4" => assign!(
-                    DHCPv4ServiceConfigEntity,
-                    DHCPv4ServerRepository,
-                    DHCPv4ServiceConfig,
+                    Dhcpv4ServiceConfigEntity,
+                    Dhcpv4ServerRepository,
+                    Dhcpv4ServiceConfig,
                     config,
                     Dhcp
                 ),
                 "ipv6" => assign!(
-                    LanIPv6ServiceConfigV2Entity,
-                    LanIPv6V2ServiceRepository,
-                    LanIPv6ServiceConfigV2,
+                    LanIpv6ServiceConfigEntity,
+                    LanIpv6ServiceRepository,
+                    LanIpv6ServiceConfig,
                     config,
                     Ipv6
                 ),

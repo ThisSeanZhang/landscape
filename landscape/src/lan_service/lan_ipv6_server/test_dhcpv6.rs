@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use landscape_common::domain::lan::ipv6::{
-    DHCPv6IANAConfig, LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig,
+    Dhcpv6IANAConfig, LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig,
 };
 use landscape_common::net::MacAddr;
 use landscape_common::net_proto::udp::dhcp::v6::{
@@ -27,7 +27,7 @@ fn client_duid() -> Vec<u8> {
 }
 
 fn make_status() -> Ipv6ServerStatus {
-    let na_config = DHCPv6IANAConfig {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x1FF),

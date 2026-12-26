@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import { useListFocus } from "@/composables/useRouteFocus";
 import { get_all_ipv6pd_prefix_status } from "@/api/network/services/ipv6pd";
-import type { IPV6PDPrefixStatus } from "@landscape-router/types/api/schemas";
+import type { Ipv6PdPrefixStatus } from "@landscape-router/types/api/schemas";
 import { link_label } from "@/lib/network/wan/wan_link";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 import { onMounted, ref } from "vue";
@@ -14,7 +14,7 @@ onMounted(async () => {
 });
 
 const loading = ref(false);
-const infos = ref<{ id: string; label: string; value: IPV6PDPrefixStatus }[]>(
+const infos = ref<{ id: string; label: string; value: Ipv6PdPrefixStatus }[]>(
   [],
 );
 async function get_info() {

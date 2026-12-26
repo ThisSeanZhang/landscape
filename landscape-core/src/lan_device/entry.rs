@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use landscape_common::LAND_ARP_SCAN_INTERVAL;
-use landscape_common::event::hub::IPv6AssignSource;
+use landscape_common::event::hub::Ipv6AssignSource;
 use landscape_common::net::MacAddr;
 use landscape_common::utils::time::get_f64_timestamp;
 use uuid::Uuid;
@@ -86,7 +86,7 @@ pub struct DhcpLeaseTimes {
 
 /// How an IPv4 address came to be owned by a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AddressSourceV4 {
+pub enum Ipv4AddressSource {
     /// Statically configured on the enrolled device.
     Static,
     /// Granted by the DHCPv4 server.
@@ -95,7 +95,7 @@ pub enum AddressSourceV4 {
     Arp,
 }
 
-impl AddressSourceV4 {
+impl Ipv4AddressSource {
     /// Evidence strength: the lower the rank, the stronger the claim in
     /// address arbitration (`claim_ipv4`).
     pub(super) fn rank(self) -> u8 {
@@ -111,13 +111,13 @@ impl AddressSourceV4 {
 /// an assigned address whose interface identifier matches the enrolled
 /// device's configured suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AddressSourceV6 {
+pub enum Ipv6AddressSource {
     Static,
     Dhcpv6,
     Slaac,
 }
 
-impl AddressSourceV6 {
+impl Ipv6AddressSource {
     /// Evidence strength: the lower the rank, the stronger the claim in
     /// address arbitration (`claim_ipv6`).
     pub fn rank(self) -> u8 {
@@ -129,7 +129,7 @@ impl AddressSourceV6 {
     }
 
     pub(super) fn from_event(
-        source: IPv6AssignSource,
+        source: Ipv6AssignSource,
         enrolled_suffix: Option<u64>,
         ip: Ipv6Addr,
     ) -> Self {
@@ -137,8 +137,8 @@ impl AddressSourceV6 {
             return Self::Static;
         }
         match source {
-            IPv6AssignSource::Slaac => Self::Slaac,
-            IPv6AssignSource::Dhcpv6 => Self::Dhcpv6,
+            Ipv6AssignSource::Slaac => Self::Slaac,
+            Ipv6AssignSource::Dhcpv6 => Self::Dhcpv6,
         }
     }
 }
@@ -169,8 +169,8 @@ pub struct LanDeviceEntry {
     /// used to tag assigned addresses as `Static`.
     pub enrolled_ipv6_suffix: Option<u64>,
     pub ipv4: Option<Ipv4Addr>,
-    pub ipv4_source: Option<AddressSourceV4>,
-    pub ipv6_addrs: HashMap<Ipv6Addr, AddressSourceV6>,
+    pub ipv4_source: Option<Ipv4AddressSource>,
+    pub ipv6_addrs: HashMap<Ipv6Addr, Ipv6AddressSource>,
     pub iface_name: Option<String>,
     /// Epoch milliseconds of the last device-side observation (ARP/ND
     /// discovery, DHCP allocation). Configuration events (enrollment
@@ -216,7 +216,7 @@ impl LanDeviceEntry {
         let now = get_f64_timestamp();
         now - self.last_active <= ONLINE_WINDOW_MS
             || self.dhcp_lease.as_ref().is_some_and(|l| l.expires > now)
-            || self.ipv6_addrs.values().any(|s| *s == AddressSourceV6::Dhcpv6)
+            || self.ipv6_addrs.values().any(|s| *s == Ipv6AddressSource::Dhcpv6)
     }
 
     /// AAAA answer policy: one address, preferring the most managed source

@@ -1,7 +1,7 @@
 use std::net::Ipv6Addr;
 
 use landscape_common::{
-    domain::lan::ipv6::DHCPv6IANAConfig,
+    domain::lan::ipv6::Dhcpv6IANAConfig,
     domain::lan::ipv6::{LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig},
     domain::wan::ipv6_pd::LDIAPrefix,
     net::MacAddr,
@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::*;
 
 fn make_slaac_status() -> Ipv6ServerStatus {
-    let na_config = DHCPv6IANAConfig {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x1FF),

@@ -1,5 +1,5 @@
 use landscape_common::net_proto::udp::dhcp::{
-    DhcpV4Message, Encodable, Encoder, try_decode_dhcpv4,
+    Dhcpv4Message, Encodable, Encoder, try_decode_dhcpv4,
 };
 use pnet::util::Octets;
 use serde::{Deserialize, Serialize};
@@ -93,7 +93,7 @@ impl UdpEthFrame {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum EthUdpType {
-    Dhcp(Box<DhcpV4Message>),
+    Dhcp(Box<Dhcpv4Message>),
     Raw(Vec<u8>),
 }
 

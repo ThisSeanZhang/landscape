@@ -1,7 +1,7 @@
 use std::net::Ipv6Addr;
 
 use landscape_common::{
-    domain::lan::ipv6::{DHCPv6IANAConfig, DHCPv6IAPDConfig},
+    domain::lan::ipv6::{Dhcpv6IANAConfig, Dhcpv6IAPDConfig},
     domain::lan::ipv6::{
         LanPrefixGroupConfig, NaPrefixConfig, PdPrefixRangeConfig, PrefixParentSource,
         RaPrefixConfig,
@@ -13,7 +13,7 @@ use landscape_core::pd_prefix::IAPrefixMap;
 use super::*;
 
 fn make_full_status() -> Ipv6ServerStatus {
-    let na_config = DHCPv6IANAConfig {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x1FF),
@@ -21,7 +21,7 @@ fn make_full_status() -> Ipv6ServerStatus {
         valid_lifetime: 7200,
     };
 
-    let pd_config = DHCPv6IAPDConfig {
+    let pd_config = Dhcpv6IAPDConfig {
         delegate_prefix_len: 56,
         preferred_lifetime: 3600,
         valid_lifetime: 7200,

@@ -1,7 +1,7 @@
 import { useLanNetworkStore } from "@/stores/network/lan_network";
 import type {
   ServiceStatus,
-  ApiLanIPv6ServiceConfigV2 as LanIPv6ServiceConfigV2,
+  ApiLanIpv6ServiceConfig as LanIpv6ServiceConfig,
 } from "@landscape-router/types/api/schemas";
 
 import {
@@ -22,25 +22,25 @@ export async function get_all_lan_ipv6_status(): Promise<
 
 export async function get_lan_ipv6_config(
   lanNetworkId: string,
-): Promise<LanIPv6ServiceConfigV2> {
+): Promise<LanIpv6ServiceConfig> {
   return await getLanIpv6Config(lanNetworkId, { silent: true });
 }
 
 export async function get_all_lan_ipv6_configs(): Promise<
-  LanIPv6ServiceConfigV2[]
+  LanIpv6ServiceConfig[]
 > {
   return await getAllLanIpv6Configs();
 }
 
 export async function create_lan_ipv6_config(
-  config: LanIPv6ServiceConfigV2,
+  config: LanIpv6ServiceConfig,
 ): Promise<void> {
   await createLanIpv6Config(config);
 }
 
 export async function update_lan_ipv6_config(
   key: string,
-  config: LanIPv6ServiceConfigV2,
+  config: LanIpv6ServiceConfig,
 ): Promise<void> {
   await updateLanIpv6Config(key, config);
 }

@@ -7,7 +7,7 @@ use libbpf_rs::{MapCore, MapFlags, MapHandle, MapType, libbpf_sys};
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::maps::{
-    FlowDnsMatchKeyV4, FlowDnsMatchKeyV6, FlowDnsMatchValueV4, FlowDnsMatchValueV6,
+    FlowDnsIpv4MatchKey, FlowDnsIpv4MatchValue, FlowDnsIpv6MatchKey, FlowDnsIpv6MatchValue,
     LandscapeMapPath,
 };
 
@@ -71,8 +71,8 @@ where
         ..Default::default()
     };
 
-    let key_size = size_of::<FlowDnsMatchKeyV4>() as u32;
-    let value_size = size_of::<FlowDnsMatchValueV4>() as u32;
+    let key_size = size_of::<FlowDnsIpv4MatchKey>() as u32;
+    let value_size = size_of::<FlowDnsIpv4MatchValue>() as u32;
 
     let map = MapHandle::create(
         MapType::LruHash,
@@ -122,8 +122,8 @@ where
     let mut count = 0;
 
     for FlowMarkInfo { ip, mark, priority, qos } in ips.iter() {
-        let mut key = FlowDnsMatchKeyV4::default();
-        let mut value = FlowDnsMatchValueV4::default();
+        let mut key = FlowDnsIpv4MatchKey::default();
+        let mut value = FlowDnsIpv4MatchValue::default();
         value.mark = *mark;
         value.priority = *priority;
         value.qos = *qos;
@@ -164,8 +164,8 @@ where
         ..Default::default()
     };
 
-    let key_size = size_of::<FlowDnsMatchKeyV6>() as u32;
-    let value_size = size_of::<FlowDnsMatchValueV6>() as u32;
+    let key_size = size_of::<FlowDnsIpv6MatchKey>() as u32;
+    let value_size = size_of::<FlowDnsIpv6MatchValue>() as u32;
 
     let map = MapHandle::create(
         MapType::LruHash,
@@ -215,8 +215,8 @@ where
     let mut count = 0;
 
     for FlowMarkInfo { ip, mark, priority, qos } in ips.iter() {
-        let mut key = FlowDnsMatchKeyV6::default();
-        let mut value = FlowDnsMatchValueV6::default();
+        let mut key = FlowDnsIpv6MatchKey::default();
+        let mut value = FlowDnsIpv6MatchValue::default();
         value.mark = *mark;
         value.priority = *priority;
         value.qos = *qos;
@@ -240,7 +240,7 @@ where
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DedupMarkV4 {
+struct Ipv4DedupMark {
     ip: Ipv4Addr,
     mark: u32,
     priority: u16,
@@ -248,7 +248,7 @@ struct DedupMarkV4 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DedupMarkV6 {
+struct Ipv6DedupMark {
     ip: Ipv6Addr,
     mark: u32,
     priority: u16,
@@ -258,9 +258,9 @@ struct DedupMarkV6 {
 /// Partition `data` into deduplicated IPv4 and IPv6 lists using last-write-wins
 /// semantics (matching `update_batch` overwrite order) so duplicate IPs in a
 /// single batch never trigger redundant lookups or writes.
-fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<DedupMarkV4>, Vec<DedupMarkV6>) {
-    let mut v4: Vec<DedupMarkV4> = Vec::new();
-    let mut v6: Vec<DedupMarkV6> = Vec::new();
+fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<Ipv4DedupMark>, Vec<Ipv6DedupMark>) {
+    let mut v4: Vec<Ipv4DedupMark> = Vec::new();
+    let mut v6: Vec<Ipv6DedupMark> = Vec::new();
 
     if data.len() <= 32 {
         for FlowMarkInfo { ip, mark, priority, qos } in data {
@@ -271,7 +271,7 @@ fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<DedupMarkV4>, Vec<DedupM
                         existing.priority = *priority;
                         existing.qos = *qos;
                     } else {
-                        v4.push(DedupMarkV4 {
+                        v4.push(Ipv4DedupMark {
                             ip: addr,
                             mark: *mark,
                             priority: *priority,
@@ -285,7 +285,7 @@ fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<DedupMarkV4>, Vec<DedupM
                         existing.priority = *priority;
                         existing.qos = *qos;
                     } else {
-                        v6.push(DedupMarkV6 {
+                        v6.push(Ipv6DedupMark {
                             ip: addr,
                             mark: *mark,
                             priority: *priority,
@@ -307,7 +307,7 @@ fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<DedupMarkV4>, Vec<DedupM
                         v4[pos].qos = *qos;
                     } else {
                         idx4.insert(addr, v4.len());
-                        v4.push(DedupMarkV4 {
+                        v4.push(Ipv4DedupMark {
                             ip: addr,
                             mark: *mark,
                             priority: *priority,
@@ -322,7 +322,7 @@ fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<DedupMarkV4>, Vec<DedupM
                         v6[pos].qos = *qos;
                     } else {
                         idx6.insert(addr, v6.len());
-                        v6.push(DedupMarkV6 {
+                        v6.push(Ipv6DedupMark {
                             ip: addr,
                             mark: *mark,
                             priority: *priority,
@@ -339,25 +339,25 @@ fn partition_dedup_marks(data: &[FlowMarkInfo]) -> (Vec<DedupMarkV4>, Vec<DedupM
 
 #[allow(clippy::field_reassign_with_default)]
 fn diff_and_update_v4_with<L, U>(
-    entries: &[DedupMarkV4],
+    entries: &[Ipv4DedupMark],
     mut lookup: L,
     mut update_batch: U,
 ) -> libbpf_rs::Result<Vec<IpAddr>>
 where
-    L: FnMut(&FlowDnsMatchKeyV4) -> Option<FlowDnsMatchValueV4>,
+    L: FnMut(&FlowDnsIpv4MatchKey) -> Option<FlowDnsIpv4MatchValue>,
     U: FnMut(&[u8], &[u8], u32) -> libbpf_rs::Result<()>,
 {
     if entries.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mut keys = Vec::with_capacity(entries.len() * size_of::<FlowDnsMatchKeyV4>());
-    let mut values = Vec::with_capacity(entries.len() * size_of::<FlowDnsMatchValueV4>());
+    let mut keys = Vec::with_capacity(entries.len() * size_of::<FlowDnsIpv4MatchKey>());
+    let mut values = Vec::with_capacity(entries.len() * size_of::<FlowDnsIpv4MatchValue>());
     let mut changed = Vec::new();
     let mut count = 0u32;
 
     for entry in entries {
-        let key = FlowDnsMatchKeyV4 { addr: entry.ip.to_bits().to_be() };
+        let key = FlowDnsIpv4MatchKey { addr: entry.ip.to_bits().to_be() };
         if let Some(current) = lookup(&key)
             && current.mark == entry.mark
             && current.priority == entry.priority
@@ -365,7 +365,7 @@ where
         {
             continue;
         }
-        let mut value = FlowDnsMatchValueV4::default();
+        let mut value = FlowDnsIpv4MatchValue::default();
         value.mark = entry.mark;
         value.priority = entry.priority;
         value.qos = entry.qos;
@@ -384,25 +384,25 @@ where
 
 #[allow(clippy::field_reassign_with_default)]
 fn diff_and_update_v6_with<L, U>(
-    entries: &[DedupMarkV6],
+    entries: &[Ipv6DedupMark],
     mut lookup: L,
     mut update_batch: U,
 ) -> libbpf_rs::Result<Vec<IpAddr>>
 where
-    L: FnMut(&FlowDnsMatchKeyV6) -> Option<FlowDnsMatchValueV6>,
+    L: FnMut(&FlowDnsIpv6MatchKey) -> Option<FlowDnsIpv6MatchValue>,
     U: FnMut(&[u8], &[u8], u32) -> libbpf_rs::Result<()>,
 {
     if entries.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mut keys = Vec::with_capacity(entries.len() * size_of::<FlowDnsMatchKeyV6>());
-    let mut values = Vec::with_capacity(entries.len() * size_of::<FlowDnsMatchValueV6>());
+    let mut keys = Vec::with_capacity(entries.len() * size_of::<FlowDnsIpv6MatchKey>());
+    let mut values = Vec::with_capacity(entries.len() * size_of::<FlowDnsIpv6MatchValue>());
     let mut changed = Vec::new();
     let mut count = 0u32;
 
     for entry in entries {
-        let key = FlowDnsMatchKeyV6 { addr: entry.ip.to_bits().to_be_bytes() };
+        let key = FlowDnsIpv6MatchKey { addr: entry.ip.to_bits().to_be_bytes() };
         if let Some(current) = lookup(&key)
             && current.mark == entry.mark
             && current.priority == entry.priority
@@ -410,7 +410,7 @@ where
         {
             continue;
         }
-        let mut value = FlowDnsMatchValueV6::default();
+        let mut value = FlowDnsIpv6MatchValue::default();
         value.mark = entry.mark;
         value.priority = entry.priority;
         value.qos = entry.qos;
@@ -429,7 +429,7 @@ where
 
 fn diff_and_update_flow_dns_v4<T>(
     map: &T,
-    entries: &[DedupMarkV4],
+    entries: &[Ipv4DedupMark],
 ) -> libbpf_rs::Result<Vec<IpAddr>>
 where
     T: MapCore,
@@ -440,7 +440,7 @@ where
             map.lookup(key.as_bytes(), MapFlags::ANY)
                 .ok()
                 .flatten()
-                .and_then(|bytes| FlowDnsMatchValueV4::read_from_bytes(&bytes).ok())
+                .and_then(|bytes| FlowDnsIpv4MatchValue::read_from_bytes(&bytes).ok())
         },
         |keys, values, count| map.update_batch(keys, values, count, MapFlags::ANY, MapFlags::ANY),
     )
@@ -448,7 +448,7 @@ where
 
 fn diff_and_update_flow_dns_v6<T>(
     map: &T,
-    entries: &[DedupMarkV6],
+    entries: &[Ipv6DedupMark],
 ) -> libbpf_rs::Result<Vec<IpAddr>>
 where
     T: MapCore,
@@ -459,7 +459,7 @@ where
             map.lookup(key.as_bytes(), MapFlags::ANY)
                 .ok()
                 .flatten()
-                .and_then(|bytes| FlowDnsMatchValueV6::read_from_bytes(&bytes).ok())
+                .and_then(|bytes| FlowDnsIpv6MatchValue::read_from_bytes(&bytes).ok())
         },
         |keys, values, count| map.update_batch(keys, values, count, MapFlags::ANY, MapFlags::ANY),
     )
@@ -593,42 +593,44 @@ mod tests {
     use std::str::FromStr;
 
     fn apply_v4_batch(
-        store: &mut HashMap<u32, FlowDnsMatchValueV4>,
+        store: &mut HashMap<u32, FlowDnsIpv4MatchValue>,
         keys: &[u8],
         values: &[u8],
         count: u32,
     ) {
-        let ksz = size_of::<FlowDnsMatchKeyV4>();
-        let vsz = size_of::<FlowDnsMatchValueV4>();
+        let ksz = size_of::<FlowDnsIpv4MatchKey>();
+        let vsz = size_of::<FlowDnsIpv4MatchValue>();
         assert_eq!(keys.len(), ksz * count as usize);
         assert_eq!(values.len(), vsz * count as usize);
         for i in 0..count as usize {
-            let k = FlowDnsMatchKeyV4::read_from_bytes(&keys[i * ksz..(i + 1) * ksz]).unwrap();
-            let v = FlowDnsMatchValueV4::read_from_bytes(&values[i * vsz..(i + 1) * vsz]).unwrap();
+            let k = FlowDnsIpv4MatchKey::read_from_bytes(&keys[i * ksz..(i + 1) * ksz]).unwrap();
+            let v =
+                FlowDnsIpv4MatchValue::read_from_bytes(&values[i * vsz..(i + 1) * vsz]).unwrap();
             store.insert(k.addr, v);
         }
     }
 
     fn apply_v6_batch(
-        store: &mut HashMap<[u8; 16], FlowDnsMatchValueV6>,
+        store: &mut HashMap<[u8; 16], FlowDnsIpv6MatchValue>,
         keys: &[u8],
         values: &[u8],
         count: u32,
     ) {
-        let ksz = size_of::<FlowDnsMatchKeyV6>();
-        let vsz = size_of::<FlowDnsMatchValueV6>();
+        let ksz = size_of::<FlowDnsIpv6MatchKey>();
+        let vsz = size_of::<FlowDnsIpv6MatchValue>();
         assert_eq!(keys.len(), ksz * count as usize);
         assert_eq!(values.len(), vsz * count as usize);
         for i in 0..count as usize {
-            let k = FlowDnsMatchKeyV6::read_from_bytes(&keys[i * ksz..(i + 1) * ksz]).unwrap();
-            let v = FlowDnsMatchValueV6::read_from_bytes(&values[i * vsz..(i + 1) * vsz]).unwrap();
+            let k = FlowDnsIpv6MatchKey::read_from_bytes(&keys[i * ksz..(i + 1) * ksz]).unwrap();
+            let v =
+                FlowDnsIpv6MatchValue::read_from_bytes(&values[i * vsz..(i + 1) * vsz]).unwrap();
             store.insert(k.addr, v);
         }
     }
 
     #[test]
     fn diff_and_update_v4_skips_unchanged_writes_and_reports_only_changes() {
-        let store: RefCell<HashMap<u32, FlowDnsMatchValueV4>> = RefCell::new(HashMap::new());
+        let store: RefCell<HashMap<u32, FlowDnsIpv4MatchValue>> = RefCell::new(HashMap::new());
         let ip1 = Ipv4Addr::new(198, 18, 1, 2);
         let ip2 = Ipv4Addr::new(198, 18, 1, 3);
         let ip3 = Ipv4Addr::new(198, 18, 1, 4);
@@ -753,7 +755,7 @@ mod tests {
 
     #[test]
     fn diff_and_update_v6_skips_unchanged_writes_and_reports_only_changes() {
-        let store: RefCell<HashMap<[u8; 16], FlowDnsMatchValueV6>> = RefCell::new(HashMap::new());
+        let store: RefCell<HashMap<[u8; 16], FlowDnsIpv6MatchValue>> = RefCell::new(HashMap::new());
         let ip1 = Ipv6Addr::from_str("2001:db8:feed::1").unwrap();
         let ip2 = Ipv6Addr::from_str("2001:db8:feed::2").unwrap();
 
@@ -897,7 +899,7 @@ mod tests {
     fn diff_and_update_v4_rewrites_when_only_qos_changes() {
         // A rule that keeps its mark and priority but changes its CAKE class
         // must still be re-pushed; otherwise the map keeps the stale tin.
-        let store: RefCell<HashMap<u32, FlowDnsMatchValueV4>> = RefCell::new(HashMap::new());
+        let store: RefCell<HashMap<u32, FlowDnsIpv4MatchValue>> = RefCell::new(HashMap::new());
         let ip = Ipv4Addr::new(198, 18, 5, 5);
 
         let (v4, _) = partition_dedup_marks(&[FlowMarkInfo {

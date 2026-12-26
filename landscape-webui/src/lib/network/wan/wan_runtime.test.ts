@@ -2,14 +2,14 @@ import type {
   HealthCheckRuntime,
   PdRuntime,
   ServiceStatus,
-  V4Runtime,
+  WanIpv4Runtime,
 } from "@landscape-router/types/api/schemas";
 import { describe, expect, it } from "vitest";
 import {
   formatHealthRuntime,
   formatPdRuntime,
   formatServiceStatus,
-  formatV4Runtime,
+  formatWanIpv4Runtime,
   upstreamDnsRows,
 } from "./wan_runtime";
 
@@ -18,7 +18,7 @@ const t = (key: string, params?: Record<string, unknown>) => {
   return params === undefined ? short : `${short} ${JSON.stringify(params)}`;
 };
 
-describe("formatV4Runtime", () => {
+describe("formatWanIpv4Runtime", () => {
   it.each([
     [{ t: "idle" }, "runtime_v4_idle", "default"],
     [{ t: "idle_anchor" }, "runtime_v4_anchor", "default"],
@@ -29,12 +29,15 @@ describe("formatV4Runtime", () => {
       "success",
     ],
   ])("maps %j", (rt, text, tone) => {
-    expect(formatV4Runtime(rt as V4Runtime, t)).toEqual({ text, tone });
+    expect(formatWanIpv4Runtime(rt as WanIpv4Runtime, t)).toEqual({
+      text,
+      tone,
+    });
   });
 
   it("maps dhcp variants", () => {
     expect(
-      formatV4Runtime(
+      formatWanIpv4Runtime(
         { t: "dhcp", discovering: { attempts: 3, backoff_rounds: 0 } },
         t,
       ),
@@ -43,13 +46,16 @@ describe("formatV4Runtime", () => {
       tone: "info",
     });
     expect(
-      formatV4Runtime({ t: "dhcp", requesting: { offered_ip: "10.0.0.2" } }, t),
+      formatWanIpv4Runtime(
+        { t: "dhcp", requesting: { offered_ip: "10.0.0.2" } },
+        t,
+      ),
     ).toEqual({
       text: 'runtime_v4_dhcp_requesting {"ip":"10.0.0.2"}',
       tone: "info",
     });
     expect(
-      formatV4Runtime(
+      formatWanIpv4Runtime(
         {
           t: "dhcp",
           bound: {
@@ -66,13 +72,13 @@ describe("formatV4Runtime", () => {
       tone: "success",
     });
     expect(
-      formatV4Runtime({ t: "dhcp", renewing: { ip: "10.0.0.30" } }, t),
+      formatWanIpv4Runtime({ t: "dhcp", renewing: { ip: "10.0.0.30" } }, t),
     ).toEqual({
       text: 'runtime_v4_dhcp_renewing {"ip":"10.0.0.30"}',
       tone: "warning",
     });
     expect(
-      formatV4Runtime({ t: "dhcp", rebinding: { ip: "10.0.0.30" } }, t),
+      formatWanIpv4Runtime({ t: "dhcp", rebinding: { ip: "10.0.0.30" } }, t),
     ).toEqual({
       text: 'runtime_v4_dhcp_rebinding {"ip":"10.0.0.30"}',
       tone: "warning",
@@ -81,14 +87,17 @@ describe("formatV4Runtime", () => {
 
   it("maps pppoe variants including null-content unit states", () => {
     expect(
-      formatV4Runtime({ t: "pppoe", dialing: null } as unknown as V4Runtime, t),
+      formatWanIpv4Runtime(
+        { t: "pppoe", dialing: null } as unknown as WanIpv4Runtime,
+        t,
+      ),
     ).toEqual({
       text: "runtime_v4_pppoe_dialing",
       tone: "info",
     });
     expect(
-      formatV4Runtime(
-        { t: "pppoe", negotiating: null } as unknown as V4Runtime,
+      formatWanIpv4Runtime(
+        { t: "pppoe", negotiating: null } as unknown as WanIpv4Runtime,
         t,
       ),
     ).toEqual({
@@ -96,7 +105,7 @@ describe("formatV4Runtime", () => {
       tone: "info",
     });
     expect(
-      formatV4Runtime(
+      formatWanIpv4Runtime(
         {
           t: "pppoe",
           online: {
@@ -113,7 +122,7 @@ describe("formatV4Runtime", () => {
       tone: "success",
     });
     expect(
-      formatV4Runtime(
+      formatWanIpv4Runtime(
         { t: "pppoe", redial_backoff: { retry_count: 2, retry_in_secs: 5 } },
         t,
       ),
@@ -125,19 +134,22 @@ describe("formatV4Runtime", () => {
 
   it("maps pppd variants including null-content unit states", () => {
     expect(
-      formatV4Runtime({ t: "pppd", spawning: null } as unknown as V4Runtime, t),
+      formatWanIpv4Runtime(
+        { t: "pppd", spawning: null } as unknown as WanIpv4Runtime,
+        t,
+      ),
     ).toEqual({
       text: "runtime_v4_pppd_spawning",
       tone: "info",
     });
     expect(
-      formatV4Runtime(
+      formatWanIpv4Runtime(
         { t: "pppd", waiting_addr: { local: null, peer: null } },
         t,
       ),
     ).toEqual({ text: "runtime_v4_pppd_waiting_addr", tone: "info" });
     expect(
-      formatV4Runtime(
+      formatWanIpv4Runtime(
         {
           t: "pppd",
           online: {
@@ -153,7 +165,7 @@ describe("formatV4Runtime", () => {
       tone: "success",
     });
     expect(
-      formatV4Runtime(
+      formatWanIpv4Runtime(
         { t: "pppd", restart_backoff: { failure_count: 1, retry_in_secs: 4 } },
         t,
       ),
