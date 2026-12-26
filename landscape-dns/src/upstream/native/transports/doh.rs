@@ -9,7 +9,9 @@
 //! `query_timeout` (hickory's DoH path had no transport-level timeout).
 
 use std::fmt::Debug;
+use std::future::{Future, poll_fn};
 use std::net::{IpAddr, SocketAddr};
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -20,15 +22,21 @@ use h2::client::SendRequest;
 use hickory_proto::op::{DnsRequestOptions, Message, Query};
 use http::header::{ACCEPT, AGE, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{Request, Response, Version};
-use tokio::sync::Semaphore;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Notify, Semaphore};
+use tokio::time::Instant;
 
 use crate::upstream::native::mark::MarkRuntimeProvider;
+use crate::upstream::native::pool_config::STREAM_CAPACITY_WAIT;
 use crate::upstream::native::traits::{DnsConn, DnsConnError, DnsConnector, DnsTransport};
 
 use super::{build_message, classify_message};
 
 const MIME_APPLICATION_DNS: &str = "application/dns-message";
 const ALPN_H2: &[u8] = b"h2";
+/// Streams allowed before the server's SETTINGS arrive: enough to send the
+/// first query at once, without queueing others beyond an unknown limit.
+const INITIAL_MAX_STREAMS: usize = 1;
 
 /// Dial-and-forget h2 connection driver; `SendRequest` clones share it.
 pub(crate) struct DohConnector {
@@ -60,6 +68,7 @@ impl DnsConnector for DohConnector {
         if config.alpn_protocols.is_empty() {
             config.alpn_protocols = vec![ALPN_H2.to_vec()];
         }
+        let started = Instant::now();
         let stream = super::tls::connect_tls(
             &self.provider,
             self.addr,
@@ -68,29 +77,7 @@ impl DnsConnector for DohConnector {
             self.connect_timeout,
         )
         .await?;
-
-        let mut builder = h2::client::Builder::new();
-        builder.enable_push(false);
-        let (send_request, connection) = builder
-            .handshake(stream)
-            .await
-            .map_err(|e| DnsConnError::Io(format!("h2 handshake failed: {e}")))?;
-        tokio::spawn(async move {
-            if let Err(e) = connection.await {
-                tracing::warn!("DoH h2 connection failed: {e}");
-            }
-        });
-
-        Ok(Arc::new(DohConn {
-            h2: send_request,
-            server_name: self.server_name.clone(),
-            path: self.path.clone(),
-            port: self.addr.port(),
-            query_timeout: self.query_timeout,
-            ip: self.addr.ip(),
-            cap: Arc::new(Semaphore::new(self.max_active_requests.max(1))),
-            in_flight: AtomicUsize::new(0),
-        }))
+        Ok(Arc::new(self.open(stream, started.elapsed()).await?))
     }
 
     fn transport(&self) -> DnsTransport {
@@ -114,6 +101,54 @@ impl DnsConnector for DohConnector {
     }
 }
 
+impl DohConnector {
+    /// Starts h2 on `stream`, which took `dial_time` to connect.
+    async fn open<S>(&self, stream: S, dial_time: Duration) -> Result<DohConn, DnsConnError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let mut builder = h2::client::Builder::new();
+        builder.enable_push(false);
+        builder.initial_max_send_streams(INITIAL_MAX_STREAMS);
+        let (send_request, mut connection) = builder
+            .handshake(stream)
+            .await
+            .map_err(|e| DnsConnError::Io(format!("h2 handshake failed: {e}")))?;
+        let capacity = Arc::new(Notify::new());
+        let limit_changed = capacity.clone();
+        tokio::spawn(async move {
+            let mut limit = INITIAL_MAX_STREAMS;
+            let driver = poll_fn(|cx| {
+                let result = Pin::new(&mut connection).poll(cx);
+                let current = connection.max_concurrent_send_streams();
+                if current != limit {
+                    limit = current;
+                    limit_changed.notify_waiters();
+                }
+                result
+            });
+            if let Err(e) = driver.await {
+                tracing::warn!("DoH h2 connection failed: {e}");
+            }
+        });
+
+        Ok(DohConn {
+            h2: send_request,
+            server_name: self.server_name.clone(),
+            path: self.path.clone(),
+            port: self.addr.port(),
+            query_timeout: self.query_timeout,
+            ip: self.addr.ip(),
+            cap: Arc::new(Semaphore::new(self.max_active_requests.max(1))),
+            in_flight: AtomicUsize::new(0),
+            capacity,
+            // The SETTINGS take one round trip, the TCP and TLS handshakes
+            // at least two.
+            settled_at: Instant::now() + dial_time.max(STREAM_CAPACITY_WAIT),
+        })
+    }
+}
+
 /// One established DoH connection (a cloneable h2 handle).
 struct DohConn {
     h2: SendRequest<Bytes>,
@@ -134,6 +169,68 @@ struct DohConn {
     /// `SETTINGS_MAX_CONCURRENT_STREAMS` (see [`DohConn::query`]): the
     /// semaphore alone cannot see a peer limit below our own cap.
     in_flight: AtomicUsize,
+    /// Signals a finished query or a change of the peer's limit.
+    capacity: Arc<Notify>,
+    /// When to stop waiting for the server's initial SETTINGS.
+    settled_at: Instant,
+}
+
+impl DohConn {
+    /// Takes an in-flight slot if `limit`, the peer's stream limit, leaves one.
+    fn try_admit(&self, limit: usize) -> Result<InFlightGuard<'_>, DnsConnError> {
+        // CAS loop (not fetch_add-then-check) so a simultaneous burst is
+        // admitted exactly up to the limit instead of self-colliding into
+        // a wasted all-refused wave.
+        loop {
+            let current = self.in_flight.load(Ordering::Relaxed);
+            if limit == 0 {
+                // A peer advertising zero concurrent streams is refusing all
+                // service (a broken or hostile deployment): that is a
+                // connectivity-level fault and must surface as the
+                // health-counted `Internal` class, so the pool can flip
+                // offline and probe for recovery. Capacity above zero stays
+                // the capacity class, which never counts against health.
+                return Err(DnsConnError::Internal(
+                    "upstream advertises SETTINGS_MAX_CONCURRENT_STREAMS=0".into(),
+                ));
+            }
+            if current >= limit {
+                return Err(DnsConnError::NoConnections);
+            }
+            // On failure another task admitted itself first — retry with its count.
+            if self
+                .in_flight
+                .compare_exchange(current, current + 1, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Ok(InFlightGuard {
+                    in_flight: &self.in_flight,
+                    capacity: &self.capacity,
+                });
+            }
+        }
+    }
+
+    /// Like [`Self::try_admit`], but on a new connection waits while the limit
+    /// may still be the initial one rather than the server's.
+    async fn admit(&self) -> Result<InFlightGuard<'_>, DnsConnError> {
+        let wait = async {
+            loop {
+                let mut changed = pin!(self.capacity.notified());
+                // Register first, so that no change goes unnoticed.
+                changed.as_mut().enable();
+                let limit = self.h2.current_max_send_streams();
+                match self.try_admit(limit) {
+                    Err(DnsConnError::NoConnections) if limit == INITIAL_MAX_STREAMS => {}
+                    result => return result,
+                }
+                changed.await;
+            }
+        };
+        tokio::time::timeout_at(self.settled_at, wait)
+            .await
+            .unwrap_or(Err(DnsConnError::NoConnections))
+    }
 }
 
 impl Debug for DohConn {
@@ -155,44 +252,13 @@ impl DnsConn for DohConn {
         // another connection instead).
         let _permit =
             self.cap.clone().try_acquire_owned().map_err(|_| DnsConnError::NoConnections)?;
-        // Steady-state peer limit: once the server's SETTINGS are applied,
-        // h2-0.4.x parks excess streams *client-side* — no REFUSED_STREAM,
-        // and a fresh per-query handle clone's `ready()` is always Ready
+        // Peer limit: h2-0.4.x parks excess streams *client-side* — no
+        // REFUSED_STREAM, and a fresh per-query handle clone's `ready()` is always Ready
         // (it only pends on a handle that itself queued a pending open).
         // The only observable signal left is the peer's advertised
         // concurrency limit vs our in-flight count, so refuse before
         // touching h2 instead of parking into a health-counted Timeout.
-        // CAS loop (not fetch_add-then-check) so a simultaneous burst is
-        // admitted exactly up to the limit instead of self-colliding into
-        // a wasted all-refused wave.
-        loop {
-            let current = self.in_flight.load(Ordering::Relaxed);
-            if current >= self.h2.current_max_send_streams() {
-                // A peer advertising zero concurrent streams is refusing all
-                // service (a broken or hostile deployment): that is a
-                // connectivity-level fault and must surface as the
-                // health-counted `Internal` class, so the pool can flip
-                // offline and probe for recovery. Capacity above zero stays
-                // the capacity class, which never counts against health.
-                if self.h2.current_max_send_streams() == 0 {
-                    return Err(DnsConnError::Internal(
-                        "upstream advertises SETTINGS_MAX_CONCURRENT_STREAMS=0".into(),
-                    ));
-                }
-                return Err(DnsConnError::NoConnections);
-            }
-            match self.in_flight.compare_exchange(
-                current,
-                current + 1,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                // Another task admitted itself first — retry with its count.
-                Err(_) => continue,
-            }
-        }
-        let _in_flight = InFlightGuard(&self.in_flight);
+        let _in_flight = self.admit().await?;
 
         let mut message = build_message(query, options);
         // RFC 8484: the HTTP mapping correlates the transaction; a zero id
@@ -294,11 +360,15 @@ fn map_h2_capacity(e: h2::Error) -> DnsConnError {
 
 /// Decrements the connection's in-flight count when a query ends, whatever
 /// the exit path (early error returns included).
-struct InFlightGuard<'a>(&'a AtomicUsize);
+struct InFlightGuard<'a> {
+    in_flight: &'a AtomicUsize,
+    capacity: &'a Notify,
+}
 
 impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.in_flight.fetch_sub(1, Ordering::Relaxed);
+        self.capacity.notify_waiters();
     }
 }
 
@@ -384,6 +454,45 @@ async fn read_body(mut response: Response<h2::RecvStream>) -> Result<Vec<u8>, Dn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The SETTINGS are readable before the connection task first runs. h2
+    /// applies them before it opens the queued streams, so a second query
+    /// already handed to it would stay parked until it times out.
+    #[tokio::test]
+    async fn queries_racing_the_initial_settings_surface_capacity_class() {
+        use hickory_proto::rr::{Name, RecordType};
+        use tokio::io::AsyncWriteExt;
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls_config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        let connector = DohConnector {
+            addr: "192.0.2.1:443".parse().unwrap(),
+            server_name: "ns.example.com".into(),
+            path: "/dns-query".into(),
+            tls_config: Arc::new(tls_config),
+            provider: MarkRuntimeProvider::new(0, Default::default()),
+            connect_timeout: Duration::from_secs(1),
+            query_timeout: Duration::from_secs(1),
+            max_active_requests: 32,
+        };
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        // A SETTINGS frame with MAX_CONCURRENT_STREAMS = 1.
+        server.write_all(&[0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1]).await.unwrap();
+        let conn = connector.open(client, Duration::ZERO).await.unwrap();
+
+        let query = Query::query(Name::from_ascii("www.example.com.").unwrap(), RecordType::A);
+        let options = DnsRequestOptions::default();
+        let result = tokio::select! {
+            biased;
+            first = conn.query(&query, &options) => panic!("first query must wait, got {first:?}"),
+            second = conn.query(&query, &options) => second,
+        };
+        assert!(matches!(result, Err(DnsConnError::NoConnections)), "got {result:?}");
+    }
 
     #[test]
     fn age_handles_overflow_and_expires_negative_soa_at_its_minimum() {

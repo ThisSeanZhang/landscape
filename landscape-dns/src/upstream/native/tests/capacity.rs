@@ -4,6 +4,7 @@
 //! timeout, which the pool would misread as a connectivity failure and
 //! count towards the upstream's offline flip.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::tls_support::*;
@@ -11,6 +12,7 @@ use super::traits::DnsConnError;
 use crate::upstream::native::{PoolConfig, UpstreamPool};
 use hickory_proto::rr::RecordType;
 use landscape_common::domain::dns::upstream::DnsUpstreamMode;
+use tokio::sync::Notify;
 
 /// With a one-slot cap and a slow peer, the second concurrent DoQ query
 /// fails fast with the capacity class while the first is still in flight;
@@ -263,6 +265,30 @@ async fn doh_peer_stream_limit_surfaces_capacity_class() {
 
     first.abort();
     let _ = first.await;
+}
+
+/// A query that waited for the SETTINGS is sent once the first one finishes,
+/// and only once.
+#[tokio::test]
+async fn doh_late_settings_do_not_refuse_a_sent_query() {
+    let tls = test_tls();
+    let settings = Arc::new(Notify::new());
+    let (port, seen) =
+        spawn_doh_late_settings_server(&tls, 1, Duration::ZERO, settings.clone()).await;
+    let mode = DnsUpstreamMode::Https {
+        domain: "ns.example.com".into(),
+        http_endpoint: None,
+    };
+    let conn = connector_with_cap(mode, port, &tls, 32).connect().await.unwrap();
+
+    let (query, options) = (www_query(), request_options());
+    let (first, second, ()) =
+        tokio::join!(conn.query(&query, &options), conn.query(&query, &options), async {
+            settings.notify_one()
+        },);
+    assert!(first.is_ok(), "got {first:?}");
+    assert!(second.is_ok(), "got {second:?}");
+    assert_eq!(*seen.borrow(), 2);
 }
 
 /// The DoH burst analogue of

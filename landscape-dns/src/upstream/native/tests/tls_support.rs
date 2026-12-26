@@ -247,7 +247,7 @@ pub(super) async fn spawn_doh_echo_server(
     tls: &TestTls,
     delay: Duration,
 ) -> (u16, tokio::sync::watch::Receiver<u64>) {
-    spawn_doh_echo_server_inner(tls, delay, None, &[], None).await
+    spawn_doh_echo_server_inner(tls, delay, None, &[], None, None).await
 }
 
 /// Like [`spawn_doh_echo_server`], but advertising a
@@ -259,7 +259,18 @@ pub(super) async fn spawn_doh_limited_echo_server(
     max_streams: u32,
     delay: Duration,
 ) -> (u16, tokio::sync::watch::Receiver<u64>) {
-    spawn_doh_echo_server_inner(tls, delay, Some(max_streams), &[], None).await
+    spawn_doh_echo_server_inner(tls, delay, Some(max_streams), &[], None, None).await
+}
+
+/// Like [`spawn_doh_limited_echo_server`], but each connection withholds the
+/// server's SETTINGS until `settings` is notified.
+pub(super) async fn spawn_doh_late_settings_server(
+    tls: &TestTls,
+    max_streams: u32,
+    delay: Duration,
+    settings: Arc<tokio::sync::Notify>,
+) -> (u16, tokio::sync::watch::Receiver<u64>) {
+    spawn_doh_echo_server_inner(tls, delay, Some(max_streams), &[], None, Some(settings)).await
 }
 
 #[derive(Clone, Copy)]
@@ -278,13 +289,14 @@ pub(super) async fn spawn_recovering_doh_server(tls: &TestTls) -> u16 {
         None,
         &[Unavailable, Oversized, Unavailable],
         None,
+        None,
     )
     .await
     .0
 }
 
 pub(super) async fn spawn_aged_doh_server(tls: &TestTls, age: u32) -> u16 {
-    spawn_doh_echo_server_inner(tls, Duration::ZERO, None, &[], Some(age)).await.0
+    spawn_doh_echo_server_inner(tls, Duration::ZERO, None, &[], Some(age), None).await.0
 }
 
 async fn spawn_doh_echo_server_inner(
@@ -293,6 +305,7 @@ async fn spawn_doh_echo_server_inner(
     max_concurrent_streams: Option<u32>,
     initial_errors: &'static [DohErrorResponse],
     age: Option<u32>,
+    settings: Option<Arc<tokio::sync::Notify>>,
 ) -> (u16, tokio::sync::watch::Receiver<u64>) {
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
         tls.key_der.clone(),
@@ -313,11 +326,15 @@ async fn spawn_doh_echo_server_inner(
             let acceptor = acceptor.clone();
             let seen_tx = seen_tx.clone();
             let max_streams = max_concurrent_streams;
+            let settings = settings.clone();
             tokio::spawn(async move {
                 let Ok(stream) = acceptor.accept(stream).await else { return };
                 let mut builder = h2::server::Builder::new();
                 if let Some(max) = max_streams {
                     builder.max_concurrent_streams(max);
+                }
+                if let Some(settings) = settings {
+                    settings.notified().await;
                 }
                 let Ok(mut h2) = builder.handshake::<_, bytes::Bytes>(stream).await else { return };
                 let mut errors = initial_errors.iter().copied();
