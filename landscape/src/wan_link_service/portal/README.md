@@ -4,6 +4,10 @@
 
 多个 WAN 可以引用同一模板。修改模板配置后，各链路独立结束旧认证会话并重新探测，WAN 无需重新拨号。只改模板名称或备注不会中断会话。停用 Portal 会保留绑定，删除模板前请在所有引用它的 WAN 上清空模板选择并保存。
 
+Portal 的 HTTP、HTTPS 和 DNS 请求都绑定当前 WAN 的接口和源 IPv4 地址。已分配链 ID 的 WAN 使用 `SO_MARK` 选择该链的 `SkipRoute` 策略路由表。同网段的主机通过表内的直连路由访问。
+
+域名解析优先使用链路上指定的 DNS，留空时使用当前 WAN 的上游 DNS。两者都不可用时，客户端跳过需要解析域名的请求，不向系统 DNS 查询。直接访问 IP 或为目标域名指定了 `server_ip` 的请求仍可发送。
+
 ## 支持的模板模式（`config.t`）
 
 1. **`http`（通用多步 HTTP）**：适用于标准表单、MikroTik HotSpot、Dr.COM ePortal（支持 JSONP、GBK 编码响应和同主机跨端口 Cookie）、锐捷明文版、华为 / H3C 等。
@@ -39,7 +43,13 @@
 | `extract` 的值 | `{"t":"location_query","key":"ssid"}`、`{"t":"header","name":"x-region"}`、`{"t":"json","path":"/data/realm"}`（自动兼容 JSONP）、`{"t":"body_regex","pattern":"index\\.jsp\\?([^'\"]+)","group":1}` |
 | `online`、`login_required`、`expect`、`rejected` | `{"t":"status","code":204}`、`{"t":"body_contains","text":"online"}`、`{"t":"json_eq","path":"/code","value":0}`（自动兼容 JSONP） |
 
-可用内置变量：`${wan.ipv4}`、`${wan.mac}`（`aa:bb:cc:dd:ee:ff`）、`${wan.mac_plain}`（`aabbccddeeff`）、`${timestamp}`（Unix 秒）、`${param.<key>}`；登录阶段还可使用 `${username}`、`${password}` 和 `${步骤名.字段名}`。
+可用内置变量包括 `${wan.ipv4}`、`${wan.mac}`（`aa:bb:cc:dd:ee:ff`）、`${wan.mac_plain}`（`aabbccddeeff`）、`${timestamp}`（Unix 秒）和 `${param.<key>}`。登录阶段还可使用 `${username}`、`${password}` 和 `${步骤名.字段名}`。
+
+使用外部 pppd 拨号时，MAC 变量取自 WAN 绑定的底层接口。链路参数缺省时继承模板默认值，显式空字符串会覆盖默认值。深澜的 `ac_id` 必须非空。在 WAN 认证弹窗中保存时，界面只提交当前模板仍声明的参数。
+
+多步登录中，最后一个携带账号或密码的请求成功后，客户端会保留 Cookie 和已提取字段。后续步骤暂时失败时，每个 GET 最多额外重试 3 次，POST 在本轮登录中只发送一次。收到明确的认证拒绝后停止重试。
+
+后续步骤无法完成时，客户端仍会探测联网状态。确认在线后，依赖缺失字段的心跳会暂停，其他心跳照常发送。只有探测明确要求登录才重新认证。首次探测就已联网的会话不由客户端保活或注销。
 
 `${random:N}` 每次出现时独立生成一个 N 位十进制随机整数，无前导零。N 为 1 到 19 的整数。例如 Dr.COM 和 NCJTI 新模板使用 `"v": "${random:4}"`，取值为 1000 到 9999。已保存模板中的 `${timestamp}` 仍按 Unix 秒渲染。
 

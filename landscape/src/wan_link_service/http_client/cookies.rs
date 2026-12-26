@@ -22,6 +22,24 @@ fn scope(uri: &Uri) -> String {
     format!("{scheme}://{}", uri.host().unwrap_or_default().to_ascii_lowercase())
 }
 
+fn cookie_expiry(value: &str) -> Option<SystemTime> {
+    if let Ok(time) = httpdate::parse_http_date(value) {
+        return Some(time);
+    }
+    // Legacy gateways also emit Netscape dates such as
+    // "Thu, 01-Jan-1970 00:00:00 GMT" when deleting a session cookie.
+    let (_, date) = value.split_once(',')?;
+    let date = date.trim();
+    let year = date.split_ascii_whitespace().next()?.rsplit_once('-')?.1;
+    let format = match year.len() {
+        2 => "%d-%b-%y %H:%M:%S GMT",
+        4 => "%d-%b-%Y %H:%M:%S GMT",
+        _ => return None,
+    };
+    let expiry = chrono::NaiveDateTime::parse_from_str(date, format).ok()?;
+    Some(expiry.and_utc().into())
+}
+
 impl Cookie {
     fn parse(uri: &Uri, value: &HeaderValue) -> Option<Self> {
         if value.len() > 4096 {
@@ -48,7 +66,7 @@ impl Cookie {
                     }
                 }
                 "secure" => secure = true,
-                "expires" => expires = httpdate::parse_http_date(val).ok(),
+                "expires" => expires = cookie_expiry(val),
                 "max-age" => max_age = val.parse::<i64>().ok(),
                 _ => {}
             }
@@ -120,6 +138,25 @@ impl CookieJar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_expires_deletes_cookie_unless_max_age_overrides_it() {
+        let jar = CookieJar::default();
+        let uri = "https://portal.test/".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        for date in ["Thu, 01-Jan-1970 00:00:00 GMT", "Thu, 01-Jan-70 00:00:00 GMT"] {
+            assert_eq!(cookie_expiry(date), Some(SystemTime::UNIX_EPOCH));
+            headers.insert(
+                SET_COOKIE,
+                format!("sid=one; Max-Age=60; Expires={date}").parse().unwrap(),
+            );
+            jar.store(&uri, &headers);
+            assert_eq!(jar.header(&uri).unwrap(), "sid=one");
+            headers.insert(SET_COOKIE, format!("sid=removed; Expires={date}").parse().unwrap());
+            jar.store(&uri, &headers);
+            assert!(jar.header(&uri).is_none());
+        }
+    }
 
     #[test]
     fn honors_origin_path_secure_expiration_and_deletion() {

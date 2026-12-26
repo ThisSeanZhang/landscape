@@ -142,6 +142,63 @@ async fn manual_dns_retries_in_order_without_using_or_changing_link_dns() {
 }
 
 #[tokio::test]
+async fn silent_servers_leave_time_for_last_dns_and_tcp_connect() {
+    let ips = (4..=11).map(|n| Ipv4Addr::new(127, 0, 0, n)).collect::<Vec<_>>();
+    let last = *ips.last().unwrap();
+    let good = UdpSocket::bind((last, 0)).await.unwrap();
+    let port = good.local_addr().unwrap().port();
+    // Bind without reading so each failed lookup consumes its full timeout.
+    let mut silent = Vec::new();
+    for &ip in &ips[..ips.len() - 1] {
+        silent.push(UdpSocket::bind((ip, port)).await.unwrap());
+    }
+    let (_link, binding, resolver) = setup(&ips, port);
+    let listener = TcpListener::bind((last, 0)).await.unwrap();
+    let http_port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        respond(&good, ResponseCode::NoError).await;
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 512];
+        assert!(client.read(&mut buf).await.unwrap() > 0);
+        client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+    });
+    let client = WanHttpClient::with_options(
+        binding,
+        crate::wan_link_service::http_client::WanHttpOptions {
+            resolver: Arc::new(resolver),
+            connect_timeout: Duration::from_secs(2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let response = client.get(&format!("http://portal.test:{http_port}/")).await.unwrap();
+    assert_eq!(response.body(), "ok");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn wan_only_resolution_tracks_dns_arrival_and_removal() {
+    let udp = UdpSocket::bind((PRIMARY, 0)).await.unwrap();
+    let (link, binding, resolver) = setup(&[], udp.local_addr().unwrap().port());
+    let resolver = resolver.without_system_dns();
+    let lease = Some(WanV4Lease::new(1, SOURCE));
+    assert_eq!(
+        resolver.resolve(&binding, "localhost").await.unwrap_err().kind(),
+        io::ErrorKind::NotConnected
+    );
+    link.set_v4_lease_with_dns(lease, WanUpstreamDns::from_ipv4([PRIMARY]));
+    let server = tokio::spawn(async move { respond(&udp, ResponseCode::NoError).await });
+    let answer = resolver.resolve(&binding, "portal.test").await.unwrap();
+    assert_eq!(answer, vec![IpAddr::V4(PRIMARY)]);
+    server.await.unwrap();
+    link.set_v4_lease(lease);
+    assert_eq!(
+        resolver.resolve(&binding, "localhost").await.unwrap_err().kind(),
+        io::ErrorKind::NotConnected
+    );
+}
+
+#[tokio::test]
 async fn manual_dns_failure_with_no_link_dns_does_not_use_system_dns() {
     let udp = UdpSocket::bind((PRIMARY, 0)).await.unwrap();
     let (link, binding, resolver) = setup(&[], udp.local_addr().unwrap().port());

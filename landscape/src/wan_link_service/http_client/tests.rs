@@ -240,6 +240,27 @@ async fn https_verifies_certificate_and_preserves_hostname_with_custom_resolutio
 }
 
 #[tokio::test]
+async fn portal_without_wan_dns_skips_names_but_allows_literals_and_host_overrides() {
+    use landscape_common::domain::wan::link::{SessionIface, WanV4Lease};
+
+    let addr = serve(Router::new().route("/", get(|| async { "ok" }))).await;
+    let (link, _) = LinkStateHandle::new(None);
+    link.session_up(
+        SessionIface::new(1, "lo", None),
+        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
+    );
+    let client =
+        WanHttpClient::for_portal(&link, 0, &[], Some(("portal.test", Ipv4Addr::LOCALHOST)))
+            .unwrap();
+    // localhost resolves via the system even with no DNS servers on the WAN.
+    let url = format!("http://localhost:{}/", addr.port());
+    assert!(matches!(client.get(&url).await, Err(WanHttpError::Transport(e)) if e.is_connect()));
+    assert_eq!(client.get(&format!("http://{addr}/")).await.unwrap().body(), "ok");
+    let pinned = format!("http://portal.test:{}/", addr.port());
+    assert_eq!(client.get(&pinned).await.unwrap().body(), "ok");
+}
+
+#[tokio::test]
 async fn lease_revocation_permanently_invalidates_pooled_client() {
     use landscape_common::domain::wan::link::{SessionIface, WanV4Lease};
     let addr = serve(Router::new().route("/", get(|| async { "ok" }))).await;

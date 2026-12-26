@@ -31,6 +31,12 @@ pub use connector::{SystemResolver, WanHttpResolver};
 pub use resolver::WanLinkResolver;
 
 const DEFAULT_POOL_MAX_IDLE_PER_HOST: usize = 2;
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+enum LinkClientMode {
+    Standard,
+    Portal,
+}
 
 #[derive(Clone)]
 pub struct WanHttpOptions {
@@ -49,7 +55,7 @@ pub struct WanHttpOptions {
 impl Default for WanHttpOptions {
     fn default() -> Self {
         Self {
-            connect_timeout: Duration::from_secs(5),
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: Duration::from_secs(15),
             max_response_bytes: 1024 * 1024,
             pool_max_idle_per_host: DEFAULT_POOL_MAX_IDLE_PER_HOST,
@@ -105,10 +111,20 @@ struct HostOverrideResolver {
 #[async_trait::async_trait]
 impl WanHttpResolver for HostOverrideResolver {
     async fn resolve(&self, binding: &WanSocketBinding, host: &str) -> io::Result<Vec<IpAddr>> {
+        self.resolve_until(binding, host, tokio::time::Instant::now() + DEFAULT_CONNECT_TIMEOUT)
+            .await
+    }
+
+    async fn resolve_until(
+        &self,
+        binding: &WanSocketBinding,
+        host: &str,
+        deadline: tokio::time::Instant,
+    ) -> io::Result<Vec<IpAddr>> {
         if host.eq_ignore_ascii_case(&self.host) {
             return Ok(vec![IpAddr::V4(self.ip)]);
         }
-        self.inner.resolve(binding, host).await
+        self.inner.resolve_until(binding, host, deadline).await
     }
 }
 
@@ -144,21 +160,26 @@ impl WanHttpClient {
         dns_servers: &[Ipv4Addr],
         host_override: Option<(&str, Ipv4Addr)>,
     ) -> Result<Self, WanHttpError> {
-        Self::for_link_with_pool_limit(
-            link,
-            chain_id,
-            dns_servers,
-            host_override,
-            DEFAULT_POOL_MAX_IDLE_PER_HOST,
-        )
+        Self::link_client(link, chain_id, dns_servers, host_override, LinkClientMode::Standard)
     }
 
-    pub(super) fn for_link_with_pool_limit(
+    /// Portal must never resolve a name through another WAN. Also dial a fresh
+    /// connection per request since a pre-login DNAT mapping can outlive login.
+    pub(super) fn for_portal(
         link: &LinkStateHandle,
         chain_id: u16,
         dns_servers: &[Ipv4Addr],
         host_override: Option<(&str, Ipv4Addr)>,
-        pool_max_idle_per_host: usize,
+    ) -> Result<Self, WanHttpError> {
+        Self::link_client(link, chain_id, dns_servers, host_override, LinkClientMode::Portal)
+    }
+
+    fn link_client(
+        link: &LinkStateHandle,
+        chain_id: u16,
+        dns_servers: &[Ipv4Addr],
+        host_override: Option<(&str, Ipv4Addr)>,
+        mode: LinkClientMode,
     ) -> Result<Self, WanHttpError> {
         let state = link.snapshot();
         let iface = state.session.iface().ok_or(WanHttpError::InvalidBinding)?;
@@ -169,6 +190,10 @@ impl WanHttpClient {
             chain_id,
         };
         let resolver = WanLinkResolver::new(link, &state.session).with_dns_servers(dns_servers)?;
+        let (resolver, pool_max_idle_per_host) = match mode {
+            LinkClientMode::Standard => (resolver, DEFAULT_POOL_MAX_IDLE_PER_HOST),
+            LinkClientMode::Portal => (resolver.without_system_dns(), 0),
+        };
         let resolver: Arc<dyn WanHttpResolver> = match host_override {
             Some((host, ip)) if !host.is_empty() => {
                 let bare_host =

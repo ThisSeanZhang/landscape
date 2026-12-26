@@ -556,6 +556,7 @@ impl ServiceStarterTrait for WanLinkService {
                 Arc::new(move |_, cfg, status| {
                     Box::pin(portal::run(
                         link.clone(),
+                        cfg.id,
                         cfg.link_chain_id,
                         cfg.portal,
                         profiles.clone(),
@@ -838,7 +839,9 @@ fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<Secti
     {
         tags.push(SectionTag::Pd);
     }
-    if new.portal != applied.portal || new.session.ipv4_active() != applied.session.ipv4_active() {
+    if !new.portal.same_runtime_as(&applied.portal)
+        || new.session.ipv4_active() != applied.session.ipv4_active()
+    {
         tags.push(SectionTag::Portal);
     }
     if new_rt.health_check != old_rt.health_check {

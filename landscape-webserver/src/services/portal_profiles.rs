@@ -21,6 +21,7 @@ pub fn get_portal_profile_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/portal-profiles",
     tag = "Portal Profiles",
+    summary = "List WAN Portal profiles",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<PortalProfile>>))
 )]
 async fn list_portal_profiles(
@@ -33,6 +34,7 @@ async fn list_portal_profiles(
     get,
     path = "/portal-profiles/{id}",
     tag = "Portal Profiles",
+    summary = "Get a WAN Portal profile",
     params(("id" = Uuid, Path, description = "Portal profile ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<PortalProfile>))
 )]
@@ -47,6 +49,7 @@ async fn get_portal_profile(
     post,
     path = "/portal-profiles",
     tag = "Portal Profiles",
+    summary = "Create a WAN Portal profile",
     request_body = CreatePortalProfile,
     responses((status = 200, description = "Success", body = CommonApiResp<PortalProfile>))
 )]
@@ -63,6 +66,7 @@ async fn create_portal_profile(
     put,
     path = "/portal-profiles/{id}",
     tag = "Portal Profiles",
+    summary = "Update a shared WAN Portal profile",
     params(("id" = Uuid, Path, description = "Portal profile ID")),
     request_body = UpdatePortalProfile,
     responses(
@@ -90,6 +94,7 @@ struct DeletePortalProfileQuery {
     delete,
     path = "/portal-profiles/{id}",
     tag = "Portal Profiles",
+    summary = "Delete an unreferenced WAN Portal profile",
     params(("id" = Uuid, Path, description = "Portal profile ID"), DeletePortalProfileQuery),
     responses(
         (status = 200, description = "Success"),

@@ -115,6 +115,21 @@ async fn connect_with_retry(
     Err(DbError::database(last_err.expect("at least one attempt was made")))
 }
 
+/// Pin a single view of related rows for the duration of a read.
+pub(crate) async fn begin_read_snapshot(
+    db: &DatabaseConnection,
+) -> Result<DatabaseTransaction, DbError> {
+    use sea_orm::{AccessMode, ConnectionTrait, DbBackend, IsolationLevel};
+
+    // SQLite read transactions already pin a snapshot on the first SELECT.
+    if db.get_database_backend() == DbBackend::Sqlite {
+        db.begin().await
+    } else {
+        db.begin_with_config(Some(IsolationLevel::RepeatableRead), Some(AccessMode::ReadOnly)).await
+    }
+    .map_err(DbError::database)
+}
+
 impl LandscapeDBServiceProvider {
     pub async fn new(config: &StoreRuntimeConfig) -> Result<Self, DbError> {
         let mut opt: migration::sea_orm::ConnectOptions = config.database_path.clone().into();
@@ -145,17 +160,7 @@ impl LandscapeDBServiceProvider {
         &self,
     ) -> Result<(Vec<PortalProfile>, Vec<WanLinkConfig>), DbError> {
         use crate::repository::TryFromModel;
-        use sea_orm::{AccessMode, ConnectionTrait, DbBackend, IsolationLevel};
-
-        // SQLite read transactions already pin a snapshot on the first SELECT.
-        let txn = if self.database.get_database_backend() == DbBackend::Sqlite {
-            self.database.begin().await
-        } else {
-            self.database
-                .begin_with_config(Some(IsolationLevel::RepeatableRead), Some(AccessMode::ReadOnly))
-                .await
-        }
-        .map_err(DbError::database)?;
+        let txn = begin_read_snapshot(&self.database).await?;
         let profiles = crate::portal_profile::entity::Entity::find()
             .all(&txn)
             .await

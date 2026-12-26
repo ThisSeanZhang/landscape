@@ -8,25 +8,26 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
 PORTAL_IP = "198.51.100.1"
-EXPECTED_USER = "landscape"
-EXPECTED_PASS = "lab-only"
-SRUN_CHALLENGE = "a765ff3138693dbfa6888f05726588de53db72e1679a9341f04f9195d2ee3b8e"
+EXPECTED_USER = os.environ["LANDSCAPE_LAB_PORTAL_USER"]
+EXPECTED_PASS = os.environ["LANDSCAPE_LAB_PORTAL_PASSWORD"]
+SRUN_CHALLENGE = "0123456789abcdef" * 4
 SRUN_ALPHABET = "LVoJPiCN2R8G90yg+hmFHuacZ1OWMnrsSTXkYpUq/3dlbfKwv6xztjI7DeBE45QA"
 SRUN_B64_TRANS = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
     SRUN_ALPHABET,
 )
 
-# 448-bit RSA test keypair for Ruijie ePortal verification.
+# Generated locally for the mock Portal. The test key is public and must never be reused.
 RUIJIE_RSA_E = "10001"
-RUIJIE_RSA_N = "c4e8d2276e3726575d02caa4e295f2035f8eaa1ef99ef8d36a13e99443a8e4c6756196de3442caae2cdf5529af35e2ed20120c669e0068a3"
-RUIJIE_RSA_D = "6ed124aca23f91696b640dcdbbe36d5f6ea0e8a7240eceb494a77e3540f0a6ea6f4c2650a941e4c9ac39ec81b524f6309cf15eb194a08e59"
+RUIJIE_RSA_N = "b197906489ce8cc7df962164167457ebdeecbecba72858d518ce9636edde9fb40e5ac4e6be0f9d9d8534be208888b97d15269e6dfb845fc2a03a57e95da6113acbb2b31f3bde3171d3901687a263f752f61cfc76e7514c56e777a9f9465938c94e3fd136cd54d634f17664d2254515587482eb4354cace2bbe0f61aa567f7af7"
+RUIJIE_RSA_D = "29bf45543d08ef13353e278f4dafffd314ce76738d51f0bff75ae8f8f4a5f6c8eeeeeb868a7b4543f84253c776111df98775529cec194c218664f0b18d3032b0493a3ecf52ba22e05f54b8c40533ebe56538eca96d8b1be02b40d143e40be02ef8baaac6482751dd0b2456b1c80fad561758818d5c856a4037701d384cc85421"
 
 NFT_RULESET = f"""
 table inet portal_ac

@@ -6,7 +6,10 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri},
     response::IntoResponse,
 };
-use landscape_common::domain::wan::link::{PortalHttpRequest, SessionIface, WanV4Lease};
+use landscape_common::database::store::{ConfigStore, InternalConfigStore};
+use landscape_common::domain::wan::link::{
+    PortalHttpRequest, SessionIface, WanLinkConfig, WanV4Lease,
+};
 use landscape_common::net::MacAddr;
 use num_bigint::BigUint;
 use serde_json::json;
@@ -15,9 +18,40 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 use url::form_urlencoded;
+use uuid::Uuid;
 
 use landscape_common::database::validator::ValidatableConfig;
 use landscape_database::provider::LandscapeDBServiceProvider;
+
+async fn bind_test_wan(
+    db: &LandscapeDBServiceProvider,
+    portal: &WanLinkPortalConfig,
+) -> WanLinkConfig {
+    use landscape_common::domain::iface::{
+        CreateDevType, IfaceLifecycle, IfaceZoneType, NetworkIfaceConfig,
+    };
+    db.iface_store()
+        .upsert_unchecked(NetworkIfaceConfig {
+            name: "wan0".to_owned(),
+            lifecycle: IfaceLifecycle::External,
+            create_dev_type: CreateDevType::NoNeedToCreate,
+            controller_name: None,
+            zone_type: IfaceZoneType::Wan,
+            enable_in_boot: true,
+            wifi_mode: Default::default(),
+            xps_rps: None,
+            update_at: 0.0,
+        })
+        .await
+        .unwrap();
+    let wan = serde_json::from_value(json!({
+        "attach_iface_name": "wan0",
+        "session": {"v4":{"enable":true, "model":{"t":"dhcp_client"}}},
+        "portal": portal,
+    }))
+    .unwrap();
+    db.wan_link_store().insert(wan).await.unwrap().new
+}
 
 fn profile(base: &str) -> PortalProfile {
     serde_json::from_value(json!({
@@ -249,7 +283,7 @@ fn renders_json_without_interpreting_remote_values_and_rejects_missing_variables
     let mut bad_binding: WanLinkPortalConfig = serde_json::from_value(json!({
         "profile_id": srun_prof.id,
         "enable": true,
-        "credentials": {"username": "u", "password": "p"},
+        "credentials": {"username": Uuid::new_v4(), "password": Uuid::new_v4()},
         "params": {"ac_id": "   "}
     }))
     .unwrap();
@@ -308,6 +342,17 @@ struct Exchange {
     body: Bytes,
 }
 
+struct HttpWorker {
+    status: ServiceHandle,
+    runtime: Arc<ArcSwap<PortalRuntime>>,
+    rx: mpsc::UnboundedReceiver<Exchange>,
+    join: tokio::task::JoinHandle<()>,
+    db: LandscapeDBServiceProvider,
+    profiles: PortalProfileService,
+    profile: PortalProfile,
+    wan: WanLinkConfig,
+}
+
 async fn start(
     probes: Vec<u16>,
     accepted: bool,
@@ -318,14 +363,26 @@ async fn start(
     mpsc::UnboundedReceiver<Exchange>,
     tokio::task::JoinHandle<()>,
 ) {
+    let worker = start_http(probes, accepted, heartbeat, |_, _| {}).await;
+    (worker.status, worker.runtime, worker.rx, worker.join)
+}
+
+async fn start_http(
+    probes: Vec<u16>,
+    accepted: bool,
+    heartbeat: StatusCode,
+    configure: impl FnOnce(&mut PortalProfile, &str),
+) -> HttpWorker {
     let (tx, rx) = mpsc::unbounded_channel();
     let probes = Arc::new(std::sync::Mutex::new((probes.into_iter(), None)));
+    let finish_failed = Arc::new(AtomicBool::new(false));
     let app = Router::new().fallback(
         move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
               uri: Uri,
               headers: HeaderMap,
               body: Bytes| {
             let probes = probes.clone();
+            let finish_failed = finish_failed.clone();
             let tx = tx.clone();
             async move {
                 tx.send(Exchange { peer, path: uri.to_string(), headers, body }).unwrap();
@@ -357,7 +414,12 @@ async fn start(
                     )
                         .into_response(),
                     "/heartbeat" => heartbeat.into_response(),
-                    "/login" => axum::Json(json!({"ok":accepted})).into_response(),
+                    "/login" | "/login-new" => axum::Json(json!({"ok":accepted})).into_response(),
+                    "/finish" if !finish_failed.swap(true, Ordering::SeqCst) => {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
+                    "/finish" => axum::Json(json!({"ticket":"ready"})).into_response(),
+                    "/no-ticket" => axum::Json(json!({"ok":true})).into_response(),
                     _ => StatusCode::NO_CONTENT.into_response(),
                 }
             }
@@ -366,19 +428,22 @@ async fn start(
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let db = LandscapeDBServiceProvider::mem_test_db().await;
     let profiles = PortalProfileService::new(db.portal_profile_store());
-    let profile = profiles
-        .insert(profile(&format!("http://{}", listener.local_addr().unwrap())))
-        .await
-        .unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut template = profile(&base);
+    configure(&mut template, &base);
+    let profile = profiles.insert(template).await.unwrap();
+    // Exercise form encoding with fresh values containing reserved characters.
+    let username = format!("u&{}", Uuid::new_v4());
+    let password = format!("p+{}", Uuid::new_v4());
     let cfg: WanLinkPortalConfig = serde_json::from_value(json!({
         "profile_id": profile.id,
         "enable": true,
         "interval_secs": 3,
         "retry_interval_secs": 1,
-        "credentials": {"username": "a&b", "password": "test+value"},
+        "credentials": {"username": username, "password": password},
     }))
     .unwrap();
-    assert!(!format!("{cfg:?}").contains("test+value"));
+    assert!(!format!("{cfg:?}").contains(&password));
     tokio::spawn(async move {
         axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
             .await
@@ -392,8 +457,19 @@ async fn start(
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
-    let join = tokio::spawn(run(link, 0, cfg, profiles, status.clone(), runtime.clone()));
-    (status, runtime, rx, join)
+    let wan = bind_test_wan(&db, &cfg).await;
+    let join =
+        tokio::spawn(run(link, wan.id, 0, cfg, profiles.clone(), status.clone(), runtime.clone()));
+    HttpWorker {
+        status,
+        runtime,
+        rx,
+        join,
+        db,
+        profiles,
+        profile,
+        wan,
+    }
 }
 
 async fn wait_for(runtime: &ArcSwap<PortalRuntime>, state: PortalRuntime) {
@@ -404,6 +480,212 @@ async fn wait_for(runtime: &ArcSwap<PortalRuntime>, state: PortalRuntime) {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn profile_reload_survives_an_unrelated_wan_save() {
+    let mut w = start_http(vec![204, 302, 204], true, StatusCode::NO_CONTENT, |_, _| {}).await;
+    wait_for(&w.runtime, PortalRuntime::Online).await;
+    assert_eq!(w.rx.try_recv().unwrap().path, "/check");
+
+    w.wan.name = "renamed".into();
+    let saved = w.db.wan_link_store().update(w.wan).await.unwrap().new;
+    w.profile.expected_linked_wan_ids = Some(vec![saved.id]);
+    let PortalProfileConfig::Http { login, .. } = &mut w.profile.config else { unreachable!() };
+    login[1].request.url.push_str("-new");
+    w.profiles.update(w.profile).await.unwrap();
+    for path in ["/check", "/init?ssid=A%26B", "/login-new", "/check"] {
+        let sent = timeout(Duration::from_secs(2), w.rx.recv()).await.unwrap().unwrap();
+        assert_eq!(sent.path, path);
+    }
+    wait_for(&w.runtime, PortalRuntime::Online).await;
+    w.status.stop_token().cancel();
+    w.join.await.unwrap();
+    assert_eq!(w.rx.try_recv().unwrap().path, "/logout");
+}
+
+#[tokio::test]
+async fn profile_reload_never_pairs_a_new_target_with_a_superseded_wan_binding() {
+    for detach in [true, false] {
+        let mut w = start_http(vec![204, 302], true, StatusCode::NO_CONTENT, |_, _| {}).await;
+        wait_for(&w.runtime, PortalRuntime::Online).await;
+        assert_eq!(w.rx.try_recv().unwrap().path, "/check");
+
+        // Commit a WAN save, deliberately withholding delivery to the old worker
+        // as can happen while the WAN shaper reconciles.
+        if detach {
+            w.wan.portal = Default::default();
+        } else {
+            w.wan.portal.credentials.password = Some(Uuid::new_v4().to_string());
+        }
+        let saved = w.db.wan_link_store().update(w.wan).await.unwrap().new;
+        w.profile.expected_linked_wan_ids = Some(if detach { vec![] } else { vec![saved.id] });
+        let PortalProfileConfig::Http { login, .. } = &mut w.profile.config else { unreachable!() };
+        login[1].request.url.push_str("-new");
+        w.profiles.update(w.profile).await.unwrap();
+
+        wait_for(&w.runtime, PortalRuntime::Retry).await;
+        w.status.stop_token().cancel();
+        w.join.await.unwrap();
+        assert!(w.rx.try_recv().is_err(), "the stale worker must not contact the new workflow");
+    }
+}
+
+fn add_followup(profile: &mut PortalProfile, base: &str) {
+    let PortalProfileConfig::Http { login, keepalive, .. } = &mut profile.config else {
+        unreachable!()
+    };
+    login.push(serde_json::from_value(json!({
+        "name":"finish",
+        "request":{"method":"GET", "url":format!("{base}/finish"), "headers":{"x-region":"${init.region}"}},
+        "extract":{"ticket":{"t":"json","path":"/ticket"}}
+    })).unwrap());
+    keepalive
+        .as_mut()
+        .unwrap()
+        .step
+        .request
+        .headers
+        .insert("x-ticket".into(), "${finish.ticket}".into());
+}
+
+#[tokio::test]
+async fn accepted_login_keeps_its_cookie_and_resumes_only_the_failed_followup() {
+    let mut w = start_http(vec![302, 204], true, StatusCode::NO_CONTENT, add_followup).await;
+    wait_for(&w.runtime, PortalRuntime::Online).await;
+    for path in [
+        "/check",
+        "/init?ssid=A%26B",
+        "/login",
+        "/finish",
+        "/check",
+        "/check",
+        "/finish",
+        "/heartbeat",
+    ] {
+        let sent = timeout(Duration::from_secs(3), w.rx.recv()).await.unwrap().unwrap();
+        assert_eq!(sent.path, path);
+        if path == "/finish" {
+            assert_eq!(sent.headers["x-region"], "west");
+            assert_eq!(sent.headers["cookie"], "test=one");
+        }
+        if path == "/heartbeat" {
+            assert_eq!(sent.headers["x-ticket"], "ready");
+            assert_eq!(sent.headers["cookie"], "test=one");
+        }
+    }
+    w.status.stop_token().cancel();
+    w.join.await.unwrap();
+    let logout = w.rx.try_recv().unwrap();
+    assert_eq!(logout.path, "/logout");
+    assert_eq!(logout.headers["cookie"], "test=one");
+}
+
+#[tokio::test]
+async fn successful_post_with_missing_output_is_not_replayed_during_or_after_verification() {
+    let mut w = start_http(vec![302, 503, 204], true, StatusCode::NO_CONTENT, |profile, base| {
+        add_followup(profile, base);
+        let PortalProfileConfig::Http { login, .. } = &mut profile.config else { unreachable!() };
+        login[2].request.method = PortalHttpMethod::Post;
+        login[2].request.url = format!("{base}/no-ticket");
+    })
+    .await;
+    // The first verification fails, the second confirms the session. The next
+    // periodic probe still runs, without repeating the POST or sending a
+    // heartbeat that requires its missing ticket.
+    for path in ["/check", "/init?ssid=A%26B", "/login", "/no-ticket", "/check", "/check", "/check"]
+    {
+        let sent = timeout(Duration::from_secs(5), w.rx.recv()).await.unwrap().unwrap();
+        assert_eq!(sent.path, path);
+    }
+    assert_eq!(**w.runtime.load(), PortalRuntime::Online);
+    w.status.stop_token().cancel();
+    w.join.await.unwrap();
+    assert_eq!(w.rx.try_recv().unwrap().path, "/logout");
+}
+
+#[tokio::test]
+async fn failed_followup_post_does_not_block_an_independent_heartbeat() {
+    let mut w = start_http(vec![302, 204], true, StatusCode::NO_CONTENT, |profile, base| {
+        add_followup(profile, base);
+        let PortalProfileConfig::Http { login, keepalive, .. } = &mut profile.config else {
+            unreachable!()
+        };
+        login[2].request.method = PortalHttpMethod::Post;
+        // /finish returns 503 on the first call.
+        keepalive.as_mut().unwrap().step.request.headers =
+            BTreeMap::from([("x-region".into(), "${init.region}".into())]);
+    })
+    .await;
+    for path in
+        ["/check", "/init?ssid=A%26B", "/login", "/finish", "/check", "/heartbeat", "/heartbeat"]
+    {
+        let sent = timeout(Duration::from_secs(3), w.rx.recv()).await.unwrap().unwrap();
+        assert_eq!(sent.path, path);
+        if path == "/heartbeat" {
+            assert_eq!(sent.headers["x-region"], "west");
+        }
+    }
+    w.status.stop_token().cancel();
+    w.join.await.unwrap();
+}
+
+#[tokio::test]
+async fn followup_get_stops_after_three_retries_but_keeps_probing() {
+    let mut w = start_http(vec![302, 204], true, StatusCode::NO_CONTENT, |profile, base| {
+        add_followup(profile, base);
+        let PortalProfileConfig::Http { login, .. } = &mut profile.config else { unreachable!() };
+        login[2].request.url = format!("{base}/no-ticket");
+    })
+    .await;
+    let mut attempts = 0;
+    let mut probes = 0;
+    // Initial + verification + three retries + two periodic probes. Waiting
+    // for the second periodic probe also observes any replay after the first.
+    while probes < 7 {
+        let sent = timeout(Duration::from_secs(5), w.rx.recv()).await.unwrap().unwrap();
+        match sent.path.as_str() {
+            "/check" => probes += 1,
+            "/init?ssid=A%26B" | "/login" if probes == 1 => {}
+            "/no-ticket" => attempts += 1,
+            _ => panic!("unexpected request during follow-up retries"),
+        }
+    }
+    assert_eq!(attempts, 4);
+    assert_eq!(**w.runtime.load(), PortalRuntime::Online);
+    w.status.stop_token().cancel();
+    w.join.await.unwrap();
+    assert_eq!(w.rx.try_recv().unwrap().path, "/logout");
+}
+
+#[tokio::test]
+async fn an_accepted_username_alone_does_not_claim_a_later_online_session() {
+    let mut w = start_http(vec![302, 204], true, StatusCode::NO_CONTENT, |profile, base| {
+        let PortalProfileConfig::Http { login, .. } = &mut profile.config else { unreachable!() };
+        login[0].request.headers.insert("x-user".into(), "${username}".into());
+        // The username lookup succeeds, but the password submission receives 503.
+        login[1].request.url = format!("{base}/finish");
+    })
+    .await;
+    wait_for(&w.runtime, PortalRuntime::Online).await;
+    w.status.stop_token().cancel();
+    w.join.await.unwrap();
+    for path in ["/check", "/init?ssid=A%26B", "/finish", "/check"] {
+        assert_eq!(w.rx.try_recv().unwrap().path, path);
+    }
+    assert!(w.rx.try_recv().is_err(), "the online session is not ours to log out");
+}
+
+#[tokio::test]
+async fn partial_login_without_online_confirmation_does_not_own_the_session() {
+    let mut w = start_http(vec![302, 302], true, StatusCode::NO_CONTENT, add_followup).await;
+    wait_for(&w.runtime, PortalRuntime::Retry).await;
+    w.status.stop_token().cancel();
+    w.join.await.unwrap();
+    for path in ["/check", "/init?ssid=A%26B", "/login", "/finish", "/check"] {
+        assert_eq!(w.rx.try_recv().unwrap().path, path);
+    }
+    assert!(w.rx.try_recv().is_err(), "no heartbeat or logout before confirmation");
 }
 
 #[tokio::test]
@@ -424,7 +706,8 @@ async fn verification_uses_fresh_tcp_after_captive_keep_alive_redirect() {
 
 #[tokio::test]
 async fn login_uses_redirect_fields_and_cookie_then_verifies_keeps_alive_and_logs_out() {
-    let (status, runtime, mut rx, join) = start(vec![302, 204], true, StatusCode::NO_CONTENT).await;
+    let HttpWorker { status, runtime, mut rx, join, wan, .. } =
+        start_http(vec![302, 204], true, StatusCode::NO_CONTENT, |_, _| {}).await;
     wait_for(&runtime, PortalRuntime::Online).await;
     assert_eq!(rx.try_recv().unwrap().path, "/check");
     assert_eq!(rx.try_recv().unwrap().path, "/init?ssid=A%26B");
@@ -432,7 +715,9 @@ async fn login_uses_redirect_fields_and_cookie_then_verifies_keeps_alive_and_log
     assert_eq!(login.path, "/login");
     assert_eq!(login.headers["cookie"], "test=one");
     assert_eq!(login.headers["x-region"], "west");
-    assert_eq!(login.body, "ip=127.0.0.1&pw=test%2Bvalue&user=a%26b&zone=7");
+    let pw = wan.portal.credentials.password.unwrap().replace('+', "%2B");
+    let user = wan.portal.credentials.username.replace('&', "%26");
+    assert_eq!(login.body, format!("ip=127.0.0.1&pw={pw}&user={user}&zone=7"));
     assert_eq!(rx.try_recv().unwrap().path, "/check");
     let heartbeat = timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
     assert_eq!(heartbeat.path, "/heartbeat");
@@ -549,6 +834,46 @@ async fn heartbeat_failure_rechecks_connectivity_and_retains_our_cookie() {
 /// - Port B (`/eportal/`): shares same-host cookie across ports, receives `${param.isp}` and `${wan.mac_plain}`
 #[tokio::test]
 async fn drcom_eportal_gbk_jsonp_cross_port_cookie_params_and_plain_mac() {
+    check_drcom_login(
+        SessionIface::new(1, "lo", Some(MacAddr(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff))),
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn pppd_portal_uses_carrier_mac_without_treating_ppp_as_ethernet() {
+    use landscape_common::domain::iface::{DeviceType, SysIface};
+    let carrier = SysIface {
+        iface_name: "test0".into(),
+        index: 2,
+        mac: Some(MacAddr(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff)),
+        perm_mac: None,
+        dev_type: DeviceType::Ethernet,
+        dev_kind: Default::default(),
+        dev_status: Default::default(),
+        controller_id: None,
+        carrier: true,
+        netns_id: None,
+        peer_link_id: None,
+        vlan_id: None,
+        is_wireless: false,
+    };
+    let iface = SessionIface::new(1, "lo", None).with_ppp(
+        SessionAccess::Pppd,
+        Ipv4Addr::LOCALHOST,
+        Ipv4Addr::new(127, 0, 0, 2),
+    );
+    assert!(!iface.has_eth_header());
+    check_drcom_login(iface, Some(carrier)).await;
+}
+
+async fn check_drcom_login(
+    iface: SessionIface,
+    carrier: Option<landscape_common::domain::iface::SysIface>,
+) {
+    let username = Uuid::new_v4();
+    let password = Uuid::new_v4();
     let online = Arc::new(AtomicBool::new(false));
     let logged_out = Arc::new(AtomicBool::new(false));
     let login_query = Arc::new(std::sync::Mutex::new(BTreeMap::<String, String>::new()));
@@ -589,7 +914,7 @@ async fn drcom_eportal_gbk_jsonp_cross_port_cookie_params_and_plain_mac() {
                         .unwrap_or_default()
                         .to_owned();
                     *query_store.lock().unwrap() = params.clone();
-                    if params.get("user_password").map(String::as_str) == Some("good-pw") {
+                    if params.get("user_password") == Some(&password.to_string()) {
                         online.store(true, Ordering::SeqCst);
                         let mut body = b"dr1004({\"result\":\"1\",\"msg\":\"".to_vec();
                         body.extend_from_slice(&[0xC8, 0xCF, 0xD6, 0xA4, 0xB3, 0xC9, 0xB9, 0xA6]);
@@ -648,7 +973,8 @@ async fn drcom_eportal_gbk_jsonp_cross_port_cookie_params_and_plain_mac() {
                         "user_account": ",0,${username}@${param.isp}",
                         "user_password": "${password}",
                         "wlan_user_ip": "${wan.ipv4}",
-                        "wlan_user_mac": "${wan.mac_plain}"
+                        "wlan_user_mac": "${wan.mac_plain}",
+                        "test_formatted_mac": "${wan.mac}"
                     }
                 },
                 "expect": {"t": "json_eq", "path": "/result", "value": "1"},
@@ -672,27 +998,26 @@ async fn drcom_eportal_gbk_jsonp_cross_port_cookie_params_and_plain_mac() {
         "enable": true,
         "interval_secs": 3,
         "retry_interval_secs": 1,
-        "credentials": {"username": "1910000000", "password": "good-pw"},
+        "credentials": {"username": username, "password": password},
         "params": {"isp": "cmcc"}
     }))
     .unwrap();
 
-    let (link, _) = LinkStateHandle::new(None);
-    link.session_up(
-        SessionIface::new(1, "lo", Some(MacAddr(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff))),
-        Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)),
-    );
+    let (link, _) = LinkStateHandle::new(carrier);
+    link.session_up(iface, Some(WanV4Lease::new(1, Ipv4Addr::LOCALHOST)));
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
-    let join = tokio::spawn(run(link, 0, cfg, profiles, status.clone(), runtime.clone()));
+    let wan = bind_test_wan(&db, &cfg).await;
+    let join = tokio::spawn(run(link, wan.id, 0, cfg, profiles, status.clone(), runtime.clone()));
     wait_for(&runtime, PortalRuntime::Online).await;
 
     assert_eq!(*login_cookie.lock().unwrap(), "drcom_sid=xyz");
     let q = login_query.lock().unwrap().clone();
     assert!((1000..=9999).contains(&q["v"].parse::<u16>().unwrap()));
-    assert_eq!(q.get("user_account").map(String::as_str), Some(",0,1910000000@cmcc"));
+    assert_eq!(q["user_account"], format!(",0,{username}@cmcc"));
     assert_eq!(q.get("wlan_user_mac").map(String::as_str), Some("aabbccddeeff"));
+    assert_eq!(q.get("test_formatted_mac").map(String::as_str), Some("aa:bb:cc:dd:ee:ff"));
     assert_eq!(q.get("wlan_user_ip").map(String::as_str), Some("127.0.0.1"));
 
     status.stop_token().cancel();
@@ -717,7 +1042,7 @@ async fn http_mode_extracts_query_string_with_body_regex() {
                     } else {
                         (
                             StatusCode::OK,
-                            "<script>top.self.location.href='http://192.0.2.1/eportal/index.jsp?wlanuserip=10.1.2.3&mac=aabb'</script>",
+                            "<script>top.self.location.href='http://192.0.2.1/eportal/index.jsp?wlanuserip=192.0.2.30&mac=aabb'</script>",
                         )
                             .into_response()
                     }
@@ -770,7 +1095,7 @@ async fn http_mode_extracts_query_string_with_body_regex() {
         "enable": true,
         "interval_secs": 3,
         "retry_interval_secs": 1,
-        "credentials": {"username": "stu01", "password": "pw"}
+        "credentials": {"username": Uuid::new_v4(), "password": Uuid::new_v4()}
     }))
     .unwrap();
     let (link, _) = LinkStateHandle::new(None);
@@ -781,12 +1106,15 @@ async fn http_mode_extracts_query_string_with_body_regex() {
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
-    let join = tokio::spawn(run(link, 0, cfg, profiles, status.clone(), runtime.clone()));
+    let wan = bind_test_wan(&db, &cfg).await;
+    let join = tokio::spawn(run(link, wan.id, 0, cfg, profiles, status.clone(), runtime.clone()));
     wait_for(&runtime, PortalRuntime::Online).await;
-    assert_eq!(*seen_qs.lock().unwrap(), "wlanuserip=10.1.2.3&mac=aabb");
+    assert_eq!(*seen_qs.lock().unwrap(), "wlanuserip=192.0.2.30&mac=aabb");
     status.stop_token().cancel();
     join.await.unwrap();
 }
+
+const TEST_CHALLENGE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 #[test]
 fn srun4000_crypto_matches_known_reference_vectors() {
@@ -795,19 +1123,14 @@ fn srun4000_crypto_matches_known_reference_vectors() {
         srun4000::srun_xencode(b"aaaaaaaaaaaa", b"bbbbbbbbbbbb"),
         b"\xd4\xeb24\xa6\xe5\x7dE_\xdc\xa5\xbc\xbe\xfb\x3a\xd1"
     );
-    assert_eq!(
-        srun4000::srun_hmac_md5(
-            "123",
-            "a765ff3138693dbfa6888f05726588de53db72e1679a9341f04f9195d2ee3b8e"
-        ),
-        "b4cc9d0fcff069fcd31afae0b7001434"
-    );
+    assert_eq!(srun4000::srun_hmac_md5("123", TEST_CHALLENGE), "9f8382ccf839e2edf695309f1fb72acb");
     assert_eq!(srun4000::srun_sha1("a"), "86f7e437faa5a7fce15d1ddcb9eaeaea377667b8");
 }
 
 #[tokio::test]
 async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
-    const CHALLENGE: &str = "a765ff3138693dbfa6888f05726588de53db72e1679a9341f04f9195d2ee3b8e";
+    let username = Uuid::new_v4();
+    let password = Uuid::new_v4();
     let online = Arc::new(AtomicBool::new(false));
     let logged_out = Arc::new(AtomicBool::new(false));
     let seen_host = Arc::new(std::sync::Mutex::new(String::new()));
@@ -831,7 +1154,7 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
                         *seen_host.lock().unwrap() = host.to_owned();
                     }
                     let payload = if online.load(Ordering::SeqCst) {
-                        json!({"error": "ok", "user_name": "stu2026", "online_ip": "127.0.0.1"})
+                        json!({"error": "ok", "user_name": username, "online_ip": "127.0.0.1"})
                     } else {
                         json!({"error": "not_online_error"})
                     };
@@ -839,7 +1162,7 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
                 }
                 "/cgi-bin/get_challenge" => {
                     let payload = json!({
-                        "challenge": CHALLENGE,
+                        "challenge": TEST_CHALLENGE,
                         "client_ip": "127.0.0.1",
                         "ecode": 0,
                         "error": "ok",
@@ -849,18 +1172,20 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
                 }
                 "/cgi-bin/srun_portal" => match params.get("action").map(String::as_str) {
                     Some("login") => {
-                        let expected_hmd5 = srun4000::srun_hmac_md5("srun-secret", CHALLENGE);
+                        let username = username.to_string();
+                        let password = password.to_string();
+                        let expected_hmd5 = srun4000::srun_hmac_md5(&password, TEST_CHALLENGE);
                         let expected_info = srun4000::encode_user_info(
-                            "stu2026",
-                            "srun-secret",
+                            &username,
+                            &password,
                             "127.0.0.1",
                             "7",
-                            CHALLENGE,
+                            TEST_CHALLENGE,
                         )
                         .unwrap();
                         let expected_chksum = srun4000::make_chksum(
-                            CHALLENGE,
-                            "stu2026",
+                            TEST_CHALLENGE,
+                            &username,
                             &expected_hmd5,
                             "7",
                             "127.0.0.1",
@@ -868,7 +1193,7 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
                             "1",
                             &expected_info,
                         );
-                        if params.get("username").map(String::as_str) == Some("stu2026")
+                        if params.get("username") == Some(&username)
                             && params.get("ac_id").map(String::as_str) == Some("7")
                             && params.get("password").map(String::as_str)
                                 == Some(format!("{{MD5}}{expected_hmd5}").as_str())
@@ -924,7 +1249,7 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
         "enable": true,
         "interval_secs": 3,
         "retry_interval_secs": 1,
-        "credentials": {"username": "stu2026", "password": "srun-secret"},
+        "credentials": {"username": username, "password": password},
         "params": {"ac_id": "7"}
     }))
     .unwrap();
@@ -936,8 +1261,16 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
-    let join =
-        tokio::spawn(run(link.clone(), 0, cfg, profiles.clone(), status.clone(), runtime.clone()));
+    let mut wan = bind_test_wan(&db, &cfg).await;
+    let join = tokio::spawn(run(
+        link.clone(),
+        wan.id,
+        0,
+        cfg,
+        profiles.clone(),
+        status.clone(),
+        runtime.clone(),
+    ));
     wait_for(&runtime, PortalRuntime::Online).await;
     assert_eq!(*seen_host.lock().unwrap(), format!("srun.campus.invalid:{port}"));
     status.stop_token().cancel();
@@ -950,23 +1283,27 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
         "enable": true,
         "interval_secs": 3,
         "retry_interval_secs": 1,
-        "credentials": {"username": "stu2026", "password": "wrong-password"},
+        "credentials": {"username": username, "password": Uuid::new_v4()},
         "params": {"ac_id": "7"}
     }))
     .unwrap();
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
-    let join = tokio::spawn(run(link, 0, bad_cfg, profiles, status.clone(), runtime.clone()));
+    wan.portal = bad_cfg.clone();
+    let wan = db.wan_link_store().update(wan).await.unwrap().new;
+    let join =
+        tokio::spawn(run(link, wan.id, 0, bad_cfg, profiles, status.clone(), runtime.clone()));
     wait_for(&runtime, PortalRuntime::Rejected).await;
     status.stop_token().cancel();
     join.await.unwrap();
 }
 
+// Generated locally for the mock Portal. The test key is public and must never be reused.
 const TEST_RSA_E: &str = "10001";
-const TEST_RSA_N: &str = "c4e8d2276e3726575d02caa4e295f2035f8eaa1ef99ef8d36a13e99443a8e4c6756196de3442caae2cdf5529af35e2ed20120c669e0068a3";
-const TEST_RSA_D: &str = "6ed124aca23f91696b640dcdbbe36d5f6ea0e8a7240eceb494a77e3540f0a6ea6f4c2650a941e4c9ac39ec81b524f6309cf15eb194a08e59";
-const TEST_RSA_CIPHER: &str = "3b3b45ef7cd376843f227030314b80bb5720e379c488a59d29bb1bf318fc152ba2039a2b7321c4579cf45819c0323e11c91b59b4beac9fed";
+const TEST_RSA_N: &str = "b197906489ce8cc7df962164167457ebdeecbecba72858d518ce9636edde9fb40e5ac4e6be0f9d9d8534be208888b97d15269e6dfb845fc2a03a57e95da6113acbb2b31f3bde3171d3901687a263f752f61cfc76e7514c56e777a9f9465938c94e3fd136cd54d634f17664d2254515587482eb4354cace2bbe0f61aa567f7af7";
+const TEST_RSA_D: &str = "29bf45543d08ef13353e278f4dafffd314ce76738d51f0bff75ae8f8f4a5f6c8eeeeeb868a7b4543f84253c776111df98775529cec194c218664f0b18d3032b0493a3ecf52ba22e05f54b8c40533ebe56538eca96d8b1be02b40d143e40be02ef8baaac6482751dd0b2456b1c80fad561758818d5c856a4037701d384cc85421";
+const TEST_RSA_CIPHER: &str = "09e5f7e1137e1ddc1afd78e7a75f5f60cc813285db0e3a8344824f0bd773797a846c835d87a22f202b7014f232d6590aefcd2982b1dce3f27e13ff8c3ee85fb5b6873968201dce1165fa2bb44b67397bf356d79f460386b06bc3de05ff10e01fcfd73c6ac7fc8f550c8e75e0dd490637740e20e1af28c70e46b39d2297cd975e";
 
 #[test]
 fn ruijie_rsa_encrypt_matches_textbook_pow_vector() {
@@ -983,7 +1320,7 @@ fn ruijie_rsa_encrypt_matches_textbook_pow_vector() {
     assert_eq!(ruijie::rsa_encrypt("pw", "2", TEST_RSA_N), Err(Failure::Retry));
     let even_n = format!("{}2", &TEST_RSA_N[..TEST_RSA_N.len() - 1]);
     assert_eq!(ruijie::rsa_encrypt("pw", TEST_RSA_E, &even_n), Err(Failure::Retry));
-    let too_long_secret = "x".repeat(64);
+    let too_long_secret = "x".repeat(TEST_RSA_N.len() / 2 + 1);
     assert_eq!(ruijie::rsa_encrypt(&too_long_secret, TEST_RSA_E, TEST_RSA_N), Err(Failure::Retry));
 }
 
@@ -1066,7 +1403,7 @@ async fn transient_403_on_non_credential_init_step_retries_instead_of_rejecting(
         "enable": true,
         "interval_secs": 3,
         "retry_interval_secs": 1,
-        "credentials": {"username": "u", "password": "p"}
+        "credentials": {"username": Uuid::new_v4(), "password": Uuid::new_v4()}
     }))
     .unwrap();
     let (link, _) = LinkStateHandle::new(None);
@@ -1077,7 +1414,8 @@ async fn transient_403_on_non_credential_init_step_retries_instead_of_rejecting(
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
-    let join = tokio::spawn(run(link, 0, cfg, profiles, status.clone(), runtime.clone()));
+    let wan = bind_test_wan(&db, &cfg).await;
+    let join = tokio::spawn(run(link, wan.id, 0, cfg, profiles, status.clone(), runtime.clone()));
     wait_for(&runtime, PortalRuntime::Online).await;
     status.stop_token().cancel();
     join.await.unwrap();
@@ -1085,6 +1423,8 @@ async fn transient_403_on_non_credential_init_step_retries_instead_of_rejecting(
 
 #[tokio::test]
 async fn ruijie_eportal_end_to_end_rsa_login_rejection_and_logout() {
+    let username = Uuid::new_v4();
+    let password = Uuid::new_v4();
     let online = Arc::new(AtomicBool::new(false));
     let logged_out_index = Arc::new(std::sync::Mutex::new(String::new()));
     let seen_service = Arc::new(std::sync::Mutex::new(String::new()));
@@ -1130,9 +1470,9 @@ async fn ruijie_eportal_end_to_end_rsa_login_rejection_and_logout() {
                         let decrypted = BigUint::parse_bytes(cipher_hex.as_bytes(), 16)
                             .map(|c| c.modpow(&d, &n).to_bytes_be())
                             .and_then(|b| String::from_utf8(b).ok());
-                        if form.get("userId").map(String::as_str) == Some("20260001")
+                        if form.get("userId") == Some(&username.to_string())
                             && form.get("passwordEncrypt").map(String::as_str) == Some("true")
-                            && decrypted.as_deref() == Some("secret-pw>aa:bb:cc:dd:ee:ff")
+                            && decrypted == Some(format!("{password}>aa:bb:cc:dd:ee:ff"))
                         {
                             online.store(true, Ordering::SeqCst);
                             axum::Json(json!({
@@ -1186,7 +1526,7 @@ async fn ruijie_eportal_end_to_end_rsa_login_rejection_and_logout() {
         "enable": true,
         "interval_secs": 3,
         "retry_interval_secs": 1,
-        "credentials": {"username": "20260001", "password": "secret-pw"},
+        "credentials": {"username": username, "password": password},
         "params": {"service": "dianxin"}
     }))
     .unwrap();
@@ -1198,8 +1538,16 @@ async fn ruijie_eportal_end_to_end_rsa_login_rejection_and_logout() {
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
-    let join =
-        tokio::spawn(run(link.clone(), 0, cfg, profiles.clone(), status.clone(), runtime.clone()));
+    let mut wan = bind_test_wan(&db, &cfg).await;
+    let join = tokio::spawn(run(
+        link.clone(),
+        wan.id,
+        0,
+        cfg,
+        profiles.clone(),
+        status.clone(),
+        runtime.clone(),
+    ));
     wait_for(&runtime, PortalRuntime::Online).await;
     assert_eq!(*seen_service.lock().unwrap(), "dianxin");
     status.stop_token().cancel();
@@ -1212,13 +1560,16 @@ async fn ruijie_eportal_end_to_end_rsa_login_rejection_and_logout() {
         "enable": true,
         "interval_secs": 3,
         "retry_interval_secs": 1,
-        "credentials": {"username": "20260001", "password": "wrong"}
+        "credentials": {"username": username, "password": Uuid::new_v4()}
     }))
     .unwrap();
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
-    let join = tokio::spawn(run(link, 0, bad_cfg, profiles, status.clone(), runtime.clone()));
+    wan.portal = bad_cfg.clone();
+    let wan = db.wan_link_store().update(wan).await.unwrap().new;
+    let join =
+        tokio::spawn(run(link, wan.id, 0, bad_cfg, profiles, status.clone(), runtime.clone()));
     wait_for(&runtime, PortalRuntime::Rejected).await;
     status.stop_token().cancel();
     join.await.unwrap();
@@ -1287,6 +1638,11 @@ fn ruijie_only_recognizes_redirect_headers_or_successful_script_redirects() {
         format!("<script>unrelated.location.href='{url}'</script>"),
         format!("<script>// location.replace('{url}')\n</script>"),
         format!("<script>/* window.location='{url}'; */</script>"),
+        format!("<!-- <script>window.location='{url}';</script> -->"),
+        format!("<!-- <script>location.href='{url}'</script>"),
+        format!(r#"<script>const help = "Example: window.location='{url}'";</script>"#),
+        format!(r#"<script>const help = 'It\'s location.replace("{url}")';</script>"#),
+        format!("<script>const help = `Example: location.assign('{url}')`;</script>"),
         format!(r#"<script type="application/json">{{"r":"location.href='{url}'"}}</script>"#),
         format!(r#"<script type="text/template">location.href='{url}'</script>"#),
         r#"<script>location.href='http://portal.test/error?next=index.jsp?a=1'</script>"#
@@ -1294,6 +1650,12 @@ fn ruijie_only_recognizes_redirect_headers_or_successful_script_redirects() {
     ] {
         assert_eq!(probe(200, html.clone()), None, "{html}");
     }
+    let mixed = format!(
+        r#"<!-- <script>window.location='index.jsp?old'</script> -->
+        <script>const help = "Example: location.href='index.jsp?help'";
+        window.location.href /* continue */ = '{url}';</script>"#
+    );
+    assert_eq!(probe(200, mixed).as_deref(), Some("a=1"));
     // Redirect Location header must actually target an index.jsp path, not a query parameter.
     let bad_location = http::Response::builder()
         .status(302)

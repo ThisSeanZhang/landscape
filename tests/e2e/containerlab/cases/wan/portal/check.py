@@ -1,6 +1,7 @@
 """End-to-end verification of WAN Portal modes against a real nftables data-plane AC."""
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -9,6 +10,10 @@ router, client, portal, api_script = sys.argv[1:]
 probe_url = "http://probe.test/ok"
 probe_204_url = "http://probe.test/generate_204"
 login_url = "http://portal.test/login"
+credentials = {
+    "username": os.environ["LANDSCAPE_LAB_PORTAL_USER"],
+    "password": os.environ["LANDSCAPE_LAB_PORTAL_PASSWORD"],
+}
 
 
 def command(*args, body=None):
@@ -87,6 +92,21 @@ def lease():
     return None
 
 
+def on_link_route():
+    # Use an unused peer outside the DHCP pool. A successful request to the
+    # gateway itself cannot distinguish a connected route from a default.
+    chain = link["link_chain_id"]
+    route, = json.loads(command(
+        "docker", "exec", router, "ip", "-j", "-N", "-4", "route", "get",
+        "198.51.100.200", "from", wan_ip, "oif", "wan0", "mark", hex(0x02000000 | chain),
+    ))
+    return (
+        route.get("table") == str(10000 + chain)
+        and route.get("dev") == "wan0"
+        and "gateway" not in route
+    )
+
+
 def lan_access(expect_html=False):
     # Resolve only on the LAN peer; Landscape must resolve via upstream DHCP DNS.
     result = command(
@@ -118,6 +138,7 @@ def online():
 link, = api("wan-links")
 path = "wan-links/" + link["id"]
 wan_ip = wait_for("DHCPv4 lease from Portal AC", lease)
+wait_for("marked Portal traffic reaches on-link peers without a gateway", on_link_route)
 wait_for(
     "Portal AC upstream DNS published on the WAN",
     lambda: runtime()["upstream_dns"]["ipv4"] == ["198.51.100.1"],
@@ -169,7 +190,7 @@ config["portal"] = {
     "enable": True,
     "interval_secs": 14,
     "retry_interval_secs": 2,
-    "credentials": {"username": "landscape", "password": "lab-only"},
+    "credentials": credentials,
     "profile_id": http_profile["id"],
 }
 saved = api(path, config)
@@ -264,7 +285,7 @@ config["portal"] = {
     "enable": True,
     "interval_secs": 15,
     "retry_interval_secs": 2,
-    "credentials": {"username": "landscape", "password": "lab-only"},
+    "credentials": credentials,
     "params": {"isp": "cmcc"},
     "profile_id": drcom_profile["id"],
 }
@@ -304,7 +325,7 @@ config["portal"] = {
     "enable": True,
     "interval_secs": 15,
     "retry_interval_secs": 2,
-    "credentials": {"username": "landscape", "password": "lab-only"},
+    "credentials": credentials,
     "params": {"ac_id": "7"},
     "profile_id": srun_profile["id"],
 }
@@ -346,7 +367,7 @@ config["portal"] = {
     "enable": True,
     "interval_secs": 15,
     "retry_interval_secs": 2,
-    "credentials": {"username": "landscape", "password": "lab-only"},
+    "credentials": credentials,
     "params": {"service": "campus"},
     "profile_id": ruijie_profile["id"],
 }

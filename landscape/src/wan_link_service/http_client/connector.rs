@@ -20,6 +20,17 @@ use super::WanSocketBinding;
 #[async_trait::async_trait]
 pub trait WanHttpResolver: Send + Sync {
     async fn resolve(&self, binding: &WanSocketBinding, host: &str) -> io::Result<Vec<IpAddr>>;
+
+    /// Multi-server resolvers may divide the remaining connection time among
+    /// attempts. The connector still enforces the deadline for all resolvers.
+    async fn resolve_until(
+        &self,
+        binding: &WanSocketBinding,
+        host: &str,
+        _deadline: Instant,
+    ) -> io::Result<Vec<IpAddr>> {
+        self.resolve(binding, host).await
+    }
 }
 
 /// Uses the host OS resolver. Its DNS traffic is independent of the bound TCP socket.
@@ -48,7 +59,7 @@ impl WanConnector {
         let host = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
         let mut addresses = match host.parse::<IpAddr>() {
             Ok(ip) => vec![ip],
-            Err(_) => self.resolver.resolve(&self.binding, host).await?,
+            Err(_) => self.resolver.resolve_until(&self.binding, host, deadline).await?,
         };
 
         addresses.retain(|ip| ip.is_ipv4() == self.binding.src.is_ipv4());

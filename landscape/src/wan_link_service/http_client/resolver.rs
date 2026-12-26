@@ -15,6 +15,7 @@ use socket2::{Domain, SockRef, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, UdpSocket};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::{SystemResolver, WanHttpError, WanHttpResolver, WanSocketBinding};
 
@@ -74,12 +75,13 @@ impl SessionGuard {
 }
 
 /// Selects one DNS source per lookup, in order of preference: client override,
-/// live WAN session, system. A failed lookup never switches sources.
+/// live WAN session, optionally system. A failed lookup never switches sources.
 pub struct WanLinkResolver {
     state: watch::Receiver<LinkState>,
     epoch: u64,
     v4_lease_generation: u64,
     dns_servers: Vec<Ipv4Addr>,
+    allow_system_dns: bool,
     port: u16,
 }
 
@@ -91,8 +93,14 @@ impl WanLinkResolver {
             epoch: session.epoch,
             v4_lease_generation: session.v4_lease_generation,
             dns_servers: Vec::new(),
+            allow_system_dns: true,
             port: 53,
         }
+    }
+
+    pub(super) fn without_system_dns(mut self) -> Self {
+        self.allow_system_dns = false;
+        self
     }
 
     /// Override DNS for this resolver only. An empty slice restores automatic selection.
@@ -111,6 +119,15 @@ impl WanLinkResolver {
 #[async_trait::async_trait]
 impl WanHttpResolver for WanLinkResolver {
     async fn resolve(&self, binding: &WanSocketBinding, host: &str) -> io::Result<Vec<IpAddr>> {
+        self.resolve_until(binding, host, Instant::now() + super::DEFAULT_CONNECT_TIMEOUT).await
+    }
+
+    async fn resolve_until(
+        &self,
+        binding: &WanSocketBinding,
+        host: &str,
+        deadline: Instant,
+    ) -> io::Result<Vec<IpAddr>> {
         let servers = {
             let state = self.state.borrow();
             let session = &state.session;
@@ -131,6 +148,9 @@ impl WanHttpResolver for WanLinkResolver {
             }
         };
         if servers.is_empty() {
+            if !self.allow_system_dns {
+                return Err(io::Error::new(io::ErrorKind::NotConnected, "no DNS on this WAN"));
+            }
             return SystemResolver.resolve(binding, host).await;
         }
 
@@ -138,10 +158,20 @@ impl WanHttpResolver for WanLinkResolver {
         // Wire names are absolute, even when the URL omits the trailing dot.
         name.set_fqdn(true);
         let mut last_error = io::ErrorKind::TimedOut.into();
-        for ip in servers {
+        // Reserve one fifth of the shared deadline for TCP/TLS. Redistribute
+        // unused time after fast failures, retaining the one-second server cap.
+        let now = Instant::now();
+        let dns_deadline = deadline - deadline.saturating_duration_since(now) / 5;
+        let mut servers = servers.into_iter();
+        while let Some(ip) = servers.next() {
+            let remaining = dns_deadline.saturating_duration_since(Instant::now());
+            let budget = SERVER_TIMEOUT.min(remaining / (servers.len() + 1) as u32);
+            if budget.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             let server = SocketAddr::new(ip.into(), self.port);
             let lookup = lookup_a(binding, server, name.clone());
-            match tokio::time::timeout(SERVER_TIMEOUT, lookup).await {
+            match tokio::time::timeout(budget, lookup).await {
                 Ok(Ok(addrs)) => return Ok(addrs),
                 Ok(Err(e)) if e.kind() == io::ErrorKind::NotFound => return Err(e),
                 Ok(Err(e)) => last_error = e,

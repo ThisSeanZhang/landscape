@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
 use landscape_common::database::error::DbError;
-use landscape_common::domain::wan::link::{PortalProfile, WanLinkConfigError, WanLinkPortalConfig};
+use landscape_common::domain::wan::link::{
+    PortalProfile, WanLinkConfigError, WanLinkPortalConfig, WanSessionConfig,
+};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect,
 };
@@ -21,6 +23,34 @@ pub struct PortalProfileRepository {
 impl PortalProfileRepository {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
+    }
+
+    /// A WAN save may have committed while its old worker is still running.
+    /// Only pair this worker's credentials with a workflow from the same snapshot.
+    pub async fn find_for_wan(
+        &self,
+        wan_id: DBId,
+        binding: &WanLinkPortalConfig,
+    ) -> Result<Option<PortalProfile>, DbError> {
+        let Some(id) = binding.profile_id else { return Ok(None) };
+        let txn = crate::provider::begin_read_snapshot(&self.db).await?;
+        let link = wan::Entity::find_by_id(wan_id)
+            .select_only()
+            .columns([wan::Column::Session, wan::Column::Portal])
+            .into_tuple::<(DBJson, DBJson)>()
+            .one(&txn)
+            .await
+            .map_err(DbError::database)?;
+        let profile = Entity::find_by_id(id).one(&txn).await.map_err(DbError::database)?;
+        txn.commit().await.map_err(DbError::database)?;
+
+        let Some((session, portal)) = link else { return Err(DbError::Conflict) };
+        let session: WanSessionConfig = decode_json(session, "session")?;
+        let current: WanLinkPortalConfig = decode_json(portal, "portal")?;
+        if !session.ipv4_active() || !current.enable || !current.same_runtime_as(binding) {
+            return Err(DbError::Conflict);
+        }
+        profile.map(PortalProfile::try_from_model).transpose()
     }
 
     /// Roll back an inline creation only if nobody edited or bound it since.

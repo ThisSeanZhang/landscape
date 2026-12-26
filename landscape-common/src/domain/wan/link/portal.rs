@@ -380,15 +380,11 @@ fn url_host_is_ip(url: &str) -> bool {
     )
 }
 
-fn contains_credential_var(input: &str) -> bool {
-    input.contains("${username}") || input.contains("${password}")
-}
-
-fn json_contains_credential_var(value: &Value) -> bool {
+fn any_json_template(value: &Value, matches: &impl Fn(&str) -> bool) -> bool {
     match value {
-        Value::String(s) => contains_credential_var(s),
-        Value::Array(items) => items.iter().any(json_contains_credential_var),
-        Value::Object(map) => map.values().any(json_contains_credential_var),
+        Value::String(s) => matches(s),
+        Value::Array(items) => items.iter().any(|v| any_json_template(v, matches)),
+        Value::Object(map) => map.values().any(|v| any_json_template(v, matches)),
         _ => false,
     }
 }
@@ -397,15 +393,21 @@ impl PortalHttpRequest {
     /// Returns true when any header, query parameter, or body field references
     /// `${username}` or `${password}`.
     pub fn uses_credentials(&self) -> bool {
-        self.headers.values().any(|v| contains_credential_var(v))
-            || self.query.values().any(|v| contains_credential_var(v))
+        self.any_template(|s| s.contains("${username}") || s.contains("${password}"))
+    }
+
+    pub fn uses_step_output(&self, name: &str) -> bool {
+        let prefix = format!("${{{name}.");
+        self.any_template(|s| s.contains(&prefix))
+    }
+
+    fn any_template(&self, matches: impl Fn(&str) -> bool) -> bool {
+        self.headers.values().chain(self.query.values()).any(|v| matches(v))
             || match &self.body {
                 PortalRequestBody::None => false,
-                PortalRequestBody::Form { fields } => {
-                    fields.values().any(|v| contains_credential_var(v))
-                }
-                PortalRequestBody::Json { value } => json_contains_credential_var(value),
-                PortalRequestBody::Raw { content, .. } => contains_credential_var(content),
+                PortalRequestBody::Form { fields } => fields.values().any(|v| matches(v)),
+                PortalRequestBody::Json { value } => any_json_template(value, &matches),
+                PortalRequestBody::Raw { content, .. } => matches(content),
             }
     }
 }
@@ -544,6 +546,25 @@ fn validate_probe(probe: &PortalProbe, known: &HashSet<String>) -> Result<(), Wa
 }
 
 impl WanLinkPortalConfig {
+    pub fn interval_secs(&self) -> u16 {
+        self.interval_secs.unwrap_or(60)
+    }
+
+    pub fn retry_interval_secs(&self) -> u16 {
+        self.retry_interval_secs.unwrap_or(15)
+    }
+
+    /// A write precondition or an explicit default does not change a running session.
+    pub fn same_runtime_as(&self, other: &Self) -> bool {
+        self.enable == other.enable
+            && self.profile_id == other.profile_id
+            && self.credentials == other.credentials
+            && self.params == other.params
+            && self.dns_servers == other.dns_servers
+            && self.interval_secs() == other.interval_secs()
+            && self.retry_interval_secs() == other.retry_interval_secs()
+    }
+
     pub fn validate(&self) -> Result<(), WanLinkConfigError> {
         validate_params(&self.params)?;
         if self.dns_servers.len() > MAX_DNS_SERVERS {

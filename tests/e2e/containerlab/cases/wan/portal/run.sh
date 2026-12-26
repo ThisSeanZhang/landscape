@@ -10,6 +10,10 @@ layout="$lab_root/topologies/$case_name"
 prepare_peers() {
     local deadline=$((SECONDS + 30))
     portal="clab-$LANDSCAPE_LAB_NAME-portal"
+    # Share fresh mock credentials only with this run's AC and test driver.
+    LANDSCAPE_LAB_PORTAL_USER=$(cat /proc/sys/kernel/random/uuid)
+    LANDSCAPE_LAB_PORTAL_PASSWORD=$(cat /proc/sys/kernel/random/uuid)
+    export LANDSCAPE_LAB_PORTAL_USER LANDSCAPE_LAB_PORTAL_PASSWORD
 
     docker exec "$lan_peer" ip addr add 192.0.2.10/24 dev eth1
     docker exec "$lan_peer" ip route add default via 192.0.2.1
@@ -33,7 +37,8 @@ prepare_peers() {
         --address=/probe.test/203.0.113.2 \
         --log-facility=/tmp/dnsmasq.log
     docker cp "$case_dir/portal_ac.py" "$portal:/tmp/portal_ac.py"
-    docker exec -d "$portal" sh -ec 'exec python3 -u /tmp/portal_ac.py >/tmp/portal_ac.log 2>&1'
+    docker exec -d -e LANDSCAPE_LAB_PORTAL_USER -e LANDSCAPE_LAB_PORTAL_PASSWORD \
+        "$portal" sh -ec 'exec python3 -u /tmp/portal_ac.py >/tmp/portal_ac.log 2>&1'
 
     until docker exec "$portal" curl --noproxy '*' -fsS http://127.0.0.1:8090/admin/state >/dev/null 2>&1; do
         if (( SECONDS >= deadline )); then

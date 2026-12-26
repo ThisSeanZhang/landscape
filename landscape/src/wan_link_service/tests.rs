@@ -1267,6 +1267,23 @@ async fn cancelled_supervisor_does_not_reuse_a_ready_carrier() {
     assert!(!super::wait_carrier_up(&mut rx, &stop).await);
 }
 
+#[test]
+fn saving_portal_defaults_does_not_restart_the_session() {
+    let mut cfg = link_config(false);
+    cfg.portal.enable = true;
+    let mut saved = cfg.clone();
+    saved.portal.interval_secs = Some(60);
+    saved.portal.retry_interval_secs = Some(15);
+    assert!(config_change_tags(&cfg, &saved).is_empty());
+    assert!(config_change_tags(&saved, &cfg).is_empty());
+
+    saved.portal.retry_interval_secs = Some(16);
+    assert_eq!(config_change_tags(&cfg, &saved), vec![SectionTag::Portal]);
+    saved.portal.retry_interval_secs = None;
+    saved.portal.credentials.password = Some(Uuid::new_v4().to_string());
+    assert_eq!(config_change_tags(&cfg, &saved), vec![SectionTag::Portal]);
+}
+
 #[tokio::test]
 async fn portal_waits_for_ipv4_and_restarts_on_redial_or_configuration_change() {
     let status = ServiceHandle::new();

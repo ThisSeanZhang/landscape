@@ -12,8 +12,12 @@ use super::super::http_client::WanHttpClient;
 use super::step::{Failure, decode_body, parse_json_or_jsonp};
 
 static SCRIPT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?is)<script(\s+(?:[^>"']|"[^"]*"|'[^']*')*)?>(.*?)</script\s*>"#)
-        .expect("valid script element regex")
+    // Consume complete HTML comments before looking for a script within them.
+    Regex::new(concat!(
+        r"(?is)<!--.*?(?:-->|\z)|",
+        r#"<script(\s+(?:[^>"']|"[^"]*"|'[^']*')*)?>(.*?)</script\s*>"#,
+    ))
+    .expect("valid script element regex")
 });
 
 static SCRIPT_TYPE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -22,7 +26,12 @@ static SCRIPT_TYPE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static LOCATION_REDIRECT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    // A literal outside a redirect consumes its entire contents without
+    // capturing a target. Escapes and unterminated literals stay inside it.
     Regex::new(concat!(
+        r#"(?s)"(?:\\.|[^"\\])*(?:"|\z)|"#,
+        r"'(?:\\.|[^'\\])*(?:'|\z)|",
+        r"`(?:\\.|[^`\\])*(?:`|\z)|",
         r"(?:^|[\s;{(])(?:(?:window|top|self|parent)\.)*location",
         r##"(?:(?:\.href)?\s*=\s*['"]([^'"]+)['"]"##,
         r##"|\.(?:replace|assign)\s*\(\s*['"]([^'"]+)['"]\s*\))"##,
@@ -44,14 +53,14 @@ fn is_executable_script(attrs: &str) -> bool {
         || mime.eq_ignore_ascii_case("module")
 }
 
-/// Strip JS `//` and `/* */` comments while preserving single/double-quoted string literals.
+/// Strip JS comments while keeping quoted strings and template literals intact.
 fn strip_js_comments(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'\'' | b'"' => {
+            b'\'' | b'"' | b'`' => {
                 let quote = bytes[i];
                 let start = i;
                 i += 1;
@@ -165,11 +174,12 @@ pub(super) fn extract_query_string(response: &Response<Bytes>) -> Option<String>
     }
     let body = decode_body(response);
     SCRIPT_RE.captures_iter(&body).find_map(|script| {
+        let source = script.get(2)?.as_str();
         let attrs = script.get(1).map(|m| m.as_str()).unwrap_or_default();
         if !is_executable_script(attrs) {
             return None;
         }
-        let code = strip_js_comments(&script[2]);
+        let code = strip_js_comments(source);
         LOCATION_REDIRECT_RE.captures_iter(&code).find_map(|redirect| {
             let target = redirect.get(1).or_else(|| redirect.get(2))?.as_str();
             query_string_from_index_jsp(target)
