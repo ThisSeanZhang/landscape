@@ -142,9 +142,10 @@ impl DohConnector {
             cap: Arc::new(Semaphore::new(self.max_active_requests.max(1))),
             in_flight: AtomicUsize::new(0),
             capacity,
-            // The SETTINGS take one round trip, the TCP and TLS handshakes
-            // at least two.
-            settled_at: Instant::now() + dial_time.max(STREAM_CAPACITY_WAIT),
+            // Use dial time to estimate when SETTINGS will arrive. The pool
+            // also times admission, so reserve half the attempt for the exchange.
+            settled_at: Instant::now()
+                + dial_time.max(STREAM_CAPACITY_WAIT).min(self.query_timeout / 2),
         })
     }
 }
@@ -458,8 +459,19 @@ mod tests {
     /// The SETTINGS are readable before the connection task first runs. h2
     /// applies them before it opens the queued streams, so a second query
     /// already handed to it would stay parked until it times out.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn queries_racing_the_initial_settings_surface_capacity_class() {
+        assert_initial_capacity_error(Duration::ZERO).await;
+    }
+
+    /// A dial can take longer than a query attempt. Waiting for a stream
+    /// must still leave time for the exchange before the pool times out.
+    #[tokio::test(start_paused = true)]
+    async fn slow_dial_preserves_doh_query_budget() {
+        assert_initial_capacity_error(Duration::from_millis(1200)).await;
+    }
+
+    async fn assert_initial_capacity_error(dial_time: Duration) {
         use hickory_proto::rr::{Name, RecordType};
         use tokio::io::AsyncWriteExt;
 
@@ -475,23 +487,25 @@ mod tests {
             path: "/dns-query".into(),
             tls_config: Arc::new(tls_config),
             provider: MarkRuntimeProvider::new(0, Default::default()),
-            connect_timeout: Duration::from_secs(1),
+            connect_timeout: Duration::from_secs(2),
             query_timeout: Duration::from_secs(1),
             max_active_requests: 32,
         };
         let (client, mut server) = tokio::io::duplex(64 * 1024);
         // A SETTINGS frame with MAX_CONCURRENT_STREAMS = 1.
         server.write_all(&[0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 1]).await.unwrap();
-        let conn = connector.open(client, Duration::ZERO).await.unwrap();
+        let conn = connector.open(client, dial_time).await.unwrap();
 
         let query = Query::query(Name::from_ascii("www.example.com.").unwrap(), RecordType::A);
         let options = DnsRequestOptions::default();
+        let started = Instant::now();
         let result = tokio::select! {
             biased;
             first = conn.query(&query, &options) => panic!("first query must wait, got {first:?}"),
             second = conn.query(&query, &options) => second,
         };
         assert!(matches!(result, Err(DnsConnError::NoConnections)), "got {result:?}");
+        assert!(started.elapsed() <= connector.query_timeout / 2);
     }
 
     #[test]
