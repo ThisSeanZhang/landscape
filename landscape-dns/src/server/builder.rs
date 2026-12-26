@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     sync::Arc,
 };
 
@@ -39,7 +39,7 @@ impl EngineBuilder {
     pub async fn build_flow(
         &self,
         flow_id: u32,
-        mut dns_rules: Vec<DNSRuleConfig>,
+        dns_rules: Vec<DNSRuleConfig>,
         redirects: Vec<DNSRedirectRule>,
         dynamic_redirects: Vec<DynamicDnsRedirectBatch>,
         upstreams: Vec<DnsUpstreamConfig>,
@@ -91,8 +91,7 @@ impl EngineBuilder {
             }
         }
 
-        dns_rules.sort_by_key(|rule| rule.index);
-        let mut resolve_runtimes = BTreeMap::new();
+        let mut resolve_runtimes = Vec::with_capacity(dns_rules.len());
         for rule in dns_rules {
             if !rule.enable {
                 continue;
@@ -119,7 +118,7 @@ impl EngineBuilder {
             }) else {
                 continue;
             };
-            resolve_runtimes.insert(rule.index, resolve_runtime);
+            resolve_runtimes.push((rule.index, resolve_runtime));
         }
 
         (RedirectEngine::new(redirect_runtimes), ResolveEngine::new(resolve_runtimes), dependencies)
@@ -301,6 +300,48 @@ mod tests {
             apply_flows: vec![],
             block_metadata_queries: true,
             update_at: 0.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_index_keeps_both_rules_and_breaks_ties_by_id() {
+        let builder = empty_builder().await;
+        let a = DnsUpstreamConfig::default();
+        let b = DnsUpstreamConfig::default();
+        let first = DNSRuleConfig {
+            id: uuid::Uuid::from_u128(1),
+            ..dns_rule(10, vec![manual("a.example"), manual("shared.example")], a.id)
+        };
+        let second = DNSRuleConfig {
+            id: uuid::Uuid::from_u128(2),
+            ..dns_rule(10, vec![manual("b.example"), manual("shared.example")], b.id)
+        };
+        let fallback = DNSRuleConfig {
+            id: uuid::Uuid::nil(),
+            ..dns_rule(20, vec![], a.id)
+        };
+        let disabled = DNSRuleConfig {
+            enable: false,
+            ..dns_rule(1, vec![], uuid::Uuid::new_v4())
+        };
+        let mut rules = vec![second.clone(), disabled, fallback.clone(), first.clone()];
+        for _ in 0..2 {
+            let (_, engine, dependencies) = builder
+                .build_flow(7, rules.clone(), vec![], vec![], vec![a.clone(), b.clone()])
+                .await;
+            assert_eq!(engine.iter().count(), 3);
+            assert_eq!(dependencies.upstream_ids, HashSet::from([a.id, b.id]));
+            for (name, expected) in [
+                ("a.example", &first),
+                ("b.example", &second),
+                ("shared.example", &first),
+                ("other.example", &fallback),
+            ] {
+                let rule = engine.find_match(&pd(name)).unwrap();
+                assert_eq!(rule.get_config_id(), expected.id, "{name}");
+                assert_eq!(rule.mark().priority, expected.index as u16);
+            }
+            rules.reverse();
         }
     }
 

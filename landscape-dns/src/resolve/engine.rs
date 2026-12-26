@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use uuid::Uuid;
 
 use crate::domain::ParsedDomain;
 use crate::resolve::{index::RuleIndex, rule::DNSResolveRuntime};
@@ -9,10 +9,16 @@ pub struct ResolveEngine {
     index: RuleIndex,
 }
 
+// Priority is not unique within a flow. Break ties independently of DB row order.
+fn rule_key((order, rule): &(u32, DNSResolveRuntime)) -> (u32, Uuid) {
+    (*order, rule.get_config_id())
+}
+
 impl ResolveEngine {
-    pub fn new(rules: BTreeMap<u32, DNSResolveRuntime>) -> Self {
-        let index = RuleIndex::new(rules.values().map(|rule| &rule.matcher));
-        Self { rules: rules.into_iter().collect(), index }
+    pub fn new(mut rules: Vec<(u32, DNSResolveRuntime)>) -> Self {
+        rules.sort_unstable_by_key(rule_key);
+        let index = RuleIndex::new(rules.iter().map(|(_, rule)| &rule.matcher));
+        Self { rules, index }
     }
 
     pub fn find_match(&self, domain: &ParsedDomain) -> Option<&DNSResolveRuntime> {
@@ -25,8 +31,8 @@ impl ResolveEngine {
         Some(&self.rules[position].1)
     }
 
-    pub fn get(&self, order: u32) -> Option<&DNSResolveRuntime> {
-        let position = self.rules.binary_search_by_key(&order, |(key, _)| *key).ok()?;
+    pub fn get(&self, key: (u32, Uuid)) -> Option<&DNSResolveRuntime> {
+        let position = self.rules.binary_search_by_key(&key, rule_key).ok()?;
         Some(&self.rules[position].1)
     }
 

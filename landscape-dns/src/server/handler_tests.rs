@@ -50,8 +50,6 @@ impl DnsRequestHandler {
         init: ChainDnsServerInitInfo,
         pool: &Arc<ResolvePool>,
     ) -> (RedirectEngine, ResolveEngine) {
-        use std::collections::BTreeMap;
-
         use crate::resolve::{
             matcher::RuntimeRuleMatcher,
             rule::{DNSRedirectRuntime, DNSResolveRuntime, RedirectRuleParams, ResolveRuleParams},
@@ -91,7 +89,7 @@ impl DnsRequestHandler {
                 })?;
                 Some((order, runtime))
             })
-            .collect::<BTreeMap<_, _>>();
+            .collect();
 
         (RedirectEngine::new(redirects), ResolveEngine::new(resolves))
     }
@@ -1382,6 +1380,51 @@ mod tests {
                 3
             );
         });
+    }
+
+    #[tokio::test]
+    async fn duplicate_index_reload_preserves_only_the_matching_rules_cache() {
+        let pool = Arc::new(ResolvePool::default());
+        let init = |rules| ChainDnsServerInitInfo { dns_rules: rules, ..Default::default() };
+        let mut rules = vec![];
+        for (id, name) in [(1, "a.example"), (2, "b.example")] {
+            rules.push(DNSRuntimeRule {
+                id: Uuid::from_u128(id),
+                index: 10,
+                enable: true,
+                ..test_dns_rule(FilterResult::Unfilter, &[name])
+            });
+        }
+        let handler = handler_with_pool(init(rules.clone()), &pool, Arc::new(NoopDnsResultSink));
+        for (rule, name) in rules.iter().zip(["a.example.", "b.example."]) {
+            handler
+                .insert(
+                    name,
+                    RecordType::A,
+                    vec![sample_a_record(name, 60, Ipv4Addr::LOCALHOST)],
+                    ResponseCode::NoError,
+                    &DnsRuntimeMarkInfo { mark: rule.mark, priority: 10, qos: 0 },
+                    rule.filter.clone(),
+                    Some(rule.id),
+                    Some(rule.index),
+                )
+                .await;
+        }
+        rules.reverse();
+        let (_, next) = DnsRequestHandler::test_engines_with_pool(init(rules.clone()), &pool);
+        handler.renew_dns_rules(next).await;
+        let snapshot = handler.snapshot.load_full();
+        for (rule, name) in rules.iter().zip(["b.example.", "a.example."]) {
+            let item = snapshot.cache.get(&(Arc::from(name), RecordType::A)).await.unwrap();
+            assert_eq!(item.matched_rule_id, Some(rule.id));
+        }
+
+        rules[0].id = Uuid::from_u128(3);
+        let (_, next) = DnsRequestHandler::test_engines_with_pool(init(rules), &pool);
+        handler.renew_dns_rules(next).await;
+        let snapshot = handler.snapshot.load_full();
+        assert!(snapshot.cache.get(&(Arc::from("a.example."), RecordType::A)).await.is_some());
+        assert!(snapshot.cache.get(&(Arc::from("b.example."), RecordType::A)).await.is_none());
     }
 
     #[tokio::test]
