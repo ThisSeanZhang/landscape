@@ -169,7 +169,8 @@ fn migrate_item(
     let resolver = next.find_match_normalized(name)?;
     let old = item
         .matched_rule_order
-        .and_then(|order| current.get(order))
+        .zip(item.matched_rule_id)
+        .and_then(|key| current.get(key))
         .or_else(|| current.find_match_normalized(name))?;
     if item.matched_rule_id.is_some_and(|id| id != resolver.get_config_id())
         || !old.can_reuse_answers_with(resolver)
