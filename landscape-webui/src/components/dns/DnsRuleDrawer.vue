@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import type { DNSRuleConfig } from "@landscape-router/types/api/schemas";
+import type { DnsRuleConfig } from "@landscape-router/types/api/schemas";
 import DnsRuleCard from "@/components/dns/DnsRuleCard.vue";
 import {
   getFlowDnsRules,
@@ -29,7 +29,7 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 const show = defineModel<boolean>("show", { required: true });
-const rules = ref<DNSRuleConfig[]>([]);
+const rules = ref<DnsRuleConfig[]>([]);
 
 async function read_rules() {
   rule_loading_spin.value = true;

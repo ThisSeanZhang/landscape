@@ -22,7 +22,7 @@ pub struct FlowDnsDependencies {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
-pub struct DNSRuntimeRule {
+pub struct DnsRuleRuntimeConfig {
     pub id: Uuid,
     pub name: String,
     pub index: u32,

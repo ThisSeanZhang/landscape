@@ -1,6 +1,6 @@
 import type {
   DnsUpstreamConfig,
-  DNSRuleConfig,
+  DnsRuleConfig,
   RuleSource,
 } from "@landscape-router/types/api/schemas";
 import { createFlowMark } from "@/lib/flow/default_value";
@@ -22,7 +22,7 @@ export type CatchAllSaveWarningReason =
 export interface FlowDnsRuleAnalysis {
   hasRules: boolean;
   duplicatePriorities: number[];
-  enabledCatchAllRules: DNSRuleConfig[];
+  enabledCatchAllRules: DnsRuleConfig[];
   missingEnabledCatchAll: boolean;
   shadowedRuleIds: Set<string>;
   isLastEnabledCatchAll: (ruleId?: string | null) => boolean;
@@ -92,7 +92,7 @@ export function upstream_mode_exhibit_name(mode: string): string {
   return mode;
 }
 
-export function createDnsRule(obj: Partial<DNSRuleConfig> = {}): DNSRuleConfig {
+export function createDnsRule(obj: Partial<DnsRuleConfig> = {}): DnsRuleConfig {
   return {
     id: obj?.id,
     index: obj?.index ?? -1,
@@ -109,13 +109,13 @@ export function createDnsRule(obj: Partial<DNSRuleConfig> = {}): DNSRuleConfig {
 }
 
 export function isCatchAllDnsRule(
-  rule: Pick<DNSRuleConfig, "source">,
+  rule: Pick<DnsRuleConfig, "source">,
 ): boolean {
   return (rule.source?.length ?? 0) === 0;
 }
 
 export function resolveDnsRuleMatchMode(
-  rule: Pick<DNSRuleConfig, "source">,
+  rule: Pick<DnsRuleConfig, "source">,
   isNew: boolean,
 ): DnsRuleMatchMode {
   if (isNew) return "conditional";
@@ -135,11 +135,11 @@ function isValidDnsRuleIndex(value: unknown): value is number {
   );
 }
 
-export type DnsRulePosition = Pick<DNSRuleConfig, "id" | "flow_id" | "index">;
+export type DnsRulePosition = Pick<DnsRuleConfig, "id" | "flow_id" | "index">;
 
 export function hasDnsRuleIndexConflict(
   rule: DnsRulePosition,
-  flowRules: DNSRuleConfig[],
+  flowRules: DnsRuleConfig[],
   original?: DnsRulePosition,
 ): boolean {
   const editingOriginal =
@@ -160,9 +160,9 @@ export function hasDnsRuleIndexConflict(
 export function prepareDnsRuleImport(
   value: unknown,
   flowId: number,
-  existing: DNSRuleConfig[],
+  existing: DnsRuleConfig[],
 ):
-  | { rules: DNSRuleConfig[] }
+  | { rules: DnsRuleConfig[] }
   | { error: "invalid" }
   | { error: "index_conflict"; index: number } {
   if (
@@ -195,7 +195,7 @@ export function prepareDnsRuleImport(
 }
 
 export function validateDnsRuleSource(
-  rule: Pick<DNSRuleConfig, "index" | "upstream_id" | "source">,
+  rule: Pick<DnsRuleConfig, "index" | "upstream_id" | "source">,
   matchMode: DnsRuleMatchMode,
 ): DnsRuleValidationError | null {
   if (!isValidDnsRuleIndex(rule.index)) {
@@ -237,8 +237,8 @@ export function validateDnsRuleSource(
 
 // The API returns canonical UUID strings, whose lexical order matches Rust Uuid.
 export function compareDnsRules(
-  a: Pick<DNSRuleConfig, "id" | "index">,
-  b: Pick<DNSRuleConfig, "id" | "index">,
+  a: Pick<DnsRuleConfig, "id" | "index">,
+  b: Pick<DnsRuleConfig, "id" | "index">,
 ): number {
   if (a.index !== b.index) return a.index - b.index;
   if (!a.id || !b.id || a.id === b.id) return 0;
@@ -246,7 +246,7 @@ export function compareDnsRules(
 }
 
 export function analyzeFlowDnsRules(
-  rules: DNSRuleConfig[],
+  rules: DnsRuleConfig[],
 ): FlowDnsRuleAnalysis {
   const hasRules = rules.length > 0;
   const priorities = new Set<number>();
@@ -288,9 +288,9 @@ export function analyzeFlowDnsRules(
 }
 
 export function getDnsRuleOrderWarning(
-  rule: Pick<DNSRuleConfig, "id" | "index" | "enable">,
+  rule: Pick<DnsRuleConfig, "id" | "index" | "enable">,
   matchMode: DnsRuleMatchMode,
-  flowRules: DNSRuleConfig[],
+  flowRules: DnsRuleConfig[],
 ): "shadowed" | "shadows_others" | null {
   if (!rule.enable || !isValidDnsRuleIndex(rule.index)) {
     return null;
@@ -321,7 +321,7 @@ export function getCatchAllSaveWarningReason(params: {
   nextMatchMode: DnsRuleMatchMode;
   nextEnabled: boolean;
   ruleId?: string | null;
-  flowRules: DNSRuleConfig[];
+  flowRules: DnsRuleConfig[];
 }): CatchAllSaveWarningReason | null {
   const {
     isEditing,

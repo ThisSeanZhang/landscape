@@ -1,9 +1,9 @@
 use landscape_common::database::error::DbError;
 use landscape_common::domain::dns::config::DnsUpstreamConfig;
-use landscape_common::domain::dns::rule::DNSRuleConfig;
+use landscape_common::domain::dns::rule::DnsRuleConfig;
 use sea_orm::{DatabaseConnection, EntityTrait};
 
-use crate::dns_rule::entity::DNSRuleConfigEntity;
+use crate::dns_rule::entity::DnsRuleConfigEntity;
 use crate::dns_upstream::entity::DnsUpstreamConfigEntity;
 use crate::provider::LandscapeDBServiceProvider;
 use crate::writer::{StoreWriter, UpsertErr, txn_retry_loop};
@@ -24,13 +24,13 @@ impl DnsSeedOps {
     /// seeded, `Ok(false)` if rules already exist.
     pub async fn seed_default_if_empty(
         &self,
-        rule: DNSRuleConfig,
+        rule: DnsRuleConfig,
         upstream: DnsUpstreamConfig,
     ) -> Result<bool, DbError> {
         let rule_ref = &rule;
         let upstream_ref = &upstream;
         txn_retry_loop!(self, |txn| async move {
-            if DNSRuleConfigEntity::find().one(txn).await?.is_some() {
+            if DnsRuleConfigEntity::find().one(txn).await?.is_some() {
                 return Ok::<_, UpsertErr>(false);
             }
             StoreWriter::<DnsUpstreamConfigEntity, DnsUpstreamConfig>::write_unchecked_in_tx(
@@ -39,7 +39,7 @@ impl DnsSeedOps {
                 crate::writer::InternalWriteMode::Upsert,
             )
             .await?;
-            StoreWriter::<DNSRuleConfigEntity, DNSRuleConfig>::write_unchecked_in_tx(
+            StoreWriter::<DnsRuleConfigEntity, DnsRuleConfig>::write_unchecked_in_tx(
                 txn,
                 rule_ref.clone(),
                 crate::writer::InternalWriteMode::Upsert,

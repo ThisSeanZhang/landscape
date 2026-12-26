@@ -49,7 +49,7 @@ pub enum DnsOutcome {
     Block,    // 重定向空值
     Hit,      // 命中缓存
     NxDomain, // 域名不存在
-    Filter,   // 被过滤 (OnlyIPv4/OnlyIPv6)
+    Filter,   // 被过滤 (OnlyIpv4/OnlyIpv6)
     #[default]
     Normal, // 正常透传
     Error,    // 异常

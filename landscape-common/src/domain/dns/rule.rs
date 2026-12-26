@@ -10,11 +10,11 @@ use crate::utils::time::get_f64_timestamp;
 use crate::domain::geo::GeoConfigKey;
 
 pub use super::error::{DnsRuleConfigError, DnsRuleError};
-pub use super::runtime::DNSRuntimeRule;
+pub use super::runtime::DnsRuleRuntimeConfig;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct DNSRuleConfig {
+pub struct DnsRuleConfig {
     #[serde(default = "gen_database_uuid")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub id: Uuid,
@@ -47,7 +47,7 @@ pub fn default_flow_id() -> u32 {
     0_u32
 }
 
-impl LandscapeDBStore<Uuid> for DNSRuleConfig {
+impl LandscapeDBStore<Uuid> for DnsRuleConfig {
     fn get_id(&self) -> Uuid {
         self.id
     }
@@ -92,9 +92,9 @@ pub enum FilterResult {
     #[default]
     Unfilter,
     #[serde(rename = "only_ipv4")]
-    OnlyIPv4,
+    OnlyIpv4,
     #[serde(rename = "only_ipv6")]
-    OnlyIPv6,
+    OnlyIpv6,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -106,4 +106,4 @@ pub enum LandscapeDnsRecordType {
     HTTPS,
 }
 
-crate::impl_trivial_validatable!(DNSRuleConfig);
+crate::impl_trivial_validatable!(DnsRuleConfig);

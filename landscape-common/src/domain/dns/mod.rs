@@ -1,5 +1,5 @@
 use crate::domain::dns::config::DnsUpstreamConfig;
-use crate::domain::dns::rule::{DNSRuleConfig, FilterResult, default_flow_id};
+use crate::domain::dns::rule::{DnsRuleConfig, FilterResult, default_flow_id};
 use crate::utils::id::gen_database_uuid;
 use crate::utils::time::get_f64_timestamp;
 
@@ -20,9 +20,9 @@ pub mod upstream;
 pub use runtime::FlowDnsDependencies;
 pub use status::{DnsServicePhase, DnsServiceStatus, FlowDnsPhase, FlowDnsStatus};
 
-pub fn gen_default_dns_rule_and_upstream() -> (DNSRuleConfig, DnsUpstreamConfig) {
+pub fn gen_default_dns_rule_and_upstream() -> (DnsRuleConfig, DnsUpstreamConfig) {
     let upstream = DnsUpstreamConfig::default();
-    let rule = DNSRuleConfig {
+    let rule = DnsRuleConfig {
         id: gen_database_uuid(),
         name: "Landscape Router default rule".into(),
         index: 10000,

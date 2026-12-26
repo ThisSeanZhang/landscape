@@ -1,6 +1,6 @@
 use crate::repository::{FlowFilterExpr, TryFromModel, UpdateActiveModel, decode_json};
 use landscape_common::database::error::DbError;
-use landscape_common::domain::dns::rule::DNSRuleConfig;
+use landscape_common::domain::dns::rule::DnsRuleConfig;
 use landscape_common::domain::flow::mark::FlowMark;
 use landscape_common::domain::flow::qos::QosClass;
 use migration::SimpleExpr;
@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DBId, DBJson, DBTimestamp};
 
-pub type DNSRuleConfigModel = Model;
-pub type DNSRuleConfigEntity = Entity;
-pub type DNSRuleConfigActiveModel = ActiveModel;
-pub type DNSRuleConfigColumn = Column;
+pub type DnsRuleConfigModel = Model;
+pub type DnsRuleConfigEntity = Entity;
+pub type DnsRuleConfigActiveModel = ActiveModel;
+pub type DnsRuleConfigColumn = Column;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize)]
 #[sea_orm(table_name = "dns_rule_configs")]
@@ -55,9 +55,9 @@ impl ActiveModelBehavior for ActiveModel {
     }
 }
 
-impl TryFromModel<Model> for DNSRuleConfig {
+impl TryFromModel<Model> for DnsRuleConfig {
     fn try_from_model(entity: Model) -> Result<Self, DbError> {
-        Ok(DNSRuleConfig {
+        Ok(DnsRuleConfig {
             id: entity.id,
             name: entity.name,
             index: entity.index,
@@ -75,15 +75,15 @@ impl TryFromModel<Model> for DNSRuleConfig {
     }
 }
 
-impl From<DNSRuleConfig> for ActiveModel {
-    fn from(val: DNSRuleConfig) -> Self {
+impl From<DnsRuleConfig> for ActiveModel {
+    fn from(val: DnsRuleConfig) -> Self {
         let mut active = ActiveModel { id: Set(val.id), ..Default::default() };
         val.update(&mut active);
         active
     }
 }
 
-impl UpdateActiveModel<ActiveModel> for DNSRuleConfig {
+impl UpdateActiveModel<ActiveModel> for DnsRuleConfig {
     fn update(self, active: &mut ActiveModel) {
         active.name = Set(self.name);
         active.index = Set(self.index);
@@ -98,7 +98,7 @@ impl UpdateActiveModel<ActiveModel> for DNSRuleConfig {
     }
 }
 
-impl FlowFilterExpr for DNSRuleConfigModel {
+impl FlowFilterExpr for DnsRuleConfigModel {
     fn get_flow_filter(id: landscape_common::database::FlowId) -> SimpleExpr {
         Column::FlowId.eq(id)
     }

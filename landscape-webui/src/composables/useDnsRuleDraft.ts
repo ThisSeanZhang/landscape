@@ -1,5 +1,5 @@
 import { computed, ref } from "vue";
-import type { DNSRuleConfig } from "@landscape-router/types/api/schemas";
+import type { DnsRuleConfig } from "@landscape-router/types/api/schemas";
 import {
   addDnsRules,
   getDnsRule,
@@ -15,12 +15,12 @@ import {
 interface DraftTarget {
   flow_id: number;
   rule_id?: string | null;
-  flowRules?: DNSRuleConfig[];
+  flowRules?: DnsRuleConfig[];
 }
 
 export function useDnsRuleDraft(target: DraftTarget) {
   const rule = ref(createDnsRule());
-  const currentFlowRules = ref<DNSRuleConfig[]>([]);
+  const currentFlowRules = ref<DnsRuleConfig[]>([]);
   const original = ref<DnsRulePosition>();
   const rejectedIndex = ref<number>();
   const priorityConflict = computed(
@@ -53,7 +53,7 @@ export function useDnsRuleDraft(target: DraftTarget) {
     rule.value = createDnsRule(fetched);
   }
 
-  async function submit(payload: DNSRuleConfig) {
+  async function submit(payload: DnsRuleConfig) {
     try {
       if (target.rule_id != null) {
         await updateDnsRule(target.rule_id, payload);

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { FilterResult } from "@landscape-router/types/api/schemas";
 import type {
-  DNSRuleConfig,
+  DnsRuleConfig,
   RuleSource,
 } from "@landscape-router/types/api/schemas";
 import { useDnsRuleDraft } from "@/composables/useDnsRuleDraft";
@@ -31,7 +31,7 @@ import { useI18n } from "vue-i18n";
 type Props = {
   flow_id: number;
   rule_id?: string | null;
-  flowRules?: DNSRuleConfig[];
+  flowRules?: DnsRuleConfig[];
 };
 
 const props = defineProps<Props>();
@@ -174,7 +174,7 @@ function handleMatchModeChange(nextMode: DnsRuleMatchMode) {
   validationError.value = null;
 }
 
-function buildPayload(): DNSRuleConfig {
+function buildPayload(): DnsRuleConfig {
   return {
     ...rule.value,
     source: matchMode.value === "catch_all" ? [] : rule.value.source,
@@ -192,7 +192,7 @@ function confirmWarningContent(reason: CatchAllSaveWarningReason): string {
   }
 }
 
-async function submitRule(payload: DNSRuleConfig) {
+async function submitRule(payload: DnsRuleConfig) {
   try {
     commit_spin.value = true;
     if (await submit(payload)) {

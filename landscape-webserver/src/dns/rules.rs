@@ -2,7 +2,7 @@ use axum::extract::{Path, State};
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::controller::{ConfigStoreController, ConfigStoreFlowController};
 use landscape_common::database::{ConfigId, FlowId};
-use landscape_common::domain::dns::rule::DNSRuleConfig;
+use landscape_common::domain::dns::rule::DnsRuleConfig;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -23,11 +23,11 @@ pub fn get_dns_rule_config_paths() -> OpenApiRouter<LandscapeApp> {
     path = "/rules",
     tag = "DNS Rules",
     summary = "List DNS rules",
-    responses((status = 200, description = "Success", body = CommonApiResp<Vec<DNSRuleConfig>>))
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<DnsRuleConfig>>))
 )]
 async fn get_dns_rules(
     State(state): State<LandscapeApp>,
-) -> LandscapeApiResult<Vec<DNSRuleConfig>> {
+) -> LandscapeApiResult<Vec<DnsRuleConfig>> {
     let result = state.managed.dns_rule_service.list().await?;
     LandscapeApiResp::success(result)
 }
@@ -38,18 +38,18 @@ async fn get_dns_rules(
     tag = "DNS Rules",
     summary = "List DNS rules for a flow in priority order",
     params(("flow_id" = u32, Path, description = "Flow ID")),
-    responses((status = 200, description = "Success", body = CommonApiResp<Vec<DNSRuleConfig>>))
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<DnsRuleConfig>>))
 )]
 async fn get_flow_dns_rules(
     State(state): State<LandscapeApp>,
     Path(id): Path<FlowId>,
-) -> LandscapeApiResult<Vec<DNSRuleConfig>> {
+) -> LandscapeApiResult<Vec<DnsRuleConfig>> {
     let mut result = state.managed.dns_rule_service.list_flow_configs(id).await?;
     sort_flow_dns_rules(&mut result);
     LandscapeApiResp::success(result)
 }
 
-fn sort_flow_dns_rules(rules: &mut [DNSRuleConfig]) {
+fn sort_flow_dns_rules(rules: &mut [DnsRuleConfig]) {
     rules.sort_by_key(|rule| (rule.index, rule.id));
 }
 
@@ -60,14 +60,14 @@ fn sort_flow_dns_rules(rules: &mut [DNSRuleConfig]) {
     summary = "Get a DNS rule",
     params(("id" = Uuid, Path, description = "DNS rule ID")),
     responses(
-        (status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>),
+        (status = 200, description = "Success", body = CommonApiResp<DnsRuleConfig>),
         (status = 404, description = "Not found")
     )
 )]
 async fn get_dns_rule(
     State(state): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
-) -> LandscapeApiResult<DNSRuleConfig> {
+) -> LandscapeApiResult<DnsRuleConfig> {
     LandscapeApiResp::success(state.managed.dns_rule_service.find_or_err(id).await?)
 }
 
@@ -76,7 +76,7 @@ async fn get_dns_rule(
     path = "/rules/batch",
     tag = "DNS Rules",
     summary = "Create DNS rules in bulk",
-    request_body = Vec<DNSRuleConfig>,
+    request_body = Vec<DnsRuleConfig>,
     responses(
         (status = 200, description = "Success"),
         (status = 409, description = "Priority already in use (dns_rule.index_conflict) or duplicate ID (config.conflict)")
@@ -84,7 +84,7 @@ async fn get_dns_rule(
 )]
 async fn add_many_dns_rules(
     State(state): State<LandscapeApp>,
-    JsonBody(dns_rules): JsonBody<Vec<DNSRuleConfig>>,
+    JsonBody(dns_rules): JsonBody<Vec<DnsRuleConfig>>,
 ) -> LandscapeApiResult<()> {
     state.managed.dns_rule_service.insert_many(dns_rules).await?;
     LandscapeApiResp::success(())
@@ -95,16 +95,16 @@ async fn add_many_dns_rules(
     path = "/rules",
     tag = "DNS Rules",
     summary = "Create a DNS rule",
-    request_body = DNSRuleConfig,
+    request_body = DnsRuleConfig,
     responses(
-        (status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>),
+        (status = 200, description = "Success", body = CommonApiResp<DnsRuleConfig>),
         (status = 409, description = "Priority already in use (dns_rule.index_conflict) or duplicate ID (config.conflict)")
     )
 )]
 async fn add_dns_rules(
     State(state): State<LandscapeApp>,
-    JsonBody(dns_rule): JsonBody<DNSRuleConfig>,
-) -> LandscapeApiResult<DNSRuleConfig> {
+    JsonBody(dns_rule): JsonBody<DnsRuleConfig>,
+) -> LandscapeApiResult<DnsRuleConfig> {
     let result = state.managed.dns_rule_service.insert(dns_rule).await?;
     LandscapeApiResp::success(result)
 }
@@ -115,9 +115,9 @@ async fn add_dns_rules(
     params(("id" = uuid::Uuid, Path)),
     tag = "DNS Rules",
     summary = "Update a DNS rule",
-    request_body = DNSRuleConfig,
+    request_body = DnsRuleConfig,
     responses(
-        (status = 200, description = "Success", body = CommonApiResp<DNSRuleConfig>),
+        (status = 200, description = "Success", body = CommonApiResp<DnsRuleConfig>),
         (status = 400, description = "Cannot move a rule to another flow (dns_rule.cannot_change_flow)"),
         (status = 409, description = "Priority already in use (dns_rule.index_conflict) or stale revision (config.conflict)")
     )
@@ -125,8 +125,8 @@ async fn add_dns_rules(
 async fn update_dns_rule(
     State(state): State<LandscapeApp>,
     Path(id): Path<uuid::Uuid>,
-    JsonBody(mut dns_rule): JsonBody<DNSRuleConfig>,
-) -> LandscapeApiResult<DNSRuleConfig> {
+    JsonBody(mut dns_rule): JsonBody<DnsRuleConfig>,
+) -> LandscapeApiResult<DnsRuleConfig> {
     dns_rule.id = id;
     let result = state.managed.dns_rule_service.update(dns_rule).await?;
     LandscapeApiResp::success(result)
@@ -167,7 +167,7 @@ mod tests {
         let (tx, mut events) = mpsc::channel(2);
         let service = DNSRuleService::new(db, tx).await.unwrap();
         let initial = service.list().await.unwrap();
-        let rule = |index| DNSRuleConfig { id: Uuid::new_v4(), index, ..initial[0].clone() };
+        let rule = |index| DnsRuleConfig { id: Uuid::new_v4(), index, ..initial[0].clone() };
         for batch in [vec![rule(1), rule(10000)], vec![rule(1), rule(1)]] {
             let index = batch[1].index;
             let err = service.insert_many(batch).await.unwrap_err();
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn flow_rules_use_uuid_to_break_priority_ties() {
-        let rule = |index: u32, id: u128| -> DNSRuleConfig {
+        let rule = |index: u32, id: u128| -> DnsRuleConfig {
             serde_json::from_value(serde_json::json!({
                 "id": Uuid::from_u128(id), "index": index, "name": "test",
                 "enable": true, "upstream_id": Uuid::nil()

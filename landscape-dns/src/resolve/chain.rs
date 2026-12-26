@@ -22,7 +22,7 @@ use crate::{
         cache::{CacheHandle, CacheHit},
         local::{LocalAnswer, LocalResolver},
         redirect::RedirectMatch,
-        rule::{DNSResolveRuntime, retain_hints},
+        rule::{DnsResolveRuntime, retain_hints},
     },
 };
 
@@ -80,7 +80,7 @@ impl<'a> ResolveChain<'a> {
         &self,
         domain: &ParsedDomain,
         query_type: RecordType,
-        resolver: &DNSResolveRuntime,
+        resolver: &DnsResolveRuntime,
         policy: CacheWritePolicy,
         apply_filter: bool,
     ) -> DnsAnswer {
@@ -438,8 +438,8 @@ fn filter_record(record: &mut Record, filter: &FilterResult) -> bool {
         RData::HTTPS(HTTPS(svcb)) | RData::SVCB(svcb) => retain_hints(svcb, |value| {
             !matches!(
                 (filter, value),
-                (FilterResult::OnlyIPv4, SvcParamValue::Ipv6Hint(_))
-                    | (FilterResult::OnlyIPv6, SvcParamValue::Ipv4Hint(_))
+                (FilterResult::OnlyIpv4, SvcParamValue::Ipv6Hint(_))
+                    | (FilterResult::OnlyIpv6, SvcParamValue::Ipv4Hint(_))
             )
         }),
         _ => !is_type_filtered(record.record_type(), filter),
@@ -449,7 +449,7 @@ fn filter_record(record: &mut Record, filter: &FilterResult) -> bool {
 fn is_type_filtered(query_type: RecordType, filter: &FilterResult) -> bool {
     matches!(
         (query_type, filter),
-        (RecordType::A, FilterResult::OnlyIPv6) | (RecordType::AAAA, FilterResult::OnlyIPv4)
+        (RecordType::A, FilterResult::OnlyIpv6) | (RecordType::AAAA, FilterResult::OnlyIpv4)
     )
 }
 
@@ -466,10 +466,10 @@ mod tests {
 
     #[test]
     fn test_is_type_filtered() {
-        assert!(is_type_filtered(RecordType::A, &FilterResult::OnlyIPv6));
-        assert!(!is_type_filtered(RecordType::AAAA, &FilterResult::OnlyIPv6));
-        assert!(is_type_filtered(RecordType::AAAA, &FilterResult::OnlyIPv4));
-        assert!(!is_type_filtered(RecordType::A, &FilterResult::OnlyIPv4));
+        assert!(is_type_filtered(RecordType::A, &FilterResult::OnlyIpv6));
+        assert!(!is_type_filtered(RecordType::AAAA, &FilterResult::OnlyIpv6));
+        assert!(is_type_filtered(RecordType::AAAA, &FilterResult::OnlyIpv4));
+        assert!(!is_type_filtered(RecordType::A, &FilterResult::OnlyIpv4));
         assert!(!is_type_filtered(RecordType::A, &FilterResult::Unfilter));
     }
 
@@ -492,11 +492,11 @@ mod tests {
             ),
         ];
 
-        let filtered_v4 = filtered_records(records.clone(), &FilterResult::OnlyIPv4);
+        let filtered_v4 = filtered_records(records.clone(), &FilterResult::OnlyIpv4);
         assert_eq!(filtered_v4.len(), 1);
         assert_eq!(filtered_v4[0].record_type(), RecordType::A);
 
-        let filtered_v6 = filtered_records(records.clone(), &FilterResult::OnlyIPv6);
+        let filtered_v6 = filtered_records(records.clone(), &FilterResult::OnlyIpv6);
         assert_eq!(filtered_v6.len(), 1);
         assert_eq!(filtered_v6[0].record_type(), RecordType::AAAA);
 
@@ -528,7 +528,7 @@ mod tests {
             60,
             RData::HTTPS(HTTPS(SVCB::new(1, Name::root(), params.clone()))),
         );
-        for (filter, retained) in [(FilterResult::OnlyIPv4, 1), (FilterResult::OnlyIPv6, 2)] {
+        for (filter, retained) in [(FilterResult::OnlyIpv4, 1), (FilterResult::OnlyIpv6, 2)] {
             let records = filtered_records(vec![record.clone()], &filter);
             let RData::HTTPS(https) = &records[0].data else { panic!("expected HTTPS") };
             assert_eq!(https.0.svc_params, [params[0].clone(), params[retained].clone()]);
@@ -551,12 +551,12 @@ mod tests {
             let optional = binding("2 . port=8443 ipv4hint=1.1.1.1");
             let mut answer =
                 DnsAnswer::new(vec![required.clone(), optional], ResponseCode::NoError);
-            filter_result(&mut answer, ty, &FilterResult::OnlyIPv6);
+            filter_result(&mut answer, ty, &FilterResult::OnlyIpv6);
             assert_eq!(answer.records, [binding("2 . port=8443")]);
             assert!(!answer.is_negative);
 
             let mut answer = DnsAnswer::new(vec![required], ResponseCode::NoError);
-            filter_result(&mut answer, ty, &FilterResult::OnlyIPv6);
+            filter_result(&mut answer, ty, &FilterResult::OnlyIpv6);
             assert!(answer.records.is_empty());
             assert_eq!(answer.response_code, ResponseCode::NoError);
             assert!(answer.is_negative);

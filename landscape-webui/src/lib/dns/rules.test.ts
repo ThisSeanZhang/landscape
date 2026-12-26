@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DomainMatchType,
-  type DNSRuleConfig,
+  type DnsRuleConfig,
   type DnsUpstreamConfig,
   type RuleSource,
 } from "@landscape-router/types/api/schemas";
@@ -51,7 +51,7 @@ describe("upstream protocol changes", () => {
   });
 });
 
-function makeRule(overrides: Partial<DNSRuleConfig> = {}): DNSRuleConfig {
+function makeRule(overrides: Partial<DnsRuleConfig> = {}): DnsRuleConfig {
   return createDnsRule({
     id: "rule-1",
     index: 100,

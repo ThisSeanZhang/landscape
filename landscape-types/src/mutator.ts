@@ -42,7 +42,7 @@ type ExtractData<T> = T extends { data?: infer D } ? NonNullable<D> : T;
  * Custom axios mutator for orval-generated API functions.
  *
  * - On success: auto-unwraps `.data` from the `LandscapeApiResp` wrapper,
- *   so callers receive the inner data directly (e.g. `DNSRuleConfig[]`).
+ *   so callers receive the inner data directly (e.g. `DnsRuleConfig[]`).
  * - On error: the axios interceptor handles toast messages and rejects with
  *   `{ error_id, message, args }`, accessible via `.catch(err => err.error_id)`.
  */

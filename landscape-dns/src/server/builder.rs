@@ -7,7 +7,7 @@ use landscape_common::domain::dns::{
     FlowDnsDependencies,
     config::DnsUpstreamConfig,
     redirect::{DEFAULT_STATIC_DNS_REDIRECT_TTL_SECS, DNSRedirectRule, DynamicDnsRedirectBatch},
-    rule::{DNSRuleConfig, DomainConfig, RuleSource},
+    rule::{DnsRuleConfig, DomainConfig, RuleSource},
 };
 use landscape_common::domain::flow::QOS_UNSET;
 use landscape_common::event::hub::AppliedRoutes;
@@ -18,7 +18,7 @@ use crate::resolve::{
     engine::ResolveEngine,
     matcher::RuntimeRuleMatcher,
     redirect::RedirectEngine,
-    rule::{DNSRedirectRuntime, DNSResolveRuntime, RedirectRuleParams, ResolveRuleParams},
+    rule::{DNSRedirectRuntime, DnsResolveRuntime, RedirectRuleParams, ResolveRuleParams},
 };
 use crate::upstream::pool::ResolvePool;
 
@@ -39,7 +39,7 @@ impl EngineBuilder {
     pub async fn build_flow(
         &self,
         flow_id: u32,
-        dns_rules: Vec<DNSRuleConfig>,
+        dns_rules: Vec<DnsRuleConfig>,
         redirects: Vec<DNSRedirectRule>,
         dynamic_redirects: Vec<DynamicDnsRedirectBatch>,
         upstreams: Vec<DnsUpstreamConfig>,
@@ -105,7 +105,7 @@ impl EngineBuilder {
             else {
                 continue;
             };
-            let Some(resolve_runtime) = DNSResolveRuntime::new(ResolveRuleParams {
+            let Some(resolve_runtime) = DnsResolveRuntime::new(ResolveRuleParams {
                 rule_id: rule.id,
                 order: rule.index,
                 filter: rule.filter,
@@ -189,7 +189,7 @@ mod tests {
         domain::dns::{
             config::DnsUpstreamConfig,
             redirect::{DNSRedirectRule, DnsRedirectAnswerMode},
-            rule::{DNSRuleConfig, DomainConfig, DomainMatchType, RuleSource},
+            rule::{DnsRuleConfig, DomainConfig, DomainMatchType, RuleSource},
         },
         domain::flow::mark::{FlowMark, SocketMark},
         domain::geo::{GeoConfigKey, GeoSiteFileConfig},
@@ -273,8 +273,8 @@ mod tests {
         })
     }
 
-    fn dns_rule(index: u32, source: Vec<RuleSource>, upstream_id: uuid::Uuid) -> DNSRuleConfig {
-        DNSRuleConfig {
+    fn dns_rule(index: u32, source: Vec<RuleSource>, upstream_id: uuid::Uuid) -> DnsRuleConfig {
+        DnsRuleConfig {
             id: uuid::Uuid::new_v4(),
             name: "test".to_string(),
             index,
@@ -533,19 +533,19 @@ mod tests {
         let builder = empty_builder().await;
         let a = DnsUpstreamConfig::default();
         let b = DnsUpstreamConfig::default();
-        let first = DNSRuleConfig {
+        let first = DnsRuleConfig {
             id: uuid::Uuid::from_u128(1),
             ..dns_rule(10, vec![manual("a.example"), manual("shared.example")], a.id)
         };
-        let second = DNSRuleConfig {
+        let second = DnsRuleConfig {
             id: uuid::Uuid::from_u128(2),
             ..dns_rule(10, vec![manual("b.example"), manual("shared.example")], b.id)
         };
-        let fallback = DNSRuleConfig {
+        let fallback = DnsRuleConfig {
             id: uuid::Uuid::nil(),
             ..dns_rule(20, vec![], a.id)
         };
-        let disabled = DNSRuleConfig {
+        let disabled = DnsRuleConfig {
             enable: false,
             ..dns_rule(1, vec![], uuid::Uuid::new_v4())
         };
@@ -576,7 +576,7 @@ mod tests {
         let upstream = DnsUpstreamConfig::default();
         let missing_a = geo_key(None);
         let missing_b = missing_key("OTHER", true);
-        let rule = DNSRuleConfig {
+        let rule = DnsRuleConfig {
             id: uuid::Uuid::new_v4(),
             name: "missing geo".to_string(),
             index: 10,
@@ -786,8 +786,8 @@ mod tests {
         assert!(dependencies.geo_keys.contains(&geo_key(None).get_file_cache_key()));
     }
 
-    fn direct_rule(index: u32, source: Vec<RuleSource>, upstream_id: uuid::Uuid) -> DNSRuleConfig {
-        DNSRuleConfig {
+    fn direct_rule(index: u32, source: Vec<RuleSource>, upstream_id: uuid::Uuid) -> DnsRuleConfig {
+        DnsRuleConfig {
             id: uuid::Uuid::new_v4(),
             name: "direct".to_string(),
             index,
@@ -907,7 +907,7 @@ mod tests {
         let keepgoing5 = dns_rule(10, vec![manual("a.example")], upstream_id);
         let keepgoing7 = dns_rule(20, vec![manual("b.example")], upstream_id);
         let direct = direct_rule(30, vec![manual("c.example")], upstream_id);
-        let redirect_to_5 = DNSRuleConfig {
+        let redirect_to_5 = DnsRuleConfig {
             mark: FlowMark::from(0x0305),
             ..dns_rule(40, vec![manual("d.example")], upstream_id)
         };
@@ -969,7 +969,7 @@ mod tests {
         let (builder, _) = builder().await;
         let upstream = DnsUpstreamConfig::default();
         let keepgoing5 = dns_rule(10, vec![manual("a.example")], upstream.id);
-        let redirect_to_5 = DNSRuleConfig {
+        let redirect_to_5 = DnsRuleConfig {
             mark: FlowMark::from(0x0305),
             ..dns_rule(20, vec![manual("b.example")], upstream.id)
         };
@@ -1010,7 +1010,7 @@ mod tests {
         let upstream = DnsUpstreamConfig::default();
         let upstream_id = upstream.id;
         let keepgoing = dns_rule(10, vec![manual("a.example")], upstream_id);
-        let redirect_to_5 = DNSRuleConfig {
+        let redirect_to_5 = DnsRuleConfig {
             mark: FlowMark::from(0x0305),
             ..dns_rule(20, vec![manual("b.example")], upstream_id)
         };

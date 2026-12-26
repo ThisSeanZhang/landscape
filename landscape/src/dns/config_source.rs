@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use async_trait::async_trait;
 use landscape_common::database::controller::{ConfigStoreController, ConfigStoreFlowController};
 use landscape_common::domain::dns::error::DnsServiceError;
-use landscape_common::domain::dns::{redirect::DynamicDnsRedirectScope, rule::DNSRuleConfig};
+use landscape_common::domain::dns::{redirect::DynamicDnsRedirectScope, rule::DnsRuleConfig};
 use landscape_dns::coordinator::{DnsConfigSource, FlowConfigBundle};
 
 use crate::dns::{
@@ -36,14 +36,14 @@ fn config_error(context: &str, error: impl std::fmt::Display) -> DnsServiceError
 
 #[async_trait]
 impl DnsConfigSource for DbDnsConfigSource {
-    async fn all_flow_rules(&self) -> Result<HashMap<u32, Vec<DNSRuleConfig>>, DnsServiceError> {
+    async fn all_flow_rules(&self) -> Result<HashMap<u32, Vec<DnsRuleConfig>>, DnsServiceError> {
         self.rules
             .get_flow_hashmap()
             .await
             .map_err(|error| config_error("failed to load DNS rules", error))
     }
 
-    async fn flow_rules(&self, flow_id: u32) -> Result<Vec<DNSRuleConfig>, DnsServiceError> {
+    async fn flow_rules(&self, flow_id: u32) -> Result<Vec<DnsRuleConfig>, DnsServiceError> {
         self.rules
             .list_flow_configs(flow_id)
             .await
@@ -53,7 +53,7 @@ impl DnsConfigSource for DbDnsConfigSource {
     async fn flow_bundle(
         &self,
         flow_id: u32,
-        rules: Vec<DNSRuleConfig>,
+        rules: Vec<DnsRuleConfig>,
     ) -> Result<FlowConfigBundle, DnsServiceError> {
         let upstream_ids = rules.iter().map(|rule| rule.upstream_id).collect();
         let upstreams = self

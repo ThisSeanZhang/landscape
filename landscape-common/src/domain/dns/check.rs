@@ -4,7 +4,7 @@ use uuid::Uuid;
 use crate::database::FlowId;
 use crate::domain::dns::domain::normalize_domain_name;
 use crate::domain::dns::error::DnsConfigError;
-use crate::domain::dns::rule::{DNSRuntimeRule, FilterResult, LandscapeDnsRecordType};
+use crate::domain::dns::rule::{DnsRuleRuntimeConfig, FilterResult, LandscapeDnsRecordType};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -17,7 +17,7 @@ pub struct LandscapeRecord {
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct CheckDnsResult {
-    pub config: Option<DNSRuntimeRule>,
+    pub config: Option<DnsRuleRuntimeConfig>,
     pub records: Option<Vec<LandscapeRecord>>,
     pub cache_records: Option<Vec<LandscapeRecord>>,
 }

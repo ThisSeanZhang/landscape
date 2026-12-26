@@ -11,7 +11,7 @@ use crate::domain::device::{DeviceTag, EnrolledDevice};
 use crate::domain::dns::config::DnsUpstreamConfig;
 use crate::domain::dns::provider_profile::DnsProviderProfile;
 use crate::domain::dns::redirect::DNSRedirectRule;
-use crate::domain::dns::rule::DNSRuleConfig;
+use crate::domain::dns::rule::DnsRuleConfig;
 use crate::domain::flow::config::FlowConfig;
 use crate::domain::flow::ip_mark::WanIpRuleConfig;
 use crate::domain::flow::service::FlowWanServiceConfig;
@@ -67,7 +67,7 @@ pub struct InitConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub flow_rules: Vec<FlowConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub dns_rules: Vec<DNSRuleConfig>,
+    pub dns_rules: Vec<DnsRuleConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dst_ip_mark: Vec<WanIpRuleConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

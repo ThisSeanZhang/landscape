@@ -117,7 +117,7 @@ impl DNSRedirectRuntime {
     }
 }
 
-/// Pure-data input for [`DNSResolveRuntime::new`]: mirrors its fields so
+/// Pure-data input for [`DnsResolveRuntime::new`]: mirrors its fields so
 /// construction sites stay self-documenting and stay in sync at compile time.
 #[derive(Debug)]
 pub struct ResolveRuleParams {
@@ -134,7 +134,7 @@ pub struct ResolveRuleParams {
 }
 
 #[derive(Debug)]
-pub struct DNSResolveRuntime {
+pub struct DnsResolveRuntime {
     pub(super) matcher: RuntimeRuleMatcher,
     rule_id: Uuid,
     order: u32,
@@ -146,7 +146,7 @@ pub struct DNSResolveRuntime {
     enable_ip_validation: bool,
 }
 
-impl DNSResolveRuntime {
+impl DnsResolveRuntime {
     pub fn new(params: ResolveRuleParams) -> Option<Self> {
         let ResolveRuleParams {
             rule_id,
@@ -170,7 +170,7 @@ impl DNSResolveRuntime {
         };
 
         let mark = DnsRuntimeMarkInfo { mark: mark_config, priority: order as u16, qos };
-        Some(DNSResolveRuntime {
+        Some(DnsResolveRuntime {
             matcher,
             rule_id,
             order,

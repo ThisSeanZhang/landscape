@@ -1,7 +1,7 @@
 use std::{collections::HashSet, time::Instant};
 
 use landscape_common::domain::dns::error::DnsServiceError;
-use landscape_common::domain::dns::rule::DNSRuleConfig;
+use landscape_common::domain::dns::rule::DnsRuleConfig;
 
 use super::DnsCoordinator;
 use crate::server::{FlowDependencySelector, FlowRuntimeRefreshKind};
@@ -68,7 +68,7 @@ impl DnsCoordinator {
     async fn refresh_flow_with_rules(
         &self,
         flow_id: u32,
-        rules: Vec<DNSRuleConfig>,
+        rules: Vec<DnsRuleConfig>,
         kind: FlowRuntimeRefreshKind,
     ) -> Result<(), DnsServiceError> {
         tracing::info!("refresh dns rule: flow_id: {flow_id}");

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type {
-  DNSRuleConfig,
+  DnsRuleConfig,
   CheckChainDnsResult,
   CheckDomainParams,
   DNSRedirectRule,
@@ -140,7 +140,7 @@ function extractDomain(input: string): string {
 const loading = ref(false);
 const deleteCacheLoading = ref(false);
 const refreshCacheLoading = ref(false);
-const config_rule = ref<DNSRuleConfig>();
+const config_rule = ref<DnsRuleConfig>();
 const redirect_rule = ref<DNSRedirectRule>();
 const busy = computed(
   () => loading.value || deleteCacheLoading.value || refreshCacheLoading.value,

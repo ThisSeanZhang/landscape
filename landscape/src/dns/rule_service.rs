@@ -4,7 +4,7 @@ use landscape_common::{
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::error::DbError,
     database::store::Change,
-    domain::dns::rule::{DNSRuleConfig, DnsRuleConfigError},
+    domain::dns::rule::{DnsRuleConfig, DnsRuleConfigError},
     event::dns::DnsEvent,
 };
 use landscape_database::{
@@ -31,10 +31,10 @@ impl DNSRuleService {
         Ok(Self { store, dns_events_tx })
     }
 
-    pub async fn get_flow_hashmap(&self) -> Result<HashMap<u32, Vec<DNSRuleConfig>>, DbError> {
+    pub async fn get_flow_hashmap(&self) -> Result<HashMap<u32, Vec<DnsRuleConfig>>, DbError> {
         let rules = self.list().await?;
 
-        let mut groups: HashMap<u32, Vec<DNSRuleConfig>> = HashMap::new();
+        let mut groups: HashMap<u32, Vec<DnsRuleConfig>> = HashMap::new();
         for rule in rules.into_iter() {
             groups.entry(rule.flow_id).or_default().push(rule);
         }
@@ -50,7 +50,7 @@ impl ConfigStoreFlowController for DNSRuleService {}
 impl ConfigStoreController for DNSRuleService {
     type Id = Uuid;
 
-    type Config = DNSRuleConfig;
+    type Config = DnsRuleConfig;
 
     type Store = DNSRuleRepository;
 

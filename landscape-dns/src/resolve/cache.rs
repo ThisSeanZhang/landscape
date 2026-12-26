@@ -17,7 +17,7 @@ use landscape_common::{
 
 use crate::domain::ParsedDomain;
 
-use super::{answer::DnsAnswer, rule::DNSResolveRuntime};
+use super::{answer::DnsAnswer, rule::DnsResolveRuntime};
 
 #[derive(Clone, Debug)]
 pub(crate) struct CacheDNSItem {
@@ -320,7 +320,7 @@ impl CacheHandle {
     }
 
     pub fn resolver_cache_entry(
-        resolver: &DNSResolveRuntime,
+        resolver: &DnsResolveRuntime,
         domain_key: &Arc<str>,
         query_type: RecordType,
         answer: DnsAnswer,

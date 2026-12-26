@@ -1,6 +1,6 @@
 use landscape_common::database::FlowId;
 use landscape_common::database::error::DbError;
-use landscape_common::domain::dns::rule::{DNSRuleConfig, DnsRuleConfigError};
+use landscape_common::domain::dns::rule::{DnsRuleConfig, DnsRuleConfigError};
 use landscape_common::domain::flow::{DEFAULT_FLOW_ID, FlowRuleConfigError};
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect,
@@ -11,7 +11,7 @@ use crate::validator::{RepoValidator, reject};
 use crate::{
     DBId,
     dns_rule::entity::{
-        DNSRuleConfigActiveModel, DNSRuleConfigColumn, DNSRuleConfigEntity, DNSRuleConfigModel,
+        DnsRuleConfigActiveModel, DnsRuleConfigColumn, DnsRuleConfigEntity, DnsRuleConfigModel,
     },
 };
 
@@ -46,21 +46,21 @@ pub(crate) async fn ensure_flow_exists(
 
 crate::impl_repository!(
     DNSRuleRepository,
-    DNSRuleConfigModel,
-    DNSRuleConfigEntity,
-    DNSRuleConfigActiveModel,
-    DNSRuleConfig,
+    DnsRuleConfigModel,
+    DnsRuleConfigEntity,
+    DnsRuleConfigActiveModel,
+    DnsRuleConfig,
     DBId
 );
 
-crate::impl_flow_store!(DNSRuleRepository, DNSRuleConfigModel, DNSRuleConfigEntity);
+crate::impl_flow_store!(DNSRuleRepository, DnsRuleConfigModel, DnsRuleConfigEntity);
 
 #[async_trait::async_trait]
-impl RepoValidator<DNSRuleConfig> for DNSRuleRepository {
+impl RepoValidator<DnsRuleConfig> for DNSRuleRepository {
     async fn check_zone(
         &self,
         _txn: &DatabaseTransaction,
-        _config: &DNSRuleConfig,
+        _config: &DnsRuleConfig,
     ) -> Result<(), DbError> {
         Ok(())
     }
@@ -68,10 +68,10 @@ impl RepoValidator<DNSRuleConfig> for DNSRuleRepository {
     async fn validate_cross(
         &self,
         txn: &DatabaseTransaction,
-        config: &mut DNSRuleConfig,
+        config: &mut DnsRuleConfig,
     ) -> Result<(), DbError> {
         if let Some(existing) =
-            DNSRuleConfigEntity::find_by_id(config.id).one(txn).await.map_err(DbError::database)?
+            DnsRuleConfigEntity::find_by_id(config.id).one(txn).await.map_err(DbError::database)?
         {
             if existing.flow_id != config.flow_id {
                 return Err(reject(DnsRuleConfigError::CannotChangeFlow(config.id)));
@@ -82,12 +82,12 @@ impl RepoValidator<DNSRuleConfig> for DNSRuleRepository {
             }
         }
 
-        let occupant = DNSRuleConfigEntity::find()
+        let occupant = DnsRuleConfigEntity::find()
             .select_only()
-            .column(DNSRuleConfigColumn::Id)
-            .filter(DNSRuleConfigColumn::FlowId.eq(config.flow_id))
-            .filter(DNSRuleConfigColumn::Index.eq(config.index))
-            .filter(DNSRuleConfigColumn::Id.ne(config.id))
+            .column(DnsRuleConfigColumn::Id)
+            .filter(DnsRuleConfigColumn::FlowId.eq(config.flow_id))
+            .filter(DnsRuleConfigColumn::Index.eq(config.index))
+            .filter(DnsRuleConfigColumn::Id.ne(config.id))
             .into_tuple::<DBId>()
             .one(txn)
             .await
@@ -104,7 +104,7 @@ impl RepoValidator<DNSRuleConfig> for DNSRuleRepository {
     async fn validate_snapshot(
         &self,
         txn: &DatabaseTransaction,
-        config: &DNSRuleConfig,
+        config: &DnsRuleConfig,
     ) -> Result<(), DbError> {
         ensure_flow_exists(txn, config.flow_id).await
     }
@@ -118,7 +118,7 @@ mod tests {
     use landscape_common::database::store::ConfigStore;
     use landscape_common::database::store::InternalConfigStore;
     use landscape_common::domain::dns::rule::{
-        DNSRuleConfig, DnsRuleConfigError, DomainConfig, DomainMatchType, FilterResult, RuleSource,
+        DnsRuleConfig, DnsRuleConfigError, DomainConfig, DomainMatchType, FilterResult, RuleSource,
     };
     use landscape_common::domain::flow::config::FlowConfig;
     use landscape_common::domain::flow::qos::QosClass;
@@ -140,8 +140,8 @@ mod tests {
         }
     }
 
-    fn dns_rule(flow_id: FlowId) -> DNSRuleConfig {
-        DNSRuleConfig {
+    fn dns_rule(flow_id: FlowId) -> DnsRuleConfig {
+        DnsRuleConfig {
             id: Uuid::new_v4(),
             name: format!("dns-{flow_id}"),
             index: 0,
@@ -176,14 +176,14 @@ mod tests {
         for (index, enabled, next_enabled) in
             [(0, true, true), (10000, true, false), (65535, false, true), (u32::MAX, false, false)]
         {
-            let first = DNSRuleConfig { index, enable: enabled, ..dns_rule(0) };
+            let first = DnsRuleConfig { index, enable: enabled, ..dns_rule(0) };
             store.insert(first.clone()).await.unwrap();
-            let next = DNSRuleConfig { index, enable: next_enabled, ..dns_rule(0) };
+            let next = DnsRuleConfig { index, enable: next_enabled, ..dns_rule(0) };
             assert_index_conflict(store.insert(next.clone()).await.unwrap_err(), 0, index);
             assert!(store.find_by_id(next.id).await.unwrap().is_none());
             assert!(store.find_by_id(first.id).await.unwrap().is_some());
-            store.insert(DNSRuleConfig { flow_id: FlowId::MAX, ..next }).await.unwrap();
-            let duplicate = DNSRuleConfig { index, ..dns_rule(FlowId::MAX) };
+            store.insert(DnsRuleConfig { flow_id: FlowId::MAX, ..next }).await.unwrap();
+            let duplicate = DnsRuleConfig { index, ..dns_rule(FlowId::MAX) };
             assert_index_conflict(store.insert(duplicate).await.unwrap_err(), FlowId::MAX, index);
         }
         assert_eq!(store.list().await.unwrap().len(), 8);
@@ -194,7 +194,7 @@ mod tests {
         let db = LandscapeDBServiceProvider::mem_test_db().await;
         let store = db.dns_rule_store();
         let taken = store.insert(dns_rule(0)).await.unwrap().new;
-        let old = store.insert(DNSRuleConfig { index: 1, ..dns_rule(0) }).await.unwrap().new;
+        let old = store.insert(DnsRuleConfig { index: 1, ..dns_rule(0) }).await.unwrap().new;
         let mut edit = old.clone();
         edit.index = taken.index;
         edit.name = "renamed".into();
@@ -258,7 +258,7 @@ mod tests {
         assert!(store.list().await.unwrap().is_empty());
 
         let saved = store.insert(dns_rule(0)).await.unwrap().new;
-        let batch = vec![DNSRuleConfig { index: 1, ..dns_rule(0) }, dns_rule(0)];
+        let batch = vec![DnsRuleConfig { index: 1, ..dns_rule(0) }, dns_rule(0)];
         assert_index_conflict(store.insert_many(batch).await.unwrap_err(), 0, 0);
         assert_eq!(serde_json::json!(store.list().await.unwrap()), serde_json::json!([saved]));
     }
@@ -285,7 +285,7 @@ mod tests {
         let path = dir.path().join("batch.db");
         let a = LandscapeDBServiceProvider::file_test_db(&path).await.dns_rule_store();
         let b = LandscapeDBServiceProvider::file_test_db(&path).await.dns_rule_store();
-        let prefix = DNSRuleConfig { index: 1, ..dns_rule(0) };
+        let prefix = DnsRuleConfig { index: 1, ..dns_rule(0) };
         let batch = vec![prefix.clone(), dns_rule(0)];
         let (single, batch) = tokio::join!(a.insert(dns_rule(0)), b.insert_many(batch));
         let rows = a.list().await.unwrap();

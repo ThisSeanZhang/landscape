@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { DNSRuleConfig } from "@landscape-router/types/api/schemas";
+import type { DnsRuleConfig } from "@landscape-router/types/api/schemas";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import RoutingRuleCard from "@/components/flow/RoutingRuleCard.vue";
@@ -11,8 +11,8 @@ import { isCatchAllDnsRule } from "@/lib/dns/rules";
 
 const props = withDefaults(
   defineProps<{
-    rule: DNSRuleConfig;
-    flowRules?: DNSRuleConfig[];
+    rule: DnsRuleConfig;
+    flowRules?: DnsRuleConfig[];
     isLastEnabledCatchAll?: boolean;
     isShadowed?: boolean;
   }>(),
