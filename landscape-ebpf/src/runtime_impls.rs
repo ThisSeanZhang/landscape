@@ -79,22 +79,54 @@ impl EbpfNatDataplane {
     }
 }
 
+pub(crate) fn sync_static_nat6_with<R, I>(reconcile: R, invalidate_v6_wan_pins: I) -> bool
+where
+    R: FnOnce() -> Result<maps::nat::ReconcileOutcome, maps::nat::ReconcileError>,
+    I: FnOnce(),
+{
+    match reconcile() {
+        Ok(maps::nat::ReconcileOutcome::Updated) => {
+            invalidate_v6_wan_pins();
+            true
+        }
+        Ok(maps::nat::ReconcileOutcome::Unchanged) => true,
+        Err(maps::nat::ReconcileError::Read(e)) => {
+            tracing::error!("read static nat6 map error: {e:?}");
+            false
+        }
+        Err(maps::nat::ReconcileError::Write(e)) => {
+            tracing::error!(
+                "write static nat6 map error (defensively retiring IPv6 WAN pins): {e:?}"
+            );
+            invalidate_v6_wan_pins();
+            false
+        }
+    }
+}
+
 impl NatDataplane for EbpfNatDataplane {
     fn sync_static_nat4(
         &self,
         _configs: &[landscape_common::domain::static_nat::config4::RuntimeStaticNatMappingV4Config],
     ) {
-        // The NAT4 stage reload re-seeds the napt maps from the repository.
+        // The NAT4 stage reload drops and re-attaches `Nat4Handle`, which
+        // retires that link's IPv4 WAN pins via `forget_wan_family` after
+        // detaching old ingress programs.
         self.rt.notify_static_nat4();
     }
 
     fn sync_static_nat6(
         &self,
         configs: &[landscape_common::domain::static_nat::config6::RuntimeStaticNatMappingV6Config],
-    ) {
-        if let Err(e) = maps::nat::reconcile_static_nat6_map(&self.rt.paths, configs) {
-            tracing::error!("reconcile static nat6 map error: {e:?}");
-        }
+    ) -> bool {
+        sync_static_nat6_with(
+            || maps::nat::reconcile_static_nat6_map(&self.rt.paths, configs),
+            || {
+                self.rt
+                    .route_cache()
+                    .forget_wan_pins_for_family(crate::chain::stage::StageFamily::V6);
+            },
+        )
     }
 }
 
@@ -288,6 +320,14 @@ impl RouteTableDataplane for EbpfRouteTableDataplane {
 
     fn invalidate_lan_cache(&self) {
         self.rt.route_cache().invalidate_lan();
+    }
+
+    fn invalidate_wan_link_cache(&self, family: IpFamily, link_chain_id: u16) {
+        let stage_family = match family {
+            IpFamily::Ipv4 => crate::chain::stage::StageFamily::V4,
+            IpFamily::Ipv6 => crate::chain::stage::StageFamily::V6,
+        };
+        self.rt.route_cache().forget_wan_family(stage_family, link_chain_id);
     }
 }
 
@@ -671,5 +711,54 @@ mod kernel_default_tests {
             &targets
         ));
         assert!(default_missing(&rows[..1], &targets));
+    }
+
+    #[test]
+    fn sync_static_nat6_handles_unchanged_read_error_write_error_and_update() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::maps::nat::{ReconcileError, ReconcileOutcome};
+
+        let invalidations = AtomicUsize::new(0);
+
+        // No-op reconcile succeeds without retiring IPv6 WAN pins.
+        assert!(sync_static_nat6_with(
+            || Ok(ReconcileOutcome::Unchanged),
+            || {
+                invalidations.fetch_add(1, Ordering::SeqCst);
+            },
+        ));
+        assert_eq!(invalidations.load(Ordering::SeqCst), 0);
+
+        // Read-phase error (BPF map untouched) returns false and does NOT retire pins.
+        let missing = crate::maps::LandscapeMapPath::from_root(std::path::Path::new(
+            "/nonexistent/landscape-static-nat6-test",
+        ));
+        assert!(!sync_static_nat6_with(
+            || crate::maps::nat::reconcile_static_nat6_map(&missing, &[]),
+            || {
+                invalidations.fetch_add(1, Ordering::SeqCst);
+            },
+        ));
+        assert_eq!(invalidations.load(Ordering::SeqCst), 0);
+
+        // Write-phase error (map may have been partially mutated by delete_batch)
+        // MUST defensively retire IPv6 WAN pins AND return false so caller retries.
+        assert!(!sync_static_nat6_with(
+            || Err(ReconcileError::Write(libbpf_rs::Error::from_raw_os_error(libc::E2BIG).into(),)),
+            || {
+                invalidations.fetch_add(1, Ordering::SeqCst);
+            },
+        ));
+        assert_eq!(invalidations.load(Ordering::SeqCst), 1);
+
+        // Clean diff applied succeeds and retires IPv6 WAN pins once.
+        assert!(sync_static_nat6_with(
+            || Ok(ReconcileOutcome::Updated),
+            || {
+                invalidations.fetch_add(1, Ordering::SeqCst);
+            },
+        ));
+        assert_eq!(invalidations.load(Ordering::SeqCst), 2);
     }
 }

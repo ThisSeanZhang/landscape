@@ -1169,6 +1169,7 @@ struct RecordingRouteDataplane {
     wan_modes_v6:
         std::sync::Mutex<HashMap<FlowId, landscape_common::domain::flow::config::FlowBalanceMode>>,
     lan_cache_invalidations: std::sync::atomic::AtomicUsize,
+    wan_link_cache_invalidations: std::sync::Mutex<Vec<(IpFamily, u16)>>,
 }
 
 impl RecordingRouteDataplane {
@@ -1224,6 +1225,14 @@ impl RecordingRouteDataplane {
 
     fn lan_cache_invalidations(&self) -> usize {
         self.lan_cache_invalidations.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn wan_link_cache_invalidations(&self) -> Vec<(IpFamily, u16)> {
+        self.wan_link_cache_invalidations.lock().unwrap().clone()
+    }
+
+    fn take_wan_link_cache_invalidations(&self) -> Vec<(IpFamily, u16)> {
+        std::mem::take(&mut *self.wan_link_cache_invalidations.lock().unwrap())
     }
 }
 
@@ -1346,6 +1355,10 @@ impl landscape_common::route::dataplane::RouteTableDataplane for RecordingRouteD
 
     fn invalidate_lan_cache(&self) {
         self.lan_cache_invalidations.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn invalidate_wan_link_cache(&self, family: IpFamily, link_chain_id: u16) {
+        self.wan_link_cache_invalidations.lock().unwrap().push((family, link_chain_id));
     }
 }
 
@@ -2666,6 +2679,447 @@ fn sync_flow_wan_targets_propagates_balance_mode_and_invalidates_cache_on_mode_t
         // Re-syncing identical FiveTuple config is a no-op.
         service.sync_flow_wan_targets(&[cfg]).await;
         assert_eq!(dataplane.lan_cache_invalidations(), inv0 + 1);
+    });
+}
+
+#[test]
+fn no_spurious_wan_link_invalidation_on_containers_route_churn_recovery_or_default_intent() {
+    run_async_test(async {
+        let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());
+        let service = IpRouteService::new(dataplane.clone());
+
+        let wan1_id = named_uuid("wan1-no-spurious");
+        let wan2_id = named_uuid("wan2-no-spurious");
+        let docker_owner = RouteOwner::Netns("docker0".to_string());
+        let native_owner = RouteOwner::NativeContainer(named_uuid("native0-no-spurious"));
+
+        let wan1_v4 = WanRouteTarget::link(
+            2,
+            RouteTargetInfo::new_gateway_v4(
+                10,
+                "wan1",
+                None,
+                Ipv4Addr::new(198, 51, 100, 10),
+                Ipv4Addr::new(198, 51, 100, 1),
+                true,
+            ),
+        );
+        let wan2_v4 = WanRouteTarget::link(
+            3,
+            RouteTargetInfo::new_gateway_v4(
+                11,
+                "wan2",
+                None,
+                Ipv4Addr::new(203, 0, 113, 10),
+                Ipv4Addr::new(203, 0, 113, 1),
+                false,
+            ),
+        );
+        let wan1_v6 = WanRouteTarget::link(
+            2,
+            RouteTargetInfo::new_gateway_v6(
+                10,
+                "wan1",
+                None,
+                Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 1),
+                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+                true,
+            ),
+        );
+        let wan2_v6 = WanRouteTarget::link(
+            3,
+            RouteTargetInfo::new_gateway_v6(
+                11,
+                "wan2",
+                None,
+                Ipv6Addr::new(0x2001, 0xdb8, 2, 0, 0, 0, 0, 1),
+                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 2),
+                false,
+            ),
+        );
+
+        let (docker_v4_info, docker_v6_info) = RouteTargetInfo::new_docker(30, "docker0");
+        let (native_v4_info, native_v6_info) = RouteTargetInfo::new_native_container(31, "native0");
+
+        // Register physical WANs and container routes across both families.
+        service.insert_ipv4_link_route(wan1_id, wan1_v4.clone()).await;
+        service.insert_ipv4_link_route(wan2_id, wan2_v4.clone()).await;
+        service.insert_ipv6_link_route(wan1_id, wan1_v6.clone()).await;
+        service.insert_ipv6_link_route(wan2_id, wan2_v6.clone()).await;
+        service.insert_ipv4_wan_route(&docker_owner, WanRouteTarget::netns(docker_v4_info)).await;
+        service.insert_ipv6_wan_route(&docker_owner, WanRouteTarget::netns(docker_v6_info)).await;
+        service
+            .insert_ipv4_wan_route(&native_owner, WanRouteTarget::netns(native_v4_info.clone()))
+            .await;
+        service
+            .insert_ipv6_wan_route(&native_owner, WanRouteTarget::netns(native_v6_info.clone()))
+            .await;
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+
+        // Container route replacement, native removal, and remove_all_wan_docker
+        // never create WAN_PIN entries and must never invalidate WAN pins.
+        let mut native_v4_restarted = native_v4_info;
+        native_v4_restarted.ifindex += 1;
+        service
+            .insert_ipv4_wan_route(&native_owner, WanRouteTarget::netns(native_v4_restarted))
+            .await;
+        service.remove_all_wan_docker().await;
+        assert!(service.get_ipv4_wan_route(&docker_owner).await.is_none());
+        assert!(service.get_ipv6_wan_route(&docker_owner).await.is_none());
+        assert!(service.get_ipv4_wan_route(&native_owner).await.is_some());
+        service.remove_all_wan_docker().await;
+        service.remove_ipv4_wan_route(&native_owner).await;
+        service.remove_ipv6_wan_route(&native_owner).await;
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+
+        // Replacing or removing physical WAN routes must not invoke route-table
+        // WAN pin invalidation: wan_pins handles live migration on rebind and
+        // WanLinkDataplane/NatHandle teardown calls forget_wan_family directly.
+        let wan2_v4_rebound = WanRouteTarget::link(
+            3,
+            RouteTargetInfo::new_gateway_v4(
+                21,
+                "wan2",
+                None,
+                Ipv4Addr::new(203, 0, 113, 10),
+                Ipv4Addr::new(203, 0, 113, 1),
+                false,
+            ),
+        );
+        service.insert_ipv4_link_route(wan2_id, wan2_v4_rebound).await;
+        service.remove_ipv4_link_route(wan2_id).await;
+        service.remove_ipv6_link_route(wan2_id).await;
+        service.insert_ipv4_link_route(wan2_id, wan2_v4).await;
+        service.insert_ipv6_link_route(wan2_id, wan2_v6).await;
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+
+        // Unknown -> Healthy transitions never invalidate WAN pins.
+        for (family, id) in [
+            (IpFamily::Ipv4, wan1_id),
+            (IpFamily::Ipv4, wan2_id),
+            (IpFamily::Ipv6, wan1_id),
+            (IpFamily::Ipv6, wan2_id),
+        ] {
+            service
+                .update_family_health(family, health_info(id, WanLinkHealthState::Healthy))
+                .await;
+        }
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+
+        // Switching Flow 0 preference via set_link_default_intent updates LAN cache
+        // but must NEVER invalidate healthy WAN return-path pins.
+        let lan_before_intent = dataplane.lan_cache_invalidations();
+        service.set_link_default_intent(wan1_id, false, false).await;
+        service.set_link_default_intent(wan2_id, true, true).await;
+        assert!(
+            dataplane.lan_cache_invalidations() > lan_before_intent,
+            "switching default intent must invalidate LAN cache"
+        );
+        assert!(
+            dataplane.wan_link_cache_invalidations().is_empty(),
+            "switching Flow 0 default intent must never invalidate WAN pins"
+        );
+        service.set_link_default_intent(wan2_id, false, false).await;
+        service.set_link_default_intent(wan1_id, true, true).await;
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+
+        // Fail over primary WAN1 (which legitimately retires only (Ipv4, 2)),
+        // then recover WAN1 (Unhealthy -> Healthy): Flow 0 switches back to WAN1
+        // (bumping LAN cache), while healthy backup WAN2's pins remain untouched.
+        service.update_link_health(health_info(wan1_id, WanLinkHealthState::Unhealthy)).await;
+        assert_eq!(dataplane.take_wan_link_cache_invalidations(), vec![(IpFamily::Ipv4, 2)]);
+        let lan_before_recover = dataplane.lan_cache_invalidations();
+        service.update_link_health(health_info(wan1_id, WanLinkHealthState::Healthy)).await;
+        assert_eq!(
+            dataplane.lan_cache_invalidations(),
+            lan_before_recover + 1,
+            "primary recovery switches Flow 0 back and invalidates LAN cache once"
+        );
+        assert!(
+            dataplane.wan_link_cache_invalidations().is_empty(),
+            "primary recovery must not invalidate WAN pins"
+        );
+
+        // Clearing health verdicts also must not trigger WAN pin invalidation.
+        service.clear_family_health(IpFamily::Ipv4, wan1_id).await;
+        service.clear_family_health(IpFamily::Ipv6, wan1_id).await;
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+    });
+}
+
+#[test]
+fn unhealthy_transition_invalidates_only_failing_link_and_family_while_preserving_healthy_backup() {
+    run_async_test(async {
+        let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());
+        let service = IpRouteService::new(dataplane.clone());
+
+        let wan1_id = named_uuid("wan1-targeted");
+        let wan2_id = named_uuid("wan2-targeted");
+        let wan_zero_id = named_uuid("wan-unanchored");
+
+        let wan1_v4 = WanRouteTarget::link(
+            2,
+            RouteTargetInfo::new_gateway_v4(
+                10,
+                "wan1",
+                None,
+                Ipv4Addr::new(198, 51, 100, 10),
+                Ipv4Addr::new(198, 51, 100, 1),
+                true,
+            ),
+        );
+        let wan2_v4 = WanRouteTarget::link(
+            3,
+            RouteTargetInfo::new_gateway_v4(
+                11,
+                "wan2",
+                None,
+                Ipv4Addr::new(203, 0, 113, 10),
+                Ipv4Addr::new(203, 0, 113, 1),
+                false,
+            ),
+        );
+        let wan1_v6 = WanRouteTarget::link(
+            2,
+            RouteTargetInfo::new_gateway_v6(
+                10,
+                "wan1",
+                None,
+                Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 1),
+                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+                true,
+            ),
+        );
+        let wan2_v6 = WanRouteTarget::link(
+            3,
+            RouteTargetInfo::new_gateway_v6(
+                11,
+                "wan2",
+                None,
+                Ipv6Addr::new(0x2001, 0xdb8, 2, 0, 0, 0, 0, 1),
+                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 2),
+                false,
+            ),
+        );
+        let wan_zero_v4 = WanRouteTarget::link(
+            0,
+            RouteTargetInfo::new_gateway_v4(
+                12,
+                "wan-zero",
+                None,
+                Ipv4Addr::new(198, 18, 0, 10),
+                Ipv4Addr::new(198, 18, 0, 1),
+                false,
+            ),
+        );
+
+        service.insert_ipv4_link_route(wan1_id, wan1_v4).await;
+        service.insert_ipv4_link_route(wan2_id, wan2_v4).await;
+        service.insert_ipv6_link_route(wan1_id, wan1_v6).await;
+        service.insert_ipv6_link_route(wan2_id, wan2_v6).await;
+        service.insert_ipv4_link_route(wan_zero_id, wan_zero_v4).await;
+
+        for (family, id) in [
+            (IpFamily::Ipv4, wan1_id),
+            (IpFamily::Ipv4, wan2_id),
+            (IpFamily::Ipv6, wan1_id),
+            (IpFamily::Ipv6, wan2_id),
+        ] {
+            service
+                .update_family_health(family, health_info(id, WanLinkHealthState::Healthy))
+                .await;
+        }
+        let baseline_lan = dataplane.lan_cache_invalidations();
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+
+        // Non-default WAN2 flips Healthy -> Unhealthy on IPv4 (silent blackhole
+        // with no Flow 0 change): only (Ipv4, 3) is invalidated, LAN cache untouched.
+        service.update_link_health(health_info(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        assert_eq!(dataplane.take_wan_link_cache_invalidations(), vec![(IpFamily::Ipv4, 3)]);
+        assert_eq!(dataplane.lan_cache_invalidations(), baseline_lan);
+
+        // Repeated Unhealthy update for the same link must not churn.
+        service.update_link_health(health_info(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+
+        // Restore backup WAN2 to Healthy BEFORE failing primary WAN1 so Flow 0
+        // genuinely fails over to WAN2 instead of hitting fail-open on WAN1.
+        service.update_link_health(health_info(wan2_id, WanLinkHealthState::Healthy)).await;
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+        assert_eq!(dataplane.lan_cache_invalidations(), baseline_lan);
+
+        // Primary WAN1 flips Healthy -> Unhealthy on IPv4:
+        // - Flow 0 switches to healthy backup WAN2 (LAN cache bumped once);
+        // - ONLY failing (Ipv4, 2) receives WAN pin invalidation (WAN2 chain 3
+        //   and all IPv6 pins remain intact).
+        service.update_link_health(health_info(wan1_id, WanLinkHealthState::Unhealthy)).await;
+        assert_eq!(dataplane.lan_cache_invalidations(), baseline_lan + 1);
+        assert_eq!(dataplane.take_wan_link_cache_invalidations(), vec![(IpFamily::Ipv4, 2)]);
+        let v4_routes = service.get_all_ipv4_wan_routes().await;
+        let v4_healths = service.get_link_healths().await;
+        assert_eq!(
+            super::wan::select_default_wan_route(&v4_routes, &v4_healths, true)
+                .map(|target| target.info.ifindex),
+            Some(11),
+            "IPv4 Flow 0 must fail over to healthy backup WAN2"
+        );
+        let v6_routes = service.get_all_ipv6_wan_routes().await;
+        let v6_healths = service.get_ipv6_link_healths().await;
+        assert_eq!(
+            super::wan::select_default_wan_route(&v6_routes, &v6_healths, true)
+                .map(|target| target.info.ifindex),
+            Some(10),
+            "IPv6 Flow 0 must remain on primary WAN1"
+        );
+
+        // Unanchored route (link_chain_id == 0) transitioning Unknown -> Unhealthy
+        // must not issue a chain-0 invalidation call.
+        service.update_link_health(health_info(wan_zero_id, WanLinkHealthState::Unhealthy)).await;
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+    });
+}
+
+#[test]
+fn ipv6_unhealthy_isolates_family_and_peer_wan_links() {
+    run_async_test(async {
+        let dataplane = std::sync::Arc::new(RecordingRouteDataplane::default());
+        let service = IpRouteService::new(dataplane.clone());
+
+        let wan1_id = named_uuid("wan1-v6-family");
+        let wan2_id = named_uuid("wan2-v6-family");
+
+        let wan1_v4 = WanRouteTarget::link(
+            2,
+            RouteTargetInfo::new_gateway_v4(
+                10,
+                "wan1",
+                None,
+                Ipv4Addr::new(198, 51, 100, 10),
+                Ipv4Addr::new(198, 51, 100, 1),
+                true,
+            ),
+        );
+        let wan2_v4 = WanRouteTarget::link(
+            3,
+            RouteTargetInfo::new_gateway_v4(
+                11,
+                "wan2",
+                None,
+                Ipv4Addr::new(203, 0, 113, 10),
+                Ipv4Addr::new(203, 0, 113, 1),
+                false,
+            ),
+        );
+        let wan1_v6 = WanRouteTarget::link(
+            2,
+            RouteTargetInfo::new_gateway_v6(
+                10,
+                "wan1",
+                None,
+                Ipv6Addr::new(0x2001, 0xdb8, 1, 0, 0, 0, 0, 1),
+                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+                true,
+            ),
+        );
+        let wan2_v6 = WanRouteTarget::link(
+            3,
+            RouteTargetInfo::new_gateway_v6(
+                11,
+                "wan2",
+                None,
+                Ipv6Addr::new(0x2001, 0xdb8, 2, 0, 0, 0, 0, 1),
+                Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 2),
+                false,
+            ),
+        );
+
+        service.insert_ipv4_link_route(wan1_id, wan1_v4).await;
+        service.insert_ipv4_link_route(wan2_id, wan2_v4).await;
+        service.insert_ipv6_link_route(wan1_id, wan1_v6).await;
+        service.insert_ipv6_link_route(wan2_id, wan2_v6).await;
+
+        let baseline_lan = dataplane.lan_cache_invalidations();
+        for (family, id) in [
+            (IpFamily::Ipv4, wan1_id),
+            (IpFamily::Ipv4, wan2_id),
+            (IpFamily::Ipv6, wan1_id),
+            (IpFamily::Ipv6, wan2_id),
+        ] {
+            service
+                .update_family_health(family, health_info(id, WanLinkHealthState::Healthy))
+                .await;
+        }
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+        assert_eq!(dataplane.lan_cache_invalidations(), baseline_lan);
+
+        // Primary WAN1 IPv6 Unhealthy: invalidates ONLY (Ipv6, 2) and switches
+        // IPv6 Flow 0 to WAN2, leaving (Ipv4, 2), (Ipv4, 3), and (Ipv6, 3) intact.
+        service
+            .update_family_health(
+                IpFamily::Ipv6,
+                health_info(wan1_id, WanLinkHealthState::Unhealthy),
+            )
+            .await;
+        assert_eq!(dataplane.take_wan_link_cache_invalidations(), vec![(IpFamily::Ipv6, 2)]);
+        assert_eq!(dataplane.lan_cache_invalidations(), baseline_lan + 1);
+        assert_eq!(
+            service.get_link_health(wan1_id).await.map(|info| info.state),
+            Some(WanLinkHealthState::Healthy),
+            "IPv6-only primary failover must not mark IPv4 link unhealthy"
+        );
+        let v4_routes = service.get_all_ipv4_wan_routes().await;
+        let v4_healths = service.get_link_healths().await;
+        assert_eq!(
+            super::wan::select_default_wan_route(&v4_routes, &v4_healths, true)
+                .map(|target| target.info.ifindex),
+            Some(10),
+            "IPv4 Flow 0 default selection must remain on primary WAN1"
+        );
+        let v6_routes = service.get_all_ipv6_wan_routes().await;
+        let v6_healths = service.get_ipv6_link_healths().await;
+        assert_eq!(
+            super::wan::select_default_wan_route(&v6_routes, &v6_healths, true)
+                .map(|target| target.info.ifindex),
+            Some(11),
+            "IPv6 Flow 0 default selection must fail over to backup WAN2"
+        );
+
+        // Primary WAN1 IPv6 recovers: Flow 0 switches back (LAN cache +1),
+        // zero WAN pin invalidations.
+        service
+            .update_family_health(IpFamily::Ipv6, health_info(wan1_id, WanLinkHealthState::Healthy))
+            .await;
+        assert_eq!(dataplane.lan_cache_invalidations(), baseline_lan + 2);
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
+
+        // Secondary WAN2 IPv6 Unhealthy: invalidates ONLY (Ipv6, 3), LAN cache
+        // and IPv4 health untouched.
+        service
+            .update_family_health(
+                IpFamily::Ipv6,
+                health_info(wan2_id, WanLinkHealthState::Unhealthy),
+            )
+            .await;
+        assert_eq!(dataplane.take_wan_link_cache_invalidations(), vec![(IpFamily::Ipv6, 3)]);
+        assert_eq!(dataplane.lan_cache_invalidations(), baseline_lan + 2);
+        assert_eq!(
+            service.get_link_health(wan2_id).await.map(|info| info.state),
+            Some(WanLinkHealthState::Healthy),
+            "IPv6-only health flip must not touch IPv4 health"
+        );
+        assert_eq!(
+            service.get_ipv6_link_healths().await.get(&wan2_id).map(|info| info.state),
+            Some(WanLinkHealthState::Unhealthy)
+        );
+
+        // Repeated IPv6 Unhealthy snapshot must not churn.
+        service
+            .update_family_health(
+                IpFamily::Ipv6,
+                health_info(wan2_id, WanLinkHealthState::Unhealthy),
+            )
+            .await;
+        assert!(dataplane.wan_link_cache_invalidations().is_empty());
     });
 }
 
