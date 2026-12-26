@@ -158,7 +158,10 @@ describe("Portal profiles", () => {
         t: "http",
         probe: examples.http.probe,
         login: [
-          { name: "login", request: { method: "DELETE", url: "http://x" } },
+          {
+            name: "login",
+            request: { method: "DELETE", url: "http://portal.test/" },
+          },
         ],
       },
       {
@@ -337,15 +340,23 @@ describe("Portal profiles", () => {
   it("builds the NCJTI student login with WAN credentials and the selected ISP", () => {
     const config = ncjtiConfig();
     expect(profileParamDefaults(config)).toEqual({ isp: "cmcc" });
+    const probe = new URL(config.probe.request.url);
+    const login = new URL(config.login[0].request.url);
+    expect(probe.protocol).toBe("http:");
+    expect(probe.port).toBe("");
+    expect(probe.pathname).toBe("/drcom/chkstatus");
+    expect(login.hostname).toBe(probe.hostname);
+    expect(login.protocol).toBe("http:");
+    expect(login.port).toBe("801");
+    expect(login.pathname).toBe("/eportal/");
     expect(config.probe.request).toMatchObject({
       method: "GET",
-      url: "http://172.16.5.1/drcom/chkstatus",
       query: { callback: "dr1002", v: "${random:4}" },
     });
     expect(config.login).toHaveLength(1);
     expect(config.login[0].request).toEqual({
       method: "GET",
-      url: "http://172.16.5.1:801/eportal/",
+      url: login.href,
       query: {
         c: "Portal",
         a: "login",

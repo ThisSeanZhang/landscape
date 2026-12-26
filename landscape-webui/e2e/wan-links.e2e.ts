@@ -78,6 +78,25 @@ async function mockNic(
   );
 }
 
+async function expectLinkSettings(page: Page) {
+  const settings = page.getByRole("region", { name: "Link settings" });
+  const names = [
+    "Access and IP Settings",
+    "Portal authentication",
+    "Health Check",
+    "MSS Clamp",
+    "NAT",
+    "Firewall",
+  ];
+  await expect(settings.getByRole("button")).toHaveCount(names.length);
+  for (const name of names) {
+    await expect(
+      settings.getByRole("button", { name, exact: true }),
+    ).toBeVisible();
+  }
+  return settings;
+}
+
 test("a VLAN interface creates a direct link without another tag selector", async ({
   page,
 }) => {
@@ -230,8 +249,7 @@ test("manage tagged links independently on a shared WAN interface", async ({
     vlan: { c_vid: 41 },
   });
   await second.getByText("Backup", { exact: true }).click();
-  const settings = page.getByRole("region", { name: "Link settings" });
-  await expect(settings.getByRole("button")).toHaveCount(5);
+  const settings = await expectLinkSettings(page);
   await settings
     .getByRole("button", { name: "Access and IP Settings" })
     .click();
@@ -1017,9 +1035,7 @@ test("PPPD keeps the same link panel across redials and uses the PPP interface f
       await expect(wr).toBeDisabled();
     }
     await expect(row).toHaveClass(/is-selected/);
-    await expect(
-      page.getByRole("region", { name: "Link settings" }).getByRole("button"),
-    ).toHaveCount(5);
+    await expectLinkSettings(page);
   }
   await wr.click();
   await expect(page.getByRole("dialog").getByRole("switch")).toBeChecked();
@@ -1222,9 +1238,125 @@ test("WAN route creates once, then edits by interface and keeps a deleted draft 
   expect(writes).toEqual(["POST", "PUT"]);
 });
 
+async function blockExternalRequests(page: Page, baseURL: string) {
+  const origin = new URL(baseURL).origin;
+  const external: string[] = [];
+  await page.route(
+    (url) => /^https?:$/.test(url.protocol) && url.origin !== origin,
+    (route) => {
+      external.push(new URL(route.request().url()).origin);
+      return route.abort();
+    },
+  );
+  return external;
+}
+
+test("Portal saves drop retired overrides and preserve empty values and inherited intervals", async ({
+  page,
+  baseURL,
+}) => {
+  const external = await blockExternalRequests(page, baseURL!);
+  await mockNic(page);
+  const profile: PortalProfile = {
+    name: "Test profile",
+    id: crypto.randomUUID(),
+    update_at: 1,
+    config: {
+      t: "ruijie_eportal",
+      url: "https://portal.example.org/eportal",
+      probe_url: "http://probe.example.org/",
+      service: "example-service",
+    },
+  };
+  const link = {
+    id: "primary",
+    name: "Primary",
+    attach_iface_name: "eth0",
+    session: { kind: { t: "ethernet" } },
+    update_at: 1,
+    portal: {
+      enable: true,
+      profile_id: profile.id,
+      params: { service: "", former_isp: "old-suffix" },
+      credentials: { username: crypto.randomUUID(), has_password: true },
+      interval_secs: null,
+      retry_interval_secs: null,
+    },
+  };
+  const writes: WanLinkPortalConfig[] = [];
+  await page.route("**/api/v1/services/portal-profiles", (route) =>
+    route.fulfill({ json: { data: [profile] } }),
+  );
+  await page.route("**/api/v1/services/wan-links", (route) =>
+    route.fulfill({ json: { data: [link] } }),
+  );
+  await page.route("**/api/v1/services/wan-links/primary", (route) => {
+    const { portal } = route.request().postDataJSON();
+    writes.push(portal);
+    Object.assign(link.portal, portal, {
+      credentials: link.portal.credentials,
+    });
+    link.update_at++;
+    return route.fulfill({ json: { data: link } });
+  });
+  await page.goto("/topology/physical?link=primary");
+  const open = page.getByRole("button", { name: /Portal authentication/ });
+  const dialog = page.getByRole("dialog");
+  const update = dialog.getByRole("button", { name: "Update", exact: true });
+  const reset = dialog.getByRole("button", { name: "Use default" });
+  await open.click();
+  await expect(dialog).toContainText("Send an empty value");
+  await expect(dialog).not.toContainText("former_isp");
+  await update.click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes[0].params).toEqual({ service: "" });
+  expect(writes[0]).toMatchObject({
+    interval_secs: null,
+    retry_interval_secs: null,
+  });
+  await open.click();
+  await reset.click();
+  await expect(dialog).toContainText("example-service");
+  const interval = dialog.locator(".n-input-number input").first();
+  await interval.fill("90");
+  await interval.blur();
+  await update.click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes[1].params).toEqual({});
+  expect(writes[1].interval_secs).toBe(90);
+  expect(writes[1].retry_interval_secs).toBeNull();
+  await open.click();
+  await expect(interval).toHaveValue("90");
+  await expect(reset).toHaveCount(0);
+  const service = dialog
+    .locator(".n-form-item")
+    .filter({ hasText: "Parameter: service" })
+    .locator("input");
+  await service.fill("test");
+  await service.clear();
+  await update.click();
+  await expect(dialog).toHaveCount(0);
+  expect(writes[2].params).toEqual({ service: "" });
+  expect(writes[2].interval_secs).toBe(90);
+
+  // A missing profile is not an explicit request to unbind it.
+  link.portal.enable = false;
+  link.portal.profile_id = crypto.randomUUID();
+  await open.click();
+  await update.click();
+  await expect(
+    page.getByText("Select a profile", { exact: true }),
+  ).toBeVisible();
+  await expect(dialog).toBeVisible();
+  expect(writes).toHaveLength(3);
+  expect(external).toEqual([]);
+});
+
 test("campus Portal keeps the carrier selection and credentials on each WAN", async ({
   page,
+  baseURL,
 }) => {
+  const external = await blockExternalRequests(page, baseURL!);
   await mockNic(page);
   const link = {
     id: "primary",
@@ -1343,7 +1475,8 @@ test("campus Portal keeps the carrier selection and credentials on each WAN", as
   await editor.getByRole("button", { name: "Cancel" }).click();
   await update.click();
   await expect(dialog).toHaveCount(0);
-  expect(writes[2].params).toEqual({ isp: "telecom" });
+  expect(writes[2].params).toEqual({});
+  expect(external).toEqual([]);
   expect(profiles).toHaveLength(2);
   expect(profiles[0]).toMatchObject({
     name: schoolName,

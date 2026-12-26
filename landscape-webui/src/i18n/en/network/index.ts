@@ -48,10 +48,13 @@ export default {
     password_required: "This profile requires a password",
     dns: "Custom DNS (IPv4)",
     param: "Parameter",
+    empty_override: "Send an empty value",
+    use_default: "Use default",
     wan_params_hint:
       "Choose the carrier and enter credentials in Portal authentication on each WAN link.",
-    dns_hint:
-      "Press Enter to add an address. Leave empty for WAN or system DNS.",
+    dns_hint: "Leave blank to use WAN DNS",
+    dns_unavailable:
+      "If this WAN has no DNS servers, requests that need a DNS lookup are skipped.",
     steps: "Request configuration (JSON)",
     profile: "Portal profile",
     required: "Select a profile",

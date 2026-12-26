@@ -65,8 +65,8 @@ const profiles = ref<PortalProfile[]>([]);
 const selection = ref<string | null>(null);
 const { params, hydrateSelection } = usePortalParamDrafts(selection);
 const templateDraftConfig = ref<PortalProfileConfig>(examples.http);
-const interval = ref<number | null>(60);
-const retry = ref<number | null>(15);
+const interval = ref<number | null>(null);
+const retry = ref<number | null>(null);
 const editorOpen = ref(false);
 const editing = ref<PortalProfile>();
 const loading = ref(false);
@@ -165,6 +165,18 @@ const paramDefaults = computed(() =>
 
 const paramKeys = computed(() => Object.keys(paramDefaults.value));
 
+function updateParam(key: string, value?: string) {
+  // SRun requires a non-empty ac_id. Other profiles allow an empty override.
+  if (
+    value === undefined ||
+    (selectedConfig.value?.t === "srun4000" && value === "")
+  ) {
+    delete params.value[key];
+  } else {
+    params.value[key] = value;
+  }
+}
+
 const wanParamTemplate = computed(() => {
   const entry =
     selectedTemplate.value ??
@@ -259,8 +271,8 @@ const { link, ready, reload } = useWanLinkDraft(props, show, (draft) => {
   initialProfileId.value = p.profile_id ?? null;
   dns.value = [...(p.dns_servers ?? [])];
   hydrateSelection(p.profile_id ?? null, p.params);
-  interval.value = p.interval_secs ?? 60;
-  retry.value = p.retry_interval_secs ?? 15;
+  interval.value = p.interval_secs ?? null;
+  retry.value = p.retry_interval_secs ?? null;
 });
 
 async function commitSave(expectedVersion?: number) {
@@ -275,15 +287,18 @@ async function commitSave(expectedVersion?: number) {
       profileId = createdProfile.id ?? null;
     }
 
-    const overrides: Record<string, string> = {};
-    if (profileId) {
-      for (const key of paramKeys.value) {
-        const value =
-          params.value[key] ||
-          (wanParamTemplate.value ? paramDefaults.value[key] : undefined);
-        if (value) overrides[key] = value;
-      }
-    }
+    // Capture the displayed carrier for a new binding. Existing links keep
+    // inheriting profile defaults until the user overrides them.
+    const presetDefaults =
+      wanParamTemplate.value && profileId !== initialProfileId.value
+        ? paramDefaults.value
+        : {};
+    // A profile edit can retire keys. Keep explicit empty strings for active keys.
+    const overrides = Object.fromEntries(
+      Object.entries(params.value).filter(([key]) =>
+        paramKeys.value.includes(key),
+      ),
+    );
 
     link.value.portal = {
       profile_id: profileId,
@@ -292,7 +307,7 @@ async function commitSave(expectedVersion?: number) {
       interval_secs: interval.value,
       retry_interval_secs: retry.value,
       dns_servers: dns.value,
-      params: overrides,
+      params: profileId ? { ...presetDefaults, ...overrides } : {},
       credentials: {
         username: username.value,
         password: clearPassword.value ? undefined : password.value || undefined,
@@ -363,7 +378,7 @@ async function save() {
     message.error(t("network.portal.invalid_dns"));
     return;
   }
-  if (enabled.value && !selectedConfig.value) {
+  if (!selectedConfig.value && (enabled.value || selection.value !== null)) {
     message.error(t("network.portal.required"));
     return;
   }
@@ -581,15 +596,32 @@ async function save() {
             :key="key"
             :label="`${t('network.portal.param')}: ${key}`"
           >
-            <n-input
-              v-model:value="params[key]"
-              :placeholder="paramDefaults[key] || key"
-              clearable
-            />
+            <n-input-group>
+              <n-input
+                :value="params[key] ?? null"
+                :placeholder="
+                  params[key] === ''
+                    ? t('network.portal.empty_override')
+                    : paramDefaults[key] || key
+                "
+                @update:value="(value: string) => updateParam(key, value)"
+              />
+              <n-button
+                v-if="params[key] !== undefined"
+                @click="updateParam(key)"
+              >
+                {{ t("network.portal.use_default") }}
+              </n-button>
+            </n-input-group>
           </n-form-item-gi>
         </n-grid>
 
-        <n-form-item :label="t('network.portal.dns')">
+        <n-form-item
+          :label="t('network.portal.dns')"
+          :feedback="
+            dns.length ? undefined : t('network.portal.dns_unavailable')
+          "
+        >
           <n-select
             v-model:value="dns"
             filterable

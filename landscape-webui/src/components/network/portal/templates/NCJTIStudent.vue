@@ -47,7 +47,7 @@ const params = defineModel<Record<string, string>>("params", {
   required: true,
 });
 const isp = computed({
-  get: () => params.value.isp || props.defaults.isp || DEFAULT_ISP,
+  get: () => params.value.isp ?? props.defaults.isp ?? DEFAULT_ISP,
   set: (value: string) => {
     params.value = { ...params.value, isp: value };
   },

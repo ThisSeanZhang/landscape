@@ -18,9 +18,9 @@ import {
 describe("WAN link editing", () => {
   it("keeps Portal settings when editing another section without sending an empty password", () => {
     const portal = {
-      profile_id: "802d5d1d-6f69-42b5-a3c3-007c25c58e45",
+      profile_id: crypto.randomUUID(),
       enable: true,
-      dns_servers: ["10.1.0.1"],
+      dns_servers: ["192.0.2.53"],
       credentials: { username: "demo" },
     };
     const link = wan_link_from_payload({

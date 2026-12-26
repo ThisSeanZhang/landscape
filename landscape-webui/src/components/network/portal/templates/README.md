@@ -25,7 +25,7 @@ function buildConfig(campus: "teaching" | "dorm"): PortalProfileConfig {
   if (campus === "teaching") {
     return {
       t: "srun4000",
-      url: "https://portal.example.edu",
+      url: "https://portal.example.org",
       ac_id: "2",
       server_ip: null,
       probe: null,
@@ -47,7 +47,7 @@ function buildConfig(campus: "teaching" | "dorm"): PortalProfileConfig {
         name: "login",
         request: {
           method: "GET",
-          url: "http://dorm.example.edu:801/eportal/portal/login/",
+          url: "http://dorm.example.org:801/eportal/portal/login/",
           query: {
             user_account: "${username}",
             user_password: "${password}",
