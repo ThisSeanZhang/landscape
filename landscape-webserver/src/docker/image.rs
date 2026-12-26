@@ -60,14 +60,17 @@ async fn get_all_images(
     summary = "Pull a Docker image",
     operation_id = "pull_docker_image",
     request_body = PullImageReq,
-    responses((status = 200, description = "Success"))
+    responses(
+        (status = 200, description = "Pull queued"),
+        (status = 429, description = "Docker image pull queue is full")
+    )
 )]
 async fn pull_image_by_image_name(
     State(state): State<LandscapeApp>,
     JsonBody(pull): JsonBody<PullImageReq>,
 ) -> LandscapeApiResult<()> {
     let docker = state.docker_service.docker_client()?;
-    state.docker_service.pull_manager.pull_img(pull.image_name, Some(docker)).await;
+    state.docker_service.pull_manager.pull_img(pull.image_name, Some(docker)).await?;
     LandscapeApiResp::success(())
 }
 
@@ -90,4 +93,20 @@ async fn delete_image_by_id(
         DockerError::DeleteImageError
     })?;
     LandscapeApiResp::success(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DockerError;
+    use crate::error::LandscapeApiError;
+    use axum::{http::StatusCode, response::IntoResponse};
+
+    #[tokio::test]
+    async fn full_pull_queue_returns_a_retryable_error() {
+        let response = LandscapeApiError::from(DockerError::PullQueueFull).into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error_id"], "docker.pull_queue_full");
+    }
 }
