@@ -6,7 +6,6 @@ use super::entity::{Column, DdnsJobActiveModel, DdnsJobEntity, DdnsJobModel};
 use crate::DBId;
 use crate::repository::Repository;
 use crate::validator::{RepoValidator, reject};
-use crate::wan_link::repository::{net_iface_map, resolve_wan_link_name};
 
 #[derive(Clone)]
 pub struct DdnsJobRepository {
@@ -53,22 +52,20 @@ impl RepoValidator<DdnsJob> for DdnsJobRepository {
     /// net-iface name mirrors.
     async fn normalize(
         &self,
-        txn: &DatabaseTransaction,
+        links: &crate::wan_link::repository::WanLinkNames<'_>,
         config: &mut DdnsJob,
     ) -> Result<(), DbError> {
         config.normalize_for_save().map_err(reject)?;
-        let links = net_iface_map(txn).await?;
         for source in &mut config.sources {
             match source {
                 DdnsSource::LocalWan { link_id, iface_name, .. } => {
-                    let iface = resolve_wan_link_name(&links, *link_id, "DDNS source")?;
+                    let iface = links.resolve(*link_id).await?;
                     if iface_name != iface {
                         *iface_name = iface.to_string();
                     }
                 }
                 DdnsSource::EnrolledDevice { wan_pd_link_id, wan_pd_id, .. } => {
-                    let iface =
-                        resolve_wan_link_name(&links, *wan_pd_link_id, "DDNS source wan_pd")?;
+                    let iface = links.resolve(*wan_pd_link_id).await?;
                     if wan_pd_id.as_deref() != Some(iface) {
                         *wan_pd_id = Some(iface.to_string());
                     }

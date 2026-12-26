@@ -10,16 +10,18 @@ use landscape_common::domain::static_nat::config4::{
 use landscape_common::domain::static_nat::error::StaticNatConfigError;
 use landscape_common::domain::wan::link::{RuntimeWanLinkConfig, WanLinkConfig};
 use landscape_common::domain::wan::nat::config::NatConfig;
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
+};
 
 use super::entity::{
-    StaticNatMappingV4ConfigActiveModel, StaticNatMappingV4ConfigEntity,
+    Column, StaticNatMappingV4ConfigActiveModel, StaticNatMappingV4ConfigEntity,
     StaticNatMappingV4ConfigModel,
 };
 use crate::DBId;
 use crate::enrolled_device::repository::find_devices_by_ids;
 use crate::repository::TryFromModel;
-use crate::validator::{RepoValidator, reject};
+use crate::validator::{RepoValidator, SnapshotOwners, reject};
 use crate::wan_link::entity::WanLinkConfigEntity;
 
 #[derive(Clone)]
@@ -87,19 +89,19 @@ async fn load_devices_for_configs<C: ConnectionTrait>(
 ) -> Result<HashMap<DBId, EnrolledDevice>, DbError> {
     let mut device_ids = HashSet::new();
     for config in configs {
-        if let Some(StaticNatV4Target::Device { device_id }) = config.lan_target.as_ref() {
+        if config.enable
+            && let Some(StaticNatV4Target::Device { device_id }) = config.lan_target.as_ref()
+        {
             device_ids.insert(*device_id);
         }
     }
     find_devices_by_ids(db, device_ids).await
 }
 
-async fn validate_runtime_target_v4<C: ConnectionTrait>(
-    db: &C,
+fn validate_runtime_target_v4(
+    devices: &HashMap<DBId, EnrolledDevice>,
     config: &StaticNatMappingV4Config,
 ) -> Result<(), DbError> {
-    let devices = load_devices_for_configs(db, std::slice::from_ref(config)).await?;
-
     if config.enable && !config.l4_protocols.is_empty() {
         match config.lan_target.as_ref() {
             None => return Err(reject(StaticNatConfigError::MissingLanTarget)),
@@ -145,34 +147,100 @@ async fn enabled_link_nats_in<C: ConnectionTrait>(
         .collect())
 }
 
+fn mapping_ports(config: &StaticNatMappingV4Config) -> impl Iterator<Item = (u8, u16)> {
+    config.distinct_protocols().flat_map(|protocol| {
+        config.mapping_pair_ports.iter().map(move |pair| (protocol, pair.wan_port))
+    })
+}
+
+fn static_conflict((protocol, port): (u8, u16), other_id: DBId) -> DbError {
+    reject(StaticNatConfigError::StaticPortConflict { port, protocol, other_id })
+}
+
 async fn validate_no_static_port_overlap<C: ConnectionTrait>(
     db: &C,
     config: &StaticNatMappingV4Config,
 ) -> Result<(), DbError> {
     let others: Vec<StaticNatMappingV4Config> = StaticNatMappingV4ConfigEntity::find()
+        .filter(Column::Enable.eq(true))
+        .filter(Column::Id.ne(config.id))
         .all(db)
         .await
         .map_err(DbError::database)?
         .into_iter()
         .map(StaticNatMappingV4Config::try_from_model)
         .collect::<Result<Vec<_>, _>>()?;
-    for other in others.iter().filter(|m| m.enable && m.id != config.id) {
-        for proto in &config.l4_protocols {
-            if !other.l4_protocols.contains(proto) {
-                continue;
-            }
-            for pair in &config.mapping_pair_ports {
-                if other.mapping_pair_ports.iter().any(|p| p.wan_port == pair.wan_port) {
-                    return Err(reject(StaticNatConfigError::StaticPortConflict {
-                        port: pair.wan_port,
-                        protocol: *proto,
-                        other_id: other.id,
-                    }));
-                }
-            }
+    for other in others {
+        let mut peer_protocols = [false; 256];
+        for &protocol in &other.l4_protocols {
+            peer_protocols[usize::from(protocol)] = true;
+        }
+        if let Some(key) = mapping_ports(config).find(|(proto, port)| {
+            peer_protocols[usize::from(*proto)]
+                && other.mapping_pair_ports.iter().any(|pair| pair.wan_port == *port)
+        }) {
+            return Err(static_conflict(key, other.id));
         }
     }
     Ok(())
+}
+
+fn validate_dynamic_ports(
+    config: &StaticNatMappingV4Config,
+    links: &[(String, NatConfig)],
+) -> Result<(), DbError> {
+    for (iface_name, nat) in links {
+        config.validate_no_dynamic_port_overlap(nat).map_err(|e| match e {
+            ServiceConfigError::StaticNat(StaticNatConfigError::PortInDynamicRange {
+                port,
+                protocol,
+                start,
+                end,
+                ..
+            }) => reject(StaticNatConfigError::PortConflict {
+                port,
+                iface_name: iface_name.clone(),
+                protocol,
+                start,
+                end,
+            }),
+            other => DbError::Validation(other),
+        })?;
+    }
+    Ok(())
+}
+
+/// With several WANs, avoid testing every mapping against every link. The
+/// domain validator still selects the exact link, protocol and port on a hit.
+struct DynamicPorts {
+    tcp: Vec<bool>,
+    udp: Vec<bool>,
+}
+
+impl DynamicPorts {
+    fn for_links(links: &[(String, NatConfig)]) -> Option<Self> {
+        if links.len() <= 1 {
+            return None;
+        }
+        let mut tcp = vec![false; usize::from(u16::MAX) + 1];
+        let mut udp = vec![false; tcp.len()];
+        for (_, nat) in links {
+            // Both endpoints are inclusive in validate_no_dynamic_port_overlap.
+            tcp.get_mut(usize::from(nat.tcp_range.start)..=usize::from(nat.tcp_range.end))?
+                .fill(true);
+            udp.get_mut(usize::from(nat.udp_range.start)..=usize::from(nat.udp_range.end))?
+                .fill(true);
+        }
+        Some(Self { tcp, udp })
+    }
+
+    fn overlaps(&self, config: &StaticNatMappingV4Config) -> bool {
+        mapping_ports(config).any(|(protocol, port)| match protocol {
+            6 => self.tcp[usize::from(port)],
+            17 => self.udp[usize::from(port)],
+            _ => false,
+        })
+    }
 }
 
 fn resolve_static_nat_mapping_v4_config(
@@ -228,15 +296,10 @@ impl RepoValidator<StaticNatMappingV4Config> for StaticNatMappingV4Repository {
 
     async fn normalize(
         &self,
-        txn: &DatabaseTransaction,
+        links: &crate::wan_link::repository::WanLinkNames<'_>,
         config: &mut StaticNatMappingV4Config,
     ) -> Result<(), DbError> {
-        crate::wan_link::repository::resolve_wan_link_binding(
-            txn,
-            &mut config.wan_link_id,
-            &mut config.wan_iface_name,
-        )
-        .await?;
+        config.wan_iface_name = links.binding(config.wan_link_id).await?;
         Ok(())
     }
 
@@ -245,31 +308,48 @@ impl RepoValidator<StaticNatMappingV4Config> for StaticNatMappingV4Repository {
         txn: &DatabaseTransaction,
         config: &StaticNatMappingV4Config,
     ) -> Result<(), DbError> {
-        validate_runtime_target_v4(txn, config).await?;
-        if !config.enable {
+        if !config.enable || config.l4_protocols.is_empty() {
             return Ok(());
         }
+        let devices = load_devices_for_configs(txn, std::slice::from_ref(config)).await?;
+        validate_runtime_target_v4(&devices, config)?;
         validate_no_static_port_overlap(txn, config).await?;
-        for (iface_name, nat_config) in enabled_link_nats_in(txn).await? {
-            config.validate_no_dynamic_port_overlap(&nat_config).map_err(|e| {
-                let mapped = match e {
-                    ServiceConfigError::StaticNat(StaticNatConfigError::PortInDynamicRange {
-                        port,
-                        protocol,
-                        start,
-                        end,
-                        ..
-                    }) => ServiceConfigError::StaticNat(StaticNatConfigError::PortConflict {
-                        port,
-                        iface_name: iface_name.clone(),
-                        protocol,
-                        start,
-                        end,
-                    }),
-                    other => other,
-                };
-                DbError::Validation(mapped)
-            })?;
+        validate_dynamic_ports(config, &enabled_link_nats_in(txn).await?)
+    }
+
+    async fn validate_snapshot_batch(
+        &self,
+        txn: &DatabaseTransaction,
+        configs: &[StaticNatMappingV4Config],
+    ) -> Result<(), (usize, DbError)> {
+        let active =
+            configs.iter().enumerate().filter(|(_, c)| c.enable && !c.l4_protocols.is_empty());
+        let Some((first, _)) = active.clone().next() else {
+            return Ok(());
+        };
+        let devices = load_devices_for_configs(txn, configs).await.map_err(|e| (first, e))?;
+        let links = enabled_link_nats_in(txn).await.map_err(|e| (first, e))?;
+        let dynamic = DynamicPorts::for_links(&links);
+        let mut owners = SnapshotOwners::new();
+        for (i, config) in active.clone() {
+            for key in mapping_ports(config) {
+                owners.insert(key, i);
+            }
+        }
+
+        for (i, config) in active {
+            validate_runtime_target_v4(&devices, config).map_err(|e| (i, e))?;
+            // The single-row check visits peers before protocols and ports.
+            // Break ties for the earliest peer in the candidate's own key order.
+            if let Some((other, key)) = mapping_ports(config)
+                .filter_map(|key| owners.other(&key, i).map(|j| (j, key)))
+                .min_by_key(|(j, _)| *j)
+            {
+                return Err((i, static_conflict(key, configs[other].id)));
+            }
+            if dynamic.as_ref().is_none_or(|ports| ports.overlaps(config)) {
+                validate_dynamic_ports(config, &links).map_err(|e| (i, e))?;
+            }
         }
         Ok(())
     }
@@ -281,6 +361,7 @@ mod tests {
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::ConfigStore;
     use landscape_common::database::store::InternalConfigStore;
+    use landscape_common::domain::init::InitConfig;
     use landscape_common::domain::static_nat::config::StaticMapPair;
     use landscape_common::domain::static_nat::config4::{
         StaticNatMappingV4Config, StaticNatV4Target,
@@ -344,6 +425,204 @@ mod tests {
 
     fn new_port_mapping(enable: bool, wan_port: u16, proto: u8) -> StaticNatMappingV4Config {
         port_mapping(Uuid::new_v4(), enable, wan_port, proto)
+    }
+
+    #[tokio::test]
+    async fn repeated_protocols_visit_each_port_once_in_first_seen_order() {
+        use crate::validator::RepoValidator;
+        use sea_orm::TransactionTrait;
+
+        let mut mapping = new_port_mapping(true, 1000, 17);
+        mapping.mapping_pair_ports =
+            (1000..2000).map(|wan_port| StaticMapPair { wan_port, lan_port: 80 }).collect();
+        mapping.l4_protocols = vec![17; 10_000];
+        assert_eq!(super::mapping_ports(&mapping).count(), 1000);
+        mapping.l4_protocols.extend([6, 17, 6]);
+        let mut distinct = mapping.clone();
+        distinct.l4_protocols = vec![17, 6];
+        assert!(super::mapping_ports(&mapping).eq(super::mapping_ports(&distinct)));
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        insert_wan_nat_link(&db, "wan0", Some((3000, 4000)), Some((5000, 6000)), true).await;
+        let repo = db.static_nat_mapping_v4_store();
+        let txn = db.database().begin().await.unwrap();
+        let mut peer = new_port_mapping(true, 1500, 6);
+        peer.l4_protocols.push(17);
+        for candidate in [distinct, mapping] {
+            repo.validate_snapshot_batch(&txn, std::slice::from_ref(&candidate)).await.unwrap();
+            let configs = [candidate, peer.clone()];
+            let (index, error) = repo.validate_snapshot_batch(&txn, &configs).await.unwrap_err();
+            assert_eq!(index, 0);
+            assert!(matches!(
+                error,
+                DbError::Validation(ServiceConfigError::StaticNat(
+                    StaticNatConfigError::StaticPortConflict { port: 1500, protocol: 17, other_id }
+                )) if other_id == peer.id
+            ));
+        }
+        txn.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn single_insert_checks_repeated_peer_protocols_in_candidate_order() {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let repo = db.static_nat_mapping_v4_store();
+        let mut peer = new_port_mapping(true, 1999, 6);
+        peer.l4_protocols = vec![6; 10_000];
+        peer.l4_protocols.push(17);
+        let peer_id = peer.id;
+        repo.upsert_unchecked(peer).await.unwrap();
+
+        let mut candidate = new_port_mapping(true, 1000, 17);
+        candidate.l4_protocols.push(6);
+        candidate.mapping_pair_ports =
+            (1000..2000).map(|wan_port| StaticMapPair { wan_port, lan_port: 80 }).collect();
+        assert!(matches!(
+            repo.insert(candidate).await,
+            Err(DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::StaticPortConflict { port: 1999, protocol: 17, other_id }
+            ))) if other_id == peer_id
+        ));
+    }
+
+    #[tokio::test]
+    async fn snapshot_keeps_target_static_and_dynamic_error_order() {
+        let device_id = Uuid::new_v4();
+        let mut cfg: InitConfig = serde_json::from_value(serde_json::json!({
+            "ifaces": [{"name":"wan0", "zone_type":"wan"}],
+            "wan_links": [{"attach_iface_name":"wan0","session":{}}],
+            "enrolled_devices": [{"id":device_id, "name":"nas","mac":"02:00:00:00:00:01"}]
+        }))
+        .unwrap();
+        cfg.wan_links[0].nat.enable = true;
+        cfg.wan_links[0].nat.tcp_range = Some(40000..41000);
+        let mut candidate = new_port_mapping(true, 41000, 6);
+        candidate.l4_protocols = vec![6, 6, 17];
+        candidate.mapping_pair_ports.push(StaticMapPair { wan_port: 443, lan_port: 80 });
+        candidate.lan_target = Some(StaticNatV4Target::Device { device_id });
+        let first_peer = new_port_mapping(true, 443, 17);
+        let other = first_peer.id;
+        cfg.static_nat_mappings_v4 = vec![
+            new_port_mapping(false, 41000, 6),
+            candidate,
+            first_peer,
+            new_port_mapping(true, 41000, 6),
+        ];
+
+        let check = LandscapeDBServiceProvider::validate_init_config_can_import;
+        assert!(matches!(check(cfg.clone()).await,
+            Err(DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::DeviceMissingIpv4(id)
+            ))) if id == device_id
+        ));
+        cfg.enrolled_devices[0].ipv4 = Some("192.0.2.1".parse().unwrap());
+        // Peer order takes precedence over the candidate's protocol/port order.
+        assert!(matches!(check(cfg.clone()).await,
+            Err(DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::StaticPortConflict { port: 443, protocol: 17, other_id }
+            ))) if other_id == other
+        ));
+        let diagnostic =
+            LandscapeDBServiceProvider::prepare_init_config(cfg.clone()).await.unwrap_err();
+        assert!(diagnostic.to_string().contains("static_nat_mappings_v4[1]:"), "{diagnostic}");
+
+        cfg.static_nat_mappings_v4.truncate(2);
+        assert!(matches!(check(cfg.clone()).await,
+            Err(DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::PortConflict {
+                    port: 41000, protocol: 6, iface_name, start: 40000, end: 41000
+                }
+            ))) if iface_name == "wan0"
+        ));
+        cfg.wan_links[0].nat.enable = false;
+        check(cfg).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn multiple_wans_preserve_link_order_and_inclusive_udp_endpoints() {
+        use crate::validator::RepoValidator;
+        use sea_orm::TransactionTrait;
+
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        insert_wan_nat_link(&provider, "first", Some((3000, 4000)), Some((60000, 65535)), true)
+            .await;
+        insert_wan_nat_link(&provider, "second", Some((1000, 2000)), Some((60000, 65535)), true)
+            .await;
+        let mut cfg = new_port_mapping(true, 1000, 6);
+        cfg.l4_protocols.push(17);
+        cfg.mapping_pair_ports.push(StaticMapPair { wan_port: 65535, lan_port: 80 });
+        let configs = [new_port_mapping(true, 80, 6), cfg];
+        let repo = provider.static_nat_mapping_v4_store();
+        let txn = provider.database().begin().await.unwrap();
+        let (index, error) = repo.validate_snapshot_batch(&txn, &configs).await.unwrap_err();
+        assert_eq!(index, 1);
+        assert!(matches!(error,
+            DbError::Validation(ServiceConfigError::StaticNat(
+                StaticNatConfigError::PortConflict {
+                    port: 65535, protocol: 17, iface_name, start: 60000, end: 65535
+                }
+            )) if iface_name == "first"
+        ));
+        txn.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "NAT4 snapshot validation benchmark, run alone with --ignored --nocapture"]
+    async fn benchmark_nat4_snapshot_validation() {
+        use crate::validator::RepoValidator;
+        use sea_orm::TransactionTrait;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use std::time::Instant;
+
+        for count in [100, 500, 1000] {
+            let provider = LandscapeDBServiceProvider::mem_test_db().await;
+            insert_wan_nat_link(&provider, "wan0", Some((32768, 65535)), None, true).await;
+            let device_id = Uuid::from_u128(1);
+            provider
+                .enrolled_device_store()
+                .insert(
+                    serde_json::from_value(serde_json::json!({
+                        "id":device_id, "name":"nas","mac":"02:00:00:00:00:01","ipv4":"192.0.2.1"
+                    }))
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let repo = provider.static_nat_mapping_v4_store();
+            let configs: Vec<_> = (0..count)
+                .map(|i| {
+                    let mut cfg = port_mapping(Uuid::from_u128(i as u128 + 2), true, 8000 + i, 6);
+                    cfg.lan_target = Some(StaticNatV4Target::Device { device_id });
+                    cfg
+                })
+                .collect();
+            repo.upsert_many_unchecked(configs.clone()).await.unwrap();
+            let queries = Arc::new(AtomicUsize::new(0));
+            let observed = queries.clone();
+            let mut db = provider.database();
+            db.set_metric_callback(move |info| {
+                assert!(!info.failed);
+                observed.fetch_add(1, Ordering::Relaxed);
+            });
+            let mut times = Vec::new();
+            for _ in 0..3 {
+                let txn = db.begin().await.unwrap();
+                queries.store(0, Ordering::Relaxed);
+                let start = Instant::now();
+                repo.validate_snapshot_batch(&txn, &configs).await.unwrap();
+                let elapsed = start.elapsed();
+                times.push(elapsed);
+                let statements = queries.load(Ordering::Relaxed);
+                assert_eq!(statements, 2, "one WAN and one device query");
+                println!("N={count} queries={statements} elapsed={elapsed:?}");
+                txn.rollback().await.unwrap();
+            }
+            times.sort();
+            println!("N={count} median={:?}", times[1]);
+        }
     }
 
     #[tokio::test]

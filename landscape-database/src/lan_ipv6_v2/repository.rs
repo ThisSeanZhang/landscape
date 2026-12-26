@@ -9,7 +9,6 @@ use super::entity::{
     LanIPv6ServiceConfigV2ActiveModel, LanIPv6ServiceConfigV2Entity, LanIPv6ServiceConfigV2Model,
 };
 use crate::validator::{RepoValidator, reject};
-use crate::wan_link::repository::{net_iface_map, resolve_wan_link_name};
 
 #[derive(Clone)]
 pub struct LanIPv6V2ServiceRepository {
@@ -46,27 +45,19 @@ impl RepoValidator<LanIPv6ServiceConfigV2> for LanIPv6V2ServiceRepository {
     /// `depend_iface` mirror.
     async fn normalize(
         &self,
-        txn: &DatabaseTransaction,
+        links: &crate::wan_link::repository::WanLinkNames<'_>,
         config: &mut LanIPv6ServiceConfigV2,
     ) -> Result<(), DbError> {
-        if config
-            .config
-            .prefix_groups
-            .iter()
-            .any(|group| matches!(group.parent, PrefixParentSource::Pd { .. }))
-        {
-            let links = net_iface_map(txn).await?;
-            for group in &mut config.config.prefix_groups {
-                let PrefixParentSource::Pd { link_id, depend_iface, .. } = &mut group.parent else {
-                    continue;
-                };
-                if link_id.is_nil() {
-                    return Err(reject(LanIPv6ConfigError::MissingPdWanLink));
-                }
-                let iface = resolve_wan_link_name(&links, *link_id, "PD parent")?;
-                if depend_iface != iface {
-                    *depend_iface = iface.to_string();
-                }
+        for group in &mut config.config.prefix_groups {
+            let PrefixParentSource::Pd { link_id, depend_iface, .. } = &mut group.parent else {
+                continue;
+            };
+            if link_id.is_nil() {
+                return Err(reject(LanIPv6ConfigError::MissingPdWanLink));
+            }
+            let iface = links.resolve(*link_id).await?;
+            if depend_iface != iface {
+                *depend_iface = iface.to_string();
             }
         }
         Ok(())

@@ -122,10 +122,27 @@ impl ConfigStoreController for FlowRuleService {
     async fn notify_deleted(&self, old: Self::Config) {
         let flow_id = old.flow_id;
         self.refresh_flow_matches().await;
-        self.route_service.clear_flow_wan_targets(flow_id).await;
+        // Legacy flows can still share the numeric ID and its destination rules.
+        let remaining = match self.list_flow_configs(flow_id).await {
+            Ok(remaining) => remaining,
+            Err(error) => {
+                tracing::error!(flow_id, ?error, "failed to load remaining flow owners");
+                return;
+            }
+        };
+        let last_owner = remaining.is_empty();
+        if last_owner {
+            self.route_service.clear_flow_wan_targets(flow_id).await;
+        } else {
+            // A disabled owner would clear the same selector an enabled owner publishes.
+            let sync_owner = remaining.iter().find(|flow| flow.enable).unwrap_or(&remaining[0]);
+            self.route_service.sync_flow_wan_targets(std::slice::from_ref(sync_owner)).await;
+        }
         let _ = self.dns_events_tx.send(DnsEvent::RulesChanged { flow_id: Some(flow_id) }).await;
-        self.dataplane.set_dst_ip_marks(flow_id, vec![]);
-        self.dataplane.set_dst_port_marks(flow_id, vec![]);
+        if last_owner {
+            self.dataplane.set_dst_ip_marks(flow_id, vec![]);
+            self.dataplane.set_dst_port_marks(flow_id, vec![]);
+        }
         self.dataplane.invalidate_lan_cache();
     }
 }
@@ -156,6 +173,7 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingRouteDataplane {
+        batches: Mutex<Vec<WanTargetBatch>>,
         slots_v4: Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
         slots_v6: Mutex<HashMap<FlowId, Vec<WanTargetCandidate>>>,
     }
@@ -188,6 +206,7 @@ mod tests {
             &self,
             batch: &WanTargetBatch,
         ) -> Result<PublishOutcome, PublishError> {
+            self.batches.lock().unwrap().push(batch.clone());
             for (updates, slots) in [(&batch.v4, &self.slots_v4), (&batch.v6, &self.slots_v6)] {
                 let mut slots = slots.lock().unwrap();
                 for update in updates {
@@ -231,6 +250,139 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("condition not satisfied in time");
+    }
+
+    async fn legacy_flow_service(
+        routes: Arc<RecordingRouteDataplane>,
+        dataplane: Arc<dyn FlowRuleDataplane>,
+    ) -> (FlowRuleService, mpsc::Receiver<DnsEvent>, Uuid) {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let (dns_events_tx, dns_rx) = mpsc::channel(8);
+        let service = FlowRuleService {
+            store: db.flow_rule_store(),
+            dns_events_tx,
+            route_service: IpRouteService::new(routes),
+            dataplane,
+        };
+        let link_id = Uuid::new_v4();
+        let gateway = RouteTargetInfo::new_gateway_v4(
+            10,
+            "wan1",
+            None,
+            Ipv4Addr::new(198, 51, 100, 10),
+            Ipv4Addr::new(198, 51, 100, 1),
+            true,
+        );
+        service
+            .route_service
+            .insert_ipv4_link_route(link_id, WanRouteTarget::link(2, gateway))
+            .await;
+        (service, dns_rx, link_id)
+    }
+
+    fn legacy_flow(link_id: Uuid, enable: bool, weight: u32) -> FlowConfig {
+        FlowConfig {
+            id: Uuid::new_v4(),
+            enable,
+            flow_id: 7,
+            flow_match_rules: vec![],
+            flow_targets: vec![WeightedFlowTarget::new(
+                FlowTarget::Interface { name: "wan1".into(), link_id },
+                weight,
+            )],
+            balance_mode: Default::default(),
+            name: String::new(),
+            remark: String::new(),
+            update_at: 0.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_a_legacy_flow_syncs_only_the_enabled_survivor() {
+        let routes = Arc::new(RecordingRouteDataplane::default());
+        let (service, _dns_rx, link_id) =
+            legacy_flow_service(routes.clone(), Arc::new(NoopFlowRuleDataplane)).await;
+        service.store.upsert_unchecked(legacy_flow(link_id, false, 2)).await.unwrap();
+        service.store.upsert_unchecked(legacy_flow(link_id, true, 3)).await.unwrap();
+        let victim = service.store.upsert_unchecked(legacy_flow(link_id, true, 1)).await.unwrap();
+        let victim_id = victim.new.id;
+        service.notify_changed(vec![victim]).await;
+        assert_eq!(routes.target_ifaces_v4(7), vec![(10, 1)]);
+        routes.batches.lock().unwrap().clear();
+
+        service.delete_or_err(victim_id).await.unwrap();
+
+        // A clear followed by an update would also leave the correct final weight.
+        let batches = routes.batches.lock().unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].v4.len(), 1);
+        assert_eq!(batches[0].v6.len(), 1);
+        assert_eq!(routes.target_ifaces_v4(7), vec![(10, 3)]);
+    }
+
+    #[tokio::test]
+    async fn only_the_last_legacy_flow_owner_clears_wan_targets_and_destination_marks() {
+        use landscape_common::domain::flow::{IpMarkInfo, PortMarkInfo, RuntimeFlowConfig};
+        use landscape_database::repository::Repository;
+
+        #[derive(Default)]
+        struct RecordingFlowDataplane {
+            ip_clears: Mutex<Vec<FlowId>>,
+            port_clears: Mutex<Vec<FlowId>>,
+            invalidations: Mutex<usize>,
+        }
+
+        impl FlowRuleDataplane for RecordingFlowDataplane {
+            fn sync_flow_matches(&self, _configs: &[RuntimeFlowConfig]) {}
+
+            fn set_dst_ip_marks(&self, flow_id: FlowId, ips: Vec<IpMarkInfo>) {
+                assert!(ips.is_empty());
+                self.ip_clears.lock().unwrap().push(flow_id);
+            }
+
+            fn set_dst_port_marks(&self, flow_id: FlowId, ports: Vec<PortMarkInfo>) {
+                assert!(ports.is_empty());
+                self.port_clears.lock().unwrap().push(flow_id);
+            }
+
+            fn invalidate_lan_cache(&self) {
+                *self.invalidations.lock().unwrap() += 1;
+            }
+        }
+
+        let routes = Arc::new(RecordingRouteDataplane::default());
+        let marks = Arc::new(RecordingFlowDataplane::default());
+        let (service, mut dns_rx, link_id) =
+            legacy_flow_service(routes.clone(), marks.clone()).await;
+        let survivor =
+            service.store.upsert_unchecked(legacy_flow(link_id, true, 3)).await.unwrap().new;
+        let victim = service.store.upsert_unchecked(legacy_flow(link_id, true, 1)).await.unwrap();
+        let victim_id = victim.new.id;
+        // Force the victim's weight live so skipping the resync would also fail.
+        service.notify_changed(vec![victim]).await;
+        assert_eq!(routes.target_ifaces_v4(7), vec![(10, 1)]);
+
+        let deleted = service.delete_or_err(victim_id).await.unwrap();
+        assert_eq!(routes.target_ifaces_v4(7), vec![(10, 3)]);
+        assert!(marks.ip_clears.lock().unwrap().is_empty());
+        assert!(marks.port_clears.lock().unwrap().is_empty());
+        assert!(matches!(dns_rx.try_recv(), Ok(DnsEvent::RulesChanged { flow_id: Some(7) })));
+        assert_eq!(*marks.invalidations.lock().unwrap(), 1);
+
+        // A failed ownership query must also preserve the live state.
+        let store = LandscapeDBServiceProvider::mem_test_db().await.flow_rule_store();
+        store.db().close_by_ref().await.unwrap();
+        FlowRuleService { store, ..service.clone() }.notify_deleted(deleted).await;
+        assert_eq!(routes.target_ifaces_v4(7), vec![(10, 3)]);
+        assert!(marks.ip_clears.lock().unwrap().is_empty());
+        assert!(marks.port_clears.lock().unwrap().is_empty());
+
+        service.delete_or_err(survivor.id).await.unwrap();
+        assert!(routes.target_ifaces_v4(7).is_empty());
+        assert_eq!(*marks.ip_clears.lock().unwrap(), vec![7]);
+        assert_eq!(*marks.port_clears.lock().unwrap(), vec![7]);
+        assert!(matches!(dns_rx.try_recv(), Ok(DnsEvent::RulesChanged { flow_id: Some(7) })));
+        assert_eq!(*marks.invalidations.lock().unwrap(), 2);
     }
 
     #[tokio::test]

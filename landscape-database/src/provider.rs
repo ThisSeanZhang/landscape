@@ -569,11 +569,12 @@ macro_rules! define_store {
                 );
 
                 // WAN links precede every domain that normalizes a link name by UUID.
+                let links = crate::wan_link::repository::WanLinkNames::for_snapshot(txn, &cfg.wan_links);
                 $(
                     let repo = self.$store_name();
                     for (i, item) in cfg.$init_field.iter_mut().enumerate() {
                         let at = |e| SnapshotError::item(stringify!($init_field), i, e);
-                        repo.normalize(txn, item).await.map_err(at)?;
+                        repo.normalize(&links, item).await.map_err(at)?;
                         let active_model: <$repo_type as crate::repository::Repository>::ActiveModel =
                             item.clone().into();
                         active_model.insert(txn).await.map_err(DbError::database).map_err(at)?;
@@ -581,12 +582,8 @@ macro_rules! define_store {
                 )*
                 // Only the complete snapshot can resolve forward references (e.g. NAT -> device).
                 $(
-                    let repo = self.$store_name();
-                    for (i, item) in cfg.$init_field.iter().enumerate() {
-                        let at = |e| SnapshotError::item(stringify!($init_field), i, e);
-                        repo.check_zone(txn, item).await.map_err(at)?;
-                        repo.validate_snapshot(txn, item).await.map_err(at)?;
-                    }
+                    self.$store_name().validate_snapshot_batch(txn, &cfg.$init_field).await
+                        .map_err(|(i, e)| SnapshotError::item(stringify!($init_field), i, e))?;
                 )*
                 // Check individual references first so a missing network points
                 // to the service that references it, with its original index.
@@ -898,8 +895,6 @@ mod tests {
 
     #[tokio::test]
     pub async fn test_run_database() {
-        landscape_common::init_tracing!();
-
         let dir = tempfile::tempdir().unwrap();
         let config = StoreRuntimeConfig {
             database_path: format!("sqlite://{}?mode=rwc", dir.path().join("test.db").display()),

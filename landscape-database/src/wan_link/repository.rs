@@ -108,57 +108,52 @@ async fn check_references(db: &impl ConnectionTrait, link: &WanLinkConfig) -> Re
     Ok(())
 }
 
-/// Maps every stored link's uuid to its net iface name (see
-/// [`WanLinkConfig::section_iface_name`]); callers resolve references
-/// strictly through [`resolve_wan_link_name`].
-pub(crate) async fn net_iface_map<C: ConnectionTrait>(
-    db: &C,
-) -> Result<HashMap<DBId, String>, DbError> {
-    let links: Vec<WanLinkConfig> = WanLinkConfigEntity::find()
-        .all(db)
-        .await
-        .map_err(DbError::database)?
-        .into_iter()
-        .map(WanLinkConfig::try_from_model)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(links.into_iter().map(|link| (link.id, link.section_iface_name().to_string())).collect())
+/// A restore knows the entire link table before resolving any binding.
+/// Checked writes lazily read it from their own transaction instead.
+pub(crate) struct WanLinkNames<'a> {
+    txn: &'a DatabaseTransaction,
+    names: tokio::sync::OnceCell<HashMap<DBId, String>>,
 }
 
-/// Strict wan-link reference resolution: the link must exist, otherwise
-/// [`WanLinkConfigError::UnknownReference`] (healing already happened in the
-/// migration). Returns the net iface name to mirror back.
-pub(crate) fn resolve_wan_link_name<'a>(
-    map: &'a HashMap<DBId, String>,
-    link_id: DBId,
-    _ref_desc: &str,
-) -> Result<&'a str, DbError> {
-    map.get(&link_id)
-        .map(String::as_str)
-        .ok_or_else(|| reject(WanLinkConfigError::UnknownReference { link_id }))
-}
+impl<'a> WanLinkNames<'a> {
+    pub(crate) fn new(txn: &'a DatabaseTransaction) -> Self {
+        Self { txn, names: Default::default() }
+    }
 
-/// Optional-binding variant for the static NAT mappings: resolves
-/// `wan_link_id` and dual-writes the `wan_iface_name` mirror;
-/// `None` = unbound and clears the mirror.
-pub(crate) async fn resolve_wan_link_binding<C: ConnectionTrait>(
-    db: &C,
-    wan_link_id: &mut Option<DBId>,
-    wan_iface_name: &mut Option<String>,
-) -> Result<(), DbError> {
-    match *wan_link_id {
-        None => {
-            if wan_iface_name.is_some() {
-                *wan_iface_name = None;
-            }
-            Ok(())
+    pub(crate) fn for_snapshot(txn: &'a DatabaseTransaction, links: &[WanLinkConfig]) -> Self {
+        let names = links.iter().map(|l| (l.id, l.section_iface_name().to_owned())).collect();
+        Self {
+            txn,
+            names: tokio::sync::OnceCell::new_with(Some(names)),
         }
-        Some(link_id) => {
-            let links = net_iface_map(db).await?;
-            let iface = resolve_wan_link_name(&links, link_id, "static NAT mapping WAN binding")?;
-            if wan_iface_name.as_deref() != Some(iface) {
-                *wan_iface_name = Some(iface.to_string());
-            }
-            Ok(())
+    }
+
+    pub(crate) async fn resolve(&self, link_id: DBId) -> Result<&str, DbError> {
+        let names = self
+            .names
+            .get_or_try_init(|| async {
+                WanLinkConfigEntity::find()
+                    .all(self.txn)
+                    .await
+                    .map_err(DbError::database)?
+                    .into_iter()
+                    .map(|model| {
+                        let link = WanLinkConfig::try_from_model(model)?;
+                        Ok::<_, DbError>((link.id, link.section_iface_name().to_owned()))
+                    })
+                    .collect()
+            })
+            .await?;
+        names
+            .get(&link_id)
+            .map(String::as_str)
+            .ok_or_else(|| reject(WanLinkConfigError::UnknownReference { link_id }))
+    }
+
+    pub(crate) async fn binding(&self, link_id: Option<DBId>) -> Result<Option<String>, DbError> {
+        match link_id {
+            Some(id) => Ok(Some(self.resolve(id).await?.to_owned())),
+            None => Ok(None),
         }
     }
 }

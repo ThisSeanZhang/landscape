@@ -29,15 +29,20 @@ pub(crate) async fn find_devices_by_ids<C: ConnectionTrait>(
     ids: impl IntoIterator<Item = DBId>,
 ) -> Result<HashMap<DBId, EnrolledDevice>, DbError> {
     let ids: Vec<DBId> = ids.into_iter().collect();
-    if ids.is_empty() {
-        return Ok(HashMap::new());
+    let mut devices = HashMap::with_capacity(ids.len());
+    // Snapshot validation may reference the entire device inventory. Respect
+    // the bind-variable limit even on SQLite builds with the old default.
+    for chunk in ids.chunks(999) {
+        let models = EnrolledDeviceEntity::find()
+            .filter(Column::Id.is_in(chunk.iter().copied()))
+            .all(db)
+            .await
+            .map_err(DbError::database)?;
+        for model in models {
+            devices.insert(model.id, EnrolledDevice::try_from_model(model)?);
+        }
     }
-    let models = EnrolledDeviceEntity::find()
-        .filter(Column::Id.is_in(ids))
-        .all(db)
-        .await
-        .map_err(DbError::database)?;
-    models.into_iter().map(|m| EnrolledDevice::try_from_model(m).map(|d| (d.id, d))).collect()
+    Ok(devices)
 }
 
 async fn find_by_ipv4_in<C: ConnectionTrait>(
@@ -216,7 +221,7 @@ impl RepoValidator<EnrolledDevice> for EnrolledDeviceRepository {
 
     async fn normalize(
         &self,
-        _txn: &DatabaseTransaction,
+        _links: &crate::wan_link::repository::WanLinkNames<'_>,
         config: &mut EnrolledDevice,
     ) -> Result<(), DbError> {
         if let Some(hostname) = &mut config.hostname {

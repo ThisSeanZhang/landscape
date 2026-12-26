@@ -64,7 +64,7 @@ impl RepoValidator<DnsProviderProfile> for DnsProviderProfileRepository {
 
     async fn normalize(
         &self,
-        _txn: &DatabaseTransaction,
+        _links: &crate::wan_link::repository::WanLinkNames<'_>,
         config: &mut DnsProviderProfile,
     ) -> Result<(), DbError> {
         config.name = config.name.trim().to_string();

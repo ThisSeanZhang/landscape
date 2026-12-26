@@ -8,7 +8,8 @@ use landscape_common::domain::flow::{
     ResolvedFlowEntryRule, RuntimeFlowConfig,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    QueryFilter, QuerySelect,
 };
 
 use crate::DBId;
@@ -16,9 +17,9 @@ use crate::dns_rule::entity::{DNSRuleConfigColumn, DNSRuleConfigEntity};
 use crate::dst_ip_rule::entity::{DstIpRuleConfigColumn, DstIpRuleConfigEntity};
 use crate::enrolled_device::repository::find_devices_by_ids;
 use crate::repository::TryFromModel;
-use crate::validator::{RepoValidator, reject};
+use crate::validator::{RepoValidator, SnapshotOwners, reject};
 
-use super::entity::{FlowConfigActiveModel, FlowConfigEntity, FlowConfigModel};
+use super::entity::{Column, FlowConfigActiveModel, FlowConfigEntity, FlowConfigModel};
 
 #[derive(Clone)]
 pub struct FlowConfigRepository {
@@ -49,6 +50,24 @@ impl FlowConfigRepository {
     }
 }
 
+// Disabled flows own their numeric ID too. The writer retries the entire check
+// and mutation on a stale SQLite WAL snapshot, including across separate pools.
+async fn has_other_flow_id_owner(
+    txn: &DatabaseTransaction,
+    config: &FlowConfig,
+) -> Result<bool, DbError> {
+    Ok(FlowConfigEntity::find()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::FlowId.eq(config.flow_id))
+        .filter(Column::Id.ne(config.id))
+        .into_tuple::<DBId>()
+        .one(txn)
+        .await
+        .map_err(DbError::database)?
+        .is_some())
+}
+
 async fn load_devices_for_configs<C: ConnectionTrait>(
     db: &C,
     configs: &[FlowConfig],
@@ -64,100 +83,67 @@ async fn load_devices_for_configs<C: ConnectionTrait>(
     find_devices_by_ids(db, device_ids).await
 }
 
-async fn load_devices_for_modes<C: ConnectionTrait>(
-    db: &C,
-    modes: &[FlowEntryMatchMode],
-) -> Result<DevicesById, DbError> {
-    find_devices_by_ids(db, collect_device_ids(modes.iter())).await
+/// Index all resolvable peer rules, including disabled flows, in input order.
+/// Missing references are reported when visiting their own row, so they cannot
+/// mask an earlier conflict in the snapshot.
+struct FlowRuleIndex<'a> {
+    configs: &'a [FlowConfig],
+    devices: DevicesById,
+    owners: SnapshotOwners<ResolvedFlowEntryMatchMode>,
 }
 
-async fn find_resolved_conflict_for_modes<C: ConnectionTrait>(
-    db: &C,
-    exclude_id: DBId,
-    modes: &[FlowEntryMatchMode],
-) -> Result<Option<(FlowEntryMatchMode, FlowConfig)>, DbError> {
-    let configs: Vec<FlowConfig> = FlowConfigEntity::find()
-        .all(db)
-        .await
-        .map_err(DbError::database)?
-        .into_iter()
-        .map(FlowConfig::try_from_model)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut devices = load_devices_for_configs(db, &configs).await?;
-    devices.extend(load_devices_for_modes(db, modes).await?);
-
-    if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
-        return Err(reject(FlowRuleConfigError::DeviceNotFound(device_id)));
-    }
-
-    for mode in modes {
-        let Some(resolved) = resolve_flow_entry_mode(mode.clone(), &devices) else {
-            continue;
-        };
-        for config in &configs {
-            if config.id == exclude_id {
-                continue;
-            }
+impl<'a> FlowRuleIndex<'a> {
+    async fn new(txn: &DatabaseTransaction, configs: &'a [FlowConfig]) -> Result<Self, DbError> {
+        let devices = load_devices_for_configs(txn, configs).await?;
+        let mut owners = SnapshotOwners::new();
+        for (i, config) in configs.iter().enumerate() {
             for rule in &config.flow_match_rules {
-                if let Some(rule_mode) = resolve_flow_entry_mode(rule.mode.clone(), &devices)
-                    && rule_mode == resolved
-                {
-                    return Ok(Some((mode.clone(), config.clone())));
+                if let Some(mode) = resolve_flow_entry_mode(&rule.mode, &devices) {
+                    // An overlapping rule on a duplicate ID must not turn the
+                    // first owner into the failing row. Keep looking for a
+                    // peer with a different ID.
+                    if let Some(first) = owners.other(&mode, i)
+                        && configs[first].flow_id == config.flow_id
+                    {
+                        continue;
+                    }
+                    owners.insert(mode, i);
                 }
             }
         }
+        Ok(Self { configs, devices, owners })
     }
 
-    Ok(None)
-}
-
-async fn resolve_modes<C: ConnectionTrait>(
-    db: &C,
-    modes: &[FlowEntryMatchMode],
-) -> Result<Vec<(FlowEntryMatchMode, ResolvedFlowEntryMatchMode)>, DbError> {
-    let devices = load_devices_for_modes(db, modes).await?;
-
-    if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
-        return Err(reject(FlowRuleConfigError::DeviceNotFound(device_id)));
-    }
-
-    Ok(modes
-        .iter()
-        .filter_map(|mode| {
-            resolve_flow_entry_mode(mode.clone(), &devices).and_then(|resolved| {
-                into_resolved_match_mode(resolved).map(|resolved| (mode.clone(), resolved))
-            })
-        })
-        .collect())
-}
-
-async fn validate_modes_resolvable<C: ConnectionTrait>(
-    db: &C,
-    modes: &[FlowEntryMatchMode],
-) -> Result<(), DbError> {
-    let devices = load_devices_for_modes(db, modes).await?;
-
-    if let Some(device_id) = find_missing_device_id(modes.iter(), &devices) {
-        return Err(reject(FlowRuleConfigError::DeviceNotFound(device_id)));
-    }
-
-    Ok(())
-}
-
-type DevicesById =
-    std::collections::HashMap<DBId, landscape_common::domain::device::EnrolledDevice>;
-
-fn collect_device_ids<'a>(
-    modes: impl IntoIterator<Item = &'a FlowEntryMatchMode>,
-) -> HashSet<DBId> {
-    let mut device_ids = HashSet::new();
-    for mode in modes {
-        if let FlowEntryMatchMode::Device { device_id } = mode {
-            device_ids.insert(*device_id);
+    fn validate(&self, i: usize) -> Result<(), DbError> {
+        let rules = &self.configs[i].flow_match_rules;
+        if let Some(id) = find_missing_device_id(rules.iter().map(|r| &r.mode), &self.devices) {
+            return Err(reject(FlowRuleConfigError::DeviceNotFound(id)));
         }
+        let resolved: Vec<_> = rules
+            .iter()
+            .filter_map(|rule| {
+                resolve_flow_entry_mode(&rule.mode, &self.devices)
+                    .map(|mode| (rule.mode.clone(), mode))
+            })
+            .collect();
+        if let Some(duplicate) = find_duplicate_resolved_modes(&resolved) {
+            return Err(reject(FlowRuleConfigError::DuplicateEntryRule(duplicate.to_string())));
+        }
+        for (mode, key) in resolved {
+            if let Some(j) = self.owners.other(&key, i) {
+                let other = &self.configs[j];
+                return Err(reject(FlowRuleConfigError::ConflictEntryRule {
+                    rule: mode.to_string(),
+                    flow_remark: other.remark.clone(),
+                    flow_id: other.flow_id,
+                }));
+            }
+        }
+        Ok(())
     }
-    device_ids
 }
+
+type DevicesById = HashMap<DBId, landscape_common::domain::device::EnrolledDevice>;
 
 fn find_missing_device_id<'a>(
     modes: impl IntoIterator<Item = &'a FlowEntryMatchMode>,
@@ -199,34 +185,27 @@ fn resolve_flow_entry_rule(
 }
 
 fn resolve_flow_entry_mode(
-    mode: FlowEntryMatchMode,
+    mode: &FlowEntryMatchMode,
     devices: &DevicesById,
-) -> Option<FlowEntryMatchMode> {
-    match mode {
+) -> Option<ResolvedFlowEntryMatchMode> {
+    match *mode {
         FlowEntryMatchMode::Device { device_id } => {
             let device = devices.get(&device_id)?;
-            Some(FlowEntryMatchMode::Mac { mac_addr: device.mac })
+            Some(ResolvedFlowEntryMatchMode::Mac { mac_addr: device.mac })
         }
-        mode => Some(mode),
-    }
-}
-
-fn into_resolved_match_mode(mode: FlowEntryMatchMode) -> Option<ResolvedFlowEntryMatchMode> {
-    match mode {
         FlowEntryMatchMode::Mac { mac_addr } => Some(ResolvedFlowEntryMatchMode::Mac { mac_addr }),
         FlowEntryMatchMode::Ip { ip, prefix_len } => {
             Some(ResolvedFlowEntryMatchMode::Ip { ip, prefix_len })
         }
-        FlowEntryMatchMode::Device { .. } => None,
     }
 }
 
 fn find_duplicate_resolved_modes(
     resolved_modes: &[(FlowEntryMatchMode, ResolvedFlowEntryMatchMode)],
 ) -> Option<FlowEntryMatchMode> {
-    let mut seen = HashMap::new();
+    let mut seen = HashSet::new();
     for (original_mode, resolved_mode) in resolved_modes {
-        if seen.insert(resolved_mode.clone(), original_mode.clone()).is_some() {
+        if !seen.insert(resolved_mode) {
             return Some(original_mode.clone());
         }
     }
@@ -326,23 +305,16 @@ impl RepoValidator<FlowConfig> for FlowConfigRepository {
 
     async fn normalize(
         &self,
-        txn: &DatabaseTransaction,
+        links: &crate::wan_link::repository::WanLinkNames<'_>,
         config: &mut FlowConfig,
     ) -> Result<(), DbError> {
         // Interface targets reference wan links by uuid; resolve strictly
         // and refresh the net-iface name mirror.
-        if config.flow_targets.iter().any(|t| matches!(t.target, FlowTarget::Interface { .. })) {
-            let links = crate::wan_link::repository::net_iface_map(txn).await?;
-            for target in &mut config.flow_targets {
-                if let FlowTarget::Interface { link_id, name } = &mut target.target {
-                    let iface = crate::wan_link::repository::resolve_wan_link_name(
-                        &links,
-                        *link_id,
-                        "flow target",
-                    )?;
-                    if name != iface {
-                        *name = iface.to_string();
-                    }
+        for target in &mut config.flow_targets {
+            if let FlowTarget::Interface { link_id, name } = &mut target.target {
+                let iface = links.resolve(*link_id).await?;
+                if name != iface {
+                    *name = iface.to_string();
                 }
             }
         }
@@ -354,23 +326,38 @@ impl RepoValidator<FlowConfig> for FlowConfigRepository {
         txn: &DatabaseTransaction,
         config: &FlowConfig,
     ) -> Result<(), DbError> {
-        let modes: Vec<_> = config.flow_match_rules.iter().map(|r| r.mode.clone()).collect();
-
-        validate_modes_resolvable(txn, &modes).await?;
-
-        let resolved_modes = resolve_modes(txn, &modes).await?;
-        if let Some(duplicate) = find_duplicate_resolved_modes(&resolved_modes) {
-            return Err(reject(FlowRuleConfigError::DuplicateEntryRule(duplicate.to_string())));
+        if has_other_flow_id_owner(txn, config).await? {
+            return Err(reject(FlowRuleConfigError::DuplicateFlowId(config.flow_id)));
         }
+        if config.flow_match_rules.is_empty() {
+            return Ok(());
+        }
+        let mut configs = FlowConfigEntity::find()
+            .filter(Column::Id.ne(config.id))
+            .all(txn)
+            .await
+            .map_err(DbError::database)?
+            .into_iter()
+            .map(FlowConfig::try_from_model)
+            .collect::<Result<Vec<_>, _>>()?;
+        let candidate = configs.len();
+        configs.push(config.clone());
+        FlowRuleIndex::new(txn, &configs).await?.validate(candidate)
+    }
 
-        if let Some((conflict_mode, conflict_config)) =
-            find_resolved_conflict_for_modes(txn, config.id, &modes).await?
-        {
-            return Err(reject(FlowRuleConfigError::ConflictEntryRule {
-                rule: conflict_mode.to_string(),
-                flow_remark: conflict_config.remark,
-                flow_id: conflict_config.flow_id,
-            }));
+    async fn validate_snapshot_batch(
+        &self,
+        txn: &DatabaseTransaction,
+        configs: &[FlowConfig],
+    ) -> Result<(), (usize, DbError)> {
+        let rules = FlowRuleIndex::new(txn, configs).await.map_err(|e| (0, e))?;
+        // Check each row in full before reporting a later duplicate ID.
+        let mut ids = HashSet::new();
+        for (i, config) in configs.iter().enumerate() {
+            if !ids.insert(config.flow_id) {
+                return Err((i, reject(FlowRuleConfigError::DuplicateFlowId(config.flow_id))));
+            }
+            rules.validate(i).map_err(|e| (i, e))?;
         }
         Ok(())
     }
@@ -380,6 +367,11 @@ impl RepoValidator<FlowConfig> for FlowConfigRepository {
         txn: &DatabaseTransaction,
         old: &FlowConfig,
     ) -> Result<(), DbError> {
+        // Legacy databases can have several UUIDs sharing the same child rules.
+        // Only the last owner may remove them.
+        if has_other_flow_id_owner(txn, old).await? {
+            return Ok(());
+        }
         DNSRuleConfigEntity::delete_many()
             .filter(DNSRuleConfigColumn::FlowId.eq(old.flow_id))
             .exec(txn)
@@ -513,14 +505,16 @@ mod wan_link_ref_tests {
 }
 
 #[cfg(test)]
-mod cascade_delete_tests {
-    use landscape_common::database::FlowId;
+mod integrity_tests {
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::InternalConfigStore;
     use landscape_common::database::store::{ConfigFlowStore, ConfigStore};
+    use landscape_common::database::{FlowId, ServiceConfigError};
     use landscape_common::domain::dns::rule::{DNSRuleConfig, FilterResult};
+    use landscape_common::domain::flow::FlowRuleConfigError;
     use landscape_common::domain::flow::config::FlowConfig;
     use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
+    use landscape_common::domain::init::InitConfig;
     use sea_orm::prelude::Uuid;
 
     use crate::provider::LandscapeDBServiceProvider;
@@ -571,11 +565,11 @@ mod cascade_delete_tests {
         }
     }
 
-    async fn setup_rules(
+    async fn seed_rules(
+        provider: &LandscapeDBServiceProvider,
         victim_flow_id: FlowId,
         other_flow_id: FlowId,
-    ) -> (LandscapeDBServiceProvider, Uuid) {
-        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+    ) -> Uuid {
         let victim_flow_uuid = Uuid::new_v4();
 
         provider
@@ -611,12 +605,210 @@ mod cascade_delete_tests {
             .await
             .unwrap();
 
-        (provider, victim_flow_uuid)
+        victim_flow_uuid
+    }
+
+    fn assert_duplicate(error: DbError, expected: FlowId) {
+        assert!(
+            matches!(
+                error,
+                DbError::Validation(ServiceConfigError::Flow(FlowRuleConfigError::DuplicateFlowId(id)))
+                    if id == expected
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn numeric_id_belongs_to_one_uuid_even_when_disabled() {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let flows = db.flow_rule_store();
+        let mut original = flows.insert(flow(Uuid::new_v4(), 7)).await.unwrap().new;
+        original.enable = false;
+        let saved = flows.update(original).await.unwrap().new;
+        assert!(!saved.enable);
+        assert_duplicate(flows.insert(flow(Uuid::new_v4(), 7)).await.unwrap_err(), 7);
+
+        let mut other = flows.insert(flow(Uuid::new_v4(), 8)).await.unwrap().new;
+        let id = other.id;
+        other.flow_id = 7;
+        assert_duplicate(flows.update(other).await.unwrap_err(), 7);
+        assert_eq!(flows.find_by_id(id).await.unwrap().unwrap().flow_id, 8);
+    }
+
+    #[tokio::test]
+    async fn duplicate_numeric_id_rolls_back_batch_and_snapshot() {
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let flows = db.flow_rule_store();
+        let original = flows.insert(flow(Uuid::new_v4(), 8)).await.unwrap().new;
+        let duplicates = vec![flow(Uuid::new_v4(), 7), flow(Uuid::new_v4(), 7)];
+        assert_duplicate(flows.insert_many(duplicates.clone()).await.unwrap_err(), 7);
+        assert_eq!(flows.list().await.unwrap().len(), 1);
+
+        let cfg = InitConfig { flow_rules: duplicates, ..Default::default() };
+        let diagnostic =
+            LandscapeDBServiceProvider::prepare_init_config(cfg.clone()).await.unwrap_err();
+        assert!(diagnostic.to_string().contains("flow_rules[1]:"), "{diagnostic}");
+        assert_duplicate(
+            LandscapeDBServiceProvider::validate_init_config_can_import(cfg.clone())
+                .await
+                .unwrap_err(),
+            7,
+        );
+        assert_duplicate(db.truncate_and_fit_from(Some(cfg)).await.unwrap_err(), 7);
+        assert_eq!(flows.list().await.unwrap().len(), 1);
+        assert!(flows.find_by_id(original.id).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn snapshot_reports_the_first_invalid_row_before_a_later_duplicate_flow_id() {
+        use crate::validator::RepoValidator;
+        use landscape_common::domain::flow::{FlowEntryMatchMode, FlowEntryRule};
+        use sea_orm::TransactionTrait;
+
+        let db = LandscapeDBServiceProvider::mem_test_db().await;
+        let repo = db.flow_rule_store();
+        let txn = db.database().begin().await.unwrap();
+        let mut configs =
+            [flow(Uuid::new_v4(), 1), flow(Uuid::new_v4(), 7), flow(Uuid::new_v4(), 7)];
+        let device_id = Uuid::new_v4();
+        configs[0].flow_match_rules.push(FlowEntryRule {
+            mode: FlowEntryMatchMode::Device { device_id },
+            qos: None,
+        });
+        let (index, error) = repo.validate_snapshot_batch(&txn, &configs).await.unwrap_err();
+        assert_eq!(index, 0);
+        assert!(matches!(
+            error,
+            DbError::Validation(ServiceConfigError::Flow(FlowRuleConfigError::DeviceNotFound(id)))
+                if id == device_id
+        ));
+
+        configs[0].flow_match_rules.clear();
+        let rule = FlowEntryRule {
+            mode: FlowEntryMatchMode::Ip { ip: "192.0.2.1".parse().unwrap(), prefix_len: 32 },
+            qos: None,
+        };
+        configs[1].flow_match_rules.push(rule.clone());
+        configs[2].flow_match_rules.push(rule);
+        let (index, error) = repo.validate_snapshot_batch(&txn, &configs).await.unwrap_err();
+        assert_eq!(index, 2);
+        assert_duplicate(error, 7);
+        txn.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_checks_missing_devices_then_local_duplicates_then_peer_rules() {
+        use landscape_common::domain::flow::{FlowEntryMatchMode, FlowEntryRule};
+        use landscape_common::net::MacAddr;
+
+        let device_id = Uuid::new_v4();
+        let missing = Uuid::new_v4();
+        let device = serde_json::from_value(serde_json::json!({
+            "id":device_id, "name":"nas", "mac":"02:00:00:00:00:01"
+        }))
+        .unwrap();
+        let rule = |mode| FlowEntryRule { mode, qos: None };
+        let mac = rule(FlowEntryMatchMode::Mac { mac_addr: MacAddr::new(2, 0, 0, 0, 0, 1) });
+        let ip = rule(FlowEntryMatchMode::Ip { ip: "192.0.2.1".parse().unwrap(), prefix_len: 32 });
+        let mut candidate = flow(Uuid::new_v4(), 1);
+        candidate.flow_match_rules = vec![
+            rule(FlowEntryMatchMode::Device { device_id }),
+            ip.clone(),
+            mac.clone(),
+            rule(FlowEntryMatchMode::Device { device_id: missing }),
+        ];
+        let mut earlier = flow(Uuid::new_v4(), 2);
+        earlier.flow_match_rules.push(ip);
+        let mut later = flow(Uuid::new_v4(), 3);
+        later.enable = false;
+        later.remark = "MAC owner".into();
+        later.flow_match_rules.push(mac);
+        let mut cfg = InitConfig {
+            flow_rules: vec![candidate, earlier, later],
+            enrolled_devices: vec![device],
+            ..Default::default()
+        };
+        let check = LandscapeDBServiceProvider::validate_init_config_can_import;
+        assert!(matches!(
+            check(cfg.clone()).await,
+            Err(DbError::Validation(ServiceConfigError::Flow(FlowRuleConfigError::DeviceNotFound(id)))) if id == missing
+        ));
+        cfg.flow_rules[0].flow_match_rules.pop();
+        assert!(matches!(
+            check(cfg.clone()).await,
+            Err(DbError::Validation(ServiceConfigError::Flow(FlowRuleConfigError::DuplicateEntryRule(rule)))) if rule.starts_with("MAC ")
+        ));
+        cfg.flow_rules[0].flow_match_rules.pop();
+        // The first mode wins over the first peer, even for a disabled peer.
+        assert!(matches!(
+            check(cfg).await,
+            Err(DbError::Validation(ServiceConfigError::Flow(FlowRuleConfigError::ConflictEntryRule {
+                rule, flow_id: 3, flow_remark
+            }))) if rule == format!("Device {device_id}") && flow_remark == "MAC owner"
+        ));
+    }
+
+    #[tokio::test]
+    async fn concurrent_inserts_of_same_numeric_id_have_one_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flow.db");
+        let mut a = LandscapeDBServiceProvider::file_test_db(&path).await;
+        let b = LandscapeDBServiceProvider::file_test_db(&path).await.flow_rule_store();
+
+        // Pause the first real insert after its initial read establishes a WAL
+        // snapshot. The competing pool commits before the stale writer resumes.
+        let (read_tx, read_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        let gate = std::sync::Mutex::new(Some((read_tx, resume_rx)));
+        a.database.set_metric_callback(move |info| {
+            if info.statement.sql.starts_with("SELECT ")
+                && let Some((read, resume)) = gate.lock().unwrap().take()
+            {
+                read.send(()).unwrap();
+                resume.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            }
+        });
+        let stale = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current()
+                .block_on(a.flow_rule_store().insert(flow(Uuid::new_v4(), 7)))
+        });
+        read_rx.await.unwrap();
+        let winner = b.insert(flow(Uuid::new_v4(), 7)).await.unwrap().new;
+        resume_tx.send(()).unwrap();
+        assert_duplicate(stale.await.unwrap().unwrap_err(), 7);
+        let rows = b.list().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, winner.id);
+    }
+
+    #[tokio::test]
+    async fn only_the_last_legacy_owner_deletes_shared_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+        let victim = seed_rules(&db, 7, 7).await;
+        db.database.close().await.unwrap();
+
+        // Startup (including the migrator) must tolerate pre-existing duplicates.
+        let db = LandscapeDBServiceProvider::file_test_db(&path).await;
+        let flows = db.flow_rule_store();
+        flows.delete_and_get(victim).await.unwrap().unwrap();
+        let remaining = flows.find_by_flow_id(7).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_ne!(remaining[0].id, victim);
+        assert_eq!(db.dns_rule_store().find_by_flow_id(7).await.unwrap().len(), 2);
+        assert_eq!(db.dst_ip_rule_store().find_by_flow_id(7).await.unwrap().len(), 2);
+
+        flows.delete_and_get(remaining[0].id).await.unwrap().unwrap();
+        assert!(db.dns_rule_store().find_by_flow_id(7).await.unwrap().is_empty());
+        assert!(db.dst_ip_rule_store().find_by_flow_id(7).await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn deleting_a_flow_removes_its_dns_and_dst_ip_rules() {
-        let (provider, victim_flow_uuid) = setup_rules(7, 8).await;
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        let victim_flow_uuid = seed_rules(&provider, 7, 8).await;
 
         let deleted = provider.flow_rule_store().delete_and_get(victim_flow_uuid).await.unwrap();
 
@@ -640,7 +832,8 @@ mod cascade_delete_tests {
 
     #[tokio::test]
     async fn deleting_a_missing_flow_deletes_nothing() {
-        let (provider, _) = setup_rules(7, 8).await;
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        seed_rules(&provider, 7, 8).await;
 
         let deleted = provider.flow_rule_store().delete_and_get(Uuid::new_v4()).await.unwrap();
 

@@ -17,6 +17,10 @@ pub enum FlowRuleConfigError {
     #[api_error(id = "flow_rule.flow_id_not_found", status = 404)]
     FlowIdNotFound(u32),
 
+    #[error("flow_id {0} is already used by another flow")]
+    #[api_error(id = "flow_rule.duplicate_flow_id", status = 400)]
+    DuplicateFlowId(u32),
+
     #[error("Duplicate entry match rule: {0}")]
     #[api_error(id = "flow_rule.duplicate_entry", status = 400)]
     DuplicateEntryRule(String),

@@ -6,7 +6,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
 use super::entity::{Column, WanLinkShaperActiveModel, WanLinkShaperEntity, WanLinkShaperModel};
 use crate::DBId;
 use crate::validator::{RepoValidator, reject};
-use crate::wan_link::repository::net_iface_map;
+use crate::wan_link::entity::WanLinkConfigEntity;
 
 #[derive(Clone)]
 pub struct WanLinkShaperRepository {
@@ -48,8 +48,12 @@ impl RepoValidator<WanLinkShaperConfig> for WanLinkShaperRepository {
         txn: &DatabaseTransaction,
         config: &WanLinkShaperConfig,
     ) -> Result<(), DbError> {
-        let links = net_iface_map(txn).await?;
-        if !links.contains_key(&config.link_id) {
+        if WanLinkConfigEntity::find_by_id(config.link_id)
+            .one(txn)
+            .await
+            .map_err(DbError::database)?
+            .is_none()
+        {
             return Err(reject(WanShaperConfigError::UnknownReference { link_id: config.link_id }));
         }
 

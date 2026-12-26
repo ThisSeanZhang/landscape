@@ -106,6 +106,16 @@ impl crate::database::validator::ValidatableConfig for StaticNatMappingV4Config 
 }
 
 impl StaticNatMappingV4Config {
+    /// Repeated protocols are valid. Visit each once in input order so the
+    /// first reported conflict is unchanged even for long protocol lists.
+    pub fn distinct_protocols(&self) -> impl Iterator<Item = u8> {
+        let mut seen = [false; 256];
+        self.l4_protocols
+            .iter()
+            .copied()
+            .filter(move |&proto| !std::mem::replace(&mut seen[usize::from(proto)], true))
+    }
+
     pub fn validate_no_dynamic_port_overlap(
         &self,
         nat_config: &NatConfig,
@@ -113,8 +123,8 @@ impl StaticNatMappingV4Config {
         if !self.enable || self.mapping_pair_ports.is_empty() || self.l4_protocols.is_empty() {
             return Ok(());
         }
-        for proto in &self.l4_protocols {
-            let range = match *proto {
+        for proto in self.distinct_protocols() {
+            let range = match proto {
                 6 => &nat_config.tcp_range,
                 17 => &nat_config.udp_range,
                 _ => continue,
@@ -124,7 +134,7 @@ impl StaticNatMappingV4Config {
                     return Err(StaticNatConfigError::PortInDynamicRange {
                         mapping_id: self.id,
                         port: pair.wan_port,
-                        protocol: *proto,
+                        protocol: proto,
                         start: range.start,
                         end: range.end,
                     }

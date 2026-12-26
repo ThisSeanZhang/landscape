@@ -85,7 +85,7 @@ impl RepoValidator<DeviceTag> for DeviceTagRepository {
 
     async fn normalize(
         &self,
-        _txn: &DatabaseTransaction,
+        _links: &crate::wan_link::repository::WanLinkNames<'_>,
         tag: &mut DeviceTag,
     ) -> Result<(), DbError> {
         tag.name = tag.name.trim().to_owned();

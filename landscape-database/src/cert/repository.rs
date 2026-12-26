@@ -257,7 +257,7 @@ impl crate::validator::RepoValidator<CertConfig> for CertRepository {
 
     async fn normalize(
         &self,
-        _txn: &sea_orm::DatabaseTransaction,
+        _links: &crate::wan_link::repository::WanLinkNames<'_>,
         config: &mut CertConfig,
     ) -> Result<(), DbError> {
         use landscape_common::domain::cert::order::normalize_cert_domains;

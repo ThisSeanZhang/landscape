@@ -328,7 +328,9 @@ where
             _ => {}
         }
         validator.check_zone(txn, &config).await?;
-        validator.normalize(txn, &mut config).await?;
+        validator
+            .normalize(&crate::wan_link::repository::WanLinkNames::new(txn), &mut config)
+            .await?;
         validator.validate_cross(txn, &mut config).await?;
         validator.validate_snapshot(txn, &config).await?;
         Self::write_inner(txn, config, old, true).await
