@@ -14,6 +14,9 @@ import {
   getCatchAllSaveWarningReason,
   hasDnsRuleIndexConflict,
   isCatchAllDnsRule,
+  isUnreportedNetworkError,
+  mergeFlowRule,
+  parseRuleSources,
   prepareDnsRuleImport,
   resolveDnsRuleMatchMode,
   validateDnsRuleSource,
@@ -51,13 +54,16 @@ describe("upstream protocol changes", () => {
   });
 });
 
+const VALID_UPSTREAM_ID = "0195be11-257b-7000-8000-000000000001";
+const MISSING_UPSTREAM_ID = "0195be11-257b-7000-8000-000000000099";
+
 function makeRule(overrides: Partial<DnsRuleConfig> = {}): DnsRuleConfig {
   return createDnsRule({
     id: "rule-1",
     index: 100,
     name: "Test Rule",
     enable: true,
-    upstream_id: "upstream-1",
+    upstream_id: VALID_UPSTREAM_ID,
     source: [
       {
         t: "config",
@@ -408,17 +414,103 @@ describe("DNS rule priorities", () => {
     expect(first.flow_id).toBe(7);
   });
 
-  it("imports free priorities despite unrelated legacy duplicates", () => {
-    const rule = makeRule({ flow_id: 7, id: undefined, index: 0xffff_ffff });
-    expect(prepareDnsRuleImport([rule], 0, [...rules, rule])).toEqual({
-      rules: [{ ...rule, flow_id: 0 }],
+  it("imports free priorities despite unrelated legacy duplicates and strips source identity", () => {
+    const rule = makeRule({
+      flow_id: 7,
+      id: "source-uuid",
+      update_at: 999,
+      index: 0xffff_ffff,
     });
+    const prepared = prepareDnsRuleImport(
+      [rule],
+      0,
+      [...rules, rule],
+      new Set([VALID_UPSTREAM_ID]),
+    );
+    expect(prepared).toEqual({
+      rules: [
+        {
+          index: 0xffff_ffff,
+          name: rule.name,
+          enable: rule.enable,
+          mark: rule.mark,
+          source: rule.source,
+          flow_id: 0,
+          filter: rule.filter,
+          qos: rule.qos,
+          upstream_id: VALID_UPSTREAM_ID,
+        },
+      ],
+    });
+    expect("id" in (prepared as { rules: DnsRuleConfig[] }).rules[0]).toBe(
+      false,
+    );
+    expect(
+      "update_at" in (prepared as { rules: DnsRuleConfig[] }).rules[0],
+    ).toBe(false);
   });
 
-  it("rejects malformed batches and priorities outside u32", () => {
-    for (const input of [null, {}, [], [null], [original, { index: 1 }]]) {
+  it("rejects missing source, invalid rule sources, unknown upstreams, and priorities outside u32", () => {
+    const missingSource = { ...original, source: undefined, sources: [] };
+    const emptyMatch = makeRule({
+      source: [{ t: "config", match_type: DomainMatchType.full, value: "  " }],
+    });
+    const nullSource = makeRule({
+      source: [null as unknown as RuleSource],
+    });
+    const badUpstream = makeRule({ upstream_id: "not-a-uuid" });
+
+    for (const input of [
+      null,
+      {},
+      [],
+      [null],
+      [original, { index: 1 }],
+      [missingSource],
+      [emptyMatch],
+      [nullSource],
+      [badUpstream],
+    ]) {
       expect(prepareDnsRuleImport(input, 0, [])).toEqual({ error: "invalid" });
     }
+
+    // Explicit empty source array is accepted as an intentional catch-all.
+    const explicitCatchAll = makeRule({ index: 5, source: [] });
+    expect(
+      prepareDnsRuleImport(
+        [explicitCatchAll],
+        0,
+        [],
+        new Set([VALID_UPSTREAM_ID]),
+      ),
+    ).toMatchObject({ rules: [{ index: 5, source: [] }] });
+
+    // Uppercase UUIDs normalize cleanly against lowercase router upstreams.
+    const uppercaseUpstreamRule = makeRule({
+      index: 6,
+      upstream_id: VALID_UPSTREAM_ID.toUpperCase(),
+    });
+    expect(
+      prepareDnsRuleImport(
+        [uppercaseUpstreamRule],
+        0,
+        [],
+        new Set([VALID_UPSTREAM_ID]),
+      ),
+    ).toMatchObject({
+      rules: [{ index: 6, upstream_id: VALID_UPSTREAM_ID }],
+    });
+
+    // Unknown upstream UUID on the target router is rejected before POST.
+    expect(
+      prepareDnsRuleImport(
+        [makeRule({ upstream_id: MISSING_UPSTREAM_ID })],
+        0,
+        [],
+        new Set([VALID_UPSTREAM_ID]),
+      ),
+    ).toEqual({ error: "missing_upstream", upstreamId: MISSING_UPSTREAM_ID });
+
     for (const index of [-2, 0.5, 0x1_0000_0000]) {
       const rule = makeRule({ index });
       expect(validateDnsRuleSource(rule, "conditional")).toBe(
@@ -426,6 +518,122 @@ describe("DNS rule priorities", () => {
       );
       expect(prepareDnsRuleImport([rule], 0, [])).toEqual({ error: "invalid" });
     }
+  });
+
+  it("validates pasted RuleSource arrays strictly without crashing on null entries", () => {
+    expect(
+      parseRuleSources([
+        { t: "config", match_type: DomainMatchType.full, value: "example.com" },
+        { t: "geo_key", name: "geosite", key: "cn" },
+      ]),
+    ).toEqual([
+      { t: "config", match_type: DomainMatchType.full, value: "example.com" },
+      {
+        t: "geo_key",
+        name: "geosite",
+        key: "cn",
+        inverse: false,
+        attribute_key: null,
+      },
+    ]);
+    for (const bad of [
+      null,
+      {},
+      [null],
+      [{ t: "config", match_type: "invalid", value: "example.com" }],
+      [{ t: "config", match_type: DomainMatchType.full, value: "" }],
+      [{ t: "geo_key", name: "geosite", key: "" }],
+      [{ t: "unknown" }],
+    ]) {
+      expect(parseRuleSources(bad)).toBeNull();
+    }
+  });
+
+  it("distinguishes unreported network failures from structured HTTP errors", () => {
+    expect(isUnreportedNetworkError(new Error("Network Error"))).toBe(true);
+    expect(isUnreportedNetworkError({ message: "timeout" })).toBe(true);
+    expect(
+      isUnreportedNetworkError({ error_id: "dns_rule.index_conflict" }),
+    ).toBe(false);
+    expect(isUnreportedNetworkError({ response: { status: 500 } })).toBe(false);
+  });
+
+  it("merges cloned rule state without aliasing the draft and handles disabled catch-alls safely", () => {
+    const staleDisabled = makeRule({
+      id: "catch",
+      enable: false,
+      source: [],
+    });
+    const draft = {
+      ...staleDisabled,
+      enable: true,
+      source: [] as RuleSource[],
+    };
+    const merged = mergeFlowRule([staleDisabled], draft);
+    expect(merged[0]).not.toBe(draft);
+    // Simulate real form mutation disabling the draft before checking warnings.
+    draft.enable = false;
+    draft.source.push({
+      t: "config",
+      match_type: DomainMatchType.domain,
+      value: "example.com",
+    });
+    expect(merged[0].enable).toBe(true);
+    expect(merged[0].source).toEqual([]);
+    expect(
+      getCatchAllSaveWarningReason({
+        isEditing: true,
+        originallyCatchAll: true,
+        originallyEnabled: true,
+        nextMatchMode: "catch_all",
+        nextEnabled: false,
+        ruleId: "catch",
+        flowRules: merged,
+      }),
+    ).toBe("losing_last_catchall_by_disable");
+
+    expect(
+      getCatchAllSaveWarningReason({
+        isEditing: true,
+        originallyCatchAll: true,
+        originallyEnabled: true,
+        nextMatchMode: "conditional",
+        nextEnabled: true,
+        ruleId: "catch",
+        flowRules: merged,
+      }),
+    ).toBe("losing_last_catchall_by_mode");
+
+    // Editing a disabled catch-all without enabling it must not false-warn even when flowRulesKnown is false.
+    expect(
+      getCatchAllSaveWarningReason({
+        isEditing: true,
+        originallyCatchAll: true,
+        originallyEnabled: false,
+        nextMatchMode: "catch_all",
+        nextEnabled: false,
+        ruleId: "catch",
+        flowRules: [staleDisabled],
+        flowRulesKnown: false,
+      }),
+    ).toBeNull();
+
+    // Disabling an originally enabled catch-all with an untrusted flow list warns conservatively.
+    expect(
+      getCatchAllSaveWarningReason({
+        isEditing: true,
+        originallyCatchAll: true,
+        originallyEnabled: true,
+        nextMatchMode: "catch_all",
+        nextEnabled: false,
+        ruleId: "catch",
+        flowRules: [
+          makeRule({ id: "catch", enable: true, source: [] }),
+          makeRule({ id: "backup", enable: true, source: [] }),
+        ],
+        flowRulesKnown: false,
+      }),
+    ).toBe("losing_last_catchall_by_disable");
   });
 });
 

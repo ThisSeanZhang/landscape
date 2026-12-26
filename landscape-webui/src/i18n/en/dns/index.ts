@@ -14,6 +14,16 @@ export default {
       'This rule handles any domain not matched by earlier rules. To route specific domains separately, keep this catch-all rule unchanged and click "Add Rule" to create a new rule with a smaller priority number.',
     priority_in_use:
       "Priority {index} is in use. Disabled rules keep their priority.",
+    recheck_priority: "Recheck",
+    recheck_failed: "Could not refresh flow rules. Try again.",
+    load_failed: "Failed to load this rule. Try reloading.",
+    reload: "Reload",
+    stale_version_warning:
+      "This rule was updated elsewhere. Copy any edits you want to keep, then reload before saving.",
+    save_network_error:
+      "No response from the router while saving. Reload to verify the current config before retrying.",
+    invalid_source_import:
+      "Clipboard does not contain a valid list of domain match rules. Existing entries were left unchanged.",
     shadowed:
       "An enabled catch-all comes before this rule. Equal priorities are ordered by ascending UUID.",
     shadows_others:
@@ -166,6 +176,16 @@ export default {
       "Could not read a valid array of DNS rules from the clipboard.",
     import_conflict:
       "Priority {index} is in use or repeated in this batch. No rules were imported.",
+    import_missing_upstream:
+      "Upstream {upstream_id} does not exist on this router. No rules were imported.",
+    import_preflight_error:
+      "Could not load current rules or upstreams. No rules were imported.",
+    import_stale_retry:
+      "Rules in this flow just changed. Run the import again to validate against the latest list.",
+    import_network_error:
+      "No response from the router while importing. Reload the list to verify before retrying.",
+    import_refresh_failed:
+      "DNS rules were imported, but refreshing the list failed. Reopen the drawer to view them.",
     import_success: "DNS rules imported.",
     legacy_priorities:
       "Existing rules share priorities ({indices}). Rules with the same priority match in ascending UUID order. Assign distinct priorities as you update them.",
