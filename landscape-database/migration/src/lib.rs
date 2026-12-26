@@ -79,6 +79,7 @@ mod m20261224_000000_lan_network_source;
 mod m20261225_000000_container_registries;
 mod m20261226_000000_container_display_name;
 mod m20261226_000001_wan_link_portal;
+mod m20261226_000002_auth_users_and_settings;
 mod tables;
 
 pub struct Migrator;
@@ -164,6 +165,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000000_container_registries::Migration),
             Box::new(m20261226_000000_container_display_name::Migration),
             Box::new(m20261226_000001_wan_link_portal::Migration),
+            Box::new(m20261226_000002_auth_users_and_settings::Migration),
         ]
     }
 }

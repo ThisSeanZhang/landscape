@@ -4,8 +4,10 @@ use std::{
 };
 
 use landscape_common::{VERSION, database::error::DbError, system::config::StoreRuntimeConfig};
-use migration::{Migrator, MigratorTrait, sea_orm::ConnectOptions};
-use sea_orm::{Database, DatabaseConnection};
+use migration::{Migrator, MigratorTrait};
+use sea_orm::DatabaseConnection;
+
+use crate::provider::{ConnectionPurpose, connect_securely};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReleaseBoundary {
@@ -56,9 +58,10 @@ pub const RELEASE_BOUNDARIES: &[ReleaseBoundary] = &[
     },
 ];
 
+const AUTH_USERS_MIGRATION_NAME: &str = "m20261226_000002_auth_users_and_settings";
+
 pub async fn interactive_rollback(config: &StoreRuntimeConfig) -> Result<(), DbError> {
-    let opt: ConnectOptions = config.database_path.clone().into();
-    let database = Database::connect(opt).await.map_err(DbError::database)?;
+    let database = connect_securely(config, ConnectionPurpose::Maintenance).await?;
     interactive_rollback_with_database(&database).await
 }
 
@@ -223,7 +226,7 @@ pub async fn execute_rollback_plan(
     Ok(())
 }
 
-async fn applied_migration_names(
+pub(crate) async fn applied_migration_names(
     database: &DatabaseConnection,
 ) -> Result<Vec<String>, sea_orm::DbErr> {
     Ok(Migrator::get_migration_models(database)
@@ -356,6 +359,28 @@ fn print_targets(current_state: &CurrentSchemaState, targets: &[RollbackTarget])
     }
 }
 
+pub(crate) fn rollback_security_warnings_for_migrations(
+    migrations: &[String],
+) -> Vec<&'static str> {
+    let mut warnings = Vec::new();
+    if migrations.iter().any(|migration| migration == AUTH_USERS_MIGRATION_NAME) {
+        warnings.push(
+            "WARNING: Rolling back `m20261226_000002_auth_users_and_settings` deletes all SQLite administrator accounts, passwords, and JWT signing keys.",
+        );
+        warnings.push(
+            "WARNING: Older Landscape releases authenticate from `landscape.toml` [auth] and fall back to the public default credentials `root` / `root` when `[auth].admin_pass` is unset (or revert to an older password still written in `landscape.toml`).",
+        );
+        warnings.push(
+            "ACTION REQUIRED: Before starting the older binary, configure a strong `[auth]` `admin_user` / `admin_pass` in `landscape.toml` or pass `--pass` / `LANDSCAPE_ADMIN_PASS`.",
+        );
+    }
+    warnings
+}
+
+fn rollback_security_warnings(plan: &RollbackPlan) -> Vec<&'static str> {
+    rollback_security_warnings_for_migrations(&plan.rollback_migrations)
+}
+
 fn print_plan_preview(plan: &RollbackPlan) {
     println!();
     println!("Rollback preview:");
@@ -368,6 +393,13 @@ fn print_plan_preview(plan: &RollbackPlan) {
     println!("  Migrations to rollback (newer than target head):");
     for migration in &plan.rollback_migrations {
         println!("    - {}", migration);
+    }
+    let warnings = rollback_security_warnings(plan);
+    if !warnings.is_empty() {
+        println!();
+        for warning in warnings {
+            println!("  {warning}");
+        }
     }
     println!();
 }
@@ -402,7 +434,7 @@ fn prompt(message: &str) -> Result<String, DbError> {
 
 #[cfg(test)]
 mod tests {
-    use sea_orm::Database;
+    use sea_orm::{ConnectOptions, Database};
 
     use super::*;
 
@@ -565,5 +597,33 @@ mod tests {
             let fresh = migrated_database(Some(applied.len() as u32)).await;
             assert_eq!(schema_columns(&database).await, schema_columns(&fresh).await);
         }
+    }
+
+    #[test]
+    fn rollback_across_auth_migration_emits_credential_fallback_warning() {
+        let all_migrations = migration_names();
+        assert!(
+            all_migrations.iter().any(|name| name == AUTH_USERS_MIGRATION_NAME),
+            "AUTH_USERS_MIGRATION_NAME must stay in sync with registered migrations"
+        );
+
+        let with_auth = RollbackPlan {
+            current_release_label: "0.29.2 (+1 unreleased migration)".to_string(),
+            current_head: AUTH_USERS_MIGRATION_NAME.to_string(),
+            target_label: "current release boundary 0.29.2".to_string(),
+            target_version: "0.29.2",
+            target_head: "m20261221_000001_enrolled_device_topology",
+            steps: 1,
+            rollback_migrations: vec![AUTH_USERS_MIGRATION_NAME.to_string()],
+        };
+        let warnings = rollback_security_warnings(&with_auth);
+        assert!(!warnings.is_empty());
+        assert!(warnings.iter().any(|line| line.contains("root` / `root")));
+
+        let without_auth = RollbackPlan {
+            rollback_migrations: vec!["m20261221_000001_enrolled_device_topology".to_string()],
+            ..with_auth
+        };
+        assert!(rollback_security_warnings(&without_auth).is_empty());
     }
 }

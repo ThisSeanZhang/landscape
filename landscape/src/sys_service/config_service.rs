@@ -283,9 +283,13 @@ impl LandscapeConfigService {
         let config: LandscapeConfig = toml::from_str(&content)
             .map_err(|error| DbError::Internal(config_toml_diagnostic(&content, error.span())))?;
         let (portal_profiles, wan_links) = self.store.wan_portal_snapshot().await?;
+        let users = self.store.user_store().list().await?;
+        let system_settings = self.store.list_system_settings().await?;
         Ok(InitConfig {
             version: landscape_common::VERSION.to_string(),
             config,
+            users,
+            system_settings,
             ifaces: self.store.iface_store().list().await?,
             lan_networks: self.store.lan_network_store().list().await?,
             lan_network_members: self.store.lan_network_member_store().list().await?,

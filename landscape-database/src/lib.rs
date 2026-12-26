@@ -4,6 +4,7 @@ pub mod repository;
 pub(crate) mod validator;
 pub(crate) mod writer;
 
+pub mod auth_signing_keys;
 pub mod container;
 pub mod container_network;
 pub mod container_registry;
@@ -20,6 +21,8 @@ pub mod ops;
 pub mod portal_profile;
 pub mod provider;
 pub mod rollback;
+pub mod system_settings;
+pub mod user;
 pub mod wan_link;
 pub mod wan_link_shaper;
 pub mod wifi;

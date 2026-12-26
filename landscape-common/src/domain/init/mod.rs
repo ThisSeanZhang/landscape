@@ -30,6 +30,7 @@ use crate::domain::wan::firewall::blacklist::FirewallBlacklistConfig;
 use crate::domain::wan::link::WanLinkConfig;
 use crate::domain::wan::route::RouteWanServiceConfig;
 use crate::domain::wan::shaper::WanLinkShaperConfig;
+use crate::system::auth::{SystemSetting, UserAccount};
 use crate::system::config::LandscapeConfig;
 use crate::system::container::{Container, ContainerNetwork, ContainerRegistry};
 
@@ -43,6 +44,10 @@ use crate::system::container::{Container, ContainerNetwork, ContainerRegistry};
 pub struct InitConfig {
     pub version: String,
     pub config: LandscapeConfig,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<UserAccount>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub system_settings: Vec<SystemSetting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ifaces: Vec<NetworkIfaceConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
