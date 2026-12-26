@@ -5,7 +5,7 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::domain::flow::trace::{
     FlowMatchRequest, FlowMatchResult, FlowVerdictRequest, FlowVerdictResult,
 };
-use landscape_common::domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState};
+use landscape_common::domain::wan::link::{WanLinkHealthSnapshot, WanLinkHealthStatus};
 use landscape_common::route::{
     Ipv4LanRouteEntry, Ipv6LanRouteEntry, RouteOwner, RouteStatusView, WanRouteEntry,
 };
@@ -26,9 +26,9 @@ pub fn get_route_paths() -> OpenApiRouter<LandscapeApp> {
 }
 
 fn link_health(
-    healths: &HashMap<Uuid, WanLinkHealthInfo>,
+    healths: &HashMap<Uuid, WanLinkHealthSnapshot>,
     owner: &RouteOwner,
-) -> Option<WanLinkHealthState> {
+) -> Option<WanLinkHealthStatus> {
     match owner {
         RouteOwner::Link(link_id) => healths.get(link_id).map(|info| info.state),
         RouteOwner::Netns(_) | RouteOwner::NativeContainer(_) => None,

@@ -160,7 +160,7 @@ impl Modify for SecurityAddon {
         // Route status view
         landscape_common::route::RouteStatusView,
         landscape_common::route::WanRouteEntry,
-        landscape_common::domain::wan::link::WanLinkHealthState,
+        landscape_common::domain::wan::link::WanLinkHealthStatus,
         landscape_common::route::Ipv4LanRouteEntry,
         landscape_common::route::Ipv6LanRouteEntry,
         landscape_common::route::RouteOwner,

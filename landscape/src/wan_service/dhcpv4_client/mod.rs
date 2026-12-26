@@ -10,7 +10,7 @@ mod test_driver;
 mod test_fsm;
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::{LinkStateHandle, WanIpv4Runtime};
+use landscape_common::domain::wan::link::{WanIpv4Status, WanLinkStateHandle};
 use landscape_common::net::MacAddr;
 use landscape_common::service::ServiceHandle;
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
@@ -34,8 +34,8 @@ pub struct Dhcpv4ClientServiceRuntimeConfig {
 pub struct Dhcpv4ClientServices {
     pub route_service: IpRouteService,
     pub chain_dataplane: Arc<WanLinkDataplane>,
-    pub session: Option<LinkStateHandle>,
-    pub runtime: Arc<ArcSwap<WanIpv4Runtime>>,
+    pub session: Option<WanLinkStateHandle>,
+    pub runtime: Arc<ArcSwap<WanIpv4Status>>,
 }
 
 pub async fn run(

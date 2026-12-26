@@ -6,14 +6,14 @@ use std::collections::HashMap;
 use landscape_common::domain::ddns::IpFamily;
 use landscape_common::event::hub::WanLinkHealthEvent;
 use landscape_common::{
-    domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState},
+    domain::wan::link::{WanLinkHealthSnapshot, WanLinkHealthStatus},
     route::RouteOwner,
 };
 use uuid::Uuid;
 
 use super::{IpRouteService, clone_locked_state};
 
-pub type LinkHealths = HashMap<Uuid, WanLinkHealthInfo>;
+pub type LinkHealths = HashMap<Uuid, WanLinkHealthSnapshot>;
 
 /// Whether a WAN link is eligible for routing decisions.
 ///
@@ -21,7 +21,7 @@ pub type LinkHealths = HashMap<Uuid, WanLinkHealthInfo>;
 /// health check disabled) are always treated as available so startup/unmonitored
 /// links are never evicted.
 pub(crate) fn is_link_available(healths: &LinkHealths, link_id: Uuid) -> bool {
-    healths.get(&link_id).is_none_or(|info| info.state != WanLinkHealthState::Unhealthy)
+    healths.get(&link_id).is_none_or(|info| info.state != WanLinkHealthStatus::Unhealthy)
 }
 
 /// Whether a route owner is eligible for routing decisions. Non-link owners
@@ -38,7 +38,7 @@ pub(crate) fn is_owner_available(healths: &LinkHealths, owner: &RouteOwner) -> b
 pub(crate) fn is_owner_verified_healthy(healths: &LinkHealths, owner: &RouteOwner) -> bool {
     match owner {
         RouteOwner::Link(link_id) => {
-            healths.get(link_id).is_some_and(|info| info.state == WanLinkHealthState::Healthy)
+            healths.get(link_id).is_some_and(|info| info.state == WanLinkHealthStatus::Healthy)
         }
         RouteOwner::Netns(_) | RouteOwner::NativeContainer(_) => false,
     }
@@ -62,20 +62,21 @@ impl IpRouteService {
 
     /// Upsert a link's health snapshot; refreshes Flow 0 default routing and
     /// broadcasts only on state flips.
-    pub async fn update_link_health(&self, info: WanLinkHealthInfo) {
+    pub async fn update_link_health(&self, info: WanLinkHealthSnapshot) {
         self.update_family_health(IpFamily::Ipv4, info).await;
     }
 
-    pub async fn update_family_health(&self, family: IpFamily, info: WanLinkHealthInfo) {
+    pub async fn update_family_health(&self, family: IpFamily, info: WanLinkHealthSnapshot) {
         let flip = {
             let mut lock = self.family_healths(family).write().await;
-            let from = lock.get(&info.link_id).map_or(WanLinkHealthState::Unknown, |old| old.state);
+            let from =
+                lock.get(&info.link_id).map_or(WanLinkHealthStatus::Unknown, |old| old.state);
             let to = info.state;
             lock.insert(info.link_id, info.clone());
             (from != to).then(|| {
                 self.default_inputs_changed(
                     family,
-                    from == WanLinkHealthState::Unhealthy || to == WanLinkHealthState::Unhealthy,
+                    from == WanLinkHealthStatus::Unhealthy || to == WanLinkHealthStatus::Unhealthy,
                 );
                 WanLinkHealthEvent { family, link_id: info.link_id, from, to, info }
             })
@@ -95,15 +96,15 @@ impl IpRouteService {
     ) -> Option<WanLinkHealthEvent> {
         let mut healths = self.family_healths(family).write().await;
         healths.remove(&link_id).and_then(|old| {
-            if old.state == WanLinkHealthState::Unknown {
+            if old.state == WanLinkHealthStatus::Unknown {
                 return None;
             }
-            self.default_inputs_changed(family, old.state == WanLinkHealthState::Unhealthy);
+            self.default_inputs_changed(family, old.state == WanLinkHealthStatus::Unhealthy);
             Some(WanLinkHealthEvent {
                 family,
                 link_id,
                 from: old.state,
-                to: WanLinkHealthState::Unknown,
+                to: WanLinkHealthStatus::Unknown,
                 info: old,
             })
         })
@@ -123,7 +124,7 @@ impl IpRouteService {
         }
     }
 
-    pub async fn get_link_health(&self, link_id: Uuid) -> Option<WanLinkHealthInfo> {
+    pub async fn get_link_health(&self, link_id: Uuid) -> Option<WanLinkHealthSnapshot> {
         self.link_healths.read().await.get(&link_id).cloned()
     }
 
@@ -137,14 +138,14 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use landscape_common::{
-        domain::wan::link::{TargetHealthStat, WanLinkHealthState},
+        domain::wan::link::{TargetHealthStat, WanLinkHealthStatus},
         route::{RouteTargetInfo, WanRouteTarget},
     };
 
     use super::*;
 
-    fn info(link_id: Uuid, state: WanLinkHealthState) -> WanLinkHealthInfo {
-        WanLinkHealthInfo {
+    fn info(link_id: Uuid, state: WanLinkHealthStatus) -> WanLinkHealthSnapshot {
+        WanLinkHealthSnapshot {
             link_id,
             state,
             consecutive_failures: 0,
@@ -171,8 +172,8 @@ mod tests {
         let link = Uuid::new_v4();
         let mut events = hub.subscribe_wan_health();
 
-        service.update_link_health(info(link, WanLinkHealthState::Unknown)).await;
-        service.update_link_health(info(link, WanLinkHealthState::Unknown)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Unknown)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Unknown)).await;
 
         assert!(events.try_recv().is_err());
         assert!(service.get_link_health(link).await.is_some());
@@ -184,23 +185,23 @@ mod tests {
         let link = Uuid::new_v4();
         let mut events = hub.subscribe_wan_health();
 
-        service.update_link_health(info(link, WanLinkHealthState::Unknown)).await;
-        service.update_link_health(info(link, WanLinkHealthState::Healthy)).await;
-        service.update_link_health(info(link, WanLinkHealthState::Healthy)).await;
-        service.update_link_health(info(link, WanLinkHealthState::Unhealthy)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Unknown)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Healthy)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Healthy)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Unhealthy)).await;
 
         let event = events.try_recv().unwrap();
         assert_eq!(event.link_id, link);
         assert_eq!(
             (event.from, event.to),
-            (WanLinkHealthState::Unknown, WanLinkHealthState::Healthy)
+            (WanLinkHealthStatus::Unknown, WanLinkHealthStatus::Healthy)
         );
-        assert_eq!(event.info.state, WanLinkHealthState::Healthy);
+        assert_eq!(event.info.state, WanLinkHealthStatus::Healthy);
 
         let event = events.try_recv().unwrap();
         assert_eq!(
             (event.from, event.to),
-            (WanLinkHealthState::Healthy, WanLinkHealthState::Unhealthy)
+            (WanLinkHealthStatus::Healthy, WanLinkHealthStatus::Unhealthy)
         );
         assert!(events.try_recv().is_err());
     }
@@ -212,17 +213,17 @@ mod tests {
         let mut events = hub.subscribe_wan_health();
 
         service.clear_link_health(link).await;
-        service.update_link_health(info(link, WanLinkHealthState::Unknown)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Unknown)).await;
         service.clear_link_health(link).await;
         assert!(events.try_recv().is_err(), "no verdict ever existed");
 
-        service.update_link_health(info(link, WanLinkHealthState::Healthy)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Healthy)).await;
         assert!(events.try_recv().is_ok());
 
         service.clear_link_health(link).await;
         let event = events.try_recv().unwrap();
-        assert_eq!(event.to, WanLinkHealthState::Unknown);
-        assert_eq!(event.from, WanLinkHealthState::Healthy);
+        assert_eq!(event.to, WanLinkHealthStatus::Unknown);
+        assert_eq!(event.from, WanLinkHealthStatus::Healthy);
         assert!(service.get_link_health(link).await.is_none());
         assert!(service.get_link_healths().await.is_empty());
     }
@@ -247,7 +248,7 @@ mod tests {
                 ),
             )
             .await;
-        service.update_link_health(info(link, WanLinkHealthState::Healthy)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Healthy)).await;
         assert!(service.get_link_health(link).await.is_some());
 
         service.remove_ipv4_link_route(link).await;
@@ -258,7 +259,7 @@ mod tests {
     async fn removing_a_netns_route_keeps_link_health() {
         let service = service();
         let link = Uuid::new_v4();
-        service.update_link_health(info(link, WanLinkHealthState::Healthy)).await;
+        service.update_link_health(info(link, WanLinkHealthStatus::Healthy)).await;
 
         service
             .remove_ipv4_wan_route(&landscape_common::route::RouteOwner::Netns("web".to_string()))

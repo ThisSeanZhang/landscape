@@ -1,8 +1,8 @@
 import type {
-  HealthCheckRuntime,
-  PdRuntime,
+  WanHealthCheckStatus,
+  WanPdPhase,
   ServiceStatus,
-  WanIpv4Runtime,
+  WanIpv4Status,
 } from "@landscape-router/types/api/schemas";
 import { describe, expect, it } from "vitest";
 import {
@@ -29,7 +29,7 @@ describe("formatWanIpv4Runtime", () => {
       "success",
     ],
   ])("maps %j", (rt, text, tone) => {
-    expect(formatWanIpv4Runtime(rt as WanIpv4Runtime, t)).toEqual({
+    expect(formatWanIpv4Runtime(rt as WanIpv4Status, t)).toEqual({
       text,
       tone,
     });
@@ -88,7 +88,7 @@ describe("formatWanIpv4Runtime", () => {
   it("maps pppoe variants including null-content unit states", () => {
     expect(
       formatWanIpv4Runtime(
-        { t: "pppoe", dialing: null } as unknown as WanIpv4Runtime,
+        { t: "pppoe", dialing: null } as unknown as WanIpv4Status,
         t,
       ),
     ).toEqual({
@@ -97,7 +97,7 @@ describe("formatWanIpv4Runtime", () => {
     });
     expect(
       formatWanIpv4Runtime(
-        { t: "pppoe", negotiating: null } as unknown as WanIpv4Runtime,
+        { t: "pppoe", negotiating: null } as unknown as WanIpv4Status,
         t,
       ),
     ).toEqual({
@@ -135,7 +135,7 @@ describe("formatWanIpv4Runtime", () => {
   it("maps pppd variants including null-content unit states", () => {
     expect(
       formatWanIpv4Runtime(
-        { t: "pppd", spawning: null } as unknown as WanIpv4Runtime,
+        { t: "pppd", spawning: null } as unknown as WanIpv4Status,
         t,
       ),
     ).toEqual({
@@ -204,15 +204,15 @@ describe("formatPdRuntime", () => {
   });
 
   it("maps lease variants", () => {
-    expect(formatPdRuntime({ bound: lease } as PdRuntime, t)).toEqual({
+    expect(formatPdRuntime({ bound: lease } as WanPdPhase, t)).toEqual({
       text: 'runtime_pd_bound {"prefix":"2001:db8:1200::","len":56}',
       tone: "success",
     });
-    expect(formatPdRuntime({ renewing: lease } as PdRuntime, t)).toEqual({
+    expect(formatPdRuntime({ renewing: lease } as WanPdPhase, t)).toEqual({
       text: 'runtime_pd_renewing {"prefix":"2001:db8:1200::","len":56}',
       tone: "warning",
     });
-    expect(formatPdRuntime({ rebinding: lease } as PdRuntime, t)).toEqual({
+    expect(formatPdRuntime({ rebinding: lease } as WanPdPhase, t)).toEqual({
       text: 'runtime_pd_rebinding {"prefix":"2001:db8:1200::","len":56}',
       tone: "warning",
     });
@@ -259,7 +259,7 @@ describe("formatHealthRuntime", () => {
               { target: "223.5.5.5", rtt_ms: null },
             ],
           },
-        } as HealthCheckRuntime,
+        } as WanHealthCheckStatus,
         t,
       ),
     ).toEqual({

@@ -321,7 +321,7 @@ pub struct WanRouteEntry {
     /// Health-check verdict of the owning link; `None` for netns owners
     /// or links without a running health check.
     #[serde(default)]
-    pub health: Option<crate::domain::wan::link::WanLinkHealthState>,
+    pub health: Option<crate::domain::wan::link::WanLinkHealthStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

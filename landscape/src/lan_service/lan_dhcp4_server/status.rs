@@ -62,7 +62,7 @@ impl StaticBindingEntry {
 }
 
 #[derive(Debug)]
-pub struct Dhcpv4AssignStatus {
+pub struct Dhcpv4AssignState {
     pub ip_range_start: Ipv4Inet,
     pub range_capacity: u32,
     pub boot_time: f64,
@@ -74,7 +74,7 @@ pub struct Dhcpv4AssignStatus {
     pub offered_ip: HashMap<MacAddr, Dhcpv4ServerOfferedCache>,
 }
 
-impl Dhcpv4AssignStatus {
+impl Dhcpv4AssignState {
     pub fn from_config_and_devices(
         config: &Dhcpv4ServerConfig,
         enrolled_devices: Vec<EnrolledDevice>,
@@ -86,7 +86,7 @@ impl Dhcpv4AssignStatus {
         };
         let range_capacity = u32::from(ip_addr_end) - u32::from(config.ip_range_start);
 
-        let mut status = Dhcpv4AssignStatus {
+        let mut status = Dhcpv4AssignState {
             ip_range_start,
             range_capacity,
             boot_time: get_f64_timestamp(),
@@ -487,7 +487,7 @@ mod tests {
                 .unwrap()
         };
 
-        let status = Dhcpv4AssignStatus::from_config_and_devices(&config, vec![d1, d2]);
+        let status = Dhcpv4AssignState::from_config_and_devices(&config, vec![d1, d2]);
 
         assert_eq!(status.static_bindings.len(), 2);
         assert_eq!(status.ip_owner.len(), 2);
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn t2_offer_ip_first() {
-        let mut status = Dhcpv4AssignStatus::init_for_test(default_config());
+        let mut status = Dhcpv4AssignState::init_for_test(default_config());
         let mac = make_mac("00:00:00:00:00:01");
         let result = status.offer_ip(&mac, None);
         assert!(result.is_some());
@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn t3_offer_ip_cache_hit() {
-        let mut status = Dhcpv4AssignStatus::init_for_test(default_config());
+        let mut status = Dhcpv4AssignState::init_for_test(default_config());
         let mac = make_mac("00:00:00:00:00:01");
         let first = status.offer_ip(&mac, None).unwrap();
         let second = status.offer_ip(&mac, None).unwrap();
@@ -523,7 +523,7 @@ mod tests {
         let mut config = default_config();
         config.ip_range_start = Ipv4Addr::new(192, 168, 5, 200);
         config.ip_range_end = Some(Ipv4Addr::new(192, 168, 5, 203));
-        let mut status = Dhcpv4AssignStatus::init_for_test(config);
+        let mut status = Dhcpv4AssignState::init_for_test(config);
 
         let mut ips: HashSet<Ipv4Addr> = HashSet::new();
         for i in 0..3 {
@@ -550,7 +550,7 @@ mod tests {
             ..serde_json::from_value(serde_json::json!({"mac":"00:00:00:00:00:01","name":"s"}))
                 .unwrap()
         };
-        let mut status = Dhcpv4AssignStatus::from_config_and_devices(&config, vec![d]);
+        let mut status = Dhcpv4AssignState::from_config_and_devices(&config, vec![d]);
 
         let mac_dyn = make_mac("00:00:00:00:00:02");
         let dyn_ip = status.offer_ip(&mac_dyn, None).unwrap();
@@ -575,7 +575,7 @@ mod tests {
         let mut config = default_config();
         config.ip_range_start = Ipv4Addr::new(192, 168, 5, 200);
         config.ip_range_end = Some(Ipv4Addr::new(192, 168, 5, 203));
-        let mut status = Dhcpv4AssignStatus::init_for_test(config);
+        let mut status = Dhcpv4AssignState::init_for_test(config);
 
         for i in 0..3 {
             let mac = MacAddr::from([0, 0, 0, 0, 0, i + 1]);
@@ -591,7 +591,7 @@ mod tests {
 
     #[test]
     fn t7_add_static_binding_no_conflict() {
-        let mut status = Dhcpv4AssignStatus::init_for_test(default_config());
+        let mut status = Dhcpv4AssignState::init_for_test(default_config());
         let mac = make_mac("00:00:00:00:00:01");
         let ip = Ipv4Addr::new(192, 168, 5, 10);
 
@@ -615,7 +615,7 @@ mod tests {
 
     #[test]
     fn t8_kick_dynamic_when_static_claims_ip() {
-        let mut status = Dhcpv4AssignStatus::init_for_test(default_config());
+        let mut status = Dhcpv4AssignState::init_for_test(default_config());
         let mac_z = make_mac("00:00:00:00:00:01");
         let ip_y = status.offer_ip(&mac_z, Some("dyn-client".to_string())).unwrap();
 
@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn t8a_kicked_client_offer_ip_returns_cached() {
-        let mut status = Dhcpv4AssignStatus::init_for_test(default_config());
+        let mut status = Dhcpv4AssignState::init_for_test(default_config());
         let mac_z = make_mac("00:00:00:00:00:01");
         let ip_y = status.offer_ip(&mac_z, Some("dyn".to_string())).unwrap();
 
@@ -666,7 +666,7 @@ mod tests {
 
     #[test]
     fn t8b_kicked_client_ack_request_new_ip() {
-        let mut status = Dhcpv4AssignStatus::init_for_test(default_config());
+        let mut status = Dhcpv4AssignState::init_for_test(default_config());
         let mac_z = make_mac("00:00:00:00:00:01");
         let ip_y = status.offer_ip(&mac_z, Some("dyn".to_string())).unwrap();
 
@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn t8c_kicked_client_ack_request_old_ip_fails() {
-        let mut status = Dhcpv4AssignStatus::init_for_test(default_config());
+        let mut status = Dhcpv4AssignState::init_for_test(default_config());
         let mac_z = make_mac("00:00:00:00:00:01");
         let ip_y = status.offer_ip(&mac_z, Some("dyn".to_string())).unwrap();
 
@@ -721,7 +721,7 @@ mod tests {
             ..serde_json::from_value(serde_json::json!({"mac":"00:00:00:00:00:01","name":"s"}))
                 .unwrap()
         };
-        let mut status = Dhcpv4AssignStatus::from_config_and_devices(&config, vec![d]);
+        let mut status = Dhcpv4AssignState::from_config_and_devices(&config, vec![d]);
         assert!(status.ack_request(&mac, ip, None, 86400));
     }
 
@@ -738,7 +738,7 @@ mod tests {
             ..serde_json::from_value(serde_json::json!({"mac":"00:00:00:00:00:01","name":"s"}))
                 .unwrap()
         };
-        let mut status = Dhcpv4AssignStatus::from_config_and_devices(&config, vec![d]);
+        let mut status = Dhcpv4AssignState::from_config_and_devices(&config, vec![d]);
         assert!(!status.ack_request(&mac, other_ip, None, 86400));
     }
 
@@ -754,7 +754,7 @@ mod tests {
             ..serde_json::from_value(serde_json::json!({"mac":"00:00:00:00:00:01","name":"s"}))
                 .unwrap()
         };
-        let mut status = Dhcpv4AssignStatus::from_config_and_devices(&config, vec![d]);
+        let mut status = Dhcpv4AssignState::from_config_and_devices(&config, vec![d]);
 
         assert!(status.offered_ip.contains_key(&mac));
         assert!(status.allocated_host.contains_key(&ip));
@@ -779,7 +779,7 @@ mod tests {
             ..serde_json::from_value(serde_json::json!({"mac":"00:00:00:00:00:01","name":"s"}))
                 .unwrap()
         };
-        let mut status = Dhcpv4AssignStatus::from_config_and_devices(&config, vec![d]);
+        let mut status = Dhcpv4AssignState::from_config_and_devices(&config, vec![d]);
 
         let mac_dyn = make_mac("00:00:00:00:00:02");
         let dyn_ip = status.offer_ip(&mac_dyn, None).unwrap();
@@ -806,7 +806,7 @@ mod tests {
             ..serde_json::from_value(serde_json::json!({"mac":"00:00:00:00:00:01","name":"s"}))
                 .unwrap()
         };
-        let mut status = Dhcpv4AssignStatus::from_config_and_devices(&config, vec![d]);
+        let mut status = Dhcpv4AssignState::from_config_and_devices(&config, vec![d]);
 
         status.add_or_update_binding(
             mac,
@@ -838,7 +838,7 @@ mod tests {
             ..serde_json::from_value(serde_json::json!({"mac":"00:00:00:00:00:01","name":"s"}))
                 .unwrap()
         };
-        let mut status = Dhcpv4AssignStatus::from_config_and_devices(&config, vec![d]);
+        let mut status = Dhcpv4AssignState::from_config_and_devices(&config, vec![d]);
 
         let old_opts = status.per_mac_options.get(&mac).unwrap().custom_options.clone();
         assert_eq!(old_opts.len(), 1);
@@ -872,7 +872,7 @@ mod tests {
             ..serde_json::from_value(serde_json::json!({"mac":"00:00:00:00:00:01","name":"s"}))
                 .unwrap()
         };
-        let mut status = Dhcpv4AssignStatus::from_config_and_devices(&config, vec![d]);
+        let mut status = Dhcpv4AssignState::from_config_and_devices(&config, vec![d]);
 
         sleep(Duration::from_secs(1));
         assert!(status.clean_expire_ip().is_empty(), "should report no cleanup needed");

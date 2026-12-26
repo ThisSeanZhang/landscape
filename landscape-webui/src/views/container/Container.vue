@@ -30,7 +30,7 @@ import type {
   ContainerImageSummary,
   ContainerNetwork,
   ContainerRegistry,
-  ContainerRunStatus,
+  ContainerPhase,
 } from "@landscape-router/types/api/schemas";
 import {
   AddIcon,
@@ -253,7 +253,7 @@ onBeforeUnmount(() => {
 });
 
 function statusTagType(
-  status: ContainerRunStatus,
+  status: ContainerPhase,
 ): "success" | "warning" | "info" | "default" {
   switch (status) {
     case "running":
@@ -269,7 +269,7 @@ function statusTagType(
   }
 }
 
-function isContainerActive(status: ContainerRunStatus): boolean {
+function isContainerActive(status: ContainerPhase): boolean {
   return (
     status === "running" ||
     status === "restarting" ||

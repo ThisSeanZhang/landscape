@@ -12,7 +12,7 @@ use landscape_common::{
     system::config::TimeRuntimeConfig,
     system::time::{
         TimeSyncError,
-        time_sync::{TimeSyncAction, TimeSyncSource, TimeSyncStage, TimeSyncStatus},
+        time_sync::{TimeSyncAction, TimeSyncPhase, TimeSyncSource, TimeSyncStatus},
     },
     utils::time::now_ms,
 };
@@ -99,7 +99,7 @@ impl SyncTimeService {
                 enabled,
                 running: true,
                 current_source: TimeSyncSource::System,
-                sync_stage: TimeSyncStage::Startup,
+                sync_stage: TimeSyncPhase::Startup,
                 last_action: TimeSyncAction::Startup,
                 ..Default::default()
             }),
@@ -202,7 +202,7 @@ fn record_disabled_status(status: &StatusRef) {
         next.enabled = false;
         next.running = true;
         next.current_source = TimeSyncSource::System;
-        next.sync_stage = TimeSyncStage::Disabled;
+        next.sync_stage = TimeSyncPhase::Disabled;
         next.last_action = TimeSyncAction::Disabled;
         next.last_server = None;
         next.last_offset_ms = None;
@@ -235,7 +235,7 @@ fn record_ntp_success(
         next.enabled = true;
         next.running = true;
         next.current_source = TimeSyncSource::Ntp;
-        next.sync_stage = if is_initial { TimeSyncStage::Initial } else { TimeSyncStage::Steady };
+        next.sync_stage = if is_initial { TimeSyncPhase::Initial } else { TimeSyncPhase::Steady };
         next.last_action = action;
         next.last_attempt_at = Some(attempt_at);
         next.last_success_at = Some(attempt_at);
@@ -260,7 +260,7 @@ fn record_ntp_error(
         next.enabled = true;
         next.running = true;
         next.current_source = TimeSyncSource::System;
-        next.sync_stage = TimeSyncStage::Fallback;
+        next.sync_stage = TimeSyncPhase::Fallback;
         next.last_action = TimeSyncAction::FallbackSystem;
         next.last_attempt_at = Some(attempt_at);
         next.last_error = Some(error.to_string());
@@ -280,7 +280,7 @@ fn record_ntp_set_failure(
         next.enabled = true;
         next.running = true;
         next.current_source = TimeSyncSource::System;
-        next.sync_stage = TimeSyncStage::Error;
+        next.sync_stage = TimeSyncPhase::Error;
         next.last_action = TimeSyncAction::NtpSetFailed;
         next.last_attempt_at = Some(attempt_at);
         // The query succeeded but the clock was not stepped, so this is not a

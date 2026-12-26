@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use landscape_common::domain::wan::link::{GatewayArpTarget, GatewayNsTarget, LinkState};
+use landscape_common::domain::wan::link::{GatewayArpTarget, GatewayNsTarget, WanLinkState};
 use landscape_common::net::MacAddr;
 use landscape_ebpf::chain::wan_ctrl::{CtrlKind, VlanEncap};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
@@ -205,7 +205,7 @@ impl VlanKernelNeighHandle {
 
 async fn run_vlan_arp_ndp_responder(
     dataplane: Arc<WanLinkDataplane>,
-    mut state_rx: watch::Receiver<LinkState>,
+    mut state_rx: watch::Receiver<WanLinkState>,
 ) {
     if dataplane.vlan().layers() == 0 {
         std::future::pending::<()>().await;
@@ -284,7 +284,7 @@ async fn run_vlan_arp_ndp_responder(
 
 pub(super) async fn run(
     dataplane: Arc<WanLinkDataplane>,
-    state_rx: watch::Receiver<LinkState>,
+    state_rx: watch::Receiver<WanLinkState>,
     stop: CancellationToken,
 ) {
     let vlan_tagged = dataplane.vlan().layers() > 0;

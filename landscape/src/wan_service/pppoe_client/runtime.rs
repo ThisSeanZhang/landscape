@@ -14,8 +14,8 @@ use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, PppoeRuntime, SessionAccess, SessionIface, SessionRuntime, WanUpstreamDns,
-    swap_if_changed,
+    PppoePhase, WanLinkStateHandle, WanSessionAccess, WanSessionIface, WanSessionStatus,
+    WanUpstreamDns, swap_if_changed,
 };
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_common::utils::time::now_ms;
@@ -263,7 +263,7 @@ pub(crate) fn spawn_carrier_recovery_watcher(
 
 async fn shutdown_session(
     session_handle: &mut Option<SessionHandle>,
-    session: Option<&LinkStateHandle>,
+    session: Option<&WanLinkStateHandle>,
 ) {
     if let Some(session) = session {
         session.drain_session().await;
@@ -277,8 +277,8 @@ pub async fn run(
     config: PPPoEClientConfig,
     status_rx: ServiceHandle,
     dataplane: Arc<WanLinkDataplane>,
-    session: Option<LinkStateHandle>,
-    session_runtime: Arc<ArcSwap<SessionRuntime>>,
+    session: Option<WanLinkStateHandle>,
+    session_runtime: Arc<ArcSwap<WanSessionStatus>>,
     native_sessions: super::NativeSessions,
 ) {
     status_rx.just_change_status(ServiceStatus::Staring);
@@ -292,7 +292,7 @@ pub async fn run(
             iface_name = %config.iface_name,
             "PPPoE eBPF channel created fail"
         );
-        swap_if_changed(&session_runtime, SessionRuntime::Stopped);
+        swap_if_changed(&session_runtime, WanSessionStatus::Stopped);
         status_rx.just_change_status(ServiceStatus::Failed);
         return;
     };
@@ -323,7 +323,7 @@ pub async fn run(
             let delay = compute_redial_backoff(config.redial_backoff_base_secs, retry_count);
             swap_if_changed(
                 &session_runtime,
-                SessionRuntime::Pppoe(PppoeRuntime::RedialBackoff {
+                WanSessionStatus::Pppoe(PppoePhase::RedialBackoff {
                     retry_count,
                     retry_in_secs: delay.as_secs(),
                 }),
@@ -380,7 +380,7 @@ pub async fn run(
         rx.drain_session();
         let mut link = PppoeLink::new();
 
-        swap_if_changed(&session_runtime, SessionRuntime::Pppoe(PppoeRuntime::Dialing));
+        swap_if_changed(&session_runtime, WanSessionStatus::Pppoe(PppoePhase::Dialing));
         // Lock the carrier sequence baseline before starting the dial round so
         // any LOWER_UP recovery observed during discovery/LCP is never discarded
         // when transitioning into wait_redial_backoff.
@@ -415,7 +415,7 @@ pub async fn run(
                             );
                             swap_if_changed(
                                 &session_runtime,
-                                SessionRuntime::Pppoe(PppoeRuntime::Negotiating),
+                                WanSessionStatus::Pppoe(PppoePhase::Negotiating),
                             );
                         }
                         Ok(Transition::Down) => {
@@ -424,7 +424,7 @@ pub async fn run(
                             tracing::info!(iface = %config.iface_name, sid = ctx.session_id, "restarting PPP negotiation");
                             swap_if_changed(
                                 &session_runtime,
-                                SessionRuntime::Pppoe(PppoeRuntime::Negotiating),
+                                WanSessionStatus::Pppoe(PppoePhase::Negotiating),
                             );
                             if session_handle.is_some() {
                                 shutdown_session(&mut session_handle, session.as_ref()).await;
@@ -447,7 +447,7 @@ pub async fn run(
                             retry_count = 0;
                             swap_if_changed(
                                 &session_runtime,
-                                SessionRuntime::Pppoe(PppoeRuntime::Online {
+                                WanSessionStatus::Pppoe(PppoePhase::Online {
                                     local_ip: nego_result.client_ip,
                                     peer_ip: nego_result.server_ip,
                                     primary_dns: nego_result.primary_dns,
@@ -458,13 +458,13 @@ pub async fn run(
                             );
                             if let Some(session) = session.as_ref() {
                                 session.session_up_with_dns(
-                                    SessionIface::new(
+                                    WanSessionIface::new(
                                         config.index,
                                         config.iface_name.clone(),
                                         Some(config.iface_mac),
                                     )
                                     .with_ppp(
-                                        SessionAccess::NativePppoe,
+                                        WanSessionAccess::NativePppoe,
                                         nego_result.client_ip,
                                         nego_result.server_ip,
                                     )
@@ -517,7 +517,7 @@ pub async fn run(
             || (was_online && matches!(err, PppoeError::ChannelClosed));
         retry_count += 1;
     }
-    swap_if_changed(&session_runtime, SessionRuntime::Stopped);
+    swap_if_changed(&session_runtime, WanSessionStatus::Stopped);
 }
 
 /// Free a PPPoE session confirmed by PADS when the LCP phase ends before

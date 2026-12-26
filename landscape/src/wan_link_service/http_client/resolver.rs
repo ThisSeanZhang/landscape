@@ -9,7 +9,7 @@ use std::time::Duration;
 use hickory_proto::op::{Message, MessageType, Query, ResponseCode};
 use hickory_proto::rr::{DNSClass, Name, RData, RecordType};
 use landscape_common::domain::wan::link::{
-    LinkState, LinkStateHandle, SessionState, WanUpstreamDns,
+    WanLinkState, WanLinkStateHandle, WanSessionState, WanUpstreamDns,
 };
 use socket2::{Domain, SockRef, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -25,7 +25,7 @@ const MAX_CNAME_HOPS: usize = 8;
 /// Verifies that a link-bound client still matches the live WAN session.
 #[derive(Clone)]
 pub(super) struct SessionGuard {
-    state: watch::Receiver<LinkState>,
+    state: watch::Receiver<WanLinkState>,
     epoch: u64,
     v4_lease_generation: u64,
     binding: Arc<WanSocketBinding>,
@@ -33,8 +33,8 @@ pub(super) struct SessionGuard {
 
 impl SessionGuard {
     pub(super) fn new(
-        link: &LinkStateHandle,
-        session: &SessionState,
+        link: &WanLinkStateHandle,
+        session: &WanSessionState,
         binding: Arc<WanSocketBinding>,
     ) -> Self {
         Self {
@@ -77,7 +77,7 @@ impl SessionGuard {
 /// Selects one DNS source per lookup, in order of preference: client override,
 /// live WAN session, optionally system. A failed lookup never switches sources.
 pub struct WanLinkResolver {
-    state: watch::Receiver<LinkState>,
+    state: watch::Receiver<WanLinkState>,
     epoch: u64,
     v4_lease_generation: u64,
     dns_servers: Vec<Ipv4Addr>,
@@ -87,7 +87,7 @@ pub struct WanLinkResolver {
 
 impl WanLinkResolver {
     /// Use the same session snapshot as the socket binding.
-    pub fn new(link: &LinkStateHandle, session: &SessionState) -> Self {
+    pub fn new(link: &WanLinkStateHandle, session: &WanSessionState) -> Self {
         Self {
             state: link.subscribe(),
             epoch: session.epoch,

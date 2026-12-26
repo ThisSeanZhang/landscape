@@ -12,7 +12,7 @@ use landscape_core::pd_prefix::IAPrefixMap;
 
 use super::*;
 
-fn make_full_status() -> Ipv6ServerStatus {
+fn make_full_status() -> Ipv6ServerState {
     let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
@@ -27,12 +27,8 @@ fn make_full_status() -> Ipv6ServerStatus {
         valid_lifetime: 7200,
     };
 
-    let mut status = Ipv6ServerStatus::new(
-        Some(na_config),
-        Some(pd_config),
-        vec![],
-        mpsc::unbounded_channel().0,
-    );
+    let mut status =
+        Ipv6ServerState::new(Some(na_config), Some(pd_config), vec![], mpsc::unbounded_channel().0);
 
     let groups = vec![LanPrefixGroupConfig {
         group_id: "default".into(),

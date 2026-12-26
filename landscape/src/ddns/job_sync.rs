@@ -5,7 +5,7 @@ use landscape_common::concurrency::task_label;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::cert::order::DnsProviderConfig;
 use landscape_common::domain::ddns::{
-    DdnsJob, DdnsJobRuntime, DdnsJobStatus, DdnsRecordRuntime, DdnsRuntimeReason, DdnsSource,
+    DdnsJob, DdnsJobStatus, DdnsRecordStatus, DdnsSource, DdnsSyncReason, DdnsSyncStatus,
     DdnsTaskPhase, IpFamily,
 };
 use landscape_common::domain::lan::ipv6::{combine_ipv6_prefix_suffix, extract_ipv6_suffix};
@@ -25,8 +25,8 @@ use super::runtime_state::{
 };
 
 struct ResolveRecordIpError {
-    status: DdnsJobStatus,
-    reason: DdnsRuntimeReason,
+    status: DdnsSyncStatus,
+    reason: DdnsSyncReason,
     detail: String,
     retryable: bool,
     next_retry_at: Option<f64>,
@@ -141,9 +141,9 @@ impl DdnsService {
                     family_runtime.last_sync_at = Some(now);
                     apply_family_runtime_state(
                         family_runtime,
-                        DdnsJobStatus::Idle,
-                        DdnsRuntimeReason::Disabled,
-                        Some(runtime_message_for_reason(DdnsRuntimeReason::Disabled).to_string()),
+                        DdnsSyncStatus::Idle,
+                        DdnsSyncReason::Disabled,
+                        Some(runtime_message_for_reason(DdnsSyncReason::Disabled).to_string()),
                         None,
                         false,
                         None,
@@ -159,7 +159,7 @@ impl DdnsService {
                     family_runtime.last_sync_at = Some(now);
                     apply_family_runtime_state(
                         family_runtime,
-                        DdnsJobStatus::Error,
+                        DdnsSyncStatus::Error,
                         reason,
                         Some(runtime_message_for_reason(reason).to_string()),
                         Some(e),
@@ -177,7 +177,7 @@ impl DdnsService {
         &self,
         job: &DdnsJob,
         cancel: &CancellationToken,
-    ) -> DdnsJobRuntime {
+    ) -> DdnsJobStatus {
         let mut runtime = {
             let current = self.runtime.read().await.get(&job.id).cloned();
             build_job_runtime(job, current)
@@ -190,7 +190,7 @@ impl DdnsService {
             Ok(None) => {
                 apply_job_error(
                     &mut runtime,
-                    DdnsRuntimeReason::ProviderProfileMissing,
+                    DdnsSyncReason::ProviderProfileMissing,
                     "DNS provider profile not found".to_string(),
                     false,
                     None,
@@ -200,7 +200,7 @@ impl DdnsService {
             Err(e) => {
                 apply_job_error(
                     &mut runtime,
-                    DdnsRuntimeReason::UnknownError,
+                    DdnsSyncReason::UnknownError,
                     e.to_string(),
                     false,
                     None,
@@ -230,8 +230,8 @@ impl DdnsService {
                         if family_runtime.last_published_ips.is_empty() {
                             apply_family_runtime_state(
                                 family_runtime,
-                                DdnsJobStatus::Idle,
-                                DdnsRuntimeReason::Disabled,
+                                DdnsSyncStatus::Idle,
+                                DdnsSyncReason::Disabled,
                                 None,
                                 None,
                                 false,
@@ -267,10 +267,10 @@ impl DdnsService {
                             family_runtime.last_published_ips.clear();
                             apply_family_runtime_state(
                                 family_runtime,
-                                DdnsJobStatus::Idle,
-                                DdnsRuntimeReason::Disabled,
+                                DdnsSyncStatus::Idle,
+                                DdnsSyncReason::Disabled,
                                 Some(
-                                    runtime_message_for_reason(DdnsRuntimeReason::Disabled)
+                                    runtime_message_for_reason(DdnsSyncReason::Disabled)
                                         .to_string(),
                                 ),
                                 None,
@@ -283,7 +283,7 @@ impl DdnsService {
                             let (reason, retryable) = classify_provider_error(&e);
                             apply_family_runtime_state(
                                 family_runtime,
-                                DdnsJobStatus::Error,
+                                DdnsSyncStatus::Error,
                                 reason,
                                 Some(runtime_message_for_reason(reason).to_string()),
                                 Some(e),
@@ -304,12 +304,9 @@ impl DdnsService {
                     };
                     apply_family_runtime_state(
                         family_runtime,
-                        DdnsJobStatus::Idle,
-                        DdnsRuntimeReason::NotConfigured,
-                        Some(
-                            runtime_message_for_reason(DdnsRuntimeReason::NotConfigured)
-                                .to_string(),
-                        ),
+                        DdnsSyncStatus::Idle,
+                        DdnsSyncReason::NotConfigured,
+                        Some(runtime_message_for_reason(DdnsSyncReason::NotConfigured).to_string()),
                         None,
                         false,
                         None,
@@ -380,8 +377,8 @@ impl DdnsService {
                             && !addr.is_unique_local()
                         {
                             last_error = Some(ResolveRecordIpError {
-                                status: DdnsJobStatus::Idle,
-                                reason: DdnsRuntimeReason::WaitingWanIp,
+                                status: DdnsSyncStatus::Idle,
+                                reason: DdnsSyncReason::WaitingWanIp,
                                 detail: format!(
                                     "WAN interface '{iface_name}' IPv6 address is link-local, waiting for a global/unique-local address"
                                 ),
@@ -393,8 +390,8 @@ impl DdnsService {
                         return Ok(limit_ips(vec![route.iface_ip], limit));
                     }
                     last_error = Some(ResolveRecordIpError {
-                        status: DdnsJobStatus::Idle,
-                        reason: DdnsRuntimeReason::WaitingWanIp,
+                        status: DdnsSyncStatus::Idle,
+                        reason: DdnsSyncReason::WaitingWanIp,
                         detail: format!("WAN route for interface '{iface_name}' is not ready yet"),
                         retryable: true,
                         next_retry_at: Some(ts + DDNS_RETRY_INTERVAL_SECS as f64),
@@ -417,8 +414,8 @@ impl DdnsService {
                                     .collect(),
                                 None => {
                                     last_error = Some(ResolveRecordIpError {
-                                        status: DdnsJobStatus::Idle,
-                                        reason: DdnsRuntimeReason::WaitingLanDeviceIp,
+                                        status: DdnsSyncStatus::Idle,
+                                        reason: DdnsSyncReason::WaitingLanDeviceIp,
                                         detail: format!(
                                             "waiting for device {device_id} IPv6 address assignment"
                                         ),
@@ -433,8 +430,8 @@ impl DdnsService {
                                 Some(p) => p,
                                 None => {
                                     last_error = Some(ResolveRecordIpError {
-                                        status: DdnsJobStatus::Idle,
-                                        reason: DdnsRuntimeReason::WaitingWanPdPrefix,
+                                        status: DdnsSyncStatus::Idle,
+                                        reason: DdnsSyncReason::WaitingWanPdPrefix,
                                         detail: format!(
                                             "waiting for WAN link {wan_pd_link_id} PD prefix delegation"
                                         ),
@@ -462,8 +459,8 @@ impl DdnsService {
 
                             if result.is_empty() {
                                 last_error = Some(ResolveRecordIpError {
-                                    status: DdnsJobStatus::Idle,
-                                    reason: DdnsRuntimeReason::WaitingLanDeviceIp,
+                                    status: DdnsSyncStatus::Idle,
+                                    reason: DdnsSyncReason::WaitingLanDeviceIp,
                                     detail: format!(
                                         "device {device_id} has no usable (non-link-local) IPv6 address"
                                     ),
@@ -482,8 +479,8 @@ impl DdnsService {
                                 .and_then(|entry| entry.ipv4);
                             let Some(ipv4) = ipv4 else {
                                 last_error = Some(ResolveRecordIpError {
-                                    status: DdnsJobStatus::Idle,
-                                    reason: DdnsRuntimeReason::WaitingLanDeviceIp,
+                                    status: DdnsSyncStatus::Idle,
+                                    reason: DdnsSyncReason::WaitingLanDeviceIp,
                                     detail: format!(
                                         "waiting for device {device_id} IPv4 address assignment"
                                     ),
@@ -501,8 +498,8 @@ impl DdnsService {
         }
 
         Err(last_error.unwrap_or_else(|| ResolveRecordIpError {
-            status: DdnsJobStatus::Error,
-            reason: DdnsRuntimeReason::NoMatchingSource,
+            status: DdnsSyncStatus::Error,
+            reason: DdnsSyncReason::NoMatchingSource,
             detail: format!("no matching DDNS source found for {:?}", wanted_family),
             retryable: false,
             next_retry_at: None,
@@ -514,7 +511,7 @@ impl DdnsService {
         &self,
         provider: &DnsProviderConfig,
         zone_name: &str,
-        record: &mut DdnsRecordRuntime,
+        record: &mut DdnsRecordStatus,
         family: IpFamily,
         current_ips: Result<Vec<IpAddr>, ResolveRecordIpError>,
         ttl: Option<u32>,
@@ -526,7 +523,7 @@ impl DdnsService {
             IpFamily::Ipv6 => &mut record.ipv6,
         };
         let last_sync_before = family_runtime.last_sync_at;
-        let was_success = family_runtime.status == DdnsJobStatus::Success;
+        let was_success = family_runtime.status == DdnsSyncStatus::Success;
         let is_initial_publish = family_runtime.last_published_ips.is_empty();
         family_runtime.last_sync_at = Some(ts);
 
@@ -534,7 +531,7 @@ impl DdnsService {
             Ok(ips) => ips,
             Err(issue) => {
                 let last_error =
-                    if issue.status == DdnsJobStatus::Error { Some(issue.detail) } else { None };
+                    if issue.status == DdnsSyncStatus::Error { Some(issue.detail) } else { None };
                 apply_family_runtime_state(
                     family_runtime,
                     issue.status,
@@ -558,9 +555,9 @@ impl DdnsService {
         {
             apply_family_runtime_state(
                 family_runtime,
-                DdnsJobStatus::Success,
-                DdnsRuntimeReason::UpToDate,
-                Some(runtime_message_for_reason(DdnsRuntimeReason::UpToDate).to_string()),
+                DdnsSyncStatus::Success,
+                DdnsSyncReason::UpToDate,
+                Some(runtime_message_for_reason(DdnsSyncReason::UpToDate).to_string()),
                 None,
                 false,
                 None,
@@ -573,9 +570,9 @@ impl DdnsService {
                 family_runtime.last_published_ips = current_ips;
                 apply_family_runtime_state(
                     family_runtime,
-                    DdnsJobStatus::Success,
-                    DdnsRuntimeReason::Published,
-                    Some(runtime_message_for_reason(DdnsRuntimeReason::Published).to_string()),
+                    DdnsSyncStatus::Success,
+                    DdnsSyncReason::Published,
+                    Some(runtime_message_for_reason(DdnsSyncReason::Published).to_string()),
                     None,
                     false,
                     None,
@@ -590,7 +587,7 @@ impl DdnsService {
                 };
                 apply_family_runtime_state(
                     family_runtime,
-                    DdnsJobStatus::Error,
+                    DdnsSyncStatus::Error,
                     reason,
                     Some(runtime_message_for_reason(reason).to_string()),
                     Some(e),

@@ -9,7 +9,7 @@ use landscape_common::database::store::WriteMode;
 use landscape_common::system::container::{
     Container, ContainerApiError, ContainerDetail, ContainerFileListResp, ContainerFilePreviewResp,
     ContainerImagePullReq, ContainerImageSummary, ContainerImageTask, ContainerInspect,
-    ContainerLogsResp, ContainerNetwork, ContainerRegistry, ContainerRuntimeState,
+    ContainerLogsResp, ContainerNetwork, ContainerRegistry, ContainerStatus,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use utoipa_axum::router::OpenApiRouter;
@@ -164,12 +164,12 @@ async fn delete_container(
     summary = "Start a native container",
     operation_id = "start_native_container",
     params(("id" = Uuid, Path, description = "Container ID")),
-    responses((status = 200, description = "Success", body = CommonApiResp<ContainerRuntimeState>))
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerStatus>))
 )]
 async fn start_container(
     State(state): State<LandscapeApp>,
     Path(id): Path<Uuid>,
-) -> LandscapeApiResult<ContainerRuntimeState> {
+) -> LandscapeApiResult<ContainerStatus> {
     let runtime = state.container_service.start_container(id).await?;
     LandscapeApiResp::success(runtime)
 }
@@ -198,12 +198,12 @@ async fn stop_container(
     summary = "Restart a native container",
     operation_id = "restart_container",
     params(("id" = Uuid, Path, description = "Container ID")),
-    responses((status = 200, description = "Success", body = CommonApiResp<ContainerRuntimeState>))
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerStatus>))
 )]
 async fn restart_container(
     State(state): State<LandscapeApp>,
     Path(id): Path<Uuid>,
-) -> LandscapeApiResult<ContainerRuntimeState> {
+) -> LandscapeApiResult<ContainerStatus> {
     let runtime = state.container_service.restart_container(id).await?;
     LandscapeApiResp::success(runtime)
 }
@@ -224,13 +224,13 @@ struct ResetRootfsQuery {
         ("id" = Uuid, Path, description = "Container ID"),
         ("restart" = Option<bool>, Query, description = "Start the container again after wiping its writable layer")
     ),
-    responses((status = 200, description = "Success", body = CommonApiResp<ContainerRuntimeState>))
+    responses((status = 200, description = "Success", body = CommonApiResp<ContainerStatus>))
 )]
 async fn reset_container_rootfs(
     State(state): State<LandscapeApp>,
     Path(id): Path<Uuid>,
     Query(query): Query<ResetRootfsQuery>,
-) -> LandscapeApiResult<ContainerRuntimeState> {
+) -> LandscapeApiResult<ContainerStatus> {
     let runtime = state.container_service.reset_container_rootfs(id, query.restart).await?;
     LandscapeApiResp::success(runtime)
 }

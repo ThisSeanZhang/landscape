@@ -16,7 +16,7 @@ pub struct IpcpResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SessionAccess {
+pub enum WanSessionAccess {
     #[default]
     Ethernet,
     Pppd,
@@ -25,8 +25,8 @@ pub enum SessionAccess {
 
 /// The interface a link's sections operate on: attach iface or ppp device.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SessionIface {
-    pub access: SessionAccess,
+pub struct WanSessionIface {
+    pub access: WanSessionAccess,
     pub ipcp: Option<IpcpResult>,
     pub ifindex: u32,
     pub iface_name: String,
@@ -38,10 +38,10 @@ pub struct SessionIface {
     pub mtu: Option<u16>,
 }
 
-impl SessionIface {
+impl WanSessionIface {
     pub fn new(ifindex: u32, iface_name: impl Into<String>, mac: Option<MacAddr>) -> Self {
         Self {
-            access: SessionAccess::Ethernet,
+            access: WanSessionAccess::Ethernet,
             ipcp: None,
             ifindex,
             iface_name: iface_name.into(),
@@ -51,14 +51,14 @@ impl SessionIface {
         }
     }
 
-    pub fn with_ppp(mut self, access: SessionAccess, local: Ipv4Addr, peer: Ipv4Addr) -> Self {
+    pub fn with_ppp(mut self, access: WanSessionAccess, local: Ipv4Addr, peer: Ipv4Addr) -> Self {
         self.access = access;
         self.ipcp = Some(IpcpResult { local, peer });
         self
     }
 
     pub fn ipv6_ready(&self) -> bool {
-        self.access != SessionAccess::NativePppoe || self.v6_linklocal.is_some()
+        self.access != WanSessionAccess::NativePppoe || self.v6_linklocal.is_some()
     }
 
     pub fn with_v6_linklocal(mut self, addr: Option<Ipv6Addr>) -> Self {
@@ -162,22 +162,22 @@ pub struct WanIpv6Prefix {
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
-pub enum SessionPhase {
+pub enum WanSessionPhase {
     #[default]
     Down,
     /// `lease` is `Some` for v4 acquisition; PPP / PD-only anchors are `None`.
-    Up { iface: SessionIface, lease: Option<WanIpv4Lease> },
+    Up { iface: WanSessionIface, lease: Option<WanIpv4Lease> },
 }
 
-impl SessionPhase {
+impl WanSessionPhase {
     pub fn is_up(&self) -> bool {
-        matches!(self, SessionPhase::Up { .. })
+        matches!(self, WanSessionPhase::Up { .. })
     }
 
-    pub fn iface(&self) -> Option<&SessionIface> {
+    pub fn iface(&self) -> Option<&WanSessionIface> {
         match self {
-            SessionPhase::Down => None,
-            SessionPhase::Up { iface, .. } => Some(iface),
+            WanSessionPhase::Down => None,
+            WanSessionPhase::Up { iface, .. } => Some(iface),
         }
     }
 }
@@ -204,9 +204,9 @@ impl WanUpstreamDns {
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct SessionState {
+pub struct WanSessionState {
     pub upstream_dns: WanUpstreamDns,
-    pub phase: SessionPhase,
+    pub phase: WanSessionPhase,
     /// Prefix bound by PD. Kept outside `phase` so renewals do not bump `epoch`.
     pub v6_prefix: Option<WanIpv6Prefix>,
     /// WAN-side /128 (prefix + shared IID); `None` when not derivable.
@@ -217,17 +217,17 @@ pub struct SessionState {
     pub v4_lease_generation: u64,
 }
 
-impl SessionState {
+impl WanSessionState {
     pub fn is_up(&self) -> bool {
         self.phase.is_up()
     }
 
-    pub fn iface(&self) -> Option<&SessionIface> {
+    pub fn iface(&self) -> Option<&WanSessionIface> {
         self.phase.iface()
     }
 
     pub fn has_v4_lease(&self) -> bool {
-        matches!(self.phase, SessionPhase::Up { lease: Some(_), .. })
+        matches!(self.phase, WanSessionPhase::Up { lease: Some(_), .. })
     }
 
     pub fn has_v6_prefix(&self) -> bool {
@@ -240,38 +240,38 @@ impl SessionState {
 
     pub fn v4_ip(&self) -> Option<IpAddr> {
         match &self.phase {
-            SessionPhase::Up { lease: Some(lease), .. } => Some(IpAddr::V4(lease.ip)),
+            WanSessionPhase::Up { lease: Some(lease), .. } => Some(IpAddr::V4(lease.ip)),
             _ => None,
         }
     }
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct LinkState {
+pub struct WanLinkState {
     /// Physical attach interface; `None` while it is absent.
     pub carrier: Option<SysIface>,
     /// Each dependent holds a reader through cleanup. Session teardown
     /// drains those readers before releasing encapsulation and addresses.
     pub dependents: Arc<RwLock<()>>,
-    pub session: SessionState,
+    pub session: WanSessionState,
 }
 
 #[derive(Clone)]
-pub struct LinkStateHandle {
-    tx: watch::Sender<LinkState>,
+pub struct WanLinkStateHandle {
+    tx: watch::Sender<WanLinkState>,
 }
 
-impl LinkStateHandle {
-    pub fn new(carrier: Option<SysIface>) -> (Self, watch::Receiver<LinkState>) {
-        let (tx, rx) = watch::channel(LinkState { carrier, ..Default::default() });
+impl WanLinkStateHandle {
+    pub fn new(carrier: Option<SysIface>) -> (Self, watch::Receiver<WanLinkState>) {
+        let (tx, rx) = watch::channel(WanLinkState { carrier, ..Default::default() });
         (Self { tx }, rx)
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<LinkState> {
+    pub fn subscribe(&self) -> watch::Receiver<WanLinkState> {
         self.tx.subscribe()
     }
 
-    pub fn snapshot(&self) -> LinkState {
+    pub fn snapshot(&self) -> WanLinkState {
         self.tx.borrow().clone()
     }
 
@@ -294,26 +294,26 @@ impl LinkStateHandle {
 
     /// Publishes a session anchor. Lease-only
     /// changes restart just the `SessionAndLease` sections.
-    pub fn session_up(&self, iface: SessionIface, lease: Option<WanIpv4Lease>) {
+    pub fn session_up(&self, iface: WanSessionIface, lease: Option<WanIpv4Lease>) {
         self.session_up_with_dns(iface, lease, WanUpstreamDns::default());
     }
 
     pub fn session_up_with_dns(
         &self,
-        iface: SessionIface,
+        iface: WanSessionIface,
         lease: Option<WanIpv4Lease>,
         upstream_dns: WanUpstreamDns,
     ) {
         self.tx.send_if_modified(|state| {
             let reanchor = match &state.session.phase {
-                SessionPhase::Up { iface: old_iface, .. } => {
+                WanSessionPhase::Up { iface: old_iface, .. } => {
                     let mut old = old_iface.clone();
                     old.ipcp = iface.ipcp;
                     old != iface
                 }
-                SessionPhase::Down => false,
+                WanSessionPhase::Down => false,
             };
-            let new_phase = SessionPhase::Up { iface, lease };
+            let new_phase = WanSessionPhase::Up { iface, lease };
             if state.session.phase == new_phase && state.session.upstream_dns == upstream_dns {
                 return false;
             }
@@ -344,7 +344,7 @@ impl LinkStateHandle {
     /// IPCP DNS belongs to the PPP session and survives IPv4 section restarts.
     pub fn set_v4_lease_with_dns(&self, value: Option<WanIpv4Lease>, dns: WanUpstreamDns) {
         self.tx.send_if_modified(|state| {
-            let SessionPhase::Up { lease, iface } = &mut state.session.phase else {
+            let WanSessionPhase::Up { lease, iface } = &mut state.session.phase else {
                 return false;
             };
             if value.is_some_and(|lease| lease.ifindex != iface.ifindex) {
@@ -376,7 +376,7 @@ impl LinkStateHandle {
                 return false;
             }
             state.session.epoch = state.session.epoch.wrapping_add(1);
-            state.session.phase = SessionPhase::Down;
+            state.session.phase = WanSessionPhase::Down;
             state.session.upstream_dns = WanUpstreamDns::default();
             state.session.v6_prefix = None;
             state.session.wan_v6_addr = None;
@@ -416,8 +416,8 @@ impl LinkStateHandle {
 mod tests {
     use super::*;
 
-    fn iface() -> SessionIface {
-        SessionIface::new(3, "eth0", None)
+    fn iface() -> WanSessionIface {
+        WanSessionIface::new(3, "eth0", None)
     }
 
     fn lease(ip: [u8; 4]) -> WanIpv4Lease {
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn dns_only_updates_notify_without_reanchoring() {
-        let (link, mut rx) = LinkStateHandle::new(None);
+        let (link, mut rx) = WanLinkStateHandle::new(None);
         let lease = lease([10, 0, 0, 2]);
         link.session_up(iface(), Some(lease));
         let epoch = rx.borrow_and_update().session.epoch;
@@ -439,13 +439,13 @@ mod tests {
         assert_eq!(rx.borrow_and_update().session.epoch, epoch);
         link.set_v4_lease_with_dns(Some(lease), dns);
         assert!(!rx.has_changed().unwrap());
-        link.session_up(SessionIface::new(7, "other", None), None);
+        link.session_up(WanSessionIface::new(7, "other", None), None);
         assert!(rx.borrow().session.upstream_dns.ipv4.is_empty());
     }
 
     #[test]
     fn v4_generation_tracks_lease_continuity_independently_of_dns_and_epoch() {
-        let (link, _) = LinkStateHandle::new(None);
+        let (link, _) = WanLinkStateHandle::new(None);
         let a = Some(lease([192, 0, 2, 1]));
         let b = Some(lease([192, 0, 2, 2]));
         link.session_up(iface(), a);
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn epoch_tracks_anchor_identity_not_lease() {
-        let (handle, rx) = LinkStateHandle::new(None);
+        let (handle, rx) = WanLinkStateHandle::new(None);
         assert_eq!(rx.borrow().session.epoch, 0);
         assert!(!rx.borrow().session.is_up());
 
@@ -490,14 +490,14 @@ mod tests {
         assert_eq!(rx.borrow().session.epoch, 1);
 
         // Re-anchor (Up -> Up with a different iface): bump.
-        let other = SessionIface::new(7, "eth1", None);
+        let other = WanSessionIface::new(7, "eth1", None);
         handle.session_up(other, Some(WanIpv4Lease::new(7, Ipv4Addr::new(10, 0, 0, 4))));
         assert_eq!(rx.borrow().session.epoch, 2);
     }
 
     #[test]
     fn up_without_lease_is_not_a_lease() {
-        let (handle, rx) = LinkStateHandle::new(None);
+        let (handle, rx) = WanLinkStateHandle::new(None);
         handle.session_up(iface(), None);
         let snapshot = rx.borrow().clone();
         assert!(snapshot.session.is_up());
@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn v6_prefix_updates_do_not_bump_epoch() {
-        let (handle, rx) = LinkStateHandle::new(None);
+        let (handle, rx) = WanLinkStateHandle::new(None);
         handle.session_up(iface(), None);
         let epoch = rx.borrow().session.epoch;
 
@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn wan_v6_addr_change_alone_notifies() {
-        let (handle, rx) = LinkStateHandle::new(None);
+        let (handle, rx) = WanLinkStateHandle::new(None);
         handle.session_up(iface(), None);
         handle.set_v6_prefix(v6_prefix(1), Some(wan_addr(1)));
 
@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn session_transitions_clear_v6_prefix() {
-        let (handle, rx) = LinkStateHandle::new(None);
+        let (handle, rx) = WanLinkStateHandle::new(None);
         handle.session_up(iface(), None);
         handle.set_v6_prefix(v6_prefix(1), Some(wan_addr(1)));
 
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(rx.borrow().session.wan_v6_addr(), Some(wan_addr(1)));
 
         // Re-anchor (epoch bump) drops the stale lease.
-        let other = SessionIface::new(7, "eth1", None);
+        let other = WanSessionIface::new(7, "eth1", None);
         handle.session_up(other, None);
         assert!(!rx.borrow().session.has_v6_prefix());
         assert_eq!(rx.borrow().session.wan_v6_addr(), None);
@@ -582,7 +582,7 @@ mod tests {
 
     #[tokio::test]
     async fn drain_withdraws_both_families_before_releasing_encapsulation() {
-        let (handle, rx) = LinkStateHandle::new(None);
+        let (handle, rx) = WanLinkStateHandle::new(None);
         handle.session_up(iface(), Some(lease([10, 0, 0, 2])));
         handle.set_v6_prefix(v6_prefix(1), Some(wan_addr(1)));
         let reader = handle.snapshot().dependents.read_owned().await;

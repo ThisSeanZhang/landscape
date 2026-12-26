@@ -6,7 +6,7 @@ import { get_route_status } from "@/api/network/route/status";
 import { WanLink } from "@/lib/network/wan/wan_link";
 import type {
   RouteStatusView,
-  WanLinkHealthState,
+  WanLinkHealthStatus,
   WanLinkStatus,
 } from "@landscape-router/types/api/schemas";
 import { defineStore } from "pinia";
@@ -24,8 +24,8 @@ export const useWanLinkStore = defineStore("wan_link", () => {
     new Map<string, WanLinkStatus>(),
   );
   const routeStatus = ref<RouteStatusView>();
-  const health = ref<Map<string, WanLinkHealthState>>(
-    new Map<string, WanLinkHealthState>(),
+  const health = ref<Map<string, WanLinkHealthStatus>>(
+    new Map<string, WanLinkHealthStatus>(),
   );
 
   async function UPDATE_INFO() {
@@ -46,7 +46,7 @@ export const useWanLinkStore = defineStore("wan_link", () => {
     }
     if (route_result !== undefined) {
       routeStatus.value = route_result;
-      const health_map = new Map<string, WanLinkHealthState>();
+      const health_map = new Map<string, WanLinkHealthStatus>();
       for (const entry of [
         ...(route_result.ipv4_wan ?? []),
         ...(route_result.ipv6_wan ?? []),
@@ -125,7 +125,7 @@ export const useWanLinkStore = defineStore("wan_link", () => {
   /** Health-check verdict of a link, reported through its WAN routes. */
   function GET_HEALTH_BY_ID(
     id: string | undefined,
-  ): ComputedRef<WanLinkHealthState | undefined> {
+  ): ComputedRef<WanLinkHealthStatus | undefined> {
     return computed(() =>
       id === undefined ? undefined : health.value.get(id),
     );

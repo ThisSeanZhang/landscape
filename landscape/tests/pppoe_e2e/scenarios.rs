@@ -74,9 +74,9 @@ async fn basic_connect_and_stop() {
         .await
         .expect("client should reach Running after full negotiation");
 
-    use landscape_common::domain::wan::link::{PppoeRuntime, SessionRuntime};
+    use landscape_common::domain::wan::link::{PppoePhase, WanSessionStatus};
     let runtime = client.runtime.load_full();
-    let SessionRuntime::Pppoe(PppoeRuntime::Online { primary_dns, secondary_dns, .. }) = &*runtime
+    let WanSessionStatus::Pppoe(PppoePhase::Online { primary_dns, secondary_dns, .. }) = &*runtime
     else {
         panic!("expected an online PPPoE session");
     };

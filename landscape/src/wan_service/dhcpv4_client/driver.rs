@@ -1,7 +1,7 @@
 use arc_swap::ArcSwap;
 use landscape_common::LANDSCAPE_DEFAULE_DHCP_V4_SERVER_PORT;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, WanIpv4Lease, WanIpv4Runtime, WanUpstreamDns, swap_if_changed,
+    WanIpv4Lease, WanIpv4Status, WanLinkStateHandle, WanUpstreamDns, swap_if_changed,
 };
 use landscape_common::net_proto::udp::dhcp::{Dhcpv4Message, Dhcpv4Option, Dhcpv4OptionCode};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -99,8 +99,8 @@ pub(crate) async fn run_with<IO, OPS>(
     config: Dhcpv4ClientServiceRuntimeConfig,
     mut io: IO,
     mut ops: OPS,
-    session: Option<LinkStateHandle>,
-    runtime: Arc<ArcSwap<WanIpv4Runtime>>,
+    session: Option<WanLinkStateHandle>,
+    runtime: Arc<ArcSwap<WanIpv4Status>>,
     service_status: ServiceHandle,
 ) where
     IO: Dhcpv4Io,
@@ -237,7 +237,7 @@ pub(crate) async fn run_with<IO, OPS>(
     }
     ops.release().await;
 
-    swap_if_changed(&runtime, WanIpv4Runtime::Stopped);
+    swap_if_changed(&runtime, WanIpv4Status::Stopped);
 
     if !service_status.is_stop() {
         service_status.just_change_status(if service_status.is_exit() {

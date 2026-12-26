@@ -20,7 +20,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper_rustls::{HttpsConnector, MaybeHttpsStream};
 use hyper_util::client::legacy::{self, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use landscape_common::domain::wan::link::LinkStateHandle;
+use landscape_common::domain::wan::link::WanLinkStateHandle;
 use tokio::net::TcpStream;
 use tower::timeout::Timeout;
 use tower::util::BoxCloneSyncService;
@@ -138,14 +138,14 @@ impl WanHttpClient {
 
     /// Build a client for the current IPv4 session. Each new connection reads
     /// the link's latest DNS servers. Rebuild on an address or session change.
-    pub fn for_link(link: &LinkStateHandle, chain_id: u16) -> Result<Self, WanHttpError> {
+    pub fn for_link(link: &WanLinkStateHandle, chain_id: u16) -> Result<Self, WanHttpError> {
         Self::for_link_with_dns(link, chain_id, &[])
     }
 
     /// A nonempty list restricts this client to the specified DNS servers.
     /// An empty list uses the link's DNS, or system DNS when the link has none.
     pub fn for_link_with_dns(
-        link: &LinkStateHandle,
+        link: &WanLinkStateHandle,
         chain_id: u16,
         dns_servers: &[Ipv4Addr],
     ) -> Result<Self, WanHttpError> {
@@ -155,7 +155,7 @@ impl WanHttpClient {
     /// Like [`Self::for_link_with_dns`], with an optional static IPv4 override for one
     /// hostname (preserves HTTP Host and TLS SNI while bypassing DNS for that host).
     pub fn for_link_with_dns_and_override(
-        link: &LinkStateHandle,
+        link: &WanLinkStateHandle,
         chain_id: u16,
         dns_servers: &[Ipv4Addr],
         host_override: Option<(&str, Ipv4Addr)>,
@@ -166,7 +166,7 @@ impl WanHttpClient {
     /// Portal must never resolve a name through another WAN. Also dial a fresh
     /// connection per request since a pre-login DNAT mapping can outlive login.
     pub(super) fn for_portal(
-        link: &LinkStateHandle,
+        link: &WanLinkStateHandle,
         chain_id: u16,
         dns_servers: &[Ipv4Addr],
         host_override: Option<(&str, Ipv4Addr)>,
@@ -175,7 +175,7 @@ impl WanHttpClient {
     }
 
     fn link_client(
-        link: &LinkStateHandle,
+        link: &WanLinkStateHandle,
         chain_id: u16,
         dns_servers: &[Ipv4Addr],
         host_override: Option<(&str, Ipv4Addr)>,

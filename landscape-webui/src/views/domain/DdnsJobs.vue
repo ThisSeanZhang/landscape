@@ -17,8 +17,8 @@ import { useWindowSize } from "@vueuse/core";
 import type {
   ApiDdnsJob as DdnsJob,
   ApiDdnsSource as DdnsSource,
-  DdnsFamilyRuntime,
-  DdnsJobRuntime,
+  DdnsFamilyStatus,
+  DdnsJobStatus,
   DdnsRecordConfig,
   DdnsTaskProgress,
   DnsProviderProfile,
@@ -44,7 +44,7 @@ const { t } = useI18n();
 const message = useMessage();
 const frontEndStore = useFrontEndStore();
 const items = ref<DdnsJob[]>([]);
-const runtimeMap = ref<Map<string, DdnsJobRuntime>>(new Map());
+const runtimeMap = ref<Map<string, DdnsJobStatus>>(new Map());
 const taskProgress = ref<Map<string, DdnsTaskProgress>>(new Map());
 const providerProfiles = ref<DnsProviderProfile[]>([]);
 const wanLinks = ref<WanLink[]>([]);
@@ -399,7 +399,7 @@ function formatRuntimeSummary(runtime?: {
 function fallbackFamilyRuntime(
   jobEnabled: boolean,
   recordEnabled: boolean,
-): DdnsFamilyRuntime {
+): DdnsFamilyStatus {
   const enabled = jobEnabled && recordEnabled;
   return {
     status: "idle",

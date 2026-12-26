@@ -1,4 +1,4 @@
-use landscape_common::domain::wan::link::Dhcpv4Runtime;
+use landscape_common::domain::wan::link::Dhcpv4ClientPhase;
 use landscape_common::net::MacAddr;
 use landscape_common::net_proto::dhcp::{
     Dhcpv4Message, Dhcpv4MessageType as MessageType, Dhcpv4OpCode, Dhcpv4Option as DhcpOption,
@@ -138,21 +138,21 @@ impl Dhcpv4Fsm {
         }
     }
 
-    pub(crate) fn runtime_status(&self) -> Dhcpv4Runtime {
+    pub(crate) fn runtime_status(&self) -> Dhcpv4ClientPhase {
         match &self.state {
-            DhcpState::Discovering { .. } => Dhcpv4Runtime::Discovering {
+            DhcpState::Discovering { .. } => Dhcpv4ClientPhase::Discovering {
                 attempts: self.attempts,
                 backoff_rounds: self.connect_failure_count,
             },
             DhcpState::Requesting { offer, .. } => {
-                Dhcpv4Runtime::Requesting { offered_ip: offer.yiaddr }
+                Dhcpv4ClientPhase::Requesting { offered_ip: offer.yiaddr }
             }
             DhcpState::Bound { lease } => {
                 let (ip, prefix, lease_secs, renew_secs) = lease_projection(lease);
-                Dhcpv4Runtime::Bound { ip, prefix, lease_secs, renew_secs }
+                Dhcpv4ClientPhase::Bound { ip, prefix, lease_secs, renew_secs }
             }
-            DhcpState::Renewing { lease } => Dhcpv4Runtime::Renewing { ip: lease_ip(lease) },
-            DhcpState::Rebind { lease } => Dhcpv4Runtime::Rebinding { ip: lease_ip(lease) },
+            DhcpState::Renewing { lease } => Dhcpv4ClientPhase::Renewing { ip: lease_ip(lease) },
+            DhcpState::Rebind { lease } => Dhcpv4ClientPhase::Rebinding { ip: lease_ip(lease) },
         }
     }
 

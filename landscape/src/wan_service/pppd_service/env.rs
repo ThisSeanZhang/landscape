@@ -4,7 +4,7 @@ use std::process::ExitStatus;
 use std::process::Stdio;
 use std::time::Duration;
 
-use landscape_common::domain::wan::link::{LinkStateHandle, SessionAccess, SessionIface};
+use landscape_common::domain::wan::link::{WanLinkStateHandle, WanSessionAccess, WanSessionIface};
 
 const PPPD_RETRY_BASE_SECS: u64 = 4;
 const PPPD_RETRY_MAX_SECS: u64 = 10 * 60;
@@ -83,7 +83,7 @@ pub(crate) trait PppdEnv: Send + Sync {
 }
 
 pub(crate) struct SystemPppdEnv {
-    pub session: LinkStateHandle,
+    pub session: WanLinkStateHandle,
 }
 
 struct TokioPppChild {
@@ -142,8 +142,8 @@ impl PppdEnv for SystemPppdEnv {
         match *state {
             PppIpv4State::Ready { ifindex, local, peer } => {
                 self.session.session_up(
-                    SessionIface::new(ifindex, name, None).with_ppp(
-                        SessionAccess::Pppd,
+                    WanSessionIface::new(ifindex, name, None).with_ppp(
+                        WanSessionAccess::Pppd,
                         local,
                         peer,
                     ),

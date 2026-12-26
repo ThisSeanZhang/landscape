@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::INITIAL_RETRY;
 use super::MAX_RETRY;
-use super::state::MetricStatus;
+use super::state::MetricStatusCell;
 
 /// How long a stopping DPI source gets to drain before it is aborted.
 const STOP_BUDGET: Duration = Duration::from_secs(3);
@@ -28,7 +28,7 @@ const HEALTHY_RUN: Duration = Duration::from_secs(30);
 /// this pipeline is independent of the connect/dns/self-monitor metrics.
 pub(super) async fn supervise(
     factory: Arc<dyn MetricSourceFactory>,
-    status: Arc<MetricStatus>,
+    status: Arc<MetricStatusCell>,
     stop: CancellationToken,
 ) {
     if !factory.dpi_enabled() {

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::{LinkStateHandle, SessionRuntime};
+use landscape_common::domain::wan::link::{WanLinkStateHandle, WanSessionStatus};
 use landscape_common::domain::wan::pppd::PPPDConfig;
 use landscape_common::domain::wan::pppd::PPPoEPlugin;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -20,8 +20,8 @@ use super::{PppdConfigStore, create_pppd_thread};
 const ATTACH: &str = "eth0";
 const PPP: &str = "ppp0";
 
-fn session_slot() -> Arc<ArcSwap<SessionRuntime>> {
-    Arc::new(ArcSwap::from_pointee(SessionRuntime::Idle))
+fn session_slot() -> Arc<ArcSwap<WanSessionStatus>> {
+    Arc::new(ArcSwap::from_pointee(WanSessionStatus::Idle))
 }
 
 fn running_status() -> ServiceHandle {
@@ -110,7 +110,7 @@ impl FakeEnv {
     fn new(config: FakeConfig) -> Self {
         let (spawn_tx, spawn_rx) = mpsc::unbounded_channel();
         Self {
-            publisher: SystemPppdEnv { session: LinkStateHandle::new(None).0 },
+            publisher: SystemPppdEnv { session: WanLinkStateHandle::new(None).0 },
             config,
             state: Arc::new(Mutex::new(FakeState {
                 spawn_count: 0,
@@ -350,7 +350,7 @@ fn session_health_requires_reset_or_change() {
 
 #[tokio::test]
 async fn pppd_publishes_negotiation_without_installing_ipv4() {
-    let (session, rx) = LinkStateHandle::new(None);
+    let (session, rx) = WanLinkStateHandle::new(None);
     let env = SystemPppdEnv { session };
     env.address_changed(&partial(2), PPP).await;
     assert!(!rx.borrow().session.is_up());

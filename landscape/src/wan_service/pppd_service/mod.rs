@@ -6,7 +6,7 @@ mod tests;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use landscape_common::domain::wan::link::{LinkStateHandle, SessionRuntime, swap_if_changed};
+use landscape_common::domain::wan::link::{WanLinkStateHandle, WanSessionStatus, swap_if_changed};
 use landscape_common::domain::wan::pppd::PPPDConfig;
 use landscape_common::service::ServiceHandle;
 use landscape_common::service::ServiceStatus;
@@ -50,14 +50,14 @@ pub(crate) async fn create_pppd_thread(
     service_status: ServiceHandle,
     env: Arc<dyn PppdEnv>,
     config_store: Arc<dyn PppdConfigStore>,
-    session_runtime: Arc<ArcSwap<SessionRuntime>>,
+    session_runtime: Arc<ArcSwap<WanSessionStatus>>,
 ) {
     service_status.just_change_status(ServiceStatus::Staring);
     service_status.just_change_status(ServiceStatus::Running);
 
     let Ok(_) = config_store.write(&pppd_conf, &attach_iface_name, &ppp_iface_name) else {
         tracing::error!("pppd config write error");
-        swap_if_changed(&session_runtime, SessionRuntime::Stopped);
+        swap_if_changed(&session_runtime, WanSessionStatus::Stopped);
         service_status.just_change_status(ServiceStatus::Failed);
         return;
     };
@@ -74,7 +74,7 @@ pub(crate) async fn create_pppd_thread(
 
     tracing::info!("PPPD worker thread exited");
     config_store.delete(&pppd_conf, &ppp_iface_name);
-    swap_if_changed(&session_runtime, SessionRuntime::Stopped);
+    swap_if_changed(&session_runtime, WanSessionStatus::Stopped);
     service_status.just_change_status(if !graceful {
         ServiceStatus::Failed
     } else {
@@ -87,8 +87,8 @@ pub(crate) async fn run_pppd_for_link(
     ppp_iface_name: String,
     pppd_config: PPPDConfig,
     service_status: ServiceHandle,
-    session: LinkStateHandle,
-    session_runtime: Arc<ArcSwap<SessionRuntime>>,
+    session: WanLinkStateHandle,
+    session_runtime: Arc<ArcSwap<WanSessionStatus>>,
 ) {
     let env: Arc<dyn PppdEnv> = Arc::new(SystemPppdEnv { session });
     let config_store: Arc<dyn PppdConfigStore> = Arc::new(SystemPppdConfigStore);

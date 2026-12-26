@@ -45,7 +45,7 @@ import type {
   ContainerLogsResp,
   ContainerNetwork,
   ContainerRegistry,
-  ContainerRuntimeState,
+  ContainerStatus,
 } from "@landscape-router/types/api/schemas";
 
 export async function list_containers(): Promise<ContainerDetail[]> {
@@ -76,9 +76,7 @@ export async function delete_container(
   await deleteContainer(id, { force });
 }
 
-export async function start_container(
-  id: string,
-): Promise<ContainerRuntimeState> {
+export async function start_container(id: string): Promise<ContainerStatus> {
   return startNativeContainer(id);
 }
 
@@ -86,16 +84,14 @@ export async function stop_container(id: string): Promise<void> {
   await stopNativeContainer(id);
 }
 
-export async function restart_container(
-  id: string,
-): Promise<ContainerRuntimeState> {
+export async function restart_container(id: string): Promise<ContainerStatus> {
   return restartContainer(id);
 }
 
 export async function reset_container_rootfs(
   id: string,
   restart = false,
-): Promise<ContainerRuntimeState> {
+): Promise<ContainerStatus> {
   return resetContainerRootfs(id, { restart });
 }
 

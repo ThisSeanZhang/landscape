@@ -17,7 +17,7 @@ export interface ContainerShellSession {
   error: string | null;
 }
 
-interface SessionRuntime {
+interface ContainerSessionRuntime {
   ws: WebSocket | null;
   master: Terminal;
   serialize: SerializeAddon;
@@ -30,7 +30,7 @@ const DEFAULT_SHELL = "/bin/sh";
 
 export const useContainerShellStore = defineStore("container_shell", () => {
   const sessions = reactive<Record<string, ContainerShellSession>>({});
-  const runtimes = new Map<string, SessionRuntime>();
+  const runtimes = new Map<string, ContainerSessionRuntime>();
 
   const activeContainerId = ref<string | null>(null);
   const modalOpen = ref(false);

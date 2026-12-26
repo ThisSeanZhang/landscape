@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use arc_swap::ArcSwap;
 use landscape_common::domain::wan::link::{
-    HealthCheckRuntime, LinkStateHandle, SectionKind, SessionIface, WanIpv4Lease, WanLinkConfig,
-    WanLinkKind, WanLinkStatusHandle,
+    SectionKind, WanHealthCheckStatus, WanIpv4Lease, WanLinkConfig, WanLinkKind,
+    WanLinkStateHandle, WanLinkStatusHandle, WanSessionIface,
 };
 use landscape_common::service::manager::{ServiceManager, ServiceStarterTrait};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -223,8 +223,7 @@ async fn saves_during_failed_setup_start_the_latest_config() {
 #[tokio::test]
 async fn failed_dataplane_replaces_both_wan_status_views() {
     use landscape_common::domain::wan::link::{
-        WanLinkRuntimeStatusStore, WanLinkSectionsStatus, WanLinkState, WanLinkStatus,
-        WanLinkStatusStore,
+        WanLinkPhase, WanLinkSectionsState, WanLinkSectionsStore, WanLinkStatus, WanLinkStatusStore,
     };
 
     let id = Uuid::new_v4();
@@ -232,18 +231,18 @@ async fn failed_dataplane_replaces_both_wan_status_views() {
     statuses.write().await.insert(
         id,
         WanLinkStatus {
-            state: WanLinkState::Running,
+            state: WanLinkPhase::Running,
             session: ServiceStatus::Running,
             nat4: ServiceStatus::Running,
             ..Default::default()
         },
     );
-    let runtime = WanLinkRuntimeStatusStore::default();
-    runtime.install(id, Arc::new(WanLinkSectionsStatus::new(LinkStateHandle::new(None).1)));
+    let runtime = WanLinkSectionsStore::default();
+    runtime.install(id, Arc::new(WanLinkSectionsState::new(WanLinkStateHandle::new(None).1)));
 
     super::record_dataplane_failure(id, &statuses, &runtime).await;
     let statuses = statuses.read().await;
-    assert_eq!(statuses[&id].state, WanLinkState::Failed);
+    assert_eq!(statuses[&id].state, WanLinkPhase::Failed);
     assert_eq!(statuses[&id].session, ServiceStatus::Failed);
     assert_eq!(statuses[&id].nat4, ServiceStatus::Stop);
     assert!(runtime.get(&id).is_none());
@@ -536,7 +535,7 @@ async fn session_scope_reattaches_on_reanchor_not_lease_change() {
     let link_status = ServiceHandle::new();
     link_status.just_change_status(ServiceStatus::Staring);
 
-    let (link_state, state_rx) = LinkStateHandle::new(None);
+    let (link_state, state_rx) = WanLinkStateHandle::new(None);
     let (_cfg_tx, cfg_rx) = watch::channel(link_config(true));
 
     let starts = Arc::new(AtomicUsize::new(0));
@@ -559,16 +558,16 @@ async fn session_scope_reattaches_on_reanchor_not_lease_change() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(starts.load(Ordering::SeqCst), 0);
 
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
     wait_until(|| starts.load(Ordering::SeqCst) == 1).await;
 
     // Lease change on the same anchor: a Session-scoped section keeps running.
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 3])));
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 3])));
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(starts.load(Ordering::SeqCst), 1);
 
     // Re-anchor to a different iface (epoch bump): detach + re-attach.
-    link_state.session_up(SessionIface::new(2, "eth1", None), Some(lease([10, 0, 0, 3])));
+    link_state.session_up(WanSessionIface::new(2, "eth1", None), Some(lease([10, 0, 0, 3])));
     wait_until(|| starts.load(Ordering::SeqCst) == 2).await;
 
     link_state.session_down();
@@ -587,7 +586,7 @@ async fn nat_requires_a_v4_lease() {
     let link_status = ServiceHandle::new();
     link_status.just_change_status(ServiceStatus::Staring);
 
-    let (link_state, state_rx) = LinkStateHandle::new(None);
+    let (link_state, state_rx) = WanLinkStateHandle::new(None);
     let (_cfg_tx, cfg_rx) = watch::channel(link_config(true));
 
     let starts = Arc::new(AtomicUsize::new(0));
@@ -608,15 +607,15 @@ async fn nat_requires_a_v4_lease() {
     ));
 
     // Up without a lease (PD-only ethernet / no-v4 anchor): must not attach.
-    link_state.session_up(SessionIface::new(1, "eth0", None), None);
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), None);
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert_eq!(starts.load(Ordering::SeqCst), 0);
 
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
     wait_until(|| starts.load(Ordering::SeqCst) == 1).await;
 
     // The lease address is baked into the nat4 objects: a change re-attaches.
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 5])));
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 5])));
     wait_until(|| starts.load(Ordering::SeqCst) == 2).await;
 
     link_status.just_change_status(ServiceStatus::Stopping);
@@ -631,7 +630,7 @@ async fn nat6_requires_a_v6_prefix() {
     let link_status = ServiceHandle::new();
     link_status.just_change_status(ServiceStatus::Staring);
 
-    let (link_state, state_rx) = LinkStateHandle::new(None);
+    let (link_state, state_rx) = WanLinkStateHandle::new(None);
     let (_cfg_tx, cfg_rx) = watch::channel(link_config(true));
 
     let starts = Arc::new(AtomicUsize::new(0));
@@ -652,7 +651,7 @@ async fn nat6_requires_a_v6_prefix() {
     ));
 
     // A v4 lease alone (dual-stack without PD) must not start nat6.
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert_eq!(starts.load(Ordering::SeqCst), 0);
 
@@ -677,7 +676,7 @@ async fn dead_section_run_is_retried_after_backoff() {
     let link_status = ServiceHandle::new();
     link_status.just_change_status(ServiceStatus::Staring);
 
-    let (link_state, state_rx) = LinkStateHandle::new(None);
+    let (link_state, state_rx) = WanLinkStateHandle::new(None);
     let (_cfg_tx, cfg_rx) = watch::channel(link_config(true));
 
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -696,7 +695,7 @@ async fn dead_section_run_is_retried_after_backoff() {
         Duration::from_millis(10),
     ));
 
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
     // The runner returns immediately each time; the supervisor must retry
     // after the backoff rather than giving up.
     wait_until(|| attempts.load(Ordering::SeqCst) >= 3).await;
@@ -713,7 +712,7 @@ async fn health_check_runner_judges_and_cleans_up() {
     use std::net::Ipv4Addr;
     use std::sync::atomic::AtomicBool;
 
-    use landscape_common::domain::wan::link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthStatus;
 
     use super::health_check;
     use super::probe::{FakeProbe, WanHealthProbe};
@@ -722,8 +721,8 @@ async fn health_check_runner_judges_and_cleans_up() {
     let link_id = Uuid::new_v4();
     let mut events = hub.subscribe_wan_health();
 
-    let (link_state, _state_rx) = LinkStateHandle::new(None);
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
+    let (link_state, _state_rx) = WanLinkStateHandle::new(None);
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
 
     let up = Arc::new(AtomicBool::new(false));
     let up_for_probe = up.clone();
@@ -739,7 +738,7 @@ async fn health_check_runner_judges_and_cleans_up() {
         landscape_common::domain::ddns::IpFamily::Ipv4,
         link_id,
         3,
-        SessionIface::new(1, "eth0", None),
+        WanSessionIface::new(1, "eth0", None),
         link_state,
         config,
         link_status.clone(),
@@ -749,11 +748,11 @@ async fn health_check_runner_judges_and_cleans_up() {
     ));
 
     // Round 0 is warmup-tolerated, round 1 fails with threshold 1.
-    wait_health(&route_service, link_id, WanLinkHealthState::Unhealthy).await;
+    wait_health(&route_service, link_id, WanLinkHealthStatus::Unhealthy).await;
     assert!(events.try_recv().is_ok(), "Unknown -> Unhealthy flip broadcast");
 
     up.store(true, Ordering::SeqCst);
-    wait_health(&route_service, link_id, WanLinkHealthState::Healthy).await;
+    wait_health(&route_service, link_id, WanLinkHealthStatus::Healthy).await;
 
     link_status.just_change_status(ServiceStatus::Stopping);
     tokio::time::timeout(Duration::from_secs(2), handle)
@@ -776,8 +775,8 @@ async fn health_check_persistently_blind_rounds_fail_the_section() {
     let link_id = Uuid::new_v4();
     let mut events = hub.subscribe_wan_health();
 
-    let (link_state, _state_rx) = LinkStateHandle::new(None);
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
+    let (link_state, _state_rx) = WanLinkStateHandle::new(None);
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
 
     let probe: Arc<dyn WanHealthProbe> = Arc::new(FakeProbe(|_target| {
         Err(ProbeError::Socket(std::io::Error::from(ErrorKind::PermissionDenied)))
@@ -790,7 +789,7 @@ async fn health_check_persistently_blind_rounds_fail_the_section() {
         landscape_common::domain::ddns::IpFamily::Ipv4,
         link_id,
         3,
-        SessionIface::new(1, "eth0", None),
+        WanSessionIface::new(1, "eth0", None),
         link_state,
         config,
         link_status.clone(),
@@ -818,7 +817,7 @@ async fn health_check_local_error_target_carries_no_link_evidence() {
     use std::io::ErrorKind;
     use std::net::Ipv4Addr;
 
-    use landscape_common::domain::wan::link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthStatus;
 
     use super::health_check;
     use super::probe::{FakeProbe, ProbeError, WanHealthProbe};
@@ -829,8 +828,8 @@ async fn health_check_local_error_target_carries_no_link_evidence() {
     let route_service = landscape_core::route::test_used_ip_route();
     let link_id = Uuid::new_v4();
 
-    let (link_state, _state_rx) = LinkStateHandle::new(None);
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
+    let (link_state, _state_rx) = WanLinkStateHandle::new(None);
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
 
     let probe: Arc<dyn WanHealthProbe> = Arc::new(FakeProbe(move |target| {
         if target == errored_target {
@@ -847,7 +846,7 @@ async fn health_check_local_error_target_carries_no_link_evidence() {
         landscape_common::domain::ddns::IpFamily::Ipv4,
         link_id,
         3,
-        SessionIface::new(1, "eth0", None),
+        WanSessionIface::new(1, "eth0", None),
         link_state,
         config,
         link_status.clone(),
@@ -856,7 +855,7 @@ async fn health_check_local_error_target_carries_no_link_evidence() {
         runtime_slot(),
     ));
 
-    wait_health(&route_service, link_id, WanLinkHealthState::Unhealthy).await;
+    wait_health(&route_service, link_id, WanLinkHealthStatus::Unhealthy).await;
     let info = route_service.get_link_health(link_id).await.expect("entry exists");
     assert_eq!(info.targets.len(), 1, "the errored target is not part of the round");
     assert_eq!(info.targets[0].target, failing_target);
@@ -874,7 +873,7 @@ async fn health_check_local_error_target_does_not_block_recovery() {
     use std::io::ErrorKind;
     use std::net::Ipv4Addr;
 
-    use landscape_common::domain::wan::link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthStatus;
 
     use super::health_check;
     use super::probe::{FakeProbe, ProbeError, WanHealthProbe};
@@ -885,8 +884,8 @@ async fn health_check_local_error_target_does_not_block_recovery() {
     let route_service = landscape_core::route::test_used_ip_route();
     let link_id = Uuid::new_v4();
 
-    let (link_state, _state_rx) = LinkStateHandle::new(None);
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
+    let (link_state, _state_rx) = WanLinkStateHandle::new(None);
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
 
     let probe: Arc<dyn WanHealthProbe> = Arc::new(FakeProbe(move |target| {
         if target == errored_target {
@@ -903,7 +902,7 @@ async fn health_check_local_error_target_does_not_block_recovery() {
         landscape_common::domain::ddns::IpFamily::Ipv4,
         link_id,
         3,
-        SessionIface::new(1, "eth0", None),
+        WanSessionIface::new(1, "eth0", None),
         link_state,
         config,
         link_status.clone(),
@@ -912,7 +911,7 @@ async fn health_check_local_error_target_does_not_block_recovery() {
         runtime_slot(),
     ));
 
-    wait_health(&route_service, link_id, WanLinkHealthState::Healthy).await;
+    wait_health(&route_service, link_id, WanLinkHealthStatus::Healthy).await;
     let info = route_service.get_link_health(link_id).await.expect("entry exists");
     assert_eq!(info.targets.len(), 1, "the errored target is not part of the round");
     assert_eq!(info.targets[0].target, healthy_target);
@@ -931,7 +930,7 @@ async fn health_check_local_error_target_does_not_wedge_full_reliability() {
     use std::io::ErrorKind;
     use std::net::Ipv4Addr;
 
-    use landscape_common::domain::wan::link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthStatus;
 
     use super::health_check;
     use super::probe::{FakeProbe, ProbeError, WanHealthProbe};
@@ -942,8 +941,8 @@ async fn health_check_local_error_target_does_not_wedge_full_reliability() {
     let route_service = landscape_core::route::test_used_ip_route();
     let link_id = Uuid::new_v4();
 
-    let (link_state, _state_rx) = LinkStateHandle::new(None);
-    link_state.session_up(SessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
+    let (link_state, _state_rx) = WanLinkStateHandle::new(None);
+    link_state.session_up(WanSessionIface::new(1, "eth0", None), Some(lease([10, 0, 0, 2])));
 
     let probe: Arc<dyn WanHealthProbe> = Arc::new(FakeProbe(move |target| {
         if target == errored_target {
@@ -963,7 +962,7 @@ async fn health_check_local_error_target_does_not_wedge_full_reliability() {
         landscape_common::domain::ddns::IpFamily::Ipv4,
         link_id,
         3,
-        SessionIface::new(1, "eth0", None),
+        WanSessionIface::new(1, "eth0", None),
         link_state,
         config,
         link_status.clone(),
@@ -972,7 +971,7 @@ async fn health_check_local_error_target_does_not_wedge_full_reliability() {
         runtime_slot(),
     ));
 
-    wait_health(&route_service, link_id, WanLinkHealthState::Healthy).await;
+    wait_health(&route_service, link_id, WanLinkHealthStatus::Healthy).await;
     let info = route_service.get_link_health(link_id).await.expect("entry exists");
     assert_eq!(info.targets.len(), 1, "the errored target is not part of the round");
     assert_eq!(info.targets[0].target, healthy_target);
@@ -991,7 +990,7 @@ async fn health_check_runner_forwards_chain_id_dev_and_src_to_probe() {
     use std::net::Ipv4Addr;
     use std::sync::Mutex;
 
-    use landscape_common::domain::wan::link::WanLinkHealthState;
+    use landscape_common::domain::wan::link::WanLinkHealthStatus;
 
     use super::health_check;
     use super::probe::{ProbeError, WanHealthProbe};
@@ -1034,9 +1033,9 @@ async fn health_check_runner_forwards_chain_id_dev_and_src_to_probe() {
     let src = Ipv4Addr::new(100, 65, 247, 59);
     let target = Ipv4Addr::new(223, 5, 5, 5);
 
-    let (link_state, _state_rx) = LinkStateHandle::new(None);
+    let (link_state, _state_rx) = WanLinkStateHandle::new(None);
     link_state
-        .session_up(SessionIface::new(37, "enp1s0.101", None), Some(WanIpv4Lease::new(37, src)));
+        .session_up(WanSessionIface::new(37, "enp1s0.101", None), Some(WanIpv4Lease::new(37, src)));
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     let probe: Arc<dyn WanHealthProbe> = Arc::new(CaptureProbe { seen: seen.clone() });
@@ -1048,7 +1047,7 @@ async fn health_check_runner_forwards_chain_id_dev_and_src_to_probe() {
         landscape_common::domain::ddns::IpFamily::Ipv4,
         link_id,
         chain_id,
-        SessionIface::new(37, "enp1s0.101", None),
+        WanSessionIface::new(37, "enp1s0.101", None),
         link_state,
         config,
         link_status.clone(),
@@ -1057,7 +1056,7 @@ async fn health_check_runner_forwards_chain_id_dev_and_src_to_probe() {
         runtime_slot(),
     ));
 
-    wait_health(&route_service, link_id, WanLinkHealthState::Healthy).await;
+    wait_health(&route_service, link_id, WanLinkHealthStatus::Healthy).await;
     {
         let calls = seen.lock().unwrap();
         let expected = ProbeCall {
@@ -1077,8 +1076,8 @@ async fn health_check_runner_forwards_chain_id_dev_and_src_to_probe() {
         .unwrap();
 }
 
-fn runtime_slot() -> Arc<ArcSwap<HealthCheckRuntime>> {
-    Arc::new(ArcSwap::from_pointee(HealthCheckRuntime::Idle))
+fn runtime_slot() -> Arc<ArcSwap<WanHealthCheckStatus>> {
+    Arc::new(ArcSwap::from_pointee(WanHealthCheckStatus::Idle))
 }
 
 fn health_config(
@@ -1101,7 +1100,7 @@ fn health_config(
 async fn wait_health(
     route_service: &landscape_core::route::IpRouteService,
     link_id: Uuid,
-    want: landscape_common::domain::wan::link::WanLinkHealthState,
+    want: landscape_common::domain::wan::link::WanLinkHealthStatus,
 ) {
     for _ in 0..900 {
         if route_service.get_link_health(link_id).await.is_some_and(|info| info.state == want) {
@@ -1212,8 +1211,8 @@ async fn cancelling_a_pending_probe_releases_the_session_immediately() {
     }
     let (routes, hub) = landscape_core::route::test_ip_route_with_events();
     let mut events = hub.subscribe_wan_health();
-    let (state, _rx) = LinkStateHandle::new(None);
-    let iface = SessionIface::new(1, "eth0", None);
+    let (state, _rx) = WanLinkStateHandle::new(None);
+    let iface = WanSessionIface::new(1, "eth0", None);
     state.session_up(iface.clone(), Some(lease([10, 0, 0, 2])));
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
@@ -1249,7 +1248,7 @@ async fn cancelled_supervisor_does_not_reuse_a_ready_carrier() {
     let stop = tokio_util::sync::CancellationToken::new();
     stop.cancel();
     use landscape_common::domain::iface::{DeviceType, SysIface};
-    let (_state, mut rx) = LinkStateHandle::new(Some(SysIface {
+    let (_state, mut rx) = WanLinkStateHandle::new(Some(SysIface {
         iface_name: "eth0".into(),
         index: 1,
         mac: None,
@@ -1288,7 +1287,7 @@ fn saving_portal_defaults_does_not_restart_the_session() {
 async fn portal_waits_for_ipv4_and_restarts_on_redial_or_configuration_change() {
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
-    let (link, rx) = LinkStateHandle::new(None);
+    let (link, rx) = WanLinkStateHandle::new(None);
     let mut cfg = link_config(false);
     cfg.portal.enable = true;
     let (config, changes) = watch::channel(cfg.clone());
@@ -1307,7 +1306,7 @@ async fn portal_waits_for_ipv4_and_restarts_on_redial_or_configuration_change() 
         counting_runner(starts.clone()),
         Duration::from_millis(10),
     ));
-    let iface = SessionIface::new(1, "lo", None);
+    let iface = WanSessionIface::new(1, "lo", None);
     link.session_up(iface.clone(), None);
     tokio::time::sleep(Duration::from_millis(25)).await;
     assert_eq!(starts.load(Ordering::SeqCst), 0);

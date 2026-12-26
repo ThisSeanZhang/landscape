@@ -31,8 +31,8 @@ use landscape_common::{
     LANDSCAPE_DEFAULE_DHCP_V6_SERVER_PORT,
     domain::lan::ipv6::checked_allocate_subnet,
     domain::wan::ipv6_pd::LDIAPrefix,
-    domain::wan::link::runtime_status::{PdLease, PdRuntime, swap_if_changed},
-    domain::wan::link::{LinkStateHandle, WanIpv6Prefix},
+    domain::wan::link::runtime_status::{PdLease, WanPdPhase, swap_if_changed},
+    domain::wan::link::{WanIpv6Prefix, WanLinkStateHandle},
     event::hub::IAPrefixEventSender,
     service::{ServiceHandle, ServiceStatus},
     utils::time::get_f64_timestamp,
@@ -336,7 +336,7 @@ pub async fn dhcp_v6_pd_client(
     iface_name: String,
     ifindex: u32,
     is_pppoe_session: bool,
-    // session's IPv6CP link-local (SessionIface::v6_linklocal); kept
+    // session's IPv6CP link-local (WanSessionIface::v6_linklocal); kept
     // bound on the iface as a stable DHCPv6 source (chain steering is
     // the SkipRouteAndStage SO_MARK above, not the address)
     session_ll: Option<Ipv6Addr>,
@@ -353,8 +353,8 @@ pub async fn dhcp_v6_pd_client(
     prefix_map: IAPrefixMap,
     shared_wan_iid: Arc<u64>,
     prefix_sender: IAPrefixEventSender,
-    pd_runtime: Arc<ArcSwap<PdRuntime>>,
-    link_state: LinkStateHandle,
+    pd_runtime: Arc<ArcSwap<WanPdPhase>>,
+    link_state: WanLinkStateHandle,
 ) {
     let client_id = gen_client_id(config_mac);
     service_status.just_change_status(ServiceStatus::Staring);
@@ -382,7 +382,7 @@ pub async fn dhcp_v6_pd_client(
                 tracing::error!("failed to create DHCPv6 PD socket on {}: {e:?}", iface_name);
             }
             service_status.just_change_status(ServiceStatus::Failed);
-            swap_if_changed(&pd_runtime, PdRuntime::Stopped);
+            swap_if_changed(&pd_runtime, WanPdPhase::Stopped);
             return;
         }
     };
@@ -404,7 +404,7 @@ pub async fn dhcp_v6_pd_client(
             Err(err) => {
                 tracing::error!(iface = %iface_name, %err, "failed to subscribe WanCtrlHub for VLAN DHCPv6 PD");
                 service_status.just_change_status(ServiceStatus::Failed);
-                swap_if_changed(&pd_runtime, PdRuntime::Stopped);
+                swap_if_changed(&pd_runtime, WanPdPhase::Stopped);
                 return;
             }
         }
@@ -662,7 +662,7 @@ pub async fn dhcp_v6_pd_client(
             ServiceStatus::Failed
         });
     }
-    swap_if_changed(&pd_runtime, PdRuntime::Stopped);
+    swap_if_changed(&pd_runtime, WanPdPhase::Stopped);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -675,7 +675,7 @@ async fn clear_active_pd_prefix(
     prefix_sender: &IAPrefixEventSender,
     current_wan_addr: &mut Option<Ipv6Addr>,
     host_routes: &mut WanHostRoutes<'_>,
-    link_state: &LinkStateHandle,
+    link_state: &WanLinkStateHandle,
 ) {
     let removed = prefix_map.remove(&link_id);
     if removed.is_some() || current_wan_addr.is_some() {
@@ -764,24 +764,24 @@ fn lease_projection(iapd: &v6::IAPD, wan_addr: Option<Ipv6Addr>) -> Option<PdLea
     })
 }
 
-fn pd_runtime_projection(status: &Ipv6PdState, wan_addr: Option<Ipv6Addr>) -> PdRuntime {
+fn pd_runtime_projection(status: &Ipv6PdState, wan_addr: Option<Ipv6Addr>) -> WanPdPhase {
     match status {
-        Ipv6PdState::Solicit { .. } | Ipv6PdState::Confirm => PdRuntime::Soliciting,
-        Ipv6PdState::Request { origin: RequestOrigin::Advertise, .. } => PdRuntime::Requesting,
+        Ipv6PdState::Solicit { .. } | Ipv6PdState::Confirm => WanPdPhase::Soliciting,
+        Ipv6PdState::Request { origin: RequestOrigin::Advertise, .. } => WanPdPhase::Requesting,
         Ipv6PdState::Bound { iapd, .. } => {
-            lease_projection(iapd, wan_addr).map_or(PdRuntime::Soliciting, PdRuntime::Bound)
+            lease_projection(iapd, wan_addr).map_or(WanPdPhase::Soliciting, WanPdPhase::Bound)
         }
         Ipv6PdState::Renew { iapd, .. }
         | Ipv6PdState::WaitToRebind { iapd, .. }
         | Ipv6PdState::Request { iapd, origin: RequestOrigin::Renew(_), .. } => {
-            lease_projection(iapd, wan_addr).map_or(PdRuntime::Soliciting, PdRuntime::Renewing)
+            lease_projection(iapd, wan_addr).map_or(WanPdPhase::Soliciting, WanPdPhase::Renewing)
         }
         Ipv6PdState::Rebind { iapd, .. }
         | Ipv6PdState::Request { iapd, origin: RequestOrigin::Rebind(_), .. } => {
-            lease_projection(iapd, wan_addr).map_or(PdRuntime::Soliciting, PdRuntime::Rebinding)
+            lease_projection(iapd, wan_addr).map_or(WanPdPhase::Soliciting, WanPdPhase::Rebinding)
         }
         Ipv6PdState::Release { .. } | Ipv6PdState::Decline | Ipv6PdState::Stop => {
-            PdRuntime::Stopped
+            WanPdPhase::Stopped
         }
     }
 }
@@ -1443,7 +1443,7 @@ async fn handle_packet(
     prefix_sender: &IAPrefixEventSender,
     expected_pd_len: u8,
     is_pppoe_session: bool,
-    link_state: &LinkStateHandle,
+    link_state: &WanLinkStateHandle,
 ) -> bool {
     let IpAddr::V6(ipv6addr) = msg_addr.ip() else {
         tracing::error!("unexpected IPV4 packet");
@@ -2304,7 +2304,7 @@ mod tests {
             assert_eq!(received.opts.get_all(OptionCode::IAPrefix).unwrap(), order);
             assert_eq!(published.prefix_ip, new_ip);
             assert_eq!((published.preferred_lifetime, published.valid_lifetime), (1800, 3600));
-            assert!(matches!(pd_runtime_projection(&state, None), PdRuntime::Bound(lease)
+            assert!(matches!(pd_runtime_projection(&state, None), WanPdPhase::Bound(lease)
                 if lease.prefix_ip == new_ip && lease.valid_secs == 3600));
             let start = Instant::now();
             assert_eq!(deadline(&state, 0), Some(start + Duration::from_secs(900)));
@@ -2348,7 +2348,7 @@ mod tests {
         pd.opts.insert(ia_prefix("2001:db8:3400::", 0, 0));
         let msg = reply(&state, SERVER, pd);
         assert!(matches!(receive(&mut state, &msg), Some(PdUpdate::Expired)));
-        assert!(matches!(pd_runtime_projection(&state, None), PdRuntime::Soliciting));
+        assert!(matches!(pd_runtime_projection(&state, None), WanPdPhase::Soliciting));
         assert!(active_prefix_remaining(&state).is_none());
         let mut next = None;
         let mut failures = 0;
@@ -2450,7 +2450,7 @@ mod tests {
         let wan_ip: Ipv6Addr = "2001:db8:1200::8000:0:0:1234".parse().unwrap();
         assert!(matches!(
             pd_runtime_projection(&Ipv6PdState::init_status(), None),
-            PdRuntime::Soliciting
+            WanPdPhase::Soliciting
         ));
 
         let request = Ipv6PdState::Request {
@@ -2462,7 +2462,7 @@ mod tests {
             send_times: 0,
             origin: RequestOrigin::Advertise,
         };
-        assert!(matches!(pd_runtime_projection(&request, None), PdRuntime::Requesting));
+        assert!(matches!(pd_runtime_projection(&request, None), WanPdPhase::Requesting));
 
         let renew_recovery = Ipv6PdState::Request {
             xid: 1,
@@ -2475,7 +2475,7 @@ mod tests {
         };
         assert_eq!(
             pd_runtime_projection(&renew_recovery, Some(wan_ip)),
-            PdRuntime::Renewing(PdLease {
+            WanPdPhase::Renewing(PdLease {
                 prefix_ip: "2001:db8:1200::".parse().unwrap(),
                 prefix_len: 56,
                 valid_secs: 30,
@@ -2495,7 +2495,7 @@ mod tests {
         };
         assert_eq!(
             pd_runtime_projection(&rebind_recovery, Some(wan_ip)),
-            PdRuntime::Rebinding(PdLease {
+            WanPdPhase::Rebinding(PdLease {
                 prefix_ip: "2001:db8:1200::".parse().unwrap(),
                 prefix_len: 56,
                 valid_secs: 30,
@@ -2513,7 +2513,7 @@ mod tests {
         };
         assert_eq!(
             pd_runtime_projection(&bound, Some(wan_ip)),
-            PdRuntime::Bound(PdLease {
+            WanPdPhase::Bound(PdLease {
                 prefix_ip: "2001:db8:1200::".parse().unwrap(),
                 prefix_len: 56,
                 valid_secs: 30,
@@ -2530,7 +2530,7 @@ mod tests {
             renew_time: Instant::now(),
             bound_time: Instant::now(),
         };
-        assert!(matches!(pd_runtime_projection(&renew, Some(wan_ip)), PdRuntime::Renewing(_)));
+        assert!(matches!(pd_runtime_projection(&renew, Some(wan_ip)), WanPdPhase::Renewing(_)));
 
         let wait_to_rebind = Ipv6PdState::WaitToRebind {
             xid: 1,
@@ -2541,7 +2541,7 @@ mod tests {
         };
         assert!(matches!(
             pd_runtime_projection(&wait_to_rebind, Some(wan_ip)),
-            PdRuntime::Renewing(_)
+            WanPdPhase::Renewing(_)
         ));
 
         let rebind = Ipv6PdState::Rebind {
@@ -2552,9 +2552,9 @@ mod tests {
             rebind_time: Instant::now(),
             bound_time: Instant::now(),
         };
-        assert!(matches!(pd_runtime_projection(&rebind, Some(wan_ip)), PdRuntime::Rebinding(_)));
+        assert!(matches!(pd_runtime_projection(&rebind, Some(wan_ip)), WanPdPhase::Rebinding(_)));
 
-        assert!(matches!(pd_runtime_projection(&Ipv6PdState::Stop, None), PdRuntime::Stopped));
+        assert!(matches!(pd_runtime_projection(&Ipv6PdState::Stop, None), WanPdPhase::Stopped));
     }
 
     #[test]

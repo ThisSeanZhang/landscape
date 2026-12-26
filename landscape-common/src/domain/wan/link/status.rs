@@ -14,7 +14,7 @@ use crate::service::ServiceStatus;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum WanLinkState {
+pub enum WanLinkPhase {
     /// Config exists but no acquisition intent.
     #[default]
     Idle,
@@ -31,7 +31,7 @@ pub enum WanLinkState {
 #[derive(Debug, Clone, Default, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct WanLinkStatus {
-    pub state: WanLinkState,
+    pub state: WanLinkPhase,
     pub session: ServiceStatus,
     pub ipv4: ServiceStatus,
     pub pd: ServiceStatus,
@@ -58,9 +58,9 @@ impl WanLinkStatus {
         nat6: ServiceStatus,
         firewall: ServiceStatus,
         mss: ServiceStatus,
-    ) -> WanLinkState {
+    ) -> WanLinkPhase {
         if !active {
-            return WanLinkState::Idle;
+            return WanLinkPhase::Idle;
         }
 
         let acquisition_failed = ipv4 == ServiceStatus::Failed || pd == ServiceStatus::Failed;
@@ -71,26 +71,26 @@ impl WanLinkStatus {
         let any_section_failed = sections.iter().any(|s| matches!(s, ServiceStatus::Failed));
 
         match session {
-            Some(ServiceStatus::Failed) => WanLinkState::Failed,
-            Some(ServiceStatus::Staring) => WanLinkState::Starting,
+            Some(ServiceStatus::Failed) => WanLinkPhase::Failed,
+            Some(ServiceStatus::Staring) => WanLinkPhase::Starting,
             Some(ServiceStatus::Stopping | ServiceStatus::Stop | ServiceStatus::Disabled) => {
                 if any_section_active {
-                    WanLinkState::Degraded
+                    WanLinkPhase::Degraded
                 } else {
-                    WanLinkState::Stop
+                    WanLinkPhase::Stop
                 }
             }
             Some(ServiceStatus::Running) | None => {
                 if acquisition_failed && !has_address {
-                    WanLinkState::Failed
+                    WanLinkPhase::Failed
                 } else if any_section_failed {
-                    WanLinkState::Degraded
+                    WanLinkPhase::Degraded
                 } else if sections.iter().any(|s| matches!(s, ServiceStatus::Staring)) {
-                    WanLinkState::Starting
+                    WanLinkPhase::Starting
                 } else if any_section_active || session == Some(ServiceStatus::Running) {
-                    WanLinkState::Running
+                    WanLinkPhase::Running
                 } else {
-                    WanLinkState::Stop
+                    WanLinkPhase::Stop
                 }
             }
         }
@@ -207,7 +207,7 @@ mod tests {
                 failed(),
                 failed()
             ),
-            WanLinkState::Idle
+            WanLinkPhase::Idle
         );
     }
 
@@ -224,7 +224,7 @@ mod tests {
                 ok(),
                 ok()
             ),
-            WanLinkState::Failed
+            WanLinkPhase::Failed
         );
     }
 
@@ -241,7 +241,7 @@ mod tests {
                 dead(),
                 failed()
             ),
-            WanLinkState::Degraded
+            WanLinkPhase::Degraded
         );
     }
 
@@ -258,7 +258,7 @@ mod tests {
                 dead(),
                 dead()
             ),
-            WanLinkState::Degraded
+            WanLinkPhase::Degraded
         );
     }
 
@@ -266,7 +266,7 @@ mod tests {
     fn no_session_follows_sections() {
         assert_eq!(
             WanLinkStatus::compute_state(true, None, dead(), ok(), ok(), dead(), dead(), dead()),
-            WanLinkState::Running
+            WanLinkPhase::Running
         );
     }
 
@@ -279,20 +279,20 @@ mod tests {
             ..Default::default()
         };
         link.refresh(true);
-        assert_eq!(link.state, WanLinkState::Degraded);
+        assert_eq!(link.state, WanLinkPhase::Degraded);
         link.nat4 = dead();
         link.refresh(true);
-        assert_eq!(link.state, WanLinkState::Starting);
+        assert_eq!(link.state, WanLinkPhase::Starting);
         link.ipv4 = failed();
         link.refresh(true);
-        assert_eq!(link.state, WanLinkState::Failed);
+        assert_eq!(link.state, WanLinkPhase::Failed);
         link.pd = ok();
         link.refresh(true);
-        assert_eq!(link.state, WanLinkState::Degraded);
+        assert_eq!(link.state, WanLinkPhase::Degraded);
         link.session = dead();
         link.ipv4 = ok();
         link.pd = dead();
         link.refresh(true);
-        assert_eq!(link.state, WanLinkState::Degraded);
+        assert_eq!(link.state, WanLinkPhase::Degraded);
     }
 }

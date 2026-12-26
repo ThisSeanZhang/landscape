@@ -8,11 +8,11 @@ use landscape_core::pd_prefix::IAPrefixMap;
 
 use super::*;
 
-fn make_pd_status() -> Ipv6ServerStatus {
+fn make_pd_status() -> Ipv6ServerState {
     make_pd_status_with_filter(56)
 }
 
-fn make_pd_status_with_filter(delegate_prefix_len: u8) -> Ipv6ServerStatus {
+fn make_pd_status_with_filter(delegate_prefix_len: u8) -> Ipv6ServerState {
     let pd_config = Dhcpv6IAPDConfig {
         delegate_prefix_len,
         preferred_lifetime: 3600,
@@ -20,7 +20,7 @@ fn make_pd_status_with_filter(delegate_prefix_len: u8) -> Ipv6ServerStatus {
     };
 
     let mut status =
-        Ipv6ServerStatus::new(None, Some(pd_config), vec![], mpsc::unbounded_channel().0);
+        Ipv6ServerState::new(None, Some(pd_config), vec![], mpsc::unbounded_channel().0);
 
     let groups = vec![LanPrefixGroupConfig {
         group_id: "pd-group-1".into(),

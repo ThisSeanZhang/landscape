@@ -9,7 +9,7 @@ use crate::utils::time::get_f64_timestamp;
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]
-pub enum DdnsJobStatus {
+pub enum DdnsSyncStatus {
     #[default]
     Idle,
     Syncing,
@@ -21,7 +21,7 @@ pub enum DdnsJobStatus {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]
-pub enum DdnsRuntimeReason {
+pub enum DdnsSyncReason {
     Disabled,
     NotConfigured,
     #[default]
@@ -46,7 +46,7 @@ pub enum DdnsRuntimeReason {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct DdnsFamilyRuntime {
+pub struct DdnsFamilyStatus {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false, value_type = Vec<String>))]
     pub last_published_ips: Vec<IpAddr>,
@@ -60,9 +60,9 @@ pub struct DdnsFamilyRuntime {
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub last_error: Option<String>,
     #[serde(default)]
-    pub status: DdnsJobStatus,
+    pub status: DdnsSyncStatus,
     #[serde(default)]
-    pub reason: DdnsRuntimeReason,
+    pub reason: DdnsSyncReason,
     #[serde(default)]
     pub retryable: bool,
     #[serde(default)]
@@ -72,20 +72,20 @@ pub struct DdnsFamilyRuntime {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct DdnsRecordRuntime {
+pub struct DdnsRecordStatus {
     pub name: String,
-    pub ipv4: DdnsFamilyRuntime,
-    pub ipv6: DdnsFamilyRuntime,
+    pub ipv4: DdnsFamilyStatus,
+    pub ipv6: DdnsFamilyStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct DdnsJobRuntime {
+pub struct DdnsJobStatus {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub job_id: Uuid,
-    pub status: DdnsJobStatus,
-    pub reason: DdnsRuntimeReason,
-    pub records: Vec<DdnsRecordRuntime>,
+    pub status: DdnsSyncStatus,
+    pub reason: DdnsSyncReason,
+    pub records: Vec<DdnsRecordStatus>,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub message: Option<String>,
@@ -99,27 +99,27 @@ pub struct DdnsJobRuntime {
     pub last_update_at: Option<f64>,
 }
 
-impl DdnsJobRuntime {
+impl DdnsJobStatus {
     pub fn from_config(job: &DdnsJob) -> Self {
         let reason = if job.enable && job.records.iter().any(|record| record.enable) {
-            DdnsRuntimeReason::Pending
+            DdnsSyncReason::Pending
         } else {
-            DdnsRuntimeReason::Disabled
+            DdnsSyncReason::Disabled
         };
         Self {
             job_id: job.id,
-            status: DdnsJobStatus::Idle,
+            status: DdnsSyncStatus::Idle,
             reason,
             records: job
                 .records
                 .iter()
-                .map(|record| DdnsRecordRuntime {
+                .map(|record| DdnsRecordStatus {
                     name: record.name.clone(),
-                    ipv4: DdnsFamilyRuntime::from_tracking(
+                    ipv4: DdnsFamilyStatus::from_tracking(
                         job.enable && record.enable,
                         job.has_source_for_family(IpFamily::Ipv4),
                     ),
-                    ipv6: DdnsFamilyRuntime::from_tracking(
+                    ipv6: DdnsFamilyStatus::from_tracking(
                         job.enable && record.enable,
                         job.has_source_for_family(IpFamily::Ipv6),
                     ),
@@ -133,20 +133,20 @@ impl DdnsJobRuntime {
     }
 }
 
-impl DdnsFamilyRuntime {
+impl DdnsFamilyStatus {
     pub fn from_enabled(enabled: bool) -> Self {
         Self::from_tracking(enabled, true)
     }
 
     pub fn from_tracking(enabled: bool, configured: bool) -> Self {
-        let reason = if enabled { DdnsRuntimeReason::Pending } else { DdnsRuntimeReason::Disabled };
-        let reason = if enabled && !configured { DdnsRuntimeReason::NotConfigured } else { reason };
+        let reason = if enabled { DdnsSyncReason::Pending } else { DdnsSyncReason::Disabled };
+        let reason = if enabled && !configured { DdnsSyncReason::NotConfigured } else { reason };
         Self {
             last_published_ips: Vec::new(),
             last_sync_at: None,
             message: None,
             last_error: None,
-            status: DdnsJobStatus::Idle,
+            status: DdnsSyncStatus::Idle,
             reason,
             retryable: false,
             next_retry_at: None,

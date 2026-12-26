@@ -29,7 +29,7 @@ use landscape_common::system::config::{DohRuntimeConfig, LanHostnameRuntimeConfi
 use crate::LandscapeSingleIpInfo;
 use crate::get_iface_by_name;
 use crate::lan_service::lan_dhcp4_server::server::{Dhcpv4DnrRuntimeContext, Dhcpv4Server};
-use crate::lan_service::lan_dhcp4_server::status::{Dhcpv4AssignStatus, StaticBindingEntry};
+use crate::lan_service::lan_dhcp4_server::status::{Dhcpv4AssignState, StaticBindingEntry};
 use crate::netlink::lan_switch::lan_gateway_mac;
 use crate::sys_service::route::IpRouteService;
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
@@ -71,7 +71,7 @@ impl IfaceIpv4Cleanup {
 #[derive(Clone)]
 #[allow(dead_code)]
 pub struct Dhcpv4ServerStarter {
-    pub iface_status_map: Arc<RwLock<HashMap<String, Arc<Mutex<Dhcpv4AssignStatus>>>>>,
+    pub iface_status_map: Arc<RwLock<HashMap<String, Arc<Mutex<Dhcpv4AssignState>>>>>,
     route_service: IpRouteService,
     db_provider: LandscapeDBServiceProvider,
     api_tls_resolver: SharedSniResolver,
@@ -166,7 +166,7 @@ impl ServiceStarterTrait for Dhcpv4ServerStarter {
 
             let store_key = config.service_key();
 
-            let status = Dhcpv4AssignStatus::from_config_and_devices(&config.config, bindings);
+            let status = Dhcpv4AssignState::from_config_and_devices(&config.config, bindings);
             let status_arc = Arc::new(Mutex::new(status));
             {
                 self.iface_status_map.write().await.insert(store_key.clone(), status_arc.clone());

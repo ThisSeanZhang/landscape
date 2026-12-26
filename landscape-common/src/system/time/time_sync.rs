@@ -29,7 +29,7 @@ impl std::fmt::Display for TimeSyncSource {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub enum TimeSyncStage {
+pub enum TimeSyncPhase {
     #[default]
     Startup,
     Disabled,
@@ -39,20 +39,20 @@ pub enum TimeSyncStage {
     Error,
 }
 
-impl TimeSyncStage {
+impl TimeSyncPhase {
     pub const fn as_str(&self) -> &'static str {
         match self {
-            TimeSyncStage::Startup => "startup",
-            TimeSyncStage::Disabled => "disabled",
-            TimeSyncStage::Initial => "initial",
-            TimeSyncStage::Steady => "steady",
-            TimeSyncStage::Fallback => "fallback",
-            TimeSyncStage::Error => "error",
+            TimeSyncPhase::Startup => "startup",
+            TimeSyncPhase::Disabled => "disabled",
+            TimeSyncPhase::Initial => "initial",
+            TimeSyncPhase::Steady => "steady",
+            TimeSyncPhase::Fallback => "fallback",
+            TimeSyncPhase::Error => "error",
         }
     }
 }
 
-impl std::fmt::Display for TimeSyncStage {
+impl std::fmt::Display for TimeSyncPhase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
@@ -101,7 +101,7 @@ pub struct TimeSyncStatus {
     pub server_running: bool,
     pub server_error: Option<String>,
     pub current_source: TimeSyncSource,
-    pub sync_stage: TimeSyncStage,
+    pub sync_stage: TimeSyncPhase,
     pub last_action: TimeSyncAction,
     pub last_attempt_at: Option<f64>,
     pub last_success_at: Option<f64>,
@@ -123,7 +123,7 @@ mod tests {
     fn wire_format_matches_legacy_strings() {
         let status = TimeSyncStatus {
             current_source: TimeSyncSource::Ntp,
-            sync_stage: TimeSyncStage::Steady,
+            sync_stage: TimeSyncPhase::Steady,
             last_action: TimeSyncAction::PeriodicStep,
             ..Default::default()
         };
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn defaults_are_startup_values() {
         assert_eq!(TimeSyncSource::default().as_str(), "system");
-        assert_eq!(TimeSyncStage::default().as_str(), "startup");
+        assert_eq!(TimeSyncPhase::default().as_str(), "startup");
         assert_eq!(TimeSyncAction::default().as_str(), "startup");
     }
 }

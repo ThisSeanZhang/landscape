@@ -13,7 +13,7 @@ use std::time::Duration;
 use landscape_common::concurrency::task_label;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::ddns::{
-    DdnsConfigError, DdnsError, DdnsJob, DdnsJobRuntime, DdnsServiceError, DdnsTaskProgress,
+    DdnsConfigError, DdnsError, DdnsJob, DdnsJobStatus, DdnsServiceError, DdnsTaskProgress,
 };
 use landscape_common::event::hub::{
     IAPrefixEvent, IAPrefixEventReader, LanDeviceChange, LanDeviceEventReader, WanRouteEvent,
@@ -49,7 +49,7 @@ const DDNS_SYNC_INTERVAL_SECS: u64 = 60;
 const DDNS_RETRY_INTERVAL_SECS: u64 = 5;
 const DEFAULT_DDNS_RECORD_TTL: u32 = 120;
 
-type DdnsRuntimeMap = Arc<RwLock<HashMap<Uuid, DdnsJobRuntime>>>;
+type DdnsRuntimeMap = Arc<RwLock<HashMap<Uuid, DdnsJobStatus>>>;
 
 #[derive(Clone)]
 pub struct DdnsService {
@@ -94,7 +94,7 @@ impl DdnsService {
         service
     }
 
-    pub async fn get_runtime_statuses(&self) -> HashMap<Uuid, DdnsJobRuntime> {
+    pub async fn get_runtime_statuses(&self) -> HashMap<Uuid, DdnsJobStatus> {
         self.runtime.read().await.clone()
     }
 
@@ -131,7 +131,7 @@ impl DdnsService {
         }
     }
 
-    pub async fn sync_job_now(&self, job_id: Uuid) -> Result<DdnsJobRuntime, DdnsError> {
+    pub async fn sync_job_now(&self, job_id: Uuid) -> Result<DdnsJobStatus, DdnsError> {
         let job =
             self.store.find_by_id(job_id).await?.ok_or(DdnsConfigError::JobNotFound(job_id))?;
 
@@ -149,7 +149,7 @@ impl DdnsService {
             .await
             .get(&job.id)
             .cloned()
-            .unwrap_or_else(|| DdnsJobRuntime::from_config(&job)))
+            .unwrap_or_else(|| DdnsJobStatus::from_config(&job)))
     }
 
     fn spawn_sync_loop(&self) {
@@ -512,7 +512,7 @@ impl DdnsService {
         });
     }
 
-    pub async fn cancel_job_sync(&self, job_id: Uuid) -> Result<DdnsJobRuntime, DdnsError> {
+    pub async fn cancel_job_sync(&self, job_id: Uuid) -> Result<DdnsJobStatus, DdnsError> {
         let job = self.find_or_err(job_id).await?;
         self.tasks.cancel_task(job_id);
         Ok(self
@@ -521,7 +521,7 @@ impl DdnsService {
             .await
             .get(&job_id)
             .cloned()
-            .unwrap_or_else(|| DdnsJobRuntime::from_config(&job)))
+            .unwrap_or_else(|| DdnsJobStatus::from_config(&job)))
     }
 }
 

@@ -77,7 +77,7 @@ pub struct MetricService {
     dns: Arc<DnsMetricService>,
     self_monitor: Arc<SelfMonitorService>,
     source_factory: Arc<dyn MetricSourceFactory>,
-    dpi_status: Arc<state::MetricStatus>,
+    dpi_status: Arc<state::MetricStatusCell>,
     run: Arc<Mutex<Option<MetricRun>>>,
 }
 
@@ -99,7 +99,7 @@ impl MetricService {
             dns: Arc::new(DnsMetricService::new(path.clone(), dns)),
             self_monitor: Arc::new(SelfMonitorService::new(path, self_monitor)),
             source_factory,
-            dpi_status: Arc::new(state::MetricStatus::default()),
+            dpi_status: Arc::new(state::MetricStatusCell::default()),
             run: Arc::new(Mutex::new(None)),
         }
     }

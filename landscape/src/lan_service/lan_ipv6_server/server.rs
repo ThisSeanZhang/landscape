@@ -24,7 +24,7 @@ use landscape_common::net_proto::udp::dhcp::v6::{
 use landscape_common::net_proto::udp::dhcp::{Encodable, Encoder};
 
 use super::{
-    Ipv6LanReplyParams, Ipv6ServerStatus, compute_subnets,
+    Ipv6LanReplyParams, Ipv6ServerState, compute_subnets,
     connection::{get_dhcpv6_connect, get_icmp_connect},
     dhcpv6, icmpv6, ra,
 };
@@ -147,7 +147,7 @@ async fn dad_recv(rx: &mut Option<mpsc::Receiver<Ipv6DaoEvent>>) -> Option<Ipv6D
 }
 
 async fn handle_ra_tick(
-    share_status: &Arc<Mutex<Ipv6ServerStatus>>,
+    share_status: &Arc<Mutex<Ipv6ServerState>>,
     params: &Ipv6LanReplyParams,
     mac_addr: &MacAddr,
     icmp_ad_interval: u32,
@@ -166,7 +166,7 @@ async fn handle_icmp_msg(
     result: Option<(Vec<u8>, SocketAddr)>,
     iface_name: &str,
     service_status: &ServiceHandle,
-    share_status: &Arc<Mutex<Ipv6ServerStatus>>,
+    share_status: &Arc<Mutex<Ipv6ServerState>>,
     mac_link_cache: &Arc<MacLinkMapCache>,
     params: &Ipv6LanReplyParams,
     mac_addr: &MacAddr,
@@ -316,7 +316,7 @@ async fn handle_dhcp_msg(
     vid: u16,
     mac_link_cache: &Arc<MacLinkMapCache>,
     service_status: &ServiceHandle,
-    share_status: &Arc<Mutex<Ipv6ServerStatus>>,
+    share_status: &Arc<Mutex<Ipv6ServerState>>,
     server_duid: &[u8],
     params: &Ipv6LanReplyParams,
     dhcp_sender: &Arc<UdpSocket>,
@@ -440,7 +440,7 @@ async fn handle_dhcp_msg(
 #[allow(clippy::too_many_arguments)]
 async fn handle_expire_tick(
     iface_name: &str,
-    share_status: &Arc<Mutex<Ipv6ServerStatus>>,
+    share_status: &Arc<Mutex<Ipv6ServerState>>,
     ipv6_assign_sender: &Ipv6AssignEventSender,
     route_service: &IpRouteService,
     slaac_probe_t1: u64,
@@ -520,7 +520,7 @@ pub async fn start_ipv6_lan_server(
     service_status: ServiceHandle,
     icmp_ad_interval: u32,
     ipv6_assign_sender: &Ipv6AssignEventSender,
-    share_status: Arc<Mutex<Ipv6ServerStatus>>,
+    share_status: Arc<Mutex<Ipv6ServerState>>,
     mac_link_cache: Arc<MacLinkMapCache>,
     prefix_groups: Vec<LanPrefixGroupConfig>,
     prefix_map: IAPrefixMap,

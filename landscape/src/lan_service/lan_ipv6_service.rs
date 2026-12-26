@@ -22,7 +22,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex, mpsc, watch};
 use uuid::Uuid;
 
-use super::lan_ipv6_server::{Ipv6LanReplyParams, Ipv6ServerStatus, server::start_ipv6_lan_server};
+use super::lan_ipv6_server::{Ipv6LanReplyParams, Ipv6ServerState, server::start_ipv6_lan_server};
 use crate::get_iface_by_name;
 use crate::netlink::lan_switch::lan_gateway_mac;
 use crate::sys_service::route::IpRouteService;
@@ -38,7 +38,7 @@ pub use self::mac_link_map::{MacLinkMapCache, start_periodic_scan};
 struct ActiveLanBindings {
     iface_name: String,
     devices: Arc<DashMap<MacAddr, Uuid>>,
-    status: Arc<Mutex<Ipv6ServerStatus>>,
+    status: Arc<Mutex<Ipv6ServerState>>,
 }
 
 #[derive(Clone)]
@@ -233,7 +233,7 @@ impl ServiceStarterTrait for LanIpv6Service {
             let (reconf_tx, reconf_rx) = mpsc::unbounded_channel();
 
             // ── Create status ──
-            let status = Arc::new(Mutex::new(Ipv6ServerStatus::new(
+            let status = Arc::new(Mutex::new(Ipv6ServerState::new(
                 na_config.clone(),
                 pd_config.clone(),
                 devices,

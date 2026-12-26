@@ -3,7 +3,7 @@ import type { NetDev } from "./dev";
 import { healthFamilies, wanLinkEnabled, type WanLink } from "./wan/wan_link";
 import type {
   ServiceStatus,
-  WanLinkHealthState,
+  WanLinkHealthStatus,
   WanLinkStatus,
 } from "@landscape-router/types/api/schemas";
 
@@ -79,7 +79,7 @@ export function wanIssues(
   pppPresent: boolean,
   wr: ServiceStatus | undefined,
   wrLoad: LoadState,
-  health: { IPv4?: WanLinkHealthState; IPv6?: WanLinkHealthState },
+  health: { IPv4?: WanLinkHealthStatus; IPv6?: WanLinkHealthStatus },
 ): WanIssue[] {
   const issues: WanIssue[] = [];
   const iface = link.section_iface_name();

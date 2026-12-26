@@ -1,6 +1,6 @@
 use arc_swap::ArcSwap;
 use landscape_common::domain::wan::link::{
-    Dhcpv4Runtime, LinkState, LinkStateHandle, SessionIface, WanIpv4Runtime,
+    Dhcpv4ClientPhase, WanIpv4Status, WanLinkState, WanLinkStateHandle, WanSessionIface,
 };
 use landscape_common::net_proto::dhcp::{
     Dhcpv4Message, Dhcpv4MessageType as MessageType, Dhcpv4Option as DhcpOption,
@@ -125,8 +125,8 @@ struct Harness {
     sent: Arc<Mutex<Vec<(Dhcpv4Message, Ipv4Addr)>>>,
     udp_bindings: Arc<Mutex<Vec<Option<Ipv4Addr>>>>,
     ops_calls: Arc<Mutex<Vec<OpsCall>>>,
-    link_rx: tokio::sync::watch::Receiver<LinkState>,
-    runtime: Arc<ArcSwap<WanIpv4Runtime>>,
+    link_rx: tokio::sync::watch::Receiver<WanLinkState>,
+    runtime: Arc<ArcSwap<WanIpv4Status>>,
     status: ServiceHandle,
     task: JoinHandle<()>,
 }
@@ -151,9 +151,9 @@ fn spawn_driver_with_delay(behavior: IoBehavior, apply_delay: Duration) -> Harne
     };
     let ops_calls = Arc::new(Mutex::new(Vec::new()));
     let ops = MockOps { calls: ops_calls.clone(), apply_delay };
-    let (link, link_rx) = LinkStateHandle::new(None);
-    link.session_up(SessionIface::new(42, "test0", Some(TEST_MAC)), None);
-    let runtime = Arc::new(ArcSwap::from_pointee(WanIpv4Runtime::Idle));
+    let (link, link_rx) = WanLinkStateHandle::new(None);
+    link.session_up(WanSessionIface::new(42, "test0", Some(TEST_MAC)), None);
+    let runtime = Arc::new(ArcSwap::from_pointee(WanIpv4Status::Idle));
     let status = ServiceHandle::new();
     let task =
         tokio::spawn(run_with(test_config(), io, ops, Some(link), runtime.clone(), status.clone()));
@@ -195,7 +195,7 @@ async fn shutdown(h: Harness) {
     h.status.just_change_status(ServiceStatus::Stopping);
     let runtime = h.runtime.clone();
     h.task.await.unwrap();
-    assert_eq!(**runtime.load(), WanIpv4Runtime::Stopped);
+    assert_eq!(**runtime.load(), WanIpv4Status::Stopped);
 }
 
 fn sent_len(h: &Harness) -> usize {
@@ -210,7 +210,7 @@ fn udp_ip(h: &Harness) -> Option<Ipv4Addr> {
     h.udp_bindings.lock().unwrap().last().copied().flatten()
 }
 
-fn runtime_now(h: &Harness) -> WanIpv4Runtime {
+fn runtime_now(h: &Harness) -> WanIpv4Status {
     (**h.runtime.load()).clone()
 }
 
@@ -225,7 +225,7 @@ async fn request_lease(h: &Harness) -> u32 {
     assert_eq!(dest, Ipv4Addr::BROADCAST);
     let xid = discover.xid();
 
-    assert!(matches!(runtime_now(h), WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Discovering { .. })));
+    assert!(matches!(runtime_now(h), WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Discovering { .. })));
 
     let mut offer = server_msg(MessageType::Offer, xid);
     offer.set_yiaddr(OFFER_IP);
@@ -238,7 +238,7 @@ async fn request_lease(h: &Harness) -> u32 {
 
     assert_eq!(
         runtime_now(h),
-        WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Requesting { offered_ip: OFFER_IP })
+        WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Requesting { offered_ip: OFFER_IP })
     );
     xid
 }
@@ -273,7 +273,7 @@ async fn dora_binds_lease_on_existing_session() {
     assert_eq!(h.status.current(), ServiceStatus::Running);
 
     assert!(
-        matches!(runtime_now(&h), WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Bound { ip, .. }) if ip == OFFER_IP)
+        matches!(runtime_now(&h), WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Bound { ip, .. }) if ip == OFFER_IP)
     );
 
     shutdown(h).await;
@@ -295,7 +295,7 @@ async fn lease_expiring_during_apply_is_released_without_publication() {
         [OpsCall::Setup, OpsCall::Apply { yiaddr: OFFER_IP, lease_time: 1 }, OpsCall::Release]
     );
     assert_eq!(udp_ip(&h), None);
-    assert!(matches!(runtime_now(&h), WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Discovering { .. })));
+    assert!(matches!(runtime_now(&h), WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Discovering { .. })));
     assert_eq!(msg_type_of(&sent_at(&h, 2).0), Some(MessageType::Discover));
     shutdown(h).await;
 }
@@ -363,7 +363,7 @@ async fn reach_rebinding(h: &Harness) -> Dhcpv4Message {
     assert_eq!(dest, Ipv4Addr::BROADCAST);
     assert_eq!(request.ciaddr(), OFFER_IP);
     assert!(!request.flags().broadcast());
-    assert_eq!(runtime_now(h), WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Rebinding { ip: OFFER_IP }));
+    assert_eq!(runtime_now(h), WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Rebinding { ip: OFFER_IP }));
     assert_eq!(udp_ip(h), Some(OFFER_IP));
     assert_eq!(h.link_rx.borrow().session.v4_ip(), Some(IpAddr::V4(OFFER_IP)));
     request
@@ -380,7 +380,7 @@ async fn failover_ack_preserves_socket_and_session_past_original_expiry() {
     wait_for(|| {
         matches!(
             runtime_now(&h),
-            WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Bound { lease_secs: 3600, .. })
+            WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Bound { lease_secs: 3600, .. })
         )
     })
     .await;
@@ -439,7 +439,7 @@ async fn stalled_retransmit_does_not_block_the_previous_renew_reply() {
             wait_for(|| {
                 matches!(
                     runtime_now(&h),
-                    WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Bound { lease_secs: 3600, .. })
+                    WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Bound { lease_secs: 3600, .. })
                 )
             })
             .await;
@@ -471,7 +471,10 @@ async fn failed_t1_unicast_is_retried_as_soon_as_udp_binds() {
         let (failed, dest) = sent_at(&h, 2);
         assert_eq!(dest, SERVER_IP);
         assert_eq!(udp_ip(&h), None);
-        assert_eq!(runtime_now(&h), WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Renewing { ip: OFFER_IP }));
+        assert_eq!(
+            runtime_now(&h),
+            WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Renewing { ip: OFFER_IP })
+        );
 
         tokio::time::advance(Duration::from_secs(1)).await;
         wait_for(|| sent_len(&h) == 4).await;
@@ -482,8 +485,10 @@ async fn failed_t1_unicast_is_retried_as_soon_as_udp_binds() {
         assert_eq!(retry.xid(), failed.xid());
         assert_eq!(retry.ciaddr(), OFFER_IP);
         h.tx.send(ack_msg(retry.xid(), OFFER_IP, 10)).await.unwrap();
-        wait_for(|| matches!(runtime_now(&h), WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Bound { .. })))
-            .await;
+        wait_for(|| {
+            matches!(runtime_now(&h), WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Bound { .. }))
+        })
+        .await;
         // The failed send at T1 cannot consume any of the newly granted lease.
         assert_eq!(
             h.ops_calls.lock().unwrap().last(),
@@ -532,7 +537,7 @@ async fn udp_recovery_at_t2_cannot_resend_the_failed_unicast() {
     wait_for(|| sent_len(&h) >= 4).await;
     assert_eq!(udp_ip(&h), Some(OFFER_IP));
     assert_eq!(sent_at(&h, 3).1, Ipv4Addr::BROADCAST);
-    assert_eq!(runtime_now(&h), WanIpv4Runtime::Dhcp(Dhcpv4Runtime::Rebinding { ip: OFFER_IP }));
+    assert_eq!(runtime_now(&h), WanIpv4Status::Dhcp(Dhcpv4ClientPhase::Rebinding { ip: OFFER_IP }));
     shutdown(h).await;
 }
 
@@ -634,5 +639,5 @@ async fn stop_releases_lease_and_finalizes_status() {
     assert!(h.link_rx.borrow().session.is_up());
     assert!(!h.link_rx.borrow().session.has_v4_lease());
     assert!(h.link_rx.borrow().session.upstream_dns.ipv4.is_empty());
-    assert_eq!(**runtime.load(), WanIpv4Runtime::Stopped);
+    assert_eq!(**runtime.load(), WanIpv4Status::Stopped);
 }

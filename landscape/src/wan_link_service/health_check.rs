@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures::future::join_all;
-use landscape_common::domain::wan::link::{HealthCheckRuntime, HealthProbeStatus};
 use landscape_common::domain::wan::link::{
-    HealthEvaluator, LinkStateHandle, RuntimeWanHealthProbe, SessionIface, TargetProbe,
-    WanLinkHealthCheckRuntimeConfig, WanLinkHealthInfo, WanLinkHealthState, swap_if_changed,
+    HealthEvaluator, RuntimeWanHealthProbe, TargetProbe, WanLinkHealthCheckRuntimeConfig,
+    WanLinkHealthSnapshot, WanLinkHealthStatus, WanLinkStateHandle, WanSessionIface,
+    swap_if_changed,
 };
+use landscape_common::domain::wan::link::{HealthProbeStatus, WanHealthCheckStatus};
 use landscape_common::route::RouteOwner;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use uuid::Uuid;
@@ -43,13 +44,13 @@ pub(super) async fn run(
     family: IpFamily,
     link_id: Uuid,
     chain_id: u16,
-    iface: SessionIface,
-    link_state: LinkStateHandle,
+    iface: WanSessionIface,
+    link_state: WanLinkStateHandle,
     config: WanLinkHealthCheckRuntimeConfig,
     service_status: ServiceHandle,
     probe: Arc<dyn WanHealthProbe>,
     route_service: IpRouteService,
-    runtime: Arc<ArcSwap<HealthCheckRuntime>>,
+    runtime: Arc<ArcSwap<WanHealthCheckStatus>>,
 ) {
     let stop = service_status.stop_token();
 
@@ -60,7 +61,7 @@ pub(super) async fn run(
     };
     let Some(src) = src else {
         service_status.just_change_status(ServiceStatus::Stop);
-        swap_if_changed(&runtime, HealthCheckRuntime::Stopped);
+        swap_if_changed(&runtime, WanHealthCheckStatus::Stopped);
         return;
     };
     let RuntimeWanHealthProbe::Icmp { targets, probe_gateway } = config.probe;
@@ -77,7 +78,7 @@ pub(super) async fn run(
     service_status.just_change_status(ServiceStatus::Running);
     swap_if_changed(
         &runtime,
-        HealthCheckRuntime::Running {
+        WanHealthCheckStatus::Running {
             state: evaluator.info().state,
             rtt_ewma_ms: evaluator.info().rtt_ewma_ms,
             probes: targets
@@ -122,19 +123,19 @@ pub(super) async fn run(
                         blind_rounds = 0;
                         if let Some(transition) = evaluator.apply_round(&results) {
                             match transition.to {
-                                WanLinkHealthState::Healthy => tracing::info!(
+                                WanLinkHealthStatus::Healthy => tracing::info!(
                                     iface = %iface.iface_name,
                                     link = %link_id,
                                     rtt_ewma_ms = evaluator.info().rtt_ewma_ms,
                                     "health-check: link is healthy"
                                 ),
-                                WanLinkHealthState::Unhealthy => tracing::warn!(
+                                WanLinkHealthStatus::Unhealthy => tracing::warn!(
                                     iface = %iface.iface_name,
                                     link = %link_id,
                                     consecutive_failures = evaluator.info().consecutive_failures,
                                     "health-check: link judged unhealthy"
                                 ),
-                                WanLinkHealthState::Unknown => {}
+                                WanLinkHealthStatus::Unknown => {}
                             }
                         }
                         route_service.update_family_health(family, evaluator.info().clone()).await;
@@ -171,12 +172,12 @@ pub(super) async fn run(
     } else {
         ServiceStatus::Stop
     });
-    swap_if_changed(&runtime, HealthCheckRuntime::Stopped);
+    swap_if_changed(&runtime, WanHealthCheckStatus::Stopped);
 }
 
 fn publish_round(
-    runtime: &Arc<ArcSwap<HealthCheckRuntime>>,
-    info: &WanLinkHealthInfo,
+    runtime: &Arc<ArcSwap<WanHealthCheckStatus>>,
+    info: &WanLinkHealthSnapshot,
     attempted: &[IpAddr],
     evidence: Option<&Vec<TargetProbe>>,
 ) {
@@ -193,7 +194,7 @@ fn publish_round(
         .collect();
     swap_if_changed(
         runtime,
-        HealthCheckRuntime::Running {
+        WanHealthCheckStatus::Running {
             state: info.state,
             rtt_ewma_ms: info.rtt_ewma_ms,
             probes,
@@ -233,7 +234,7 @@ async fn round_targets(
 /// slowest probe, independent of the target count.
 async fn probe_round(
     probe: &Arc<dyn WanHealthProbe>,
-    iface: &SessionIface,
+    iface: &WanSessionIface,
     src: IpAddr,
     chain_id: u16,
     targets: &[IpAddr],

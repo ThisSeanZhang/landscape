@@ -36,11 +36,10 @@ use landscape_common::domain::lan::ipv6::{PdPrefixContext, PdPrefixContextMap};
 use landscape_common::domain::wan::ipv6_pd::config::DEFAULT_EXPECTED_PD_LEN;
 use landscape_common::domain::wan::ipv6_pd::{Ipv6PdPrefixStatus, LDIAPrefix};
 use landscape_common::domain::wan::link::{
-    LinkState, LinkStateHandle, SectionKind, SessionIface, SessionPhase, SessionRuntime,
-    SessionState, WanIpv4Runtime, WanLinkConfig, WanLinkHealthCheckRuntimeConfig, WanLinkIpv4Model,
-    WanLinkRuntimeConfig, WanLinkRuntimeStatusStore, WanLinkSectionsSnapshot,
-    WanLinkSectionsStatus, WanLinkStatus, WanLinkStatusHandle, WanLinkStatusStore,
-    WanLinkVlanConfig,
+    SectionKind, WanIpv4Status, WanLinkConfig, WanLinkHealthCheckRuntimeConfig, WanLinkIpv4Model,
+    WanLinkRuntimeConfig, WanLinkSectionsSnapshot, WanLinkSectionsState, WanLinkSectionsStore,
+    WanLinkState, WanLinkStateHandle, WanLinkStatus, WanLinkStatusHandle, WanLinkStatusStore,
+    WanLinkVlanConfig, WanSessionIface, WanSessionPhase, WanSessionState, WanSessionStatus,
 };
 use landscape_common::event::hub::iface::IfaceObserverAction;
 use landscape_common::event::hub::{IAPrefixEventSender, IfaceEventReader};
@@ -70,7 +69,7 @@ const DEFAULT_RESTART_BACKOFF: Duration = Duration::from_secs(5);
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Config-update fan-out tag. `V4` changes cascade to dependents through the
-/// `SessionState` rather than individual tags.
+/// `WanSessionState` rather than individual tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SectionTag {
     Session,
@@ -92,8 +91,9 @@ enum Step {
 }
 
 /// Attach a section for a given session iface/config, then hold until stopped.
-type SectionRunner =
-    Arc<dyn Fn(SessionIface, WanLinkConfig, ServiceHandle) -> BoxFuture<'static, ()> + Send + Sync>;
+type SectionRunner = Arc<
+    dyn Fn(WanSessionIface, WanLinkConfig, ServiceHandle) -> BoxFuture<'static, ()> + Send + Sync,
+>;
 
 /// What a running section pins beyond its attach inputs, deciding when the
 /// framework restarts it:
@@ -136,7 +136,7 @@ pub struct WanLinkService {
     iface_events: broadcast::Sender<IfaceObserverAction>,
     config_updates: Arc<LinkConfigUpdates>,
     status_store: WanLinkStatusStore,
-    runtime_status_store: WanLinkRuntimeStatusStore,
+    runtime_status_store: WanLinkSectionsStore,
     portal_profiles: PortalProfileService,
     static_nat4_store: StaticNat4MappingRepository,
 }
@@ -153,7 +153,7 @@ impl WanLinkService {
         iface_events: broadcast::Sender<IfaceObserverAction>,
         config_channels: Arc<Mutex<HashMap<Uuid, watch::Sender<WanLinkConfig>>>>,
         status_store: WanLinkStatusStore,
-        runtime_status_store: WanLinkRuntimeStatusStore,
+        runtime_status_store: WanLinkSectionsStore,
         portal_profiles: PortalProfileService,
         static_nat4_store: StaticNat4MappingRepository,
     ) -> Self {
@@ -213,7 +213,7 @@ impl ServiceStarterTrait for WanLinkService {
             Some(iface) => (Some(iface.index), iface.mac.is_some()),
             None => (None, false),
         };
-        let (link_state, state_rx) = LinkStateHandle::new(carrier);
+        let (link_state, state_rx) = WanLinkStateHandle::new(carrier);
         let dataplane = match WanLinkDataplane::new_with_vlan(
             self.ebpf_rt.backbone().clone(),
             config.link_chain_id,
@@ -236,8 +236,8 @@ impl ServiceStarterTrait for WanLinkService {
         };
 
         let cfg_rx = config_tx.subscribe();
-        let sections = Arc::new(WanLinkSectionsStatus::new(state_rx.clone()));
-        sections.set_v4(WanIpv4Runtime::Idle);
+        let sections = Arc::new(WanLinkSectionsState::new(state_rx.clone()));
+        sections.set_v4(WanIpv4Status::Idle);
         self.runtime_status_store.install(config.id, sections.clone());
         let v4_runtime = sections.v4_slot();
         let pd_runtime = sections.pd_slot();
@@ -336,7 +336,7 @@ impl ServiceStarterTrait for WanLinkService {
             |cfg| cfg.session.ipv4_active(),
             |state| {
                 state.iface().is_some_and(|iface| {
-                    iface.access == landscape_common::domain::wan::link::SessionAccess::Ethernet
+                    iface.access == landscape_common::domain::wan::link::WanSessionAccess::Ethernet
                         || iface.ipcp.is_some()
                 })
             },
@@ -499,7 +499,7 @@ impl ServiceStarterTrait for WanLinkService {
             SectionKind::Pd,
             task_label::task::WAN_IPV6PD_OBSERVER,
             |cfg| cfg.session.pd_active(),
-            |state| state.iface().is_some_and(SessionIface::ipv6_ready),
+            |state| state.iface().is_some_and(WanSessionIface::ipv6_ready),
             SectionScope::Session,
             {
                 let route_service = self.route_service.clone();
@@ -548,7 +548,7 @@ impl ServiceStarterTrait for WanLinkService {
             SectionKind::Portal,
             task_label::task::WAN_LINK_PORTAL,
             |cfg| cfg.portal.enable && cfg.session.ipv4_active(),
-            SessionState::has_v4_lease,
+            WanSessionState::has_v4_lease,
             SectionScope::SessionAndLease,
             {
                 let link = link_state.clone();
@@ -579,8 +579,8 @@ impl ServiceStarterTrait for WanLinkService {
                         .enable
                 },
             };
-            let ready: fn(&SessionState) -> bool = match family {
-                IpFamily::Ipv4 => SessionState::has_v4_lease,
+            let ready: fn(&WanSessionState) -> bool = match family {
+                IpFamily::Ipv4 => WanSessionState::has_v4_lease,
                 IpFamily::Ipv6 => |state| state.wan_v6_addr.is_some(),
             };
             let (tag, kind, scope, health_runtime) = match family {
@@ -648,14 +648,14 @@ impl ServiceStarterTrait for WanLinkService {
 async fn record_dataplane_failure(
     id: Uuid,
     statuses: &WanLinkStatusStore,
-    runtime: &WanLinkRuntimeStatusStore,
+    runtime: &WanLinkSectionsStore,
 ) {
     let mut statuses = statuses.write().await;
     runtime.remove(&id);
     statuses.insert(
         id,
         WanLinkStatus {
-            state: landscape_common::domain::wan::link::WanLinkState::Failed,
+            state: landscape_common::domain::wan::link::WanLinkPhase::Failed,
             session: ServiceStatus::Failed,
             ..Default::default()
         },
@@ -668,13 +668,13 @@ impl WanLinkService {
         &self,
         link_status: &ServiceHandle,
         board: &WanLinkStatusHandle,
-        state_rx: watch::Receiver<LinkState>,
+        state_rx: watch::Receiver<WanLinkState>,
         cfg_rx: watch::Receiver<WanLinkConfig>,
         tag: SectionTag,
         kind: SectionKind,
         label: &'static str,
         enabled: fn(&WanLinkConfig) -> bool,
-        ready: fn(&SessionState) -> bool,
+        ready: fn(&WanSessionState) -> bool,
         scope: SectionScope,
         runner: SectionRunner,
     ) {
@@ -706,7 +706,7 @@ impl WanLinkService {
 /// Clears the carrier when the interface is absent. Same-ifindex refreshes are
 /// no-ops because the supervisors are only notified when the interface identity
 /// changes; carrier transitions rely on the WAN client's own reconnect.
-async fn refresh_carrier(link_state: &LinkStateHandle, attach_iface: &str) {
+async fn refresh_carrier(link_state: &WanLinkStateHandle, attach_iface: &str) {
     match get_iface_by_name(attach_iface).await {
         Some(iface) => link_state.set_carrier(Some(iface)),
         None => link_state.set_carrier(None),
@@ -725,7 +725,7 @@ fn link_default_intents(cfg: &WanLinkConfig) -> (bool, bool) {
 #[allow(clippy::too_many_arguments)]
 async fn run_environment(
     link_status: ServiceHandle,
-    link_state: LinkStateHandle,
+    link_state: WanLinkStateHandle,
     mut iface_rx: broadcast::Receiver<IfaceObserverAction>,
     mut cfg_rx: watch::Receiver<WanLinkConfig>,
     board: WanLinkStatusHandle,
@@ -856,7 +856,7 @@ fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<Secti
 }
 
 async fn wait_carrier_up(
-    state_rx: &mut watch::Receiver<LinkState>,
+    state_rx: &mut watch::Receiver<WanLinkState>,
     stop: &CancellationToken,
 ) -> bool {
     loop {
@@ -877,7 +877,7 @@ async fn wait_carrier_up(
     }
 }
 
-async fn wait_carrier_invalidated(state_rx: &mut watch::Receiver<LinkState>, ifindex: u32) {
+async fn wait_carrier_invalidated(state_rx: &mut watch::Receiver<WanLinkState>, ifindex: u32) {
     loop {
         {
             let snapshot = state_rx.borrow_and_update();
@@ -894,7 +894,7 @@ async fn wait_carrier_invalidated(state_rx: &mut watch::Receiver<LinkState>, ifi
 }
 
 async fn wait_section_invalidated(
-    state_rx: &mut watch::Receiver<LinkState>,
+    state_rx: &mut watch::Receiver<WanLinkState>,
     scope: SectionScope,
     anchor: &SectionAnchor,
 ) {
@@ -924,12 +924,12 @@ async fn wait_section_invalidated(
 #[allow(clippy::too_many_arguments)]
 async fn run_session_supervisor(
     link_status: ServiceHandle,
-    link_state: LinkStateHandle,
+    link_state: WanLinkStateHandle,
     board: WanLinkStatusHandle,
-    mut state_rx: watch::Receiver<LinkState>,
+    mut state_rx: watch::Receiver<WanLinkState>,
     mut cfg_rx: watch::Receiver<WanLinkConfig>,
     chain_dataplane: Arc<WanLinkDataplane>,
-    session_runtime: Arc<ArcSwap<SessionRuntime>>,
+    session_runtime: Arc<ArcSwap<WanSessionStatus>>,
     native_sessions: crate::wan_service::pppoe_client::NativeSessions,
     backoff: Duration,
 ) {
@@ -1053,13 +1053,13 @@ async fn run_session_supervisor(
 async fn run_dependent_section(
     link_status: ServiceHandle,
     board: WanLinkStatusHandle,
-    mut state_rx: watch::Receiver<LinkState>,
+    mut state_rx: watch::Receiver<WanLinkState>,
     mut cfg_rx: watch::Receiver<WanLinkConfig>,
     my_tag: SectionTag,
     kind: SectionKind,
     label: &'static str,
     enabled: fn(&WanLinkConfig) -> bool,
-    ready: fn(&SessionState) -> bool,
+    ready: fn(&WanSessionState) -> bool,
     scope: SectionScope,
     runner: SectionRunner,
     backoff: Duration,
@@ -1113,7 +1113,7 @@ async fn run_dependent_section(
                 continue;
             }
             match &snapshot.session.phase {
-                SessionPhase::Up { iface, .. } => {
+                WanSessionPhase::Up { iface, .. } => {
                     let anchor = SectionAnchor {
                         epoch: snapshot.session.epoch,
                         v4_lease_generation: snapshot.session.v4_lease_generation,
@@ -1128,7 +1128,7 @@ async fn run_dependent_section(
                     };
                     (iface.clone(), anchor)
                 }
-                SessionPhase::Down => continue,
+                WanSessionPhase::Down => continue,
             }
         };
 
@@ -1212,7 +1212,7 @@ pub struct WanLinkServiceManagerService {
     prefix_map: IAPrefixMap,
     config_updates: Arc<LinkConfigUpdates>,
     status_store: WanLinkStatusStore,
-    runtime_status_store: WanLinkRuntimeStatusStore,
+    runtime_status_store: WanLinkSectionsStore,
     // Reapplies the per-link tc tree after a WAN link is created, edited, or
     // deleted (its chain id / egress iface / kind feed the shaper plan).
     wan_shaper: WanShaperService,
@@ -1330,7 +1330,7 @@ impl WanLinkServiceManagerService {
 
         let (iface_events, _) = broadcast::channel(128);
         let status_store: WanLinkStatusStore = Arc::default();
-        let runtime_status_store: WanLinkRuntimeStatusStore = Default::default();
+        let runtime_status_store: WanLinkSectionsStore = Default::default();
 
         let portal_profiles = PortalProfileService::new(store_service.portal_profile_store());
         let starter = WanLinkService::new(

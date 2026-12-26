@@ -21,7 +21,7 @@ import {
   type LanSviStatus,
   type RouteStatusView,
   type ServiceStatus,
-  type WanLinkHealthState,
+  type WanLinkHealthStatus,
   type WanLinkStatus,
 } from "@landscape-router/types/api/schemas";
 
@@ -51,7 +51,7 @@ export interface LogicalWanLinkData {
   ipv4?: string;
   gatewayV4?: string;
   ipv6?: string;
-  health?: WanLinkHealthState;
+  health?: WanLinkHealthStatus;
   services: LogicalServiceBadge[];
   metric?: IfaceRealtimeStat;
 }
@@ -156,7 +156,7 @@ export interface LogicalGraphInput {
   wrLoadState?: LoadState;
   wrStatuses?: Map<string, ServiceStatus>;
   wanStatuses: Map<string, WanLinkStatus>;
-  wanHealths: Map<string, WanLinkHealthState>;
+  wanHealths: Map<string, WanLinkHealthStatus>;
   routeStatus?: RouteStatusView;
   ifaceStats: IfaceRealtimeStat[];
   srcIpStats?: IpRealtimeStat[];

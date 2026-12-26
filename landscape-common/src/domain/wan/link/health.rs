@@ -20,7 +20,7 @@ use crate::utils::time::get_f64_timestamp;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
-pub enum WanLinkHealthState {
+pub enum WanLinkHealthStatus {
     /// No verdict yet: the section just (re)started or has no session.
     #[default]
     Unknown,
@@ -49,9 +49,9 @@ pub struct TargetHealthStat {
 
 /// Latest per-link health snapshot; refreshed on every probe round.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WanLinkHealthInfo {
+pub struct WanLinkHealthSnapshot {
     pub link_id: Uuid,
-    pub state: WanLinkHealthState,
+    pub state: WanLinkHealthStatus,
     /// Consecutive failed rounds; reset by any successful round.
     pub consecutive_failures: u32,
     /// Per-target details from the most recent round.
@@ -70,8 +70,8 @@ pub struct WanLinkHealthInfo {
 /// Debounced state transition reported by [`HealthEvaluator::apply_round`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HealthTransition {
-    pub from: WanLinkHealthState,
-    pub to: WanLinkHealthState,
+    pub from: WanLinkHealthStatus,
+    pub to: WanLinkHealthStatus,
 }
 
 /// Weight of the newest sample in the health EWMAs; history carries
@@ -102,7 +102,7 @@ pub struct HealthEvaluator {
     failure_threshold: u32,
     recovery_threshold: u32,
     reliability: u32,
-    info: WanLinkHealthInfo,
+    info: WanLinkHealthSnapshot,
     consecutive_successes: u32,
     rounds_seen: u32,
 }
@@ -118,9 +118,9 @@ impl HealthEvaluator {
             failure_threshold: failure_threshold.max(1),
             recovery_threshold: recovery_threshold.max(1),
             reliability: reliability.max(1),
-            info: WanLinkHealthInfo {
+            info: WanLinkHealthSnapshot {
                 link_id,
-                state: WanLinkHealthState::Unknown,
+                state: WanLinkHealthStatus::Unknown,
                 consecutive_failures: 0,
                 targets: Vec::new(),
                 rtt_ewma_ms: None,
@@ -134,11 +134,11 @@ impl HealthEvaluator {
         }
     }
 
-    pub fn state(&self) -> WanLinkHealthState {
+    pub fn state(&self) -> WanLinkHealthStatus {
         self.info.state
     }
 
-    pub fn info(&self) -> &WanLinkHealthInfo {
+    pub fn info(&self) -> &WanLinkHealthSnapshot {
         &self.info
     }
 
@@ -195,12 +195,12 @@ impl HealthEvaluator {
             self.info.last_success_at = Some(now);
             self.info.consecutive_failures = 0;
             self.consecutive_successes += 1;
-            if from == WanLinkHealthState::Unhealthy
+            if from == WanLinkHealthStatus::Unhealthy
                 && self.consecutive_successes < self.recovery_threshold
             {
-                WanLinkHealthState::Unhealthy
+                WanLinkHealthStatus::Unhealthy
             } else {
-                WanLinkHealthState::Healthy
+                WanLinkHealthStatus::Healthy
             }
         } else {
             self.info.last_failure_at = Some(now);
@@ -210,7 +210,7 @@ impl HealthEvaluator {
             } else {
                 self.info.consecutive_failures += 1;
                 if self.info.consecutive_failures >= self.failure_threshold {
-                    WanLinkHealthState::Unhealthy
+                    WanLinkHealthStatus::Unhealthy
                 } else {
                     from
                 }
@@ -226,7 +226,7 @@ impl HealthEvaluator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use WanLinkHealthState::{Healthy, Unhealthy, Unknown};
+    use WanLinkHealthStatus::{Healthy, Unhealthy, Unknown};
 
     const T1: Ipv4Addr = Ipv4Addr::new(223, 5, 5, 5);
     const T2: Ipv4Addr = Ipv4Addr::new(119, 29, 29, 29);

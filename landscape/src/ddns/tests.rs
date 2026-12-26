@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use landscape_common::domain::cert::order::DnsProviderConfig;
 use landscape_common::domain::ddns::{
-    DdnsJobStatus, DdnsRuntimeReason, DdnsSource, DdnsTaskPhase, IpFamily,
+    DdnsSource, DdnsSyncReason, DdnsSyncStatus, DdnsTaskPhase, IpFamily,
 };
 use landscape_common::domain::dns::provider_profile::DnsProviderProfile;
 use landscape_common::domain::lan::ipv6::{combine_ipv6_prefix_suffix, extract_ipv6_suffix};
@@ -126,7 +126,7 @@ fn cleanup_targets_only_include_published_families() {
         enable: true,
     });
 
-    let mut runtime = DdnsJobRuntime::from_config(&job);
+    let mut runtime = DdnsJobStatus::from_config(&job);
     runtime.records[0].ipv4.last_published_ips =
         vec![IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 10))];
     runtime.records[1].ipv6.last_published_ips = vec![IpAddr::V6(Ipv6Addr::LOCALHOST)];
@@ -224,8 +224,8 @@ fn fast_retry_only_applies_before_first_publish() {
         link_id: Uuid::nil(),
         family: IpFamily::Ipv4,
     }]);
-    let mut runtime = DdnsJobRuntime::from_config(&job);
-    runtime.records[0].ipv4.reason = DdnsRuntimeReason::WaitingWanIp;
+    let mut runtime = DdnsJobStatus::from_config(&job);
+    runtime.records[0].ipv4.reason = DdnsSyncReason::WaitingWanIp;
     runtime.records[0].ipv4.retryable = true;
     runtime.records[0].ipv4.next_retry_at = Some(0.0);
 
@@ -233,7 +233,7 @@ fn fast_retry_only_applies_before_first_publish() {
 
     runtime.records[0].ipv4.last_published_ips =
         vec![IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 10))];
-    runtime.records[0].ipv4.status = DdnsJobStatus::Error;
+    runtime.records[0].ipv4.status = DdnsSyncStatus::Error;
     assert!(!job_needs_retry(&job, Some(&runtime)));
 }
 
@@ -269,18 +269,18 @@ fn single_stack_job_summary_ignores_unconfigured_family() {
         link_id: Uuid::nil(),
         family: IpFamily::Ipv6,
     }]);
-    let mut runtime = DdnsJobRuntime::from_config(&job);
+    let mut runtime = DdnsJobStatus::from_config(&job);
 
-    runtime.records[0].ipv6.status = DdnsJobStatus::Success;
-    runtime.records[0].ipv6.reason = DdnsRuntimeReason::UpToDate;
+    runtime.records[0].ipv6.status = DdnsSyncStatus::Success;
+    runtime.records[0].ipv6.reason = DdnsSyncReason::UpToDate;
     runtime.records[0].ipv6.message =
-        Some(runtime_message_for_reason(DdnsRuntimeReason::UpToDate).to_string());
+        Some(runtime_message_for_reason(DdnsSyncReason::UpToDate).to_string());
 
     apply_job_runtime_summary(&mut runtime);
 
-    assert_eq!(runtime.records[0].ipv4.reason, DdnsRuntimeReason::NotConfigured);
-    assert_eq!(runtime.status, DdnsJobStatus::Success);
-    assert_eq!(runtime.reason, DdnsRuntimeReason::UpToDate);
+    assert_eq!(runtime.records[0].ipv4.reason, DdnsSyncReason::NotConfigured);
+    assert_eq!(runtime.status, DdnsSyncStatus::Success);
+    assert_eq!(runtime.reason, DdnsSyncReason::UpToDate);
 }
 
 #[test]

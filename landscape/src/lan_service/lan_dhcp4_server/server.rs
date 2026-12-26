@@ -28,7 +28,7 @@ use landscape_common::event::hub::{Ipv4AssignEvent, Ipv4AssignEventSender, Ipv4A
 use landscape_common::net::MacAddr;
 use landscape_common::system::config::{DohRuntimeConfig, LanHostnameRuntimeConfig};
 
-use crate::lan_service::lan_dhcp4_server::status::Dhcpv4AssignStatus;
+use crate::lan_service::lan_dhcp4_server::status::Dhcpv4AssignState;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_common::{
     LANDSCAPE_DEFAULE_DHCP_V4_SERVER_PORT, LANDSCAPE_DHCP_DEFAULT_ADDRESS_LEASE_TIME,
@@ -435,7 +435,7 @@ pub struct Dhcpv4Server {
     pub lan_domain_state: Option<Arc<ArcSwap<LanHostnameRuntimeConfig>>>,
     pub address_lease_time: u32,
     pub iface_name: String,
-    status: Arc<Mutex<Dhcpv4AssignStatus>>,
+    status: Arc<Mutex<Dhcpv4AssignState>>,
 }
 
 impl Dhcpv4Server {
@@ -443,7 +443,7 @@ impl Dhcpv4Server {
         config: Dhcpv4ServerConfig,
         dnr_context: Option<Dhcpv4DnrRuntimeContext>,
         lan_domain_state: Option<Arc<ArcSwap<LanHostnameRuntimeConfig>>>,
-        status: Arc<Mutex<Dhcpv4AssignStatus>>,
+        status: Arc<Mutex<Dhcpv4AssignState>>,
         iface_name: String,
     ) -> Self {
         let ipv4 = Ipv4Inet::new(config.server_ip_addr, config.network_mask).unwrap();
@@ -551,7 +551,7 @@ impl Dhcpv4Server {
 
     #[cfg(test)]
     fn init(config: Dhcpv4ServerConfig) -> Self {
-        let status = Arc::new(Mutex::new(Dhcpv4AssignStatus::init_for_test(config.clone())));
+        let status = Arc::new(Mutex::new(Dhcpv4AssignState::init_for_test(config.clone())));
         Self::new(config, None, None, status, "test".to_string())
     }
 
@@ -561,7 +561,7 @@ impl Dhcpv4Server {
         dnr_context: Option<Dhcpv4DnrRuntimeContext>,
         enrolled_devices: Vec<EnrolledDevice>,
     ) -> Self {
-        let status = Arc::new(Mutex::new(Dhcpv4AssignStatus::from_config_and_devices(
+        let status = Arc::new(Mutex::new(Dhcpv4AssignState::from_config_and_devices(
             &config,
             enrolled_devices,
         )));
@@ -570,7 +570,7 @@ impl Dhcpv4Server {
 
     #[cfg(test)]
     fn init_with_lan_suffix(config: Dhcpv4ServerConfig, lan_suffix: &str) -> Self {
-        let status = Arc::new(Mutex::new(Dhcpv4AssignStatus::init_for_test(config.clone())));
+        let status = Arc::new(Mutex::new(Dhcpv4AssignState::init_for_test(config.clone())));
         let lan_domain_state = Arc::new(ArcSwap::from_pointee(LanHostnameRuntimeConfig {
             enable: true,
             lan_suffix: lan_suffix.to_string(),
@@ -1146,7 +1146,7 @@ mod tests {
     fn lan_domain_options_follow_a_live_config_edit() {
         let config = Dhcpv4ServerConfig::default();
         let status = Arc::new(std::sync::Mutex::new(
-            crate::lan_service::lan_dhcp4_server::status::Dhcpv4AssignStatus::init_for_test(
+            crate::lan_service::lan_dhcp4_server::status::Dhcpv4AssignState::init_for_test(
                 config.clone(),
             ),
         ));

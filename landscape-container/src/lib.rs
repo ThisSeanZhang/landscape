@@ -27,5 +27,7 @@ pub mod runtime;
 
 pub use error::{ContainerError, ContainerResult};
 pub use network::{AttachedNetwork, NetworkAttachment};
-pub use runtime::{ContainerRuntime, ContainerStateInfo, ContainerStatus, StartedContainer};
+pub use runtime::{
+    ContainerRuntime, ContainerRuntimePhase, ContainerRuntimeSnapshot, StartedContainer,
+};
 pub use user::UserIdentity;

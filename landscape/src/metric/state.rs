@@ -4,11 +4,11 @@ use arc_swap::ArcSwap;
 use landscape_common::service::ServiceStatus;
 
 #[derive(Default)]
-pub(super) struct MetricStatus {
+pub(super) struct MetricStatusCell {
     inner: ArcSwap<ServiceStatus>,
 }
 
-impl MetricStatus {
+impl MetricStatusCell {
     pub fn current(&self) -> ServiceStatus {
         self.inner.load().as_ref().clone()
     }

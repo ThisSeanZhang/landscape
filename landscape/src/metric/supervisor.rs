@@ -5,13 +5,13 @@ use landscape_common::service::ServiceStatus;
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use super::{INITIAL_RETRY, MAX_RETRY, STOP_TIMEOUT, state::MetricStatus};
+use super::{INITIAL_RETRY, MAX_RETRY, STOP_TIMEOUT, state::MetricStatusCell};
 
 pub(super) struct Pipeline<C, E> {
     desired: watch::Receiver<C>,
     pub(super) engine: ArcSwap<E>,
     pub(super) off: Arc<E>,
-    pub(super) status: MetricStatus,
+    pub(super) status: MetricStatusCell,
 }
 impl<C, E> Pipeline<C, E> {
     pub(super) fn new(desired: watch::Receiver<C>, off: E) -> Self {
@@ -20,7 +20,7 @@ impl<C, E> Pipeline<C, E> {
             desired,
             engine: ArcSwap::from(off.clone()),
             off,
-            status: MetricStatus::default(),
+            status: MetricStatusCell::default(),
         }
     }
 }

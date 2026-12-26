@@ -3,7 +3,7 @@ use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::database::ConfigId;
 use landscape_common::database::controller::ConfigStoreController;
 use landscape_common::database::store::WriteMode;
-use landscape_common::domain::ddns::{DdnsJobRuntime, DdnsTaskProgress};
+use landscape_common::domain::ddns::{DdnsJobStatus, DdnsTaskProgress};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -43,11 +43,11 @@ async fn list_ddns_jobs(State(app): State<LandscapeApp>) -> LandscapeApiResult<V
     path = "/ddns/status",
     tag = "DDNS",
     summary = "List DDNS job statuses",
-    responses((status = 200, description = "Success", body = CommonApiResp<Vec<DdnsJobRuntime>>))
+    responses((status = 200, description = "Success", body = CommonApiResp<Vec<DdnsJobStatus>>))
 )]
 async fn list_ddns_job_status(
     State(app): State<LandscapeApp>,
-) -> LandscapeApiResult<Vec<DdnsJobRuntime>> {
+) -> LandscapeApiResult<Vec<DdnsJobStatus>> {
     LandscapeApiResp::success(
         app.managed.ddns_service.get_runtime_statuses().await.into_values().collect(),
     )
@@ -108,7 +108,7 @@ async fn list_ddns_tasks(
     summary = "Run a DDNS synchronization now",
     params(("id" = Uuid, Path, description = "DDNS job ID")),
     responses(
-        (status = 200, description = "Sync triggered; poll /ddns/tasks for progress", body = CommonApiResp<DdnsJobRuntime>),
+        (status = 200, description = "Sync triggered; poll /ddns/tasks for progress", body = CommonApiResp<DdnsJobStatus>),
         (status = 404, description = "Job not found"),
         (status = 409, description = "Sync task is already running")
     )
@@ -116,7 +116,7 @@ async fn list_ddns_tasks(
 async fn trigger_ddns_job_sync(
     State(app): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
-) -> LandscapeApiResult<DdnsJobRuntime> {
+) -> LandscapeApiResult<DdnsJobStatus> {
     LandscapeApiResp::success(app.managed.ddns_service.sync_job_now(id).await?)
 }
 
@@ -127,14 +127,14 @@ async fn trigger_ddns_job_sync(
     summary = "Cancel a DDNS synchronization",
     params(("id" = Uuid, Path, description = "DDNS job ID")),
     responses(
-        (status = 200, description = "Cancel requested", body = CommonApiResp<DdnsJobRuntime>),
+        (status = 200, description = "Cancel requested", body = CommonApiResp<DdnsJobStatus>),
         (status = 404, description = "Job not found")
     )
 )]
 async fn cancel_ddns_job_sync(
     State(app): State<LandscapeApp>,
     Path(id): Path<ConfigId>,
-) -> LandscapeApiResult<DdnsJobRuntime> {
+) -> LandscapeApiResult<DdnsJobStatus> {
     LandscapeApiResp::success(app.managed.ddns_service.cancel_job_sync(id).await?)
 }
 

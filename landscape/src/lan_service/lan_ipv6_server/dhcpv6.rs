@@ -8,7 +8,7 @@ use landscape_common::net_proto::udp::dhcp::v6::{
 };
 use landscape_common::net_proto::udp::dhcp::{Decodable, Decoder, Encodable, Encoder};
 
-use super::{Ipv6LanReplyParams, Ipv6ServerStatus, offer_lifetime};
+use super::{Ipv6LanReplyParams, Ipv6ServerState, offer_lifetime};
 use crate::lan_service::lan_ipv6_service::MacLinkMapCache;
 
 // ── Result types ───────────────────────────────────────────────────────────
@@ -33,7 +33,7 @@ pub struct PdRouteChange {
 
 #[allow(clippy::too_many_arguments)]
 pub fn process_dhcpv6_msg(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     msg_bytes: &[u8],
     client_addr: SocketAddr,
     server_duid: &[u8],
@@ -138,7 +138,7 @@ pub fn process_dhcpv6_msg(
 fn resolve_mac(
     duid: &[u8],
     msg_type: Dhcpv6MessageType,
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     mac_link_cache: &Arc<MacLinkMapCache>,
     ifindex: u32,
     client_ll: &Ipv6Addr,
@@ -184,7 +184,7 @@ fn reconf_auth_option(key: &[u8; 16]) -> v6::DhcpOption {
 
 #[allow(clippy::too_many_arguments)]
 fn handle_solicit(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     iana_id: Option<u32>,
@@ -247,7 +247,7 @@ fn handle_solicit(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_request_or_renew(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     iana_id: Option<u32>,
@@ -430,7 +430,7 @@ fn handle_request_or_renew(
 // ── Release ─────────────────────────────────────────────────────────────────
 
 fn handle_release(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     mac: MacAddr,
@@ -481,7 +481,7 @@ fn handle_release(
 // ── Decline ─────────────────────────────────────────────────────────────────
 
 fn handle_decline(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     client_duid: &[u8],
     mac: MacAddr,
     client_addr: SocketAddr,
@@ -506,7 +506,7 @@ fn handle_decline(
 // ── Confirm ─────────────────────────────────────────────────────────────────
 
 fn handle_confirm(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     mac: MacAddr,
@@ -558,7 +558,7 @@ fn handle_confirm(
 // ── Information-request ─────────────────────────────────────────────────────
 
 fn handle_info_request(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     server_duid: &[u8],
@@ -593,7 +593,7 @@ fn handle_info_request(
 // ── IANA / IAPD builders ────────────────────────────────────────────────────
 
 fn build_iana_options(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     client_duid: &[u8],
     iana_id: u32,
     params: &Ipv6LanReplyParams,
@@ -637,7 +637,7 @@ fn build_iana_options(
 }
 
 fn build_iapd_options(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     client_duid: &[u8],
     iapd_id: u32,
     params: &Ipv6LanReplyParams,

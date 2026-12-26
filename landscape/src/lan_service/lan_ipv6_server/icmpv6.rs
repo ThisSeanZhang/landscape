@@ -9,7 +9,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::net::UdpSocket;
 
-use super::{Ipv6LanReplyParams, Ipv6ServerStatus, SlaacResult};
+use super::{Ipv6LanReplyParams, Ipv6ServerState, SlaacResult};
 
 pub static ICMPV6_MULTICAST: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x1);
 
@@ -59,7 +59,7 @@ pub fn parse(bytes: &[u8]) -> Option<Icmpv6Message> {
 }
 
 pub fn build_ra(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     params: &Ipv6LanReplyParams,
     mac_addr: &MacAddr,
     icmp_ad_interval_ms: u32,
@@ -110,7 +110,7 @@ pub fn build_ra(
     Icmpv6Message::RouterAdvertisement(RouterAdvertisement::new(params.ra_flags, opts))
 }
 
-fn onlink_only_prefixes(status: &Ipv6ServerStatus) -> Vec<(Ipv6Addr, u8)> {
+fn onlink_only_prefixes(status: &Ipv6ServerState) -> Vec<(Ipv6Addr, u8)> {
     status
         .na_entries()
         .iter()
@@ -150,7 +150,7 @@ const NA_SOLICITED_FLAG: u32 = 1 << 30;
 pub fn handle_na(
     data: &[u8],
     src_addr: SocketAddr,
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
 ) -> SlaacActionResult {
     // TODO(Plan B): active DAD defense — send solicited NA upon NA address conflict
     let msg = match parse(data) {
@@ -203,7 +203,7 @@ pub fn handle_na(
 /// all route information options (`RIO route_lifetime=0`), and all advertised
 /// RDNSS servers (`RDNSS lifetime=0`).
 pub fn build_deprecation_ra(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     params: &Ipv6LanReplyParams,
     mac_addr: &MacAddr,
 ) -> Icmpv6Message {
@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn handle_na_refreshes_existing_entry_without_reallocating() {
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut status = Ipv6ServerStatus::new(None, None, vec![], tx);
+        let mut status = Ipv6ServerState::new(None, None, vec![], tx);
         let mac = MacAddr::from([0x02, 0x00, 0x00, 0x12, 0x34, 0x56]);
         let ip: Ipv6Addr = "fd00::1234".parse().unwrap();
         status.record_slaac_addr(mac, ip);
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn handle_na_accepts_solicited_unicast_response_without_tlla() {
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut status = Ipv6ServerStatus::new(None, None, vec![], tx);
+        let mut status = Ipv6ServerState::new(None, None, vec![], tx);
         let mac = MacAddr::from([0x02, 0x00, 0x00, 0xab, 0xcd, 0xef]);
         let ip: Ipv6Addr = "fd00::5678".parse().unwrap();
         status.record_slaac_addr(mac, ip);
@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn handle_na_ignores_unmatched_unicast_response_without_tlla() {
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut status = Ipv6ServerStatus::new(None, None, vec![], tx);
+        let mut status = Ipv6ServerState::new(None, None, vec![], tx);
         let mac = MacAddr::from([0x02, 0x00, 0x00, 0xab, 0xcd, 0xef]);
         let ip: Ipv6Addr = "fd00::9abc".parse().unwrap();
         status.record_slaac_addr(mac, ip);
@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn handle_na_returns_candidate_for_matching_source_without_tlla() {
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut status = Ipv6ServerStatus::new(None, None, vec![], tx);
+        let mut status = Ipv6ServerState::new(None, None, vec![], tx);
         let ip: Ipv6Addr = "fd00::1234".parse().unwrap();
         let msg = Icmpv6Message::NeighborAdvertisement(NeighborAdvertisement::new(
             0,
@@ -420,12 +420,12 @@ mod tests {
         ));
     }
 
-    fn status_with_pd_subnet(prefix: &str, router: &str) -> Ipv6ServerStatus {
+    fn status_with_pd_subnet(prefix: &str, router: &str) -> Ipv6ServerState {
         use crate::lan_service::lan_ipv6_server::{SubnetSource, SubnetState};
         use uuid::Uuid;
 
         let (tx, _rx) = mpsc::unbounded_channel();
-        let mut status = Ipv6ServerStatus::new(None, None, vec![], tx);
+        let mut status = Ipv6ServerState::new(None, None, vec![], tx);
         status.update_prefix(&[SubnetState {
             group_id: "lan-v6".to_string(),
             sub_prefix: prefix.parse().unwrap(),
@@ -618,7 +618,7 @@ mod tests {
 
         // Mode 3: Empty prefixes on stop still withdraw router_lifetime & link-local RDNSS
         let (tx, _rx) = mpsc::unbounded_channel();
-        let empty_status = Ipv6ServerStatus::new(None, None, vec![], tx);
+        let empty_status = Ipv6ServerState::new(None, None, vec![], tx);
         let ra_empty = decode_ra(&build_deprecation_ra(&empty_status, &dual_params, &mac));
         assert_eq!(ra_empty.router_lifetime, 0);
         let rdnss_empty = ra_empty.opts.get_all(25);

@@ -11,7 +11,7 @@ import {
 } from "@landscape-router/types/api/ddns/ddns";
 import type {
   ApiDdnsJob as DdnsJob,
-  DdnsJobRuntime,
+  DdnsJobStatus,
   DdnsTaskProgress,
 } from "@landscape-router/types/api/schemas";
 
@@ -19,7 +19,7 @@ export async function get_ddns_jobs(): Promise<DdnsJob[]> {
   return listDdnsJobs();
 }
 
-export async function get_ddns_job_status(): Promise<DdnsJobRuntime[]> {
+export async function get_ddns_job_status(): Promise<DdnsJobStatus[]> {
   return listDdnsJobStatus();
 }
 
@@ -38,13 +38,11 @@ export async function delete_ddns_job(id: string): Promise<void> {
   await deleteDdnsJob(id);
 }
 
-export async function sync_ddns_job(id: string): Promise<DdnsJobRuntime> {
+export async function sync_ddns_job(id: string): Promise<DdnsJobStatus> {
   return triggerDdnsJobSync(id);
 }
 
-export async function cancel_ddns_job_sync(
-  id: string,
-): Promise<DdnsJobRuntime> {
+export async function cancel_ddns_job_sync(id: string): Promise<DdnsJobStatus> {
   return cancelDdnsJobSync(id);
 }
 

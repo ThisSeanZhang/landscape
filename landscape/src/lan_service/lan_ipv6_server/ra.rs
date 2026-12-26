@@ -86,7 +86,7 @@ pub fn build_deprecation_ra_from_subnets(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lan_service::lan_ipv6_server::{Ipv6ServerStatus, SubnetSource};
+    use crate::lan_service::lan_ipv6_server::{Ipv6ServerState, SubnetSource};
     use bytes::BytesMut;
     use landscape_common::net_proto::NetProtoCodec;
     use uuid::Uuid;
@@ -177,7 +177,7 @@ mod tests {
         let kept = sample_pd_subnet("2001:db8:1::", "2001:db8:1::1");
         let removed = sample_pd_subnet("2001:db8:2::", "2001:db8:2::1");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut status = Ipv6ServerStatus::new(None, None, vec![], tx);
+        let mut status = Ipv6ServerState::new(None, None, vec![], tx);
         status.update_prefix(&[kept.clone(), removed.clone()]);
         let old_dns: Vec<_> = status.dns_servers().iter().collect();
         assert_eq!(old_dns, vec![kept.sub_router]);

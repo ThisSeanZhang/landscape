@@ -94,7 +94,7 @@ const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Lifecycle status of a container managed by [`ContainerRuntime`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContainerStatus {
+pub enum ContainerRuntimePhase {
     Creating,
     Created,
     Running,
@@ -104,9 +104,9 @@ pub enum ContainerStatus {
 
 /// Snapshot of a container's live runtime state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContainerStateInfo {
+pub struct ContainerRuntimeSnapshot {
     pub id: String,
-    pub status: ContainerStatus,
+    pub status: ContainerRuntimePhase,
     pub pid: Option<i32>,
     pub bundle: PathBuf,
     pub created: Option<String>,
@@ -128,7 +128,7 @@ pub struct ContainerCgroupStats {
 #[derive(Debug, Clone)]
 pub struct StartedContainer {
     pub mount_identities: std::collections::HashMap<PathBuf, (u64, u64)>,
-    pub state: ContainerStateInfo,
+    pub state: ContainerRuntimeSnapshot,
     pub exit_rx: watch::Receiver<Option<i32>>,
 }
 
@@ -275,7 +275,7 @@ fn read_file_tail(path: &Path, max_bytes: Option<usize>) -> std::io::Result<Vec<
 #[derive(Clone)]
 struct RunningShim {
     sig_tx: mpsc::UnboundedSender<NixSignal>,
-    state: ContainerStateInfo,
+    state: ContainerRuntimeSnapshot,
     exit_rx: watch::Receiver<Option<i32>>,
 }
 
@@ -351,7 +351,7 @@ impl ContainerRuntime {
     /// Read live cgroup v2 resource statistics for a running container.
     pub async fn inspect_cgroup_stats(&self, container_id: &str) -> Option<ContainerCgroupStats> {
         let state = self.state(container_id).await.ok().flatten()?;
-        if state.status != ContainerStatus::Running {
+        if state.status != ContainerRuntimePhase::Running {
             return None;
         }
         let pid = state.pid?;
@@ -564,9 +564,9 @@ impl ContainerRuntime {
             }));
         };
 
-        let state = ContainerStateInfo {
+        let state = ContainerRuntimeSnapshot {
             id: container_id.to_string(),
-            status: ContainerStatus::Running,
+            status: ContainerRuntimePhase::Running,
             pid: Some(container_pid),
             bundle: bundle_dir,
             created: Some(chrono_now_rfc3339()),
@@ -771,7 +771,10 @@ impl ContainerRuntime {
     }
 
     /// Query the live state of `container_id`. Returns `Ok(None)` when not running.
-    pub async fn state(&self, container_id: &str) -> ContainerResult<Option<ContainerStateInfo>> {
+    pub async fn state(
+        &self,
+        container_id: &str,
+    ) -> ContainerResult<Option<ContainerRuntimeSnapshot>> {
         validate_container_id(container_id)?;
         Ok(self
             .running
@@ -782,7 +785,7 @@ impl ContainerRuntime {
     }
 
     /// List live states for all containers currently running under this runtime.
-    pub async fn list_states(&self) -> ContainerResult<Vec<ContainerStateInfo>> {
+    pub async fn list_states(&self) -> ContainerResult<Vec<ContainerRuntimeSnapshot>> {
         Ok(self
             .running
             .lock()

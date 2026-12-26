@@ -6,7 +6,7 @@ use landscape::sys_service::route::IpRouteService;
 use landscape::{get_iface_by_name, wan_service::ipv6pd_client::v6::dhcp_v6_pd_client};
 use landscape_common::{
     LANDSCAPE_DEFAULE_DHCP_V6_CLIENT_PORT,
-    domain::wan::link::LinkStateHandle,
+    domain::wan::link::WanLinkStateHandle,
     service::{ServiceHandle, ServiceStatus},
 };
 use landscape_common::{event::hub::IAPrefixEventSender, route::RouteTargetInfo};
@@ -41,7 +41,7 @@ async fn main() {
 
     let service_status = ServiceHandle::new();
     let pd_runtime = Arc::new(arc_swap::ArcSwap::from_pointee(
-        landscape_common::domain::wan::link::PdRuntime::Idle,
+        landscape_common::domain::wan::link::WanPdPhase::Idle,
     ));
     let rt = Arc::new(EbpfRuntime::init("dhcp_v6_test", None).expect("init ebpf maps"));
     let ip_route = IpRouteService::new(rt.clone().route_table());
@@ -84,7 +84,7 @@ async fn main() {
             std::sync::Arc::new(2),
             prefix_sender,
             pd_runtime,
-            LinkStateHandle::new(None).0,
+            WanLinkStateHandle::new(None).0,
         )
         .await;
     });

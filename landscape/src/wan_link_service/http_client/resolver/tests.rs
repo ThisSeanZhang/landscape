@@ -3,17 +3,20 @@ use crate::wan_link_service::http_client::WanHttpClient;
 use hickory_proto::op::OpCode;
 use hickory_proto::rr::Record;
 use hickory_proto::rr::rdata::{A, CNAME};
-use landscape_common::domain::wan::link::{SessionIface, WanIpv4Lease};
+use landscape_common::domain::wan::link::{WanIpv4Lease, WanSessionIface};
 use tokio::net::TcpListener;
 
 const SOURCE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 3);
 const PRIMARY: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const SECONDARY: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 
-fn setup(servers: &[Ipv4Addr], port: u16) -> (LinkStateHandle, WanSocketBinding, WanLinkResolver) {
-    let (link, _) = LinkStateHandle::new(None);
+fn setup(
+    servers: &[Ipv4Addr],
+    port: u16,
+) -> (WanLinkStateHandle, WanSocketBinding, WanLinkResolver) {
+    let (link, _) = WanLinkStateHandle::new(None);
     link.session_up_with_dns(
-        SessionIface::new(1, "lo", None),
+        WanSessionIface::new(1, "lo", None),
         Some(WanIpv4Lease::new(1, SOURCE)),
         WanUpstreamDns::from_ipv4(servers.iter().copied()),
     );
@@ -260,7 +263,7 @@ async fn disconnected_or_redialed_link_cannot_use_old_resolver() {
     let (link, binding, resolver) = setup(&[], 53);
     link.session_down();
     assert!(matches!(WanHttpClient::for_link(&link, 0), Err(WanHttpError::InvalidBinding)));
-    link.session_up(SessionIface::new(1, "lo", None), Some(WanIpv4Lease::new(1, SOURCE)));
+    link.session_up(WanSessionIface::new(1, "lo", None), Some(WanIpv4Lease::new(1, SOURCE)));
     let error = resolver.resolve(&binding, "localhost").await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotConnected);
 }

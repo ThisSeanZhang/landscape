@@ -7,7 +7,7 @@ use landscape_common::{
     database::FlowId,
     domain::ddns::IpFamily,
     domain::flow::{FlowTarget, WeightedFlowTarget, config::FlowConfig},
-    domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState},
+    domain::wan::link::{WanLinkHealthSnapshot, WanLinkHealthStatus},
     route::{
         LanIpv6RouteKey, LanRouteInfo, LanRouteMode, RouteOwner, RouteTargetInfo, RouteTargetKind,
         WanRouteTarget,
@@ -147,16 +147,16 @@ fn event_hub_delivers_route_and_health_changes_to_independent_subscribers() {
         // A late subscriber starts at the current tail. Health changes alone
         // must not trigger a WAN route restart in DNS.
         let mut ddns = hub.subscribe_wan_route();
-        service.update_link_health(health_info(id, WanLinkHealthState::Unhealthy)).await;
+        service.update_link_health(health_info(id, WanLinkHealthStatus::Unhealthy)).await;
         let down = health.try_recv().unwrap();
-        assert_eq!(down.to, WanLinkHealthState::Unhealthy);
+        assert_eq!(down.to, WanLinkHealthStatus::Unhealthy);
         assert_eq!(flow.recv().await.unwrap(), WanChangeEvent::Health(down));
         assert_eq!(dns.try_recv(), Err(TryRecvError::Empty));
         assert_eq!(ddns.try_recv(), Err(TryRecvError::Empty));
 
         service.remove_ipv4_link_route(id).await;
         let cleared = health.try_recv().unwrap();
-        assert_eq!(cleared.to, WanLinkHealthState::Unknown);
+        assert_eq!(cleared.to, WanLinkHealthStatus::Unknown);
         let removed = WanRouteEvent { kind: WanRouteEventKind::Removed, ..up };
         for reader in [&mut dns, &mut ddns] {
             assert_eq!(reader.try_recv().unwrap(), removed);
@@ -751,11 +751,11 @@ fn netns_target(container_name: &str, weight: u32) -> WeightedFlowTarget {
     )
 }
 
-fn health_info(link_id: Uuid, state: WanLinkHealthState) -> WanLinkHealthInfo {
-    WanLinkHealthInfo {
+fn health_info(link_id: Uuid, state: WanLinkHealthStatus) -> WanLinkHealthSnapshot {
+    WanLinkHealthSnapshot {
         link_id,
         state,
-        consecutive_failures: if state == WanLinkHealthState::Unhealthy { 3 } else { 0 },
+        consecutive_failures: if state == WanLinkHealthStatus::Unhealthy { 3 } else { 0 },
         targets: Vec::new(),
         rtt_ewma_ms: None,
         loss_ewma: None,
@@ -970,15 +970,17 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
     // Unknown health (or missing health_check) keeps both targets.
     let mut healths = LinkHealths::new();
     healths
-        .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthState::Unknown));
+        .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthStatus::Unknown));
     let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(res.get(&5).unwrap().len(), 2);
 
     // WAN1 Unhealthy, WAN2 Healthy: Flow 5 converges to WAN2 only; Flow 4 stays WAN2.
+    healths.insert(
+        named_uuid("wan1"),
+        health_info(named_uuid("wan1"), WanLinkHealthStatus::Unhealthy),
+    );
     healths
-        .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthState::Unhealthy));
-    healths
-        .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthState::Healthy));
+        .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthStatus::Healthy));
     let res = collect_v4_targets(&configs, &wan_infos, &healths);
     let flow5 = res.get(&5).unwrap();
     assert_eq!(flow5.len(), 1);
@@ -988,14 +990,16 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
 
     // WAN1 Unhealthy, WAN2 Unknown: Unknown is treated as available, so Flow 5 converges to WAN2.
     healths
-        .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthState::Unknown));
+        .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthStatus::Unknown));
     let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(res.get(&5).unwrap().len(), 1);
     assert_eq!(res.get(&5).unwrap()[0].ifindex, ifindex_for("wan2"));
 
     // Both Unhealthy: Flow 5 fails open (keeps both), and single-target Flow 4 keeps WAN2.
-    healths
-        .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthState::Unhealthy));
+    healths.insert(
+        named_uuid("wan2"),
+        health_info(named_uuid("wan2"), WanLinkHealthStatus::Unhealthy),
+    );
     let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(
         res.get(&5).unwrap().len(),
@@ -1008,7 +1012,7 @@ fn collect_refresh_health_filters_multi_target_and_fails_open() {
 
     // WAN1 Healthy, WAN2 Unhealthy: Flow 5 converges to WAN1, Flow 4 STILL stays pinned to WAN2.
     healths
-        .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthState::Healthy));
+        .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthStatus::Healthy));
     let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(res.get(&5).unwrap().len(), 1);
     assert_eq!(res.get(&5).unwrap()[0].ifindex, ifindex_for("wan1"));
@@ -1053,7 +1057,7 @@ fn failover_prefers_highest_eligible_priority_then_config_order() {
     assert_eq!(selected(&cfg, &routes, &healths), second);
     for (name, expected) in [("wan1", &first), ("wan2", &second)] {
         let id = named_uuid(name);
-        healths.insert(id, health_info(id, WanLinkHealthState::Unhealthy));
+        healths.insert(id, health_info(id, WanLinkHealthStatus::Unhealthy));
         assert_eq!(&selected(&cfg, &routes, &healths), expected);
     }
     // Both unhealthy: keep the best resolved target even when a zero-priority route is up.
@@ -1104,7 +1108,7 @@ fn failover_uses_routes_and_health_per_family() {
     check(&v4, &v6, &healths, primary, primary);
 
     let id = named_uuid("wan1");
-    healths.insert(id, health_info(id, WanLinkHealthState::Unhealthy));
+    healths.insert(id, health_info(id, WanLinkHealthStatus::Unhealthy));
     check(&v4, &v6, &healths, backup, primary);
     healths.clear();
     v6.remove(&link_owner("wan1"));
@@ -1124,10 +1128,12 @@ fn collect_refresh_zero_weight_healthy_target_fails_open() {
     let configs =
         vec![flow_config(5, true, vec![iface_target("wan1", 2), iface_target("wan2", 0)])];
     let mut healths = LinkHealths::new();
+    healths.insert(
+        named_uuid("wan1"),
+        health_info(named_uuid("wan1"), WanLinkHealthStatus::Unhealthy),
+    );
     healths
-        .insert(named_uuid("wan1"), health_info(named_uuid("wan1"), WanLinkHealthState::Unhealthy));
-    healths
-        .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthState::Healthy));
+        .insert(named_uuid("wan2"), health_info(named_uuid("wan2"), WanLinkHealthStatus::Healthy));
 
     let res = collect_v4_targets(&configs, &wan_infos, &healths);
     assert_eq!(
@@ -2202,25 +2208,31 @@ fn default_router_dual_stack_failover_recovery_and_fail_open() {
 
         // Unknown -> Healthy transitions do not disturb Flow 0 or flush LAN cache unnecessarily.
         let invalidations_before = dataplane.lan_cache_invalidations();
-        service.update_link_health(health_info(wan1_id, WanLinkHealthState::Healthy)).await;
+        service.update_link_health(health_info(wan1_id, WanLinkHealthStatus::Healthy)).await;
         service
-            .update_family_health(IpFamily::Ipv6, health_info(wan1_id, WanLinkHealthState::Healthy))
+            .update_family_health(
+                IpFamily::Ipv6,
+                health_info(wan1_id, WanLinkHealthStatus::Healthy),
+            )
             .await;
-        service.update_link_health(health_info(wan2_id, WanLinkHealthState::Healthy)).await;
+        service.update_link_health(health_info(wan2_id, WanLinkHealthStatus::Healthy)).await;
         service
-            .update_family_health(IpFamily::Ipv6, health_info(wan2_id, WanLinkHealthState::Healthy))
+            .update_family_health(
+                IpFamily::Ipv6,
+                health_info(wan2_id, WanLinkHealthStatus::Healthy),
+            )
             .await;
         assert_eq!(dataplane.lan_cache_invalidations(), invalidations_before);
 
         // Primary flips Unhealthy: 0s dual-stack hot failover to WAN2 (eBPF v4/v6 + kernel v4/v6).
-        service.update_link_health(health_info(wan1_id, WanLinkHealthState::Unhealthy)).await;
+        service.update_link_health(health_info(wan1_id, WanLinkHealthStatus::Unhealthy)).await;
         // Losing IPv4 reachability alone must leave IPv6 on the primary.
         assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, 11);
         assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, 10);
         service
             .update_family_health(
                 IpFamily::Ipv6,
-                health_info(wan1_id, WanLinkHealthState::Unhealthy),
+                health_info(wan1_id, WanLinkHealthStatus::Unhealthy),
             )
             .await;
         service.reconcile_kernel_default_ipv4().await;
@@ -2232,11 +2244,11 @@ fn default_router_dual_stack_failover_recovery_and_fail_open() {
         assert!(dataplane.lan_cache_invalidations() > invalidations_before);
 
         // Both WAN1 and WAN2 Unhealthy: fail-open stays on original primary WAN1, never Docker.
-        service.update_link_health(health_info(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        service.update_link_health(health_info(wan2_id, WanLinkHealthStatus::Unhealthy)).await;
         service
             .update_family_health(
                 IpFamily::Ipv6,
-                health_info(wan2_id, WanLinkHealthState::Unhealthy),
+                health_info(wan2_id, WanLinkHealthStatus::Unhealthy),
             )
             .await;
         service.reconcile_kernel_default_ipv4().await;
@@ -2247,9 +2259,12 @@ fn default_router_dual_stack_failover_recovery_and_fail_open() {
         assert_eq!(dataplane.v6_calls().last().unwrap()[0].iface_name, "enp1s0.105");
 
         // WAN2 recovers while WAN1 remains Unhealthy: switches back to WAN2.
-        service.update_link_health(health_info(wan2_id, WanLinkHealthState::Healthy)).await;
+        service.update_link_health(health_info(wan2_id, WanLinkHealthStatus::Healthy)).await;
         service
-            .update_family_health(IpFamily::Ipv6, health_info(wan2_id, WanLinkHealthState::Healthy))
+            .update_family_health(
+                IpFamily::Ipv6,
+                health_info(wan2_id, WanLinkHealthStatus::Healthy),
+            )
             .await;
         service.reconcile_kernel_default_ipv4().await;
         service.reconcile_kernel_default_ipv6().await;
@@ -2259,9 +2274,12 @@ fn default_router_dual_stack_failover_recovery_and_fail_open() {
         assert_eq!(dataplane.v6_calls().last().unwrap()[0].iface_name, "enp1s0.101");
 
         // Primary recovers Healthy: smoothly switches back to WAN1.
-        service.update_link_health(health_info(wan1_id, WanLinkHealthState::Healthy)).await;
+        service.update_link_health(health_info(wan1_id, WanLinkHealthStatus::Healthy)).await;
         service
-            .update_family_health(IpFamily::Ipv6, health_info(wan1_id, WanLinkHealthState::Healthy))
+            .update_family_health(
+                IpFamily::Ipv6,
+                health_info(wan1_id, WanLinkHealthStatus::Healthy),
+            )
             .await;
         service.reconcile_kernel_default_ipv4().await;
         service.reconcile_kernel_default_ipv6().await;
@@ -2287,7 +2305,7 @@ fn default_router_treats_unknown_backup_as_available_and_prefers_verified_health
 
     // WAN1 Unhealthy, WAN2 has no health entry (Unknown): WAN2 must be selected as backup.
     let mut healths = LinkHealths::new();
-    healths.insert(wan1_id, health_info(wan1_id, WanLinkHealthState::Unhealthy));
+    healths.insert(wan1_id, health_info(wan1_id, WanLinkHealthStatus::Unhealthy));
     let picked = super::wan::select_default_wan_route(&routes, &healths, false).unwrap();
     assert_eq!(picked.info.iface_name, "wan2");
 
@@ -2295,7 +2313,7 @@ fn default_router_treats_unknown_backup_as_available_and_prefers_verified_health
     let mut wan3 = ipv4_wan_route("wan3", Ipv4Addr::new(203, 0, 113, 3));
     wan3.info.default_route = false;
     routes.insert(RouteOwner::Link(wan3_id), wan3);
-    healths.insert(wan3_id, health_info(wan3_id, WanLinkHealthState::Healthy));
+    healths.insert(wan3_id, health_info(wan3_id, WanLinkHealthStatus::Healthy));
     let picked = super::wan::select_default_wan_route(&routes, &healths, false).unwrap();
     assert_eq!(picked.info.iface_name, "wan3");
 }
@@ -2393,7 +2411,7 @@ fn default_router_never_fails_over_to_docker_netns() {
             )
             .await;
 
-        service.update_link_health(health_info(wan1_id, WanLinkHealthState::Unhealthy)).await;
+        service.update_link_health(health_info(wan1_id, WanLinkHealthStatus::Unhealthy)).await;
         assert_eq!(dataplane.slots_v4(0).unwrap()[0].ifindex, ifindex_for("wan1"));
         assert_eq!(dataplane.slots_v6(0).unwrap()[0].ifindex, ifindex_for("wan1"));
     });
@@ -2426,13 +2444,13 @@ fn concurrent_route_and_health_updates_converge_without_deadlock() {
             async move {
                 for i in 0..30 {
                     let state = if i % 2 == 0 {
-                        WanLinkHealthState::Unhealthy
+                        WanLinkHealthStatus::Unhealthy
                     } else {
-                        WanLinkHealthState::Healthy
+                        WanLinkHealthStatus::Healthy
                     };
                     s1.update_link_health(health_info(wan1_id, state)).await;
                 }
-                s1.update_link_health(health_info(wan1_id, WanLinkHealthState::Unhealthy)).await;
+                s1.update_link_health(health_info(wan1_id, WanLinkHealthStatus::Unhealthy)).await;
             },
             async move {
                 for i in 0..30 {
@@ -2608,7 +2626,7 @@ fn reconcile_kernel_wan_policy_caches_retries_and_cleans_up_empty() {
         assert_eq!(dataplane.policy_calls()[2].len(), 2);
 
         // Health failover changes Flow 0 default route but must not churn per-link policy routes.
-        service.update_link_health(health_info(wan1_id, WanLinkHealthState::Unhealthy)).await;
+        service.update_link_health(health_info(wan1_id, WanLinkHealthStatus::Unhealthy)).await;
         service.reconcile_kernel_wan_policy_ipv4().await;
         assert_eq!(dataplane.policy_calls().len(), 3);
 
@@ -2730,7 +2748,7 @@ fn sync_flow_wan_targets_skips_cache_invalidation_on_weight_swing_and_invalidate
         assert_eq!(dataplane.lan_cache_invalidations(), inv_init + 2);
 
         // Link health failover filters unhealthy WAN2 -> MUST invalidate LAN cache.
-        service.update_link_health(health_info(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        service.update_link_health(health_info(wan2_id, WanLinkHealthStatus::Unhealthy)).await;
         let inv_after_health = dataplane.lan_cache_invalidations();
         service.sync_flow_wan_targets(&[make_cfg(1, 2)]).await;
         assert_eq!(dataplane.lan_cache_invalidations(), inv_after_health + 1);
@@ -2796,11 +2814,11 @@ async fn applied_default_tracks_effective_health_and_intent_changes() {
         .await;
     service.reconcile_kernel_routes().await;
     assert_eq!(reader.borrow_and_update().ipv4[&0].generation, 2);
-    service.update_link_health(health_info(primary, WanLinkHealthState::Healthy)).await;
+    service.update_link_health(health_info(primary, WanLinkHealthStatus::Healthy)).await;
     service.reconcile_kernel_routes().await;
     assert!(!reader.has_changed().unwrap());
     for (generation, state) in
-        [(3, WanLinkHealthState::Unhealthy), (4, WanLinkHealthState::Healthy)]
+        [(3, WanLinkHealthStatus::Unhealthy), (4, WanLinkHealthStatus::Healthy)]
     {
         service.update_link_health(health_info(primary, state)).await;
         assert!(!reader.has_changed().unwrap());

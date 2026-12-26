@@ -233,7 +233,7 @@ pub struct ContainerConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub enum ContainerRunStatus {
+pub enum ContainerPhase {
     #[default]
     Stopped,
     Creating,
@@ -246,8 +246,8 @@ pub enum ContainerRunStatus {
 /// Runtime state snapshot returned alongside persisted container configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct ContainerRuntimeState {
-    pub status: ContainerRunStatus,
+pub struct ContainerStatus {
+    pub status: ContainerPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub pid: Option<i32>,
@@ -282,7 +282,7 @@ pub struct ContainerRuntimeState {
 #[cfg(test)]
 #[test]
 fn container_runtime_omits_absent_response_fields() {
-    let value = serde_json::to_value(ContainerRuntimeState::default()).unwrap();
+    let value = serde_json::to_value(ContainerStatus::default()).unwrap();
     assert!(value.get("last_exit_code").is_none());
     assert!(value.get("next_restart_at").is_none());
     assert!(value.get("pid").is_none());
@@ -293,7 +293,7 @@ fn container_runtime_omits_absent_response_fields() {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ContainerDetail {
     pub container: Container,
-    pub runtime: ContainerRuntimeState,
+    pub runtime: ContainerStatus,
 }
 
 /// Captured container stdout/stderr log payload.
@@ -365,7 +365,7 @@ pub struct ContainerInspectResources {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct ContainerInspect {
     pub container: Container,
-    pub runtime: ContainerRuntimeState,
+    pub runtime: ContainerStatus,
     pub network: ContainerInspectNetwork,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]

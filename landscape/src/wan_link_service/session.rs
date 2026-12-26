@@ -3,8 +3,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use landscape_common::domain::iface::SysIface;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, RuntimeWanLinkKind, SessionIface, SessionRuntime, WanLinkRuntimeConfig,
-    swap_if_changed,
+    RuntimeWanLinkKind, WanLinkRuntimeConfig, WanLinkStateHandle, WanSessionIface,
+    WanSessionStatus, swap_if_changed,
 };
 use landscape_common::domain::wan::pppd::PPPDConfig;
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -20,8 +20,8 @@ pub(super) async fn run(
     runtime: WanLinkRuntimeConfig,
     service_status: ServiceHandle,
     chain_dataplane: Arc<WanLinkDataplane>,
-    session: LinkStateHandle,
-    session_runtime: Arc<ArcSwap<SessionRuntime>>,
+    session: WanLinkStateHandle,
+    session_runtime: Arc<ArcSwap<WanSessionStatus>>,
     native_sessions: NativeSessions,
 ) {
     let attach_iface_name = runtime.attach_iface_name.clone();
@@ -30,16 +30,17 @@ pub(super) async fn run(
 
     match runtime.kind {
         RuntimeWanLinkKind::Ethernet => {
-            swap_if_changed(&session_runtime, SessionRuntime::Ethernet);
-            session.session_up(SessionIface::new(iface.index, iface.iface_name, iface.mac), None);
+            swap_if_changed(&session_runtime, WanSessionStatus::Ethernet);
+            session
+                .session_up(WanSessionIface::new(iface.index, iface.iface_name, iface.mac), None);
             service_status.just_change_status(ServiceStatus::Running);
             service_status.stop_token().cancelled().await;
             session.drain_session().await;
-            swap_if_changed(&session_runtime, SessionRuntime::Stopped);
+            swap_if_changed(&session_runtime, WanSessionStatus::Stopped);
             service_status.just_change_status(ServiceStatus::Stop);
         }
         RuntimeWanLinkKind::Pppd { ppp_iface_name, peer_id, password, ac, plugin } => {
-            swap_if_changed(&session_runtime, SessionRuntime::Idle);
+            swap_if_changed(&session_runtime, WanSessionStatus::Idle);
             let pppd_config = PPPDConfig {
                 default_route: false,
                 peer_id,
@@ -65,7 +66,7 @@ pub(super) async fn run(
             lcp_echo_interval,
             redial_backoff_base_secs,
         } => {
-            swap_if_changed(&session_runtime, SessionRuntime::Idle);
+            swap_if_changed(&session_runtime, WanSessionStatus::Idle);
             run_pppoe_native(
                 iface,
                 link_id,
@@ -100,8 +101,8 @@ async fn run_pppoe_native(
     redial_backoff_base_secs: Option<u64>,
     service_status: ServiceHandle,
     chain_dataplane: Arc<WanLinkDataplane>,
-    session: Option<LinkStateHandle>,
-    session_runtime: Arc<ArcSwap<SessionRuntime>>,
+    session: Option<WanLinkStateHandle>,
+    session_runtime: Arc<ArcSwap<WanSessionStatus>>,
     native_sessions: NativeSessions,
 ) {
     if let Some(mac_addr) = iface.mac {
@@ -128,7 +129,7 @@ async fn run_pppoe_native(
         )
         .await;
     } else {
-        swap_if_changed(&session_runtime, SessionRuntime::Stopped);
+        swap_if_changed(&session_runtime, WanSessionStatus::Stopped);
         service_status.just_change_status(ServiceStatus::Failed);
     }
 }

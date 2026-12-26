@@ -4,20 +4,20 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures::FutureExt;
-use landscape_common::domain::wan::link::{PppdRuntime, SessionRuntime, swap_if_changed};
+use landscape_common::domain::wan::link::{PppdPhase, WanSessionStatus, swap_if_changed};
 use landscape_common::service::ServiceHandle;
 use landscape_common::service::ServiceStatus;
 use landscape_common::utils::time::now_ms;
 
 use super::env::{PppIpv4State, PppdChild, PppdEnv, PppdTimings};
 
-fn pppd_runtime(state: &PppIpv4State, connected_at: Option<u64>) -> PppdRuntime {
+fn pppd_runtime(state: &PppIpv4State, connected_at: Option<u64>) -> PppdPhase {
     match state {
-        PppIpv4State::Missing => PppdRuntime::Spawning,
+        PppIpv4State::Missing => PppdPhase::Spawning,
         PppIpv4State::Partial { local, peer, .. } => {
-            PppdRuntime::WaitingAddr { local: *local, peer: *peer }
+            PppdPhase::WaitingAddr { local: *local, peer: *peer }
         }
-        PppIpv4State::Ready { local, peer, .. } => PppdRuntime::Online {
+        PppIpv4State::Ready { local, peer, .. } => PppdPhase::Online {
             local_ip: *local,
             peer_ip: *peer,
             connected_at: connected_at.unwrap_or_else(now_ms),
@@ -203,7 +203,7 @@ pub(crate) async fn run_pppd_supervisor(
     service_status: ServiceHandle,
     env: Arc<dyn PppdEnv>,
     timings: PppdTimings,
-    session_runtime: Arc<ArcSwap<SessionRuntime>>,
+    session_runtime: Arc<ArcSwap<WanSessionStatus>>,
 ) -> bool {
     let mut drained_on_stop = false;
     let graceful = AssertUnwindSafe(supervise_loop(
@@ -232,7 +232,7 @@ async fn supervise_loop(
     service_status: ServiceHandle,
     env: Arc<dyn PppdEnv>,
     timings: PppdTimings,
-    session_runtime: Arc<ArcSwap<SessionRuntime>>,
+    session_runtime: Arc<ArcSwap<WanSessionStatus>>,
     drained_on_stop: &mut bool,
 ) -> bool {
     let mut retry = PppdRetryController::new();
@@ -265,7 +265,7 @@ async fn supervise_loop(
                 );
                 swap_if_changed(
                     &session_runtime,
-                    SessionRuntime::Pppd(PppdRuntime::RestartBackoff {
+                    WanSessionStatus::Pppd(PppdPhase::RestartBackoff {
                         failure_count: retry.failure_count(),
                         retry_in_secs: backoff.as_secs(),
                     }),
@@ -277,7 +277,7 @@ async fn supervise_loop(
             }
         };
 
-        swap_if_changed(&session_runtime, SessionRuntime::Pppd(PppdRuntime::Spawning));
+        swap_if_changed(&session_runtime, WanSessionStatus::Pppd(PppdPhase::Spawning));
 
         let mut session_started_at: Option<u64> = None;
         let mut should_stop = false;
@@ -309,7 +309,7 @@ async fn supervise_loop(
                     last_state = state;
                     swap_if_changed(
                         &session_runtime,
-                        SessionRuntime::Pppd(pppd_runtime(&last_state, session_started_at)),
+                        WanSessionStatus::Pppd(pppd_runtime(&last_state, session_started_at)),
                     );
 
                     if !health.is_healthy() && tokio::time::Instant::now() >= startup_deadline {
@@ -345,7 +345,7 @@ async fn supervise_loop(
         );
         swap_if_changed(
             &session_runtime,
-            SessionRuntime::Pppd(PppdRuntime::RestartBackoff {
+            WanSessionStatus::Pppd(PppdPhase::RestartBackoff {
                 failure_count: retry.failure_count(),
                 retry_in_secs: backoff.as_secs(),
             }),

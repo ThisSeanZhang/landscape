@@ -156,7 +156,7 @@ async fn initial_sync_steps_clock_and_records_success() {
 
     let status = service.status();
     assert_eq!(status.current_source, TimeSyncSource::Ntp);
-    assert_eq!(status.sync_stage, TimeSyncStage::Initial);
+    assert_eq!(status.sync_stage, TimeSyncPhase::Initial);
     assert_eq!(status.last_action, TimeSyncAction::InitialStep);
     assert!(status.last_success_at.is_some());
     assert!(status.system_clock_synced);
@@ -173,7 +173,7 @@ async fn query_failure_falls_back_then_succeeds_as_initial() {
 
     run_until(|| service.status().last_action == TimeSyncAction::FallbackSystem).await;
     let failed = service.status();
-    assert_eq!(failed.sync_stage, TimeSyncStage::Fallback);
+    assert_eq!(failed.sync_stage, TimeSyncPhase::Fallback);
     assert!(!failed.system_clock_synced);
     assert_eq!(failed.next_attempt_in_secs, Some(BACKOFF_INITIAL_SECS));
 
@@ -200,7 +200,7 @@ async fn clock_set_failure_keeps_success_unset() {
 
     run_until(|| service.status().last_action == TimeSyncAction::NtpSetFailed).await;
     let failed = service.status();
-    assert_eq!(failed.sync_stage, TimeSyncStage::Error);
+    assert_eq!(failed.sync_stage, TimeSyncPhase::Error);
     assert!(failed.last_success_at.is_none());
     assert!(!failed.system_clock_synced);
     assert_eq!(failed.next_attempt_in_secs, Some(BACKOFF_INITIAL_SECS));
@@ -237,7 +237,7 @@ async fn repeated_failures_back_off_up_to_cap() {
     let status = service.status();
     // Backoff sequence 5,10,20,40,80,160,320 -> capped at 300.
     assert_eq!(status.next_attempt_in_secs, Some(BACKOFF_MAX_SECS));
-    assert_eq!(status.sync_stage, TimeSyncStage::Fallback);
+    assert_eq!(status.sync_stage, TimeSyncPhase::Fallback);
     assert_eq!(ntp.query_count(), 7);
 
     service.stop().await;
@@ -252,12 +252,12 @@ async fn disable_parks_loop_and_reenable_queries_immediately() {
     run_until(|| ntp.query_count() == 1).await;
 
     service.update_config(disabled_config());
-    run_until(|| service.status().sync_stage == TimeSyncStage::Disabled).await;
+    run_until(|| service.status().sync_stage == TimeSyncPhase::Disabled).await;
     // Parked: advance far beyond the sync interval; no queries must fire.
     tokio::time::advance(StdDuration::from_secs(600)).await;
     settle().await;
     assert_eq!(ntp.query_count(), 1);
-    assert_eq!(service.status().sync_stage, TimeSyncStage::Disabled);
+    assert_eq!(service.status().sync_stage, TimeSyncPhase::Disabled);
     assert_eq!(service.status().next_attempt_in_secs, None);
 
     service.update_config(test_config());
@@ -336,7 +336,7 @@ async fn changing_servers_cancels_the_old_query_and_disabling_discards_a_ready_r
     service.update_config(disabled_config());
     new_reply.send(ntp_ok(1.0)).unwrap();
     settle().await;
-    assert_eq!(service.status().sync_stage, TimeSyncStage::Disabled);
+    assert_eq!(service.status().sync_stage, TimeSyncPhase::Disabled);
     assert_eq!(clock.set_calls(), 0);
     assert!(queries.try_recv().is_err());
     service.stop().await;
@@ -411,7 +411,7 @@ async fn sync_now_triggers_immediate_query() {
     run_until(|| service.status().last_success_at.is_some()).await;
     let status = service.status();
     assert_eq!(status.last_action, TimeSyncAction::PeriodicRefresh);
-    assert_eq!(status.sync_stage, TimeSyncStage::Steady);
+    assert_eq!(status.sync_stage, TimeSyncPhase::Steady);
 
     service.stop().await;
 }
@@ -548,7 +548,7 @@ async fn listener_conflict_is_isolated_and_toggles_do_not_resync() {
     let mut config = TimeRuntimeConfig { server_enabled: true, ..disabled_config() };
     let service =
         SyncTimeService::start_on_port(ntp.clone(), FakeClock::new(false), config.clone(), port);
-    wait_for_status(&service, |s| s.sync_stage == TimeSyncStage::Disabled).await;
+    wait_for_status(&service, |s| s.sync_stage == TimeSyncPhase::Disabled).await;
     assert!(!service.status().server_running);
     assert!(service.status().server_error.is_none());
     assert_eq!(ntp.query_count(), 0);
@@ -574,7 +574,7 @@ async fn listener_conflict_is_isolated_and_toggles_do_not_resync() {
 
     config.enabled = false;
     service.update_config(config.clone());
-    wait_for_status(&service, |s| !s.server_running && s.sync_stage == TimeSyncStage::Disabled)
+    wait_for_status(&service, |s| !s.server_running && s.sync_stage == TimeSyncPhase::Disabled)
         .await;
     drop(std::net::UdpSocket::bind(("0.0.0.0", port)).unwrap());
     config.enabled = true;

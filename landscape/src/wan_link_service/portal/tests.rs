@@ -8,7 +8,7 @@ use axum::{
 };
 use landscape_common::database::store::{ConfigStore, InternalConfigStore};
 use landscape_common::domain::wan::link::{
-    PortalHttpRequest, SessionIface, WanIpv4Lease, WanLinkConfig,
+    PortalHttpRequest, WanIpv4Lease, WanLinkConfig, WanSessionIface,
 };
 use landscape_common::net::MacAddr;
 use num_bigint::BigUint;
@@ -344,7 +344,7 @@ struct Exchange {
 
 struct HttpWorker {
     status: ServiceHandle,
-    runtime: Arc<ArcSwap<PortalRuntime>>,
+    runtime: Arc<ArcSwap<PortalPhase>>,
     rx: mpsc::UnboundedReceiver<Exchange>,
     join: tokio::task::JoinHandle<()>,
     db: LandscapeDBServiceProvider,
@@ -359,7 +359,7 @@ async fn start(
     heartbeat: StatusCode,
 ) -> (
     ServiceHandle,
-    Arc<ArcSwap<PortalRuntime>>,
+    Arc<ArcSwap<PortalPhase>>,
     mpsc::UnboundedReceiver<Exchange>,
     tokio::task::JoinHandle<()>,
 ) {
@@ -449,9 +449,9 @@ async fn start_http(
             .await
             .unwrap()
     });
-    let (link, _) = LinkStateHandle::new(None);
+    let (link, _) = WanLinkStateHandle::new(None);
     link.session_up(
-        SessionIface::new(1, "lo", None),
+        WanSessionIface::new(1, "lo", None),
         Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
@@ -472,7 +472,7 @@ async fn start_http(
     }
 }
 
-async fn wait_for(runtime: &ArcSwap<PortalRuntime>, state: PortalRuntime) {
+async fn wait_for(runtime: &ArcSwap<PortalPhase>, state: PortalPhase) {
     timeout(Duration::from_secs(3), async {
         while **runtime.load() != state {
             sleep(Duration::from_millis(5)).await;
@@ -485,7 +485,7 @@ async fn wait_for(runtime: &ArcSwap<PortalRuntime>, state: PortalRuntime) {
 #[tokio::test]
 async fn profile_reload_survives_an_unrelated_wan_save() {
     let mut w = start_http(vec![204, 302, 204], true, StatusCode::NO_CONTENT, |_, _| {}).await;
-    wait_for(&w.runtime, PortalRuntime::Online).await;
+    wait_for(&w.runtime, PortalPhase::Online).await;
     assert_eq!(w.rx.try_recv().unwrap().path, "/check");
 
     w.wan.name = "renamed".into();
@@ -498,7 +498,7 @@ async fn profile_reload_survives_an_unrelated_wan_save() {
         let sent = timeout(Duration::from_secs(2), w.rx.recv()).await.unwrap().unwrap();
         assert_eq!(sent.path, path);
     }
-    wait_for(&w.runtime, PortalRuntime::Online).await;
+    wait_for(&w.runtime, PortalPhase::Online).await;
     w.status.stop_token().cancel();
     w.join.await.unwrap();
     assert_eq!(w.rx.try_recv().unwrap().path, "/logout");
@@ -508,7 +508,7 @@ async fn profile_reload_survives_an_unrelated_wan_save() {
 async fn profile_reload_never_pairs_a_new_target_with_a_superseded_wan_binding() {
     for detach in [true, false] {
         let mut w = start_http(vec![204, 302], true, StatusCode::NO_CONTENT, |_, _| {}).await;
-        wait_for(&w.runtime, PortalRuntime::Online).await;
+        wait_for(&w.runtime, PortalPhase::Online).await;
         assert_eq!(w.rx.try_recv().unwrap().path, "/check");
 
         // Commit a WAN save, deliberately withholding delivery to the old worker
@@ -524,7 +524,7 @@ async fn profile_reload_never_pairs_a_new_target_with_a_superseded_wan_binding()
         login[1].request.url.push_str("-new");
         w.profiles.update(w.profile).await.unwrap();
 
-        wait_for(&w.runtime, PortalRuntime::Retry).await;
+        wait_for(&w.runtime, PortalPhase::Retry).await;
         w.status.stop_token().cancel();
         w.join.await.unwrap();
         assert!(w.rx.try_recv().is_err(), "the stale worker must not contact the new workflow");
@@ -552,7 +552,7 @@ fn add_followup(profile: &mut PortalProfile, base: &str) {
 #[tokio::test]
 async fn accepted_login_keeps_its_cookie_and_resumes_only_the_failed_followup() {
     let mut w = start_http(vec![302, 204], true, StatusCode::NO_CONTENT, add_followup).await;
-    wait_for(&w.runtime, PortalRuntime::Online).await;
+    wait_for(&w.runtime, PortalPhase::Online).await;
     for path in [
         "/check",
         "/init?ssid=A%26B",
@@ -598,7 +598,7 @@ async fn successful_post_with_missing_output_is_not_replayed_during_or_after_ver
         let sent = timeout(Duration::from_secs(5), w.rx.recv()).await.unwrap().unwrap();
         assert_eq!(sent.path, path);
     }
-    assert_eq!(**w.runtime.load(), PortalRuntime::Online);
+    assert_eq!(**w.runtime.load(), PortalPhase::Online);
     w.status.stop_token().cancel();
     w.join.await.unwrap();
     assert_eq!(w.rx.try_recv().unwrap().path, "/logout");
@@ -652,7 +652,7 @@ async fn followup_get_stops_after_three_retries_but_keeps_probing() {
         }
     }
     assert_eq!(attempts, 4);
-    assert_eq!(**w.runtime.load(), PortalRuntime::Online);
+    assert_eq!(**w.runtime.load(), PortalPhase::Online);
     w.status.stop_token().cancel();
     w.join.await.unwrap();
     assert_eq!(w.rx.try_recv().unwrap().path, "/logout");
@@ -667,7 +667,7 @@ async fn an_accepted_username_alone_does_not_claim_a_later_online_session() {
         login[1].request.url = format!("{base}/finish");
     })
     .await;
-    wait_for(&w.runtime, PortalRuntime::Online).await;
+    wait_for(&w.runtime, PortalPhase::Online).await;
     w.status.stop_token().cancel();
     w.join.await.unwrap();
     for path in ["/check", "/init?ssid=A%26B", "/finish", "/check"] {
@@ -679,7 +679,7 @@ async fn an_accepted_username_alone_does_not_claim_a_later_online_session() {
 #[tokio::test]
 async fn partial_login_without_online_confirmation_does_not_own_the_session() {
     let mut w = start_http(vec![302, 302], true, StatusCode::NO_CONTENT, add_followup).await;
-    wait_for(&w.runtime, PortalRuntime::Retry).await;
+    wait_for(&w.runtime, PortalPhase::Retry).await;
     w.status.stop_token().cancel();
     w.join.await.unwrap();
     for path in ["/check", "/init?ssid=A%26B", "/login", "/finish", "/check"] {
@@ -691,7 +691,7 @@ async fn partial_login_without_online_confirmation_does_not_own_the_session() {
 #[tokio::test]
 async fn verification_uses_fresh_tcp_after_captive_keep_alive_redirect() {
     let (status, runtime, mut rx, join) = start(vec![302, 204], true, StatusCode::NO_CONTENT).await;
-    wait_for(&runtime, PortalRuntime::Online).await;
+    wait_for(&runtime, PortalPhase::Online).await;
     let captive = rx.try_recv().unwrap();
     assert_eq!(captive.path, "/check");
     assert_eq!(rx.try_recv().unwrap().path, "/init?ssid=A%26B");
@@ -708,7 +708,7 @@ async fn verification_uses_fresh_tcp_after_captive_keep_alive_redirect() {
 async fn login_uses_redirect_fields_and_cookie_then_verifies_keeps_alive_and_logs_out() {
     let HttpWorker { status, runtime, mut rx, join, wan, .. } =
         start_http(vec![302, 204], true, StatusCode::NO_CONTENT, |_, _| {}).await;
-    wait_for(&runtime, PortalRuntime::Online).await;
+    wait_for(&runtime, PortalPhase::Online).await;
     assert_eq!(rx.try_recv().unwrap().path, "/check");
     assert_eq!(rx.try_recv().unwrap().path, "/init?ssid=A%26B");
     let login = rx.try_recv().unwrap();
@@ -724,12 +724,12 @@ async fn login_uses_redirect_fields_and_cookie_then_verifies_keeps_alive_and_log
     status.stop_token().cancel();
     join.await.unwrap();
     assert_eq!(rx.try_recv().unwrap().path, "/logout");
-    assert_eq!(**runtime.load(), PortalRuntime::Stopped);
+    assert_eq!(**runtime.load(), PortalPhase::Stopped);
 }
 
 #[tokio::test]
 async fn online_and_unrecognized_responses_never_submit_credentials_or_logout() {
-    for (code, state) in [(204, PortalRuntime::Online), (503, PortalRuntime::Retry)] {
+    for (code, state) in [(204, PortalPhase::Online), (503, PortalPhase::Retry)] {
         let (status, runtime, mut rx, join) = start(vec![code], true, StatusCode::NO_CONTENT).await;
         wait_for(&runtime, state).await;
         status.stop_token().cancel();
@@ -741,13 +741,13 @@ async fn online_and_unrecognized_responses_never_submit_credentials_or_logout() 
 
 #[tokio::test]
 async fn rejection_pauses_and_failed_verification_does_not_claim_online() {
-    for (accepted, state) in [(false, PortalRuntime::Rejected), (true, PortalRuntime::Retry)] {
+    for (accepted, state) in [(false, PortalPhase::Rejected), (true, PortalPhase::Retry)] {
         let (status, runtime, mut rx, join) =
             start(vec![302, 302], accepted, StatusCode::NO_CONTENT).await;
         wait_for(&runtime, state).await;
         if !accepted {
             sleep(Duration::from_millis(1100)).await;
-            assert_eq!(**runtime.load(), PortalRuntime::Rejected);
+            assert_eq!(**runtime.load(), PortalPhase::Rejected);
         }
         status.stop_token().cancel();
         join.await.unwrap();
@@ -770,9 +770,9 @@ async fn failed_initial_verification_retries_within_session_and_keeps_keepalive_
     // must keep the authenticated session, cookies, keepalive, and logout on recovery.
     let (status, runtime, mut rx, join) =
         start(vec![302, 302, 503, 302, 302, 503, 204], true, StatusCode::NO_CONTENT).await;
-    wait_for(&runtime, PortalRuntime::Retry).await;
+    wait_for(&runtime, PortalPhase::Retry).await;
     timeout(Duration::from_secs(9), async {
-        while **runtime.load() != PortalRuntime::Online {
+        while **runtime.load() != PortalPhase::Online {
             sleep(Duration::from_millis(10)).await;
         }
     })
@@ -815,7 +815,7 @@ fn portal_editor_example_validates_with_credentials_and_requires_prior_extractio
 async fn heartbeat_failure_rechecks_connectivity_and_retains_our_cookie() {
     let (status, runtime, mut rx, join) =
         start(vec![302, 204, 204], true, StatusCode::SERVICE_UNAVAILABLE).await;
-    wait_for(&runtime, PortalRuntime::Online).await;
+    wait_for(&runtime, PortalPhase::Online).await;
     for expected in
         ["/check", "/init?ssid=A%26B", "/login", "/check", "/heartbeat", "/check", "/heartbeat"]
     {
@@ -835,7 +835,7 @@ async fn heartbeat_failure_rechecks_connectivity_and_retains_our_cookie() {
 #[tokio::test]
 async fn drcom_eportal_gbk_jsonp_cross_port_cookie_params_and_plain_mac() {
     check_drcom_login(
-        SessionIface::new(1, "lo", Some(MacAddr(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff))),
+        WanSessionIface::new(1, "lo", Some(MacAddr(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff))),
         None,
     )
     .await;
@@ -859,8 +859,8 @@ async fn pppd_portal_uses_carrier_mac_without_treating_ppp_as_ethernet() {
         vlan_id: None,
         is_wireless: false,
     };
-    let iface = SessionIface::new(1, "lo", None).with_ppp(
-        SessionAccess::Pppd,
+    let iface = WanSessionIface::new(1, "lo", None).with_ppp(
+        WanSessionAccess::Pppd,
         Ipv4Addr::LOCALHOST,
         Ipv4Addr::new(127, 0, 0, 2),
     );
@@ -869,7 +869,7 @@ async fn pppd_portal_uses_carrier_mac_without_treating_ppp_as_ethernet() {
 }
 
 async fn check_drcom_login(
-    iface: SessionIface,
+    iface: WanSessionIface,
     carrier: Option<landscape_common::domain::iface::SysIface>,
 ) {
     let username = Uuid::new_v4();
@@ -1003,14 +1003,14 @@ async fn check_drcom_login(
     }))
     .unwrap();
 
-    let (link, _) = LinkStateHandle::new(carrier);
+    let (link, _) = WanLinkStateHandle::new(carrier);
     link.session_up(iface, Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)));
     let status = ServiceHandle::new();
     status.just_change_status(ServiceStatus::Staring);
     let runtime = Arc::new(ArcSwap::default());
     let wan = bind_test_wan(&db, &cfg).await;
     let join = tokio::spawn(run(link, wan.id, 0, cfg, profiles, status.clone(), runtime.clone()));
-    wait_for(&runtime, PortalRuntime::Online).await;
+    wait_for(&runtime, PortalPhase::Online).await;
 
     assert_eq!(*login_cookie.lock().unwrap(), "drcom_sid=xyz");
     let q = login_query.lock().unwrap().clone();
@@ -1098,9 +1098,9 @@ async fn http_mode_extracts_query_string_with_body_regex() {
         "credentials": {"username": Uuid::new_v4(), "password": Uuid::new_v4()}
     }))
     .unwrap();
-    let (link, _) = LinkStateHandle::new(None);
+    let (link, _) = WanLinkStateHandle::new(None);
     link.session_up(
-        SessionIface::new(1, "lo", None),
+        WanSessionIface::new(1, "lo", None),
         Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
@@ -1108,7 +1108,7 @@ async fn http_mode_extracts_query_string_with_body_regex() {
     let runtime = Arc::new(ArcSwap::default());
     let wan = bind_test_wan(&db, &cfg).await;
     let join = tokio::spawn(run(link, wan.id, 0, cfg, profiles, status.clone(), runtime.clone()));
-    wait_for(&runtime, PortalRuntime::Online).await;
+    wait_for(&runtime, PortalPhase::Online).await;
     assert_eq!(*seen_qs.lock().unwrap(), "wlanuserip=192.0.2.30&mac=aabb");
     status.stop_token().cancel();
     join.await.unwrap();
@@ -1253,9 +1253,9 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
         "params": {"ac_id": "7"}
     }))
     .unwrap();
-    let (link, _) = LinkStateHandle::new(None);
+    let (link, _) = WanLinkStateHandle::new(None);
     link.session_up(
-        SessionIface::new(1, "lo", None),
+        WanSessionIface::new(1, "lo", None),
         Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
@@ -1271,7 +1271,7 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
         status.clone(),
         runtime.clone(),
     ));
-    wait_for(&runtime, PortalRuntime::Online).await;
+    wait_for(&runtime, PortalPhase::Online).await;
     assert_eq!(*seen_host.lock().unwrap(), format!("srun.campus.invalid:{port}"));
     status.stop_token().cancel();
     join.await.unwrap();
@@ -1294,7 +1294,7 @@ async fn srun4000_end_to_end_login_host_override_rejection_and_logout() {
     let wan = db.wan_link_store().update(wan).await.unwrap().new;
     let join =
         tokio::spawn(run(link, wan.id, 0, bad_cfg, profiles, status.clone(), runtime.clone()));
-    wait_for(&runtime, PortalRuntime::Rejected).await;
+    wait_for(&runtime, PortalPhase::Rejected).await;
     status.stop_token().cancel();
     join.await.unwrap();
 }
@@ -1406,9 +1406,9 @@ async fn transient_403_on_non_credential_init_step_retries_instead_of_rejecting(
         "credentials": {"username": Uuid::new_v4(), "password": Uuid::new_v4()}
     }))
     .unwrap();
-    let (link, _) = LinkStateHandle::new(None);
+    let (link, _) = WanLinkStateHandle::new(None);
     link.session_up(
-        SessionIface::new(1, "lo", None),
+        WanSessionIface::new(1, "lo", None),
         Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
@@ -1416,7 +1416,7 @@ async fn transient_403_on_non_credential_init_step_retries_instead_of_rejecting(
     let runtime = Arc::new(ArcSwap::default());
     let wan = bind_test_wan(&db, &cfg).await;
     let join = tokio::spawn(run(link, wan.id, 0, cfg, profiles, status.clone(), runtime.clone()));
-    wait_for(&runtime, PortalRuntime::Online).await;
+    wait_for(&runtime, PortalPhase::Online).await;
     status.stop_token().cancel();
     join.await.unwrap();
 }
@@ -1530,9 +1530,9 @@ async fn ruijie_eportal_end_to_end_rsa_login_rejection_and_logout() {
         "params": {"service": "dianxin"}
     }))
     .unwrap();
-    let (link, _) = LinkStateHandle::new(None);
+    let (link, _) = WanLinkStateHandle::new(None);
     link.session_up(
-        SessionIface::new(1, "lo", None),
+        WanSessionIface::new(1, "lo", None),
         Some(WanIpv4Lease::new(1, Ipv4Addr::LOCALHOST)),
     );
     let status = ServiceHandle::new();
@@ -1548,7 +1548,7 @@ async fn ruijie_eportal_end_to_end_rsa_login_rejection_and_logout() {
         status.clone(),
         runtime.clone(),
     ));
-    wait_for(&runtime, PortalRuntime::Online).await;
+    wait_for(&runtime, PortalPhase::Online).await;
     assert_eq!(*seen_service.lock().unwrap(), "dianxin");
     status.stop_token().cancel();
     join.await.unwrap();
@@ -1570,7 +1570,7 @@ async fn ruijie_eportal_end_to_end_rsa_login_rejection_and_logout() {
     let wan = db.wan_link_store().update(wan).await.unwrap().new;
     let join =
         tokio::spawn(run(link, wan.id, 0, bad_cfg, profiles, status.clone(), runtime.clone()));
-    wait_for(&runtime, PortalRuntime::Rejected).await;
+    wait_for(&runtime, PortalPhase::Rejected).await;
     status.stop_token().cancel();
     join.await.unwrap();
 }
@@ -1682,7 +1682,7 @@ fn ruijie_only_recognizes_redirect_headers_or_successful_script_redirects() {
 #[tokio::test]
 async fn rejected_heartbeat_pauses_without_reprobe_and_stop_logs_out() {
     let (status, runtime, mut rx, join) = start(vec![302, 204], true, StatusCode::FORBIDDEN).await;
-    wait_for(&runtime, PortalRuntime::Rejected).await;
+    wait_for(&runtime, PortalPhase::Rejected).await;
     for path in ["/check", "/init?ssid=A%26B", "/login", "/check", "/heartbeat"] {
         assert_eq!(rx.try_recv().unwrap().path, path);
     }

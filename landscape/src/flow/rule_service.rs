@@ -5,7 +5,7 @@ use landscape_common::{
     database::controller::{ConfigStoreController, ConfigStoreFlowController},
     database::store::{Change, ConfigStore},
     domain::flow::{config::FlowConfig, dataplane::FlowRuleDataplane},
-    domain::wan::link::WanLinkHealthState,
+    domain::wan::link::WanLinkHealthStatus,
     event::dns::DnsEvent,
     event::hub::{EnrolledDeviceEventReader, WanChangeEvent, WanChangeEventReader},
 };
@@ -56,8 +56,8 @@ impl FlowRuleService {
                     Ok(WanChangeEvent::Route(_)) => {}
                     Ok(WanChangeEvent::Health(event)) => {
                         // Only transitions into or out of Unhealthy affect target eligibility.
-                        if event.from != WanLinkHealthState::Unhealthy
-                            && event.to != WanLinkHealthState::Unhealthy
+                        if event.from != WanLinkHealthStatus::Unhealthy
+                            && event.to != WanLinkHealthStatus::Unhealthy
                         {
                             continue;
                         }
@@ -142,7 +142,7 @@ mod tests {
     use landscape_common::domain::flow::config::{FlowBalanceMode, FlowConfig};
     use landscape_common::domain::flow::dataplane::NoopFlowRuleDataplane;
     use landscape_common::domain::flow::{FlowTarget, WeightedFlowTarget};
-    use landscape_common::domain::wan::link::{WanLinkHealthInfo, WanLinkHealthState};
+    use landscape_common::domain::wan::link::{WanLinkHealthSnapshot, WanLinkHealthStatus};
     use landscape_common::route::dataplane::RouteTableDataplane;
     use landscape_common::route::{
         LanRouteInfo, RouteTargetInfo, WanRouteTarget,
@@ -209,11 +209,11 @@ mod tests {
         fn invalidate_lan_cache(&self) {}
     }
 
-    fn health(link_id: Uuid, state: WanLinkHealthState) -> WanLinkHealthInfo {
-        WanLinkHealthInfo {
+    fn health(link_id: Uuid, state: WanLinkHealthStatus) -> WanLinkHealthSnapshot {
+        WanLinkHealthSnapshot {
             link_id,
             state,
-            consecutive_failures: if state == WanLinkHealthState::Unhealthy { 4 } else { 0 },
+            consecutive_failures: if state == WanLinkHealthStatus::Unhealthy { 4 } else { 0 },
             targets: Vec::new(),
             rtt_ewma_ms: None,
             loss_ewma: None,
@@ -378,7 +378,7 @@ mod tests {
         route_service
             .update_family_health(
                 landscape_common::domain::ddns::IpFamily::Ipv6,
-                health(wan2_id, WanLinkHealthState::Unhealthy),
+                health(wan2_id, WanLinkHealthStatus::Unhealthy),
             )
             .await;
         wait_until(|| {
@@ -389,23 +389,23 @@ mod tests {
         assert_eq!(dataplane.target_ifaces_v4(5), dual);
         assert_eq!(dataplane.target_ifaces_v4(6), isolated_wan2);
 
-        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        route_service.update_link_health(health(wan2_id, WanLinkHealthStatus::Unhealthy)).await;
         wait_until(|| failover_uses(10)).await;
-        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Healthy)).await;
+        route_service.update_link_health(health(wan2_id, WanLinkHealthStatus::Healthy)).await;
         route_service
             .update_family_health(
                 landscape_common::domain::ddns::IpFamily::Ipv6,
-                health(wan2_id, WanLinkHealthState::Healthy),
+                health(wan2_id, WanLinkHealthStatus::Healthy),
             )
             .await;
         wait_until(|| failover_uses(11)).await;
 
         // WAN1 flips Unhealthy: Flow 2 and Flow 5 converge both v4 & v6 to WAN2 in 0s.
-        route_service.update_link_health(health(wan1_id, WanLinkHealthState::Unhealthy)).await;
+        route_service.update_link_health(health(wan1_id, WanLinkHealthStatus::Unhealthy)).await;
         route_service
             .update_family_health(
                 landscape_common::domain::ddns::IpFamily::Ipv6,
-                health(wan1_id, WanLinkHealthState::Unhealthy),
+                health(wan1_id, WanLinkHealthStatus::Unhealthy),
             )
             .await;
         wait_until(|| {
@@ -419,11 +419,11 @@ mod tests {
         assert_eq!(dataplane.target_ifaces_v6(4), isolated_wan2);
 
         // Both WAN1 & WAN2 Unhealthy: Flow 2 & Flow 5 fail-open back to both targets; Flow 4 stays WAN2.
-        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        route_service.update_link_health(health(wan2_id, WanLinkHealthStatus::Unhealthy)).await;
         route_service
             .update_family_health(
                 landscape_common::domain::ddns::IpFamily::Ipv6,
-                health(wan2_id, WanLinkHealthState::Unhealthy),
+                health(wan2_id, WanLinkHealthStatus::Unhealthy),
             )
             .await;
         wait_until(|| {
@@ -437,11 +437,11 @@ mod tests {
 
         // WAN1 recovers Healthy while WAN2 stays Unhealthy: Flow 2 & Flow 5 converge to WAN1,
         // while isolated Flow 4 MUST remain pinned to WAN2 (never leak to WAN1).
-        route_service.update_link_health(health(wan1_id, WanLinkHealthState::Healthy)).await;
+        route_service.update_link_health(health(wan1_id, WanLinkHealthStatus::Healthy)).await;
         route_service
             .update_family_health(
                 landscape_common::domain::ddns::IpFamily::Ipv6,
-                health(wan1_id, WanLinkHealthState::Healthy),
+                health(wan1_id, WanLinkHealthStatus::Healthy),
             )
             .await;
         wait_until(|| {
@@ -456,11 +456,11 @@ mod tests {
         assert_eq!(dataplane.target_ifaces_v6(4), isolated_wan2);
 
         // WAN2 recovers Healthy: Flow 2 & Flow 5 restore 2:3 dual-stack ECMP.
-        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Healthy)).await;
+        route_service.update_link_health(health(wan2_id, WanLinkHealthStatus::Healthy)).await;
         route_service
             .update_family_health(
                 landscape_common::domain::ddns::IpFamily::Ipv6,
-                health(wan2_id, WanLinkHealthState::Healthy),
+                health(wan2_id, WanLinkHealthStatus::Healthy),
             )
             .await;
         wait_until(|| {
@@ -474,11 +474,11 @@ mod tests {
 
         // Stopping HC clears a previous Unhealthy verdict. An unmonitored WAN2
         // is just as eligible as the verified Healthy WAN1, so its priority wins.
-        route_service.update_link_health(health(wan2_id, WanLinkHealthState::Unhealthy)).await;
+        route_service.update_link_health(health(wan2_id, WanLinkHealthStatus::Unhealthy)).await;
         route_service
             .update_family_health(
                 landscape_common::domain::ddns::IpFamily::Ipv6,
-                health(wan2_id, WanLinkHealthState::Unhealthy),
+                health(wan2_id, WanLinkHealthStatus::Unhealthy),
             )
             .await;
         wait_until(|| failover_uses(10)).await;

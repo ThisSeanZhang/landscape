@@ -359,9 +359,9 @@ impl DnsServers {
     }
 }
 
-// ── Ipv6ServerStatus ───────────────────────────────────────────────────────
+// ── Ipv6ServerState ───────────────────────────────────────────────────────
 
-pub struct Ipv6ServerStatus {
+pub struct Ipv6ServerState {
     // ── Config ──
     na_config: Option<Dhcpv6IANAConfig>,
     pd_config: Option<Dhcpv6IAPDConfig>,
@@ -406,7 +406,7 @@ pub struct Ipv6ServerStatus {
     pub valid_lifetime: u32,
 }
 
-impl Ipv6ServerStatus {
+impl Ipv6ServerState {
     // ── construction ───────────────────────────────────────────────────────
 
     pub fn new(
@@ -424,7 +424,7 @@ impl Ipv6ServerStatus {
 
         let (prefix_notify_tx, _) = watch::channel(());
 
-        let mut status = Ipv6ServerStatus {
+        let mut status = Ipv6ServerState {
             na_config,
             pd_config,
             prefix_state: PrefixState::new(),

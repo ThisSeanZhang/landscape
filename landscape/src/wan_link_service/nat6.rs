@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use landscape_common::domain::wan::link::{
-    LinkState, SessionIface, WanIpv6Prefix, swap_if_changed,
+    WanIpv6Prefix, WanLinkState, WanSessionIface, swap_if_changed,
 };
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
@@ -16,14 +16,14 @@ use tokio::sync::watch;
 /// (drop) prefix instead of detaching, preserving the old map-miss
 /// semantics.
 pub(super) async fn run(
-    iface: SessionIface,
-    mut state_rx: watch::Receiver<LinkState>,
+    iface: WanSessionIface,
+    mut state_rx: watch::Receiver<WanLinkState>,
     service_status: ServiceHandle,
     dataplane: Arc<WanLinkDataplane>,
     runtime: Arc<ArcSwap<ServiceStatus>>,
 ) {
     fn lease_of(
-        state: &LinkState,
+        state: &WanLinkState,
     ) -> (Option<(std::net::Ipv6Addr, u8)>, Option<std::net::Ipv6Addr>) {
         (
             state

@@ -22,8 +22,8 @@ use landscape_common::system::container::{
     Container, ContainerConfig, ContainerDetail, ContainerFileListResp, ContainerFilePreviewResp,
     ContainerFlowEdgeMode, ContainerImageContainerRef, ContainerImagePullReq,
     ContainerImageSummary, ContainerInspect, ContainerInspectNetwork, ContainerInspectResources,
-    ContainerNetwork, ContainerNetworkMode, ContainerRegistry, ContainerRunStatus,
-    ContainerRuntimeState, LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy, error::ContainerApiError,
+    ContainerNetwork, ContainerNetworkMode, ContainerPhase, ContainerRegistry, ContainerStatus,
+    LANDSCAPE_CONTAINER_DIR_NAME, RestartPolicy, error::ContainerApiError,
 };
 use landscape_common::system::pty::{LandscapePtySize, SessionChannel};
 use landscape_container::bundle::BundleOptions;
@@ -33,7 +33,7 @@ use landscape_container::files::{
 use landscape_container::image::ImageStore;
 use landscape_container::network;
 use landscape_container::runtime::{
-    ContainerRuntime, ContainerStateInfo, ContainerStatus, StartedContainer,
+    ContainerRuntime, ContainerRuntimePhase, ContainerRuntimeSnapshot, StartedContainer,
 };
 use landscape_database::container::repository::ContainerRepository;
 use landscape_database::container_network::repository::ContainerNetworkRepository;
@@ -454,21 +454,18 @@ impl LandscapeContainerService {
     fn build_runtime_state(
         &self,
         container: &Container,
-        live: Option<&ContainerStateInfo>,
-    ) -> ContainerRuntimeState {
+        live: Option<&ContainerRuntimeSnapshot>,
+    ) -> ContainerStatus {
         let info = self.get_lifecycle(container.id);
         let mut state = live.map(to_runtime_state).unwrap_or_default();
         if live.is_none() && info.restarting {
-            state.status = ContainerRunStatus::Restarting;
+            state.status = ContainerPhase::Restarting;
         }
         state.restart_count = info.restart_count;
         state.last_exit_code = info.last_exit_code;
         state.last_error = info.last_error;
-        state.next_restart_at = if state.status == ContainerRunStatus::Restarting {
-            info.next_restart_at
-        } else {
-            None
-        };
+        state.next_restart_at =
+            if state.status == ContainerPhase::Restarting { info.next_restart_at } else { None };
         if live.is_some()
             && let Some(snapshot) = info.launched.as_ref()
         {
@@ -489,7 +486,7 @@ impl LandscapeContainerService {
             ContainerApiError::ListFailed
         })?;
         let states = self.runtime.list_states().await.unwrap_or_default();
-        let state_map: HashMap<String, ContainerStateInfo> =
+        let state_map: HashMap<String, ContainerRuntimeSnapshot> =
             states.into_iter().map(|s| (s.id.clone(), s)).collect();
 
         Ok(containers
@@ -663,10 +660,7 @@ impl LandscapeContainerService {
         Ok(())
     }
 
-    pub async fn start_container(
-        &self,
-        id: Uuid,
-    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+    pub async fn start_container(&self, id: Uuid) -> Result<ContainerStatus, ContainerApiError> {
         self.run_start_transaction(id, false).await
     }
 
@@ -675,7 +669,7 @@ impl LandscapeContainerService {
         &self,
         id: Uuid,
         restart: bool,
-    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+    ) -> Result<ContainerStatus, ContainerApiError> {
         let service = self.clone();
         tokio::spawn(async move {
             let op_lock = service.container_op_lock(id);
@@ -689,10 +683,7 @@ impl LandscapeContainerService {
         .map_err(|_| ContainerApiError::StartFailed)?
     }
 
-    async fn start_container_locked(
-        &self,
-        id: Uuid,
-    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+    async fn start_container_locked(&self, id: Uuid) -> Result<ContainerStatus, ContainerApiError> {
         if *self.shutdown_tx.borrow() {
             return Err(ContainerApiError::RuntimeUnavailable);
         }
@@ -1238,10 +1229,7 @@ impl LandscapeContainerService {
         Ok(())
     }
 
-    pub async fn restart_container(
-        &self,
-        id: Uuid,
-    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+    pub async fn restart_container(&self, id: Uuid) -> Result<ContainerStatus, ContainerApiError> {
         self.run_start_transaction(id, true).await
     }
 
@@ -1252,7 +1240,7 @@ impl LandscapeContainerService {
         &self,
         id: Uuid,
         restart: bool,
-    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+    ) -> Result<ContainerStatus, ContainerApiError> {
         let service = self.clone();
         tokio::spawn(async move { service.reset_rootfs_transaction(id, restart).await })
             .await
@@ -1263,7 +1251,7 @@ impl LandscapeContainerService {
         &self,
         id: Uuid,
         restart: bool,
-    ) -> Result<ContainerRuntimeState, ContainerApiError> {
+    ) -> Result<ContainerStatus, ContainerApiError> {
         let op_lock = self.container_op_lock(id);
         let _guard = op_lock.lock().await;
 
@@ -1336,7 +1324,7 @@ impl LandscapeContainerService {
                 _ => (None, None),
             };
 
-        let is_running = detail.runtime.status == ContainerRunStatus::Running;
+        let is_running = detail.runtime.status == ContainerPhase::Running;
         let live_net = if detail.container.network_mode != ContainerNetworkMode::None && is_running
         {
             network::inspect_container_network(&id_str).await
@@ -1394,7 +1382,7 @@ impl LandscapeContainerService {
         size: LandscapePtySize,
     ) -> Result<(LandscapePtySession, SessionChannel), ContainerApiError> {
         let detail = self.get_container(id).await?;
-        if detail.runtime.status != ContainerRunStatus::Running {
+        if detail.runtime.status != ContainerPhase::Running {
             return Err(ContainerApiError::InvalidConfig);
         }
 
@@ -2058,15 +2046,15 @@ fn map_file_error(error: landscape_container::ContainerError) -> ContainerApiErr
     }
 }
 
-fn to_runtime_state(info: &ContainerStateInfo) -> ContainerRuntimeState {
+fn to_runtime_state(info: &ContainerRuntimeSnapshot) -> ContainerStatus {
     let status = match info.status {
-        ContainerStatus::Creating => ContainerRunStatus::Creating,
-        ContainerStatus::Created => ContainerRunStatus::Created,
-        ContainerStatus::Running => ContainerRunStatus::Running,
-        ContainerStatus::Stopped => ContainerRunStatus::Stopped,
-        ContainerStatus::Paused => ContainerRunStatus::Paused,
+        ContainerRuntimePhase::Creating => ContainerPhase::Creating,
+        ContainerRuntimePhase::Created => ContainerPhase::Created,
+        ContainerRuntimePhase::Running => ContainerPhase::Running,
+        ContainerRuntimePhase::Stopped => ContainerPhase::Stopped,
+        ContainerRuntimePhase::Paused => ContainerPhase::Paused,
     };
-    ContainerRuntimeState {
+    ContainerStatus {
         status,
         pid: info.pid,
         created: info.created.clone(),

@@ -1,10 +1,10 @@
 import type {
-  HealthCheckRuntime,
-  PortalRuntime,
-  PdRuntime,
+  WanHealthCheckStatus,
+  PortalPhase,
+  WanPdPhase,
   ServiceStatus,
-  WanIpv4Runtime,
-  WanLinkHealthState,
+  WanIpv4Status,
+  WanLinkHealthStatus,
   WanUpstreamDns,
 } from "@landscape-router/types/api/schemas";
 
@@ -25,7 +25,7 @@ export interface RuntimeDisplay {
 }
 
 export function formatPortalRuntime(
-  state: PortalRuntime,
+  state: PortalPhase,
   t: RuntimeT,
 ): RuntimeDisplay {
   const tone: TagTone =
@@ -40,7 +40,7 @@ export function formatPortalRuntime(
 }
 
 export function formatWanIpv4Runtime(
-  rt: WanIpv4Runtime,
+  rt: WanIpv4Status,
   t: RuntimeT,
   mask: RuntimeMask = identity_mask,
 ): RuntimeDisplay {
@@ -66,7 +66,7 @@ export function formatWanIpv4Runtime(
 }
 
 function formatDhcpv4(
-  rt: WanIpv4Runtime & { t: "dhcp" },
+  rt: WanIpv4Status & { t: "dhcp" },
   t: RuntimeT,
   mask: RuntimeMask,
 ): RuntimeDisplay {
@@ -127,7 +127,7 @@ export function upstreamDnsRows(
 }
 
 function formatPppoe(
-  rt: WanIpv4Runtime,
+  rt: WanIpv4Status,
   t: RuntimeT,
   mask: RuntimeMask,
 ): RuntimeDisplay {
@@ -167,7 +167,7 @@ function formatPppoe(
 }
 
 function formatPppd(
-  rt: WanIpv4Runtime,
+  rt: WanIpv4Status,
   t: RuntimeT,
   mask: RuntimeMask,
 ): RuntimeDisplay {
@@ -202,7 +202,7 @@ function formatPppd(
 }
 
 export function formatPdRuntime(
-  rt: PdRuntime,
+  rt: WanPdPhase,
   t: RuntimeT,
   mask: RuntimeMask = identity_mask,
 ): RuntimeDisplay {
@@ -266,7 +266,7 @@ export function formatServiceStatus(
 }
 
 export function formatHealthState(
-  state: WanLinkHealthState,
+  state: WanLinkHealthStatus,
   t: RuntimeT,
 ): RuntimeDisplay {
   switch (state) {
@@ -294,7 +294,7 @@ export interface HealthRuntimeDisplay {
 }
 
 export function formatHealthRuntime(
-  rt: HealthCheckRuntime,
+  rt: WanHealthCheckStatus,
   t: RuntimeT,
   mask: RuntimeMask = identity_mask,
 ): HealthRuntimeDisplay {

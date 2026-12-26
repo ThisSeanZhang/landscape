@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, PortalHttpMethod, PortalHttpStep, PortalProbe, PortalProfile,
-    PortalProfileConfig, PortalRuntime, SessionAccess, WanLinkPortalConfig, swap_if_changed,
+    PortalHttpMethod, PortalHttpStep, PortalPhase, PortalProbe, PortalProfile, PortalProfileConfig,
+    WanLinkPortalConfig, WanLinkStateHandle, WanSessionAccess, swap_if_changed,
 };
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use tokio::sync::broadcast;
@@ -66,7 +66,7 @@ struct Session<'a> {
     client: WanHttpClient,
     config: &'a WanLinkPortalConfig,
     profile: &'a PortalProfile,
-    runtime: &'a ArcSwap<PortalRuntime>,
+    runtime: &'a ArcSwap<PortalPhase>,
     wan_ip: Ipv4Addr,
     wan_mac: Option<String>,
     vars: Variables,
@@ -259,9 +259,9 @@ impl<'a> Session<'a> {
     async fn drive(&mut self) -> Result<(), Failure> {
         let mut pending = LoginFollowups::default();
         let retry_delay = seconds(self.config.retry_interval_secs());
-        swap_if_changed(self.runtime, PortalRuntime::Probing);
+        swap_if_changed(self.runtime, PortalPhase::Probing);
         if !self.online(true).await? {
-            swap_if_changed(self.runtime, PortalRuntime::Authenticating);
+            swap_if_changed(self.runtime, PortalPhase::Authenticating);
             pending.remaining = self.authenticate().await?;
             let mut captive_attempts = 0;
             loop {
@@ -269,7 +269,7 @@ impl<'a> Session<'a> {
                 // A complete exchange owns its session even while verification
                 // is retrying. A partial one also needs a positive online probe.
                 self.authenticated = pending.remaining.is_empty();
-                swap_if_changed(self.runtime, PortalRuntime::Verifying);
+                swap_if_changed(self.runtime, PortalPhase::Verifying);
                 match self.online(false).await {
                     Ok(true) => {
                         self.authenticated = true;
@@ -279,14 +279,14 @@ impl<'a> Session<'a> {
                         // Transient probe error (timeout / 5xx): keep the authenticated
                         // session and reset consecutive login_required count.
                         captive_attempts = 0;
-                        swap_if_changed(self.runtime, PortalRuntime::Retry);
+                        swap_if_changed(self.runtime, PortalPhase::Retry);
                         sleep(retry_delay).await;
                     }
                     Ok(false) => {
                         // Explicit login_required response: allow brief gateway
                         // propagation delay, then reauthenticate from a fresh session.
                         captive_attempts += 1;
-                        swap_if_changed(self.runtime, PortalRuntime::Retry);
+                        swap_if_changed(self.runtime, PortalPhase::Retry);
                         if captive_attempts >= MAX_VERIFY_ATTEMPTS {
                             self.authenticated = false;
                             return Err(Failure::Retry);
@@ -297,7 +297,7 @@ impl<'a> Session<'a> {
                 }
             }
         }
-        swap_if_changed(self.runtime, PortalRuntime::Online);
+        swap_if_changed(self.runtime, PortalPhase::Online);
         let mut next_probe = Instant::now() + pending.probe_delay(self.config);
         // Never keep alive or log out a session we did not establish.
         let keepalive = match &self.profile.config {
@@ -311,7 +311,7 @@ impl<'a> Session<'a> {
                     match self.online(false).await {
                         Ok(true) => {
                             self.finish_login(&mut pending).await?;
-                            swap_if_changed(self.runtime, PortalRuntime::Online);
+                            swap_if_changed(self.runtime, PortalPhase::Online);
                             next_probe = Instant::now() + pending.probe_delay(self.config);
                         }
                         Ok(false) => {
@@ -320,7 +320,7 @@ impl<'a> Session<'a> {
                             return Ok(());
                         }
                         Err(Failure::Retry) => {
-                            swap_if_changed(self.runtime, PortalRuntime::Retry);
+                            swap_if_changed(self.runtime, PortalPhase::Retry);
                             next_probe = Instant::now() + retry_delay;
                         }
                         Err(e) => return Err(e),
@@ -338,7 +338,7 @@ impl<'a> Session<'a> {
                             Err(e @ (Failure::Rejected | Failure::InvalidConfig)) => return Err(e),
                             Err(Failure::Retry) => {
                                 // Keep cookies and extracted values until the probe confirms expiry.
-                                swap_if_changed(self.runtime, PortalRuntime::Retry);
+                                swap_if_changed(self.runtime, PortalPhase::Retry);
                                 next_probe = Instant::now();
                             }
                         }
@@ -362,13 +362,13 @@ fn host_override(config: &PortalProfileConfig) -> Option<(String, Ipv4Addr)> {
 }
 
 pub(super) async fn run(
-    link: LinkStateHandle,
+    link: WanLinkStateHandle,
     wan_id: uuid::Uuid,
     chain_id: u16,
     config: WanLinkPortalConfig,
     profiles: PortalProfileService,
     status: ServiceHandle,
-    runtime: Arc<ArcSwap<PortalRuntime>>,
+    runtime: Arc<ArcSwap<PortalPhase>>,
 ) {
     let stop = status.stop_token();
     status.just_change_status(ServiceStatus::Running);
@@ -377,7 +377,7 @@ pub(super) async fn run(
     // A pppd interface has no Ethernet header. Use the carrier's address only
     // for Portal variables, leaving the session's packet layout unchanged.
     let portal_mac = session.iface().and_then(|iface| match iface.access {
-        SessionAccess::Pppd => iface.mac.or_else(|| state.carrier.as_ref()?.mac),
+        WanSessionAccess::Pppd => iface.mac.or_else(|| state.carrier.as_ref()?.mac),
         _ => iface.mac,
     });
     let Some(IpAddr::V4(ip)) = session.v4_ip() else {
@@ -392,7 +392,7 @@ pub(super) async fn run(
     };
     while !stop.is_cancelled() && active() {
         let Some(id) = config.profile_id else {
-            swap_if_changed(&runtime, PortalRuntime::InvalidConfig);
+            swap_if_changed(&runtime, PortalPhase::InvalidConfig);
             stop.cancelled().await;
             break;
         };
@@ -417,14 +417,14 @@ pub(super) async fn run(
             result = profiles.get_store().find_for_wan(wan_id, &config) => match result {
                 Ok(Some(p)) if config.validate().is_ok() && p.validate_binding(&config).is_ok() => p,
                 Ok(_) => {
-                    swap_if_changed(&runtime, PortalRuntime::InvalidConfig);
+                    swap_if_changed(&runtime, PortalPhase::InvalidConfig);
                     interrupted.await;
                     continue;
                 }
                 Err(_) => {
                     // A stale WAN binding will normally stop this worker shortly.
                     // Retry the snapshot if watch updates coalesce back to this binding.
-                    swap_if_changed(&runtime, PortalRuntime::Retry);
+                    swap_if_changed(&runtime, PortalPhase::Retry);
                     tokio::select! {
                         _ = &mut interrupted => (),
                         _ = sleep(seconds(config.retry_interval_secs())) => (),
@@ -441,7 +441,7 @@ pub(super) async fn run(
                 &config.dns_servers,
                 override_pair.as_ref().map(|(h, ip)| (h.as_str(), *ip)),
             ) else {
-                swap_if_changed(&runtime, PortalRuntime::InvalidConfig);
+                swap_if_changed(&runtime, PortalPhase::InvalidConfig);
                 interrupted.await;
                 break;
             };
@@ -505,7 +505,7 @@ pub(super) async fn run(
                 None => {}
                 Some(Ok(())) => continue,
                 Some(Err(Failure::Retry)) => {
-                    swap_if_changed(&runtime, PortalRuntime::Retry);
+                    swap_if_changed(&runtime, PortalPhase::Retry);
                     tokio::select! {
                         _ = &mut interrupted => {}
                         _ = sleep(seconds(config.retry_interval_secs())) => continue,
@@ -516,9 +516,9 @@ pub(super) async fn run(
                     swap_if_changed(
                         &runtime,
                         if error == Failure::Rejected {
-                            PortalRuntime::Rejected
+                            PortalPhase::Rejected
                         } else {
-                            PortalRuntime::InvalidConfig
+                            PortalPhase::InvalidConfig
                         },
                     );
                     interrupted.await;
@@ -530,6 +530,6 @@ pub(super) async fn run(
             break;
         }
     }
-    swap_if_changed(&runtime, PortalRuntime::Stopped);
+    swap_if_changed(&runtime, PortalPhase::Stopped);
     status.just_change_status(ServiceStatus::Stop);
 }

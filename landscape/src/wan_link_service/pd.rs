@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use landscape_common::LANDSCAPE_DEFAULE_DHCP_V6_CLIENT_PORT;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, PdRuntime, SessionIface, WanLinkPdRuntimeConfig,
+    WanLinkPdRuntimeConfig, WanLinkStateHandle, WanPdPhase, WanSessionIface,
 };
 use landscape_common::event::hub::IAPrefixEventSender;
 use landscape_common::route::RouteTargetInfo;
@@ -20,7 +20,7 @@ use crate::sys_service::route::IpRouteService;
 pub(super) async fn run(
     link_id: Uuid,
     chain_id: u16,
-    iface: SessionIface,
+    iface: WanSessionIface,
     config: WanLinkPdRuntimeConfig,
     service_status: ServiceHandle,
     route_service: IpRouteService,
@@ -28,8 +28,8 @@ pub(super) async fn run(
     prefix_map: IAPrefixMap,
     shared_wan_iid: Arc<u64>,
     prefix_sender: IAPrefixEventSender,
-    pd_runtime: Arc<ArcSwap<PdRuntime>>,
-    link_state: LinkStateHandle,
+    pd_runtime: Arc<ArcSwap<WanPdPhase>>,
+    link_state: WanLinkStateHandle,
 ) {
     let wan_route_info = wan_route_info(&iface, config.default_router);
 
@@ -38,7 +38,7 @@ pub(super) async fn run(
         chain_id,
         iface.iface_name,
         iface.ifindex,
-        iface.access == landscape_common::domain::wan::link::SessionAccess::NativePppoe,
+        iface.access == landscape_common::domain::wan::link::WanSessionAccess::NativePppoe,
         iface.v6_linklocal,
         iface.mac,
         config.mac,
@@ -61,7 +61,7 @@ pub(super) async fn run(
 /// address stay unspecified until the DHCPv6 lease arrives; the
 /// `default_router` flag decides whether the link's route competes for the
 /// IPv6 default route once it is published.
-fn wan_route_info(iface: &SessionIface, default_router: bool) -> RouteTargetInfo {
+fn wan_route_info(iface: &WanSessionIface, default_router: bool) -> RouteTargetInfo {
     RouteTargetInfo::new_gateway_v6(
         iface.ifindex,
         &iface.iface_name,
@@ -78,8 +78,8 @@ mod tests {
     use super::*;
     use landscape_common::net::MacAddr;
 
-    fn iface() -> SessionIface {
-        SessionIface::new(7, "wan0", Some(MacAddr::dummy()))
+    fn iface() -> WanSessionIface {
+        WanSessionIface::new(7, "wan0", Some(MacAddr::dummy()))
     }
 
     #[test]

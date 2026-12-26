@@ -5,7 +5,7 @@ use crate::database::FlowId;
 use crate::{
     domain::{
         ddns::IpFamily,
-        wan::link::{WanLinkHealthInfo, WanLinkHealthState},
+        wan::link::{WanLinkHealthSnapshot, WanLinkHealthStatus},
     },
     route::RouteOwner,
 };
@@ -36,10 +36,10 @@ pub struct WanRouteEvent {
 pub struct WanLinkHealthEvent {
     pub family: IpFamily,
     pub link_id: Uuid,
-    pub from: WanLinkHealthState,
-    pub to: WanLinkHealthState,
+    pub from: WanLinkHealthStatus,
+    pub to: WanLinkHealthStatus,
     /// Snapshot at the moment of the transition.
-    pub info: WanLinkHealthInfo,
+    pub info: WanLinkHealthSnapshot,
 }
 
 /// A generation changes even if a link redials with the same addresses.
@@ -187,8 +187,8 @@ mod tests {
         let event = WanLinkHealthEvent {
             family: IpFamily::Ipv4,
             link_id,
-            from: WanLinkHealthState::Unhealthy,
-            to: WanLinkHealthState::Unknown,
+            from: WanLinkHealthStatus::Unhealthy,
+            to: WanLinkHealthStatus::Unknown,
             info: HealthEvaluator::new(link_id, 1, 1, 1).info().clone(),
         };
         tx.send(event.clone()).unwrap();

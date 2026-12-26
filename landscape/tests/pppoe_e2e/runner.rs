@@ -1,7 +1,7 @@
 use super::cmd::enter_netns;
 use super::env::ClientIfaceInfo;
 use landscape::wan_service::pppoe_client::{PPPoEClientConfig, run};
-use landscape_common::domain::wan::link::{LinkStateHandle, SessionRuntime};
+use landscape_common::domain::wan::link::{WanLinkStateHandle, WanSessionStatus};
 use landscape_common::route::RouteTargetKind;
 use landscape_common::route::dataplane::{FlowWanTargets, WanTargetBatch, WanTargetCandidate};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
@@ -26,8 +26,8 @@ pub(super) struct ClientSpec {
 
 pub(super) struct ClientHandle {
     pub(super) status: ServiceHandle,
-    pub(super) link: LinkStateHandle,
-    pub(super) runtime: Arc<arc_swap::ArcSwap<SessionRuntime>>,
+    pub(super) link: WanLinkStateHandle,
+    pub(super) runtime: Arc<arc_swap::ArcSwap<WanSessionStatus>>,
     done_rx: std::sync::mpsc::Receiver<()>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -84,9 +84,9 @@ pub(super) fn start_client(
     spec: &ClientSpec,
 ) -> ClientHandle {
     let status = ServiceHandle::new();
-    let (link, _) = LinkStateHandle::new(None);
+    let (link, _) = WanLinkStateHandle::new(None);
     let client_link = link.clone();
-    let runtime = Arc::new(arc_swap::ArcSwap::from_pointee(SessionRuntime::Idle));
+    let runtime = Arc::new(arc_swap::ArcSwap::from_pointee(WanSessionStatus::Idle));
     let client_runtime = runtime.clone();
     // Move to `Staring` synchronously before spawning so observers can never
     // mistake the watch channel's initial `Stop` value for a terminal state
