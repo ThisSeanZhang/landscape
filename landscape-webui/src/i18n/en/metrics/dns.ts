@@ -32,6 +32,7 @@ export default {
   // Status
   all_status: "All Status",
   status_hit: "Hit (Cache)",
+  status_stale: "Stale Hit",
   status_normal: "Normal",
   status_block: "Block",
   status_local: "Local",

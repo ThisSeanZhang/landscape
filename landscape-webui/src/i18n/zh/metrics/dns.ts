@@ -31,6 +31,7 @@ export default {
   // 状态
   all_status: "所有状态",
   status_hit: "命中 (缓存)",
+  status_stale: "过期命中",
   status_normal: "正常",
   status_block: "拦截",
   status_local: "本地",
