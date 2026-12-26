@@ -221,6 +221,7 @@ pub mod task_label {
         pub const DNS_DOH_HANDLER: &str = "dns.doh.handler";
         /// DNS per-query resolution task (UDP/DoH listener dispatch).
         pub const DNS_QUERY_HANDLE: &str = "dns.query.handle";
+        pub const DNS_CACHE_REFRESH: &str = "dns.cache.refresh";
         /// Plain DNS-over-TCP per-connection handler.
         pub const DNS_TCP_CONNECTION: &str = "dns.tcp.connection";
         /// DHCPv4 server per-socket packet loop.

@@ -20,6 +20,18 @@ pub struct LandscapeDnsCacheConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub negative_ttl: Option<u32>,
+    /// Serve expired answers immediately while refreshing them in the background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub optimistic: Option<bool>,
+    /// Seconds past expiry during which an answer may still be served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub optimistic_max_stale: Option<u32>,
+    /// TTL in seconds on answers served past expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub optimistic_answer_ttl: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
@@ -53,6 +65,9 @@ impl From<DnsFileConfig> for LandscapeDnsConfig {
                 capacity: file.cache.capacity.or(file.cache_capacity),
                 ttl: file.cache.ttl.or(file.cache_ttl),
                 negative_ttl: file.cache.negative_ttl.or(file.negative_cache_ttl),
+                optimistic: file.cache.optimistic,
+                optimistic_max_stale: file.cache.optimistic_max_stale,
+                optimistic_answer_ttl: file.cache.optimistic_answer_ttl,
             },
             doh: LandscapeDohConfig {
                 listen_port: file.doh.listen_port.or(file.doh_listen_port),
@@ -76,6 +91,9 @@ mod tests {
             tcp_enabled = false
             [cache]
             ttl = 600
+            optimistic = true
+            optimistic_max_stale = 3600
+            optimistic_answer_ttl = 5
             [doh]
             listen_port = 8443
             "#,
@@ -83,6 +101,9 @@ mod tests {
         .unwrap();
         assert_eq!(config.cache.capacity, Some(100));
         assert_eq!(config.cache.ttl, Some(600));
+        assert_eq!(config.cache.optimistic, Some(true));
+        assert_eq!(config.cache.optimistic_max_stale, Some(3600));
+        assert_eq!(config.cache.optimistic_answer_ttl, Some(5));
         assert_eq!(config.doh.http_endpoint.as_deref(), Some("/old"));
         assert_eq!(config.doh.listen_port, Some(8443));
         let saved = toml::to_string(&config).unwrap();

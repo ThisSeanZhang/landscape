@@ -9,6 +9,14 @@ export default {
   cache_negative_ttl: "Negative Cache TTL (s)",
   cache_negative_ttl_desc:
     "Retention time for negative (NXDOMAIN/NODATA) DNS records",
+  cache_optimistic: "Optimistic Cache",
+  cache_optimistic_desc:
+    "Answer from expired records while refreshing them in the background",
+  cache_max_stale: "Max Stale Age (s)",
+  cache_max_stale_desc: "How long past expiry a record can still be served",
+  cache_stale_ttl: "Stale TTL (s)",
+  cache_stale_ttl_desc:
+    "TTL sent to clients with expired records, capped at the record's original TTL",
 
   doh_title: "DNS over HTTPS (DoH)",
   save_doh: "Save DoH Settings",

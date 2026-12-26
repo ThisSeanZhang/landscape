@@ -10,6 +10,9 @@ pub struct CacheRuntimeConfig {
     pub cache_capacity: u32,
     pub cache_ttl: u32,
     pub negative_cache_ttl: u32,
+    pub optimistic: bool,
+    pub optimistic_max_stale: u32,
+    pub optimistic_answer_ttl: u32,
 }
 
 impl Default for CacheRuntimeConfig {
@@ -18,6 +21,9 @@ impl Default for CacheRuntimeConfig {
             cache_capacity: crate::DEFAULT_DNS_CACHE_CAPACITY,
             cache_ttl: crate::DEFAULT_DNS_CACHE_TTL,
             negative_cache_ttl: crate::DEFAULT_DNS_NEGATIVE_CACHE_TTL,
+            optimistic: false,
+            optimistic_max_stale: crate::DEFAULT_DNS_OPTIMISTIC_MAX_STALE,
+            optimistic_answer_ttl: crate::DEFAULT_DNS_OPTIMISTIC_ANSWER_TTL,
         }
     }
 }
@@ -42,6 +48,13 @@ impl RuntimeConfigSource for LandscapeDnsCacheConfig {
             cache_capacity: self.capacity.unwrap_or(crate::DEFAULT_DNS_CACHE_CAPACITY),
             cache_ttl: self.ttl.unwrap_or(crate::DEFAULT_DNS_CACHE_TTL),
             negative_cache_ttl: self.negative_ttl.unwrap_or(crate::DEFAULT_DNS_NEGATIVE_CACHE_TTL),
+            optimistic: self.optimistic.unwrap_or(false),
+            optimistic_max_stale: self
+                .optimistic_max_stale
+                .unwrap_or(crate::DEFAULT_DNS_OPTIMISTIC_MAX_STALE),
+            optimistic_answer_ttl: self
+                .optimistic_answer_ttl
+                .unwrap_or(crate::DEFAULT_DNS_OPTIMISTIC_ANSWER_TTL),
         }
     }
 }

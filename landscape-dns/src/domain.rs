@@ -9,6 +9,7 @@ pub(crate) use landscape_common::domain::dns::domain::normalize_domain_text;
 /// and shared unchanged across the whole resolution chain (local resolver,
 /// redirect engine, resolve engine, cache), so no stage re-normalizes or
 /// re-copies the name.
+#[derive(Clone)]
 pub struct ParsedDomain {
     dns_name: Name,
     text: DomainText,
@@ -18,6 +19,7 @@ pub struct ParsedDomain {
 // writes and enabled metrics, and share it if a query needs both.
 const INLINE_LEN: usize = 64;
 
+#[derive(Clone)]
 enum DomainText {
     Inline { bytes: [u8; INLINE_LEN], len: u8, shared: OnceLock<Arc<str>> },
     Shared(Arc<str>),

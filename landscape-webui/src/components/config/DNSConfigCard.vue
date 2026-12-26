@@ -119,6 +119,40 @@ async function saveBlock(save: () => Promise<void>) {
             {{ t("config.cache_negative_ttl_desc") }}
           </template>
         </n-form-item>
+        <n-form-item :label="t('config.cache_optimistic')">
+          <n-switch v-model:value="dnsStore.cache.optimistic" />
+          <template #feedback>
+            {{ t("config.cache_optimistic_desc") }}
+          </template>
+        </n-form-item>
+        <template v-if="dnsStore.cache.optimistic">
+          <n-form-item :label="t('config.cache_max_stale')">
+            <n-input-number
+              v-model:value="dnsStore.cache.optimisticMaxStale"
+              :precision="0"
+              :min="60"
+              :max="2592000"
+              placeholder="86400"
+              style="width: 200px"
+            />
+            <template #feedback>
+              {{ t("config.cache_max_stale_desc") }}
+            </template>
+          </n-form-item>
+          <n-form-item :label="t('config.cache_stale_ttl')">
+            <n-input-number
+              v-model:value="dnsStore.cache.optimisticAnswerTtl"
+              :precision="0"
+              :min="1"
+              :max="3600"
+              placeholder="10"
+              style="width: 200px"
+            />
+            <template #feedback>
+              {{ t("config.cache_stale_ttl_desc") }}
+            </template>
+          </n-form-item>
+        </template>
       </n-form>
       <n-text depth="3">{{ t("config.dns_transports") }}</n-text>
     </n-card>

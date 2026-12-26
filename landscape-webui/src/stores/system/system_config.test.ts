@@ -39,7 +39,13 @@ beforeEach(() => {
 describe("DNS settings", () => {
   it("saves only the cache and preserves a pending DoH edit", async () => {
     vi.mocked(getDnsCacheConfig).mockResolvedValue({
-      cache: { capacity: 4096, negative_ttl: 10 },
+      cache: {
+        capacity: 4096,
+        negative_ttl: 10,
+        optimistic: true,
+        optimistic_max_stale: 3600,
+        optimistic_answer_ttl: 5,
+      },
       hash: "cache",
     });
     vi.mocked(getDohConfig).mockResolvedValue({
@@ -52,7 +58,14 @@ describe("DNS settings", () => {
     store.cache.ttl = 120;
     await store.saveCache();
     expect(updateDnsCacheConfig).toHaveBeenCalledWith({
-      new_cache: { capacity: 4096, ttl: 120, negative_ttl: 10 },
+      new_cache: {
+        capacity: 4096,
+        ttl: 120,
+        negative_ttl: 10,
+        optimistic: true,
+        optimistic_max_stale: 3600,
+        optimistic_answer_ttl: 5,
+      },
       expected_hash: "cache",
     });
     expect(store.doh.httpEndpoint).toBe("/pending");

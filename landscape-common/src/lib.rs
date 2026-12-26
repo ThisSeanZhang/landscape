@@ -99,6 +99,10 @@ pub const MAX_METRIC_DB_MAX_MB: u64 = 1024 * 1024;
 pub const DEFAULT_DNS_CACHE_CAPACITY: u32 = 4096;
 pub const DEFAULT_DNS_CACHE_TTL: u32 = 24 * 60 * 60;
 pub const DEFAULT_DNS_NEGATIVE_CACHE_TTL: u32 = 120;
+/// RFC 8767 suggests one to three days.
+pub const DEFAULT_DNS_OPTIMISTIC_MAX_STALE: u32 = 24 * 60 * 60;
+/// Short, so clients soon pick up the refreshed answer.
+pub const DEFAULT_DNS_OPTIMISTIC_ANSWER_TTL: u32 = 10;
 pub const DEFAULT_DNS_DOH_LISTEN_PORT: u16 = 6053;
 /// Port shared by plain DNS/UDP and DNS/TCP.
 pub const DNS_LISTEN_PORT: u16 = 53;
