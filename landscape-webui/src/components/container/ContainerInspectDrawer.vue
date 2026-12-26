@@ -5,7 +5,8 @@ import {
 } from "@/api/container/native";
 import { CleanIcon, RefreshIcon } from "@/icons";
 import { shortDigest } from "@/lib/container/image";
-import { useInspection } from "@/lib/container/actions";
+import { containerDisplayName, useInspection } from "@/lib/container/actions";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useMessage } from "naive-ui";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
@@ -23,6 +24,7 @@ const show = defineModel<boolean>("show", { required: true });
 
 const { t } = useI18n();
 const message = useMessage();
+const frontEndStore = useFrontEndStore();
 const {
   data,
   loading,
@@ -100,7 +102,11 @@ const envEntries = computed(() =>
           <span>
             {{
               t("container.inspect.title", {
-                name: data?.container.config.name ?? containerName ?? "",
+                name: frontEndStore.MASK_INFO(
+                  data
+                    ? containerDisplayName(data.container)
+                    : (containerName ?? ""),
+                ),
               })
             }}
           </span>
@@ -124,7 +130,7 @@ const envEntries = computed(() =>
               </template>
               {{
                 t("container.container.reset_rootfs_confirm", {
-                  name: confirmation?.name ?? "",
+                  name: frontEndStore.MASK_INFO(confirmation?.name ?? ""),
                 })
               }}
             </n-popconfirm>
@@ -185,13 +191,26 @@ const envEntries = computed(() =>
                 <n-text code>{{ data.runtime.pid ?? "-" }}</n-text>
               </n-descriptions-item>
               <n-descriptions-item :label="t('container.inspect.id')" :span="2">
-                <n-text code>{{ data.container.id }}</n-text>
+                <n-text code>{{
+                  frontEndStore.MASK_INFO(data.container.id)
+                }}</n-text>
+              </n-descriptions-item>
+              <n-descriptions-item
+                v-if="data.container.display_name"
+                :label="t('container.container.name')"
+                :span="2"
+              >
+                <n-text code>{{
+                  frontEndStore.MASK_INFO(data.container.config.name)
+                }}</n-text>
               </n-descriptions-item>
               <n-descriptions-item
                 :label="t('container.container.image')"
                 :span="2"
               >
-                <n-text code>{{ data.container.config.image }}</n-text>
+                <n-text code>{{
+                  frontEndStore.MASK_INFO(data.container.config.image)
+                }}</n-text>
               </n-descriptions-item>
               <n-descriptions-item
                 :label="t('container.container.restart_policy')"
@@ -231,7 +250,9 @@ const envEntries = computed(() =>
                 :span="2"
               >
                 <n-text code>{{
-                  shortDigest(data.runtime.running_image_digest)
+                  frontEndStore.presentation_mode
+                    ? "sha256:************"
+                    : shortDigest(data.runtime.running_image_digest)
                 }}</n-text>
               </n-descriptions-item>
               <n-descriptions-item
@@ -240,7 +261,7 @@ const envEntries = computed(() =>
                 :span="2"
               >
                 <n-text type="error" style="font-size: 12px">
-                  {{ data.runtime.last_error }}
+                  {{ frontEndStore.MASK_INFO(data.runtime.last_error) }}
                 </n-text>
               </n-descriptions-item>
             </n-descriptions>
@@ -276,13 +297,17 @@ const envEntries = computed(() =>
               >
                 {{
                   data.network.network_name
-                    ? `${data.network.network_name} (${data.network.bridge_name})`
+                    ? `${frontEndStore.MASK_INFO(data.network.network_name)} (${data.network.bridge_name})`
                     : data.network.bridge_name
                 }}
               </n-descriptions-item>
               <n-descriptions-item :label="t('container.container.mac')">
                 <n-text code>{{
-                  data.network.mac ?? data.container.mac ?? "-"
+                  data.network.mac || data.container.mac
+                    ? frontEndStore.MASK_INFO(
+                        data.network.mac ?? data.container.mac,
+                      )
+                    : "-"
                 }}</n-text>
               </n-descriptions-item>
               <n-descriptions-item
@@ -313,7 +338,7 @@ const envEntries = computed(() =>
                     size="small"
                     :bordered="false"
                   >
-                    {{ addr }}
+                    {{ frontEndStore.MASK_INFO(addr) }}
                   </n-tag>
                 </n-flex>
                 <span v-else>-</span>
@@ -330,16 +355,24 @@ const envEntries = computed(() =>
                     :bordered="false"
                     type="info"
                   >
-                    {{ addr }}
+                    {{ frontEndStore.MASK_INFO(addr) }}
                   </n-tag>
                 </n-flex>
                 <span v-else>-</span>
               </n-descriptions-item>
               <n-descriptions-item :label="t('container.inspect.ipv4_gateway')">
-                <n-text code>{{ data.network.ipv4_gateway ?? "-" }}</n-text>
+                <n-text code>{{
+                  data.network.ipv4_gateway
+                    ? frontEndStore.MASK_INFO(data.network.ipv4_gateway)
+                    : "-"
+                }}</n-text>
               </n-descriptions-item>
               <n-descriptions-item :label="t('container.inspect.ipv6_gateway')">
-                <n-text code>{{ data.network.ipv6_gateway ?? "-" }}</n-text>
+                <n-text code>{{
+                  data.network.ipv6_gateway
+                    ? frontEndStore.MASK_INFO(data.network.ipv6_gateway)
+                    : "-"
+                }}</n-text>
               </n-descriptions-item>
               <n-descriptions-item
                 :label="t('container.container.flow_edge_section')"
@@ -373,8 +406,14 @@ const envEntries = computed(() =>
                     v-if="data.container.config.flow_edge.mode !== 'route'"
                     code
                   >
-                    {{ data.container.config.flow_edge.server_addr }}:{{
-                      data.container.config.flow_edge.server_port
+                    {{
+                      frontEndStore.MASK_INFO(
+                        data.container.config.flow_edge.server_addr,
+                      )
+                    }}:{{
+                      frontEndStore.MASK_PORT(
+                        data.container.config.flow_edge.server_port,
+                      )
                     }}
                   </n-text>
                 </n-flex>
@@ -433,7 +472,9 @@ const envEntries = computed(() =>
                 <n-text code>
                   {{
                     data.container.config.entrypoint?.length
-                      ? data.container.config.entrypoint.join(" ")
+                      ? frontEndStore.MASK_INFO(
+                          data.container.config.entrypoint.join(" "),
+                        )
                       : "-"
                   }}
                 </n-text>
@@ -445,7 +486,9 @@ const envEntries = computed(() =>
                 <n-text code>
                   {{
                     data.container.config.args?.length
-                      ? data.container.config.args.join(" ")
+                      ? frontEndStore.MASK_INFO(
+                          data.container.config.args.join(" "),
+                        )
                       : "-"
                   }}
                 </n-text>
@@ -492,14 +535,19 @@ const envEntries = computed(() =>
               </n-descriptions-item>
               <n-descriptions-item :label="t('container.container.hostname')">
                 <n-text code>{{
-                  data.container.config.hostname || data.container.config.name
+                  frontEndStore.MASK_INFO(
+                    data.container.config.hostname ||
+                      data.container.config.name,
+                  )
                 }}</n-text>
               </n-descriptions-item>
               <n-descriptions-item
                 :label="t('container.container.working_dir')"
               >
                 <n-text code>{{
-                  data.container.config.working_dir || "-"
+                  data.container.config.working_dir
+                    ? frontEndStore.MASK_INFO(data.container.config.working_dir)
+                    : "-"
                 }}</n-text>
               </n-descriptions-item>
               <n-descriptions-item
@@ -534,7 +582,8 @@ const envEntries = computed(() =>
                     :key="idx"
                     code
                   >
-                    {{ m.source }} -> {{ m.target
+                    {{ frontEndStore.MASK_INFO(m.source) }} ->
+                    {{ frontEndStore.MASK_INFO(m.target)
                     }}{{ m.readonly ? " (ro)" : ""
                     }}{{ m.create_source ? " [auto-create]" : "" }}
                   </n-text>
@@ -566,7 +615,7 @@ const envEntries = computed(() =>
               >
                 <n-flex v-if="envEntries.length" vertical :size="4">
                   <n-text v-for="[k, v] in envEntries" :key="k" code>
-                    {{ k }}={{ v }}
+                    {{ k }}={{ frontEndStore.presentation_mode ? "******" : v }}
                   </n-text>
                 </n-flex>
                 <span v-else>-</span>

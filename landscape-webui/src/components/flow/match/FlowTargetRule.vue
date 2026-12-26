@@ -7,12 +7,15 @@ import type {
   ApiWeightedFlowTarget as WeightedFlowTarget,
   ContainerDetail,
 } from "@landscape-router/types/api/schemas";
+import { containerDisplayName } from "@/lib/container/actions";
 import { wan_link_options } from "@/lib/network/wan/wan_link";
 import type { WanLink } from "@/lib/network/wan/wan_link";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
+const frontEndStore = useFrontEndStore();
 defineProps<{ failover?: boolean }>();
 
 const target_rules = defineModel<WeightedFlowTarget[]>("target_rules", {
@@ -58,7 +61,7 @@ const native_options = computed(() =>
         e.container.config?.flow_edge?.enable,
     )
     .map((e) => ({
-      label: e.container.config.name,
+      label: frontEndStore.MASK_INFO(containerDisplayName(e.container)),
       value: e.container.id!,
     })),
 );

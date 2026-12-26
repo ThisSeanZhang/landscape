@@ -67,6 +67,11 @@ pub struct Container {
     pub id: Uuid,
     #[serde(default = "default_true")]
     pub enable: bool,
+    /// Optional human-friendly display name (supports non-ASCII / Unicode).
+    /// When absent or empty, UI falls back to `config.name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false))]
+    pub display_name: Option<String>,
     /// Container spec: name/image/args/env/mounts/security/restart/labels.
     pub config: ContainerConfig,
     #[serde(default)]
@@ -89,6 +94,18 @@ pub struct Container {
     #[serde(default = "get_f64_timestamp")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,
+}
+
+impl Container {
+    /// Preferred display label for UI/references: non-empty `display_name`,
+    /// falling back to the technical container name (`config.name`).
+    pub fn display_label(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.config.name)
+    }
 }
 
 impl LandscapeDBStore<Uuid> for Container {
@@ -192,6 +209,11 @@ impl ValidatableConfig for ContainerNetwork {
 impl ValidatableConfig for Container {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         if !is_valid_container_name(&self.config.name) || self.config.image.trim().is_empty() {
+            return Err(ContainerApiError::InvalidConfig.into());
+        }
+        if let Some(display) = self.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && (display.chars().count() > 64 || display.chars().any(|c| c.is_control()))
+        {
             return Err(ContainerApiError::InvalidConfig.into());
         }
         if let Some(ep) = &self.config.entrypoint
@@ -388,6 +410,7 @@ mod tests {
         Container {
             id: uuid::Uuid::new_v4(),
             enable: true,
+            display_name: None,
             config: ContainerConfig {
                 name: "edge".to_string(),
                 image: "docker.io/library/busybox:latest".to_string(),

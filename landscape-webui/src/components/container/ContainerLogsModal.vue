@@ -2,6 +2,7 @@
 import { get_container_logs } from "@/api/container/native";
 import { useTimeoutPoll } from "@vueuse/core";
 import { CopyIcon, RefreshIcon } from "@/icons";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useMessage } from "naive-ui";
 import { nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -15,6 +16,7 @@ const show = defineModel<boolean>("show", { required: true });
 
 const { t } = useI18n();
 const message = useMessage();
+const frontEndStore = useFrontEndStore();
 
 const logs = ref("");
 const loading = ref(false);
@@ -96,7 +98,9 @@ async function copyLogs() {
     preset="card"
     style="width: 900px; max-width: 95vw"
     :title="
-      t('container.logs.title', { name: containerName || containerId || '' })
+      t('container.logs.title', {
+        name: frontEndStore.MASK_INFO(containerName || containerId || ''),
+      })
     "
     :bordered="false"
   >

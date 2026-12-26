@@ -199,6 +199,7 @@ mod tests {
             .upsert_unchecked(Container {
                 id: sea_orm::prelude::Uuid::new_v4(),
                 enable: true,
+                display_name: None,
                 config: ContainerConfig {
                     name: "c1".to_string(),
                     image: "docker.io/library/busybox:latest".to_string(),
@@ -230,6 +231,7 @@ mod tests {
             .upsert_unchecked(Container {
                 id: sea_orm::prelude::Uuid::new_v4(),
                 enable: true,
+                display_name: None,
                 config: ContainerConfig {
                     name: "c1".to_string(),
                     image: "docker.io/library/busybox:latest".to_string(),
@@ -278,6 +280,7 @@ mod tests {
         let container = Container {
             id: sea_orm::prelude::Uuid::new_v4(),
             enable: true,
+            display_name: None,
             network_mode: ContainerNetworkMode::Bridge,
             network_id: Some(net_id),
             ipv4: Some("10.199.0.10".to_string()),

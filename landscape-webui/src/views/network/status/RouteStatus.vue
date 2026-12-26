@@ -11,13 +11,16 @@ import type {
 } from "@landscape-router/types/api/schemas";
 import { list_containers } from "@/api/container/native";
 import { get_route_status } from "@/api/network/route/status";
+import { containerDisplayName } from "@/lib/container/actions";
 import { link_label } from "@/lib/network/wan/wan_link";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 import { NTag, type DataTableColumns } from "naive-ui";
 import { computed, h, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
+const frontEndStore = useFrontEndStore();
 const wanLinkStore = useWanLinkStore();
 
 const loading = ref(false);
@@ -78,10 +81,10 @@ function owner_label(owner: RouteOwner): string {
     const found = nativeContainers.value.find(
       (c) => c.container.id === owner.NativeContainer,
     );
-    return (
-      found?.container.config.name ??
-      `native:${owner.NativeContainer.slice(0, 8)}`
-    );
+    const label = found
+      ? containerDisplayName(found.container)
+      : `native:${owner.NativeContainer.slice(0, 8)}`;
+    return frontEndStore.MASK_INFO(label);
   }
   return `netns:${owner.Netns}`;
 }

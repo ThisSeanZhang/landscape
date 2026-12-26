@@ -11,6 +11,7 @@ import {
 } from "@/lib/container/files";
 import { formatSize } from "@/lib/util";
 import { ArrowLeftIcon, CopyIcon, DownloadIcon, RefreshIcon } from "@/icons";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import type {
   ContainerFileEntry,
   ContainerFileOrigin,
@@ -29,6 +30,7 @@ const show = defineModel<boolean>("show", { required: true });
 
 const { t } = useI18n();
 const message = useMessage();
+const frontEndStore = useFrontEndStore();
 
 const currentPath = ref("/");
 const changesOnly = ref(false);
@@ -239,7 +241,11 @@ watch(changesOnly, () => {
     v-model:show="show"
     preset="card"
     style="width: 1080px; max-width: 96vw"
-    :title="t('container.files.title', { name: containerName ?? '' })"
+    :title="
+      t('container.files.title', {
+        name: frontEndStore.MASK_INFO(containerName ?? ''),
+      })
+    "
     :bordered="false"
   >
     <n-flex vertical :size="10">

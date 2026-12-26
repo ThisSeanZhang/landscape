@@ -53,6 +53,8 @@ export default {
   container: {
     name: "Container Name",
     name_placeholder: "e.g. my-app (letters, digits, hyphens)",
+    display_name: "Display Name",
+    display_name_placeholder: "Optional friendly name (supports Unicode)",
     image: "Image",
     image_placeholder: "Select a local image or type one, e.g. nginx:alpine",
     image_local: "Local",

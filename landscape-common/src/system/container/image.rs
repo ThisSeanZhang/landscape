@@ -12,6 +12,9 @@ use uuid::Uuid;
 pub struct ContainerImageContainerRef {
     pub id: Uuid,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub display_name: Option<String>,
 }
 
 /// A locally stored image.

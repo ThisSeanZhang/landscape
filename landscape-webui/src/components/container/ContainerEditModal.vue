@@ -67,6 +67,7 @@ const saving = ref(false);
 // Container envelope fields
 const id = ref<string | undefined>(undefined);
 const enable = ref(true);
+const displayName = ref("");
 const remark = ref("");
 const updateAt = ref<number | undefined>(undefined);
 const networkMode = ref<ContainerNetworkMode>("none");
@@ -319,6 +320,7 @@ function resetForm(c?: Container | null) {
   if (c) {
     id.value = c.id;
     enable.value = c.enable ?? true;
+    displayName.value = c.display_name ?? "";
     remark.value = c.remark ?? "";
     updateAt.value = c.update_at;
     networkMode.value = c.network_mode ?? "none";
@@ -395,6 +397,7 @@ function resetForm(c?: Container | null) {
   } else {
     id.value = undefined;
     enable.value = true;
+    displayName.value = "";
     remark.value = "";
     updateAt.value = undefined;
     networkMode.value = "none";
@@ -602,6 +605,7 @@ async function handleSave() {
   const payload: Container = {
     id: id.value,
     enable: enable.value,
+    display_name: displayName.value.trim() || undefined,
     remark: remark.value.trim(),
     update_at: updateAt.value,
     network_mode: networkMode.value,
@@ -775,11 +779,21 @@ async function handleSave() {
           </n-form-item-gi>
           <n-form-item-gi
             :span="8"
+            :label="t('container.container.display_name')"
+          >
+            <n-input
+              v-model:value="displayName"
+              :placeholder="t('container.container.display_name_placeholder')"
+              clearable
+            />
+          </n-form-item-gi>
+          <n-form-item-gi
+            :span="8"
             :label="t('container.container.restart_policy')"
           >
             <n-select v-model:value="restart" :options="restartOptions" />
           </n-form-item-gi>
-          <n-form-item-gi :span="16" :label="t('container.container.remark')">
+          <n-form-item-gi :span="8" :label="t('container.container.remark')">
             <n-input
               v-model:value="remark"
               :placeholder="t('container.container.remark_placeholder')"

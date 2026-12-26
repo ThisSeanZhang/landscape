@@ -1801,19 +1801,34 @@ impl LandscapeContainerService {
         tokio::task::spawn_blocking(move || {
             let mut images = store.list()?;
             let mut usage: HashMap<String, Vec<ContainerImageContainerRef>> = HashMap::new();
-            let mut push_ref = |digest: String, id: Uuid, name: &str| {
-                let entry = usage.entry(digest).or_default();
-                if !entry.iter().any(|r| r.id == id) {
-                    entry.push(ContainerImageContainerRef { id, name: name.to_string() });
-                }
-            };
+            let mut push_ref =
+                |digest: String, id: Uuid, name: &str, display_name: Option<&str>| {
+                    let entry = usage.entry(digest).or_default();
+                    if !entry.iter().any(|r| r.id == id) {
+                        entry.push(ContainerImageContainerRef {
+                            id,
+                            name: name.to_string(),
+                            display_name: display_name.map(str::to_string),
+                        });
+                    }
+                };
             for container in containers {
                 if let Some(digest) = store.digest_for_reference(&container.config.image) {
-                    push_ref(digest, container.id, &container.config.name);
+                    push_ref(
+                        digest,
+                        container.id,
+                        &container.config.name,
+                        container.display_name.as_deref(),
+                    );
                 }
                 if let Some(active) = active_digests.get(&container.id) {
                     for digest in active {
-                        push_ref(digest.clone(), container.id, &container.config.name);
+                        push_ref(
+                            digest.clone(),
+                            container.id,
+                            &container.config.name,
+                            container.display_name.as_deref(),
+                        );
                     }
                 }
             }
@@ -1854,19 +1869,34 @@ impl LandscapeContainerService {
             let store = self.image_store.clone();
             let usage = tokio::task::spawn_blocking(move || {
                 let mut map: HashMap<String, Vec<ContainerImageContainerRef>> = HashMap::new();
-                let mut push_ref = |digest: String, id: Uuid, name: &str| {
-                    let entry = map.entry(digest).or_default();
-                    if !entry.iter().any(|r| r.id == id) {
-                        entry.push(ContainerImageContainerRef { id, name: name.to_string() });
-                    }
-                };
+                let mut push_ref =
+                    |digest: String, id: Uuid, name: &str, display_name: Option<&str>| {
+                        let entry = map.entry(digest).or_default();
+                        if !entry.iter().any(|r| r.id == id) {
+                            entry.push(ContainerImageContainerRef {
+                                id,
+                                name: name.to_string(),
+                                display_name: display_name.map(str::to_string),
+                            });
+                        }
+                    };
                 for container in containers {
                     if let Some(digest) = store.digest_for_reference(&container.config.image) {
-                        push_ref(digest, container.id, &container.config.name);
+                        push_ref(
+                            digest,
+                            container.id,
+                            &container.config.name,
+                            container.display_name.as_deref(),
+                        );
                     }
                     if let Some(active) = active_digests.get(&container.id) {
                         for digest in active {
-                            push_ref(digest.clone(), container.id, &container.config.name);
+                            push_ref(
+                                digest.clone(),
+                                container.id,
+                                &container.config.name,
+                                container.display_name.as_deref(),
+                            );
                         }
                     }
                 }
@@ -2159,6 +2189,7 @@ mod tests {
         let mut container = Container {
             id: uuid::Uuid::new_v4(),
             enable: true,
+            display_name: Some("演示容器".to_string()),
             config: ContainerConfig {
                 name: "demo".to_string(),
                 image: "alpine:latest".to_string(),

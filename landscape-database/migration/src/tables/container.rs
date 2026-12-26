@@ -19,6 +19,7 @@ pub enum Containers {
     Id,
     Enable,
     Name,
+    DisplayName,
     Config,
     NetworkMode,
     NetworkId,

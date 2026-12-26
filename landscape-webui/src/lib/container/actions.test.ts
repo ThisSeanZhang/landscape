@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { ref } from "vue";
 import type { ContainerInspect } from "@landscape-router/types/api/schemas";
 import {
+  containerDisplayName,
   useInspection,
   usePullCredentials,
   mountSizeMiB,
@@ -71,4 +72,20 @@ it("keeps original mount bytes until an input changes", () => {
     expect(mountSizeBytes(3, bytes)).toBe(3 * 1024 * 1024);
     expect(mountSizeBytes(null, bytes)).toBeUndefined();
   }
+});
+
+it("prefers non-empty display_name over technical container name", () => {
+  expect(
+    containerDisplayName({
+      display_name: "  透明代理  ",
+      config: { name: "mi" },
+    }),
+  ).toBe("透明代理");
+  expect(
+    containerDisplayName({
+      display_name: "   ",
+      config: { name: "mi" },
+    }),
+  ).toBe("mi");
+  expect(containerDisplayName({ config: { name: "mi" } })).toBe("mi");
 });

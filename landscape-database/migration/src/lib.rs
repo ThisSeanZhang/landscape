@@ -77,6 +77,7 @@ mod m20261221_000000_wan_session;
 mod m20261221_000001_enrolled_device_topology;
 mod m20261224_000000_lan_network_source;
 mod m20261225_000000_container_registries;
+mod m20261226_000000_container_display_name;
 mod tables;
 
 pub struct Migrator;
@@ -160,6 +161,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261221_000001_enrolled_device_topology::Migration),
             Box::new(m20261224_000000_lan_network_source::Migration),
             Box::new(m20261225_000000_container_registries::Migration),
+            Box::new(m20261226_000000_container_display_name::Migration),
         ]
     }
 }

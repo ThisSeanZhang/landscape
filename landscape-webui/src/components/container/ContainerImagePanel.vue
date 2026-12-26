@@ -15,6 +15,7 @@ import {
   taskState,
 } from "@/lib/container/image";
 import { formatSize } from "@/lib/util";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import useContainerImgTask from "@/stores/container/container_img_task";
 import type {
   ContainerImageSummary,
@@ -60,6 +61,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const message = useMessage();
+const frontEndStore = useFrontEndStore();
 const imgTaskStore = useContainerImgTask();
 
 // Pull modal state
@@ -109,11 +111,11 @@ const pullSourceOptions = computed(() => {
           : t("container.registry.kind_mirror");
       const detail =
         r.kind === "mirror" && r.upstream_host
-          ? `${r.upstream_host} -> ${r.endpoint}`
-          : r.endpoint;
+          ? `${frontEndStore.MASK_INFO(r.upstream_host)} -> ${frontEndStore.MASK_INFO(r.endpoint)}`
+          : frontEndStore.MASK_INFO(r.endpoint);
       return {
         value: r.id,
-        label: `[${kindLabel}] ${r.name} (${detail})`,
+        label: `[${kindLabel}] ${frontEndStore.MASK_INFO(r.name)} (${detail})`,
       };
     });
   return [...base, ...configured];
@@ -130,7 +132,7 @@ const pullSourceHint = computed(() => {
   if (!reg) return "";
   if (reg.kind === "registry") {
     return t("container.image.pull_source_hint_registry", {
-      endpoint: reg.endpoint,
+      endpoint: frontEndStore.MASK_INFO(reg.endpoint),
     });
   }
   return t("container.image.pull_source_hint_mirror");
@@ -316,7 +318,11 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
         {
           default: () =>
             refs.map((r) =>
-              h(NTag, { size: "small", bordered: false }, { default: () => r }),
+              h(
+                NTag,
+                { size: "small", bordered: false },
+                { default: () => frontEndStore.MASK_INFO(r) },
+              ),
             ),
         },
       );
@@ -412,7 +418,10 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
               h(
                 NTag,
                 { size: "small", bordered: false, type: "info" },
-                { default: () => c.name },
+                {
+                  default: () =>
+                    frontEndStore.MASK_INFO(c.display_name?.trim() || c.name),
+                },
               ),
             ),
         },
@@ -424,14 +433,18 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
     key: "id",
     width: 175,
     render(row) {
+      const masked = frontEndStore.presentation_mode;
       return h(NTooltip, null, {
         trigger: () =>
           h(
             NText,
             { code: true, depth: 3, style: "font-size: 12px" },
-            { default: () => shortDigest(row.id) },
+            {
+              default: () =>
+                masked ? "sha256:************" : shortDigest(row.id),
+            },
           ),
-        default: () => row.id,
+        default: () => (masked ? "sha256:************" : row.id),
       });
     },
   },
@@ -441,10 +454,11 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
     width: 195,
     align: "right",
     render(row) {
-      const displayName =
+      const rawDisplayName =
         row.references && row.references.length > 0
           ? row.references[0]
           : row.id.slice(0, 19);
+      const displayName = frontEndStore.MASK_INFO(rawDisplayName);
       const tags = mutableImageTags(row);
       const inUseCount = (row.used_by ?? []).length;
 
@@ -466,7 +480,7 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
         );
       } else if (tags.length > 1) {
         const options: DropdownOption[] = tags.map((tag) => ({
-          label: tag,
+          label: frontEndStore.MASK_INFO(tag),
           key: tag,
         }));
         updateControl = h(
@@ -619,7 +633,9 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
             align="center"
             style="margin-bottom: 4px"
           >
-            <n-text strong>{{ task.image_name }}</n-text>
+            <n-text strong>{{
+              frontEndStore.MASK_INFO(task.image_name)
+            }}</n-text>
             <n-flex align="center" :size="8">
               <n-tag size="small" :bordered="false" :type="taskTagType(task)">
                 {{ taskTagLabel(task) }}
@@ -648,7 +664,7 @@ const columns = computed<DataTableColumns<ContainerImageSummary>>(() => [
             type="error"
             style="font-size: 12px; margin-top: 4px; display: block"
           >
-            {{ task.error }}
+            {{ frontEndStore.MASK_INFO(task.error) }}
           </n-text>
         </div>
       </n-flex>

@@ -53,6 +53,8 @@ export default {
   container: {
     name: "容器名称",
     name_placeholder: "例如 my-app（字母/数字/短横线）",
+    display_name: "展示名称",
+    display_name_placeholder: "可选，支持中文（优先用于界面展示）",
     image: "镜像",
     image_placeholder: "选择已下载镜像或直接输入，如 nginx:alpine",
     image_local: "已下载",

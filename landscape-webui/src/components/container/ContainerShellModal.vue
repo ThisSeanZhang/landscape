@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useContainerShellStore } from "@/stores/container/container_shell";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -8,6 +9,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
+const frontEndStore = useFrontEndStore();
 const shellStore = useContainerShellStore();
 
 const termHostRef = ref<HTMLDivElement | null>(null);
@@ -127,7 +129,7 @@ function handleDisconnect() {
     :close-on-esc="false"
     :title="
       t('container.shell.title', {
-        name: activeSession?.containerName ?? '',
+        name: frontEndStore.MASK_INFO(activeSession?.containerName ?? ''),
       })
     "
     @update:show="handleUpdateShow"

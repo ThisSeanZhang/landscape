@@ -5,6 +5,7 @@ import type {
   ContainerDetail,
 } from "@landscape-router/types/api/schemas";
 import { ContainerIcon, DockerIcon, WiredIcon } from "@/icons";
+import { containerDisplayName } from "@/lib/container/actions";
 import { link_label, type WanLink } from "@/lib/network/wan/wan_link";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
 import ResourceLink from "@/components/common/ResourceLink.vue";
@@ -25,7 +26,9 @@ const label = computed(() => {
     const found = props.containers?.find(
       (c) => c.container.id === target.container_id,
     );
-    return found?.container.config.name ?? target.container_id.slice(0, 8);
+    return found
+      ? containerDisplayName(found.container)
+      : target.container_id.slice(0, 8);
   }
   return link_label(props.links, target.link_id);
 });

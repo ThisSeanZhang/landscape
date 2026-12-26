@@ -20,6 +20,8 @@ import ContainerLogsModal from "@/components/container/ContainerLogsModal.vue";
 import ContainerNetworkEditModal from "@/components/container/ContainerNetworkEditModal.vue";
 import ContainerRegistryEditModal from "@/components/container/ContainerRegistryEditModal.vue";
 import ContainerShellModal from "@/components/container/ContainerShellModal.vue";
+import { containerDisplayName } from "@/lib/container/actions";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import useContainerImgTask from "@/stores/container/container_img_task";
 import { useContainerShellStore } from "@/stores/container/container_shell";
 import type {
@@ -60,6 +62,7 @@ import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
 const message = useMessage();
+const frontEndStore = useFrontEndStore();
 const imgTaskStore = useContainerImgTask();
 const shellStore = useContainerShellStore();
 
@@ -70,13 +73,16 @@ const inspectContainerName = ref("");
 function openInspect(detail: ContainerDetail) {
   if (!detail.container.id) return;
   inspectContainerId.value = detail.container.id;
-  inspectContainerName.value = detail.container.config.name;
+  inspectContainerName.value = containerDisplayName(detail.container);
   showInspectDrawer.value = true;
 }
 
 function openShell(detail: ContainerDetail) {
   if (!detail.container.id) return;
-  shellStore.openShell(detail.container.id, detail.container.config.name);
+  shellStore.openShell(
+    detail.container.id,
+    containerDisplayName(detail.container),
+  );
 }
 
 const activeTab = ref<"containers" | "networks" | "images" | "registries">(
@@ -280,15 +286,16 @@ function formatNetworkSummary(c: Container): string {
   }
   if (mode === "veth") {
     const parts: string[] = [];
-    if (c.ipv4) parts.push(c.ipv4);
-    if (c.host_ipv4) parts.push(`host: ${c.host_ipv4}`);
+    if (c.ipv4) parts.push(frontEndStore.MASK_INFO(c.ipv4));
+    if (c.host_ipv4)
+      parts.push(`host: ${frontEndStore.MASK_INFO(c.host_ipv4)}`);
     return parts.length > 0 ? `veth (${parts.join(", ")})` : "veth";
   }
   const net = c.network_id ? networkMap.value.get(c.network_id) : undefined;
   const label = net
-    ? `${net.name} (${net.bridge_name})`
-    : (c.network_id ?? "bridge");
-  return c.ipv4 ? `${label} · ${c.ipv4}` : label;
+    ? `${frontEndStore.MASK_INFO(net.name)} (${net.bridge_name})`
+    : frontEndStore.MASK_INFO(c.network_id) || "bridge";
+  return c.ipv4 ? `${label} · ${frontEndStore.MASK_INFO(c.ipv4)}` : label;
 }
 
 function openCreateContainer() {
@@ -303,13 +310,13 @@ function openEditContainer(c: Container) {
 
 function openLogs(detail: ContainerDetail) {
   logsContainerId.value = detail.container.id;
-  logsContainerName.value = detail.container.config.name;
+  logsContainerName.value = containerDisplayName(detail.container);
   showLogsModal.value = true;
 }
 
 function openFiles(detail: ContainerDetail) {
   filesContainerId.value = detail.container.id;
-  filesContainerName.value = detail.container.config.name;
+  filesContainerName.value = containerDisplayName(detail.container);
   showFilesModal.value = true;
 }
 
@@ -439,7 +446,11 @@ const registryColumns = computed<DataTableColumns<ContainerRegistry>>(() => [
         { align: "center", size: 6, wrap: true },
         {
           default: () => [
-            h(NText, { strong: true }, { default: () => row.name }),
+            h(
+              NText,
+              { strong: true },
+              { default: () => frontEndStore.MASK_INFO(row.name) },
+            ),
             ...tags,
           ],
         },
@@ -478,12 +489,19 @@ const registryColumns = computed<DataTableColumns<ContainerRegistry>>(() => [
         { vertical: true, size: 2 },
         {
           default: () => [
-            h(NText, { code: true }, { default: () => row.endpoint }),
+            h(
+              NText,
+              { code: true },
+              { default: () => frontEndStore.MASK_INFO(row.endpoint) },
+            ),
             row.kind === "mirror" && row.upstream_host
               ? h(
                   NText,
                   { depth: 3, style: "font-size: 12px" },
-                  { default: () => `<- ${row.upstream_host}` },
+                  {
+                    default: () =>
+                      `<- ${frontEndStore.MASK_INFO(row.upstream_host)}`,
+                  },
                 )
               : null,
           ],
@@ -518,7 +536,7 @@ const registryColumns = computed<DataTableColumns<ContainerRegistry>>(() => [
               h(
                 NText,
                 { code: true, depth: 3, style: "font-size: 12px" },
-                { default: () => route.url },
+                { default: () => frontEndStore.MASK_INFO(route.url) },
               ),
             ],
           },
@@ -601,7 +619,7 @@ const registryColumns = computed<DataTableColumns<ContainerRegistry>>(() => [
                   ),
                 default: () =>
                   t("container.registry.delete_confirm", {
-                    name: row.name,
+                    name: frontEndStore.MASK_INFO(row.name),
                   }),
               },
             ),
@@ -617,6 +635,9 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
     title: t("container.network.name"),
     key: "name",
     minWidth: 140,
+    render(row) {
+      return frontEndStore.MASK_INFO(row.name);
+    },
   },
   {
     title: t("container.network.bridge_name"),
@@ -634,7 +655,10 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
       return h(
         NText,
         { code: true },
-        { default: () => `${row.gateway}/${row.prefix}` },
+        {
+          default: () =>
+            `${frontEndStore.MASK_INFO(row.gateway)}/${row.prefix}`,
+        },
       );
     },
   },
@@ -661,6 +685,9 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
     title: t("container.network.remark"),
     key: "remark",
     ellipsis: { tooltip: true },
+    render(row) {
+      return frontEndStore.MASK_INFO(row.remark);
+    },
   },
   {
     title: t("common.actions"),
@@ -708,7 +735,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                   ),
                 default: () =>
                   t("container.network.delete_confirm", {
-                    name: row.name,
+                    name: frontEndStore.MASK_INFO(row.name),
                     bridge: row.bridge_name,
                   }),
               },
@@ -793,7 +820,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                       {{ session.shell }}
                     </n-tag>
                     <n-ellipsis style="max-width: 150px">
-                      {{ session.containerName }}
+                      {{ frontEndStore.MASK_INFO(session.containerName) }}
                     </n-ellipsis>
                   </n-flex>
                 </n-button>
@@ -861,7 +888,11 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                     <template #header>
                       <n-flex align="center" :size="8" :wrap="false">
                         <n-ellipsis style="max-width: 180px">
-                          {{ detail.container.config.name }}
+                          {{
+                            frontEndStore.MASK_INFO(
+                              containerDisplayName(detail.container),
+                            )
+                          }}
                         </n-ellipsis>
                         <n-tag
                           size="small"
@@ -906,7 +937,11 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                         :label="t('container.container.image')"
                       >
                         <n-ellipsis style="max-width: 240px">
-                          {{ detail.container.config.image }}
+                          {{
+                            frontEndStore.MASK_INFO(
+                              detail.container.config.image,
+                            )
+                          }}
                         </n-ellipsis>
                       </n-descriptions-item>
                       <n-descriptions-item
@@ -959,7 +994,9 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                       >
                         <n-ellipsis style="max-width: 240px">
                           <n-text type="error" style="font-size: 12px">
-                            {{ detail.runtime.last_error }}
+                            {{
+                              frontEndStore.MASK_INFO(detail.runtime.last_error)
+                            }}
                           </n-text>
                         </n-ellipsis>
                       </n-descriptions-item>
@@ -968,7 +1005,7 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                         :label="t('container.container.remark')"
                       >
                         <n-ellipsis style="max-width: 240px">
-                          {{ detail.container.remark }}
+                          {{ frontEndStore.MASK_INFO(detail.container.remark) }}
                         </n-ellipsis>
                       </n-descriptions-item>
                     </n-descriptions>
@@ -1114,11 +1151,15 @@ const networkColumns = computed<DataTableColumns<ContainerNetwork>>(() => [
                                 ? t(
                                     "container.container.force_delete_confirm",
                                     {
-                                      name: detail.container.config.name,
+                                      name: frontEndStore.MASK_INFO(
+                                        containerDisplayName(detail.container),
+                                      ),
                                     },
                                   )
                                 : t("container.container.delete_confirm", {
-                                    name: detail.container.config.name,
+                                    name: frontEndStore.MASK_INFO(
+                                      containerDisplayName(detail.container),
+                                    ),
                                   })
                             }}
                           </n-popconfirm>

@@ -1,6 +1,17 @@
 import type { ContainerInspect } from "@landscape-router/types/api/schemas";
 import { computed, ref, watch, type Ref, type WatchSource } from "vue";
 
+export function containerDisplayName(
+  container?: {
+    display_name?: string | null;
+    config?: { name?: string | null } | null;
+  } | null,
+): string {
+  const display = container?.display_name?.trim();
+  if (display) return display;
+  return container?.config?.name ?? "";
+}
+
 export function useInspection(
   show: Ref<boolean>,
   selected: () => string | null,
@@ -52,7 +63,7 @@ export function useInspection(
     if (visible && canReset.value && loaded?.container.id) {
       confirmation.value = {
         id: loaded.container.id,
-        name: loaded.container.config.name,
+        name: containerDisplayName(loaded.container),
         // Immediate restart depends on runtime state independently of boot policy.
         restart: loaded.runtime.status === "running",
       };
