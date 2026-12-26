@@ -352,6 +352,20 @@ describe("DNS rule priorities", () => {
     expect(hasDnsRuleIndexConflict(original, rules)).toBe(true);
   });
 
+  it("ignores a stale list entry for the edited rule only", () => {
+    const draft = { ...original, index: 3 };
+    const stale = { ...draft, name: "before reload" };
+    expect(hasDnsRuleIndexConflict(draft, [stale], original)).toBe(false);
+    expect(hasDnsRuleIndexConflict(draft, [stale])).toBe(true);
+    expect(
+      hasDnsRuleIndexConflict(
+        draft,
+        [stale, { ...disabled, index: 3 }],
+        original,
+      ),
+    ).toBe(true);
+  });
+
   it("allows only the original rule at its original position", () => {
     const draft = { ...original, index: 10000 };
     expect(hasDnsRuleIndexConflict(draft, rules, original)).toBe(true);
