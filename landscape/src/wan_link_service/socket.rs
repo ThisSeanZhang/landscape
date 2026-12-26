@@ -89,14 +89,19 @@ mod tests {
     }
 
     #[test]
-    fn udp_socket_carries_skip_route_mark() {
-        let socket = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
-        if let Err(err) = socket.set_mark(0) {
-            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-            eprintln!("skipping: SO_MARK requires CAP_NET_ADMIN or CAP_NET_RAW");
-            return;
+    fn tcp_and_udp_bind_the_same_wan_source_device_and_mark() {
+        for kind in [Type::STREAM, Type::DGRAM] {
+            let socket = Socket::new(Domain::IPV4, kind, None).unwrap();
+            if let Err(err) = socket.set_mark(0) {
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+                eprintln!("skipping: SO_MARK requires CAP_NET_ADMIN or CAP_NET_RAW");
+                return;
+            }
+            let binding = loopback(3);
+            binding.bind(&socket).unwrap();
+            assert_eq!(socket.device().unwrap().as_deref(), Some(&b"lo"[..]));
+            assert_eq!(socket.local_addr().unwrap().as_socket().unwrap().ip(), binding.src);
+            assert_eq!(socket.mark().unwrap(), 0x0200_0003);
         }
-        loopback(3).bind(&socket).unwrap();
-        assert_eq!(socket.mark().unwrap(), 0x0200_0003);
     }
 }

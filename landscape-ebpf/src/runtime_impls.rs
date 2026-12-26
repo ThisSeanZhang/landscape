@@ -257,13 +257,17 @@ impl RouteTableDataplane for EbpfRouteTableDataplane {
             IpFamily::Ipv4 => "-4",
             IpFamily::Ipv6 => "-6",
         };
-        let Some(rows) = read_defaults(family, "main").await else { return false };
+        let Some(rows) = read_routes(family, "main", &["exact", "default"]).await else {
+            return false;
+        };
         default_missing(&rows, expected)
     }
 
     async fn kernel_wan_policy_ipv4_missing(&self, expected: &[WanRouteTarget]) -> bool {
-        let Some(rows) = read_defaults("-4", "all").await else { return false };
-        expected.iter().any(|target| {
+        let Some(rows) = read_routes("-4", "all", &["exact", "default"]).await else {
+            return false;
+        };
+        if expected.iter().any(|target| {
             let Some(table) = crate::wan_policy_route::skip_route_table_id(target.link_chain_id)
             else {
                 return false;
@@ -275,7 +279,19 @@ impl RouteTableDataplane for EbpfRouteTableDataplane {
                     && (target.info.iface_ip.is_unspecified()
                         || row["prefsrc"] == target.info.iface_ip.to_string())
             })
-        })
+        }) {
+            return true;
+        }
+        if !expected
+            .iter()
+            .any(|target| crate::wan_policy_route::connected_ipv4_subnet(target).is_some())
+        {
+            return false;
+        }
+        let Some(rows) = read_routes("-4", "all", &["proto", LANDSCAPE_ROUTE_PROTO]).await else {
+            return false;
+        };
+        expected.iter().any(|target| connected_route_missing(&rows, target))
     }
 
     async fn sync_kernel_wan_policy_ipv4(
@@ -327,9 +343,10 @@ async fn sync_default(family: &str, installed: &AtomicBool, hops: &[RouteTargetI
     true
 }
 
-async fn read_defaults(family: &str, table: &str) -> Option<Vec<serde_json::Value>> {
+async fn read_routes(family: &str, table: &str, filter: &[&str]) -> Option<Vec<serde_json::Value>> {
     let output = tokio::process::Command::new("ip")
-        .args(["-j", "-N", family, "route", "show", "table", table, "exact", "default"])
+        .args(["-j", "-N", family, "route", "show", "table", table])
+        .args(filter)
         .output()
         .await
         .inspect_err(|err| tracing::warn!(family, table, %err, "cannot run ip route show"))
@@ -341,6 +358,25 @@ async fn read_defaults(family: &str, table: &str) -> Option<Vec<serde_json::Valu
     serde_json::from_slice(&output.stdout)
         .inspect_err(|err| tracing::warn!(family, table, %err, "invalid ip route JSON"))
         .ok()
+}
+
+fn connected_route_missing(rows: &[serde_json::Value], target: &WanRouteTarget) -> bool {
+    let Some((network, prefix)) = crate::wan_policy_route::connected_ipv4_subnet(target) else {
+        return false;
+    };
+    let Some(table) = crate::wan_policy_route::skip_route_table_id(target.link_chain_id) else {
+        return false;
+    };
+    let table = table.to_string();
+    let destination = format!("{network}/{prefix}");
+    let source = target.info.iface_ip.to_string();
+    !rows.iter().any(|row| {
+        row["table"] == table
+            && row["dst"] == destination
+            && row["dev"] == target.info.iface_name
+            && row["prefsrc"] == source
+            && row.get("gateway").is_none()
+    })
 }
 
 fn hop_matches(row: &serde_json::Value, expected: &RouteTargetInfo) -> bool {
@@ -540,6 +576,21 @@ mod kernel_default_tests {
         info.weight = weight;
         info.dev_only_nexthop = dev_only;
         info
+    }
+
+    #[test]
+    fn connected_route_check_requires_the_correct_policy_table_and_prefix() {
+        let target = WanRouteTarget::link(3, target("wan-test", "192.0.2.1", 1, false));
+        assert!(!connected_route_missing(&[], &target));
+        let target = target.with_ipv4_prefix(24);
+        let rows = [serde_json::json!({
+            "table":"10003","dst":"192.0.2.0/24","dev":"wan-test","prefsrc":"192.0.2.10"
+        })];
+        assert!(connected_route_missing(&[], &target));
+        assert!(!connected_route_missing(&rows, &target));
+        let other = WanRouteTarget::link(4, target.info.clone()).with_ipv4_prefix(24);
+        assert!(connected_route_missing(&rows, &other));
+        assert!(connected_route_missing(&rows, &target.with_ipv4_prefix(25)));
     }
 
     #[test]

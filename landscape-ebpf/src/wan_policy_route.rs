@@ -3,7 +3,8 @@
 //! Each active IPv4 WAN link with an assigned `link_chain_id` gets:
 //! - a dedicated kernel routing table (`SKIP_ROUTE_TABLE_BASE + chain_id`)
 //!   containing its default route (`via <gw> dev <ifindex> src <ip> onlink`, or
-//!   `dev <ifindex> src <ip>` for point-to-point `dev_only_nexthop` links), and
+//!   `dev <ifindex> src <ip>` for point-to-point `dev_only_nexthop` links)
+//!   and the connected subnet for Ethernet links, and
 //! - a single IPv4 policy rule (`pref 10000 fwmark SkipRoute(chain_id)/0xffffffff
 //!   lookup <table>`) evaluated before `main` (32766) and after `local` (0).
 //!
@@ -20,7 +21,7 @@ use landscape_common::domain::flow::mark::SocketMark;
 use landscape_common::route::WanRouteTarget;
 use netlink_packet_route::AddressFamily;
 use netlink_packet_route::route::{
-    RouteAttribute, RouteHeader, RouteMessage, RouteMetric, RouteProtocol, RouteScope,
+    RouteAddress, RouteAttribute, RouteHeader, RouteMessage, RouteMetric, RouteProtocol, RouteScope,
 };
 use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleHeader, RuleMessage};
 use rtnetlink::{IpVersion, RouteMessageBuilder};
@@ -33,6 +34,10 @@ pub const SKIP_ROUTE_TABLE_BASE: u32 = 10_000;
 /// Fixed IPv4 `ip rule` priority for Landscape-managed `SkipRoute` rules:
 /// strictly after `local` (`0`) and strictly before `main` (`32766`).
 pub const SKIP_ROUTE_RULE_PRIORITY: u32 = 10_000;
+
+// Use Landscape's local route protocol so a prefix change never removes a
+// manually installed route from a table that is still in use.
+const CONNECTED_PROTOCOL: RouteProtocol = RouteProtocol::Other(241);
 
 const NETLINK_ENOENT: i32 = -libc::ENOENT;
 const NETLINK_ESRCH: i32 = -libc::ESRCH;
@@ -175,6 +180,49 @@ fn route_table_id(msg: &RouteMessage) -> u32 {
         .unwrap_or(u32::from(msg.header.table))
 }
 
+/// The per-link default precedes the connected route in the main table.
+/// Mirror only this link's subnet so DNS and Portal hosts on the same LAN
+/// can be reached directly, including when several WANs share a carrier.
+pub(crate) fn connected_ipv4_subnet(target: &WanRouteTarget) -> Option<(Ipv4Addr, u8)> {
+    let IpAddr::V4(ip) = target.info.iface_ip else { return None };
+    let prefix = target.ipv4_prefix?;
+    // A /0 would replace the default. A /32 has no on-link peers.
+    if target.info.dev_only_nexthop || ip.is_unspecified() || !(1..32).contains(&prefix) {
+        return None;
+    }
+    let network = Ipv4Addr::from(u32::from(ip) & (u32::MAX << (32 - prefix)));
+    Some((network, prefix))
+}
+
+fn connected_route(target: &WanRouteTarget) -> Option<RouteMessage> {
+    let table = skip_route_table_id(target.link_chain_id)?;
+    let IpAddr::V4(ip) = target.info.iface_ip else { return None };
+    let (network, prefix) = connected_ipv4_subnet(target)?;
+    let mut route = RouteMessageBuilder::<Ipv4Addr>::new()
+        .table_id(table)
+        .protocol(CONNECTED_PROTOCOL)
+        .scope(RouteScope::Link)
+        .destination_prefix(network, prefix)
+        .output_interface(target.info.ifindex)
+        .pref_source(ip)
+        .build();
+    route.header.table = RouteHeader::RT_TABLE_UNSPEC;
+    Some(route)
+}
+
+fn stale_connected_route(route: &RouteMessage, current: Option<(Ipv4Addr, u8)>) -> bool {
+    let prefix = route.header.destination_prefix_length;
+    if route.header.protocol != CONNECTED_PROTOCOL
+        || route.header.scope != RouteScope::Link
+        || prefix == 0
+    {
+        return false;
+    }
+    route.attributes.iter().any(|attr| {
+        matches!(attr, RouteAttribute::Destination(RouteAddress::Inet(ip)) if current != Some((*ip, prefix)))
+    })
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct PolicyReconcilePlan {
     pub(crate) add_rules: Vec<u16>,
@@ -276,9 +324,10 @@ async fn sync_with_handle(
 ) -> bool {
     let mut all_ok = true;
     let mut desired_chains = BTreeSet::new();
-    let mut route_ok_chains = BTreeSet::new();
+    let mut active_tables = BTreeMap::new();
 
-    // 1. Replace per-chain default routes first so rules never point to empty tables.
+    // 1. Install connected and default routes before publishing a rule. If
+    // either write fails, leave the old prefix intact and retry the table.
     for target in targets {
         let Some(route_msg) = build_skip_route_route_message(target) else {
             continue;
@@ -286,9 +335,17 @@ async fn sync_with_handle(
         let chain_id = target.link_chain_id;
         desired_chains.insert(chain_id);
 
+        if let Some(connected) = connected_route(target)
+            && let Err(e) = handle.route().add(connected).replace().execute().await
+        {
+            tracing::error!(chain_id, iface = %target.info.iface_name, "replace SkipRoute IPv4 connected route failed: {e:?}");
+            all_ok = false;
+            continue;
+        }
+        let table = route_table_id(&route_msg);
         match handle.route().add(route_msg).replace().execute().await {
             Ok(()) => {
-                route_ok_chains.insert(chain_id);
+                active_tables.insert(table, (chain_id, connected_ipv4_subnet(target)));
             }
             Err(e) => {
                 tracing::error!(
@@ -334,9 +391,55 @@ async fn sync_with_handle(
         }
     }
 
-    // 4. Add missing rules for links whose policy route is installed.
+    // 4. Replace only covers the same prefix. Remove superseded subnets on
+    // renewal or chain reuse, including leftovers from a previous process.
+    if !plan.del_route_tables.is_empty() || !active_tables.is_empty() {
+        let query = RouteMessageBuilder::<Ipv4Addr>::new().build();
+        let stale = handle
+            .route()
+            .get(query)
+            .execute()
+            .try_filter_map(|route| {
+                let table = route_table_id(&route);
+                let chain = plan.del_route_tables.get(&table).copied().or_else(|| {
+                    let &(id, current) = active_tables.get(&table)?;
+                    stale_connected_route(&route, current).then_some(id)
+                });
+                futures::future::ready(Ok(chain.map(|id| (table, id, route))))
+            })
+            .try_collect::<Vec<_>>()
+            .await;
+        match stale {
+            Ok(routes) => {
+                for (table_id, chain_id, route) in routes {
+                    match handle.route().del(route).execute().await {
+                        Ok(()) => {}
+                        Err(e) if is_netlink_missing(&e) => {}
+                        Err(e) => {
+                            tracing::error!(
+                                chain_id,
+                                table_id,
+                                "delete stale SkipRoute IPv4 policy route failed: {e:?}"
+                            );
+                            all_ok = false;
+                            active_tables.remove(&table_id);
+                            retry_cleanup_chains.insert(chain_id);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!("dump IPv4 routes for stale policy table cleanup failed: {e:?}");
+                all_ok = false;
+                active_tables.clear();
+                retry_cleanup_chains.extend(plan.del_route_tables.values().copied());
+            }
+        }
+    }
+
+    // 5. Publish rules only for fully reconciled tables.
     for chain_id in plan.add_rules {
-        if !route_ok_chains.contains(&chain_id) {
+        if !skip_route_table_id(chain_id).is_some_and(|table| active_tables.contains_key(&table)) {
             continue;
         }
         let Some(rule_msg) = build_skip_route_rule_message(chain_id) else {
@@ -350,39 +453,6 @@ async fn sync_with_handle(
             Err(e) => {
                 tracing::error!(chain_id, "add SkipRoute IPv4 policy rule failed: {e:?}");
                 all_ok = false;
-            }
-        }
-    }
-
-    // 5. Purge any remaining routes from removed/stale policy tables.
-    if !plan.del_route_tables.is_empty() {
-        let query = RouteMessageBuilder::<Ipv4Addr>::new().build();
-        match handle.route().get(query).execute().try_collect::<Vec<RouteMessage>>().await {
-            Ok(routes) => {
-                for route in routes {
-                    let table_id = route_table_id(&route);
-                    let Some(&chain_id) = plan.del_route_tables.get(&table_id) else {
-                        continue;
-                    };
-                    match handle.route().del(route).execute().await {
-                        Ok(()) => {}
-                        Err(e) if is_netlink_missing(&e) => {}
-                        Err(e) => {
-                            tracing::error!(
-                                chain_id,
-                                table_id,
-                                "delete stale SkipRoute IPv4 policy route failed: {e:?}"
-                            );
-                            all_ok = false;
-                            retry_cleanup_chains.insert(chain_id);
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::error!("dump IPv4 routes for stale policy table cleanup failed: {e:?}");
-                all_ok = false;
-                retry_cleanup_chains.extend(plan.del_route_tables.values().copied());
             }
         }
     }
@@ -435,6 +505,47 @@ mod tests {
             assert!(!matches!(table, 0 | 253 | 254 | 255));
             assert!(seen.insert(table), "duplicate table id {table}");
         }
+    }
+
+    #[test]
+    fn connected_route_is_scoped_to_ethernet_prefix_and_replaced_on_renewal() {
+        let target = WanRouteTarget::link(
+            3,
+            RouteTargetInfo::new_gateway_v4(
+                7,
+                "wan-test",
+                None,
+                Ipv4Addr::new(198, 51, 100, 130),
+                Ipv4Addr::new(198, 51, 100, 129),
+                false,
+            ),
+        );
+        assert!(connected_route(&target).is_none());
+        for prefix in [0, 32, 33] {
+            assert!(connected_route(&target.clone().with_ipv4_prefix(prefix)).is_none());
+        }
+        let old = connected_route(&target.clone().with_ipv4_prefix(24)).unwrap();
+        let new = target.with_ipv4_prefix(25);
+        let route = connected_route(&new).unwrap();
+        assert_eq!(route_table_id(&route), 10_003);
+        assert_eq!(route.header.scope, RouteScope::Link);
+        assert_eq!(route.header.destination_prefix_length, 25);
+        assert!(route.attributes.contains(&RouteAttribute::Destination(RouteAddress::Inet(
+            Ipv4Addr::new(198, 51, 100, 128)
+        ))));
+        assert!(route.attributes.contains(&RouteAttribute::Oif(7)));
+        assert!(route.attributes.contains(&RouteAttribute::PrefSource(RouteAddress::Inet(
+            Ipv4Addr::new(198, 51, 100, 130)
+        ))));
+        assert!(!route.attributes.iter().any(|attr| matches!(attr, RouteAttribute::Gateway(_))));
+        let current = connected_ipv4_subnet(&new);
+        assert!(!stale_connected_route(&route, current));
+        assert!(stale_connected_route(&old, current));
+        assert!(stale_connected_route(&route, None));
+        let mut manual = old;
+        manual.header.protocol = RouteProtocol::Static;
+        assert!(!stale_connected_route(&manual, current));
+        assert!(!stale_connected_route(&build_skip_route_route_message(&new).unwrap(), current));
     }
 
     #[test]

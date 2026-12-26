@@ -212,15 +212,23 @@ impl RouteTargetInfo {
 pub struct WanRouteTarget {
     pub info: RouteTargetInfo,
     pub link_chain_id: u16,
+    /// Connected Ethernet subnet for the per-link IPv4 policy table.
+    /// Point-to-point and container routes have no connected subnet.
+    pub ipv4_prefix: Option<u8>,
 }
 
 impl WanRouteTarget {
     pub fn link(link_chain_id: u16, info: RouteTargetInfo) -> Self {
-        WanRouteTarget { info, link_chain_id }
+        WanRouteTarget { info, link_chain_id, ipv4_prefix: None }
+    }
+
+    pub fn with_ipv4_prefix(mut self, prefix: u8) -> Self {
+        self.ipv4_prefix = Some(prefix);
+        self
     }
 
     pub fn netns(info: RouteTargetInfo) -> Self {
-        WanRouteTarget { info, link_chain_id: 0 }
+        WanRouteTarget { info, link_chain_id: 0, ipv4_prefix: None }
     }
 }
 

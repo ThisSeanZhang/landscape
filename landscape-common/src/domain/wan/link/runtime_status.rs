@@ -58,6 +58,11 @@ pub enum PppoeRuntime {
         #[cfg_attr(feature = "openapi", schema(value_type = String))]
         peer_ip: Ipv4Addr,
         session_id: u16,
+        /// Original IPCP slots for v1 clients. New clients use `upstream_dns.ipv4`.
+        #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, nullable = true))]
+        primary_dns: Option<Ipv4Addr>,
+        #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, nullable = true))]
+        secondary_dns: Option<Ipv4Addr>,
         /// Unix milliseconds when this session was established.
         #[cfg_attr(feature = "openapi", schema(value_type = f64))]
         connected_at: u64,
@@ -447,6 +452,40 @@ mod tests {
         assert!(sections.snapshot().upstream_dns.ipv4.is_empty());
         link.session_up(iface, None);
         assert!(sections.snapshot().upstream_dns.ipv4.is_empty());
+    }
+
+    #[test]
+    fn pppoe_snapshot_keeps_v1_dns_slots_even_when_only_secondary_was_negotiated() {
+        use super::super::state::{LinkStateHandle, SessionAccess, SessionIface};
+        let (link, rx) = LinkStateHandle::new(None);
+        let sections = WanLinkSectionsStatus::new(rx);
+        let local_ip = Ipv4Addr::new(192, 0, 2, 10);
+        let peer_ip = Ipv4Addr::new(192, 0, 2, 1);
+        let dns = Ipv4Addr::new(192, 0, 2, 54);
+        link.session_up_with_dns(
+            SessionIface::new(3, "test0", None).with_ppp(
+                SessionAccess::NativePppoe,
+                local_ip,
+                peer_ip,
+            ),
+            None,
+            WanUpstreamDns::from_ipv4([dns]),
+        );
+        sections.session_slot().store(Arc::new(SessionRuntime::Pppoe(PppoeRuntime::Online {
+            local_ip,
+            peer_ip,
+            session_id: 7,
+            primary_dns: None,
+            secondary_dns: Some(dns),
+            connected_at: 0,
+        })));
+        let json = serde_json::to_value(sections.snapshot()).unwrap();
+        for field in ["session", "v4"] {
+            let online = &json[field]["online"];
+            assert_eq!(online.get("primary_dns"), Some(&serde_json::Value::Null));
+            assert_eq!(online["secondary_dns"], "192.0.2.54");
+        }
+        assert_eq!(json["upstream_dns"]["ipv4"], serde_json::json!(["192.0.2.54"]));
     }
 
     #[test]

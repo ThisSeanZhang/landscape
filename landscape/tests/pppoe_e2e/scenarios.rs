@@ -76,7 +76,12 @@ async fn basic_connect_and_stop() {
 
     use landscape_common::domain::wan::link::{PppoeRuntime, SessionRuntime};
     let runtime = client.runtime.load_full();
-    assert!(matches!(&*runtime, SessionRuntime::Pppoe(PppoeRuntime::Online { .. })));
+    let SessionRuntime::Pppoe(PppoeRuntime::Online { primary_dns, secondary_dns, .. }) = &*runtime
+    else {
+        panic!("expected an online PPPoE session");
+    };
+    assert_eq!(*primary_dns, Some([192, 0, 2, 53].into()));
+    assert_eq!(*secondary_dns, Some([192, 0, 2, 54].into()));
     let link = client.link.clone();
     assert_eq!(
         link.snapshot().session.upstream_dns.ipv4,
