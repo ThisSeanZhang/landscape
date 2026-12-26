@@ -7,6 +7,8 @@ export default {
   "geo_site.dat_decode_error": "GeoSite DAT file decode error",
   "geo_site.invalid_lookup_domain": "Invalid GeoSite lookup domain: {0}",
   "geo_ip.not_found": "GeoIP config not found (ID: {0})",
+  "geo_ip.unsupported_key_options":
+    "GeoIP keys do not support inverse=true or a non-null attribute_key",
   "geo_ip.cache_not_found": "GeoIP cache not found (key: {0})",
   "geo_ip.file_not_found": "GeoIP file not found in upload",
   "geo_ip.file_read_error": "GeoIP file read error",

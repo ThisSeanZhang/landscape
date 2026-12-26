@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::database::ServiceConfigError;
 use crate::database::repository::LandscapeDBStore;
+use crate::database::validator::ValidatableConfig;
 use crate::domain::flow::ip_mark::IpConfig;
 use crate::domain::geo::GeoConfigKey;
 use crate::utils::id::gen_database_uuid;
@@ -42,4 +44,13 @@ impl LandscapeDBStore<Uuid> for FirewallBlacklistConfig {
     }
 }
 
-crate::impl_trivial_validatable!(FirewallBlacklistConfig);
+impl ValidatableConfig for FirewallBlacklistConfig {
+    fn validate(&self) -> Result<(), ServiceConfigError> {
+        for source in &self.source {
+            if let FirewallBlacklistSource::GeoKey(key) = source {
+                key.validate_geo_ip()?;
+            }
+        }
+        Ok(())
+    }
+}

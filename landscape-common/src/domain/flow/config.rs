@@ -352,7 +352,9 @@ impl crate::database::validator::ValidatableConfig for WanIpRuleConfig {
     fn validate(&self) -> Result<(), ServiceConfigError> {
         let mut unique_ports = std::collections::HashSet::new();
         for src in &self.source {
-            if let WanIPRuleSource::Port(p) = src {
+            if let WanIPRuleSource::GeoKey(key) = src {
+                key.validate_geo_ip()?;
+            } else if let WanIPRuleSource::Port(p) = src {
                 if p.start_port == 0 || p.start_port > p.end_port {
                     return Err(DstIpRuleConfigError::InvalidPortRange {
                         start_port: p.start_port,

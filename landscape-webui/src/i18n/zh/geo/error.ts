@@ -7,6 +7,8 @@ export default {
   "geo_site.dat_decode_error": "GeoSite DAT 文件解析错误",
   "geo_site.invalid_lookup_domain": "无效的 GeoSite 查询域名：{0}",
   "geo_ip.not_found": "找不到 GeoIP 配置 (ID: {0})",
+  "geo_ip.unsupported_key_options":
+    "GeoIP 不支持反向匹配或属性筛选，请将 inverse 设为 false，attribute_key 设为 null",
   "geo_ip.cache_not_found": "找不到 GeoIP 缓存 (key: {0})",
   "geo_ip.file_not_found": "上传中未找到 GeoIP 文件",
   "geo_ip.file_read_error": "GeoIP 文件读取错误",
