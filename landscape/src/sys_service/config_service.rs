@@ -1,7 +1,10 @@
 use arc_swap::ArcSwap;
 use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
+use landscape_common::domain::flow::WanIPRuleSource;
+use landscape_common::domain::geo::GeoConfigKey;
 use landscape_common::domain::init::{InitConfig, InitConfigError};
+use landscape_common::domain::wan::firewall::blacklist::FirewallBlacklistSource;
 use landscape_common::system::config::{
     CacheRuntimeConfig, ConfigUpdateError, ConnectMetricConfig, ConnectMetricRuntimeConfig,
     DnsMetricConfig, DnsMetricRuntimeConfig, DohRuntimeConfig, GatewayRuntimeConfig,
@@ -21,6 +24,16 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, watch};
 use toml_edit::DocumentMut;
 use uuid::Uuid;
+
+// Old versions ignored GeoSite options on IP rules. Preserve that behavior
+// in the exported copy without rewriting the stored rules.
+fn normalize_backup_geoip(key: &mut GeoConfigKey, rule_id: Uuid) {
+    if let Err(error) = key.validate_geo_ip() {
+        tracing::warn!(%rule_id, %error, "clearing unsupported GeoIP options in backup only");
+        key.inverse = false;
+        key.attribute_key = None;
+    }
+}
 
 #[derive(Clone)]
 pub struct LandscapeConfigService {
@@ -287,7 +300,7 @@ impl LandscapeConfigService {
         // (even if the daemon booted with `--pass` on an empty `users` table).
         config.auth.admin_user = None;
         config.auth.admin_pass = None;
-        Ok(InitConfig {
+        let mut snapshot = InitConfig {
             version: landscape_common::VERSION.to_string(),
             config,
             users,
@@ -326,7 +339,22 @@ impl LandscapeConfigService {
             container_networks: self.store.container_network_store().list().await?,
             container_registries: self.store.container_registry_store().list().await?,
             containers: self.store.container_store().list().await?,
-        })
+        };
+        for rule in &mut snapshot.firewall_blacklists {
+            for source in &mut rule.source {
+                if let FirewallBlacklistSource::GeoKey(key) = source {
+                    normalize_backup_geoip(key, rule.id);
+                }
+            }
+        }
+        for rule in &mut snapshot.dst_ip_mark {
+            for source in &mut rule.source {
+                if let WanIPRuleSource::GeoKey(key) = source {
+                    normalize_backup_geoip(key, rule.id);
+                }
+            }
+        }
+        Ok(snapshot)
     }
 
     pub fn get_ui_config_from_memory(&self) -> LandscapeUiConfig {
@@ -776,6 +804,53 @@ mod tests {
         let restored = crate::boot::prepare_init_config_import(parsed).await.unwrap();
         service.store.truncate_and_fit_from(Some(restored)).await.unwrap();
         assert_eq!(toml::to_string(&service.export_init_config().await.unwrap()).unwrap(), backup);
+    }
+
+    #[tokio::test]
+    async fn legacy_geoip_backup_round_trips_without_changing_database_or_geosite() {
+        use serde_json::json;
+
+        let (_dir, service) = service().await;
+        std::fs::write(service.get_config_path(), "").unwrap();
+        let legacy = json!({
+            "t": "geo_key", "name": "test", "key": "CN", "inverse": true, "attribute_key": ""
+        });
+        let site = json!({
+            "t": "geo_key", "name": "site", "key": "TEST", "inverse": true, "attribute_key": "ads"
+        });
+        let mut cfg: InitConfig = serde_json::from_value(json!({
+            "firewall_blacklists": [{"enable": true, "remark": "", "source": [legacy]}],
+            "dst_ip_mark": [{"enable": false, "remark": "", "index": 1, "source": [legacy]}],
+            "dns_rules": [{
+                "name": "dns", "enable": true, "index": 2,
+                "upstream_id": Uuid::new_v4(), "source": [site]
+            }],
+            "dns_redirects": [{
+                "enable": true, "remark": "", "match_rules": [site],
+                "result_info": ["192.0.2.1"], "apply_flows": [0]
+            }]
+        }))
+        .unwrap();
+        let db = &service.store;
+        let blacklist = db.firewall_blacklist_store();
+        let dst = db.dst_ip_rule_store();
+        blacklist.insert_unchecked(cfg.firewall_blacklists.remove(0)).await.unwrap();
+        dst.insert_unchecked(cfg.dst_ip_mark.remove(0)).await.unwrap();
+        db.dns_rule_store().insert_unchecked(cfg.dns_rules.remove(0)).await.unwrap();
+        db.dns_redirect_rule_store().insert_unchecked(cfg.dns_redirects.remove(0)).await.unwrap();
+
+        let backup = toml::to_string(&service.export_init_config().await.unwrap()).unwrap();
+        let parsed = crate::boot::parse_and_validate_init_config(&backup).unwrap();
+        let restored = crate::boot::prepare_init_config_import(parsed).await.unwrap();
+        let plain = json!({
+            "t": "geo_key", "name": "test", "key": "CN", "inverse": false, "attribute_key": null
+        });
+        assert_eq!(json!(restored.firewall_blacklists[0].source[0]), plain);
+        assert_eq!(json!(restored.dst_ip_mark[0].source[0]), plain);
+        assert_eq!(json!(restored.dns_rules[0].source[0]), site);
+        assert_eq!(json!(restored.dns_redirects[0].match_rules[0]), site);
+        assert_eq!(json!(blacklist.list().await.unwrap()[0].source[0]), legacy);
+        assert_eq!(json!(dst.list().await.unwrap()[0].source[0]), legacy);
     }
 
     #[tokio::test]

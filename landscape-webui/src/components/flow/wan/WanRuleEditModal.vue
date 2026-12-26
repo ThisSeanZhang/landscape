@@ -4,6 +4,10 @@ import { ref } from "vue";
 import { useMessage } from "naive-ui";
 import { SwitchModeIcon } from "@/icons";
 
+import {
+  clearGeoIpOptions,
+  hasUnsupportedGeoIpOptions,
+} from "@/lib/geo/ipOptions";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import QosClassSelect from "@/components/common/QosClassSelect.vue";
 import FlowMarkEdit from "@/components/flow/FlowMarkEdit.vue";
@@ -58,6 +62,9 @@ const origin_rule_json = ref("");
 const rule = ref<WanIpRuleConfig>();
 
 const commit_spin = ref(false);
+const needsGeoIpCleanup = computed(() =>
+  rule.value?.source.some(hasUnsupportedGeoIpOptions),
+);
 const isModified = computed(() => {
   return origin_rule_json.value !== JSON.stringify(rule.value);
 });
@@ -178,6 +185,12 @@ async function append_import_rules() {
           <FlowMarkEdit v-model:mark="rule.mark"></FlowMarkEdit>
         </n-form-item-gi>
       </n-grid>
+      <n-alert v-if="needsGeoIpCleanup" type="warning">
+        {{ t("geo.geo_ip.unsupported_options") }}
+        <n-button size="small" @click="clearGeoIpOptions(rule.source)">
+          {{ t("geo.geo_ip.clear_options") }}
+        </n-button>
+      </n-alert>
       <n-form-item>
         <template #label>
           <n-flex
@@ -257,7 +270,7 @@ async function append_import_rules() {
         <n-button
           :loading="commit_spin"
           @click="saveRule"
-          :disabled="!isModified"
+          :disabled="!isModified || needsGeoIpCleanup"
         >
           {{ t("common.save") }}
         </n-button>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { hasUnsupportedGeoIpOptions } from "@/lib/geo/ipOptions";
 import { WarningIcon } from "@/icons";
 import type {
   PortRuleConfig,
@@ -95,13 +96,17 @@ async function deleteRule() {
               }}</code
             >
             <n-text
-              v-if="source.attribute_key || source.inverse"
+              v-if="hasUnsupportedGeoIpOptions(source)"
               depth="3"
               class="geo-options"
             >
               <span>{{ t("flow.wan_rule_card.stored_geo_options") }}</span>
-              <span v-if="source.attribute_key"
-                >@{{ frontend.MASK_INFO(source.attribute_key) }}</span
+              <span v-if="source.attribute_key != null"
+                >@{{
+                  source.attribute_key === ""
+                    ? t("geo.geo_ip.empty_attribute")
+                    : frontend.MASK_INFO(source.attribute_key)
+                }}</span
               >
               <span v-if="source.inverse">{{ t("common.inverse") }}</span>
             </n-text>

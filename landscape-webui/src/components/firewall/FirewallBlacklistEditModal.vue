@@ -3,6 +3,10 @@ import { computed, ref } from "vue";
 import { useMessage } from "naive-ui";
 import { AlertIcon, SwitchModeIcon } from "@/icons";
 
+import {
+  clearGeoIpOptions,
+  hasUnsupportedGeoIpOptions,
+} from "@/lib/geo/ipOptions";
 import ConfigModal from "@/components/common/ConfigModal.vue";
 import IpEdit from "@/components/common/IpEdit.vue";
 import GeoIpKeySelect from "@/components/geo/ip/GeoIpKeySelect.vue";
@@ -33,6 +37,9 @@ const config = ref<FirewallBlacklistConfig>();
 const origin_json = ref("");
 const commit_spin = ref(false);
 
+const needsGeoIpCleanup = computed(() =>
+  config.value?.source.some(hasUnsupportedGeoIpOptions),
+);
 const isModified = computed(() => {
   return origin_json.value !== JSON.stringify(config.value);
 });
@@ -146,6 +153,12 @@ async function saveConfig() {
       <n-form-item :label="t('firewall.blacklist_edit.remark')">
         <n-input v-model:value="config.remark" type="text" />
       </n-form-item>
+      <n-alert v-if="needsGeoIpCleanup" type="warning">
+        {{ t("geo.geo_ip.unsupported_options") }}
+        <n-button size="small" @click="clearGeoIpOptions(config.source)">
+          {{ t("geo.geo_ip.clear_options") }}
+        </n-button>
+      </n-alert>
       <n-form-item :label="t('firewall.blacklist_edit.source')">
         <n-dynamic-input v-model:value="config.source" :on-create="onCreate">
           <template #create-button-default>
@@ -190,7 +203,7 @@ async function saveConfig() {
         <n-button
           :loading="commit_spin"
           @click="saveConfig"
-          :disabled="!isModified"
+          :disabled="!isModified || needsGeoIpCleanup"
         >
           {{ t("common.save") }}
         </n-button>
