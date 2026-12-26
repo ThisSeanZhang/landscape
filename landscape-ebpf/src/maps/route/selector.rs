@@ -4,9 +4,11 @@
 //! thresholds; all weight arithmetic happens here in the control plane.
 
 use landscape_common::domain::flow::config::FlowBalanceMode;
+#[cfg(test)]
+use landscape_common::route::RouteTargetKind;
 use landscape_common::route::dataplane::WanTargetCandidate;
 
-use super::types::{ROUTE_MAX_TARGETS, Route4TargetInfo, RouteTargetSelector};
+use super::types::{ROUTE_MAX_TARGETS, Route4TargetInfo, RouteTargetSelector, target_kind_to_u8};
 
 pub(crate) const FINAL_CUT: u32 = u32::MAX;
 pub(crate) const TARGET_TYPE_DST_IP: u64 = 0;
@@ -53,7 +55,7 @@ pub(crate) fn compile_selector(
         let target = Route4TargetInfo {
             ifindex: candidate.ifindex,
             has_mac: u8::from(candidate.has_mac),
-            is_docker: u8::from(candidate.is_docker),
+            target_kind: target_kind_to_u8(candidate.kind),
             link_chain_id: candidate.link_chain_id,
         };
         if let Some(entry) = combined.iter_mut().find(|(seen, _)| *seen == target) {
@@ -111,7 +113,7 @@ mod tests {
             ifindex,
             link_chain_id: 7,
             has_mac: false,
-            is_docker: false,
+            kind: RouteTargetKind::WanLink,
             weight,
         }
     }

@@ -57,11 +57,12 @@ static __always_inline int tc_route4_pick_wan_in_lan(struct __sk_buff *skb, u32 
 
     bool different_link = target_info->ifindex != skb->ingress_ifindex;
     if (different_link && current_l3_offset == 0 && target_info->has_mac &&
-        prepend_dummy_mac(skb, target_info->is_docker))
+        prepend_dummy_mac(skb, route_target_kind_is_container(target_info->target_kind)))
         return TC_ACT_SHOT;
 
-    return lan_redirect_wan(skb, target_info->ifindex, target_info->link_chain_id,
-                            different_link && target_info->is_docker, flow_id);
+    return lan_redirect_wan(
+        skb, target_info->ifindex, target_info->link_chain_id,
+        different_link && route_target_kind_is_container(target_info->target_kind), flow_id);
 }
 
 static __always_inline int tc_route6_pick_wan_in_lan(struct __sk_buff *skb, u32 current_l3_offset,
@@ -85,8 +86,9 @@ static __always_inline int tc_route6_pick_wan_in_lan(struct __sk_buff *skb, u32 
         prepend_dummy_mac_v6(skb))
         return TC_ACT_SHOT;
 
-    return lan_redirect_wan(skb, target_info->ifindex, target_info->link_chain_id,
-                            different_link && target_info->is_docker, flow_id);
+    return lan_redirect_wan(
+        skb, target_info->ifindex, target_info->link_chain_id,
+        different_link && route_target_kind_is_container(target_info->target_kind), flow_id);
 }
 
 static __always_inline int route4_lan_ingress(struct __sk_buff *skb) {

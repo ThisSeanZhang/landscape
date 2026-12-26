@@ -264,6 +264,168 @@ impl LandscapeApp {
             .await;
         applied.members.reconcile(&managed.lan_lifecycle.rt, &update.state, &networks)
     }
+
+    #[cfg(feature = "container")]
+    pub(crate) async fn reconcile_container_networks_on_boot(&self) {
+        let enabled = self.container_service.materialize_enabled_networks().await;
+        if enabled.is_empty() {
+            return;
+        }
+        let mut state = self.managed.lan_lifecycle.state.lock().await;
+        for net in &enabled {
+            self.ensure_container_lan_network(net).await;
+        }
+        if let Err(error) = self.apply_lan(&mut state).await {
+            tracing::warn!("failed to apply LAN topology for container networks on boot: {error}");
+        }
+    }
+
+    #[cfg(feature = "container")]
+    pub(crate) async fn sync_container_network_lan(
+        &self,
+        old: Option<&landscape_common::system::container::ContainerNetwork>,
+        new: Option<&landscape_common::system::container::ContainerNetwork>,
+    ) {
+        let mut state = self.managed.lan_lifecycle.state.lock().await;
+        let mut needs_apply = false;
+
+        if let Some(old_net) = old {
+            let removed_or_replaced = match new {
+                None => true,
+                Some(new_net) => !new_net.enable || new_net.bridge_name != old_net.bridge_name,
+            };
+            if removed_or_replaced {
+                needs_apply |=
+                    self.remove_container_lan_network(&mut state, &old_net.bridge_name).await;
+            }
+        }
+
+        if let Some(new_net) = new
+            && new_net.enable
+        {
+            self.ensure_container_lan_network(new_net).await;
+            // Even if the LanNetwork row already existed, apply so a newly
+            // materialized bridge gets its TC member hook immediately.
+            needs_apply = true;
+        }
+
+        if needs_apply && let Err(error) = self.apply_lan(&mut state).await {
+            tracing::warn!("failed to apply LAN topology for container network: {error}");
+        }
+    }
+
+    #[cfg(feature = "container")]
+    async fn ensure_container_lan_network(
+        &self,
+        net: &landscape_common::system::container::ContainerNetwork,
+    ) -> bool {
+        use landscape_common::domain::lan::network::{
+            CreateLanNetworkConfig, LanNetworkMode, LanNetworkSource,
+        };
+
+        let networks = match self.managed.lan_network_service.list().await {
+            Ok(list) => list,
+            Err(error) => {
+                tracing::warn!(
+                    "failed to list LAN networks while syncing container bridge '{}': {error}",
+                    net.bridge_name
+                );
+                return false;
+            }
+        };
+
+        let display_name =
+            if net.name.trim().is_empty() { net.bridge_name.clone() } else { net.name.clone() };
+
+        if let Some(mut existing) = networks.into_iter().find(|lan| {
+            matches!(
+                &lan.mode,
+                LanNetworkMode::Interface { iface_name, create_bridge: false }
+                    if iface_name == &net.bridge_name
+            )
+        }) {
+            if !existing.enable_routing
+                || existing.source != LanNetworkSource::Container
+                || existing.name != display_name
+            {
+                existing.name = display_name;
+                existing.enable_routing = true;
+                existing.source = LanNetworkSource::Container;
+                if let Err(error) =
+                    self.managed.lan_network_service.update_container_network_lan(existing).await
+                {
+                    tracing::warn!(
+                        "failed to update linked LAN network for '{}': {error}",
+                        net.bridge_name
+                    );
+                    return false;
+                }
+                return true;
+            }
+            return false;
+        }
+
+        let create = CreateLanNetworkConfig {
+            name: display_name,
+            mode: LanNetworkMode::Interface {
+                iface_name: net.bridge_name.clone(),
+                create_bridge: false,
+            },
+            enable_routing: true,
+            mac: None,
+            source: LanNetworkSource::Container,
+        };
+        if let Err(error) =
+            self.managed.lan_network_service.create_container_network_lan(create).await
+        {
+            tracing::warn!(
+                "failed to create linked LAN network for container bridge '{}': {error}",
+                net.bridge_name
+            );
+            return false;
+        }
+        true
+    }
+
+    #[cfg(feature = "container")]
+    async fn remove_container_lan_network(&self, state: &mut Applied, bridge_name: &str) -> bool {
+        use landscape_common::domain::lan::network::{LanNetworkMode, LanNetworkSource};
+
+        let networks = match self.managed.lan_network_service.list().await {
+            Ok(list) => list,
+            Err(error) => {
+                tracing::warn!(
+                    "failed to list LAN networks while removing container bridge '{bridge_name}': {error}"
+                );
+                return false;
+            }
+        };
+
+        let Some(existing) = networks.into_iter().find(|lan| {
+            lan.source == LanNetworkSource::Container
+                && matches!(
+                    &lan.mode,
+                    LanNetworkMode::Interface { iface_name, create_bridge: false }
+                        if iface_name == bridge_name
+                )
+        }) else {
+            return false;
+        };
+
+        match self.managed.lan_network_service.delete_container_network_lan(existing.id).await {
+            Ok(deleted) => {
+                state.forget(existing.id);
+                self.apply_lan_network_deleted(deleted).await;
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "failed to delete linked LAN network for container bridge '{bridge_name}': {error}"
+                );
+                false
+            }
+        }
+    }
 }
 
 #[cfg(test)]

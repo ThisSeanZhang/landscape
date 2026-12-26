@@ -427,7 +427,9 @@ mod tests {
     #[test]
     fn nested_iface_errors_preserve_ids_and_statuses() {
         use landscape_common::domain::iface::zone::ServiceKind;
-        use landscape_common::domain::iface::{IfaceConfigError, IfaceServiceError};
+        use landscape_common::domain::iface::{
+            IfaceConfigError, IfaceServiceError, VlanCreateError,
+        };
 
         let cfg_err = LandscapeApiError::ServiceConfig(ServiceConfigError::Iface(
             IfaceConfigError::BridgeAlreadyExists { name: "br0".to_string() },
@@ -455,6 +457,38 @@ mod tests {
             }));
         assert_eq!(svc_err.error_id(), "iface.create_bridge_failed");
         assert_eq!(svc_err.http_status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let vlan_unsupported = LandscapeApiError::Iface(IfaceError::Service(
+            IfaceServiceError::VlanCreate(VlanCreateError::KernelUnsupported {
+                name: "eth0.100".to_string(),
+                detail: "Module 8021q not found".to_string(),
+            }),
+        ));
+        assert_eq!(vlan_unsupported.error_id(), "iface.vlan.create_vlan_kernel_unsupported");
+        assert_eq!(vlan_unsupported.http_status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(
+            vlan_unsupported.error_args(),
+            serde_json::json!({
+                "name": "eth0.100",
+                "detail": "Module 8021q not found",
+            })
+        );
+
+        let vlan_failed = LandscapeApiError::Iface(IfaceError::Service(
+            IfaceServiceError::VlanCreate(VlanCreateError::Failed {
+                name: "eth0.100".to_string(),
+                detail: "operation not supported (errno -95)".to_string(),
+            }),
+        ));
+        assert_eq!(vlan_failed.error_id(), "iface.vlan.create_vlan_failed");
+        assert_eq!(vlan_failed.http_status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            vlan_failed.error_args(),
+            serde_json::json!({
+                "name": "eth0.100",
+                "detail": "operation not supported (errno -95)",
+            })
+        );
     }
 
     #[test]

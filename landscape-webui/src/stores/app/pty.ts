@@ -14,13 +14,12 @@ export const usePtyStore = defineStore("pty", () => {
   // The "Master" terminal holds the state but never renders to DOM
   const masterTerminal = shallowRef<Terminal | null>(null);
   const masterSerializeAddon = shallowRef<SerializeAddon | null>(null);
-  const decoder = new TextDecoder("utf-8"); // Decoder for incoming UTF-8 bytes
 
   // The "Active" terminal is the one currently visible (if any)
   const activeTerminal = shallowRef<Terminal | null>(null);
   const activeFitAddon = shallowRef<FitAddon | null>(null);
 
-  const socket = ref<WebSocket | null>(null);
+  const socket = shallowRef<WebSocket | null>(null);
   const isConnected = ref(false);
   const keepAlive = ref(true);
   const hasUnread = ref(false);
@@ -137,6 +136,7 @@ export const usePtyStore = defineStore("pty", () => {
 
     // 2. Setup input forwarding
     term.onData((data) => {
+      if (activeTerminal.value !== term) return;
       if (socket.value && socket.value.readyState === WebSocket.OPEN) {
         socket.value.send(
           JSON.stringify({
@@ -149,6 +149,7 @@ export const usePtyStore = defineStore("pty", () => {
 
     // 3. Setup resize forwarding
     term.onResize(({ cols, rows }) => {
+      if (activeTerminal.value !== term) return;
       masterTerminal.value?.resize(cols, rows);
       if (socket.value?.readyState === WebSocket.OPEN)
         sendSize(socket.value, cols, rows);
@@ -182,8 +183,11 @@ export const usePtyStore = defineStore("pty", () => {
 
     const url = `wss://${window.location.hostname}:${window.location.port}/api/ws/pty/sessions?${objToQuery(config.value)}`;
     const ws = new WebSocket(url);
+    const decoder = new TextDecoder();
+    socket.value = ws;
 
     ws.onopen = () => {
+      if (socket.value !== ws) return;
       isConnected.value = true;
       const term = activeTerminal.value;
       if (term) sendSize(ws, term.cols, term.rows);
@@ -192,6 +196,7 @@ export const usePtyStore = defineStore("pty", () => {
     };
 
     ws.onmessage = (event) => {
+      if (socket.value !== ws) return;
       try {
         const msg = JSON.parse(event.data) as PtyOutMessage;
         if (msg.t === "data") {
@@ -227,19 +232,31 @@ export const usePtyStore = defineStore("pty", () => {
     };
 
     ws.onerror = () => {
+      if (socket.value !== ws) return;
       isConnected.value = false;
     };
-
-    socket.value = ws;
   }
 
   function disconnect() {
-    if (socket.value) {
-      socket.value.close();
-      socket.value = null;
-    }
+    const ws = socket.value;
+    socket.value = null;
+    ws?.close();
     isConnected.value = false;
     window.removeEventListener("beforeunload", preventUnload);
+  }
+
+  // An ordinary reconnect keeps the scrollback. A change of user must discard it.
+  function resetSession() {
+    disconnect();
+    isOpen.value = false;
+    hasUnread.value = false;
+    keepAlive.value = true;
+    config.value.shell = "bash";
+    activeTerminal.value = null;
+    activeFitAddon.value = null;
+    masterTerminal.value?.dispose();
+    masterTerminal.value = null;
+    masterSerializeAddon.value = null;
   }
 
   function preventUnload(e: BeforeUnloadEvent) {
@@ -283,6 +300,7 @@ export const usePtyStore = defineStore("pty", () => {
     // Actions
     connect,
     disconnect,
+    resetSession,
     attachTerminal,
     detachTerminal,
     fit,

@@ -18,8 +18,8 @@ mod protobuf_stream;
 mod protos;
 pub mod site_stream;
 pub use adguard::{
-    AdguardRule, AdguardRuleStream, parse_adguard_negative_rules, parse_adguard_rules,
-    parse_adguard_rules_with, stream_adguard_rules,
+    AdguardRuleStream, parse_adguard_negative_rules, parse_adguard_rules, parse_adguard_rules_with,
+    stream_adguard_rules,
 };
 pub use geo_snapshot::{
     GeoSnapshotError, GeoSnapshotHash, GeoSnapshotIndex, GeoSnapshotIndexEntry,

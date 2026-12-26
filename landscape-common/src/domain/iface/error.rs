@@ -111,6 +111,37 @@ pub enum IfaceConfigError {
     InvalidCpuBalanceMask { field: &'static str, value: String },
 }
 
+/// Kernel / netlink failures while creating a VLAN interface.
+#[derive(thiserror::Error, Debug, LdApiError)]
+#[api_error(crate_path = "crate")]
+pub enum VlanCreateError {
+    #[error(
+        "Failed to create VLAN '{name}': kernel VLAN support is unavailable (missing 8021q module or CONFIG_VLAN_8021Q): {detail}"
+    )]
+    #[api_error(id = "iface.vlan.create_vlan_kernel_unsupported", status = 501)]
+    KernelUnsupported { name: String, detail: String },
+
+    #[error("Failed to create VLAN '{name}': permission denied: {detail}")]
+    #[api_error(id = "iface.vlan.create_vlan_permission_denied", status = 500)]
+    PermissionDenied { name: String, detail: String },
+
+    #[error("Failed to create VLAN '{name}': interface already exists")]
+    #[api_error(id = "iface.vlan.create_vlan_already_exists", status = 409)]
+    AlreadyExists { name: String },
+
+    #[error("Failed to create VLAN '{name}': parent interface not found")]
+    #[api_error(id = "iface.vlan.create_vlan_parent_not_found", status = 404)]
+    ParentNotFound { name: String },
+
+    #[error("Failed to create VLAN '{name}': parent interface is down")]
+    #[api_error(id = "iface.vlan.create_vlan_parent_down", status = 409)]
+    ParentDown { name: String },
+
+    #[error("Failed to create VLAN '{name}': {detail}")]
+    #[api_error(id = "iface.vlan.create_vlan_failed", status = 500)]
+    Failed { name: String, detail: String },
+}
+
 /// Runtime kernel / netlink / `iw` / `sysfs` interface operation error.
 #[derive(thiserror::Error, Debug, LdApiError)]
 #[api_error(crate_path = "crate")]
@@ -123,9 +154,9 @@ pub enum IfaceServiceError {
     #[api_error(id = "iface.delete_bridge_failed", status = 500)]
     DeleteBridgeFailed { name: String },
 
-    #[error("Failed to create VLAN '{name}'")]
-    #[api_error(id = "iface.create_vlan_failed", status = 500)]
-    CreateVlanFailed { name: String },
+    #[error(transparent)]
+    #[api_error(transparent)]
+    VlanCreate(#[from] VlanCreateError),
 
     #[error("Failed to delete VLAN '{name}'")]
     #[api_error(id = "iface.delete_vlan_failed", status = 500)]

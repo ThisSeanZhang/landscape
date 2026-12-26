@@ -20,6 +20,7 @@ mod rootfs;
 pub mod user;
 
 pub mod bundle;
+pub mod files;
 pub mod image;
 pub mod network;
 pub mod runtime;

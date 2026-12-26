@@ -179,6 +179,7 @@ fn sort_key(view: &LanDeviceView) -> (String, String, Uuid) {
     get,
     path = "/lan_devices",
     tag = "LAN Devices",
+    summary = "List devices discovered on the LAN",
     operation_id = "get_lan_devices",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<LanDeviceView>>))
 )]

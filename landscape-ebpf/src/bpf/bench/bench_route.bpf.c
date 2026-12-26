@@ -119,10 +119,11 @@ static __always_inline int bench_tc_route4_pick_wan(struct __sk_buff *skb, u32 l
     if (unlikely(!route4_pick_target(resolved_flow_id, context, &picked, NULL))) return TC_ACT_SHOT;
     bool different_link = picked.ifindex != skb->ingress_ifindex;
     if (different_link && l3_offset == 0 && picked.has_mac &&
-        prepend_dummy_mac(skb, picked.is_docker))
+        prepend_dummy_mac(skb, route_target_kind_is_container(picked.target_kind)))
         return TC_ACT_SHOT;
     return lan_redirect_wan(skb, picked.ifindex, picked.link_chain_id,
-                            different_link && picked.is_docker, flow_id);
+                            different_link && route_target_kind_is_container(picked.target_kind),
+                            flow_id);
 }
 
 /* Equivalent to tc_route6_pick_wan_in_lan in tc_lan_route.bpf.c. */
@@ -137,7 +138,8 @@ static __always_inline int bench_tc_route6_pick_wan(struct __sk_buff *skb, u32 l
     if (different_link && l3_offset == 0 && picked.has_mac && prepend_dummy_mac_v6(skb))
         return TC_ACT_SHOT;
     return lan_redirect_wan(skb, picked.ifindex, picked.link_chain_id,
-                            different_link && picked.is_docker, flow_id);
+                            different_link && route_target_kind_is_container(picked.target_kind),
+                            flow_id);
 }
 
 static __always_inline __be32 bench_wan_ipv4_next_hop(__be32 dst, __u64 *gateway_mac) {

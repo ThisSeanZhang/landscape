@@ -174,6 +174,7 @@ interface Setting {
   label: string;
   summary: string;
   disabled?: boolean;
+  attention?: boolean;
 }
 
 const settings = computed(() => {
@@ -192,6 +193,11 @@ const settings = computed(() => {
         key: "ip_config",
         label: t("topology.panel.open_ip_config"),
         summary: wanLinkEnabled(current) ? families.join(" + ") : toggle(false),
+      },
+      {
+        key: "portal",
+        label: t("network.portal.title"),
+        summary: toggle(current.portal.enable ?? false),
       },
       {
         key: "health_check",
@@ -217,18 +223,18 @@ const settings = computed(() => {
       },
     );
   }
-  if (routeIface.value)
+  if (routeIface.value) {
+    const status = wanRoute.GET_STATUS_BY_IFACE_NAME(routeIface.value).value;
     ifaceSettings.push({
       key: "route_wan",
       label: t("topology.panel.open_route_wan"),
       summary: node.virtual
         ? t("pppoe.service_locked_hint")
-        : get_service_status_label(
-            wanRoute.GET_STATUS_BY_IFACE_NAME(routeIface.value).value,
-            t,
-          ),
+        : get_service_status_label(status, t),
       disabled: node.virtual,
+      attention: routeWanNeedsAttention(status),
     });
+  }
   if (!linkId && show.value.wifi)
     ifaceSettings.push({
       key: "wifi",
@@ -252,16 +258,28 @@ function isLocked(item: Badge) {
   return item.key === "route_wan" && node.virtual;
 }
 
+function routeWanNeedsAttention(status?: ServiceStatus) {
+  if (!status) return wanRoute.loadState === "ready";
+  return (
+    status.t === "disabled" || status.t === "stop" || status.t === "failed"
+  );
+}
+
 function badgeLabel(item: Badge) {
   return [item.label, get_service_status_label(item.status, t), item.verdict]
     .filter(Boolean)
     .join(" · ");
 }
-function pillStyle(status?: ServiceStatus) {
-  const color = get_service_status_color(status, theme.value);
+function pillStyle(item: Badge) {
+  const attention =
+    item.key === "route_wan" && routeWanNeedsAttention(item.status);
+  const color = attention
+    ? theme.value.errorColor
+    : get_service_status_color(item.status, theme.value);
+  const solid = attention || Boolean(item.status);
   return {
-    borderColor: changeColor(color, { alpha: status ? 0.45 : 0.22 }),
-    backgroundColor: changeColor(color, { alpha: status ? 0.12 : 0.06 }),
+    borderColor: changeColor(color, { alpha: solid ? 0.45 : 0.22 }),
+    backgroundColor: changeColor(color, { alpha: solid ? 0.12 : 0.06 }),
     color,
   };
 }
@@ -280,6 +298,7 @@ function pillStyle(status?: ServiceStatus) {
         :key="item.key"
         type="button"
         class="service-row"
+        :class="{ 'service-row--attention': item.attention }"
         :aria-label="item.label"
         :disabled="item.disabled"
         @click="editing = item.key"
@@ -305,7 +324,7 @@ function pillStyle(status?: ServiceStatus) {
           @keydown.space.stop
           :aria-label="badgeLabel(item)"
           :data-testid="`topology-node-${linkId ?? node.index}-service-${item.key}`"
-          :style="pillStyle(item.status)"
+          :style="pillStyle(item)"
         >
           {{ item.short }}
         </button>
@@ -392,6 +411,9 @@ function pillStyle(status?: ServiceStatus) {
 .service-state {
   color: v-bind("theme.textColor2");
   font-size: 12px;
+}
+.service-row--attention .service-state {
+  color: v-bind("theme.errorColor");
 }
 .service-row .n-icon {
   color: v-bind("theme.textColor3");

@@ -69,8 +69,9 @@ static __always_inline int xdp_mss4_read(const void *data, const void *data_end,
     view->packet_end = end;
     view->next = IPV4_PROTO_TCP;
     view->doff = tcp->doff;
+    if (view->doff < 5 || view->l4_off + view->doff * 4U > view->packet_end) return 0;
     view->flags = *((const __u8 *)tcp + 13);
-    return (view->doff >= 5 && (view->flags & TCP_FLAG_SYN) != 0);
+    return (view->flags & TCP_FLAG_SYN) != 0;
 }
 
 #endif /* LAND_XDP_MSS4_H */

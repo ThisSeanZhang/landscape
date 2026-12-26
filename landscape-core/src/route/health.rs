@@ -29,7 +29,7 @@ pub(crate) fn is_link_available(healths: &LinkHealths, link_id: Uuid) -> bool {
 pub(crate) fn is_owner_available(healths: &LinkHealths, owner: &RouteOwner) -> bool {
     match owner {
         RouteOwner::Link(link_id) => is_link_available(healths, *link_id),
-        RouteOwner::Netns(_) => true,
+        RouteOwner::Netns(_) | RouteOwner::NativeContainer(_) => true,
     }
 }
 
@@ -40,7 +40,7 @@ pub(crate) fn is_owner_verified_healthy(healths: &LinkHealths, owner: &RouteOwne
         RouteOwner::Link(link_id) => {
             healths.get(link_id).is_some_and(|info| info.state == WanLinkHealthState::Healthy)
         }
-        RouteOwner::Netns(_) => false,
+        RouteOwner::Netns(_) | RouteOwner::NativeContainer(_) => false,
     }
 }
 

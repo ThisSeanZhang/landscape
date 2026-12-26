@@ -46,6 +46,7 @@ enum FlowMarkActionCode {
       :bordered="false"
       v-else-if="mark.action.t == FlowMarkActionCode.REDIRECT"
       type="warning"
+      class="redirect"
     >
       <template v-if="mark.flow_id === 0">{{
         t("flow.default_card.title")
@@ -59,3 +60,14 @@ enum FlowMarkActionCode {
     <!-- <n-tag v-else :bordered="false"> NAT4 </n-tag> -->
   </n-flex>
 </template>
+
+<style scoped>
+.redirect {
+  height: auto;
+  min-height: var(--n-height);
+  max-width: 100%;
+  padding-block: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+</style>

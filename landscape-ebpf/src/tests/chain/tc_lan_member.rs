@@ -386,7 +386,7 @@ fn member_preserves_local_vlan_and_replaces_tags_for_lan_and_docker() {
             pkt::simple_ipv4_udp,
         },
     };
-    use landscape_common::route::{RouteTargetInfo, WanRouteTarget};
+    use landscape_common::route::{RouteTargetInfo, RouteTargetKind, WanRouteTarget};
     use nix::net::if_::if_nametoindex;
     use std::{
         net::{Ipv4Addr, UdpSocket},
@@ -458,7 +458,7 @@ fn member_preserves_local_vlan_and_replaces_tags_for_lan_and_docker() {
         "docker",
         Ipv4Addr::UNSPECIFIED.into(),
     );
-    target.is_docker = true;
+    target.kind = RouteTargetKind::ThirdPartyContainer;
     create_route4_cache_inner_map(&workers.maps, LAN_CACHE);
     let slots = MapHandle::try_from(&workers.maps.rt4_flow_target_map).unwrap();
     seed_flow_targets_v4(&slots, 0, &[(WanRouteTarget::link(0, target), 1)]);

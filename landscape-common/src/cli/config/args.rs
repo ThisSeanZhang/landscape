@@ -73,11 +73,11 @@ pub struct ConfigCliArgs {
     pub force: bool,
 
     // ── Auth ─────────────────────────────────────────────────────────────
-    /// Admin username written to [config.auth] (default: root)
+    /// Initial administrator username. With --admin-pass, writes a [[users]] entry with a hashed password.
     #[arg(long, value_name = "USER")]
     pub admin_user: Option<String>,
 
-    /// Admin password written to [config.auth] (default: root)
+    /// Administrator password to hash and store in [[users]]
     #[arg(long, value_name = "PASS")]
     pub admin_pass: Option<String>,
 

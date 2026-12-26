@@ -38,7 +38,9 @@ enum WanRouteUpdate {
 }
 
 fn is_failover_backup_link(owner: &RouteOwner, target: &WanRouteTarget) -> bool {
-    !target.info.default_route && !target.info.is_docker && matches!(owner, RouteOwner::Link(_))
+    !target.info.default_route
+        && !target.info.kind.is_container()
+        && matches!(owner, RouteOwner::Link(_))
 }
 
 fn affects_default_router(owner: &RouteOwner, target: &WanRouteTarget) -> bool {
@@ -53,6 +55,7 @@ fn owner_sort_key(owner: &RouteOwner) -> OwnerSortKey<'_> {
     match owner {
         RouteOwner::Link(id) => (0, *id.as_bytes(), ""),
         RouteOwner::Netns(name) => (1, [0; 16], name.as_str()),
+        RouteOwner::NativeContainer(id) => (2, *id.as_bytes(), ""),
     }
 }
 
@@ -356,7 +359,7 @@ pub(crate) fn kernel_wan_policy_targets(routes: &WanRoutesByOwner) -> Vec<WanRou
         .iter()
         .filter(|(owner, entry)| {
             matches!(owner, RouteOwner::Link(_))
-                && !entry.info.is_docker
+                && !entry.info.kind.is_container()
                 && entry.link_chain_id != 0
                 && entry.info.ifindex != 0
                 && usable_default_nexthop(entry, DefaultFamily::V4)
@@ -554,7 +557,7 @@ impl IpRouteService {
         }
         let health_event = match owner {
             RouteOwner::Link(id) => self.clear_link_health_inner(*id, family).await,
-            RouteOwner::Netns(_) => None,
+            RouteOwner::Netns(_) | RouteOwner::NativeContainer(_) => None,
         };
         if removed.as_ref().is_some_and(|entry| affects_default_router(owner, entry))
             || health_event.is_some()
@@ -796,11 +799,11 @@ impl IpRouteService {
         {
             let mut lock = self.ipv4_wan_ifaces.write().await;
             lock.retain(|key, value| {
-                if value.info.is_docker {
+                if value.info.kind.is_third_party_container() {
                     self.session_changed(IpFamily::Ipv4, Some(value), true);
                     removed_ipv4_owners.push(key.clone());
                 }
-                !value.info.is_docker
+                !value.info.kind.is_third_party_container()
             });
         }
 
@@ -808,11 +811,11 @@ impl IpRouteService {
         {
             let mut lock = self.ipv6_wan_ifaces.write().await;
             lock.retain(|key, value| {
-                if value.info.is_docker {
+                if value.info.kind.is_third_party_container() {
                     self.session_changed(IpFamily::Ipv6, Some(value), true);
                     removed_ipv6_owners.push(key.clone());
                 }
-                !value.info.is_docker
+                !value.info.kind.is_third_party_container()
             });
         }
 

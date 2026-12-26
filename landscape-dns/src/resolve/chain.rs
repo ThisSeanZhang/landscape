@@ -4,10 +4,7 @@ use hickory_proto::{
     op::ResponseCode,
     rr::{
         RData, Record, RecordType,
-        rdata::{
-            HTTPS,
-            svcb::{SVCB, SvcParamKey},
-        },
+        rdata::{HTTPS, svcb::SvcParamValue},
     },
 };
 use landscape_common::{
@@ -22,10 +19,10 @@ use crate::{
     resolve::{
         RuntimeSnapshot,
         answer::{DnsAnswer, DnsQueryAnswer},
-        cache::CacheHandle,
+        cache::{CacheHandle, CacheHit},
         local::{LocalAnswer, LocalResolver},
-        redirect::RedirectAnswer,
-        rule::DNSResolveRuntime,
+        redirect::RedirectMatch,
+        rule::{DNSResolveRuntime, retain_hints},
     },
 };
 
@@ -67,9 +64,9 @@ impl<'a> ResolveChain<'a> {
         &self,
         domain: &ParsedDomain,
         query_type: RecordType,
-    ) -> Option<RedirectAnswer> {
-        self.runtime.redirect_engine.lookup(
-            domain,
+    ) -> Option<RedirectMatch<'_>> {
+        self.runtime.redirect_engine.select(
+            domain.name(),
             query_type,
             self.local_resolver.local_answer_provider(),
         )
@@ -85,27 +82,38 @@ impl<'a> ResolveChain<'a> {
         query_type: RecordType,
         resolver: &DNSResolveRuntime,
         policy: CacheWritePolicy,
+        apply_filter: bool,
     ) -> DnsAnswer {
-        let answer =
+        let mut answer =
             with_lookup_timeout(resolver.lookup_answer(domain, query_type), LOOKUP_TIMEOUT)
                 .await
                 .unwrap_or_else(|_| DnsAnswer::new(vec![], ResponseCode::ServFail));
 
+        let filter = resolver.filter_mode();
         match policy {
             CacheWritePolicy::Write { query_filtered: true } => {
                 self.runtime.cache.invalidate(domain, query_type).await;
             }
             CacheWritePolicy::Write { query_filtered: false } if answer.cacheable() => {
+                // Keep pre-family-filter records for diagnostics, but cache NODATA
+                // for the same lifetime as the answer served to clients.
+                let mut cached = answer.clone();
+                filter_result(&mut answer, query_type, &filter);
+                cached.is_negative = answer.is_negative;
+                if !apply_filter && filter != FilterResult::Unfilter {
+                    answer = cached.clone();
+                }
                 self.runtime
                     .cache
                     .insert(CacheHandle::resolver_cache_entry(
                         resolver,
                         domain.raw_arc(),
                         query_type,
-                        answer.clone(),
+                        cached,
                     ))
                     .await;
             }
+            _ if apply_filter => filter_result(&mut answer, query_type, &filter),
             _ => {}
         }
         answer
@@ -116,9 +124,8 @@ impl<'a> ResolveChain<'a> {
     /// The live query path: redirect → local classification → cache/upstream.
     pub async fn resolve(&self, domain: &ParsedDomain, query_type: RecordType) -> DnsQueryAnswer {
         // (1) Redirect (global check first)
-        if let Some(answer) = self.stage_redirect(domain, query_type) {
-            let response_code = answer.response_code();
-            return DnsQueryAnswer::local(answer.records, answer.outcome, response_code);
+        if let Some(redirect) = self.stage_redirect(domain, query_type) {
+            return redirect.answer(domain, query_type);
         }
 
         // (2) Local classification (blocked TLDs, localhost, local zone,
@@ -140,16 +147,27 @@ impl<'a> ResolveChain<'a> {
         domain: &ParsedDomain,
         query_type: RecordType,
     ) -> DnsQueryAnswer {
-        if let Some((mut dns, filter)) = self.runtime.cache.lookup(domain, query_type).await {
-            let filtered = is_type_filtered(query_type, &filter);
-            let outcome = if dns.response_code == ResponseCode::NXDomain {
+        if let Some(hit) = self.runtime.cache.lookup(domain, query_type).await {
+            let cached = &hit.item.answer;
+            let filtered = is_type_filtered(query_type, &hit.item.filter);
+            let outcome = if cached.response_code == ResponseCode::NXDomain {
                 DnsOutcome::NxDomain
             } else if filtered {
                 DnsOutcome::Filter
             } else {
                 DnsOutcome::Hit
             };
-            dns.records = if filtered { vec![] } else { filter_result(dns.records, &filter) };
+            let mut soa = cached.soa.clone();
+            if let Some(record) = &mut soa {
+                record.ttl = hit.ttl;
+            }
+            let dns = DnsAnswer {
+                records: cached_records(&hit, filtered, &hit.item.filter),
+                response_code: cached.response_code,
+                truncated: cached.truncated,
+                is_negative: cached.is_negative,
+                soa,
+            };
             return DnsQueryAnswer { dns, outcome, authoritative: false };
         }
 
@@ -169,12 +187,13 @@ impl<'a> ResolveChain<'a> {
             };
         }
 
-        let mut dns = self
+        let dns = self
             .stage_rule(
                 domain,
                 query_type,
                 resolver,
                 CacheWritePolicy::Write { query_filtered: false },
+                true,
             )
             .await;
         let outcome = match dns.response_code {
@@ -182,7 +201,6 @@ impl<'a> ResolveChain<'a> {
             ResponseCode::NXDomain => DnsOutcome::NxDomain,
             _ => DnsOutcome::Error,
         };
-        dns.records = filter_result(dns.records, &filter);
         DnsQueryAnswer { dns, outcome, authoritative: false }
     }
 
@@ -197,7 +215,11 @@ impl<'a> ResolveChain<'a> {
         let mut result = CheckChainDnsResult::default();
 
         // (1) Redirect
-        if let Some(answer) = self.stage_redirect(domain, query_type) {
+        if let Some(answer) = self.runtime.redirect_engine.lookup(
+            domain,
+            query_type,
+            self.local_resolver.local_answer_provider(),
+        ) {
             result.redirect_id = answer.redirect_id;
             result.dynamic_redirect_source = answer.dynamic_redirect_source;
             result.records = Some(crate::to_common_records(answer.records));
@@ -220,18 +242,21 @@ impl<'a> ResolveChain<'a> {
             } else {
                 // Read-only: no cache writes here, the cache report below
                 // shows what a client would currently see.
-                let answer =
-                    self.stage_rule(domain, query_type, resolver, CacheWritePolicy::ReadOnly).await;
+                let answer = self
+                    .stage_rule(
+                        domain,
+                        query_type,
+                        resolver,
+                        CacheWritePolicy::ReadOnly,
+                        apply_filter,
+                    )
+                    .await;
                 // NXDOMAIN can carry the CNAME chain leading to the missing target.
                 if answer.response_code == ResponseCode::NoError
                     || (answer.response_code == ResponseCode::NXDomain
                         && !answer.records.is_empty())
                 {
-                    result.records = Some(report_records(
-                        answer.records,
-                        query_type,
-                        apply_filter.then_some(&filter),
-                    ));
+                    result.records = Some(crate::to_common_records(answer.records));
                 }
             }
         }
@@ -306,11 +331,21 @@ impl<'a> ResolveChain<'a> {
         };
 
         let answer = self
-            .stage_rule(domain, query_type, resolver, CacheWritePolicy::Write { query_filtered })
+            .stage_rule(
+                domain,
+                query_type,
+                resolver,
+                CacheWritePolicy::Write { query_filtered },
+                apply_filter,
+            )
             .await;
         result.records = Some(match answer.response_code {
             ResponseCode::NoError | ResponseCode::NXDomain => {
-                report_records(answer.records, query_type, apply_filter.then_some(&filter))
+                if query_filtered && apply_filter {
+                    vec![]
+                } else {
+                    crate::to_common_records(answer.records)
+                }
             }
             _ if query_filtered => vec![],
             _ => return Err(DnsServiceError::RefreshFailed(domain.raw().to_string())),
@@ -341,13 +376,19 @@ impl<'a> ResolveChain<'a> {
         query_type: RecordType,
         apply_filter: bool,
     ) {
-        if let Some((answer, filter)) = cache.lookup(domain, query_type).await {
-            result.query_filtered |= is_type_filtered(query_type, &filter);
+        if let Some(hit) = cache.lookup(domain, query_type).await {
+            let filter = &hit.item.filter;
+            let filtered = is_type_filtered(query_type, filter);
+            result.query_filtered |= filtered;
             if result.rule_filter.is_none() {
                 result.rule_filter = Some(filter.clone());
             }
-            result.cache_records =
-                Some(report_records(answer.records, query_type, apply_filter.then_some(&filter)));
+            let records = if apply_filter {
+                cached_records(&hit, filtered, filter)
+            } else {
+                cached_records(&hit, false, &FilterResult::Unfilter)
+            };
+            result.cache_records = Some(crate::to_common_records(records));
         }
     }
 
@@ -372,63 +413,37 @@ where
     }
 }
 
-fn report_records(
-    records: Vec<Record>,
-    query_type: RecordType,
-    filter: Option<&FilterResult>,
-) -> Vec<crate::CommonRecord> {
-    let records = match filter {
-        Some(filter) if is_type_filtered(query_type, filter) => return vec![],
-        Some(filter) => filter_result(records, filter),
-        None => records,
-    };
-    crate::to_common_records(records)
+fn cached_records(hit: &CacheHit, filtered: bool, filter: &FilterResult) -> Vec<Record> {
+    if filtered {
+        return Vec::new();
+    }
+    let mut records = hit.item.answer.records.clone();
+    if *filter != FilterResult::Unfilter {
+        records.retain_mut(|record| filter_record(record, filter));
+    }
+    for record in &mut records {
+        record.ttl = hit.ttl;
+    }
+    records
 }
 
-fn filter_result(un_filter_records: Vec<Record>, filter: &FilterResult) -> Vec<Record> {
-    if matches!(filter, FilterResult::Unfilter) {
-        return un_filter_records;
+fn filter_result(answer: &mut DnsAnswer, query_type: RecordType, filter: &FilterResult) {
+    if *filter != FilterResult::Unfilter {
+        answer.retain_records(query_type, |record| filter_record(record, filter));
     }
-    un_filter_records
-        .into_iter()
-        .filter(|r| match (r.record_type(), filter) {
-            (RecordType::A, FilterResult::OnlyIPv4) => true,
-            (RecordType::A, FilterResult::OnlyIPv6) => false,
-            (RecordType::AAAA, FilterResult::OnlyIPv4) => false,
-            (RecordType::AAAA, FilterResult::OnlyIPv6) => true,
-            _ => true,
-        })
-        .map(|mut r| {
-            // For HTTPS records, strip ipv4hint/ipv6hint SvcParams
-            // that contradict the IP-version filter, so clients won't
-            // use a hint to bypass the filter.
-            if r.record_type() == RecordType::HTTPS
-                && let RData::HTTPS(https) = r.data.clone()
-            {
-                let key_to_remove = match filter {
-                    FilterResult::OnlyIPv4 => Some(SvcParamKey::Ipv6Hint),
-                    FilterResult::OnlyIPv6 => Some(SvcParamKey::Ipv4Hint),
-                    FilterResult::Unfilter => None,
-                };
-                if let Some(remove_key) = key_to_remove {
-                    let filtered_params: Vec<_> = https
-                        .0
-                        .svc_params
-                        .iter()
-                        .filter(|(k, _)| *k != remove_key)
-                        .cloned()
-                        .collect();
-                    let new_svcb = SVCB::new(
-                        https.0.svc_priority,
-                        https.0.target_name.clone(),
-                        filtered_params,
-                    );
-                    r.data = RData::HTTPS(HTTPS(new_svcb));
-                }
-            }
-            r
-        })
-        .collect()
+}
+
+fn filter_record(record: &mut Record, filter: &FilterResult) -> bool {
+    match &mut record.data {
+        RData::HTTPS(HTTPS(svcb)) | RData::SVCB(svcb) => retain_hints(svcb, |value| {
+            !matches!(
+                (filter, value),
+                (FilterResult::OnlyIPv4, SvcParamValue::Ipv6Hint(_))
+                    | (FilterResult::OnlyIPv6, SvcParamValue::Ipv4Hint(_))
+            )
+        }),
+        _ => !is_type_filtered(record.record_type(), filter),
+    }
 }
 
 fn is_type_filtered(query_type: RecordType, filter: &FilterResult) -> bool {
@@ -458,6 +473,13 @@ mod tests {
         assert!(!is_type_filtered(RecordType::A, &FilterResult::Unfilter));
     }
 
+    fn filtered_records(records: Vec<Record>, filter: &FilterResult) -> Vec<Record> {
+        let query_type = records[0].record_type();
+        let mut answer = DnsAnswer::new(records, ResponseCode::NoError);
+        filter_result(&mut answer, query_type, filter);
+        answer.records
+    }
+
     #[test]
     fn test_filter_result() {
         let name = hickory_proto::rr::Name::from_str("test.com.").unwrap();
@@ -470,16 +492,75 @@ mod tests {
             ),
         ];
 
-        let filtered_v4 = filter_result(records.clone(), &FilterResult::OnlyIPv4);
+        let filtered_v4 = filtered_records(records.clone(), &FilterResult::OnlyIPv4);
         assert_eq!(filtered_v4.len(), 1);
         assert_eq!(filtered_v4[0].record_type(), RecordType::A);
 
-        let filtered_v6 = filter_result(records.clone(), &FilterResult::OnlyIPv6);
+        let filtered_v6 = filtered_records(records.clone(), &FilterResult::OnlyIPv6);
         assert_eq!(filtered_v6.len(), 1);
         assert_eq!(filtered_v6[0].record_type(), RecordType::AAAA);
 
-        let filtered_none = filter_result(records.clone(), &FilterResult::Unfilter);
+        let filtered_none = filtered_records(records.clone(), &FilterResult::Unfilter);
         assert_eq!(filtered_none.len(), 2);
+    }
+
+    #[test]
+    fn https_filter_keeps_other_parameters_and_the_original_answer() {
+        use hickory_proto::rr::{
+            Name,
+            rdata::{
+                HTTPS,
+                svcb::{IpHint, SVCB, SvcParamKey, SvcParamValue},
+            },
+        };
+        use std::net::Ipv6Addr;
+
+        let params = vec![
+            (SvcParamKey::Port, SvcParamValue::Port(8443)),
+            (SvcParamKey::Ipv4Hint, SvcParamValue::Ipv4Hint(IpHint(vec![A(Ipv4Addr::LOCALHOST)]))),
+            (
+                SvcParamKey::Ipv6Hint,
+                SvcParamValue::Ipv6Hint(IpHint(vec![AAAA(Ipv6Addr::LOCALHOST)])),
+            ),
+        ];
+        let record = Record::from_rdata(
+            Name::root(),
+            60,
+            RData::HTTPS(HTTPS(SVCB::new(1, Name::root(), params.clone()))),
+        );
+        for (filter, retained) in [(FilterResult::OnlyIPv4, 1), (FilterResult::OnlyIPv6, 2)] {
+            let records = filtered_records(vec![record.clone()], &filter);
+            let RData::HTTPS(https) = &records[0].data else { panic!("expected HTTPS") };
+            assert_eq!(https.0.svc_params, [params[0].clone(), params[retained].clone()]);
+        }
+        let RData::HTTPS(https) = record.data else { panic!("expected HTTPS") };
+        assert_eq!(https.0.svc_params, params);
+    }
+
+    #[test]
+    fn family_filter_drops_only_bindings_that_require_the_removed_hint() {
+        for ty in [RecordType::HTTPS, RecordType::SVCB] {
+            let binding = |text| {
+                Record::from_rdata(
+                    hickory_proto::rr::Name::root(),
+                    60,
+                    RData::try_from_str(ty, text).unwrap(),
+                )
+            };
+            let required = binding("1 . mandatory=ipv4hint ipv4hint=1.1.1.1");
+            let optional = binding("2 . port=8443 ipv4hint=1.1.1.1");
+            let mut answer =
+                DnsAnswer::new(vec![required.clone(), optional], ResponseCode::NoError);
+            filter_result(&mut answer, ty, &FilterResult::OnlyIPv6);
+            assert_eq!(answer.records, [binding("2 . port=8443")]);
+            assert!(!answer.is_negative);
+
+            let mut answer = DnsAnswer::new(vec![required], ResponseCode::NoError);
+            filter_result(&mut answer, ty, &FilterResult::OnlyIPv6);
+            assert!(answer.records.is_empty());
+            assert_eq!(answer.response_code, ResponseCode::NoError);
+            assert!(answer.is_negative);
+        }
     }
 
     #[test]

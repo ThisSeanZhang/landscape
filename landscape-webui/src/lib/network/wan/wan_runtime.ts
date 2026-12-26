@@ -1,9 +1,11 @@
 import type {
   HealthCheckRuntime,
+  PortalRuntime,
   PdRuntime,
   ServiceStatus,
   V4Runtime,
   WanLinkHealthState,
+  WanUpstreamDns,
 } from "@landscape-router/types/api/schemas";
 
 export type TagTone = "default" | "success" | "error" | "warning" | "info";
@@ -20,6 +22,21 @@ const identity_mask: RuntimeMask = (value) => value;
 export interface RuntimeDisplay {
   text: string;
   tone: TagTone;
+}
+
+export function formatPortalRuntime(
+  state: PortalRuntime,
+  t: RuntimeT,
+): RuntimeDisplay {
+  const tone: TagTone =
+    state === "online"
+      ? "success"
+      : state === "rejected" || state === "invalid_config"
+        ? "error"
+        : state === "retry"
+          ? "warning"
+          : "default";
+  return { text: t("network.portal.state." + state), tone };
 }
 
 export function formatV4Runtime(
@@ -94,27 +111,19 @@ function formatDhcpV4(
   };
 }
 
-export function formatIpcpDns(
-  rt: V4Runtime,
+export function upstreamDnsRows(
+  dns: WanUpstreamDns | undefined,
   t: RuntimeT,
   mask: RuntimeMask = identity_mask,
-): string[] {
-  if (rt.t !== "pppoe" || !("online" in rt)) return [];
-  const { primary_dns, secondary_dns } = rt.online;
-  const details: string[] = [];
-  if (primary_dns) {
-    details.push(
-      t("topology.panel.runtime_ipcp_primary_dns", { ip: mask(primary_dns) }),
-    );
-  }
-  if (secondary_dns) {
-    details.push(
-      t("topology.panel.runtime_ipcp_secondary_dns", {
-        ip: mask(secondary_dns),
-      }),
-    );
-  }
-  return details;
+): Array<{ label: string; display: RuntimeDisplay }> {
+  const servers = dns?.ipv4 ?? [];
+  return servers.map((ip, index) => ({
+    label:
+      servers.length === 1
+        ? t("topology.panel.runtime_upstream_dns")
+        : t("topology.panel.runtime_upstream_dns_index", { index: index + 1 }),
+    display: { text: mask(ip), tone: "default" },
+  }));
 }
 
 function formatPppoe(

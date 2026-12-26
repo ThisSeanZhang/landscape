@@ -19,12 +19,31 @@ pub enum Containers {
     Id,
     Enable,
     Name,
+    DisplayName,
     Config,
     NetworkMode,
     NetworkId,
     Ipv4,
     HostIpv4,
     Mac,
+    Remark,
+    UpdateAt,
+}
+
+#[derive(Iden)]
+pub enum ContainerRegistries {
+    Table,
+    Id,
+    Name,
+    Kind,
+    Endpoint,
+    UpstreamHost,
+    Enable,
+    Priority,
+    AcceptInvalidCerts,
+    Route,
+    AuthUsername,
+    AuthPassword,
     Remark,
     UpdateAt,
 }

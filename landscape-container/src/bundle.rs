@@ -98,6 +98,9 @@ pub struct BundleOptions {
 pub struct Bundle {
     pub dir: PathBuf,
     pub rootfs: PathBuf,
+    // Opened source descriptors captured at bundle build time so runtime can
+    // record their `(st_dev, st_ino)` identities without re-stating by path.
+    pub(crate) sources: std::collections::HashMap<PathBuf, std::os::fd::OwnedFd>,
 }
 
 impl Bundle {
@@ -121,7 +124,7 @@ impl Bundle {
 /// ignored; any other error aborts cleanup so we never recurse into a still-
 /// mounted filesystem.
 fn unmount_rootfs(rootfs: &Path) -> ContainerResult<()> {
-    if !rootfs.exists() {
+    if !rootfs.try_exists()? {
         return Ok(());
     }
     match nix::mount::umount2(rootfs, nix::mount::MntFlags::MNT_DETACH) {
@@ -169,6 +172,104 @@ pub fn cleanup_bundle_dir(dir: &Path) -> ContainerResult<()> {
     remove_container_dir(dir)
 }
 
+/// Tear down any active runtime mount and delete the persistent writable
+/// overlay directories (`upper/` and `work/`), keeping the container directory
+/// and logs intact.
+pub fn reset_writable_layer(dir: &Path) -> ContainerResult<()> {
+    teardown_runtime_dir(dir)?;
+    for sub in ["upper", "work"] {
+        let path = dir.join(sub);
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Compute total regular-file byte size under `path` using descriptor-relative
+/// depth-first traversal (`openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+/// RESOLVE_NO_MAGICLINKS)`), bounding simultaneously open descriptors to
+/// `O(MAX_DEPTH)` (`MAX_DEPTH = 64` directory fds plus active `read_dir`
+/// streams) regardless of tree width.
+/// Returns `None` if `path` does not exist or is not a real directory.
+pub fn dir_disk_usage_bytes(path: &Path) -> Option<u64> {
+    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+    use nix::sys::stat::{Mode, SFlag, fstat};
+    use std::os::fd::{AsRawFd as _, OwnedFd};
+
+    const MAX_ENTRIES: usize = 200_000;
+    const MAX_DEPTH: usize = 64;
+
+    fn walk(
+        dir_fd: &OwnedFd,
+        depth: usize,
+        opath_how: OpenHow,
+        dir_how: OpenHow,
+        total: &mut u64,
+        visited: &mut usize,
+    ) {
+        let proc_dir = PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()));
+        let Ok(entries) = std::fs::read_dir(&proc_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            *visited += 1;
+            if *visited > MAX_ENTRIES {
+                return;
+            }
+            let raw_name = entry.file_name();
+            let Ok(child_fd) = openat2(dir_fd, raw_name.as_os_str(), opath_how) else {
+                continue;
+            };
+            let Ok(stat) = fstat(&child_fd) else {
+                continue;
+            };
+            drop(child_fd);
+            let fmt = stat.st_mode & SFlag::S_IFMT.bits();
+            if fmt == SFlag::S_IFDIR.bits() {
+                if depth < MAX_DEPTH
+                    && let Ok(sub_fd) = openat2(dir_fd, raw_name.as_os_str(), dir_how)
+                {
+                    walk(&sub_fd, depth + 1, opath_how, dir_how, total, visited);
+                }
+            } else if fmt == SFlag::S_IFREG.bits() {
+                *total = total.saturating_add(u64::try_from(stat.st_size).unwrap_or(0));
+            }
+        }
+    }
+
+    let root_fd = open(
+        path,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+
+    let opath_how = OpenHow::new()
+        .flags(OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+        .mode(Mode::empty())
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+    let dir_how = OpenHow::new()
+        .flags(OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC)
+        .mode(Mode::empty())
+        .resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_MAGICLINKS,
+        );
+
+    let mut total: u64 = 0;
+    let mut visited: usize = 0;
+    walk(&root_fd, 0, opath_how, dir_how, &mut total, &mut visited);
+    Some(total)
+}
+
 static BUNDLE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Write `bytes` atomically with `0o600` permissions (temp file + rename) so
@@ -209,6 +310,8 @@ pub fn build_bundle(
     options: &BundleOptions,
 ) -> ContainerResult<Bundle> {
     validate_container_id(container_id)?;
+    landscape_common::system::container::store::validate_mounts(config)
+        .map_err(ContainerError::Runtime)?;
     let dir = bundles_root.join(container_id);
     if dir.exists() {
         teardown_runtime_dir(&dir)?;
@@ -217,26 +320,67 @@ pub fn build_bundle(
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
 
     let result = (|| {
+        let (pinned, sources) = prepare_bind_mounts(config)?;
         let rootfs = materialize_rootfs(&image.layers, &dir, config.security.no_new_privileges)?;
 
         // The image's `User` is resolved against the mounted rootfs, so the
         // spec must be built after the overlay is in place.
         let run_as = resolve_identity(image, config, options, &rootfs)?;
         let hostname = resolve_hostname(config, options)?;
-        let spec = build_spec_for(container_id, image, config, options, &run_as, &hostname)?;
+        let spec = build_spec_for(container_id, image, &pinned, options, &run_as, &hostname)?;
         write_container_files(&rootfs, &hostname, options.dns_server.as_deref())?;
         let spec_json = serde_json::to_vec_pretty(&spec)?;
         write_file_atomic(&dir.join("config.json"), &spec_json)?;
-        Ok::<PathBuf, ContainerError>(rootfs)
+        Ok::<_, ContainerError>((rootfs, sources))
     })();
 
     match result {
-        Ok(rootfs) => Ok(Bundle { dir, rootfs }),
+        Ok((rootfs, sources)) => Ok(Bundle { dir, rootfs, sources }),
         Err(error) => {
             let _ = teardown_runtime_dir(&dir);
             Err(error)
         }
     }
+}
+
+fn prepare_bind_mounts(
+    config: &ContainerConfig,
+) -> ContainerResult<(ContainerConfig, std::collections::HashMap<PathBuf, std::os::fd::OwnedFd>)> {
+    let mut sources = std::collections::HashMap::new();
+    let mut pinned = config.clone();
+    for mount in &mut pinned.mounts {
+        let (source, target) = validate_bind_mount(&mount.source, &mount.target)?;
+        let fd = open_bind_source(&source, mount.create_source, nix::fcntl::OFlag::O_PATH)?;
+        // Write the validated host path instead of `/proc/<pid>/fd/<n>`:
+        // libcontainer runs `open_tree(OPEN_TREE_CLONE)` inside a new mount
+        // namespace, where the kernel rejects cross-mntns procfs fds with EINVAL.
+        mount.source = source
+            .to_str()
+            .ok_or_else(|| ContainerError::Runtime("non-UTF-8 bind mount source".into()))?
+            .to_string();
+        if sources.insert(target, fd).is_some() {
+            return Err(ContainerError::Runtime("duplicate mount destination".into()));
+        }
+    }
+
+    // Only the implicit timezone source may follow the system symlink.
+    let timezone = Path::new("/etc/localtime");
+    if pinned.sync_timezone && !sources.contains_key(timezone) && timezone.try_exists()? {
+        let canon = timezone.canonicalize()?;
+        let fd = open_bind_source(&canon, false, nix::fcntl::OFlag::O_PATH)?;
+        pinned.mounts.push(landscape_common::system::container::MountSpec {
+            source: canon
+                .to_str()
+                .ok_or_else(|| ContainerError::Runtime("non-UTF-8 timezone path".into()))?
+                .to_string(),
+            target: "/etc/localtime".into(),
+            readonly: true,
+            create_source: false,
+        });
+        sources.insert(timezone.to_owned(), fd);
+    }
+    pinned.sync_timezone = false;
+    Ok((pinned, sources))
 }
 
 /// Reject ids that could escape `bundles_root` or corrupt mount options.
@@ -430,18 +574,7 @@ fn build_spec_for(
 
     let (uid, gid) = (run_as.uid, run_as.gid);
     let env = resolve_env(image, config)?;
-    let cwd = match image.working_dir().map(str::trim) {
-        Some(dir) if !dir.is_empty() => {
-            let path = PathBuf::from(dir);
-            if !path.is_absolute() {
-                return Err(ContainerError::Runtime(format!(
-                    "image working_dir must be absolute: {dir:?}"
-                )));
-            }
-            path
-        }
-        _ => PathBuf::from("/"),
-    };
+    let cwd = resolve_working_dir(image, config)?;
 
     // Root keeps the broad default set. Non-root starts empty and only gets
     // explicitly requested capabilities, granted through ambient caps.
@@ -505,6 +638,13 @@ fn build_spec_for(
         .build()
         .map_err(oci_err)?;
 
+    let shm_size_opt = match config.shm_size_bytes {
+        Some(bytes) => {
+            validate_tmpfs_size(bytes, "shm_size_bytes")?;
+            format!("size={bytes}")
+        }
+        None => "size=65536k".to_string(),
+    };
     let mut mounts = vec![
         mount_config("/proc", "proc", "proc", &["nosuid", "noexec", "nodev"])?,
         mount_config(
@@ -523,7 +663,7 @@ fn build_spec_for(
             "/dev/shm",
             "tmpfs",
             "shm",
-            &["nosuid", "noexec", "nodev", "mode=1777", "size=65536k"],
+            &["nosuid", "noexec", "nodev", "mode=1777", &shm_size_opt],
         )?,
         mount_config("/sys", "sysfs", "sysfs", &["nosuid", "noexec", "nodev", "ro"])?,
         mount_config(
@@ -534,14 +674,45 @@ fn build_spec_for(
         )?,
     ];
 
-    // Validate, normalize, and sort bind mounts by target depth so parent
-    // mounts always precede child mounts.
+    // Custom tmpfs mounts (e.g. /tmp, /run when readonly_rootfs is enabled).
+    let user_start = mounts.len();
+    for tmpfs in &config.tmpfs {
+        let target = validate_mount_target(&tmpfs.target)?;
+        let mut opts = vec!["nosuid".to_string(), "nodev".to_string()];
+        if tmpfs.noexec {
+            opts.push("noexec".to_string());
+        }
+        if let Some(size) = tmpfs.size_bytes {
+            validate_tmpfs_size(size, "tmpfs size_bytes")?;
+            opts.push(format!("size={size}"));
+        }
+        if let Some(mode) = tmpfs.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            validate_octal_mode(mode)?;
+            opts.push(format!("mode={mode}"));
+        }
+        mounts.push(
+            MountBuilder::default()
+                .destination(target)
+                .typ("tmpfs")
+                .source("tmpfs")
+                .options(opts)
+                .build()
+                .map_err(oci_err)?,
+        );
+    }
+
     let mut user_mounts: Vec<(PathBuf, PathBuf, bool)> = Vec::with_capacity(config.mounts.len());
+    let mut has_localtime_mount = false;
     for mount in &config.mounts {
         let (source, target) = validate_bind_mount(&mount.source, &mount.target)?;
+        if target == Path::new("/etc/localtime") {
+            has_localtime_mount = true;
+        }
         user_mounts.push((source, target, mount.readonly));
     }
-    user_mounts.sort_by_key(|(_, target, _)| target.components().count());
+    if config.sync_timezone && !has_localtime_mount && Path::new("/etc/localtime").exists() {
+        user_mounts.push((PathBuf::from("/etc/localtime"), PathBuf::from("/etc/localtime"), true));
+    }
 
     for (source, target, readonly) in user_mounts {
         let mut opts = vec![
@@ -561,6 +732,16 @@ fn build_spec_for(
                 .map_err(oci_err)?,
         );
     }
+    let mut destinations = std::collections::HashSet::new();
+    for m in &mounts[user_start..] {
+        if !destinations.insert(m.destination()) {
+            return Err(ContainerError::Runtime(format!(
+                "duplicate mount destination: {:?}",
+                m.destination()
+            )));
+        }
+    }
+    mounts[user_start..].sort_by_key(|m| m.destination().components().count());
     if let Some(unix_link) = &options.unix_link {
         let source_str = unix_link.source.to_str().ok_or_else(|| {
             ContainerError::Runtime("non-UTF-8 unix_link source path".to_string())
@@ -692,42 +873,120 @@ fn build_spec_for(
     spec.build().map_err(oci_err)
 }
 
-/// Normalize an absolute path by collapsing repeated `/` and `.` segments
-/// while rejecting relative paths, NUL bytes, and `..` traversal.
 fn normalize_absolute_path(raw: &str, kind: &str) -> ContainerResult<PathBuf> {
-    if raw.is_empty() || raw.contains('\0') {
-        return Err(ContainerError::Runtime(format!("invalid bind mount {kind}: {raw:?}")));
-    }
-    let path = Path::new(raw);
-    if !path.is_absolute() {
-        return Err(ContainerError::Runtime(format!("invalid bind mount {kind}: {raw:?}")));
-    }
-    let mut normalized = PathBuf::from("/");
-    for component in path.components() {
-        match component {
-            Component::RootDir | Component::CurDir => {}
-            Component::Normal(part) => normalized.push(part),
-            Component::ParentDir | Component::Prefix(_) => {
-                return Err(ContainerError::Runtime(format!("invalid bind mount {kind}: {raw:?}")));
-            }
-        }
-    }
-    Ok(normalized)
+    landscape_common::system::container::store::normalize_absolute_path(raw, kind)
+        .map_err(ContainerError::Runtime)
 }
 
-fn validate_bind_mount(source: &str, target: &str) -> ContainerResult<(PathBuf, PathBuf)> {
-    let norm_src = normalize_absolute_path(source, "source")?;
-    let norm_dst = normalize_absolute_path(target, "target")?;
+const MIN_TMPFS_BYTES: u64 = 4096;
+const MAX_TMPFS_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
-    let protected = matches!(
-        norm_dst.to_str(),
-        Some("/" | "/proc" | "/sys" | "/dev" | "/dev/pts" | "/dev/shm" | "/sys/fs/cgroup")
-    );
-    if protected {
+fn validate_tmpfs_size(bytes: u64, field: &str) -> ContainerResult<()> {
+    if !(MIN_TMPFS_BYTES..=MAX_TMPFS_BYTES).contains(&bytes) {
         return Err(ContainerError::Runtime(format!(
-            "refusing bind mount shadowing protected path: {target:?}"
+            "invalid {field}: {bytes} (must be between {MIN_TMPFS_BYTES} and {MAX_TMPFS_BYTES})"
         )));
     }
+    Ok(())
+}
+
+fn validate_octal_mode(mode: &str) -> ContainerResult<()> {
+    let valid = (3..=4).contains(&mode.len()) && mode.bytes().all(|b| (b'0'..=b'7').contains(&b));
+    if !valid {
+        return Err(ContainerError::Runtime(format!(
+            "invalid tmpfs octal mode: {mode:?} (expected 3-4 octal digits, e.g. '1777')"
+        )));
+    }
+    Ok(())
+}
+
+fn resolve_working_dir(image: &PulledImage, config: &ContainerConfig) -> ContainerResult<PathBuf> {
+    let raw = config
+        .working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| image.working_dir().map(str::trim).filter(|s| !s.is_empty()));
+    match raw {
+        Some(dir) => normalize_absolute_path(dir, "working_dir"),
+        None => Ok(PathBuf::from("/")),
+    }
+}
+
+pub fn validate_mount_target(target: &str) -> ContainerResult<PathBuf> {
+    landscape_common::system::container::store::validate_mount_target(target)
+        .map_err(ContainerError::Runtime)
+}
+
+/// Check existing components without creating directories. Sources can appear
+/// after a config is saved, so bundle creation must still pin and verify them.
+pub fn check_bind_source(source: &str) -> ContainerResult<()> {
+    let path = normalize_absolute_path(source, "source")?;
+    match open_bind_source(&path, false, nix::fcntl::OFlag::O_PATH) {
+        Ok(_) => Ok(()),
+        Err(ContainerError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) fn open_bind_source(
+    path: &Path,
+    create: bool,
+    flags: nix::fcntl::OFlag,
+) -> ContainerResult<std::os::fd::OwnedFd> {
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
+    use nix::sys::stat::Mode;
+    let io = |e: Errno| ContainerError::Io(e.into());
+    let dir_flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    let mut parent = open("/", dir_flags, Mode::empty()).map_err(io)?;
+    let mut components = path
+        .strip_prefix("/")
+        .map_err(|_| ContainerError::Runtime("relative mount source".into()))?
+        .components()
+        .peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(ContainerError::Runtime("invalid mount source".into()));
+        };
+        let how = OpenHow::new()
+            .flags(if components.peek().is_some() { dir_flags } else { flags | OFlag::O_CLOEXEC })
+            .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS | ResolveFlag::RESOLVE_NO_MAGICLINKS);
+        parent = match openat2(&parent, name, how) {
+            Err(Errno::ENOENT) if create => {
+                match nix::sys::stat::mkdirat(&parent, name, Mode::from_bits_truncate(0o755)) {
+                    Ok(()) | Err(Errno::EEXIST) => {}
+                    Err(e) => return Err(io(e)),
+                }
+                openat2(&parent, name, how).map_err(io)?
+            }
+            Err(Errno::ELOOP) => {
+                // A create_source destination may not exist yet. Resolve the
+                // symlink prefix for display only, never for opening the mount.
+                let canonical = path.canonicalize().ok().or_else(|| {
+                    let prefix = path.ancestors().nth(components.count())?;
+                    let suffix = path.strip_prefix(prefix).ok()?;
+                    Some(prefix.canonicalize().ok()?.join(suffix))
+                });
+                let hint =
+                    canonical.map(|canon| format!(" ({})", canon.display())).unwrap_or_default();
+                return Err(ContainerError::MountSourceSymlink {
+                    path: path.display().to_string(),
+                    hint,
+                });
+            }
+            res => res.map_err(io)?,
+        };
+    }
+    if path == Path::new("/") {
+        return open("/", flags | OFlag::O_CLOEXEC, Mode::empty()).map_err(io);
+    }
+    Ok(parent)
+}
+
+pub fn validate_bind_mount(source: &str, target: &str) -> ContainerResult<(PathBuf, PathBuf)> {
+    let norm_src = normalize_absolute_path(source, "source")?;
+    let norm_dst = validate_mount_target(target)?;
     Ok((norm_src, norm_dst))
 }
 
@@ -807,7 +1066,14 @@ fn resolve_env(image: &PulledImage, config: &ContainerConfig) -> ContainerResult
 }
 
 fn resolve_hostname(config: &ContainerConfig, options: &BundleOptions) -> ContainerResult<String> {
-    let hostname = options.hostname.clone().unwrap_or_else(|| config.name.clone());
+    let hostname = options
+        .hostname
+        .as_deref()
+        .or(config.hostname.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(config.name.as_str())
+        .to_string();
     let valid = !hostname.is_empty()
         && hostname.len() <= HOSTNAME_MAX_BYTES
         && hostname.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
@@ -1333,6 +1599,47 @@ mod tests {
     }
 
     #[test]
+    fn mixed_mounts_are_ordered_and_unique() {
+        for (bind, tmpfs) in
+            [("/data", "/data/cache"), ("/data/sub", "/data"), ("/data/./", "/data")]
+        {
+            let config = ContainerConfig {
+                name: "app".into(),
+                image: "app".into(),
+                args: vec!["true".into()],
+                mounts: vec![MountSpec {
+                    source: "/host".into(),
+                    target: bind.into(),
+                    readonly: false,
+                    create_source: false,
+                }],
+                tmpfs: vec![landscape_common::system::container::TmpfsMountSpec {
+                    target: tmpfs.into(),
+                    size_bytes: None,
+                    mode: None,
+                    noexec: false,
+                }],
+                ..Default::default()
+            };
+            let spec = build_spec(&fake_image(), &config, &BundleOptions::default(), identity());
+            if bind.ends_with('/') {
+                assert!(spec.is_err());
+                continue;
+            }
+            let spec = spec.unwrap();
+            let paths: Vec<_> = spec
+                .mounts()
+                .as_ref()
+                .unwrap()
+                .iter()
+                .filter(|m| m.destination().starts_with("/data"))
+                .collect();
+            assert_eq!(paths.len(), 2);
+            assert_eq!(paths[0].destination(), &PathBuf::from("/data"));
+        }
+    }
+
+    #[test]
     fn config_json_adds_bind_mounts_and_unix_link() {
         let image = fake_image();
         let config = ContainerConfig {
@@ -1343,6 +1650,7 @@ mod tests {
                 source: "/host/data".to_string(),
                 target: "/data".to_string(),
                 readonly: true,
+                create_source: false,
             }],
             ..Default::default()
         };
@@ -1691,6 +1999,69 @@ mod tests {
     }
 
     #[test]
+    fn prepared_bind_mounts_use_host_paths_not_procfs_fds() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let config = ContainerConfig {
+            mounts: vec![MountSpec {
+                source: data.display().to_string(),
+                target: "/data".into(),
+                readonly: false,
+                create_source: true,
+            }],
+            sync_timezone: true,
+            ..Default::default()
+        };
+        let (pinned, sources) = super::prepare_bind_mounts(&config).unwrap();
+        assert!(!pinned.sync_timezone);
+        assert!(data.is_dir());
+        let data_mount = pinned.mounts.iter().find(|m| m.target == "/data").unwrap();
+        assert_eq!(data_mount.source, data.display().to_string());
+        assert!(!data_mount.source.starts_with("/proc/"));
+        assert!(sources.contains_key(Path::new("/data")));
+
+        if Path::new("/etc/localtime").exists() {
+            let tz_mount = pinned.mounts.iter().find(|m| m.target == "/etc/localtime").unwrap();
+            assert!(!tz_mount.source.starts_with("/proc/"));
+            assert_eq!(
+                Path::new(&tz_mount.source),
+                Path::new("/etc/localtime").canonicalize().unwrap()
+            );
+            assert!(sources.contains_key(Path::new("/etc/localtime")));
+        }
+    }
+
+    #[test]
+    fn legacy_mount_reports_real_path_without_following_it_at_startup() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("run");
+        let alias = root.path().join("alias");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let config = ContainerConfig {
+            mounts: vec![MountSpec {
+                source: alias.join("app").display().to_string(),
+                target: "/data".into(),
+                readonly: false,
+                create_source: true,
+            }],
+            ..Default::default()
+        };
+        let result = super::build_bundle(
+            root.path(),
+            "demo",
+            &fake_image(),
+            &config,
+            &BundleOptions::default(),
+        );
+        let Err(crate::ContainerError::MountSourceSymlink { hint, .. }) = result else {
+            panic!("expected an actionable mount error before overlay setup");
+        };
+        assert!(hint.contains(&real.join("app").display().to_string()));
+        assert!(!real.join("app").exists());
+    }
+
+    #[test]
     fn bind_mount_rejects_traversal_and_protected_targets() {
         let image = fake_image();
         for (src, dst) in [
@@ -1714,6 +2085,7 @@ mod tests {
                     source: src.to_string(),
                     target: dst.to_string(),
                     readonly: true,
+                    create_source: false,
                 }],
                 ..Default::default()
             };
@@ -1763,5 +2135,110 @@ mod tests {
         for invalid in ["", ".", "..", "../etc", "/etc", "a/b", "a,b", "a:b", "a\\b"] {
             assert!(validate_container_id(invalid).is_err(), "{invalid} should be rejected");
         }
+    }
+
+    #[test]
+    fn config_json_applies_hostname_working_dir_shm_tmpfs_and_timezone() {
+        use landscape_common::system::container::TmpfsMountSpec;
+
+        let image = fake_image();
+        let config = ContainerConfig {
+            name: "app".to_string(),
+            image: "busybox".to_string(),
+            args: vec!["true".to_string()],
+            hostname: Some("custom-host".to_string()),
+            working_dir: Some("/srv/app".to_string()),
+            shm_size_bytes: Some(128 * 1024 * 1024),
+            sync_timezone: true,
+            tmpfs: vec![TmpfsMountSpec {
+                target: "/tmp".to_string(),
+                size_bytes: Some(16 * 1024 * 1024),
+                mode: Some("1777".to_string()),
+                noexec: true,
+            }],
+            ..Default::default()
+        };
+
+        let spec = build_spec(&image, &config, &BundleOptions::default(), identity()).unwrap();
+        let value = serde_json::to_value(&spec).unwrap();
+        assert_eq!(value["hostname"], json!("custom-host"));
+        assert_eq!(value["process"]["cwd"], json!("/srv/app"));
+
+        let mounts = value["mounts"].as_array().unwrap();
+        let shm = mounts.iter().find(|m| m["destination"] == json!("/dev/shm")).unwrap();
+        assert!(shm["options"].as_array().unwrap().contains(&json!("size=134217728")));
+
+        let tmp = mounts.iter().find(|m| m["destination"] == json!("/tmp")).unwrap();
+        assert_eq!(tmp["type"], json!("tmpfs"));
+        let tmp_opts = tmp["options"].as_array().unwrap();
+        assert!(tmp_opts.contains(&json!("noexec")));
+        assert!(tmp_opts.contains(&json!("size=16777216")));
+        assert!(tmp_opts.contains(&json!("mode=1777")));
+
+        if std::path::Path::new("/etc/localtime").exists() {
+            assert!(mounts.iter().any(|m| {
+                m["destination"] == json!("/etc/localtime") && m["type"] == json!("bind")
+            }));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_working_dir_shm_and_tmpfs_options() {
+        use landscape_common::system::container::TmpfsMountSpec;
+
+        let image = fake_image();
+        let base = ContainerConfig {
+            name: "app".to_string(),
+            image: "busybox".to_string(),
+            args: vec!["true".to_string()],
+            ..Default::default()
+        };
+
+        // Relative working_dir
+        let mut bad = base.clone();
+        bad.working_dir = Some("relative/dir".to_string());
+        assert!(build_spec(&image, &bad, &BundleOptions::default(), identity()).is_err());
+
+        // Tiny shm_size_bytes
+        let mut bad = base.clone();
+        bad.shm_size_bytes = Some(1024);
+        assert!(build_spec(&image, &bad, &BundleOptions::default(), identity()).is_err());
+
+        // Protected tmpfs target
+        let mut bad = base.clone();
+        bad.tmpfs = vec![TmpfsMountSpec {
+            target: "/proc".to_string(),
+            size_bytes: None,
+            mode: None,
+            noexec: false,
+        }];
+        assert!(build_spec(&image, &bad, &BundleOptions::default(), identity()).is_err());
+
+        // Invalid octal mode
+        let mut bad = base.clone();
+        bad.tmpfs = vec![TmpfsMountSpec {
+            target: "/run".to_string(),
+            size_bytes: None,
+            mode: Some("9999".to_string()),
+            noexec: false,
+        }];
+        assert!(build_spec(&image, &bad, &BundleOptions::default(), identity()).is_err());
+    }
+
+    #[test]
+    fn reset_writable_layer_and_disk_usage_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let upper = dir.path().join("upper");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(upper.join("etc")).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(upper.join("etc/test.conf"), b"hello world").unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", upper.join("sym")).unwrap();
+
+        assert_eq!(super::dir_disk_usage_bytes(&upper), Some(11));
+        super::reset_writable_layer(dir.path()).unwrap();
+        assert!(!upper.exists());
+        assert!(!work.exists());
+        assert_eq!(super::dir_disk_usage_bytes(&upper), None);
     }
 }

@@ -67,6 +67,10 @@ pub enum ApiFlowTarget {
     Netns {
         container_name: String,
     },
+    NativeContainer {
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        container_id: Uuid,
+    },
 }
 
 impl From<FlowTarget> for ApiFlowTarget {
@@ -74,6 +78,9 @@ impl From<FlowTarget> for ApiFlowTarget {
         match value {
             FlowTarget::Interface { link_id, .. } => ApiFlowTarget::Interface { link_id },
             FlowTarget::Netns { container_name } => ApiFlowTarget::Netns { container_name },
+            FlowTarget::NativeContainer { container_id } => {
+                ApiFlowTarget::NativeContainer { container_id }
+            }
         }
     }
 }
@@ -85,6 +92,9 @@ impl From<ApiFlowTarget> for FlowTarget {
                 FlowTarget::Interface { link_id, name: String::new() }
             }
             ApiFlowTarget::Netns { container_name } => FlowTarget::Netns { container_name },
+            ApiFlowTarget::NativeContainer { container_id } => {
+                FlowTarget::NativeContainer { container_id }
+            }
         }
     }
 }

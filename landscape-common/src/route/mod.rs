@@ -8,12 +8,35 @@ use uuid::Uuid;
 use crate::net::MacAddr;
 
 /// Identity of a registered WAN route target: a managed WAN link (by
-/// permanent uuid) or a docker container network namespace (by name).
+/// permanent uuid), a Docker container network namespace (by name), or a
+/// native container (by permanent uuid).
 #[derive(Eq, Hash, PartialEq, Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum RouteOwner {
     Link(Uuid),
     Netns(String),
+    NativeContainer(Uuid),
+}
+
+/// How a WAN route target is realized.
+#[derive(Eq, Hash, PartialEq, Debug, Default, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RouteTargetKind {
+    #[default]
+    WanLink,
+    ThirdPartyContainer,
+    NativeContainer,
+}
+
+impl RouteTargetKind {
+    pub const fn is_container(self) -> bool {
+        !matches!(self, Self::WanLink)
+    }
+
+    pub const fn is_third_party_container(self) -> bool {
+        matches!(self, Self::ThirdPartyContainer)
+    }
 }
 
 #[derive(Eq, Hash, PartialEq, Debug, Clone, Serialize, Deserialize)]
@@ -23,7 +46,8 @@ pub struct RouteTargetInfo {
     pub ifindex: u32,
     pub mac: Option<MacAddr>,
     pub default_route: bool,
-    pub is_docker: bool,
+    #[serde(default)]
+    pub kind: RouteTargetKind,
 
     pub iface_name: String,
 
@@ -58,7 +82,7 @@ impl RouteTargetInfo {
             ifindex,
             mac,
             default_route,
-            is_docker: false,
+            kind: RouteTargetKind::WanLink,
             iface_name: iface_name.to_string(),
             iface_ip: IpAddr::V4(iface_ip),
             gateway_ip: IpAddr::V4(gateway_ip),
@@ -80,7 +104,7 @@ impl RouteTargetInfo {
             ifindex,
             mac,
             default_route,
-            is_docker: false,
+            kind: RouteTargetKind::WanLink,
             iface_name: iface_name.to_string(),
             iface_ip: IpAddr::V6(iface_ip),
             gateway_ip: IpAddr::V6(gateway_ip),
@@ -102,7 +126,7 @@ impl RouteTargetInfo {
             ifindex,
             mac: None,
             default_route,
-            is_docker: false,
+            kind: RouteTargetKind::WanLink,
             iface_name: iface_name.to_string(),
             iface_ip: IpAddr::V4(local),
             gateway_ip: IpAddr::V4(peer),
@@ -124,7 +148,7 @@ impl RouteTargetInfo {
             ifindex,
             mac: None,
             default_route: false,
-            is_docker: false,
+            kind: RouteTargetKind::WanLink,
             iface_name: iface_name.to_string(),
             iface_ip: ip,
             gateway_ip: ip,
@@ -133,14 +157,18 @@ impl RouteTargetInfo {
         }
     }
 
-    pub fn new_docker(ifindex: u32, iface_name: &str) -> (Self, Self) {
+    pub fn new_container(kind: RouteTargetKind, ifindex: u32, iface_name: &str) -> (Self, Self) {
+        debug_assert!(
+            kind.is_container(),
+            "RouteTargetInfo::new_container requires a container target kind"
+        );
         (
             RouteTargetInfo {
                 weight: 0,
                 ifindex,
                 mac: Some(MacAddr::dummy()),
                 default_route: false,
-                is_docker: true,
+                kind,
                 iface_name: iface_name.to_string(),
                 iface_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
                 gateway_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -152,7 +180,7 @@ impl RouteTargetInfo {
                 ifindex,
                 mac: Some(MacAddr::dummy()),
                 default_route: false,
-                is_docker: true,
+                kind,
                 iface_name: iface_name.to_string(),
                 iface_ip: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
                 gateway_ip: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
@@ -160,6 +188,14 @@ impl RouteTargetInfo {
                 mtu: None,
             },
         )
+    }
+
+    pub fn new_docker(ifindex: u32, iface_name: &str) -> (Self, Self) {
+        Self::new_container(RouteTargetKind::ThirdPartyContainer, ifindex, iface_name)
+    }
+
+    pub fn new_native_container(ifindex: u32, iface_name: &str) -> (Self, Self) {
+        Self::new_container(RouteTargetKind::NativeContainer, ifindex, iface_name)
     }
 }
 
@@ -176,15 +212,23 @@ impl RouteTargetInfo {
 pub struct WanRouteTarget {
     pub info: RouteTargetInfo,
     pub link_chain_id: u16,
+    /// Connected Ethernet subnet for the per-link IPv4 policy table.
+    /// Point-to-point and container routes have no connected subnet.
+    pub ipv4_prefix: Option<u8>,
 }
 
 impl WanRouteTarget {
     pub fn link(link_chain_id: u16, info: RouteTargetInfo) -> Self {
-        WanRouteTarget { info, link_chain_id }
+        WanRouteTarget { info, link_chain_id, ipv4_prefix: None }
+    }
+
+    pub fn with_ipv4_prefix(mut self, prefix: u8) -> Self {
+        self.ipv4_prefix = Some(prefix);
+        self
     }
 
     pub fn netns(info: RouteTargetInfo) -> Self {
-        WanRouteTarget { info, link_chain_id: 0 }
+        WanRouteTarget { info, link_chain_id: 0, ipv4_prefix: None }
     }
 }
 

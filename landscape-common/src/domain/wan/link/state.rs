@@ -182,8 +182,30 @@ impl SessionPhase {
     }
 }
 
+/// DNS servers advertised by this WAN, ordered by the peer's preference.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct WanUpstreamDns {
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
+    pub ipv4: Vec<Ipv4Addr>,
+}
+
+impl WanUpstreamDns {
+    pub fn from_ipv4(servers: impl IntoIterator<Item = Ipv4Addr>) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let mut ipv4 = Vec::new();
+        for ip in servers {
+            if !ip.is_unspecified() && seen.insert(ip) {
+                ipv4.push(ip);
+            }
+        }
+        Self { ipv4 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionState {
+    pub upstream_dns: WanUpstreamDns,
     pub phase: SessionPhase,
     /// Prefix bound by PD. Kept outside `phase` so renewals do not bump `epoch`.
     pub v6_prefix: Option<WanV6Prefix>,
@@ -191,6 +213,8 @@ pub struct SessionState {
     pub wan_v6_addr: Option<Ipv6Addr>,
     /// Incremented on disconnect or re-anchor, including same-address redials.
     pub epoch: u64,
+    /// Identifies uninterrupted IPv4 lease ownership, even if watch updates coalesce.
+    pub v4_lease_generation: u64,
 }
 
 impl SessionState {
@@ -271,6 +295,15 @@ impl LinkStateHandle {
     /// Publishes a session anchor. Lease-only
     /// changes restart just the `SessionAndLease` sections.
     pub fn session_up(&self, iface: SessionIface, lease: Option<WanV4Lease>) {
+        self.session_up_with_dns(iface, lease, WanUpstreamDns::default());
+    }
+
+    pub fn session_up_with_dns(
+        &self,
+        iface: SessionIface,
+        lease: Option<WanV4Lease>,
+        upstream_dns: WanUpstreamDns,
+    ) {
         self.tx.send_if_modified(|state| {
             let reanchor = match &state.session.phase {
                 SessionPhase::Up { iface: old_iface, .. } => {
@@ -281,10 +314,18 @@ impl LinkStateHandle {
                 SessionPhase::Down => false,
             };
             let new_phase = SessionPhase::Up { iface, lease };
-            if state.session.phase == new_phase {
+            if state.session.phase == new_phase && state.session.upstream_dns == upstream_dns {
                 return false;
             }
+            if reanchor
+                || !state.session.is_up()
+                || state.session.v4_ip() != lease.map(|l| IpAddr::V4(l.ip))
+            {
+                state.session.v4_lease_generation =
+                    state.session.v4_lease_generation.wrapping_add(1);
+            }
             state.session.phase = new_phase;
+            state.session.upstream_dns = upstream_dns;
             if reanchor {
                 state.session.epoch = state.session.epoch.wrapping_add(1);
                 // A new anchor invalidates the previous PD lease.
@@ -296,15 +337,30 @@ impl LinkStateHandle {
     }
 
     pub fn set_v4_lease(&self, value: Option<WanV4Lease>) {
+        self.set_v4_lease_with_dns(value, WanUpstreamDns::default());
+    }
+
+    /// Publish the address and DHCP DNS together, including DNS-only renewals.
+    /// IPCP DNS belongs to the PPP session and survives IPv4 section restarts.
+    pub fn set_v4_lease_with_dns(&self, value: Option<WanV4Lease>, dns: WanUpstreamDns) {
         self.tx.send_if_modified(|state| {
             let SessionPhase::Up { lease, iface } = &mut state.session.phase else {
                 return false;
             };
-            if *lease == value || value.is_some_and(|lease| lease.ifindex != iface.ifindex) {
+            if value.is_some_and(|lease| lease.ifindex != iface.ifindex) {
                 return false;
             }
+            let mut changed = *lease != value;
+            if changed {
+                state.session.v4_lease_generation =
+                    state.session.v4_lease_generation.wrapping_add(1);
+            }
             *lease = value;
-            true
+            if iface.ipcp.is_none() && state.session.upstream_dns != dns {
+                state.session.upstream_dns = dns;
+                changed = true;
+            }
+            changed
         });
     }
 
@@ -321,6 +377,7 @@ impl LinkStateHandle {
             }
             state.session.epoch = state.session.epoch.wrapping_add(1);
             state.session.phase = SessionPhase::Down;
+            state.session.upstream_dns = WanUpstreamDns::default();
             state.session.v6_prefix = None;
             state.session.wan_v6_addr = None;
             true
@@ -365,6 +422,46 @@ mod tests {
 
     fn lease(ip: [u8; 4]) -> WanV4Lease {
         WanV4Lease::new(3, Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]))
+    }
+
+    #[test]
+    fn dns_only_updates_notify_without_reanchoring() {
+        let (link, mut rx) = LinkStateHandle::new(None);
+        let lease = lease([10, 0, 0, 2]);
+        link.session_up(iface(), Some(lease));
+        let epoch = rx.borrow_and_update().session.epoch;
+        let server = Ipv4Addr::new(10, 0, 0, 53);
+        let dns = WanUpstreamDns::from_ipv4([server]);
+        link.set_v4_lease_with_dns(Some(WanV4Lease::new(77, lease.ip)), dns.clone());
+        assert!(!rx.has_changed().unwrap());
+        link.set_v4_lease_with_dns(Some(lease), dns.clone());
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(rx.borrow_and_update().session.epoch, epoch);
+        link.set_v4_lease_with_dns(Some(lease), dns);
+        assert!(!rx.has_changed().unwrap());
+        link.session_up(SessionIface::new(7, "other", None), None);
+        assert!(rx.borrow().session.upstream_dns.ipv4.is_empty());
+    }
+
+    #[test]
+    fn v4_generation_tracks_lease_continuity_independently_of_dns_and_epoch() {
+        let (link, _) = LinkStateHandle::new(None);
+        let a = Some(lease([192, 0, 2, 1]));
+        let b = Some(lease([192, 0, 2, 2]));
+        link.session_up(iface(), a);
+        let generation = || link.snapshot().session.v4_lease_generation;
+        let first = generation();
+        link.session_up_with_dns(iface(), a, WanUpstreamDns::from_ipv4([Ipv4Addr::LOCALHOST]));
+        link.set_v4_lease(a);
+        assert_eq!(generation(), first);
+        link.set_v4_lease(None);
+        assert_ne!(generation(), first);
+        link.set_v4_lease(a);
+        let second = generation();
+        assert_ne!(second, first);
+        link.session_up(iface(), b);
+        assert_ne!(generation(), second);
+        assert_eq!(link.snapshot().session.epoch, 0);
     }
 
     #[test]

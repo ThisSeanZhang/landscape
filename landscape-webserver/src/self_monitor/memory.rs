@@ -42,6 +42,7 @@ struct MemoryRecentParams {
     get,
     path = "/memory/modules",
     tag = "Self-Monitor",
+    summary = "Get current memory usage by subsystem",
     operation_id = "get_memory_modules",
     responses((status = 200, description = "Success", body = CommonApiResp<MemorySnapshot>))
 )]
@@ -53,6 +54,7 @@ async fn get_memory_modules() -> LandscapeApiResult<MemorySnapshot> {
     get,
     path = "/memory/modules/history",
     tag = "Self-Monitor",
+    summary = "Get recent memory samples by subsystem",
     operation_id = "get_memory_modules_history",
     params(MemoryRecentParams),
     responses((status = 200, description = "Success", body = CommonApiResp<MemorySeriesResponse>))
@@ -71,6 +73,7 @@ async fn get_memory_modules_history(
     get,
     path = "/memory/history",
     tag = "Self-Monitor",
+    summary = "Query persisted memory usage history",
     operation_id = "get_memory_persisted_history",
     params(MemHistoryQueryParams),
     responses((status = 200, description = "Success", body = CommonApiResp<MemHistoryResponse>))

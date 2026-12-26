@@ -2,6 +2,7 @@ pub(crate) mod answer;
 pub(crate) mod cache;
 pub(crate) mod chain;
 pub(crate) mod engine;
+mod index;
 pub(crate) mod local;
 pub(crate) mod matcher;
 pub(crate) mod redirect;

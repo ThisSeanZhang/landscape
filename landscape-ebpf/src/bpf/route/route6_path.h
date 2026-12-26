@@ -416,7 +416,8 @@ static __always_inline int route6_redirect_by_cached_target(struct __sk_buff *sk
         }
     }
 
-    return lan_redirect_wan(skb, target->ifindex, target->link_chain_id, target->is_docker,
+    return lan_redirect_wan(skb, target->ifindex, target->link_chain_id,
+                            route_target_kind_is_container(target->target_kind),
                             target->mark_value);
 }
 
@@ -468,7 +469,7 @@ static __always_inline int route6_set_cache_in_lan_checked(const struct route6_c
     rt6_write_entry_checked(&context->saddr, &context->daddr, context->sport, context->dport,
                             context->l4_protocol, use_l2, false, flow_mark,
                             valid ? picked->ifindex : 0U, valid ? picked->has_mac : 0U,
-                            valid ? picked->is_docker : 0U, valid ? picked->link_chain_id : 0U,
+                            valid ? picked->target_kind : 0U, valid ? picked->link_chain_id : 0U,
                             valid, qos, epoch.lan_gen, epoch.rule_seq);
     return TC_ACT_OK;
 }

@@ -422,12 +422,22 @@ fn push_bucket_filters(
     has_where: &mut bool,
 ) {
     if start_ms > 0 {
-        push_clause(qb, has_where, "bucket_time >= ");
-        qb.push_bind(start_ms as i64);
+        match i64::try_from(start_ms) {
+            Ok(start) => {
+                push_clause(qb, has_where, "bucket_time >= ");
+                qb.push_bind(start);
+            }
+            Err(_) => {
+                push_clause(qb, has_where, "bucket_time > ");
+                qb.push_bind(i64::MAX);
+            }
+        }
     }
-    if end_ms > 0 {
+    if end_ms > 0
+        && let Ok(end) = i64::try_from(end_ms)
+    {
         push_clause(qb, has_where, "bucket_time < ");
-        qb.push_bind(end_ms as i64);
+        qb.push_bind(end);
     }
     if let Some(flow_id) = flow_id {
         push_clause(qb, has_where, "flow_id = ");
@@ -559,12 +569,22 @@ fn push_history_filters(
     has_where: &mut bool,
 ) {
     if let Some(start) = params.start_time {
-        push_clause(qb, has_where, "report_time >= ");
-        qb.push_bind(start as i64);
+        match i64::try_from(start) {
+            Ok(start) => {
+                push_clause(qb, has_where, "report_time >= ");
+                qb.push_bind(start);
+            }
+            Err(_) => {
+                push_clause(qb, has_where, "report_time > ");
+                qb.push_bind(i64::MAX);
+            }
+        }
     }
-    if let Some(end) = params.end_time {
+    if let Some(end) = params.end_time
+        && let Ok(end) = i64::try_from(end)
+    {
         push_clause(qb, has_where, "report_time < ");
-        qb.push_bind(end as i64);
+        qb.push_bind(end);
     }
     if let Some(flow_id) = params.flow_id {
         push_clause(qb, has_where, "flow_id = ");
@@ -604,12 +624,22 @@ fn push_summary_filters(
     has_where: &mut bool,
 ) {
     if params.start_time > 0 {
-        push_clause(qb, has_where, "report_time >= ");
-        qb.push_bind(params.start_time as i64);
+        match i64::try_from(params.start_time) {
+            Ok(start) => {
+                push_clause(qb, has_where, "report_time >= ");
+                qb.push_bind(start);
+            }
+            Err(_) => {
+                push_clause(qb, has_where, "report_time > ");
+                qb.push_bind(i64::MAX);
+            }
+        }
     }
-    if params.end_time > 0 {
+    if params.end_time > 0
+        && let Ok(end) = i64::try_from(params.end_time)
+    {
         push_clause(qb, has_where, "report_time < ");
-        qb.push_bind(params.end_time as i64);
+        qb.push_bind(end);
     }
     if let Some(flow_id) = params.flow_id {
         push_clause(qb, has_where, "flow_id = ");
@@ -849,6 +879,7 @@ pub(crate) async fn cleanup_old_dns(
     let slice_window_ms = cleanup_slice_window_secs.max(1).saturating_mul(1000);
     let mut deleted_total = 0;
 
+    let cutoff = cutoff.min(i64::MAX as u64);
     loop {
         if Instant::now() >= deadline {
             break;
@@ -917,6 +948,7 @@ async fn delete_bucket_table_in_slices(
     slice_window_ms: u64,
     deadline: Instant,
 ) -> Result<(), sqlx::Error> {
+    let cutoff_exclusive = cutoff_exclusive.min(i64::MAX as u64);
     // 按对齐桶时间分片删除;追加写模型下同一对齐桶可能有多行,一次删除整片。
     let mut cursor: Option<u64> = sqlx::query(&format!(
         "SELECT MIN(bucket_time) FROM {table} WHERE bucket_time >= 0 AND bucket_time < ?1"

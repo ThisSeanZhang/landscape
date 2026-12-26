@@ -63,6 +63,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use event_listener::{Event, IntoNotification};
+use futures_util::future::{BoxFuture, FutureExt, WeakShared};
 use hickory_proto::op::{DnsRequestOptions, Message, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use uuid::Uuid;
@@ -87,7 +88,7 @@ pub(crate) mod mocks;
 
 /// Errors a whole upstream lookup can fail with; mapped to
 /// `DnsServiceError` by the caller (`rule.rs`).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum UpstreamError {
     /// Every attempt exhausted the query budget.
     Timeout,
@@ -443,6 +444,35 @@ pub(crate) struct UpstreamPool {
     dial_slots: Mutex<std::collections::HashMap<(IpAddr, DnsTransport), Arc<DialSlot>>>,
     /// Time source for idle/stale bookkeeping.
     clock: Arc<dyn Clock>,
+    /// Lookups in progress, joined by identical concurrent queries. Weak, so
+    /// a lookup is cancelled once every caller waiting for it is gone.
+    in_flight: Mutex<InFlightLookups>,
+}
+
+type InFlightKey = (Name, RecordType);
+type LookupFuture = BoxFuture<'static, Result<DnsAnswer, UpstreamError>>;
+
+#[derive(Debug, Default)]
+struct InFlightLookups {
+    next_id: u64,
+    entries: std::collections::HashMap<InFlightKey, (u64, WeakShared<LookupFuture>)>,
+}
+
+/// Owned by a shared lookup: removes its entry on completion, cancellation
+/// or panic, without clobbering a newer entry that replaced a cancelled one.
+struct InFlightGuard {
+    pool: Arc<UpstreamPool>,
+    key: InFlightKey,
+    id: u64,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut in_flight = self.pool.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        if in_flight.entries.get(&self.key).is_some_and(|(id, _)| *id == self.id) {
+            in_flight.entries.remove(&self.key);
+        }
+    }
 }
 
 impl UpstreamPool {
@@ -517,6 +547,7 @@ impl UpstreamPool {
             health: Health::new(),
             dial_slots: Mutex::new(std::collections::HashMap::new()),
             clock,
+            in_flight: Mutex::default(),
         });
         pool.spawn_maintenance();
         pool.spawn_warmup();
@@ -557,6 +588,7 @@ impl UpstreamPool {
             health: Health::new(),
             dial_slots: Mutex::new(std::collections::HashMap::new()),
             clock,
+            in_flight: Mutex::default(),
         });
         pool.spawn_maintenance();
         pool
@@ -613,6 +645,38 @@ impl UpstreamPool {
             Err(e) => return Err(UpstreamError::Internal(format!("invalid domain: {e}"))),
         };
         self.lookup_name(name, query_type).await
+    }
+
+    /// [`Self::lookup_name`] for production callers: identical queries that
+    /// overlap share one upstream lookup, as the legacy resolver does.
+    pub(crate) async fn lookup_shared(
+        self: &Arc<Self>,
+        name: Name,
+        query_type: RecordType,
+    ) -> Result<DnsAnswer, UpstreamError> {
+        let key = (name, query_type);
+        let lookup = {
+            let mut in_flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            match in_flight.entries.get(&key).and_then(|(_, weak)| weak.upgrade()) {
+                Some(lookup) => lookup,
+                None => {
+                    let id = in_flight.next_id;
+                    in_flight.next_id = in_flight.next_id.wrapping_add(1);
+                    let guard = InFlightGuard { pool: self.clone(), key: key.clone(), id };
+                    let lookup = async move {
+                        let (name, query_type) = guard.key.clone();
+                        guard.pool.lookup_name(name, query_type).await
+                    }
+                    .boxed()
+                    .shared();
+                    if let Some(weak) = lookup.downgrade() {
+                        in_flight.entries.insert(key, (id, weak));
+                    }
+                    lookup
+                }
+            }
+        };
+        lookup.await
     }
 
     /// Resolves an already-parsed `name` for `query_type`, mirroring the old

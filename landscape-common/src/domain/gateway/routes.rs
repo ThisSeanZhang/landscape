@@ -3,6 +3,10 @@
 //! A single snapshot contains HTTP and SNI routes. Request handlers only match
 //! compiled routes and choose an upstream; they never interpret stored config.
 
+mod index;
+
+use index::{DomainIndex, PathIndex};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -57,56 +61,19 @@ pub struct HealthEndpoint {
 pub struct CompiledGatewayRoutes {
     rule_count: usize,
     hosts: Vec<CompiledHostRule>,
-    legacy: Vec<CompiledLegacyRule>,
-    sni: Vec<(CompiledDomains, Arc<CompiledSniRoute>)>,
-}
-
-#[derive(Debug)]
-struct CompiledDomains {
-    exact: Vec<String>,
-    wildcard_suffixes: Vec<String>,
-}
-
-impl CompiledDomains {
-    fn new(domains: &[String]) -> Self {
-        let mut exact = Vec::new();
-        let mut wildcard_suffixes = Vec::new();
-        for domain in domains {
-            let domain = normalize_domain(domain);
-            if let Some(suffix) = domain.strip_prefix("*.") {
-                wildcard_suffixes.push(format!(".{suffix}"));
-            } else if !domain.is_empty() {
-                exact.push(domain);
-            }
-        }
-        Self { exact, wildcard_suffixes }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.exact.is_empty() && self.wildcard_suffixes.is_empty()
-    }
-
-    fn matches(&self, host: &str, wildcard: bool) -> bool {
-        if wildcard {
-            self.wildcard_suffixes.iter().any(|suffix| host.ends_with(suffix))
-        } else {
-            self.exact.iter().any(|domain| domain == host)
-        }
-    }
+    host_domains: DomainIndex<usize>,
+    legacy: Vec<Arc<CompiledHttpRoute>>,
+    legacy_domains: DomainIndex<PathIndex>,
+    hostless: PathIndex,
+    sni: Vec<Arc<CompiledSniRoute>>,
+    sni_domains: DomainIndex<usize>,
 }
 
 #[derive(Debug)]
 struct CompiledHostRule {
-    domains: CompiledDomains,
     default: Arc<CompiledHttpRoute>,
     paths: Vec<Arc<CompiledHttpRoute>>,
-}
-
-#[derive(Debug)]
-struct CompiledLegacyRule {
-    domains: CompiledDomains,
-    prefix: String,
-    route: Arc<CompiledHttpRoute>,
+    prefixes: PathIndex,
 }
 
 #[derive(Debug)]
@@ -202,16 +169,17 @@ impl CompiledGatewayRoutes {
     pub fn compile(rules: &[HttpUpstreamRuleConfig]) -> Result<Self, GatewayRuleConfigError> {
         let mut compiled = Self { rule_count: rules.len(), ..Self::default() };
         for rule in rules {
-            let domains = CompiledDomains::new(&rule.domains);
+            let mut domains =
+                rule.domains.iter().filter_map(|d| GatewayDomainPattern::parse(d)).peekable();
             let upstream = CompiledUpstream::compile(&rule.upstream)?;
-            if domains.is_empty()
-                && (!rule.domains.is_empty()
-                    || !matches!(rule.match_rule, HttpUpstreamMatchRule::LegacyPathPrefix { .. }))
-            {
-                return Err(GatewayRuleConfigError::DomainsRequired {
-                    rule_name: rule.name.clone(),
-                });
-            }
+            let active = if domains.peek().is_none() {
+                validate_persisted_domains(rule)?;
+                // Only a genuinely empty legacy list denotes a hostless route.
+                // Keep old "*." rows readable without publishing routes or probes.
+                rule.enable && rule.domains.is_empty()
+            } else {
+                rule.enable
+            };
             match &rule.match_rule {
                 HttpUpstreamMatchRule::Host { path_groups } => {
                     let default = Arc::new(CompiledHttpRoute {
@@ -220,11 +188,11 @@ impl CompiledGatewayRoutes {
                         rewrite_mode: PathRewriteMode::Preserve,
                         matched_prefix: None,
                     });
-                    let mut seen = HashSet::new();
+                    let mut prefixes = PathIndex::default();
                     let mut paths = Vec::with_capacity(path_groups.len());
                     for group in path_groups {
                         let prefix = normalize_prefix(&group.prefix)?;
-                        if !seen.insert(prefix.clone()) {
+                        if !prefixes.insert(&prefix, paths.len()) {
                             return Err(GatewayRuleConfigError::DuplicatePathGroupPrefix {
                                 prefix: group.prefix.clone(),
                                 rule_name: rule.name.clone(),
@@ -237,31 +205,44 @@ impl CompiledGatewayRoutes {
                             matched_prefix: Some(prefix),
                         }));
                     }
-                    if rule.enable {
-                        compiled.hosts.push(CompiledHostRule { domains, default, paths });
+                    if active {
+                        for domain in domains {
+                            compiled.host_domains.entry(domain, || compiled.hosts.len());
+                        }
+                        compiled.hosts.push(CompiledHostRule { default, paths, prefixes });
                     }
                 }
                 HttpUpstreamMatchRule::SniProxy => {
-                    if rule.enable {
-                        compiled.sni.push((
-                            domains,
-                            Arc::new(CompiledSniRoute { rule_name: rule.name.clone(), upstream }),
-                        ));
+                    if active {
+                        for domain in domains {
+                            compiled.sni_domains.entry(domain, || compiled.sni.len());
+                        }
+                        compiled.sni.push(Arc::new(CompiledSniRoute {
+                            rule_name: rule.name.clone(),
+                            upstream,
+                        }));
                     }
                 }
                 HttpUpstreamMatchRule::LegacyPathPrefix { prefix } => {
                     let prefix = normalize_prefix(prefix)?;
-                    if rule.enable {
-                        compiled.legacy.push(CompiledLegacyRule {
-                            domains,
-                            prefix,
-                            route: Arc::new(CompiledHttpRoute {
-                                rule_name: rule.name.clone(),
-                                upstream,
-                                rewrite_mode: PathRewriteMode::Preserve,
-                                matched_prefix: None,
-                            }),
-                        });
+                    if active {
+                        let index = compiled.legacy.len();
+                        if rule.domains.is_empty() {
+                            compiled.hostless.insert(&prefix, index);
+                        } else {
+                            for domain in domains {
+                                compiled
+                                    .legacy_domains
+                                    .entry(domain, PathIndex::default)
+                                    .insert(&prefix, index);
+                            }
+                        }
+                        compiled.legacy.push(Arc::new(CompiledHttpRoute {
+                            rule_name: rule.name.clone(),
+                            upstream,
+                            rewrite_mode: PathRewriteMode::Preserve,
+                            matched_prefix: None,
+                        }));
                     }
                 }
             }
@@ -281,8 +262,8 @@ impl CompiledGatewayRoutes {
             .flat_map(|host| std::iter::once(&host.default).chain(&host.paths))
             .map(|route| &route.upstream);
         hosts
-            .chain(self.legacy.iter().map(|rule| &rule.route.upstream))
-            .chain(self.sni.iter().map(|(_, route)| &route.upstream))
+            .chain(self.legacy.iter().map(|route| &route.upstream))
+            .chain(self.sni.iter().map(|route| &route.upstream))
             .flat_map(|upstream| upstream.health_endpoints.iter().cloned())
             .collect()
     }
@@ -296,35 +277,18 @@ impl CompiledGatewayRoutes {
         host: Option<&str>,
         path: &str,
     ) -> Option<Arc<CompiledHttpRoute>> {
-        if let Some(host) = host {
-            let host = normalize_domain(host);
-            for wildcard in [false, true] {
-                if let Some(rule) =
-                    self.hosts.iter().find(|rule| rule.domains.matches(&host, wildcard))
-                {
-                    let route = rule
-                        .paths
-                        .iter()
-                        .filter(|route| {
-                            path_matches_prefix(path, route.matched_prefix.as_deref().unwrap())
-                        })
-                        .max_by_key(|route| route.matched_prefix.as_ref().unwrap().len())
-                        .unwrap_or(&rule.default);
-                    return Some(route.clone());
-                }
+        if let Some(host) = host.map(normalize_domain) {
+            if let Some(index) = self.host_domains.find(host, |&index| Some(index)) {
+                let rule = &self.hosts[index];
+                let route =
+                    rule.prefixes.matches(path).next().map_or(&rule.default, |i| &rule.paths[i]);
+                return Some(route.clone());
             }
-            for wildcard in [false, true] {
-                if let Some(rule) = self.legacy.iter().find(|rule| {
-                    rule.domains.matches(&host, wildcard) && path_matches_prefix(path, &rule.prefix)
-                }) {
-                    return Some(rule.route.clone());
-                }
+            if let Some(index) = self.legacy_domains.find(host, |paths| paths.matches(path).min()) {
+                return Some(self.legacy[index].clone());
             }
         }
-        self.legacy
-            .iter()
-            .find(|rule| rule.domains.is_empty() && path_matches_prefix(path, &rule.prefix))
-            .map(|rule| rule.route.clone())
+        self.hostless.matches(path).min().map(|index| self.legacy[index].clone())
     }
 
     pub fn has_sni_routes(&self) -> bool {
@@ -332,20 +296,61 @@ impl CompiledGatewayRoutes {
     }
 
     pub fn match_sni_route(&self, sni: &str) -> Option<Arc<CompiledSniRoute>> {
-        let sni = normalize_domain(sni);
-        for wildcard in [false, true] {
-            if let Some((_, route)) =
-                self.sni.iter().find(|(domains, _)| domains.matches(&sni, wildcard))
-            {
-                return Some(route.clone());
-            }
-        }
-        None
+        let index = self.sni_domains.find(normalize_domain(sni), |&index| Some(index))?;
+        Some(self.sni[index].clone())
     }
 }
 
-fn normalize_domain(domain: &str) -> String {
-    domain.trim().trim_end_matches('.').to_ascii_lowercase()
+fn normalize_domain(domain: &str) -> &str {
+    domain.trim().trim_end_matches('.')
+}
+
+/// Canonical configuration keys shared by routing, conflict checks and DNS.
+/// Wildcards store only the suffix. Request lookups still borrow the original host.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GatewayDomainPattern<'a> {
+    Wildcard(Cow<'a, str>),
+    Exact(Cow<'a, str>),
+}
+
+fn domain_pattern_parts(domain: &str) -> (bool, &str) {
+    let domain = domain.trim();
+    // Classify before removing trailing dots, otherwise "*." becomes an exact "*".
+    let suffix = domain.strip_prefix("*.");
+    (suffix.is_some(), suffix.unwrap_or(domain).trim_end_matches('.'))
+}
+
+impl<'a> GatewayDomainPattern<'a> {
+    pub fn parse(domain: &'a str) -> Option<Self> {
+        let (wildcard, key) = domain_pattern_parts(domain);
+        if key.is_empty() {
+            return None;
+        }
+        let key = if key.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(key.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(key)
+        };
+        Some(if wildcard { Self::Wildcard(key) } else { Self::Exact(key) })
+    }
+}
+
+/// Older versions accepted "*." as a nonempty domain. Preserve that storage
+/// contract on load, but only parsed patterns may participate in matching.
+pub fn validate_persisted_domains(
+    rule: &HttpUpstreamRuleConfig,
+) -> Result<(), GatewayRuleConfigError> {
+    if (rule.domains.is_empty()
+        && matches!(rule.match_rule, HttpUpstreamMatchRule::LegacyPathPrefix { .. }))
+        || rule.domains.iter().any(|domain| {
+            let (wildcard, key) = domain_pattern_parts(domain);
+            wildcard || !key.is_empty()
+        })
+    {
+        Ok(())
+    } else {
+        Err(GatewayRuleConfigError::DomainsRequired { rule_name: rule.name.clone() })
+    }
 }
 
 fn normalize_prefix(prefix: &str) -> Result<String, GatewayRuleConfigError> {
@@ -363,4 +368,24 @@ pub fn path_matches_prefix(path: &str, prefix: &str) -> bool {
         return path.starts_with('/');
     }
     path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GatewayDomainPattern::{self, Exact, Wildcard};
+
+    #[test]
+    fn domain_patterns_require_a_nonempty_key_after_normalization() {
+        for ignored in ["", "  ", " . ", "*.", " *... "] {
+            assert_eq!(GatewayDomainPattern::parse(ignored), None, "{ignored:?}");
+        }
+        assert_eq!(
+            GatewayDomainPattern::parse("  API.Example.Com.  "),
+            Some(Exact("api.example.com".into()))
+        );
+        assert_eq!(
+            GatewayDomainPattern::parse(" *.Svc.Example.COM. "),
+            Some(Wildcard("svc.example.com".into()))
+        );
+    }
 }

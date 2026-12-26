@@ -51,8 +51,8 @@ struct wan_egress_dispatch {
     u16 link_chain_id;
     u16 vlan_id;
     u8 has_mac;
-    u8 is_docker;
-    u8 allow_docker_vlan;
+    u8 target_kind;
+    u8 allow_container_vlan;
     u8 _pad;
 };
 
@@ -61,13 +61,13 @@ tc_route4_dispatch_wan_egress_target(struct __sk_buff *skb,
                                      const struct wan_egress_dispatch *disp) {
     if (disp->ifindex != skb->ifindex) {
         if (current_l3_offset == 0 && disp->has_mac) {
-            if (prepend_dummy_mac(skb, disp->is_docker) != 0) {
+            if (prepend_dummy_mac(skb, route_target_kind_is_container(disp->target_kind)) != 0) {
                 ld_from_wan_log("add dummy_mac fail");
                 return TC_ACT_SHOT;
             }
         }
 
-        if (disp->allow_docker_vlan && disp->is_docker) {
+        if (disp->allow_container_vlan && route_target_kind_is_container(disp->target_kind)) {
             int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, disp->vlan_id);
             if (ret) ld_from_wan_log("bpf_skb_vlan_push error");
             return bpf_redirect(disp->ifindex, 0);
@@ -103,8 +103,8 @@ static __noinline int tc_route4_wan_egress_search_sub(struct __sk_buff *skb,
         disp->link_chain_id = target.link_chain_id;
         disp->vlan_id = 0;
         disp->has_mac = target.has_mac;
-        disp->is_docker = target.is_docker;
-        disp->allow_docker_vlan = 0;
+        disp->target_kind = target.target_kind;
+        disp->allow_container_vlan = 0;
         return WAN_SEARCH_DISPATCH;
     }
 
@@ -116,8 +116,8 @@ static __noinline int tc_route4_wan_egress_search_sub(struct __sk_buff *skb,
         disp->link_chain_id = target.link_chain_id;
         disp->vlan_id = route_flow_mark_vlan_id(target.mark_value);
         disp->has_mac = target.has_mac;
-        disp->is_docker = target.is_docker;
-        disp->allow_docker_vlan = 1;
+        disp->target_kind = target.target_kind;
+        disp->allow_container_vlan = 1;
         return WAN_SEARCH_DISPATCH;
     }
 
@@ -174,8 +174,8 @@ static __noinline int tc_route4_wan_egress_cold(struct __sk_buff *skb, struct ro
     disp->link_chain_id = picked.link_chain_id;
     disp->vlan_id = get_flow_vlan_id(resolved_flow_id);
     disp->has_mac = picked.has_mac;
-    disp->is_docker = picked.is_docker;
-    disp->allow_docker_vlan = 1;
+    disp->target_kind = picked.target_kind;
+    disp->allow_container_vlan = 1;
     return WAN_COLD_DISPATCH;
 }
 
@@ -190,7 +190,7 @@ tc_route6_dispatch_wan_egress_target(struct __sk_buff *skb,
             }
         }
 
-        if (disp->allow_docker_vlan && disp->is_docker) {
+        if (disp->allow_container_vlan && route_target_kind_is_container(disp->target_kind)) {
             int ret = bpf_skb_vlan_push(skb, ETH_P_8021Q, disp->vlan_id);
             if (ret) ld_from_wan_log("bpf_skb_vlan_push error");
             return bpf_redirect(disp->ifindex, 0);
@@ -223,8 +223,8 @@ static __noinline int tc_route6_wan_egress_search_sub(struct __sk_buff *skb,
         disp->link_chain_id = target.link_chain_id;
         disp->vlan_id = 0;
         disp->has_mac = target.has_mac;
-        disp->is_docker = target.is_docker;
-        disp->allow_docker_vlan = 0;
+        disp->target_kind = target.target_kind;
+        disp->allow_container_vlan = 0;
         return WAN_SEARCH_DISPATCH;
     }
 
@@ -236,8 +236,8 @@ static __noinline int tc_route6_wan_egress_search_sub(struct __sk_buff *skb,
         disp->link_chain_id = target.link_chain_id;
         disp->vlan_id = route_flow_mark_vlan_id(target.mark_value);
         disp->has_mac = target.has_mac;
-        disp->is_docker = target.is_docker;
-        disp->allow_docker_vlan = 1;
+        disp->target_kind = target.target_kind;
+        disp->allow_container_vlan = 1;
         return WAN_SEARCH_DISPATCH;
     }
 
@@ -286,8 +286,8 @@ static __noinline int tc_route6_wan_egress_cold(struct __sk_buff *skb, struct ro
     disp->link_chain_id = picked.link_chain_id;
     disp->vlan_id = get_flow_vlan_id(resolved_flow_id);
     disp->has_mac = picked.has_mac;
-    disp->is_docker = picked.is_docker;
-    disp->allow_docker_vlan = 1;
+    disp->target_kind = picked.target_kind;
+    disp->allow_container_vlan = 1;
     return WAN_COLD_DISPATCH;
 }
 

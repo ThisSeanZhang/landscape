@@ -39,8 +39,8 @@ pub struct WanLinkStatus {
     pub nat6: ServiceStatus,
     pub firewall: ServiceStatus,
     pub mss: ServiceStatus,
-    /// Lifecycle of the health-check section; not part of the `state`
-    /// aggregation.
+    /// Portal and health-check lifecycles are independent of the aggregate link state.
+    pub portal: ServiceStatus,
     pub health_check: ServiceStatus,
     pub health_check_v6: ServiceStatus,
 }
@@ -118,6 +118,7 @@ pub enum SectionKind {
     Nat6,
     Firewall,
     Mss,
+    Portal,
     HealthCheck,
     HealthCheckV6,
 }
@@ -158,6 +159,7 @@ impl WanLinkStatusHandle {
             SectionKind::Firewall => entry.firewall = status,
             SectionKind::Mss => entry.mss = status,
             SectionKind::HealthCheckV6 => entry.health_check_v6 = status,
+            SectionKind::Portal => entry.portal = status,
             SectionKind::HealthCheck => entry.health_check = status,
         })
         .await;

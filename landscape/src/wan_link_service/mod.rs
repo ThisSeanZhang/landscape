@@ -2,12 +2,17 @@ mod config_updates;
 mod firewall;
 mod gateway_arp;
 mod health_check;
+pub mod http_client;
 mod mss;
 mod nat4;
 mod nat6;
 mod pd;
+mod portal;
+pub mod portal_profiles;
+use portal_profiles::PortalProfileService;
 pub mod probe;
 mod session;
+pub(crate) mod socket;
 mod v4;
 
 use landscape_common::database::store::WriteMode;
@@ -74,6 +79,7 @@ enum SectionTag {
     Mss,
     Firewall,
     Pd,
+    Portal,
     HealthCheck,
     HealthCheckV6,
 }
@@ -107,7 +113,8 @@ enum SectionScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SectionAnchor {
     epoch: u64,
-    /// `v4_ip()` at start; compared only for `SessionAndLease` scopes.
+    v4_lease_generation: u64,
+    /// Source address at start for address-dependent scopes.
     lease: Option<IpAddr>,
     ipcp: Option<landscape_common::domain::wan::link::IpcpResult>,
 }
@@ -129,6 +136,7 @@ pub struct WanLinkService {
     config_updates: Arc<LinkConfigUpdates>,
     status_store: WanLinkStatusStore,
     runtime_status_store: WanLinkRuntimeStatusStore,
+    portal_profiles: PortalProfileService,
     static_nat4_store: StaticNatMappingV4Repository,
 }
 
@@ -145,6 +153,7 @@ impl WanLinkService {
         config_channels: Arc<Mutex<HashMap<Uuid, watch::Sender<WanLinkConfig>>>>,
         status_store: WanLinkStatusStore,
         runtime_status_store: WanLinkRuntimeStatusStore,
+        portal_profiles: PortalProfileService,
         static_nat4_store: StaticNatMappingV4Repository,
     ) -> Self {
         Self {
@@ -159,6 +168,7 @@ impl WanLinkService {
             config_updates: Arc::new(LinkConfigUpdates::new(config_channels)),
             status_store,
             runtime_status_store,
+            portal_profiles,
             static_nat4_store,
         }
     }
@@ -225,7 +235,7 @@ impl ServiceStarterTrait for WanLinkService {
         };
 
         let cfg_rx = config_tx.subscribe();
-        let sections = Arc::new(WanLinkSectionsStatus::default());
+        let sections = Arc::new(WanLinkSectionsStatus::new(state_rx.clone()));
         sections.set_v4(V4Runtime::Idle);
         self.runtime_status_store.install(config.id, sections.clone());
         let v4_runtime = sections.v4_slot();
@@ -240,6 +250,7 @@ impl ServiceStarterTrait for WanLinkService {
         board.set_section(SectionKind::Nat6, ServiceStatus::Stop).await;
         board.set_section(SectionKind::Firewall, ServiceStatus::Stop).await;
         board.set_section(SectionKind::Mss, ServiceStatus::Stop).await;
+        board.set_section(SectionKind::Portal, ServiceStatus::Stop).await;
         board.set_section(SectionKind::HealthCheck, ServiceStatus::Stop).await;
         board.set_section(SectionKind::HealthCheckV6, ServiceStatus::Stop).await;
 
@@ -527,6 +538,35 @@ impl ServiceStarterTrait for WanLinkService {
             },
         );
 
+        self.spawn_section(
+            &link_status,
+            &board,
+            state_rx.clone(),
+            cfg_rx.clone(),
+            SectionTag::Portal,
+            SectionKind::Portal,
+            task_label::task::WAN_LINK_PORTAL,
+            |cfg| cfg.portal.enable && cfg.session.ipv4_active(),
+            SessionState::has_v4_lease,
+            SectionScope::SessionAndLease,
+            {
+                let link = link_state.clone();
+                let runtime = sections.portal_slot();
+                let profiles = self.portal_profiles.clone();
+                Arc::new(move |_, cfg, status| {
+                    Box::pin(portal::run(
+                        link.clone(),
+                        cfg.id,
+                        cfg.link_chain_id,
+                        cfg.portal,
+                        profiles.clone(),
+                        status,
+                        runtime.clone(),
+                    ))
+                })
+            },
+        );
+
         for family in [IpFamily::Ipv4, IpFamily::Ipv6] {
             let enabled: fn(&WanLinkConfig) -> bool = match family {
                 IpFamily::Ipv4 => |cfg| {
@@ -799,6 +839,11 @@ fn config_change_tags(applied: &WanLinkConfig, new: &WanLinkConfig) -> Vec<Secti
     {
         tags.push(SectionTag::Pd);
     }
+    if !new.portal.same_runtime_as(&applied.portal)
+        || new.session.ipv4_active() != applied.session.ipv4_active()
+    {
+        tags.push(SectionTag::Portal);
+    }
     if new_rt.health_check != old_rt.health_check {
         tags.push(SectionTag::HealthCheck);
     }
@@ -859,7 +904,10 @@ async fn wait_section_invalidated(
             let lease_changed = match scope {
                 SectionScope::Acquisition => session.iface().and_then(|i| i.ipcp) != anchor.ipcp,
                 SectionScope::Session => false,
-                SectionScope::SessionAndLease => session.v4_ip() != anchor.lease,
+                SectionScope::SessionAndLease => {
+                    session.v4_lease_generation != anchor.v4_lease_generation
+                        || session.v4_ip() != anchor.lease
+                }
                 SectionScope::SessionAndV6 => session.wan_v6_addr.map(IpAddr::V6) != anchor.lease,
             };
             if !session.is_up() || session.epoch != anchor.epoch || lease_changed {
@@ -1067,6 +1115,7 @@ async fn run_dependent_section(
                 SessionPhase::Up { iface, .. } => {
                     let anchor = SectionAnchor {
                         epoch: snapshot.session.epoch,
+                        v4_lease_generation: snapshot.session.v4_lease_generation,
                         ipcp: iface.ipcp,
                         lease: match scope {
                             SectionScope::Session | SectionScope::Acquisition => None,
@@ -1157,6 +1206,7 @@ pub struct WanLinkServiceManagerService {
     // and status have been removed; independent saves can proceed together.
     config_gate: Arc<tokio::sync::RwLock<()>>,
     store: WanLinkRepository,
+    pub portal_profiles: PortalProfileService,
     service: ServiceManager<WanLinkService>,
     prefix_map: IAPrefixMap,
     config_updates: Arc<LinkConfigUpdates>,
@@ -1281,6 +1331,7 @@ impl WanLinkServiceManagerService {
         let status_store: WanLinkStatusStore = Arc::default();
         let runtime_status_store: WanLinkRuntimeStatusStore = Default::default();
 
+        let portal_profiles = PortalProfileService::new(store_service.portal_profile_store());
         let starter = WanLinkService::new(
             route_service,
             ebpf_rt.clone(),
@@ -1292,6 +1343,7 @@ impl WanLinkServiceManagerService {
             Arc::default(),
             status_store.clone(),
             runtime_status_store.clone(),
+            portal_profiles.clone(),
             static_nat4_store,
         );
         let config_updates = starter.config_updates.clone();
@@ -1316,6 +1368,7 @@ impl WanLinkServiceManagerService {
 
         Self {
             config_gate: Arc::default(),
+            portal_profiles,
             service,
             store,
             prefix_map,

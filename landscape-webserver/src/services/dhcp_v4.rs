@@ -29,6 +29,7 @@ pub fn get_dhcp_v4_service_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/dhcp_v4/status",
     tag = "DHCPv4",
+    summary = "List DHCPv4 service statuses",
     operation_id = "get_all_dhcp_v4_service_status",
     responses((status = 200, description = "Success", body = CommonApiResp<HashMap<String, ServiceStatus>>))
 )]
@@ -42,6 +43,7 @@ async fn get_all_iface_service_status(
     get,
     path = "/dhcp_v4/{lan_network_id}",
     tag = "DHCPv4",
+    summary = "Get DHCPv4 settings for a LAN",
     operation_id = "get_dhcp_v4_service_config",
     params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses(
@@ -62,6 +64,7 @@ async fn get_iface_service_config(
     post,
     path = "/dhcp_v4",
     tag = "DHCPv4",
+    summary = "Configure DHCPv4 for a LAN",
     request_body = DHCPv4ServiceConfig,
     responses((status = 200, description = "Success"))
 )]
@@ -77,6 +80,7 @@ async fn create_dhcp_v4_config(
     path = "/dhcp_v4/{lan_network_id}",
     params(("lan_network_id" = uuid::Uuid, Path)),
     tag = "DHCPv4",
+    summary = "Update DHCPv4 settings for a LAN",
     request_body = DHCPv4ServiceConfig,
     responses((status = 200, description = "Success"))
 )]
@@ -104,6 +108,7 @@ async fn write_config(
     delete,
     path = "/dhcp_v4/{lan_network_id}",
     tag = "DHCPv4",
+    summary = "Stop DHCPv4 and remove its configuration",
     operation_id = "delete_and_stop_dhcp_v4_service",
     params(("lan_network_id" = uuid::Uuid, Path, description = "LAN network ID")),
     responses((status = 200, description = "Success", body = CommonApiResp<Option<ServiceStatus>>))

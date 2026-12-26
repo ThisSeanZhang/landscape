@@ -5,6 +5,8 @@ export type LandscapeApiOptions = {
   silent?: boolean;
   /** AbortSignal to cancel the request. */
   signal?: AbortSignal;
+  /** Optional per-request timeout in milliseconds (overrides axios default). */
+  timeout?: number;
 };
 
 let _axiosInstance: AxiosInstance;

@@ -26,6 +26,7 @@ pub fn get_flow_rule_config_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/rules",
     tag = "Flow Rules",
+    summary = "List traffic flow rules",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<ApiFlowConfig>>))
 )]
 async fn get_flow_rules(
@@ -41,6 +42,7 @@ async fn get_flow_rules(
     get,
     path = "/rules/flow_id/{id}",
     tag = "Flow Rules",
+    summary = "Find a rule by flow ID",
     params(("id" = u32, Path, description = "Flow ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<ApiFlowConfig>),
@@ -63,6 +65,7 @@ async fn get_flow_rule_by_flow_id(
     get,
     path = "/rules/{id}",
     tag = "Flow Rules",
+    summary = "Get a traffic flow rule by rule ID",
     params(("id" = Uuid, Path, description = "Flow rule config ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<ApiFlowConfig>),
@@ -80,6 +83,7 @@ async fn get_flow_rule(
     post,
     path = "/rules",
     tag = "Flow Rules",
+    summary = "Create a traffic flow rule",
     request_body = ApiFlowConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<ApiFlowConfig>))
 )]
@@ -96,6 +100,7 @@ async fn add_flow_rule(
     path = "/rules/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "Flow Rules",
+    summary = "Update a traffic flow rule",
     request_body = ApiFlowConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<ApiFlowConfig>))
 )]
@@ -113,6 +118,7 @@ async fn update_flow_rule(
     delete,
     path = "/rules/{id}",
     tag = "Flow Rules",
+    summary = "Delete a traffic flow rule",
     params(("id" = Uuid, Path, description = "Flow rule config ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]

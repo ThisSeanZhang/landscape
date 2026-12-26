@@ -31,6 +31,20 @@ crate::impl_repository!(
 
 #[async_trait::async_trait]
 impl crate::validator::RepoValidator<Container> for ContainerRepository {
+    async fn normalize(
+        &self,
+        _txn: &DatabaseTransaction,
+        config: &mut Container,
+    ) -> Result<(), DbError> {
+        config.display_name = config
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Ok(())
+    }
+
     async fn check_zone(
         &self,
         _txn: &DatabaseTransaction,
@@ -97,6 +111,7 @@ mod tests {
         Container {
             id: Uuid::new_v4(),
             enable: true,
+            display_name: None,
             config: ContainerConfig {
                 name: name.to_string(),
                 image: "docker.io/library/busybox:latest".to_string(),
@@ -186,6 +201,7 @@ mod tests {
         let container = Container {
             id: sea_orm::prelude::Uuid::new_v4(),
             enable: true,
+            display_name: Some("透明代理".to_string()),
             config: ContainerConfig {
                 name: "proxy".to_string(),
                 image: "docker.io/library/busybox:latest".to_string(),
@@ -206,5 +222,7 @@ mod tests {
         assert_eq!(rows[0].network_mode, ContainerNetworkMode::Veth);
         assert_eq!(rows[0].ipv4.as_deref(), Some("10.201.0.2"));
         assert_eq!(rows[0].config.name, "proxy");
+        assert_eq!(rows[0].display_name.as_deref(), Some("透明代理"));
+        assert_eq!(rows[0].display_label(), "透明代理");
     }
 }

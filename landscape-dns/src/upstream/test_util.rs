@@ -154,6 +154,7 @@ pub(crate) async fn spawn_plaintext_server_at(
 pub(crate) enum ScriptedAction {
     /// A normal A answer for the queried name.
     Answer,
+    Records(Vec<Record>),
     /// An answer carrying the TC bit.
     Truncate,
     /// An explicit error-code answer (SERVFAIL, REFUSED, ...).
@@ -444,6 +445,12 @@ async fn respond_scripted(query: &[u8], action: ScriptedAction) -> Option<Vec<Ve
                 None,
                 [1, 2, 3, 4],
             )])
+        }
+        ScriptedAction::Records(records) => {
+            let mut response = Message::response(message.metadata.id, OpCode::Query);
+            response.queries = message.queries;
+            response.answers = records;
+            Some(vec![response.to_vec().unwrap()])
         }
         ScriptedAction::Truncate => Some(vec![answer_for(
             &message,

@@ -42,6 +42,8 @@ pub struct ImageConfig {
     pub architecture: String,
     /// Operating system the image was built for, e.g. `linux`.
     pub os: String,
+    /// Creation timestamp (RFC 3339) recorded in the OCI image config, if present.
+    pub created: Option<String>,
     pub entrypoint: Vec<String>,
     pub cmd: Vec<String>,
     /// `VAR=value` pairs, already in image order.
@@ -61,6 +63,8 @@ struct RawImageConfig {
     architecture: String,
     #[serde(default)]
     os: String,
+    #[serde(default)]
+    created: Option<String>,
     #[serde(default)]
     config: Option<RawContainerConfig>,
     #[serde(default)]
@@ -103,9 +107,11 @@ impl ImageConfig {
             )));
         }
         let container = raw.config.unwrap_or_default();
+        let created = raw.created.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         Ok(Self {
             architecture: raw.architecture,
             os: raw.os,
+            created,
             entrypoint: container.entrypoint.unwrap_or_default(),
             cmd: container.cmd.unwrap_or_default(),
             env: container.env.unwrap_or_default(),
@@ -161,6 +167,7 @@ mod tests {
         let json = r#"{
             "architecture": "amd64",
             "os": "linux",
+            "created": "2026-01-02T03:04:05Z",
             "config": {
                 "Entrypoint": ["/bin/sh"],
                 "Cmd": ["-c", "echo hi"],
@@ -174,6 +181,7 @@ mod tests {
         let config = ImageConfig::parse(json).unwrap();
         assert_eq!(config.architecture, "amd64");
         assert_eq!(config.os, "linux");
+        assert_eq!(config.created.as_deref(), Some("2026-01-02T03:04:05Z"));
         assert_eq!(config.entrypoint, vec!["/bin/sh"]);
         assert_eq!(config.cmd, vec!["-c", "echo hi"]);
         assert_eq!(config.env, vec!["PATH=/usr/bin"]);

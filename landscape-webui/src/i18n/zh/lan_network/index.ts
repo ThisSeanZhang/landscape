@@ -3,6 +3,12 @@ export default {
   edit: "编辑 LAN",
   add: "新建 LAN",
   docker_hint: "创建 LAN 后，网桥和成员网卡仍由 Docker 管理。",
+  container_bridge_hint:
+    "创建 LAN 后，网桥与 IPv4 网关仍由原生容器网络管理，可在此开启 LANv6（PD / ULA）等服务。",
+  source_container: "容器网络",
+  container_bridge: "容器网桥",
+  container_managed_hint:
+    "此 LAN 由原生容器网络自动创建和管理，其网桥、IPv4 网关与生命周期请在「原生容器」页面调整；此处支持配置 LAN IPv6（PD / ULA）等服务。",
   remove: "移除 LAN",
   unsaved: "未保存更改",
   discard: "放弃更改",
@@ -90,7 +96,8 @@ export default {
   unassigned: "未加入 LAN",
   issue: {
     already_exists: "网卡 {iface} 已存在。要关联它，请选择「使用已有网卡」。",
-    container_bridge: "该名称由内置容器网络保留，请使用其他网桥名称。",
+    container_bridge:
+      "该网桥由内置容器网络管理，如需关联请选择「使用已有网卡」。",
     docker_bridge: "docker0 由 Docker 管理，请选择「使用已有网卡」。",
     iface: "请输入有效的网卡名称。",
     unavailable: "网卡 {iface} 无法关联到此 LAN，请选择其他网卡。",

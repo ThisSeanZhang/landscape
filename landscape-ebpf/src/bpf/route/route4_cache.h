@@ -15,7 +15,7 @@ struct route4_cache_key {
 struct route4_cache_value {
     __u32 mark_value;
     u8 has_mac;
-    u8 is_docker;
+    u8 target_kind;
     u8 xdp_redirect_able;
     u8 is_pinned;
     __u32 ifindex;
@@ -89,7 +89,7 @@ static __always_inline int rt4_probe_bucket(struct rt_cache_ctrl_state *st, u32 
                     u8 fl = sl->flags;
                     snap.mark_value = sl->mark_value;
                     snap.has_mac = (fl & RT_SLOT_FLAG_HAS_MAC) ? 1U : 0U;
-                    snap.is_docker = (fl & RT_SLOT_FLAG_IS_DOCKER) ? 1U : 0U;
+                    snap.target_kind = rt_slot_target_kind_from_flags(fl);
                     snap.xdp_redirect_able = (fl & RT_SLOT_FLAG_XDP_REDIRECT) ? 1U : 0U;
                     snap.is_pinned = is_pin ? 1U : 0U;
                     snap.ifindex = ifidx;
@@ -160,7 +160,7 @@ static __always_inline bool rt_cache_lookup_v4(__be32 local_addr, __be32 remote_
 
 static __always_inline void rt4_write_entry_checked(
     __be32 local_addr, __be32 remote_addr, __be16 local_port, __be16 remote_port, u8 proto,
-    bool is_l2, bool is_wan, u32 flow_mark, u32 ifindex, u8 has_mac, u8 is_docker,
+    bool is_l2, bool is_wan, u32 flow_mark, u32 ifindex, u8 has_mac, u8 target_kind,
     u16 link_chain_id, bool has_valid_target, u8 qos, u32 expected_lan_gen, u32 expected_rule_seq) {
     struct rt_cache_ctrl_state *st = rt_cache_ctrl();
     if (unlikely(!st)) return;
@@ -246,7 +246,7 @@ static __always_inline void rt4_write_entry_checked(
                 /* In-place WAN refresh: update link fields, preserve mark_value! */
                 u8 fl = RT_SLOT_FLAG_PINNED;
                 if (has_mac) fl |= RT_SLOT_FLAG_HAS_MAC;
-                if (sl->flags & RT_SLOT_FLAG_IS_DOCKER) fl |= RT_SLOT_FLAG_IS_DOCKER;
+                fl |= sl->flags & (RT_SLOT_FLAG_TARGET_KIND_LOW | RT_SLOT_FLAG_TARGET_KIND_HIGH);
                 if (xdp_redirect_target_able(ifindex)) fl |= RT_SLOT_FLAG_XDP_REDIRECT;
                 sl->ifindex = ifindex;
                 sl->flags = fl;
@@ -265,7 +265,7 @@ static __always_inline void rt4_write_entry_checked(
                 if (has_valid_target) {
                     u8 fl = 0U;
                     if (has_mac) fl |= RT_SLOT_FLAG_HAS_MAC;
-                    if (is_docker) fl |= RT_SLOT_FLAG_IS_DOCKER;
+                    fl |= rt_slot_target_kind_flags(target_kind);
                     if (xdp_redirect_target_able(ifindex)) fl |= RT_SLOT_FLAG_XDP_REDIRECT;
                     if (qos) fl |= (u8)((qos & 7U) << 4);
                     sl->ifindex = ifindex;
@@ -350,7 +350,7 @@ static __always_inline void rt4_write_entry_checked(
 
         u8 fl = is_wan ? RT_SLOT_FLAG_PINNED : 0U;
         if (has_mac) fl |= RT_SLOT_FLAG_HAS_MAC;
-        if (is_docker) fl |= RT_SLOT_FLAG_IS_DOCKER;
+        fl |= rt_slot_target_kind_flags(target_kind);
         if (xdp_redirect_target_able(ifindex)) fl |= RT_SLOT_FLAG_XDP_REDIRECT;
         if (qos) fl |= (u8)((qos & 7U) << 4);
 
@@ -401,11 +401,11 @@ unlock:;
 static __always_inline void rt4_write_entry(__be32 local_addr, __be32 remote_addr,
                                             __be16 local_port, __be16 remote_port, u8 proto,
                                             bool is_l2, bool is_wan, u32 flow_mark, u32 ifindex,
-                                            u8 has_mac, u8 is_docker, u16 link_chain_id,
+                                            u8 has_mac, u8 target_kind, u16 link_chain_id,
                                             bool has_valid_target, u8 qos) {
     rt4_write_entry_checked(local_addr, remote_addr, local_port, remote_port, proto, is_l2, is_wan,
-                            flow_mark, ifindex, has_mac, is_docker, link_chain_id, has_valid_target,
-                            qos, 0U, 0U);
+                            flow_mark, ifindex, has_mac, target_kind, link_chain_id,
+                            has_valid_target, qos, 0U, 0U);
 }
 
 #endif /* __LD_ROUTE4_CACHE_H__ */

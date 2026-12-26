@@ -1,8 +1,6 @@
 use landscape::config_service::gateway_rule_service::GatewayRuleConfigService;
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
-use arc_swap::ArcSwap;
-
 #[cfg(feature = "container")]
 use landscape::container::LandscapeContainerService;
 use landscape::{
@@ -27,8 +25,9 @@ use landscape::{
     netlink::NetlinkClient,
     sys_service::route::IpRouteService,
     sys_service::{
-        config_service::LandscapeConfigService, dns_service::LandscapeDnsService,
-        ebpf_service::LandscapeEbpfService, gateway::GatewayService,
+        auth_service::AuthService, config_service::LandscapeConfigService,
+        dns_service::LandscapeDnsService, ebpf_service::LandscapeEbpfService,
+        gateway::GatewayService,
     },
     wan_link_service::WanLinkServiceManagerService,
     wan_link_service::probe::IcmpProbe,
@@ -42,7 +41,7 @@ use landscape_common::{
     cli::web::LAND_ARGS,
     database::{error::DbError, store::ConfigStore},
     event::hub::EventHub,
-    system::config::{AuthRuntimeConfig, RuntimeConfig},
+    system::config::RuntimeConfig,
 };
 use landscape_core::lan_device::LanDeviceDirectory;
 use landscape_core::pd_prefix::IAPrefixMap;
@@ -57,7 +56,7 @@ use crate::{DNS_EVENT_CHANNEL_SIZE, DST_IP_EVENT_CHANNEL_SIZE, StartupError, log
 
 pub(crate) struct BootstrappedApp {
     pub app: LandscapeApp,
-    pub auth: Arc<ArcSwap<AuthRuntimeConfig>>,
+    pub auth: AuthService,
 }
 
 pub(crate) async fn build_app(
@@ -146,6 +145,11 @@ pub(crate) async fn build_app(
 
     let config_service =
         LandscapeConfigService::new(config.clone(), db_store_provider.clone()).await;
+    let auth_service = startup_phase!(
+        "auth_service.bootstrap",
+        AuthService::bootstrap(home_path.clone(), config.auth.clone(), db_store_provider.clone())
+            .await?
+    );
     let metric_service = startup_phase!(
         "metric_service.new",
         MetricService::new(
@@ -407,13 +411,11 @@ pub(crate) async fn build_app(
         home_path.clone(),
         db_store_provider.container_store(),
         db_store_provider.container_network_store(),
+        db_store_provider.container_registry_store(),
+        route_service.clone(),
     )
     .map_err(|e| StartupError::Config(format!("failed to initialize container service: {e}")))?;
 
-    #[cfg(feature = "container")]
-    container_service.start_reconciler();
-
-    let auth_share = config_service.shared_auth();
     let app = LandscapeApp {
         home_path,
         ebpf_paths,
@@ -424,7 +426,13 @@ pub(crate) async fn build_app(
         #[cfg(feature = "container")]
         container_service,
         ebpf_service,
-        system: SystemServices::new(config_service, dns_service, time_service, metric_service),
+        system: SystemServices::new(
+            config_service,
+            auth_service.clone(),
+            dns_service,
+            time_service,
+            metric_service,
+        ),
         managed: ManagedServices {
             dns_provider_profile_service,
             dns_rule_service,
@@ -456,5 +464,10 @@ pub(crate) async fn build_app(
     };
 
     app.start_lan_observer(lan_events).await;
-    Ok(BootstrappedApp { app, auth: auth_share })
+    #[cfg(feature = "container")]
+    {
+        app.reconcile_container_networks_on_boot().await;
+        app.container_service.start_reconciler();
+    }
+    Ok(BootstrappedApp { app, auth: auth_service })
 }

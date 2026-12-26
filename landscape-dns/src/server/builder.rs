@@ -76,6 +76,9 @@ impl EngineBuilder {
             for record in batch.records {
                 let matcher =
                     RuntimeRuleMatcher::new(vec![record.match_rule.into()], vec![], vec![], false);
+                if matcher.is_empty() {
+                    continue;
+                }
                 redirect_runtimes.push(DNSRedirectRuntime::new(RedirectRuleParams {
                     redirect_id: None,
                     dynamic_redirect_source: Some(batch.source_id.clone()),
@@ -171,17 +174,10 @@ impl EngineBuilder {
             }
         }
 
-        // Confirmed behavior: a rule/redirect whose sources all failed to load or
-        // produced no effective domains is dropped entirely. It must not be kept as
-        // a never-matching (positive) rule, nor as a match-everything (inverse) rule.
-        // The only exception is an intentionally empty source list with match_all.
-        let has_effective =
-            !manual.is_empty() || !positive_geo.is_empty() || !negative_geo.is_empty();
-        if !has_effective && !match_all {
-            return None;
-        }
-
-        Some(RuntimeRuleMatcher::new(manual, positive_geo, negative_geo, match_all))
+        // Manual rules can also become empty during compilation. Only an
+        // intentionally empty source list can opt into match_all.
+        let matcher = RuntimeRuleMatcher::new(manual, positive_geo, negative_geo, match_all);
+        (!matcher.is_empty()).then_some(matcher)
     }
 }
 
@@ -423,6 +419,26 @@ mod tests {
                 .find_match(&pd("fallback.example"))
                 .is_some_and(|rule| rule.order() == 20)
         );
+        assert!(dependencies.geo_keys.contains(&inverse.get_file_cache_key()));
+    }
+
+    #[tokio::test]
+    async fn ineffective_inverse_geo_filter_does_not_shadow_later_rules() {
+        let (builder, repo) = builder().await;
+        let mut invalid = domain("(invalid", &["tagged"]);
+        invalid.match_type = DomainMatchType::Regex;
+        write_geo_entry(&repo, "TEST", "hash-2", vec![domain("other.example", &[]), invalid]).await;
+        let upstream = DnsUpstreamConfig::default();
+        let inverse = GeoConfigKey { inverse: true, ..geo_key(Some("tagged")) };
+        let first = dns_rule(10, vec![RuleSource::GeoKey(inverse.clone())], upstream.id);
+        let later = dns_rule(20, vec![manual("later.example")], upstream.id);
+
+        let (_, engine, dependencies) =
+            builder.build_flow(7, vec![first, later], vec![], vec![], vec![upstream]).await;
+
+        assert!(engine.find_match(&pd("later.example")).is_some_and(|rule| rule.order() == 20));
+        assert!(engine.find_match(&pd("unrelated.example")).is_none());
+        assert_eq!(engine.iter().count(), 1);
         assert!(dependencies.geo_keys.contains(&inverse.get_file_cache_key()));
     }
 

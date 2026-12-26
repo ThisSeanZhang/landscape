@@ -1,5 +1,5 @@
 use landscape_common::database::error::DbError;
-use landscape_common::domain::lan::network::{LanNetworkConfig, LanNetworkMode};
+use landscape_common::domain::lan::network::{LanNetworkConfig, LanNetworkMode, LanNetworkSource};
 use sea_orm::{ActiveValue::Set, entity::prelude::*};
 
 use crate::repository::{TryFromModel, UpdateActiveModel, decode_json_str};
@@ -17,6 +17,7 @@ pub struct Model {
     pub vid: Option<u16>,
     pub pcp: Option<u8>,
     pub mac: Option<String>,
+    pub source: String,
     pub update_at: f64,
 }
 
@@ -41,6 +42,11 @@ impl TryFromModel<Model> for LanNetworkConfig {
                 _ => return Err(DbError::database_msg("invalid LAN mode")),
             },
             mac: row.mac.map(|mac| decode_json_str(mac, "mac")).transpose()?,
+            source: match row.source.as_str() {
+                "manual" => LanNetworkSource::Manual,
+                "container" => LanNetworkSource::Container,
+                _ => return Err(DbError::database_msg("invalid LAN source")),
+            },
             update_at: row.update_at,
         })
     }
@@ -72,6 +78,10 @@ impl UpdateActiveModel<ActiveModel> for LanNetworkConfig {
         active.vid = Set(vid);
         active.pcp = Set(pcp);
         active.mac = Set(self.mac.map(|mac| mac.to_string()));
+        active.source = Set(match self.source {
+            LanNetworkSource::Manual => "manual".into(),
+            LanNetworkSource::Container => "container".into(),
+        });
         active.update_at = Set(self.update_at);
     }
 }

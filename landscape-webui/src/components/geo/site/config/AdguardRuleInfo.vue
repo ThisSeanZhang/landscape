@@ -23,17 +23,18 @@ const supportedRules = computed<RuleRow[]>(() => [
     reason: desc("supported_3"),
   },
   { rule: "domain.com / domain.com$important", reason: desc("supported_4") },
+  { rule: "@@||domain^", reason: desc("supported_5") },
 ]);
 
 const skippedRules = computed<RuleRow[]>(() => [
-  { rule: "@@... / $badfilter", reason: desc("skipped_1") },
+  { rule: "$badfilter", reason: desc("skipped_1") },
   {
     rule: "$third-party / $3p / $domain= / $denyallow= / $to= / $client= / $dnstype= / $document / $image / $script / $dnsrewrite",
     reason: desc("skipped_2"),
   },
   { rule: "||domain.com/path^ / |https://domain|", reason: desc("skipped_3") },
   { rule: "## / #@# / #?#", reason: desc("skipped_4") },
-  { rule: "/pattern/", reason: desc("skipped_5") },
+  { rule: "/pattern/ / ads*.domain.com", reason: desc("skipped_5") },
   { rule: "! / #", reason: desc("skipped_6") },
 ]);
 </script>

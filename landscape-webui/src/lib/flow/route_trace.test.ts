@@ -7,8 +7,10 @@ import {
   buildVerdictPlan,
   flowIdForFamily,
   formatL4Proto,
+  formatTargetLabel,
   formatWeightPercent,
   mergeVerdictBatchResults,
+  targetKindI18nKey,
 } from "@/lib/flow/route_trace";
 
 const matchResult: FlowMatchResult = {
@@ -120,5 +122,31 @@ describe("route trace verdict planning", () => {
     expect(formatWeightPercent(3333)).toBe("33.3%");
     expect(formatL4Proto(6)).toBe("TCP");
     expect(formatL4Proto(255)).toBe("Portless");
+  });
+
+  it("formats target labels according to route target kind", () => {
+    const t = (key: string) =>
+      ({
+        "flow.trace.target_third_party_container": "Third-party Container",
+        "flow.trace.target_native_container": "Native Container",
+      })[key] ?? key;
+
+    expect(targetKindI18nKey(undefined)).toBeNull();
+    expect(targetKindI18nKey("wan_link")).toBeNull();
+    expect(targetKindI18nKey("third_party_container")).toBe(
+      "flow.trace.target_third_party_container",
+    );
+    expect(targetKindI18nKey("native_container")).toBe(
+      "flow.trace.target_native_container",
+    );
+
+    expect(formatTargetLabel(5, "eth0", "wan_link", t)).toBe("eth0");
+    expect(formatTargetLabel(5, null, "third_party_container", t)).toBe(
+      "if#5 (Third-party Container)",
+    );
+    expect(formatTargetLabel(6, "veth0", "native_container", t)).toBe(
+      "veth0 (Native Container)",
+    );
+    expect(formatTargetLabel(6, "veth0", "native_container")).toBe("veth0");
   });
 });

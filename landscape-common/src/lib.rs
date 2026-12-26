@@ -31,6 +31,12 @@ pub const LANDSCAPE_CONFIG_DIR_NAME: &str = ".landscape-router";
 
 /// sys token
 pub const LANDSCAPE_SYS_TOKEN_FILE_ANME: &str = "landscape_api_token";
+/// initial randomly generated admin password file (0600, deleted after password change)
+pub const LANDSCAPE_INITIAL_ADMIN_PASSWORD_FILE_NAME: &str = "initial_admin_password";
+pub const DEFAULT_ADMIN_USERNAME: &str = "root";
+/// Only for preserving a pre-SQLite installation's existing login on upgrade.
+pub const LEGACY_ADMIN_PASSWORD: &str = "root";
+pub const DEFAULT_ADMIN_NICKNAME: &str = "Administrator";
 
 /// Config file
 pub const LAND_CONFIG: &str = "landscape.toml";

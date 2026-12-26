@@ -19,6 +19,10 @@ bindings *args:
 build *args:
     cargo build --workspace "$@"
 
+# Prepare and verify the Linux/eBPF test environment (mounts bpffs if needed)
+test-env *args:
+    ./scripts/setup_test_env.sh "$@"
+
 # Run the Rust workspace tests
 test *args:
     cargo test --workspace "$@"
@@ -35,7 +39,7 @@ fmt *args:
     ./fmt.sh "$@"
 
 # Run all Containerlab cases in sequence
-e2e: e2e-lan e2e-wan-gateway-arp e2e-wan-gateway-ns e2e-wan-dhcp-client e2e-wan-dhcp-vlan e2e-wan-dhcp-qinq e2e-wan-pd-vlan e2e-wan-pd-vlan-boot e2e-wan-shaper e2e-wan-flow-failover e2e-gateway e2e-acme e2e-pppoe e2e-dns-negative-cache
+e2e: e2e-lan e2e-wan-gateway-arp e2e-wan-gateway-ns e2e-wan-dhcp-client e2e-wan-portal e2e-wan-dhcp-vlan e2e-wan-dhcp-qinq e2e-wan-pd-vlan e2e-wan-pd-vlan-boot e2e-wan-shaper e2e-wan-flow-failover e2e-gateway e2e-acme e2e-pppoe e2e-dns-negative-cache e2e-container-flow-egress
 
 # Check active gateway ARP and forwarded IPv4 Ethernet headers on the WAN
 e2e-wan-gateway-arp:
@@ -47,6 +51,10 @@ e2e-wan-gateway-ns:
 
 e2e-wan-dhcp-client:
     ./tests/e2e/containerlab/cases/wan/dhcp-client/run.sh
+
+# Exercise HTTP, Dr.COM, SRun 4000, and Ruijie Portal auth over an nftables AC
+e2e-wan-portal:
+    ./tests/e2e/containerlab/cases/wan/portal/run.sh
 
 # Verify native eBPF VLAN + WAN DHCPv4 client DORA, gateway ARP, NAT, and T1 renew
 e2e-wan-dhcp-vlan:
@@ -141,6 +149,10 @@ e2e-pppoe-redial-udp:
 # Verify native eBPF VLAN + PPPoE dial, UDP NAT forwarding, and forced redial
 e2e-pppoe-vlan:
     ./tests/e2e/containerlab/cases/pppoe/vlan/run.sh
+
+# Verify a native container Flow egress target over veth/tproxy
+e2e-container-flow-egress:
+    ./tests/e2e/containerlab/cases/container/flow-egress/run.sh
 
 # Run all Gateway cases
 e2e-gateway: e2e-gateway-rewrite e2e-gateway-sni e2e-gateway-update e2e-gateway-ipv6-tls

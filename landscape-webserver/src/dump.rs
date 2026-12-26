@@ -1,4 +1,5 @@
-use axum::{Router, routing::get};
+use crate::auth::WsAuthSession;
+use axum::{Extension, Router, routing::get};
 use axum::{
     extract::{
         Path,
@@ -17,13 +18,24 @@ pub fn get_tump_router() -> Router {
     Router::new().route("/dump/{iface_name}", get(ws_handler))
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, Path(iface_name): Path<String>) -> impl IntoResponse {
+async fn ws_handler(
+    Extension(auth): Extension<WsAuthSession>,
+    ws: WebSocketUpgrade,
+    Path(iface_name): Path<String>,
+) -> impl IntoResponse {
     println!("`{iface_name}` connected.");
-    ws.on_upgrade(move |socket| handle_socket(socket, iface_name))
+    ws.on_upgrade(move |socket| async move {
+        spawn_task(
+            task_label::task::WS_DUMP_SESSION,
+            auth.serve(socket, async move |socket| {
+                handle_socket(socket, iface_name).await;
+            }),
+        );
+    })
 }
 
 /// Actual websocket statemachine (one will be spawned per connection)
-async fn handle_socket(mut socket: WebSocket, who_in: String) {
+async fn handle_socket(socket: &mut WebSocket, who_in: String) {
     // send a ping (unsupported by some browsers) just to kick things off and get a response
     if socket.send(Message::Ping(vec![1, 2, 3].into())).await.is_ok() {
         println!("Pinged {who_in}...");
@@ -36,37 +48,35 @@ async fn handle_socket(mut socket: WebSocket, who_in: String) {
 
     let (mut dump_tx, mut dump_rx) = landscape::dump::create_dump(who_in.clone()).await;
     println!("create dump thread");
-    spawn_task(task_label::task::WS_DUMP_SESSION, async move {
-        loop {
-            tokio::select! {
-                msg = socket.recv() => {
-                    if let Some(Ok(msg)) = msg
-                        && handle_websocket_msg(msg, &mut dump_tx).await.is_break() {
-                            break;
-                        }
-                },
-                packet = dump_rx.recv() => {
-                    if let Some(packet) = packet {
-                        handle_dump_msg(packet, &mut socket).await;
-                    } else {
+    loop {
+        tokio::select! {
+            msg = socket.recv() => {
+                let Some(Ok(msg)) = msg else { break };
+                if handle_websocket_msg(msg, &mut dump_tx).await.is_break() {
+                    break;
+                }
+            },
+            packet = dump_rx.recv() => {
+                if let Some(packet) = packet {
+                    handle_dump_msg(packet, socket).await;
+                } else {
 
-                        //TDOO close
-                        if let Err(e) = socket
-                            .send(Message::Close(Some(CloseFrame {
-                                code: axum::extract::ws::close_code::NORMAL,
-                                reason: Utf8Bytes::from("Goodbye"),
-                            })))
-                            .await
-                        {
-                            println!("Could not send Close due to {e}, probably it is ok?");
-                        }
-                        break;
+                    //TDOO close
+                    if let Err(e) = socket
+                        .send(Message::Close(Some(CloseFrame {
+                            code: axum::extract::ws::close_code::NORMAL,
+                            reason: Utf8Bytes::from("Goodbye"),
+                        })))
+                        .await
+                    {
+                        println!("Could not send Close due to {e}, probably it is ok?");
                     }
+                    break;
                 }
             }
         }
-        println!("Websocket context {who_in} destroyed");
-    });
+    }
+    println!("Websocket context {who_in} destroyed");
 }
 
 async fn handle_dump_msg(packet: Box<EthFram>, socket: &mut WebSocket) {

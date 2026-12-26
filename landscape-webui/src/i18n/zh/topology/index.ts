@@ -63,8 +63,8 @@ export default {
     runtime_status: "运行状态",
     runtime_connected: "已连接",
     runtime_v4: "IPv4",
-    runtime_ipcp_primary_dns: "协商主 DNS · {ip}",
-    runtime_ipcp_secondary_dns: "协商备用 DNS · {ip}",
+    runtime_upstream_dns: "上游 DNS",
+    runtime_upstream_dns_index: "上游 DNS {index}",
     click_configure: "点击配置",
     runtime_pd: "IPv6-PD",
     runtime_ipv6: "IPv6",
@@ -243,6 +243,7 @@ export default {
   },
   physical: {
     docker_managed: "由 Docker 管理",
+    container_managed: "由原生容器网络管理",
     external_bridge: "外部网桥",
     search_placeholder: "搜索接口、MAC、LAN 或 VID...",
     hide_down: "隐藏未连接",

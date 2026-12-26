@@ -53,11 +53,12 @@
 ./fmt.sh --frontend  # 仅格式化前端（prettier）
 ```
 
-然后执行完整的 PR 检查清单：
+然后先准备测试环境（检查内核/BTF/Clang 前置条件并挂载 `bpffs`），再执行完整的 PR 检查清单：
 
 ```bash
+./scripts/setup_test_env.sh                      # 或：just test-env
 cargo test --workspace
-cargo test -p landscape-ebpf --features bpf-test   # eBPF 集成测试（需要 root）
+cargo test -p landscape-ebpf --features bpf-test # eBPF 集成测试（需要 root）
 pnpm --filter landscape-webui run format:check
 pnpm --filter landscape-webui build
 ```

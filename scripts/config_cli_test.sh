@@ -151,10 +151,11 @@ assert_has "none: route-lan kept" "$OUT" 'enable_routing = true'
 echo "== auth =="
 run "admin creds" 0 --wan-iface eth0 --lan-name br_lan \
   --admin-user admin --admin-pass secret --stdout
-assert_has "auth: written to config" "$OUT" 'admin_user = "admin"' 'admin_pass = "secret"'
+assert_has "auth: written to hashed users" "$OUT" '[[users]]' 'username = "admin"' 'password_hash = "$argon2id$'
+assert_not_has "auth: no plaintext password" "$OUT" 'admin_pass = "secret"'
 run "admin pass only" 0 --wan-iface eth0 --lan-name br_lan --admin-pass secret --stdout
-assert_has "auth: partial allowed" "$OUT" 'admin_pass = "secret"'
-assert_not_has "auth: user stays unset" "$OUT" 'admin_user'
+assert_has "auth: default root hashed user" "$OUT" '[[users]]' 'username = "root"' 'password_hash = "$argon2id$'
+assert_not_has "auth: no plaintext config auth" "$OUT" 'admin_user' 'admin_pass'
 
 echo "== wan-only =="
 run "wan-only static" 0 --wan-iface eth0 --wan-mode static \

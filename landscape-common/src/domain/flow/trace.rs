@@ -3,6 +3,7 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::flow::{config::FlowBalanceMode, mark::FlowMark};
+use crate::route::RouteTargetKind;
 
 pub use super::api::{FlowMatchRequest, FlowVerdictRequest};
 
@@ -97,7 +98,7 @@ pub struct EgressTargetView {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub iface_name: Option<String>,
-    pub is_docker: bool,
+    pub kind: RouteTargetKind,
     pub link_chain_id: u16,
     /// Share of the 32-bit hash range in basis points (`0..=10000`, i.e. `0.00%..=100.00%`).
     pub weight_bps: u16,
@@ -138,7 +139,7 @@ pub struct CacheEntryView {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub iface_name: Option<String>,
-    pub is_docker: bool,
+    pub kind: RouteTargetKind,
     pub link_chain_id: u16,
     pub mark_value: u32,
     pub consistent: bool,

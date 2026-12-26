@@ -14,7 +14,7 @@ use landscape_common::{
         mark::{FlowMark, FlowMarkAction, MarkType, SocketMark},
     },
     net::MacAddr,
-    route::{RouteTargetInfo, WanRouteTarget},
+    route::{RouteTargetInfo, RouteTargetKind, WanRouteTarget},
 };
 use libbpf_rs::{
     MapCore, MapFlags, ProgramInput,
@@ -133,7 +133,8 @@ fn seed_wan_slots(
 ) {
     let mut info = RouteTargetInfo::dummy(ifindex, "test-wan", IpAddr::V6(Ipv6Addr::UNSPECIFIED));
     info.mac = mac;
-    info.is_docker = is_docker;
+    info.kind =
+        if is_docker { RouteTargetKind::ThirdPartyContainer } else { RouteTargetKind::WanLink };
     info.gateway_ip = IpAddr::V6(gateway_addr());
     let targets = [(WanRouteTarget::link(chain, info), 1)];
     seed_flow_targets_v6(&skel.maps.rt6_flow_target_map, flow_id, &targets);

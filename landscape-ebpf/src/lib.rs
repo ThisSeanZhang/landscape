@@ -9,6 +9,7 @@ pub mod flow_socket_registrar;
 pub mod landscape;
 pub mod maps;
 pub mod metric;
+pub mod native_flow_edge;
 pub mod pppoe;
 pub mod route_backbone;
 pub mod runtime;

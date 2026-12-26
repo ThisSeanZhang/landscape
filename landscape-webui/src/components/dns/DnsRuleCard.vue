@@ -141,6 +141,9 @@ async function deleteRule() {
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   margin: 12px;
 }
+.rule-facts > div:not(:last-child) {
+  padding-inline-end: 12px;
+}
 .rule-facts > div + div {
   padding-inline-start: 12px;
   border-inline-start: 1px solid var(--n-border-color);

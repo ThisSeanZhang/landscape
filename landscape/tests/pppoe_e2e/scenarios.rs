@@ -82,8 +82,14 @@ async fn basic_connect_and_stop() {
     };
     assert_eq!(*primary_dns, Some([192, 0, 2, 53].into()));
     assert_eq!(*secondary_dns, Some([192, 0, 2, 54].into()));
+    let link = client.link.clone();
+    assert_eq!(
+        link.snapshot().session.upstream_dns.ipv4,
+        [std::net::Ipv4Addr::new(192, 0, 2, 53), std::net::Ipv4Addr::new(192, 0, 2, 54),]
+    );
 
     client.stop_and_join(Duration::from_secs(15)).expect("client should stop cleanly");
+    assert!(link.snapshot().session.upstream_dns.ipv4.is_empty());
     server.wait().expect("server should observe the client termination");
     drop(env);
 }

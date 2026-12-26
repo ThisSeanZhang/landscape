@@ -144,6 +144,8 @@ pub struct BenchOptions {
     pub pool_workers: usize,
     pub upstream_cpus: Vec<usize>,
     pub upstream_workers: usize,
+    pub shared_lookup: bool,
+    pub unique_names: bool,
 }
 
 impl Default for BenchOptions {
@@ -164,6 +166,8 @@ impl Default for BenchOptions {
             pool_workers: 1,
             upstream_cpus: Vec::new(),
             upstream_workers: 1,
+            shared_lookup: false,
+            unique_names: false,
         }
     }
 }
@@ -306,12 +310,21 @@ pub async fn run(options: BenchOptions) -> Result<BenchReport, String> {
     // A unique question lets the responder identify a lookup across retry IDs/sockets.
     // The normal scenario retains the fixed-name workload for baseline comparisons.
     let sequence = Arc::new(AtomicU64::new(0));
-    if options.scenario == Scenario::DropFirstUdp {
+    if options.scenario == Scenario::DropFirstUdp || options.unique_names {
         unique_name(&name, u64::MAX)?;
     }
     let mut warmup_errors = 0;
     for _ in 0..options.warmup_queries {
-        if !lookup(&pool, &name, &sequence, options.scenario).await? {
+        if !lookup(
+            &pool,
+            &name,
+            &sequence,
+            options.scenario,
+            options.shared_lookup,
+            options.unique_names,
+        )
+        .await?
+        {
             warmup_errors += 1;
         }
     }
@@ -345,13 +358,20 @@ async fn lookup(
     name: &Name,
     sequence: &AtomicU64,
     scenario: Scenario,
+    shared_lookup: bool,
+    unique_names: bool,
 ) -> Result<bool, String> {
-    let name = if scenario == Scenario::DropFirstUdp {
+    let name = if scenario == Scenario::DropFirstUdp || unique_names {
         unique_name(name, sequence.fetch_add(1, Ordering::Relaxed))?
     } else {
         name.clone()
     };
-    Ok(match pool.lookup_name(name.clone(), RecordType::A).await {
+    let result = if shared_lookup {
+        pool.lookup_shared(name.clone(), RecordType::A).await
+    } else {
+        pool.lookup_name(name.clone(), RecordType::A).await
+    };
+    Ok(match result {
         Ok(answer) => {
             answer.response_code == ResponseCode::NoError
                 && answer.records.iter().any(|r| {
@@ -377,13 +397,20 @@ async fn phase(
     let deadline = start + duration;
     let mut workers = JoinSet::new();
     for _ in 0..concurrency {
-        let (pool, name, sequence, scenario) =
-            (pool.clone(), name.clone(), sequence.clone(), options.scenario);
+        let (pool, name, sequence, scenario, shared_lookup, unique_names) = (
+            pool.clone(),
+            name.clone(),
+            sequence.clone(),
+            options.scenario,
+            options.shared_lookup,
+            options.unique_names,
+        );
         workers.spawn(async move {
             let mut samples = Samples::new();
             while Instant::now() < deadline {
                 let started = Instant::now();
-                let success = lookup(&pool, &name, &sequence, scenario).await?;
+                let success =
+                    lookup(&pool, &name, &sequence, scenario, shared_lookup, unique_names).await?;
                 samples.record(success, started.elapsed());
             }
             Ok::<_, String>(samples)
@@ -816,5 +843,37 @@ mod tests {
     async fn invalid_options_fail_before_starting_the_responder() {
         assert!(run(BenchOptions { concurrency: 0, ..options(Scenario::Normal) }).await.is_err());
         assert!(run(BenchOptions { attempts: 0, ..options(Scenario::Normal) }).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shared_lookup_coalesces_concurrent_queries_and_unique_names_do_not() {
+        let shared = run(BenchOptions {
+            shared_lookup: true,
+            concurrency: 8,
+            concurrent_duration: Duration::from_millis(80),
+            slow_delay_ms: 15,
+            ..options(Scenario::SlowFirst)
+        })
+        .await
+        .unwrap();
+        assert_eq!(shared.concurrent.errors, 0);
+        assert!(shared.concurrent.queries >= 8);
+        assert!(
+            shared.concurrent.upstream_requests_per_query < 0.5,
+            "expected shared lookups to coalesce: ratio={}",
+            shared.concurrent.upstream_requests_per_query
+        );
+
+        let unique = run(BenchOptions {
+            shared_lookup: true,
+            unique_names: true,
+            concurrency: 4,
+            concurrent_duration: Duration::from_millis(40),
+            ..options(Scenario::Normal)
+        })
+        .await
+        .unwrap();
+        assert_eq!(unique.concurrent.errors, 0);
+        assert_eq!(unique.concurrent.upstream[0].udp_requests, unique.concurrent.queries);
     }
 }

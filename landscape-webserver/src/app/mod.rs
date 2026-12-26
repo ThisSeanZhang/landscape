@@ -33,8 +33,8 @@ use landscape::{
     sys_service::gateway::GatewayService,
     sys_service::route::IpRouteService,
     sys_service::{
-        config_service::LandscapeConfigService, dns_service::LandscapeDnsService,
-        ebpf_service::LandscapeEbpfService,
+        auth_service::AuthService, config_service::LandscapeConfigService,
+        dns_service::LandscapeDnsService, ebpf_service::LandscapeEbpfService,
     },
     wan_link_service::WanLinkServiceManagerService,
     wan_service::wan_route_service::RouteWanServiceManagerService,
@@ -75,6 +75,7 @@ pub struct LandscapeApp {
 #[derive(Clone)]
 pub(crate) struct SystemServices {
     settings: SystemConfigEditor,
+    pub auth_service: AuthService,
     pub status_service: SystemStatusService,
     pub dns_service: LandscapeDnsService,
     /// Metric
@@ -84,12 +85,14 @@ pub(crate) struct SystemServices {
 impl SystemServices {
     pub(crate) fn new(
         config: LandscapeConfigService,
+        auth_service: AuthService,
         dns_service: LandscapeDnsService,
         time_service: SyncTimeService,
         metric_service: MetricService,
     ) -> Self {
         Self {
             settings: SystemConfigEditor::new(config, time_service),
+            auth_service,
             status_service: SystemStatusService::start(),
             dns_service,
             metric_service,
@@ -97,6 +100,12 @@ impl SystemServices {
     }
     pub(crate) fn time_service(&self) -> &SyncTimeService {
         &self.settings.time
+    }
+}
+
+impl FromRef<LandscapeApp> for AuthService {
+    fn from_ref(app: &LandscapeApp) -> Self {
+        app.system.auth_service.clone()
     }
 }
 

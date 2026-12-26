@@ -17,5 +17,6 @@ pub enum WanLinks {
     Firewall,
     Mss,
     HealthCheck,
+    Portal,
     UpdateAt,
 }

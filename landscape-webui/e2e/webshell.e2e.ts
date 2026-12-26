@@ -1,6 +1,48 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 
+test("logout closes WebShell and a second account gets a fresh terminal", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("LANDSCAPE_TOKEN", "first"),
+  );
+  await page.route("**/api/auth/login", (route) =>
+    route.fulfill({
+      json: { data: { success: true, token: "second", nickname: "Second" } },
+    }),
+  );
+  let firstClosed = false;
+  await page.routeWebSocket("**/api/ws/pty/**", (ws) => {
+    const token = new URL(ws.url()).searchParams.get("token");
+    if (token === "first")
+      ws.onClose(() => {
+        firstClosed = true;
+      });
+    ws.send(
+      JSON.stringify({
+        t: "data",
+        data: [...new TextEncoder().encode(token + "-session")],
+      }),
+    );
+  });
+  await page.goto("/");
+  await page.getByTitle("WebShell").click();
+  const dock = page.locator(".terminal-dock");
+  await expect(dock).toContainText("first-session");
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect.poll(() => firstClosed).toBe(true);
+  await page.locator('input[type="text"]').fill("second");
+  // A migrated password can predate the 256-byte limit for new credentials.
+  await page.locator('input[type="password"]').fill("x".repeat(257));
+  await page.getByRole("button", { name: "Login" }).click();
+  await expect(page.getByTitle("WebShell")).toBeVisible();
+  await expect(dock).toBeHidden();
+  await page.getByTitle("WebShell").click();
+  await expect(dock).toContainText("second-session");
+  await expect(dock).not.toContainText("first-session");
+});
+
 async function drag(page: Page, handle: Locator, dx: number, dy: number) {
   await expect(handle).toBeInViewport();
   const rect = (await handle.boundingBox())!;

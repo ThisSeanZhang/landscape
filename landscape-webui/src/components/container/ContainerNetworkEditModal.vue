@@ -171,6 +171,10 @@ async function handleSave() {
           :placeholder="t('container.network.remark_placeholder')"
         />
       </n-form-item>
+
+      <n-text depth="3" style="font-size: 12px; display: block">
+        {{ t("container.network.ipv6_lan_hint") }}
+      </n-text>
     </n-form>
 
     <template #footer>

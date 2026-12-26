@@ -214,6 +214,11 @@ pub enum FlowTarget {
     Netns {
         container_name: String,
     },
+    NativeContainer {
+        /// Reference key into native `containers`.
+        #[cfg_attr(feature = "openapi", schema(value_type = String))]
+        container_id: Uuid,
+    },
 }
 
 fn default_flow_target_weight() -> u32 {

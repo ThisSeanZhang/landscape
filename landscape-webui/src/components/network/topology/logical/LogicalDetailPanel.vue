@@ -19,7 +19,9 @@ import {
   formatHealthRuntime,
   formatPdRuntime,
   formatServiceStatus,
+  formatPortalRuntime,
   formatV4Runtime,
+  upstreamDnsRows,
   type RuntimeDisplay,
   type RuntimeMask,
   type RuntimeT,
@@ -134,6 +136,13 @@ const runtimeRows = computed(() => {
     rows.push({
       label: ppp ? "IPv4 · IPCP" : t("topology.panel.runtime_v4"),
       display: formatV4Runtime(address, runtimeRt, runtimeMask),
+    });
+  }
+  rows.push(...upstreamDnsRows(snap.upstream_dns, runtimeRt, runtimeMask));
+  if (link.portal.enable && snap.portal) {
+    rows.push({
+      label: t("network.portal.title"),
+      display: formatPortalRuntime(snap.portal, runtimeRt),
     });
   }
   if (link.session.pd.enable) {

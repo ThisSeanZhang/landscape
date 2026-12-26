@@ -28,6 +28,7 @@ pub fn get_cert_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/certs/tasks",
     tag = "Certificates",
+    summary = "List certificate tasks",
     responses((status = 200, description = "In-flight issuance task progress", body = CommonApiResp<Vec<CertTaskProgress>>))
 )]
 async fn list_cert_tasks(
@@ -40,6 +41,7 @@ async fn list_cert_tasks(
     get,
     path = "/certs",
     tag = "Certificates",
+    summary = "List certificate configurations",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<CertConfig>>))
 )]
 async fn list_certs(State(state): State<LandscapeApp>) -> LandscapeApiResult<Vec<CertConfig>> {
@@ -51,6 +53,7 @@ async fn list_certs(State(state): State<LandscapeApp>) -> LandscapeApiResult<Vec
     post,
     path = "/certs",
     tag = "Certificates",
+    summary = "Create a certificate configuration",
     request_body = CertConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<CertConfig>))
 )]
@@ -67,6 +70,7 @@ async fn create_cert(
     path = "/certs/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "Certificates",
+    summary = "Update a certificate configuration",
     request_body = CertConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<CertConfig>))
 )]
@@ -84,6 +88,7 @@ async fn update_cert(
     get,
     path = "/certs/{id}",
     tag = "Certificates",
+    summary = "Get a certificate configuration",
     params(("id" = Uuid, Path, description = "Certificate ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertConfig>),
@@ -101,6 +106,7 @@ async fn get_cert(
     get,
     path = "/certs/{id}/info",
     tag = "Certificates",
+    summary = "Get issued certificate details",
     params(("id" = Uuid, Path, description = "Certificate ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertParsedInfo>),
@@ -120,6 +126,7 @@ async fn get_cert_info(
     delete,
     path = "/certs/{id}",
     tag = "Certificates",
+    summary = "Delete a certificate configuration",
     params(("id" = Uuid, Path, description = "Certificate ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]
@@ -135,6 +142,7 @@ async fn delete_cert(
     post,
     path = "/certs/{id}/issue",
     tag = "Certificates",
+    summary = "Request a certificate",
     params(("id" = Uuid, Path, description = "Certificate ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertConfig>),
@@ -154,6 +162,7 @@ async fn issue_cert(
     post,
     path = "/certs/{id}/cancel",
     tag = "Certificates",
+    summary = "Cancel a certificate task",
     params(("id" = Uuid, Path, description = "Certificate ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertConfig>),
@@ -173,6 +182,7 @@ async fn cancel_cert(
     post,
     path = "/certs/{id}/revoke",
     tag = "Certificates",
+    summary = "Revoke a certificate",
     params(("id" = Uuid, Path, description = "Certificate ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertConfig>),
@@ -192,6 +202,7 @@ async fn revoke_cert(
     post,
     path = "/certs/{id}/renew",
     tag = "Certificates",
+    summary = "Renew a certificate",
     params(("id" = Uuid, Path, description = "Certificate ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<CertConfig>),

@@ -11,10 +11,28 @@ import {
   wanCarrierConflict,
   ip_form_from_link,
   WanLink,
+  wan_link_from_payload,
   wan_link_options,
   wanLinkEnabled,
 } from "./wan_link";
 describe("WAN link editing", () => {
+  it("keeps Portal settings when editing another section without sending an empty password", () => {
+    const portal = {
+      profile_id: crypto.randomUUID(),
+      enable: true,
+      dns_servers: ["192.0.2.53"],
+      credentials: { username: "demo" },
+    };
+    const link = wan_link_from_payload({
+      attach_iface_name: "eth0",
+      session: { kind: { t: "ethernet" } },
+      portal,
+    });
+    link.mss.enable = true;
+    expect(JSON.parse(JSON.stringify(link)).portal).toEqual(portal);
+    expect(new WanLink().portal.enable).toBe(false);
+  });
+
   it("keeps absent static IPv4 fields on an IPv6-only link", () => {
     const link = new WanLink({
       attach_iface_name: "eth0",

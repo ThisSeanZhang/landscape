@@ -13,7 +13,7 @@ use landscape_common::database::{
 };
 use landscape_common::domain::lan::network::{
     CreateLanNetworkConfig, LanNetworkConfig, LanNetworkMemberConfig, LanNetworkMode,
-    OrphanLanService, error::LanNetworkConfigError,
+    LanNetworkSource, OrphanLanService, error::LanNetworkConfigError,
 };
 use landscape_common::net::MacAddr;
 use landscape_database::lan_network::{
@@ -104,9 +104,20 @@ impl LanNetworkService {
 
     pub async fn create(
         &self,
-        config: CreateLanNetworkConfig,
+        mut config: CreateLanNetworkConfig,
     ) -> Result<LanNetworkConfig, DbError> {
         let _guard = self.topology_lock.lock().await;
+        config.source = LanNetworkSource::Manual;
+        self.check_binding(&config.mode).await?;
+        Ok(self.networks.insert(config.into()).await?.new)
+    }
+
+    pub async fn create_container_network_lan(
+        &self,
+        mut config: CreateLanNetworkConfig,
+    ) -> Result<LanNetworkConfig, DbError> {
+        let _guard = self.topology_lock.lock().await;
+        config.source = LanNetworkSource::Container;
         self.check_binding(&config.mode).await?;
         Ok(self.networks.insert(config.into()).await?.new)
     }
@@ -128,14 +139,48 @@ impl LanNetworkService {
         lan_switch::check_bridge_ports(iface_name, Some(&members)).await
     }
 
-    pub async fn update(&self, config: LanNetworkConfig) -> Result<LanNetworkConfig, DbError> {
+    pub async fn update(&self, mut config: LanNetworkConfig) -> Result<LanNetworkConfig, DbError> {
         let _guard = self.topology_lock.lock().await;
+        let old = self.get(config.id).await?;
+        if old.source == LanNetworkSource::Container {
+            return Err(DbError::Validation(
+                LanNetworkConfigError::ManagedByContainer { id: config.id }.into(),
+            ));
+        }
+        config.source = LanNetworkSource::Manual;
         self.check_binding(&config.mode).await?;
-        self.check_retiring_bridge(&self.get(config.id).await?, Some(&config.mode)).await?;
+        self.check_retiring_bridge(&old, Some(&config.mode)).await?;
+        self.networks.update_network(config).await
+    }
+
+    pub async fn update_container_network_lan(
+        &self,
+        mut config: LanNetworkConfig,
+    ) -> Result<LanNetworkConfig, DbError> {
+        let _guard = self.topology_lock.lock().await;
+        let old = self.get(config.id).await?;
+        config.source = LanNetworkSource::Container;
+        self.check_binding(&config.mode).await?;
+        self.check_retiring_bridge(&old, Some(&config.mode)).await?;
         self.networks.update_network(config).await
     }
 
     pub async fn delete(&self, id: Uuid) -> Result<DeletedLanNetwork, DbError> {
+        let _guard = self.topology_lock.lock().await;
+        let old = self.get(id).await?;
+        if old.source == LanNetworkSource::Container {
+            return Err(DbError::Validation(
+                LanNetworkConfigError::ManagedByContainer { id }.into(),
+            ));
+        }
+        self.check_retiring_bridge(&old, None).await?;
+        self.networks.delete_network(id).await
+    }
+
+    pub async fn delete_container_network_lan(
+        &self,
+        id: Uuid,
+    ) -> Result<DeletedLanNetwork, DbError> {
         let _guard = self.topology_lock.lock().await;
         self.check_retiring_bridge(&self.get(id).await?, None).await?;
         self.networks.delete_network(id).await

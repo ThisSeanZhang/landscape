@@ -4,6 +4,7 @@ import { IfaceZoneType } from "@landscape-router/types/api/schemas";
 import type { ServiceEditorKey } from "@/lib/network/services";
 import type { WanLink } from "@/lib/network/wan/wan_link";
 import FirewallServiceEditModal from "@/components/firewall/FirewallServiceEditModal.vue";
+import PortalEditModal from "@/components/network/portal/PortalEditModal.vue";
 import HealthCheckEditModal from "@/components/network/health_check/HealthCheckEditModal.vue";
 import IpConfigModal from "@/components/network/ipconfig/IpConfigModal.vue";
 import PppdConfigModal from "@/components/network/pppd/CreatePPPDConfigModal.vue";
@@ -33,6 +34,7 @@ onMounted(() => {
 const editors = {
   route_wan: RouteWanServiceEditModal,
   wifi: WifiServiceEditModal,
+  portal: PortalEditModal,
   health_check: HealthCheckEditModal,
   mss_clamp: MSSClampServiceEditModal,
   nat: NATEditModal,
@@ -58,7 +60,9 @@ const target = () => {
     };
   const name = { iface_name: link.section_iface_name(), linkId: link.id };
   if (isIp) return { ...name, zone, focusPd };
-  return service === "health_check" || service === "mss_clamp"
+  return service === "portal" ||
+    service === "health_check" ||
+    service === "mss_clamp"
     ? name
     : { ...name, zone };
 };

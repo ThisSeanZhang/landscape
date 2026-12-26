@@ -8,6 +8,7 @@ pub mod lan_network;
 pub mod wifi;
 
 pub mod lan;
+pub mod portal_profiles;
 pub mod routing;
 pub mod wan;
 pub mod wan_link;

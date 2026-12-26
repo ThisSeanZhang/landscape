@@ -46,10 +46,19 @@ RUN --mount=type=secret,id=resolver,target=/etc/resolv.conf,mode=0444 \
     && rm -rf /var/lib/apt/lists/*
 COPY landscape-webserver /usr/local/bin/
 
-FROM capture-tools AS wan-dhcp
+FROM capture-tools AS wan-dhcp-tools
 RUN --mount=type=secret,id=resolver,target=/etc/resolv.conf,mode=0444 \
     apt-get update -o APT::Update::Error-Mode=any \
     && apt-get install -y --no-install-recommends dnsmasq \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM wan-dhcp-tools AS wan-dhcp
+COPY landscape-webserver /usr/local/bin/
+
+FROM wan-dhcp-tools AS wan-portal
+RUN --mount=type=secret,id=resolver,target=/etc/resolv.conf,mode=0444 \
+    apt-get update -o APT::Update::Error-Mode=any \
+    && apt-get install -y --no-install-recommends nftables \
     && rm -rf /var/lib/apt/lists/*
 COPY landscape-webserver /usr/local/bin/
 
@@ -76,3 +85,6 @@ COPY landscape-webserver /usr/local/bin/
 
 FROM runtime AS lab
 COPY landscape-webserver /usr/local/bin/
+
+FROM lab AS container-flow
+COPY redirect_demo_server /usr/local/bin/

@@ -3,6 +3,7 @@ import type {
   FlowMatchResult,
   FlowVerdictRequest,
   FlowVerdictResult,
+  RouteTargetKind,
   SingleVerdictResult,
 } from "@landscape-router/types/api/schemas";
 
@@ -126,13 +127,23 @@ export function formatL4Proto(proto?: number | null): string {
   }
 }
 
+export function targetKindI18nKey(kind?: RouteTargetKind): string | null {
+  if (kind === "third_party_container")
+    return "flow.trace.target_third_party_container";
+  if (kind === "native_container") return "flow.trace.target_native_container";
+  return null;
+}
+
 export function formatTargetLabel(
   ifindex: number,
   ifaceName?: string | null,
-  isDocker?: boolean,
+  kind?: RouteTargetKind,
+  translate?: (key: string) => string,
 ): string {
   const base = ifaceName || `if#${ifindex}`;
-  return isDocker ? `${base} (Docker)` : base;
+  const key = targetKindI18nKey(kind);
+  if (!key || !translate) return base;
+  return `${base} (${translate(key)})`;
 }
 
 export function mergeVerdictBatchResults(

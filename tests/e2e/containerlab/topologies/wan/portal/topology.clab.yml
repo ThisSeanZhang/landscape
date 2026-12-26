@@ -1,0 +1,24 @@
+# Four-node topology with a pure-Linux nftables Portal AC between Landscape's WAN
+# and a simulated Internet HTTP server:
+#
+#   client ── lan0 [router] wan0 ── eth1 [portal] eth2 ── eth1 [wan]
+#
+# All nodes use the self-contained landscape-e2e Debian image (no external VM or KVM).
+name: ${LANDSCAPE_LAB_NAME}
+
+topology:
+  defaults:
+    kind: linux
+    image: landscape-e2e:${LANDSCAPE_LAB_NAME}
+    network-mode: none
+
+  nodes:
+    router: {}
+    client: {}
+    portal: {}
+    wan: {}
+
+  links:
+    - endpoints: ["client:eth1", "router:lan0"]
+    - endpoints: ["router:wan0", "portal:eth1"]
+    - endpoints: ["portal:eth2", "wan:eth1"]

@@ -13,7 +13,8 @@ workspace = true
 landscape-common = { path = "../landscape-common" }
 migration = { path = "./migration", default-features = false }
 sea-orm = { workspace = true, features = ["with-uuid", "with-json"] }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "fs"] }
+tempfile = { workspace = true }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -25,7 +26,6 @@ tracing = { workspace = true }
 tokio = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tracing-appender = { workspace = true }
-tempfile = { workspace = true }
 
 
 [features]

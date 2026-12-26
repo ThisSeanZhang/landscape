@@ -9,7 +9,7 @@
 struct route6_target_info {
     u32 ifindex;
     u8 has_mac;
-    u8 is_docker;
+    u8 target_kind;
     __u16 link_chain_id;
 };
 

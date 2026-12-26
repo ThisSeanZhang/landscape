@@ -100,4 +100,12 @@ pub enum ServiceConfigError {
     #[error(transparent)]
     #[api_error(transparent)]
     Ui(#[from] crate::system::ui::UiConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    User(#[from] crate::system::auth::UserConfigError),
+
+    #[error(transparent)]
+    #[api_error(transparent)]
+    SystemSetting(#[from] crate::system::auth::SystemSettingError),
 }

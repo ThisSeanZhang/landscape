@@ -116,6 +116,7 @@ impl ConfigCliArgs {
             firewall: WanLinkFirewallConfig::default(),
             mss: WanLinkMssConfig::default(),
             health_check: WanLinkHealthCheckConfig::default(),
+            portal: Default::default(),
             update_at: now,
         };
 

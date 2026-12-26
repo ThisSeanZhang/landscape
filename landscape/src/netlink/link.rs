@@ -1,5 +1,5 @@
 use futures::stream::TryStreamExt;
-use landscape_common::domain::iface::SysIface;
+use landscape_common::domain::iface::{SysIface, VlanCreateError};
 use rtnetlink::Handle;
 
 use super::convert::parse_link_message;
@@ -55,7 +55,11 @@ pub async fn create_bridge(name: String) -> bool {
     }
 }
 
-pub async fn create_vlan(name: String, parent_index: u32, vlan_id: u16) -> bool {
+pub async fn create_vlan(
+    name: String,
+    parent_index: u32,
+    vlan_id: u16,
+) -> Result<(), VlanCreateError> {
     create_vlan_with_state(&name, parent_index, vlan_id, false).await
 }
 
@@ -64,36 +68,88 @@ pub(crate) async fn create_vlan_with_state(
     parent_index: u32,
     vlan_id: u16,
     up: bool,
-) -> bool {
-    use rtnetlink::LinkVlan;
-
+) -> Result<(), VlanCreateError> {
     let handle = match create_handle() {
         Ok(h) => h,
         Err(e) => {
-            tracing::error!("create netlink handle for vlan '{name}' failed: {e:?}");
-            return false;
+            let detail = format!("failed to create netlink handle: {e}");
+            tracing::error!(name, %detail, "create vlan netlink handle failed");
+            return Err(VlanCreateError::Failed { name: name.to_string(), detail });
         }
     };
+
+    match create_vlan_link(&handle, name, parent_index, vlan_id, up).await {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let error = classify_vlan_error(name, e);
+            log_vlan_create_error(name, parent_index, vlan_id, &error);
+            Err(error)
+        }
+    }
+}
+
+async fn create_vlan_link(
+    handle: &Handle,
+    name: &str,
+    parent_index: u32,
+    vlan_id: u16,
+    up: bool,
+) -> Result<(), rtnetlink::Error> {
+    use rtnetlink::LinkVlan;
+
     let vlan = LinkVlan::new(name, parent_index, vlan_id);
     let vlan = if up { vlan.up() } else { vlan };
     let result = handle.link().add(vlan.build()).execute().await;
     // Linux refuses IFF_UP on a VLAN whose parent is administratively down.
     // Keep it configurable without changing the parent's administrative state.
-    let result = match result {
+    match result {
         Err(rtnetlink::Error::NetlinkError(err)) if up && err.raw_code() == -libc::ENETDOWN => {
             handle.link().add(LinkVlan::new(name, parent_index, vlan_id).build()).execute().await
         }
         result => result,
-    };
-    match result {
-        Ok(()) => true,
-        Err(e) => {
-            tracing::error!(
-                "create vlan '{name}' (parent_index={parent_index}, vlan_id={vlan_id}) failed: {e:?}"
-            );
-            false
+    }
+}
+
+fn classify_vlan_error(name: &str, error: rtnetlink::Error) -> VlanCreateError {
+    match error {
+        rtnetlink::Error::NetlinkError(err) => {
+            classify_vlan_errno(name, err.raw_code(), err.to_string())
+        }
+        other => VlanCreateError::Failed {
+            name: name.to_string(),
+            detail: format!("netlink error: {other}"),
+        },
+    }
+}
+
+fn classify_vlan_errno(name: &str, code: i32, detail: String) -> VlanCreateError {
+    let name = name.to_string();
+    if code == -libc::EPERM || code == -libc::EACCES {
+        VlanCreateError::PermissionDenied { name, detail }
+    } else if code == -libc::EEXIST {
+        VlanCreateError::AlreadyExists { name }
+    } else if code == -libc::ENODEV {
+        VlanCreateError::ParentNotFound { name }
+    } else if code == -libc::ENETDOWN {
+        VlanCreateError::ParentDown { name }
+    } else if code == -libc::EOPNOTSUPP {
+        VlanCreateError::KernelUnsupported { name, detail }
+    } else {
+        VlanCreateError::Failed {
+            name,
+            detail: format!("netlink error (errno {code}): {detail}"),
         }
     }
+}
+
+fn log_vlan_create_error(name: &str, parent_index: u32, vlan_id: u16, error: &VlanCreateError) {
+    tracing::error!(
+        name,
+        parent_index,
+        vlan_id,
+        error = %error,
+        "create vlan failed"
+    );
 }
 
 /// Delete the exact interface checked by the service, without resolving a reused name.
@@ -230,5 +286,38 @@ pub async fn probe_iface_by_index(index: u32) -> Result<Option<SysIface>, String
         Ok(None) => Ok(None),
         Err(rtnetlink::Error::NetlinkError(err)) if err.raw_code() == -libc::ENODEV => Ok(None),
         Err(err) => Err(format!("netlink lookup by ifindex {index} failed: {err}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_vlan_errno_maps_common_kernel_failures() {
+        assert!(matches!(
+            classify_vlan_errno("eth0.100", -libc::EPERM, "denied".into()),
+            VlanCreateError::PermissionDenied { name, .. } if name == "eth0.100"
+        ));
+        assert!(matches!(
+            classify_vlan_errno("eth0.100", -libc::EEXIST, "exists".into()),
+            VlanCreateError::AlreadyExists { name } if name == "eth0.100"
+        ));
+        assert!(matches!(
+            classify_vlan_errno("eth0.100", -libc::ENODEV, "missing".into()),
+            VlanCreateError::ParentNotFound { name } if name == "eth0.100"
+        ));
+        assert!(matches!(
+            classify_vlan_errno("eth0.100", -libc::ENETDOWN, "down".into()),
+            VlanCreateError::ParentDown { name } if name == "eth0.100"
+        ));
+        assert!(matches!(
+            classify_vlan_errno("eth0.100", -libc::EOPNOTSUPP, "unsupported".into()),
+            VlanCreateError::KernelUnsupported { name, .. } if name == "eth0.100"
+        ));
+        assert!(matches!(
+            classify_vlan_errno("eth0.100", -libc::EINVAL, "invalid".into()),
+            VlanCreateError::Failed { name, .. } if name == "eth0.100"
+        ));
     }
 }

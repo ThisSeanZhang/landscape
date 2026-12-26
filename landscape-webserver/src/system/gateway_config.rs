@@ -13,6 +13,7 @@ use crate::error::LandscapeApiResult;
     get,
     path = "/config/edit/gateway",
     tag = "System Config",
+    summary = "Get editable gateway settings",
     operation_id = "get_gateway_config",
     responses((status = 200, description = "Success", body = CommonApiResp<GetGatewayConfigResponse>))
 )]
@@ -27,6 +28,7 @@ pub async fn get_gateway_config(
     get,
     path = "/config/gateway",
     tag = "System Config",
+    summary = "Get active gateway settings",
     operation_id = "get_gateway_config_fast",
     responses((status = 200, description = "Success", body = CommonApiResp<LandscapeGatewayConfig>))
 )]
@@ -41,6 +43,7 @@ pub async fn get_gateway_config_fast(
     post,
     path = "/config/edit/gateway",
     tag = "System Config",
+    summary = "Update gateway settings",
     operation_id = "update_gateway_config",
     request_body = UpdateGatewayConfigRequest,
     responses(

@@ -717,6 +717,58 @@ async fn managed_bridge_preserves_foreign_ports_across_moves_restart_and_removal
     Ok(())
 }
 
+#[tokio::test]
+async fn container_managed_lan_rejects_public_delete_and_mode_or_routing_changes() -> Result<()> {
+    use landscape_common::database::ServiceConfigError;
+    use landscape_common::database::error::DbError;
+    use landscape_common::domain::lan::network::{
+        CreateLanNetworkConfig, LanNetworkMode, LanNetworkSource, error::LanNetworkConfigError,
+    };
+
+    let service = setup().await;
+    let created = service
+        .create_container_network_lan(CreateLanNetworkConfig {
+            name: "container-net".into(),
+            mode: LanNetworkMode::Interface {
+                iface_name: "br-ldtest".into(),
+                create_bridge: false,
+            },
+            enable_routing: true,
+            mac: None,
+            source: LanNetworkSource::Container,
+        })
+        .await?;
+    assert_eq!(created.source, LanNetworkSource::Container);
+
+    // Any public update (including rename) on a container-managed LAN is rejected.
+    let mut rename = created.clone();
+    rename.name = "container-net-renamed".into();
+    assert!(matches!(
+        service.update(rename).await.unwrap_err(),
+        DbError::Validation(ServiceConfigError::LanNetwork(
+            LanNetworkConfigError::ManagedByContainer { .. }
+        ))
+    ));
+
+    // Container lifecycle update succeeds.
+    let mut sync_rename = created.clone();
+    sync_rename.name = "container-net-renamed".into();
+    let renamed = service.update_container_network_lan(sync_rename).await?;
+    assert_eq!(renamed.name, "container-net-renamed");
+    assert_eq!(renamed.source, LanNetworkSource::Container);
+
+    // Public delete is rejected; container lifecycle delete succeeds.
+    assert!(matches!(
+        service.delete(renamed.id).await,
+        Err(DbError::Validation(ServiceConfigError::LanNetwork(
+            LanNetworkConfigError::ManagedByContainer { .. }
+        )))
+    ));
+    service.delete_container_network_lan(renamed.id).await?;
+    assert!(service.list().await?.is_empty());
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires CAP_NET_ADMIN, private network namespace and iproute2"]
 async fn switch_detaches_unconfigured_ports_on_reconcile_and_startup() -> Result<()> {

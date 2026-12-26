@@ -96,13 +96,14 @@ pub fn get_sys_config_paths() -> OpenApiRouter<LandscapeApp> {
             super::gateway_config::get_gateway_config,
             super::gateway_config::update_gateway_config
         ))
-        .routes(routes!(super::auth_config::update_auth_config))
+        .merge(super::auth_config::paths())
 }
 
 #[utoipa::path(
     get,
     path = "/config/export",
     tag = "System Config",
+    summary = "Export the router configuration as TOML",
     operation_id = "export_init_config",
     responses((status = 200, description = "Success", body = CommonApiResp<ExportInitConfigResponse>))
 )]
@@ -127,6 +128,7 @@ async fn export_init_config(
     post,
     path = "/config/import",
     tag = "System Config",
+    summary = "Validate or stage a configuration for the next startup",
     operation_id = "import_init_config",
     params(ImportInitConfigQuery),
     request_body(content = inline(UploadFileForm), content_type = "multipart/form-data"),

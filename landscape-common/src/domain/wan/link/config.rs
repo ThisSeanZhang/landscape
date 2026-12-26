@@ -66,6 +66,8 @@ pub struct WanLinkConfig {
     pub mss: WanLinkMssConfig,
     #[serde(default)]
     pub health_check: WanLinkHealthCheckConfig,
+    #[serde(default)]
+    pub portal: super::WanLinkPortalConfig,
     #[serde(default = "get_f64_timestamp")]
     #[cfg_attr(feature = "openapi", schema(required = false))]
     pub update_at: f64,
@@ -557,6 +559,7 @@ impl ValidatableConfig for WanLinkConfig {
         validate_nat_range("udp_range", &self.nat.udp_range)?;
         validate_nat_range("icmp_in_range", &self.nat.icmp_in_range)?;
 
+        self.portal.validate()?;
         let health = &self.health_check;
         let WanHealthProbeConfig::Icmp { targets, probe_gateway } = &health.probe;
         if health.enable && targets.is_empty() && !*probe_gateway {

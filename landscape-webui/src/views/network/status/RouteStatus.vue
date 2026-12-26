@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import { useListFocus, useRouteFocus } from "@/composables/useRouteFocus";
 import type {
+  ContainerDetail,
   LanRouteMode,
   RouteOwner,
   RouteStatusView,
@@ -8,17 +9,22 @@ import type {
   Ipv6LanRouteEntry,
   WanRouteEntry,
 } from "@landscape-router/types/api/schemas";
+import { list_containers } from "@/api/container/native";
 import { get_route_status } from "@/api/network/route/status";
+import { containerDisplayName } from "@/lib/container/actions";
 import { link_label } from "@/lib/network/wan/wan_link";
+import { useFrontEndStore } from "@/stores/app/front_end_config";
 import { useWanLinkStore } from "@/stores/network/wan_link";
 import { NTag, type DataTableColumns } from "naive-ui";
 import { computed, h, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
+const frontEndStore = useFrontEndStore();
 const wanLinkStore = useWanLinkStore();
 
 const loading = ref(false);
+const nativeContainers = ref<ContainerDetail[]>([]);
 const status = ref<RouteStatusView>({
   ipv4_wan: [],
   ipv6_wan: [],
@@ -51,7 +57,13 @@ function routeList<K extends keyof RouteStatusView>(
   );
 }
 function wanId(row: WanRouteEntry) {
-  return "Link" in row.owner ? row.owner.Link : "netns:" + row.owner.Netns;
+  if ("Link" in row.owner) {
+    return row.owner.Link;
+  }
+  if ("NativeContainer" in row.owner) {
+    return "native:" + row.owner.NativeContainer;
+  }
+  return "netns:" + row.owner.Netns;
 }
 const wan4 = routeList("ipv4_wan", "wan4", wanId);
 const wan6 = routeList("ipv6_wan", "wan6", wanId);
@@ -64,6 +76,15 @@ const lan6 = routeList(
 function owner_label(owner: RouteOwner): string {
   if ("Link" in owner) {
     return link_label(wanLinkStore.links, owner.Link) || owner.Link;
+  }
+  if ("NativeContainer" in owner) {
+    const found = nativeContainers.value.find(
+      (c) => c.container.id === owner.NativeContainer,
+    );
+    const label = found
+      ? containerDisplayName(found.container)
+      : `native:${owner.NativeContainer.slice(0, 8)}`;
+    return frontEndStore.MASK_INFO(label);
   }
   return `netns:${owner.Netns}`;
 }
@@ -144,14 +165,21 @@ const wan_columns = computed<DataTableColumns<WanRouteEntry>>(() => [
   },
   {
     title: t("route_status.source"),
-    key: "is_docker",
-    width: 110,
-    render: (row) =>
-      row.info.is_docker
-        ? h(NTag, { size: "small", type: "info" }, () =>
-            t("route_status.docker"),
-          )
-        : "-",
+    key: "kind",
+    width: 160,
+    render: (row) => {
+      if (row.info.kind === "third_party_container") {
+        return h(NTag, { size: "small", type: "info" }, () =>
+          t("route_status.third_party_container"),
+        );
+      }
+      if (row.info.kind === "native_container") {
+        return h(NTag, { size: "small", type: "success" }, () =>
+          t("route_status.native_container"),
+        );
+      }
+      return "-";
+    },
   },
 ]);
 
@@ -206,6 +234,12 @@ async function refresh() {
     loading.value = true;
     await wanLinkStore.UPDATE_INFO();
     status.value = await get_route_status();
+    const hasNative = [...status.value.ipv4_wan, ...status.value.ipv6_wan].some(
+      (entry) => "NativeContainer" in entry.owner,
+    );
+    if (hasNative) {
+      nativeContainers.value = await list_containers().catch(() => []);
+    }
   } finally {
     loading.value = false;
   }

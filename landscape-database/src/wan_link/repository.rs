@@ -262,6 +262,7 @@ impl RepoValidator<WanLinkConfig> for WanLinkRepository {
         txn: &DatabaseTransaction,
         config: &WanLinkConfig,
     ) -> Result<(), DbError> {
+        crate::portal_profile::repository::validate_binding(txn, &config.portal).await?;
         if let Some(ip) = config.session.active_static_ipv4()
             && dhcp::Entity::find()
                 .filter(dhcp::Column::Enable.eq(true))
@@ -449,6 +450,7 @@ mod tests {
             firewall: Default::default(),
             mss: Default::default(),
             health_check: Default::default(),
+            portal: Default::default(),
             update_at: 0.0,
         }
     }
@@ -499,6 +501,183 @@ mod tests {
         provider.iface_store().upsert_unchecked(iface("eth0", IfaceZoneType::Wan)).await.unwrap();
         provider.iface_store().upsert_unchecked(iface("eth1", IfaceZoneType::Wan)).await.unwrap();
         provider
+    }
+
+    use landscape_common::domain::wan::link::{PortalProfile, PortalProfileConfig};
+    use landscape_common::error::LdApiErrorInfo;
+    use serde_json::json;
+
+    fn portal_profile() -> PortalProfile {
+        serde_json::from_value(json!({
+            "name": " Shared ",
+            "config": {
+                "t": "http",
+                "probe": {
+                    "request":{"method":"GET","url":"http://probe.test/"},
+                    "online":{"t":"status","code":204},
+                    "login_required":{"t":"status","code":302}
+                },
+                "login":[{"name":"login","request":{"method":"POST","url":"https://portal.test/login"}}]
+            }
+        }))
+        .unwrap()
+    }
+
+    fn assert_conflict(error: DbError, id: &str) {
+        assert_eq!(error.http_status_code(), 409);
+        assert_eq!(error.error_id(), id);
+    }
+
+    #[tokio::test]
+    async fn portal_workflow_requires_the_confirmed_set_of_link_ids() {
+        let provider = setup().await;
+        let profiles = provider.portal_profile_store();
+        let links = provider.wan_link_store();
+        let mut profile = profiles.insert(portal_profile()).await.unwrap().new;
+        let mut first = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
+        first.portal.profile_id = Some(profile.id);
+        first.portal.enable = true;
+        let first = links.insert(first).await.unwrap().new;
+        profile.expected_linked_wan_ids = Some(vec![first.id]);
+        let PortalProfileConfig::Http { login, .. } = &mut profile.config else { unreachable!() };
+        login[0].request.url = "https://portal.test/new".into();
+
+        // A second (disabled) link appeared after opening the confirmation dialog.
+        let mut second = link(Uuid::new_v4(), "eth1", WanLinkKind::Ethernet);
+        second.portal.profile_id = Some(profile.id);
+        let second = links.insert(second).await.unwrap().new;
+        assert_conflict(
+            profiles.update(profile.clone()).await.unwrap_err(),
+            "wan_link.portal.bindings_changed",
+        );
+        let stored = profiles.find_by_id(profile.id).await.unwrap().unwrap();
+        assert_ne!(stored.config, profile.config);
+        profile.expected_linked_wan_ids = Some(vec![second.id, first.id, second.id]);
+        let mut saved = profiles.update(profile).await.unwrap().new;
+        assert_eq!(saved.expected_linked_wan_ids, None);
+        assert!(serde_json::to_value(&saved).unwrap().get("expected_linked_wan_ids").is_none());
+        saved.name = "Renamed".into();
+        saved.expected_linked_wan_ids = Some(vec![]);
+        profiles.update(saved).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn portal_rollback_requires_the_created_version_and_no_references() {
+        let provider = setup().await;
+        let profiles = provider.portal_profile_store();
+        let mut profile = profiles.insert(portal_profile()).await.unwrap().new;
+        let created = profile.update_at;
+        profile.name = "Edited".into();
+        let saved = profiles.update(profile).await.unwrap().new;
+        assert_conflict(
+            profiles.delete_if_version(saved.id, created).await.unwrap_err(),
+            "wan_link.portal.profile_version_conflict",
+        );
+        assert_eq!(profiles.find_by_id(saved.id).await.unwrap().unwrap(), saved);
+
+        let links = provider.wan_link_store();
+        let mut linked = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
+        linked.portal.profile_id = Some(saved.id);
+        let linked = links.insert(linked).await.unwrap().new;
+        assert_conflict(
+            profiles.delete_if_version(saved.id, saved.update_at).await.unwrap_err(),
+            "wan_link.portal_profile_in_use",
+        );
+        links.delete_and_get(linked.id).await.unwrap();
+        assert_eq!(profiles.delete_if_version(saved.id, saved.update_at).await.unwrap(), saved);
+        assert!(profiles.find_by_id(saved.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn portal_profiles_are_shared_validated_and_protected_until_detached() {
+        use landscape_common::domain::init::InitConfig;
+
+        let provider = setup().await;
+        let profiles = provider.portal_profile_store();
+        let links = provider.wan_link_store();
+        let mut first = link(Uuid::new_v4(), "eth0", WanLinkKind::Ethernet);
+        first.portal.enable = true;
+        assert!(links.insert(first.clone()).await.is_err());
+        let profile = portal_profile();
+        first.portal.profile_id = Some(profile.id);
+        assert!(matches!(
+            links.insert(first.clone()).await,
+            Err(DbError::Validation(ServiceConfigError::WanLink(
+                WanLinkConfigError::PortalProfileNotFound { .. }
+            )))
+        ));
+        let profile = profiles.insert(profile).await.unwrap().new;
+        assert_eq!(profile.name, "Shared");
+        let mut duplicate = profile.clone();
+        duplicate.id = Uuid::new_v4();
+        assert!(profiles.insert(duplicate).await.is_err());
+
+        first.portal.expected_profile_update_at = Some(profile.update_at - 1.0);
+        assert_conflict(
+            links.insert(first.clone()).await.unwrap_err(),
+            "wan_link.portal.profile_version_conflict",
+        );
+        first.portal.expected_profile_update_at = Some(profile.update_at);
+        let mut first = links.insert(first).await.unwrap().new;
+        assert_eq!(first.portal.expected_profile_update_at, None);
+        let mut second = link(Uuid::new_v4(), "eth1", WanLinkKind::Ethernet);
+        second.portal.profile_id = Some(profile.id);
+        let mut second = links.insert(second).await.unwrap().new;
+        let mut needs_password = profile.clone();
+        let PortalProfileConfig::Http { login, .. } = &mut needs_password.config else {
+            unreachable!()
+        };
+        login[0].request.headers.insert("x-key".into(), "${password}".into());
+        assert!(profiles.update(needs_password.clone()).await.is_err());
+        first.portal.credentials.password = Some("one".into());
+        first = links.update(first).await.unwrap().new;
+        let saved = profiles.update(needs_password).await.unwrap().new;
+        let mut stale = first.clone();
+        stale.portal.expected_profile_update_at = Some(profile.update_at);
+        stale.portal.credentials.password = Some("changed".into());
+        assert_conflict(
+            links.update(stale.clone()).await.unwrap_err(),
+            "wan_link.portal.profile_version_conflict",
+        );
+        stale.portal.expected_profile_update_at = Some(saved.update_at);
+        stale.update_at -= 1.0;
+        assert_conflict(links.update(stale).await.unwrap_err(), "config.conflict");
+        assert!(profiles.update(profile).await.is_err(), "stale profile");
+        assert_eq!(profiles.find_by_id(saved.id).await.unwrap().unwrap(), saved);
+        second.portal.enable = true;
+        assert!(links.update(second.clone()).await.is_err());
+        second.portal.credentials.password = Some("two".into());
+        second = links.update(second).await.unwrap().new;
+
+        let (portal_profiles, wan_links) = provider.wan_portal_snapshot().await.unwrap();
+        assert!(wan_links.iter().all(|link| link.portal.expected_profile_update_at.is_none()));
+        let mut snapshot = InitConfig {
+            ifaces: provider.iface_store().list().await.unwrap(),
+            portal_profiles,
+            wan_links,
+            ..Default::default()
+        };
+        let restored = LandscapeDBServiceProvider::mem_test_db().await;
+        restored.truncate_and_fit_from(Some(snapshot.clone())).await.unwrap();
+        assert_eq!(restored.portal_profile_store().list().await.unwrap(), vec![saved.clone()]);
+        assert_eq!(restored.wan_link_store().list().await.unwrap().len(), 2);
+        snapshot.portal_profiles.clear();
+        assert!(restored.truncate_and_fit_from(Some(snapshot)).await.is_err());
+        assert_eq!(restored.portal_profile_store().list().await.unwrap().len(), 1);
+
+        first.portal = Default::default();
+        links.update(first).await.unwrap();
+        second.portal.enable = false;
+        second = links.update(second).await.unwrap().new;
+        assert!(matches!(
+            profiles.delete_and_get(saved.id).await,
+            Err(DbError::Validation(ServiceConfigError::WanLink(
+                WanLinkConfigError::PortalProfileInUse { .. }
+            )))
+        ));
+        second.portal.profile_id = None;
+        links.update(second).await.unwrap();
+        assert!(profiles.delete_and_get(saved.id).await.unwrap().is_some());
     }
 
     #[tokio::test]

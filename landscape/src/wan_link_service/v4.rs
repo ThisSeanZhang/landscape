@@ -176,7 +176,8 @@ async fn run_static_v4(
                         default_router_ip,
                         default_router,
                     ),
-                ),
+                )
+                .with_ipv4_prefix(ipv4_mask),
             )
             .await;
     }

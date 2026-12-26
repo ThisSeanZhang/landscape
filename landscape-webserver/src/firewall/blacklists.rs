@@ -20,6 +20,7 @@ pub fn get_firewall_blacklist_config_paths() -> OpenApiRouter<LandscapeApp> {
     get,
     path = "/blacklists",
     tag = "Firewall Blacklists",
+    summary = "List firewall blacklists",
     responses((status = 200, description = "Success", body = CommonApiResp<Vec<FirewallBlacklistConfig>>))
 )]
 async fn get_firewall_blacklists(
@@ -33,6 +34,7 @@ async fn get_firewall_blacklists(
     get,
     path = "/blacklists/{id}",
     tag = "Firewall Blacklists",
+    summary = "Get a firewall blacklist",
     params(("id" = Uuid, Path, description = "Firewall blacklist ID")),
     responses(
         (status = 200, description = "Success", body = CommonApiResp<FirewallBlacklistConfig>),
@@ -50,6 +52,7 @@ async fn get_firewall_blacklist(
     post,
     path = "/blacklists",
     tag = "Firewall Blacklists",
+    summary = "Create a firewall blacklist",
     request_body = FirewallBlacklistConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<FirewallBlacklistConfig>))
 )]
@@ -66,6 +69,7 @@ async fn add_firewall_blacklist(
     path = "/blacklists/{id}",
     params(("id" = uuid::Uuid, Path)),
     tag = "Firewall Blacklists",
+    summary = "Update a firewall blacklist",
     request_body = FirewallBlacklistConfig,
     responses((status = 200, description = "Success", body = CommonApiResp<FirewallBlacklistConfig>))
 )]
@@ -83,6 +87,7 @@ async fn update_firewall_blacklist(
     delete,
     path = "/blacklists/{id}",
     tag = "Firewall Blacklists",
+    summary = "Delete a firewall blacklist",
     params(("id" = Uuid, Path, description = "Firewall blacklist ID")),
     responses((status = 200, description = "Deleted or already absent"))
 )]
